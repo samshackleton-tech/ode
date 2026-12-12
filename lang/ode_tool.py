@@ -8,7 +8,7 @@ Subcommands (run `python3 lang/ode_tool.py <cmd> --help` for full options):
     check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`, `--verifier`).
     pack       Compile, prove, and emit verified `.o` + `.proof` (`--out`, `--proof`, `--target`, `--c-abi`, `--verifier`).
     audit      Independently verify `.o` + `.proof` without source (`--expect-contract`, `--verifier`).
-    advise     Inspect lowering, register/stack plan, and pipeline simulation (`--asm`, `--all-archs`).
+    advise     Inspect lowering and performance, or inspect a supplied object and proof (`--proof`, `--line`).
     compare    Compare pipeline estimates across two `.ode` implementations.
     canon      Print canonical `.ocl` contract text and 52-char BLAKE3 contract ID.
     hash       Print the 52-char BLAKE3 source digest of an `.ode` module (for `use alias = "..."`).
@@ -2661,11 +2661,14 @@ def main(argv=None):
     p_chk.add_argument("--out", default=None, help="directory to write .o, .statement, and .proof")
     _add_common_flags(p_chk)
 
-    p_adv = sub.add_parser("advise", help="compile and print static + optional memory advice (no Lean)")
-    p_adv.add_argument("source", help="Ode 2.0 .ode source file")
-    p_adv.add_argument("--fn", default=None, help="function name or symbol (default: last in source)")
+    p_adv = sub.add_parser("advise", help="inspect code from source or a proof from a binary")
+    p_adv.add_argument("source", help="Ode 2.0 source, or a compiled object with --proof")
+    p_adv.add_argument("--proof", help="inspect a supplied certificate after both verifiers accept it")
+    p_adv.add_argument("--expect-contract", help="contract ID to require with --proof")
+    p_adv.add_argument("--line", type=int, help="explain the proof group containing this line (from 1)")
+    p_adv.add_argument("--fn", default=None, help="function name (default: last in source) or proof symbol (default: all)")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
-    p_adv.add_argument("--asm", action="store_true", help="print exact variable->register/spill map and 1-to-1 emitted assembly")
+    p_adv.add_argument("--asm", action="store_true", help="print register allocation and assembly, or decoded instructions with --proof")
     p_adv.add_argument("--lanes", action="store_true", help="say where each 32-bit word of the arguments goes through the vector registers, and look for a counterexample")
     _add_common_flags(p_adv)
 
@@ -2776,6 +2779,17 @@ def main(argv=None):
         return 0
 
     if args.cmd == "advise":
+        if args.proof is not None:
+            if (args.trace or args.lanes or args.arch or args.all_archs or args.store or args.align
+                    or args.arg or budgets):
+                raise ValueError("--proof takes an object, not source or simulation options")
+            import ode_proof_view
+            view = ode_proof_view.inspect(args.source, args.proof, line=args.line, fn=args.fn,
+                                          target=args.target, expect=args.expect_contract, asm=args.asm)
+            print(json.dumps(view) if args.json else ode_proof_view.render(view))
+            return 0 if view["verdict"] == "shown" else 1
+        if args.line is not None or args.expect_contract is not None:
+            raise ValueError("--line and --expect-contract require --proof FILE")
         res = run_advise(args.source, fn_name=args.fn, arch=args.arch,
                          do_trace=args.trace, align=args.align, arg_overrides=overrides,
                          budgets=budgets, target=args.target,

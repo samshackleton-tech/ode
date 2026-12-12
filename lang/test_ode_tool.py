@@ -103,6 +103,67 @@ class TestOdeToolCLI(unittest.TestCase):
                         self.assertIn("`decreases n - i` must be >= 0", msg)
                         self.assertNotIn("while assuming", msg)
 
+    def test_proof_view_uses_the_supplied_derivation(self):
+        src = '''spec fn bump(x: nat, c: nat) -> nat {
+    if c == 0 { x } else { x + 19 }
+}
+extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
+    ensures result == bump(x, c)
+    stack(0)
+{
+    return x + c * 19
+}
+'''
+        cid = '3hijdakng7wwqpplkc2q75pkksnc3ttyb7cgtirtjbvu33tcjr3q'
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                path = Path(td) / 'adjust.ode'
+                obj, pf = path.with_suffix('.o'), path.with_suffix('.proof')
+                with path.open('w') as f:
+                    f.write(src)
+                pack = _run('pack', str(path), '--target', arch, '--c-abi', '--verifier', 'both',
+                            '--out', str(obj), '--proof', str(pf))
+                self.assertEqual(pack.returncode, 0, pack.stdout + pack.stderr)
+                path.unlink()  # Neither presentation nor replay needs source.
+                with pf.open() as f:
+                    original = f.read()
+                # Move the physical line numbers without changing the proof items.
+                bundle = '=== ode-helpers ===\norder: ode_' + cid + '\n=== ode-proof ===\n' + original
+                with pf.open('w') as f:
+                    f.write(bundle)
+                cmd = ['advise', str(obj), '--proof', str(pf), '--target', arch, '--json']
+                def view(*args, rc=0):
+                    run = _run(*cmd, *args)
+                    self.assertEqual(run.returncode, rc, run.stdout + run.stderr)
+                    return json.loads(run.stdout)
+                report = view('--expect-contract', cid)
+                self.assertEqual(report['expect_contract'], cid)
+                index, = report['functions']
+                self.assertEqual(index['steps'], original.count('\ns '))
+                self.assertEqual(index['items'], sum(original.count('\n' + k) for k in ('t ', 'k ', 'q')))
+                split, = index['split_lines']
+                self.assertEqual(bundle.splitlines()[split-1], 't split')
+                cut = view('--line', str(split+1), '--asm')
+                self.assertIsNone(cut['expect_contract'])
+                self.assertEqual(cut['detail']['request'], 'need spec')
+                self.assertEqual(cut['detail']['instruction'], '.ret')
+                self.assertEqual(len(cut['detail']['cases']), 2)
+                self.assertEqual(cut['detail']['first'], split)
+                hit = view('--line', '7')['detail']
+                self.assertEqual((hit['first'], hit['last']), (5, 8))
+                self.assertEqual(hit['derivation'][1]['reason'], 'negated goal')
+                self.assertEqual(hit['derivation'][-1]['fact'], '-1 >= 0')
+                wrong = view('--expect-contract', 'a' * 52, rc=1)
+                self.assertNotIn('functions', wrong)
+                self.assertIn('contract hash mismatch', str(wrong['errors']))
+                bad = bundle.replace('\ns 0 18 1 1 1\n', '\ns 0 0 1 1 1\n', 1)
+                self.assertNotEqual(bundle, bad)
+                with pf.open('w') as f:
+                    f.write(bad)
+                result = view('--line', '7', rc=1)
+                self.assertNotIn('detail', result)
+                self.assertIn('arithmetic', str(result['errors']))
+
     def test_01_hash_canon_advise_check_pack_audit_spec_test_refute(self):
         with tempfile.TemporaryDirectory(prefix="odetool2_") as td:
             src_p = Path(td) / "all_zero.ode"

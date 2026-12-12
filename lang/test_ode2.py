@@ -2729,6 +2729,16 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         self.assertEqual(f.read(), supplied)
 
 
+    def test_proof_display_uses_written_divisor_and_floor(self):
+        import ode_proof_view as view
+        # The first cut gives x >= 1. Truncation would give x >= 0.
+        # The second cut intentionally uses a divisor smaller than the gcd.
+        group = ['r -1 2', 'r 0 -2', 's 0 1 0 1 4', 's 1 1 1 1 2', 's 2 2 3 1 1', 'q']
+        records = [(i, s.split()) for i, s in enumerate(group, 1)]
+        rows = view._detail(records, 'need branch\nfs -1 0:2\nfs 0 0:-2')['derivation']
+        self.assertEqual([r['fact'] for r in rows[2:]], ['v0 >= 1', '2*v0 <= 0', '-2 >= 0'])
+        self.assertIn('floor', rows[2]['reason'])
+
     def test_34_arithmetic_records_at_every_proof_boundary(self):
         import proof_cache
         import prove

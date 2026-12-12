@@ -41,7 +41,13 @@ python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target ar
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
 python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
+
+# Locate a deduction, then inspect its premises, steps and machine instruction.
+python3 lang/ode_tool.py advise /tmp/all_zero.o --proof /tmp/all_zero.proof
+python3 lang/ode_tool.py advise /tmp/all_zero.o --proof /tmp/all_zero.proof --line 12
 ```
+
+The [proof view](paper/EXPERIMENTS/results-proof-view.md) checks the supplied certificate with both verifiers. It reports certificate structure, not the prover's search history. Pass `--expect-contract ID` to compare with a contract you chose independently. Use the line numbers from your own listing if you build a different proof.
 
 ---
 
