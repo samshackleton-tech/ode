@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""lean_verify: are functions of binaries shown to meet their contracts, by the verifier in Lean?
+"""Check selected functions with the Lean verifier during development.
 
-    python3 lean_verify.py SPEC PROOF OBJECT:SYMBOL [OBJECT:SYMBOL …]     (needs Lean's `lake`, to build the verifier once)
+    python3 lean_verify.py BOUND_CONTRACTS RAW_PROOF OBJECT:SYMBOL [OBJECT:SYMBOL ...]
 
-    python3 lean_verify.py ../kcheck/programs/common/common.spec proofs/ode_common.proof ../kcheck/programs/common/odecommon.o:ode_common
-    python3 lean_verify.py examples/equal/equal.spec proofs/ode_equal.proof ../kcheck/programs/common/odecommon.o:ode_common examples/equal/odeequal.o:ode_equal
+BOUND_CONTRACTS contains definitions and contracts already bound to the
+object symbols. RAW_PROOF contains the corresponding proof records, not a
+bundle header. Give all callees too. This command asks about that list and
+that text. It does not check the embedded contract ID or cover the object.
 
-What is to be shown is written from each OBJECT's bytes and SPEC's text (statement.py); PROOF is the
-maker's and adds nothing to it. Every function that one of the functions calls must be among them: a call
-is taken by the contract of a function that is itself shown, never by one accepted without checking. The verifier (Core.lean, built
-by `lake build`) says `shown` of all of them, or why not. Exit 0 only for shown. README.md says what a
-`shown` rests on, and what it does not cover."""
+To audit a delivered object and its supplied certificate, use the repository
+command instead, with an independently chosen contract ID:
+
+    python3 lang/ode_tool.py audit FILE.o --proof FILE.proof --expect-contract ID --verifier both
+"""
 import os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

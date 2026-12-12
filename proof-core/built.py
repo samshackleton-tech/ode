@@ -2,8 +2,8 @@
 
     built.built("odeverify")      before a test or a tool runs the program of that name
 
-tests.sh builds everything first and says so (ODE_LEAN_BUILT=1), so that the tests can run side by side
-without each asking lake again. Without that, a verification asked lake to build before every run."""
+run-tests.sh builds the targets for the suite first and sets ODE_LEAN_BUILT=1
+so that the tests can run side by side without each asking lake to build."""
 import os, shutil, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -2,7 +2,7 @@
 # Run the active Ode test suite in parallel with pytest + pytest-xdist.
 #
 #   ./run-tests.sh                  # all active suites (pyproject.toml testpaths)
-#   ./run-tests.sh lang/test_hl.py  # any subset or extra pytest flags
+#   ./run-tests.sh lang/test_hl_matrix.py  # any subset or extra pytest flags
 #   PYTEST=/path/to/pytest ./run-tests.sh
 set -eu
 
