@@ -92,13 +92,13 @@ def machine_steps(arch, forms, cid, carry_max=7):
         range_proof(arch, x, c, upper, carry_max) for x, c in forms for upper in (0, 2**64))
 
 
-def compile_object(path, arch, cid):
+def compile_object(path, arch, cid, entry="limb"):
     # Compile and bind without running the prover. This also lets us test
     # the wrong implementation with the right contract and a valid ELF.
     src = read(path).decode()
-    parsed = ode_unified.parse_unified(src, str(path), c_abi_fn="limb", target=arch)
-    unit = odec.compile_info(str(path), "limb", target=arch, parsed=parsed)
-    spec, name = ode_unified.extract_spec(parsed, target_key=arch, fn_name="limb",
+    parsed = ode_unified.parse_unified(src, str(path), c_abi_fn=entry, target=arch)
+    unit = odec.compile_info(str(path), entry, target=arch, parsed=parsed)
+    spec, name = ode_unified.extract_spec(parsed, target_key=arch, fn_name=entry,
                                          include_calling=False, src=str(path))
     canon = ode_canon.canonicalize(spec, contract_name=name)
     assert canon["contract_id"] == cid
