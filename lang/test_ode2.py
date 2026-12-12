@@ -41,7 +41,7 @@ VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release"
 VERIFIER = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
 
 
-def _pack_both(src, fn_name, check_same_id=True):
+def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
     ids = {}
     results = {}
     for target in ARCHES:
@@ -64,6 +64,9 @@ def _pack_both(src, fn_name, check_same_id=True):
                 assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
             sym = res.get("symbol", "")
             assert sym.startswith("ode_") and len(sym) == 56, sym
+            if require_each:
+                with open(os.path.join(td, 't.proof')) as proof:
+                    assert 't each' in proof.read().splitlines(), (fn_name, target)
             ids[target] = sym
             results[target] = res
     if check_same_id:
@@ -1601,7 +1604,7 @@ extern "C" fn trunk_frame_run_across_join(s: &[trace u8]) -> trace u64
 """
         for entry in ("chain_via_local", "chain_direct_out", "chain_scalar", "chain_loop", "chain_status_len", "range_equiv_per_field_loop", "range_equiv_hetero_struct", "fwd_alias_wrapper", "trunk_frame_run_across_join"):
             with self.subTest(entry=entry):
-                _pack_both(src, entry)
+                _pack_both(src, entry, require_each=entry in ('range_equiv_per_field_loop', 'range_equiv_hetero_struct'))
 
     def test_16_pilot_c318_postmortem_fixes(self):
         """Causal regression tests for pilot C318 lowering fixes (`x.u64(off)` in `spec fn`,

@@ -70,6 +70,7 @@ class TestSearchView(unittest.TestCase):
                     self.assertEqual(part['function'], fn)
                     events = [e for t in part['attempts'] for e in t['events']]
                     self.assertEqual(len(events), len(calls))
+                    self.assertFalse(any(e['end'] == 't each' for e in events))
                     marks = [w for _, _, w in calls] + [prove.get_solver_work()]
                     self.assertEqual([e['units_after'] for e in events], [b-a for a, b in zip(marks, marks[1:])])
                     self.assertEqual(sum(t['solver_units'] for t in part['attempts']), marks[-1]-before)
@@ -115,6 +116,18 @@ class TestSearchView(unittest.TestCase):
             quick, full = log[res['symbol']]['attempts']
             self.assertEqual((quick['queries'], quick['limit'], full['effort']), (1, 'query budget', 'full'))
             self.assertEqual(totals[res['symbol']][0], 1 + full['queries'])
+            # A full pass can itself restart at several joins. Count all
+            # calls independently, not merely the last session of each pass.
+            ask, requests = session.Session.ask, []
+            def counted(q, lines):
+                requests.append(q.name)
+                return ask(q, lines)
+            with patch.object(session.Session, 'ask', counted):
+                res = pack(Path(td), 'zstd_pow2', 'arm64', log, HERE/'tasks/zstd_bits.ode')
+            sessions = log[res['symbol']]['attempts']
+            self.assertGreater(sum(t['effort'] == 'full' for t in sessions), 1)
+            self.assertEqual(totals[res['symbol']][0], len(requests))
+            self.assertEqual(sum(t['queries'] for t in sessions), len(requests))
 
     def test_revising_a_join_does_not_extend_the_budget(self):
         for arch in ('x86_64', 'arm64'):
@@ -150,6 +163,18 @@ class TestSearchView(unittest.TestCase):
                     self.assertGreater(attempt['solver_units'], 0)
                     self.assertEqual(attempt['events'][0]['units_after'], attempt['solver_units'])
 
+    def test_a_reused_report_does_not_survive_an_early_stop(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+            folder = Path(td)
+            report = {}
+            pack(folder, 'adjust', 'arm64', report)
+            self.assertTrue(report)
+            src = folder/'bad.ode'
+            save(src, sources()['changed'].replace('return (a + b) & 1', 'return 0'))
+            with self.assertRaisesRegex(audit.PackProofError, 'refused with a proof'):
+                pack(folder, 'changed', 'arm64', report, src)
+            self.assertEqual(report, {})
+
     def test_cache_and_secondary_probes_are_not_primary_search(self):
         with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, ODE_PROOF_CACHE=td+'/cache'):
             path = Path(td)
@@ -178,7 +203,20 @@ class TestSearchView(unittest.TestCase):
             self.assertEqual(res['selected']['site']['phase'], 'returns')
             self.assertIn('versus 0', res['selected']['arithmetic']['goals'][0])
             self.assertIn('the prover did not settle', res['diagnostic'])
+            self.assertEqual(parts['via']['attempts'][-1]['events'][-1]['reply'], 'shown')
             events = parts['changed']['attempts'][-1]['events']
+            self.assertEqual(events[-1]['reply'], res['selected']['request'])
+            self.assertFalse(any(e['end'] == 't each' for e in events))
+            # With a real written range, pointwise probes remain possible.
+            # The retained comparison must still differ from the last guess.
+            ranged = sources()['changed'].replace('fn changed(a:', 'fn changed(out: &out [u8; 1], a:')
+            ranged = ranged.replace('stack(0)', 'ensures out == [0] stack(0)')
+            ranged = ranged.replace('return (a + b)', 'out[0] := 0\n    return (a + b)')
+            res = cli(path, ranged, 'arm64', 1)
+            self.assertEqual(res['selected']['request'], 'need compare')
+            entry, = res['search'].values()
+            events = entry['attempts'][-1]['events']
+            self.assertEqual(events[-1]['end'], 't each')
             self.assertNotEqual(events[-1]['reply'], res['selected']['request'])
             false = sources()['changed'].replace('return (a + b) & 1', 'return 0')
             refused = cli(path, false, 'arm64', 1)

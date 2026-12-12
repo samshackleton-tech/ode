@@ -988,10 +988,11 @@ _UNCOND_EXIT_OPS = frozenset({".ret", ".jmp", ".b"})
 
 
 def fn_statement_info(statement_path, symbol, reg_list):
-    """Extract (trace_exprs, instrs, written_at) for `symbol` from a statement file.
+    """Extract (trace_exprs, instrs, written_at, has_range_ensures) for this function.
     `instrs`: list of (pc, next_pc, op, regs_used) in statement order.
     `written_at`: list of (pc, next_pc, op, target_or_none, dest_regs) for keep pre-seeding."""
     trace_exprs, instrs, raw_ins, cur = [], [], [], None
+    has_range_ensures = False
     reg_set = set(reg_list)
     is_arm = ("x0" in reg_set)
     default_keeps = ({"x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "sp"}
@@ -1008,7 +1009,9 @@ def fn_statement_info(statement_path, symbol, reg_list):
                 fn_keeps[cur] = set(parts[1:]) | ({"sp"} if is_arm else {"rsp"})
                 continue
             if cur != symbol: continue
-            if parts[0] == "traceexpr":
+            if parts[0] == "ensures":
+                has_range_ensures = True
+            elif parts[0] == "traceexpr":
                 trace_exprs.append(line[len("traceexpr "):].strip())
             elif parts[0] == "i" and len(parts) >= 4:
                 pc, nxt, op = int(parts[1]), int(parts[2]), parts[3]
@@ -1034,7 +1037,7 @@ def fn_statement_info(statement_path, symbol, reg_list):
                         dests.add(regs[0])
                 instrs.append((pc, nxt, op, regs))
                 raw_ins.append((pc, nxt, op, target, dests))
-    return trace_exprs, instrs, raw_ins
+    return trace_exprs, instrs, raw_ins, has_range_ensures
 
 
 def loop_written_regs(raw_ins, at, reg_list):
@@ -1389,7 +1392,7 @@ class SearchAttempt:
 class Prover:
     """Finds the proof of one function. `head`: the proof's lines before what is to be found (the parts of the
     functions shown before, `for NAME`, the places); `later`: the names of the statement's functions after it."""
-    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None, history=None):
+    def __init__(self, statement_path, head, out, later=(), budget=None, until=None, trace_exprs=(), instrs=(), reg_list=REGISTERS, wrap_pcs=(), max_lives=None, fast_fail=False, max_churn=None, max_fact_work=None, max_solver_work=None, max_facts=None, history=None, has_range_ensures=True):
         self.observer = SearchAttempt(history) if history is not None else None
         self.statement, self.lines, self.out, self.runs, self.later, self.budget = statement_path, head, out, 0, set(later), budget
         self.until = until                  # the time (time.time()) after which the search gives up
@@ -1431,12 +1434,16 @@ class Prover:
         self.tried_clears = set()
         self.saw_undecided_below = False
         self.split_tries = 0
-        self.tried_each_cuts = set()
+        self.tried_each_cuts = set() if has_range_ensures else None
         self.fast_limit_reasons = set()
 
     def _try_range_each(self, proof, said, allow_split, split_depth):
         """When universal-index `symEnsureRangeEquiv` stalls (e.g. per-field loop invariants or
         heterogeneous struct postconditions), try switching to `t each` pointwise verification."""
+        # Only a written-range `ensures` can reach symEnsureRangeEquiv.
+        # Neither a scalar return nor a callee's postcondition qualifies.
+        if self.tried_each_cuts is None:
+            return None
         for cut in range(len(proof), max(-1, len(proof) - 24), -1):
             if cut in self.tried_each_cuts:
                 continue
@@ -2503,7 +2510,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
     for nth, fast_fail in enumerate(efforts):
         try:
             keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), 0
-            trace_exprs, instrs, raw_ins = fn_statement_info(statement_out, symbol, reg_list)
+            trace_exprs, instrs, raw_ins, has_range_ensures = fn_statement_info(statement_out, symbol, reg_list)
             # Pre-seed `keep` for loop `place`s (those with `decreases`) by excluding registers written in the loop body,
             # and collect any `wrap +0xNN` directives marking explicit wrapping `+%`/`-%` instructions.
             preseeded = False
@@ -2604,7 +2611,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 # report must still include the quick pass and every retry.
                 if p is not None:
                     previous_queries += p.runs
-                p = Prover(statement_out, head, out, later, history=history,
+                p = Prover(statement_out, head, out, later, history=history, has_range_ensures=has_range_ensures,
                            budget=max_asks - runs if max_asks > 0 else None, until=fn_deadline,
                            trace_exprs=trace_exprs, instrs=instrs, reg_list=reg_list, wrap_pcs=wrap_pcs,
                            max_lives=max_lives if max_lives > 0 else None,

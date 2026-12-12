@@ -1571,6 +1571,8 @@ def pack_bundle(
     - `existing_proof_path`: optional pre-built `odeverify` proof file for `orig_order`; when given,
       remaps its symbols/definitions instead of re-running the prover from scratch.
     """
+    if search is not None:
+        search.clear()  # Packing can stop before proof discovery starts.
     if not orig_order or orig_order[-1] != export_orig_sym:
         raise ValueError(f"orig_order must end with exported symbol `{export_orig_sym}`")
     target = parse_elf64(unit_elfs[0])["target"]
@@ -1737,8 +1739,11 @@ def pack_verified(
     Refuses contractless functions loudly. When `c_abi=True`, forces pure C ABI on the exported
     entry function for C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling
     convention. If `existing_bundle_proof` is given, audit that file instead
-    of generating a proof, even for a single function.
+    of generating a proof, even for a single function. If supplied, the `search`
+    dictionary receives only this invocation's attempts, even on early failure.
     """
+    if search is not None:
+        search.clear()
     import ode_unified
     src_text = odec.read_source(source_path)
     parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(

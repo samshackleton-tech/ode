@@ -1,6 +1,6 @@
 # The last guess was not the question
 
-The [proof view](results-proof-view.md) explains the evidence that survived. What did the prover try before it found that argument, or before it stopped? `ode pack --show-search` now reports discovery as it happens during that invocation. The report is optional and is not part of the proof. Here is a reproducible example after building the tools. Use a new directory for `results`.
+The [proof view](results-proof-view.md) explains the evidence that survived. What did the prover try before it found that argument, or before it stopped? `ode pack --show-search` reports discovery during that invocation. The measurements and listing here are from `3ecaa77`. The [follow-up](results-each-probes.md) removed requests 5–7 from each pass of this example. The report is optional and is not part of the proof. Here is a reproducible example after building the tools. Use a new directory for `results`.
 
 ```sh
 python3 paper/EXPERIMENTS/proof_choice.py results
