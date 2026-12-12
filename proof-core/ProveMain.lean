@@ -730,12 +730,85 @@ def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter 
             | none => checkTail more ((f.name, f.contract) :: done)
       checkTail afterFns doneAfter
 
+/-- After a direct return consumes [first, stop), run the same return rule
+on each side to find the boundary. An arm may consume no items. This is
+advice for a proof already accepted, never a substitute for verification. -/
+private partial def caseSpans (ctx : Ctx) (arr : Array Item) (pc : Nat) (s : Sym)
+    (first stop : Nat) : Except String (Array String) := do
+  if first ≥ stop then return #[]
+  let some (.tag "split" _) := arr[first]? | return #[]
+  let some (.know r) := arr[first+1]? | throw "missing split row"
+  let left := { s with facts := r :: s.facts }
+  let right := { s with facts := negation r :: s.facts }
+  let (_, mid) ← symReturn ctx left (itemsAt arr (first+2))
+  let (_, finish) ← symReturn ctx right mid
+  if mid.next < first+2 || mid.next > stop || finish.next != stop then
+    throw "return case boundaries disagree with instruction replay"
+  let x := Lin.scale (-1) r
+  let bit := x.constant == 0 && (varIdx x.coeff 0).isSome && plain s.facts x &&
+    plain s.facts (Lin.sub (Lin.const 1) x)
+  let pos := plain s.facts r
+  let neg := plain s.facts (negation r)
+  let here := s!"case {pc} {first} {mid.next} {stop} {bit} {pos} {neg} {showRowSparse r}"
+  let a ← caseSpans ctx arr pc left (first+2) mid.next
+  let b ← caseSpans ctx arr pc right mid.next stop
+  return #[here] ++ a ++ b
+
+/-- Observe only a straight-line segment. Credit a row to an instruction
+only when the instruction allocates a variable in it and produces that row.
+Forget the segment at a branch, call, place or change of path. -/
+private def rowSites (rows : List (Row × Nat)) (sites : List String)
+    (before after : DriverState) : List String :=
+  match before.stack, after.stack with
+  | .instr .. :: _, .afterClears .. :: _ => sites
+  | .onward .. :: _, .instr .. :: _ => sites
+  | .afterClears _ _ _ _ _ s pc i :: _, .onward _ _ _ _ _ (t, .at _) _ :: _ =>
+    if (callTarget i).isSome || (tailTarget i).isSome then [] else
+    match shape i.effect with
+    | .plain =>
+      rows.foldl (fun acc (r, k) =>
+        if s.nvars < r.coeff.length && r.coeff.length ≤ t.nvars && among t.facts r then
+          s!"made {k} {pc}" :: acc
+        else acc) sites
+    | _ => []
+  | _, _ => []
+
+/-- Item numbers are local to this function, not physical certificate lines.
+Report entry matches and machine origins for just the selected refutation. -/
+private partial def proofOutline (ctx : Ctx) (arr : Array Item) (focus : Option Nat) :
+    Except String (Array String) := do
+  let s0 := entrySym ctx
+  let rows := match focus.bind (fun k => arr[k]?) with
+    | some (.proof rs _) => rs.zipIdx
+    | _ => []
+  let initial := rows.filterMap fun (r, k) => if among s0.facts r then some s!"entry {k}" else none
+  let codeMap := ctx.code.foldl (fun m (pc, i) => m.insert pc i) ({} : Std.HashMap Nat Instr)
+  let rec go (cur : DriverState) (sites : List String) (out : Array String) : Except String (Array String) := do
+    match stepOnce ctx codeMap cur arr with
+    | .done => return out
+    | .err msg _ => throw msg
+    | .next nxt =>
+      let mut lines := out
+      if let .afterClears _ _ _ _ _ s pc i :: _ := cur.stack then
+        if cur.next < nxt.next then
+          match shape i.effect with
+          | .ret | .retLink _ => lines := lines ++ (← caseSpans ctx arr pc s cur.next nxt.next)
+          | _ => pure ()
+      let mut track := []
+      if let some k := focus then
+        if cur.next ≤ k && k < nxt.next then lines := lines ++ sites.toArray
+        if nxt.next ≤ k then track := rowSites rows sites cur nxt
+      go nxt track lines
+  go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
+    [] (#[s!"items {arr.size}"] ++ initial.toArray)
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--outline", _, _, tablePath, statementPath, proofPath]
   | ["--locate", "--only", _, tablePath, statementPath, proofPath]
   | ["--locate", tablePath, statementPath, proofPath] =>
     let onlyOpt : Option String := match args with
-      | ["--locate", "--only", nm, _, _, _] => some nm
+      | ["--outline", nm, _, _, _, _] | ["--locate", "--only", nm, _, _, _] => some nm
       | _ => none
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
@@ -758,6 +831,10 @@ def main (args : List String) : IO UInt32 := do
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
                                selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         let ctx : Ctx := { baseCtx with advice := { specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx } }
+        if let ["--outline", _, focus, _, _, _] := args then
+          match proofOutline ctx f.proof.toArray focus.toNat? with
+          | .ok records => IO.println (String.intercalate "\n" records.toList); return 0
+          | .error msg => IO.println s!"outline replay: {msg}"; return 1
         match locateRefusal ctx f.proof with
         | some why =>
           let codeMap : Std.HashMap Nat Instr := ctx.code.foldl (fun m (pc, i) => m.insert pc i) {}
@@ -917,4 +994,4 @@ def main (args : List String) : IO UInt32 := do
         say ".back\n"
       | _ => break
     return 0
-  | _ => say "odeprove TABLE STATEMENT HEAD NAME | odeprove --locate TABLE STATEMENT PROOF\n.end\n"; return 2
+  | _ => say "odeprove TABLE STATEMENT HEAD NAME | odeprove --locate TABLE STATEMENT PROOF | odeprove --outline NAME ITEM|- TABLE STATEMENT PROOF\n.end\n"; return 2

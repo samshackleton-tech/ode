@@ -1,5 +1,7 @@
 # Where did that inequality come from?
 
+This is the first view at `1139aca`. The [case view](results-proof-cases.md) now identifies the two split assumptions and the instruction behind the first two premises in this example.
+
 In [the four-case proof](results-proof-choice.md), the machine adds two bits and masks the sum. In the first case both bits are zero. How does the argument connect that fact to the return value? A cOder can now ask about a particular deduction in the supplied certificate.
 
 With both verifiers and `odeprove` built, reproduce the small examples in a new directory and inspect one:

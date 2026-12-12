@@ -1,16 +1,18 @@
 """Alice's view of a supplied certificate. Only the two verifiers give a verdict.
 
-The index uses physical file lines. Only the selected group needs a diagnostic
-replay. Its prefix explains a request, not the original search for a proof.
+The index uses physical file lines. Full replay locates the two sides of a
+split. A selected prefix explains a request, not the original proof search.
 """
 from itertools import zip_longest
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 import ode_audit
 import ode_canon
 import prove
+import session
 import statement
 from ode_tool import format_inequality, _fmt_lin_expr, _format_var_origins, _parse_sparse_row_tokens
 
@@ -59,7 +61,7 @@ def _prefix_rows(message):
     return facts, goals
 
 
-def _detail(records, msg):
+def _detail(records, msg, sources=None):
     facts, goals = _prefix_rows(msg)
     kind = msg.split('\n', 1)[0]
     target = goals[0] if goals and kind in ('need entail', 'need same') else None
@@ -81,7 +83,8 @@ def _detail(records, msg):
             row = _numbers(args)
             why = 'premise (origin not reported)'
             if tuple(row) in facts:
-                why = 'in prefix context'
+                matches = (sources or {}).get(len(rows), [])
+                why = '; '.join(matches) if matches else 'in prefix context'
             if target and row == _negated(target):
                 why = 'negated goal'
         elif tag == 's':
@@ -124,19 +127,26 @@ def _index(order, raw, offset):
 _ITEMS = {'t', 'k', 'clear', 'r', 's', 'q'}
 
 
-def _groups(entries):
+def _items(entries):
+    """One complete arithmetic refutation is one item in the replay cursor."""
     pending = []
     for record in entries:
-        tokens = record[1]
-        if tokens[0] not in _ITEMS:
-            continue
-        pending.append(record)
-        if tokens[0] in ('r', 's') or tokens[:2] in (['t', 'dead'], ['t', 'split']):
-            continue
-        yield pending
-        pending = []
+        tag = record[1][0]
+        if tag in _ITEMS:
+            pending.append(record)
+            if tag not in ('r', 's'):
+                yield pending
+                pending = []
     if pending:
         raise ValueError('cannot group the final proof records')
+
+
+def _groups(items):
+    stream = iter(items)
+    for item in stream:
+        if item[0][1][:2] in (['t', 'dead'], ['t', 'split']):
+            item = item + next(stream)
+        yield item
 
 
 def _summary(name, groups):
@@ -155,20 +165,94 @@ def _summary(name, groups):
     return dict(function=name, items=items, steps=steps, largest=large, split_lines=splits)
 
 
-def _replay(tmp, instructions, name, entries, group):
+def _outline(st, pf, name, items, group, code):
+    """Map the cursors returned by odeprove to physical lines. Never infer
+    case boundaries from repeated tags, row values or instruction offsets."""
+    focus = next((i for i, item in enumerate(items) if group and item[0][1][0] == 'r'
+                  and group[0][0] <= item[0][0] <= group[-1][0]), None)
+    cmd = [session.EXE, '--outline', name, '-' if focus is None else str(focus),
+           statement.table_for(str(st)), str(st), str(pf)]
+    replay = subprocess.run(cmd, capture_output=True, text=True)
+    lines = replay.stdout.splitlines()
+    if replay.returncode or not lines or lines[0] != f'items {len(items)}':
+        raise ValueError(f'cannot map proof items of {name}: {(replay.stderr or replay.stdout)[:160]}')
+    roots, path, sources = [], [], {}
+    site = None
+    mapped = set()
+    # A nested split must start exactly at its parent's arm cursor.
+    children = {}
+    for line in lines[1:]:
+        kind, *fields = line.split()
+        if kind == 'entry':
+            sources.setdefault(int(fields[0]), []).append('also an entry fact')
+            continue
+        if kind == 'made':
+            index, pc = map(int, fields)
+            sources.setdefault(index, []).append(f'after +{pc}  {code[pc]}')
+            continue
+        if kind != 'case':
+            raise ValueError(f'unknown outline record: {kind}')
+        pc, start, middle, end = map(int, fields[:4])
+        if start < 0 or not start+2 <= middle <= end <= len(items) or pc not in code:
+            raise ValueError('invalid case span')
+        split, tag = items[start][0]
+        kline, k = items[start+1][0]
+        row = _numbers(k[1:])
+        while len(row) > 1 and row[-1] == 0:
+            row.pop()
+        if tag[:2] != ['t', 'split'] or k[0] != 'k' or row != _parse_sparse_row_tokens(fields[7:]):
+            raise ValueError(f'case replay differs at line {split}')
+        mapped.add(split)
+        if group and split <= group[0][0] <= items[end-1][-1][0]:
+            site = pc
+        node = dict(line=split, row_line=kline, pc=pc, arms=[])
+        if start in children:
+            parent, stop = children.pop(start)
+            if stop != end:
+                raise ValueError('nested split exceeds or falls short of its arm')
+            parent['split'] = node
+        else:
+            roots.append(node)
+        for side, (lo, hi, premise) in enumerate(((start+2, middle, row), (middle, end, _negated(row)))):
+            arm = dict(condition=format_inequality(premise, []), first=None, last=None,
+                       follows_before_split=fields[5+side] == 'true')
+            if fields[4] == 'true':
+                arm['value'] = f'v{row.index(-1)-1} == {side}'
+            node['arms'].append(arm)
+            if lo == hi:
+                continue
+            arm.update(first=items[lo][0][0], last=items[hi-1][-1][0])
+            if items[lo][0][1][:2] == ['t', 'split']:
+                children[lo] = (arm, hi)
+            if group and arm['first'] <= group[0][0] <= arm['last']:
+                path.append(dict(line=split, side=side+1, condition=arm['condition'], value=arm.get('value'),
+                                 follows_before_split=arm['follows_before_split']))
+            if focus is not None and lo <= focus < hi:
+                for index, (_, tokens) in enumerate(items[focus]):
+                    if tokens[0] == 'r' and _numbers(tokens[1:]) == premise:
+                        sources.setdefault(index, []).append(f'split at line {split}, case {side+1}')
+    if children:
+        raise ValueError('missing nested split in replay')
+    return roots, mapped, path, sources, site
+
+
+def _replay(st, name, entries, group, sources, site):
     first, last = group[0][0], group[-1][0]
-    st, pf = tmp/'view.statement', tmp/'prefix.proof'
-    with st.open('w') as f:
-        f.write('\n'.join(instructions) + '\n')
+    pf = st.with_suffix('.prefix.proof')
     with pf.open('w') as f:
         f.write('for ' + name + '\n')
         for n, tokens in entries:
             if n < first or tokens[0] not in _ITEMS:
                 f.write(' '.join(tokens) + '\n')
     pc, fn, msg = prove.locate(str(st), str(pf), only_fn=name)
-    if not msg or fn != name:
+    # A split is optional. Omitting it can finish the function or lead to
+    # a request at a later instruction. Use the full replay for its site.
+    if msg == 'shown' and fn is None:
+        msg = 'prefix replay needed no more items'
+    elif not msg or fn != name:
         raise ValueError(f'no prefix location for {name} at proof line {first}: {msg[:120]}')
-    return dict(function=name, first=first, last=last, pc=pc, **_detail(group, msg))
+    return dict(function=name, first=first, last=last, pc=site if site is not None else pc,
+                prefix_pc=pc, **_detail(group, msg, sources))
 
 
 def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=False):
@@ -196,12 +280,13 @@ def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=
         if fn and fn not in sections:
             raise ValueError(f'no function {fn} in the proof; use its binary symbol')
         names = [fn] if fn else order
-        groups = {name: list(_groups(sections[name])) for name in names}
+        items = {name: list(_items(sections[name])) for name in names}
+        groups = {name: list(_groups(items[name])) for name in names}
         result = {k: audit[k] for k in ('verdict', 'binary_b32', 'contract_b32', 'expect_contract',
                                        'target', 'abi', 'symbol', 'coverage')}
         result['proof_b32'] = ode_canon.blake3_b32(evidence)
         result['functions'] = [_summary(name, groups[name]) for name in names]
-        if line is None and not asm:
+        if line is None and not asm and not any(f['split_lines'] for f in result['functions']):
             return result
         # Reconstruct the same statement from the very same object, contract
         # and helper block, without calling the compiler or searching for a proof.
@@ -209,6 +294,11 @@ def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=
         if helper:
             spec += '\n' + helper
         instructions = statement.statement(spec, [(str(obj), sym) for sym in order])
+        st, full = tmp/'view.statement', tmp/'full.proof'
+        with st.open('w') as f:
+            f.write('\n'.join(instructions) + '\n')
+        with full.open('w') as f:
+            f.write(raw)
         code = {}
         for record in instructions:
             if record.startswith('fn '):
@@ -217,18 +307,34 @@ def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=
             elif record.startswith('i '):
                 _, pc, _, instruction = record.split(maxsplit=3)
                 code[current][int(pc)] = instruction
-        if line is not None:
-            match = next(((name, g) for name in names for g in groups[name]
-                          if any(n == line for n, _ in g)), None)
-            if match is None:
-                raise ValueError(f'line {line} is not a proof item in the selected function(s)')
-            name, group = match
-            detail = _replay(tmp, instructions, name, sections[name], group)
-            detail['instruction'] = code[name].get(detail['pc'])
-            result['detail'] = detail
+        for summary in result['functions']:
+            name = summary['function']
+            group = next((g for g in groups[name] if any(n == line for n, _ in g)), None) if line else None
+            if not group and not summary['split_lines']:
+                continue
+            roots, mapped, path, sources, site = _outline(st, full, name, items[name], group, code[name])
+            summary['cases'] = roots
+            summary['other_splits'] = [n for n in summary['split_lines'] if n not in mapped]
+            if group:
+                detail = _replay(st, name, sections[name], group, sources, site)
+                detail['instruction'] = code[name].get(detail['pc'])
+                detail['case_path'] = path
+                result['detail'] = detail
+        if line is not None and 'detail' not in result:
+            raise ValueError(f'line {line} is not a proof item in the selected function(s)')
         if asm:
             result['assembly'] = {name: code[name] for name in names}
         return result
+
+
+def _case_lines(node, indent='      '):
+    yield f"{indent}split at line {node['line']}  (return +{node['pc']})"
+    for arm in node['arms']:
+        span = 'no items' if arm['first'] is None else f"lines {arm['first']}..{arm['last']}"
+        note = ' (already follows before split)' if arm['follows_before_split'] else ''
+        yield f"{indent}  {arm.get('value', arm['condition'])}    {span}{note}"
+        if 'split' in arm:
+            yield from _case_lines(arm['split'], indent+'    ')
 
 
 def render(report):
@@ -245,8 +351,10 @@ def render(report):
             group = item['largest']
             span = f"{group['first']}..{group['last']}" if group else '-'
             lines.append(f"{item['items']:8} {item['steps']:8}    {span:23} {item['function']}")
-            if item['split_lines']:
-                lines.append('    Proof splits at lines ' + ', '.join(map(str, item['split_lines'])))
+            for node in item.get('cases', []):
+                lines.extend(_case_lines(node))
+            for n in item.get('other_splits', []):
+                lines.append(f'      split at line {n}: replay supplied no ranges')
     else:
         d = report['detail']
         lines.append(f"{d['function']}  proof lines {d['first']}..{d['last']}")
@@ -254,7 +362,11 @@ def render(report):
             lines.append(f"  +{d['pc']}  {d['instruction'] or '(no decoded instruction)'}")
         else:
             lines.append('  Prefix replay supplied no instruction offset.')
-        lines.append('  Before this group: ' + d['request'])
+        for arm in d['case_path']:
+            note = ' (already follows before split)' if arm['follows_before_split'] else ''
+            lines.append(f"  Split at line {arm['line']}, case {arm['side']}: {arm['value'] or arm['condition']}{note}")
+        where = f" at +{d['prefix_pc']}" if d['prefix_pc'] not in (None, d['pc']) else ''
+        lines.append(f"  Before this group{where}: {d['request']}")
         if 'site' in d:
             lines.append('  Obligation: ' + d['site'])
         if 'spec_goal' in d:

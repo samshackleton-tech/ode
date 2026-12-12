@@ -149,10 +149,43 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 self.assertEqual(cut['detail']['instruction'], '.ret')
                 self.assertEqual(len(cut['detail']['cases']), 2)
                 self.assertEqual(cut['detail']['first'], split)
+                node, = index['cases']
+                self.assertEqual(node['line'], split)
+                self.assertEqual(node['pc'], cut['detail']['pc'])
+                records = bundle.splitlines()
+                first = split + 1  # zero-based index just past k
+                second = records.index('t open 0', first+1)
+                self.assertEqual([(a['first'], a['last']) for a in node['arms']],
+                                 [(first+1, second), (second+1, len(records))])
+                self.assertFalse(any(a['follows_before_split'] for a in node['arms']))
                 hit = view('--line', '7')['detail']
                 self.assertEqual((hit['first'], hit['last']), (5, 8))
                 self.assertEqual(hit['derivation'][1]['reason'], 'negated goal')
                 self.assertEqual(hit['derivation'][-1]['fact'], '-1 >= 0')
+                self.assertEqual(hit['derivation'][0]['reason'], 'also an entry fact')
+                self.assertFalse(hit['case_path'])
+                # Repeat the question inside the first case, padding only
+                # the first child with a duplicate premise. Neither the
+                # number of tags nor the midpoint tells us where it ends.
+                left = records[first:second]
+                longer = left.copy()
+                pos = next(i for i, row in enumerate(left) if row.startswith('s '))
+                longer.insert(pos, left[pos-1])
+                nested = records[:first] + records[first-2:first] + longer + left + records[second:]
+                with pf.open('w') as f:
+                    f.write('\n'.join(nested) + '\n')
+                later = first + 2 + len(longer) + len(left) + 1
+                probe = view('--line', str(later))
+                outer, = probe['functions'][0]['cases']
+                inner = outer['arms'][0]['split']
+                self.assertEqual(inner['arms'][0]['last'], first + 2 + len(longer))
+                self.assertTrue(inner['arms'][0]['follows_before_split'])
+                self.assertFalse(inner['arms'][1]['follows_before_split'])
+                self.assertEqual(outer['arms'][1]['first'], later)
+                self.assertEqual([(c['line'], c['side']) for c in probe['detail']['case_path']], [(split, 2)])
+                inside = view('--line', str(inner['arms'][0]['first']))['detail']
+                self.assertEqual([(c['line'], c['side']) for c in inside['case_path']],
+                                 [(split, 1), (split+2, 1)])
                 # Leading decimal zeros do not change the row or its local
                 # index. Header offsets must still count CRLF as one line.
                 zeros = '0' * 4301
@@ -171,6 +204,32 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 result = view('--line', '7', rc=1)
                 self.assertNotIn('detail', result)
                 self.assertIn('arithmetic', str(result['errors']))
+
+    def test_optional_split_with_empty_arms(self):
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                src = Path(td) / 'id.ode'
+                obj, pf = src.with_suffix('.o'), src.with_suffix('.proof')
+                with src.open('w') as f:
+                    f.write('extern "C" fn identity(x: u64) -> u64 ensures result == x stack(0) { return x }')
+                pack = _run('pack', str(src), '--target', arch, '--c-abi', '--verifier', 'both',
+                            '--out', str(obj), '--proof', str(pf))
+                self.assertEqual(pack.returncode, 0, pack.stderr + pack.stdout)
+                with pf.open('a') as f:
+                    f.write('t split\nk 0 -1\nt split\nk 0\n')
+                run = _run('advise', str(obj), '--proof', str(pf), '--line', '4', '--json')
+                self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+                report = json.loads(run.stdout)
+                outer, = report['functions'][0]['cases']
+                left, right = outer['arms']
+                self.assertNotIn('value', left)  # not a bit
+                self.assertEqual((left['first'], left['last']), (4, 5))
+                self.assertIsNone(right['first'])
+                self.assertTrue(all(a['first'] is None for a in left['split']['arms']))
+                detail = report['detail']
+                self.assertEqual(detail['instruction'], '.ret')
+                self.assertEqual(detail['request'], 'prefix replay needed no more items')
+                self.assertIsNone(detail['prefix_pc'])
 
     def test_01_hash_canon_advise_check_pack_audit_spec_test_refute(self):
         with tempfile.TemporaryDirectory(prefix="odetool2_") as td:

@@ -1,0 +1,68 @@
+"""Replay the small registered programs. The proof choices come from the
+experiment driver, not the program being tested (the proof view)."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from proof_choice import EXPECTED, certificate, compile_object, direct, ode_canon, save, sources, statement
+import ode_proof_view as view
+
+
+def example(folder, fn, arch):
+    src = Path(folder) / (fn + '.ode')
+    save(src, sources()[fn])
+    cid = EXPECTED[fn]
+    name = 'ode_' + cid
+    obj = compile_object(src, arch, cid, fn)
+    canonical = ode_canon.canonicalize_ode(sources()[fn], fn, target=arch)['canonical']
+    spec = ode_canon.bind_symbol(canonical, name)
+    st = src.with_suffix('.statement')
+    save(st, '\n'.join(statement.statement(spec, [(str(obj), name)])) + '\n')
+    items, _, _ = direct(st, name, 2 if fn == 'changed' else 1)
+    pf = src.with_suffix('.proof')
+    save(pf, certificate(name, items))
+    return obj, pf, cid
+
+
+class TestCaseScope(unittest.TestCase):
+    def test_four_leaf_paths_and_the_mask_instruction(self):
+        for arch, mask in [('arm64', 8), ('x86_64', 6)]:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                obj, pf, cid = example(td, 'changed', arch)
+                # One arithmetic group in each leaf; in particular the
+                # right half must name the *second* split on the same bit.
+                for n, outer, inner, side in [(33, 1, 16, 1), (45, 1, 16, 2),
+                                               (72, 2, 68, 1), (97, 2, 68, 2), (103, 2, 68, 2)]:
+                    report = view.inspect(obj, pf, expect=cid, line=n)
+                    detail = report['detail']
+                    self.assertEqual(detail['pc'], detail['prefix_pc'])
+                    self.assertEqual([(a['line'], a['side']) for a in detail['case_path']],
+                                     [(14, outer), (inner, side)])
+                    self.assertFalse(report['functions'][0]['other_splits'])
+                    if n == 33:
+                        why = [r['reason'] for r in detail['derivation']]
+                        self.assertTrue(all(s.startswith(f'after +{mask}  .and') for s in why[:2]), why)
+                        self.assertEqual(why[2:5], ['split at line 14, case 1',
+                                                    'split at line 16, case 1', 'negated goal'])
+                    if n in (97, 103):
+                        # The two inequalities proving equality use opposite
+                        # input orders on the two machines.
+                        source = {97: 14, 103: 68} if arch == 'arm64' else {97: 68, 103: 14}
+                        self.assertEqual([r['reason'] for r in detail['derivation'][:3]],
+                                         [f'split at line {source[n]}, case 2',
+                                          'also an entry fact', 'negated goal'])
+
+    def test_case_ends_at_its_own_return(self):
+        for arch in ('arm64', 'x86_64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                obj, pf, cid = example(td, 'either', arch)
+                report = view.inspect(obj, pf, expect=cid, line=63)
+                first, second = report['functions'][0]['cases']
+                self.assertNotEqual(first['pc'], second['pc'])
+                self.assertEqual(first['arms'][1]['last'], 62)
+                self.assertFalse(report['detail']['case_path'])
+                later = view.inspect(obj, pf, expect=cid, line=105)['detail']
+                self.assertEqual([a['line'] for a in later['case_path']], [second['line']])
+                self.assertEqual(later['pc'], second['pc'])
