@@ -45,7 +45,7 @@ Each entry below gives the verdict and number of requests after the fixed entry 
 | `offset` | no proof found, 1 | no proof found, 1 | shown, 9 | no proof found, 1 | no proof found, 6 |
 | `twice` | shown, 8 | shown, 8 | shown, 8 | no proof found, 1 | — |
 
-An absent name gave no choice on request 1 throughout. Reversing the order of proposals preserved every decision, count and byte. The 64 trials in these three programs, including the absent names and reversals, used 284 requests altogether, at most 9 of the allowed 100 apiece. Both ordinary verifiers accepted all 28 complete certificates and rejected the other 36 prefixes. These are repeated checks on six objects, not 28 different programs. The two tests withholding a proposal at the return and the early completion tests below are separate controls.
+An absent name gave no choice on request 1 throughout. Reversing the order of proposals preserved every decision, count and byte. The 64 trials in these three programs, including the absent names and reversals, used 284 requests altogether, at most 9 of the allowed 100 apiece. Both ordinary verifiers accepted all 28 complete certificates and rejected the other 36 prefixes. These are repeated checks on six objects, not 28 different programs. The tests withholding proposals at the return and the early completion tests below are separate controls.
 
 For each object every successful directed file was identical. The automatic file differed only in the decision records, starting with the successor rather than the current call. The arithmetic rows and steps were identical. The table gives the entry prefix in lines, the actual openings in the directed step, full automatic requests (including trimming), and complete certificate sizes. Automatic counts include discovery of the prefix; directed counts do not.
 
@@ -65,6 +65,14 @@ The earlier driver asked for a recursive step at the return and a final state af
 
 We also made a tie for the greatest argument explicit, tested malformed and missing proposals, and checked differing proposals at every stage in both orders. Replaying the earlier ladder trials gave the same four complete certificates as before, including the two with shifted entry evidence. A greatest argument is a way to suggest a state, not a proof that the rest of that state is right.
 
+## What if no one proposes a final state?
+
+Two further review controls exposed opposite errors. In `once`, withholding *all* the relevant proposals made the producer open the return operand again. The proposals then reappeared and it finished a valid proof, but it had not followed the stated procedure. In `tied`, two positions were equally far along at the return. The producer stopped, even though the return asked only for `identity(n)`.
+
+Use the question itself. Open an isolated output application, or a scalar definition that cannot forward to another call. Otherwise require agreement on the connected wrapper. In `once` removing either one or both proposals now stops at the same question, without an extra opening. In `tied` the scalar definition gives the answer directly. The whole object and exported contract are identical to `early` on each target. The proof uses different loop facts.
+
+This control also exposed a separate error in ordinary search. Its quick pass skipped a definition in the interior of the equality graph. A depth note appended to `need spec` changed the name of the question, which prevented the full pass from running. With the note on its own line, the existing full pass finds the proof. On each target the quick pass used 22 requests and the full pass 26. When `identity` forwards once more, the counts are 22 and 40. Neither change gives the verifier a new rule.
+
 ## Reproduce
 
 Build the ordinary tools first, then choose two fresh directories:
@@ -74,4 +82,4 @@ python3 paper/EXPERIMENTS/loop_roles.py build lab
 python3 paper/EXPERIMENTS/two_roles.py lab trials
 ```
 
-The [driver](two_roles.py) checks the expected IDs, compiles once per program and target, and locates the first back-edge question by prefix replay. It gives the [producer](loop_roles.py) only the entry evidence and the [adviser's](Advance.lean) replies. Names come from the source glossary. It checks each file against the same object and expected contract with the ordinary tools. Using the previous adviser build as a control produced identical files. This is an offline experiment, not a change to the language, the default search or any live result.
+The [driver](two_roles.py) checks the expected IDs, compiles once per program and target, and locates the first back-edge question by prefix replay. It gives the [producer](loop_roles.py) only the entry evidence and the [adviser's](Advance.lean) replies. Names come from the source glossary. It checks each file against the same object and expected contract with the ordinary tools. Using the preceding adviser as a control produced identical files for the registered comparison. The later `tied` control requires the explicit tie report. The role policies remain experimental. The separate repair to ordinary search changes neither the language nor any live result.

@@ -95,7 +95,7 @@ def openings(s, kind, roles, policy=None):
         schedule.append(slot)
         s.expand(slot)
         s.arithmetic()
-        if policy is not None and stage == 'step':
+        if policy is not None and stage == 'step' and s.r.is_need('held'):
             policy.match(s)
         if not pending(s.r):
             break
@@ -119,8 +119,16 @@ def exit_values(s, roles):
         if len(operands) != 1:
             raise Stop('expected a return value')
         outputs += 1
-        if roles.isdisjoint(choices(s.r, 'finish')):
-            s.expand(operands[0])
+        # An isolated output needs exposing. A scalar result can answer
+        # directly even if two states tie. For a connected wrapper we
+        # require all the proposals; silence does not authorize an opening.
+        result, = operands
+        links = [degree for i, _, goal, _, degree, _ in s.r.spec_meta if goal and i == result]
+        if len(links) != 1:
+            raise Stop('expected one result application')
+        _, scalar = prove._spec_open_hints(s.r.lines)
+        if not links[0] or result in scalar:
+            s.expand(result)
             s.arithmetic()
             if not pending(s.r):
                 continue

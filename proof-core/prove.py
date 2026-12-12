@@ -1222,6 +1222,13 @@ def stopped_text(symbol, last, runs, why):
             f"set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise). The verifier's last word:\n{last}")
 
 
+def _spec_limit(opened, meta):
+    # Keep the question on its own line. A bound on the quick search is
+    # not a refusal: the full pass can also try calls the quick pass skipped.
+    return (f"need spec\nreached {opened} specification definition opens without closing goal"
+            + ("\n" + meta if meta else ""))
+
+
 def _parse_spec_meta(lines):
     """Parse `d <idx> <fn> <in_goal> <has_val> <deg> <is_rec>` rows from `odeprove` `need spec` output."""
     meta = []
@@ -2184,7 +2191,7 @@ class Prover:
                 if (opened_now - collapsed_n) >= self.spec_max_open or opened_now >= 62 or ((opened_now - collapsed_n) >= 16 and count >= 34):
                     self.spec_fuel_hit = True
                     self.spec_fuel_proof = proof
-                    self.last = f"need spec (reached {opened_now} specification definition opens without closing goal)" + (f"\n{meta_tail}" if meta_tail else "")
+                    self.last = _spec_limit(opened_now, meta_tail)
                     self.last_proof = proof
                     return None
                 if opened >= 1:
@@ -2357,7 +2364,7 @@ class Prover:
                         self.fast_limit_reasons.add(f"spec unfolding limit ({budgets[-1]})")
                     if opened == 0:
                         top_b = budgets[-1]
-                        self.last = f"need spec (reached {top_b} specification definition opens without closing goal)" + (f"\n{meta_tail}" if meta_tail else "")
+                        self.last = _spec_limit(top_b, meta_tail)
                         self.last_proof = self.spec_fuel_proof
                 if (
                     opened == 0
@@ -2462,7 +2469,6 @@ def goes_on(stopped):
     marker = "The verifier's last word:\n"
     if marker not in stopped: return False             # (not the end of a search)
     tail = stopped.split(marker, 1)[1]
-    if tail.startswith("need spec ("): return False    # reached the unfolding-depth limit on a single step
     try:
         rep = parse_reply(tail)
     except SystemExit:

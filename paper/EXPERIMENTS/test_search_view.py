@@ -88,6 +88,30 @@ class TestSearchView(unittest.TestCase):
                         self.assertIn('Prefixes ending at a proof split', format_search(search))
                         self.assertEqual(last['events'][-last['trim_queries']-1]['reply'], 'shown')
 
+    def test_quick_spec_limit_is_a_question_for_the_full_pass(self):
+        from two_roles import TIED
+        # The known equalities put the requested result in the interior of
+        # the graph. The quick pass skips it. The full pass can use it,
+        # whether the answer is a number or forwards to another definition.
+        alias = TIED.replace('identity(n: nat) -> nat { n }',
+                             'self0(n: nat) -> nat { n }\nspec fn identity(n: nat) -> nat { self0(n) }')
+        self.assertNotEqual(alias, TIED)
+        for arch in ('x86_64', 'arm64'):
+            for source in (TIED, alias):
+                with self.subTest(arch=arch, alias=source == alias), tempfile.TemporaryDirectory() as td, \
+                     patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+                    folder = Path(td)
+                    save(folder/'p.ode', source)
+                    search = {}
+                    result = pack(folder, 'tied', arch, search)
+                    self.assertEqual(result['verdict'], 'shown')
+                    self.assertEqual({k for k, v in result['verifiers'].items() if v['ok']},
+                                     {'odeverify', 'verify2'})
+                    quick, full = search[result['symbol']]['attempts']
+                    self.assertEqual((quick['effort'], full['effort']), ('quick', 'full'))
+                    self.assertEqual(quick['events'][-1]['reply'], 'need spec')
+                    self.assertEqual(full['events'][-full['trim_queries']-1]['reply'], 'shown')
+
     def test_definition_path_is_not_lost_from_selected_goal(self):
         reason = ('need spec\nm goal same start 4 ladder 34\n'
                   'obligation loop-back-edge maintains idx=2 pc=176 unfold=ladder->phase')

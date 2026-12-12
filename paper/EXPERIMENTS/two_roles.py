@@ -42,6 +42,25 @@ extern "C" fn early(n: trace u64<0..101>) -> trace u64
 }
 '''
 
+# At exit i == n. Two final cursors tie, but identity gives the
+# requested number directly: no choice between final states is needed.
+TIED = '''spec fn identity(n: nat) -> nat { n }
+spec fn lower(n: nat, k: nat) -> nat decreases k {
+    if k == 0 { identity(n) } else { lower(n, k - 1) }
+}
+spec fn walk(n: nat, cursor: nat, tag: nat) -> nat { lower(n, 0) }
+extern "C" fn tied(n: trace u64<0..101>) -> trace u64
+    ensures result == identity(n)
+    stack(0)
+{
+    for i in 0..n
+        invariant identity(n) == walk(n, i, 0), identity(n) == walk(n, n, 1)
+    {
+    }
+    return n
+}
+'''
+
 IDS = {'once': 'sldqe5k7fzlzegniz4lr5s4yynz76w3xmlgwovq2cyzbfrtu3evq',
        'offset': '6y57adb47n5mempon6uc6p52wm6ugwlu4q2mqlnsqcjzfvbwayka',
        'twice': SMALL_ID,
@@ -63,7 +82,9 @@ class Reversed(Meter):
 
 
 class LoseOne(Meter):
-    """On the first return question, withhold one cooperating role."""
+    """Withhold advice from the first return question, not the call graph."""
+    count = 1
+
     def query(self, *records):
         r = super().query(*records)
         if self.asks == 1:
@@ -73,10 +94,15 @@ class LoseOne(Meter):
             rows = list(r.lines)
             selected = [l for l in rows if l.startswith('finish ') and tuple(l.split()[1:3]) in self.roles]
             assert len(selected) == 2
-            rows.remove(selected[0])
-            self.local['removed'] += 1
+            for row in selected[:self.count]:
+                rows.remove(row)
+                self.local['removed'] += 1
             return prove.parse_reply('\n'.join(rows))
         return r
+
+
+class LoseBoth(LoseOne):
+    count = 2
 
 
 def synthetic():
@@ -113,8 +139,8 @@ def synthetic():
 
 
 def variants(glossary, fn):
-    if fn == 'early':
-        yield 'control', None
+    if fn in ('early', 'tied'):
+        yield fn, None
         return
     yield 'single', None
     yield 'action', None
@@ -129,9 +155,10 @@ def variants(glossary, fn):
 
 
 def direct(lab, st, head, mode, formal, meter):
-    # No reference continuation, emitted code, target or fixture name here.
+    # The extra controls set up or inspect a question. Only the formal and
+    # the choice of policy go to step; it never sees a reference continuation.
     with adviser(lab, st, head, [], 100, meter) as s:
-        if mode == 'control':
+        if mode == 'early':
             s.expand(prove._goal_operands(s.r)[1])
             assert s.r.opened == 1
         policy = Direct(None, False, False)
@@ -139,14 +166,18 @@ def direct(lab, st, head, mode, formal, meter):
         why = ''
         try:
             roles, _ = step(s, policy, formal, single=mode != 'action')
+            if mode == 'tied':
+                role, = roles
+                assert choices(s.r, 'finish')[role] == ('stop', 'tied', 'final', 'applications')
             outputs = exit_values(s, roles)
             assert outputs == 1
         except Stop as exc:
             why = str(exc)
             assert not s.r.is_shown and s.r.is_need('spec')
     assert bool(why) != s.r.is_shown
-    if meter == LoseOne:
-        assert s.local['removed'] == 1 and why == 'missing role at finish current', why
+    if isinstance(s, LoseOne):
+        assert s.local['removed'] == meter.count and why == 'missing role at finish current', why
+        assert s.asks == 5, 'opened another definition after the advice disappeared'
     return s.body, s.asks, why, s.local['reversals']
 
 
@@ -155,7 +186,7 @@ def run(lab, folder, arch, fn, source):
     src, obj, auto, st = (folder/('test.' + ext) for ext in ('ode', 'o', 'proof', 'statement'))
     save(src, source)
     canon = ode_canon.canonicalize_file(str(src), fn, arch)
-    cid = IDS[fn]
+    cid = IDS['early' if fn == 'tied' else fn]
     assert canon['contract_id'] == cid
     search = {}
     a = audit.pack_verified(str(src), str(obj), str(auto), fn_name=fn, target=arch,
@@ -164,7 +195,7 @@ def run(lab, folder, arch, fn, source):
     check(obj, auto, cid)
     sym = a['symbol']
     order, helpers, raw = audit.split_proof_bundle(read(auto).decode())
-    assert order in (None, [sym]) and bool(helpers) == (fn == 'early')
+    assert order in (None, [sym]) and bool(helpers) == (fn in ('early', 'tied'))
     spec = ode_canon.bind_symbol(a['canonical_ocl'], sym) + '\n' + helpers
     save(st, lines(prove.statement(spec, [(str(obj), sym)])))
     original = raw.splitlines()
@@ -205,21 +236,24 @@ def run(lab, folder, arch, fn, source):
             print(mode + suffix, asks, 'requests', [int(l.split()[2]) for l in body if l.startswith('t open ')],
                   'reversed', reversals, why or f'shown {len(current[0])} bytes')
     if fn == 'once':
-        body, asks, why, _ = direct(lab, st, head, 'action', None, LoseOne)
-        partial = folder/'lost.partial'
-        save(partial, lines(head + body))
-        check(obj, partial, cid, {'odeverify': 'need spec', 'verify2': 'proof ended early'})
-        print('withheld one role:', why, 'after', asks, 'requests')
+        for meter in (LoseOne, LoseBoth):
+            body, asks, why, _ = direct(lab, st, head, 'action', None, meter)
+            partial = folder/f'lost-{meter.count}.partial'
+            save(partial, lines(head + body))
+            check(obj, partial, cid, {'odeverify': 'need spec', 'verify2': 'proof ended early'})
+            print('withheld', meter.count, why, 'after', asks, 'requests')
     assert list(map(read, fixed)) == before
     # Check the observed results only after all producers have finished.
     expected = {'once': {'action', 'cursor', 'answer'}, 'twice': {'single', 'action', 'cursor'},
-                'offset': {'cursor'}, 'early': {'control'}}[fn]
+                'offset': {'cursor'}, 'early': {'early'}, 'tied': {'tied'}}[fn]
     assert set(answers) == expected and len(set(answers.values())) == 1, (fn, list(answers))
     reasons = {'single': '2 choices for current', 'action': 'different plans at motion current',
                'bias': 'the same equality remains after the successor'}
     assert all(why == reasons.get(k, '0 choices for current') for k, why in stops.items()), stops
     directed, = set(answers.values())
-    assert len(directed) == len(read(auto)) and directed != read(auto)
+    assert directed != read(auto)
+    if fn != 'tied':
+        assert len(directed) == len(read(auto))
     def rows(proof):
         return [l for l in proof.splitlines() if not l.startswith(b't ')]
     assert rows(directed) == rows(read(auto))
@@ -234,6 +268,8 @@ if __name__ == '__main__':
     out.mkdir()
     synthetic()
     once, offset = re.findall(r'```ode\n(.*?)```', read(HERE/'prereg-two-roles.md').decode(), re.S)
-    for name, code in [('early', EARLY), ('once', once), ('offset', offset), ('twice', SMALL)]:
+    for name, code in [('early', EARLY), ('once', once), ('offset', offset), ('twice', SMALL), ('tied', TIED)]:
         for target in ('x86_64', 'arm64'):
             run(lab, out/(name + '-' + target), target, name, code)
+    for arch in ('x86_64', 'arm64'):
+        assert read(out/('early-'+arch)/'test.o') == read(out/('tied-'+arch)/'test.o')
