@@ -1,0 +1,18 @@
+# A reduction component with its own contract
+
+Base `941a0ba`. Can we use the [carry argument](results-carry-link.md) for a complete exported component on both machines? The previous x86-64 proof covers a prefix. The original, larger source did not compile on AArch64. This is a **new program**, not a second attempt to score that submission or a migration of the registered X25519 task.
+
+## Fixed extraction
+
+Use the same [source digest](prereg-carry-link.md) as the previous study. Retain the three constants, `Fe`, `Fold` and the three machine functions `fold`, `pack_limbs`, `red` only. Keep their bodies, local storage decisions and mathematical promises byte for byte. Give `red` a C boundary (`extern "C"`) and an explicit `stack(256)` budget for the component on both targets. This budget is not a change to the earlier statement.
+
+Make a separate, closed mathematical module from the exact definitions of `pack_w`, `c51`, `r51`, `fold1_w` and `red_pack` in the original `x25519_spec.ode`, in that order. Import this module by its new digest. It contains just the definitions needed for reduction, so it omits the conditional swap. Compute each target's expected canonical contract before proof search. Predict a single new ID on the two targets. Do not change any enrolled module, contract or source.
+
+## Procedure
+
+* Use `pack` with the ordinary budgets and the cache disabled. Freeze each object, decoded statement and the evidence for `fold` and `pack_limbs` before constructing the export proof. Compare the actual automatic verdict on each target. If the new component does not compile or a prior helper fails, record that result. Do not edit a fixture to make the transfer succeed.
+* Try one directed recipe for the export on both machines, in the order of the earlier argument: identify the saved carry, expose its definition, keep the five remainders, link the guard to the carry and transfer the selected packed words. Derive local names and columns from these programs, not the historical names or register numbers. Allow at most 2,048 incremental requests per attempt, including the first reply. Separate exploration and controls from final counts. Record any necessary target-specific or hand-supplied choices. Predict that the same mathematical decisions work for both targets and that neither ordinary search completes the export.
+* Require full coverage, the expected C ABI, the declared stack and trace policy, the original object bytes and both ordinary verifiers against the independently expected ID. Repack with the supplied evidence and check its bytes. Change one matched limb and a helper promise separately; require both verifiers to reject the damaged evidence. Reject a crossed expectation for the old whole-program ID. Report what each check establishes.
+* Only after a successful audit, test that same object on matching hardware. Compare the four output words with the ordinary integer remainder modulo `p = 2^255 - 19` of the five base-`2^51` input limbs. Test 0, 1, 2, `p-2`, `p-1`, all 19 representable values at least `p`, and the offsets −20, −19, −18, −1, 0 and 1 around the four interior limb boundaries `2^(51*k)`. Add 80 words made from the low 255 bits of SHA-256 of the ASCII strings `reduction:0` through `reduction:79`, interpreted little-endian. For each value vary the sixth input over all eight legal values. Check the input and the words just outside the output too. This is a test of the modular interpretation, not a proof that the mathematical definition expresses it.
+
+No performance claim, language change, new proof rule or new live cohort. The commit also registers fresh bug reviews of the preceding work.
