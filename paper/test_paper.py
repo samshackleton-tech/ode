@@ -277,11 +277,12 @@ class PaperTests(unittest.TestCase):
             for target in ("x86_64", "arm64"):
                 obj, proof = os.path.join(d, target + ".o"), os.path.join(d, target + ".proof")
                 r = subprocess.run([sys.executable, tool, "pack", src, "--fn", "all_zero", "--target", target,
-                                    "--out", obj, "--proof", proof], capture_output=True, text=True)
+                                    "--out", obj, "--proof", proof, "--verifier", "both"], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                r = subprocess.run([sys.executable, tool, "audit", obj, "--proof", proof,
+                r = subprocess.run([sys.executable, tool, "audit", obj, "--proof", proof, "--verifier", "both",
                                     "--expect-contract", facts["id"]], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertRegex(r.stdout, r"VERIFIERS:\s+odeverify \(shown\), verify2 \(shown\)")
                 self.assertRegex(r.stdout, r"VERDICT:\s+shown")
                 self.assertIn("ode_" + facts["id"], r.stdout)
                 m = re.search(
@@ -326,6 +327,24 @@ class PaperTests(unittest.TestCase):
                     for line in example.group(1).split(r'\n'):
                         self.assertIn(' '.join(line.split()), actual, view.stdout)
                     self.assertIn('proof lines 12..17', view.stdout)
+
+    def test_advice_guide_examples(self):
+        guide = read('advice', 'README.md')
+        src = 'paper/examples/all_zero_hl.ode'
+        self.assertIn('src=' + src, guide)
+        traces = guide.split('```text\n', 1)[1].split('```', 1)[0].splitlines()
+        self.assertEqual(len(traces), 2)
+        for length, line in zip((0, 64), traces):
+            flags = f'--target arm64 --arch ampere1 --trace --arg x1={length}'
+            self.assertIn(f'python3 lang/ode_tool.py advise "$src" {flags}\n', guide)
+            cmd = [sys.executable, 'lang/ode_tool.py', 'advise', src, *flags.split()]
+            for extra, status in (([], 0), (['--max-bytes', '51'], 2)):
+                r = subprocess.run(cmd + extra, cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                self.assertIn('13 instructions, 52 bytes', r.stdout)
+                self.assertIn(line, [s.strip() for s in r.stdout.splitlines()])
+                if extra:
+                    self.assertIn('budget exceeded', r.stdout + r.stderr)
 
     def test_quickstart_std_modules_exist(self):
         self.assertIn("calling { preserves_all }", read("std", "xxh64.ode"))

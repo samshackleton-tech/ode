@@ -1,55 +1,43 @@
-# Performance and Memory Advice (`advice/`)
+# Performance and memory advice
 
-This folder holds Ode's advisory performance and memory-access estimator. It helps a coder compare instruction schedules, register layouts, loop alignment, and stack or buffer layouts before benchmarking on hardware.
+Does a loop read the whole buffer? Which loads cross a cache line? Use `ode advise` to examine one input. The adviser reports what the interpreter did and estimates what the instructions might cost. A hardware measurement answers a different question.
 
-Nothing in this folder is part of Bob's reliance set. The verifier (`proof-core/odeverify`) never imports or reads anything here, and the compiler (`lang/odec.py`) never changes the machine code based on these numbers. Every number printed here is advice for the coder, not a guarantee of hardware timing.
+## One loop, two inputs
 
-## Example
-
-Run `lang/ode_tool.py advise` or `check --trace` on any x86-64 or AArch64 Ode file:
+Run [all_zero](../paper/examples/all_zero_hl.ode) on the AmpereOne model (`--arch ampere1`). In this AArch64 example, `--arg x1=N` sets the input length. From the repository root:
 
 ```sh
-python3 lang/ode_tool.py check proof-core/examples/arm64/mix.ode proof-core/examples/arm64/mix.spec --trace --arch ampere1
-python3 lang/ode_tool.py check proof-core/examples/arm64/mix.ode proof-core/examples/arm64/mix.spec --trace --arch ampere1 --align 7
+src=paper/examples/all_zero_hl.ode
+python3 lang/ode_tool.py advise "$src" --target arm64 --arch ampere1 --trace --arg x1=0
+python3 lang/ode_tool.py advise "$src" --target arm64 --arch ampere1 --trace --arg x1=64
 ```
 
-With 64-byte-aligned buffers on AmpereOne, `arm_mix16_6` touches 5 cache lines with 0 cache-line splits. Shifting the buffers by 7 bytes (`--align 7`) shows 8 cache lines touched and 4 cache-line splits, naming the exact source lines (`mix.ode` lines 13, 14, and 18) where the vector loads and stores cross a 64-byte boundary.
+Both commands report 13 instructions in 52 bytes. Look for these two memory lines, first for length zero, then for length 64:
 
-## Two layers of output
+```text
+memory (5 dynamic steps, returned=True): 0 loads (0 B), 0 stores (0 B)
+memory (9 dynamic steps, returned=True): 1 loads (1 B), 0 stores (0 B)
+```
 
-Every report splits what is exact about the bytes and addresses from what is a rough cycle estimate.
+The empty slice needs no load. The 64-byte slice needs **one**: the first sample byte is 1, so `all_zero` returns false immediately. A trace of one run is different from the verifier’s claim about all admissible inputs.
 
-### Layer 1: exact facts about code and memory addresses
+## Reading the report
 
-1. **Code layout and loop alignment.** Decodes the object file through the same table (`core/x86.tab` or `arm64/arm64.tab`) that the verifier reads. Reports instruction count, byte length, instruction-cache lines touched, and each backward-edge loop's footprint. If aligning a loop top would save an instruction-cache line, it says so.
-2. **Concrete memory-access trace.** Runs the compiled object file through the concrete machine interpreter (`core/conc.py`), following calls across functions, and records every byte read or written with its exact address, width, and Ode source line.
-3. **Five exact memory hazards**, each pinned to the source line and frame field:
-   - **Cache-line splits:** a load or store whose bytes cross a cache-line boundary (64 bytes on x86-64 and AmpereOne; 128 bytes on Apple M-series).
-   - **Page crossings:** a load or store whose bytes cross a virtual memory page boundary (4 KiB on x86-64 and AmpereOne; 16 KiB on Apple M-series).
-   - **Store-to-load forwarding (STLF) stalls:** a load that overlaps a recent store without matching its start and staying within its width (for example, two 8-byte stores followed by a 16-byte vector load). Clean exact-match forwards are counted separately.
-   - **4K aliasing:** a load whose low 12 address bits overlap a recent store to a different 4 KiB page.
-   - **L1D set-associativity conflicts:** counts how many distinct cache lines map to the same L1 data-cache set and flags when the depth exceeds the cache's way count.
+* **Code.** [estimate.py](estimate.py) counts bytes and instructions and locates loops in the decoded function. Add `--asm` to inspect the instructions.
+* **Memory.** With `--trace` the [interpreter](../core/conc.py) records addresses and widths. Look for `returned=True` to confirm that execution reached a return. Try `--align 7` to offset the sample buffers by seven bytes. Line and page crossings depend on the profile. Overlapping accesses, address aliases and cache-set pressure can indicate possible stalls.
+* **Estimates.** The model considers dependencies and execution resources. [uica_sim.py](uica_sim.py) simulates instruction scheduling. The memory model estimates cache misses. Use the estimates to select variants to measure on hardware.
 
-### Layer 2: uiCA-style pipeline simulation, rough cycle bounds, and cache simulation
+Choose the instruction set with `--target` and the processor profile with `--arch`. [arch.json](arch.json) lists `zen3`, `zen4`, `zen5` and `icelake` for `x86_64`, and `apple_m` and `ampere1` for `arm64`. Use `--all-archs` to compare the profiles for one target.
 
-- **uiCA-style cycle-accurate loop simulator (`uica_sim.py`, `uops_ports.json`):** models front-end dispatch width, macro-op fusion (`cmp`/`test`/`add`/`sub`/`dec` + conditional branch), micro-fusion in the fused domain, rename-stage move and zero-idiom elimination, finite ROB and split vs. unified scheduler queues, and true out-of-order per-port reservation stations driven by `uops.info` port bitmasks (`ZEN5`, `ZEN4`, `ZEN3`, `ICL`, `EMR`, `ADL-P`).
-- **Compute lower bound:** builds the register and static frame-slot dependency graph from each table row's reads and writes and takes the largest of critical-path latency, front-end issue width, and execution-unit throughput.
-- **L1D cache simulation:** runs an exact LRU set-associative model over the concrete access trace under both warm-start (working set resident up to cache associativity) and cold-start assumptions.
-- **Warm and cold totals:** adds dynamic compute lower bound, hazard penalties, and simulated L1 miss penalties. These totals are intended for comparing two variants of the same function (`ode_tool.py compare`), not for predicting exact wall-clock cycles.
+## Limits and tests
 
-## Target profiles in `arch.json`
+For example, adding `--max-bytes 51` to either command above makes the 52-byte routine exceed its budget. The command exits with status 2. Other limits cover instruction-cache lines, frame size and loop cycles. With a memory trace you can also limit line splits, page crossings, partial store-to-load forwards and 4 KiB aliasing. See `python3 lang/ode_tool.py advise --help` for the flags and `python3 advice/test_estimate.py` for tests.
 
-The table below lists the five processor profiles in `advice/arch.json`. Each row gives the profile name, target architecture, cache-line size, page size, L1 data-cache geometry, and source of the instruction timings.
+## Recorded measurements
 
-| Profile | Target | Cache line | Page | L1D cache | Instruction timings |
-| --- | --- | --- | --- | --- | --- |
-| `zen5` | `x86_64` | 64 B | 4 KiB | 48 KiB, 12-way | `uops.info` + hardware calibration |
-| `zen4` | `x86_64` | 64 B | 4 KiB | 32 KiB, 8-way | `uops.info` (double-pumped 512-bit) |
-| `icelake` | `x86_64` | 64 B | 4 KiB | 48 KiB, 12-way | `uops.info` + hardware calibration |
-| `apple_m` | `arm64` | 128 B | 16 KiB | 128 KiB, 8-way | Architecture docs (calibration pending) |
-| `ampere1` | `arm64` | 64 B | 4 KiB | 64 KiB, 4-way | Architecture docs + hardware calibration |
+The [data](results/) describe the programs and processor models at the time of each study.
 
-## Hardware calibration (`calibrate.py`, `results/`)
+### Hardware calibration (`calibrate.py`, `results/`)
 
 On 23 November 2026 we ran `advice/calibrate.py --run --rounds 11` (interleaved A/B rounds using Linux `perf_event_open` hardware CPU cycle counters on pinned cores) across four processors: an AMD Ryzen 7 9700X (Zen 5), an AMD Zen 5 24-core server processor, an Intel Xeon Gold 6330 (Ice Lake), and an Ampere-1a (AArch64). Full JSON logs live in `advice/results/`.
 
@@ -83,7 +71,7 @@ Summary of what calibration showed:
   1. The first version of `estimate.py` only tracked register dependencies and static `[sp + offset]` frame slots in its critical path, missing store-to-load chains through non-`sp` pointers (such as `add x2, sp, 0; st1 [x2]; ld1 [x2]` in `arm_stlf_width`). `analyze_memory` now tracks store-to-load dependency edges on exact concrete byte addresses from the trace.
   2. Summing raw L2 miss latency (10 cycles) or raw 4K-alias replay latency (10–12 cycles) per event overstated slowdowns because out-of-order memory-level parallelism and disambiguation predictors hide most of that latency. `arch.json` now uses amortized effective hazard penalties while Layer-1 hazard counts remain exact.
 
-## Bare-metal PMU pipeline validation (`pmu_validate.py`, `pmu_validate_arm64.py`, `uica_sim.py`)
+### Bare-metal PMU pipeline validation (`pmu_validate.py`, `pmu_validate_arm64.py`, `uica_sim.py`)
 
 On 26 November 2026 we ran our x86-64 (`advice/pmu_validate.py`, 25 kernels with AVX-512 / 21 without) and AArch64 (`advice/pmu_validate_arm64.py`, 7 latency probes + 24 evaluation kernels) validation suites across seven real processors (six microarchitectures across both x86-64 and AArch64, 169 kernel-runs total), using Linux `perf_event_open` hardware cycle counters everywhere supported and an interleaved `cal_add64` reference clock (verified against an independent `cal_orr64` chain) on macOS Apple Silicon. Full sanitized JSON datasets live in `advice/results/pmu-*.json`.
 
@@ -120,20 +108,5 @@ Six concrete hardware findings from these runs directly improved `uica_sim.py`:
 4. **True out-of-order per-port cycle sets and self-move rules:** Switching from scalar port timestamps to per-port occupied cycle sets jumped Ice Lake from 56% to 76% within 10%. Hardware also showed `mov rdx, rdx` is rename-eliminated on Zen 5 (`3.02` cyc) but costs 1 ALU cycle on Zen 4 (`4.00` cyc), Zen 3 (`4.01` cyc), and Ice Lake (`4.35` cyc).
 5. **Apple M6 NEON independent-chain saturation threshold and load routing:** All five NEON operations (`add.4s`, `eor`, `ushr`, `rev32`, `ext`) measured `2.000` cycles latency and `4.00` ops/cycle across 4 symmetric NEON pipes when given 16 independent chains (`3.99` cyc for 16 ops, `7.98` cyc for 32 ops), dropping to `3.00` ops/cycle when only 8 chains are active (`5.33` cyc for 16 ops, `10.58` cyc for 32 ops). Vector loads (`ldr qN`) share the 3-wide load queue (`ld_q_12 = 3.99` cyc) rather than NEON ALU dispatch, and canonical `orr vD, vS, vS` moves eliminate cleanly.
 6. **AmpereOne macro-op fusion:** Hardware `perf_event_open` counters confirmed AmpereOne macro-op fuses `cmp + b.lo` (`3.52`, `4.54`, `5.03`, `6.52` cyc on 15/19/21/27-instruction loops), bringing `uica_sim.py` to 0.7% median and 3.5% mean absolute error (ahead of `llvm-mca -mcpu=ampere1` at 2.9% median / 4.4% mean).
-
-## Explicit budgets
-
-The coder can pass explicit upper bounds to `lang/ode_tool.py check` or `advise`: `--max-bytes`, `--max-icache-lines`, `--max-frame-bytes`, `--max-line-splits`, `--max-page-crossings`, `--max-stlf-partial`, and `--max-alias-4k`. Any exceeded budget causes exit code 2 after printing the full report.
-
-## Tests
-
-```sh
-python3 advice/test_estimate.py
-pypy3 advice/test_estimate.py
-```
-
-## Earlier study
-
-- `uops-test/` (November 20, 2026): a first test of whether `uops.info`'s per-processor table predicts the cycles the 16-way BLAKE3 kernel takes per block. It ranks three processors correctly and is low by 17% to 35%. See also `DESIGN.md`, section 5.
 
 *Ode stands for Ordered Data & Execution.*

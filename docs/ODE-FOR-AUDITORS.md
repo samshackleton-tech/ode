@@ -228,9 +228,10 @@ cd proof-core && lake build odeverify && cd ..
 python3 -m unittest proof-core/test_sound.py
 ```
 
-The test asks Lean to check the eleven top-level theorems and their axioms
-(`propext`, `Classical.choice` and `Quot.sound`). Those theorems concern the decoded program;
-they do not cover the input readers, the Python front end or the Rust verifier.
+The test checks the statements of the main results and asks Lean for their axiom dependencies
+(`propext`, `Classical.choice` and `Quot.sound`). The [soundness argument](../proof-core/README.md)
+concerns the decoded program. It does not cover the input readers, the Python front end or the
+Rust verifier.
 
 ### What you rely on
 

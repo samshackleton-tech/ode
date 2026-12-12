@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""The arithmetic rule in Lean (Arithmetic.lean, with the theorem that its yes is right) against the
-verifier's own (../kcheck/varith.py): of every proof of arithmetic the shipped files carry both say that it
-adds up, and of some thousands of proofs changed in one place the two say the same, proof by proof.
+"""Compare the Lean arithmetic rule (Arithmetic.lean) with ../kcheck/varith.py
+on generated proofs and variants. Also replay the guide's worked example.
 
     python3 test_arith.py        (skipped where Lean's `lake` is not installed)
 
@@ -104,6 +103,15 @@ class Lean(unittest.TestCase):
             if pf is not None:
                 out.append(pf)
         return out
+
+    def test_readme_refutation(self):
+        with open(os.path.join(HERE, 'README.md'), encoding='utf-8') as f:
+            example = f.read().split('```text\n', 1)[1].split('```', 1)[0]
+        self.assertEqual(example.splitlines()[:3], ['r 0 1', 'r 0 0 1', 'r -1 -1 -1'])
+        # With the strict inequality gone, x = y = 0 meets every premise.
+        possible = example.replace('r -1 -1 -1', 'r 0 -1 -1')
+        r = subprocess.run([self.exe], input=example + possible, capture_output=True, text=True, check=True)
+        self.assertEqual(r.stdout.split(), ['y', 'n'])
 
     def test_generated_linear_proofs(self):
         proofs = self.proofs()
