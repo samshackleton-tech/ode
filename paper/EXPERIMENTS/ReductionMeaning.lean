@@ -1,5 +1,5 @@
 import Reader
-import SoundSpec
+import SoundTop
 
 /-!
 The four words of the reduction component. First do the arithmetic on natural
@@ -272,8 +272,230 @@ theorem wider (hc : applies ds = true) :
   exact hn
 
 end
+
+/-! Derive the values of the three remaining definitions that occur in
+the export, including the two changes of representation. -/
+
+def readDef : Def := ⟨"f6", ["a0", "a1"], leReadExpr "a0" "a1" 7⟩
+
+def readAt (off : Nat) : SExpr := .call "f6" (.cons (.name "a0") (.cons (lit off) .nil))
+
+def selectDef : Def := ⟨"f1", ["a0", "a1"],
+  .call "f2" (six (readAt 0) (readAt 8) (readAt 16) (readAt 24) (readAt 32) (.name "a1"))⟩
+
+def element : SExpr := .call "f1" (.cons (.name "a0") (.cons (.name "v0") .nil))
+
+def bytesDef : Def := ⟨"f0", ["a0"],
+  .call "le_bytes" (.cons (lit 8) (.cons (.each element "v0" (lit 0) (lit 4)) .nil))⟩
+
+abbrev Wrappers (ds : List Def) : Prop :=
+  Matches ds ∧ findDef ds "f6" = some readDef ∧ findDef ds "f1" = some selectDef ∧
+  findDef ds "f0" = some bytesDef
+
+def buffer (m : Nat → Byte) (a n : Nat) := (List.range n).map fun k => (m (a+k)).val
+
+def input (m : Nat → Byte) (a : Nat) : Limbs :=
+  ⟨load m (a+0) 8, load m (a+8) 8, load m (a+16) 8, load m (a+24) 8, load m (a+32) 8⟩
+
+section
+variable {ds : List Def} {m : Nat → Byte} {a : Nat}
+
+theorem read_value (h : Wrappers ds) {env : List (String × Val)}
+    (buf : Value ds env (.name "a0") (.bytes (buffer m a 48))) (off : Nat) (fits : off + 8 ≤ 48) :
+    Gives ds env (readAt off) (load m (a+off) 8) := by
+  have argsOk := Values.cons buf (Values.cons (literal off) Values.nil)
+  apply (Value.call (by decide) (by decide) h.2.1 (by rfl) argsOk _).mpr
+  let n := load m (a+off) 8
+  have bits (j : Nat) (hj : j ≤ 7) : (buffer m a 48)[off+j]? = some (n / 256^j % 256) := by
+    rw [show n / 256^j % 256 = _ from load_byteAt_gen 8 (a+off) j m (by omega)]
+    simp [buffer, show off+j < 48 by omega, Nat.add_assoc]
+  have read := leReadExpr_sound (defs := ds) (b := "a0") (o := "a1") (by decide) 7 bits
+  rw [Nat.mod_eq_of_lt (load_lt_pow256 m 8 (a+off))] at read
+  exact read
+
+theorem select_value (h : Wrappers ds) (i : Nat) :
+    Gives ds [("v0", .int i), ("a0", .bytes (buffer m a 48))] element ((pack (reduce (input m a))).get i) := by
+  let env := [("v0", Val.int i), ("a0", Val.bytes (buffer m a 48))]
+  have bs : Value ds env (.name "a0") (.bytes (buffer m a 48)) := Value.name (by rfl)
+  have v : Gives ds env (.name "v0") i := Value.name (by rfl)
+  have vs := Values.cons bs (Values.cons v Values.nil)
+  apply (Value.call (by decide) (by decide) h.2.2.1 (by rfl) vs _).mpr
+  let ctx := [("a0", Val.bytes (buffer m a 48)), ("a1", Val.int i)]
+  have b : Value ds ctx (.name "a0") (.bytes (buffer m a 48)) := Value.name (by rfl)
+  apply red_value h.1 (input m a) i
+  exact six_values _ _ (read_value h b 0 (by decide)) (read_value h b 8 (by decide))
+    (read_value h b 16 (by decide)) (read_value h b 24 (by decide))
+    (read_value h b 32 (by decide)) (Value.name (by rfl))
+
+/-- The byte at offset k of the four words in little-endian order. -/
+def image (w : Words) (k : Nat) : Byte :=
+  ⟨w.get (k/8) / 256^(k%8) % 256, Nat.mod_lt _ (by decide)⟩
+
+theorem word_read {w : Words} (hw : w.tight) (i : Nat)
+    (hb : ∀ j < 8, (m (a+j)).val = (image w (i*8+j)).val) : load m a 8 = w.get i := by
+  apply load_of_bytesLE
+  · change w.get i < W
+    unfold Words.get
+    split
+    · exact hw.1
+    split
+    · exact hw.2.1
+    split
+    · exact hw.2.2.1
+    · exact hw.2.2.2
+  · intro j hj
+    rw [hb j hj]
+    simp only [image, show (i*8+j) / 8 = i by omega, show (i*8+j) % 8 = j by omega]
+
+theorem serialized (h : Wrappers ds) (hx : (input m a).tight) :
+    Value ds [("a1", .bytes (buffer m a 48))] (.call "f0" (.cons (.name "a1") .nil))
+      (.bytes (buffer (image (pack (reduce (input m a)))) 0 32)) := by
+  have hw := pack_tight _ (reduce_tight (input m a) hx)
+  have arg : Value ds [("a1", .bytes (buffer m a 48))] (.name "a1") (.bytes (buffer m a 48)) :=
+    Value.name (by rfl)
+  apply (Value.call (by decide) (by decide) h.2.2.2 (by rfl) (Values.cons arg Values.nil) _).mpr
+  let w := pack (reduce (input m a))
+  refine eachOfStrided_body_value (d := bytesDef) (b := element) (x := "v0") (hi := 4) (eb := 8)
+    (image w) 0 (by decide) (Or.inr rfl) ?_
+  intro j _
+  rw [word_read hw j (by intros; simp [w])]
+  exact select_value h j
+
+/-- Two adjoining little-endian loads form one number. -/
+theorem load_parts (m : Nat → Byte) (a i j : Nat) :
+    load m a (i+j) = load m a i + 256^i * load m (a+i) j := by
+  induction i generalizing a with
+  | zero => simp [load]
+  | succ i ih =>
+    rw [Nat.succ_add, load, ih, load, Nat.pow_succ', show a+i.succ = a+1+i by omega]
+    simp only [Nat.mul_add, Nat.mul_assoc, Nat.add_assoc]
+
+theorem joined {w : Words} (hw : w.tight) (hb : ∀ k < 32, (m (a+k)).val = (image w k).val) :
+    load m a 32 = w.number := by
+  have word (i : Nat) (hi : i < 4) : load m (a+i*8) 8 = w.get i := by
+    apply word_read hw i
+    intro j hj
+    rw [Nat.add_assoc]
+    exact hb _ (by omega)
+  rw [load_parts m a 8 24, load_parts m (a+8) 8 16, load_parts m (a+8+8) 8 8]
+  change load m (a+0*8) 8 + W * (load m (a+1*8) 8 + W *
+    (load m (a+2*8) 8 + W * load m (a+3*8) 8)) = w.number
+  rw [word 0 (by decide), word 1 (by decide), word 2 (by decide), word 3 (by decide)]
+  rfl
+
+end
+
+/-! Read just the premises needed for the numerical conclusion. The
+machine verdict still requires the whole contract. -/
+
+deriving instance DecidableEq for Ode.Kind
+deriving instance DecidableEq for Ode.Ensure
+
+def promise : Ensure :=
+  ⟨"a0", lit 0, lit 32, .call "f0" (.cons (.name "a1") .nil)⟩
+
+def offsets : List Nat := [0, 8, 16, 24, 32]
+
+abbrev Layout (c : Contract) : Prop :=
+  c.args = [("a0", .out 32), ("a1", .bytesConst 48)] ∧ c.customArgs = none ∧
+  c.result = none ∧ promise ∈ c.ensures ∧
+  offsets.all (fun i => decide (("a1", i, 8, B) ∈ c.regBounds)) = true
+
+def dst (c : Contract) : Nat := if c.arm64 then 0 else 7
+def src (c : Contract) : Nat := if c.arm64 then 1 else 6
+
+section
+variable {c : Contract} {program : Program} {s t : State} {ds : List Def}
+
+theorem regions (h : Layout c) (s : State) :
+    c.outs = [("a0", dst c, 32)] ∧ c.bytesConsts = [("a1", src c, 48)] ∧
+    c.valArrays = [] ∧ c.env s = [("a1", .bytes (buffer s.mem (s.reg (src c)) 48))] := by
+  simp only [Contract.outs, Contract.bytesConsts, Contract.valArrays, Contract.env,
+    h.1, Contract.argRegs, h.2.1, src, dst]
+  cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem entry (h : Layout c) (hp : c.pre program s) : (input s.mem (s.reg (src c))).tight := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bounds⟩ := hp
+  have atOff (i : Nat) (hi : i ∈ offsets) (fits : i+8 ≤ 48) : load s.mem (s.reg (src c)+i) 8 < B := by
+    have inContract := of_decide_eq_true (List.all_eq_true.mp h.2.2.2.2 i hi)
+    exact bounds _ _ _ _ inContract _ _ (by rw [(regions h s).2.1]; exact .head _) fits
+  exact ⟨atOff 0 (by decide) (by decide), atOff 8 (by decide) (by decide),
+    atOff 16 (by decide) (by decide), atOff 24 (by decide) (by decide), atOff 32 (by decide) (by decide)⟩
+
+theorem same_bytes {l r : List Nat} (h : Val.bytes l = Val.bytes r) : l = r := by
+  let nat : Val → Nat := fun v => match v with | .int n => n.toNat | _ => 0
+  have eq := congrArg (List.map nat) (Val.list.inj h)
+  simpa [List.map_map, Function.comp_def, nat] using eq
+
+/-- Both addresses are the ones the caller supplied, even if the function
+has used the argument registers for something else before returning. -/
+def remainder (c : Contract) (s t : State) : Prop :=
+  load t.mem (s.reg (dst c)) 32 = (input s.mem (s.reg (src c))).number % p
+
+theorem stored (hw : Wrappers ds) (h : Layout c) (hp : c.pre program s) (post : c.post ds s t) :
+    remainder c s t := by
+  obtain ⟨outputs, _, noArrays, env⟩ := regions h s
+  have preVals : c.preVals ds s := by
+    intro x r l ch el member
+    rw [noArrays] at member
+    cases member
+  obtain ⟨_, _, _, _, _, _, promises, _⟩ := post
+  obtain ⟨r, n, lo, hi, data, mem, first, _, value, _, _, _, written⟩ :=
+    (promises preVals).1 promise h.2.2.2.1
+  rw [outputs, List.mem_singleton] at mem
+  cases mem
+  have start : lo = 0 := Val.int.inj (Value.unique first (Value.num (by decide)))
+  subst lo
+  rw [Contract.envAfter, h.2.2.1] at value
+  simp only [env] at value
+  have tight := entry h hp
+  have eq := same_bytes (Value.unique value (serialized hw tight))
+  subst data
+  unfold remainder
+  rw [← reduce_number _ tight, ← pack_number]
+  apply joined (pack_tight _ (reduce_tight _ tight))
+  intro k hk
+  have got := written k (by simpa [buffer] using hk)
+  simpa [buffer] using got
+
+end
+
+/-- Test the contract of this entry in this job, not merely the presence
+of the seven definitions. This condition is separate from acceptance. -/
+def covers (job : Job) (name : String) : Bool :=
+  match job.fns.find? (fun f => f.name == name) with
+  | none => false
+  | some f => decide (Wrappers job.defs ∧ Layout f.contract)
+
+/-- A direct corollary of the existing verifier theorem. Keep all machine
+obligations, permissions and postconditions. Add the number in memory. -/
+theorem from_verdict (job : Job) (name : String) (world : List Program)
+    (linked : Linked world job.fns) (ok : verdictAll job.pieces job.defs job.fns = none)
+    (here : covers job name = true) :
+    ∃ f ∈ job.fns, f.name = name ∧ ∃ program, findProgram world name = some program ∧
+      ∀ s, Loaded job.pieces s → f.contract.clear world job.pieces s → f.contract.pre program s →
+        RunsPlain world (f.contract.perm job.pieces s) program
+          (fun t => f.contract.post job.defs s t ∧ remainder f.contract s t) s := by
+  cases found : job.fns.find? (fun f => f.name == name) with
+  | none => simp [covers, found] at here
+  | some f =>
+    have member := List.mem_of_find?_eq_some found
+    have matched := List.find?_some found
+    have same : f.name = name := beq_iff_eq.mp matched
+    have useAt : Wrappers job.defs ∧ Layout f.contract := by
+      simpa only [covers, found, decide_eq_true_eq] using here
+    obtain ⟨program, bound, meets⟩ := verify_all_sound world _ _ _ linked ok f member
+    rw [same] at bound
+    refine ⟨f, member, same, program, bound, ?_⟩
+    intro s loaded clear pre
+    exact runsPlain_mono (fun _ post => ⟨post, stored useAt.1 useAt.2 pre post⟩)
+      (meets s loaded clear pre)
+
 end Reduction
 
+#print axioms Reduction.serialized
+#print axioms Reduction.stored
+#print axioms Reduction.from_verdict
 #print axioms Reduction.red_value
 #print axioms Reduction.meaning
 #print axioms Reduction.domain_matters
@@ -294,13 +516,14 @@ private def probe (ds : List Def) (x : Limbs) : String :=
   | some (.int n) => toString n
   | _ => "none"
 
-private def report (ds : List Def) : IO Unit := do
+private def report (job : Job) (name : String) : IO Unit := do
+  let ds := job.defs
   let atB : Limbs := ⟨0, 1, 0, 0, 0⟩
-  IO.println s!"scalar {applies ds} low(p) {probe ds atModulus} low(B) {probe ds atB}"
+  IO.println s!"scalar {applies ds} bytes {covers job name} low(p) {probe ds atModulus} low(B) {probe ds atB}"
 
 def main (argv : List String) : IO UInt32 := do
-  let table :: statement :: proof :: controls := argv
-    | throw (IO.userError "expected TABLE STATEMENT PROOF [CONTROL_STATEMENT ...]")
+  let table :: statement :: proof :: name :: controls := argv
+    | throw (IO.userError "expected TABLE STATEMENT PROOF SYMBOL [CONTROL_STATEMENT ...]")
   let tab ← IO.ofExcept (readTable (← IO.FS.readFile table))
   let decls ← readLines tab false {} statement
   let whole ← readLines tab true decls proof
@@ -308,10 +531,10 @@ def main (argv : List String) : IO UInt32 := do
   if job.fns.isEmpty then throw (IO.userError "empty job")
   if let some why := verdictAll job.pieces job.defs job.fns then
     throw (IO.userError why)
-  report job.defs
-  if !applies job.defs then return 1
+  report job name
+  if !covers job name then return 1
   for path in controls do
     -- Only test applicability here. No machine claim about a changed statement.
     let changed ← readLines tab false {} path
-    report changed.defs
+    report changed name
   return 0
