@@ -43,11 +43,12 @@ def replay(source, folder, arch, objects):
     return st, pf, records
 
 
-def decode(obj, proof, report):
+def decode(obj, proof, report, *, local=('h0', 'h1')):
     """Reconstruct the two verifier inputs for these private files."""
+    require_assertions()
     symbol = report['symbol']
     order, helpers, raw = audit.split_proof_bundle(read(proof).decode())
-    assert order == ['h0', 'h1', symbol]
+    assert order == [*local, symbol]
     combined = ode_canon.bind_symbol(report['canonical_ocl'], symbol) + '\n' + helpers
     records = statement.statement(combined, [(str(obj), name) for name in order])
     st, pf = proof.with_suffix('.statement'), proof.with_suffix('.raw')

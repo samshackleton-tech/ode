@@ -26,6 +26,7 @@ WIDE = 'rogqtvyq6l7gzx343hk7orhwixz2tg63dfbhchejwasn6anjnujq'
 SIXTH = (0, 7, 8, 9, 255, 2**51-1, 2**63, 2**64-1)
 
 # The two call orders differ in code but need the same proof on each target.
+BOUNDED_SOURCES = {'original': SOURCE, 'swapped': 'jvr332cuxd372mswayfghz5gbzud6uhxym6w2yrxavlkbuo622oq'}
 WIDE_OBJECTS = {
     'original': {'x86_64': 'ta7il2rxxzay4hntzenohvi4rl43r6qzzsjf5plqbx4i2ttaboiq',
                  'arm64': 'wg6pkl3cf3gwkvcocibhy7rp2d5ilmm2ivx245qnbf7abvlc4hwq'},
@@ -38,11 +39,9 @@ WIDE_PROOFS = {'x86_64': '7366d37fbe018003fda9fcc627192324f209a298769269c2766a4b
 
 def prepare(component, trials, out):
     expected = {}
-    for mode, folder, module_id in [
-            ('original', component, SOURCE),
-            ('swapped', trials/'swapped', 'jvr332cuxd372mswayfghz5gbzud6uhxym6w2yrxavlkbuo622oq')]:
+    for mode, folder in [('original', component), ('swapped', trials/'swapped')]:
         program, math = read(folder/'red.ode'), read(folder/'math.ode')
-        assert ode_canon.blake3_b32(program) == module_id and ode_canon.blake3_b32(math) == MATH
+        assert ode_canon.blake3_b32(program) == BOUNDED_SOURCES[mode] and ode_canon.blake3_b32(math) == MATH
         field = 'c: u64<0..8>,'
         narrow = program.decode()
         assert narrow.count(field) == 1
