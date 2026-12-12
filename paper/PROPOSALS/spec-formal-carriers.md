@@ -1,6 +1,6 @@
 # Check the mathematical interface before erasing its types
 
-Status: draft for adversarial review, not an implementation decision. The [reproduction](../EXPERIMENTS/results-swap-carrier.md) is at `189f6c5`.
+Status: reviewed proposal. No change to acceptance or to a task identity has been adopted. The [reproduction](../EXPERIMENTS/results-swap-carrier.md) is at `189f6c5`.
 
 ## Problem
 
@@ -43,3 +43,22 @@ There is no in-place reinterpretation of an ID. In the experiment the specificat
 ## Questions for review
 
 What is the smallest principled solution that catches both errors without importing a second language into the kernel? Try to defeat B with aliases, an unused wrong formal, unreachable branches, an imported definition, a helper header, a generated sequence and a direct `.ocl` input. Identify any accepted idiom whose semantics the draft accidentally changes. Where should the relation live, what should it reject, and exactly which claims should wait for C? Which other checks or mechanisms would it let us delete?
+
+## Dual-Wirth Review
+
+At `4d13a09`, GPT-6.2 Sol and Claude Sonnet 5.5 each reviewed the draft in two separate contexts. The delta reviews included the recent experiment diff. The fresh reviews used the proposal, code excerpts and manuals without that diff. All four rejected A as a solution, recommended a narrower B and deferred C.
+
+**One rule, not two opinions.** The mathematical definition must return the kind of value it declares. Its callers must supply the kinds it asks for. Check that rule while translating the resolved declarations, before losing their types. Use the same rule for early diagnostics, but never let a successful source build authorize a contract supplied to Bob. An independent parser for checking, a second table of operator meanings, a claim of successful typing in the proof and a special case for this task would all add work without solving the problem.
+
+**Where the reviewers differed.** Sonnet proposed a small scalar versus sequence distinction, following record fields where needed. One review suggested trying a separate Boolean category across the corpus. Sol stressed that a runtime encoding is not a rule for source conversions: `true` becoming `1` does not authorize every number as a predicate. Nor does a successful corpus sweep decide that question. Start with the narrower distinction. Track element and field kinds, so that reading an element is distinct from passing the container. Keep the existing rules for `old`, fixed arrays passed as slices, Boolean results, word operations, and wide arrays translated to bytes. Do not infer new conversions, change the word-mode heuristic or claim to establish widths, lengths, refinements, definedness or termination. Stop on a form the relation cannot account for. Investigate each conflict separately before proposing a language rule.
+
+**Check the actual path.** Reading the code settled two questions the excerpts left open:
+
+- `ode_canon._parse_ocl_ast` uses `parse_ode2` directly. It does not go through `ode2_ocl.parse_ocl_file`. Canonicalization decides identity and can drop definitions. It is not the place to establish this property. Check linked source before merging definitions; check the actual bound export again, as a closed unit, before checking helpers.
+- `statement.statement` reads `ode.Spec`, but `statement.definitions` parses the text again with `ode.Parser.file`. `ode.with_proof` also uses `Parser.file` on the helper fragment alone to collect names. A fragment can legitimately refer to an export definition. Collect names without requiring a closed fragment, preserve separation, and check the extension with the export definitions available for reading. Emit the statement from the same resolved declarations, including constants, helper contracts and generated definitions. Eliminate the second parse for definitions rather than adding an option to turn validation off.
+
+**Tests that distinguish the claims.** Give `pick` correct callers and one bad result arm. Separately, have it ignore a formal and pass a wrong argument. Test both directions, a constant guard, wrong arity, imported aliases, lexical scope, a helper using an export, a helper attempting to complete one, and a deliberate mistake in a generated sequence. Check the specific diagnostic and that no proof search or machine verification supplied the rejection. Exercise embedded and external contracts, supplied and cached proofs, both targets and each verifier selection. Direct replay of the original erased statement and proof should still succeed in both standalone tools. They cannot check a declaration they never received.
+
+Require byte comparisons on the positive controls, including `all_zero`, element reads versus slices, records, `old`, rotations, byte packing and comprehensions. Compare canonical text, IDs, statements and machine code; replay the same proofs. Keep the migration tests above separate from the experiment about sharing the swap definition. Reject crossed IDs at the identity comparison, not merely because one version has a type error.
+
+**Cost and decision.** The recommendation adds no grammar production, statement field, certificate item or verifier rule. Count the extra code Bob relies on in the shared reader, including any compiler routines that enter that path, and measure reader cost separately. Neither the size nor that cost has been measured yet. The requested decisions are whether to implement this limited check and whether to replace the active X25519 reference and pins together. Until then the corrected copies remain experiments.
