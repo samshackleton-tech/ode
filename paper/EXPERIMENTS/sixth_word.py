@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from contract_evidence import audit, check, ode_canon, read, require_assertions, save
 from reduction_component import CID, MATH, OBJECTS, SOURCE, SYMBOL, native
-from reduction_meaning import apply_theorem, check_call, decode, replay
+from reduction_meaning import check_call, check_entry, decode, replay
 from reuse_arithmetic import ORDER, SWAPPED, no_search
 from swap_carrier import crossed
 import prove
@@ -147,9 +147,11 @@ def matrix(base, arch, mode, domain, root, pins, expected):
                 print('  fifth: both rejected at shift +' + str(pc))
         else:
             crossed(obj, pf, CID if wide else WIDE)
-            apply_theorem(st, raw, symbol)
-            if wide:
-                assert sha256(read(pf)).hexdigest() == WIDE_PROOFS[arch]
+            if helper == 'broad':
+                # The two broad certificates differ only in their export name.
+                rebound = blob.replace(symbol, 'ode_' + WIDE)
+                assert sha256(rebound.encode()).hexdigest() == WIDE_PROOFS[arch]
+            check_entry(st, raw, records, symbol, wide)
 
 
 def build(component, trials, out):

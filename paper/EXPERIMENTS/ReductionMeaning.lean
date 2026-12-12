@@ -345,38 +345,39 @@ theorem select_value (h : Wrappers ds) (i : Nat) :
     (read_value h b 16 (by decide)) (read_value h b 24 (by decide))
     (read_value h b 32 (by decide)) (Value.name (by rfl))
 
-/-- The byte at offset k of the four words in little-endian order. -/
-def image (w : Words) (k : Nat) : Byte :=
-  ⟨w.get (k/8) / 256^(k%8) % 256, Nat.mod_lt _ (by decide)⟩
+/-- The byte at offset k of a sequence of words in little-endian order. -/
+def image (word : Nat → Nat) (k : Nat) : Byte :=
+  ⟨word (k/8) / 256^(k%8) % 256, Nat.mod_lt _ (by decide)⟩
 
-theorem word_read {w : Words} (hw : w.tight) (i : Nat)
-    (hb : ∀ j < 8, (m (a+j)).val = (image w (i*8+j)).val) : load m a 8 = w.get i := by
-  apply load_of_bytesLE
-  · change w.get i < W
-    unfold Words.get
-    split
-    · exact hw.1
-    split
-    · exact hw.2.1
-    split
-    · exact hw.2.2.1
-    · exact hw.2.2.2
-  · intro j hj
-    rw [hb j hj]
-    simp only [image, show (i*8+j) / 8 = i by omega, show (i*8+j) % 8 = j by omega]
+theorem word_read {word : Nat → Nat} (i : Nat) (hw : word i < W)
+    (hb : ∀ j < 8, (m (a+j)).val = (image word (i*8+j)).val) : load m a 8 = word i := by
+  apply load_of_bytesLE _ _ _ _ hw
+  intro j hj
+  rw [hb j hj]
+  simp only [image, show (i*8+j) / 8 = i by omega, show (i*8+j) % 8 = j by omega]
+
+theorem Words.tight.get_lt {w : Words} (hw : w.tight) (i : Nat) : w.get i < W := by
+  unfold Words.get
+  split
+  · exact hw.1
+  split
+  · exact hw.2.1
+  split
+  · exact hw.2.2.1
+  · exact hw.2.2.2
 
 theorem serialized (h : Wrappers ds) (hx : (input m a).tight) :
     Value ds [("a1", .bytes (buffer m a 48))] (.call "f0" (.cons (.name "a1") .nil))
-      (.bytes (buffer (image (pack (reduce (input m a)))) 0 32)) := by
+      (.bytes (buffer (image (pack (reduce (input m a))).get) 0 32)) := by
   have hw := pack_tight _ (reduce_tight (input m a) hx)
   have arg : Value ds [("a1", .bytes (buffer m a 48))] (.name "a1") (.bytes (buffer m a 48)) :=
     Value.name (by rfl)
   apply (Value.call (by decide) (by decide) h.2.2.2 (by rfl) (Values.cons arg Values.nil) _).mpr
   let w := pack (reduce (input m a))
   refine eachOfStrided_body_value (d := bytesDef) (b := element) (x := "v0") (hi := 4) (eb := 8)
-    (image w) 0 (by decide) (Or.inr rfl) ?_
+    (image w.get) 0 (by decide) (Or.inr rfl) ?_
   intro j _
-  rw [word_read hw j (by intros; simp [w])]
+  rw [word_read (word := w.get) j (hw.get_lt j) (by intros; simp [w])]
   exact select_value h j
 
 /-- Two adjoining little-endian loads form one number. -/
@@ -388,10 +389,10 @@ theorem load_parts (m : Nat → Byte) (a i j : Nat) :
     rw [Nat.succ_add, load, ih, load, Nat.pow_succ', show a+i.succ = a+1+i by omega]
     simp only [Nat.mul_add, Nat.mul_assoc, Nat.add_assoc]
 
-theorem joined {w : Words} (hw : w.tight) (hb : ∀ k < 32, (m (a+k)).val = (image w k).val) :
+theorem joined {w : Words} (hw : w.tight) (hb : ∀ k < 32, (m (a+k)).val = (image w.get k).val) :
     load m a 32 = w.number := by
   have word (i : Nat) (hi : i < 4) : load m (a+i*8) 8 = w.get i := by
-    apply word_read hw i
+    apply word_read (word := w.get) i (hw.get_lt i)
     intro j hj
     rw [Nat.add_assoc]
     exact hb _ (by omega)
@@ -432,11 +433,15 @@ theorem regions (h : Layout c) (s : State) :
     h.1, Contract.argRegs, h.2.1, src, dst]
   cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem entry (h : Layout c) (hp : c.pre program s) : (input s.mem (s.reg (src c))).tight := by
+theorem field (h : Layout c) (hp : c.pre program s) {i b : Nat}
+    (mem : ("a1", i, 8, b) ∈ c.regBounds) (fits : i+8 ≤ 48) :
+    load s.mem (s.reg (src c)+i) 8 < b := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bounds⟩ := hp
-  have atOff (i : Nat) (hi : i ∈ offsets) (fits : i+8 ≤ 48) : load s.mem (s.reg (src c)+i) 8 < B := by
-    have inContract := of_decide_eq_true (List.all_eq_true.mp h.2.2.2.2 i hi)
-    exact bounds _ _ _ _ inContract _ _ (by rw [(regions h s).2.1]; exact .head _) fits
+  exact bounds _ _ _ _ mem _ _ (by rw [(regions h s).2.1]; exact .head _) fits
+
+theorem entry (h : Layout c) (hp : c.pre program s) : (input s.mem (s.reg (src c))).tight := by
+  have atOff (i : Nat) (hi : i ∈ offsets) (fits : i+8 ≤ 48) : load s.mem (s.reg (src c)+i) 8 < B :=
+    field h hp (of_decide_eq_true (List.all_eq_true.mp h.2.2.2.2 i hi)) fits
   exact ⟨atOff 0 (by decide) (by decide), atOff 8 (by decide) (by decide),
     atOff 16 (by decide) (by decide), atOff 24 (by decide) (by decide), atOff 32 (by decide) (by decide)⟩
 
@@ -509,8 +514,304 @@ theorem from_verdict (job : Job) (name : String) (world : List Program)
     exact runsPlain_mono (fun _ post => ⟨post, stored useAt.1 useAt.2 pre post⟩)
       (meets s loaded clear pre)
 
+/-! ## An entry for every pair
+
+Number the input words from byte 512, the output from 1024. The stack ends
+at 2048. On x86-64 the return slot occupies its last eight bytes; AArch64
+uses the link register. Both return to 3072. Code starts at 4096. -/
+
+def digits (n : Nat) : Limbs :=
+  ⟨n % B, n / B % B, n / B^2 % B, n / B^3 % B, n / B^4⟩
+
+theorem digits_exact (n : Nat) (h : n < 2^255) :
+    (digits n).tight ∧ (digits n).number = n := by
+  simp only [Limbs.tight, Limbs.number, digits, B]
+  omega
+
+def initialWords (x : Limbs) (z : Nat) : Nat → Nat
+  | 64 => x.a
+  | 65 => x.b
+  | 66 => x.c
+  | 67 => x.d
+  | 68 => x.e
+  | 69 => z
+  | 255 => 3072
+  | _ => 0
+
+def registers (c : Contract) (r : Nat) : Nat :=
+  if r = RSP then 2048 - c.slot else if r = LINK then 3072
+  else if r = dst c then 1024 else if r = src c then 512 else 0
+
+def start (c : Contract) (program : Program) (x : Limbs) (z : Nat) : State :=
+  { reg := registers c, mem := image (initialWords x z), rip := program.base,
+    zf := false, cf := false, vec := fun _ _ => 0, data := fun _ => 0 }
+
+section
+variable {x : Limbs} {z : Nat} {c : Contract} {program : Program}
+
+theorem initial_word (hx : x.tight) (hz : z < W) (i : Nat) :
+    load (image (initialWords x z)) (i*8) 8 = initialWords x z i := by
+  apply word_read (word := initialWords x z) i _ (by intros; rfl)
+  simp only [Limbs.tight, B, W] at *
+  unfold initialWords
+  split <;> omega
+
+theorem pointers (c : Contract) :
+    registers c (dst c) = 1024 ∧ registers c (src c) = 512 := by
+  cases h : c.arm64 <;> simp [registers, dst, src, RSP, LINK, h]
+
+theorem placed (hx : x.tight) (hz : z < W) (c : Contract) (program : Program) :
+    let s := start c program x z
+    input s.mem (s.reg (src c)) = x ∧ load s.mem (s.reg (src c)+40) 8 = z ∧ c.backTo s = 3072 := by
+  simp only [start, (pointers c).2]
+  have atOff (j i : Nat) (pos : 512 + j = i*8) :
+      load (image (initialWords x z)) (512+j) 8 = initialWords x z i := by
+    rw [pos, initial_word hx hz]
+  rw [input, atOff 0 64 rfl, atOff 8 65 rfl, atOff 16 66 rfl, atOff 24 67 rfl,
+      atOff 32 68 rfl, atOff 40 69 rfl]
+  refine ⟨rfl, rfl, ?_⟩
+  unfold Contract.backTo
+  split
+  · rfl
+  · rename_i h
+    simp only [show registers c RSP = 2048 - c.slot from rfl, Contract.slot, ite_eq_right h]
+    exact initial_word hx hz 255
+
+end
+
+/-- Give each function one 4096-byte region, in the order of first occurrence. -/
+def place (job : Job) (f : Fn) : Program :=
+  ⟨f.name, 4096 * ((job.fns.map Fn.name).idxOf f.name + 1), f.code⟩
+
+def world (job : Job) := job.fns.map (place job)
+
+abbrev Spaced (w : List Program) : Prop :=
+  w.Pairwise (fun p q => p.base + 4096 ≤ q.base) ∧
+  w.all (fun p => decide (4096 ≤ p.base ∧ p.base + 4096 < M64) &&
+    p.code.all (fun oi => decide (oi.1 < oi.2.next ∧ oi.2.next ≤ 4096))) = true
+
+/-- In this arrangement, repeated names would share a base address. -/
+theorem found {job : Job} {fs : List Fn} {f : Fn}
+    (apart : (fs.map (place job)).Pairwise (fun p q => p.base + 4096 ≤ q.base))
+    (member : f ∈ fs) : fs.find? (fun g => g.name == f.name) = some f := by
+  induction fs with
+  | nil => cases member
+  | cons g gs ih =>
+    rw [List.map_cons, List.pairwise_cons] at apart
+    rcases List.mem_cons.mp member with rfl | mem
+    · simp
+    · have ne : g.name ≠ f.name := by
+        intro same
+        have h := apart.1 _ (List.mem_map_of_mem mem)
+        simp only [place, same] at h
+        omega
+      rw [List.find?_cons, beq_eq_false_iff_ne.mpr ne]
+      exact ih apart.2 mem
+
+theorem linked {job : Job} (space : Spaced (world job)) : Linked (world job) job.fns := by
+  intro f mem
+  refine ⟨place job f, ?_, rfl, ?_⟩
+  · unfold findProgram world
+    rw [List.find?_map]
+    have chosen := found (job := job) space.1 mem
+    exact congrArg (Option.map (place job)) chosen
+  · have h := List.all_eq_true.mp space.2 (place job f) (List.mem_map_of_mem mem)
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    intro i hi
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (h.2 i hi).2 _) h.1.2
+
+/-- The bounds on a read-only region must cover every proposed input.
+The order of the clauses does not matter. Layout already requires all
+five limb bounds. -/
+def fields (wide : Bool) :=
+  (offsets.map fun i => ("a1", i, 8, B)) ++ if wide then [] else [("a1", 40, 8, 8)]
+
+abbrev Caller (c : Contract) (wide : Bool) : Prop :=
+  c.stack = 256 ∧ c.stackBits.isNone = true ∧ c.bounds = [] ∧ c.atLeast = [] ∧
+  c.preLines.all (fun l => decide (0 ≤ l.1 ∧ l.2 = [])) = true ∧
+  c.aligns = [("a0", 8), ("a1", 8)] ∧ c.disjoint = [("a0", "a1", 1)] ∧
+  c.regBounds.all (fun b => decide (b ∈ fields wide)) = true ∧
+  (wide = false → ("a1", 40, 8, 8) ∈ c.regBounds)
+
+def limit (wide : Bool) : Nat := if wide then W else 8
+
+/-- The byte theorem is conditional on entry. This additional test is
+for constructing the entry in the same job. -/
+def admits (job : Job) (name : String) (wide : Bool) : Bool :=
+  covers job name && job.pieces.isEmpty && decide (Spaced (world job)) &&
+    match job.fns.find? (fun f => f.name == name) with
+    | none => false
+    | some f => decide (Caller f.contract wide)
+
+section
+variable {wide : Bool} {c : Contract} {program : Program} {s : State}
+
+theorem sixth (h : Layout c) (caller : Caller c wide) (hp : c.pre program s) :
+    load s.mem (s.reg (src c)+40) 8 < limit wide := by
+  obtain ⟨_, _, _, _, _, _, _, _, last⟩ := caller
+  cases wide
+  · exact field h hp (last rfl) (by decide)
+  · exact load_lt_pow256 _ _ _
+
+theorem bounds_for (h : Layout c) (caller : Caller c wide)
+    (tight : (input s.mem (s.reg (src c))).tight)
+    (last : load s.mem (s.reg (src c)+40) 8 < limit wide) :
+    ∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts →
+      off + sz ≤ n → load s.mem (s.reg r + off) sz < b := by
+  obtain ⟨_, _, _, _, _, _, _, allowed, _⟩ := caller
+  intro name off sz b member r n region _
+  rw [(regions h s).2.1, List.mem_singleton] at region
+  cases region
+  have seen := of_decide_eq_true (List.all_eq_true.mp allowed _ member)
+  rcases List.mem_append.mp seen with limb | extra
+  · obtain ⟨i, hi, eq⟩ := List.mem_map.mp limb
+    cases eq
+    simp only [offsets, List.mem_cons, List.not_mem_nil, or_false] at hi
+    rcases hi with rfl | rfl | rfl | rfl | rfl
+    · exact tight.1
+    · exact tight.2.1
+    · exact tight.2.2.1
+    · exact tight.2.2.2.1
+    · exact tight.2.2.2.2
+  · cases wide
+    · simp at extra
+      obtain ⟨rfl, rfl, rfl⟩ := extra
+      exact last
+    · cases extra
+
+theorem stack (caller : Caller c wide) (s : State) : c.stackAt s = 256 := by
+  simp [Contract.stackAt, caller.1, Option.isNone_iff_eq_none.mp caller.2.1]
+
+theorem apart (h : Layout c) (space : Spaced w) (reg : s.reg = registers c) :
+    c.clear w [] s := by
+  intro a fixed
+  have high : 4096 ≤ a := by
+    rcases fixed with data | ⟨q, member, i, _, lo, _⟩
+    · simp [inPieces] at data
+    · have inCode := List.all_eq_true.mp space.2 q member
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at inCode
+      omega
+  have slot : c.slot ≤ 8 := by unfold Contract.slot; split <;> decide
+  have sp : s.reg RSP = 2048 - c.slot := by rw [reg]; rfl
+  have out : s.reg (dst c) = 1024 := by rw [reg, (pointers c).1]
+  simp [Contract.inFrame, Contract.inOut, (regions h s).1, out, sp]
+  omega
+
+theorem call_ready (h : Layout c) (caller : Caller c wide) (fits : program.fits)
+    (pc : s.rip = program.base) (reg : s.reg = registers c)
+    (tight : (input s.mem (s.reg (src c))).tight)
+    (last : load s.mem (s.reg (src c)+40) 8 < limit wide) : c.pre program s := by
+  have budget := stack caller s
+  have bounds := bounds_for h caller tight last
+  obtain ⟨_, _, numbers, lower, lines, aligns, disjoint, _⟩ := caller
+  obtain ⟨outs, _, values, _⟩ := regions h s
+  have layout : c.regions = [(src c, .const 48)] ∧ c.fixeds = [] ∧
+      c.regOf "a0" = some (dst c) ∧ c.regOf "a1" = some (src c) ∧
+      c.bufSpan s "a0" = some (s.reg (dst c), 32) ∧ c.bufSpan s "a1" = some (s.reg (src c), 48) := by
+    simp only [Contract.regions, Contract.fixeds, Contract.regOf, Contract.bufSpan,
+      h.1, Contract.argRegs, h.2.1, src, dst]
+    cases c.arm64 <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨read, fixed, dstReg, srcReg, dstSpan, srcSpan⟩ := layout
+  have sp : s.reg RSP = 2048 - c.slot := by rw [reg]; rfl
+  have out : s.reg (dst c) = 1024 := by rw [reg, (pointers c).1]
+  have arg : s.reg (src c) = 512 := by rw [reg, (pointers c).2]
+  have small (r : Nat) : s.reg r < M64 := by
+    rw [reg, registers]
+    unfold M64
+    repeat' first | split | omega
+  have linear (k ts) (mem : (k, ts) ∈ c.preLines) : 0 ≤ preLineVal c s k ts := by
+    obtain ⟨nonneg, rfl⟩ := of_decide_eq_true (List.all_eq_true.mp lines _ mem)
+    simpa [preLineVal] using nonneg
+  refine ⟨pc, small, ?_, ?_, fits, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, linear, ?_, ?_, ?_, bounds⟩
+  all_goals simp [budget, sp, outs, read, fixed, values, numbers, lower, Contract.tableAt,
+    aligns, disjoint, RegionLen.val, out, arg, M64, Contract.slot]
+  all_goals grind only
+
+end
+
+/-- Read the represented pair at the actual input address. -/
+def Represents (job : Job) (c : Contract) (program : Program) (n z : Nat) (s : State) : Prop :=
+  Loaded job.pieces s ∧ c.clear (world job) job.pieces s ∧ c.pre program s ∧
+  (input s.mem (s.reg (src c))).number = n ∧ load s.mem (s.reg (src c)+40) 8 = z
+
+theorem supply {job : Job} {wide : Bool} {c : Contract} {program : Program}
+    (empty : job.pieces = []) (space : Spaced (world job)) (fits : program.fits)
+    (h : Layout c) (caller : Caller c wide) {n z : Nat} (hn : n < 2^255) (hz : z < limit wide) :
+    let s := start c program (digits n) z
+    Represents job c program n z s ∧ c.backTo s = 3072 := by
+  obtain ⟨tight, value⟩ := digits_exact n hn
+  have small : z < W := Nat.lt_of_lt_of_le hz (by unfold limit; split <;> decide)
+  obtain ⟨limbs, last, back⟩ := placed tight small c program
+  refine ⟨⟨?_, ?_, call_ready h caller fits rfl rfl ?_ ?_, ?_, last⟩, back⟩
+  · simp [empty, Loaded]
+  · rw [empty]; exact apart h space rfl
+  · rw [limbs]; exact tight
+  · rw [last]; exact hz
+  · rw [limbs]; exact value
+
+/-- The same world works for all inputs. The first conclusion about each
+pair is an equivalence, not just a bound on the entries that happen to
+exist. The second covers every such entry, not only the one we built. -/
+theorem exact_domain (job : Job) (name : String) (wide : Bool)
+    (ok : verdictAll job.pieces job.defs job.fns = none) (test : admits job name wide = true) :
+    Spaced (world job) ∧ Linked (world job) job.fns ∧
+    ∃ f ∈ job.fns, f.name = name ∧ ∃ program, findProgram (world job) name = some program ∧
+      program.code = f.code ∧ ∀ n z : Nat,
+      ((∃ s, Represents job f.contract program n z s) ↔ n < 2^255 ∧ z < limit wide) ∧
+      ∀ s, Represents job f.contract program n z s →
+        RunsPlain (world job) (f.contract.perm job.pieces s) program
+          (fun t => f.contract.post job.defs s t ∧ load t.mem (s.reg (dst f.contract)) 32 = n % (2^255-19)) s := by
+  simp only [admits, Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at test
+  obtain ⟨⟨⟨here, empty⟩, space⟩, more⟩ := test
+  have link := linked space
+  obtain ⟨f, mem, same, program, bound, run⟩ := from_verdict job name _ link ok here
+  have selected := found (job := job) space.1 mem
+  rw [same] at selected
+  have caller : Caller f.contract wide := by simpa only [selected, decide_eq_true_eq] using more
+  have layout : Layout f.contract := by
+    simp only [covers, selected, decide_eq_true_eq] at here
+    exact here.2
+  obtain ⟨q, lookup, code, fits⟩ := link f mem
+  rw [same, bound] at lookup
+  cases lookup
+  refine ⟨space, link, f, mem, same, program, bound, code, ?_⟩
+  intro n z
+  constructor
+  · constructor
+    · rintro ⟨s, _, _, pre, number, last⟩
+      rw [← number, ← last]
+      exact ⟨below _ (entry layout pre), sixth layout caller pre⟩
+    · rintro ⟨hn, hz⟩
+      exact ⟨_, (supply empty space fits layout caller hn hz).1⟩
+  · rintro s ⟨loaded, clear, pre, number, _⟩
+    refine runsPlain_mono ?_ (run s loaded clear pre)
+    rintro t ⟨post, answer⟩
+    rw [← number, ← modulus]
+    exact ⟨post, answer⟩
+
+/-- A positive test for one impossible condition, not the negation of admits. -/
+def blocked (job : Job) (name : String) : Bool :=
+  match job.fns.find? (fun f => f.name == name) with
+  | none => false
+  | some f => decide ((-1, []) ∈ f.contract.preLines)
+
+theorem no_entry (job : Job) (name : String) (bad : blocked job name = true) :
+    ∃ f, job.fns.find? (fun g => g.name == name) = some f ∧ ∀ program s, ¬f.contract.pre program s := by
+  cases pick : job.fns.find? (fun f => f.name == name) with
+  | none => simp [blocked, pick] at bad
+  | some f =>
+    simp only [blocked, pick, decide_eq_true_eq] at bad
+    refine ⟨f, rfl, ?_⟩
+    intro program s pre
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, lines, _⟩ := pre
+    have impossible := lines _ _ bad
+    simp [preLineVal] at impossible
+
 end Reduction
 
+#print axioms Reduction.supply
+#print axioms Reduction.exact_domain
+#print axioms Reduction.no_entry
 #print axioms Reduction.fifth
 #print axioms Reduction.serialized
 #print axioms Reduction.stored
@@ -539,6 +840,7 @@ private def report (job : Job) (name : String) : IO Unit := do
   let ds := job.defs
   let atB : Limbs := ⟨0, 1, 0, 0, 0⟩
   IO.println s!"scalar {applies ds} bytes {covers job name} low(p) {probe ds atModulus} low(B) {probe ds atB}"
+  IO.println s!"entry original {admits job name false} wide {admits job name true} blocked {blocked job name}"
 
 def main (argv : List String) : IO UInt32 := do
   let table :: statement :: proof :: name :: controls := argv
@@ -555,5 +857,5 @@ def main (argv : List String) : IO UInt32 := do
   for path in controls do
     -- Only test applicability here. No machine claim about a changed statement.
     let changed ← readLines tab false {} path
-    report changed name
+    report (← IO.ofExcept changed.finishChecked) name
   return 0
