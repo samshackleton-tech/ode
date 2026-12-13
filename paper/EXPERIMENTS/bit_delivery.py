@@ -100,8 +100,8 @@ def build(callers, out):
     pin(out)
 
 
-def leaf(work, path, arch, cid, text, other):
-    """Decode a single scalar operation and audit it against the selected ID."""
+def leaf(work, path, arch, cid, text, other, *, expect=None):
+    """Decode a scalar operation. A negative control specifies the expected refusal."""
     obj, proof = pair(path)
     symbol = ode_canon.ode_symbol(cid)
     elf = audit.parse_elf64(obj)
@@ -112,7 +112,7 @@ def leaf(work, path, arch, cid, text, other):
     bound = ode_canon.bind_symbol(text, symbol)
     rows = statement.statement(bound, [(str(path.with_suffix('.o')), symbol)])
     statement.write_records(path.with_suffix('.statement'), rows)
-    yield recipient(work, arch, obj, proof, cid)
+    yield recipient(work, arch, obj, proof, cid, expect)
     yield recipient(work, arch, obj, None, cid)
     yield recipient(work, arch, obj, proof, other, 'contract hash mismatch')
     yield recipient(work, arch, obj, b'', cid, (symbol, 'no proof section', 'no proof section'))
