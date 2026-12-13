@@ -54,7 +54,7 @@ With all 54 entries present, the count has to be exactly `2^54 − 1`. Only 1,02
 53 × 32 + 1,024 = 2,720 bytes
 ```
 
-`Represents.space` proves that the maximum occurs exactly at the largest legal length. `tight` exhibits a mathematical history that attains it. The proof does not allocate or hash a message of that size. This is an exact bound for this algorithm, not a minimum for every streaming algorithm.
+`Represents.space` proves that the maximum occurs exactly at the largest legal length. `tight` exhibits a mathematical history that attains it. The proof does not allocate or hash a message of that size. This is an exact bound for this algorithm, not a minimum for every streaming algorithm. [Keeping just the last block](results-blake-block.md) brings the peak down to 1,824 bytes.
 
 ## What can Bob tell apart?
 
@@ -87,7 +87,7 @@ The [registration](prereg-blake-stream.md) identifies the exact one-shot sources
 
 For each of these eight choices we ran a single session through all 35 lengths, feeding just the extension of the previous message. We asked for 131 bytes, then zero, fed an empty string and asked for 32. Each shorter request starts again at the first output byte; `prefix_bytes` proves that law for the one-shot function. At each length we also tried a fresh session and Bob’s feedback plan. The feedback plan appends the first reply, asks for 65 bytes and compares with the one-shot answer on the extended message. This gave 280 feedback comparisons per host, including updates ending exactly at and just beyond 64 and 1,024 bytes.
 
-Both hosts agreed on all four compiled modules, 39 axiom reports and 46 rows of test results. Eight reports used no axioms and the rest used only standard axioms. Across the client and delivery, 102 isolated changes broke proof steps and 15 changes to the executable trials stopped at the intended comparisons.
+For these two suppliers, both hosts agreed on all four compiled modules, 39 axiom reports and 46 rows of test results. Eight reports used no axioms and the rest used only standard axioms. Across the client and delivery, 102 isolated changes broke proof steps and 15 changes to the executable trials stopped at the intended comparisons.
 
 Run from the repository root, with `ref` pointing to the selected BLAKE3-Servil `c2sp/BLAKE3` directory:
 
@@ -95,6 +95,6 @@ Run from the repository root, with `ref` pointing to the selected BLAKE3-Servil 
 python3 paper/EXPERIMENTS/blake_stream.py "$ref"
 ```
 
-The [driver](blake_stream.py) verifies the source digests before building in a fresh directory. No cryptographic security property, physical storage bound, timing result or correspondence to compiled machine instructions follows from this study. No production verifier or language rule changed.
+The [driver](blake_stream.py) verifies the source digests before building in a fresh directory. Its output also includes the last-block supplier and comparisons of the running states. No cryptographic security property, physical storage bound, timing result or correspondence to compiled machine instructions follows from this study. No production verifier or language rule changed.
 
 </details>

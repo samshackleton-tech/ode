@@ -1,4 +1,4 @@
-import BlakeFeed
+import BlakeCompact
 import Lean.Data.Json
 
 /-! What would a last-query test miss? Compare correct sessions with ones
@@ -49,6 +49,11 @@ theorem reset_iff (old : Supplies p want) : Supplies (reset p) want ↔
         (constant x small n bound).symm)
 
 open Blake3 BlakeFeed
+
+/-- When the node is the root, the output block number replaces its
+counter. This does not apply to a child whose chaining value is used. -/
+theorem rootCounter (z : Node) (i : Counter) (n : Nat) : output {z with t := i} n = output z n := by
+  simp only [output]
 
 private theorem encode_append (xs ys : List Word) :
     bytesLE (xs ++ ys) = bytesLE xs ++ bytesLE ys := by
@@ -135,6 +140,44 @@ private def early (s : Stream) : Stream :=
     ⟨s.count+1, BlakeTree.carry IV 0 s.count s.stack leaf.cv, .empty⟩
   else s
 
+private def differences (n : Nat) (right : ByteArray) (tests : List (String × ByteArray × Bool)) :
+    IO String := do
+  let mut names := #[]
+  for (task, answer, expect) in tests do
+    let changed := answer != right
+    unless changed == expect do throw (IO.userError s!"control {task}/{n}")
+    if changed then names := names.push task
+  return String.intercalate " " names.toList
+
+private def blocks (s : Stream) (x right : ByteArray) : IO Unit := do
+  let n := x.size
+  let a := BlakeCompact.pack IV 0 s
+  let fresh := BlakeCompact.feed IV 0 (BlakeCompact.start IV) x
+  let last := a.last
+  let size := last.bytes.size
+  unless a.count == fresh.count && a.stack == fresh.stack && last.done == fresh.last.done &&
+      last.h == fresh.last.h && last.bytes == fresh.last.bytes && size ≤ 64 &&
+      BlakeCompact.pending a == s.pending.size && BlakeCompact.payload a ≤ 1824 do
+    throw (IO.userError s!"different compact state at {n}")
+  let plan := BlakeClient.feedback .empty 32 65
+  unless plan.run (BlakeCompact.ops IV 0) a == plan.run (stream IV 0) s do
+    throw (IO.userError s!"live transfer at {n}")
+  let read := fun leaf => output (BlakeTree.finish IV 0 a.stack leaf) 32
+  let node := BlakeBlock.node 0 a.count
+  let leaf := node last
+  let counter := {leaf with t := leaf.t+1}
+  unless read leaf == right && counter.t != leaf.t do throw (IO.userError s!"last block at {n}")
+  let early :=
+    if size == 64 then node ⟨last.done+1, BlakeBlock.advance 0 a.count last.done last.h last.bytes, .empty⟩
+    else leaf
+  let lost := if size < 64 then node {last with bytes := .empty} else leaf
+  let changes ← differences n right [
+    ("close", read early, n > 0 && n % 64 == 0),
+    ("end", read {leaf with flags := leaf.flags ^^^ CHUNK_END}, true),
+    ("counter", read counter, n > 1024),
+    ("lose", read lost, n % 64 != 0)]
+  IO.println s!"block {n} {last.done} {size} {BlakeCompact.payload a} {changes}"
+
 /-- These predictions of different bytes are tests on these inputs,
 not theorems that different compression inputs have different outputs. -/
 private def controls (rows : Array Sample) : IO Unit := do
@@ -159,12 +202,17 @@ private def controls (rows : Array Sample) : IO Unit := do
       ("index", read {s with count := 0}, n > 1024),
       ("reverse", read {s with stack := s.stack.reverse}, s.stack.length > 1),
       ("child", bytesLE (root IV 0 s).cv.toList, true)]
-    let mut changes := #[]
-    for (task, answer, expect) in altered do
-      let changed := answer != right
-      unless changed == expect do throw (IO.userError s!"control {task}/{n}")
-      if changed then changes := changes.push task
-    IO.println s!"control {n} {s.count} {s.stack.length} {s.pending.size} {payload s} {String.intercalate " " changes.toList}"
+    let changes ← differences n right altered
+    IO.println s!"control {n} {s.count} {s.stack.length} {s.pending.size} {payload s} {changes}"
+    blocks s x right
+
+private structure Provider where
+  name : String
+  State : Type
+  make : BlakeTree.CV → Word → Ops State
+
+private def providers : List Provider :=
+  [⟨"buffer", _, buffer⟩, ⟨"stream", _, stream⟩, ⟨"block", _, BlakeCompact.ops⟩]
 
 def replay (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected one test vector file")
@@ -182,21 +230,18 @@ def replay (args : List String) : IO Unit := do
   for mode in [0, KEYED_HASH] do
     let (k, rows, want, name) := if mode == 0 then (IV, a, plain, "hash")
       else (wordsLE key 0 8, b, keyed, "keyed")
-    exercise (name ++ "/buffer") rows want (buffer k mode)
-    exercise (name ++ "/stream") rows want (stream k mode)
-  let u := buffer IV DERIVE_KEY_CONTEXT
-  let v := stream IV DERIVE_KEY_CONTEXT
-  let bufferKey := fun k => buffer k DERIVE_KEY_MATERIAL
-  let streamKey := fun k => stream k DERIVE_KEY_MATERIAL
-  exercise "derive/buffer/buffer" c material (derived u bufferKey context)
-  exercise "derive/buffer/stream" c material (derived u streamKey context)
-  exercise "derive/stream/buffer" c material (derived v bufferKey context)
-  exercise "derive/stream/stream" c material (derived v streamKey context)
+    for p in providers do exercise (name ++ "/" ++ p.name) rows want (p.make k mode)
+  for p in providers do
+    for q in providers do
+      let first := p.make IV DERIVE_KEY_CONTEXT
+      let second := fun k => q.make k DERIVE_KEY_MATERIAL
+      exercise ("derive/" ++ p.name ++ "/" ++ q.name) c material (derived first second context)
   controls a
 
 end BlakeTrials
 
 #print axioms BlakeTrials.sameFinal
 #print axioms BlakeTrials.reset_iff
+#print axioms BlakeTrials.rootCounter
 #print axioms BlakeTrials.shorter
 #print axioms BlakeTrials.prefix_bytes

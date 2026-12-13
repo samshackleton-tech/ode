@@ -4,6 +4,7 @@
 
 Pass the directory containing Blake3.lean. Use the exact source and Lake
 inputs named in the registration, not a supplier's compiled modules.
+The handover study also fixes the original client, tree and chunk code.
 """
 from hashlib import sha256
 from pathlib import Path
@@ -15,6 +16,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1]/'reference/blake3-servil/test_vectors/test_vectors.json'
 PLAN = '9ae7164d8ada2e4328115f79e400332dc3e80125a952865d18c490f3d157eea9'
+HANDOVER = '4eef88b10ca5132ef3749bd68440346a9c529d040c67fa9c16b511ef829c7954'
 
 
 def checked(path, expected):
@@ -25,13 +27,17 @@ def checked(path, expected):
     return data
 
 
-def select(reference, work):
-    plan = checked(HERE/'prereg-blake-stream.md', PLAN).decode('utf-8')
+def stage(reference, work, registration, expected):
+    plan = checked(HERE/registration, expected).decode('utf-8')
     for digest, name in re.findall(r'^([a-f0-9]{64})  ([A-Za-z0-9_.-]+)$', plan, re.M):
         source = VECTORS if name == VECTORS.name else reference/name
         data = checked(source, digest)
         with (work/name).open('xb') as f:
             f.write(data)
+
+
+def select(reference, work):
+    stage(reference, work, 'prereg-blake-stream.md', PLAN)
 
 
 def build(work, name, source=HERE):
@@ -44,8 +50,11 @@ def replay(reference):
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         select(reference, work)
+        stage(HERE, work, 'prereg-blake-handover.md', HANDOVER)
         subprocess.run(['lake', 'build'], cwd=work, check=True)
-        for name in ('BlakeClient', 'BlakeTree', 'BlakeFeed', 'BlakeTrials'):
+        for name in ('BlakeClient', 'BlakeTree', 'BlakeFeed'):
+            build(work, name, work)
+        for name in ('BlakeBlock', 'BlakeCompact', 'BlakeTrials'):
             build(work, name)
         main = 'import BlakeTrials\ndef main := BlakeTrials.replay\n'
         subprocess.run(['lake', 'env', 'lean', '--stdin', '--run', '-', VECTORS.name],
