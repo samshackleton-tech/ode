@@ -1,0 +1,39 @@
+// One library throughout: start with a, feed b and c, ask for the result.
+spec fn together(a: nat, b: nat, c: nat) -> nat { a ^ b ^ c }
+
+extern "C" fn client(a: u64<0..256>, b: u64<0..256>, c: u64<0..256>) -> u64<0..256>
+    ensures result == together(a, b, c)
+    stack(32)
+{
+    for x86_64 asm {
+        sub rsp, 24
+        mov qword ptr [rsp], rsi
+        mov qword ptr [rsp + 8], rdx
+        call start
+        mov rdi, rax
+        mov rsi, qword ptr [rsp]
+        call feed
+        mov rdi, rax
+        mov rsi, qword ptr [rsp + 8]
+        call feed
+        mov rdi, rax
+        call readout
+        add rsp, 24
+        ret
+    }
+    for arm64 asm {
+        sub sp, sp, 32
+        str x30, [sp, 0]
+        str x1, [sp, 8]
+        str x2, [sp, 16]
+        bl start
+        ldr x1, [sp, 8]
+        bl feed
+        ldr x1, [sp, 16]
+        bl feed
+        bl readout
+        ldr x30, [sp, 0]
+        add sp, sp, 32
+        ret
+    }
+}
