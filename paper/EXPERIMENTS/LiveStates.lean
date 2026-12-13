@@ -80,18 +80,16 @@ theorem interpret (det : Determined p) (ok : Four p P) : Law p (Reading p P) := 
       rw [(fixed v).mp m] at f; exact f
     exact ⟨t,step t n,keep (ok.d s b) n (fun u j => det.feed (step u j) (step t n)),out⟩
 
-private theorem fixed {g : S → S} {T : S → Prop} (h : ∀ s, T s → g s = s) (t : S) :
-    (∃ s, T s ∧ graph g s t) ↔ T t := by
+private theorem fixed {T : S → Prop} (h : ∀ s, T s → Keeps P s) (t : S) :
+    (∃ s, T s ∧ P s t) ↔ T t := by
   constructor
-  · rintro ⟨s,ok,e⟩
-    have eq : t = s := e.trans (h s ok)
-    rw [eq]; exact ok
-  · exact fun ok => ⟨t,ok,(h t ok).symm⟩
+  · rintro ⟨s,ok,e⟩; rw [(h s ok t).mp e]; exact ok
+  · exact fun ok => ⟨t,ok,(h t ok t).mpr rfl⟩
 
-/-- A map on storage is enough if it lands in the interpretation
-and leaves its domain fixed. -/
-theorem certify (det : Determined p) (law : Law p R) (g : S → S)
-    (into : ∀ s, ∃ x, R (g s) x) (stay : ∀ s x, R s x → g s = s) : Four p (graph g) := by
+/-- Fix the domain of the interpretation. On any other input the map
+may have no value or give a state in that domain. -/
+theorem select (det : Determined p) (law : Law p R)
+    (stay : ∀ s x, R s x → Keeps P s) (into : ∀ s t, P s t → ∃ x, R t x) : Four p P := by
   refine ⟨?_,?_,?_,?_⟩
   · intro x y
     obtain ⟨s,i,r⟩ := law.start x
@@ -105,20 +103,29 @@ theorem certify (det : Determined p) (law : Law p R) (g : S → S)
     obtain ⟨u,j,r⟩ := law.start x
     cases det.start i j; exact stay s x r
   · intro s b y
-    obtain ⟨x,r⟩ := into s
-    obtain ⟨t,f,v⟩ := law.feed (g s) x b r
-    have last : Last p (g s) b (x ^^^ b) := ⟨t,f,law.readout _ _ v⟩
-    simp only [Next,graph,exists_eq_left]
     constructor
-    · intro h; exact ⟨g s,x,rfl,law.readout _ _ r,det.last h last⟩
-    · rintro ⟨_,z,rfl,k,rfl⟩
-      cases det.readout (law.readout _ _ r) k; exact last
+    · rintro ⟨v,⟨u,h,f⟩,reply⟩
+      obtain ⟨x,r⟩ := into s u h
+      obtain ⟨t,g,next⟩ := law.feed u x b r
+      cases det.feed f g
+      exact ⟨u,x,h,law.readout _ _ r,det.readout reply (law.readout _ _ next)⟩
+    · rintro ⟨u,x,h,v,rfl⟩
+      obtain ⟨z,r⟩ := into s u h
+      cases det.readout v (law.readout _ _ r)
+      obtain ⟨t,f,next⟩ := law.feed u x b r
+      exact ⟨t,⟨u,h,f⟩,law.readout _ _ next⟩
   · intro s b t
     apply fixed
-    rintro v ⟨u,rfl,f⟩
-    obtain ⟨x,r⟩ := into s
-    obtain ⟨w,k,rel⟩ := law.feed (g s) x b r
+    rintro v ⟨u,h,f⟩
+    obtain ⟨x,r⟩ := into s u h
+    obtain ⟨w,k,rel⟩ := law.feed u x b r
     cases det.feed f k; exact stay _ _ rel
+
+theorem certify (det : Determined p) (law : Law p R) (g : S → S)
+    (into : ∀ s, ∃ x, R (g s) x) (stay : ∀ s x, R s x → g s = s) : Four p (graph g) := by
+  refine select det law ?_ ?_
+  · exact fun s x r => (point (single g) s).mpr (stay s x r).symm
+  · intro s t h; rw [show t = g s from h]; exact into s
 
 /-- Even a partial implementation has a total idempotent witness. Map
 anything outside the chosen domain to the starting state for zero. -/
@@ -167,6 +174,7 @@ end LiveStates
 #print axioms LiveStates.single
 #print axioms LiveStates.point
 #print axioms LiveStates.interpret
+#print axioms LiveStates.select
 #print axioms LiveStates.certify
 #print axioms LiveStates.realize
 #print axioms LiveStates.criterion
