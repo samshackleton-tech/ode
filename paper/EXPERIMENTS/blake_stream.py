@@ -45,8 +45,11 @@ def replay(reference):
         work = Path(tmp)
         select(reference, work)
         subprocess.run(['lake', 'build'], cwd=work, check=True)
-        for name in ('BlakeClient', 'BlakeTree', 'BlakeFeed'):
+        for name in ('BlakeClient', 'BlakeTree', 'BlakeFeed', 'BlakeTrials'):
             build(work, name)
+        main = 'import BlakeTrials\ndef main := BlakeTrials.replay\n'
+        subprocess.run(['lake', 'env', 'lean', '--stdin', '--run', '-', VECTORS.name],
+                       cwd=work, input=main, text=True, check=True)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,202 @@
+import BlakeFeed
+import Lean.Data.Json
+
+/-! What would a last-query test miss? Compare correct sessions with ones
+that reset after a query, even a request for zero bytes. -/
+namespace BlakeTrials
+open BlakeClient
+
+variable {S : Type} {p : Ops S} {want : Answer}
+
+def reset (p : Ops S) : Ops S := { p with query := fun s n => ((p.query s n).1, p.init) }
+
+def once (parts : List ByteArray) (n : Nat) : Plan ByteArray :=
+  parts.foldr Plan.update (.query n .done)
+
+/-- No number or arrangement of updates before a single final query
+can distinguish this change. -/
+theorem sameFinal (p : Ops S) (parts : List ByteArray) (n : Nat) (s : S) :
+    (once parts n).run (reset p) s = (once parts n).run p s := by
+  induction parts generalizing s with
+  | nil => rfl
+  | cons _ _ ih => exact ih _
+
+def twice (b : ByteArray) (n : Nat) : Plan ByteArray :=
+  .update b (.query 0 fun _ => .query n .done)
+
+/-- Ignoring the first reply but making the call distinguishes a reset
+exactly when the second reply can depend on the input. -/
+theorem reset_iff (old : Supplies p want) : Supplies (reset p) want ↔
+    ∀ x : ByteArray, x.size < limit → ∀ n, n < limit → want x n = want .empty n := by
+  constructor
+  · intro new x small n bound
+    have test := correct new (twice x n) (by simp [twice, Plan.legal, small, bound, show 0 < limit by decide])
+    have empty := correct old (.query n .done : Plan ByteArray) ⟨bound, trivial⟩
+    simp only [twice, Plan.run, Plan.expect, reset, ByteArray.empty_append] at test empty
+    exact test.symm.trans empty
+  · intro constant
+    obtain ⟨R, laws⟩ := old
+    refine ⟨fun s x => x.size < limit ∧ ∃ y, y.size ≤ x.size ∧ R s y, ?_⟩
+    constructor
+    · exact ⟨by decide, .empty, Nat.le_refl _, laws.init⟩
+    · rintro s x ⟨_, y, shorter, ok⟩ b room
+      rw [ByteArray.size_append]
+      refine ⟨room, y ++ b, ?_, laws.update s y ok b (by omega)⟩
+      rw [ByteArray.size_append]; omega
+    · rintro s x ⟨small, y, shorter, ok⟩ n bound
+      refine ⟨?_, small, .empty, by simp, laws.init⟩
+      exact (laws.query s y ok n bound).1.trans ((constant y (by omega) n bound).trans
+        (constant x small n bound).symm)
+
+open Blake3 BlakeFeed
+
+private theorem encode_append (xs ys : List Word) :
+    bytesLE (xs ++ ys) = bytesLE xs ++ bytesLE ys := by
+  apply ByteArray.ext
+  apply Array.toList_inj.mp
+  simp [bytesLE]
+
+private theorem take {a : ByteArray} {n : Nat} (enough : (a.extract 0 n).size = n) (b : ByteArray) :
+    (a ++ b).extract 0 n = a.extract 0 n := by
+  rw [ByteArray.size_extract] at enough
+  rw [ByteArray.extract_append, Nat.zero_sub, show n - a.size = 0 by omega,
+    ByteArray.extract_same, ByteArray.append_empty]
+
+/-- A shorter request at the same point gives the initial bytes of a
+longer answer, even when the two requests use different block counts. -/
+theorem shorter (root : Node) {n m : Nat} (le : n ≤ m) :
+    (output root m).extract 0 n = output root n := by
+  have enough := BlakeClient.size root n
+  unfold output at enough ⊢
+  have count : (m+63)/64 = (n+63)/64 + ((m+63)/64 - (n+63)/64) := by omega
+  simp only [ByteArray.extract_extract, Nat.zero_add, Nat.min_eq_left le]
+  rw [count, List.range_add, List.map_append, List.flatten_append, encode_append]
+  simp only [take enough]
+
+theorem prefix_bytes (key : BlakeTree.CV) (mode : Word) (bytes : ByteArray) {n m : Nat} (le : n ≤ m) :
+    (blake3 key mode bytes m).extract 0 n = blake3 key mode bytes n := by
+  unfold blake3
+  exact shorter _ le
+
+/-! The remaining checks run the executable definitions. Start one session
+for the entire sequence of input lengths. Each input is an extension of
+the preceding input in the official vectors. -/
+
+private def hex (bytes : ByteArray) : String :=
+  let digits := "0123456789abcdef".toList.toArray
+  String.ofList (bytes.data.toList.flatMap fun b => [digits[b.toNat/16]!, digits[b.toNat%16]!])
+
+private structure Sample where
+  input : ByteArray
+  reply : ByteArray
+
+private def samples (cases : Array Lean.Json) (field : String) (want : Answer) : IO (Array Sample) := do
+  let mut rows := #[]
+  for c in cases do
+    let n ← IO.ofExcept (c.getObjValAs? Nat "input_len")
+    let known ← IO.ofExcept (c.getObjValAs? String field)
+    let input : ByteArray := ⟨(Array.range n).map fun i => (i % 251).toUInt8⟩
+    let reply := want input 131
+    unless reply.size == 131 && hex reply == known do
+      throw (IO.userError s!"different one-shot answer at {field}/{n}")
+    rows := rows.push ⟨input, reply⟩
+  IO.println s!"vectors {field} {rows.size}"
+  return rows
+
+private def exercise (label : String) (rows : Array Sample) (want : Answer) (p : Ops S) : IO Unit := do
+  let mut s := p.init
+  let mut seen := ByteArray.empty
+  for row in rows do
+    let x := row.input
+    let n := x.size
+    let more := x.extract seen.size n
+    unless seen ++ more == x do throw (IO.userError "not a sequence of extensions")
+    let (long, a) := p.query (p.update s more) 131
+    let (empty, b) := p.query a 0
+    let (short, c) := p.query (p.update b .empty) 32
+    unless long == row.reply && empty == .empty && short == row.reply.extract 0 32 do
+      throw (IO.userError s!"different reply in continued session at {label}/{n}")
+    s := c
+    seen := x
+    -- A fresh session with a single update, and Bob's two-answer client.
+    let fresh := (once [x] 131).run p p.init
+    unless fresh == row.reply do throw (IO.userError s!"different fresh reply at {label}/{n}")
+    let k := if n == 0 then 0 else if [63,64,1023,1024].contains n then 1 else 32
+    let y := row.reply.extract 0 k
+    let got := (BlakeClient.feedback x k 65).run p p.init
+    unless got == (y, want (x ++ y) 65) do throw (IO.userError s!"feedback at {label}/{n}")
+  IO.println s!"sessions {label} {rows.size}"
+
+/-- Finish a full chunk as a child too soon and leave an empty last
+chunk. This control applies even at the first complete chunk. -/
+private def early (s : Stream) : Stream :=
+  if s.pending.size = 1024 then
+    let leaf := chunkNode IV 0 s.pending s.count
+    ⟨s.count+1, BlakeTree.carry IV 0 s.count s.stack leaf.cv, .empty⟩
+  else s
+
+/-- These predictions of different bytes are tests on these inputs,
+not theorems that different compression inputs have different outputs. -/
+private def controls (rows : Array Sample) : IO Unit := do
+  let p := stream IV 0
+  let forget := reset p
+  for row in rows do
+    let x := row.input
+    let n := x.size
+    let s := p.update p.init x
+    let count := (n - 1) / 1024
+    unless s.count == count && s.pending == x.extract (1024*count) n && payload s ≤ 2751 do
+      throw (IO.userError s!"different retained state at {n}")
+    let right := row.reply.extract 0 32
+    let read := fun t => (p.query t 32).1
+    let alone := (once [x] 32).run forget forget.init
+    let again := (twice x 32).run forget forget.init
+    unless alone == right && (twice x 32).run p p.init == right do
+      throw (IO.userError s!"last-query control at {n}")
+    let altered : List (String × ByteArray × Bool) := [
+      ("reset", again, n > 0),
+      ("early", read (early s), n > 0 && n % 1024 == 0),
+      ("index", read {s with count := 0}, n > 1024),
+      ("reverse", read {s with stack := s.stack.reverse}, s.stack.length > 1),
+      ("child", bytesLE (root IV 0 s).cv.toList, true)]
+    let mut changes := #[]
+    for (task, answer, expect) in altered do
+      let changed := answer != right
+      unless changed == expect do throw (IO.userError s!"control {task}/{n}")
+      if changed then changes := changes.push task
+    IO.println s!"control {n} {s.count} {s.stack.length} {s.pending.size} {payload s} {String.intercalate " " changes.toList}"
+
+def replay (args : List String) : IO Unit := do
+  let [path] := args | throw (IO.userError "expected one test vector file")
+  let vectors ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile path))
+  let key := (← IO.ofExcept (vectors.getObjValAs? String "key")).toUTF8
+  let context := (← IO.ofExcept (vectors.getObjValAs? String "context_string")).toUTF8
+  let cases ← IO.ofExcept (vectors.getObjValAs? (Array Lean.Json) "cases")
+  unless cases.size == 35 && key.size == 32 do throw (IO.userError "different vector set")
+  let plain := fun x n => Blake3.hash x n
+  let keyed := fun x n => keyed_hash key x n
+  let material := fun x n => derive_key context x n
+  let a ← samples cases "hash" plain
+  let b ← samples cases "keyed_hash" keyed
+  let c ← samples cases "derive_key" material
+  for mode in [0, KEYED_HASH] do
+    let (k, rows, want, name) := if mode == 0 then (IV, a, plain, "hash")
+      else (wordsLE key 0 8, b, keyed, "keyed")
+    exercise (name ++ "/buffer") rows want (buffer k mode)
+    exercise (name ++ "/stream") rows want (stream k mode)
+  let u := buffer IV DERIVE_KEY_CONTEXT
+  let v := stream IV DERIVE_KEY_CONTEXT
+  let bufferKey := fun k => buffer k DERIVE_KEY_MATERIAL
+  let streamKey := fun k => stream k DERIVE_KEY_MATERIAL
+  exercise "derive/buffer/buffer" c material (derived u bufferKey context)
+  exercise "derive/buffer/stream" c material (derived u streamKey context)
+  exercise "derive/stream/buffer" c material (derived v bufferKey context)
+  exercise "derive/stream/stream" c material (derived v streamKey context)
+  controls a
+
+end BlakeTrials
+
+#print axioms BlakeTrials.sameFinal
+#print axioms BlakeTrials.reset_iff
+#print axioms BlakeTrials.shorter
+#print axioms BlakeTrials.prefix_bytes
