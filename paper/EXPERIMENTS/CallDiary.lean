@@ -183,6 +183,13 @@ private theorem returned (hit : p.fetch st.rip = some i) (last : terminal i)
 def Readable (ctx : Ctx) (args : Args) :=
   ∀ n r, r ∈ args n → r < ctx.nreg ∧ CallKeeps r
 
+/-- For this turn we also have an actual contract precondition,
+execution and postcondition at the selected program. -/
+def Served (w : List Program) (ctx : Ctx) (args : Args) (v : Turn Nat) : Prop :=
+  ∃ q c a b, findProgram w v.1 = some q ∧ ctx.callees.lookup v.1 = some c ∧
+    Loaded ctx.pieces a ∧ c.clear w ctx.pieces a ∧ c.pre q a ∧ EndsP w q a.plain b.plain ∧
+    c.post ctx.defs a b ∧ note args v.1 a b = v
+
 /-- Replay one direct call. Carry the actual reply into the caller's
 continuation. A register may have a new value at each call. -/
 private theorem invoke {n : String} {c : Contract}
@@ -193,7 +200,8 @@ private theorem invoke {n : String} {c : Contract}
     (fits : callFits ctx s i c) (pass : symCall ctx s n c it = .ok (s',rest))
     (observed : Records w p args st.plain t log) :
     ∃ ρ' a later, Carried ctx s0 ρ s ρ' s' a ∧ a.rip = p.base + i.next ∧
-      log = (n, (args n).map st.reg, a.reg 0) :: later ∧ Records w p args a.plain t later := by
+      log = (n, (args n).map st.reg, a.reg 0) :: later ∧
+      Served w ctx args (n, (args n).map st.reg, a.reg 0) ∧ Records w p args a.plain t later := by
   have same {j} (atI : p.fetch st.plain.rip = some j) := Option.some.inj (atI.symm.trans hit)
   cases observed with
   | ret a r => rw [same a, exec_plain, exec_call call] at r; cases r
@@ -207,16 +215,20 @@ private theorem invoke {n : String} {c : Contract}
     cases Option.some.inj (found.symm.trans atQ)
     have F := callFits_sound E H fits
     obtain ⟨room,write,pre,_,_,wr,post⟩ := symCall_sound E pass H wf q fit i F atPC
-    have run := runsPlain_data (service _ (loaded_call E H q i F.link room write)
-      (clear_call clear H p q i F.link write wr) pre)
+    have loaded := loaded_call E H q i F.link room write
+    have space := clear_call clear H p q i F.link write wr
+    have run := runsPlain_data (service _ loaded space pre)
     rw [afterCallP_plain] at inside
     obtain ⟨out, ⟨ok,data⟩, rfl⟩ := runsPlain_endsP run inside
     obtain ⟨pc,ρ',carry⟩ := post out ok (data.trans (afterCall_data p q i st))
-    refine ⟨ρ',out,later,carry,pc,?_,after⟩
-    rw [afterCallP_plain]
-    have preserved : (args n).map (afterCall p q i st).plain.reg = (args n).map st.reg := by
-      exact List.map_congr_left (fun k hk => afterCall_reg F.link (A _ _ hk).2)
-    simp only [note, preserved]; rfl
+    have preserved : (args n).map (afterCall p q i st).reg = (args n).map st.reg :=
+      List.map_congr_left (fun k hk => afterCall_reg F.link (A _ _ hk).2)
+    refine ⟨ρ',out,later,carry,pc,?_,⟨q,c,_,_,found,lookup,loaded,space,pre,inside,ok,?_⟩,after⟩
+    · rw [afterCallP_plain]
+      change note args n (afterCall p q i st) out :: later = _
+      simp only [note, preserved]
+    · change note args n (afterCall p q i st) out = _
+      simp only [note, preserved]
 
 def eval (δ : Nat → Int) (v : Row) := (ev δ v).toNat
 
@@ -235,7 +247,8 @@ private theorem project (E : Setting ctx p s0) (W : CalleesMeet w ctx)
     (cut : rows ctx args k s pc = some (pattern,out))
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (rip : st.rip = p.base + pc)
     (observed : Records w p args st.plain t log) :
-    ∃ δ, Agree s.nvars ρ δ ∧ log = pattern.map (values (eval δ)) ∧ t.reg 0 = eval δ out := by
+    (∀ v ∈ log, Served w ctx args v) ∧
+      ∃ δ, Agree s.nvars ρ δ ∧ log = pattern.map (values (eval δ)) ∧ t.reg 0 = eval δ out := by
   have rz : 0 < ctx.nreg := Nat.lt_of_le_of_lt (Nat.zero_le RSP) ctx.rsp_lt
   induction k generalizing s st pc ρ pattern log with
   | zero => simp [rows] at cut
@@ -249,7 +262,7 @@ private theorem project (E : Setting ctx p s0) (W : CalleesMeet w ctx)
       split at cut
       · cases cut
         obtain ⟨record, back⟩ := returned hit (by assumption) observed
-        exact ⟨ρ, Agree.refl _ _, record, back.trans (reg H wf (Agree.refl _ _) rz).symm⟩
+        exact ⟨by simp [record], ρ, Agree.refl _ _, record, back.trans (reg H wf (Agree.refl _ _) rz).symm⟩
       split at cut
       · contradiction
       rename_i noTail
@@ -260,8 +273,8 @@ private theorem project (E : Setting ctx p s0) (W : CalleesMeet w ctx)
         split at cut
         · rename_i u _ pass
           obtain ⟨δ,b,c,pc',more⟩ := instruction E H wf hit call tail pass observed
-          obtain ⟨τ,same,notes,done⟩ := ih cut c.holds c.wf pc' more
-          exact ⟨τ, Agree.trans c.mono c.agree same, notes, done⟩
+          obtain ⟨valid,τ,same,notes,done⟩ := ih cut c.holds c.wf pc' more
+          exact ⟨valid, τ, Agree.trans c.mono c.agree same, notes, done⟩
         · contradiction
       | some n =>
         simp only [call] at cut
@@ -275,16 +288,21 @@ private theorem project (E : Setting ctx p s0) (W : CalleesMeet w ctx)
         · contradiction
         rename_i u _ pass
         have bound := E.fits (show (pc,i) ∈ p.code by rw [E.code]; exact lookup_mem atI)
-        obtain ⟨δ,b,later,c,pc',rfl,more⟩ :=
+        obtain ⟨δ,b,later,c,pc',rfl,turn,more⟩ :=
           invoke E W clear A H wf hit bound call lookup fits pass observed
         obtain ⟨⟨ps,r⟩,tailEq,eq⟩ := Option.map_eq_some_iff.mp cut
         cases eq
-        obtain ⟨τ,same,notes,done⟩ := ih tailEq c.holds c.wf pc' more
+        obtain ⟨valid,τ,same,notes,done⟩ := ih tailEq c.holds c.wf pc' more
         have prev := Agree.trans c.mono c.agree same
         have ins : ((args n).map s.reg).map (eval τ) = (args n).map st.reg := by
           rw [List.map_map]
           exact List.map_congr_left fun j m => reg H wf prev (A n j m).1
-        refine ⟨τ,prev,?_,done⟩
+        have all : ∀ v ∈ (n, (args n).map st.reg, b.reg 0) :: later, Served w ctx args v := by
+          intro v hv
+          rcases List.mem_cons.mp hv with rfl | rest
+          · exact turn
+          · exact valid v rest
+        refine ⟨all,τ,prev,?_,done⟩
         rw [List.map_cons, notes, values, ins, reg c.holds c.wf same rz]
 
 /-- One assignment of numbers interprets every call and the result,
@@ -294,8 +312,9 @@ theorem actual {pattern : List (Turn Row)} {out : Row} (code : p.code = ctx.code
     (patternOf : rows ctx args ctx.code.length (entrySym ctx) 0 = some (pattern,out))
     (loaded : Loaded ctx.pieces s0) (clear : ctx.contract.clear w ctx.pieces s0)
     (legal : ctx.contract.pre p s0) (observed : Records w p args s0.plain t log) :
-    ∃ δ : Nat → Int, (∀ j, j < ctx.nreg → δ j = s0.reg j) ∧
-      log = pattern.map (values (eval δ)) ∧ t.reg 0 = eval δ out := by
+    (∀ v ∈ log, Served w ctx args v) ∧
+      ∃ δ : Nat → Int, (∀ j, j < ctx.nreg → δ j = s0.reg j) ∧
+        log = pattern.map (values (eval δ)) ∧ t.reg 0 = eval δ out := by
   have quiet : ctx.contract.quietAt s0.plain := by
     refine ⟨fun _ _ => rfl, ?_, fun _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ => rfl⟩
     unfold Contract.backQuiet; split
@@ -305,8 +324,8 @@ theorem actual {pattern : List (Turn Row)} {out : Row} (code : p.code = ctx.code
     ⟨code,legal,quiet,loaded,fun _ _ _ _ _ => rfl,
       fun a h => ⟨(clear a (.inl h)).1, (clear a (.inl h)).2.1⟩⟩
   obtain ⟨ρ,H,wf⟩ := entry_holds E
-  obtain ⟨δ,same,r,did⟩ := project E service clear readable _ patternOf H wf E.rip observed
-  exact ⟨δ,fun j h => (same j (Nat.lt_of_lt_of_le h wf.regs)).symm.trans (H.entry j h),r,did⟩
+  obtain ⟨valid,δ,same,r,did⟩ := project E service clear readable _ patternOf H wf E.rip observed
+  exact ⟨valid,δ,fun j h => (same j (Nat.lt_of_lt_of_le h wf.regs)).symm.trans (H.entry j h),r,did⟩
 
 end CallDiary
 

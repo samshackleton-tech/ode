@@ -146,7 +146,7 @@ returning `Eq.refl` rather than decide a closed proposition. -/
 section
 open Lean Elab Tactic Meta
 
-local elab "kernel_refl" : tactic => do
+scoped elab "kernel_refl" : tactic => do
   closeMainGoalUsing `kernel_refl fun target _ => do
     let proof ← forallTelescope target fun xs body => do
       let some (_, _, rhs) := body.eq? | throwError "expected an equality"
@@ -155,7 +155,8 @@ local elab "kernel_refl" : tactic => do
       mkAuxLemma [] target proof
     return mkConst name
 
-private def ctx (d : Bodies) (arm : Bool) (features : Features) : Ctx :=
+/-- The same context for the open verdict and the register observations. -/
+def ctx (d : Bodies) (arm : Bool) (features : Features) : Ctx :=
   { code := code arm, contract := localGoal arm, callees := promises arm,
     defs := dictionary d, features := features }
 
