@@ -277,14 +277,18 @@ private def slots (arm : Bool) (dep name variant : String) : List Slot :=
   if variant == "shift" then [caller, ⟨dep, off, leaf⟩]
   else [caller, ⟨"h0", off, leaf⟩, ⟨dep, off + 16, size⟩]
 
-private def readJob (table : MachineTable) (path st pf : String) (only : Option String) : IO Job := do
+def confirm (claim : Prop) [Decidable claim] (why : String) : IO (PLift claim) := do
+  if h : claim then return ⟨h⟩ else throw (IO.userError why)
+
+def readJob (table : MachineTable) (path st pf : String) (only : Option String) : IO Job := do
   let j ← IO.ofExcept (← Job.readPair table (path ++ st) (path ++ pf))
   IO.ofExcept (j.checkSections only)
   return j
 
-private def sample (w : List Program) (arm : Bool) (p : Program) (x fuel : Nat) :
-    IO (Reduction.Run w p (start arm p x).plain fuel) := do
-  let run := Reduction.sample w (fun _ => 0) p (start arm p x).plain
+/-- Exact fetch count, return PC and stack for the scalar studies. -/
+def sample (w : List Program) (p : Program) (s : State) (fuel : Nat) :
+    IO (Reduction.Run w p s.plain fuel) := do
+  let run := Reduction.sample w (fun _ => 0) p s.plain
   let some r := run fuel | throw (IO.userError "no complete model run")
   unless r.left == 0 && (run (fuel - 1)).isNone && r.state.reg RSP == 2048 && r.state.rip == 3072 do
     throw (IO.userError "fetch count or return state differs")
@@ -301,10 +305,10 @@ private def report (label : String) (world : List Program) (arm : Bool) (joined 
   | none => throw (IO.userError "absent client")
   | some p =>
     let fuel := b.code.length + 2 * ((joined.fns.dropLast.map (·.code.length)).sum)
-    let reference ← sample world arm p 0 fuel
+    let reference ← sample world p (start arm p 0) fuel
     unless reference.state.reg 0 == 0 do throw (IO.userError "wrong answer on zero")
     for x in [1, 2^62 - 1] do
-      let r ← sample world arm p x fuel
+      let r ← sample world p (start arm p x) fuel
       unless r.state.reg 0 == 4*x && r.state.trace == reference.state.trace do
         throw (IO.userError "model observation differs")
     ordered label fuel reference.state (shared ok found reference.proof)
@@ -333,7 +337,7 @@ private def bypass (label : String) (arm : Bool) (name : String) (lib changed : 
   | none => throw (IO.userError "no client")
   | some p =>
     let n := b.code.length + f.code.length + 2*h.code.length
-    let r ← sample world arm p 1 n
+    let r ← sample world p (start arm p 1) n
     if fit : p.fits then
       if bad : r.state.reg 0 ≠ 4 then
         refuted label world p arm name r.state hit r.proof (wrong (above job plan) fit r.proof bad)

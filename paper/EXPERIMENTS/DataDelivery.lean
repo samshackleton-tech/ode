@@ -121,7 +121,7 @@ theorem second {u v : Nat} (left : Loaded (words 1 u) s) (right : Loaded (words 
   exact ((left 0 _ rfl).2.2 8 h).symm.trans ((right 0 _ rfl).2.2 8 h)
 
 open Reduction (Slot placedOK placed_link imageAt)
-open HelperDelivery (physical above)
+open HelperDelivery (physical above confirm readJob sample)
 deriving instance DecidableEq for Ode.Piece
 
 /-- Compare complete decoded functions including proof items. No premise
@@ -189,22 +189,6 @@ theorem moved {r : Layout} {b : Nat} (left : Observation w arm p l) (right : Obs
 /-! Replay on each pair. Use the actual decoded functions and a separate
 schedule of expected positions, widths, table contents and addresses. -/
 
-private def confirm (claim : Prop) [Decidable claim] (why : String) : IO (PLift claim) := do
-  if h : claim then return ⟨h⟩ else throw (IO.userError why)
-
-private def readJob (table : MachineTable) (st pf : String) : IO Job := do
-  let j ← IO.ofExcept (← Job.readPair table st pf)
-  IO.ofExcept (j.checkSections none)
-  return j
-
-private def sample (w : List Program) (p : Program) (s : State) (fuel : Nat) :
-    IO (Reduction.Run w p s.plain fuel) := do
-  let run := Reduction.sample w (fun _ => 0) p s.plain
-  let some r := run fuel | throw (IO.userError "no model return")
-  unless r.left == 0 && (run (fuel - 1)).isNone && r.state.reg RSP == 2048 && r.state.rip == 3072 do
-    throw (IO.userError "fetch count or return state differs")
-  return r
-
 private def lost (label : String) (w : List Program) (arm : Bool) (p : Program) (l : Layout)
     (s t : State) (a : Nat) (_ : EndsP w p s.plain t) (_ : Answer 1 t)
     (_ : readAt w 3 p s = some a)
@@ -271,8 +255,8 @@ private def trial (arch tab dep name root directory : String) (arm : Bool) : IO 
   for (tag, size, pieces, offset) in cases do
     let label := tag ++ "/" ++ arch
     let path := directory ++ "/" ++ label ++ "/"
-    let lib ← readJob table (path ++ "x.statement") (path ++ "x.proof")
-    let j ← readJob table (path ++ "quad.statement") (path ++ "raw.proof")
+    let lib ← readJob table path "x.statement" "x.proof" none
+    let j ← readJob table path "quad.statement" "raw.proof" none
     let piece := if pieces.isEmpty then none else some 0
     unless decide (lib.pieces = pieces ∧ lib.fns.map Fn.piece = [piece]) do
       throw (IO.userError "piece bytes, alignment or selection differ")

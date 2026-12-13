@@ -11,14 +11,13 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import platform
 import struct
 import sys
 from tempfile import TemporaryDirectory
 
 from contract_evidence import HERE, audit, lean_replay, ode_canon, read, require_assertions, save, statement
 from contract_first import DEMAND, DEP, OFFER, NAME, contracts, frozen, relocations
-from delivery import TARGET, assemble, audited, harness, install, pin, put, recipient
+from delivery import TARGET, assemble, audited, install, pin, put, recipient, run_scalar
 
 VARIANTS = ('shift', 'plus', 'reverse', 'portable')
 FILES = ('x.o', 'x.proof', 'quad.o', 'quad.proof')
@@ -114,7 +113,12 @@ def layout(arch, variant, caller, supplier, pair):
 
 
 def trace(rows, offsets, arm):
-    """Predict the ordered events from the call sites and symbol table."""
+    path = [DEP, 'h0'] if 'h0' in offsets else [DEP]
+    return predict(rows, offsets, arm, NAME, (path, path))
+
+
+def predict(rows, offsets, arm, caller, routes):
+    """Predict ordered events from both expected call paths and the symbol table."""
     code = {name: [] for name in offsets}
     for row in rows:
         if row.startswith('fn '):
@@ -127,15 +131,18 @@ def trace(rows, offsets, arm):
     def fetch(name, pc):
         events.append(f'{4096+offsets[name]+pc}:0')
 
-    for pc in code[NAME]:
-        fetch(NAME, pc)
+    sites = (8, 20) if arm else (4, 15)
+    calls = dict(zip(sites, routes, strict=True))
+    assert all(at in code[caller] for at in sites)
+    for pc in code[caller]:
+        fetch(caller, pc)
         fetches += 1
         if arm and pc in (4, 32):
             events.append('2032:8')
-        if pc in ((8, 20) if arm else (4, 15)):
+        if pc in calls:
             if not arm:
                 events.append('2024:8')
-            for symbol in ([DEP, 'h0'] if 'h0' in offsets else [DEP]):
+            for symbol in calls[pc]:
                 for at in code[symbol]:
                     fetch(symbol, at)
                     fetches += 1
@@ -294,19 +301,10 @@ def receive(callers, out, snap):
 
 
 def native(snap, arch, variants):
-    from run_suite import run_native_test
     require_assertions()
-    assert (platform.system(), platform.machine()) == {
-        'x86_64': ('Linux', 'x86_64'), 'arm64': ('Darwin', 'arm64')}[arch]
-    code, n = harness()
-    test = snap/'quad.c'
-    save(test, code)
-    task = dict(native_harness=str(test), expected_contract_id=OFFER)
     for label in variants:
         obj = snap/label/arch/'quad.o'
-        status, reply = run_native_test(obj, task, arch, None)
-        assert status == 'pass' and reply == f'NATIVE_PASS {n}/{n}', (status, reply)
-        print(arch, label, reply)
+        print(arch, label, run_scalar(arch, obj, OFFER, 4, 2**62))
 
 
 if __name__ == '__main__':

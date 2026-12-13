@@ -13,6 +13,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import struct
 import subprocess
@@ -62,19 +63,26 @@ def audited(obj, proof, arch, cid, count):
     return r
 
 
-def supply(d, arch, need, method):
-    # Nothing from the caller's directory goes into the supplier build.
+def produce(arch, cid, contract, entry, source):
+    """Stage just one commission and its implementation with the ordinary tools."""
     from comparison_placement import copy_tools, pack
+    require_assertions()
+    assert ode_canon.blake3_b32(contract.encode()) == cid
     with TemporaryDirectory() as tmp:
         tools = Path(tmp)/'tools'
         copy_tools(tools)
-        save(tools/(DEMAND+'.ocl'), need)
-        src = tools/'double.ode'
-        save(src, SERVICE.format(body=METHOD[method]))
-        obj, pf, r = pack(tools, src, 'double', arch, tools/'release')
-        assert r['verdict'] == 'shown' and r['contract_b32'] == DEMAND
-        for p in obj, pf:
-            put(d/p.name, read(p))
+        save(tools/(cid+'.ocl'), contract)
+        src = tools/(entry+'.ode')
+        save(src, source)
+        obj, pf, r = pack(tools, src, entry, arch, tools/'release')
+        assert r['verdict'] == 'shown' and r['contract_b32'] == cid, r.get('selected') or r.get('errors')
+        return read(obj), read(pf)
+
+
+def supply(d, arch, need, method):
+    obj, pf = produce(arch, DEMAND, need, 'double', SERVICE.format(body=METHOD[method]))
+    put(d/'x.o', obj)
+    put(d/'x.proof', pf)
     audited(d/'x.o', d/'x.proof', arch, DEMAND, 1)
 
 
@@ -86,20 +94,32 @@ def install(folder):
     assert {str(p.relative_to(folder)) for p in folder.rglob('*') if p.is_file()} == set(AUDIT_FILES)
 
 
-def assemble(d, obj, proof, arch):
+def combine(arch, inputs, expect=None):
+    """Take (expected ID, object, proof) triples. The last is the caller."""
+    require_assertions()
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         install(work)
-        put(work/'caller.o', obj)
-        put(work/'caller.proof', proof)
-        for file in ('x.o', 'x.proof'):
-            put(work/file, read(d/file))
+        ids = []
+        for i, (cid, obj, proof) in enumerate(inputs):
+            ids.append(cid)
+            put(work/f'{i}.o', obj)
+            put(work/f'{i}.proof', proof)
         name = 'compose_pair.py'
         shutil.copy2(HERE/name, work/name)
-        subprocess.run([sys.executable, '-I', '-B', name, TARGET[arch][0], DEMAND, OFFER],
-                       cwd=work, check=True)
-        for file in ('quad.o', 'quad.proof'):
-            put(d/file, read(work/file))
+        p = subprocess.run([sys.executable, '-I', '-B', name, TARGET[arch][0], *ids],
+                           cwd=work, capture_output=True, text=True)
+        assert not p.stderr, p.stderr
+        obj, proof = read(work/'joined.o'), read(work/'joined.proof')
+        result(p, arch, obj, proof, ids[-1], expect)
+        return obj, proof
+
+
+def assemble(d, obj, proof, arch):
+    left = DEMAND, read(d/'x.o'), read(d/'x.proof')
+    binary, certificate = combine(arch, [left, (OFFER, obj, proof)])
+    put(d/'quad.o', binary)
+    put(d/'quad.proof', certificate)
 
 
 def ledger(d, original, arch):
@@ -153,6 +173,10 @@ def recipient(work, arch, obj, proof, cid, expect=None):
     if proof is None:
         assert p.returncode == 2 and '--proof' in p.stderr and 'required' in p.stderr, p.stderr
         return 'usage'
+    return result(p, arch, obj, proof, cid, expect)
+
+
+def result(p, arch, obj, proof, cid, expect):
     assert p.returncode == (0 if expect is None else 1), (p.stdout[:300], p.stderr)
     r = json.loads(p.stdout)
     assert r['binary_b32'] == ode_canon.blake3_b32(obj)
@@ -256,7 +280,7 @@ def build(root, out):
     pin(out)
 
 
-def harness():
+def harness(cid, factor, limit):
     from reduction_component import part
     src = read(HERE/'tasks/x25519_native.c').decode()
     loader = part(src, '#ifdef NATIVE_JIT_BIN\n#include <errno.h>', '\n#else\nextern void ode_')
@@ -264,7 +288,7 @@ def harness():
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef uint64_t (*quad_fn)(uint64_t);
+typedef uint64_t (*word_fn)(uint64_t);
 LOADER
 #else
 extern uint64_t SYMBOL(uint64_t);
@@ -272,44 +296,55 @@ extern uint64_t SYMBOL(uint64_t);
 int main(int argc, char **argv) {
 #ifdef NATIVE_JIT_BIN
     if (argc != 3) return 2;
-    quad_fn f = load_jit(argv[1], argv[2]);
+    word_fn f = load_jit(argv[1], argv[2]);
 #else
-    quad_fn f = SYMBOL;
+    word_fn f = SYMBOL;
 #endif
     uint64_t inputs[] = {INPUTS};
     size_t n = sizeof(inputs) / sizeof(*inputs);
     for (size_t i = 0; i < n; ++i) {
-        if (f(inputs[i]) != 4 * inputs[i]) return 1;
+        if (f(inputs[i]) != FACTOR * inputs[i]) return 1;
     }
     printf("NATIVE_PASS %zu/%zu\n", n, n);
     return 0;
 }
 '''
-    xs = sorted({x for i in range(63) for x in (2**i-1, 2**i, 2**i+1) if x < 2**62})
-    assert xs[0] == 0 and xs[-1] == 2**62-1
-    return (template.replace('SYMBOL', NAME).replace('LOADER', loader.replace('x25519_fn', 'quad_fn'))
+    xs = sorted({x for i in range(limit.bit_length()) for x in (2**i-1, 2**i, 2**i+1) if x < limit})
+    assert xs[0] == 0 and xs[-1] == limit-1
+    return (template.replace('SYMBOL', ode_canon.ode_symbol(cid)).replace('FACTOR', str(factor))
+            .replace('LOADER', loader.replace('x25519_fn', 'word_fn'))
             .replace('INPUTS', ','.join(f'UINT64_C({x})' for x in xs))), len(xs)
 
 
-def native(out, arch):
+def run_scalar(arch, obj, cid, factor, limit):
+    """Run a pair already audited for the matching processor."""
     from run_suite import run_native_test
+    require_assertions()
+    assert (platform.system(), platform.machine()) == {
+        'x86_64': ('Linux', 'x86_64'), 'arm64': ('Darwin', 'arm64')}[arch]
+    with TemporaryDirectory() as tmp:
+        src = Path(tmp)/'scalar.c'
+        code, n = harness(cid, factor, limit)
+        save(src, code)
+        task = dict(native_harness=str(src), expected_contract_id=cid)
+        status, note = run_native_test(obj, task, arch, None)
+        assert status == 'pass' and note == f'NATIVE_PASS {n}/{n}', (status, note)
+        return note
+
+
+def native(out, arch):
     digests = pin(out)
-    code, n = harness()
     for how in METHOD:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            obj, proof, c = root/'quad.o', root/'quad.proof', root/'quad.c'
+            obj, proof = root/'quad.o', root/'quad.proof'
             for f in obj, proof:
                 shutil.copyfile(out/how/arch/f.name, f)
             name = f'{how}/{arch}'
             sums = [sha256(read(f)).hexdigest() for f in (obj, proof)]
             assert sums == [digests[name+'/'+f.name] for f in (obj, proof)]
             audited(obj, proof, arch, OFFER, 2)
-            save(c, code)
-            task = dict(native_harness=str(c), expected_contract_id=OFFER)
-            status, note = run_native_test(obj, task, arch, None)
-            assert status == 'pass' and note == f'NATIVE_PASS {n}/{n}', (status, note)
-            print(name, *sums, note)
+            print(name, *sums, run_scalar(arch, obj, OFFER, 4, 2**62))
 
 
 if __name__ == '__main__':
