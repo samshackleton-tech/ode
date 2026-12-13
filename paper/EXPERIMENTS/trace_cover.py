@@ -79,9 +79,28 @@ def controls():
         print(name, 'counterexample')
 
 
+def subsets(n):
+    return [frozenset(i for i in range(n) if mask >> i & 1)
+            for mask in range(1 << n)]
+
+
+def length_pairs(n):
+    """Test LengthCases.criterion and the need for at least three lengths."""
+    cases = subsets(n)
+    allowed = [c for c in cases if 0 not in c or c <= {0, 1}]
+    pairs = [(a, b) for a, b in product(allowed, repeat=2)
+             if connected((a, b), [0] * n)]
+    if n >= 3:
+        low, high = frozenset({0, 1}), cases[-1] - {0}
+        assert set(pairs) == {(low, high), (high, low)}
+    else:
+        assert n == 2 and len(pairs) == 7
+    print(n, 'lengths', len(cases)**2, 'pairs', len(allowed)**2, 'allowed',
+          len(pairs), 'connected among those allowed')
+
+
 def trial(n):
-    domains = [frozenset(i for i in range(n) if mask >> i & 1)
-               for mask in range(1 << n)]
+    domains = subsets(n)
     full = domains[-1]
     total = valid = pairs = 0
     for view in partitions(n):
@@ -108,3 +127,5 @@ if __name__ == '__main__':
     controls()
     for size in range(1, 5):
         trial(size)
+    for size in range(2, 10):
+        length_pairs(size)
