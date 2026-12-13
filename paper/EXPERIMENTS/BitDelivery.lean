@@ -165,7 +165,7 @@ private def leaf (table : MachineTable) (dir name : String) (c : Contract) :
   let ⟨ok⟩ ← confirm (verdictAll [] [] [f] = none) "supplier proof failed"
   return ⟨f, id, claim, ok⟩
 
-private def slots (o : Order) : List Slot :=
+def slots (o : Order) : List Slot :=
   let offset := if o.arm then 48 else 32
   let left := match o.s with
     | .neither => if o.arm then 8 else 7
@@ -179,7 +179,7 @@ private def slots (o : Order) : List Slot :=
     | .both => if o.arm then 8 else 7
   [⟨o.name, 0, if o.arm then 44 else 31⟩, ⟨o.first, offset, left⟩, ⟨o.second, offset+16, right⟩]
 
-private structure Runs (w : List Program) (arm : Bool) (p : Program) where
+structure Runs (w : List Program) (arm : Bool) (p : Program) where
   zero : State
   one : State
   atZero : Execution w arm p 0 zero
@@ -189,7 +189,7 @@ private def counter (label : String) (n : Nat) (t : State) (_ : Legal w arm p n)
     (_ : Execution w arm p n t) (_ : ¬Meets w [] (echo arm) [] p ∧ ¬Possible w arm name) : IO Unit :=
   IO.println s!"wrong {label} {n} {t.reg 0}"
 
-private def observe (label : String) (o : Order) (w : List Program) (p : Program) (fuel : Nat)
+def observe (label : String) (o : Order) (w : List Program) (p : Program) (fuel : Nat)
     (high : High w) (fit : p.fits) (found : findProgram w o.name = some p) :
     IO (Runs w o.arm p) := do
   let a ← sample w p (start o.arm p 0) fuel
@@ -215,7 +215,7 @@ private def outcome (label : String) (o : Order) (w : List Program) (p : Program
 
 /-- Set both calls to one name. The object driver also compares the
 original code bytes and requires exactly one relocation index to change. -/
-private def twice (b : Fn) (name : String) : Fn :=
+def twice (b : Fn) (name : String) : Fn :=
   { b with code := b.code.map fun (pc,i) =>
     match callTarget i with
     | none => (pc, i)
