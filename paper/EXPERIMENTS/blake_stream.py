@@ -34,9 +34,9 @@ def select(reference, work):
             f.write(data)
 
 
-def build(work, name):
+def build(work, name, source=HERE):
     module = '.lake/build/lib/lean/'+name+'.olean'
-    subprocess.run(['lake', 'env', 'lean', '-R', HERE, '-o', module, HERE/(name+'.lean')],
+    subprocess.run(['lake', 'env', 'lean', '-R', source, '-o', module, source/(name+'.lean')],
                    cwd=work, check=True)
 
 

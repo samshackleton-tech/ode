@@ -157,20 +157,35 @@ def frozen(directory, arch):
     return contents
 
 
-def incomplete(obj, st, pf):
-    result = audit.audit_binary(str(obj), str(pf), expect_contract=OFFER, verifier='both')
+def incomplete(obj, st, pf, expected=OFFER, dep=DEP):
+    require_assertions()
+    result = audit.audit_binary(str(obj), str(pf), expect_contract=expected, verifier='both')
     error, = result['errors']
-    assert result['contract_b32'] == OFFER and result['symbol'] == NAME
+    assert result['contract_b32'] == expected and result['symbol'] == ode_canon.ode_symbol(expected)
     assert result['verdict'] != 'shown' and not result.get('verifiers')
-    assert error.startswith('binary has external ') and error.endswith(str([DEP])), error
+    assert error.startswith('binary has external ') and error.endswith(str([dep])), error
     # Also try both standalone whole-program tools on the raw job. Each
     # must stop at the dependency, before accepting the caller.
     for cmd in ([prove.EXE], audit._find_verify2()):
         result = subprocess.run([*cmd, statement.table_for(str(st)), str(st), str(pf)],
                                 capture_output=True, text=True)
         reason = (result.stdout + result.stderr).strip()
-        assert result.returncode == 1 and reason.startswith('refused:') and DEP in reason, reason
+        assert result.returncode == 1 and reason.startswith('refused:') and dep in reason, reason
         print(reason)
+
+
+def prove_caller(name, spec, arch, st, pf):
+    """Prove the caller alone, given the declarations in the statement."""
+    require_assertions()
+    regs = prove.REGISTERS_ARM if arch == 'arm64' else prove.REGISTERS
+    history = []
+    lines, queries, count = prove._prove_one_function(
+        name, '', str(st), str(pf), [], [], [True, False], spec, prove.sequences(spec), {}, regs,
+        history=history)
+    assert [s for s in lines if s.startswith('for ')] == ['for ' + name]
+    assert count == len(lines)-1 and queries == sum(h['queries'] for h in history)
+    statement.write_records(pf, lines)
+    return lines, queries, history
 
 
 def build(out, arch, need, offer):
@@ -186,14 +201,7 @@ def build(out, arch, need, offer):
         f.write(compile_caller(out/'caller.ode', arch, [need], offer))
     rows = decode(obj, arch)
     save(st, obligations(spec, rows, arch))
-    regs = prove.REGISTERS_ARM if arch == 'arm64' else prove.REGISTERS
-    history = []
-    lines, queries, count = prove._prove_one_function(
-        NAME, '', str(st), str(pf), [], [], [True, False], spec, prove.sequences(spec), {}, regs,
-        history=history)
-    assert [s for s in lines if s.startswith('for ')] == ['for ' + NAME]
-    assert count == len(lines)-1 and queries == sum(h['queries'] for h in history)
-    save(pf, '\n'.join(lines)+'\n')
+    lines, queries, history = prove_caller(NAME, spec, arch, st, pf)
     save(directory/'search.json', json.dumps(history, indent=2)+'\n')
     binary, decoded, proof = frozen(directory, arch)
     print(arch, len(rows), rows[-1][1], len(binary), len(decoded), len(proof), queries)
