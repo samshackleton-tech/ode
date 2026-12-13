@@ -1639,7 +1639,7 @@ fn explore(
                     let sp_c = sp_off.c.to_i64().ok_or("stack pointer offset out of i64")?;
                     let req_al: i64 = if ctx.is_arm { 16 } else { 8 };
                     if sp_c.rem_euclid(req_al) != 0 {
-                        return Err(format!("stack pointer is not {req_al}-byte aligned at call"));
+                        return Err(format!("at a call, the stack offset from entry must be a known multiple of {req_al} bytes"));
                     }
                     do_sym_call(
                         ctx,

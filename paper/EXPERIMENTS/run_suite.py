@@ -755,7 +755,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "isa_table_error"
     if "a byte of what is no run of bytes" in low:
         return "spec_operand_kind"
-    if "return address (x30)" in low or "stack pointer (sp)" in low or "values kept out of the trace" in low:
+    if ("return address (x30)" in low or "stack pointer (sp)" in low or "values kept out of the trace" in low
+            or "respect the caller's trace contract" in low):
         return "trace_refusal"
     if "a register a callee keeps" in low:
         return "kept_reg_refusal"
@@ -789,6 +790,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "write_permission_error"
     if ("is not one run" in low or ("writes " in low and "not one run" in low)
             or "writes a run of bytes for its caller and does more" in low
+            or "byte-output call rule does not cover" in low
             or "a called function is given to write what is not whole words" in low):
         return "call_write_contract"
     if "what a called function" in low or "a called function is given a run of bytes" in low:

@@ -731,28 +731,28 @@ def _returns_below_mismatch_hint(row, contract, arith, contracts, info=None):
 
 
 def _trace_hint(reason, info, contract, row, contracts):
-    """The hint for a refusal about the trace where a function called by another is part of it, or None.
+    """Explain the permission at a call, or the promise within a helper.
 
-    A `fn` lets none of its arguments show in the trace unless their type is marked `trace`, and
-    a caller may pass, for `trace` parameters, only values that may show."""
+    The failing register can hold a pointer or length. Name a `trace`
+    parameter only when the calling convention puts that number there."""
     if not isinstance(contract, dict):
         return None
-    listed = [str(x) for x in contract.get("trace") or ()]
-    if "the called function's contract requires to stay out of the trace" in reason:
-        # At a call: what is passed for a `trace` parameter of the callee does not stay out of the trace.
+    match = re.search(r"the callee's contract lets its trace depend on (\w+),", reason)
+    if match:
+        reg = match.group(1)
         name = _called((row or {}).get("asm"), tail=True)
-        callee = (contracts or {}).get(name) if name else None
-        named = [str(x) for x in callee.get("trace") or ()] if isinstance(callee, dict) else []
-        if not named:
-            return None
-        own = f"`trace` parameters {', '.join(listed)}" if listed else "no `trace` parameters"
-        quoted = ", ".join(f"`{x}`" for x in named)
-        return (
-            f"hint: `{name}` marks {quoted} as `trace`, so what is passed for "
-            f"{quoted} shows in the trace; here it depends on values this function ({own}) keeps out "
-            f"of it. Pass only what may show, or make `{name}` free of jumps and indexes on {quoted} "
-            f"(`select` chooses without a jump) and remove `trace` from {quoted}"
-        )
+        callee = (contracts or {}).get(name)
+        inputs = (_cget(callee, "calling") or {}).get("in") or {}
+        trace = _cget(callee, "trace") or ()
+        param = next((p for p, kind in _cget(callee, "args") or ()
+                      if kind == "number" and p in trace and inputs.get(p) == reg), None)
+        action = "Pass only a value the caller allows to affect the trace."
+        if param is None:
+            return f"hint: check the value in `{reg}`. {action}"
+        return (f"hint: `{name}` marks `{param}` as `trace`. {action} "
+                f"If you control `{name}`, you can instead remove `trace` from `{param}` "
+                "and prove the stronger contract.")
+    listed = [str(x) for x in contract.get("trace") or ()]
     if contract.get("calling") is None or not ("a jump on a flag" in reason or "an address may depend" in reason):
         return None
     # Inside a function that another one calls: a parameter not marked `trace`.

@@ -1347,6 +1347,15 @@ class TestRunSuite(unittest.TestCase):
             run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
         )
 
+    def test_call_refusals(self):
+        for message, category in [
+            ("at a call, cannot show that the callee's buffers, frame writes and trace expressions "
+             "respect the caller's trace contract", "trace_refusal"),
+            ("the byte-output call rule does not cover fixed inputs, memory bounds, word clauses or a named result",
+             "call_write_contract")]:
+            with self.subTest(message=message):
+                self.assertEqual(run_suite.classify_failure("pack", "refused: " + message, 1), category)
+
     def test_36_c13_step45_classifier_effort_stepdown_and_postmortem_log(self):
         """Crucible 13 Step 4-5 fixes: call_write_contract classifier, list-form spec_fact_form, reasoning-only effort step-down, pack_queue_s telemetry, and parent run.log lookup."""
         import threading, types

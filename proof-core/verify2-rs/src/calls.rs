@@ -1869,31 +1869,31 @@ fn check_call_quiet_with_hidden(
 ) -> Result<(), String> {
     for (i, a) in c.args.iter().enumerate() {
         let rn = &c_arg_regs[i];
-        if !matches!(a.kind, ArgKind::Number) && st.marks[rn] {
-            return Err(format!(
-                "callee `{callee_nm}` pointer arg `{}` may depend on values kept out of trace",
+        let reason = |kind: &str| {
+            format!(
+                "callee `{callee_nm}`: {kind} `{}` may depend on values kept out of the trace by the caller",
                 a.name
-            ));
+            )
+        };
+        if !matches!(a.kind, ArgKind::Number) && st.marks[rn] {
+            return Err(reason("pointer arg"));
         }
         match &a.kind {
             ArgKind::Number => {
                 if (!hidden.contains(&a.name) || c.is_region_len(&a.name)) && st.marks[rn] {
-                    return Err(format!(
-                        "callee `{callee_nm}` trace arg `{}` may depend on values kept out of trace",
-                        a.name
-                    ));
+                    return Err(reason("trace arg"));
                 }
             }
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
                 if !hidden.contains(&a.name) && !run_clean_bytes(ctx, st, rn, &a.kind, &cruns.rmap) {
-                    return Err(format!("callee `{callee_nm}` exposes buffer kept out of caller trace"));
+                    return Err(reason("buffer"));
                 }
             }
             ArgKind::Fixed(cnt_s) => {
                 if !hidden.contains(&a.name) {
                     let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
                     let Some(cf) = frame_at_reg(ctx, st, rn) else {
-                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
+                        return Err(reason("fixed buffer"));
                     };
                     if (cnt % 8) != 0
                         || (0..(cnt / 8)).any(|k| {
@@ -1902,7 +1902,7 @@ fn check_call_quiet_with_hidden(
                                 .map_or(true, |&(_, mk)| mk)
                         })
                     {
-                        return Err(format!("callee `{callee_nm}` exposes fixed buffer kept out of caller trace"));
+                        return Err(reason("fixed buffer"));
                     }
                 }
             }
@@ -1912,7 +1912,7 @@ fn check_call_quiet_with_hidden(
     for te in &c.trace_exprs {
         if !call_expr_clean(ctx, st, c, c_arg_regs, &cruns.rmap, te) {
             return Err(format!(
-                "callee `{callee_nm}` trace expression may depend on values kept out of caller trace"
+                "callee `{callee_nm}`: trace expression may depend on values kept out of the trace by the caller"
             ));
         }
     }
@@ -2353,7 +2353,7 @@ pub fn do_sym_call(
             || !cruns.fixeds.is_empty()
             || c.result.is_some()
         {
-            return Err("byte-output callee with extra clauses not handled".to_string());
+            return Err("the byte-output call rule does not cover fixed inputs, memory bounds, value arrays or a named result".to_string());
         }
         call_touch(ctx, st, &cruns.outs);
         call_frame_touch_b(ctx, st, c, &c_arg_regs, sp_c);

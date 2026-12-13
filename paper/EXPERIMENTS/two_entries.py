@@ -31,15 +31,17 @@ LOCAL = ('h0', 'h1', 'h2')
 ORDER = [*LOCAL, EXPORT]
 
 # Pin complete source combinations, not the alternative frame rule.
-# These snapshots differ from BASE in the verdictFrom comment and,
-# for JOIN_SITE, the reason given when a join cannot start.
+# These snapshots differ from BASE in the verdictFrom comment and
+# the reasons given at joins and calls.
 FULL_RUN = ('e0e42cb165f89c1333fcec441f70033f7180a0d802f11b5904a3a9fb894caff0', *BASE[1:])
 JOIN_SITE = ('670733d41452a83aa11678834103396a27bc3733d26e9b9e0bfa1f97e829da94', *BASE[1:])
+CALL_SITE = ('b952800e143d9280c212ad2c11de72e24db4842d116c6a54eba18ed379def1e8', BASE[1],
+             '591a8e9ca824158a6f383ffd22099a92a54eff9faac503d65fdde7ef04d18964')
 
 
 def require_full_run():
     found = rule_sources()
-    if found not in (BASE, FULL_RUN, JOIN_SITE):
+    if found not in (BASE, FULL_RUN, JOIN_SITE, CALL_SITE):
         raise ValueError(f'expected the full-run rule in both verifiers and the soundness proof: {found}')
 
 

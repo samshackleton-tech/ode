@@ -235,6 +235,85 @@ class Records:
                 self.assertEqual(rc, 1)
                 self.assertIn(b'keep must include the stack pointer', out)
 
+    def call_files(self, code, needs='', offers='', *, cross=False):
+        # The helper just returns. Its contract alone determines which
+        # arguments the caller must show are safe for the trace.
+        arm = self.arch == 'arm64'
+        machine = 'machine arm64\n'
+        ret = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
+        st = ('fn copy\n' + (machine if arm else '') + ret + needs + 'stack 0\n'
+              'fn give\n' + (machine if arm != cross else '') + code + offers + 'stack 32\n')
+        return files(SimpleNamespace(name='give', table=self.x.table), self.d, st.encode(), b'for copy\nfor give\n')
+
+    def ordinary_call(self, offset):
+        if self.arch == 'arm64':
+            # Adjust after saving the link, so a bad offset first matters at bl.
+            return ('i 0 4 .sub_sp 16\ni 4 8 .str64_sp .x30 0\n'
+                    f'i 8 12 .sub_sp {offset}\ni 12 16 .bl copy\ni 16 20 .add_sp {offset}\n'
+                    'i 20 24 .ldr64_sp .x30 0\ni 24 28 .add_sp 16\ni 28 32 .ret\n')
+        return (f'i 0 4 .sub 64 (.reg .rsp) (.imm {offset})\ni 4 9 .call copy\n'
+                f'i 9 13 .add 64 (.reg .rsp) (.imm {offset})\ni 13 14 .ret\n')
+
+    def test_call_stack_offset(self):
+        arm = self.arch == 'arm64'
+        unit = 16 if arm else 8
+        good = self.call_files(self.ordinary_call(unit))
+        self.assertTrue(all(rc == 0 for rc, _ in good), good)
+        bad = self.call_files(self.ordinary_call(unit // 2))
+        other = self.call_files('i 0 4 .bl copy\ni 4 8 .ret\n' if arm else 'i 0 5 .call copy\ni 5 6 .ret\n', cross=True)
+        for i, ((rc, msg), (code, why)) in enumerate(zip(bad, other)):
+            with self.subTest(path=i, issue='offset'):
+                self.assertEqual(rc, 1, msg)
+                self.assertIn(f'stack offset from entry must be a known multiple of {unit} bytes'.encode(), msg)
+            with self.subTest(path=i, issue='machine'):
+                self.assertEqual(code, 1, why)
+                self.assertIn(b'different machine' if i == 1 else b'agree on the machine and return link', why)
+                self.assertNotIn(b'multiple of', why)
+
+    def test_call_trace_permissions(self):
+        arm = self.arch == 'arm64'
+        tail = 'i 0 4 .b copy\n' if arm else 'i 0 5 .jmp copy\n'
+        reg = 'x4' if arm else 'r9'
+        item = f'arg item number\nargregs {reg}\n'
+        kept = item + 'hidden item\n'
+        buf = 'arg buf bytes 4\n'
+        nonreg = b'buffers, frame writes and trace expressions'
+        for site, code in [('call', self.ordinary_call(16 if arm else 8)), ('tail call', tail)]:
+            for both in (item, kept, buf + 'hidden buf\n'):
+                good = self.call_files(code, both, both)
+                self.assertTrue(all(rc == 0 for rc, _ in good), good)
+            for need, offer, lean, rust in [
+                (item, kept, f"the callee's contract lets its trace depend on {reg},".encode(), b'trace arg'),
+                (buf, buf + 'hidden buf\n', nonreg, b'buffer'),
+                (kept + 'traceexpr (bin + (name item) (num 1))\n', kept, nonreg, b'trace expression')]:
+                for i, (rc, out) in enumerate(self.call_files(code, need, offer)):
+                    with self.subTest(site=site, path=i, input=rust):
+                        self.assertEqual(rc, 1, out)
+                        if i == 1:
+                            self.assertIn(rust, out)
+                            self.assertIn(b'may depend on values kept out of the trace', out)
+                        else:
+                            self.assertIn(f'at a {site}, '.encode(), out)
+                            self.assertIn(lean, out)
+                            if lean != nonreg:
+                                self.assertIn(b'may depend on values kept out of the trace by the caller', out)
+
+    def test_call_fixed_input(self):
+        # A fixed input alone is outside the byte-output rule. There is
+        # no write here. The Rust verifier checks the trace first.
+        code = self.ordinary_call(16 if self.arch == 'arm64' else 8)
+        buf = 'arg buf fixed 8\n'
+        for both in (False, True):
+            held = buf + 'hidden buf\n'
+            for i, (rc, out) in enumerate(self.call_files(code, held if both else buf, held)):
+                with self.subTest(path=i, both=both):
+                    self.assertEqual(rc, 1, out)
+                    if i == 1 and not both:
+                        self.assertIn(b'fixed buffer', out)
+                        self.assertIn(b'may depend on values kept out of the trace', out)
+                    else:
+                        self.assertIn(b'byte-output call rule does not cover fixed inputs', out)
+
     def test_counted_input(self):
         x = self.x
         head = self.d/'initial.proof'

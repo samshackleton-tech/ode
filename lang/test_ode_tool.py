@@ -62,6 +62,75 @@ class TestOdeToolCLI(unittest.TestCase):
         self.assertIn('not-a-processor', r.stderr)
         self.assertIn('choose from', r.stderr)
 
+    def _audit_trace_permission(self, path, site):
+        # Keep the object, caller contract and proof steps. Vary only
+        # the permission in the helper contract inside the proof file.
+        cid = 'vgybx6kxkovtbdhxg43cuayqs2t5ds4lkbbkrmccinc7oqabhvwa'
+        with path.with_suffix('.proof').open('rb') as f:
+            evidence = f.read()
+        self.assertEqual(evidence.count(b'item: u64'), 1)
+        proof = path.with_name('offered.proof')
+        for rc, data in enumerate((evidence, evidence.replace(b'item: u64', b'item: trace u64'))):
+            with proof.open('wb') as f:
+                f.write(data)
+            r = _run('audit', str(path.with_suffix('.o')), '--proof', str(proof), '--json',
+                     '--expect-contract', cid, '--verifier', 'both')
+            self.assertEqual(r.returncode, rc, r.stderr)
+            reply = json.loads(r.stdout)
+            self.assertEqual(reply['coverage']['functions'], 2)
+            engines = reply['verifiers']
+            self.assertEqual(set(engines), {'odeverify', 'verify2'})
+            for v in engines.values():
+                self.assertEqual(v['returncode'], rc, v)
+                if rc:
+                    self.assertIn('ode_' + cid, v['output'])
+                    self.assertIn('may depend on values kept out of the trace', v['output'])
+            if rc:
+                self.assertIn(f'at a {site},', engines['odeverify']['output'])
+
+    def test_call_trace_hint(self):
+        # Only the second argument conflicts, even though both allow
+        # a trace dependence in the helper. Its body uses no branch.
+        src = '''fn copy(first: trace u64, item: trace u64) -> u64
+    ensures result == item
+    stack(0)
+{
+    return item
+}
+
+extern "C" fn pass(other: trace u64, value: u64) -> u64
+    ensures result == value
+    stack(16)
+{
+    BODY
+}
+'''
+        for arch in ('x86_64', 'arm64'):
+            for site, body in [('call', 'let answer: u64 = copy(other, value)\n    return answer'),
+                               ('tail call', 'return copy(other, value)')]:
+                program = src.replace('BODY', body)
+                for change, text in [('conflict', program),
+                                     ('helper', program.replace('item: trace u64', 'item: u64')),
+                                     ('caller', program.replace('value: u64', 'value: trace u64'))]:
+                    with self.subTest(arch=arch, site=site, change=change), tempfile.TemporaryDirectory() as td:
+                        path = Path(td) / 'pass.ode'
+                        with path.open('w') as f:
+                            f.write(text)
+                        r = _run('pack', str(path), '--target', arch, '--fn', 'pass', '--c-abi', '--verifier', 'both',
+                                 '--out', str(path.with_suffix('.o')), '--proof', str(path.with_suffix('.proof')))
+                        msg = r.stdout + r.stderr
+                        if change != 'conflict':
+                            self.assertEqual(r.returncode, 0, msg)
+                            if change == 'helper':
+                                self._audit_trace_permission(path, site)
+                            continue
+                        self.assertEqual(r.returncode, 1, msg)
+                        self.assertIn(f'at a {site},', msg)
+                        self.assertIn('hint: `copy` marks `item` as `trace`', msg)
+                        self.assertIn('Pass only a value the caller allows to affect the trace', msg)
+                        self.assertNotIn('`first`', msg)
+                        self.assertNotIn('shows in the trace', msg)
+
     def test_loop_assumption_is_not_the_measure(self):
         src = """extern "C" fn head_case(n: trace u64) -> trace u64
     requires n <= 8

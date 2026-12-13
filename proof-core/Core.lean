@@ -5003,13 +5003,12 @@ def symEnsureKnown (ctx : Ctx) (s : Sym) (e : EnsureW) : V Unit := do
   let s ← symKnow (ctx.advice.ensures · e) KNOWN s
   symEnsureW ctx s e
 
-/-- At the return: the stack pointer is where it was, the registers a callee keeps hold what they held at
-entry, the runs given to write hold what each `ensures` says, and rax holds what the contract says. -/
+def Contract.regName (c : Contract) (r : Nat) : String :=
+  (if c.arm64 then regNamesArm else regNames).getD r s!"r{r}"
+
 def keptRegRefusal (c : Contract) (s : Sym) : String :=
   match c.keeps.find? fun r => s.reg r != Lin.var r with
-  | some r =>
-    let nm := (if c.arm64 then regNamesArm else regNames).getD r s!"r{r}"
-    s!"at the return a register a callee keeps ({nm}) does not hold what it held at entry"
+  | some r => s!"at the return a register a callee keeps ({c.regName r}) does not hold what it held at entry"
   | none => "at the return a register a callee keeps does not hold what it held at entry"
 
 def symRetBelow (ctx : Ctx) (s : Sym) : V Unit :=
@@ -6458,7 +6457,7 @@ inductive CallBPlan where
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
 def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBPlan :=
   if !(c.mbounds.isEmpty && c.fixeds.isEmpty && c.inouts.isEmpty && c.ensuresW.isEmpty && c.result.isNone) then
-    .error "a called function that writes a run of bytes for its caller and does more: not here yet"
+    .error "the byte-output call rule does not cover fixed inputs, memory bounds, word clauses or a named result"
   else
     match c.outs, c.ensures with
     | [(run, r, n)], [e] =>
@@ -7280,17 +7279,11 @@ def callExprClean (ctx : Ctx) (s : Sym) (c : Contract) (e : SExpr) : Bool :=
     | some e' => ctx.contract.traceClean e'
     | none => false)
 
-/-- What a called function's contract asks about marks is so at the call: the stack pointer and the
-registers of its arguments, but for the numbers its contract says are hidden, are known not to be marked;
-each run of bytes it is given to read is one its contract says is hidden (so nothing is asked of its bytes),
-or one this function was given to read, whole, that this function's contract does not say is hidden;
-a run of a fixed count it reads is one its contract says is hidden, or a part of the frame whose cells are
-known not to be marked; and every computed expression in its `trace depends on` line is computed only from
-constants and what this function's `trace depends on` line lists. -/
+/-- The callee may base its trace on certain registers, buffers and expressions. Show that those inputs
+respect the caller's trace contract and that writes spare the frame facts the caller retains. -/
 def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
   c.cleanAtEntry.all s.q.regq.contains &&
   c.fixeds.all (fun x => c.hidden.contains x.1 ||
-    -- (or a part of the frame, in whole cells, each of them known not to be marked: a table of addresses made here)
     match frameAt s x.2.1 with
     | some o => decide (x.2.2 % 8 = 0) && (List.range (x.2.2 / 8)).all fun (i : Nat) => s.q.fq.contains (o + 8 * (i : Int))
     | none => false) &&
@@ -7378,9 +7371,13 @@ def quietAtCall (s : Sym) (c : Contract) : Sym :=
     | none => true
   { s with q := { s.q with fq := s.q.fq.filter apart, frq := s.q.frq.filter apartR } }
 
-/-- The call is one this function's machine makes, of a function for the same machine: the instruction puts
-the address to come back to where the called function's contract has it, and the stack pointer has moved by
-a multiple of the ABI stack alignment (`16` on AArch64, `8` on x86-64). -/
+def callTraceRefusal (s : Sym) (c : Contract) : String :=
+  match c.cleanAtEntry.find? (fun r => !s.q.regq.contains r) with
+  | some r => s!"the callee's contract lets its trace depend on {c.regName r}, which may depend on values kept out of the trace by the caller"
+  | none => "cannot show that the callee's buffers, frame writes and trace expressions respect the caller's trace contract"
+
+/-- The machine and return link agree. The stack pointer has moved from entry by a multiple of
+16 bytes on AArch64 or 8 on x86-64. -/
 def callFits (ctx : Ctx) (s : Sym) (i : Instr) (c : Contract) : Bool :=
   c.arm64 == ctx.contract.arm64 && (callLink i == c.link &&
     match s.sp with
@@ -7424,7 +7421,7 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
     let s' ← symCall' ctx s c
     callDisjointOk ctx s c
     if !callQuiet ctx (quietAtCall s c) c then
-      refuse "at a tail call, something the called function's contract requires to stay out of the trace may depend on values kept out of the trace"
+      refuse s!"at a tail call, {callTraceRefusal s c}"
     else
       let cleanRet := callReturnsClean ctx (quietAtCall s c) c
       let q' := afterCallQ cleanRet c (quietAtCall s c) none
@@ -7440,13 +7437,16 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
     match ctx.callees.lookup name with
     | none => refuse s!"a call of {name}, which is not a function shown before this one"
     | some c =>
-      if !callFits ctx s i c then refuse "a call that is not one this function's machine makes of a function for that machine, or a stack pointer that is not shown to be a multiple of 16 at a call"
+      if !callFits ctx s i c then
+        refuse (if c.arm64 != ctx.contract.arm64 || callLink i != c.link then
+          "caller and callee must agree on the machine and return link"
+        else s!"at a call, the stack offset from entry must be a known multiple of {if c.arm64 then 16 else 8} bytes")
       else do
       needsOf ctx s c
       let s ← symKnow (ctx.advice.call · c) KNOWN s
       let s' ← symCall ctx s name c
       if !callQuiet ctx (quietAtCall s c) c then
-        refuse "at a call, something the called function's contract requires to stay out of the trace may depend on values kept out of the trace"
+        refuse s!"at a call, {callTraceRefusal s c}"
       else
         let cleanRet := callReturnsClean ctx (quietAtCall s c) c
         let cleanOut := callCleanFrameOut ctx (quietAtCall s c) c
