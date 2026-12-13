@@ -1,0 +1,54 @@
+"""Replay the streaming study with the selected one-shot BLAKE3 specification.
+
+    python3 paper/EXPERIMENTS/blake_stream.py PATH_TO_C2SP_BLAKE3
+
+Pass the directory containing Blake3.lean. Use the exact source and Lake
+inputs named in the registration, not a supplier's compiled modules.
+"""
+from hashlib import sha256
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+VECTORS = HERE.parents[1]/'reference/blake3-servil/test_vectors/test_vectors.json'
+PLAN = '9ae7164d8ada2e4328115f79e400332dc3e80125a952865d18c490f3d157eea9'
+
+
+def checked(path, expected):
+    with path.open('rb') as f:
+        data = f.read()
+    if sha256(data).hexdigest() != expected:
+        raise ValueError('different file: '+path.name)
+    return data
+
+
+def select(reference, work):
+    plan = checked(HERE/'prereg-blake-stream.md', PLAN).decode('utf-8')
+    for digest, name in re.findall(r'^([a-f0-9]{64})  ([A-Za-z0-9_.-]+)$', plan, re.M):
+        source = VECTORS if name == VECTORS.name else reference/name
+        data = checked(source, digest)
+        with (work/name).open('xb') as f:
+            f.write(data)
+
+
+def build(work, name):
+    module = '.lake/build/lib/lean/'+name+'.olean'
+    subprocess.run(['lake', 'env', 'lean', '-R', HERE, '-o', module, HERE/(name+'.lean')],
+                   cwd=work, check=True)
+
+
+def replay(reference):
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        select(reference, work)
+        subprocess.run(['lake', 'build'], cwd=work, check=True)
+        build(work, 'BlakeClient')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    replay(Path(sys.argv[1]))
