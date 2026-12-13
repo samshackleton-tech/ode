@@ -95,11 +95,15 @@ fn build_place_env(
     build_env_from_bindings(ctx, &pl.names, &pl.frame_vars, st, pl.pc, kind)
 }
 
-fn place_clauses_ok(ctx: &FnCtx<'_>, pl: &Place, st: &SymState) -> bool {
-    pl.keep.contains(ctx.sp_reg)
-        && !pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
-        && !pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
-        && (pl.cells.is_empty() || ctx.val_arrays_list.is_empty())
+fn check_place_clauses(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -> Result<(), String> {
+    let issue = if !pl.keep.contains(ctx.sp_reg) {
+        "keep must include the stack pointer"
+    } else if pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
+        || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
+        || (!pl.cells.is_empty() && !ctx.val_arrays_list.is_empty()) {
+        "invalid name, slot or cell clause"
+    } else { return Ok(()); };
+    Err(format!("at {kind} {} {issue}", pl.pc))
 }
 
 fn snapshot_marks(
@@ -301,9 +305,7 @@ fn build_join_first(
     st: &SymState,
     pl: &Place,
 ) -> Result<SymState, String> {
-    if !place_clauses_ok(ctx, pl, st) {
-        return Err(format!("at join place {} invalid keep/name/slot/cell clause", pl.pc));
-    }
+    check_place_clauses(ctx, pl, st, "join place")?;
     let bn = base_st.nvars;
     for kr in &pl.keep {
         let r = st
@@ -1089,9 +1091,7 @@ fn onward(
             return arrive_loop(ctx, pl, entry, &mut st, stream);
         }
         // First arrival at this loop place: check invariants, generalize, push onto `seen`.
-        if !place_clauses_ok(ctx, pl, &st) {
-            return Err(format!("at place {pc} invalid keep/name/slot/cell clause"));
-        }
+        check_place_clauses(ctx, pl, &st, "place")?;
         let penv = build_place_env(ctx, pl, &st, "place")?;
         for fct in &pl.facts {
             check_fact(ctx, fct, &penv, &mut st, stream)?;

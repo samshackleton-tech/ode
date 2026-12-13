@@ -8001,6 +8001,13 @@ def symClears (ctx : Ctx) (pc : Nat) : Nat → Sym → V Sym
       let s' ← symRevealReg ctx s r e
       symClears ctx pc fuel s'
 
+/-- A join can fail even when every register it keeps is in scope. -/
+def Place.joinRefusal (p : Place) (nreg nvars : Nat) (s : Sym) : String :=
+  let why := match p.keep.find? (fun r => !(decide (r < nreg) && decide ((s.reg r).coeff.length ≤ nvars))) with
+    | some r => s!"register {r} depends on a value not in scope"
+    | none => if p.keep.contains RSP then "invalid name, slot, vector or cell clause" else "keep must include the stack pointer"
+  s!"at the join place {p.pc} {why}"
+
 /-- Where a path goes on after an instruction. At the function's return it ends. At an acyclic join place,
 first arrival verifies the shared tail once from the scope-bounded generalized state and records the join in
 `jdone`; every subsequent sibling path only checks `arriveJoin` and stops. At a loop place, first arrival
@@ -8019,15 +8026,10 @@ def onward (ctx : Ctx) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : 
           refuse s!"at the join place {pc'} a path returns to it (add `decreases` for a loop)"
         else
           match jdone.find? (fun e => e.place.pc == pc') with
-          | some e => do
-            arriveJoin ctx e.place e.first next.1
-            pure jdone
+          | some e => do arriveJoin ctx e.place e.first next.1; pure jdone
           | none =>
             match joinFirst ctx base next.1 p with
-            | none =>
-              refuse (match p.keep.find? fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base.nvars)) with
-                | some r => s!"at the join place {pc'} register {r} depends on a value not in scope"
-                | none => s!"at the join place {pc'} a kept register depends on a value not in scope")
+            | none => refuse (p.joinRefusal ctx.nreg base.nvars next.1)
             | some first => do
               arriveJoin ctx p first next.1
               let g ← generalizeJoin ctx p first
@@ -8035,9 +8037,7 @@ def onward (ctx : Ctx) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : 
               pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
-        | some e => do
-          arrive ctx e.place e.first e.d next.1
-          pure jdone
+        | some e => do arrive ctx e.place e.first e.d next.1; pure jdone
         | none => do
           let (g, d, first) ← generalize ctx p next.1
           -- (what is known not to be marked at the place: the registers, stack slots, and clean buffers

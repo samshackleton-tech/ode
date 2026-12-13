@@ -14,6 +14,7 @@ import ode_canon
 import ode_lib
 import ode_proof_view
 import proof_cache
+import prove
 import session
 import statement
 
@@ -153,6 +154,86 @@ class Records:
             self.assertTrue(all(rc == 0 for rc, _ in files(x, self.d, x.st, raw)))
             for rc, out in files(x, self.d, x.st, raw+late):
                 self.assertTrue(rc and b'outside' in out, (rc, out[:120]))
+
+    def question(self, raw, fields, steps, pc):
+        x = self.x
+        st = put(self.d/'q.statement', raw)
+        head = ['for '+x.name, *fields]
+        pf = put(self.d/'q.proof', statement.record_text(head+steps).encode())
+        where, name, why = prove.locate(st, pf, only_fn=x.name)
+        self.assertEqual((where, name), (pc, x.name), why)
+        self.assertTrue(why.startswith('need entail\n'), why)
+        answers = []
+        for flag in (False, True):
+            q = session.Session(st, head, x.name, only=True, with_pc=flag)
+            try:
+                answers.append(q.ask(steps))
+            finally:
+                q.close()
+        plain, tagged = answers
+        self.assertTrue(plain.startswith('need entail\n'), plain)
+        self.assertEqual(prove.parse_reply(plain).at_pc, -1)
+        self.assertEqual(prove.parse_reply(tagged).at_pc, pc)
+        self.assertEqual(tagged.replace(f'at {pc}\n', '', 1), plain)
+
+    def test_return_question_site(self):
+        x = self.x
+        arm = x.arch == 'arm64'
+        add, ret = (0, 4) if arm else (3, 6)
+        body = x.body.decode().splitlines()
+        # Two deductions at the add, then one at the return bound.
+        stop = [i+1 for i, s in enumerate(body) if s == 'q']
+        self.assertEqual(len(stop), 3)
+        prefix, last = body[:stop[1]], body[stop[1]:]
+        self.question(x.st, [], body[:stop[0]], add)
+        row = 'k 0 -1' if arm else 'k 0 0 0 0 0 0 0 0 -1'
+        split = prefix+['t split', row]
+        self.question(x.st, [], split, ret)
+        self.question(x.st, [], split+last, ret)
+        self.question(x.st, [], prefix, ret)
+
+    def test_place_question_site(self):
+        arm = self.x.arch == 'arm64'
+        ret = 4 if arm else 6
+        regs = prove.REGISTERS_ARM if arm else prove.REGISTERS
+        steps = self.x.body.decode().splitlines()
+        prefix = steps[:steps.index('q', steps.index('q')+1)+1]
+        fact = 'fact (bin < (bin + (name a0) (name a0)) (num 15))'
+        for fields, body, pc in [(['check 0', fact], [], 0),
+                                 ([f'check {ret}', fact], prefix, ret),
+                                 ([f'join {ret}', 'keep '+' '.join(regs), fact], prefix, ret)]:
+            with self.subTest(site=fields[0]):
+                self.question(self.x.st, fields, body, pc)
+
+    def test_output_question_site(self):
+        # The input number can only be zero. Check its double as a literal
+        # list and as a list whose elements are proved one at a time.
+        if self.x.arch == 'arm64':
+            code = 'machine arm64\ni 0 4 .movi .x2 0x0\ni 4 8 .strb .x2 .x0 0x0\ni 8 12 .ret\n'
+            ret = 8
+        else:
+            code = 'i 0 3 .mov 8 (.mem .rdi 0x0) (.imm 0x0)\ni 3 4 .ret\n'
+            ret = 3
+        head = ('fn '+self.x.name+'\n'+code+'arg a0 out 1\narg a1 number\nbelow a1 1\nhidden a1\n'
+                'ensures a0 (num 0) (num 1) ')
+        for expr in ['(list (bin + (name a1) (name a1)))\nstack 0\n',
+                     '(call zeros (name a1))\nstack 0\ndef zeros k = (each (bin + (name k) (name k)) i (num 0) (num 1))\n']:
+            with self.subTest(expr=expr):
+                self.question((head+expr).encode(), [], [], ret)
+
+    def test_join_needs_stack_pointer(self):
+        x = self.x
+        arm = x.arch == 'arm64'
+        ret = 4 if arm else 6
+        regs = prove.REGISTERS_ARM if arm else prove.REGISTERS
+        proof = x.head+f'join {ret}\nkeep '.encode()
+        good = proof+' '.join(regs).encode()+b'\n'+x.body
+        self.assertTrue(all(rc == 0 for rc, _ in files(x, self.d, x.st, good)))
+        bad = proof+' '.join(regs[:4]+regs[5:]).encode()+b'\n'+x.body
+        for i, (rc, out) in enumerate(files(x, self.d, x.st, bad)):
+            with self.subTest(path=i):
+                self.assertEqual(rc, 1)
+                self.assertIn(b'keep must include the stack pointer', out)
 
     def test_counted_input(self):
         x = self.x

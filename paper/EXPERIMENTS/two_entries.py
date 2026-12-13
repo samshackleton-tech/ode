@@ -30,14 +30,16 @@ EXPORT = 'ode_' + span.SHORT
 LOCAL = ('h0', 'h1', 'h2')
 ORDER = [*LOCAL, EXPORT]
 
-# Both snapshots require a complete frame run. Only the doc comment on
-# verdictFrom differs in these three files. Pin each exact combination.
+# Pin complete source combinations, not the alternative frame rule.
+# These snapshots differ from BASE in the verdictFrom comment and,
+# for JOIN_SITE, the reason given when a join cannot start.
 FULL_RUN = ('e0e42cb165f89c1333fcec441f70033f7180a0d802f11b5904a3a9fb894caff0', *BASE[1:])
+JOIN_SITE = ('670733d41452a83aa11678834103396a27bc3733d26e9b9e0bfa1f97e829da94', *BASE[1:])
 
 
 def require_full_run():
     found = rule_sources()
-    if found not in (BASE, FULL_RUN):
+    if found not in (BASE, FULL_RUN, JOIN_SITE):
         raise ValueError(f'expected the full-run rule in both verifiers and the soundness proof: {found}')
 
 

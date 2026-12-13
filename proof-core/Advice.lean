@@ -402,10 +402,7 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (trunk : Bool) (base : Sym) (s
           | some e => do tagPc pc' (arriveJoin ctx e.place e.first next.1); pure jdone
           | none =>
             match joinFirst ctx base next.1 p with
-            | none =>
-              match p.keep.find? fun r => !(decide (r < ctx.nreg) && decide ((next.1.reg r).coeff.length ≤ base.nvars)) with
-              | some r => tagPc pc' (refuse s!"at the join place {pc'} register {r} depends on a value not in scope")
-              | none => tagPc pc' (refuse s!"at the join place {pc'} a kept register depends on a value not in scope")
+            | none => tagPc pc' (refuse (p.joinRefusal ctx.nreg base.nvars next.1))
             | some first => do
               tagPc pc' (arriveJoin ctx p first next.1)
               let g ← tagPc pc' (generalizeJoin ctx p first)
