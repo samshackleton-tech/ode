@@ -45,16 +45,21 @@ def prepare(reference):
         blake_stream.build(CORE, name)
 
 
-def pin(folder, copy=None):
+def pin_pairs(folder, stem, expected, copy=None):
+    """Pin exactly the object and proof per target, width and method, including on the copy."""
     require_assertions()
-    roots = [folder/arch/str(d)/method/'leaf'
+    roots = [folder/arch/str(d)/method/stem
              for arch, d, method in product(client.ARCHES, client.IDS, METHODS)]
     digest = manifest(folder, [p.with_suffix(ext) for p in roots for ext in ('.o', '.proof')])
-    assert digest == SUPPLIERS, digest
+    assert digest == expected, digest
     if copy is not None:
         for p in roots:
             store(copy/p.relative_to(folder), *pair(p))
-        pin(copy)
+        pin_pairs(copy, stem, expected)
+
+
+def pin(folder, copy=None):
+    pin_pairs(folder, 'leaf', SUPPLIERS, copy)
 
 
 def supply(folder):

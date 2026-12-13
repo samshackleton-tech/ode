@@ -280,7 +280,7 @@ def build(root, out):
     pin(out)
 
 
-def harness(cid, factor, limit):
+def harness(cid, cases):
     from reduction_component import part
     src = read(HERE/'tasks/x25519_native.c').decode()
     loader = part(src, '#ifdef NATIVE_JIT_BIN\n#include <errno.h>', '\n#else\nextern void ode_')
@@ -300,36 +300,45 @@ int main(int argc, char **argv) {
 #else
     word_fn f = SYMBOL;
 #endif
-    uint64_t inputs[] = {INPUTS};
-    size_t n = sizeof(inputs) / sizeof(*inputs);
+    const uint64_t cases[][2] = {CASES};
+    size_t n = sizeof(cases) / sizeof(*cases);
     for (size_t i = 0; i < n; ++i) {
-        if (f(inputs[i]) != FACTOR * inputs[i]) return 1;
+        if (f(cases[i][0]) != cases[i][1]) return 1;
     }
     printf("NATIVE_PASS %zu/%zu\n", n, n);
     return 0;
 }
 '''
-    xs = sorted({x for i in range(limit.bit_length()) for x in (2**i-1, 2**i, 2**i+1) if x < limit})
-    assert xs[0] == 0 and xs[-1] == limit-1
-    return (template.replace('SYMBOL', ode_canon.ode_symbol(cid)).replace('FACTOR', str(factor))
+    rows = []
+    for x, y in cases:
+        assert all(type(n) is int and 0 <= n < 2**64 for n in (x, y))
+        rows.append(f'{{UINT64_C({x}), UINT64_C({y})}}')
+    assert rows
+    return (template.replace('SYMBOL', ode_canon.ode_symbol(cid))
             .replace('LOADER', loader.replace('x25519_fn', 'word_fn'))
-            .replace('INPUTS', ','.join(f'UINT64_C({x})' for x in xs))), len(xs)
+            .replace('CASES', ',\n'.join(rows))), len(rows)
 
 
-def run_scalar(arch, obj, cid, factor, limit):
-    """Run a pair already audited for the matching processor."""
+def run_words(arch, obj, cid, cases):
+    """Run a pair already audited for this processor on input and expected output words."""
     from run_suite import run_native_test
     require_assertions()
     assert (platform.system(), platform.machine()) == {
         'x86_64': ('Linux', 'x86_64'), 'arm64': ('Darwin', 'arm64')}[arch]
     with TemporaryDirectory() as tmp:
         src = Path(tmp)/'scalar.c'
-        code, n = harness(cid, factor, limit)
+        code, n = harness(cid, cases)
         save(src, code)
         task = dict(native_harness=str(src), expected_contract_id=cid)
         status, note = run_native_test(obj, task, arch, None)
         assert status == 'pass' and note == f'NATIVE_PASS {n}/{n}', (status, note)
         return note
+
+
+def run_scalar(arch, obj, cid, factor, limit):
+    xs = sorted({x for i in range(limit.bit_length()) for x in (2**i-1, 2**i, 2**i+1) if x < limit})
+    assert xs[0] == 0 and xs[-1] == limit-1
+    return run_words(arch, obj, cid, ((x, factor*x) for x in xs))
 
 
 def native(out, arch):

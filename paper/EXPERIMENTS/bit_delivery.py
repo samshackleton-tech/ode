@@ -118,24 +118,28 @@ def leaf(work, path, arch, cid, text, other):
     yield recipient(work, arch, obj, b'', cid, (symbol, 'no proof section', 'no proof section'))
 
 
-def layout(arch, objects, order, text):
-    """Caller, sender, receiver in memory. The latter two become local symbols."""
-    a, b, name = order
+def layout(arch, objects, order, text, width, calls):
+    """The caller comes first. Each (relocation field, destination) names
+    one supplier, in order. Compare every code byte and every padding byte."""
     arm = arch == 'arm64'
     pad = bytes.fromhex('1f2003d5') if arm else b'\x90'
-    offset = 48 if arm else 32
-    c, sender, receiver, j = [audit.parse_elf64(blob) for blob in objects]
-    for e in (c, sender, receiver, j):
+    c, *leaves, j = [audit.parse_elf64(blob) for blob in objects]
+    for e in (c, *leaves, j):
         assert not e['by_name'].get('.rodata') and e['target'] == TARGET[arch][0]
-    caller, left, right = [e['by_name']['.text'][0]['body'] for e in (c, sender, receiver)]
-    assert len(caller)+len(pad) == offset and 0 < len(left) <= 16
-    assert [s['name'] for s in c['symbols'][1:]] == [name, a, b]
+    expected = c['by_name']['.text'][0]['body']
+    assert len(expected) == width
+    assert [s['name'] for s in c['symbols'][1:]] == [order[-1], *order[:-1]]
     assert relocations(c) == relocations(j)
-    symbols = [(a, 0, 2, 1, offset, len(left)), (b, 0, 2, 1, offset+16, len(right)),
-               (name, 1, 2, 1, 0, len(caller))]
-    rels = ([(8, 283, 1, 0), (20, 283, 2, 0)] if arm else [(5, 4, 1, -4), (16, 4, 2, -4)])
+    symbols, rels = [], []
+    for i, (e, name, (pos, start)) in enumerate(zip(leaves, order[:-1], calls, strict=True), 1):
+        body = e['by_name']['.text'][0]['body']
+        assert body and start == (len(expected)+15)//16*16
+        expected += pad*((start-len(expected))//len(pad)) + body
+        symbols.append((name, 0, 2, 1, start, len(body)))
+        rels.append((pos, 283, i, 0) if arm else (pos, 4, i, -4))
+    symbols.append((order[-1], 1, 2, 1, 0, width))
     after = image(j, text, symbols, rels)
-    assert after == caller+pad+left+pad*((16-len(left))//len(pad))+right
+    assert after == expected
     for pos, _, i, addend in rels:
         target = j['symbols'][i]['value']
         delta = target + addend - pos
@@ -146,32 +150,42 @@ def layout(arch, objects, order, text):
         else:
             assert after[pos-1:pos+4] == b'\xe8'+bytes(4)
             assert -(2**31) <= delta < 2**31 and pos+4+delta == target
-    return {name: 0, a: offset, b: offset+16}
+    return {s['name']: s['value'] for s in j['symbols'][1:]}
 
 
-def decode(arch, folder, callers, path, s, r, texts):
-    """Reconstruct every input to the Lean replay from the actual pairs."""
-    keys = roles(s, r)
-    order = [NAMES[k] for k in keys]
+def binding(arch, path, caller, leaves, order, texts, width, calls):
+    """Reconstruct the assembly from the supplied pairs and frozen caller."""
     obj, proof = pair(path)
-    caller, st, _ = files(callers/arch/f'{s}{r}')
-    cert = read(client.proof_file(callers, arch, s, r))
-    leaves = [folder/k/'leaf' for k in keys[:2]]
-    (left, lp), (right, rp) = map(pair, leaves)
-    offsets = layout(arch, (read(caller), left, right, obj), order, texts['id'])
-    local = '\n'.join(ode_canon.bind_symbol(texts[k], NAMES[k]) for k in keys[:2])
+    code, st, pf = caller
+    parts = [pair(p) for p in leaves]
+    objects = [read(code), *(binary for binary, _ in parts), obj]
+    offsets = layout(arch, objects, order, texts[-1], width, calls)
+    contracts = [ode_canon.bind_symbol(t, n) for t, n in zip(texts, order, strict=True)]
+    sections = tuple(section for _, section in parts) + (read(pf),)
     names, helper, raw = audit.split_proof_bundle(proof)
-    assert names == order and helper == local and raw == lp+rp+cert
-    spec = ode_canon.bind_symbol(texts['id'], ENTRY)+'\n'+local
+    assert names == order and helper == '\n'.join(contracts[:-1]) and raw == b''.join(sections)
+    spec = contracts[-1]+'\n'+helper
     rows = statement.statement(spec, [(str(path.with_suffix('.o')), n) for n in order])
     old = statement.records(read(st))
-    cut = old.index('fn '+ENTRY)
+    cut = old.index('fn '+order[-1])
     prefix = [row for p in leaves for row in statement.records(read(p.with_suffix('.statement')))]
     assert [line for line in prefix if not line.startswith('i ')] == old[:cut]
     assert rows == prefix+old[cut:]
     put(path.parent/'raw.proof', raw)
+    return offsets, spec, rows, sections
+
+
+def decode(arch, folder, callers, path, s, r, texts):
+    keys = roles(s, r)
+    order = [NAMES[k] for k in keys]
+    obj, st, _ = files(callers/arch/f'{s}{r}')
+    caller = obj, st, client.proof_file(callers, arch, s, r)
+    leaves = [folder/k/'leaf' for k in keys[:2]]
+    width, calls = (44, [(8, 48), (20, 64)]) if arch == 'arm64' else (31, [(5, 32), (16, 48)])
+    result = binding(arch, path, caller, leaves, order, [texts[k] for k in keys], width, calls)
+    offsets, spec, rows, sections = result
     statement.write_records(path.parent/'echo.statement', rows)
-    return offsets, order, spec, rows, (lp, rp, cert)
+    return offsets, order, spec, rows, sections
 
 
 def events(report, arch, label, rows, offsets, calls, answers):

@@ -118,26 +118,36 @@ def trace(rows, offsets, arm):
 
 
 def predict(rows, offsets, arm, caller, routes):
-    """Predict ordered events from both expected call paths and the symbol table."""
+    """Predict events for scalar callers with the same frame and leaf callees.
+    Read call and link-save sites from the instructions, not the model trace.
+    """
     code = {name: [] for name in offsets}
+    sites, stack = {}, {}
     for row in rows:
         if row.startswith('fn '):
             name = row[3:]
         if row.startswith('i '):
-            code[name].append(int(row.split()[1]))
+            _, start, _, ins = row.split(maxsplit=3)
+            pc = int(start)
+            code[name].append(pc)
+            if name == caller:
+                if ins.startswith('.bl ' if arm else '.call '):
+                    sites[pc] = ins.split()[1]
+                if arm and ins in ('.str64_sp .x30 0x0', '.ldr64_sp .x30 0x0'):
+                    stack[pc] = ins.split()[0]
     events = []
     fetches = 0
 
     def fetch(name, pc):
         events.append(f'{4096+offsets[name]+pc}:0')
 
-    sites = (8, 20) if arm else (4, 15)
     calls = dict(zip(sites, routes, strict=True))
-    assert all(at in code[caller] for at in sites)
+    assert all(sites[at] == route[0] for at, route in calls.items())
+    assert list(stack.values()) == (['.str64_sp', '.ldr64_sp'] if arm else [])
     for pc in code[caller]:
         fetch(caller, pc)
         fetches += 1
-        if arm and pc in (4, 32):
+        if pc in stack:
             events.append('2032:8')
         if pc in calls:
             if not arm:
