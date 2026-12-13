@@ -1,0 +1,22 @@
+name = "lawReceipt"
+defaultTargets = ["EntryAgreement", "entry-law"]
+
+[[require]]
+name = "odecore"
+path = "../../../proof-core"
+
+[[lean_lib]]
+name = "EntryAgreement"
+srcDir = ".."
+roots = [
+  "Selected", "ContractFirst", "Substitution", "ReductionMeaning", "HelperDelivery",
+  "SessionFrame", "CallRuns", "DelayCode", "CallDiary", "FuturePieces", "SessionOrder",
+  "SessionMeaning", "SessionProtocol", "SessionOffer", "SessionLink", "SessionImage",
+  "OneAnswer", "AnswerVisits", "AnswerImage", "EntryFacts", "LawOrder", "LawReading",
+  "LawCalls", "LawLibrary", "LawReceipt", "LawSound",
+]
+
+[[lean_exe]]
+name = "entry-law"
+root = "LawReceipt"
+srcDir = ".."
