@@ -110,11 +110,6 @@ def readout (arm k : Bool) (f : Features) : Fn :=
 
 def ops (arm i j k : Bool) (f : Features) := [start arm i f, feed arm j f, readout arm k f]
 
-def symbol := "ode_ejzvjlh4x5fsyg63eghg42yezyy3brnxoun2nopcdvpt7uzqwroq"
-
-def hop (arm : Bool) : Instr :=
-  ⟨[.jump (.name "I") none],[("I","client")], if arm then 4 else 5,none⟩
-
 def gate (arm : Bool) (f : Features) : Fn :=
   { name := symbol, contract := order arm, features := f, code := [(0,hop arm)],
     proof := [.tag "open" 0, .tag "open" 0, .tag "open" 0,

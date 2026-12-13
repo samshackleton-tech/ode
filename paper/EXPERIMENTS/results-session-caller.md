@@ -140,7 +140,7 @@ export ODE_PROOF_CACHE=0
   lake build odeverify odeprove odespec Reader SoundTop
   (cd verify2-rs && cargo build --release --locked)
   for m in CallRuns DelayCode Selected ContractFirst Substitution ReductionMeaning \
-           HelperDelivery SessionOrder SessionMeaning CallDiary SessionProtocol
+           HelperDelivery SessionFrame SessionOrder SessionMeaning CallDiary SessionProtocol
   do
     lake env lean -R ../paper/EXPERIMENTS -o .lake/build/lib/lean/$m.olean \
       ../paper/EXPERIMENTS/$m.lean

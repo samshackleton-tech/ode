@@ -5,10 +5,6 @@ Evaluation depth is a bound on this computation, not part of the law. -/
 namespace ExtraAnswer
 open Ode SessionOrder SessionMeaning AnswerVisits AnswerImage
 
-def question := answer (absorb (initial (.num 0)) (.num 0))
-
-def atDepth (d : Bodies) (depth : Nat) := evalSpec (dictionary d) depth [] question
-
 variable {w : List Program} {d : Bodies} {arm : Bool} {k : B} {depth : Nat} {v : Val}
 
 theorem evaluate (p : OneAnswer.Probe (steps d) k) :

@@ -6,8 +6,6 @@ namespace SessionImage
 open Ode SessionOrder SessionMeaning SessionOffer SessionLink
 open Reduction (Slot imageAt placedOK placed_link)
 
-def physical (job : Job) := { job with fns := job.fns.drop 4 ++ job.fns.take 4 }
-
 def slots (arm start readout : Bool) : List Slot :=
   let size := fun flip : Bool => if flip then (if arm then 12 else 10) else 4
   [⟨symbol, 0, if arm then 4 else 5⟩, ⟨"start", 16, size start⟩,
