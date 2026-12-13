@@ -149,7 +149,7 @@ def supplier():
         issue(ROOT/'service.ode', target, ROOT/'out'/target)
 
 
-def build(out):
+def build(out, variants):
     sys.path.insert(0, str(ROOT/'paper'))
     from make_facts import AUDIT_FILES
     # Install only the tools, the order and this supplier's own input.
@@ -160,7 +160,7 @@ def build(out):
              'paper/EXPERIMENTS/session_order.py', 'paper/EXPERIMENTS/prereg-session-caller.md',
              'paper/EXPERIMENTS/session_supply.py']
     setup = "import runpy; runpy.run_path('paper/EXPERIMENTS/session_supply.py')['supplier']()"
-    for variant in ('direct', 'flip'):
+    for variant in variants:
         with TemporaryDirectory() as tmp:
             stage = Path(tmp)
             for file in files:
@@ -184,4 +184,4 @@ if __name__ == '__main__':
         raise SystemExit('usage: session_supply.py NEW_DIRECTORY')
     dest = Path(sys.argv[1]).resolve()
     dest.mkdir()
-    build(dest)
+    build(dest, ('direct', 'flip'))
