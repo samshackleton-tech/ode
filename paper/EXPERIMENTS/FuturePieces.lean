@@ -1,22 +1,40 @@
 import Lean
 import Selected
 
-/-! A client proved before its supplier need not guess which files will
-supply read-only data. The verifier may consult the bytes its function
-selects. Its verdict cannot depend on any other part of the list. -/
+/-! A client need not predict the full environment in which its proof
+will be read. The verifier sees selected bytes and the first answers
+for names called by the code. A separate guard checks for duplicate
+names when replaying a list of functions. -/
 namespace FuturePieces
 open Ode
 
-private def replace (c : Ctx) (ps : List Piece) : Ctx := { c with pieces := ps }
+abbrev Imports := List (String × Contract)
 
-/-! For each operation g with a context argument, prove
+/-- Only instructions fetched at some offset can consult an import.
+The verifier tries an ordinary call first. -/
+def targetOf (i : Instr) := (callTarget i).orElse fun _ => tailTarget i
 
-    (replace c ps).data = c.data → g (replace c ps) = g c.
+def Answers (code : List (Nat × Instr)) (xs ys : Imports) :=
+  ∀ pc i name, code.lookup pc = some i → targetOf i = some name → xs.lookup name = ys.lookup name
+
+private structure Scope where
+  pieces : List Piece
+  imports : Imports
+
+private def replace (c : Ctx) (s : Scope) : Ctx :=
+  { c with pieces := s.pieces, callees := s.imports }
+
+private def Same (c : Ctx) (s : Scope) :=
+  (replace c s).data = c.data ∧ Answers c.code s.imports c.callees
+
+/-! For each supporting operation g with a context argument, prove
+
+    Same c ps → g (replace c ps) = g c.
 
 Unfold g once, rewrite the calls it makes by their lemmas, and use
 reflexivity for the other fields. The metaprogram walks the definitions
 to write these proofs. Lean checks the generated theorems. If we miss a
-use of the list, we still owe the same equality. No part of this proof
+use of either list, we still owe the same equality. No part of this proof
 builder runs in the verifier. -/
 section Transport
 open Lean Elab Command
@@ -35,7 +53,7 @@ private def lemmaCmd (d : Name) (children : Array Name) : CommandElabM Unit := d
   let th := lemmaFor d
   -- This recursion takes the context after its counter. Induct on that counter.
   if d == ``Ode.symReturnSplit then
-    elabCommand (← `(command| private theorem $th (c : Ctx) (ps : List Piece) (_h : (replace c ps).data = c.data) :
+    elabCommand (← `(command| private theorem $th (c : Ctx) (ps : Scope) (_h : Same c ps) :
         ∀ n, symReturnSplit n (replace c ps) = symReturnSplit n c := by
       intro n
       induction n with
@@ -44,7 +62,7 @@ private def lemmaCmd (d : Name) (children : Array Name) : CommandElabM Unit := d
     return
   let mut args : Array (TSyntax `term) := #[]
   for dep in children do
-    let arg ← if dep == ``Ode.Ctx.data then `(term| _h) else `(term| $(lemmaFor dep) c ps _h)
+    let arg ← if dep == ``Ode.Ctx.data then `(term| _h.1) else `(term| $(lemmaFor dep) c ps _h)
     args := args.push arg
   -- The first two arguments to callWby can depend on local binders.
   let finish ← if args.isEmpty then `(tactic| rfl) else if children.contains ``Ode.callWby then
@@ -54,10 +72,10 @@ private def lemmaCmd (d : Name) (children : Array Name) : CommandElabM Unit := d
       let rules ← args.mapM fun arg => `(Parser.Tactic.rwRule| $arg:term)
       `(tactic| rw [$rules,*] <;> rfl)
   if d == ``Ode.callWby then
-    elabCommand (← `(command| private theorem $th (c : Ctx) (ps : List Piece) (_h : (replace c ps).data = c.data) :
+    elabCommand (← `(command| private theorem $th (c : Ctx) (ps : Scope) (_h : Same c ps) :
         ∀ a b, callWby a b (replace c ps) = callWby a b c := by intro a b; delta callWby; $finish:tactic))
   else
-    elabCommand (← `(command| private theorem $th (c : Ctx) (ps : List Piece) (_h : (replace c ps).data = c.data) :
+    elabCommand (← `(command| private theorem $th (c : Ctx) (ps : Scope) (_h : Same c ps) :
         @$f (replace c ps) = @$f c := by delta $f; $finish:tactic))
 
 private partial def derive (d : Name) : StateT NameSet CommandElabM Unit := do
@@ -71,45 +89,150 @@ private partial def derive (d : Name) : StateT NameSet CommandElabM Unit := do
   liftM (lemmaCmd d children)
 
 run_cmd do
-  let (_, done) ← (derive ``Ode.verdictOne).run {}
+  let (_, done) ← (do
+    for d in [``Ode.callFits, ``Ode.needsOf, ``Ode.symCall, ``Ode.callQuiet,
+        ``Ode.callReturnsClean, ``Ode.callCleanFrameOut, ``Ode.symTail, ``Ode.symInstr,
+        ``Ode.needCovered, ``Ode.symClears, ``Ode.runChecks, ``Ode.exploreNexts,
+        ``Ode.entrySym] do derive d).run {}
   logInfo m!"{done.toList.length} context lemmas"
 
 end Transport
 
+private theorem step (c : Ctx) (s : Scope) (h : Same c s) {pc : Nat} {i : Instr}
+    (hit : c.code.lookup pc = some i) (x : Sym) :
+    symNext (replace c s) x i = symNext c x i := by
+  have body : symNextBody (replace c s) x i = symNextBody c x i := by
+    delta symNextBody
+    rw [lifted.callFits c s h, lifted.needsOf c s h, lifted.symCall c s h,
+      lifted.callQuiet c s h, lifted.callReturnsClean c s h, lifted.callCleanFrameOut c s h,
+      lifted.symTail c s h, lifted.symInstr c s h]
+    have same := h.2 pc i
+    cases call : callTarget i with
+    | some name =>
+      have eq := same name hit (by simp [targetOf, call])
+      simp only [show (replace c s).callees = s.imports from rfl, eq] <;> rfl
+    | none =>
+      cases tail : tailTarget i with
+      | none => rfl
+      | some name =>
+        have eq := same name hit (by simp [targetOf, call, tail])
+        simp only [show (replace c s).callees = s.imports from rfl, eq]
+  simp only [symNext, lifted.needCovered c s h, body]
+
+private theorem walk (c : Ctx) (s : Scope) (h : Same c s) :
+    explore (replace c s) = explore c := by
+  funext fuel
+  induction fuel with
+  | zero => funext tr base seen js jd x pc; simp only [explore]
+  | succ n ih =>
+    funext tr base seen js jd x pc
+    simp only [explore, show (replace c s).code = c.code from rfl, ih,
+      lifted.symClears c s h, lifted.runChecks c s h, lifted.exploreNexts c s h]
+    cases hit : c.code.lookup pc with
+    | none => rfl
+    | some i => simp only [step c s h hit]
+
+private theorem pass (c : Ctx) (s : Scope) (h : Same c s) :
+    verdictOne (replace c s) = verdictOne c := by
+  delta verdictOne verify
+  rw [walk c s h, lifted.entrySym c s h]
+  rfl
+
+/-- The second pass changes the result contract, not the selected bytes
+or the targets of the code. This equality includes every rejection. -/
+theorem scope (c : Ctx) (ps : List Piece) (xs : Imports)
+    (data : Ctx.data { c with pieces := ps } = c.data)
+    (calls : Answers c.code xs c.callees) :
+    verdict { c with pieces := ps, callees := xs } = verdict c := by
+  have first : verdictOne { c with pieces := ps, callees := xs } = verdictOne c :=
+    pass c ⟨ps,xs⟩ ⟨data,calls⟩
+  have second (rh : List String) :
+      verdictOne { c with pieces := ps, callees := xs, contract := c.contract.forResult rh, resultPass := true } =
+      verdictOne { c with contract := c.contract.forResult rh, resultPass := true } :=
+    pass { c with contract := c.contract.forResult rh, resultPass := true } ⟨ps,xs⟩ ⟨data,calls⟩
+  funext proof
+  simp only [verdict, first, second]
+
 /-- Each pass of the verifier consults just the bytes of the selected piece. -/
 theorem function (c : Ctx) (ps : List Piece)
     (same : Ctx.data { c with pieces := ps } = c.data) :
-    verdict { c with pieces := ps } = verdict c := by
-  have first : verdictOne { c with pieces := ps } = verdictOne c := lifted.verdictOne c ps same
-  have second (rh : List String) :
-      verdictOne { c with pieces := ps, contract := c.contract.forResult rh, resultPass := true } =
-      verdictOne { c with contract := c.contract.forResult rh, resultPass := true } :=
-    lifted.verdictOne { c with contract := c.contract.forResult rh, resultPass := true } ps same
-  funext proof
-  simp only [verdict, first, second]
+    verdict { c with pieces := ps } = verdict c :=
+  scope c ps c.callees same (fun _ _ _ _ _ => rfl)
 
 def bytes (ps : List Piece) (f : Fn) : List Nat :=
   Ctx.data { code := f.code, contract := f.contract, defs := [], piece := f.piece, pieces := ps }
 
 variable {fs : List Fn} {ps qs : List Piece} {defs : List Def} {done : List (String × Contract)}
 
+private def visible (f : Fn) (xs : Imports) :=
+  if f.contract.decreases.isSome then (f.name, f.contract) :: xs else xs
+
+def duplicate (f : Fn) (xs : Imports) := xs.any (fun d => d.1 == f.name)
+
+/-- Read the list in verification order. At a duplicate both lists stop;
+the body and the remaining functions need not agree on anything then. -/
+def Matches (ps qs : List Piece) : Imports → Imports → List Fn → Prop
+  | _, _, [] => True
+  | xs, ys, f :: more =>
+      duplicate f xs = duplicate f ys ∧ (duplicate f ys = false →
+      bytes ps f = bytes qs f ∧ Answers f.code (visible f xs) (visible f ys) ∧
+      Matches ps qs ((f.name, f.contract) :: xs) ((f.name, f.contract) :: ys) more)
+
+variable {xs ys : Imports}
+
+theorem decision (same : Matches ps qs xs ys fs) :
+    verdictFrom ps defs xs fs = verdictFrom qs defs ys fs := by
+  induction fs generalizing xs ys with
+  | nil => rfl
+  | cons f fs ih =>
+    obtain ⟨guard, next⟩ := same
+    cases h : duplicate f ys with
+    | true => simp only [verdictFrom, ← duplicate.eq_def, guard, h, ↓reduceIte]
+    | false =>
+      simp only [verdictFrom, ← duplicate.eq_def, guard, h, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨data,calls,rest⟩ := next h
+      let c : Ctx := {
+        code := f.code, contract := f.contract, defs := defs,
+        places := f.places, checks := f.checks, callees := visible f ys,
+        selfName := if f.contract.decreases.isSome then some f.name else none,
+        pieces := qs, piece := f.piece, features := f.features }
+      have left := scope c ps (visible f xs) data calls
+      dsimp only [c, visible] at left
+      rw [ih rest, left]
+
+/-- Sufficient conditions on the two initial environments. They do not
+require knowing which path the verifier will follow. -/
+def Initially (xs ys : Imports) (fs : List Fn) :=
+  ∀ f ∈ fs, duplicate f xs = duplicate f ys ∧ Answers f.code xs ys
+
+private theorem extend {code : List (Nat × Instr)} (same : Answers code xs ys)
+    (d : String × Contract) : Answers code (d :: xs) (d :: ys) := by
+  intro pc i name hit target
+  simp only [List.lookup, same pc i name hit target]
+
+theorem sufficient (initial : Initially xs ys fs) (data : ∀ f ∈ fs, bytes ps f = bytes qs f) :
+    Matches ps qs xs ys fs := by
+  induction fs generalizing xs ys with
+  | nil => exact True.intro
+  | cons f fs ih =>
+    obtain ⟨guard,calls⟩ := initial f (List.mem_cons_self ..)
+    refine ⟨guard, fun _ => ⟨data f (List.mem_cons_self ..), ?_, ?_⟩⟩
+    · unfold visible
+      split
+      · exact extend calls _
+      · exact calls
+    · apply ih _ (fun g h => data g (List.mem_cons_of_mem _ h))
+      intro g h
+      obtain ⟨dup, same⟩ := initial g (List.mem_cons_of_mem _ h)
+      refine ⟨?_, extend same _⟩
+      simp only [duplicate, List.any_cons] at dup ⊢
+      rw [dup]
+
 /-- Change even the number of pieces. If each function sees the same bytes,
 all the same proofs work. The equality includes the reasons for refusal. -/
 theorem replay (same : ∀ f ∈ fs, bytes ps f = bytes qs f) :
     verdictFrom ps defs done fs = verdictFrom qs defs done fs := by
-  induction fs generalizing done with
-  | nil => rfl
-  | cons f fs ih =>
-    let c : Ctx := {
-      code := f.code, contract := f.contract, defs := defs,
-      places := f.places, checks := f.checks,
-      callees := if f.contract.decreases.isSome then (f.name, f.contract) :: done else done,
-      selfName := if f.contract.decreases.isSome then some f.name else none,
-      pieces := qs, piece := f.piece, features := f.features }
-    have left := function c ps (same f (List.mem_cons_self ..))
-    have right := ih (fun g h => same g (List.mem_cons_of_mem _ h)) (done := (f.name, f.contract) :: done)
-    simp only [verdictFrom]
-    rw [right, left]
+  exact decision (sufficient (fun _ _ => ⟨rfl,fun _ _ _ _ _ => rfl⟩) same)
 
 /-- A client that selects no piece can be verified before any are known. -/
 theorem later (noneSelected : ∀ f ∈ fs, f.piece = none) :
@@ -145,6 +268,9 @@ theorem close {world : List Program} {image : List Piece} {gs : List Fn} {ds : L
 
 end FuturePieces
 
+#print axioms FuturePieces.scope
+#print axioms FuturePieces.decision
+#print axioms FuturePieces.sufficient
 #print axioms FuturePieces.function
 #print axioms FuturePieces.replay
 #print axioms FuturePieces.later
