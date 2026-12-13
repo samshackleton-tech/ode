@@ -40,7 +40,7 @@ Here are the least upper endpoints, both exclusive, and how many indices drop ou
 
 The smaller endpoint is also the [first message length where rounding by word addition fails](results-count-wrap.md). It is the first length that reaches the final unit. Here it bounds the **query**, not the message. The caller still accepts every length below `M`.
 
-The [exact agreement for the deliveries](results-count-delivery.md) was a result for a specified plan. To conclude that these instructions use that plan, the answer alone is insufficient. The [next question](prereg-count-entry.md) is what reaches the supplier's argument register.
+The [exact agreement for the deliveries](results-count-delivery.md) was a result for a specified plan. To conclude that these instructions use that plan, the answer alone is insufficient. The [machine proof](results-count-entry.md) follows the instructions to the supplier's argument register.
 
 ## Check the mathematics
 

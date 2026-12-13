@@ -161,7 +161,11 @@ private def report (label : String) (a : Delivery arm d dep name b) (_ : Behavio
   let fetches := a.zero.trace.countP fun e => e.2 == 0
   IO.println s!"closed {label} {fetches} {String.intercalate " " events}"
 
-def replay (args : List String) : IO Unit := do
+/-- Use the same decoded functions, placements and proof comparison for
+each observation of the two deliveries. -/
+def each (args : List String)
+    (visit : ∀ {arm d dep name b}, MachineTable → String → (a : Delivery arm d dep name b) →
+      Behavior a → IO Unit) : IO Unit := do
   let [client, index, pairs, left, block, right, chunk] := args
     | throw (IO.userError "expected three folders and four names")
   for (arm, arch, tab) in targets do
@@ -176,8 +180,10 @@ def replay (args : List String) : IO Unit := do
       let ⟨diff⟩ ← confirm (a.edge.reg 0 ≠ z.edge.reg 0) "same reply on the spare word"
       let ⟨pathDiff⟩ ← confirm (a.zero.trace ≠ z.zero.trace) "same trace across suppliers"
       have both := exchange pos a z diff pathDiff
-      report (label ++ "direct") a both.2.1
-      report (label ++ "end") z both.2.2.1
+      visit table (label ++ "direct") a both.2.1
+      visit table (label ++ "end") z both.2.2.1
+
+def replay (args : List String) : IO Unit := each args (fun _ => report)
 
 end CountDelivery
 
