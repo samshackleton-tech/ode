@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 
 from advance import local_decision
-from contract_evidence import audit, check, ode_canon, read, save
+from contract_evidence import audit, check, issue, ode_canon, read, save
 from ladder_argument import lines, verify_prefix
 from swap_carrier import CORRECTED_ID, OLD_ID, capture_statement, crossed
 import prove
@@ -344,20 +344,20 @@ def rest(folder, out, asks):
         print(recipe.__name__, s.asks, 'requests', len(s.body), 'lines', dict(s.counts), flush=True)
         raw.extend(s.body)
     print('complete directed attempt', asks, 'requests')
-    pf = out/'full.proof'
     helpers = spec[len(bound):]
-    save(pf, audit.format_proof_bundle(order, helpers, lines(raw)))
-    result = check(obj, pf, CORRECTED_ID)
+    proof = audit.format_proof_bundle(order, helpers, lines(raw)).encode()
+    library = issue(obj, proof, out/'ladder.o')
+    result = check(library, cid=CORRECTED_ID)
     assert result['target'] == 'arm64' and result['abi'].startswith('AAPCS64')
-    print(result['verdict'], result['coverage'], len(read(pf)), 'proof bytes', ode_canon.blake3_b32(read(pf)))
-    crossed(obj, pf, OLD_ID)
-    # Same object and ID, but choose a different product in phase 5.
+    print(result['verdict'], result['coverage'], len(proof), 'proof bytes', ode_canon.blake3_b32(proof))
+    crossed(library, OLD_ID)
+    # Same code and ID, but choose a different product in phase 5.
     choice = raw.index('t held 16', raw.index('for h16'), raw.index('for h17'))
     raw[choice] = 't held 8'
-    bad = out/'other-product.proof'
-    save(bad, audit.format_proof_bundle(order, helpers, lines(raw)))
-    check(obj, bad, CORRECTED_ID, {'odeverify': 'the value held is of another use',
-                                  'verify2': 'mismatched call'})
+    other = audit.format_proof_bundle(order, helpers, lines(raw)).encode()
+    bad = issue(obj, other, out/'other-product.o')
+    reason = {'odeverify': 'the value held is of another use', 'verify2': 'mismatched call'}
+    check(bad, cid=CORRECTED_ID, failure=reason)
     print('the previous ID and the wrong product both failed as expected')
 
 

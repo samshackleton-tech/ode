@@ -18,7 +18,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from contract_evidence import audit, check_records, ode_canon, read, require_assertions, save
+from contract_evidence import audit, check_records, ode_canon, pinned_parts, read, require_assertions, save
 from ladder_argument import lines
 import prove
 from reduction_component import OBJECTS, native
@@ -40,13 +40,13 @@ def snapshot(build, out):
         key = mode + '-' + layout + '/' + arch
         d = out/key
         d.mkdir(parents=True)
-        obj, proof, st, raw = (read(build/key/f) for f in ('x.o', 'red.proof', 'red.statement', 'red.raw'))
-        binary = ode_canon.blake3_b32(obj)
+        obj, st, raw = (read(build/key/f) for f in ('x.o', 'red.statement', 'red.raw'))
+        original, proof = pinned_parts(obj)
+        binary = ode_canon.blake3_b32(original)
         evidence = sha256(proof).hexdigest()
         rows.append(' '.join((key, binary, evidence, sha256(st).hexdigest(), sha256(raw).hexdigest())))
-        for name, data in [('x.o', obj), ('red.proof', proof)]:
-            with (d/name).open('xb') as f:
-                f.write(data)
+        with (d/'x.o').open('xb') as f:
+            f.write(obj)
         jobs.append((d, layout, arch, binary, evidence, st, raw))
     assert sha256(lines(rows).encode()).hexdigest() == MATRIX, 'different two-entry inputs'
     return jobs
@@ -59,8 +59,9 @@ def checked(build, out):
     ready = []
     for d, layout, arch, binary, evidence, statement, records in jobs:
         report = compare(d, arch, layout)
-        assert report['binary_b32'] == binary and sha256(read(d/'red.proof')).hexdigest() == evidence
-        st, raw, decoded = decode(d/'x.o', d/'red.proof', report, local=LOCAL)
+        original, proof = pinned_parts(read(d/'x.o'))
+        assert ode_canon.blake3_b32(original) == binary and sha256(proof).hexdigest() == evidence
+        st, raw, decoded = decode(d/'x.o', report, local=LOCAL)
         assert read(st) == statement and read(raw) == records
         ready.append((d, arch, binary, evidence, st, raw, decoded))
     return ready
@@ -181,8 +182,9 @@ def compare_layouts(root, profiles):
     assert sha256((json.dumps(profiles)+'\n').encode()).hexdigest() == OBSERVATIONS
     for mode, arch in product(('original', 'swapped'), OBJECTS):
         first, second = (mode+'-'+kind+'/'+arch for kind in ('separate', 'shared'))
-        for filename in ('red.statement', 'red.proof', 'red.raw'):
+        for filename in ('red.statement', 'red.raw'):
             assert read(root/first/filename) == read(root/second/filename)
+        assert audit.read_proof(root/first/'x.o') == audit.read_proof(root/second/'x.o')
         separate, shared = [audit.parse_elf64(read(root/key/'x.o'))['symbols'][1:] for key in (first, second)]
         count, shift = {'x86_64': (78, 128), 'arm64': (79, 144)}[arch]
         ranges = []

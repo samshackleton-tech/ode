@@ -686,7 +686,7 @@ def _collect_idents_in_node(node, out):
 
 
 def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, extra_place_texts=()):
-    """Build the pure Ode 2.0 helper `.ocl` block stored in `.proof` alongside canonical `.ode.ocl`."""
+    """Build the pure Ode 2.0 helper `.ocl` block stored in `.ode.proof` beside `.ode.ocl`."""
     top_map = {
         orig: can
         for can, orig in canon["glossary"].items()

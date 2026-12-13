@@ -39,10 +39,9 @@ def _pack_and_verify(src_text, fn_name, target, dual=False):
         src_p = Path(td) / "test.ode"
         src_p.write_text(src_text, encoding="utf-8")
         out_o = Path(td) / "out.o"
-        out_p = Path(td) / "out.proof"
         vmode = "both" if (dual and os.path.exists(VERIFY2_BIN)) else "odeverify"
         res = ode_audit.pack_verified(
-            str(src_p), str(out_o), str(out_p),
+            str(src_p), str(out_o),
             fn_name=fn_name, target=target, c_abi=True, stores=STD_STORES, verifier=vmode,
         )
         assert res.get("verdict") == "shown", f"pack_verified failed ({target}): {res}"
@@ -310,14 +309,13 @@ extern "C" fn mono(a: trace u64<0..=1000>, b: trace u64<0..=1000>, c: trace u64<
             p = Path(td) / "iso.ode"
             p.write_text(src_mono, encoding="utf-8")
             for arch in ("x86_64", "arm64"):
-                o_a, p_a = Path(td) / f"a_{arch}.o", Path(td) / f"a_{arch}.p"
-                o_b, p_b = Path(td) / f"b_{arch}.o", Path(td) / f"b_{arch}.p"
-                for churn, oo, op in (("20", o_a, p_a), ("2500", o_b, p_b)):
+                o_a, o_b = (Path(td) / f"{key}_{arch}.o" for key in ("a", "b"))
+                for churn, oo in (("20", o_a), ("2500", o_b)):
                     env_c = dict(os.environ, ODE_PROVE_MAX_CHURN=churn)
                     r = subprocess.run(
                         [sys.executable, os.path.join(HERE, "ode_tool.py"), "pack", str(p),
                          "--fn", "mono", "--target", arch, "--c-abi",
-                         "--out", str(oo), "--proof", str(op)],
+                         "--out", str(oo)],
                         capture_output=True, text=True, env=env_c,
                     )
                     self.assertEqual(r.returncode, 0, f"pack churn={churn}/{arch} failed: {r.stdout}\n{r.stderr}")

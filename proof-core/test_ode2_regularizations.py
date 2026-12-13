@@ -32,13 +32,11 @@ def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=
     with tempfile.TemporaryDirectory() as td:
         src_p = os.path.join(td, "t.ode")
         obj_p = os.path.join(td, "t.o")
-        prf_p = os.path.join(td, "t.proof")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
         res = ode_audit.pack_verified(
             src_p,
             out_obj=obj_p,
-            out_proof=prf_p,
             fn_name=fn_name,
             target=target,
             verifier=verifier,
@@ -49,8 +47,7 @@ def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=
             assert vmap.get("odeverify", {}).get("ok") is True, f"odeverify failed: {vmap}"
             assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
         if keep_artifacts:
-            with open(prf_p, "r", encoding="utf-8") as f:
-                res["_proof_text"] = f.read()
+            res["_proof_text"] = ode_audit.read_proof(obj_p).decode()
             import kdecode
             import statement as stmt_mod
             ocl_text = kdecode.Elf(obj_p).bytes_of(".ode.ocl").decode("utf-8")

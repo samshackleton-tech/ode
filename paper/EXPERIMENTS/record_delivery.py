@@ -72,8 +72,8 @@ def answer(cmd, data=b'', arithmetic=False):
     return '1' if not r.returncode and out.startswith((b'shown\n', b'shown (', b'items ')) else '0'
 
 
-def delivery(obj, proof, engines):
-    original, invoke, received = read(proof), subprocess.run, []
+def delivery(obj, original, engines):
+    invoke, received = subprocess.run, []
 
     def capture(cmd, *args, **kwargs):
         if cmd[0] in engines:
@@ -81,14 +81,17 @@ def delivery(obj, proof, engines):
         return invoke(cmd, *args, **kwargs)
 
     with patch.object(subprocess, 'run', capture):
-        result = audit.audit_binary(str(obj), str(proof), expect_contract=SMALL_ID, verifier='both')
+        result = audit.audit_binary(str(obj), expect_contract=SMALL_ID, verifier='both')
     bits = ''.join(str(int(result['verifiers'][k]['ok'])) for k in ('odeverify', 'verify2'))
     assert (result['verdict'] == 'shown') == (bits == '11')
     return bits, received == [(exe, original) for exe in engines]
 
 
 def compare(src, tmp):
-    st, pf, head = (read(src/x) for x in ('twice.statement', 'directed.proof', 'head'))
+    from elf_fixture import changed
+    st, head = (read(src/x) for x in ('twice.statement', 'head'))
+    library = read(src/'directed.o')
+    pf = audit.embedded_proof(audit.parse_elf64(library))
     name = 'ode_'+SMALL_ID
     assert pf.startswith(head) and pf.endswith(b'\n') and b'\r' not in st+pf
     table = statement.table_for(src/'twice.statement')
@@ -107,7 +110,13 @@ def compare(src, tmp):
         orders = [cmd+args for cmd in cmds] + [[session.EXE, '--only', *args, name]]
         bits = ''.join(answer(cmd, arithmetic=tag == 'bad-math') for cmd in orders)
         expected = str(int(good))
-        both, exact = ('-', True) if s != st else delivery(src/'twice.o', fp, [cmd[0] for cmd in engines])
+        if s == st:
+            variant = tmp/'input.o'
+            with variant.open('wb') as f:
+                f.write(changed(library, body=p))
+            both, exact = delivery(variant, p, [cmd[0] for cmd in engines])
+        else:
+            both, exact = '-', True
         different += bits != expected*5 or both not in ('-', expected*2) or not exact
         print(src.name, tag, bits, both, '-' if both == '-' else 'same' if exact else 'changed')
     cmd = [session.EXE, '--only', table, src/'twice.statement', src/'head', name]

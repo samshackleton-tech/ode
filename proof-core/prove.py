@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""prove: the prover for the verifier in Lean (Core.lean). Relied on for nothing.
+"""Producer for the verifier in Lean (Core.lean).
 
-    python3 prove.py SPEC OUT.statement OUT.proof OBJECT:SYMBOL[:PLACES] [OBJECT:SYMBOL[:PLACES] …]
-
-What is to be shown is written by statement.py (OUT.statement). The proof (OUT.proof) has a part for each
-function, a function after those it calls. A part starts with the places of PLACES (a file: for a source
-that has its places written at its loops, `python3 ../lang/odec.py SOURCE NAME --places` prints it) and is then
-found a line at a time: the verifier's rules are run on the lines so far; where those lines run out, the run
-says which kind of line the proof lacks next (`need …`); such a line is found here and added; and so on,
-until that function's part lacks nothing. How each kind of line is found:
+Use `ode pack` to deliver a library. During discovery, the producer works on
+private statement and proof records. It takes one function at a time, after
+those it calls, starting with the author's places. Running the verifier's
+rules on the prefix reveals which line is needed next (`need …`). The producer
+finds a line, adds it and repeats. How each kind of line is found:
 
     need entail / branch    a proof of arithmetic, by elimination (../kcheck/kprove.py's derive)
     need compare            which of lt, eq, gt has such a proof
@@ -21,7 +18,7 @@ until that function's part lacks nothing. How each kind of line is found:
     need held               which value held is of a use with the same things: each is tried
     a kept register refused the register is left out of the place's `keep`
 
-What comes out is a proof the verifier accepts by itself: `odeverify ../core/x86.tab OUT.statement OUT.proof`."""
+The finished library carries the records in its .ode.proof section."""
 import contextlib
 from dataclasses import dataclass
 import os, re, subprocess, sys, threading, time
@@ -2821,8 +2818,8 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
     {symbol: (search queries, lines found)}. When `collect_all=True` and an earlier helper fails,
     also checks remaining functions modularly against callees' contracts and attaches their refusals.
-    When `prebuilt_proofs` supplies verified proof lines for a symbol, those lines are spliced directly
-    without re-running the prover (full bundle audit still checks the final object and proof)."""
+    The packer supplies any reused fragments from the input ELF sections under their
+    new names. The final audit checks the complete library, including these steps."""
     functions = ordered([(obj, symbol) for obj, symbol, _ in targets])
     places_of = {symbol: text for _, symbol, text in targets}
     efforts = [True, False]
@@ -2963,17 +2960,4 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 5: raise SystemExit(__doc__)
-    spec, statement_out, out = sys.argv[1:4]
-    targets = []
-    for w in sys.argv[4:]:
-        parts = w.split(":")
-        if len(parts) not in (2, 3): raise SystemExit(f"prove: {w}: write OBJECT:SYMBOL or OBJECT:SYMBOL:PLACES")
-        text = ""
-        if len(parts) == 3:
-            with open(parts[2]) as f: text = f.read()
-        targets.append((parts[0], parts[1], text))
-    with open(spec) as f: spec_text = f.read()
-    numbers = prove(spec_text, targets, statement_out, out)
-    for symbol, (runs, items) in numbers.items(): print(f"{symbol}: its part of the proof has {items} lines, found in {runs} search queries")
-    print(f"shown: {', '.join(numbers)}; the proof: {os.path.getsize(out)} bytes in {out}")
+    raise SystemExit("Use python3 lang/ode_tool.py pack SOURCE --out LIBRARY.o to deliver a proof.")

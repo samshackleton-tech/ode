@@ -6,10 +6,10 @@ The [proof view](results-proof-view.md) explains the evidence that survived. Wha
 python3 paper/EXPERIMENTS/proof_choice.py results
 f=results/changed/arm64/changed
 ODE_PROOF_CACHE=0 python3 lang/ode_tool.py pack "$f.ode" --c-abi --target arm64 \
-    --out "$f.search.o" --proof "$f.search.proof" --verifier both --show-search
+    --out "$f.search.o" --verifier both --show-search
 ```
 
-Expect **no proof found** from that `pack` command. The [case experiment](results-proof-choice.md) supplies a separate directed proof for the same object. Here are the seven requests of the automatic quick pass:
+Expect **no proof found** from that `pack` command. The [case experiment](results-proof-choice.md) supplies a directed proof for the same instructions in `changed.direct.o`. Here are the seven requests of the automatic quick pass:
 
 ```text
 #1  0 items, start -> need entail: v0 + v1 >= 0; 24 units after

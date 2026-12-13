@@ -268,14 +268,13 @@ def _replay(st, name, entries, group, sources, site):
                 prefix_pc=pc, **_detail(group, msg, sources))
 
 
-def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=False):
-    """Run both verifiers on private copies before interpreting any proof steps."""
+def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
+    """Check and explain the same snapshot, even if a new build replaces the library."""
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        obj, pf = tmp/'view.o', tmp/'view.proof'
+        obj = tmp/'view.o'
         shutil.copyfile(binary, obj)
-        shutil.copyfile(proof, pf)
-        audit = ode_audit.audit_binary(str(obj), str(pf), expect_contract=expect, verifier='both')
+        audit = ode_audit.audit_binary(str(obj), expect_contract=expect, verifier='both')
         if audit['verdict'] != 'shown':
             return dict(verdict=audit['verdict'], errors=audit['errors'])
         for verifier in ('odeverify', 'verify2'):
@@ -284,8 +283,7 @@ def inspect(binary, proof, *, line=None, fn=None, target=None, expect=None, asm=
                 raise ValueError(f'{verifier} did not confirm the supplied certificate')
         if target and target.replace('_', '-') != audit['target']:
             raise ValueError(f"expected {target}, object is {audit['target']}")
-        with pf.open('rb') as f:
-            evidence = f.read()
+        evidence = ode_audit.read_proof(obj)
         order, helper, raw = ode_audit.split_proof_bundle(evidence)
         order = order or [audit['symbol']]
         header = evidence[:len(evidence) - len(raw)]

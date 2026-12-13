@@ -145,17 +145,17 @@ def loop_part(st, proof, sym, folder):
 
 def small(folder, arch, arithmetic=False):
     folder.mkdir()
-    src, obj, pf, st = (folder/('twice.' + ext) for ext in ('ode', 'o', 'proof', 'statement'))
+    src, obj, st = (folder/('twice.' + ext) for ext in ('ode', 'o', 'statement'))
     source = SMALL
     if arithmetic:
         assert SMALL.count('result == whole(n)') == SMALL.count('x <= 2*i') == 1
         source = SMALL.replace('result == whole(n)', 'result == 2*n').replace('x <= 2*i', 'x == 2*i')
     save(src, source)
-    r = audit.pack_verified(str(src), str(obj), str(pf), c_abi=True, target=arch, verifier='both')
+    r = audit.pack_verified(str(src), str(obj), c_abi=True, target=arch, verifier='both')
     cid = 'k35lus6gz3xzropdw7gqm5sk3d57qhno65ffwurbspd6rffgrwwq' if arithmetic else SMALL_ID
     assert r['verdict'] == 'shown' and r['contract_b32'] == cid
     before = read(obj)
-    order, helpers, raw = audit.split_proof_bundle(read(pf))
+    order, helpers, raw = audit.split_proof_bundle(audit.read_proof(obj))
     original = statement.records(raw)
     sym = r['symbol']
     spec = ode_canon.bind_symbol(r['canonical_ocl'], sym) + '\n' + helpers
@@ -199,9 +199,12 @@ def small(folder, arch, arithmetic=False):
         save(damaged, read(header).decode().replace('for ', 'f\ror ', 1))
         result = subprocess.run(advice_command(st, damaged, sym, formal), cwd=CORE, input=b'\n', capture_output=True)
         assert result.returncode != 0 and b'ASCII space' in result.stderr
-    alt = folder/'directed.proof'
-    save(alt, audit.format_proof_bundle(order or [sym], helpers, lines(original[:lo] + new + original[hi:])))
-    check(obj, alt, cid)
+    from elf_fixture import changed
+    alt = folder/'directed.o'
+    proof = audit.format_proof_bundle(order or [sym], helpers, lines(original[:lo] + new + original[hi:]))
+    with alt.open('xb') as f:
+        f.write(changed(before, body=proof.encode()))
+    check(alt, cid=cid)
     assert read(obj) == before
     print(arch, 'old', original[lo:hi], 'new', new, 'both shown')
 

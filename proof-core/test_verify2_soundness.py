@@ -114,11 +114,10 @@ extern "C" fn fill_and_sum(out: &out [u8; 20], src: &[u8]) -> u64
             with tempfile.TemporaryDirectory(prefix=f"v2_tc_{arch}_") as td:
                 ode_p = os.path.join(td, "m.ode")
                 out_o = os.path.join(td, "m.o")
-                out_p = os.path.join(td, "m.proof")
                 with open(ode_p, "w", encoding="utf-8") as f:
                     f.write(src)
                 res = ode_audit.pack_verified(
-                    ode_p, out_o, out_p, fn_name="fill_and_sum", target=arch, verifier="both"
+                    ode_p, out_o, fn_name="fill_and_sum", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
                 self.assertTrue(res["verifiers"]["odeverify"]["ok"], f"{arch}: {res}")
@@ -310,11 +309,10 @@ extern "C" fn top_sum(buf: &[u8]) -> u64
             with tempfile.TemporaryDirectory(prefix=f"v2_diff_{arch}_") as td:
                 ode_p = os.path.join(td, "m.ode")
                 out_o = os.path.join(td, "m.o")
-                proof_p = os.path.join(td, "m.proof")
                 with open(ode_p, "w", encoding="utf-8") as f:
                     f.write(src)
                 res = ode_audit.pack_verified(
-                    ode_p, out_o, proof_p, fn_name="top_sum", target=arch, verifier="both"
+                    ode_p, out_o, fn_name="top_sum", target=arch, verifier="both"
                 )
                 self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
                 # Re-extract exact statement + stripped proof via audit monkeypatch
@@ -331,7 +329,7 @@ extern "C" fn top_sum(buf: &[u8]) -> u64
 
                 subprocess.run = _spy
                 try:
-                    ode_audit.audit_binary(out_o, proof_path=proof_p, verifier="odeverify")
+                    ode_audit.audit_binary(out_o, verifier="odeverify")
                 finally:
                     subprocess.run = orig_run
                 base_stmt = captured["stmt"]
@@ -884,10 +882,10 @@ stack 0
             source, = (s for s in re.findall(r'```ode\n(.*?)```', f.read(), re.S) if 'fn rec_all_zero(' in s)
         for target, table, op in [('arm64', ARM_TAB, '.bl'), ('x86_64', X86_TAB, '.call')]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as td:
-                src, obj, pf = (os.path.join(td, 'rec.'+ext) for ext in ('ode', 'o', 'proof'))
+                src, obj = (os.path.join(td, 'rec.'+ext) for ext in ('ode', 'o'))
                 with open(src, 'w') as f:
                     f.write(source)
-                report = ode_audit.pack_verified(src, obj, pf, fn_name='rec_all_zero',
+                report = ode_audit.pack_verified(src, obj, fn_name='rec_all_zero',
                                                  target=target, c_abi=True, verifier='both')
                 self.assertEqual(report['verdict'], 'shown', report['errors'])
                 name = report['symbol']
@@ -895,8 +893,7 @@ stack 0
                 rows = ode_audit.statement.statement(spec, [(obj, name)])
                 self.assertTrue(any(r.endswith(' '+op+' '+name) for r in rows))
                 measure, = (r for r in rows if r.startswith('fndecreases '))
-                with open(pf) as f:
-                    proof = f.read()
+                proof = ode_audit.read_proof(obj).decode()
                 for rc, msg in _run_both(table, '\n'.join(rows)+'\n', proof):
                     self.assertEqual(rc, 0, msg)
                 rows.remove(measure)

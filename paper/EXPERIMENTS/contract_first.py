@@ -14,9 +14,10 @@ import re
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from contract_evidence import (HERE, audit, lean_replay, ode_canon, odec, ode_unified,
-                               prove, read, require_assertions, save, statement)
+                               pinned_parts, prove, read, require_assertions, save, statement)
 import ode2_lower
 import ode2_parse
 import ode2_proto
@@ -151,15 +152,28 @@ def files(directory):
 
 def frozen(directory, arch):
     require_assertions()
-    contents = tuple(map(read, files(directory)))
-    digests = tuple(sha256(data).hexdigest() for data in contents)
+    obj, st, _ = files(directory)
+    library, decoded = read(obj), read(st)
+    original, proof = pinned_parts(library)
+    digests = tuple(sha256(data).hexdigest() for data in (original, decoded, proof))
     assert digests == FROZEN[arch], digests
+    return library, decoded, proof
+
+
+def stage(root, arch, folder):
+    """Derive the private Lean job from the pinned conditional object."""
+    contents = frozen(root/arch, arch)
+    directory = folder/arch
+    directory.mkdir(parents=True)
+    for path, data in zip(files(directory), contents, strict=True):
+        with path.open('xb') as f:
+            f.write(data)
     return contents
 
 
 def incomplete(obj, st, pf, expected=OFFER, dep=DEP):
     require_assertions()
-    result = audit.audit_binary(str(obj), str(pf), expect_contract=expected, verifier='both')
+    result = audit.audit_binary(str(obj), expect_contract=expected, verifier='both')
     error, = result['errors']
     assert result['contract_b32'] == expected and result['symbol'] == ode_canon.ode_symbol(expected)
     assert result['verdict'] != 'shown' and not result.get('verifiers')
@@ -191,21 +205,27 @@ def prove_caller(name, spec, arch, st, pf):
 def build(out, arch, need, offer):
     directory = out/arch
     directory.mkdir()
-    obj, st, pf = files(directory)
+    obj, st, _ = files(directory)
     bound = ode_canon.bind_symbol(need, DEP) + '\n' + ode_canon.bind_symbol(offer, NAME)
     spec = statement.ode.Spec(bound)
     assert not statement.definitions(bound)
     c = spec.contracts[DEP]
     assert c['stack'] == 0 and not c['needs'] and c['calling'] is None
-    with obj.open('xb') as f:
-        f.write(compile_caller(out/'caller.ode', arch, [need], offer))
-    rows = decode(obj, arch)
-    save(st, obligations(spec, rows, arch))
-    lines, queries, history = prove_caller(NAME, spec, arch, st, pf)
+    original = compile_caller(out/'caller.ode', arch, [need], offer)
+    with TemporaryDirectory() as td:
+        unit, _, pf = files(Path(td))
+        with unit.open('xb') as f:
+            f.write(original)
+        rows = decode(unit, arch)
+        save(st, obligations(spec, rows, arch))
+        lines, queries, history = prove_caller(NAME, spec, arch, st, pf)
+        with obj.open('xb') as f:
+            f.write(audit.append_elf_section(original, audit.PROOF_SECTION, read(pf)))
+        assert decode(obj, arch) == rows
+        incomplete(obj, st, pf)
     save(directory/'search.json', json.dumps(history, indent=2)+'\n')
     binary, decoded, proof = frozen(directory, arch)
     print(arch, len(rows), rows[-1][1], len(binary), len(decoded), len(proof), queries)
-    incomplete(obj, st, pf)
     return len(rows), lines.count('q')
 
 
@@ -225,7 +245,11 @@ def run(out):
         for tag in ('absent', 'other-name', 'stack', 'wide', 'premise', 'row', 'short'):
             expected.append('control ' + tag)
         expected.append('controls contracts and binding')
-    run = lean_replay('ContractFirst', DEP, NAME, out/'x86_64', out/'arm64')
+    with TemporaryDirectory() as td:
+        work = Path(td)
+        for arch in FROZEN:
+            stage(out, arch, work)
+        run = lean_replay('ContractFirst', DEP, NAME, work/'x86_64', work/'arm64')
     save(out/'conditional.log', run.stdout)
     run.check_returncode()
     assert run.stdout.splitlines() == expected, run.stdout

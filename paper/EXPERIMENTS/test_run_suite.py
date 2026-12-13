@@ -126,7 +126,7 @@ class TestRunSuite(unittest.TestCase):
         orig_exp = run_suite.expected_contract_id_for
         try:
             run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
-            run_suite.run_verify2_on_bundle = lambda o, p, tgt: (True, "shown", 0.01)
+            run_suite.run_verify2_on_bundle = lambda o, tgt: (True, "shown", 0.01)
             run_suite.run_native_test = lambda o, t, tgt, x, a=None: ("pass", "NATIVE_PASS")
             args = types.SimpleNamespace(
                 run_id="t6", max_rounds=8, opt_rounds=2, max_usd=10.0, cell_timeout=0,
@@ -141,8 +141,7 @@ class TestRunSuite(unittest.TestCase):
             def fake_tool_a(cmd, work, extra_env=None):
                 if "pack" in cmd:
                     (work / "out.o").write_bytes(b"o")
-                    (work / "out.proof").write_bytes(b"p")
-                return 0, "VERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
             run_suite.call_openrouter = fake_api_a
             run_suite.run_tool = fake_tool_a
             run_suite.run_static_advise = lambda *a, **kw: ("fn der_valid: no loops\n", {"cyc_per_b": None})
@@ -161,10 +160,9 @@ class TestRunSuite(unittest.TestCase):
                 if "pack" in cmd:
                     if calls[0] == 1:
                         (work / "out.o").write_bytes(b"o")
-                        (work / "out.proof").write_bytes(b"p")
-                        return 0, "VERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
+                        return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
                     return 1, "refused in opt attempt", 0.01
-                return 0, "VERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
             run_suite.run_tool = fake_tool_b
             run_suite.run_static_advise = lambda *a, **kw: ("loop 0: 1.50 cyc/B\n", {"cyc_per_b": 1.5, "load_bytes": 1})
             with tempfile.TemporaryDirectory() as td:
@@ -259,9 +257,8 @@ class TestRunSuite(unittest.TestCase):
                     if len(seen_pack_cmds) == 1:
                         return 1, "refused in der_valid (der_valid.ode:1, pc +0x0):\n  need entail\n", 0.01
                     (work / "out.o").write_bytes(b"o")
-                    (work / "out.proof").write_bytes(b"p")
-                    return 0, "VERDICT:           shown\n", 0.02
-                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 function, 5 instructions, 20 B)\n", 0.01
+                    return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\n", 0.02
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nCOVERAGE: 100% (1 function, 5 instructions, 20 B)\n", 0.01
             def api_auto(model, messages, key, **kw):
                 rd_no[0] += 1
                 seen_user_msgs.append(messages[-1]["content"])
@@ -860,8 +857,7 @@ class TestRunSuite(unittest.TestCase):
             def fake_pass(cmd, work, extra_env=None):
                 if "pack" in cmd:
                     (work / "out.o").write_bytes(b"o")
-                    (work / "out.proof").write_bytes(b"p")
-                return 0, "VERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nFUNCTIONS: 1\nINSTRUCTIONS: 10\nCODE_BYTES: 40\n", 0.01
             run_suite.run_tool = fake_pass
             with tempfile.TemporaryDirectory() as td:
                 c_pass = run_suite.run_cell(
@@ -1048,8 +1044,8 @@ class TestRunSuite(unittest.TestCase):
         self.assertTrue(run_suite._is_native_transport_error("relay timed out after 10 attempts"))
         self.assertFalse(run_suite._is_native_transport_error("NATIVE_FAIL vector 3 mismatch"))
 
-        import threading, time, types
-        # Strict native gate: dual-verified + transport_error MUST NOT set strict_pass, MUST persist .o/.proof,
+        import threading, types
+        # Strict native gate: dual-verified + transport_error MUST NOT set strict_pass, MUST persist the library,
         # and MUST release gen_sem before waiting on slow native execution!
         orig_api, orig_tool = run_suite.call_openrouter, run_suite.run_tool
         orig_v2, orig_nat = run_suite.run_verify2_on_bundle, run_suite.run_native_test
@@ -1076,14 +1072,11 @@ class TestRunSuite(unittest.TestCase):
             def fake_tool(cmd, work, extra_env=None):
                 if "pack" in cmd:
                     (work / "out.o").write_bytes(b"OBJ")
-                    (work / "out.proof").write_bytes(b"PRF")
                     return 0, "ok", 0.01
-                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
             run_suite.run_tool = fake_tool
             run_suite.run_verify2_on_bundle = lambda *a, **kw: (True, "shown", 0.01)
             def fake_nat(*a, **kw):
-                # Wait briefly so audit+v2 finish and release gen_sem
-                time.sleep(0.05)
                 if gen_sem.acquire(blocking=False):
                     sem_released_before_native[0] = True
                     gen_sem.release()
@@ -1110,11 +1103,32 @@ class TestRunSuite(unittest.TestCase):
                 self.assertEqual(c["rounds"][0]["cached_tokens"], 80)
                 self.assertGreaterEqual(c["wall_elapsed_s"], 0.0)
                 self.assertTrue((td_p / f"{c['cell_id']}.o").is_file())
-                self.assertTrue((td_p / f"{c['cell_id']}.proof").is_file())
+                self.assertFalse((td_p / f"{c['cell_id']}.proof").is_file())
+                self.assertEqual(c["final_metrics"]["proof_bytes"], 3)
         finally:
             run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
             run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
             run_suite.expected_contract_id_for, run_suite.run_static_advise = orig_exp, orig_adv
+
+    def test_reference_needs_both_verifiers_before_execution(self):
+        from unittest.mock import patch
+        task = dict(id="demo", entry_fn="demo", spec_file="std/xxh64.ode", spec_basename="spec.ode",
+                    reference_solution="std/xxh64.ode", expected_contract_id="a" * 52, skip_verify2=True)
+
+        def tool(cmd, work):
+            if "pack" in cmd:
+                (work / "out.o").write_bytes(b"fixture")
+            return 0, "VERDICT:           shown", 0.0
+
+        with (patch.object(run_suite, "run_tool", tool),
+              patch.object(run_suite, "_ref_cache_key", return_value="key"),
+              patch.object(run_suite, "run_verify2_on_bundle", return_value=(False, "refused", 0.0)) as rust,
+              patch.object(run_suite, "run_native_test",
+                           side_effect=AssertionError("reference ran before both audits")) as native):
+            with self.assertRaisesRegex(SystemExit, "ode-verify2"):
+                run_suite.check_references([task], ["x86_64"], None, use_cache=False)
+            rust.assert_called_once()
+            native.assert_not_called()
 
     def test_32_audit_refusal_keeps_gen_sem_and_none_verify2_not_dual_ok(self):
         """Audit refusal MUST keep gen_sem for repair rounds, and verify2=None MUST NOT count as dual_ok."""
@@ -1130,7 +1144,7 @@ class TestRunSuite(unittest.TestCase):
             args = types.SimpleNamespace(
                 run_id="t32", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
-                x86_exec_script="", arm64_exec_script="", no_verify2=False,
+                x86_exec_script="", arm64_exec_script="",
                 experience_mode="none", hedge_after=0,
             )
             run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
@@ -1151,15 +1165,16 @@ class TestRunSuite(unittest.TestCase):
             def fake_tool(cmd, work, extra_env=None):
                 if "pack" in cmd:
                     (work / "out.o").write_bytes(b"OBJ")
-                    (work / "out.proof").write_bytes(b"PRF")
                     return 0, "ok", 0.01
                 if call_n[0] == 1:
                     return 1, "VERDICT:           refused\ncontract mismatch\n", 0.01
-                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
             run_suite.run_tool = fake_tool
-            # Return None (verify2 failed to produce True) on round 2: must NOT set dual_verified or strict_pass!
-            run_suite.run_verify2_on_bundle = lambda *a, **kw: (None, "unavailable", 0.01)
-            run_suite.run_native_test = lambda *a, **kw: ("pass", "NATIVE_PASS 1/1")
+            # Round one fails the expected contract; round two lacks Rust confirmation.
+            def verdict(*a, **kw):
+                return (True, "shown", 0.01) if call_n[0] == 1 else (None, "unavailable", 0.01)
+            run_suite.run_verify2_on_bundle = verdict
+            run_suite.run_native_test = lambda *a, **kw: self.fail("native run before both audits")
             run_suite.run_static_advise = lambda *a, **kw: ("", None)
             with tempfile.TemporaryDirectory() as td:
                 c = run_suite.run_cell(
@@ -1170,6 +1185,7 @@ class TestRunSuite(unittest.TestCase):
                 self.assertTrue(sem_held_on_round2[0], "gen_sem was leaked before round-2 repair after audit refusal")
                 self.assertFalse(c["dual_verified"], "verify2_pass=None must NOT count as dual_verified")
                 self.assertFalse(c["strict_pass"], "verify2_pass=None must NOT pass strict gate")
+                self.assertEqual([r["native_status"] for r in c["rounds"]], ["not_run", "not_run"])
         finally:
             run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
             run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat
@@ -1197,7 +1213,7 @@ class TestRunSuite(unittest.TestCase):
             args = types.SimpleNamespace(
                 run_id="t33", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", api_timeout=30, temperature=0.2,
-                x86_exec_script="", arm64_exec_script="", no_verify2=False,
+                x86_exec_script="", arm64_exec_script="",
                 experience_mode="none", hedge_after=0,
             )
             run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
@@ -1219,9 +1235,8 @@ class TestRunSuite(unittest.TestCase):
                 if "pack" in cmd:
                     pack_calls[0] += 1
                     (work / "out.o").write_bytes(b"OBJ")
-                    (work / "out.proof").write_bytes(b"PRF")
                     return 0, "ok", 0.01
-                return 0, "VERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
+                return 0, "PROOF: 3 B in .ode.proof\nVERDICT:           shown\nCOVERAGE: 100% (1 functions, 5 instructions, 20/20 B)\n", 0.01
             run_suite.run_tool = fake_tool
             run_suite.run_verify2_on_bundle = lambda *a, **kw: (True, "shown", 0.01)
             run_suite.run_native_test = lambda *a, **kw: ("skipped", "no x86_64 native runner configured")
@@ -1282,7 +1297,7 @@ class TestRunSuite(unittest.TestCase):
                 max_tokens=4096, effort="low", api_timeout=60, temperature=0.2,
                 provider_sort="throughput", hedge_after=0.0, stream=False, stall_timeout=0.0,
                 history_mode="latest", verifier="odeverify", x86_exec_script="", arm64_exec_script="",
-                no_verify2=False, experience_mode="none", max_tokens_by_model={}, effort_by_model={},
+                experience_mode="none", max_tokens_by_model={}, effort_by_model={},
             )
             run_suite.expected_contract_id_for = lambda *a, **kw: "a" * 52
             run_suite.run_static_advise = lambda *a, **kw: ("", None)
@@ -1379,7 +1394,7 @@ class TestRunSuite(unittest.TestCase):
             args = types.SimpleNamespace(
                 run_id="t36", max_rounds=2, opt_rounds=0, max_truncations=2, cell_timeout=0,
                 max_tokens=4096, effort="medium", effort_by_model={}, api_timeout=30, temperature=0.2,
-                x86_exec_script="", arm64_exec_script="", no_verify2=False,
+                x86_exec_script="", arm64_exec_script="",
                 experience_mode="none", hedge_after=0,
             )
             run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52

@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from contract_evidence import CORE, HERE, check_records, read, require_assertions, save
+from contract_evidence import CORE, HERE, audit, check_records, pinned_parts, read, require_assertions, save
 import word_scalars as study
 
 MANIFEST = '73aa58643ca708889f8f0b12297407679933b78209d8e6cdd5c74c22570e2af1'
@@ -24,8 +24,23 @@ THEOREMS = ('selected linked place ready exact_domain boundary meaning no_value 
 
 
 def pin(root):
-    entries = {p.relative_to(root).as_posix(): sha256(read(p)).hexdigest()
-               for p in root.rglob('*') if p.is_file()}
+    # The registered manifest names compiler inputs and proofs separately.
+    # Hash both from each library. A failed attempt only recorded its input.
+    entries = {}
+    for p in root.rglob('*'):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        assert p.suffix != '.proof'
+        if p.name == 'x.o':
+            original, evidence = pinned_parts(read(p))
+            entries[rel.as_posix()] = sha256(original).hexdigest()
+            entries[rel.with_suffix('.proof').as_posix()] = sha256(evidence).hexdigest()
+        elif p.name == 'input.sha256':
+            assert not p.with_name('x.o').exists() and p.with_name('stop').exists()
+            entries[rel.with_name('x.o').as_posix()] = read(p).decode()
+        else:
+            entries[rel.as_posix()] = sha256(read(p)).hexdigest()
     digest = sha256(json.dumps(entries, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     assert digest == MANIFEST, digest
 
@@ -56,12 +71,16 @@ def variants(source):
 
 
 def jobs(root, controls):
+    controls.mkdir()
     for label, arch, _, cid in study.cases(root):
         if label not in FOCUS:
             continue
-        pf = root/'pairs'/label/arch/'x.proof'
+        proof = audit.read_proof(root/'pairs'/label/arch/'x.o')
         name = 'ode_'+cid
-        assert read(pf).decode() == f'for {name}\n'
+        assert proof.decode() == f'for {name}\n'
+        pf = controls/f'{label}-{arch}.raw'
+        with pf.open('xb') as f:
+            f.write(proof)
         instructions = set()
         for mode in study.READERS:
             src = root/mode/label/arch

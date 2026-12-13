@@ -1,7 +1,7 @@
 """Ask an experimental adviser which links need no extra arithmetic proof.
 
     python3 paper/EXPERIMENTS/immediate_matches.py build NEW_ADVISER_DIR
-    python3 paper/EXPERIMENTS/immediate_matches.py try ADVISER_DIR PREP CERTIFICATE OUT
+    python3 paper/EXPERIMENTS/immediate_matches.py try ADVISER_DIR PREP LIBRARY OUT
 
 The diagnostic is confined to a copy of the prover's helper. Final verification
 uses the usual two binaries, neither built here. See prereg-immediate-matches.md.
@@ -138,7 +138,7 @@ def attempt(args):
     finally:
         session.EXE = ordinary
     assert not args.poison, 'the control did not stop at a rival'
-    replay(args.prep, args.certificate, args.out, st, head, start, body, args.shift)
+    replay(args.prep, args.library, args.out, st, head, start, body, args.shift)
 
 
 if __name__ == '__main__':
@@ -149,7 +149,7 @@ if __name__ == '__main__':
     commands = parser.add_subparsers(dest='action', required=True)
     commands.add_parser('build').add_argument('directory', type=Path)
     trial = commands.add_parser('try')
-    for path in ('directory', 'prep', 'certificate', 'out'):
+    for path in ('directory', 'prep', 'library', 'out'):
         trial.add_argument(path, type=Path)
     trial.add_argument('names', nargs='*')
     test = trial.add_mutually_exclusive_group()

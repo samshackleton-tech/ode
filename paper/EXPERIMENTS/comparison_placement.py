@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 from comparison_cases import IDS, MISSING
-from contract_evidence import CORE, HERE, ROOT, check, read, save
+from contract_evidence import CORE, HERE, ROOT, audit, check, read, save
 from proof_choice import ARITH, prepare, sources
 import ode_proof_view
 
@@ -106,10 +106,10 @@ def freeze(folder):
 
 def pack(tools, src, fn, arch, folder):
     folder.mkdir(parents=True)
-    obj, proof = folder/'x.o', folder/'x.proof'
+    obj = folder/'x.o'
     cmd = [sys.executable, 'lang/ode_tool.py', 'pack', str(src.resolve()), '--target', arch,
            '--fn', fn, '--c-abi', '--verifier', 'both', '--out', str(obj.resolve()),
-           '--proof', str(proof.resolve()), '--show-search', '--json']
+           '--show-search', '--json']
     p = subprocess.run(cmd, cwd=tools, capture_output=True, text=True)
     save(folder/'pack.json', p.stdout)
     if p.stderr:
@@ -117,7 +117,12 @@ def pack(tools, src, fn, arch, folder):
     assert p.returncode in (0, 1), (p.returncode, p.stderr[:300])
     result = json.loads(p.stdout)
     assert result['verdict'] == ('shown' if p.returncode == 0 else 'no proof found')
-    return obj, proof, result
+    assert obj.exists() == (p.returncode == 0)
+    return obj, result
+
+
+def same_build(obj, before):
+    assert read(obj) == audit.append_elf_section(read(before), '.ode.proof', audit.read_proof(obj))
 
 
 def summary(result):
@@ -129,23 +134,25 @@ def summary(result):
                 stopped=sum(e['reply'] == 'probe stopped' for e in probes))
 
 
-def examine(obj, proof, cid, negative):
-    report = check(obj, proof, cid)
-    view = ode_proof_view.inspect(obj, proof, expect=cid)
+def examine(obj, cid, negative):
+    report = check(obj, cid=cid)
+    view = ode_proof_view.inspect(obj, expect=cid)
     part, = view['functions']
     assert not part['other_splits'] and report['verdict'] == view['verdict'] == 'shown'
     pcs = [tree['pc'] for tree in part['cases']]
     if negative:
         # Delete only the first division. Preserve all other decisions.
-        rows = read(proof).decode().splitlines()
+        rows = audit.read_proof(obj).decode().splitlines()
         i = part['split_lines'][0] - 1
         assert rows[i] == 't split' and rows[i+1].startswith('k ')
-        damaged = proof.with_name('missing.proof')
-        save(damaged, '\n'.join(rows[:i] + rows[i+2:]) + '\n')
+        from elf_fixture import changed
+        damaged = obj.with_name('missing.o')
+        with damaged.open('xb') as f:
+            f.write(changed(read(obj), body=('\n'.join(rows[:i] + rows[i+2:]) + '\n').encode()))
         reason = ARITH if cid == EXPECTED['inline_change'] else MISSING
-        rejected = check(obj, damaged, cid, reason)
+        rejected = check(damaged, cid=cid, failure=reason)
         save(damaged.with_suffix('.json'), json.dumps(rejected['verifiers']))
-    return len(read(proof)), pcs, part['split_lines']
+    return report['proof_bytes'], pcs, part['split_lines']
 
 
 def compare(folder):
@@ -154,16 +161,16 @@ def compare(folder):
         for arch in ('x86_64', 'arm64'):
             src = folder/'inputs'/fn/arch/(fn+'.ode')
             for mode in MODES:
-                obj, pf, result = pack(folder/'tools'/mode, src, fn, arch, folder/mode/fn/arch)
-                assert read(obj) == read(src.with_suffix('.o'))
+                obj, result = pack(folder/'tools'/mode, src, fn, arch, folder/mode/fn/arch)
                 assert (result['verdict'] == 'shown') == (fn in SHOWN[mode]), (fn, arch, mode, result['verdict'])
                 if mode == 'original':
                     original = result
                 if original['verdict'] == 'shown':
                     assert result['verdict'] == 'shown'
-                    assert read(pf) == read(folder/'original'/fn/arch/'x.proof')
+                    assert read(obj) == read(folder/'original'/fn/arch/'x.o')
                 if result['verdict'] == 'shown':
-                    detail = examine(obj, pf, EXPECTED[fn], original['verdict'] != 'shown')
+                    same_build(obj, src.with_suffix('.o'))
+                    detail = examine(obj, EXPECTED[fn], original['verdict'] != 'shown')
                 else:
                     cut = result['selected']
                     assert cut == original['selected']

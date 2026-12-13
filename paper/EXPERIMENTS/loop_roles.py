@@ -1,7 +1,7 @@
 """Offline experiment in selecting an induction step by mathematical role.
 
     python3 paper/EXPERIMENTS/loop_roles.py build NEW_ADVISER_DIR
-    python3 paper/EXPERIMENTS/loop_roles.py ladder DIR PREP CERTIFICATE OUT [--formal i] [--early]
+    python3 paper/EXPERIMENTS/loop_roles.py ladder DIR PREP LIBRARY OUT [--formal i] [--early]
     python3 paper/EXPERIMENTS/loop_roles.py twice DIR ADVANCE_DIRECTORY OUT
 
 DIR holds a disposable adviser. The ordinary verifiers never import it.
@@ -14,7 +14,8 @@ from pathlib import Path
 import sys
 
 from advance import SMALL_ID
-from contract_evidence import CORE, HERE, audit, check, ode_canon, read, save
+from contract_evidence import CORE, HERE, audit, check, ode_canon, read
+from elf_fixture import changed
 from immediate_matches import Direct, Meter, make
 from ladder_argument import entry, lines, observe
 from ladder_continuation import LIMIT, inputs
@@ -193,9 +194,9 @@ def ladder(args):
         start = initial[:5] + ['t open 5'] + [f't open {i}' for i in range(7, 20, 2)] + initial[12:]
     body, schedules = generate(args.directory, st, head, start, args.formal)
     # The reference enters only the controls, after generation.
-    replay(args.prep, args.certificate, args.out, st, head, initial, body, False)
+    replay(args.prep, args.library, args.out, st, head, initial, body, False)
     if args.early:
-        frozen = audit.split_proof_bundle(read(args.certificate).decode())[2].splitlines()
+        frozen = audit.split_proof_bundle(audit.read_proof(args.library).decode())[2].splitlines()
         i = len(head) + len(initial)
         assert f't open {schedules[0][0]}' != frozen[i]
         pc, msg = observe(st, head, start + frozen[i:i+5], args.out/'stale.prefix')
@@ -216,10 +217,11 @@ def twice(args):
         head = read(folder/'head').decode().splitlines()
         for mode, arg in [('named', formal), ('inferred', None)]:
             body, _ = generate(args.directory, st, head, [], arg)
-            pf = args.out/f'{arch}-{mode}.proof'
-            save(pf, lines(head + body))
-            check(obj, pf, SMALL_ID)
-            print(arch, mode, 'both shown', len(read(pf)), 'bytes')
+            trial = args.out/f'{arch}-{mode}.o'
+            with trial.open('xb') as f:
+                f.write(changed(read(obj), body=lines(head + body).encode()))
+            report = check(trial, cid=SMALL_ID)
+            print(arch, mode, 'both shown', report['proof_bytes'], 'bytes')
 
 
 def ambiguity():
@@ -245,7 +247,7 @@ if __name__ == '__main__':
     commands = parser.add_subparsers(dest='action', required=True)
     commands.add_parser('build').add_argument('directory', type=Path)
     loop = commands.add_parser('ladder')
-    for path in ('directory', 'prep', 'certificate', 'out'):
+    for path in ('directory', 'prep', 'library', 'out'):
         loop.add_argument(path, type=Path)
     loop.add_argument('--formal')
     loop.add_argument('--early', action='store_true')

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-from comparison_placement import (CORE, EXPECTED, SHOWN, examine, isolate, pack, producer,
+from comparison_placement import (CORE, EXPECTED, SHOWN, audit, same_build, examine, isolate, pack, producer,
                                   programs, read, save, summary)
 import statement
 
@@ -185,8 +185,7 @@ def compare(baseline, out):
             src = baseline/'inputs'/fn/arch/(fn+'.ode')
             prior = baseline/'cursor'/fn/arch
             dest = out/'cases'/fn/arch
-            obj, pf, result = pack(out/'tools', src, fn, arch, dest)
-            assert read(obj) == read(src.with_suffix('.o')) == read(prior/'x.o')
+            obj, result = pack(out/'tools', src, fn, arch, dest)
             stats = summary(result)
             assert not stats['stopped'], stats
             log = dest/'stderr.log'
@@ -195,8 +194,9 @@ def compare(baseline, out):
             bodies += sum(n for _, _, _, n in marks)
             if fn in SHOWN['cursor']:
                 assert result['verdict'] == 'shown'
-                detail = examine(obj, pf, EXPECTED[fn], fn not in SHOWN['original'])
-                assert read(pf) == read(prior/'x.proof')
+                same_build(obj, src.with_suffix('.o'))
+                detail = examine(obj, EXPECTED[fn], fn not in SHOWN['original'])
+                assert read(obj) == read(prior/'x.o')
             else:
                 assert result['verdict'] == 'no proof found' and stats['splits'] == 0
                 selected = result['selected']
@@ -252,7 +252,7 @@ assert [cut(f'{k} 1 8 0') for k in range(7)] == [None, 0, 2, None, 4, 5, None]
     save(absent/'proof-core/prove.py', located())
     for arch in ('x86_64', 'arm64'):
         def body(fn):
-            return read(out/'cases'/fn/arch/'x.proof').decode().splitlines()[1:]
+            return audit.read_proof(out/'cases'/fn/arch/'x.o').decode().splitlines()[1:]
         raw = body('keep_left')
         def send(xs):
             return f'lines {len(xs)}\n' + '\n'.join(xs) + '\n'
@@ -280,8 +280,8 @@ assert [cut(f'{k} 1 8 0') for k in range(7)] == [None, 0, 2, None, 4, 5, None]
         assert replay(baseline, out, 'parity', arch, []) == [(0, width+3, 8, 0)]
         for fn in ('keep_left', 'changed', 'inline_change'):
             src = baseline/'inputs'/fn/arch/(fn+'.ode')
-            obj, _, result = pack(absent, src, fn, arch, out/'withheld'/fn/arch)
-            assert read(obj) == read(src.with_suffix('.o'))
+            obj, result = pack(absent, src, fn, arch, out/'withheld'/fn/arch)
+            assert not obj.exists()
             assert result['verdict'] == 'no proof found' and result['selected']['request'] == 'need compare'
             assert summary(result)['splits'] == 0
         print(arch, 'positions, replies, depth and withheld diagnostics agree')

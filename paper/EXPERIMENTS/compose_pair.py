@@ -1,6 +1,6 @@
 """Bind a scalar caller to its suppliers, preserving their local helpers.
 
-Run in the audit installation with numbered object/proof pairs in the
+Run in the audit installation with numbered proof-carrying objects in the
 current directory. Give the target and independently chosen IDs in order:
 suppliers first, caller last. No statements, receipts or source files.
 This is a lab fixture, not a general linker or verification interface.
@@ -21,8 +21,8 @@ def read(file):
 
 def pair(base, target, cid):
     obj = read(base+'.o')
-    proof = read(base+'.proof')
     elf = audit.parse_elf64(obj)
+    proof = audit.embedded_proof(elf)
     section, = elf['by_name']['.ode.ocl']
     canonical = section['body']
     if elf['target'] != target or ode_canon.blake3_b32(canonical) != cid:
@@ -62,10 +62,8 @@ def compose(target, ids):
     if not proof.endswith(raw):
         raise ValueError('caller or supplier proof changed')
     with open('joined.o', 'xb') as f:
-        f.write(obj)
-    with open('joined.proof', 'xb') as f:
-        f.write(proof)
-    result = audit.audit_binary('joined.o', 'joined.proof', expect_contract=ids[-1], verifier='both')
+        f.write(audit.append_elf_section(obj, audit.PROOF_SECTION, proof))
+    result = audit.audit_binary('joined.o', expect_contract=ids[-1], verifier='both')
     print(json.dumps(result))
     return result['verdict'] == 'shown' and result['target'] == target
 

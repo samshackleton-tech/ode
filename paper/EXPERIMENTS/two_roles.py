@@ -183,18 +183,25 @@ def direct(lab, st, head, mode, formal, meter):
 
 def run(lab, folder, arch, fn, source):
     folder.mkdir()
-    src, obj, auto, st = (folder/('test.' + ext) for ext in ('ode', 'o', 'proof', 'statement'))
+    src, obj, st = (folder/('test.' + ext) for ext in ('ode', 'o', 'statement'))
     save(src, source)
     canon = ode_canon.canonicalize_file(str(src), fn, arch)
     cid = IDS['early' if fn == 'tied' else fn]
     assert canon['contract_id'] == cid
     search = {}
-    a = audit.pack_verified(str(src), str(obj), str(auto), fn_name=fn, target=arch,
+    a = audit.pack_verified(str(src), str(obj), fn_name=fn, target=arch,
                             c_abi=True, verifier='both', search=search)
     assert a['verdict'] == 'shown' and a['contract_b32'] == cid
-    check(obj, auto, cid)
+    check(obj, cid=cid)
     sym = a['symbol']
-    order, helpers, raw = audit.split_proof_bundle(read(auto).decode())
+    auto = audit.read_proof(obj)
+    order, helpers, raw = audit.split_proof_bundle(auto.decode())
+
+    def candidate(path, records, failure):
+        from elf_fixture import changed
+        with path.open('xb') as f:
+            f.write(changed(read(obj), body=records))
+        return check(path, cid=cid, failure=failure)
     assert order in (None, [sym]) and bool(helpers) == (fn in ('early', 'tied'))
     spec = ode_canon.bind_symbol(a['canonical_ocl'], sym) + '\n' + helpers
     save(st, lines(prove.statement(spec, [(str(obj), sym)])))
@@ -204,7 +211,7 @@ def run(lab, folder, arch, fn, source):
     save(folder/'head', lines(head))
     save(folder/'search.json', json.dumps(search))
     attempts = search[sym]['attempts']
-    print(arch, fn, cid, 'entry', end, 'auto', len(read(auto)), 'bytes',
+    print(arch, fn, cid, 'entry', end, 'auto', len(auto), 'bytes',
           sum(x['queries'] for x in attempts), 'requests including',
           sum(x['trim_queries'] for x in attempts), 'trim')
     fixed = [obj, st, folder/'head']
@@ -219,12 +226,12 @@ def run(lab, folder, arch, fn, source):
             if meter == Reversed and fn in ('once', 'offset'):
                 assert reversals > 0
             suffix = '' if meter == Meter else '-reverse'
-            proposal = folder/(mode + suffix + ('.partial' if why else '.proof'))
-            save(proposal, audit.format_proof_bundle(order or [sym], helpers, lines(head + body)))
+            proposal = folder/(mode + suffix + ('.partial.o' if why else '.o'))
+            records = audit.format_proof_bundle(order or [sym], helpers, lines(head + body)).encode()
             failure = {'odeverify': 'need spec', 'verify2': 'proof ended early'} if why else None
-            verdict = check(obj, proposal, cid, failure)
+            verdict = candidate(proposal, records, failure)
             assert verdict['target'] == {'x86_64': 'x86-64', 'arm64': 'arm64'}[arch]
-            current = (read(proposal), asks, why)
+            current = (audit.read_proof(proposal), asks, why)
             if meter == Meter:
                 first = current
             else:
@@ -238,9 +245,9 @@ def run(lab, folder, arch, fn, source):
     if fn == 'once':
         for meter in (LoseOne, LoseBoth):
             body, asks, why, _ = direct(lab, st, head, 'action', None, meter)
-            partial = folder/f'lost-{meter.count}.partial'
-            save(partial, lines(head + body))
-            check(obj, partial, cid, {'odeverify': 'need spec', 'verify2': 'proof ended early'})
+            partial = folder/f'lost-{meter.count}.partial.o'
+            candidate(partial, lines(head+body).encode(),
+                      {'odeverify': 'need spec', 'verify2': 'proof ended early'})
             print('withheld', meter.count, why, 'after', asks, 'requests')
     assert list(map(read, fixed)) == before
     # Check the observed results only after all producers have finished.
@@ -251,12 +258,12 @@ def run(lab, folder, arch, fn, source):
                'bias': 'the same equality remains after the successor'}
     assert all(why == reasons.get(k, '0 choices for current') for k, why in stops.items()), stops
     directed, = set(answers.values())
-    assert directed != read(auto)
+    assert directed != auto
     if fn != 'tied':
-        assert len(directed) == len(read(auto))
+        assert len(directed) == len(auto)
     def rows(proof):
         return [l for l in proof.splitlines() if not l.startswith(b't ')]
-    assert rows(directed) == rows(read(auto))
+    assert rows(directed) == rows(auto)
     print('same directed files; only decisions differ from automatic')
 
 
@@ -272,4 +279,6 @@ if __name__ == '__main__':
         for target in ('x86_64', 'arm64'):
             run(lab, out/(name + '-' + target), target, name, code)
     for arch in ('x86_64', 'arm64'):
-        assert read(out/('early-'+arch)/'test.o') == read(out/('tied-'+arch)/'test.o')
+        from elf_fixture import changed
+        early, tied = (read(out/(n+'-'+arch)/'test.o') for n in ('early','tied'))
+        assert changed(early, body=b'') == changed(tied, body=b'')

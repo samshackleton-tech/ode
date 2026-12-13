@@ -8,20 +8,21 @@ Build the four Lean imports named in HelperDelivery.lean before replay.
 """
 from collections import Counter
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import struct
 import sys
 from tempfile import TemporaryDirectory
 
-from contract_evidence import HERE, audit, lean_replay, ode_canon, read, require_assertions, save, statement
-from contract_first import DEMAND, DEP, OFFER, NAME, contracts, frozen, relocations
-from delivery import TARGET, assemble, audited, install, pin, put, recipient, run_scalar
+from contract_evidence import (HERE, audit, lean_replay, ode_canon, pinned_parts, read,
+                               require_assertions, save, statement)
+from contract_first import DEMAND, DEP, OFFER, NAME, contracts, frozen, relocations, stage as stage_caller
+from delivery import TARGET, assemble, audited, install, pin, pin_libraries, put, recipient, run_scalar
+from elf_fixture import changed
 
 VARIANTS = ('shift', 'plus', 'reverse', 'portable')
-FILES = ('x.o', 'x.proof', 'quad.o', 'quad.proof')
-# The experiment pins its input pairs. The theorem does not pin implementations.
+FILES = ('x.o', 'quad.o')
+# The experiment pins its inputs. The theorem does not pin implementations.
 PAIRS = 'd89254b7bb041f5ddaf908c209244c86c6c002d50e982803e73dd26d6c6ecbd5'
 
 
@@ -45,22 +46,23 @@ def supply(out, arch):
             save(tools/(DEMAND+'.ocl'), contracts()[0])
             src = tools/'double.ode'
             save(src, text)
-            obj, proof, result = pack(tools, src, 'double', arch, tools/'release')
+            obj, result = pack(tools, src, 'double', arch, tools/'release')
             if case in ('plain', 'check'):
-                assert result['verdict'] == 'no proof found' and not proof.exists()
+                assert result['verdict'] == 'no proof found' and not obj.exists()
                 stop = result['selected']
                 assert stop['function'] == 'double' and stop['request'] == 'need entail'
                 assert stop['pc'] == (4 if arch == 'arm64' else 3)
                 guided = out/'plus'/arch
-                assert read(obj) == read(guided/'x.o')
-                audited(obj, guided/'x.proof', arch, DEMAND, 2)
+                reused = audit.pack_verified(str(src), obj, proof_from=guided/'x.o', fn_name='double',
+                                             target=arch, c_abi=True, verifier='both')
+                assert reused['verdict'] == 'shown' and read(obj) == read(guided/'x.o')
+                audited(obj, arch, DEMAND, 2)
                 print(arch, case, 'no proof found; same object, guided proof shown')
             else:
                 assert result['verdict'] == 'shown' and result['contract_b32'] == DEMAND
                 d = out/case/arch
                 d.mkdir(parents=True)
                 put(d/'x.o', read(obj))
-                put(d/'x.proof', read(proof))
 
 
 def build(callers, earlier, out):
@@ -70,13 +72,11 @@ def build(callers, earlier, out):
         supply(out, arch)
         leaf = out/'shift'/arch
         leaf.mkdir(parents=True)
-        for f in FILES[:2]:
-            put(leaf/f, read(earlier/'shift'/arch/f))
-        obj, _, proof = frozen(callers/arch, arch)
+        put(leaf/'x.o', read(earlier/'shift'/arch/'x.o'))
+        obj, _, _ = frozen(callers/arch, arch)
         for variant in VARIANTS:
-            assemble(out/variant/arch, obj, proof, arch)
-        for f in FILES[2:]:
-            assert read(leaf/f) == read(earlier/'shift'/arch/f)
+            assemble(out/variant/arch, obj, arch)
+        assert read(leaf/'quad.o') == read(earlier/'shift'/arch/'quad.o')
     pin(earlier)
 
 
@@ -163,7 +163,7 @@ def predict(rows, offsets, arm, caller, routes):
     return str(fetches)+' '+' '.join(events)
 
 
-def bypass(work, d, arch, pair, proof, spec, order, normal):
+def bypass(work, d, arch, pair, spec, order, normal):
     """Change a relocation index only. These copies never go to a processor."""
     rel, = audit.parse_elf64(pair)['by_name']['.rela.text']
     for i, tag in enumerate(('first', 'second')):
@@ -172,7 +172,7 @@ def bypass(work, d, arch, pair, proof, spec, order, normal):
         blob = bytearray(pair)
         struct.pack_into('<I', blob, pos, 1)
         reason = NAME, 'proof of arithmetic does not show', 'arithmetic proof does not refute'
-        yield recipient(work, arch, bytes(blob), proof, OFFER, reason)
+        yield recipient(work, arch, bytes(blob), OFFER, reason)
         obj = d/(tag+'.o')
         put(obj, blob)
         rows = statement.statement(spec, [(str(obj), n) for n in order])
@@ -182,20 +182,27 @@ def bypass(work, d, arch, pair, proof, spec, order, normal):
         statement.write_records(d/(tag+'.statement'), rows)
 
 
+def libraries(d):
+    leaf, whole = [read(d/f) for f in FILES]
+    proofs = [audit.embedded_proof(audit.parse_elf64(b)) for b in (leaf, whole)]
+    return leaf, proofs[0], whole, proofs[1]
+
+
 def cases(work, d, arch, variant, original, expected):
     caller, obligations, right = original
-    x, xp, pair, proof = [read(d/f) for f in FILES]
+    x, xp, pair, proof = libraries(d)
     leaf = variant == 'shift'
     n = 1 if leaf else 2
-    audited(d/'x.o', d/'x.proof', arch, DEMAND, n)
-    result = audited(d/'quad.o', d/'quad.proof', arch, OFFER, n+1)
-    for obj, pf, cid in ((x, xp, DEMAND), (pair, proof, OFFER)):
-        yield recipient(work, arch, obj, pf, cid)
-        yield recipient(work, arch, obj, None, cid)
-    yield recipient(work, arch, pair, proof, DEMAND, 'contract hash mismatch')
+    audited(d/'x.o', arch, DEMAND, n)
+    result = audited(d/'quad.o', arch, OFFER, n+1)
+    for obj, cid in ((x, DEMAND), (pair, OFFER)):
+        yield recipient(work, arch, obj, cid)
+        yield recipient(work, arch, changed(obj, sh_name=0), cid, 'omission')
+    yield recipient(work, arch, pair, DEMAND, 'contract hash mismatch')
     other = audit.rename_elf_symbol(pair, NAME, NAME[:-1]+'q')
-    yield recipient(work, arch, other, proof, OFFER, 'does not match canonical contract hash symbol')
-    yield recipient(work, arch, pair, proof[:proof.index(('for '+NAME).encode())], OFFER,
+    yield recipient(work, arch, other, OFFER, 'does not match canonical contract hash symbol')
+    prefix = proof[:proof.index(('for '+NAME).encode())]
+    yield recipient(work, arch, changed(pair, body=prefix), OFFER,
                     (NAME, 'no proof section', 'no proof section'))
 
     order, private, left = audit.split_proof_bundle(xp)
@@ -226,7 +233,7 @@ def cases(work, d, arch, variant, original, expected):
     if leaf:
         return
     expected.extend([f'extra {label}', f'bypass {label}/first 2', f'bypass {label}/second 3'])
-    yield from bypass(work, d, arch, pair, proof, spec, names, full)
+    yield from bypass(work, d, arch, pair, spec, names, full)
 
     # Keep all instructions. Break the local contract, its definition,
     # one proof step or the equality carried to the tail jump.
@@ -239,7 +246,7 @@ def cases(work, d, arch, variant, original, expected):
         (b'(bin + (name a0) (name a0))', b'(name a0)', (DEP, *short)),
     ):
         assert before in proof
-        yield recipient(work, arch, pair, proof.replace(before, after, 1), OFFER, why)
+        yield recipient(work, arch, changed(pair, body=proof.replace(before, after, 1)), OFFER, why)
 
     if variant == 'plus':
         # A check must prove the equation but does not carry it forward.
@@ -250,26 +257,23 @@ def cases(work, d, arch, variant, original, expected):
         assert join.startswith(b'join ') and keep.startswith(b'keep ') and step == b't open 0\n'
         probe = start+join.replace(b'join ', b'check ')+fact+step
         for attempt in (start, probe):
-            yield recipient(work, arch, x, attempt, DEMAND, (DEP, 'need entail', 'proof ended early'))
-        yield recipient(work, arch, x, start+step, DEMAND,
+            yield recipient(work, arch, changed(x, body=attempt), DEMAND, (DEP, 'need entail', 'proof ended early'))
+        yield recipient(work, arch, changed(x, body=start+step), DEMAND,
                         (DEP, 'a proof of arithmetic is expected', 'expected arithmetic proof'))
 
 
 def stage(out, snap, choices, expected):
-    """Pin a separate copy of the object and proof pairs for one study."""
+    """Pin a separate copy of each proof-carrying object for one study."""
     require_assertions()
-    sums = {}
+    paths = []
     for arch, variants in choices.items():
         for variant in variants:
             folder = Path(variant)/arch
             (snap/folder).mkdir(parents=True)
             for f in FILES:
-                blob = read(out/folder/f)
-                put(snap/folder/f, blob)
-                sums[(folder/f).as_posix()] = sha256(blob).hexdigest()
-    digest = sha256(json.dumps(sums, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    assert digest == expected, digest
-    return sums
+                paths.append(folder/f)
+                put(snap/folder/f, read(out/folder/f))
+    return pin_libraries(snap, paths, expected)
 
 
 def receive(callers, out, snap):
@@ -281,20 +285,21 @@ def receive(callers, out, snap):
         work = Path(tmp)
         install(work)
         for arch in ('x86_64', 'arm64'):
-            original = frozen(callers/arch, arch)
-            (client/arch).mkdir(parents=True)
-            for suffix, data in zip(('o', 'statement', 'proof'), original, strict=True):
-                put(client/arch/('caller.'+suffix), data)
-            frozen(client/arch, arch)
+            original = stage_caller(callers, arch, client)
+            assert frozen(client/arch, arch) == original
             expected.append('caller '+arch)
             counts = Counter()
             for label in VARIANTS:
                 counts.update(cases(work, snap/label/arch, arch, label, original, expected))
-            assert counts == dict(shown=8, usage=8, binding=8, proof=25), counts
+            assert counts == dict(shown=8, omission=8, binding=8, proof=25), counts
             print(arch, 'isolated CLI', dict(counts))
-            for f in (*FILES, 's.proof', 'raw.proof', 'x.statement', 'quad.statement'):
+            for f in FILES:
+                a, p = pinned_parts(read(snap/'plus'/arch/f))
+                b, q = pinned_parts(read(snap/'reverse'/arch/f))
+                assert a == b and p != q, f
+            for f in ('s.proof', 'raw.proof', 'x.statement', 'quad.statement'):
                 same = read(snap/'plus'/arch/f) == read(snap/'reverse'/arch/f)
-                assert same == (f in ('x.o', 'quad.o', 's.proof', 'raw.proof')), f
+                assert same == (f in ('s.proof', 'raw.proof')), f
     p = lean_replay('HelperDelivery', DEP, NAME, client, snap)
     if p.returncode:
         print(p.stdout, p.stderr, file=sys.stderr)

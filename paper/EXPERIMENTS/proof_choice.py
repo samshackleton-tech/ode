@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from advance import local_decision
-from contract_evidence import HERE, ROOT, audit, check, compile_object, ode_canon, read, save, text
+from contract_evidence import HERE, ROOT, audit, check, compile_object, issue, ode_canon, read, save, text
 import prove
 import session
 import statement
@@ -174,9 +174,9 @@ SHORT = {"odeverify": "need spec", "verify2": "proof ended early"}
 
 
 def reject(obj, cid, name, items, kind, failure):
-    path = obj.with_suffix("." + kind.replace(" ", "-") + ".proof")
-    save(path, certificate(name, items))
-    a = check(obj, path, cid, failure)
+    path = obj.with_suffix("." + kind.replace(" ", "-") + ".o")
+    issue(obj, certificate(name, items).encode(), path)
+    a = check(path, cid=cid, failure=failure)
     assert a["contract_b32"] == cid, a
     return a["verifiers"]["odeverify"]["output"].splitlines()[0]
 
@@ -209,9 +209,9 @@ def controls(fn, arch, obj, src, cid, name, items):
         print("  reject c=2 admitted", reject(other, new["contract_id"], new["symbol"], items, "wide", ARITH))
 
 
-def metrics(items, path):
+def metrics(items, obj):
     return (items.count("q") + sum(s.startswith(("t ", "k ")) for s in items),
-            sum(s.startswith("s ") for s in items), path.stat().st_size)
+            sum(s.startswith("s ") for s in items), len(audit.read_proof(obj)))
 
 
 def prepare(directory, fn, source, arch, expected):
@@ -235,11 +235,11 @@ def compare(directory, fn, source, arch):
     frozen = read(obj)
     lines = read(st).decode().splitlines()
     items, choices, asks = direct(st, name, 2 if fn == "changed" else 1)
-    proof = src.with_suffix(".proof")
-    save(proof, certificate(name, items))
-    result = check(obj, proof, cid)
+    library = issue(obj, certificate(name, items).encode(), src.with_suffix('.direct.o'))
+    result = check(library, cid=cid)
     assert result["coverage"]["code_bytes"] == result["coverage"]["text_bytes"]
-    print(arch, fn, "directed shown", asks, "requests; items/steps/bytes", metrics(items, proof))
+    print(arch, fn, "directed shown", asks, "requests; items/steps/bytes",
+          metrics(items, library))
     print("  choices (prefix length, request, goal, columns)",
           [(i, kind, goal, list(map(zero_column, rows))) for i, kind, goal, rows in choices])
     inspect(st, name, lines, items, choices)
@@ -257,19 +257,21 @@ def automatic(fn, arch, src, obj, st, canon):
     # A fresh process for the automatic control so the two producers do not
     # share solver caches or a partial proof. The CLI calls pack_verified.
     auto_obj = src.with_suffix(".auto.o")
-    auto_proof = src.with_suffix(".auto.proof")
     r = subprocess.run([sys.executable, str(ROOT / "lang/ode_tool.py"), "pack", str(src),
                         "--fn", fn, "--c-abi", "--target", arch, "--out", str(auto_obj),
-                        "--proof", str(auto_proof), "--verifier", "both"], capture_output=True, text=True)
+                        "--verifier", "both"], capture_output=True, text=True)
     save(src.with_suffix(".auto.log"), r.stdout + r.stderr)
-    assert frozen == read(auto_obj) == read(obj)
-    assert lines == statement.statement(spec, [(str(auto_obj), name)])
+    assert frozen == read(obj)
     if r.returncode == 0:
-        check(auto_obj, auto_proof, cid)
-        print("  auto shown", metrics(read(auto_proof).decode().splitlines()[1:], auto_proof),
-              "same certificate", read(src.with_suffix(".proof")) == read(auto_proof))
+        auto = audit.read_proof(auto_obj)
+        assert audit.append_elf_section(frozen, '.ode.proof', auto) == read(auto_obj)
+        assert lines == statement.statement(spec, [(str(auto_obj), name)])
+        check(auto_obj, cid=cid)
+        print("  auto shown", metrics(auto.decode().splitlines()[1:], auto_obj),
+              "same certificate", audit.read_proof(src.with_suffix('.direct.o')) == auto)
         return True
     else:
+        assert not auto_obj.exists()
         assert r.returncode == 1 and "need compare" in r.stdout + r.stderr, r.stdout + r.stderr
         print("  auto no proof found: need compare")
         return False

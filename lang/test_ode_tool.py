@@ -11,6 +11,9 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 TOOL = os.path.join(HERE, "ode_tool.py")
+sys.path.insert(0, HERE)
+import ode_audit as audit
+from elf_fixture import put_proof
 VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
 
 ALL_ZERO_SRC = """\
@@ -49,11 +52,12 @@ def _run(*args, stdin_text=None):
 
 
 class TestOdeToolCLI(unittest.TestCase):
-    def test_audit_requires_a_certificate_argument(self):
-        r = _run('audit', 'example.o', '--verifier', 'both')
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn('--proof', r.stderr)
-        self.assertIn('required', r.stderr)
+    def test_no_detached_proof_option(self):
+        for cmd in (('audit', 'example.o'), ('advise', 'example.o'),
+                    ('pack', 'example.ode', '--out', 'example.o')):
+            r = _run(*cmd, '--proof', 'other.proof')
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn('arguments: --proof', r.stderr)
 
     def test_arch_selection_still_checks_the_profile(self):
         r = _run('advise', 'example.ode', '--arch', 'not-a-processor')
@@ -63,17 +67,14 @@ class TestOdeToolCLI(unittest.TestCase):
         self.assertIn('choose from', r.stderr)
 
     def _audit_trace_permission(self, path, site):
-        # Keep the object, caller contract and proof steps. Vary only
-        # the permission in the helper contract inside the proof file.
+        # Vary only the permission in the embedded helper contract.
         cid = 'vgybx6kxkovtbdhxg43cuayqs2t5ds4lkbbkrmccinc7oqabhvwa'
-        with path.with_suffix('.proof').open('rb') as f:
-            evidence = f.read()
+        obj = path.with_suffix('.o')
+        evidence = audit.read_proof(obj)
         self.assertEqual(evidence.count(b'item: u64'), 1)
-        proof = path.with_name('offered.proof')
         for rc, data in enumerate((evidence, evidence.replace(b'item: u64', b'item: trace u64'))):
-            with proof.open('wb') as f:
-                f.write(data)
-            r = _run('audit', str(path.with_suffix('.o')), '--proof', str(proof), '--json',
+            put_proof(obj, data)
+            r = _run('audit', str(obj), '--json',
                      '--expect-contract', cid, '--verifier', 'both')
             self.assertEqual(r.returncode, rc, r.stderr)
             reply = json.loads(r.stdout)
@@ -117,7 +118,7 @@ extern "C" fn pass(other: trace u64, value: u64) -> u64
                         with path.open('w') as f:
                             f.write(text)
                         r = _run('pack', str(path), '--target', arch, '--fn', 'pass', '--c-abi', '--verifier', 'both',
-                                 '--out', str(path.with_suffix('.o')), '--proof', str(path.with_suffix('.proof')))
+                                 '--out', str(path.with_suffix('.o')))
                         msg = r.stdout + r.stderr
                         if change != 'conflict':
                             self.assertEqual(r.returncode, 0, msg)
@@ -167,8 +168,7 @@ extern "C" fn pass(other: trace u64, value: u64) -> u64
                     with path.open("w", encoding="utf-8") as f:
                         f.write(text)
                     r = _run("pack", str(path), "--c-abi", "--fn", "head_case", "--target", arch,
-                             "--verifier", "both", "--out", str(path.with_suffix(".o")),
-                             "--proof", str(path.with_suffix(".proof")))
+                             "--verifier", "both", "--out", str(path.with_suffix(".o")))
                     msg = r.stdout + r.stderr
                     self.assertEqual(r.returncode, 1, msg)
                     self.assertNotIn("maintains", msg)
@@ -200,20 +200,18 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
         for arch in ('x86_64', 'arm64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
                 path = Path(td) / 'adjust.ode'
-                obj, pf = path.with_suffix('.o'), path.with_suffix('.proof')
+                obj = path.with_suffix('.o')
                 with path.open('w') as f:
                     f.write(src)
                 pack = _run('pack', str(path), '--target', arch, '--c-abi', '--verifier', 'both',
-                            '--out', str(obj), '--proof', str(pf))
+                            '--out', str(obj))
                 self.assertEqual(pack.returncode, 0, pack.stdout + pack.stderr)
                 path.unlink()  # Neither presentation nor replay needs source.
-                with pf.open() as f:
-                    original = f.read()
+                original = audit.read_proof(obj).decode()
                 # Move the physical line numbers without changing the proof items.
                 bundle = '=== ode-helpers ===\norder: ode_' + cid + '\n=== ode-proof ===\n' + original
-                with pf.open('w') as f:
-                    f.write(bundle)
-                cmd = ['advise', str(obj), '--proof', str(pf), '--target', arch, '--json']
+                put_proof(obj, bundle.encode())
+                cmd = ['advise', str(obj), '--target', arch, '--json']
                 def view(*args, rc=0):
                     run = _run(*cmd, *args)
                     self.assertEqual(run.returncode, rc, run.stdout + run.stderr)
@@ -254,8 +252,7 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 pos = next(i for i, row in enumerate(left) if row.startswith('s '))
                 longer.insert(pos, left[pos-1])
                 nested = records[:first] + records[first-2:first] + longer + left + records[second:]
-                with pf.open('w') as f:
-                    f.write('\n'.join(nested) + '\n')
+                put_proof(obj, ('\n'.join(nested) + '\n').encode())
                 later = first + 2 + len(longer) + len(left) + 1
                 probe = view('--line', str(later))
                 outer, = probe['functions'][0]['cases']
@@ -273,16 +270,14 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 zeros = '0' * 4301
                 padded = bundle.replace('s 0 18 ', 's ' + zeros + ' 18 ', 1)
                 padded = padded.replace('r -1 ', 'r -' + zeros + '1 ', 1)
-                with pf.open('wb') as f:
-                    f.write(padded.replace('\n', '\r\n').encode())
+                put_proof(obj, padded.replace('\n', '\r\n').encode())
                 self.assertEqual(view('--line', '7')['detail'], hit)
                 wrong = view('--expect-contract', 'a' * 52, rc=1)
                 self.assertNotIn('functions', wrong)
                 self.assertIn('contract hash mismatch', str(wrong['errors']))
                 bad = bundle.replace('\ns 0 18 1 1 1\n', '\ns 0 0 1 1 1\n', 1)
                 self.assertNotEqual(bundle, bad)
-                with pf.open('w') as f:
-                    f.write(bad)
+                put_proof(obj, bad.encode())
                 result = view('--line', '7', rc=1)
                 self.assertNotIn('detail', result)
                 self.assertIn('arithmetic', str(result['errors']))
@@ -291,15 +286,15 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
         for arch in ('x86_64', 'arm64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
                 src = Path(td) / 'id.ode'
-                obj, pf = src.with_suffix('.o'), src.with_suffix('.proof')
+                obj = src.with_suffix('.o')
                 with src.open('w') as f:
                     f.write('extern "C" fn identity(x: u64) -> u64 ensures result == x stack(0) { return x }')
                 pack = _run('pack', str(src), '--target', arch, '--c-abi', '--verifier', 'both',
-                            '--out', str(obj), '--proof', str(pf))
+                            '--out', str(obj))
                 self.assertEqual(pack.returncode, 0, pack.stderr + pack.stdout)
-                with pf.open('a') as f:
-                    f.write('t split\nk 0 -1\nt split\nk 0\n')
-                run = _run('advise', str(obj), '--proof', str(pf), '--line', '4', '--json')
+                header = audit.read_proof(obj)
+                put_proof(obj, header + b't split\nk 0 -1\nt split\nk 0\n')
+                run = _run('advise', str(obj), '--line', '4', '--json')
                 self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
                 report = json.loads(run.stdout)
                 outer, = report['functions'][0]['cases']
@@ -314,12 +309,9 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 self.assertIsNone(detail['prefix_pc'])
                 # At depth eight a leaf consumes no items. The next tag
                 # starts its parent's sibling arm, not a ninth level.
-                with pf.open() as f:
-                    header = f.readline()
                 for count in (9, 255, 256):
-                    with pf.open('w') as f:
-                        f.write(header + 't split\nk 0\n' * count)
-                    run = _run('advise', str(obj), '--proof', str(pf), '--line', '18', '--json')
+                    put_proof(obj, header + b't split\nk 0\n' * count)
+                    run = _run('advise', str(obj), '--line', '18', '--json')
                     if count == 256:
                         self.assertEqual(run.returncode, 1, run.stdout[:120] + run.stderr)
                         self.assertIn('more than is asked', run.stdout)
@@ -387,13 +379,15 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 out_o = Path(td) / f"az_{arch}.o"
                 out_p = Path(td) / f"az_{arch}.proof"
                 rp = _run("pack", str(src_p), "--fn", "all_zero", "--target", arch,
-                          "--out", str(out_o), "--proof", str(out_p), "--verifier", vmode, "--json")
+                          "--out", str(out_o), "--verifier", vmode, "--json")
                 self.assertEqual(rp.returncode, 0, f"{arch}: {rp.stdout}\n{rp.stderr}")
                 pdata = json.loads(rp.stdout)
                 self.assertEqual(pdata["verdict"], "shown")
+                self.assertFalse(out_p.exists())
+                self.assertEqual(pdata["proof_bytes"], len(audit.read_proof(out_o)))
                 cids[arch] = pdata["contract_b32"]
 
-                rau = _run("audit", str(out_o), "--proof", str(out_p),
+                rau = _run("audit", str(out_o),
                            "--expect-contract", cid, "--show-contract", "--glossary", str(g_p),
                            "--verifier", vmode)
                 self.assertEqual(rau.returncode, 0, rau.stdout + rau.stderr)

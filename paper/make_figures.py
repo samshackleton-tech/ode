@@ -97,7 +97,7 @@ def make_fig1():
 
         rect(16, 54, 166, 38, fill=WHITE, stroke=RULE, sw=0.75),
         text(99, 70, "Source  (program.ode)", size=8.3, anchor="middle", weight="bold"),
-        text(99, 84, "ode pack -> .o + .proof", font=MONO, size=7.3, fill=SLATE, anchor="middle"),
+        text(99, 84, "ode pack -> library.o", font=MONO, size=7.3, fill=SLATE, anchor="middle"),
 
         rect(16, 106, 166, 118, fill=WHITE, stroke=RULE, sw=0.65, dash="2.5,2.5"),
         text(26, 124, "Errors here cannot forge", size=8.2, fill=INK, weight="bold"),
@@ -112,20 +112,18 @@ def make_fig1():
         line(204, 8, 204, 238, stroke=SLATE, sw=0.8, dash="3,3"),
         text(260, 25, "DELIVERED BY ALICE", size=7.5, fill=SLATE, anchor="middle", weight="bold", spacing="0.6"),
 
-        rect(214, 48, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.9),
-        text(260, 67, "Object (.o)", font=MONO, size=8.2, fill=INK, anchor="middle", weight="bold"),
-        text(260, 82, "bytes + .ode.ocl", size=7.6, fill=SLATE, anchor="middle"),
-        line(182, 68, 212, 70, stroke=INK, sw=0.85, marker="arr-ink"),
-
-        rect(214, 114, 92, 46, fill=WHITE, stroke=CHARCOAL, sw=0.85),
-        text(260, 133, "Proof (.proof)", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
-        text(260, 148, "separate file", size=7.6, fill=SLATE, anchor="middle"),
-        line(182, 84, 212, 134, stroke=INK, sw=0.85, marker="arr-ink"),
+        rect(214, 48, 92, 112, fill=WHITE, stroke=CHARCOAL, sw=0.9),
+        text(260, 66, "Library (.o)", font=MONO, size=8.2, fill=INK, anchor="middle", weight="bold"),
+        text(260, 81, "machine code", size=7.6, fill=SLATE, anchor="middle"),
+        text(260, 101, ".ode.ocl", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
+        text(260, 113, "contract", size=7.6, fill=SLATE, anchor="middle"),
+        text(260, 133, ".ode.proof", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
+        text(260, 145, "certificate", size=7.6, fill=SLATE, anchor="middle"),
+        line(182, 73, 212, 73, stroke=INK, sw=0.85, marker="arr-ink"),
 
         # Right zone: Bob's Audit — Reliance Set (split AFTER decoding!)
         rect(322, 12, 352, 224, fill=SAND, stroke=CHARCOAL, sw=1.0),
-        line(306, 70, 332, 74, stroke=INK, sw=0.9, marker="arr-ink"),
-        line(306, 134, 332, 110, stroke=INK, sw=0.9, marker="arr-ink"),
+        line(306, 97, 332, 97, stroke=INK, sw=0.9, marker="arr-ink"),
         text(334, 30, "BOB'S AUDIT  —  RELIANCE SET  (SPLIT AFTER DECODING)", size=7.9, fill=INK, weight="bold", spacing="0.5"),
         text(334, 43, "Shared Python front end decodes; independent verifiers check the statement", size=7.7, fill=SLATE, style="italic"),
 
@@ -391,15 +389,15 @@ def make_fig5():
     parts = [
         # Column 1: Artifacts
         rect(6, 12, 188, 164, fill=WHITE, stroke=CHARCOAL, sw=0.95),
-        text(18, 30, "1. ARTIFACTS (PACKED/EMBEDDED)", size=8.0, fill=INK, weight="bold", spacing="0.6"),
-        rect(16, 40, 168, 60, fill=SAND, stroke=CHARCOAL, sw=0.85),
-        text(26, 56, "bundle.o  (ELF64)", font=MONO, size=8.0, fill=INK, weight="bold"),
+        text(18, 30, "1. ONE LIBRARY (ELF64)", size=8.0, fill=INK, weight="bold", spacing="0.6"),
+        rect(16, 40, 168, 126, fill=SAND, stroke=CHARCOAL, sw=0.85),
+        text(26, 56, "library.o", font=MONO, size=8.0, fill=INK, weight="bold"),
         text(26, 70, ".text: ode_<52> + local helpers", size=7.7, fill=SLATE),
         text(26, 82, ".ode.ocl: canonical contract", size=7.7, fill=SLATE),
         text(26, 94, ".rodata: read-only data only", size=7.7, fill=SLATE),
 
-        rect(16, 108, 168, 58, fill=IVORY, stroke=SLATE, sw=0.8),
-        text(26, 124, "bundle.proof", font=MONO, size=8.0, fill=INK, weight="bold"),
+        line(26, 107, 174, 107, stroke=RULE, sw=0.8),
+        text(26, 124, ".ode.proof: certificate", font=MONO, size=8.0, fill=INK, weight="bold"),
         text(26, 138, "bottom-up callee order", size=7.7, fill=SLATE),
         text(26, 150, "local contracts + proof tags", size=7.7, fill=SLATE),
         text(26, 161, "explicit arithmetic premises", size=7.5, fill=SLATE, style="italic"),
@@ -430,7 +428,7 @@ def make_fig5():
         # Column 3: Independent Verifiers
         rect(460, 12, 214, 164, fill=IVORY, stroke=CHARCOAL, sw=0.95),
         text(472, 30, "3. INDEPENDENT VERIFIERS", size=8.1, fill=INK, weight="bold", spacing="0.6"),
-        text(472, 43, "Check identical .statement + .proof", size=7.8, fill=SLATE, style="italic"),
+        text(472, 43, "Same statement and proof records", size=7.8, fill=SLATE, style="italic"),
 
         rect(472, 52, 190, 48, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(482, 68, "odeverify  (Lean 4)", font=MONO, size=8.0, fill=INK, weight="bold"),

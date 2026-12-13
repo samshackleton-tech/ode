@@ -1,22 +1,22 @@
 # Ode for Security Auditors
 
-You have an ELF64 object, its proof and a contract you expect it to meet. You want to know
+You have a proof-carrying library and a contract you expect it to meet. You want to know
 whether the machine instructions deliver that result. You do not need the implementation source
 or the prover. You do need to review the contract and decide whether its assumptions hold at
 each call.
 
 ## 1. Start From the Binary
 
-Start with the relocatable object that will go to the linker and its matching `.proof` file.
-If the proof is missing, ask for it. The audit never runs a prover. A function may need
-no proof steps, but it still needs its own `for NAME` header in the certificate.
+Start with the relocatable ELF64 object that will go to the linker. It must contain exactly
+one `.ode.proof` section. A missing proof stops the audit. No other file can supply it,
+and the audit never runs a prover. Even a function needing no steps has a `for NAME` header.
 
 Take the expected ID from a contract you reviewed, not from the delivered object. The
 example below checks `all_zero`: is every byte in a slice zero? Section 2 gives its
 contract. Here `ode` stands for `python3 lang/ode_tool.py` from the repository root.
 
 ```sh
-ode audit all_zero.o --proof all_zero.proof --verifier both \
+ode audit all_zero.o --verifier both \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
 
@@ -35,12 +35,13 @@ BINARY:   all_zero.o
   AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
-  BLAKE3(binary):    qaz4rdd3bcuomwrfca5t63ct55j5ijq5mwugw2363jhlt6twaejq
+  BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
   BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)
   SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
   COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
+  PROOF:             1467 B in .ode.proof
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
@@ -50,19 +51,19 @@ BINARY:   all_zero.o
 
 1. **`match independently expected contract`** (`--expect-contract ID` and/or `--contract FILE`): the release-gate mode. Every supplied expectation must match `.ode.ocl` (mismatches always return `refused` and never fall back to review).
 2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.ode.ocl` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
-3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.ocl`, and `.proof`, without checking against any external expectation.
+3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.ocl`, and `.ode.proof`, without checking against any external expectation.
 
 The example selects both independent verifiers: Lean’s `odeverify` and Rust’s `ode-verify2`.
 Use `--verifier verify2` to run the Rust verifier without Lean. Both receive the same decoded
 statement from the Python front end. Compare `TARGET` with the processor you will run on
 and `ABI` with the calling convention your caller uses. The contract ID alone selects neither.
 
-Audit the `.proof` file exactly as received. The front end reads any helper source at the
+The front end takes the code, contract and proof from one snapshot. It reads helper source at the
 start and gives each verifier the exact bytes that follow. Without a helper block, that
-means the entire file. Both verifiers accept LF and CRLF. Converting line endings could
+means the entire `.ode.proof` section. Both verifiers accept LF and CRLF. Converting line endings could
 conceal a lone carriage return that both would reject. See [proof records](../proof-core/README.md#proof-records).
 
-![The object and proof go to a shared reader before the two verifiers check the decoded statement.](../paper/figures/fig5-bundle.svg)
+![The library goes to a shared reader before the two verifiers check the decoded statement.](../paper/figures/fig5-bundle.svg)
 
 ### Canonical-Text Contract Identifiers
 
@@ -72,7 +73,7 @@ When you already know the expected contract hash (for example, from a prior revi
 pass it to `--expect-contract` so the tool checks it:
 
 ```sh
-ode audit path/to/binary --proof path/to/binary.proof \
+ode audit path/to/binary \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
 
@@ -85,8 +86,8 @@ To inspect the exact canonical contract text that was verified—or render it wi
 glossary of human-readable names—run:
 
 ```sh
-ode audit --show-contract path/to/binary --proof path/to/binary.proof
-ode audit --show-contract --glossary my_names.json path/to/binary --proof path/to/binary.proof
+ode audit --show-contract path/to/binary
+ode audit --show-contract --glossary my_names.json path/to/binary
 ```
 
 ---
@@ -170,7 +171,7 @@ ode spec-test yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl --call f0
 When reporting your conclusion to your client, record **both** full 52-character base-32 BLAKE3
 hashes from `ode audit`:
 
-- **`BLAKE3(binary)`** binds your audit to the exact binary bytes you inspected and tested.
+- **`BLAKE3(binary)`** covers every byte of the library, including its proof.
 - **`BLAKE3(contract)`** binds your audit to the exact canonical contract text that the binary was
   proved to satisfy, so your client can check it automatically with `--expect-contract`.
 

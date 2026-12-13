@@ -10,6 +10,7 @@ CORE = Path(__file__).resolve().parent
 ROOT = CORE.parent
 sys.path.insert(0, str(ROOT/'lang'))
 import ode_audit as audit
+from elf_fixture import changed
 import ode_canon
 import ode_lib
 import ode_proof_view
@@ -48,8 +49,8 @@ def run(cmd, data=b''):
 
 def sample(arch, d):
     src = put(d/'twice.ode', SOURCE.encode())
-    obj, pf = d/'twice.o', d/'twice.proof'
-    r = audit.pack_verified(src, str(obj), str(pf), target=arch, c_abi=True, verifier='both')
+    obj = d/'twice.o'
+    r = audit.pack_verified(src, str(obj), target=arch, c_abi=True, verifier='both')
     if r['verdict'] != 'shown':
         raise AssertionError(r['errors'])
     cid = '2d3pfqhx4re56l5rg3w2u4pcgbg36pxi57thfjyflp26vmp3vh6q'
@@ -58,7 +59,7 @@ def sample(arch, d):
         raise AssertionError(r['symbol'])
     spec = ode_canon.bind_symbol(r['canonical_ocl'], name)
     st = ('\n'.join(statement.statement(spec, [(str(obj), name)]))+'\n').encode()
-    proof = read(pf)
+    proof = audit.read_proof(obj)
     head, body = proof.split(b'\n', 1)
     if not (head == ('for '+name).encode() and body.startswith(b'r ') and body.endswith(b'q\n')):
         raise AssertionError(proof)
@@ -375,11 +376,11 @@ class Records:
     def test_replay_bytes(self):
         x = self.x
         quad = ROOT/'paper/examples/quad.ode'
-        packed, proof = self.d/'quad.o', self.d/'quad.proof'
-        r = audit.pack_verified(str(quad), str(packed), str(proof), target=x.arch, c_abi=True, verifier='both')
+        packed = self.d/'quad.o'
+        r = audit.pack_verified(str(quad), str(packed), target=x.arch, c_abi=True, verifier='both')
         self.assertTrue(r['verdict'] == 'shown' and r['coverage']['functions'] == 2)
         marker = audit.PROOF_BEGIN.encode()+b'\n'
-        front, suffix = read(proof).split(marker)
+        front, suffix = audit.read_proof(packed).split(marker)
         self.assertNotIn(b'\r', front+suffix)
         # Tabs and a CR line ending in helper source are not raw records.
         front = front.replace(b'    ensures ', b'\tensures ', 1).replace(b'\n    stack', b'\r    stack', 1)
@@ -387,10 +388,10 @@ class Records:
         self.assertIn(b'\r    stack', front)
         header = (front+marker).replace(b'\n', b'\r\n')
         src = put(self.d/'keep.ode', b'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
-        leaf, zero = self.d/'leaf.o', self.d/'leaf.proof'
-        keep = audit.pack_verified(src, str(leaf), str(zero), target=x.arch, c_abi=True, verifier='both')
+        leaf = self.d/'leaf.o'
+        keep = audit.pack_verified(src, str(leaf), target=x.arch, c_abi=True, verifier='both')
         self.assertEqual(keep['verdict'], 'shown')
-        self.assertEqual(read(zero), ('for '+keep['symbol']+'\n').encode())
+        self.assertEqual(audit.read_proof(leaf), ('for '+keep['symbol']+'\n').encode())
         launched = []
         invoke = subprocess.run
 
@@ -403,7 +404,7 @@ class Records:
         self.addCleanup(monitor.stop)
         monitor.start()
         for obj, cid, prefix, original in ((x.obj, x.cid, b'', x.proof),
-                                            (leaf, keep['contract_b32'], b'', read(zero)),
+                                            (leaf, keep['contract_b32'], b'', audit.read_proof(leaf)),
                                             (packed, r['contract_b32'], header, suffix)):
             for raw, good in [(original, True), (original[:-1], True), (b'', False),
                               (original.replace(b'for ', b'  for   ', 1), True),
@@ -412,8 +413,8 @@ class Records:
                               (original.replace(b'for ', b'for\t', 1), False),
                               (b'\xc2\xa0'+original, False), (b'\xff'+original, False)]:
                 launched.clear()
-                pf = put(self.d/'received.proof', prefix+raw)
-                result = audit.audit_binary(str(obj), pf, expect_contract=cid, verifier='both')
+                received = put(self.d/'received.o', changed(read(obj), body=prefix+raw))
+                result = audit.audit_binary(received, expect_contract=cid, verifier='both')
                 self.assertEqual(launched, [('odeverify', raw), ('ode-verify2', raw)], result['errors'])
                 self.assertEqual(result['proof_bytes'], len(prefix+raw))
                 self.assertEqual((result['verdict'] == 'shown'), good)
@@ -423,7 +424,8 @@ class Records:
         received = header+suffix.replace(b'\n', b'\r\n')
         line = next(n for n, row in enumerate(received.splitlines(), 1) if row.startswith(b'r '))
         launched.clear()
-        view = ode_proof_view.inspect(str(packed), put(self.d/'mixed.proof', received), line=line)
+        obj = put(self.d/'mixed.o', changed(read(packed), body=received))
+        view = ode_proof_view.inspect(obj, line=line)
         self.assertTrue(view['verdict'] == 'shown' and view['detail']['first'] == line)
         self.assertEqual(view['proof_b32'], ode_canon.blake3_b32(received))
         self.assertIn(('odeprove', received[len(header):]), launched)
@@ -502,26 +504,24 @@ class Records:
         x = self.x
         obj = audit.rename_elf_symbol(read(x.obj), x.name, 'twice')
         contract = ode_canon.bind_symbol(x.canonical, 'twice')
-        pf = self.d/'out.proof'
+        output = self.d/'out.o'
 
         def pack(raw):
-            original = put(self.d/'given.proof', raw)
-            return audit.pack_bundle([obj], ['twice'], 'twice', contract, str(self.d/'out.o'), str(pf),
-                                     existing_proof_path=original, verifier='both')
+            return audit.pack_bundle([changed(obj, body=raw)], ['twice'], 'twice', contract,
+                                     str(output), verifier='both')
 
         for end in (b'\n', b'\r\n'):
             r = pack((b'  for   twice  \n'+x.body).replace(b'\n', end))
             self.assertTrue(r['verdict'] == 'shown', r['errors'])
-            self.assertEqual(read(pf), x.proof)
+            self.assertEqual(audit.read_proof(output), x.proof)
         for raw in (b'for twice\r'+x.body, b'for twice\n'+x.body[:-1]+b'\r',
                     b'\tfor twice\n'+x.body, b'for twice\n'+x.body.replace(b'\n', b'\xc2\x85')):
             with self.assertRaisesRegex(ValueError, 'ASCII space'):
                 pack(raw)
-        self.assertEqual(read(pf), x.proof)
+        self.assertEqual(audit.read_proof(output), x.proof)
 
         def prebuilt(lines):
-            return audit.pack_bundle([obj], ['twice'], 'twice', contract, str(self.d/'out.o'), str(pf),
-                                     prebuilt_proofs={'twice': lines}, verifier='both')
+            return pack(('for twice\n' + '\n'.join(lines)).encode())
 
         body = x.body.decode().splitlines()
         self.assertEqual(prebuilt(body)['verdict'], 'shown')
@@ -529,19 +529,25 @@ class Records:
             prebuilt(body[:-1]+['q\r'])
         with self.assertRaisesRegex(ValueError, 'another section'):
             prebuilt(body+['  for  g'])
-        self.assertEqual(read(pf), x.proof)
+        self.assertEqual(audit.read_proof(output), x.proof)
 
     def test_library_snapshot(self):
         x = self.x
-        put(self.d/'test.o', read(x.obj))
+        library = self.d/'test.o'
+        put(library, read(x.obj))
+        good = ode_lib.load_compiled_lib(x.cid, [self.d], x.arch, 'helper_', verifier='both')
+        self.assertEqual(good['digest'], x.cid)
         verify = audit.audit_binary
 
-        def capture(obj, pf, **kwargs):
-            self.assertEqual(read(Path(pf)), bad)
-            return verify(obj, pf, **kwargs)
+        def capture(obj, **kwargs):
+            self.assertEqual(audit.read_proof(obj), bad)
+            return verify(obj, **kwargs)
 
-        for bad in (x.proof.replace(b'\n', b'\r'), x.proof[:-1]+b'\r', b'\xff'+x.proof):
-            put(self.d/'test.proof', bad)
+        # A cached success and a matching detached file cannot rescue a
+        # different embedded proof, even if the code and contract are identical.
+        put(self.d/'test.proof', x.proof)
+        for bad in (x.head, x.proof.replace(b'\n', b'\r'), x.proof[:-1]+b'\r', b'\xff'+x.proof):
+            put(library, changed(read(x.obj), body=bad))
             with mock.patch.object(audit, 'audit_binary', capture):
                 with self.assertRaisesRegex(ValueError, 'refused by audit'):
                     ode_lib.load_compiled_lib(x.cid, [self.d], x.arch, 'helper_', verifier='both')

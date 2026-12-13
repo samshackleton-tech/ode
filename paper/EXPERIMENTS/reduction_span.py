@@ -15,7 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from contract_evidence import CORE, HERE, audit, check, ode_canon, read, require_assertions, save
+from contract_evidence import CORE, HERE, audit, check, ode_canon, pinned_parts, read, require_assertions, save
 from ladder_argument import lines
 import prove
 from reduction_component import MATH, OBJECTS
@@ -127,7 +127,7 @@ def inspect(st, pf, sym, inner, folded, caller, code):
 
 
 def compare(out, origin, mode, arch, expected):
-    data, proof = read(origin/'x.o'), read(origin/'red.proof')
+    data, proof = pinned_parts(read(origin/'x.o'))
     assert ode_canon.blake3_b32(data) == WIDE_OBJECTS[mode][arch]
     assert sha256(proof).hexdigest() == WIDE_PROOFS[arch]
     original = 'ode_' + WIDE
@@ -141,21 +141,21 @@ def compare(out, origin, mode, arch, expected):
         for inner in (48, 40):
             d = out/f'{mode}-{arch}-{outer}-{inner}'
             d.mkdir()
-            obj, pf = d/'x.o', d/'red.proof'
-            with obj.open('wb') as f:
-                f.write(binary)
-            save(pf, evidence(proof.decode(), cid, inner))
-            assert (read(pf) == proof) == (outer == inner == 48)
+            obj = d/'x.o'
+            trial = evidence(proof.decode(), cid, inner).encode()
+            with obj.open('xb') as f:
+                f.write(audit.append_elf_section(binary, audit.PROOF_SECTION, trial))
+            assert (audit.read_proof(obj) == proof) == (outer == inner == 48)
             failure = STORE if inner == 40 else CALL if outer == 40 else None
-            result = check(obj, pf, cid, failure)
-            assert result['binary_b32'] == pins[mode][arch] and result['target'] == target
+            result = check(obj, cid=cid, failure=failure)
+            assert ode_canon.blake3_b32(binary) == pins[mode][arch] and result['target'] == target
             assert result['canonical_ocl'] == expected[cid] and result['symbol'] == sym
             assert result['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
             assert result['obligations']['stack'] == '256' and result['obligations']['trace'] == 'nothing'
             coverage = result['coverage']
             assert coverage['functions'] == 3 and coverage['code_bytes'] == coverage['text_bytes']
-            crossed(obj, pf, SHORT if cid == WIDE else WIDE)
-            st, raw, records = decode(obj, pf, result)
+            crossed(obj, SHORT if cid == WIDE else WIDE)
+            st, raw, records = decode(obj, result)
             assert f'arg x bytes {inner}' in records and f'arg a1 bytes {outer}' in records
             export = records[records.index('fn ' + sym):]
             code = {int(pc): (int(nxt), op, args) for _, pc, nxt, op, *args in

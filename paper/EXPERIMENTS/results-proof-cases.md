@@ -9,8 +9,8 @@ Reproduce the [four-case example](results-proof-choice.md) with both verifiers a
 ```sh
 python3 paper/EXPERIMENTS/proof_choice.py results
 f=results/changed/arm64/changed
-python3 lang/ode_tool.py advise "$f.o" --proof "$f.proof"
-python3 lang/ode_tool.py advise "$f.o" --proof "$f.proof" --line 35 --asm
+python3 lang/ode_tool.py advise "$f.direct.o"
+python3 lang/ode_tool.py advise "$f.direct.o" --line 35 --asm
 ```
 
 The computation adds two bits and masks the sum. The proof considers the four possible input pairs at one return, twelve bytes from the start of the function:

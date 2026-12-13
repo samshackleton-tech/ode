@@ -15,7 +15,8 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from contract_evidence import CORE, audit, check, ode_canon, read, require_assertions, save
+from contract_evidence import CORE, audit, check, ode_canon, pinned_parts, read, require_assertions, save
+from elf_fixture import changed
 import prove
 from reduction_component import OBJECTS
 from reduction_meaning import decode
@@ -95,43 +96,46 @@ def prepare(out):
     for arch in OBJECTS:
         directory = out/arch
         directory.mkdir()
-        obj, full = directory/'x.o', directory/'full.proof'
+        obj = directory/'x.o'
         expected = ode_canon.canonicalize_file(str(path), 'overwrite', arch)
         assert expected['contract_id'] == CID
-        audit.pack_verified(str(path), str(obj), str(full), fn_name='overwrite', target=arch,
+        audit.pack_verified(str(path), str(obj), fn_name='overwrite', target=arch,
                             c_abi=True, verifier='both')
-        report = check(obj, full, CID)
-        assert report['binary_b32'] == BINARY[arch]
+        check(obj, cid=CID)
+        data, full = pinned_parts(read(obj))
+        assert ode_canon.blake3_b32(data) == BINARY[arch]
         # A separate local contract for the same instructions: first reads
         # only one word. Find the ordinary proof for this new small example.
-        order, helpers, _ = audit.split_proof_bundle(shorter(read(full).decode()))
+        order, helpers, _ = audit.split_proof_bundle(shorter(full.decode()))
         spec = ode_canon.bind_symbol(expected['canonical'], 'ode_' + CID) + '\n' + helpers
-        raw, pf = directory/'before.raw', directory/'before.proof'
+        raw, before = directory/'before.raw', directory/'before.o'
         prove.prove(spec, [(str(obj), name, '') for name in order], str(directory/'before.statement'), str(raw))
-        save(pf, audit.format_proof_bundle(order, helpers, read(raw).decode()))
-        assert sha256(read(pf)).hexdigest() == BEFORE[arch]
-        check(obj, pf, CID)
+        proof = audit.format_proof_bundle(order, helpers, read(raw).decode()).encode()
+        with before.open('xb') as f:
+            f.write(changed(read(obj), body=proof))
+        assert sha256(audit.read_proof(before)).hexdigest() == BEFORE[arch]
+        check(before, cid=CID)
         print(arch, 'control prepared')
 
 
-def replay(data, proof, arch, binary, cid, failure):
+def replay(data, arch, binary, cid, failure):
     with TemporaryDirectory() as td:
-        obj, pf = Path(td)/'x.o', Path(td)/'red.proof'
-        with obj.open('wb') as f:
+        obj = Path(td)/'x.o'
+        with obj.open('xb') as f:
             f.write(data)
-        save(pf, proof)
-        r = check(obj, pf, cid, failure)
-        assert r['binary_b32'] == binary and r['contract_b32'] == cid
+        r = check(obj, cid=cid, failure=failure)
+        original, proof = pinned_parts(data)
+        assert ode_canon.blake3_b32(original) == binary and r['contract_b32'] == cid
         assert r['target'] == arch.replace('_', '-')
         assert r['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
         assert r['coverage']['functions'] == 3 and r['coverage']['code_bytes'] == r['coverage']['text_bytes']
-        assert read(obj) == data and read(pf) == proof.encode()
+        assert read(obj) == data and audit.read_proof(obj) == proof
         if failure is None:
             return 'shown'
         symbol = 'ode_' + cid
         for name, end in [('odeverify', 'in ' + symbol), ('verify2', f'(in `{symbol}`)')]:
             assert r['verifiers'][name]['output'].strip().endswith(end)
-        st, body, _ = decode(obj, pf, r)
+        st, body, _ = decode(obj, r)
         pc, fn, _ = prove.locate(str(st), str(body), only_fn=symbol)
         assert fn == symbol and pc is not None
         return pc
@@ -141,14 +145,15 @@ def old_pairs(root, trial):
     alias = {'odeverify': 'the value held is of another use', 'verify2': 'mismatched call'}
     for order, arch in product(span.SOURCES, OBJECTS):
         key = order+'-'+arch
-        baseline = read(root/(key+'-48-48')/'red.proof')
+        baseline = audit.read_proof(root/(key+'-48-48')/'x.o')
         assert sha256(baseline).hexdigest() == WIDE_PROOFS[arch]
         for outer, inner in product((48, 40), repeat=2):
             cid = WIDE if outer == 48 else span.SHORT
             pins = WIDE_OBJECTS if outer == 48 else span.SHORT_OBJECTS
             folder = root/f'{key}-{outer}-{inner}'
-            pf = read(folder/'red.proof').decode()
-            assert pf == span.evidence(baseline.decode(), cid, inner)
+            data = read(folder/'x.o')
+            pf = audit.embedded_proof(audit.parse_elf64(data))
+            assert pf.decode() == span.evidence(baseline.decode(), cid, inner)
             if outer < inner:
                 failure = span.CALL
                 expected = {'x86_64': (85, 71), 'arm64': (84, 72)}[arch][order == 'swapped']
@@ -158,7 +163,7 @@ def old_pairs(root, trial):
                 failure, expected = alias, 188 if arch == 'x86_64' else 180
             else:
                 failure, expected = None, 'shown'
-            result = replay(read(folder/'x.o'), pf, arch, pins[order][arch], cid, failure)
+            result = replay(data, arch, pins[order][arch], cid, failure)
             assert result == expected
             print(key, outer, inner, result)
 
@@ -169,9 +174,12 @@ def compatibility(root, trial):
     other = {'odeverify': 'need held', 'verify2': 'proof ended early'}
     for arch in OBJECTS:
         folder = root/arch
-        data, full, before = (read(folder/f) for f in ('x.o', 'full.proof', 'before.proof'))
+        data = read(folder/'x.o')
+        full = audit.embedded_proof(audit.parse_elf64(data))
+        before = audit.read_proof(folder/'before.o')
         assert sha256(before).hexdigest() == BEFORE[arch]
-        ok = replay(data, full.decode(), arch, BINARY[arch], CID, None)
+        assert read(folder/'before.o') == changed(data, body=before)
+        ok = replay(data, arch, BINARY[arch], CID, None)
         assert ok == 'shown'
         head, body = before.decode().split('for ode_'+CID+'\n')
         groups, tag = body.rsplit('t open', 1)
@@ -188,7 +196,7 @@ def compatibility(root, trial):
             else:
                 failure = None if arithmetic else missing
                 pc = 35 if arch == 'x86_64' else 36
-            result = replay(data, proof, arch, BINARY[arch], CID, failure)
+            result = replay(changed(data, body=proof.encode()), arch, BINARY[arch], CID, failure)
             assert result == ('shown' if failure is None else pc)
             print(arch, 'groups', 2 if arithmetic else 0, 'position', slot, result)
 

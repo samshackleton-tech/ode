@@ -18,7 +18,8 @@ from contract_evidence import (audit, compile_object, lean_replay, ode_canon, od
                                require_assertions, save, statement)
 from contract_first import DEMAND, DEP, OFFER, NAME, contracts, frozen, relocations
 from delivery import TARGET, assemble, audited, install, pin, put, recipient
-from helper_delivery import FILES, native, stage, trace
+from elf_fixture import changed
+from helper_delivery import libraries, native, stage, trace
 from piece_preparation import snapshot
 
 # SHA-256 over the 36 study inputs, not an identity for the service.
@@ -76,15 +77,17 @@ def build(callers, earlier, out):
     pin(earlier)
     out.mkdir(parents=True)
     for arch, choices in POSITIVES.items():
-        obj, _, proof = frozen(callers/arch, arch)
+        obj, _, _ = frozen(callers/arch, arch)
         for tag in choices:
             old = earlier/('shift' if tag == 'shift' else 'sum')/arch
             d = out/tag/arch
             d.mkdir(parents=True)
-            put(d/'x.o', supply(earlier, tag, arch))
-            put(d/'x.proof', read(old/'x.proof'))
-            assemble(d, obj, proof, arch)
-            assert read(d/'quad.proof') == read(old/'quad.proof')
+            data = supply(earlier, tag, arch)
+            if tag not in ('sum', 'shift'):
+                data = audit.append_elf_section(data, audit.PROOF_SECTION, audit.read_proof(old/'x.o'))
+            put(d/'x.o', data)
+            assemble(d, obj, arch)
+            assert audit.read_proof(d/'quad.o') == audit.read_proof(old/'quad.o')
         frozen(callers/arch, arch)
     pin(earlier)
     pin(out)
@@ -158,7 +161,7 @@ def layout(arch, tag, caller, supplier, joined):
 
 def decode(d, original, arch, tag):
     caller, obligations, proof = original
-    x, xp, pair, pf = [read(d/f) for f in FILES]
+    x, xp, pair, pf = libraries(d)
     positions, addresses = layout(arch, tag, caller, x, pair)
     names, helper, raw = audit.split_proof_bundle(pf)
     need, offer = contracts()
@@ -178,6 +181,7 @@ def decode(d, original, arch, tag):
         assert not any(r.startswith(('piece ', 'data ')) for r in supplier)
     statement.write_records(d/'x.statement', supplier)
     statement.write_records(d/'quad.statement', full)
+    put(d/'x.proof', xp)
     put(d/'raw.proof', raw)
     return trace(full, positions, arch == 'arm64'), addresses
 
@@ -201,21 +205,23 @@ def expected(tag, arch, fixed, addresses):
 
 def cases(work, snap, tag, arch, original, lines):
     d = snap/tag/arch
-    leaf, cert, obj, proof = [read(d/f) for f in FILES]
-    audited(d/'x.o', d/'x.proof', arch, DEMAND, 1)
-    result = audited(d/'quad.o', d/'quad.proof', arch, OFFER, 2)
+    leaf, _, obj, proof = libraries(d)
+    audited(d/'x.o', arch, DEMAND, 1)
+    result = audited(d/'quad.o', arch, OFFER, 2)
     lines.extend(expected(tag, arch, *decode(d, original, arch, tag)))
     print(tag, arch, result['coverage']['instructions'], 'text', result['coverage']['text_bytes'],
           'object', len(obj), 'proof', len(proof), 'records', len(read(d/'raw.proof')))
     # A shift needs just the header. An addition needs the arithmetic steps.
     other = snap/('sum' if tag == 'shift' else 'shift')/arch
     reason = ('proof says more',)*2 if tag == 'shift' else ('need entail', 'proof ended early')
-    for name, binary, pf, cid, wrong in [('x', leaf, cert, DEMAND, OFFER), ('quad', obj, proof, OFFER, DEMAND)]:
-        yield recipient(work, arch, binary, pf, cid)
-        yield recipient(work, arch, binary, None, cid)
-        yield recipient(work, arch, binary, pf, wrong, 'contract hash mismatch')
-        yield recipient(work, arch, binary, read(other/(name+'.proof')), cid, (DEP, *reason))
-    yield recipient(work, arch, obj, proof[:-len(original[2])], OFFER, (NAME, 'no proof section', 'no proof section'))
+    for name, binary, cid, wrong in [('x', leaf, DEMAND, OFFER), ('quad', obj, OFFER, DEMAND)]:
+        yield recipient(work, arch, binary, cid)
+        yield recipient(work, arch, changed(binary, sh_name=0), cid, 'omission')
+        yield recipient(work, arch, binary, wrong, 'contract hash mismatch')
+        crossed = changed(binary, body=audit.read_proof(other/(name+'.o')))
+        yield recipient(work, arch, crossed, cid, (DEP, *reason))
+    short = changed(obj, body=proof[:-len(original[2])])
+    yield recipient(work, arch, short, OFFER, (NAME, 'no proof section', 'no proof section'))
 
 
 def contrast(work, snap, original, lines):
@@ -230,16 +236,16 @@ def contrast(work, snap, original, lines):
         pair = audit.merge_elf_objects([original[0], leaf], 'x86-64', {DEP: DEP, NAME: NAME},
                                        NAME, contracts()[1].encode())
         for name, binary, cid in [('x', leaf, DEMAND), ('quad', pair, OFFER)]:
-            proof = read(first/(name+'.proof'))
-            put(d/(name+'.o'), binary)
-            put(d/(name+'.proof'), proof)
-            yield recipient(work, arch, binary, proof, cid, reason)
+            proof = audit.read_proof(first/(name+'.o'))
+            trial = audit.append_elf_section(binary, audit.PROOF_SECTION, proof)
+            put(d/(name+'.o'), trial)
+            yield recipient(work, arch, trial, cid, reason)
         _, addresses = decode(d, original, arch, tag)
         lines.append(f'wrong {tag}/{arch} {addresses[8192]} {result}')
     for name in ('x', 'quad'):
         def blob(tag):
             d = snap/tag/arch
-            assert read(d/(name+'.proof')) == read(first/(name+'.proof'))
+            assert audit.read_proof(d/(name+'.o')) == audit.read_proof(first/(name+'.o'))
             return read(d/(name+'.o'))
 
         ref = blob('first')
@@ -276,7 +282,7 @@ def receive(callers, out, snap):
             if arch == 'x86_64':
                 counts.update(contrast(work, snap, original, lines))
             n = len(choices)
-            assert counts == dict(shown=2*n, usage=2*n, binding=2*n, proof=3*n+(4 if arch == 'x86_64' else 0))
+            assert counts == dict(shown=2*n, omission=2*n, binding=2*n, proof=3*n+(4 if arch == 'x86_64' else 0))
             print(arch, 'isolated CLI', dict(counts))
     result = lean_replay('DataDelivery', DEP, NAME, client, snap)
     if result.returncode:

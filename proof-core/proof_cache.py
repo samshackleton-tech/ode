@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Content-addressed per-function proof cache for Alice (`prove.py`).
 
-Bob's reliance set is UNCHANGED:
+This cache holds producer work only, not evidence for an object audit:
   1. Every cache hit is immediately verified by `odeprove --locate --only <sym>`
      before Alice accepts it.
   2. `pack_bundle` still runs full end-to-end verification (`odeverify` and/or
-     independent Rust `ode-verify2`) on the complete self-contained ELF64 + `.proof`.
+     independent Rust `ode-verify2`) on the library and its embedded proof.
 """
 import hashlib
 import os

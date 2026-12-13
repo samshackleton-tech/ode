@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """ode_tool: compiler, prover, verifier runner, and performance/memory advisor for Ode.
-Works on both x86-64 and AArch64. Relied on for nothing by Bob's verifiers: every final
-verdict is produced by running Lean `odeverify` and/or standalone Rust `ode-verify2` on
-the generated object, statement, and proof.
+Works on both x86-64 and AArch64. The audit front end binds the object and
+contract to a statement and extracts the embedded evidence. Lean odeverify
+and/or Rust ode-verify2 decide the verdict on those records.
 
 Subcommands (run `python3 lang/ode_tool.py <cmd> --help` for full options):
-    check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`, `--verifier`).
-    pack       Compile, prove, and emit verified `.o` + `.proof` (`--out`, `--proof`, `--target`, `--c-abi`, `--verifier`).
-    audit      Independently verify `.o` + `.proof` without source (`--expect-contract`, `--verifier`).
-    advise     Inspect lowering and performance, or inspect a supplied object and proof (`--proof`, `--line`).
+    check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`).
+    pack       Compile, prove, and emit a proof-carrying `.o` (`--out`, `--target`, `--c-abi`, `--verifier`).
+    audit      Independently verify a library without source (`--expect-contract`, `--verifier`).
+    advise     Inspect lowering and performance, or inspect an object and its embedded proof (`--line`).
     compare    Compare pipeline estimates across two `.ode` implementations.
     canon      Print canonical `.ocl` contract text and 52-char BLAKE3 contract ID.
     hash       Print the 52-char BLAKE3 source digest of an `.ode` module (for `use alias = "..."`).
@@ -934,7 +934,7 @@ def after_the_declarations(args, report):
         head = "  with these declarations written, and nothing else changed, "
         try:
             res = ode_audit.pack_verified(
-                src, os.path.join(td, "ahead.o"), os.path.join(td, "ahead.proof"),
+                src, os.path.join(td, "ahead.o"),
                 fn_name=args.fn, target=args.target,
                 c_abi=args.c_abi, stores=list(args.store or []) + [here], verifier=args.verifier,
             )
@@ -2406,7 +2406,7 @@ def _contracts_map(spec_text):
         return {}
 
 
-def run_check(src_path, fn_names=None, out_dir=None, arch=None,
+def run_check(src_path, fn_names=None, arch=None,
               do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=()):
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
     Returns a structured dict with verdict (`shown`, `refused`, `no proof found`, or `FALSE`),
@@ -2423,15 +2423,8 @@ def run_check(src_path, fn_names=None, out_dir=None, arch=None,
     target = resolved_target
     contracts = _contracts_map(spec_text)
 
-    tmp_obj = None
-    work_dir = out_dir
-    if work_dir is None:
-        tmp_obj = tempfile.TemporaryDirectory()
-        work_dir = tmp_obj.name
-    else:
-        os.makedirs(work_dir, exist_ok=True)
-
-    try:
+    # Per-function compiler inputs are not libraries. Only pack publishes objects.
+    with tempfile.TemporaryDirectory() as work_dir:
         targets = []
         progs, lmaps = {}, {}
         for info in compiled:
@@ -2560,13 +2553,29 @@ def run_check(src_path, fn_names=None, out_dir=None, arch=None,
             "budget_errors": budget_errs,
             "advice_text": estimate.format_report(top_sym, static_rep, mem_rep),
         }
-    finally:
-        if tmp_obj is not None:
-            tmp_obj.cleanup()
 
 
-def run_advise(src_path, fn_name=None, arch=None, do_trace=False,
-               align=0, arg_overrides=None, budgets=None, target=None, all_archs=False, show_asm=False, show_lanes=False, stores=()):
+def run_advise(src_path, fn_name=None, *, target=None, show_asm=False, line=None,
+               expect_contract=None, **source_options):
+    """Route CLI and worker requests through the same library reader."""
+    binary = os.fspath(src_path).endswith(".o")
+    if not binary and os.path.isfile(src_path):
+        with open(src_path, "rb") as f:
+            binary = f.read(4) == b"\x7fELF"
+    if binary:
+        if any(source_options.values()):
+            raise ValueError("a library takes no source or simulation options")
+        import ode_proof_view
+        return ode_proof_view.inspect(src_path, line=line, fn=fn_name, target=target,
+                                      expect=expect_contract, asm=show_asm)
+    if line is not None or expect_contract is not None:
+        raise ValueError("--line and --expect-contract require a proof-carrying object")
+    return _source_advice(src_path, fn_name, target=target, show_asm=show_asm, **source_options)
+
+
+def _source_advice(src_path, fn_name=None, arch=None, do_trace=False, align=0,
+                   arg_overrides=None, budgets=None, target=None, all_archs=False,
+                   show_asm=False, show_lanes=False, stores=()):
     """Compile and run static + optional memory/SIMD-lane advice without invoking Lean."""
     import estimate, ode_hl, ode_unified, refute_conc
     target, compiled = compile_source(src_path, None, target=target, stores=stores)
@@ -2713,20 +2722,26 @@ def handle_request(req):
     """Handle one JSON-lines request for `ode_tool.py serve`; returns a JSON-safe response dict."""
     cmd = req.get("cmd")
     try:
+        if "proof" in req:
+            raise ValueError("a proof must come from the library's .ode.proof section")
         if cmd == "check":
-            res = run_check(req["source"], fn_names=req.get("fn"), out_dir=req.get("out"),
+            if req.get("out") is not None:
+                raise ValueError("check does not write objects; use pack")
+            res = run_check(req["source"], fn_names=req.get("fn"),
                             arch=req.get("arch"), do_trace=bool(req.get("trace", False)),
                             align=int(req.get("align", 0)), arg_overrides=req.get("args") or None,
                             budgets=req.get("budgets") or None, target=req.get("target"),
                             stores=req.get("store") or ())
             return {"ok": res["verdict"] == "shown" and not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "advise":
-            res = run_advise(req["source"], fn_name=req.get("fn"),
-                             arch=req.get("arch"), do_trace=bool(req.get("trace", False)),
-                             align=int(req.get("align", 0)), arg_overrides=req.get("args") or None,
-                             budgets=req.get("budgets") or None, target=req.get("target"),
-                             stores=req.get("store") or ())
-            return {"ok": not res.get("budget_errors"), "result": _json_safe(res)}
+            res = run_advise(req["source"], fn_name=req.get("fn"), target=req.get("target"),
+                             line=req.get("line"), expect_contract=req.get("expect_contract"),
+                             show_asm=bool(req.get("asm")), show_lanes=bool(req.get("lanes")),
+                             arch=req.get("arch"), do_trace=bool(req.get("trace")),
+                             align=int(req.get("align", 0)), arg_overrides=req.get("args"),
+                             budgets=req.get("budgets"), stores=req.get("store") or ())
+            ok = res["verdict"] == "shown" if "verdict" in res else not res["budget_errors"]
+            return {"ok": ok, "result": _json_safe(res)}
         if cmd == "refute":
             target, res = run_refute(req["source"], fn_names=req.get("fn"),
                                      cases=int(req.get("cases", 16)), seed=int(req.get("seed", 1)),
@@ -2753,17 +2768,15 @@ def main(argv=None):
     p_chk.add_argument("source", help="Ode 2.0 .ode source file")
     p_chk.add_argument("--fn", action="append", default=None, help="function name(s) in source (default: all)")
     p_chk.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
-    p_chk.add_argument("--out", default=None, help="directory to write .o, .statement, and .proof")
     _add_common_flags(p_chk)
 
     p_adv = sub.add_parser("advise", help="inspect code from source or a proof from a binary")
-    p_adv.add_argument("source", help="Ode 2.0 source, or a compiled object with --proof")
-    p_adv.add_argument("--proof", help="inspect a supplied certificate after both verifiers accept it")
-    p_adv.add_argument("--expect-contract", help="contract ID to require with --proof")
+    p_adv.add_argument("source", help="Ode 2.0 source or a proof-carrying library")
+    p_adv.add_argument("--expect-contract", help="contract ID to require for a library")
     p_adv.add_argument("--line", type=int, help="explain the proof group containing this line (from 1)")
     p_adv.add_argument("--fn", default=None, help="function name (default: last in source) or proof symbol (default: all)")
     p_adv.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
-    p_adv.add_argument("--asm", action="store_true", help="print register allocation and assembly, or decoded instructions with --proof")
+    p_adv.add_argument("--asm", action="store_true", help="print register allocation and assembly, or a library’s decoded instructions")
     p_adv.add_argument("--lanes", action="store_true", help="say where each 32-bit word of the arguments goes through the vector registers, and look for a counterexample")
     _add_common_flags(p_adv)
 
@@ -2798,10 +2811,9 @@ def main(argv=None):
     p_can.add_argument("--glossary-out", default=None, help="write author-name glossary JSON to this path")
     p_can.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.ocl, prove, and audit")
+    p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.ocl and .ode.proof, and audit")
     p_pck.add_argument("source", help="Ode 2.0 .ode source file")
-    p_pck.add_argument("--out", required=True, help="output ELF .o path (carries embedded .ode.ocl)")
-    p_pck.add_argument("--proof", required=True, help="output separate .proof file path")
+    p_pck.add_argument("--out", required=True, help="output ELF .o with its contract and proof")
     p_pck.add_argument("--fn", default=None, help="function name in source (default: last in source)")
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
@@ -2811,9 +2823,8 @@ def main(argv=None):
     p_pck.add_argument("--show-search", action="store_true", help="report proof discovery and trimming; with --json include every query")
     p_pck.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_aud = sub.add_parser("audit", help="binary-first auditor: check coverage, .ode.ocl, BLAKE3 hashes, and proof verifier(s)")
+    p_aud = sub.add_parser("audit", help="check coverage, .ode.ocl, BLAKE3 hashes and .ode.proof")
     p_aud.add_argument("binary", help="compiled ELF binary (.o) to audit")
-    p_aud.add_argument("--proof", required=True, help="matching .proof file supplied with the object")
     p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
     p_aud.add_argument("--contract", default=None, help="optional external .ocl file (must match embedded .ode.ocl if present)")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
@@ -2854,7 +2865,7 @@ def main(argv=None):
         return 0
 
     if args.cmd == "check":
-        res = run_check(args.source, fn_names=args.fn, out_dir=args.out, arch=args.arch,
+        res = run_check(args.source, fn_names=args.fn, arch=args.arch,
                         do_trace=args.trace, align=args.align, arg_overrides=overrides,
                         budgets=budgets, target=args.target, stores=args.store)
         if args.json:
@@ -2875,21 +2886,14 @@ def main(argv=None):
         return 0
 
     if args.cmd == "advise":
-        if args.proof is not None:
-            if (args.trace or args.lanes or args.arch or args.all_archs or args.store or args.align
-                    or args.arg or budgets):
-                raise ValueError("--proof takes an object, not source or simulation options")
+        res = run_advise(args.source, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
+                         align=args.align, arg_overrides=overrides, budgets=budgets, target=args.target,
+                         all_archs=args.all_archs, show_asm=args.asm, show_lanes=args.lanes, stores=args.store,
+                         line=args.line, expect_contract=args.expect_contract)
+        if "verdict" in res:
             import ode_proof_view
-            view = ode_proof_view.inspect(args.source, args.proof, line=args.line, fn=args.fn,
-                                          target=args.target, expect=args.expect_contract, asm=args.asm)
-            print(json.dumps(view) if args.json else ode_proof_view.render(view))
-            return 0 if view["verdict"] == "shown" else 1
-        if args.line is not None or args.expect_contract is not None:
-            raise ValueError("--line and --expect-contract require --proof FILE")
-        res = run_advise(args.source, fn_name=args.fn, arch=args.arch,
-                         do_trace=args.trace, align=args.align, arg_overrides=overrides,
-                         budgets=budgets, target=args.target,
-                         all_archs=args.all_archs, show_asm=args.asm, show_lanes=args.lanes, stores=args.store)
+            print(json.dumps(res) if args.json else ode_proof_view.render(res))
+            return 0 if res["verdict"] == "shown" else 1
         if args.json:
             print(json.dumps(_json_safe(res)))
             return 2 if res["budget_errors"] else 0
@@ -2918,10 +2922,10 @@ def main(argv=None):
             print(estimate.compare_reports(os.path.basename(args.source_a), ra["static"], ra["memory"],
                                            os.path.basename(args.source_b), rb["static"], rb["memory"]))
             return 0
-        ra = run_advise(args.source_a, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                        align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
-        rb = run_advise(args.source_b, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                        align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
+        ra = _source_advice(args.source_a, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
+                            align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
+        rb = _source_advice(args.source_b, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
+                            align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
         if args.json:
             print(json.dumps(_json_safe({"a": ra, "b": rb})))
             return 0
@@ -2973,7 +2977,7 @@ def main(argv=None):
         search = {} if args.show_search else None
         try:
             res = ode_audit.pack_verified(
-                args.source, args.out, args.proof,
+                args.source, args.out,
                 fn_name=args.fn, target=args.target, glossary_out=args.glossary_out,
                 c_abi=args.c_abi, stores=args.store, verifier=args.verifier, search=search,
             )
@@ -3039,7 +3043,7 @@ def main(argv=None):
         if args.glossary and not args.show_contract:
             raise ValueError("--glossary requires --show-contract")
         res = ode_audit.audit_binary(
-            args.binary, args.proof,
+            args.binary,
             expect_contract=args.expect_contract,
             contract_path=args.contract,
             verifier=args.verifier,

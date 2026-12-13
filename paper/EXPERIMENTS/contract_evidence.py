@@ -45,7 +45,7 @@ def save(path, text):
 
 
 def read(path):
-    with path.open("rb") as f:
+    with open(path, "rb") as f:
         return f.read()
 
 
@@ -151,9 +151,10 @@ def check_records(st, proof, site, expected, rust_reason):
     return answers
 
 
-def check(obj, proof, cid=EXPECTED, failure=None):
+def check(obj, *, cid=EXPECTED, failure=None):
     require_assertions()
-    a = audit.audit_binary(str(obj), str(proof), expect_contract=cid, verifier="both")
+    a = audit.audit_binary(str(obj), expect_contract=cid, verifier="both")
+    assert a['binary_b32'] == ode_canon.blake3_b32(read(obj))
     answers = a.get("verifiers", {})
     assert set(answers) == {"odeverify", "verify2"}, a["errors"]
     assert (a["verdict"] == "shown") == (failure is None), a
@@ -174,56 +175,79 @@ def text(obj):
     return audit.parse_elf64(read(obj))["by_name"][".text"][0]["body"]
 
 
+def pinned_parts(library):
+    """Compare the two original experiment pins using only a packed library.
+
+    Recover the exact input to append_elf_section, including padding, for
+    hashing. Require that the forward operation accounts for every byte.
+    This is specific to the measured layout, not a rule of the audit.
+    """
+    require_assertions()
+    elf = audit.parse_elf64(library)
+    proof = audit.embedded_proof(elf)
+    section = elf['sections'].pop()
+    assert section['name'] == audit.PROOF_SECTION
+    names = elf['sections'][elf['shstrndx']]
+    offset = section['sh_name']
+    assert names['body'][offset:] == audit.PROOF_SECTION.encode() + b'\0'
+    names['body'] = names['body'][:offset]
+    original = audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections'])
+    assert audit.append_elf_section(original, audit.PROOF_SECTION, proof) == library
+    return original, proof
+
+
+def issue(obj, records, dest):
+    """An author fixture: add freshly constructed evidence to a compiler input."""
+    data = audit.append_elf_section(read(obj), '.ode.proof', records)
+    with dest.open('wb') as f:
+        f.write(data)
+    return dest
+
+
 def compare(directory, arch, name, body, forms, rows, steps):
     src = directory / f"{name}.ode"
     save(src, SOURCE.format(body=body))
     obj = compile_object(src, arch, EXPECTED)
     before = read(obj)
     prefix = machine_steps(arch, forms, EXPECTED)
-    proof = src.with_suffix(".proof")
-    save(proof, prefix + instantiate(arch, rows, steps))
-    report = check(obj, proof)
+    proof = (prefix + instantiate(arch, rows, steps)).encode()
+    report = check(issue(obj, proof, src.with_suffix('.direct.o')))
     assert report["target"] == {"x86_64": "x86-64", "arm64": "arm64"}[arch]
     assert report["abi"].startswith({"x86_64": "SysV AMD64", "arm64": "AAPCS64"}[arch])
 
     # Eliminate x first, rather than first adding the two upper bounds.
-    other = src.with_suffix(".second.proof")
-    save(other, prefix + instantiate(arch, rows, ["s 0 1 2 1 1", "s 1 19 3 1 1"]))
-    assert read(other) != read(proof)
-    check(obj, other)
+    other = (prefix + instantiate(arch, rows, ["s 0 1 2 1 1", "s 1 19 3 1 1"])).encode()
+    assert other != proof
+    check(issue(obj, other, src.with_suffix('.second.o')))
 
     # Independent automatic control. No line from this file went into the
     # previous proofs. Count derivations separately from their encoding size.
     auto_obj = src.with_suffix(".auto.o")
-    auto = src.with_suffix(".auto.proof")
-    result = audit.pack_verified(str(src), str(auto_obj), str(auto), fn_name="limb",
+    result = audit.pack_verified(str(src), str(auto_obj), fn_name="limb",
                                  target=arch, c_abi=True, verifier="both")
     assert result["verdict"] == "shown", result["errors"]
-    check(auto_obj, auto)
-    assert before == read(auto_obj) == read(obj)
+    check(auto_obj)
+    auto = audit.read_proof(auto_obj)
+    assert audit.append_elf_section(before, '.ode.proof', auto) == read(auto_obj)
+    assert before == read(obj)
     cov = report["coverage"]
     assert cov["code_bytes"] == cov["text_bytes"] == len(text(obj))
     assert cov["functions"] == 1
     print(arch, name, cov["instructions"], "instructions,", len(text(obj)), "code bytes")
-    for path in (proof, other, auto):
-        data = read(path)
-        print("  ", path.name, len(data), "bytes,", data.count(b"\ns "), "steps")
+    for label, data in [('direct', proof), ('second', other), ('auto', auto)]:
+        print("  ", label, len(data), "bytes,", data.count(b"\ns "), "steps")
 
-    bad = src.with_suffix(".bad.proof")
+    def reject(records, failure):
+        check(issue(obj, records.encode(), src.with_suffix('.bad.o')), failure=failure)
     # The mathematical piece without instruction obligations cannot stand alone.
-    save(bad, f"for ode_{EXPECTED}\n" + instantiate(arch, rows, steps))
-    check(obj, bad, failure=BAD_ROW)
-    save(bad, prefix)
-    check(obj, bad, failure=SHORT)
-    save(bad, prefix + instantiate(arch, rows, ["s 0 1 1 18 1", steps[1]]))
-    check(obj, bad, failure=BAD_ROW)
+    reject(f"for ode_{EXPECTED}\n" + instantiate(arch, rows, steps), BAD_ROW)
+    reject(prefix, SHORT)
+    reject(prefix + instantiate(arch, rows, ["s 0 1 1 18 1", steps[1]]), BAD_ROW)
     # This arithmetic is valid in isolation, but c <= 6 was never given.
-    save(bad, prefix + instantiate(arch, [rows[0], [6, 0, -1], rows[2]], steps))
-    check(obj, bad, failure=BAD_ROW)
+    reject(prefix + instantiate(arch, [rows[0], [6, 0, -1], rows[2]], steps), BAD_ROW)
     # The conclusion itself is true, but is not among the established rows.
     # Combining it with its negation would be a circular justification.
-    save(bad, prefix + instantiate(arch, [[LIMIT - 1, -1, -19], rows[2]], ["s 0 1 1 1 1"]))
-    check(obj, bad, failure=BAD_ROW)
+    reject(prefix + instantiate(arch, [[LIMIT - 1, -1, -19], rows[2]], ["s 0 1 1 1 1"]), BAD_ROW)
     return text(obj)
 
 
@@ -234,14 +258,14 @@ def boundaries(directory, arch, rows, steps):
     wrong = compile_object(src, arch, EXPECTED)
     assert text(wrong) != text(directory / "shifts.o")
     # First try the genuine proof for the right answer on the wrong code.
-    check(wrong, directory / "shifts.proof", failure=BAD_ROW)
+    good = audit.read_proof(directory / "shifts.direct.o")
+    check(issue(wrong, good, directory/'wrong-code.o'), failure=BAD_ROW)
     # Even proving the wrong code's *true* range doesn't prove equality:
     # at x=0, c=1 the code computes 11, not 19. Prove 8*c >= 0, then
     # inspect the outstanding opposite inequality -8*c >= 0.
-    bad = src.with_suffix(".proof")
     prefix = machine_steps(arch, [(1, 1), (1, 3), (1, 11)], EXPECTED)
-    save(bad, prefix + range_proof(arch, 1, 11, LIMIT) + range_proof(arch, 0, 8, 0))
-    reason = check(wrong, bad, failure=SHORT)["verifiers"]["odeverify"]["output"]
+    bad = prefix + range_proof(arch, 1, 11, LIMIT) + range_proof(arch, 0, 8, 0)
+    reason = check(issue(wrong, bad.encode(), directory/'wrong-range.o'), failure=SHORT)["verifiers"]["odeverify"]["output"]
     col = 6 if arch == "x86_64" else 1
     assert f"gs 0 {col}:-8" in reason.splitlines(), reason[-160:]
 
@@ -255,12 +279,10 @@ def boundaries(directory, arch, rows, steps):
     obj = compile_object(src, arch, cid)
     assert text(obj) == text(directory / "shifts.o")
     prefix = machine_steps(arch, forms, cid, carry_max=8)
-    bad = src.with_suffix(".proof")
-    save(bad, prefix)
-    g = check(obj, bad, cid, SHORT)["verifiers"]["odeverify"]["output"]
+    bad = src.with_suffix('.bad.o')
+    g = check(issue(obj, prefix.encode(), bad), cid=cid, failure=SHORT)["verifiers"]["odeverify"]["output"]
     assert f"gs {LIMIT - 1} " in g, g[-200:]
-    save(bad, prefix + instantiate(arch, rows, steps))
-    check(obj, bad, cid, BAD_ROW)
+    check(issue(obj, (prefix + instantiate(arch, rows, steps)).encode(), bad), cid=cid, failure=BAD_ROW)
 
     # Only stack changes. Reuse the same mathematical steps after binding
     # them to the newly expected machine interface, not its previous ID.
@@ -270,10 +292,10 @@ def boundaries(directory, arch, rows, steps):
     cid = ode_canon.canonicalize_ode(changed, "limb", target=arch)["contract_id"]
     assert cid != EXPECTED
     obj = compile_object(src, arch, cid)
-    pf = src.with_suffix(".proof")
-    save(pf, machine_steps(arch, forms, cid) + instantiate(arch, rows, steps))
-    check(obj, pf, cid)
-    mismatch = audit.audit_binary(str(obj), str(pf), expect_contract=EXPECTED, verifier="both")
+    data = machine_steps(arch, forms, cid) + instantiate(arch, rows, steps)
+    library = issue(obj, data.encode(), src.with_suffix('.direct.o'))
+    check(library, cid=cid)
+    mismatch = audit.audit_binary(str(library), expect_contract=EXPECTED, verifier="both")
     assert mismatch["verdict"] != "shown" and any("contract hash mismatch" in e for e in mismatch["errors"]), mismatch
     print(arch, "stack(16) ID", cid)
 
@@ -282,7 +304,7 @@ def boundaries(directory, arch, rows, steps):
 extern "C" fn limb(x: u64<0..8>) -> u64 ensures result == law(x) stack(0) { return law(x) }
 """)
     try:
-        audit.pack_verified(str(src), str(src.with_suffix(".o")), str(src.with_suffix(".proof")),
+        audit.pack_verified(str(src), str(src.with_suffix(".o")),
                             fn_name="limb", target=arch, c_abi=True, verifier="both")
     except ode_unified.UnifiedErr as exc:
         assert "specification" in str(exc) and "calls only" in str(exc), exc

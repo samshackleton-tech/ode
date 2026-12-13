@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-from contract_evidence import CORE, HERE, check, read, save
+from contract_evidence import CORE, HERE, check, issue, read, save
 from proof_choice import (EXPECTED, automatic, certificate, construct, controls, inspect,
                           metrics, prepare, prove, sources, statement, zero_column)
 
@@ -77,12 +77,12 @@ def attempt(obj, st, canon, env, names, label):
     items, moves, asks, last = construct(st, name, policy(allowed))
     assert 0 < asks <= 100
     title = label.lstrip('.') or 'named'
-    proof = obj.with_suffix(label + ('.proof' if last.is_shown else '.partial'))
-    save(proof, certificate(name, items))
+    proof = obj.with_suffix(label + ('.direct.o' if last.is_shown else '.partial.o'))
+    issue(obj, certificate(name, items).encode(), proof)
     if not last.is_shown:
         assert last.need_kind in ('below', 'compare')
         reason = 'need ' + last.need_kind
-        check(obj, proof, cid, {'odeverify': reason, 'verify2': 'proof ended early'})
+        check(proof, cid=cid, failure={'odeverify': reason, 'verify2': 'proof ended early'})
         goal = prove.parse_row(last.raw_goals[0], last.sparse_rows)
         facts = [prove.parse_row(line, last.sparse_rows) for line in last.raw_facts]
         unused = [k for k, v in env.items() if candidate(v, goal, facts)]
@@ -92,7 +92,7 @@ def attempt(obj, st, canon, env, names, label):
             print('  Other inputs to consider at this comparison:', *unused)
         return None
 
-    report = check(obj, proof, cid)
+    report = check(proof, cid=cid)
     assert report['coverage']['code_bytes'] == report['coverage']['text_bytes']
     probes, divisions = inspect(st, name, read(st).decode().splitlines(), items, moves,
                                 proof.with_suffix('.txt'))
@@ -195,4 +195,4 @@ if __name__ == '__main__':
             parser.error(str(e))
         if result is None:
             sys.exit(1)
-        print('object:', obj, 'proof:', result[0])
+        print('library:', result[0])

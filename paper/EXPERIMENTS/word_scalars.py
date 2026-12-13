@@ -17,7 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from contract_evidence import (HERE, ROOT, audit, compile_object, ode_canon,
+from contract_evidence import (HERE, ROOT, audit, compile_object, ode_canon, pinned_parts,
                                prove, read, require_assertions, save, statement, text as code_bytes)
 import ode2_ocl
 
@@ -144,12 +144,12 @@ def expected(mode, label):
     return 'shown'
 
 
-def coverage(report, obj, pf, cid, arch):
+def coverage(report, obj, cid, arch):
     assert report['contract_b32'] == cid and report['symbol'] == 'ode_'+cid
     assert report['target'] == arch.replace('_', '-')
     assert report['abi'].startswith('SysV AMD64' if arch == 'x86_64' else 'AAPCS64')
     assert report['binary_b32'] == ode_canon.blake3_b32(read(obj))
-    assert report['proof_bytes'] == len(read(pf)) and not report.get('auto_proved')
+    assert report['proof_bytes'] == len(audit.read_proof(obj)) and not report.get('auto_proved')
     c = report['coverage']
     assert c['functions'] == c['exported_symbols'] == 1 and c['instructions'] > 0
     assert c['code_bytes'] == c['text_bytes'] == len(code_bytes(obj))
@@ -175,13 +175,23 @@ def dual(report, reason=None):
 
 def discover(mode, label, src, arch, cid, dest, basis):
     require_assertions()
-    obj, pf, search = dest/'x.o', dest/'x.proof', {}
+    obj, search = dest/'x.o', {}
     fn = label.split('-')[0]
+    # Compare the compiler input even when search stops before publication.
+    merge = audit.merge_elf_objects
+    inputs = []
+
+    def observe(*args, **kwargs):
+        data = merge(*args, **kwargs)
+        inputs.append(data)
+        return data
+
     try:
-        r = audit.pack_verified(str(src), str(obj), str(pf), fn_name=fn, target=arch,
-                                c_abi=True, verifier='both', search=search)
+        with patch.object(audit, 'merge_elf_objects', observe):
+            r = audit.pack_verified(str(src), str(obj), fn_name=fn, target=arch,
+                                    c_abi=True, verifier='both', search=search)
     except audit.PackProofError as exc:
-        assert not pf.exists() and not exc.reason.startswith('refused with a proof:')
+        assert not obj.exists() and not exc.reason.startswith('refused with a proof:')
         if exc.reason.startswith('statement:'):
             assert not search and '`requires a1 < 5`' in exc.reason
             outcome = 'translation'
@@ -189,11 +199,13 @@ def discover(mode, label, src, arch, cid, dest, basis):
             assert search and exc.fn_sym == fn and exc.pc is not None and FOLLOW in exc.reason
             outcome = 'words'
         save(dest/'stop', exc.reason+'\n')
+        save(dest/'input.sha256', sha256(inputs[0]).hexdigest())
     else:
-        coverage(r, obj, pf, cid, arch)
+        coverage(r, obj, cid, arch)
         dual(r)
         outcome = 'shown'
-    assert read(obj) == read(basis/'x.o')
+        assert pinned_parts(read(obj))[0] == inputs[0]
+    assert inputs == [read(basis/'x.o')]
     if outcome != 'translation':
         entry, = search.values()
         assert entry['source'] == 'search' and entry['attempts']
@@ -225,8 +237,8 @@ def check_input(spec, sym, mode, label):
 
 def replay(mode, label, arch, cid, dest, basis, contract, wrong_id):
     require_assertions()
-    obj, pf = basis/'x.o', basis/'x.proof'
-    before = read(obj), read(pf)
+    obj = basis/'x.o'
+    before = read(obj), audit.read_proof(obj)
     sym = 'ode_'+cid
     ocl = read(contract).decode()
     bound = ode_canon.bind_symbol(ocl, sym)
@@ -243,15 +255,15 @@ def replay(mode, label, arch, cid, dest, basis, contract, wrong_id):
         return lines
 
     with patch.object(prove, 'prove', side_effect=AssertionError('replacement proof')) as generate:
-        wrong = audit.audit_binary(str(obj), str(pf), expect_contract=wrong_id, verifier='both')
+        wrong = audit.audit_binary(str(obj), expect_contract=wrong_id, verifier='both')
         assert wrong['verdict'] != 'shown' and not wrong.get('verifiers')
         assert wrong['errors'] == [f'contract hash mismatch: expected {wrong_id}, binary carries {cid}']
         with patch.object(statement, 'statement', observe):
-            r = audit.audit_binary(str(obj), str(pf), contract_path=str(contract),
+            r = audit.audit_binary(str(obj), contract_path=str(contract),
                                    expect_contract=cid, verifier='both')
         generate.assert_not_called()
-    assert (read(obj), read(pf)) == before and r['canonical_ocl'] == ocl
-    coverage(r, obj, pf, cid, arch)
+    assert (read(obj), audit.read_proof(obj)) == before and r['canonical_ocl'] == ocl
+    coverage(r, obj, cid, arch)
     outcome = expected(mode, label)
     if outcome == 'translation':
         assert not captured and not r.get('verifiers') and r['verdict'] != 'shown'
@@ -268,7 +280,7 @@ def replay(mode, label, arch, cid, dest, basis, contract, wrong_id):
         else:
             dual(r, {'words': FOLLOW, 'wrong halves': WRONG, 'shown': None}[outcome])
     record.update(result=outcome, errors=r['errors'], coverage=r['coverage'],
-                  inputs=[sha256(b).hexdigest() for b in before])
+                  inputs=[sha256(b).hexdigest() for b in pinned_parts(before[0])])
     save(dest/'replay.json', json.dumps(record, sort_keys=True, indent=1)+'\n')
     return outcome
 
@@ -302,16 +314,18 @@ def collect(out):
         if label == 'halves-reverse':
             old = out/'pairs/halves-plain'/arch
             assert code_bytes(old/'x.o') == code_bytes(basis/'x.o')
-            header = read(out/'A/halves-plain'/arch/'x.proof').decode()
+            header = audit.read_proof(out/'A/halves-plain'/arch/'x.o').decode()
             plain_id = json.loads(read(out/'inputs/frozen.json'))['halves-plain'][arch]
             assert header == 'for ode_'+plain_id+'\n'
-            save(basis/'x.proof', header.replace(plain_id, cid))
+            evidence = header.replace(plain_id, cid).encode()
         else:
-            paths = [out/mode/label/arch/'x.proof' for mode in READERS]
-            proofs = [p for p in paths if p.exists()]
-            assert len({read(p) for p in proofs}) == 1
-            assert read(proofs[0]).startswith(('for ode_'+cid+'\n').encode())
-            shutil.copyfile(proofs[0], basis/'x.proof')
+            paths = [out/mode/label/arch/'x.o' for mode in READERS]
+            evidence, = {audit.read_proof(p) for p in paths if p.exists()}
+            assert evidence.startswith(('for ode_'+cid+'\n').encode())
+        obj = basis/'x.o'
+        library = audit.append_elf_section(read(obj), '.ode.proof', evidence)
+        with obj.open('wb') as f:
+            f.write(library)
 
 
 def compare(out):
@@ -322,7 +336,7 @@ def compare(out):
         a, n, p = [d/'x.statement' for d in dirs]
         records = [json.loads(read(d/'replay.json')) for d in dirs]
         basis = out/'pairs'/label/arch
-        pair = [sha256(read(basis/name)).hexdigest() for name in ('x.o', 'x.proof')]
+        pair = [sha256(data).hexdigest() for data in pinned_parts(read(basis/'x.o'))]
         assert all(r['inputs'] == pair for r in records)
         body = read(n).decode()
         assert 'fn ode_'+cid+'\n' in body and '(call counter ' not in body

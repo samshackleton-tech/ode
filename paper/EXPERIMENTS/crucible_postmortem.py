@@ -970,7 +970,7 @@ class PostmortemToolset:
             if entry_fn:
                 cmd.extend(["--fn", entry_fn])
             if mode == "pack":
-                cmd.extend(["--out", os.path.join(td, "repro.o"), "--proof", os.path.join(td, "repro.proof"), "--verifier", "odeverify"])
+                cmd.extend(["--out", os.path.join(td, "repro.o"), "--verifier", "odeverify"])
             r = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True)
         out = (r.stdout + ("\n--- STDERR ---\n" + r.stderr if r.stderr else "")).strip()
         return f"exit_code={r.returncode}\n{out[:12000]}"

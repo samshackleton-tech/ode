@@ -16,7 +16,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from contract_evidence import (B, SHORT as INCOMPLETE, audit, check, ode_canon, ode_unified,
-                               odec, read, require_assertions, save)
+                               odec, pinned_parts, read, require_assertions, save)
+from elf_fixture import changed as with_section
 from frame_prefix import BASE, old_pairs, rule_sources
 import prove
 from reduction_component import MATH, OBJECTS, part
@@ -73,20 +74,20 @@ def sources(build, out, expected):
 def transfer(spans, mode, arch, names):
     """Use the earlier proof of the packer twice, with a separate header for each use."""
     prior = spans/f'{mode}-{arch}-40-40'
-    wide = read(spans/f'{mode}-{arch}-48-48'/'red.proof')
+    wide = audit.read_proof(spans/f'{mode}-{arch}-48-48'/'x.o')
     assert sha256(wide).hexdigest() == WIDE_PROOFS[arch]
     old = span.evidence(wide.decode(), span.SHORT, 40)
-    assert read(prior/'red.proof') == old.encode()
+    assert audit.read_proof(prior/'x.o') == old.encode()
     order, _, raw = audit.split_proof_bundle(old)
     assert order == ['h0', 'h1', EXPORT] and raw.encode() == read(prior/'red.raw')
     assert re.findall(r'(?m)^for (\S+)$', raw) == order
     empty, fold, pack, export = re.split(r'(?m)^for [^\n]+\n', raw)
     assert not empty and fold and pack and export
 
-    def join(labels):
-        return ''.join(f'for {label}\n{body}' for label, body in
-                       zip(labels, [fold, pack, pack, export], strict=True))
-    return join(names), join(ORDER)
+    bodies = [fold, pack, pack, export]
+    sections = {n: f'for {n}\n{b}' for n, b in zip(names, bodies, strict=True)}
+    wanted = ''.join(f'for {n}\n{b}' for n, b in zip(ORDER, bodies, strict=True))
+    return sections, wanted
 
 
 def together(left, right, names, records):
@@ -168,8 +169,8 @@ def calls(records, names):
 def compare(folder, arch, label):
     count = {'separate': {'x86_64': 141, 'arm64': 153},
              'shared': {'x86_64': 113, 'arm64': 120}}[label][arch]
-    obj, pf = folder/'x.o', folder/'red.proof'
-    info = check(obj, pf, span.SHORT)
+    obj = folder/'x.o'
+    info = check(obj, cid=span.SHORT)
     assert info['symbol'] == EXPORT and info['contract_b32'] == span.SHORT
     assert info['target'] == arch.replace('_', '-')
     assert info['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
@@ -178,9 +179,10 @@ def compare(folder, arch, label):
     assert (coverage['functions'], coverage['local_helpers'], coverage['exported_symbols']) == (4, 3, 1)
     assert not any(coverage[k] for k in ('hooks', 'undef_symbols', 'extra_exec_sections'))
     assert coverage['code_bytes'] == coverage['text_bytes'] and coverage['instructions'] == count
-    assert info['binary_b32'] == ode_canon.blake3_b32(read(obj)) and info['proof_bytes'] == len(read(pf))
+    size = len(audit.read_proof(obj))
+    assert info['proof_bytes'] == size
     print(folder.parent.name, arch, 'shown', info['binary_b32'], count, 'instructions', coverage['text_bytes'],
-          'text bytes', len(read(obj)), 'object bytes', len(read(pf)), 'proof bytes')
+          'text bytes', len(read(obj)), 'object bytes', size, 'proof bytes')
     return info
 
 
@@ -200,34 +202,37 @@ def build_pair(out, spans, mode, arch, expected):
     spec, _ = ode_unified.extract_spec(parsed, target_key=arch, fn_name=None,
                                        include_calling=True, src=src, fn_names=names)
     prior = spans/f'{mode}-{arch}-40-40'
-    before = read(prior/'x.o')
+    before, _ = pinned_parts(read(prior/'x.o'))
     assert ode_canon.blake3_b32(before) == span.SHORT_OBJECTS[mode][arch]
-    source, wanted = transfer(spans, mode, arch, names)
-    raw = out/mode/(arch+'.raw')
-    save(raw, source)
+    sections, wanted = transfer(spans, mode, arch, names)
+
+    def unit(blob):
+        symbols = audit.parse_elf64(blob)['symbols']
+        records = ''.join(sections[s['name']] for s in symbols if s['shndx'] and s['type'] == audit.STT_FUNC)
+        return audit.append_elf_section(blob, audit.PROOF_SECTION, records.encode())
 
     def pack(label, blobs):
         d = out/(mode+'-'+label)/arch
         d.mkdir(parents=True)
-        obj, pf = d/'x.o', d/'red.proof'
+        obj = d/'x.o'
         history = {}
-        result = audit.pack_bundle(blobs, names, 'red', spec, str(obj), str(pf),
-                                   existing_proof_path=str(raw), verifier='both', search=history)
-        assert not history and read(raw) == source.encode()
+        result = audit.pack_bundle([unit(b) for b in blobs], names, 'red', spec, obj,
+                                   verifier='both', search=history)
+        assert not history
         report = compare(d, arch, label)
         assert report['canonical_ocl'].encode() == expected
         assert result['verdict'] == 'shown' and result['verifiers'] == report['verifiers']
-        _, p, records = decode(obj, pf, report, local=LOCAL)
+        _, p, records = decode(obj, report, local=LOCAL)
         assert read(p) == wanted.encode()
-        return d, records, read(obj), read(pf)
+        return d, records, read(obj), audit.read_proof(obj)
 
     d, records, binary, proof = pack('separate', elfs)
     pc = calls(records, names)
-    generated, again, hist = d/'generated.proof', d/'again.o', {}
-    result = audit.pack_verified(src, str(again), str(generated), existing_bundle_proof=str(d/'red.proof'),
-                                 fn_name='red', c_abi=True, target=arch, verifier='both', search=hist)
-    assert not hist and not generated.exists() and result['proof'] == str(d/'red.proof')
-    assert result['verdict'] == 'shown' and read(again) == read(d/'x.o') == binary and read(d/'red.proof') == proof
+    again, hist = d/'again.o', {}
+    result = audit.pack_verified(src, again, proof_from=d/'x.o', fn_name='red', c_abi=True,
+                                 target=arch, verifier='both', search=hist)
+    assert not hist and result['verdict'] == 'shown'
+    assert read(again) == read(d/'x.o') == binary and audit.read_proof(again) == proof
     _, distinct = layout(binary, ORDER)
     assert distinct[1][3] + distinct[1][4] <= distinct[2][3]
 
@@ -242,17 +247,18 @@ def build_pair(out, spans, mode, arch, expected):
 def controls(folder, other, original_call):
     require_assertions()
     print(folder.parent.name, folder.name, 'controls')
-    obj, pf = folder/'x.o', folder/'red.proof'
-    crossed(obj, pf, WIDE)
-    order, helpers, raw = audit.split_proof_bundle(read(pf).decode())
+    obj = folder/'x.o'
+    crossed(obj, WIDE)
+    order, helpers, raw = audit.split_proof_bundle(audit.read_proof(obj).decode())
 
     def reject(label, certificate, reason, site):
-        path = folder/(label+'.proof')
-        save(path, certificate)
-        report = check(obj, path, span.SHORT, reason)
+        path = folder/(label+'.o')
+        with path.open('xb') as f:
+            f.write(with_section(read(obj), body=certificate.encode()))
+        report = check(path, cid=span.SHORT, failure=reason)
         for verifier, end in [('odeverify', 'in ' + site), ('verify2', f'(in `{site}`)')]:
             assert report['verifiers'][verifier]['output'].strip().endswith(end)
-        st, p, _ = decode(obj, path, report, local=LOCAL)
+        st, p, _ = decode(path, report, local=LOCAL)
         pc, fn, _ = prove.locate(str(st), str(p), only_fn=site)
         assert fn == site and pc is not None
         print(' ', label, 'both rejected', site, '+' + str(pc))
@@ -277,7 +283,7 @@ def controls(folder, other, original_call):
     prefix, contracts = helpers.split('contract h1(')
     first, second = contracts.split('\ncontract h2(')
     exchange = prefix + 'contract h1(' + second + '\ncontract h2(' + first
-    alternate = read(other/'red.proof').decode()
+    alternate = audit.read_proof(other/'x.o').decode()
     assert alternate == audit.format_proof_bundle(order, exchange, raw)
     pc = reject('exchange', alternate, span.CALL, EXPORT)
     assert pc == original_call

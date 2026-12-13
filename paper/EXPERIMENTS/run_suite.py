@@ -896,23 +896,18 @@ def expected_contract_id_for(task: dict, target: str) -> str:
     return task["expected_contract_id"]
 
 
-def run_verify2_on_bundle(out_o: Path, out_p: Path, target: str) -> tuple[bool, str, float]:
-    """Run independent Rust second verifier (`proof-core/verify2-rs`) on a packed `.o` + `.proof`."""
+def run_verify2_on_bundle(out_o: Path, target: str) -> tuple[bool, str, float]:
+    """Run the independent Rust verifier on the library itself."""
     import ode_audit
     t0 = time.monotonic()
     try:
-        with tempfile.TemporaryDirectory(prefix="ode_v2_") as td:
-            td_p = Path(td)
-            st_p = td_p / "stmt.txt"
-            pf_p = td_p / "proof.txt"
-            dump = td_p / "dump.sh"
-            with dump.open("w", encoding="utf-8") as f:
-                f.write(f"#!/bin/sh\ncp \"$2\" {st_p}\ncp \"$3\" {pf_p}\necho shown\n")
-            os.chmod(dump, 0o755)
-            ode_audit.audit_binary(str(out_o), str(out_p), verify_bin=str(dump))
-            tab = str(ROOT / ("arm64/arm64.tab" if target == "arm64" else "core/x86.tab"))
-            n = ode_audit.verify2_files(tab, str(st_p), str(pf_p))
-            return True, f"shown ({n} functions, verify2)", time.monotonic() - t0
+        result = ode_audit.audit_binary(str(out_o), verifier="verify2")
+        if result["verdict"] != "shown":
+            raise ValueError("; ".join(result["errors"]))
+        if result["target"] != target.replace("_", "-"):
+            raise ValueError(f"expected {target}, got {result['target']}")
+        n = result["coverage"]["functions"]
+        return True, f"shown ({n} functions, verify2)", time.monotonic() - t0
     except Exception as exc:
         return False, f"refused: {exc}", time.monotonic() - t0
 
@@ -996,6 +991,9 @@ def run_native_test(out_o: Path, task: dict, target: str, x86_exec_script: str |
 
 def parse_audit_metrics(audit_out: str) -> dict:
     m = {}
+    proof = re.search(r"PROOF:\s+(\d+) B in \.ode\.proof", audit_out)
+    if proof:
+        m["proof_bytes"] = int(proof.group(1))
     cov = re.search(r"COVERAGE:\s+.*?\((\d+) functions?.*?, (\d+) instructions?, (\d+)(?:/\d+)? B", audit_out)
     if cov:
         m["functions"] = int(cov.group(1))
@@ -1558,7 +1556,6 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             shutil.copy2(ep, work / ep.name)
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
-        out_p = work / "out.proof"
 
         for rnum in range(1, args.max_rounds + 1):
             if cell["strict_pass"]:
@@ -1785,16 +1782,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             src_b3 = blake3_bytes_hex(ode_src.encode("utf-8"))
             cand.write_text(ode_src, encoding="utf-8")
             (out_dir / f"{cell_id}.r{rnum}.ode").write_text(ode_src, encoding="utf-8")
-            for p in (out_o, out_p):
-                if p.exists():
-                    p.unlink()
+            out_o.unlink(missing_ok=True)
 
             # Step A: `ode pack --c-abi` (bounded local prover concurrency so parallel API cells do not starve each other)
             arm_env = ARM_ENV.get(arm) if arm else None
             pack_cmd = [
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand),
                 "--c-abi", "--fn", task["entry_fn"], "--target", target,
-                "--out", str(out_o), "--proof", str(out_p),
+                "--out", str(out_o),
                 "--store", str(ROOT / "std"),
             ]
             t_q0 = time.monotonic()
@@ -1830,29 +1825,19 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 },
             }
 
-            if rc_p == 0 and out_o.exists() and out_p.exists():
-                # Steps B+C+D in parallel: independent `ode audit`, `verify2.py`, real-silicon native test,
-                # and (on perf arms only) static `ode advise --asm --all-archs` read immutable `(cand, out_o, out_p)`.
+            if rc_p == 0 and out_o.exists():
+                # Run both audits and static advice in parallel. The native runner gets
+                # the library only after both verifiers accept it for the chosen contract.
                 audit_cmd = [
                     ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
-                    "--proof", str(out_p),
                     "--expect-contract", expected_contract_id_for(task, target),
                 ]
                 def _do_audit():
                     with prover_sem:
                         return run_tool(audit_cmd, work)
                 def _do_verify2():
-                    if task.get("skip_verify2"):
-                        return None, "n/a (word-vector contract outside verify2 scalar fragment)", 0.0
                     with prover_sem:
-                        return run_verify2_on_bundle(out_o, out_p, target)
-                def _do_native():
-                    t_n0 = time.monotonic()
-                    st_n, det_n = run_native_test(
-                        out_o, task, target, args.x86_exec_script or None,
-                        getattr(args, "arm64_exec_script", None) or None,
-                    )
-                    return st_n, det_n, round(time.monotonic() - t_n0, 3)
+                        return run_verify2_on_bundle(out_o, target)
                 def _do_advise():
                     if not is_perf_arm:
                         return "", None, 0.0
@@ -1863,21 +1848,31 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         extra_env=arm_env,
                     )
                     return txt_a, perf_a, round(time.monotonic() - t_a0, 3)
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pex:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pex:
                     f_aud = pex.submit(_do_audit)
                     f_v2 = pex.submit(_do_verify2)
-                    f_nat = pex.submit(_do_native)
                     f_adv = pex.submit(_do_advise)
                     rc_a, out_a_txt, dt_a = f_aud.result()
                     v2_ok, v2_msg, v2_s = f_v2.result()
                     adv_txt, perf, dt_adv = f_adv.result()
-                    audit_shown = (rc_a == 0 and "VERDICT:           shown" in out_a_txt)
-                    # Release generation worker slot before waiting on remote native execution ONLY when
-                    # audit passed on a correctness arm (so repair rounds on audit refusal still obey --workers).
-                    if audit_shown and gen_sem is not None and gen_sem_box and gen_sem_box[0] and not is_perf_arm:
+                audit_shown = (rc_a == 0 and "VERDICT:           shown" in out_a_txt)
+                if audit_shown:
+                    metrics = parse_audit_metrics(out_a_txt)
+                    if not metrics.get("proof_bytes"):
+                        raise ValueError("audit did not report an embedded certificate")
+                if audit_shown and v2_ok is True:
+                    # Release the generation slot before a remote run, but keep it for repairs.
+                    if gen_sem is not None and gen_sem_box and gen_sem_box[0] and not is_perf_arm:
                         gen_sem.release()
                         gen_sem_box[0] = False
-                    nat_st, nat_det, dt_nat = f_nat.result()
+                    t_n0 = time.monotonic()
+                    nat_st, nat_det = run_native_test(
+                        out_o, task, target, args.x86_exec_script or None,
+                        getattr(args, "arm64_exec_script", None) or None,
+                    )
+                    dt_nat = round(time.monotonic() - t_n0, 3)
+                else:
+                    nat_st, nat_det, dt_nat = "not_run", "requires both audits", 0.0
                 cell["total_tool_s"] += dt_a
                 cell["advise_s"] = round(cell["advise_s"] + dt_adv, 3)
                 rec["audit_rc"] = rc_a
@@ -1890,11 +1885,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 rec["native_detail"] = nat_det
                 rec["advise_s"] = dt_adv
                 if audit_shown:
-                    metrics = parse_audit_metrics(out_a_txt)
                     metrics["audit_s"] = round(dt_a, 3)
                     metrics["pack_s"] = round(dt_p, 3)
                     metrics["native_s"] = dt_nat
-                    metrics["proof_bytes"] = out_p.stat().st_size
                     dual_ok = (v2_ok is True)
                     has_native_harness = bool(task.get("native_harness"))
                     native_ok = (nat_st == "pass") or (nat_st == "skipped" and not has_native_harness)
@@ -1946,7 +1939,6 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         cell["native_s"] = dt_nat
                         shutil.copy2(cand, out_dir / f"{cell_id}.ode")
                         shutil.copy2(out_o, out_dir / f"{cell_id}.o")
-                        shutil.copy2(out_p, out_dir / f"{cell_id}.proof")
                     elif not cell["strict_pass"]:
                         cell["verify2_pass"] = v2_ok
                         cell["verify2_detail"] = v2_msg
@@ -2004,10 +1996,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     continue
                 else:
                     fb = out_a_txt
-                    if "contract hash mismatch" in fb.lower() and out_o.exists() and out_p.exists():
+                    if "contract hash mismatch" in fb.lower() and out_o.exists():
                         with prover_sem:
                             _, show_txt, _ = run_tool(
-                                [ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o), "--proof", str(out_p), "--show-contract"],
+                                [ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o), "--show-contract"],
                                 work,
                             )
                         m_ct = re.search(r"(contract\s+\S+[\s\S]*?\})", show_txt)
@@ -2154,7 +2146,7 @@ def write_prereg(run_id: str, tasks: list[dict], models: list[str], targets: lis
         "## Strict Pass Criteria",
         "",
         "A cell counts as a **strict pass** if and only if, within the round limit and with no manual intervention:",
-        "1. `ode pack` produces an ELF64 object file and `.proof` file matching the task's exact expected contract ID.",
+        "1. `ode pack` produces one proof-carrying ELF64 object matching the task's exact expected contract ID.",
         "2. `ode audit --expect-contract <ID>` returns `VERDICT: shown` with 100% executable coverage and 0 hooks.",
         "3. Secondary automated checks recorded on every passing cell: independent Rust second verifier (`proof-core/verify2-rs` / `ode-verify2`) and real-silicon native execution against the task harness.",
         "",
@@ -2440,24 +2432,23 @@ def self_test_cli(targets: list[str]) -> None:
         src.write_text(trivial, encoding="utf-8")
         for tgt in targets:
             out_o = td_p / f"id_{tgt}.o"
-            out_p = td_p / f"id_{tgt}.proof"
             rc_p, out_p_txt, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(src), "--c-abi",
                 "--fn", "id_fn", "--target", tgt,
-                "--out", str(out_o), "--proof", str(out_p),
+                "--out", str(out_o),
             ], td_p)
-            if rc_p != 0 or not out_o.exists() or not out_p.exists():
+            if rc_p != 0 or not out_o.exists():
                 raise SystemExit(f"CLI self-test failed on `ode pack` ({tgt}): {out_p_txt}")
             cid_m = re.search(r"BLAKE3\(contract\):\s+([a-z2-7]{52})", out_p_txt)
             if not cid_m:
                 raise SystemExit(f"CLI self-test failed: no BLAKE3(contract) in pack output ({tgt}): {out_p_txt}")
             rc_a, out_a_txt, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
-                "--proof", str(out_p), "--expect-contract", cid_m.group(1),
+                "--expect-contract", cid_m.group(1),
             ], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in out_a_txt:
                 raise SystemExit(f"CLI self-test failed on `ode audit` ({tgt}): {out_a_txt}")
-            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, out_p, tgt)
+            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt)
             if not v2_ok:
                 raise SystemExit(f"CLI self-test failed on `ode-verify2` ({tgt}): {v2_msg}")
 
@@ -2624,23 +2615,20 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
                 shutil.copy2(ep, td_p / ep.name)
             cand = td_p / f"{task['id']}.ode"
             shutil.copy2(ROOT / ref, cand)
-            out_o, out_p = td_p / "out.o", td_p / "out.proof"
+            out_o = td_p / "out.o"
             rc_p, txt_p, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand), "--c-abi", "--fn", task["entry_fn"],
-                "--target", tgt, "--store", str(ROOT / "std"), "--out", str(out_o), "--proof", str(out_p)], td_p)
+                "--target", tgt, "--store", str(ROOT / "std"), "--out", str(out_o)], td_p)
             if rc_p != 0 or not out_o.exists():
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode pack` ({tgt}): {txt_p[-800:]}")
             rc_a, txt_a, _ = run_tool([
-                ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o), "--proof", str(out_p),
+                ODE_PYTHON, str(ODE_TOOL), "audit", str(out_o),
                 "--expect-contract", expected_contract_id_for(task, tgt)], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in txt_a:
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode audit` ({tgt}): {txt_a[-800:]}")
-            if task.get("skip_verify2"):
-                v2_ok, v2_msg = True, "n/a (word-vector)"
-            else:
-                v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, out_p, tgt)
-                if not v2_ok:
-                    raise SystemExit(f"reference of task `{task['id']}` fails `ode-verify2` ({tgt}): {v2_msg}")
+            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt)
+            if v2_ok is not True:
+                raise SystemExit(f"reference of task `{task['id']}` fails `ode-verify2` ({tgt}): {v2_msg}")
             nat_st, nat_det = run_native_test(out_o, task, tgt, x86_exec_script, arm64_exec_script)
             if nat_st in ("fail", "transport_error"):
                 raise SystemExit(f"reference of task `{task['id']}` fails the native harness ({tgt}, {nat_st}): {nat_det}")
@@ -2742,7 +2730,7 @@ def main(argv=None) -> int:
     ap.add_argument("--baseline", default="", help="Optional baseline results JSON for before/after diff")
     ap.add_argument("--experience-dir", default=None, help="Optional directory of per-model prior-task experience JSON packs (leakage-checked)")
     ap.add_argument("--experience-mode", default=None, choices=["prompt", "self-load", "both"], help="How to deliver experience packs: upfront prompt, on-demand self-load, or both arms paired")
-    ap.add_argument("--out-dir", required=True, help="Private directory for full JSON transcripts and .o/.proof/.ode artifacts")
+    ap.add_argument("--out-dir", required=True, help="Private directory for full JSON transcripts and .o/.ode artifacts")
     ap.add_argument("--x86-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c>` to run x86_64 native tests")
     ap.add_argument("--arm64-exec-script", default="", help="Optional executable taking `<obj.o> <harness.c> <contract_id>` to run arm64 native tests")
     ap.add_argument("--no-ref-cache", action="store_true", help="Disable BLAKE3 reference-check cache")

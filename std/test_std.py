@@ -27,12 +27,11 @@ def _pack_and_verify(src, fn_name, target, dual=False):
     with tempfile.TemporaryDirectory(prefix="ode_std_") as td:
         src_p = os.path.join(td, "test.ode")
         out_o = os.path.join(td, f"{fn_name}_{target}.o")
-        out_p = os.path.join(td, f"{fn_name}_{target}.proof")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
         vmode = "both" if (dual and HAVE_VERIFY2) else "odeverify"
         res = ode_audit.pack_verified(
-            src_p, out_o, out_p,
+            src_p, out_o,
             fn_name=fn_name, target=target, c_abi=True, stores=STORES, verifier=vmode,
         )
         assert res.get("verdict") == "shown", res
@@ -190,7 +189,7 @@ extern "C" fn f_int(x: u64) -> u64
         for arch in ("x86_64", "arm64"):
             with tempfile.TemporaryDirectory(prefix="ode_std_xxh_") as td:
                 res = ode_audit.pack_verified(
-                    xxh_path, os.path.join(td, "xxh.o"), os.path.join(td, "xxh.proof"),
+                    xxh_path, os.path.join(td, "xxh.o"),
                     fn_name="xxh64_avalanche", target=arch,
                     verifier=("both" if HAVE_VERIFY2 else "odeverify"),
                 )

@@ -15,7 +15,7 @@
   <text x="16" y="43" text-anchor="start" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="italic" fill="#5B6470">Not in Bob's reliance set</text>
   <rect x="16" y="54" width="166" height="38" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.75"/>
   <text x="99" y="70" text-anchor="middle" font-family="Palatino" font-size="8.3" font-weight="bold" font-style="normal" fill="#1C1E21">Source  (program.ode)</text>
-  <text x="99" y="84" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="normal" font-style="normal" fill="#5B6470">ode pack -&gt; .o + .proof</text>
+  <text x="99" y="84" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="normal" font-style="normal" fill="#5B6470">ode pack -&gt; library.o</text>
   <rect x="16" y="106" width="166" height="118" rx="1.5" fill="#FFFFFF" stroke="#CFC9BC" stroke-width="0.65" stroke-dasharray="2.5,2.5"/>
   <text x="26" y="124" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Errors here cannot forge</text>
   <text x="26" y="137" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">a valid proof:</text>
@@ -26,17 +26,16 @@
   <text x="26" y="216" text-anchor="start" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="italic" fill="#7D8590">(all outside Bob's check)</text>
   <line x1="204" y1="8" x2="204" y2="238" stroke="#5B6470" stroke-width="0.8" stroke-dasharray="3,3"/>
   <text x="260" y="25" text-anchor="middle" font-family="Palatino" font-size="7.5" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.6">DELIVERED BY ALICE</text>
-  <rect x="214" y="48" width="92" height="46" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
-  <text x="260" y="67" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Object (.o)</text>
-  <text x="260" y="82" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">bytes + .ode.ocl</text>
-  <line x1="182" y1="68" x2="212" y2="70" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
-  <rect x="214" y="114" width="92" height="46" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.85"/>
-  <text x="260" y="133" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Proof (.proof)</text>
-  <text x="260" y="148" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">separate file</text>
-  <line x1="182" y1="84" x2="212" y2="134" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
+  <rect x="214" y="48" width="92" height="112" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
+  <text x="260" y="66" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Library (.o)</text>
+  <text x="260" y="81" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">machine code</text>
+  <text x="260" y="101" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.ocl</text>
+  <text x="260" y="113" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">contract</text>
+  <text x="260" y="133" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.proof</text>
+  <text x="260" y="145" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">certificate</text>
+  <line x1="182" y1="73" x2="212" y2="73" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
   <rect x="322" y="12" width="352" height="224" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="1.0"/>
-  <line x1="306" y1="70" x2="332" y2="74" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
-  <line x1="306" y1="134" x2="332" y2="110" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
+  <line x1="306" y1="97" x2="332" y2="97" stroke="#1C1E21" stroke-width="0.9" marker-end="url(#arr-ink)"/>
   <text x="334" y="30" text-anchor="start" font-family="Palatino" font-size="7.9" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.5">BOB'S AUDIT  —  RELIANCE SET  (SPLIT AFTER DECODING)</text>
   <text x="334" y="43" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="italic" fill="#5B6470">Shared Python front end decodes; independent verifiers check the statement</text>
   <rect x="334" y="54" width="108" height="90" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>

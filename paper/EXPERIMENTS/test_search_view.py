@@ -18,7 +18,7 @@ def pack(folder, fn, arch, search=None, src=None):
     src = src or folder / 'p.ode'
     if not src.exists():
         save(src, sources()[fn])
-    return audit.pack_verified(str(src), str(folder/'p.o'), str(folder/'p.proof'),
+    return audit.pack_verified(str(src), str(folder/'p.o'),
                                fn_name=fn, c_abi=True, target=arch, verifier='both', search=search)
 
 
@@ -27,7 +27,7 @@ def cli(folder, body, arch, expected_status, *, search=True):
     flags = ['--show-search'] if search else []
     res = subprocess.run([sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(folder/'p.ode'),
                           '--target', arch, '--c-abi', '--verifier', 'both', '--out', str(folder/'p.o'),
-                          '--proof', str(folder/'p.proof'), *flags, '--json'],
+                          *flags, '--json'],
                          capture_output=True, text=True)
     if res.returncode != expected_status:
         raise AssertionError((res.returncode, res.stdout[:200], res.stderr[:200]))
@@ -56,13 +56,15 @@ class TestSearchView(unittest.TestCase):
                         try:
                             result = pack(folder, fn, arch, report)
                             self.assertEqual(result['verdict'], 'shown')
-                            artifact = read(folder/'p.proof')
+                            obj = read(folder/'p.o')
+                            artifact = audit.read_proof(folder/'p.o')
                         except audit.PackProofError as exc:
                             self.assertEqual(fn, 'changed')
                             self.assertTrue(exc.reason.startswith('need compare'))
-                            artifact = exc.reason
+                            self.assertFalse((folder/'p.o').exists())
+                            obj, artifact = None, exc.reason
                         sequence = [(ls, ans, w-before) for ls, ans, w in calls]
-                        output = (read(folder/'p.o'), artifact, sequence)
+                        output = (obj, artifact, sequence)
                         if report is None:
                             baseline = output
                         else:
@@ -96,12 +98,12 @@ class TestSearchView(unittest.TestCase):
                      patch.dict(os.environ, ODE_PROOF_CACHE='0'):
                     path = Path(td)
                     self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
-                    proof = read(path/'p.proof')
+                    proof = audit.read_proof(path/'p.o')
                     self.assertIn(b't split\n', proof)
-                    (path/'p.proof').unlink()
+                    (path/'p.o').unlink()
                     with patch.dict(os.environ, ODE_PROVE_MAX_ASKS=str(limit)):
                         self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
-                        self.assertEqual(read(path/'p.proof'), proof)
+                        self.assertEqual(audit.read_proof(path/'p.o'), proof)
 
     def test_continue_from_the_accepted_probe(self):
         # On these paths the first request after a probe must differ
@@ -172,7 +174,7 @@ extern "C" fn bound(x: &mut [u32; 4] ~> [u32; 4], a: u32, b: u32)
                     save(path/'p.ode', source)
                     self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
                     self.assertTrue(previous)
-                    self.assertTrue(any(line.startswith(marker) for line in read(path/'p.proof').decode().splitlines()))
+                    self.assertTrue(any(line.startswith(marker) for line in audit.read_proof(path/'p.o').decode().splitlines()))
 
     def test_failure_json_without_search(self):
         changed = sources()['changed']

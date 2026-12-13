@@ -32,19 +32,19 @@ extern "C" fn word(kt: u64<0..2>, a: u64, b: u64) -> u64
 '''
 
 
-def crossed(obj, pf, cid):
-    result = audit.audit_binary(str(obj), str(pf), expect_contract=cid, verifier='both')
+def crossed(obj, cid):
+    result = audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
     assert result['verdict'] != 'shown' and 'contract hash mismatch' in str(result['errors'])
 
 
 def pack(src, fn, target):
     expected = ode_canon.canonicalize_file(str(src), fn, target)
-    o, pf = src.with_suffix('.o'), src.with_suffix('.proof')
-    r = audit.pack_verified(str(src), str(o), str(pf), fn_name=fn, c_abi=True,
+    o = src.with_suffix('.o')
+    r = audit.pack_verified(str(src), str(o), fn_name=fn, c_abi=True,
                             target=target, verifier='both')
     assert r['verdict'] == 'shown' and r['contract_b32'] == expected['contract_id']
-    check(o, pf, expected['contract_id'])
-    return expected, o, pf
+    check(o, cid=expected['contract_id'])
+    return expected, o
 
 
 def small(folder, target):
@@ -52,22 +52,22 @@ def small(folder, target):
     for label, ty in [('buffer', '&[u8; 32]'), ('number', 'nat')]:
         src = folder / f'{target}-{label}.ode'
         save(src, SCALAR.replace('TYPE', ty))
-        spec, obj, pf = pack(src, 'word', target)
+        spec, obj = pack(src, 'word', target)
         sym = spec['symbol']
         assert 'a2: ' + ty in spec['canonical']
         stm = lines(statement.statement(ode_canon.bind_symbol(spec['canonical'], sym), [(str(obj), sym)]))
         save(src.with_suffix('.statement'), stm)
-        proof = read(pf).decode()
+        proof = audit.read_proof(obj).decode()
         assert stm.count(sym) == proof.count(sym) == 1
         assert 'fn ' + sym in stm.splitlines() and 'for ' + sym in proof.splitlines()
-        rows.append((spec['contract_id'], obj, pf, stm.replace(sym, 'ENTRY'),
+        rows.append((spec['contract_id'], obj, stm.replace(sym, 'ENTRY'),
                      proof.replace(sym, 'ENTRY')))
         print(target, label, spec['contract_id'], len(text(obj)), 'bytes, both shown')
     a, b = rows
     assert a[0] != b[0] and text(a[1]) == text(b[1])
-    assert a[3:] == b[3:]
-    crossed(a[1], a[2], b[0])
-    crossed(b[1], b[2], a[0])
+    assert a[2:] == b[2:]
+    crossed(a[1], b[0])
+    crossed(b[1], a[0])
 
 
 def corrected(folder, source):
@@ -88,11 +88,11 @@ def reference(folder, target, frozen):
     save(src, corrected(folder, read(HERE/'tasks/x25519_reference.ode').decode()))
     expected = ode_canon.canonicalize_file(str(src), ENTRY, target)
     print(target, 'corrected reference ID', expected['contract_id'], flush=True)
-    spec, obj, pf = pack(src, ENTRY, target)
+    spec, obj = pack(src, ENTRY, target)
     assert spec['contract_id'] == CORRECTED_ID != OLD_ID
     assert ode_canon.blake3_b32(audit.parse_elf64(read(frozen))['by_name']['.ode.ocl'][0]['body']) == OLD_ID
     assert text(frozen) == text(obj)
-    crossed(obj, pf, OLD_ID)
+    crossed(obj, OLD_ID)
     print(target, 'same code', len(text(obj)), 'bytes, both shown, earlier ID rejected')
 
 
@@ -112,11 +112,13 @@ def capture_statement(folder, label, body):
 
     def stop(spec, items, statement_path, proof_path, **options):
         save(st, lines(options['stmt_lines']))
-        raise Compiled(spec, items)
+        with obj.open('xb') as f:
+            f.write(read(Path(items[-1][0])))
+        raise Compiled(spec, [(str(obj), name, notes) for _, name, notes in items])
 
     try:
         with patch.object(prove, 'prove', stop):
-            audit.pack_verified(str(src), str(obj), str(src.with_suffix('.proof')),
+            audit.pack_verified(str(src), str(obj),
                                 fn_name=ENTRY, target='arm64', c_abi=True, verifier='both')
     except Compiled as result:
         spec, items = result.args

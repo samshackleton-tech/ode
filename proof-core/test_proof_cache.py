@@ -120,7 +120,6 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                         res_a = ode_audit.pack_verified(
                             mod_a_path,
                             os.path.join(td, f"a_{arch}.o"),
-                            os.path.join(td, f"a_{arch}.proof"),
                             fn_name="sum_steps_fn", target=arch, c_abi=True,
                             verifier="both", stores=[td],
                         )
@@ -130,7 +129,6 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                         res_b = ode_audit.pack_verified(
                             mod_b_path,
                             os.path.join(td, f"b_{arch}.o"),
-                            os.path.join(td, f"b_{arch}.proof"),
                             fn_name="entry_b", target=arch, c_abi=True,
                             verifier="both", stores=[td],
                         )
@@ -141,7 +139,6 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                         res_c = ode_audit.pack_verified(
                             mod_c_path,
                             os.path.join(td, f"c_{arch}.o"),
-                            os.path.join(td, f"c_{arch}.proof"),
                             fn_name="entry_c", target=arch, c_abi=True,
                             verifier="both", stores=[td],
                         )
@@ -165,7 +162,7 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
             try:
                 res1 = ode_audit.pack_verified(
                     mod_a_path,
-                    os.path.join(td, "a1.o"), os.path.join(td, "a1.proof"),
+                    os.path.join(td, "a1.o"),
                     fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
                 )
                 self.assertEqual(res1["verdict"], "shown")
@@ -180,7 +177,7 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                 hits_before = prove.CACHE_STATS["hits"]
                 res2 = ode_audit.pack_verified(
                     mod_a_path,
-                    os.path.join(td, "a2.o"), os.path.join(td, "a2.proof"),
+                    os.path.join(td, "a2.o"),
                     fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
                 )
                 self.assertEqual(res2["verdict"], "shown")
@@ -204,13 +201,13 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
             os.environ["ODE_PROOF_CACHE"] = cache_dir
             try:
                 r1 = ode_audit.pack_verified(
-                    p1, os.path.join(td, "m1.o"), os.path.join(td, "m1.proof"),
+                    p1, os.path.join(td, "m1.o"),
                     fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
                 )
                 self.assertEqual(r1["verdict"], "shown")
                 hits_before = prove.CACHE_STATS["hits"]
                 r2 = ode_audit.pack_verified(
-                    p2, os.path.join(td, "m2.o"), os.path.join(td, "m2.proof"),
+                    p2, os.path.join(td, "m2.o"),
                     fn_name="two_step_fn", target="x86_64", c_abi=True, verifier="both",
                 )
                 self.assertEqual(r2["verdict"], "shown")

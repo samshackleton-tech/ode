@@ -144,7 +144,7 @@ The first nonzero byte settles the question. The trace records the instructions 
   *Why the loop works.* At `i == 0` the invariant reads `zeros(a) == zero_from(a, 0)` by definition. A zero byte leaves the same question about the rest of the slice, so advancing `i` preserves the equality. At the end, `zero_from(a, a.len)` is `true`: no bytes remain.
 
   #v(4pt)
-  *What to review.* Check calls and results against the declared types. Check termination on the intended domain: here `a.len - at` decreases with each call. The verifier reads a _statement_ that pairs decoded instructions with a translation of the contract. It omits parameter and result types on mathematical definitions.
+  *What to review.* Check calls and results against the declared types. Check termination on the intended domain: here `a.len - at` decreases with each call. The verifier reads a _statement_ that pairs decoded instructions with a translation of the contract. The statement omits parameter and result types on mathematical definitions.
 
   #v(4pt)
   *Contract ID (both targets).* In §2, give the auditor this BLAKE3 digest of the canonical contract:
@@ -162,15 +162,15 @@ The first nonzero byte settles the question. The trace records the instructions 
   + *Expectation.* Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
 
   #v(3pt)
-  The audit stops at the relocatable `.o` file. It does not cover omissions in the contract, changes during linking, or microarchitectural channels outside the modeled trace.
+  The audit covers the relocatable `.o`. Check contract omissions, changes during linking and channels outside the modeled trace separately.
 ]
 
 #pagebreak()
 = Checking, Packing, and Dual Auditing
 
-Build the object and its separate proof. Then check both against the ID from §1. Run from the repository root; `ode` abbreviates `python3 lang/ode_tool.py`. The last command requires both verifiers to agree. If either rejects the proof, the audit stops.
+The author runs `pack` to build one library containing the code, contract and proof. The recipient runs `audit` on that library with the ID chosen in §1. Run from the repository root; `ode` abbreviates `python3 lang/ode_tool.py`.
 
-#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \\\n  --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra", size: 8pt)
+#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
@@ -181,7 +181,7 @@ Build the object and its separate proof. Then check both against the ID from §1
   `--verifier both` requires agreement between Lean 4 `odeverify` and Rust `ode-verify2`. They share a front end but no verification code. Rust alone (`--verifier verify2`) needs no Lean installation and does not inherit Lean's soundness proof.
 ]
 
-#codebox("AArch64 audit — selected fields from the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    qaz4rdd3bcuomwrfca5t63ct55j5ijq5mwugw2363jhlt6twaejq\nBLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)\nSYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra\nOBLIGATIONS:       requires=0, needs=none, stack=0\nTRACE POLICY:      a0, a0.len\nCOVERAGE:          100% of .text (1 fn, 13 insns, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\nFRONT END:         ELF64 + decoder (Python)\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
+#codebox("AArch64 audit — selected fields from the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq\nBLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)\nSYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra\nOBLIGATIONS:       requires=0, needs=none, stack=0\nTRACE POLICY:      a0, a0.len\nCOVERAGE:          100% of .text (1 fn, 13 insns, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\nPROOF:             1467 B in .ode.proof\nFRONT END:         ELF64 + decoder (Python)\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[Use the outcome and exit status to decide what to check next.]
@@ -202,7 +202,7 @@ Build the object and its separate proof. Then check both against the ID from §1
 ]
 
 #with_note([
-  *Which line?* Count physical lines from 1, including the helper header. The first command below lists groups with the most steps. The second selects one in this example.
+  *Which line?* Count lines of `.ode.proof` from 1, including the helper header. The first command below lists groups with the most steps. The second selects one in this example.
 ])[
   *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
 
@@ -210,14 +210,14 @@ Build the object and its separate proof. Then check both against the ID from §1
   *Read one deduction.* To rule out address wrap, the verifier needs bounds on the sum of the address of `a` and the loop index. Here is the lower bound. Ask `ode advise` to check the certificate and display the argument.
 ]
 
-#codebox("Inspect the AArch64 object and its certificate", "ode advise /tmp/all_zero.o --proof /tmp/all_zero.proof\node advise /tmp/all_zero.o --proof /tmp/all_zero.proof --line 12", size: 8pt)
+#codebox("Inspect the AArch64 object and its certificate", "ode advise /tmp/all_zero.o\node advise /tmp/all_zero.o --line 12", size: 8pt)
 
 #codebox("Reading the group that starts at line 12 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v41 >= 0\n   12  [0] v41 >= 0           in prefix context\n   13  [1] v0 >= 0            also an entry fact\n   14  [2] v0 + v41 <= -1     negated goal\n   15  [3] v41 <= -1          1 * [1] + 1 * [2]\n   16  [4] -1 >= 0            1 * [0] + 1 * [3]\n   Last row: contradiction.", size: 8pt)
 
 #with_note([
-  *How was it found?* Add `--show-search` to `pack` for discovery attempts, arithmetic work and trimming. The certificate records just the proof, not the search.
+  *How was it found?* Add `--show-search` to `pack` for discovery attempts, arithmetic work and trimming. The certificate contains only the proof.
 ])[
-  `+12` is the byte offset. The left column counts file lines; brackets number rows. Line 17 in the file is `q`, the end marker. Row `[2]` supposes the sum is negative: `-v0 - v41 >= 1`. Adding `[1]` cancels the address `v0`, leaving `-v41 >= 1`. But `[0]` says the index `v41` is nonnegative. Both cannot hold.
+  `+12` is the byte offset. The left column counts proof lines; brackets number rows. Line 17 in the proof is `q`, the end marker. Row `[2]` supposes the sum is negative: `v0 + v41 <= -1`. Adding `[1]` eliminates `v0`, leaving `v41 <= -1`. But `[0]` says the index `v41` is nonnegative. Both cannot hold.
 ]
 
 #pagebreak()
@@ -329,7 +329,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
 Modules in `std/` are ordinary Ode source. The default store includes `vec.ode`, `bytes.ode`, `int.ode` and `xxh64.ode`. See `docs/QUICKSTART.md` for their full digests.
 
-Distribute source or send both files from `ode pack`. Keep the object and its matching proof together: a recipient needs both to run `ode audit`.
+Distribute source or send the library from `ode pack`. The `.o` contains the contract in `.ode.ocl` and the proof in `.ode.proof`. The audit never looks elsewhere for a proof.
 
 = Static Performance Analysis (`ode advise`) and Release Checklist
 
@@ -342,8 +342,8 @@ Before choosing an instruction sequence, compare its code size, register use and
   #set par(justify: false, leading: 0.54em, spacing: 0.50em)
   #set enum(spacing: 5pt)
   + *Contract:* Check the argument and result types, definedness and termination of each reachable `spec fn`. Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`trace`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
-  + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
-  + *Audit the release.* Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm match mode, target, ABI, caller obligations, trace policy, full coverage and `shown`. Check placement, relocations, entry point and page permissions separately when linking.
+  + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
+  + *Audit the release.* Run `ode audit OBJ --verifier both --expect-contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm match mode, target, ABI, caller obligations, trace policy, full coverage and `shown`. Check placement, relocations, entry point and page permissions separately when linking.
 ]
 
 #block(width: 6.80in, above: 0.45em)[

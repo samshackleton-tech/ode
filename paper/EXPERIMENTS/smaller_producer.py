@@ -149,7 +149,7 @@ def intact(out, trees):
         assert read(trees[key]/'proof-core/prove.py').decode() == (early() if key == 'Early' else simple())
 
 
-def positions(rows, detail, proof):
+def positions(rows, detail, obj):
     """Compare every proposed P1 split with its cut, complete prefix and case tree."""
     def tree(node):
         yield node['line']
@@ -157,7 +157,7 @@ def positions(rows, detail, proof):
             if 'split' in arm:
                 yield from tree(arm['split'])
 
-    final = read(proof).decode().splitlines()
+    final = cp.audit.read_proof(obj).decode().splitlines()
     proposed = []
     for i, (head, body, _, _, _, _) in enumerate(rows):
         if body[-2:-1] != ['t split']:
@@ -177,12 +177,15 @@ def positions(rows, detail, proof):
 def omit(folder, fn, detail):
     cid = cp.EXPECTED[fn]
     first = min(detail['split_lines']) - 1
-    body = read(folder/'x.proof').decode().splitlines()
+    from elf_fixture import changed
+    obj = folder/'x.o'
+    body = cp.audit.read_proof(obj).decode().splitlines()
     assert body[first] == 't split' and body[first+1].startswith('k ')
-    bad = folder/'omit.proof'
-    save(bad, '\n'.join(body[:first] + body[first+2:]) + '\n')
+    bad = folder/'omit.o'
+    with bad.open('xb') as f:
+        f.write(changed(read(obj), body=('\n'.join(body[:first] + body[first+2:])+'\n').encode()))
     reason = pc.ORDER if fn in cp.SHOWN['original'] else pc.ARITH if fn == 'inline_change' else cp.MISSING
-    result = check(folder/'x.o', bad, cid, reason)
+    result = check(bad, cid=cid, failure=reason)
     for name, end in [('odeverify', 'in ode_'+cid), ('verify2', f'(in `ode_{cid}`)')]:
         assert result['verifiers'][name]['output'].strip().endswith(end)
     save(folder/'rejection.json', json.dumps(result['verifiers']))
@@ -191,8 +194,7 @@ def omit(folder, fn, detail):
 def test(out, group, key, tools, fn, arch):
     src = out/'inputs'/fn/arch/(fn+'.ode')
     d = out/group/key/fn/arch
-    obj, pf, result = cp.pack(tools, src, fn, arch, d)
-    assert read(obj) == read(src.with_suffix('.o'))
+    obj, result = cp.pack(tools, src, fn, arch, d)
     search, = result['search'].values()
     assert search['role'] == 'primary' and search['source'] == 'search'
     attempts = search['attempts']
@@ -211,16 +213,17 @@ def test(out, group, key, tools, fn, arch):
     assert stats['shown'] == (fn in wanted), (key, fn, arch, result['verdict'])
     if stats['shown']:
         cid = cp.EXPECTED[fn]
-        r = check(obj, pf, cid)
+        cp.same_build(obj, src.with_suffix('.o'))
+        r = check(obj, cid=cid)
         assert r['symbol'] == 'ode_' + cid and r['target'] == arch.replace('_', '-')
         assert r['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
         assert r['coverage']['functions'] == 1 and r['coverage']['code_bytes'] == r['coverage']['text_bytes']
-        stats['bytes'] = len(read(pf))
-        stats['divisions'] = read(pf).count(b't split\n')
+        stats['bytes'] = len(cp.audit.read_proof(obj))
+        stats['divisions'] = cp.audit.read_proof(obj).count(b't split\n')
     else:
         failure = result['selected']
         assert failure['request'] == ('need below' if fn in cp.SHOWN['original'] else 'need compare')
-        assert stats['splits'] == 0 and not pf.exists()
+        assert stats['splits'] == 0 and not obj.exists()
         if fn == 'before_return':
             assert not marks and failure['site']['phase'] == 'loop-entry'
         if fn == 'parity' and key not in ('P0', 'Withheld'):
@@ -238,7 +241,7 @@ def test(out, group, key, tools, fn, arch):
     before = prior/'stderr.log'
     assert marks == (read(before).decode().splitlines() if before.exists() else [])
     if stats['shown']:
-        assert read(pf) == read(prior/'x.proof')
+        assert read(obj) == read(prior/'x.o')
     rows = [json.loads(s[6:]) for s in log if s.startswith('asked ')]
     stats['answers'] = log.count('adviser')
     assert len(log) == len(marks) + stats['answers'] + len(rows)
@@ -247,10 +250,10 @@ def test(out, group, key, tools, fn, arch):
     assert stats['answers'] == starts + sum(r[-2] for r in rows)
     assert sum(r[-1] for r in rows) == stats['facts']
     if key == 'P1' and stats['shown']:
-        report = view.inspect(obj, pf, expect=cp.EXPECTED[fn])
+        report = view.inspect(obj, expect=cp.EXPECTED[fn])
         detail, = report['functions']
         assert report['verdict'] == 'shown' and not detail['other_splits']
-        positions(rows, detail, pf)
+        positions(rows, detail, obj)
         omit(d, fn, detail)
     return stats, rows, [e for a in attempts for e in a['events']]
 
@@ -315,7 +318,7 @@ def compare(out, trees):
                 data[key] = test(out, 'trace', key, folder, fn, arch)
                 stats, rows, _ = data[key]
                 if stats['shown']:
-                    assert read(out/'jobs'/key/fn/arch/'x.proof') == read(out/'jobs/P1'/fn/arch/'x.proof')
+                    assert read(out/'jobs'/key/fn/arch/'x.o') == read(out/'jobs/P1'/fn/arch/'x.o')
                 elif ordinary['verdict'] == 'no proof found':
                     assert json.loads(read(out/'jobs'/key/fn/arch/'pack.json'))['selected'] == ordinary['selected']
                 totals[key].update(stats)

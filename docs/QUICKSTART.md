@@ -57,13 +57,13 @@ python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 # Instant variable-to-register map, lowered assembly, and static pipeline advice (no Lean)
 python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
-# Release: emit ELF64 object (.o with embedded .ode.ocl) + separate .proof
+# Release: one ELF64 library with .ode.ocl and .ode.proof inside
 # --fn defaults to the last fn in SRC; --c-abi exports the C ABI; --verifier both runs Lean + Rust
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
-  --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof
+  --verifier both --out /tmp/all_zero.o
 
 # Audit (mode 1: match independently expected contract ID obtained from your spec/registry, never the .o)
-python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \
+python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
   --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
 
@@ -74,18 +74,19 @@ BINARY:   /tmp/all_zero.o
   AUDIT MODE:        match independently expected contract
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
-  BLAKE3(binary):    qaz4rdd3bcuomwrfca5t63ct55j5ijq5mwugw2363jhlt6twaejq
+  BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
   BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)
   SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
   COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
+  PROOF:             1467 B in .ode.proof
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
 ```
 
-Distribute source or send both files from `ode pack`. `ode audit` requires the matching `--proof FILE`. Choose a mode according to the question you want to answer:
+Distribute source or send the `.o` library from `ode pack`. `ode audit` requires its embedded proof and never searches for one. Choose the mode that answers your question:
 
 - **Match:** `--expect-contract ID` or `--contract FILE` checks against your choice.
 - **Review:** `--show-contract` alone prints the embedded contract. Add `--glossary` for local display names.
@@ -93,13 +94,13 @@ Distribute source or send both files from `ode pack`. `ode audit` requires the m
 
 Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
 
-**Inspect a deduction.** Run `ode advise /tmp/all_zero.o --proof /tmp/all_zero.proof`. Add `--line 12` to see why adding the address and index gives a nonnegative sum. In this build lines 12–17 contradict the negated goal; use your listing's line numbers. For discovery attempts instead, add `--show-search` to `pack`.
+**Inspect a deduction.** Run `ode advise /tmp/all_zero.o`. Add `--line 12` to see why adding the address and index gives a nonnegative sum. In this build lines 12–17 contradict the negated goal; use your listing's line numbers. For discovery attempts instead, add `--show-search` to `pack`.
 
 ### What the verdict covers
 
 To conclude that the ELF64 object meets the contract you ordered, check three things:
 
-1. **Verification.** If a sound verifier accepts the `.statement` and `.proof`, the decoded instructions meet that statement's contract under the instruction-table semantics.
+1. **Verification.** If a sound verifier accepts the embedded proof for the decoded statement, the decoded instructions meet that statement's contract under the instruction-table semantics.
 2. **Binding.** With either verifier you rely on the same Python front end for the link to the object. It checks the ELF64 subset, resolves the contract, translates export and helper contracts, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that translation.
 3. **Expectation.** Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
 
@@ -113,7 +114,7 @@ Use the outcome and exit status to decide what to check next.
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
-| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --proof PROOF --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
+| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
 | **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Search stop (not a counterexample) or `audit` rejected proof/ELF/ID. | Start with the named clause (a spec comparison may need a case decision, not a universal bound; never narrow entry contract). |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
@@ -324,5 +325,5 @@ inline fn mix_step(a: u32x4, b: u32x4, c: u32x4, comptime r: u64) -> u32x4 {
 ## 8. Release Checklist
 
 1. **Contract:** Check types, definedness and termination for each reachable `spec fn`. Confirm `requires` and refinements cover caller duties, `trace` types and `reveal` clauses admit only intended trace dependencies, and `ode spec-test` matches concrete vectors (`run`).
-2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ --proof PROOF` (`--store DIR` for `use`); confirm `VERDICT: shown`.
-3. **Release audit:** Run `ode audit OBJ --proof PROOF --verifier both --expect-contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` (linking relies on the linker/loader per §2; `--verifier verify2` runs Lean-free via the shared Python front end).
+2. **Dual pack:** Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (`--store DIR` for `use`); confirm `VERDICT: shown`.
+3. **Release audit:** Run `ode audit OBJ --verifier both --expect-contract EXPECTED_ID` (from reviewed spec/registry, never `OBJ`); confirm `AUDIT MODE: match independently expected contract`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE: 100% of .text`, and `VERDICT: shown` (linking relies on the linker/loader per §2; `--verifier verify2` runs Lean-free via the shared Python front end).

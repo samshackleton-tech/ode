@@ -9,8 +9,8 @@ With both verifiers and `odeprove` built, reproduce the small examples in a new 
 ```sh
 python3 paper/EXPERIMENTS/proof_choice.py results
 f=results/changed/arm64/changed
-python3 lang/ode_tool.py advise "$f.o" --proof "$f.proof"
-python3 lang/ode_tool.py advise "$f.o" --proof "$f.proof" --line 33 --asm \
+python3 lang/ode_tool.py advise "$f.direct.o"
+python3 lang/ode_tool.py advise "$f.direct.o" --line 33 --asm \
     --expect-contract 2odwsvgzjoia3ehmrp7epdqvemkwsqbafj6cmqfcx7iqi3y7ctsq
 ```
 
@@ -39,11 +39,11 @@ Now inspect line 14. The prefix asks for a specification decision (`need spec`).
 
 ## What the view reports
 
-`--line N` takes a physical line of the supplied `.proof`, counting any helper contracts. Select a tag, a row, a step or its `q`. A split and its row form one display group; a dead branch and its refutation do too. The item count counts tags, `k` rows, `clear` items and complete refutations separately. One `s` is one arithmetic step, regardless of coefficient size. A non-unit divisor comes from that actual step, not a fresh choice of greatest common divisor. The constant rounds toward negative infinity.
+`--line N` takes a physical line of `.ode.proof`, counting any helper contracts. Select a tag, a row, a step or its `q`. A split and its row form one display group; a dead branch and its refutation do too. The item count counts tags, `k` rows, `clear` items and complete refutations separately. One `s` is one arithmetic step, regardless of coefficient size. A non-unit divisor comes from that actual step, not a fresh choice of greatest common divisor. The constant rounds toward negative infinity.
 
 `--fn SYMBOL` restricts the view to a binary symbol, including a helper such as `h9`. `--asm` shows decoded instructions with function-relative byte offsets. `--json` provides the same information for another tool. `--target` can require a particular ISA. Without `--expect-contract`, the display explicitly says it used the embedded contract alone.
 
-The [viewer](../../lang/ode_proof_view.py) snapshots the supplied files and requires both verifiers to accept them before displaying any steps. It never asks for another proof. It locates a group by replaying the same statement with just the preceding items for that function, retaining the declarations. The diagnostic replay and the arithmetic display are advice for the cOder; Bob does not rely on either for the verdict. A premise in the prefix context may be a case assumption. The view does not yet trace every premise back to its introduction. It reports a missing origin rather than attributing it to a guessed source line.
+The [viewer](../../lang/ode_proof_view.py) takes one snapshot of the library and requires both verifiers to accept it before displaying any steps. It never asks for another proof. It locates a group by replaying the same statement with just the preceding items for that function, retaining the declarations. The diagnostic replay and the arithmetic display are advice for the cOder; Bob does not rely on either for the verdict. A premise in the prefix context may be a case assumption. The view does not yet trace every premise back to its introduction. It reports a missing origin rather than attributing it to a guessed source line.
 
 ## Registered controls
 

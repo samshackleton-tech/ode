@@ -1,6 +1,6 @@
 """A local experiment: project helper results onto mathematical calls.
 
-    python3 paper/EXPERIMENTS/operation_boundary.py PREP CERTIFICATE OUT [NAMES ...]
+    python3 paper/EXPERIMENTS/operation_boundary.py PREP LIBRARY OUT [NAMES ...]
 
 NAMES are qualified names from the source glossary. Without them, keep the
 first returned operation. No function of the policy takes a phase or word.
@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import sys
 
-from contract_evidence import audit, check, ode_canon, read, save
+from contract_evidence import audit, check, issue, ode_canon
 from ladder_argument import lines, observe, verify_prefix
 from ladder_continuation import LIMIT, Script, current_step, finish, inputs
 from swap_carrier import CORRECTED_ID, ENTRY
@@ -181,35 +181,37 @@ def rival(q, body, start):
     raise AssertionError('control needs a candidate requiring an argument equality')
 
 
-def run(prep, certificate, out, names, shift):
+def run(prep, library, out, names, shift):
     canon = ode_canon.canonicalize_file(str(prep/'shared.ode'), ENTRY, 'arm64')
     assert canon['contract_id'] == CORRECTED_ID
     boundary = Boundary(resolve(canon, names))
     st, head, start = inputs(prep)
     body = build(Script(st, 'h16', head, start, LIMIT), boundary, shift)
-    replay(prep, certificate, out, st, head, start, body, shift)
+    replay(prep, library, out, st, head, start, body, shift)
 
 
-def replay(prep, certificate, out, st, head, start, body, shift):
+def replay(prep, library, out, st, head, start, body, shift):
     verify_prefix(st, 'h17', head + body, out/'through16.proof', 'shown')
 
     # Only now read the hand certificate. Require the same entry declarations
     # and reuse the suffix starting at h17. The full audit checks every use.
-    frozen = read(certificate)
+    frozen = audit.read_proof(library)
     assert ode_canon.blake3_b32(frozen) == 'rxwmo4iw4otwchvfsh5dgpv7mav3mjghylfk6ar6u27komovoifa'
     order, helpers, raw = audit.split_proof_bundle(frozen.decode())
     rows = raw.splitlines()
     first, last = len(head) + len(start), rows.index('for h17')
     assert rows[:first] == head + start
-    proof = out/'trial.proof'
+
     def emit(file, b):
-        save(file, audit.format_proof_bundle(order, helpers, lines(head + b + rows[last:])))
-    emit(proof, body)
-    obj = prep/'shared.o'
-    result = check(obj, proof, CORRECTED_ID)
+        proof = audit.format_proof_bundle(order, helpers, lines(head + b + rows[last:])).encode()
+        return issue(prep/'shared.o', proof, out/file)
+
+    obj = emit('trial.o', body)
+    result = check(obj, cid=CORRECTED_ID)
     assert result['target'] == 'arm64' and result['abi'].startswith('AAPCS64')
-    print('both shown, identical:', read(proof) == frozen, 'bytes', len(read(proof)),
-          'BLAKE3', ode_canon.blake3_b32(read(proof)), flush=True)
+    proof = audit.read_proof(obj)
+    print('both shown, identical:', proof == frozen, 'bytes', len(proof),
+          'BLAKE3', ode_canon.blake3_b32(proof), flush=True)
 
     # Deliberately use a rival that the advice named as a possible match.
     q = session.Session(str(st), head, 'h16', only=True)
@@ -217,12 +219,12 @@ def replay(prep, certificate, out, st, head, start, body, shift):
         i, tag = rival(q, body, len(start))
     finally:
         q.close()
-    bad = out/'rival.proof'
     wrong = body.copy()
     wrong[i] = tag
-    emit(bad, wrong)
-    failure = check(obj, bad, CORRECTED_ID, {'odeverify': 'a proof of arithmetic is expected',
-                                             'verify2': 'expected arithmetic proof for negated goal'})
+    bad = emit('rival.o', wrong)
+    reason = {'odeverify': 'a proof of arithmetic is expected',
+              'verify2': 'expected arithmetic proof for negated goal'}
+    failure = check(bad, cid=CORRECTED_ID, failure=reason)
     assert all('h16' in record['output'] for record in failure['verifiers'].values())
     print('both rejected rival', wrong[i], 'for', body[i])
     if shift:
@@ -239,7 +241,7 @@ if __name__ == '__main__':
         raise SystemExit('Run with assertions enabled')
     os.environ['ODE_PROOF_CACHE'] = '0'
     parser = argparse.ArgumentParser(description=__doc__)
-    for path in ('prep', 'certificate', 'out'):
+    for path in ('prep', 'library', 'out'):
         parser.add_argument(path, type=Path)
     parser.add_argument('names', nargs='*')
     parser.add_argument('--shift', action='store_true')

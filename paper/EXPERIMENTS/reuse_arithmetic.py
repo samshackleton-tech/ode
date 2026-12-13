@@ -8,7 +8,6 @@ the fixed comparison in prereg-reuse-arithmetic.md, not an Ode reader.
 """
 from collections import Counter
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import shutil
@@ -17,13 +16,13 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from carry_link import capture, link_words
-from contract_evidence import BAD_ROW, CORE, audit, check, ode_canon, read, save, text
+from carry_link import link_words
+from contract_evidence import BAD_ROW, CORE, audit, check, issue, ode_canon, pinned_parts, read, save, text
 from ladder_argument import lines, verify_prefix
 from ladder_continuation import Script
 import ode_proof_view as view
 import prove
-from reduction_component import CID, MATH, OBJECTS, PROOFS, SOURCE, SYMBOL, audited
+from reduction_component import CID, MATH, OBJECTS, PROOFS, SOURCE, SYMBOL, audited, capture_component
 
 # Reproduction pins for the new build. The expected contract is the
 # original CID, checked on the source before either search.
@@ -139,9 +138,9 @@ def instantiate(rows, goal, facts, extend, counts):
 def inputs(source, folder, arch, objects):
     """Copy just four inputs. The last header must have an empty body."""
     folder.mkdir()
-    for f in ('x.o', 'red.statement', 'combined', 'header'):
+    for f in ('input', 'red.statement', 'combined', 'header'):
         shutil.copyfile(source/f, folder/f)
-    obj, st = folder/'x.o', folder/'red.statement'
+    obj, st = folder/'input', folder/'red.statement'
     data = read(obj)
     assert ode_canon.blake3_b32(data) == objects[arch]
     clause, = audit.parse_elf64(data)['by_name']['.ode.ocl']
@@ -158,11 +157,12 @@ def inputs(source, folder, arch, objects):
 
 def learn(source, folder, arch):
     obj, st, head, helpers = inputs(source, folder, arch, OBJECTS)
-    proof = folder/'donor.proof'
-    shutil.copyfile(source/'red.proof', proof)
-    digest = audited(obj, proof, arch)
-    assert digest == PROOFS[arch]
-    order, definitions, raw = audit.split_proof_bundle(read(proof).decode())
+    library = folder/'x.o'
+    shutil.copyfile(source/library.name, library)
+    digest = audited(library, arch)
+    original, proof = pinned_parts(read(library))
+    assert digest == PROOFS[arch] and read(obj) == original
+    order, definitions, raw = audit.split_proof_bundle(proof)
     assert order == ORDER and definitions == helpers
     items = view._items(view._index(order, raw, 0)[SYMBOL])
     found = []
@@ -177,7 +177,7 @@ def learn(source, folder, arch):
             s.give(*records)
     finally:
         s.q.close()
-    assert s.r.is_shown and lines(head + s.body) == raw
+    assert s.r.is_shown and lines(head + s.body).encode() == raw
     counts = Counter(k for k, _ in found)
     print(arch, 'donor replay', s.asks, 'requests')
     for k, (rows, tail) in collect(found).items():
@@ -314,11 +314,11 @@ def trial(src, arch, objects, found, literal, out):
     frozen = read(obj)
 
     def verify(label, body, bad=False):
-        path = out.parent/(out.name + '.literal.proof') if label == 'literal' else out/(label + '.proof')
-        blob = audit.format_proof_bundle(ORDER, helpers, lines(head + body))
-        save(path, blob)
-        r = check(obj, path, CID, BAD_ROW if bad else None)
-        assert r['binary_b32'] == objects[arch] and read(obj) == frozen and read(path) == blob.encode()
+        path = out/('x.o' if label == 'red' else label + '.o')
+        blob = audit.format_proof_bundle(ORDER, helpers, lines(head + body)).encode()
+        issue(obj, blob, path)
+        r = check(path, cid=CID, failure=BAD_ROW if bad else None)
+        assert read(obj) == frozen and pinned_parts(read(path)) == (frozen, blob)
         if bad:
             for name, ending in [('odeverify', 'in ' + SYMBOL), ('verify2', f'(in `{SYMBOL}`)')]:
                 assert r['verifiers'][name]['output'].strip().endswith(ending)
@@ -330,7 +330,7 @@ def trial(src, arch, objects, found, literal, out):
             c = r['coverage']
             assert c['functions'] == 3 and c['code_bytes'] == c['text_bytes']
             print(out.name, 'both shown', c['instructions'], 'instructions', c['text_bytes'],
-                  'bytes, proof', len(blob.encode()), 'bytes')
+                  'bytes, proof', len(blob), 'bytes')
 
     verify('literal', literal, True)
     body = receive(st, head, found, out)
@@ -364,9 +364,8 @@ def exchange(source, out):
     for arch in OBJECTS:
         dest = out/arch
         dest.mkdir()
-        history = capture(src, dest, entry='red', arch=arch, symbol=SYMBOL, expected=CID)
-        save(dest/'search.json', json.dumps(history))
-        assert ode_canon.blake3_b32(read(dest/'x.o')) == SWAPPED[arch]
+        obj = capture_component(src, dest, arch)
+        assert ode_canon.blake3_b32(read(obj)) == SWAPPED[arch]
 
 
 def no_search(*args, **kwargs):
@@ -389,7 +388,7 @@ def run(source, out):
         delta = sum(x != y for x, y in zip(before, after, strict=True))
         assert delta
         for folder in (original, swapped):
-            assert sha256(read(folder/'red.proof')).hexdigest() == PROOFS[arch]
+            assert sha256(audit.read_proof(folder/'x.o')).hexdigest() == PROOFS[arch]
         print(arch, delta, 'different text bytes, both proofs match the earlier certificate')
 
 

@@ -21,7 +21,8 @@ from tempfile import TemporaryDirectory
 
 from contract_evidence import (CORE, HERE, audit, compile_object, ode_canon, read,
                                require_assertions, save, statement)
-from delivery import audited, install, put, recipient
+from delivery import audited, install, pin_libraries, put, recipient
+from elf_fixture import changed
 from session_native import STRIDE
 
 ARCHES = ('x86_64', 'arm64')
@@ -69,35 +70,38 @@ def source(role, wrong=False):
 def supply(d, key, arch, cid):
     d.mkdir(parents=True)
     save(d/'x.ode', source(key))
-    r = audit.pack_verified(str(d/'x.ode'), str(d/'x.o'), str(d/'x.proof'), fn_name='example',
+    r = audit.pack_verified(str(d/'x.ode'), str(d/'x.o'), fn_name='example',
                             target=arch, c_abi=True, verifier='both')
     assert r['verdict'] == 'shown' and r['contract_b32'] == cid, r['errors']
 
 
 def controls(work, d, key, arch, ids):
-    # An ordinary isolated CLI receives the original pairs, then deliberate
-    # changes. No machine proof is generated for the wrong instructions.
-    obj, proof = read(d/'x.o'), read(d/'x.proof')
+    # An isolated CLI gets one object, including for each deliberate change.
+    obj = read(d/'x.o')
+    proof = audit.embedded_proof(audit.parse_elf64(obj))
     cid = ids[key]
-    yield recipient(work, arch, obj, proof, cid)
-    yield recipient(work, arch, obj, None, cid)
-    yield recipient(work, arch, obj, b'', cid, ('ode_'+cid, 'no proof section', 'no proof section'))
+    yield recipient(work, arch, obj, cid)
+    yield recipient(work, arch, changed(obj, sh_name=0), cid, 'omission')
+    yield recipient(work, arch, changed(obj, body=b''), cid, ('ode_'+cid, 'no proof section', 'no proof section'))
     other = ids['set' if key == 'clear' else 'clear']
-    yield recipient(work, arch, obj, proof, other, 'contract hash mismatch')
+    yield recipient(work, arch, obj, other, 'contract hash mismatch')
     if key in ('clear', 'feed', 'get'):
         with TemporaryDirectory() as tmp:
             src = Path(tmp)/'wrong.ode'
             save(src, source(key, wrong=True))
             wrong = read(compile_object(src, arch, cid, 'example'))
-            assert wrong != obj
-        yield recipient(work, arch, wrong, proof, cid, ('ode_'+cid, 'need entail', 'proof ended early'))
+            trial = audit.append_elf_section(wrong, audit.PROOF_SECTION, proof)
+            assert trial != obj
+        yield recipient(work, arch, trial, cid, ('ode_'+cid, 'need entail', 'proof ended early'))
 
 
 def decode(d, arch, cid):
-    obj, proof = d/'x.o', d/'x.proof'
-    r = audited(obj, proof, arch, cid, 1)
+    obj = d/'x.o'
+    r = audited(obj, arch, cid, 1)
     symbol = 'ode_'+cid
-    assert read(proof) == f'for {symbol}\n'.encode()
+    proof = audit.read_proof(obj)
+    assert proof == f'for {symbol}\n'.encode()
+    put(d/'x.proof', proof)
     assert r['binary_b32'] == ode_canon.blake3_b32(read(obj))
     elf = audit.parse_elf64(read(obj))
     section, = elf['by_name']['.text']
@@ -145,18 +149,16 @@ def replay(snapshot, expected):
 
 
 def receive(out, snapshot, ids):
-    # Only pairs move to the new directory. Derive both the statements for
-    # Lean and the bytes for the hardware test from these very same files.
-    sums, codes, expected = {}, {}, []
+    # Only the libraries move to the new directory. Reconstruct both
+    # Lean inputs and the bytes for the hardware test from these copies.
+    paths, codes, expected = [], {}, []
     for arch in ARCHES:
         for role in ROLES:
             d = snapshot/role/arch
             d.mkdir(parents=True)
-            for suffix in ('o', 'proof'):
-                rel = f'{role}/{arch}/x.{suffix}'
-                b = read(out/rel)
-                put(snapshot/rel, b)
-                sums[rel] = sha256(b).hexdigest()
+            rel = Path(role)/arch/'x.o'
+            paths.append(rel)
+            put(snapshot/rel, read(out/rel))
             code, n = decode(d, arch, ids[role])
             codes[arch, role] = code
             expected.append(f'leaf {arch}/{role} ode_{ids[role]} {n}')
@@ -165,9 +167,8 @@ def receive(out, snapshot, ids):
             label = '/'.join((arch, *roles))
             result = 'shown; second writer: 255' if match else 'refused with a proof; first query: 255'
             expected.append(f'{label} {result}')
+    pin_libraries(snapshot, paths, PAIRS)
     log = replay(snapshot, expected)
-    pin = sha256(json.dumps(sums, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    assert pin == PAIRS, pin
     return codes, log
 
 
@@ -183,7 +184,7 @@ def build(out):
                 d = out/role/arch
                 supply(d, role, arch, ids[role])
                 counts.update(controls(work, d, role, arch, ids))
-            assert counts == dict(shown=6, usage=6, binding=6, proof=9), counts
+            assert counts == dict(shown=6, omission=6, binding=6, proof=9), counts
             print('individual audits', arch, dict(counts))
     with TemporaryDirectory() as tmp:
         snapshot = Path(tmp)

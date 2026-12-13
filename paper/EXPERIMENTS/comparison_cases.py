@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from proof_choice import (EXPECTED, HERE, ORDER, SHORT, automatic, certificate, check,
+from proof_choice import (EXPECTED, HERE, ORDER, SHORT, audit, automatic, issue, certificate, check,
                           construct, divide, inspect, metrics, prepare, prove, read,
                           reject, save, sources)
 import ode_proof_view
@@ -47,14 +47,13 @@ def trial(fn, arch, obj, st, canon, reverse):
     items, moves, asks, last = construct(st, name, policy(reverse))
     assert last.is_shown and asks <= 100, (asks, last.raw[:200])
     suffix = '.reverse' if reverse else ''
-    proof = obj.with_suffix(suffix + '.proof')
-    save(proof, certificate(name, items))
-    report = check(obj, proof, cid)
+    proof = issue(obj, certificate(name, items).encode(), obj.with_suffix(suffix + '.direct.o'))
+    report = check(proof, cid=cid)
     assert report['target'] == {'x86_64': 'x86-64', 'arm64': 'arm64'}[arch]
     assert report['coverage']['code_bytes'] == report['coverage']['text_bytes']
     probes, sites = inspect(st, name, read(st).decode().splitlines(), items, moves,
                            proof.with_suffix('.txt'))
-    view = ode_proof_view.inspect(obj, proof, expect=cid)
+    view = ode_proof_view.inspect(proof, expect=cid)
     part, = view['functions']
     assert view['verdict'] == 'shown' and not part['other_splits']
     assert len(part['split_lines']) == len(sites)
@@ -82,7 +81,7 @@ def trial(fn, arch, obj, st, canon, reverse):
     reject(obj, cid, name, wrong, 'opposite'+suffix, expected)
     last_open = max(i for i, t in enumerate(items) if t == 't open 0')
     reject(obj, cid, name, items[:last_open], 'short'+suffix, SHORT)
-    return read(proof)
+    return audit.read_proof(proof)
 
 
 def run(out):

@@ -96,12 +96,11 @@ def _pack_source(src, target, fn_name="f", stores=()):
     with tempfile.TemporaryDirectory(prefix="odeneeds-pack-") as td:
         src_p = os.path.join(td, "src.ode")
         out_o = os.path.join(td, "out.o")
-        out_p = os.path.join(td, "out.proof")
         with open(src_p, "w", encoding="utf-8") as f:
             f.write(src)
         try:
             res = ode_audit.pack_verified(
-                src_p, out_o, out_p, fn_name=fn_name, target=target,
+                src_p, out_o, fn_name=fn_name, target=target,
                 c_abi=True, stores=stores, verifier="both",
             )
             return True, res, ""

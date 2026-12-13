@@ -14,6 +14,8 @@ for folder in ('lang', 'proof-core'):
 import hl_alloc
 import hl_ast
 import odec
+import ode_audit
+from elf_fixture import changed
 import ode_unified
 import prove
 
@@ -58,7 +60,7 @@ class TestSites(TestCase):
                 f.write(source.replace('BODY', body))
             proc = subprocess.run([sys.executable, '-B', str(ROOT/'lang/ode_tool.py'),
                                    'pack', str(path), '--fn', 'same', '--c-abi', '--target', arch,
-                                   '--out', str(obj), '--proof', str(pf), '--verifier', 'both', '--json', '--show-search'],
+                                   '--out', str(obj), '--verifier', 'both', '--json', '--show-search'],
                                   capture_output=True, text=True, env=dict(os.environ, ODE_PROOF_CACHE=cache))
             self.assertEqual(proc.returncode, int(fail is not None), proc.stdout+proc.stderr)
             data = json.loads(proc.stdout)
@@ -66,6 +68,7 @@ class TestSites(TestCase):
                 self.assertEqual(data['verdict'], 'no proof found', data)
                 why = data['selected']
                 self.assertEqual((why['pc'], why['site']['phase'], why['request']), (*fail, 'need entail'))
+                self.assertFalse(obj.exists())
                 self.assertFalse(pf.exists())
                 return
             self.assertEqual(data['verdict'], 'shown')
@@ -73,8 +76,11 @@ class TestSites(TestCase):
                 self.assertEqual(data['search'][data['symbol']]['source'], expect_search)
             self.assertEqual(set(data['verifiers']), {'odeverify', 'verify2'})
             self.assertTrue(all(v['ok'] for v in data['verifiers'].values()))
-            with obj.open('rb') as f, pf.open() as g:
-                return f.read(), g.read().splitlines()
+            self.assertFalse(pf.exists())
+            with obj.open('rb') as f:
+                blob = f.read()
+            proof = ode_audit.embedded_proof(ode_audit.parse_elf64(blob))
+            return blob, proof.decode().splitlines()
 
     def test_source_is_explicit(self):
         tool = str(ROOT/'lang/odec.py')
@@ -111,9 +117,17 @@ class TestSites(TestCase):
                 self.assertEqual(info['places'][info['symbol']], sites)
                 self.assertIn('check +0x0', sites)
                 self.assertIn('place +0x'+('3' if a == 'x86_64' else '4'), sites)
-                odec.build(str(p), 'same', str(p.with_suffix('.o')), target=a)
-                with p.with_suffix('.o').open('rb') as f:
-                    self.assertEqual(f.read(), info['elf'])
+                obj = p.with_suffix('.o')
+                result = ode_audit.pack_verified(str(p), str(obj), fn_name='same', target=a, verifier='both')
+                self.assertEqual(result['verdict'], 'shown', result)
+                with obj.open('rb') as f:
+                    packed = ode_audit.parse_elf64(f.read())
+                original = ode_audit.parse_elf64(info['elf'])
+                self.assertEqual(packed['by_name']['.text'][0]['body'], original['by_name']['.text'][0]['body'])
+                for args in (('same', str(obj)), ('--all', tmp)):
+                    with self.assertRaisesRegex(SystemExit, 'ode_tool.py pack'):
+                        with mock.patch.object(sys, 'argv', ['odec', str(p), *args]):
+                            odec.main()
 
     def test_entry_is_not_a_successor(self):
         for a in ARCHES:
@@ -125,7 +139,8 @@ class TestSites(TestCase):
                     self.assertIn('check 0', proof)
                     self.assertIn('fact (bin == (name a0) (name a0))', proof[proof.index('check 0')+1:])
                     if form.startswith('join'):
-                        self.assertEqual(obj, plain)
+                        self.assertNotEqual(obj, plain)
+                        self.assertEqual(changed(obj, body=b''), changed(plain, body=b''))
                     self.pack(a, form.replace('x == x', 'x == x + 1'), fail=(0, 'check'))
                 self.pack(a, raw(a, [copy(a), 'place {', 'fact x == x + 1', '}', 'ret']),
                           fail=(3 if a == 'x86_64' else 4, 'join-entry'))

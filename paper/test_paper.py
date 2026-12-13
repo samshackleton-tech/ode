@@ -287,9 +287,9 @@ class PaperTests(unittest.TestCase):
             for target in ("x86_64", "arm64"):
                 obj, proof = os.path.join(d, target + ".o"), os.path.join(d, target + ".proof")
                 r = subprocess.run([sys.executable, tool, "pack", src, "--fn", "all_zero", "--target", target,
-                                    "--out", obj, "--proof", proof, "--verifier", "both"], capture_output=True, text=True)
+                                    "--out", obj, "--verifier", "both"], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                r = subprocess.run([sys.executable, tool, "audit", obj, "--proof", proof, "--verifier", "both",
+                r = subprocess.run([sys.executable, tool, "audit", obj, "--verifier", "both",
                                     "--expect-contract", facts["id"]], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout, r"VERIFIERS:\s+odeverify \(shown\), verify2 \(shown\)")
@@ -302,9 +302,10 @@ class PaperTests(unittest.TestCase):
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual({"instructions": int(m.group(1)), "bytes": int(m.group(2))}, measured[target])
 
-                # Audit the same pair using only the documented installation.
+                # Audit the same library using only the documented installation.
+                self.assertFalse(os.path.exists(proof))
                 received = subprocess.run([sys.executable, '-I', 'lang/ode_tool.py', 'audit', obj,
-                                           '--proof', proof, '--expect-contract', facts['id'],
+                                           '--expect-contract', facts['id'],
                                            '--verifier', 'both', '--json'], cwd=d, text=True, capture_output=True)
                 self.assertEqual(received.returncode, 0, received.stdout + received.stderr)
                 result = json.loads(received.stdout)
@@ -322,7 +323,7 @@ class PaperTests(unittest.TestCase):
                 obj, proof = os.path.join(d, target + ".o"), os.path.join(d, target + ".proof")
                 r = subprocess.run(
                     [sys.executable, tool, "pack", src, "--fn", "all_zero", "--c-abi",
-                     "--target", target, "--verifier", "both", "--out", obj, "--proof", proof],
+                     "--target", target, "--verifier", "both", "--out", obj],
                     capture_output=True, text=True,
                 )
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -337,7 +338,7 @@ class PaperTests(unittest.TestCase):
                 self.assertIsNotNone(m, r.stdout)
                 self.assertEqual((int(m.group(1)), int(m.group(2))), want)
                 if target == 'arm64':
-                    view = subprocess.run([sys.executable, tool, 'advise', obj, '--proof', proof,
+                    view = subprocess.run([sys.executable, tool, 'advise', obj,
                                            '--line', '12'], capture_output=True, text=True)
                     self.assertEqual(view.returncode, 0, view.stdout + view.stderr)
                     book = read('paper', 'quickstart.typ')
@@ -347,8 +348,9 @@ class PaperTests(unittest.TestCase):
                     for line in example.group(1).split(r'\n'):
                         self.assertIn(' '.join(line.split()), actual, view.stdout)
                     self.assertIn('proof lines 12..17', view.stdout)
-                    with open(proof, 'rb') as f:
-                        self.assertEqual(f.read().splitlines()[16], b'q')
+                    self.assertFalse(os.path.exists(proof))
+                    import ode_audit
+                    self.assertEqual(ode_audit.read_proof(obj).splitlines()[16], b'q')
 
     def test_advice_guide_examples(self):
         guide = read('advice', 'README.md')

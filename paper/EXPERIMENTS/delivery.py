@@ -21,9 +21,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 from contract_evidence import (HERE, ROOT, audit, check, compile_object, lean_replay,
-                               ode_canon, read, require_assertions, save, statement)
+                               ode_canon, pinned_parts, read, require_assertions, save, statement)
 import contract_first as first
 from contract_first import DEMAND, DEP, OFFER, NAME
+from elf_fixture import changed as vary
 
 sys.path.insert(0, str(ROOT/'paper'))
 from make_facts import AUDIT_FILES
@@ -45,18 +46,29 @@ def put(path, data):
         f.write(data)
 
 
-def pin(out):
+def pin_libraries(root, paths, expected):
+    """Check each registered input and certificate; return whole-library digests."""
     require_assertions()
-    paths = [f'{m}/{t}/{name}.{ext}' for m in METHOD for t in TARGET
-             for name in ('x', 'quad') for ext in ('o', 'proof')]
-    digests = {p: sha256(read(out/p)).hexdigest() for p in paths}
-    digest = sha256(json.dumps(digests, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    assert digest == PIN, digest
-    return digests
+    parts, libraries = {}, {}
+    for rel in paths:
+        data = read(root/rel)
+        original, proof = pinned_parts(data)
+        libraries[rel] = sha256(data).hexdigest()
+        parts[rel.as_posix()] = sha256(original).hexdigest()
+        parts[rel.with_suffix('.proof').as_posix()] = sha256(proof).hexdigest()
+    digest = sha256(json.dumps(parts, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    assert digest == expected, digest
+    return libraries
 
 
-def audited(obj, proof, arch, cid, count):
-    r = check(obj, proof, cid)
+def pin(out):
+    paths = [Path(m)/t/name for m in METHOD for t in TARGET for name in ('x.o', 'quad.o')]
+    return pin_libraries(out, paths, PIN)
+
+
+def audited(obj, arch, cid, count):
+    r = check(obj, cid=cid)
+    assert r['proof_bytes'] == len(audit.read_proof(obj))
     assert r['target'] == TARGET[arch][0] and r['abi'].startswith(TARGET[arch][1])
     assert r['symbol'] == 'ode_'+cid and r['contract_b32'] == cid
     assert r['coverage']['functions'] == count and r['coverage']['local_helpers'] == count-1
@@ -74,16 +86,15 @@ def produce(arch, cid, contract, entry, source):
         save(tools/(cid+'.ocl'), contract)
         src = tools/(entry+'.ode')
         save(src, source)
-        obj, pf, r = pack(tools, src, entry, arch, tools/'release')
+        obj, r = pack(tools, src, entry, arch, tools/'release')
         assert r['verdict'] == 'shown' and r['contract_b32'] == cid, r.get('selected') or r.get('errors')
-        return read(obj), read(pf)
+        return read(obj)
 
 
 def supply(d, arch, need, method):
-    obj, pf = produce(arch, DEMAND, need, 'double', SERVICE.format(body=METHOD[method]))
+    obj = produce(arch, DEMAND, need, 'double', SERVICE.format(body=METHOD[method]))
     put(d/'x.o', obj)
-    put(d/'x.proof', pf)
-    audited(d/'x.o', d/'x.proof', arch, DEMAND, 1)
+    audited(d/'x.o', arch, DEMAND, 1)
 
 
 def install(folder):
@@ -95,34 +106,31 @@ def install(folder):
 
 
 def combine(arch, inputs, expect=None):
-    """Take (expected ID, object, proof) triples. The last is the caller."""
+    """Stage the numbered libraries. The last is the caller."""
     require_assertions()
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         install(work)
         ids = []
-        for i, (cid, obj, proof) in enumerate(inputs):
+        for i, (cid, obj) in enumerate(inputs):
             ids.append(cid)
             put(work/f'{i}.o', obj)
-            put(work/f'{i}.proof', proof)
         name = 'compose_pair.py'
         shutil.copy2(HERE/name, work/name)
         p = subprocess.run([sys.executable, '-I', '-B', name, TARGET[arch][0], *ids],
                            cwd=work, capture_output=True, text=True)
         assert not p.stderr, p.stderr
-        obj, proof = read(work/'joined.o'), read(work/'joined.proof')
-        result(p, arch, obj, proof, ids[-1], expect)
-        return obj, proof
+        obj = read(work/'joined.o')
+        result(p, arch, obj, ids[-1], expect)
+        return obj
 
 
-def assemble(d, obj, proof, arch):
-    left = DEMAND, read(d/'x.o'), read(d/'x.proof')
-    binary, certificate = combine(arch, [left, (OFFER, obj, proof)])
+def assemble(d, obj, arch):
+    binary = combine(arch, [(DEMAND, read(d/'x.o')), (OFFER, obj)])
     put(d/'quad.o', binary)
-    put(d/'quad.proof', certificate)
 
 
-def ledger(d, original, arch):
+def ledger(d, original, arch, job):
     obj, st, proof = original
     before, leaf, after = [audit.parse_elf64(b) for b in (obj, read(d/'x.o'), read(d/'quad.o'))]
     c, a, code = [e['by_name']['.text'][0]['body'] for e in (before, leaf, after)]
@@ -140,11 +148,15 @@ def ledger(d, original, arch):
     save(d/'sections.json', json.dumps(report, sort_keys=True)+'\n')
 
     # Compare whole input records, then also compare their decoded Lean values.
-    order, helper, raw = audit.split_proof_bundle(read(d/'quad.proof').decode())
+    evidence = audit.embedded_proof(after)
+    left = audit.embedded_proof(leaf)
+    order, helper, raw = audit.split_proof_bundle(evidence)
     need, offer = first.contracts()
     assert order == [DEP, NAME] and helper == ode_canon.bind_symbol(need, DEP)
-    assert raw.encode() == read(d/'x.proof') + proof
-    save(d/'raw.proof', raw)
+    assert raw == left + proof
+    job.mkdir(parents=True)
+    put(job/'x.proof', left)
+    put(job/'raw.proof', raw)
     spec = ode_canon.bind_symbol(offer, NAME) + '\n' + helper
     supplier = statement.statement(helper, [(str(d/'x.o'), DEP)])
     whole = statement.statement(spec, [(str(d/'quad.o'), n) for n in order])
@@ -152,31 +164,27 @@ def ledger(d, original, arch):
     start = old.index('fn '+NAME)
     assert [l for l in supplier if not l.startswith('i ')] == old[:start]
     assert whole == supplier + old[start:]
-    save(d/'x.statement', '\n'.join(supplier)+'\n')
-    save(d/'quad.statement', '\n'.join(whole)+'\n')
-    print(d.parent.name, arch, 'supplier at', offset, 'text', len(code), 'proof', (d/'quad.proof').stat().st_size)
+    for name, records in [('x.statement', supplier), ('quad.statement', whole)]:
+        statement.write_records(d/name, records)
+        put(job/name, read(d/name))
+    print(d.parent.name, arch, 'supplier at', offset, 'text', len(code), 'proof', len(evidence))
 
 
-def recipient(work, arch, obj, proof, cid, expect=None):
-    # New isolated interpreter for every case. No working files survive
-    # from one delivery to the next, including the absent-file controls.
+def recipient(work, arch, obj, cid, expect=None):
+    # A fresh process receives just the object, including in the omission case.
     argv = [sys.executable, '-I', '-B', 'lang/ode_tool.py', 'audit', 'in.o',
             '--expect-contract', cid, '--verifier', 'both', '--json']
     put(work/'in.o', obj)
-    if proof is not None:
-        put(work/'in.proof', proof)
-        argv += ['--proof', 'in.proof']
     p = subprocess.run(argv, cwd=work, capture_output=True, text=True)
     (work/'in.o').unlink()
-    if proof is not None:
-        (work/'in.proof').unlink()
-    if proof is None:
-        assert p.returncode == 2 and '--proof' in p.stderr and 'required' in p.stderr, p.stderr
-        return 'usage'
-    return result(p, arch, obj, proof, cid, expect)
+    if expect == 'omission':
+        assert p.returncode == 1 and '.ode.proof' in p.stdout, (p.stdout, p.stderr)
+        assert not json.loads(p.stdout).get('verifiers')
+        return 'omission'
+    return result(p, arch, obj, cid, expect)
 
 
-def result(p, arch, obj, proof, cid, expect):
+def result(p, arch, obj, cid, expect):
     assert p.returncode == (0 if expect is None else 1), (p.stdout[:300], p.stderr)
     r = json.loads(p.stdout)
     assert r['binary_b32'] == ode_canon.blake3_b32(obj)
@@ -185,6 +193,7 @@ def result(p, arch, obj, proof, cid, expect):
     if isinstance(expect, str):
         assert not r.get('verifiers') and expect in r['errors'][0], r['errors']
         return 'binding'
+    proof = audit.embedded_proof(audit.parse_elf64(obj))
     assert r['proof_bytes'] == len(proof) and r['contract_b32'] == cid
     assert set(r['verifiers']) == {'odeverify', 'verify2'}
     for engine, reply in r['verifiers'].items():
@@ -198,7 +207,8 @@ def result(p, arch, obj, proof, cid, expect):
 
 
 def exercise(work, d, arch, how, other, wrong):
-    leaf, lp, obj, pf = [read(d/n) for n in ('x.o', 'x.proof', 'quad.o', 'quad.proof')]
+    leaf, obj = read(d/'x.o'), read(d/'quad.o')
+    lp, pf = [audit.embedded_proof(audit.parse_elf64(x)) for x in (leaf, obj)]
     assert pf.count(lp) == 1 and other != lp
     arith = ('proof of arithmetic does not show', 'arithmetic proof does not refute')
     short = ('need entail', 'proof ended early')
@@ -206,20 +216,23 @@ def exercise(work, d, arch, how, other, wrong):
     missing = ('no proof section',)*2
     bad = (b'for '+NAME.encode()+b'\nr 0 ')
     assert pf.count(bad) == 1
-    yield recipient(work, arch, leaf, lp, DEMAND)
-    yield recipient(work, arch, obj, pf, OFFER)
-    yield recipient(work, arch, leaf, None, DEMAND)
-    yield recipient(work, arch, obj, None, OFFER)
-    yield recipient(work, arch, leaf, b'', DEMAND, (DEP, *missing))
-    yield recipient(work, arch, obj, pf, DEMAND, 'contract hash mismatch')
-    yield recipient(work, arch, obj, pf.replace(b'order: '+DEP.encode(), b'order: other'), OFFER,
-                    'local function set mismatch')
-    yield recipient(work, arch, obj, pf.replace(lp, b''), OFFER, (DEP, *missing))
-    yield recipient(work, arch, obj, pf[:pf.index(b'for '+NAME.encode())], OFFER, (NAME, *missing))
-    yield recipient(work, arch, obj, pf.replace(bad, bad[:-2]+b'1 '), OFFER, (NAME, *arith))
-    yield recipient(work, arch, obj, pf.replace(lp, other), OFFER, (DEP, *(short if how == 'sum' else extra)))
-    yield recipient(work, arch, obj, pf.replace(b'a0 + a0', b'a0 + 1'), OFFER, (DEP, *short))
-    yield recipient(work, arch, wrong, pf, OFFER, (DEP, *(arith if how == 'sum' else short)))
+    yield recipient(work, arch, leaf, DEMAND)
+    yield recipient(work, arch, obj, OFFER)
+    for data, cid in ((leaf, DEMAND), (obj, OFFER)):
+        yield recipient(work, arch, vary(data, sh_name=0), cid, 'omission')
+    yield recipient(work, arch, vary(leaf, body=b''), DEMAND, (DEP, *missing))
+    yield recipient(work, arch, obj, DEMAND, 'contract hash mismatch')
+    for evidence, why in (
+        (pf.replace(b'order: '+DEP.encode(), b'order: other'), 'local function set mismatch'),
+        (pf.replace(lp, b''), (DEP, *missing)),
+        (pf[:pf.index(b'for '+NAME.encode())], (NAME, *missing)),
+        (pf.replace(bad, bad[:-2]+b'1 '), (NAME, *arith)),
+        (pf.replace(lp, other), (DEP, *(short if how == 'sum' else extra))),
+        (pf.replace(b'a0 + a0', b'a0 + 1'), (DEP, *short)),
+    ):
+        yield recipient(work, arch, vary(obj, body=evidence), OFFER, why)
+    trial = audit.append_elf_section(wrong, audit.PROOF_SECTION, pf)
+    yield recipient(work, arch, trial, OFFER, (DEP, *(arith if how == 'sum' else short)))
     # Redirect just one call back to the caller. Leave every instruction
     # byte and every proof record alone. The symbol index is in r_info.
     section, = audit.parse_elf64(obj)['by_name']['.rela.text']
@@ -228,7 +241,7 @@ def exercise(work, d, arch, how, other, wrong):
         pos = section['offset'] + 24*slot + 12
         assert struct.unpack_from('<I', obj, pos) == (1,)
         struct.pack_into('<I', changed, pos, 2)
-        yield recipient(work, arch, bytes(changed), pf, OFFER,
+        yield recipient(work, arch, bytes(changed), OFFER,
                         (NAME, 'not a function shown before', 'has not been verified'))
 
 
@@ -248,16 +261,18 @@ def build(root, out):
     assert os.environ.get('ODE_PROOF_CACHE') == '0'
     out.mkdir(parents=True)
     need, _ = first.contracts()
-    for arch in TARGET:
-        original = first.frozen(root/arch, arch)
-        for method in METHOD:
-            d = out/method/arch
-            d.mkdir(parents=True)
-            supply(d, arch, need, method)
-            assemble(d, original[0], original[2], arch)
-            ledger(d, original, arch)
-    pin(out)
-    p = lean_replay('Substitution', DEP, NAME, root, out)
+    with TemporaryDirectory() as td:
+        client, jobs = Path(td)/'client', Path(td)/'jobs'
+        for arch in TARGET:
+            original = first.stage(root, arch, client)
+            for method in METHOD:
+                d = out/method/arch
+                d.mkdir(parents=True)
+                supply(d, arch, need, method)
+                assemble(d, original[0], arch)
+                ledger(d, original, arch, jobs/method/arch)
+        pin(out)
+        p = lean_replay('Substitution', DEP, NAME, client, jobs)
     save(out/'substitution.log', p.stdout)
     p.check_returncode()
     expected = [f"'Substitution.{n}' depends on axioms: [propext, Classical.choice, Quot.sound]"
@@ -274,8 +289,8 @@ def build(root, out):
             a, b = [out/label/arch for label in METHOD]
             assert read(a/'x.o') != read(b/'x.o')
             for how, case, other in [('sum', a, b), ('shift', b, a)]:
-                counts = Counter(exercise(work, case, arch, how, read(other/'x.proof'), wrong))
-                assert counts == dict(shown=2, usage=2, binding=2, proof=9), counts
+                counts = Counter(exercise(work, case, arch, how, audit.read_proof(other/'x.o'), wrong))
+                assert counts == dict(shown=2, omission=2, binding=2, proof=9), counts
                 print('recipient', arch, how, dict(counts))
     pin(out)
 
@@ -346,14 +361,12 @@ def native(out, arch):
     for how in METHOD:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            obj, proof = root/'quad.o', root/'quad.proof'
-            for f in obj, proof:
-                shutil.copyfile(out/how/arch/f.name, f)
-            name = f'{how}/{arch}'
-            sums = [sha256(read(f)).hexdigest() for f in (obj, proof)]
-            assert sums == [digests[name+'/'+f.name] for f in (obj, proof)]
-            audited(obj, proof, arch, OFFER, 2)
-            print(name, *sums, run_scalar(arch, obj, OFFER, 4, 2**62))
+            obj = root/'quad.o'
+            rel = Path(how)/arch/obj.name
+            shutil.copyfile(out/rel, obj)
+            assert sha256(read(obj)).hexdigest() == digests[rel]
+            audited(obj, arch, OFFER, 2)
+            print(how, arch, digests[rel], run_scalar(arch, obj, OFFER, 4, 2**62))
 
 
 if __name__ == '__main__':

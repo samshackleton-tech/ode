@@ -17,7 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from carry_link import OLD_ID, attempt, capture, link_words, saved_pair
-from contract_evidence import HERE, audit, check, ode_canon, read, save
+from contract_evidence import HERE, audit, check, issue, ode_canon, pinned_parts, read, save
 from ladder_argument import lines, verify_prefix
 from swap_carrier import crossed
 import prove
@@ -53,16 +53,10 @@ def extract(path, out):
     return path
 
 
-def audited(obj, proof, arch, *, cid=CID, objects=OBJECTS, functions=3, width=48):
-    # The object digest comes from the audit. Compute the proof digest
-    # from the very bytes supplied, not a later file of the same name.
-    evidence = read(proof)
-    with TemporaryDirectory() as td:
-        copy = Path(td)/'red.proof'
-        with copy.open('wb') as f:
-            f.write(evidence)
-        report = check(obj, copy, cid)
-    assert report['binary_b32'] == objects[arch] and report['proof_bytes'] == len(evidence)
+def audited(obj, arch, *, cid=CID, objects=OBJECTS, functions=3, width=48):
+    original, evidence = pinned_parts(read(obj))
+    report = check(obj, cid=cid)
+    assert ode_canon.blake3_b32(original) == objects[arch] and report['proof_bytes'] == len(evidence)
     assert report['target'] == {'x86_64': 'x86-64', 'arm64': 'arm64'}[arch]
     assert report['abi'].startswith({'x86_64': 'SysV AMD64', 'arm64': 'AAPCS64'}[arch])
     assert report['obligations']['stack'] == '256' and report['obligations']['trace'] == 'nothing'
@@ -77,10 +71,10 @@ def audited(obj, proof, arch, *, cid=CID, objects=OBJECTS, functions=3, width=48
 
 def controls(folder, canon, obj, order, helpers, head, body, first):
     def reject(label, definitions, decisions, site):
-        pf = folder/(label+'.proof')
-        save(pf, audit.format_proof_bundle(order, definitions, lines(head + decisions)))
-        r = check(obj, pf, CID, {'odeverify': 'a proof of arithmetic is expected',
-                                 'verify2': 'expected arithmetic proof for negated goal'})
+        proof = audit.format_proof_bundle(order, definitions, lines(head + decisions))
+        trial = issue(obj, proof.encode(), folder/(label+'.o'))
+        r = check(trial, cid=CID, failure={'odeverify': 'a proof of arithmetic is expected',
+                                           'verify2': 'expected arithmetic proof for negated goal'})
         reasons = r['verifiers']
         assert reasons['odeverify']['output'].strip().endswith('in ' + site)
         assert reasons['verify2']['output'].strip().endswith(f'(in `{site}`)')
@@ -92,19 +86,24 @@ def controls(folder, canon, obj, order, helpers, head, body, first):
     assert wrong != body
     reject('other-limb', helpers, wrong, SYMBOL)
     # In the local helper's carry promise, replace the outer quotient by
-    # a remainder. Neither the object nor the export's .ocl changes.
+    # a remainder. Neither the code nor the export's .ocl changes.
     names = {v: k for k, v in canon['glossary'].items() if '.' not in k}
     before, after = ['else { ' + names['spec.' + op] + '(s4 +' for op in ('c51', 'r51')]
     assert helpers.count(before) == 1 and before not in canon['canonical']
     reject('other-promise', helpers.replace(before, after), body, 'h0')
 
 
+def capture_component(src, folder, arch):
+    history = capture(src, folder, entry='red', arch=arch, symbol=SYMBOL, expected=CID)
+    save(folder/'search.json', json.dumps(history))
+    # The other producer gets only compiler input, never the finished proof.
+    return (folder/'x.o').rename(folder/'input')
+
+
 def build(src, out, arch, canon):
     folder = out/arch
     folder.mkdir()
-    history = capture(src, folder, entry='red', arch=arch, symbol=SYMBOL, expected=CID)
-    save(folder/'search.json', json.dumps(history))
-    obj, st = folder/'x.o', folder/'red.statement'
+    obj, st = capture_component(src, folder, arch), folder/'red.statement'
     frozen = read(obj), read(st)
     head = read(folder/'header').decode().splitlines()
     order = [l[4:] for l in head if l.startswith('for ')]
@@ -118,17 +117,16 @@ def build(src, out, arch, canon):
     with attempt(st, head, 'export') as s:
         first = link_words(s)
     save(folder/'export.body', lines(s.body))
-    pf = folder/'red.proof'
-    original = audit.format_proof_bundle(order, helpers, lines(head + s.body))
-    save(pf, original)
-    audited(obj, pf, arch)
-    crossed(obj, pf, OLD_ID)
+    original = audit.format_proof_bundle(order, helpers, lines(head + s.body)).encode()
+    library = issue(obj, original, folder/'x.o')
+    assert audited(library, arch) == PROOFS[arch]
+    crossed(library, OLD_ID)
     controls(folder, canon, obj, order, helpers, head, s.body, first)
-    other, generated = folder/'again.o', folder/'generated.proof'
-    report = audit.pack_verified(str(src), str(other), str(generated), existing_bundle_proof=str(pf),
+    other = folder/'again.o'
+    report = audit.pack_verified(str(src), other, proof_from=library,
                                  fn_name='red', target=arch, c_abi=True, verifier='both')
-    assert report['verdict'] == 'shown' and report['proof'] == str(pf) and not generated.exists()
-    assert (read(other), read(st)) == frozen and read(obj) == frozen[0] and read(pf) == original.encode()
+    assert report['verdict'] == 'shown' and read(other) == read(library)
+    assert (read(obj), read(st)) == frozen and pinned_parts(read(other)) == (frozen[0], original)
     return s.body
 
 
@@ -232,7 +230,7 @@ def native(directory, arch, *, cid=CID, objects=OBJECTS, proofs=PROOFS, sixth=ra
         temp = Path(td)
         obj = temp/'x.o'
         shutil.copyfile(directory/arch/'x.o', obj)
-        digest = audited(obj, directory/arch/'red.proof', arch, cid=cid, objects=objects,
+        digest = audited(obj, arch, cid=cid, objects=objects,
                          functions=functions, width=40 if sixth is None else 48)
         assert digest == proofs[arch], 'different certificate for native trial'
         print('object SHA-256', sha256(read(obj)).hexdigest(), 'proof SHA-256', digest, flush=True)

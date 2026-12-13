@@ -11,8 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from contract_evidence import audit, lean_replay, ode_canon, require_assertions, statement
-from contract_first import DEP, NAME, contracts, decode, files, frozen, obligations
-from delivery import put
+from contract_first import DEP, NAME, contracts, decode, files, frozen, obligations, stage
 
 
 def snapshot(callers, out):
@@ -24,10 +23,7 @@ def snapshot(callers, out):
     assert not statement.definitions(text)
     for arch, first in [('x86_64', 0x48), ('arm64', 0xff)]:
         directory = out/arch
-        directory.mkdir(parents=True)
-        original = frozen(callers/arch, arch)
-        for path, content in zip(files(directory), original, strict=True):
-            put(path, content)
+        stage(callers, arch, out)
         obj, st, pf = frozen(directory, arch)
         elf = audit.parse_elf64(obj)
         embedded, = elf['by_name']['.ode.ocl']

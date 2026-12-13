@@ -1,6 +1,6 @@
 """Cross-check the case view with independent prefix requests on supplied files.
 
-    python3 paper/EXPERIMENTS/proof_cases.py OBJECT PROOF EXPECTED_ID
+    python3 paper/EXPERIMENTS/proof_cases.py OBJECT EXPECTED_ID
 
 Use the two verifiers first. Then ask odeprove --locate about the original
 prefixes, rather than asking the outline code to confirm its own ranges.
@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from contract_evidence import audit, ode_canon, read, save
+from contract_evidence import audit, ode_canon, save
 import ode_proof_view
 import prove
 import statement
@@ -29,16 +29,15 @@ def leaves(node, path, lines):
             yield node['pc'], arm['first'], arm['last'], conditions
 
 
-def check(obj, proof, cid):
-    report = ode_proof_view.inspect(obj, proof, expect=cid)
+def check(obj, cid):
+    report = ode_proof_view.inspect(obj, expect=cid)
     assert report['verdict'] == 'shown', report
-    with proof.open(encoding='utf-8') as f:
-        bundle = f.read()
-    lines = bundle.splitlines()
-    order, helpers, raw = audit.split_proof_bundle(bundle)
-    canonical = audit.audit_binary(str(obj), str(proof), expect_contract=cid, verifier='both')
+    evidence = audit.read_proof(obj)
+    lines = evidence.decode().splitlines()
+    order, helpers, raw = audit.split_proof_bundle(evidence.decode())
+    canonical = audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
     assert canonical['verdict'] == 'shown' and canonical['binary_b32'] == report['binary_b32']
-    assert ode_canon.blake3_b32(read(proof)) == report['proof_b32']
+    assert ode_canon.blake3_b32(evidence) == report['proof_b32']
     name = canonical['symbol']
     spec = ode_canon.bind_symbol(canonical['canonical_ocl'], name) + '\n' + helpers
     decoded = statement.statement(spec, [(str(obj), sym) for sym in (order or [name])])
@@ -81,4 +80,6 @@ def check(obj, proof, cid):
 if __name__ == '__main__':
     if sys.flags.optimize:
         raise SystemExit('Run with assertions enabled')
-    check(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    check(Path(sys.argv[1]), sys.argv[2])

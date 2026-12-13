@@ -11,7 +11,7 @@ import shutil
 import sys
 from tempfile import TemporaryDirectory
 
-from contract_evidence import B, audit, check, check_records, lean_replay, ode_canon, read, require_assertions, save
+from contract_evidence import B, audit, check, check_records, lean_replay, ode_canon, pinned_parts, read, require_assertions, save
 from ladder_argument import lines
 from reduction_component import CID, OBJECTS, PROOFS, SYMBOL
 from reuse_arithmetic import SWAPPED
@@ -24,12 +24,12 @@ NO_MATCH = 'entry original false wide false blocked false'
 
 
 def replay(source, folder, arch, objects):
-    obj, proof = folder/'x.o', folder/'red.proof'
+    obj = folder/'x.o'
     shutil.copyfile(source/obj.name, obj)
-    shutil.copyfile(source/proof.name, proof)
-    assert sha256(read(proof)).hexdigest() == PROOFS[arch]
-    report = check(obj, proof, CID)
-    assert report['binary_b32'] == objects[arch]
+    original, proof = pinned_parts(read(obj))
+    assert sha256(proof).hexdigest() == PROOFS[arch]
+    report = check(obj, cid=CID)
+    assert ode_canon.blake3_b32(original) == objects[arch]
     assert report['target'] == arch.replace('_', '-')
     assert report['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
     assert report['symbol'] == SYMBOL and report['contract_b32'] == CID
@@ -37,21 +37,22 @@ def replay(source, folder, arch, objects):
     c = report['coverage']
     assert c['functions'] == 3 and c['code_bytes'] == c['text_bytes']
 
-    st, pf, records = decode(obj, proof, report)
+    st, pf, records = decode(obj, report)
     assert lines(records).encode() == read(source/'red.statement')
     print(source.name, 'both shown', report['binary_b32'], 'statement matches')
     return st, pf, records
 
 
-def decode(obj, proof, report, *, local=('h0', 'h1')):
-    """Reconstruct the two verifier inputs for these private files."""
+def decode(obj, report, *, local=('h0', 'h1')):
+    """Reconstruct the private verifier inputs from the same library."""
     require_assertions()
     symbol = report['symbol']
-    order, helpers, raw = audit.split_proof_bundle(read(proof).decode())
+    order, helpers, raw = audit.split_proof_bundle(audit.read_proof(obj).decode())
     assert order == [*local, symbol]
     combined = ode_canon.bind_symbol(report['canonical_ocl'], symbol) + '\n' + helpers
     records = statement.statement(combined, [(str(obj), name) for name in order])
-    st, pf = proof.with_suffix('.statement'), proof.with_suffix('.raw')
+    stem = obj.with_name('red') if obj.name == 'x.o' else obj
+    st, pf = stem.with_suffix('.statement'), stem.with_suffix('.raw')
     save(st, lines(records))
     save(pf, raw)
     return st, pf, records

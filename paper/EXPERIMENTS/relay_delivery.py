@@ -2,7 +2,7 @@
 
     ODE_PROOF_CACHE=0 python3 paper/EXPERIMENTS/relay_delivery.py PAIRS OUT ARCH DRIVER SHA256
 
-Read only x.o and x.proof from each role of the session experiment.
+Read only the proof-carrying x.o from each role of the session experiment.
 Use the checked-out Lean proofs, locally built driver and independent
 expectations. No production step takes place in this script.
 """
@@ -56,7 +56,7 @@ def events(snapshot, arch, roles, src, dst, side):
 
 
 def replay(pairs, snapshot, ids):
-    # receive verifies the original twelve pairs on both engines. It
+    # receive verifies the original twelve libraries on both engines. It
     # reconstructs the statements and checks the original three-entry
     # results. The latter are not premises of the five-entry proof.
     codes, _ = receive(pairs, snapshot, ids)

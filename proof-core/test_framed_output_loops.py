@@ -26,7 +26,6 @@ def _pack(src, fn_name, target="x86_64"):
         res = ode_audit.pack_verified(
             src_p,
             out_obj=os.path.join(td, "t.o"),
-            out_proof=os.path.join(td, "t.proof"),
             fn_name=fn_name,
             target=target,
             c_abi=True,
@@ -262,15 +261,14 @@ extern "C" fn hdr_and_loop(dst: &out [u8; 2], src: &[trace u8; 2])
                 with tempfile.TemporaryDirectory() as td:
                     src_p = os.path.join(td, "t.ode")
                     obj_p = os.path.join(td, "t.o")
-                    prf_p = os.path.join(td, "t.proof")
                     with open(src_p, "w", encoding="utf-8") as f:
                         f.write(src)
                     ode_audit.pack_verified(
-                        src_p, out_obj=obj_p, out_proof=prf_p,
+                        src_p, out_obj=obj_p,
                         fn_name="hdr_and_loop", target=arch, c_abi=True, verifier=VERIFIER,
                     )
                     for v in (("odeverify", "verify2") if os.path.exists(VERIFY2_BIN) else ("odeverify",)):
-                        aud = ode_audit.audit_binary(obj_p, prf_p, verifier=v)
+                        aud = ode_audit.audit_binary(obj_p, verifier=v)
                         self.assertEqual(aud["verdict"], "shown", f"{v}/{arch}: {aud}")
 
     def test_08_odeverify_alone_refuses_clobbered_wrote(self):
@@ -299,7 +297,6 @@ extern "C" fn sneaky_clobber_wrote(dst: &out [u8; 2], x: trace u64)
                         ode_audit.pack_verified(
                             src_p,
                             out_obj=os.path.join(td, "t.o"),
-                            out_proof=os.path.join(td, "t.proof"),
                             fn_name="sneaky_clobber_wrote",
                             target=arch,
                             c_abi=True,

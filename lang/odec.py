@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""odec: inspect an Ode 2.0 function or write its relocatable object.
+"""odec: inspect the lowering of an Ode 2.0 function.
 
     python3 odec.py SOURCE.ode NAME                   print assembly
-    python3 odec.py SOURCE.ode NAME OUT.o             write an ELF object
     python3 odec.py SOURCE.ode NAME --map             list offsets and instructions
     python3 odec.py SOURCE.ode NAME --places [ENTRY]  print proof annotations at those offsets
-    python3 odec.py SOURCE.ode --all FOLDER           write one object per function
 
-Use ode_tool.py pack to deliver an object with its contract and proof.
+Use ode_tool.py pack to write a library with its contract and proof.
 The front end stages inline functions and lowers high-level code before assembly.
 The instruction table encodes the selected target's instructions. Labels locate
 proof annotations without adding instructions to the object.
@@ -737,12 +735,6 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
     }
 
 
-def build(src, name, obj, symbol=None, target=None, stores=(), parsed=None):
-    """Write a function's ELF object using the instruction table."""
-    blob = compile_info(src, name, symbol=symbol, target=target, stores=stores, parsed=parsed)["elf"]
-    with open(obj, "wb") as f: f.write(blob)
-
-
 def places(src, name, entry=None, target=None, stores=()):
     """Use the same byte offsets and proof annotations as the object producer."""
     info = compile_info(src, name, target=target, stores=stores)
@@ -754,13 +746,6 @@ def places(src, name, entry=None, target=None, stores=()):
 
 def main():
     a = sys.argv[1:]
-    if len(a) == 3 and a[1] == "--all":
-        os.makedirs(a[2], exist_ok=True)
-        import ode_unified
-        parsed = ode_unified.parse_unified(read_source(a[0]), a[0])
-        names = parsed["fns_by_name"]
-        for n in names: build(a[0], n, os.path.join(a[2], n + ".o"), parsed=parsed)
-        print(f"{len(names)} functions of {os.path.basename(a[0])}: objects in {a[2]}"); return
     if len(a) in (3, 4) and a[2] == "--places": sys.stdout.write(places(a[0], a[1], *a[3:])); return
     if len(a) == 3 and a[2] == "--map":
         info = compile_info(a[0], a[1])
@@ -768,7 +753,6 @@ def main():
             print(f"+0x{row['pc']:04x} ({row['len']:2d} B)  line {row['line']:4d}  {row['typed']:<36s} | {row['asm']}")
         return
     if len(a) == 2: sys.stdout.write(assembly(a[0], a[1])); return
-    if len(a) == 3: build(a[0], a[1], a[2]); return
     sys.exit(__doc__)
 
 

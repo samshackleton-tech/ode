@@ -103,21 +103,29 @@ def matrix(base, arch, mode, domain, root, pins, expected, traces):
     cid = WIDE if wide else CID
     symbol = 'ode_' + cid
     source = root/'red.ode'
-    original = read(base/'red.proof').decode()
-    baseline = instructions(read(base/'x.o'), SYMBOL)
+    data = read(base/'x.o')
+    original = audit.embedded_proof(audit.parse_elf64(data)).decode()
+    baseline = instructions(data, SYMBOL)
+    names = {'h0': 'h0', 'h1': 'h1', SYMBOL: symbol}
+    bare = audit.merge_elf_objects([data], arch.replace('_', '-'), names, symbol, expected[cid].encode())
+    assert ode_canon.blake3_b32(bare) == pins[arch]
     for helper in ('narrow', 'broad', 'fifth'):
         obj = folder/('x.o' if helper == 'broad' else helper + '.o')
-        pf = folder/('red.proof' if helper == 'broad' else helper + '.proof')
         blob = certificate(original, symbol, helper)
         if helper == 'narrow':
             assert blob == original.replace(SYMBOL, symbol)
-        save(pf, blob)
-        other = folder/'generated.proof'
+        # Construct the trial separately: a failed pack publishes nothing.
+        with obj.open('xb') as f:
+            f.write(audit.append_elf_section(bare, audit.PROOF_SECTION, blob.encode()))
+        assert audit.read_proof(obj) == blob.encode() and instructions(read(obj), symbol) == baseline
         history = {}
-        result = audit.pack_verified(str(source), str(obj), str(other), existing_bundle_proof=str(pf),
-                                     fn_name='red', target=arch, c_abi=True, verifier='both', search=history)
-        assert not history and not other.exists() and result['proof'] == str(pf)
-        assert read(pf) == blob.encode() and instructions(read(obj), symbol) == baseline
+        with TemporaryDirectory() as tmp:
+            other = Path(tmp)/'again.o'
+            result = audit.pack_verified(str(source), other, proof_from=obj, fn_name='red',
+                                         target=arch, c_abi=True, verifier='both', search=history)
+            assert not history and other.exists() == (result['verdict'] == 'shown')
+            if other.exists():
+                assert read(other) == read(obj)
 
         mismatch = wide and helper == 'narrow'
         failure = None
@@ -125,16 +133,16 @@ def matrix(base, arch, mode, domain, root, pins, expected, traces):
             failure = dict.fromkeys(['odeverify', 'verify2'], 'a called function bounds a field in a read-only buffer')
         if helper == 'fifth':
             failure = {'odeverify': 'exact or wrap is expected', 'verify2': 'expected tag proof item'}
-        report = check(obj, pf, cid, failure)
+        report = check(obj, cid=cid, failure=failure)
         assert report['verdict'] == result['verdict'] and report['verifiers'] == result['verifiers']
-        assert report['binary_b32'] == pins[arch] and report['contract_b32'] == cid
+        assert report['binary_b32'] == result['binary_b32'] and report['contract_b32'] == cid
         assert report['canonical_ocl'] == expected[cid]
         assert report['target'] == arch.replace('_', '-')
         assert report['abi'].startswith('AAPCS64' if arch == 'arm64' else 'SysV AMD64')
         obs, coverage = report['obligations'], report['coverage']
         assert (obs['stack'], obs['trace'], obs['requires_count']) == ('256', 'nothing', 7 if wide else 8)
         assert coverage['functions'] == 3 and coverage['code_bytes'] == coverage['text_bytes']
-        st, raw, records = decode(obj, pf, report)
+        st, raw, records = decode(obj, report)
         print(arch, mode, domain, helper, report['verdict'], report['binary_b32'], report['proof_bytes'])
         if failure:
             site = symbol if mismatch else 'h1'
@@ -146,7 +154,7 @@ def matrix(base, arch, mode, domain, root, pins, expected, traces):
                 pc = fifth_shift(st, raw, records, symbol)
                 print('  fifth: both rejected at shift +' + str(pc))
         else:
-            crossed(obj, pf, CID if wide else WIDE)
+            crossed(obj, CID if wide else WIDE)
             if helper == 'broad':
                 # The two broad certificates differ only in their export name.
                 rebound = blob.replace(symbol, 'ode_' + WIDE)

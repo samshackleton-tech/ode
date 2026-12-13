@@ -61,6 +61,9 @@ def capture(src, out, *, entry=ENTRY, arch='x86_64', symbol='h5', expected=OLD_I
     def record_inputs(spec, items, *args, **kwargs):
         assert items[-1][1] == 'ode_' + expected and not (out/'combined').exists()
         save(out/'combined', spec)
+        # Capture the compiler input for this failed-search experiment only.
+        with (out/'x.o').open('xb') as f:
+            f.write(read(Path(items[-1][0])))
         return generate(spec, items, *args, **kwargs)
 
     def record(q, body):
@@ -77,7 +80,7 @@ def capture(src, out, *, entry=ENTRY, arch='x86_64', symbol='h5', expected=OLD_I
     history = {}
     with patch.object(session.Session, 'ask', record), patch.object(prove, 'prove', record_inputs):
         try:
-            audit.pack_verified(str(src), str(out/'x.o'), str(out/'automatic.proof'), fn_name=entry,
+            audit.pack_verified(str(src), str(out/'release.o'), fn_name=entry,
                                 target=arch, c_abi=True, verifier='both', search=history)
         except audit.PackProofError as e:
             assert f'no proof of {symbol} found' in str(e) and e.reason.startswith('need compare')
@@ -276,7 +279,7 @@ def transfer(src, out):
         with snapshot(src) as frozen:
             cmd = [sys.executable, str(ROOT/'lang/ode_tool.py'), 'pack', str(frozen),
                    '--fn', entry, '--target', 'arm64', '--c-abi', '--verifier', 'both',
-                   '--out', str(obj), '--proof', str(obj.with_suffix('.proof'))]
+                   '--out', str(obj)]
             r = subprocess.run(cmd, capture_output=True, text=True)
         msg = r.stdout + r.stderr
         assert r.returncode == 2 and not obj.exists(), msg[:230]

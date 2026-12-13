@@ -2,9 +2,9 @@
 
 *Object-code Direct Evidence* — native machine code whose actual bytes carry a machine-checked proof against a readable contract.
 
-Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative contract and checks a compiled object and its proof against that contract. He need not read the implementation, run the compiler or rely on the prover. The audit covers the instructions in the object; it stops before linking.
+Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative contract and checks a proof-carrying library against that contract. He need not read the implementation, run the compiler or rely on the prover. The audit covers the instructions in the object; it stops before linking.
 
-**Distribute source or proof-carrying code.** For a binary release, send the `.o` and its matching `.proof` together. A bare object may run, but it is not a supported delivery. `ode audit` requires the proof and never calls the prover.
+**Distribute source or proof-carrying code.** For a binary release, send one ELF64 object (`.o`). It contains the machine code, the contract in `.ode.ocl` and the complete certificate in `.ode.proof`. `ode audit` reads only that section for evidence. It never runs the prover.
 
 ---
 
@@ -22,10 +22,10 @@ Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative c
 
 1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces.
 2. **Nameless, content-defined contracts.** Canonicalizing a contract strips all chosen names and hashes the resulting `.ocl` text with BLAKE3-256 to a 52-character lowercase base-32 identifier (`ode_<52>`). The same contract produces the exact same identifier on x86-64 and AArch64.
-3. **Separate proof-carrying artifacts.** `ode pack` produces a standard ELF64 object file (`.o`, with the canonical contract embedded in `.ode.ocl`) and a separate `.proof` file whose arithmetic refutation steps carry explicit rows (`r ...`), independent of any verifier's internal fact order.
+3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
 4. **Two independent verifiers.**
    - **`proof-core/odeverify`** (Lean 4) — proved sound in Lean 4 against formal x86-64 and AArch64 machine semantics (`SoundTop.lean`, zero `sorry`, standard axioms only).
-   - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the exact same `.statement` and order-independent (`r ...`) `.proof` files via `--verifier both` or `--verifier verify2`.
+   - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the same decoded statement and embedded proof records via `--verifier both` or `--verifier verify2`.
 5. **Four exact verdicts:** `shown`, `refused with a proof`, `no proof found`, and `run`.
 
 The verifiers share a Python front end that decodes the object and translates the contract. The decoded statement omits the argument and result types of `spec fn` definitions. Bob must review those interfaces and the definitions' domains and termination separately. A machine proof does not settle those questions.
@@ -38,18 +38,18 @@ The verifiers share a Python front end that decodes the object and translates th
 # Type-check, compile, and verify a single function during development
 python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 
-# Compile, prove, and dual-verify a release ELF64 .o + separate .proof bundle
+# Compile, prove, and dual-verify a proof-carrying ELF64 library
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
-    --verifier both --out /tmp/all_zero.o --proof /tmp/all_zero.proof
+    --verifier both --out /tmp/all_zero.o
 
-# Audit an object file and proof bundle with both independent verifiers
+# Audit the library with both independent verifiers
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
-python3 lang/ode_tool.py audit /tmp/all_zero.o --proof /tmp/all_zero.proof --verifier both \
+python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 
 # Locate a deduction, then inspect its premises, steps and machine instruction.
-python3 lang/ode_tool.py advise /tmp/all_zero.o --proof /tmp/all_zero.proof
-python3 lang/ode_tool.py advise /tmp/all_zero.o --proof /tmp/all_zero.proof --line 12
+python3 lang/ode_tool.py advise /tmp/all_zero.o
+python3 lang/ode_tool.py advise /tmp/all_zero.o --line 12
 ```
 
 To see how the prover **found** the argument, add `--show-search` to `pack` above. The [search view](paper/EXPERIMENTS/results-search-view.md) reports attempts, work and retries, including when there is no proof. Add `--json` for individual requests. A cache hit reports reuse, not a new search.

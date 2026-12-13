@@ -1,6 +1,6 @@
 # What does `shown` establish?
 
-Bob, an auditor, has an object, a proof and a contract he chose independently. **Did the verifiers accept the proof?** The verdict `shown` says they did, for the instructions and contract in the decoded statement. **Why does acceptance imply that the instructions meet the contract?** That takes a soundness argument.
+Bob, an auditor, has a proof-carrying library and a contract he chose independently. **Did the verifiers accept the proof?** The verdict `shown` says they did, for the instructions and contract in the decoded statement. **Why does acceptance imply that the instructions meet the contract?** That takes a soundness argument.
 
 ## Replay a proof
 
@@ -36,12 +36,14 @@ These six lines form one proof item. Number the rows from zero within each item.
 To inspect the item containing line `N` in a certificate, count physical lines from one, including helper source and blank lines. The [case view](../paper/EXPERIMENTS/results-proof-cases.md) shows the path to the item when a proof splits into cases.
 
 ```sh
-python3 lang/ode_tool.py advise FILE.o --proof FILE.proof --line N
+python3 lang/ode_tool.py advise FILE.o --line N
 ```
 
 ## Proof records
 
-The certificate (`.proof`) may begin with a helper block, from `=== ode-helpers ===` through `=== ode-proof ===`. The audit reads that block as source and passes the remaining bytes to the verifiers. Each line is a record. Each function has one `for NAME` record, even when it needs no items. The fields of a `place`, `join` or `check` follow that declaration before the next declaration or proof item.
+The certificate in `.ode.proof` may begin with a helper block, from `=== ode-helpers ===` through `=== ode-proof ===`. The audit reads that block as source and passes the remaining bytes to the verifiers. Each line is a record. Each function has one `for NAME` record, even when it needs no items. The fields of a `place`, `join` or `check` follow that declaration before the next declaration or proof item.
+
+The two verifier engines work on a statement and raw proof records. They do not read ELF or decide which object a proof belongs to. For an object audit, the front end extracts the records from the same snapshot as the code, using private working files for the engines. It never reads a certificate beside the library.
 
 Statements and raw proof records use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines contribute no items.
 

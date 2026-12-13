@@ -29,6 +29,7 @@ for p in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "core"), os
         sys.path.insert(0, p)
 
 import ode_audit
+from elf_fixture import changed as altered, put_proof
 import ode_canon
 import ode_unified
 import ode2_parse
@@ -53,7 +54,6 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             res = ode_audit.pack_verified(
                 p,
                 out_obj=os.path.join(td, "t.o"),
-                out_proof=os.path.join(td, "t.proof"),
                 fn_name=fn_name,
                 target=target,
                 verifier=VERIFIER,
@@ -67,8 +67,8 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             sym = res.get("symbol", "")
             assert sym.startswith("ode_") and len(sym) == 56, sym
             if require_each:
-                with open(os.path.join(td, 't.proof')) as proof:
-                    assert 't each' in proof.read().splitlines(), (fn_name, target)
+                proof = ode_audit.read_proof(os.path.join(td, 't.o'))
+                assert b't each' in proof.splitlines(), (fn_name, target)
                 probes = [e for t in search[sym]['attempts'] for e in t['events']
                           if e['end'] == 't each' and e['reply'] != 'probe stopped']
                 assert len(probes) == 1, (fn_name, target, probes)
@@ -369,7 +369,7 @@ extern "C" fn wrong_inc(x: u64) -> u64
                     f.write(bad_post)
                 with self.assertRaises((Exception, SystemExit)):
                     ode_audit.pack_verified(
-                        p, out_obj=os.path.join(td, "t.o"), out_proof=os.path.join(td, "t.proof"),
+                        p, out_obj=os.path.join(td, "t.o"),
                         fn_name="wrong_inc", target=arch, verifier=VERIFIER,
                     )
 
@@ -416,7 +416,6 @@ extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u6
                 res = ode_audit.pack_verified(
                     p,
                     out_obj=os.path.join(td, "t.o"),
-                    out_proof=os.path.join(td, "t.proof"),
                     fn_name="decode_with_xxh",
                     target=target,
                     verifier=VERIFIER,
@@ -1772,11 +1771,10 @@ extern "C" fn bitmask_branch(x: trace u64<0..256>) -> trace u64<0..4>
             with tempfile.TemporaryDirectory() as td:
                 ode_p = os.path.join(td, "bitmask.ode")
                 obj_p = os.path.join(td, f"{arch}.o")
-                prf_p = os.path.join(td, f"{arch}.proof")
                 with open(ode_p, "w") as f:
                     f.write(src)
                 res = ode_audit.pack_verified(
-                    ode_p, out_obj=obj_p, out_proof=prf_p,
+                    ode_p, out_obj=obj_p,
                     fn_name="bitmask_branch", target=arch, verifier=VERIFIER,
                 )
                 self.assertEqual(res.get("verdict"), "shown", f"{arch}: {res}")
@@ -1784,8 +1782,7 @@ extern "C" fn bitmask_branch(x: trace u64<0..256>) -> trace u64<0..4>
                 self.assertTrue(vmap.get("odeverify", {}).get("ok"), f"odeverify failed: {vmap}")
                 if VERIFIER == "both":
                     self.assertTrue(vmap.get("verify2", {}).get("ok"), f"verify2 failed: {vmap}")
-                with open(prf_p) as f:
-                    prf_txt = f.read()
+                prf_txt = ode_audit.read_proof(obj_p).decode()
                 self.assertNotIn("t carry", prf_txt, f"{arch} proof should not need t carry:\n{prf_txt}")
 
     def test_19_prove_best_last_preserves_downstream_failure(self):
@@ -1870,7 +1867,7 @@ extern "C" fn count_and_add(a: &out [u8; 4], s: &[trace u8], n: trace u64, col: 
                 f.write(src)
             with self.assertRaises(ode_audit.PackProofError) as ctx:
                 ode_audit.pack_verified(
-                    ode_p, out_obj=os.path.join(td, "d.o"), out_proof=os.path.join(td, "d.proof"),
+                    ode_p, out_obj=os.path.join(td, "d.o"),
                     fn_name="count_and_add", target="arm64", verifier="odeverify",
                 )
             err = str(ctx.exception)
@@ -2036,7 +2033,7 @@ extern "C" fn bad_caller(r: &Raw) -> u64<0..30>
                     f.write(bad_src)
                 with self.assertRaises(ode_audit.PackProofError):
                     ode_audit.pack_verified(
-                        p, out_obj=os.path.join(td, "b.o"), out_proof=os.path.join(td, "b.proof"),
+                        p, out_obj=os.path.join(td, "b.o"),
                         fn_name=fnm, target="x86_64", verifier=VERIFIER,
                     )
 
@@ -2248,7 +2245,7 @@ extern "C" fn caller_bad_req(x: u64) -> u64
             r = subprocess.run(
                 [sys.executable, os.path.join(ROOT, "lang", "ode_tool.py"), "pack", p,
                  "--c-abi", "--fn", "caller_bad_req", "--target", "x86_64",
-                 "--out", os.path.join(td, "b.o"), "--proof", os.path.join(td, "b.proof")],
+                 "--out", os.path.join(td, "b.o")],
                 capture_output=True, text=True,
             )
             out_txt = r.stdout + r.stderr
@@ -2701,40 +2698,44 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
                 source = os.path.join(td, "twice.ode")
                 obj = os.path.join(td, "twice.o")
-                proof = os.path.join(td, "twice.proof")
+                donor = os.path.join(td, "other.o")
                 with open(source, "w") as f:
                     f.write(src)
 
                 def pack(existing=None):
-                    return ode_audit.pack_verified(source, obj, proof, target=arch, c_abi=True,
-                                                   verifier="both", existing_bundle_proof=existing)
+                    return ode_audit.pack_verified(source, obj, target=arch, c_abi=True,
+                                                   verifier="both", proof_from=existing)
 
                 control = pack()
                 self.assertEqual(control["verdict"], "shown", control)
-                with open(proof) as f:
-                    complete = f.read()
+                complete = ode_audit.read_proof(obj).decode()
                 self.assertIn("\ns ", complete)
-                self.assertEqual(pack(proof)["verdict"], "shown")
-                with open(proof) as f:
-                    self.assertEqual(f.read(), complete)
+                with open(obj, 'rb') as f:
+                    library = f.read()
+                self.assertEqual(pack(obj)["verdict"], "shown")
+                with open(obj, 'rb') as f:
+                    self.assertEqual(f.read(), library)
                 header = "for " + control["symbol"] + "\n"
                 step = next(line for line in complete.splitlines() if line.startswith("s "))
                 parts = step.split()
                 parts[2] = str(int(parts[2]) + 1)
                 changed = complete.replace(step, " ".join(parts), 1)
                 for supplied in (header, changed):
-                    with open(proof, "w") as f:
-                        f.write(supplied)
-                    result = pack(proof)
+                    variant = altered(library, body=supplied.encode())
+                    with open(donor, "wb") as f:
+                        f.write(variant)
+                    result = pack(donor)
                     self.assertNotEqual(result["verdict"], "shown")
-                    self.assertEqual(result["binary_b32"], control["binary_b32"])
+                    self.assertNotEqual(result["binary_b32"], control["binary_b32"])
+                    self.assertEqual(result["binary_b32"], ode_canon.blake3_b32(variant))
                     for name in ("odeverify", "verify2"):
                         answer = result["verifiers"][name]
                         self.assertEqual(answer["returncode"], 1, answer)
                         if supplied == changed:
                             self.assertIn("arithmetic", answer["output"])
-                    with open(proof) as f:
-                        self.assertEqual(f.read(), supplied)
+                    with open(obj, 'rb') as f:
+                        self.assertEqual(f.read(), library)
+                    self.assertEqual(ode_audit.read_proof(donor).decode(), supplied)
 
 
     def test_proof_display_uses_written_divisor_and_floor(self):
@@ -2770,11 +2771,10 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                     f.write(src)
                 canon = ode_canon.canonicalize_ode(src, "twice", target=arch)
                 cid, name = canon["contract_id"], canon["symbol"]
-                control = ode_audit.pack_verified(source, obj, proof, target=arch, c_abi=True, verifier="both")
+                control = ode_audit.pack_verified(source, obj, target=arch, c_abi=True, verifier="both")
                 self.assertEqual(control["verdict"], "shown")
                 self.assertEqual(control["contract_b32"], cid)
-                with open(proof) as f:
-                    header, *body = f.read().splitlines()
+                header, *body = ode_audit.read_proof(obj).decode().splitlines()
                 self.assertEqual(header, "for " + name)
                 self.assertEqual([l.split()[0] for l in body[:5]], ["r", "r", "s", "q", "r"])
                 a, b, step, end, *rest = body
@@ -2784,9 +2784,8 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 table = statement.table_for(stmt)
 
                 def audit(lines):
-                    with open(proof, "w") as f:
-                        f.write("\n".join([header] + lines) + "\n")
-                    return ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier="both")
+                    put_proof(obj, ("\n".join([header] + lines) + "\n").encode())
+                    return ode_audit.audit_binary(obj, expect_contract=cid, verifier="both")
 
                 # Membership is not consumption. A duplicate row does not
                 # change either of the two local references in this step.
@@ -2822,6 +2821,8 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 # A complete proof with a partial extra item must not close
                 # the session, whether in its initial file or a later batch.
                 cmd = [session.EXE, "--only", table, stmt, proof, name]
+                with open(proof, 'wb') as f:
+                    f.write(ode_audit.read_proof(obj))
                 initial = subprocess.run(cmd, text=True, capture_output=True)
                 self.assertEqual(initial.returncode, 2, initial.stdout)
                 self.assertIn("left open", initial.stdout)
@@ -2849,13 +2850,13 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
         src = 'extern "C" fn keep(x: u64) -> u64 ensures result == x stack(0) { return x }\n'
         for arch in ARCHES:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
-                source, obj, proof = [os.path.join(td, 'keep.' + ext) for ext in ('ode', 'o', 'proof')]
+                source, obj = [os.path.join(td, 'keep.' + ext) for ext in ('ode', 'o')]
                 with open(source, 'w') as f:
                     f.write(src)
 
                 def pack(supplied=None):
-                    return ode_audit.pack_verified(source, obj, proof, target=arch, c_abi=True,
-                                                   verifier='both', existing_bundle_proof=supplied)
+                    return ode_audit.pack_verified(source, obj, target=arch, c_abi=True,
+                                                   verifier='both', proof_from=supplied)
 
                 control = pack()
                 self.assertEqual(control['verdict'], 'shown', control)
@@ -2866,48 +2867,43 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         os.rename(obj, obj + '.saved')
                     return parse(data)
 
-                # Without a proof the audit must stop before even parsing
-                # the object. Exercise snapshot rotation on both supported
-                # certificate forms: a raw leaf and a single-entry bundle.
-                with patch.object(ode_audit, 'parse_elf64', collect):
-                    r = ode_audit.audit_binary(obj, None, expect_contract=control['contract_b32'], verifier='both')
-                    self.assertEqual(r['verdict'], 'refused')
-                    self.assertIn('--proof FILE', r['errors'][0])
-                    self.assertTrue(os.path.exists(obj))
-                bundle = proof + '.bundle'
-                with open(proof) as f, open(bundle, 'w') as dest:
-                    dest.write(f"=== ode-helpers ===\norder: {control['symbol']}\n=== ode-proof ===\n")
-                    dest.write(f.read())
-                for pf in (proof, bundle):
-                    with self.subTest(bundle=(pf == bundle)), patch.object(ode_audit, 'parse_elf64', collect):
-                        r = ode_audit.audit_binary(obj, pf, expect_contract=control['contract_b32'], verifier='both')
+                # Rotate the library as soon as the reader takes its snapshot.
+                # The contract, code and proof must all follow the same read.
+                original = ode_audit.read_proof(obj)
+                front = f"=== ode-helpers ===\norder: {control['symbol']}\n=== ode-proof ===\n".encode()
+                for evidence in (original, front + original):
+                    put_proof(obj, evidence)
+                    with open(obj, 'rb') as f:
+                        digest = ode_canon.blake3_b32(f.read())
+                    with self.subTest(bundle=evidence != original), patch.object(ode_audit, 'parse_elf64', collect):
+                        r = ode_audit.audit_binary(obj, expect_contract=control['contract_b32'], verifier='both')
                         self.assertFalse(os.path.exists(obj))
                         os.rename(obj + '.saved', obj)
                         self.assertEqual(r['verdict'], 'shown', r['errors'])
-                        self.assertEqual(r['binary_b32'], control['binary_b32'])
+                        self.assertEqual(r['binary_b32'], digest)
+                        self.assertEqual(r['proof_bytes'], len(evidence))
                         self.assertEqual(r['coverage'], control['coverage'])
                         self.assertEqual(set(r['verifiers']), {'odeverify', 'verify2'})
                         self.assertTrue(all(v['ok'] for v in r['verifiers'].values()))
 
-                with open(proof, 'rb') as f:
-                    original = f.read()
-                # Same evidence, different number of bytes. Keep the size
-                # of the supplied file even after the next build lands.
-                supplied = proof + '.supplied'
+                # Repack from another library. A newer file at that path must
+                # not change either the embedded records or the reported size.
+                supplied = os.path.join(td, 'supplied.o')
                 crlf = original.replace(b'\n', b'\r\n')
                 self.assertNotEqual(len(crlf), len(original))
-                with open(supplied, 'wb') as f:
-                    f.write(crlf)
+                with open(obj, 'rb') as f, open(supplied, 'wb') as g:
+                    g.write(altered(f.read(), body=crlf))
                 split = ode_audit.split_proof_bundle
 
                 def replace(text):
-                    os.replace(proof, supplied)
+                    put_proof(supplied, original)
                     return split(text)
 
                 with patch.object(ode_audit, 'split_proof_bundle', replace):
                     result = pack(supplied)
                 self.assertEqual(result['verdict'], 'shown', result)
-                self.assertEqual(os.path.getsize(supplied), len(original))
+                self.assertEqual(ode_audit.read_proof(supplied), original)
+                self.assertEqual(ode_audit.read_proof(obj), crlf)
                 self.assertEqual(result['proof_bytes'], len(crlf))
 
     def test_36_audit_demands_the_supplied_proof_even_for_one_leaf(self):
@@ -2918,31 +2914,42 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 src, obj, proof = (os.path.join(td, 'keep.' + ext) for ext in ('ode', 'o', 'proof'))
                 with open(src, 'w') as f:
                     f.write(text)
-                r = ode_audit.pack_verified(src, obj, proof, target=arch, c_abi=True, verifier='both')
+                r = ode_audit.pack_verified(src, obj, target=arch, c_abi=True, verifier='both')
                 cid = r['contract_b32']
-                with open(proof, 'rb') as f:
-                    header = f.read()
+                header = ode_audit.read_proof(obj)
                 self.assertEqual(header, f'for ode_{cid}\n'.encode())
+                with open(obj, 'rb') as f:
+                    library = f.read()
                 with patch.object(prove, 'prove', side_effect=AssertionError('proof search in audit')) as search:
-                    good = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
-                    self.assertEqual(good['verdict'], 'shown', good)
-                    missing = ode_audit.audit_binary(obj, expect_contract=cid, verifier='both')
-                    search.assert_not_called()
-                    self.assertNotEqual(missing['verdict'], 'shown')
-                    self.assertIn('--proof FILE', missing['errors'][0])
-                    self.assertFalse(missing.get('verifiers'))
+                    def audit():
+                        return ode_audit.audit_binary(obj, expect_contract=cid, verifier='both')
+
+                    self.assertFalse(os.path.exists(proof))
                     with open(proof, 'wb') as f:
-                        f.write(b'')
-                    blank = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                        f.write(b'wrong')
+                    self.assertEqual(audit()['verdict'], 'shown')
+                    # A valid detached copy cannot rescue a damaged library.
+                    with open(proof, 'wb') as f:
+                        f.write(header)
+                    for variant in (altered(library, sh_name=0), altered(library, type=8),
+                                    altered(library, flags=2), altered(library, flags=4)):
+                        with open(obj, 'wb') as f:
+                            f.write(variant)
+                        missing = audit()
+                        self.assertEqual(missing['verdict'], 'refused')
+                        self.assertIn('.ode.proof', str(missing['errors']))
+                        self.assertFalse(missing.get('verifiers'))
+                    with open(obj, 'wb') as f:
+                        f.write(altered(library, body=b''))
+                    blank = audit()
                     for label in ('odeverify', 'verify2'):
                         answer = blank['verifiers'][label]
                         self.assertFalse(answer['ok'], answer)
                         self.assertIn('no proof section', answer['output'])
-                    with open(proof, 'wb') as f:
-                        f.write(header + b'\xff')
+                    put_proof(obj, header + b'\xff')
                     # The raw certificate belongs to the two readers, including
                     # any malformed bytes. Only the helper header is source.
-                    broken = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                    broken = audit()
                     self.assertNotEqual(broken['verdict'], 'shown')
                     self.assertEqual(broken['proof_bytes'], len(header) + 1)
                     for label, rc in (('odeverify', 2), ('verify2', 1)):
@@ -2950,12 +2957,11 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         self.assertFalse(answer['ok'], answer)
                         self.assertEqual(answer['returncode'], rc)
                         self.assertIn('UTF-8', answer['output'])
-                    with open(proof, 'wb') as f:
-                        f.write(f"=== ode-helpers ===\norder: {r['symbol']}\n".encode())
-                        f.write(b'\xff\n=== ode-proof ===\n' + header)
-                    bad_source = ode_audit.audit_binary(obj, proof, expect_contract=cid, verifier='both')
+                    put_proof(obj, f"=== ode-helpers ===\norder: {r['symbol']}\n".encode() +
+                              b'\xff\n=== ode-proof ===\n' + header)
+                    bad_source = audit()
                     self.assertNotEqual(bad_source['verdict'], 'shown')
-                    self.assertIn('malformed proof file', bad_source['errors'][0])
+                    self.assertIn('malformed embedded proof', bad_source['errors'][0])
                     self.assertFalse(bad_source.get('verifiers'))
                     search.assert_not_called()
 
