@@ -45,7 +45,7 @@ def replay(reference):
         work = Path(tmp)
         select(reference, work)
         subprocess.run(['lake', 'build'], cwd=work, check=True)
-        for name in ('BlakeClient', 'BlakeTree'):
+        for name in ('BlakeClient', 'BlakeTree', 'BlakeFeed'):
             build(work, name)
 
 
