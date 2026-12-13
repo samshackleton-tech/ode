@@ -6,19 +6,19 @@ The small examples use mathematical instruction descriptions only. -/
 namespace ImportTrials
 open Ode FuturePieces LeastImports
 
-private def base : Contract := { args := [("a0", .number)], returns := none, stack := 0 }
+def base : Contract := { args := [("a0", .number)], returns := none, stack := 0 }
 
 private def jump (name : String) (next : Nat) : Instr :=
   ⟨[.jump (.name "I") none], [("I", name)], next, none⟩
 
-private def caller : Ctx :=
+def caller : Ctx :=
   let cmp := { DelayCode.cmp false with bind := [("I","0x40"),("D","rdi")], next := 4 }
   let branch : Instr := ⟨[.jump (.name "I") (some ("cf",true))], [("I","11")], 6, none⟩
   { code := [(0,cmp),(4,branch),(6,jump "large" 11),(11,jump "small" 16)],
     contract := {base with bounds := [("a0",64)]}, defs := [] }
 
-private def live : List Item := [.tag "live" 0,.tag "live" 0]
-private def prune : List Item :=
+def live : List Item := [.tag "live" 0,.tag "live" 0]
+def prune : List Item :=
   let n := Lin.var 7
   [.tag "live" 0,.tag "dead" 0,
     .proof [Lin.sub (Lin.const 63) n,Lin.sub n (Lin.const 64)] [⟨0,1,1,1,1⟩]]
