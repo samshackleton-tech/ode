@@ -1,4 +1,4 @@
-import BlakeCompact
+import BlakeRestore
 import Lean.Data.Json
 
 /-! What would a last-query test miss? Compare correct sessions with ones
@@ -149,14 +149,67 @@ private def differences (n : Nat) (right : ByteArray) (tests : List (String × B
     if changed then names := names.push task
   return String.intercalate " " names.toList
 
+private def sameBlock (a b : BlakeCompact.State) : Bool :=
+  a.count == b.count && a.stack == b.stack && a.last.done == b.last.done &&
+    a.last.h == b.last.h && a.last.bytes == b.last.bytes
+
+private def restored (s : BlakeMove.Session) (want : Stream) : Bool :=
+  match s with
+  | .block _ => false
+  | .chunk t => t.count == want.count && t.stack == want.stack && t.pending == want.pending
+
+/-- Ask for a handover at each input length. Use the first reply to
+choose more bytes. Test one update split at the exact switching point,
+and another that goes well past that point without a split. -/
+private def handovers (label : String) (key : BlakeTree.CV) (mode : Word)
+    (rows : Array Sample) : IO Unit := do
+  let p := BlakeMove.ops key mode
+  let old := stream key mode
+  let mut now := 0
+  let mut later := 0
+  for row in rows do
+    let x := row.input
+    let s := BlakeMove.whole key mode x
+    let t := BlakeMove.compact key mode x
+    let r := s.pending.size
+    let wait := if r ≤ 64 then 0 else 1025-r
+    let (reply, u) := p.query (BlakeMove.request t) row.reply.size
+    unless reply == row.reply && reply.size > 0 && wait == BlakeMove.delay x.size &&
+        sameBlock t (BlakeCompact.pack key mode s) do
+      throw (IO.userError s!"request at {label}/{x.size}")
+    let more : ByteArray := ⟨(Array.range (wait+64)).map fun i => reply.get! (i % reply.size)⟩
+    let first := more.extract 0 (wait-1)
+    let second := more.extract (wait-1) wait
+    let (part, v) := p.query (p.update u first) 32
+    let held := old.update s first
+    let expected := (old.query held 32).1
+    unless part == expected do throw (IO.userError s!"while waiting at {label}/{x.size}")
+    if wait == 0 then
+      unless restored u s && restored v s do throw (IO.userError s!"immediate at {label}/{x.size}")
+      now := now+1
+    else
+      let .block initial := u | throw (IO.userError "switched at request")
+      let .block a := v | throw (IO.userError "switched one byte early")
+      unless sameBlock initial t && held.pending.size == 1024 &&
+          sameBlock a (BlakeCompact.pack key mode held) do
+        throw (IO.userError s!"pending state at {label}/{x.size}")
+      -- Pretend the last block is the entire chunk. This comparison of
+      -- answers is a test at these inputs, not a law of compression.
+      let early : Stream := ⟨a.count, a.stack, a.last.bytes⟩
+      unless early.pending.size == 64 && (old.query early 32).1 != expected do
+        throw (IO.userError s!"early control at {label}/{x.size}")
+      later := later+1
+    unless restored (p.update v second) (old.update held second) &&
+        restored (p.update u more) (old.update s more) do
+      throw (IO.userError s!"whole state at {label}/{x.size}")
+  IO.println s!"handover {label} immediate {now} delayed {later}"
+
 private def blocks (s : Stream) (x right : ByteArray) : IO Unit := do
   let n := x.size
   let a := BlakeCompact.pack IV 0 s
-  let fresh := BlakeCompact.feed IV 0 (BlakeCompact.start IV) x
   let last := a.last
   let size := last.bytes.size
-  unless a.count == fresh.count && a.stack == fresh.stack && last.done == fresh.last.done &&
-      last.h == fresh.last.h && last.bytes == fresh.last.bytes && size ≤ 64 &&
+  unless size ≤ 64 &&
       BlakeCompact.pending a == s.pending.size && BlakeCompact.payload a ≤ 1824 do
     throw (IO.userError s!"different compact state at {n}")
   let plan := BlakeClient.feedback .empty 32 65
@@ -227,9 +280,13 @@ def replay (args : List String) : IO Unit := do
   let a ← samples cases "hash" plain
   let b ← samples cases "keyed_hash" keyed
   let c ← samples cases "derive_key" material
+  let contextKey := blake3 IV DERIVE_KEY_CONTEXT context 32
+  handovers "context" IV DERIVE_KEY_CONTEXT #[⟨context, contextKey⟩]
+  handovers "material" (wordsLE contextKey 0 8) DERIVE_KEY_MATERIAL c
   for mode in [0, KEYED_HASH] do
     let (k, rows, want, name) := if mode == 0 then (IV, a, plain, "hash")
       else (wordsLE key 0 8, b, keyed, "keyed")
+    handovers name k mode rows
     for p in providers do exercise (name ++ "/" ++ p.name) rows want (p.make k mode)
   for p in providers do
     for q in providers do

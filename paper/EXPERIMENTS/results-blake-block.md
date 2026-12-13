@@ -86,4 +86,4 @@ python3 paper/EXPERIMENTS/blake_stream.py "$REF"
 
 The [driver](blake_stream.py) checks the selected files and builds a fresh Lean project. Both hosts reproduced 105 official answers of 131 bytes. Three suppliers for hashing, three for keyed hashing and all nine pairings for the two phases of key derivation gave 525 feedback comparisons per host. These are executable models and proofs, not machine-code or speed results.
 
-Going in the other direction poses two different questions. Can Bob get back the exact bytes the whole-chunk implementation would still hold? Does he even need those bytes to get all the right future answers?
+[Going in the other direction](results-blake-handover.md) poses two different questions. Can Bob get back the exact bytes the whole-chunk implementation would still hold? Does he even need those bytes to get all the right future answers?
