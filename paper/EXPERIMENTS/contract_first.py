@@ -57,32 +57,39 @@ def contracts():
     return need, offer
 
 
-def compile_caller(path, arch, need, offer):
-    """Supply only the imported signature to the ordinary lowering passes."""
-    decl, = ode2_parse.parse_ode2(need).items
-    arg, = decl.params
-    assert arg.ty.base.name == decl.ret.ty.base.name == 'u64' and decl.calling is None
-    signature = dict(name=DEP, extern_c=True, hl_params=[(arg.name, arg.ty.base.name)],
-                     ocl_ret=' -> ' + decl.ret.ty.base.name, impls={})
+def compile_caller(path, arch, needs, offer):
+    """Supply only the imported scalar signatures to the ordinary lowering passes."""
+    require_assertions()
     src = str(path)
     module = ode2_parse.parse_ode2(read(path).decode(), src=src)
-    dep, = module.uses
     fn, = module.items
-    assert dep.target == DEMAND and fn.extern_abi == 'C'
-    own = ode_unified._rewrite_item_names(fn, '', {dep.alias: {'entry': DEP}}, {fn.name: fn.name})
+    assert fn.extern_abi == 'C'
+    aliases, signatures = {}, []
+    for dep, need in zip(module.uses, needs, strict=True):
+        assert ode_canon.is_canonical(need) and dep.target == ode_canon.blake3_b32(need.encode())
+        assert dep.alias not in aliases
+        decl, = ode2_parse.parse_ode2(need).items
+        arg, = decl.params
+        assert arg.ty.base.name == decl.ret.ty.base.name == 'u64' and decl.calling is None
+        symbol = ode_canon.ode_symbol(dep.target)
+        aliases[dep.alias] = {'entry': symbol}
+        signatures.append(dict(name=symbol, extern_c=True, hl_params=[(arg.name, arg.ty.base.name)],
+                               ocl_ret=' -> u64', impls={}))
+    own = ode_unified._rewrite_item_names(fn, '', aliases, {fn.name: fn.name})
     local = ode2_parse.FileAst(uses=[], items=[own], src=src)
     ast, maps = ode2_proto.stage_file(local, target=arch)
     typed = ode2_type.check_module(ast, mod_maps=maps)
     bundle = ode2_lower.DirectLowerer(typed).lower()
     entry, = bundle['fns']
     assert not bundle['ocl_decls']
-    ode_unified._lower_all_hl([signature, entry], src, c_abi_fn=fn.name,
+    ode_unified._lower_all_hl([*signatures, entry], src, c_abi_fn=fn.name,
                               file_consts=bundle['consts'], root_names={fn.name})
     parsed = dict(fns=[entry], fns_by_name={fn.name: entry}, spec_defs=[])
     text, symbol = ode_unified.extract_spec(parsed, target_key=arch, fn_name=fn.name, src=src)
     assert ode_canon.canonicalize(text, contract_name=symbol)['canonical'] == offer
-    unit = odec.compile_info(src, fn.name, symbol=NAME, target=arch, parsed=parsed)
-    assert unit['places'] == {NAME: ''}
+    name = ode_canon.ode_symbol(ode_canon.blake3_b32(offer.encode()))
+    unit = odec.compile_info(src, fn.name, symbol=name, target=arch, parsed=parsed)
+    assert unit['places'] == {name: ''}
     return audit.append_elf_section(unit['elf'], '.ode.ocl', offer.encode())
 
 
@@ -95,40 +102,42 @@ def relocations(elf):
             for offset, info, addend in struct.iter_unpack('<QQq', section['body'])]
 
 
-def decode(obj, arch):
+def decode(obj, arch, name=NAME, targets=(DEP, DEP)):
     elf = audit.parse_elf64(read(obj))
     arm = arch == 'arm64'
     assert elf['target'] == ('arm64' if arm else 'x86-64')
     text, = elf['by_name']['.text']
-    _, entry, dep = elf['symbols']
-    assert (entry['name'], entry['shndx'], entry['bind'], entry['type']) == (NAME, text['idx'], 1, 2)
+    _, entry, *deps = elf['symbols']
+    assert (entry['name'], entry['shndx'], entry['bind'], entry['type']) == (name, text['idx'], 1, 2)
     assert entry['value'] == 0 and entry['size'] == text['size']
-    assert (dep['name'], dep['shndx'], dep['bind'], dep['size']) == (DEP, 0, 1, 0)
+    assert sorted(d['name'] for d in deps) == sorted(set(targets))
+    assert all((d['shndx'], d['bind'], d['size'], d['value']) == (0, 1, 0, 0) for d in deps)
     if arm:
-        rows = statement.arm64_obj.read_with_needs(str(obj), NAME)
+        rows = statement.arm64_obj.read_with_needs(str(obj), name)
     else:
-        rows, data = statement.kdecode.read_with_needs(str(obj), NAME, 0, 0)
+        rows, data = statement.kdecode.read_with_needs(str(obj), name, 0, 0)
         assert not data
     cursor, calls = 0, []
     op = '.bl ' if arm else '.call '
     for pc, end, ins, _ in rows:
         assert cursor == pc < end
         cursor = end
-        if ins == op + DEP:
-            calls.append((pc, 283, 0, DEP) if arm else (pc+1, 4, -4, DEP))
-    assert cursor == text['size'] and len(calls) == 2 and calls == relocations(elf)
+        if ins.startswith(op):
+            target = ins[len(op):]
+            calls.append((pc, 283, 0, target) if arm else (pc+1, 4, -4, target))
+    assert cursor == text['size'] and calls == relocations(elf)
+    assert tuple(row[3] for row in calls) == tuple(targets)
     return rows
 
 
-def obligations(spec, rows, arch):
-    # The closed-program statement builder quite properly requires every
-    # function to be supplied. Here the first declaration has no code.
+def obligations(spec, rows, arch, order=(DEP, NAME)):
+    # Only the final declaration has code. The full audit requires every body.
     out = []
-    for symbol in (DEP, NAME):
+    for symbol in order:
         out.append('fn ' + symbol)
         if arch == 'arm64':
             out.append('machine arm64')
-        if symbol == NAME:
+        if symbol == order[-1]:
             for pc, end, ins, need in rows:
                 feature = f'needs={need} ' if need else ''
                 out.append(f'i {pc} {end} {feature}{ins}')
@@ -174,7 +183,7 @@ def build(out, arch, need, offer):
     c = spec.contracts[DEP]
     assert c['stack'] == 0 and not c['needs'] and c['calling'] is None
     with obj.open('xb') as f:
-        f.write(compile_caller(out/'caller.ode', arch, need, offer))
+        f.write(compile_caller(out/'caller.ode', arch, [need], offer))
     rows = decode(obj, arch)
     save(st, obligations(spec, rows, arch))
     regs = prove.REGISTERS_ARM if arch == 'arm64' else prove.REGISTERS
