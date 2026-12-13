@@ -100,10 +100,10 @@ def build(callers, out):
     pin(out)
 
 
-def leaf(work, folder, arch, key, text):
-    path = folder/key/'leaf'
+def leaf(work, path, arch, cid, text, other):
+    """Decode a single scalar operation and audit it against the selected ID."""
     obj, proof = pair(path)
-    cid, symbol = IDS[key], NAMES[key]
+    symbol = ode_canon.ode_symbol(cid)
     elf = audit.parse_elf64(obj)
     assert not elf['by_name'].get('.rodata')
     size = len(elf['by_name']['.text'][0]['body'])
@@ -114,7 +114,7 @@ def leaf(work, folder, arch, key, text):
     statement.write_records(path.with_suffix('.statement'), rows)
     yield recipient(work, arch, obj, proof, cid)
     yield recipient(work, arch, obj, None, cid)
-    yield recipient(work, arch, obj, proof, IDS['id'], 'contract hash mismatch')
+    yield recipient(work, arch, obj, proof, other, 'contract hash mismatch')
     yield recipient(work, arch, obj, b'', cid, (symbol, 'no proof section', 'no proof section'))
 
 
@@ -252,7 +252,7 @@ def receive(callers, out, snap):
         for arch in client.FROZEN:
             counts = Counter()
             for key in BODIES:
-                counts.update(leaf(work, snap/arch, arch, key, texts[key]))
+                counts.update(leaf(work, snap/arch/key/'leaf', arch, IDS[key], texts[key], IDS['id']))
             for s, r in PAIRS:
                 counts.update(case(work, snap, arch, s, r, texts, report))
             assert counts == dict(shown=17, usage=17, binding=26, proof=69), counts

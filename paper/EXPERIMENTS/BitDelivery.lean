@@ -151,7 +151,7 @@ theorem serves (bound : Bound o w p b j) (good : fits o.s o.r = true)
 /-! File replay. The leaf jobs and the assembled job are read separately.
 The expected slot sizes refer to this experiment, not to an interface. -/
 
-private def leaf (table : MachineTable) (dir name : String) (c : Contract) :
+def leaf (table : MachineTable) (dir name : String) (c : Contract) :
     IO { f : Fn // Leaf name c f } := do
   let job ← readJob table dir "leaf.statement" "leaf.proof" none
   let [f] := job.fns | throw (IO.userError "expected one supplier function")

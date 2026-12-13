@@ -22,7 +22,7 @@ def Agree (n : Nat) (e d : SExpr) :=
 abbrev Gives (w : List Program) (arm : Bool) (name : String) (m : Nat) (e : SExpr) :=
   Selected.Entry w [] [] name (scalar arm m 0 e)
 
-private theorem pre : (scalar arm n 0 e).pre p s ↔
+theorem pre : (scalar arm n 0 e).pre p s ↔
     s.rip = p.base ∧ (∀ k, s.reg k < M64) ∧ s.reg RSP + (if arm then 0 else 8) < M64 ∧
     p.fits ∧ input arm s < n ∧ s.reg RSP % (if arm then 16 else 8) = 0 := by
   have reg : (scalar arm n 0 e).regOf "a0" = some (if arm then 0 else 7) := by cases arm <;> rfl
@@ -40,7 +40,7 @@ private theorem widen (small : n ≤ m) (h : (scalar arm n 0 d).pre p s) :
   obtain ⟨pc, regs, top, fit, bound, align⟩ := pre.mp h
   exact pre.mpr ⟨pc, regs, top, fit, Nat.lt_of_lt_of_le bound small, align⟩
 
-private theorem result (h : (scalar arm n 0 e).post [] s t) : AtWord e (input arm s) (t.reg 0) := by
+theorem result (h : (scalar arm n 0 e).post [] s t) : AtWord e (input arm s) (t.reg 0) := by
   have value := h.2.2.2.2.1 _ rfl
   cases arm <;> exact value
 
@@ -69,7 +69,7 @@ theorem restrict (offers : Gives w arm name m e) (small : n ≤ m) (same : Agree
   · intro a b la ca pa lb cb pb sameTrace
     cases arm <;> exact quiet a b la ca (widen small pa) lb cb (widen small pb) sameTrace
 
-private theorem available (high : High w) (fit : p.fits) (below : x < n) (word : x < M64) :
+theorem available (high : High w) (fit : p.fits) (below : x < n) (word : x < M64) :
     let s := start arm p x
     Loaded [] s ∧ (scalar arm n 0 d).clear w [] s ∧ (scalar arm n 0 d).pre p s := by
   refine ⟨by simp [Loaded], ?_, pre.mpr ⟨rfl, ?_, ?_, fit, ?_, ?_⟩⟩
