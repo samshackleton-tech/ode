@@ -3265,6 +3265,54 @@ theorem inouts_empty_outs_singleton {c : Contract} {outNm : String} {outSz : Nat
       exact ⟨r, rfl⟩
     | cons _ _ => simp [ho] at hlen
 
+theorem regOfIn_mem {x : String} {r : Nat} :
+    ∀ {args : List (String × Kind)} {regs : List Nat},
+      regOfIn x args regs = some r → r ∈ regs
+  | [], _, h => by simp [regOfIn] at h
+  | _ :: _, [], h => by simp [regOfIn] at h
+  | (n, _) :: args, r' :: regs, h => by
+    simp only [regOfIn] at h
+    split at h
+    · injection h with heq; subst heq; exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (regOfIn_mem h)
+
+theorem checkCallAligns_sound {spec : ExecSpec} {defs : List Def} {input : List Byte}
+    {s0 s s_in : State} {ρ : Nat → Int} {io : IoState} {sym : ESym} {c : Contract}
+    (H : EHolds spec defs input s0 ρ sym s io) (hsp16 : s0.reg RSP % 16 = 0)
+    (hargRegOk : ∀ r ∈ c.argRegs, s_in.reg r = s.reg r)
+    (hal : checkCallAligns sym c = true) :
+    ∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s_in.reg r % al = 0 := by
+  intro x al hmem hpos r hreg
+  have hall := (List.all_eq_true.mp hal) (x, al) hmem
+  simp only [hreg, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hall
+  obtain ⟨⟨_, h16⟩, hbody⟩ := hall
+  cases hg : sym.getReg r with
+  | none => simp [hg] at hbody
+  | some rv =>
+    simp only [hg] at hbody
+    cases ho : rowSpOff rv with
+    | none => simp [ho] at hbody
+    | some off =>
+      simp only [ho, beq_iff_eq] at hbody
+      have hsr : (s.reg r : Int) = (s0.reg RSP : Int) + off := by
+        have h1 := H.regs r rv hg
+        have h2 := rowSpOff_eq (ρ := ρ) ho
+        rw [H.v0] at h2; omega
+      have hrin : s_in.reg r = s.reg r := hargRegOk r (regOfIn_mem hreg)
+      have hd16 : al ∣ 16 := Nat.dvd_of_mod_eq_zero h16
+      have hdsp : al ∣ s0.reg RSP := Nat.dvd_trans hd16 (Nat.dvd_of_mod_eq_zero hsp16)
+      have hspMod : (s0.reg RSP : Int) % (al : Int) = 0 := by
+        obtain ⟨k, hk⟩ := hdsp
+        have hkI : (s0.reg RSP : Int) = (al : Int) * (k : Int) := by exact_mod_cast hk
+        rw [hkI]; exact Int.mul_emod_right _ _
+      have hsum : ((s0.reg RSP : Int) + off) % (al : Int) = 0 := by
+        rw [Int.add_emod, hspMod, hbody]; simp
+      rw [← hsr] at hsum
+      have hmodN : ((s.reg r % al : Nat) : Int) = 0 := by
+        have := Int.natCast_emod (s.reg r) al
+        omega
+      rw [hrin]; exact Int.ofNat.inj hmodN
+
 theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 s : State} {io : IoState}
     {ρ : Nat → Int} {sym sNext : ESym} {p q : Program} {i : Instr} {name : String} {c : Contract}
@@ -3303,15 +3351,18 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
   simp only [hclT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
   unfold callClausesOk at hclT
   simp only [Bool.and_eq_true] at hclT
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hlanes0⟩, hvalArr0⟩, hmbounds0⟩, hregBds0⟩, hpreLines0⟩, hatLeast0⟩, haligns0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hlanes0⟩, hvalArr0⟩, hmbounds0⟩, hregBds0⟩, hpreLines0⟩, hatLeast0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
   have hlanes : c.lanes = [] := List.isEmpty_iff.mp hlanes0
   have hvalArr : c.valArrays = [] := List.isEmpty_iff.mp hvalArr0
   have hmbounds : c.mbounds = [] := List.isEmpty_iff.mp hmbounds0
   have hregBds : c.regBounds = [] := List.isEmpty_iff.mp hregBds0
   have hpreLines : c.preLines = [] := List.isEmpty_iff.mp hpreLines0
   have hatLeast : c.atLeast = [] := List.isEmpty_iff.mp hatLeast0
-  have haligns : c.aligns = [] := List.isEmpty_iff.mp haligns0
   have hinouts : c.inouts = [] := List.isEmpty_iff.mp hinouts0
+  cases halT : checkCallAligns sym c
+  case false => simp only [halT, Bool.not_false, ↓reduceIte] at hstep; exact (evErr_ok hstep).elim
+  case true =>
+  simp only [halT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
   cases hargR : (c.argRegs.contains RSP || (spec.arm64 && c.argRegs.contains LINK))
   case true => simp only [hargR, ↓reduceIte] at hstep; exact (evErr_ok hstep).elim
   case false =>
@@ -3468,7 +3519,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
       · simp only [ha, ↓reduceIte, hspIn, Contract.slot]; omega
     · intro _ _ h; rw [hpreLines] at h; cases h
     · intro _ _ _ _ _ h; rw [hvalArr] at h; cases h
-    · intro _ _ h; rw [haligns] at h; cases h
+    · exact checkCallAligns_sound H hsp16 hargRegOk halT
     · intro x y L hdm _ bx lx by_ ly hbx hby j1 hj1 j2 hj2
       obtain ⟨rfl, ox, lrx, oy, lry, hlx, hly, hsep⟩ := checkDeclaredDisjoint_sound H.facts hdisj x y L hdm
       obtain ⟨hx1, hx2⟩ := hAcc.allBOk x ox lrx hlx bx lx hbx
@@ -4022,7 +4073,27 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
       | some ppr =>
         rcases ppr with ⟨pe, psz, pr⟩
         cases hso : sym.stdoutRun with
-        | none => simp only [hpo, hso] at hout; exact (evErr_ok hout).elim
+        | none =>
+          simp only [hpo, hso] at hout
+          cases hsh : hasSpecBytesShape sym psz pe with
+          | false => simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hout; exact (evErr_ok hout).elim
+          | true =>
+            simp only [hsh, ↓reduceIte] at hout
+            have hr0 : rowEval ρ' pr = 0 := by
+              have h1 := entailEq_sound hout H.facts
+              rw [substRow_eval vals ρ ρ' pr (fun _ => rfl), rowEval_const] at h1; exact h1
+            unfold hasSpecBytesShape at hsh
+            obtain ⟨sp0, hspMem, hspB⟩ := List.any_eq_true.mp hsh
+            cases sp0 with
+            | stdinSlice _ _ _ => simp at hspB
+            | specBytes o' s' e' =>
+              simp only [Bool.and_eq_true, beq_iff_eq] at hspB
+              obtain ⟨rfl, rfl⟩ := hspB
+              obtain ⟨_, _, bs, hbsVal, hbsLen, _⟩ := H.spans _ hspMem
+              have hio : io.stdout = [] := by
+                have hs := H.stdout; rw [hso] at hs; exact hs
+              simp only [abstractAtPlace, hpo, stdoutHolds, hr0, hio]
+              exact ⟨bs, hbsVal, hbsLen, by omega, by omega, by simp⟩
         | some spr =>
           rcases spr with ⟨se, ssz, sr⟩
           simp only [hpo, hso] at hout
@@ -4275,21 +4346,24 @@ theorem stepCall_nvars {features : List (String × List String)} {spec : ExecSpe
         cases h4 : callClausesOk c
         · simp only [h4, Bool.not_false, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
         · simp only [h4, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsc
-          cases h5 : (c.argRegs.contains RSP || (spec.arm64 && c.argRegs.contains LINK))
-          · simp only [h5, Bool.false_eq_true, ↓reduceIte] at hsc
-            cases h6 : (c.keeps.contains RSP || (spec.arm64 && c.keeps.contains LINK))
-            · simp only [h6, Bool.false_eq_true, ↓reduceIte] at hsc
-              cases h7 : (sym.spOff % 16 != 0)
-              · simp only [h7, Bool.false_eq_true, ↓reduceIte] at hsc
-                by_cases h8 : -(spec.stack : Int) ≤ sym.spOff - (c.slot : Int) - (c.stack : Int)
-                · simp only [h8, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsc
-                  obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc; obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc
-                  obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc; obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc
-                  obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc; obtain ⟨rfl, _⟩ := evPure_ok hsc; rfl
-                · simp only [h8, decide_false, Bool.not_false, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
-              · simp only [h7, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
-            · simp only [h6, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
-          · simp only [h5, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
+          cases h4a : checkCallAligns sym c
+          · simp only [h4a, Bool.not_false, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
+          · simp only [h4a, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsc
+            cases h5 : (c.argRegs.contains RSP || (spec.arm64 && c.argRegs.contains LINK))
+            · simp only [h5, Bool.false_eq_true, ↓reduceIte] at hsc
+              cases h6 : (c.keeps.contains RSP || (spec.arm64 && c.keeps.contains LINK))
+              · simp only [h6, Bool.false_eq_true, ↓reduceIte] at hsc
+                cases h7 : (sym.spOff % 16 != 0)
+                · simp only [h7, Bool.false_eq_true, ↓reduceIte] at hsc
+                  by_cases h8 : -(spec.stack : Int) ≤ sym.spOff - (c.slot : Int) - (c.stack : Int)
+                  · simp only [h8, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hsc
+                    obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc; obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc
+                    obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc; obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc
+                    obtain ⟨_, _, _, hsc⟩ := evBind_ok hsc; obtain ⟨rfl, _⟩ := evPure_ok hsc; rfl
+                  · simp only [h8, decide_false, Bool.not_false, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
+                · simp only [h7, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
+              · simp only [h6, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
+            · simp only [h5, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
     · simp only [h2, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
   · simp only [h1, ↓reduceIte] at hsc; exact (evErr_ok hsc).elim
 

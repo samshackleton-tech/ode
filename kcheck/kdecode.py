@@ -341,6 +341,32 @@ def read_with_needs(obj, symbol, base, rodata_at):
     return rows, rodata
 
 
+def read_exec_entry_with_needs(obj, symbol, base, rodata_at):
+    """Decode a settled `ET_EXEC` entry function (such as `_start`) over its exact ELF symbol size."""
+    e = Elf(obj)
+    if e.type != 2:
+        raise Stop(f"expected ET_EXEC (type 2), got type {e.type}")
+    text, start, relocs, rodata = place(e, symbol)
+    if not isinstance(relocs, Settled):
+        raise Stop("executable has unsettled relocations")
+    sym_size = relocs.sizes.get(symbol, 0)
+    if sym_size <= 0:
+        raise Stop(f"`{symbol}` has no positive symbol size in ET_EXEC")
+    end_at = start + sym_size
+    if not relocs.runs(start, end_at):
+        raise Stop(f"`{symbol}` extends outside executable PT_LOAD segment")
+    at = start
+    rows = []
+    while at < end_at:
+        n, ins, need = decode_with_need(text, at, relocs, rodata, rodata_at, base, start, sym_size=sym_size)
+        if at + n > end_at:
+            raise Stop(f"instruction in `{symbol}` crosses symbol end ({at + n:#x} > {end_at:#x})")
+        pc = base + at - start
+        rows.append((pc, pc + n, ins, need))
+        at += n
+    return rows, rodata
+
+
 def read(obj, symbol, base, rodata_at):
     rows, rodata = read_with_needs(obj, symbol, base, rodata_at)
     return [(pc, nxt, ins) for pc, nxt, ins, _ in rows], rodata

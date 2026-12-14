@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""End-to-end tests and all 9 adversarial controls for proof-carrying static Linux ELF64 executables."""
+import json
+import os
+import platform
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
+    p = str(ROOT / d)
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import ode_audit
+import ode_exec
+import ode_exec_prove
+import asm as x86_asm
+
+ALICE_B3 = str(ROOT / "examples" / "b3stdin" / "alice_blake3.ode")
+BOB_HEX = str(ROOT / "examples" / "b3stdin" / "bob_hex.ode")
+CAROL_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_x86_64.ocl"
+CAROL_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_arm64.ocl"
+VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
+STD_STORES = [str(ROOT / "std")]
+VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
+
+
+def _vmode():
+    return "both" if VERIFY2_BIN.exists() else "odeverify"
+
+
+def _build_adversarial_x86(lib_objs, start_lines, start_proof, carol_ocl_bytes, tmp_dir, tag="adv"):
+    """Emit a static x86-64 ELF64 carrying a crafted `_start` without running link-time self-audit."""
+    start_o = x86_asm.build_elf("_start", "_start", start_lines, [], [])
+    carol_text = carol_ocl_bytes.decode("utf-8")
+    merged_text = bytearray()
+    merged_rodata = bytearray()
+    defined_funcs = {}
+    topo_order = []
+    reloc_recs = []
+    pure_spec_chunks = []
+    pure_proof_chunks = []
+
+    for idx, (alias, o_bytes) in enumerate(lib_objs):
+        elf = ode_audit.parse_elf64(o_bytes)
+        lib_ocl_text = elf["by_name"][".ode.ocl"][0]["body"].decode("utf-8")
+        p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
+        combined_lib = (helper_spec + "\n\n" if helper_spec.strip() else "") + lib_ocl_text
+        def_map, priv_defs = ode_exec.match_spec_fns_to_carol(combined_lib, carol_text, f"lib{idx}")
+        tsec = elf["by_name"][".text"][0]
+        t_idx = tsec["idx"]
+        exp_sym = [s for s in elf["symbols"] if s["shndx"] == t_idx and s["bind"] == ode_audit.STB_GLOBAL and s["name"]][0]["name"]
+        loc_syms = [s for s in elf["symbols"] if s["shndx"] == t_idx and s["bind"] == ode_audit.STB_LOCAL and s["name"] and s["type"] in (0, ode_audit.STT_FUNC)]
+        sym_map = {exp_sym: alias}
+        for ls in loc_syms:
+            sym_map[ls["name"]] = f"lib{idx}_{ls['name']}"
+        pad_len = (-len(merged_text)) % 16
+        merged_text += b"\x90" * pad_len
+        text_base = len(merged_text)
+        merged_text += tsec["body"]
+        ro_secs = elf["by_name"].get(".rodata", [])
+        ro_idx = ro_secs[0]["idx"] if ro_secs else -1
+        ro_base = 0
+        if ro_secs:
+            ro_pad = (-len(merged_rodata)) % 64
+            merged_rodata += bytes(ro_pad)
+            ro_base = len(merged_rodata)
+            merged_rodata += ro_secs[0]["body"]
+        syms = elf["symbols"]
+        for sym in syms:
+            if sym["shndx"] == t_idx and sym["name"] in sym_map:
+                defined_funcs[sym_map[sym["name"]]] = (text_base + sym["value"], sym["size"], False)
+        for s in elf["sections"]:
+            if s["type"] == ode_audit.SHT_RELA and s["info"] == t_idx:
+                for pos in range(0, len(s["body"]), 24):
+                    r_off, r_info, r_addend = struct.unpack_from("<QQq", s["body"], pos)
+                    r_type = r_info & 0xFFFFFFFF
+                    rsym = syms[r_info >> 32]
+                    if r_type == ode_audit.R_X86_64_PC32 and ro_idx >= 0 and rsym["shndx"] == ro_idx:
+                        reloc_recs.append(("rodata", text_base + r_off, r_type, ro_base + rsym["value"] + r_addend))
+                    else:
+                        reloc_recs.append(("call", text_base + r_off, r_type, sym_map[rsym["name"]], r_addend))
+        lib_order = p_order if p_order is not None else [exp_sym]
+        for fn in lib_order:
+            topo_order.append(sym_map[fn])
+        lib_blocks, full_def_map = ode_exec._build_lib_ode2_chunks(
+            lib_ocl_text, helper_spec, exp_sym, sym_map, def_map, priv_defs, idx
+        )
+        pure_spec_chunks.extend(lib_blocks)
+        pure_proof_chunks.append(ode_exec._rewrite_proof_sections(raw_proof.decode("utf-8"), sym_map, full_def_map))
+
+    s_elf = ode_audit.parse_elf64(start_o)
+    stsec = s_elf["by_name"][".text"][0]
+    st_idx = stsec["idx"]
+    merged_text += b"\x90" * ((-len(merged_text)) % 16)
+    start_text_base = len(merged_text)
+    merged_text += stsec["body"]
+    s_syms = s_elf["symbols"]
+    start_sym = [s for s in s_syms if s["shndx"] == st_idx and s["name"] == "_start"][0]
+    start_off = start_text_base + start_sym["value"]
+    start_sz = start_sym["size"] or (len(stsec["body"]) - start_sym["value"])
+    defined_funcs["_start"] = (start_off, start_sz, True)
+    topo_order.append("_start")
+    for s in s_elf["sections"]:
+        if s["type"] == ode_audit.SHT_RELA and s["info"] == st_idx:
+            for pos in range(0, len(s["body"]), 24):
+                r_off, r_info, r_addend = struct.unpack_from("<QQq", s["body"], pos)
+                r_type = r_info & 0xFFFFFFFF
+                rsym = s_syms[r_info >> 32]
+                reloc_recs.append(("call", start_text_base + r_off, r_type, rsym["name"], r_addend))
+
+    hdr_and_phdrs = 64 + 3 * 56
+    ro_file_off = ode_exec._up(hdr_and_phdrs, 64)
+    ro_vaddr = ode_exec.LOAD_BASE + ro_file_off
+    ro_seg_size = ode_exec._up(max(ro_file_off + len(merged_rodata), ode_exec.PAGE), ode_exec.PAGE)
+    text_vaddr = ode_exec.LOAD_BASE + ro_seg_size
+    for rec in reloc_recs:
+        if rec[0] == "rodata":
+            _, r_off, _, ro_disp = rec
+            struct.pack_into("<i", merged_text, r_off, (ro_vaddr + ro_disp) - (text_vaddr + r_off))
+        else:
+            _, r_off, _, tgt_nm, r_add = rec
+            tgt_va = text_vaddr + defined_funcs[tgt_nm][0]
+            struct.pack_into("<i", merged_text, r_off, (tgt_va + r_add) - (text_vaddr + r_off))
+
+    helper_spec_bundle = "\n\n".join(pure_spec_chunks).strip()
+    all_raw = "\n".join(c.strip() for c in pure_proof_chunks if c.strip()) + "\n" + start_proof.strip() + "\n"
+    proof_bundle = ode_audit.format_proof_bundle(topo_order, helper_spec_bundle, all_raw).encode("utf-8")
+    sym_entries = [
+        {"name": nm, "vaddr": text_vaddr + off, "size": sz, "global": is_g}
+        for nm, (off, sz, is_g) in defined_funcs.items()
+    ]
+    exec_bytes, _, _ = ode_exec._emit_static_elf64(
+        ode_audit.EM_X86_64, bytes(merged_text), bytes(merged_rodata),
+        sym_entries, text_vaddr + start_off, carol_ocl_bytes, proof_bundle,
+    )
+    out_p = os.path.join(tmp_dir, f"{tag}.bin")
+    with open(out_p, "wb") as f:
+        f.write(exec_bytes)
+    return out_p
+
+
+class TestB3StdinExecutables(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._td = tempfile.TemporaryDirectory(prefix="ode_b3exec_suite_")
+        cls.td = cls._td.name
+        cls.vmode = _vmode()
+        cls.libs = {}
+        cls.bins = {}
+        cls.audit_res = {}
+        for tgt, arch, carol_path in [
+            ("x86-64", "x86_64", CAROL_X86),
+            ("arm64", "arm64", CAROL_ARM),
+        ]:
+            a_o = os.path.join(cls.td, f"alice_{tgt}.o")
+            b_o = os.path.join(cls.td, f"bob_hex_{tgt}.o")
+            ra = ode_audit.pack_verified(
+                ALICE_B3, a_o, fn_name="blake3_one_chunk",
+                target=arch, c_abi=True, stores=STD_STORES, verifier=cls.vmode,
+            )
+            rb = ode_audit.pack_verified(
+                BOB_HEX, b_o, fn_name="hex64_nl",
+                target=arch, c_abi=True, stores=STD_STORES, verifier=cls.vmode,
+            )
+            assert ra["verdict"] == "shown", ra
+            assert rb["verdict"] == "shown", rb
+            with open(a_o, "rb") as f:
+                ab = f.read()
+            with open(b_o, "rb") as f:
+                bb = f.read()
+            cb = carol_path.read_bytes()
+            cls.libs[tgt] = [("blake3_one_chunk", ab), ("hex64_nl", bb)]
+            out_bin = os.path.join(cls.td, f"b3stdin_{tgt}")
+            eb, res = ode_exec_prove.build_b3stdin_executable(
+                ab, bb, cb, tgt, out_path=out_bin, verifier=cls.vmode
+            )
+            cls.bins[tgt] = (out_bin, eb, carol_path)
+            cls.audit_res[tgt] = res
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._td.cleanup()
+
+    def _assert_both_refused(self, res, label):
+        self.assertEqual(res["verdict"], "refused", f"{label}: unexpectedly accepted: {res}")
+        if self.vmode == "both" and res.get("verifiers"):
+            self.assertIn("odeverify", res["verifiers"], label)
+            self.assertIn("verify2", res["verifiers"], label)
+            self.assertFalse(res["verifiers"]["odeverify"]["ok"], f"{label}: Lean accepted")
+            self.assertFalse(res["verifiers"]["verify2"]["ok"], f"{label}: Rust accepted")
+
+    def test_01_dual_isa_dual_verifier_and_cli_audit(self):
+        """Both x86-64 and AArch64 static executables pass Lean + Rust direct `.ocl` verification
+        and standard `ode_tool.py audit` CLI."""
+        for tgt in ("x86-64", "arm64"):
+            out_bin, eb, carol_path = self.bins[tgt]
+            res = self.audit_res[tgt]
+            self.assertEqual(res["verdict"], "shown", res)
+            self.assertEqual(res["coverage"]["functions"], 6)
+            self.assertEqual(res["coverage"]["pure_callees"], 5)
+            self.assertEqual(res["coverage"]["code_bytes"], res["coverage"]["text_bytes"])
+            if self.vmode == "both":
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+
+            # Verify direct `ode_exec.audit_executable`, CLI `ode_tool.py audit`, and that
+            # `ode_audit.audit_binary` remains strictly `ET_REL`-only for library objects.
+            r2 = ode_exec.audit_executable(out_bin, expect_ocl_path=str(carol_path), verifier=self.vmode)
+            self.assertEqual(r2["verdict"], "shown", r2)
+            r_rel = ode_audit.audit_binary(out_bin, verifier=self.vmode)
+            self.assertEqual(r_rel["verdict"], "refused")
+            self.assertIn("ET_REL", str(r_rel["errors"]))
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "lang" / "ode_tool.py"), "audit",
+                 out_bin, "--contract", str(carol_path), "--verifier", self.vmode],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("VERDICT:           shown", proc.stdout)
+            self.assertIn("100% of .text", proc.stdout)
+
+    def test_02_live_linux_execution_vectors_trickle_and_io_error(self):
+        """On Linux x86-64, execute the verified static binary live on all 17 official BLAKE3
+        vectors (0..1024 B), a 1-byte trickled pipe (short reads), and closed stdout (I/O error)."""
+        if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
+            self.skipTest("live execution requires Linux x86-64")
+        out_bin, eb, _ = self.bins["x86-64"]
+        elf = ode_exec.parse_elf64_exec(eb)
+        self.assertEqual([p["type"] for p in elf["phdrs"]], [ode_exec.PT_LOAD, ode_exec.PT_LOAD, ode_exec.PT_GNU_STACK])
+        self.assertEqual(elf["phdrs"][0]["flags"], ode_exec.PF_R)
+        self.assertEqual(elf["phdrs"][1]["flags"], ode_exec.PF_R | ode_exec.PF_X)
+        self.assertEqual(elf["phdrs"][2]["flags"], ode_exec.PF_R | ode_exec.PF_W)
+
+        with open(VECTORS, encoding="utf-8") as f:
+            vectors = [c for c in json.load(f)["cases"] if c["input_len"] <= 1024]
+        self.assertEqual(len(vectors), 17)
+        for case in vectors:
+            n = case["input_len"]
+            msg = bytes(i % 251 for i in range(n))
+            want = (case["hash"][:64] + "\n").encode("ascii")
+            p = subprocess.run([out_bin], input=msg, capture_output=True, check=False)
+            self.assertEqual(p.returncode, 0, f"len={n}: rc={p.returncode}")
+            self.assertEqual(p.stdout, want, f"len={n}")
+            self.assertEqual(p.stderr, b"")
+
+        # Short-read trickle test: write 197 bytes one byte at a time across a live OS pipe.
+        case65 = next(c for c in vectors if c["input_len"] == 65)
+        msg65 = bytes(i % 251 for i in range(65))
+        want65 = (case65["hash"][:64] + "\n").encode("ascii")
+        r_fd, w_fd = os.pipe()
+        proc = subprocess.Popen([out_bin], stdin=r_fd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        os.close(r_fd)
+        def _trickle():
+            try:
+                for b in msg65:
+                    os.write(w_fd, bytes([b]))
+                    time.sleep(0.0005)
+            finally:
+                os.close(w_fd)
+        th = threading.Thread(target=_trickle)
+        th.start()
+        out, err = proc.communicate()
+        th.join()
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(out, want65)
+        self.assertEqual(err, b"")
+
+        # I/O error exit test: close fd 1 in child so `write(1, ...)` returns -EBADF -> exit(1).
+        def _close_stdout():
+            os.close(1)
+        p_err = subprocess.run(
+            [out_bin], input=b"", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            preexec_fn=_close_stdout, check=False,
+        )
+        self.assertEqual(p_err.returncode, 1)
+
+    def test_03_refuse_forbidden_syscall_and_wrong_fd(self):
+        """Proposal §7 Control 1: forbidden syscall (`openat` 257) and wrong fd (`write(2, ...)`)
+        are refused by both Lean and Rust."""
+        carol_bytes = CAROL_X86.read_bytes()
+        # 1a: openat(257)
+        p1 = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 128", "mov rax, 257", "mov rdi, 0", "mov rsi, rsp", "mov rdx, 0", "syscall",
+             "mov rax, 231", "mov rdi, 1", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_openat",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p1, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "openat",
+        )
+        # 1b: write(2, ...) to stderr
+        p2 = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 128", "mov rax, 1", "mov rdi, 2", "mov rsi, rsp", "mov rdx, 1", "syscall",
+             "mov rax, 231", "mov rdi, 0", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_fd2",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p2, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "write_fd2",
+        )
+
+    def test_04_refuse_single_read_and_single_write_shortcuts(self):
+        """Proposal §7 Control 2: assuming a single `read` or single `write` completes is refused
+        by both Lean and Rust."""
+        carol_bytes = CAROL_X86.read_bytes()
+        # 2a: single `read` without looping for EOF
+        p1 = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 1152", "mov rax, 0", "mov rdi, 0", "mov rsi, rsp", "mov rdx, 1025", "syscall",
+             "cmp rax, 1025", "ja .Lerr", "lea rdi, [rsp + 1040]", "mov rsi, rsp", "mov rdx, rax",
+             "call blake3_one_chunk", "lea rdi, [rsp + 1072]", "lea rsi, [rsp + 1040]", "call hex64_nl",
+             "mov rax, 1", "mov rdi, 1", "lea rsi, [rsp + 1072]", "mov rdx, 65", "syscall",
+             "mov rax, 231", "mov rdi, 0", "syscall",
+             ".Lerr:", "mov rax, 231", "mov rdi, 1", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_single_read",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p1, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "single_read",
+        )
+        # 2b: single `write` without short-write loop (valid read loop, then one `write` and `exit_group(0)`)
+        p2 = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 1152", "mov rbx, 0",
+             ".Lrl:", "mov rax, 0", "mov rdi, 0", "mov rsi, rsp", "add rsi, rbx", "mov rdx, 1025", "sub rdx, rbx", "syscall",
+             "cmp rax, 0", "je .Lrd", "cmp rax, 1025", "ja .Le", "add rbx, rax", "jmp .Lrl",
+             ".Lrd:", "lea rdi, [rsp + 1040]", "mov rsi, rsp", "mov rdx, rbx", "call blake3_one_chunk",
+             "lea rdi, [rsp + 1072]", "lea rsi, [rsp + 1040]", "call hex64_nl",
+             "mov rax, 1", "mov rdi, 1", "lea rsi, [rsp + 1072]", "mov rdx, 65", "syscall",
+             "cmp rax, 65", "ja .Le",
+             "mov rax, 231", "mov rdi, 0", "syscall",
+             ".Le:", "mov rax, 231", "mov rdi, 1", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_single_write",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p2, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "single_write",
+        )
+
+    def test_05_refuse_ignored_errno_and_fake_error_exit(self):
+        """Proposal §7 Controls 3 & 4: ignoring negative errno to exit 0, and faking nonzero
+        exit when no kernel error occurred (`failed == false`), are both refused."""
+        carol_bytes = CAROL_X86.read_bytes()
+        # 4: unconditionally exit_group(1) without any kernel error
+        p_fake = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["mov rax, 231", "mov rdi, 1", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_fake_err",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p_fake, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "fake_exit_1",
+        )
+        # 3: exit_group(0) right after read(0, ...) error branch
+        p_ign = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 128", "mov rax, 0", "mov rdi, 0", "mov rsi, rsp", "mov rdx, 16", "syscall",
+             "mov rax, 231", "mov rdi, 0", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_ignore_errno",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p_ign, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "ignore_errno",
+        )
+
+    def test_06_refuse_missing_newline_ret_and_stack_overflow(self):
+        """Proposal §7 Controls 5 & 6: writing only 64 bytes (missing newline), `ret` from `_start`,
+        and exceeding declared `stack(8192)` are refused by both Lean and Rust."""
+        carol_bytes = CAROL_X86.read_bytes()
+        # 6a: `ret` in `_start`
+        p_ret = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["ret"],
+            "for _start\n", carol_bytes, self.td, "adv_ret",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p_ret, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "ret_in_start",
+        )
+        # 6b: stack overflow (`sub rsp, 9000` > `stack(8192)`)
+        p_stk = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 9000", "mov rax, 231", "mov rdi, 0", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_stack_ovf",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p_stk, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "stack_overflow",
+        )
+        # 5: exit_group(0) after writing only 64 bytes instead of 65 (reuse valid read loop + calls!)
+        p_64 = _build_adversarial_x86(
+            self.libs["x86-64"],
+            ["sub rsp, 1152", "mov rbx, 0",
+             ".Lrl:", "mov rax, 0", "mov rdi, 0", "mov rsi, rsp", "add rsi, rbx", "mov rdx, 1025", "sub rdx, rbx", "syscall",
+             "cmp rax, 0", "je .Lrd", "cmp rax, 1025", "ja .Le", "add rbx, rax", "jmp .Lrl",
+             ".Lrd:", "lea rdi, [rsp + 1040]", "mov rsi, rsp", "mov rdx, rbx", "call blake3_one_chunk",
+             "lea rdi, [rsp + 1072]", "lea rsi, [rsp + 1040]", "call hex64_nl", "mov rbx, 0",
+             ".Lwl:", "cmp rbx, 64", "je .Lwd", "mov rax, 1", "mov rdi, 1", "lea rsi, [rsp + 1072]", "add rsi, rbx",
+             "mov rdx, 64", "sub rdx, rbx", "syscall", "cmp rax, 64", "ja .Le", "add rbx, rax", "jmp .Lwl",
+             ".Lwd:", "mov rax, 231", "mov rdi, 0", "syscall",
+             ".Le:", "mov rax, 231", "mov rdi, 1", "syscall"],
+            "for _start\n", carol_bytes, self.td, "adv_64bytes",
+        )
+        self._assert_both_refused(
+            ode_exec.audit_executable(p_64, expect_ocl_path=str(CAROL_X86), verifier=self.vmode),
+            "missing_newline_64bytes",
+        )
+
+    def test_07_refuse_mismatched_carol_contract(self):
+        """Proposal §7 Control 9: auditing against a modified Carol `.ocl` fails closed."""
+        out_bin, _, carol_path = self.bins["x86-64"]
+        bad_ocl = os.path.join(self.td, "carol_bad.ocl")
+        with open(bad_ocl, "wb") as f:
+            f.write(carol_path.read_bytes().replace(b"stack(8192)", b"stack(4096)"))
+        r1 = ode_exec.audit_executable(out_bin, expect_ocl_path=bad_ocl, verifier=self.vmode)
+        self.assertEqual(r1["verdict"], "refused")
+        self.assertTrue(any("do not match Carol" in e for e in r1["errors"]), r1["errors"])
+        # Wrong architecture contract (arm64 `.ocl` against x86-64 binary)
+        r2 = ode_exec.audit_executable(out_bin, expect_ocl_path=str(CAROL_ARM), verifier=self.vmode)
+        self.assertEqual(r2["verdict"], "refused")
+
+    def test_08_refuse_all_malformed_elf_containers_and_code_tamper(self):
+        """Proposal §7 Control 8: every Table 3 static ELF64 container violation and 1-byte `.text`
+        tampering is refused."""
+        _, good_bytes, carol_path = self.bins["x86-64"]
+        elf = ode_exec.parse_elf64_exec(good_bytes)
+        phoff = struct.unpack_from("<Q", good_bytes, 32)[0]
+        shoff = struct.unpack_from("<Q", good_bytes, 40)[0]
+
+        def _check_mut(tag, mutate_fn, expect_verifiers=False):
+            buf = bytearray(good_bytes)
+            mutate_fn(buf)
+            p = os.path.join(self.td, f"mut_{tag}.bin")
+            with open(p, "wb") as f:
+                f.write(buf)
+            res = ode_exec.audit_executable(p, expect_ocl_path=str(carol_path), verifier=self.vmode)
+            if expect_verifiers:
+                self._assert_both_refused(res, tag)
+            else:
+                self.assertEqual(res["verdict"], "refused", f"{tag}: unexpectedly accepted: {res}")
+
+        # 8a: PT_INTERP (type=3) on phdr 0
+        _check_mut("pt_interp", lambda b: struct.pack_into("<I", b, phoff, 3))
+        # 8b: PT_DYNAMIC (type=2) on phdr 0
+        _check_mut("pt_dynamic", lambda b: struct.pack_into("<I", b, phoff, 2))
+        # 8c: RWX executable PT_LOAD (phdr 1 p_flags = PF_R|PF_W|PF_X = 7)
+        _check_mut("rwx_load", lambda b: struct.pack_into("<I", b, phoff + 56 + 4, 7))
+        # 8d: Executable PT_GNU_STACK (phdr 2 p_flags = 7)
+        _check_mut("exec_stack", lambda b: struct.pack_into("<I", b, phoff + 2 * 56 + 4, 7))
+        # 8e: SHT_INIT_ARRAY (type=14) injected on `.ode.ocl` shdr (or any section)
+        ocl_idx = elf["by_name"][".ode.ocl"][0]["idx"]
+        _check_mut("init_array", lambda b: struct.pack_into("<I", b, shoff + ocl_idx * 64 + 4, 14))
+        # 8f: e_entry shifted off `_start`
+        _check_mut("bad_entry", lambda b: struct.pack_into("<Q", b, 24, elf["entry"] + 1))
+        # 8g: Non-NOP padding byte (`0xCC` INT3) injected into inter-function `.text` alignment gap
+        tsec = elf["by_name"][".text"][0]
+        fn_spans = sorted(
+            (s["value"] - tsec["addr"], s["value"] - tsec["addr"] + s["size"])
+            for s in elf["symbols"]
+            if s["shndx"] == tsec["idx"] and s["name"] and s["size"] > 0
+        )
+        pad_gap_off = next(
+            tsec["offset"] + fn_spans[k][1]
+            for k in range(len(fn_spans) - 1)
+            if fn_spans[k][1] < fn_spans[k + 1][0]
+        )
+        self.assertEqual(good_bytes[pad_gap_off], 0x90)
+        _check_mut("non_nop_pad", lambda b: b.__setitem__(pad_gap_off, 0xCC))
+        # 8h: Tamper 1 byte inside verified `_start` (`exit_group(0)` -> `exit_group(1)`) -> BOTH Lean & Rust refuse!
+        start_sym = next(s for s in elf["symbols"] if s["name"] == "_start")
+        start_file_off = tsec["offset"] + (start_sym["value"] - tsec["addr"])
+        start_body = good_bytes[start_file_off:start_file_off + start_sym["size"]]
+        # Locate `mov rdi, 0` right before `syscall` in `.Lwrite_done` (`bf 00 00 00 00` or `48 c7 c7 00 00 00 00`).
+        needle = b"\x0f\x05"
+        # Find second-to-last `syscall` (`write_done`), flip the preceding immediate byte `00` -> `01` (`exit_group(1)`).
+        syscalls = []
+        pos = 0
+        while True:
+            k = start_body.find(needle, pos)
+            if k < 0:
+                break
+            syscalls.append(k)
+            pos = k + 2
+        self.assertGreaterEqual(len(syscalls), 4)
+        wd_imm_off = start_file_off + syscalls[-2] - 4
+        self.assertEqual(good_bytes[wd_imm_off], 0)
+        _check_mut("tamper_exit_code", lambda b: b.__setitem__(wd_imm_off, 1), expect_verifiers=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

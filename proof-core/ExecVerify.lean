@@ -496,9 +496,22 @@ def computeCallSpans (s : ESym) (c : Contract) (sub subW : List (String × SExpr
     else evErr "exec-verify: callee `ensuresW` must cover whole output buffer"
   | _, _, _ => evErr "exec-verify: callee must have exactly one `&out` buffer and one matching `ensures`/`ensuresW`"
 
+def checkCallAligns (s : ESym) (c : Contract) : Bool :=
+  c.aligns.all fun (x, al) =>
+    al > 0 && 16 % al == 0 &&
+    match c.regOf x with
+    | none => true
+    | some r =>
+      match s.getReg r with
+      | some rv =>
+        match rowSpOff rv with
+        | some off => off % (al : Int) == 0
+        | none => false
+      | none => false
+
 def callClausesOk (c : Contract) : Bool :=
   c.needsIf.isEmpty && c.lanes.isEmpty && c.valArrays.isEmpty && c.mbounds.isEmpty &&
-  c.regBounds.isEmpty && c.preLines.isEmpty && c.atLeast.isEmpty && c.aligns.isEmpty &&
+  c.regBounds.isEmpty && c.preLines.isEmpty && c.atLeast.isEmpty &&
   c.stackBits.isNone && c.inouts.isEmpty && allDistinctStr (c.args.map Prod.fst) &&
   (c.bounds.all fun (x, _) => c.args.any fun (y, k) => y == x && match k with | .number => true | _ => false) &&
   (match c.result with | none => true | some rn => !c.args.any (fun (x, _) => x == rn))
@@ -511,6 +524,8 @@ def stepCall (features : List (String × List String)) (spec : ExecSpec) (s : ES
     evErr "exec-verify: callee requires CPU feature not declared in executable `needs(...)`"
   else if !callClausesOk c then
     evErr "exec-verify: callee uses contract clause not yet supported in `_start` call"
+  else if !checkCallAligns s c then
+    evErr "exec-verify: callee alignment requirement not met by stack offset"
   else if c.argRegs.contains RSP || (spec.arm64 && c.argRegs.contains LINK) then
     evErr "exec-verify: callee argument overlaps RSP or LINK"
   else if c.keeps.contains RSP || (spec.arm64 && c.keeps.contains LINK) then
@@ -757,13 +772,21 @@ def checkSubstSpans (spec : ExecSpec) (s : ESym) (vals : List (Nat × Row)) : Li
           checkSubstSpans spec s vals rest
         else evErr "exec-verify: missing stdinSlice span at loop place"
 
+def hasSpecBytesShape (s : ESym) (sz : Nat) (ex : SExpr) : Bool :=
+  s.spans.any fun
+    | .specBytes _ s' e' => s' == sz && e' == ex
+    | _ => false
+
 def checkPlaceStdout (pl : ExecPlace) (s : ESym) (vals : List (Nat × Row)) : EV Unit :=
   match pl.stdoutRun, s.stdoutRun with
   | none, none => pure ()
   | some (pe, psz, pr), some (se, ssz, sr) =>
     if pe == se && psz == ssz then entailEq s.facts sr (substRow vals pr)
     else evErr "exec-verify: stdoutRun mismatch at loop place"
-  | _, _ => evErr "exec-verify: stdoutRun presence mismatch at loop place"
+  | some (pe, psz, pr), none =>
+    if hasSpecBytesShape s psz pe then entailEq s.facts (substRow vals pr) (rowConst 0)
+    else evErr "exec-verify: missing specBytes witness for empty stdoutRun at loop place"
+  | none, some _ => evErr "exec-verify: stdoutRun presence mismatch at loop place"
 
 def checkPlaceArrival (spec : ExecSpec) (first : ESym) (pl : ExecPlace) (s : ESym) (prevDec : Option Row) : EV Unit :=
   if s.spOff != pl.spOff then evErr "exec-verify: stack offset mismatch at loop place"

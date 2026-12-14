@@ -3039,16 +3039,37 @@ def main(argv=None):
         return 0 if res["verdict"] == "shown" else 1
 
     if args.cmd == "audit":
-        import ode_audit
+        import ode_audit, struct
         if args.glossary and not args.show_contract:
             raise ValueError("--glossary requires --show-contract")
-        res = ode_audit.audit_binary(
-            args.binary,
-            expect_contract=args.expect_contract,
-            contract_path=args.contract,
-            verifier=args.verifier,
-            review_contract=args.show_contract,
-        )
+        is_et_exec = False
+        if os.path.isfile(args.binary):
+            with open(args.binary, "rb") as _bf:
+                _hdr = _bf.read(18)
+            is_et_exec = (
+                len(_hdr) >= 18
+                and _hdr[:4] == b"\x7fELF"
+                and _hdr[4] == 2
+                and _hdr[5] == 1
+                and struct.unpack_from("<H", _hdr, 16)[0] == 2
+            )
+        if is_et_exec:
+            import ode_exec
+            res = ode_exec.audit_executable(
+                args.binary,
+                expect_ocl_path=args.contract,
+                expect_contract_id=args.expect_contract,
+                verifier=args.verifier,
+                review_contract=args.show_contract,
+            )
+        else:
+            res = ode_audit.audit_binary(
+                args.binary,
+                expect_contract=args.expect_contract,
+                contract_path=args.contract,
+                verifier=args.verifier,
+                review_contract=args.show_contract,
+            )
         glossary = None
         if args.glossary:
             with open(args.glossary, "r", encoding="utf-8") as gf:

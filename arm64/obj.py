@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "core")]
 import table, word
 
-EM_AARCH64, ET_REL = 183, 1
+EM_AARCH64, ET_REL, ET_EXEC = 183, 1, 2
 SHT_PROGBITS, SHT_SYMTAB, SHT_RELA, SHF_EXECINSTR = 1, 2, 4, 4
 R_AARCH64_JUMP26 = 282
 R_AARCH64_CALL26 = 283
@@ -39,7 +39,8 @@ class Elf:
         if b[:4] != b"\x7fELF" or b[4] != 2 or b[5] != 1: raise Stop("not a 64-bit ELF file with the lowest byte first")
         kind, mach = struct.unpack_from("<HH", b, 16)
         if mach != EM_AARCH64: raise Stop("not a file for AArch64")
-        if kind != ET_REL: raise Stop("not an object file (one that is still to be linked)")
+        if kind not in (ET_REL, ET_EXEC): raise Stop("not an AArch64 object or static executable")
+        self.kind = kind
         shoff, = struct.unpack_from("<Q", b, 40)
         size, count, names = struct.unpack_from("<HHH", b, 58)
         if size != 64: raise Stop("section headers of a size this does not read")
@@ -79,7 +80,7 @@ class Elf:
 
 
 def place(e, symbol):
-    """Where the function `symbol` lies: (its section's number, its address in the section, its size, where
+    """Where the function `symbol` lies: (its section's number, its offset in the section, its size, where
     its first byte is in the file)."""
     symbols, _ = e.symbols()
     found = [s for s in symbols if s[0] == symbol and s[3] not in (0, 0xFFF1, 0xFFF2)]
@@ -88,8 +89,10 @@ def place(e, symbol):
     if shndx >= len(e.sections): raise Stop(f"{symbol}: in no section of the file")
     sec = e.sections[shndx]
     if sec[1] != SHT_PROGBITS or not sec[2] & SHF_EXECINSTR: raise Stop(f"{symbol}: not in a section of code")
-    if size == 0 or size % 4 or value % 4 or value + size > sec[5]: raise Stop(f"{symbol}: its size in the file ({size}) is not that of whole instructions within its section")
-    return shndx, value, size, sec[4] + value
+    rel_off = value - sec[3] if e.kind == ET_EXEC else value
+    if rel_off < 0 or size == 0 or size % 4 or rel_off % 4 or rel_off + size > sec[5]:
+        raise Stop(f"{symbol}: its size in the file ({size}) is not that of whole instructions within its section")
+    return shndx, rel_off, size, sec[4] + rel_off
 
 
 def words(obj, symbol):
@@ -104,8 +107,21 @@ def read_with_needs(obj, symbol, tab=None):
     e = Elf(obj)
     symbols, symtab = e.symbols()
     shndx, value, size, at = place(e, symbol)
+    sec_vaddr = e.sections[shndx][3]
     code = e.b[at:at + size]
     relocs = e.relocations(shndx, symtab)
+    if e.kind == ET_EXEC and relocs:
+        raise Stop("ET_EXEC code section carries relocations")
+    # For settled ET_EXEC binaries, map function virtual addresses -> unique symbol name.
+    settled_names = {}
+    if e.kind == ET_EXEC:
+        by_addr = {}
+        for nm, sbind, skind, ssh, sval, ssz in symbols:
+            if nm and ssh == shndx and sbind in (0, 1, 2) and skind in (0, 2) and ssz > 0:
+                by_addr.setdefault(sval, set()).add(nm)
+        for vaddr, nms in by_addr.items():
+            if len(nms) == 1:
+                settled_names[vaddr] = next(iter(nms))
     ways = word.ways(table.read(tab or word.TABLE))
     rows = []
     for at in range(0, size, 4):
@@ -116,17 +132,38 @@ def read_with_needs(obj, symbol, tab=None):
         way = next(x for x in ways if x.row is row and word.encode(x, bind) == w)
         rel = relocs.pop(value + at, None)
         if way.late is not None and way.late[0] == "call":
-            # a call: the word names no place (its field is zero), and the relocation names the function called
             _, placeholder = way.late
-            if rel is None: raise Stop(f"{symbol}+{at:#x}: a call that no relocation gives a function for")
-            kind, number, add = rel
-            if kind != R_AARCH64_CALL26 or add != 0 or bind[placeholder] != 0: raise Stop(f"{symbol}+{at:#x}: a relocation that is no plain call of a function")
-            name, sbind, skind, _, _, _ = symbols[number]
-            if not name or sbind not in (0, 1, 2) or skind not in (0, 2) or (sbind == 0 and skind != 2): raise Stop(f"{symbol}+{at:#x}: a call of what is no named function")
-            bind = dict(bind); bind[placeholder] = name
+            if e.kind == ET_EXEC:
+                raw = bind[placeholder]
+                signed_words = raw - (1 << 26) if raw & (1 << 25) else raw
+                tgt_va = sec_vaddr + value + at + (signed_words << 2)
+                name = settled_names.get(tgt_va)
+                if not name:
+                    raise Stop(f"{symbol}+{at:#x}: settled call target {tgt_va:#x} is no named function")
+                bind = dict(bind); bind[placeholder] = name
+            else:
+                # a call: the word names no place (its field is zero), and the relocation names the function called
+                if rel is None: raise Stop(f"{symbol}+{at:#x}: a call that no relocation gives a function for")
+                kind, number, add = rel
+                if kind != R_AARCH64_CALL26 or add != 0 or bind[placeholder] != 0: raise Stop(f"{symbol}+{at:#x}: a relocation that is no plain call of a function")
+                name, sbind, skind, _, _, _ = symbols[number]
+                if not name or sbind not in (0, 1, 2) or skind not in (0, 2) or (sbind == 0 and skind != 2): raise Stop(f"{symbol}+{at:#x}: a call of what is no named function")
+                bind = dict(bind); bind[placeholder] = name
         elif way.late is not None and way.late[0] == "pc":
             _, placeholder = way.late
-            if rel is not None:
+            if e.kind == ET_EXEC:
+                target_off = at + bind[placeholder]
+                if 0 <= target_off < size and target_off % 4 == 0:
+                    bind = dict(bind); bind[placeholder] = target_off
+                elif row.name == "b":
+                    tgt_va = sec_vaddr + value + at + bind[placeholder]
+                    name = settled_names.get(tgt_va)
+                    if not name:
+                        raise Stop(f"{symbol}+{at:#x}: settled tail branch target {tgt_va:#x} is no named function")
+                    bind = dict(bind); bind[placeholder] = name
+                else:
+                    raise Stop(f"{symbol}+{at:#x}: branch target {target_off:#x} is outside the function")
+            elif rel is not None:
                 if row.name != "b": raise Stop(f"{symbol}+{at:#x}: a relocation at an internal branch")
                 kind, number, add = rel
                 if kind != R_AARCH64_JUMP26 or add != 0 or bind[placeholder] != 0: raise Stop(f"{symbol}+{at:#x}: a relocation that is no plain tail branch to a function")

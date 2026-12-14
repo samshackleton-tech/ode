@@ -541,7 +541,6 @@ fn step_call(
         && c.reg_bounds.is_empty()
         && c.linpre.is_empty()
         && c.atleast.is_empty()
-        && c.aligns.is_empty()
         && c.stackbits.is_none()
         && c.stacklin.is_none()
         && !has_inouts
@@ -556,6 +555,25 @@ fn step_call(
         .iter()
         .map(|rn| reg_index_on(c_arm, rn))
         .collect::<Result<Vec<_>, _>>()?;
+    for (ax, al_big) in &c.aligns {
+        let al = al_big
+            .to_i64()
+            .ok_or_else(|| "exec-verify: callee alignment requirement not met by stack offset".to_string())?;
+        if al <= 0 || 16 % al != 0 {
+            return Err("exec-verify: callee alignment requirement not met by stack offset".to_string());
+        }
+        if let Some(pos) = c.args.iter().position(|a| a.name == *ax) {
+            let r = arg_regs[pos];
+            let off = s
+                .regs
+                .get(&r)
+                .and_then(row_sp_off)
+                .ok_or_else(|| "exec-verify: callee alignment requirement not met by stack offset".to_string())?;
+            if off % al != 0 {
+                return Err("exec-verify: callee alignment requirement not met by stack offset".to_string());
+            }
+        }
+    }
     let keeps_names = callee_keeps_set(c_arm, c);
     let keeps_set: HashSet<usize> = keeps_names
         .iter()
@@ -976,7 +994,17 @@ fn check_place_arrival(
                 return Err("exec-verify: stdoutRun mismatch at loop place".to_string());
             }
         }
-        _ => return Err("exec-verify: stdoutRun presence mismatch at loop place".to_string()),
+        (Some((pe, psz, pr)), None) => {
+            let has_shape = s.spans.iter().any(|sp| match sp {
+                FrameSpan::SpecBytes { sz, ex, .. } => sz == psz && ex == pe,
+                _ => false,
+            });
+            if !has_shape {
+                return Err("exec-verify: missing specBytes witness for empty stdoutRun at loop place".to_string());
+            }
+            ev_entail_eq(&s.facts, &subst_row(&vals, pr), &r_const_i64(0), stream)?;
+        }
+        (None, Some(_)) => return Err("exec-verify: stdoutRun presence mismatch at loop place".to_string()),
     }
     for psp in &pl.spans {
         match psp.subst(&vals) {
