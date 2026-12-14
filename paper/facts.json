@@ -8,25 +8,25 @@
     "lines": 12372
   },
   "lean": {
-    "core_lines": 8184,
+    "core_lines": 8185,
     "model_files": 8,
-    "model_lines": 13364,
+    "model_lines": 13374,
     "sound_files": 20,
-    "sound_lines": 51959
+    "sound_lines": 51965
   },
   "quad": {
     "arm64_id": "zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq",
     "x86_64_id": "txassmkzyyupjbzt2s5bd3fd7dqrsx6ph7553kjpbe7h3hkncvhq"
   },
   "tables": {
-    "arm64_rows": 76,
-    "arm64_rows_proved_agree": 76,
+    "arm64_rows": 77,
+    "arm64_rows_proved_agree": 77,
     "arm64_rows_run_on_a_processor": 67,
-    "x86_rows": 118,
+    "x86_rows": 119,
     "x86_rows_run_on_a_processor": 115
   },
   "verify2": {
     "files": 10,
-    "lines": 15100
+    "lines": 15111
   }
 }

@@ -45,9 +45,10 @@ def main (args : List String) : IO Unit := do
     | .ok t => pure t.rows
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
-  -- 1. Check that ALL 76 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 76 then
-    throw (IO.userError s!"expected 76 rows in arm64.tab, found {table.size}")
+  -- 1. Check that ALL 77 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
+  if table.size != 77 then
+    throw (IO.userError s!"expected 77 rows in arm64.tab, found {table.size}")
+  checkRow table "svc0" ArmAgree.effectSvc0
   checkRow table "xar_2d" ArmAgree.effectXar2d
   checkRow table "mul_rrr" ArmAgree.effectMulRrr
   checkRow table "add_rrr" ArmAgree.effectAddRrr
@@ -726,5 +727,9 @@ def main (args : List String) : IO Unit := do
           if wordsOnly then
             IO.println s!"mul_rrr {hex32 (ArmAgree.encodeMulRrr ⟨i, hi⟩ ⟨s, hs⟩ ⟨p, hp⟩)} {ins}"
 
+  checkInstance table "svc0" "(.svc0)" (fun b => b.isEmpty)
+  if wordsOnly then
+    IO.println s!"svc0 {hex32 ArmAgree.encodeSvc0} (.svc0)"
+
   if !wordsOnly then
-    IO.println "agree-check: all 76 rows match arm64.tab"
+    IO.println "agree-check: all 77 rows match arm64.tab"

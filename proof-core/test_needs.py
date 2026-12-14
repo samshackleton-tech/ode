@@ -194,8 +194,8 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
     def test_01_table_feature_order_and_locked_row_counts(self):
         x86_rows = table.read(X86_TAB)
         arm_rows = table.read(ARM_TAB)
-        self.assertEqual(len(x86_rows), 118)
-        self.assertEqual(len(arm_rows), 76)
+        self.assertEqual(len(x86_rows), 119)
+        self.assertEqual(len(arm_rows), 77)
 
         xf = table.features(X86_TAB)
         self.assertEqual(set(xf.keys()), {"sse41", "avx", "avx2", "avx512", "sha"})
@@ -218,15 +218,15 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
         counts = {}
         for w in xways:
             counts[w.need] = counts.get(w.need, 0) + 1
-        self.assertEqual(len(xways), 182)
-        self.assertEqual(counts, {None: 125, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
+        self.assertEqual(len(xways), 183)
+        self.assertEqual(counts, {None: 126, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
 
         aways = arm64_word.ways(arm_rows)
         acounts = {}
         for w in aways:
             acounts[w.need] = acounts.get(w.need, 0) + 1
-        self.assertEqual(len(aways), 76)
-        self.assertEqual(acounts, {None: 71, "sha2": 4, "sha3": 1})
+        self.assertEqual(len(aways), 77)
+        self.assertEqual(acounts, {None: 72, "sha2": 4, "sha3": 1})
 
     @unittest.skipUnless(shutil.which("as") and shutil.which("objdump"), "GNU as/objdump not installed")
     def test_02_x86_independent_gnu_as_oracle(self):

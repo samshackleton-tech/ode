@@ -373,6 +373,7 @@ theorem notes_alike {bind : Bind} {a b : State} (A : Alike a b) {st : Stmt} (hq 
   | call _ => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
   | retLink _ => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
   | callLink _ _ => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
+  | syscall => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
   | jump _ _ => exact ⟨by simp only [marksAfter, stmtParts, A.marks], rfl⟩
   | set place v =>
     cases place with
@@ -555,6 +556,7 @@ theorem execStmt_data {perm : Perm} {bind : Bind} {base u : Nat} {s s' : State} 
   | .touch _, h => by simp only [execStmt] at h; injection h with h; subst h; rfl
   | .ret, h => by simp only [execStmt] at h; cases h
   | .call _, h => by simp only [execStmt] at h; cases h
+  | .syscall, h => by simp only [execStmt] at h; cases h
   | .vset512 _ _, h => (vset512_kept h).2.2.2.2.1
   | .vset _ _, h => (vset_kept h).2.2.2.2.1
   | .jump target cond, h => by
@@ -651,6 +653,7 @@ theorem stmt_low {bind : Bind} {base : Nat} {a b a' b' : State} (A : Alike a b) 
   | call _ => simp only [execStmt] at h1; cases h1
   | retLink _ => simp only [execStmt] at h1; cases h1
   | callLink _ _ => simp only [execStmt] at h1; cases h1
+  | syscall => simp only [execStmt] at h1; cases h1
   | vset place v =>
     intro r hr
     rw [(vset_kept h1).1, (vset_kept h2).1]
@@ -770,6 +773,7 @@ theorem stmt_alike {bind : Bind} {base : Nat} {a b a' b' : State} (A : Alike a b
   | call _ => simp only [execStmt] at h1; cases h1
   | retLink _ => simp only [execStmt] at h1; cases h1
   | callLink _ _ => simp only [execStmt] at h1; cases h1
+  | syscall => simp only [execStmt] at h1; cases h1
   | vset place v =>
     refine vec_alike A (vset_kept h1) (vset_kept h2) ?_ ?_
     · cases place with
@@ -967,7 +971,7 @@ theorem all_alike {bind : Bind} {base : Nat} {p1 p2 : Perm} {u1 u2 : Nat → Nat
             have hk : a.marks.reg k = false := by simpa using hm
             show Alike _ _
             exact ⟨A.marks, A.reg k hk, A.data, A.trace, A.reg, A.zf, A.cf, A.mem, A.low⟩
-    | callLink _ _ =>
+    | callLink _ _ | syscall =>
       simp only [execAllQ] at h1 h2
       split at h1
       next hq =>
@@ -1241,7 +1245,7 @@ theorem execAllQ_execAll {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → N
         split at h
         next => cases h
         next => simp only [execAll, hr, Option.map]; exact h
-    | callLink _ _ =>
+    | callLink _ _ | syscall =>
       simp only [execAllQ] at h
       split at h
       next => split at h <;> first | cases h | (next s' e => simp only [execAll, e]; exact go e h)
@@ -1318,7 +1322,7 @@ theorem execAllQ_data {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
         split at h
         next => cases h
         next => injection h with h; subst h; rfl
-    | callLink _ _ =>
+    | callLink _ _ | syscall =>
       simp only [execAllQ] at h
       split at h
       next => split at h <;> first | cases h | (next s' e => exact go e h)

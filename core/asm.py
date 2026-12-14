@@ -216,10 +216,10 @@ def needed_features(lines):
 
 def write(line, mn, ops):
     """The bytes of an instruction by the row that its name and its operands choose (instruction() then asks that it is that row's)."""
-    if mn in ("nop", "endbr64", "ret", "vzeroupper") and ops: raise ValueError(f"{mn} takes no operands")
+    if mn in ("nop", "endbr64", "ret", "vzeroupper", "syscall") and ops: raise ValueError(f"{mn} takes no operands")
     if mn == "nop": return ("fixed", b"\x90")
     if mn == "endbr64": return ("fixed", b"\xf3\x0f\x1e\xfa")
-    if mn in ("ret", "vzeroupper"): return ("fixed", pick(mn, {}))
+    if mn in ("ret", "vzeroupper", "syscall"): return ("fixed", pick(mn, {}))
     if mn in ("prefetcht0", "prefetchnta"):
         if len(ops) != 1 or operand(ops[0])[1] not in (None, "byte"): raise ValueError("a prefetch names one address, with `byte ptr` before it or no size word")
         _, base, idx, disp = parse_mem(ops[0])

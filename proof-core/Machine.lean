@@ -723,6 +723,7 @@ def execStmt (perm : Perm) (bind : Bind) (base u : Nat) (s : State) : Stmt → O
   | .call _ => none
   | .retLink _ => none
   | .callLink _ _ => none
+  | .syscall => none
   | .vset512 place v => execVec512 perm bind s place v
   | .vset place v =>
     match place with

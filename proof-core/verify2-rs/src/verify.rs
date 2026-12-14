@@ -1211,6 +1211,9 @@ fn explore(
         for stmt in &row.effect {
             match stmt {
                 EffStmt::Nothing => {}
+                EffStmt::Syscall => {
+                    return Err("system calls are not allowed in a pure function".to_string());
+                }
                 EffStmt::Touch(args) => {
                     for arg in args {
                         let (_, ma) = eval_table_expr(ctx, arg, &bind, &mut st, stream)?;

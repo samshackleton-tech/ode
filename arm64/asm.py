@@ -119,6 +119,9 @@ def instruction(line):
     if s == "ret":
         w = BY_NAME["ret"][0]
         return ("fixed", word.encode(w, {}), w.row, {})
+    if s in ("svc #0", "svc 0"):
+        w = BY_NAME["svc0"][0]
+        return ("fixed", word.encode(w, {}), w.row, {})
     m = re.fullmatch(r"bl\s+([A-Za-z_.$][\w.$]*)", s)
     if m:
         w = BY_NAME["bl"][0]

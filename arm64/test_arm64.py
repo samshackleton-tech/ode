@@ -25,9 +25,9 @@ def _load_local(mod_name, path):
 cross = _load_local("_arm64_cross", HERE / "cross.py")
 
 ARM = platform.machine() in ("arm64", "aarch64")
-ROWS = 76
+ROWS = 77
 BRANCHES = {"b": "b", "b_eq": "b.eq", "b_ne": "b.ne", "b_hs": "b.hs", "b_lo": "b.lo", "b_hi": "b.hi", "b_ls": "b.ls"}
-CONTROL_FLOW = [*BRANCHES, "bl", "ret"]
+CONTROL_FLOW = [*BRANCHES, "bl", "ret", "svc0"]
 
 # A row changed, and whether the processor then differs from it ("differs") or only the assembler's word ("word").
 CHANGED = [("add is sub", "| D = add64(S, P)", "| D = sub64(S, P)", "differs"),
@@ -182,7 +182,7 @@ class Words(unittest.TestCase):
                         sign = "+" if delta >= 0 else ""
                         text, bind = f"{BRANCHES[row.name]} .{sign}{delta}", {"I": delta}
                     else:
-                        text, bind = {"bl": "bl there", "ret": "ret"}[row.name], ({"I": 0} if row.name == "bl" else {})
+                        text, bind = {"bl": "bl there", "ret": "ret", "svc0": "svc #0"}[row.name], ({"I": 0} if row.name == "bl" else {})
                 else: bind, text = cross.instance(row, rng)
                 lines.append(text); want.append(word.encode(way, bind))
         with tempfile.TemporaryDirectory() as d:

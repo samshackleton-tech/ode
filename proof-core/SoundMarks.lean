@@ -477,6 +477,7 @@ theorem store_allowed {perm : Perm} {bind : Bind} {base u : Nat} {st st1 : State
   | retLink _ => cases hp
   | call _ => cases hp
   | callLink _ _ => cases hp
+  | syscall => cases hp
   | jump _ _ => cases hp
   | set place v' =>
     simp only [stmtParts] at hp
@@ -577,6 +578,7 @@ theorem marksAfter_stable {ctx : Ctx} {s0 : State} {bind : Bind} {base u : Nat} 
       | retLink _ => cases hp
       | call _ => cases hp
       | callLink _ _ => cases hp
+      | syscall => cases hp
       | jump _ _ => cases hp
 
 /-- The statement sets no general register and no flag. -/
@@ -595,6 +597,7 @@ theorem marksAfter_same {bind : Bind} {st : State} {stmt : Stmt} {place v : Expr
   | retLink _ => cases hp
   | call _ => cases hp
   | callLink _ _ => cases hp
+  | syscall => cases hp
   | jump _ _ => cases hp
   | set pl v' =>
     simp only [stmtParts] at hp
@@ -1018,6 +1021,7 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   | retLink _ => simp [stmtMarks] at hm
   | call _ => simp [stmtMarks] at hm
   | callLink _ _ => simp [stmtMarks] at hm
+  | syscall => simp [stmtMarks] at hm
   | jump _ _ => simp [stmtMarks] at hm
   | vset place v =>
     simp only [stmtMarks] at hm

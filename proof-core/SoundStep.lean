@@ -5765,6 +5765,7 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
   | call t => simp only [symStmt] at h; exact (refuse_ok h).elim
   | retLink r => simp only [symStmt] at h; exact (refuse_ok h).elim
   | callLink t r => simp only [symStmt] at h; exact (refuse_ok h).elim
+  | syscall => simp only [symStmt] at h; exact (refuse_ok h).elim
   | jump t c => simp only [symStmt] at h; exact (refuse_ok h).elim
   | vset place v => exact (hv place v rfl).elim
   | vset512 place v => exact (hw place v rfl).elim

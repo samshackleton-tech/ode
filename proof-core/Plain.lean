@@ -94,6 +94,7 @@ theorem execStmt_plain (perm : Perm) (bind : Bind) (base u : Nat) (s : State) (s
   | call _ => rfl
   | retLink _ => rfl
   | callLink _ _ => rfl
+  | syscall => rfl
   | vset512 place v => exact execVec512_plain perm bind s place v
   | jump target cond =>
     have hv := value_plain perm bind s target
@@ -273,7 +274,7 @@ theorem execAll_plain {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat}
     | retLink r =>
       simp only [execAllP, execAll]
       cases regIndex r <;> rfl
-    | callLink _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
+    | callLink _ _ | syscall => exact go (by intro x; cases x) (by intro r x; cases x)
     | nothing | touch _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | call _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | jump _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
@@ -520,6 +521,7 @@ theorem execStmt_all {perm : Perm} {bind : Bind} {base u : Nat} {s : State} : �
   | .call _, _, h => h
   | .retLink _, _, h => h
   | .callLink _ _, _, h => h
+  | .syscall, _, h => h
   | .vset512 _ _, _, h => execVec512_all h
   | .jump target cond, s', h => by
     have hv : ∀ {r : State}, (value perm bind s target).map (fun t => { s with rip := base + t }) = some r →
@@ -629,7 +631,7 @@ theorem execAll_all {perm : Perm} {bind : Bind} {base : Nat} {u : Nat → Nat} :
     | retLink r =>
       simp only [execAll] at h ⊢
       exact h
-    | callLink _ _ => exact go (by intro x; cases x) (by intro r x; cases x)
+    | callLink _ _ | syscall => exact go (by intro x; cases x) (by intro r x; cases x)
     | nothing | touch _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | call _ => exact go (by intro x; cases x) (by intro r x; cases x)
     | jump _ _ => exact go (by intro x; cases x) (by intro r x; cases x)

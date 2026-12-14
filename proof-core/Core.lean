@@ -3001,6 +3001,7 @@ def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
         | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (Lin.add (signed a) (signed b)) (Lin.const d)) x
         | _, _, _ => refuse "a flag's value where a number is expected"
       | _ => refuse "a row that sets what is no place"
+  | .syscall => refuse "system calls are not allowed in a pure function"
   | _ => refuse "a jump, a call or a return among other statements"
 
 /-- After an instruction: the stack pointer is in the frame the contract allows, and nothing is remembered

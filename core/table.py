@@ -102,7 +102,7 @@ def statement(text):
         at = t.index("link")
         if len(t) != at + 2: raise ValueError(f"cannot read {text}")
         return ("call", expression(t[1:at]), t[at + 1])
-    if t in (["return"], ["nothing"]): return (t[0],)
+    if t in (["return"], ["nothing"], ["syscall"]): return (t[0],)
     if t[0] == "return" and len(t) == 2: return ("return", t[1])
     if t[0] == "touch":
         e = expression(t)

@@ -130,9 +130,8 @@ class Machine(unittest.TestCase):
         for name in NEEDED + VECTOR + WIDE: self.assertIn(name, same)
         self.assertGreaterEqual(len(same), 78)
         left = [r.name for r in self.rows if r.name not in same and r.name != "ret"]
-        # not compared here: the address of the file's data and a call are said in Machine.lean itself (conc.py
-        # runs neither)
-        self.assertEqual(left, ["lea_data", "call"])
+        # not compared here: the address of the file's data, a call, and a Linux syscall (modeled in Exec.lean)
+        self.assertEqual(left, ["lea_data", "call", "syscall"])
         print(f"\nmachine: {len(same)} rows, {sum(same.values())} instances: Machine.lean leaves what conc.py leaves; "
               f"not compared: {' '.join(left)}", file=sys.stderr)
 
@@ -273,8 +272,8 @@ class MachineArm64(unittest.TestCase):
         same, differs, faults = arm_compare(todo, arm_lean(ARM_TABLE, todo, self.work, self.across, self.word), self.across)
         self.assertEqual(differs, {})
         left = [r.name for r in self.rows if r.name not in same]
-        self.assertEqual(left, ["bl", "ret"])                    # (a return: the next test; a call is said in Machine.lean itself)
-        self.assertEqual(len(same), len(self.rows) - 2)
+        self.assertEqual(left, ["bl", "ret", "svc0"])            # (a return: the next test; call/svc0 are in Machine.lean / Exec.lean)
+        self.assertEqual(len(same), len(self.rows) - 3)
         self.assertGreater(faults, self.n // 4)                  # the rows at the stack pointer, where it is no multiple of 16
         print(f"\nmachine, AArch64: {len(same)} rows, {sum(same.values())} instances: Machine.lean leaves what conc.py leaves "
               f"({faults} of them faults in both); not compared: {' '.join(left)}", file=sys.stderr)

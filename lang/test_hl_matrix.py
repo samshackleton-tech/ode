@@ -8,7 +8,7 @@ Enforces the binding Anti-Cleverness Ratchet:
   3. Immediate uniformity (`shuf32`): uniform across all 8-bit immediates (no partial tables).
   4. Statement-order monotonicity: lowered line numbers never move backwards in straight-line code.
   5. Prover-vs-compiler isolation: prover budget settings emit identical ELF `.text` bytes.
-  6. ISA table row-count ratchet (`core/x86.tab <= 118`, `arm64/arm64.tab <= 76`).
+  6. ISA table row-count ratchet (`core/x86.tab <= 119`, `arm64/arm64.tab <= 77`).
 """
 import os
 import re
@@ -200,7 +200,7 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
           2. `shuf32` immediate uniformity across all 8-bit immediates.
           3. Statement-order monotonicity in straight-line code.
           4. Prover-vs-compiler isolation: prover query limits emit identical ELF bytes.
-          5. ISA table row-count ratchet (`core/x86.tab <= 118`, `arm64/arm64.tab <= 76`)."""
+          5. ISA table row-count ratchet (`core/x86.tab <= 119`, `arm64/arm64.tab <= 77`)."""
         # BINDING RULE: never add an entry here without explicit approval!
         EXPLICIT_MULTI_INSN_OPS = {}
 
@@ -328,8 +328,8 @@ extern "C" fn mono(a: trace u64<0..=1000>, b: trace u64<0..=1000>, c: trace u64<
                     if "|" in l and not l.lstrip().startswith("#")]
         arm_rows = [l for l in Path(ROOT, "arm64/arm64.tab").read_text(encoding="utf-8").splitlines()
                     if "|" in l and not l.lstrip().startswith("#")]
-        self.assertLessEqual(len(x86_rows), 118, f"core/x86.tab grew silently ({len(x86_rows)} > 118 rows)")
-        self.assertLessEqual(len(arm_rows), 76, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 76 rows)")
+        self.assertLessEqual(len(x86_rows), 119, f"core/x86.tab grew silently ({len(x86_rows)} > 119 rows)")
+        self.assertLessEqual(len(arm_rows), 77, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 77 rows)")
 
     def test_05_word_buffer_reference_modes_and_out_read_refusal(self):
         """Word-mode `&out [u32; N]` emits `out`, `&mut [u32; N]` emits `inout`, missing
@@ -426,6 +426,49 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
                 with self.assertRaises(SystemExit) as cm:
                     statement.contract_lines(sp.contracts["f"], "f", {}, sp.consts, sp.layouts, is_arm64=False)
                 self.assertIn(want, str(cm.exception))
+
+    def test_06_pure_function_syscall_refusal(self):
+        """ISA tables decode `syscall` (x86-64 `0F 05`) and `svc #0` (AArch64 `01 00 00 D4`),
+        and both pure verifiers refuse any pure function containing a system call."""
+        import importlib.util
+
+        vmode = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
+        spec_x = importlib.util.spec_from_file_location("ode_x86_asm", Path(ROOT, "core/asm.py"))
+        x86_asm = importlib.util.module_from_spec(spec_x)
+        spec_x.loader.exec_module(x86_asm)
+        spec_a = importlib.util.spec_from_file_location("ode_arm64_asm", Path(ROOT, "arm64/asm.py"))
+        arm64_asm = importlib.util.module_from_spec(spec_a)
+        spec_a.loader.exec_module(arm64_asm)
+
+        src_zero = 'extern "C" fn zero() -> u64\n    ensures result == 0\n{\n    return 0\n}\n'
+        for arch, ins in (
+            ("x86_64", ["xor eax, eax", "syscall", "ret"]),
+            ("arm64", ["mov x0, 0", "svc #0", "ret"]),
+        ):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="ode_sys_") as td:
+                src_p, ok_o, bad_o = Path(td) / "z.ode", Path(td) / "ok.o", Path(td) / "bad.o"
+                src_p.write_text(src_zero, encoding="utf-8")
+                r_ok = ode_audit.pack_verified(
+                    str(src_p), str(ok_o),
+                    fn_name="zero", target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                )
+                self.assertEqual(r_ok["verdict"], "shown", r_ok)
+                sym = r_ok["symbol"]
+                cid = r_ok["contract_b32"]
+                ocl_bytes = r_ok["canonical_ocl"].encode("utf-8")
+                obj = x86_asm.build_elf(sym, sym, ins, [], []) if arch == "x86_64" else arm64_asm.build_elf(sym, sym, ins, [], [])
+                elf_tgt = "arm64" if arch == "arm64" else "x86-64"
+                merged = ode_audit.merge_elf_objects([obj], elf_tgt, {sym: sym}, sym, embedded_ocl_bytes=ocl_bytes)
+                forged = ode_audit.append_elf_section(merged, ode_audit.PROOF_SECTION, f"for {sym}\n".encode("utf-8"))
+                bad_o.write_bytes(forged)
+
+                bad = ode_audit.audit_binary(str(bad_o), expect_contract=cid, verifier=vmode)
+                self.assertEqual(bad["verdict"], "refused", bad)
+                vmap = bad.get("verifiers") or {}
+                self.assertEqual(set(vmap), {"odeverify", "verify2"} if vmode == "both" else {"odeverify"}, bad)
+                for vname, vres in vmap.items():
+                    self.assertFalse(vres["ok"], f"{vname} accepted syscall in pure function on {arch}: {vres}")
+                    self.assertIn("system calls are not allowed", vres["output"], f"{vname} wrong refusal on {arch}: {vres}")
 
 
 if __name__ == "__main__":

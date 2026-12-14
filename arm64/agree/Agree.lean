@@ -9089,4 +9089,23 @@ theorem agree_mul_rrr (d s p : Fin 31) (prog : Ode.Program) (u : Nat → Nat)
   · simp [Arm64.execInstWithSvc, Arm64.execDataProc3,
           Arm64.State.writeReg, Arm64.State.writeReg64, Arm64.State.advancePC]
 
+/-! ## Row 77: `svc0` (`- | .svc0 | syscall`) -/
+
+/-- Exact 32-bit encoding from `arm64/arm64.tab`:
+`1101 0100 0000 0000 0000 0000 0000 0001` (`svc #0`). -/
+def encodeSvc0 : BitVec 32 := 0xd4000001#32
+
+def effectSvc0 : List Ode.Stmt := [.syscall]
+
+theorem decode_svc0 : Arm64.decode encodeSvc0 = some (.system false 0#16) := by
+  decide
+
+theorem agree_svc0 (prog : Ode.Program) (u : Nat → Nat) (st : Ode.State) (gs : Arm64.State) (next : Nat) :
+    ∃ ginst,
+      Arm64.decode encodeSvc0 = some ginst ∧
+      ginst = .system false 0#16 ∧
+      Ode.exec Ode.Perm.all prog ⟨effectSvc0, [], next, none⟩ u st = none ∧
+      Arm64.execInstWithSvc Arm64.noSyscalls ginst gs = Arm64.noSyscalls gs := by
+  exact ⟨.system false 0#16, decode_svc0, rfl, rfl, rfl⟩
+
 end ArmAgree

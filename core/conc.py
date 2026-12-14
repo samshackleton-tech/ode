@@ -183,6 +183,7 @@ def run(row, bind, s, trace=None):
             if len(st) == 2: s.to = s.g[st[1]]
             continue
         if st[0] == "nothing": continue
+        if st[0] == "syscall": raise Fault("syscall cannot run in a pure function")
         if st[0] == "touch":
             if trace is not None: trace.append(("P", sum(value(a) for a in st[1]) & M64, 1))
             continue

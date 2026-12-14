@@ -41,6 +41,7 @@ pub enum EffStmt {
     Return(Option<String>),
     Touch(Vec<EffExpr>),
     Nothing,
+    Syscall,
 }
 
 #[derive(Clone, Debug)]
@@ -283,6 +284,8 @@ fn eff_stmt_parser<'src>() -> impl Parser<'src, &'src str, EffStmt, extra::Err<R
 
     let nothing = eff_kw("nothing").map(|_| EffStmt::Nothing);
 
+    let syscall = eff_kw("syscall").map(|_| EffStmt::Syscall);
+
     let touch = eff_kw("touch")
         .ignore_then(
             expr.padded_by(ws)
@@ -293,7 +296,7 @@ fn eff_stmt_parser<'src>() -> impl Parser<'src, &'src str, EffStmt, extra::Err<R
         )
         .map(EffStmt::Touch);
 
-    choice((set, jump, call, ret, nothing, touch))
+    choice((set, jump, call, ret, nothing, syscall, touch))
         .padded_by(ws)
         .then_ignore(end())
 }
@@ -507,8 +510,12 @@ mod tests {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let x86 = Table::read(&manifest.join("../../core/x86.tab")).unwrap();
         let arm = Table::read(&manifest.join("../../arm64/arm64.tab")).unwrap();
-        assert_eq!(x86.rows.len(), 118);
-        assert_eq!(arm.rows.len(), 76);
+        assert_eq!(x86.rows.len(), 119);
+        assert_eq!(arm.rows.len(), 77);
+        let (sx, _) = x86.find(&parse_row(".syscall").unwrap()).expect("syscall must match");
+        assert_eq!(sx.effect, vec![EffStmt::Syscall]);
+        let (sa, _) = arm.find(&parse_row(".svc0").unwrap()).expect("svc0 must match");
+        assert_eq!(sa.effect, vec![EffStmt::Syscall]);
         let ins = parse_row(".mov 64 (.reg .rax) (.imm 0x4)").unwrap();
         let (row, bind) = x86.find(&ins).expect("mov64_ri must match");
         assert_eq!(row.name, "mov64_ri");
@@ -533,6 +540,7 @@ mod tests {
     #[test]
     fn parses_valid_effects() {
         assert_eq!(parse_eff_stmt("nothing").unwrap(), EffStmt::Nothing);
+        assert_eq!(parse_eff_stmt("syscall").unwrap(), EffStmt::Syscall);
         assert_eq!(parse_eff_stmt("return").unwrap(), EffStmt::Return(None));
         assert_eq!(parse_eff_stmt("return x30").unwrap(), EffStmt::Return(Some("x30".to_string())));
         assert_eq!(

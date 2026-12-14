@@ -145,6 +145,8 @@ bl           | -                            | .bl I                | call I link
              = 1 00101 IIIIIIIIIIIIIIIIIIIIIIIIII ; call=I
 ret          | -                            | .ret                 | return x30
              = 1101011 0 0 10 11111 0000 0 0 11110 00000
+svc0         | -                            | .svc0                | syscall
+             = 1101 0100 0000 0000 0000 0000 0000 0001
 nop          | nop                          | .nop                 | nothing
              = 1101 0101 0000 0011 0010 0000 0001 1111
 

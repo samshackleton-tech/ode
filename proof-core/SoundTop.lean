@@ -21,7 +21,7 @@ theorem symStmt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   cases stmt with
   | vset _ _ => exact symVset_sound E bind h H wf base u
   | vset512 _ _ => exact symVset512_sound E bind h H wf base u
-  | nothing | touch _ | ret | retLink _ | call _ | callLink _ _ | jump _ _ | set _ _ =>
+  | nothing | touch _ | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ | set _ _ =>
     exact symStmt_scalar E (symLoadWordScalar_sound E) (symStore4_sound E) bind h H wf base u (fun _ _ e => by cases e) (fun _ _ e => by cases e)
       (fun a x h8 H8 wf8 hw8 ha8 sx8 => symStore8_sound E a x h8 H8 wf8 hw8 ha8 sx8)
 
@@ -98,6 +98,7 @@ theorem stmts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       | ret => simp only [symStmt] at e1; exact (refuse_ok e1).elim
       | retLink _ => simp only [symStmt] at e1; exact (refuse_ok e1).elim
       | callLink _ _ => simp only [symStmt] at e1; exact (refuse_ok e1).elim
+      | syscall => simp only [symStmt] at e1; exact (refuse_ok e1).elim
       | nothing => simp only [execAllQ, quiet, if_true, x1]; exact x2
       | touch _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
       | set _ _ => simp only [execAllQ, quiet, if_true, x1]; exact x2
@@ -2485,7 +2486,7 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
     s1.zf = s.zf ∧ s1.cf = s.cf := by
   cases stmt with
   | nothing | touch _ => simp only [symStmt] at h; have := V.pure_ok h; injection this with h _; subst h; exact ⟨rfl, rfl⟩
-  | ret | retLink _ | call _ | callLink _ _ | jump _ _ => simp only [symStmt] at h; exact (refuse_ok h).elim
+  | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ => simp only [symStmt] at h; exact (refuse_ok h).elim
   | vset place v =>
     simp only [symStmt] at h
     cases place with
@@ -2694,7 +2695,7 @@ theorem stmtMarks_nonflag_q {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stmt}
     split at hm
     · injection hm with h; subst h; exact ⟨rfl, rfl⟩
     · cases hm
-  | ret | retLink _ | call _ | callLink _ _ | jump _ _ => simp [stmtMarks] at hm
+  | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ => simp [stmtMarks] at hm
   | vset place v =>
     simp only [stmtMarks] at hm
     split at hm
@@ -3025,7 +3026,7 @@ theorem stmts_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting 
       | ret => exact (hnotr.1 rfl).elim
       | retLink r => exact (hnotr.2.1 r rfl).elim
       | callLink x0 r => exact (hnotr.2.2 x0 r rfl).elim
-      | nothing | touch _ | set _ _ | vset _ _ | vset512 _ _ | jump _ _ | call _ =>
+      | nothing | touch _ | set _ _ | vset _ _ | vset512 _ _ | jump _ _ | call _ | syscall =>
         simp only [execAllQ, q, ↓reduceIte, x]; exact xo
     exact ⟨ρa2, ρb2, sta2, stb2, ca1.then ca2, cb1.then cb2,
       mk _ ua sta sta1 qa xa xa2, mk _ ub stb stb1 qb xb xb2,

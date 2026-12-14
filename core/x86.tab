@@ -195,6 +195,8 @@ call         | -                       | .call I                       | call I
              = E8 rel32 ; call=I
 ret          | -                       | .ret                          | return
              = C3
+syscall      | -                       | .syscall                      | syscall
+             = 0F 05
 jmp          | jmp I                   | .jmp I                        | jump I
              = EB rel8 ; rel=I
              = E9 rel32 ; rel=I

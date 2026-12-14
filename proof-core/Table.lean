@@ -64,6 +64,7 @@ inductive Stmt where
   | touch (args : List Expr)                    -- a cache prefetch hint: no architectural effect or fault, address observed in trace
   | callLink (target : Expr) (link : String)    -- a call that puts the address to come back to in a register
   | retLink (link : String)                     -- a return to the address a register holds
+  | syscall                                     -- a Linux system call (refused in pure functions; modeled in Exec.lean)
   deriving Repr, Inhabited
 
 structure TRow where
@@ -149,6 +150,7 @@ def parseStmt (text : String) : Option Stmt :=
     | ["return"] => some .ret
     | ["return", r] => some (.retLink r)
     | ["nothing"] => some .nothing
+    | ["syscall"] => some .syscall
     | "touch" :: _ =>
       match wholeExpr t with
       | some (.call "touch" args) => some (.touch args)
