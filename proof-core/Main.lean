@@ -1,4 +1,5 @@
 import Reader
+import ExecReader
 /-!
 The verifier as a program:  `odeverify TABLE STATEMENT PROOF`
 
@@ -79,4 +80,11 @@ def main (args : List String) : IO UInt32 := do
       match verdictAll job.pieces job.defs job.fns with
       | none => IO.println "shown"; return 0
       | some why => IO.println why; return 1
-  | _ => IO.println "odeverify TABLE STATEMENT PROOF"; return 2
+  | ["--exec", tablePath, expectedOclPath, embeddedOclPath, statementPath, proofPath] =>
+    let table ← match readTable (← IO.FS.readFile tablePath) with
+      | .ok t => pure t
+      | .error e => IO.println e; return 2
+    match ← Ode.ExecReader.verifyExecCli table expectedOclPath embeddedOclPath statementPath proofPath with
+    | .ok () => IO.println "shown"; return 0
+    | .error why => IO.println why; return 1
+  | _ => IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_OCL EMBEDDED_OCL STATEMENT PROOF"; return 2

@@ -355,7 +355,6 @@ fn kw<'src>(lit: &'static str) -> impl Parser<'src, &'src str, (), ParseErr<'src
         .ignored()
 }
 
-#[cfg(test)]
 pub fn parse_sexpr(text: &str) -> Result<SExpr, String> {
     sexpr_parser()
         .padded_by(ws0())

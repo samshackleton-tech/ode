@@ -46,7 +46,6 @@ pub enum EffStmt {
 
 #[derive(Clone, Debug)]
 pub struct TabRow {
-    #[cfg(test)]
     pub name: String,
     pub pattern: Vec<Pat>,
     pub effect: Vec<EffStmt>,
@@ -457,7 +456,6 @@ impl Table {
                 ));
             }
             rows.push(TabRow {
-                #[cfg(test)]
                 name: parts[0].to_string(),
                 pattern,
                 effect,

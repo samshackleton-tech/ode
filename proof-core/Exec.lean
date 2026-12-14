@@ -25,9 +25,9 @@ def storeBytes (mem : Nat → Byte) (a : Nat) : List Byte → Nat → Byte
   | b :: bs, x => if x = a then b else storeBytes mem (a + 1) bs x
 
 /-- Read `n` consecutive bytes from memory starting at address `a`. -/
-def readBytes (mem : Nat → Byte) (a : Nat) : Nat → List Byte
+def loadBytes (mem : Nat → Byte) (a : Nat) : Nat → List Byte
   | 0 => []
-  | n + 1 => mem a :: readBytes mem (a + 1) n
+  | n + 1 => mem a :: loadBytes mem (a + 1) n
 
 theorem storeBytes_out (mem : Nat → Byte) (a : Nat) :
     ∀ (bs : List Byte) (x : Nat), (x < a ∨ a + bs.length ≤ x) → storeBytes mem a bs x = mem x
@@ -47,17 +47,17 @@ theorem storeBytes_in (mem : Nat → Byte) (a : Nat) :
     rw [if_neg hne, show a + (k + 1) = (a + 1) + k by omega]
     exact storeBytes_in mem (a + 1) bs k (by simpa using hk)
 
-theorem readBytes_length (mem : Nat → Byte) : ∀ (a n : Nat), (readBytes mem a n).length = n
+theorem loadBytes_length (mem : Nat → Byte) : ∀ (a n : Nat), (loadBytes mem a n).length = n
   | _, 0 => rfl
-  | a, n + 1 => by simp [readBytes, readBytes_length mem (a + 1) n]
+  | a, n + 1 => by simp [loadBytes, loadBytes_length mem (a + 1) n]
 
-theorem readBytes_getElem (mem : Nat → Byte) :
-    ∀ (a n k : Nat) (hk : k < n), (readBytes mem a n)[k]'(by rw [readBytes_length]; exact hk) = mem (a + k)
-  | a, _ + 1, 0, _ => by simp [readBytes]
+theorem loadBytes_getElem (mem : Nat → Byte) :
+    ∀ (a n k : Nat) (hk : k < n), (loadBytes mem a n)[k]'(by rw [loadBytes_length]; exact hk) = mem (a + k)
+  | a, _ + 1, 0, _ => by simp [loadBytes]
   | a, n + 1, k + 1, hk => by
-    simp only [readBytes, List.getElem_cons_succ]
+    simp only [loadBytes, List.getElem_cons_succ]
     rw [show a + (k + 1) = (a + 1) + k by omega]
-    exact readBytes_getElem mem (a + 1) n k (by omega)
+    exact loadBytes_getElem mem (a + 1) n k (by omega)
 
 /-! ## Linux Syscall Register ABI (x86-64 and AArch64) -/
 
@@ -169,7 +169,7 @@ inductive RunsExec (world : List Program) (pieces : List Piece) (arm : Bool) :
         ∀ k, 1 ≤ k → k ≤ s.reg (sysArg2 arm) →
           ∀ u, RunsExec world pieces arm perm p Q
             (afterSyscall arm p i s s.mem k u)
-            { io with stdout := io.stdout ++ readBytes s.mem (s.reg (sysArg1 arm)) k }) →
+            { io with stdout := io.stdout ++ loadBytes s.mem (s.reg (sysArg1 arm)) k }) →
       (∀ e, 1 ≤ e → e ≤ 4095 →
         ∀ u, RunsExec world pieces arm perm p Q
           (afterSyscall arm p i s s.mem (M64 - e) u) { io with failed := true }) →

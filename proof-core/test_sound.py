@@ -104,6 +104,28 @@ class Sound(unittest.TestCase):
                 self.assertNotIn("sorry", text, name)
                 self.assertNotIn("axiom ", text, name)
 
+    def test_exec_soundness_theorems_are_proved_from_leans_axioms_alone(self):
+        env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
+        built.built("SoundExec")
+        exec_theorems = {
+            "Ode.SoundExec.verifyExec_sound": "[propext, Classical.choice, Quot.sound]",
+            "Ode.SoundExec.verifyExecBytes_sound": "[propext, Classical.choice, Quot.sound]",
+            "Ode.SoundExec.verifyExecBytes_sound_closed": "[propext, Classical.choice, Quot.sound]",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "AskExec.lean")
+            with open(path, "w") as f:
+                f.write("import SoundExec\n" + "".join(f"#print axioms {n}\n" for n in exec_theorems) +
+                        "#check @Ode.SoundExec.verifyExecBytes_sound_closed\n")
+            r = subprocess.run([LAKE, "env", "lean", path], cwd=HERE, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        said = " ".join(r.stdout.split())
+        for name, axioms in exec_theorems.items():
+            self.assertIn(f"'{name}' depends on axioms: {axioms}", said)
+        self.assertNotIn("sorry", said)
+        self.assertIn("Ode.ExecRead.parseExecOcl", said)
+        self.assertIn("Ode.MeetsExec", said)
+
 
 if __name__ == "__main__":
     unittest.main()

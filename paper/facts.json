@@ -11,8 +11,8 @@
     "core_lines": 8185,
     "model_files": 8,
     "model_lines": 13374,
-    "sound_files": 20,
-    "sound_lines": 51965
+    "sound_files": 21,
+    "sound_lines": 56781
   },
   "quad": {
     "arm64_id": "zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq",
@@ -26,7 +26,7 @@
     "x86_rows_run_on_a_processor": 115
   },
   "verify2": {
-    "files": 10,
-    "lines": 15111
+    "files": 12,
+    "lines": 17902
   }
 }
