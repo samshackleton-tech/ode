@@ -1,0 +1,222 @@
+// Alice's standalone BLAKE3 single-chunk library in pure Ode 2.0.
+// Portable across x86-64 (AVX) and AArch64 (baseline NEON), constant-time, dual-verified.
+
+use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+
+spec fn b3_g4(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+    let a1 = q[0] +% q[1] +% x
+    let d1 = (q[3] ^ a1) >>> 16
+    let c1 = q[2] +% d1
+    let b1 = (q[1] ^ c1) >>> 12
+    let a2 = a1 +% b1 +% y
+    let d2 = (d1 ^ a2) >>> 8
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 7
+    [a2, b2, c2, d2]
+}
+
+spec fn b3_round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+    let c0 = b3_g4([v[0], v[4], v[8],  v[12]], m[0],  m[1])
+    let c1 = b3_g4([v[1], v[5], v[9],  v[13]], m[2],  m[3])
+    let c2 = b3_g4([v[2], v[6], v[10], v[14]], m[4],  m[5])
+    let c3 = b3_g4([v[3], v[7], v[11], v[15]], m[6],  m[7])
+    let d0 = b3_g4([c0[0], c1[1], c2[2], c3[3]], m[8],  m[9])
+    let d1 = b3_g4([c1[0], c2[1], c3[2], c0[3]], m[10], m[11])
+    let d2 = b3_g4([c2[0], c3[1], c0[2], c1[3]], m[12], m[13])
+    let d3 = b3_g4([c3[0], c0[1], c1[2], c2[3]], m[14], m[15])
+    [
+        d0[0], d1[0], d2[0], d3[0],
+        d3[1], d0[1], d1[1], d2[1],
+        d2[2], d3[2], d0[2], d1[2],
+        d1[3], d2[3], d3[3], d0[3],
+    ]
+}
+
+spec fn b3_perm(m: &[u32; 16]) -> [u32; 16] {
+    [
+        m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
+    ]
+}
+
+spec fn b3_compress(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+    let s0 = [
+        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        lo(t), hi(t), u32(length), u32(flags),
+    ]
+    let s1 = b3_round(s0, m)
+    let m1 = b3_perm(m)
+    let s2 = b3_round(s1, m1)
+    let m2 = b3_perm(m1)
+    let s3 = b3_round(s2, m2)
+    let m3 = b3_perm(m2)
+    let s4 = b3_round(s3, m3)
+    let m4 = b3_perm(m3)
+    let s5 = b3_round(s4, m4)
+    let m5 = b3_perm(m4)
+    let s6 = b3_round(s5, m5)
+    let m6 = b3_perm(m5)
+    let s7 = b3_round(s6, m6)
+    [
+        s7[0] ^ s7[8],  s7[1] ^ s7[9],  s7[2] ^ s7[10], s7[3] ^ s7[11],
+        s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15],
+    ]
+}
+
+spec fn b3_block_byte(msg: &[u8], off: nat, i: nat) -> u8 {
+    if off + i < msg.len { msg[off + i] } else { 0 }
+}
+
+spec fn b3_block64(msg: &[u8], off: nat) -> [u8; 64] {
+    [b3_block_byte(msg, off, i) for i in 0..64]
+}
+
+spec fn b3_chunk_at(cv: &[u32; 8], msg: &[u8], off: nat, fl: nat) -> [u32; 8]
+    requires off <= msg.len
+    decreases msg.len - off
+{
+    if msg.len - off <= 64 {
+        b3_compress(cv, words(b3_block64(msg, off)), counter(0), msg.len - off, fl + 10)
+    } else {
+        let nxt = b3_compress(cv, words(b3_block64(msg, off)), counter(0), 64, fl)
+        b3_chunk_at(nxt, msg, off + 64, 0)
+    }
+}
+
+spec fn b3_one_chunk(msg: &[u8]) -> [u32; 8] {
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    b3_chunk_at(iv, msg, 0, 1)
+}
+
+inline fn g_half(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx: u32x4, my: u32x4) {
+    a := a +% mx
+    a := a +% b
+    d := vec.rotr32(d ^ a, 16)
+    c := c +% d
+    b := vec.rotr32(b ^ c, 12)
+    a := a +% my
+    a := a +% b
+    d := vec.rotr32(d ^ a, 8)
+    c := c +% d
+    b := vec.rotr32(b ^ c, 7)
+}
+
+inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u32x4) {
+    var t0: u32x4 := uzp2_32(m1, m0)
+    var t1: u32x4 := unpacklo64(m0, t0)
+    var t2: u32x4 := ext8(m0, m0)
+    var t3: u32x4 := ext4(m2, m0)
+    let t4: u32x4 = uzp2_32(m0, t3)
+    let t5: u32x4 = ext12(m3, m0)
+    m0 := ext4(t1, t2)
+    t0 := uzp1_32(m3, m1)
+    t1 := ext12(m2, m3)
+    t2 := unpackhi32(m1, m3)
+    t3 := unpacklo64(m2, t2)
+    t2 := ext4(m1, m2)
+    m1 := ext4(t4, t5)
+    m2 := uzp1_32(t0, t1)
+    m3 := uzp2_32(t3, t2)
+}
+
+fn b3_compress1(
+    h: &mut [u32; 8] ~> [u32; 8],
+    m: &[u32; 16],
+    t: u64,
+    length: u32,
+    flags: trace u32,
+)
+    ensures h == b3_compress(old(h), m, t, length, flags)
+    stack(0)
+{
+    var v0: u32x4 := h.u32x4(0)
+    var v1: u32x4 := h.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(t, length + (flags << 32))
+
+    let b0: u32x4 = m.u32x4(0)
+    let b1: u32x4 = m.u32x4(16)
+    let b2: u32x4 = m.u32x4(32)
+    let b3_v: u32x4 = m.u32x4(48)
+
+    var m0: u32x4 := uzp1_32(b0, b1)
+    var m1: u32x4 := uzp2_32(b0, b1)
+    let p2: u32x4 = uzp1_32(b2, b3_v)
+    var m2: u32x4 := ext12(p2, p2)
+    let p3: u32x4 = uzp2_32(b2, b3_v)
+    var m3: u32x4 := ext12(p3, p3)
+
+    unroll r in 0..7 {
+        g_half(v0, v1, v2, v3, m0, m1)
+        v0 := vec.rot_lanes(v0, 3)
+        v3 := vec.rot_lanes(v3, 2)
+        v2 := vec.rot_lanes(v2, 1)
+        g_half(v0, v1, v2, v3, m2, m3)
+        v0 := vec.rot_lanes(v0, 1)
+        v3 := vec.rot_lanes(v3, 2)
+        v2 := vec.rot_lanes(v2, 3)
+        if r < 6 {
+            permute_msg(m0, m1, m2, m3)
+        }
+    }
+
+    h.u32x4(0) := v0 ^ v2
+    h.u32x4(16) := v1 ^ v3
+}
+
+fn b3_load_block(blk: &out [u8; 64], msg: &[u8], off: trace u32)
+    requires off <= msg.len
+    ensures blk == b3_block64(msg, off)
+    stack(0)
+{
+    for i in 0..64
+        invariant blk[0..i] == [b3_block_byte(msg, off, j) for j in 0..i]
+    {
+        if off + i < msg.len {
+            blk[i] := msg[off + i]
+        } else {
+            blk[i] := 0
+        }
+    }
+}
+
+fn b3_chunk_step(
+    cv: &mut [u32; 8] ~> [u32; 8],
+    msg: &[u8],
+    off: trace u32,
+    rem: trace u32,
+    fl: trace u32,
+)
+    requires off + rem == msg.len, msg.len <= 1024, fl <= 1
+    ensures cv == b3_chunk_at(old(cv), msg, off, fl)
+    decreases rem
+    stack(192 + 192 * (rem / 64))
+{
+    var blk: align(8) [u8; 64]
+    b3_load_block(&out blk, msg, off)
+    if rem <= 64 {
+        b3_compress1(cv, &blk, 0, rem, fl + 10)
+    } else {
+        b3_compress1(cv, &blk, 0, 64, fl)
+        b3_chunk_step(cv, msg, off + 64, rem - 64, 0)
+    }
+}
+
+extern "C" fn blake3_one_chunk(out: &out [u32; 8], msg: &[u8])
+    requires msg.len <= 1024
+    ensures out == b3_one_chunk(msg)
+    stack(4096)
+{
+    var cv: align(8) [u32; 8]
+    cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+    b3_chunk_step(&mut cv, msg, 0, msg.len, 1)
+    let r0: u32x4 = cv.u32x4(0)
+    let r1: u32x4 = cv.u32x4(16)
+    out.u32x4(0) := r0
+    out.u32x4(16) := r1
+}

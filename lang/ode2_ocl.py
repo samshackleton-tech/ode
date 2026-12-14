@@ -28,6 +28,46 @@ def _is_word_array_type(ty):
     return isinstance(b, ArrayType) and isinstance(b.elem.base, IntType) and b.elem.base.name == "u32"
 
 
+def _is_word_param_type(ty):
+    """True when a `spec fn` parameter expects 32-bit `Word` value(s) (`u32` or `&[u32; N]`/`[u32; N]`)."""
+    if _is_word_array_type(ty):
+        return True
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PredType):
+        b = b.base
+    return isinstance(b, IntType) and b.name == "u32"
+
+
+def _expr_calls_any(node, names):
+    if node is None:
+        return False
+    if isinstance(node, CallExpr):
+        if isinstance(node.callee, IdentExpr) and node.callee.name in names:
+            return True
+        return _expr_calls_any(node.callee, names) or any(_expr_calls_any(a, names) for a in node.args)
+    if isinstance(node, Block):
+        return any(_expr_calls_any(st.expr, names) for st in node.stmts if isinstance(st, (LetStmt, ExprStmt))) or _expr_calls_any(node.tail_expr, names)
+    if isinstance(node, BinExpr):
+        return _expr_calls_any(node.lhs, names) or _expr_calls_any(node.rhs, names)
+    if isinstance(node, UnaryExpr):
+        return _expr_calls_any(node.expr, names)
+    if isinstance(node, IfExpr):
+        return _expr_calls_any(node.cond, names) or _expr_calls_any(node.then_blk, names) or _expr_calls_any(node.else_blk, names)
+    if isinstance(node, IndexExpr):
+        return _expr_calls_any(node.base, names) or _expr_calls_any(node.idx, names)
+    if isinstance(node, SliceExpr):
+        return _expr_calls_any(node.base, names) or _expr_calls_any(node.lo, names) or _expr_calls_any(node.hi, names)
+    if isinstance(node, CompExpr):
+        return _expr_calls_any(node.body, names) or _expr_calls_any(node.lo, names) or _expr_calls_any(node.hi, names)
+    if isinstance(node, ListExpr):
+        return any(_expr_calls_any(x, names) for x in node.elems)
+    if isinstance(node, (RefExpr, OldExpr)):
+        return _expr_calls_any(node.expr, names)
+    if isinstance(node, FieldExpr):
+        return _expr_calls_any(node.base, names)
+    return False
+
+
 def _type_width_bits(ty):
     if ty is None:
         return 64
@@ -54,11 +94,14 @@ def _array_elem_bytes(ty):
     return 1
 
 
-def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False, allow_old=False):
+def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False, allow_old=False, fn_param_types=None, word_mode_fns=None):
     """Convert an Ode 2.0 `ode2_parse` expression AST directly into `kcheck/ode.py`'s internal tuple AST."""
     env_types = env_types or {}
     consts = consts or {}
     slice_len_map = slice_len_map or {}
+    fn_param_types = fn_param_types or {}
+    word_mode_fns = word_mode_fns or set()
+    kw = dict(fn_param_types=fn_param_types, word_mode_fns=word_mode_fns)
     if expr is None:
         return ("num", 0)
     if isinstance(expr, IntLit):
@@ -73,11 +116,11 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
                 "`old(...)` is only permitted on the right-hand side of a whole `&mut` buffer postcondition "
                 "(`ensures buf == f(old(buf))`)"
             )
-        return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=True)
+        return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=True, **kw)
     if isinstance(expr, RefExpr):
-        return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old)
+        return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
     if isinstance(expr, UnaryExpr):
-        sub = expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old)
+        sub = expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
         if expr.op == "!":
             return ("not", sub)
         if expr.op == "-":
@@ -87,14 +130,14 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
         raise OclErr(f"unsupported unary op {expr.op!r} in spec expression")
     if isinstance(expr, BinExpr):
         op = expr.op
-        if word_mode:
-            l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, 32, True, allow_old=allow_old)
+        if word_mode and op not in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+            l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, 32, True, allow_old=allow_old, **kw)
             rhs_wm = op not in (">>>", "<<<", "<<", ">>")
-            r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 32 if rhs_wm else 64, rhs_wm, allow_old=allow_old)
+            r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 32 if rhs_wm else 64, rhs_wm, allow_old=allow_old, **kw)
             wop = "+" if op == "+%" else ("-" if op == "-%" else op)
             return ("bin", wop, l, r)
-        l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old)
-        r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old)
+        l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old, **kw)
+        r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old, **kw)
         mod = 1 << width_bits
         if op == "+%":
             return ("bin", "%", ("bin", "+", l, r), ("num", mod))
@@ -105,7 +148,7 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
                 return ("bin", "*%", l, r)
             return ("bin", "%", ("bin", "*", l, r), ("num", mod))
         if op == ">>>":
-            r_cnt = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 64, False)
+            r_cnt = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 64, False, **kw)
             return ("bin", ">>>", l, r_cnt)
         if op == ">>":
             k = eval_const_int(expr.rhs, consts)
@@ -129,90 +172,107 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
                     n = eval_const_int(ib.length, consts)
                     if n is not None:
                         return ("num", n)
-            return ("call", "len", [expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old)])
-        return ("field", expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old), expr.field)
+            return ("call", "len", [expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old, **kw)])
+        return ("field", expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw), expr.field)
     if isinstance(expr, IndexExpr):
-        b = expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old)
-        ix = expr_to_tuple(expr.idx, env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
+        b = expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
+        ix = expr_to_tuple(expr.idx, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
         return ("index", b, ix)
     if isinstance(expr, SliceExpr):
-        b = expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old)
-        lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False, allow_old=allow_old) if expr.lo else ("num", 0)
-        hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False, allow_old=allow_old) if expr.hi else ("call", "len", [b])
+        b = expr_to_tuple(expr.base, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
+        lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw) if expr.lo else ("num", 0)
+        hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw) if expr.hi else ("call", "len", [b])
         return ("slice", b, lo, hi)
     if isinstance(expr, CallExpr):
         if isinstance(expr.callee, IdentExpr):
             nm = expr.callee.name
             if nm in INT_BITS and len(expr.args) == 1:
                 w = INT_BITS[nm]
-                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old)
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old, **kw)
                 if word_mode and nm == "u32":
                     return ("call", "word", [a0])
                 return ("bin", "%", a0, ("num", 1 << w)) if w < 64 else a0
             if nm == "select" and len(expr.args) == 3:
                 return (
                     "ifx",
-                    expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False, allow_old=allow_old),
-                    expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old),
-                    expr_to_tuple(expr.args[2], env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old),
+                    expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw),
+                    expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw),
+                    expr_to_tuple(expr.args[2], env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw),
                 )
-            if nm in ("lo", "hi") and len(expr.args) == 1:
-                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
+            if nm in ("lo", "hi", "counter", "words") and len(expr.args) == 1:
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
                 return ("call", nm, [a0])
+            if nm == "bytes_of" and len(expr.args) == 1:
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 32, True, allow_old=allow_old, **kw)
+                return ("call", "bytes_of", [a0])
             if word_mode and nm in ("rotr", "rotl") and len(expr.args) == 2:
-                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 32, True, allow_old=allow_old)
-                a1 = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
+                a0 = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 32, True, allow_old=allow_old, **kw)
+                a1 = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
                 return ("bin", ">>>" if nm == "rotr" else "<<<", a0, a1)
             if nm == "le_bytes" and len(expr.args) == 2:
-                w_e = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
-                xs_e = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old)
+                w_e = expr_to_tuple(expr.args[0], env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
+                xs_e = expr_to_tuple(expr.args[1], env_types, consts, slice_len_map, width_bits, False, allow_old=allow_old, **kw)
                 return ("call", "le_bytes", [w_e, xs_e])
-            args = [expr_to_tuple(a, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old) for a in expr.args]
+            ptys = fn_param_types.get(nm)
+            if ptys is not None and len(ptys) == len(expr.args):
+                callee_wm = nm in word_mode_fns
+                args = [
+                    expr_to_tuple(
+                        a, env_types, consts, slice_len_map,
+                        32 if (callee_wm and _is_word_param_type(pty)) else 64,
+                        callee_wm and _is_word_param_type(pty),
+                        allow_old=allow_old, **kw,
+                    )
+                    for a, pty in zip(expr.args, ptys)
+                ]
+            else:
+                args = [expr_to_tuple(a, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw) for a in expr.args]
             return ("call", nm, args)
         if isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
             nm = f"{expr.callee.base.name}.{expr.callee.field}"
-            args = [expr_to_tuple(a, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old) for a in expr.args]
+            args = [expr_to_tuple(a, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw) for a in expr.args]
             return ("call", nm, args)
         raise OclErr(f"unsupported call target `{expr.callee}` in spec expression")
     if isinstance(expr, IfExpr):
-        c = expr_to_tuple(expr.cond, env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
-        t = block_to_tuple(expr.then_blk, env_types, consts, slice_len_map, width_bits, word_mode)
-        e = (expr_to_tuple(expr.else_blk, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old)
+        c = expr_to_tuple(expr.cond, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
+        t = block_to_tuple(expr.then_blk, env_types, consts, slice_len_map, width_bits, word_mode, **kw)
+        e = (expr_to_tuple(expr.else_blk, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
              if isinstance(expr.else_blk, IfExpr)
-             else block_to_tuple(expr.else_blk, env_types, consts, slice_len_map, width_bits, word_mode))
+             else block_to_tuple(expr.else_blk, env_types, consts, slice_len_map, width_bits, word_mode, **kw))
         return ("ifx", c, t, e)
     if isinstance(expr, CompExpr):
         sub_env = dict(env_types)
         sub_env[expr.var] = TypeRef(base=IntType("u64", line=expr.line), line=expr.line)
-        b = expr_to_tuple(expr.body, sub_env, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old)
-        lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
-        hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False, allow_old=allow_old)
+        b = expr_to_tuple(expr.body, sub_env, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
+        lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
+        hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
         return ("each", b, expr.var, lo, hi)
     if isinstance(expr, ListExpr):
-        return ("list", [expr_to_tuple(x, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old) for x in expr.elems])
+        return ("list", [expr_to_tuple(x, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw) for x in expr.elems])
     raise OclErr(f"unsupported Ode 2.0 spec expression `{type(expr).__name__}`")
 
 
-def block_to_body_stmts(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False):
+def block_to_body_stmts(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False, fn_param_types=None, word_mode_fns=None):
     """Convert an Ode 2.0 `Block` into `kcheck/ode.py`'s `body` statement list `[('set', ...), ('expr', ...)]`."""
     cur_env = dict(env_types or {})
+    kw = dict(fn_param_types=fn_param_types, word_mode_fns=word_mode_fns)
     stmts = []
     for st in blk.stmts:
         if isinstance(st, LetStmt):
             ew = _type_width_bits(st.ty) if st.ty else width_bits
-            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, slice_len_map, ew, word_mode)))
+            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, slice_len_map, ew, word_mode, **kw)))
             if st.ty:
                 cur_env[st.name] = st.ty
         elif isinstance(st, ExprStmt) and blk.tail_expr is None:
-            stmts.append(("expr", expr_to_tuple(st.expr, cur_env, consts, slice_len_map, width_bits, word_mode)))
+            stmts.append(("expr", expr_to_tuple(st.expr, cur_env, consts, slice_len_map, width_bits, word_mode, **kw)))
     if blk.tail_expr is not None:
-        stmts.append(("expr", expr_to_tuple(blk.tail_expr, cur_env, consts, slice_len_map, width_bits, word_mode)))
+        stmts.append(("expr", expr_to_tuple(blk.tail_expr, cur_env, consts, slice_len_map, width_bits, word_mode, **kw)))
     return stmts
 
 
-def block_to_tuple(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False):
+def block_to_tuple(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False, fn_param_types=None, word_mode_fns=None):
     """Convert an Ode 2.0 `Block` into a single tuple expression (wrapping `let`s as `('let', ...)`)."""
-    stmts = block_to_body_stmts(blk, env_types, consts, slice_len_map, width_bits, word_mode)
+    stmts = block_to_body_stmts(blk, env_types, consts, slice_len_map, width_bits, word_mode, fn_param_types=fn_param_types, word_mode_fns=word_mode_fns)
     if not stmts:
         return ("num", 0)
     res = stmts[-1][1]
@@ -299,7 +359,7 @@ def _rename_tuple_var(e, old, new):
     return tuple(_rename_tuple_var(x, old, new) for x in e)
 
 
-def _contract_decl_to_dict(cd, consts, word_mode_fns):
+def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     """Translate an Ode 2.0 `ContractDecl` into `kcheck/ode.py`'s internal contract dict."""
     args = []
     asks = []
@@ -491,6 +551,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
                             e.rhs, env_types, consts, {},
                             32 if word_mode else (eb * 8 if eb > 1 else 64),
                             word_mode, allow_old=(ln in mut_caps),
+                            fn_param_types=fn_param_types, word_mode_fns=word_mode_fns,
                         )
                         if not word_mode and eb > 1 and isinstance(e.rhs, CompExpr):
                             rhs_t = ("call", "le_bytes", [("num", eb), rhs_t])
@@ -575,6 +636,7 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
         else:
             raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.ocl` contract file")
 
+    fn_param_types = {sf.name: [p.ty for p in sf.params] for sf in spec_decls}
     word_mode_fns = set()
     for sf in spec_decls:
         if _is_word_array_type(sf.ret_ty) and any(
@@ -588,12 +650,19 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
             # Scalar `u32 -> u32` word helper (e.g. SHA-256 `sm_s0`) using 32-bit word rotate/shift
             if ">>>" in format_block_inline(sf.body):
                 word_mode_fns.add(sf.name)
+    changed = True
+    while changed:
+        changed = False
+        for sf in spec_decls:
+            if sf.name not in word_mode_fns and _is_word_array_type(sf.ret_ty) and _expr_calls_any(sf.body, word_mode_fns):
+                word_mode_fns.add(sf.name)
+                changed = True
     contracts = {}
     for cd in contract_decls:
         cname = cd.name if cd.name is not None else default_name
         if cname in contracts:
             raise OclErr(f"{src}: line {cd.line}: duplicate `contract {cname}`")
-        contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns)
+        contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns, fn_param_types=fn_param_types)
 
     fns = {}
     for sf in spec_decls:
@@ -603,7 +672,7 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
         wmode = sf.name in word_mode_fns
         eb = _array_elem_bytes(sf.ret_ty)
         wbits = (eb * 8) if (eb > 1 and isinstance(sf.ret_ty.base, ArrayType)) else _type_width_bits(sf.ret_ty)
-        body = block_to_body_stmts(sf.body, env_types, consts_val, {}, width_bits=wbits, word_mode=wmode)
+        body = block_to_body_stmts(sf.body, env_types, consts_val, {}, width_bits=wbits, word_mode=wmode, fn_param_types=fn_param_types, word_mode_fns=word_mode_fns)
         if not wmode and eb > 1 and isinstance(sf.ret_ty.base, ArrayType) and body and body[-1][0] == "expr":
             # Wrap `[u16|u32|u64; N]` spec fn return in `le_bytes(eb, ...)` unless already wrapped
             last_e = body[-1][1]
