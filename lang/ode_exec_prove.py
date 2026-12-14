@@ -363,17 +363,18 @@ def _format_eplace(arm, pl):
     return lines
 
 
-def _parse_callee_contracts(target, lib_objs, carol_ocl_bytes):
-    """Extract normalized callee contract descriptors `{alias: {...}}` directly from `statement.contract_lines`."""
+def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
+    """Extract callee contract descriptors `{alias: {...}}` purely from canonical `.ocl` texts
+    (no library `.o` code required — Bob can prove `_start` before Alice delivers code)."""
     arm = (target == "arm64")
     carol_text = carol_ocl_bytes.decode("utf-8")
     carol_defs_txt, _ = ode_exec._extract_carol_defs_ode2(carol_text)
     arg_regs_default = [0, 1, 2, 3, 4, 5, 6, 7] if arm else [7, 6, 2, 1, 8, 9]
     keeps_default = set(range(19, 30)) if arm else {3, 5, 12, 13, 14, 15}
     out = {}
-    for idx, (alias, o_bytes) in enumerate(lib_objs):
-        elf = ode_audit.parse_elf64(o_bytes)
-        lib_ocl = elf["by_name"][".ode.ocl"][0]["body"].decode("utf-8")
+    for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
+        if isinstance(lib_ocl, bytes):
+            lib_ocl = lib_ocl.decode("utf-8")
         def_map, priv_defs = ode_exec.match_spec_fns_to_carol(lib_ocl, carol_text, f"lib{idx}")
         blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
         sp = ode.Spec(carol_defs_txt + "\n\n" + "\n\n".join(blocks))
@@ -413,7 +414,6 @@ def _parse_callee_contracts(target, lib_objs, carol_ocl_bytes):
             elif tag == "keeps":
                 keeps = {_reg_idx(arm, r) for r in ws[1:]}
             elif tag == "ensures":
-                # `ensures RUN LO HI VAL` — split the 3 S-exprs after `ensures RUN`.
                 rest = ln.split(None, 2)[2]
                 sexps = _parse_sexp(rest)
                 def _fmt_s(e):
@@ -435,6 +435,15 @@ def _parse_callee_contracts(target, lib_objs, carol_ocl_bytes):
             "ensuresW": ensw,
         }
     return out
+
+
+def _parse_callee_contracts(target, lib_objs, carol_ocl_bytes):
+    """Extract normalized callee contract descriptors `{alias: {...}}` directly from `statement.contract_lines`."""
+    pairs = []
+    for alias, o_bytes in lib_objs:
+        elf = ode_audit.parse_elf64(o_bytes)
+        pairs.append((alias, elf["by_name"][".ode.ocl"][0]["body"]))
+    return parse_callee_contracts_from_ocl(target, pairs, carol_ocl_bytes)
 
 
 def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_out_sexpr, callees, places_by_pc):

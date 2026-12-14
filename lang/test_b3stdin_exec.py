@@ -20,11 +20,13 @@ for d in ("lang", "proof-core", "core", "arm64", "kcheck"):
         sys.path.insert(0, p)
 
 import ode_audit
+import ode_canon
 import ode_exec
 import ode_exec_prove
 import asm as x86_asm
 
 ALICE_B3 = str(ROOT / "examples" / "b3stdin" / "alice_blake3.ode")
+ALICE_B3_ALT = str(ROOT / "examples" / "b3stdin" / "alice_blake3_alt.ode")
 BOB_HEX = str(ROOT / "examples" / "b3stdin" / "bob_hex.ode")
 CAROL_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_x86_64.ocl"
 CAROL_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_arm64.ocl"
@@ -496,6 +498,82 @@ class TestB3StdinExecutables(unittest.TestCase):
         wd_imm_off = start_file_off + syscalls[-2] - 4
         self.assertEqual(good_bytes[wd_imm_off], 0)
         _check_mut("tamper_exit_code", lambda b: b.__setitem__(wd_imm_off, 1), expect_verifiers=True)
+
+    def test_09_prove_caller_before_alice_and_swap_implementations(self):
+        """Bob proves `_start` from canonical `.ocl` contracts alone before Alice delivers any `.o`.
+        Then two completely different Alice BLAKE3 libraries (`alice_blake3.ode` and
+        `alice_blake3_alt.ode`) sharing the exact same 52-char canonical contract ID are linked
+        with Bob's exact same `_start` object and proof without re-proving, verified by both Lean
+        and Rust against Carol's exact same `.ocl` on both x86-64 and AArch64, and executed live
+        on Linux x86-64."""
+        for tgt, arch, carol_path in [
+            ("x86-64", "x86_64", CAROL_X86),
+            ("arm64", "arm64", CAROL_ARM),
+        ]:
+            with self.subTest(target=tgt):
+                # Phase 1 (BEFORE Alice delivers code): canonical `.ocl` contract texts only.
+                c_b3 = ode_canon.canonicalize_file(ALICE_B3, contract_name="blake3_one_chunk", target=arch, stores=STD_STORES)
+                c_hex = ode_canon.canonicalize_file(BOB_HEX, contract_name="hex64_nl", target=arch, stores=STD_STORES)
+                carol_bytes = carol_path.read_bytes()
+
+                # Bob assembles and proves `_start` purely against those `.ocl` contracts (no Alice `.o`!).
+                start_o, places = ode_exec_prove.build_b3stdin_start(tgt, "blake3_one_chunk", "hex64_nl")
+                callees = ode_exec_prove.parse_callee_contracts_from_ocl(
+                    tgt,
+                    [("blake3_one_chunk", c_b3["canonical"]), ("hex64_nl", c_hex["canonical"])],
+                    carol_bytes,
+                )
+                out_sexpr = "(call hex64_nl (call bytes_of (call b3_one_chunk (name stdin))))"
+                bob_start_proof = ode_exec_prove.prove_start_elf(
+                    start_o, tgt, 8192, 1024, out_sexpr, callees, places
+                )
+
+                # Phase 2: Alice #2 independently builds and packs a completely different BLAKE3 library.
+                a2_o = os.path.join(self.td, f"alice2_{tgt}.o")
+                r2 = ode_audit.pack_verified(
+                    ALICE_B3_ALT, a2_o, fn_name="blake3_one_chunk_v2",
+                    target=arch, c_abi=True, stores=STD_STORES, verifier=self.vmode,
+                )
+                self.assertEqual(r2["verdict"], "shown", r2)
+                self.assertEqual(r2["contract_b32"], c_b3["contract_id"])
+                with open(a2_o, "rb") as f:
+                    a2_bytes = f.read()
+                a1_bytes = self.libs[tgt][0][1]
+                hex_bytes = self.libs[tgt][1][1]
+                self.assertNotEqual(a1_bytes, a2_bytes)
+
+                # Phase 3: Link Bob's EXACT SAME `_start` + `bob_start_proof` with Alice #1 and Alice #2
+                # (zero re-proving of Bob's `_start`, zero re-proving of either Alice library).
+                bin1 = os.path.join(self.td, f"swap_a1_{tgt}")
+                bin2 = os.path.join(self.td, f"swap_a2_{tgt}")
+                eb1, res1 = ode_exec.link_executable(
+                    [("blake3_one_chunk", a1_bytes), ("hex64_nl", hex_bytes)],
+                    start_o, bob_start_proof, carol_bytes, tgt, out_path=bin1, verifier=self.vmode,
+                )
+                eb2, res2 = ode_exec.link_executable(
+                    [("blake3_one_chunk", a2_bytes), ("hex64_nl", hex_bytes)],
+                    start_o, bob_start_proof, carol_bytes, tgt, out_path=bin2, verifier=self.vmode,
+                )
+                self.assertEqual(res1["verdict"], "shown", res1)
+                self.assertEqual(res2["verdict"], "shown", res2)
+                self.assertNotEqual(eb1, eb2)
+                self.assertNotEqual(res1["coverage"]["instructions"], res2["coverage"]["instructions"])
+                if self.vmode == "both":
+                    self.assertTrue(res2["verifiers"]["odeverify"]["ok"])
+                    self.assertTrue(res2["verifiers"]["verify2"]["ok"])
+
+                # Phase 4: Execute the swapped Alice #2 binary live on Linux x86-64.
+                if tgt == "x86-64" and platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64"):
+                    with open(VECTORS, encoding="utf-8") as f:
+                        vectors = [c for c in json.load(f)["cases"] if c["input_len"] <= 1024]
+                    for case in vectors:
+                        n = case["input_len"]
+                        msg = bytes(i % 251 for i in range(n))
+                        want = (case["hash"][:64] + "\n").encode("ascii")
+                        p = subprocess.run([bin2], input=msg, capture_output=True, check=False)
+                        self.assertEqual(p.returncode, 0)
+                        self.assertEqual(p.stdout, want)
+                        self.assertEqual(p.stderr, b"")
 
 
 if __name__ == "__main__":
