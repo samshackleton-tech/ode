@@ -425,6 +425,13 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         ):
             raise SystemExit(f"statement: the contract of {name} has `writes {sp}`, which is not a writable buffer parameter")
     written = list(dict.fromkeys(leaf_written + list(c["spoils"])))
+    # The postcondition says what is written, not who may read the old bytes.
+    modes = c["ref_modes"]
+    for arg, mode in modes.items():
+        if mode in ("out", "mut") and arg not in written:
+            raise SystemExit(
+                f"statement: {name}: give the contents of `&{mode}` parameter `{arg}` in `ensures {arg} == ...`"
+            )
     num_args = {arg for arg, kind in c["args"] if kind == "number"}
     given_map = {}
     for g in c["given"]:
@@ -449,9 +456,26 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 f"statement: {name}: writable byte output `{arg}: {kind}` must have a fixed literal byte count "
                 f"(e.g. `{arg}: 512 bytes`), not a variable length `{m.group(1)}`"
             )
-        elif m and m.group(1).isdigit() and arg in written: out.append(f"arg {arg} out {int(m.group(1))}")
+        elif m and m.group(1).isdigit() and arg in written:
+            if modes.get(arg) == "mut":
+                raise SystemExit(
+                    f"statement: {name}: byte-mode `&mut` parameter `{arg}` is not read by the verifier yet "
+                    f"(use `&out` or `[u32; N]`)"
+                )
+            out.append(f"arg {arg} out {int(m.group(1))}")
         elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {int(m.group(1))}")
-        elif arg in u32_runs: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {4 * u32_runs[arg]}")
+        elif arg in u32_runs:
+            if arg in written:
+                mode = modes.get(arg)
+                if mode == "mut":
+                    access = "inout"
+                elif mode == "out":
+                    access = "out"
+                else:
+                    raise SystemExit(f"statement: {name}: written `[u32; N]` parameter `{arg}` must be `&out` or `&mut`")
+            else:
+                access = "fixed"
+            out.append(f"arg {arg} {access} {4 * u32_runs[arg]}")
         elif arg in tables and arg not in written: out += [f"arg {arg} fixed {8 * tables[arg]}", f"lanes {arg} n"]
         elif arg in values and arg in written: out.append(f"arg {arg} out {32 * values[arg]}")
         elif kind == "cvs" and arg not in written:

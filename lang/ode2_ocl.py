@@ -539,7 +539,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns):
         raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
     return dict(
-        args=args, asks=asks, given=[], leaves=leaves, spoils=spoils,
+        args=args, ref_modes=dict(ref_params), asks=asks, given=[], leaves=leaves, spoils=spoils,
         returns=returns, ret_below=ret_below, out_bounds=out_bounds, reg_bounds=reg_bounds, stack=stack, calls=[],
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=None,

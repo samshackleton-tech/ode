@@ -26,9 +26,11 @@ for d in (ROOT, HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kche
         sys.path.insert(0, d)
 
 import ode_audit
+import ode_canon
 import ode_hl
 import ode_unified
 import odec
+import statement
 
 STD_STORES = (os.path.join(ROOT, "std"),)
 VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
@@ -168,7 +170,7 @@ extern "C" fn vec_ops(out: &out [u32; 4], src: &[u32; 8])
 }
 """
         for arch in ("x86_64", "arm64"):
-            _pack_and_verify(src, "vec_ops", arch, dual=False)
+            _pack_and_verify(src, "vec_ops", arch, dual=True)
 
         src_shuf = """\
 spec fn rot1(ws: &[u32; 4]) -> [u32; 4] { [ws[1], ws[2], ws[3], ws[0]] }
@@ -179,7 +181,7 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
     out.u32x4(0) := shuf32(x, 0x39)
 }
 """
-        _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64", dual=False)
+        _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64", dual=True)
         parsed = ode_unified.parse_unified(src_shuf, src="shuf_only_x86.ode", c_abi_fn="shuf_only_x86", target="arm64")
         self.assertTrue(parsed["fns"][0]["impls"]["arm64"].get("hl_err"))
 
@@ -328,6 +330,102 @@ extern "C" fn mono(a: trace u64<0..=1000>, b: trace u64<0..=1000>, c: trace u64<
                     if "|" in l and not l.lstrip().startswith("#")]
         self.assertLessEqual(len(x86_rows), 118, f"core/x86.tab grew silently ({len(x86_rows)} > 118 rows)")
         self.assertLessEqual(len(arm_rows), 76, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 76 rows)")
+
+    def test_05_word_buffer_reference_modes_and_out_read_refusal(self):
+        """Word-mode `&out [u32; N]` emits `out`, `&mut [u32; N]` emits `inout`, missing
+        output clauses and byte-mode `&mut` are refused, and an object that reads `&out`
+        before overwriting it is refused by both verifiers on both architectures."""
+        vmode = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
+        spec_def = "spec fn id4(ws: &[u32; 4]) -> [u32; 4] { [ws[0], ws[1], ws[2], ws[3]] }\n"
+        src_clean = spec_def + """\
+extern "C" fn copy4(out: &out [u32; 4], src: &[u32; 4])
+    ensures out == id4(src)
+{
+    let x: u32x4 = src.u32x4(0)
+    out.u32x4(0) := x
+}
+"""
+        src_sneaky = spec_def + """\
+extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
+    ensures out == id4(src)
+{
+    let _peek: u32x4 = out.u32x4(0)
+    let x: u32x4 = src.u32x4(0)
+    out.u32x4(0) := x
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix="ode_out_") as td:
+                clean_src, sneaky_src, clean_o, sneaky_o, forged_o = (
+                    Path(td) / n for n in ("clean.ode", "sneaky.ode", "clean.o", "sneaky.o", "forged.o")
+                )
+                clean_src.write_text(src_clean, encoding="utf-8")
+                sneaky_src.write_text(src_sneaky, encoding="utf-8")
+
+                r_clean = ode_audit.pack_verified(
+                    str(clean_src), str(clean_o),
+                    fn_name="copy4", target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                )
+                self.assertEqual(r_clean["verdict"], "shown", r_clean)
+                out_cid = r_clean["contract_b32"]
+                out_sym = r_clean["symbol"]
+                out_ocl = r_clean["canonical_ocl"]
+
+                # Verify the exact statement lines emitted for `&out` vs `&mut`.
+                out_stmt = statement.statement(ode_canon.bind_symbol(out_ocl, out_sym), [(str(clean_o), out_sym)])
+                self.assertEqual(
+                    [l for l in out_stmt if l.startswith("arg ")],
+                    ["arg a0 out 16", "arg a1 fixed 16"],
+                )
+
+                r_sneaky = ode_audit.pack_verified(
+                    str(sneaky_src), str(sneaky_o),
+                    fn_name="sneaky4", target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                )
+                self.assertEqual(r_sneaky["verdict"], "shown", r_sneaky)
+                mut_sym = r_sneaky["symbol"]
+                self.assertNotEqual(r_sneaky["contract_b32"], out_cid)
+                mut_stmt = statement.statement(
+                    ode_canon.bind_symbol(r_sneaky["canonical_ocl"], mut_sym), [(str(sneaky_o), mut_sym)],
+                )
+                self.assertEqual(
+                    [l for l in mut_stmt if l.startswith("arg ")],
+                    ["arg a0 inout 16", "arg a1 fixed 16"],
+                )
+
+                # Attach the `&out` contract to the sneaky object's machine code, which reads `a0`
+                # before overwriting it (while still writing the exact right output words).
+                elf_tgt = "arm64" if arch == "arm64" else "x86-64"
+                merged = ode_audit.merge_elf_objects(
+                    [sneaky_o.read_bytes()], elf_tgt, {mut_sym: out_sym}, out_sym,
+                    embedded_ocl_bytes=out_ocl.encode("utf-8"),
+                )
+                forged = ode_audit.append_elf_section(merged, ode_audit.PROOF_SECTION, f"for {out_sym}\n".encode("utf-8"))
+                forged_o.write_bytes(forged)
+                bad = ode_audit.audit_binary(str(forged_o), expect_contract=out_cid, verifier=vmode)
+                self.assertEqual(bad["verdict"], "refused", bad)
+                vmap = bad.get("verifiers") or {}
+                if vmode == "both":
+                    self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
+                else:
+                    self.assertEqual(set(vmap), {"odeverify"}, bad)
+                for vname, vres in vmap.items():
+                    self.assertFalse(vres["ok"], f"{vname} accepted illegal read of &out on {arch}: {vres}")
+                    self.assertIn("only to write", vres["output"], f"{vname} refused for wrong reason on {arch}: {vres}")
+
+        # Missing output clauses and byte-mode `&mut` must stop loudly instead of silently changing permissions.
+        for bad_ocl, want in (
+            ("contract (a0: &out [u8; 8]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&out` parameter `a0`"),
+            ("contract (a0: &out [u32; 4]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&out` parameter `a0`"),
+            ("contract (a0: &mut [u32; 4]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&mut` parameter `a0`"),
+            ("spec fn f0() -> [u8; 8] {\n    [0, 0, 0, 0, 0, 0, 0, 0]\n}\n\n"
+             "contract (a0: &mut [u8; 8]) {\n    ensures a0 == f0()\n    stack(0)\n}\n", "byte-mode `&mut`"),
+        ):
+            with self.subTest(bad_ocl=want):
+                sp = statement.ode.Spec(ode_canon.bind_symbol(bad_ocl, "f"))
+                with self.assertRaises(SystemExit) as cm:
+                    statement.contract_lines(sp.contracts["f"], "f", {}, sp.consts, sp.layouts, is_arm64=False)
+                self.assertIn(want, str(cm.exception))
 
 
 if __name__ == "__main__":
