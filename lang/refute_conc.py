@@ -489,8 +489,9 @@ def refute_function(programs, symbol, spec_text, target, cases=16, seed=1, max_s
     return res
 
 
-_CALL_RE = re.compile(r"^\s*(?:call|bl|jmp|b)\s+([A-Za-z_][A-Za-z0-9_$]*)\s*$")
-_REG_LIKE = re.compile(r"^(?:r(?:[abcd]x|[sb]p|[sd]i|[89]|1[0-5])|e(?:[abcd]x|[sb]p|[sd]i)|[xw](?:[0-9]|[12][0-9]|30)|sp|xzr|wzr)$")
+# Decoders emit `.call name`, `.bl name` and named tail branches. A local
+# jump has a numeric target. Even a name like `x0` can denote a function.
+_CALL_RE = re.compile(r"^\s*\.?(?:call|bl|jmp|b)\s+([A-Za-z_][A-Za-z0-9_.$]*)\s*$")
 
 
 def _missing_callees(programs, symbol):
@@ -513,8 +514,6 @@ def _missing_callees(programs, symbol):
             if not m:
                 continue
             tgt = m.group(1)
-            if _REG_LIKE.match(tgt):
-                continue
             if tgt in programs:
                 if tgt not in seen:
                     queue.append(tgt)

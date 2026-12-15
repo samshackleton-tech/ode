@@ -816,29 +816,10 @@ class DirectLowerer:
         return out
 
     def _norm_comp_body(self, comp, env_types):
-        """Canonicalize a comprehension body by renaming its binder variable to `__i` for alpha-equivalence."""
-        def rw(e):
-            if e is None:
-                return None
-            if isinstance(e, IdentExpr):
-                return IdentExpr("__i", e.line) if e.name == comp.var else e
-            if isinstance(e, BinExpr):
-                return BinExpr(e.op, rw(e.lhs), rw(e.rhs), e.line)
-            if isinstance(e, UnaryExpr):
-                return UnaryExpr(e.op, rw(e.expr), e.line)
-            if isinstance(e, CallExpr):
-                return CallExpr(rw(e.callee), [rw(a) for a in e.args], e.line)
-            if isinstance(e, IndexExpr):
-                return IndexExpr(rw(e.base), rw(e.idx), e.line)
-            if isinstance(e, FieldExpr):
-                return FieldExpr(rw(e.base), e.field, e.line)
-            if isinstance(e, IfExpr):
-                eb = rw(e.else_blk) if isinstance(e.else_blk, IfExpr) else Block([st for st in e.else_blk.stmts], rw(e.else_blk.tail_expr), e.else_blk.line)
-                return IfExpr(rw(e.cond), Block([st for st in e.then_blk.stmts], rw(e.then_blk.tail_expr), e.then_blk.line), eb, e.line)
-            return e
-        sub = dict(env_types)
-        sub["__i"] = TypeRef(base=IntType("u64", line=comp.line), line=comp.line)
-        return format_expr(self._rw_spec_expr(rw(comp.body), sub))
+        """Compare bodies modulo the binder. '#' cannot occur in a source name."""
+        slot = IdentExpr("#index", comp.line)
+        body = self._subst_spec_var(comp.body, comp.var, slot)
+        return format_expr(self._rw_spec_expr(body, env_types))
 
     def _array_const_len(self, ty):
         if ty is None:
@@ -849,6 +830,66 @@ class DirectLowerer:
         if isinstance(b, ArrayType):
             return eval_const_int(b.length, self.tm.consts, self.src)
         return None
+
+    def _sequence_spec(self, fn_name, lnm, comp_e, n_el, env_types, free_vs, packed=None, prefix=False):
+        """Name a comprehension over the full output, even for a prefix proof."""
+        self._comp_seq += 1
+        ename = f"__ode2_elem_{fn_name}_{lnm}_{self._comp_seq}"
+        kind = "inv" if prefix and not packed else "seq"
+        dname = f"__ode2_{kind}_{fn_name}_{lnm}_{self._comp_seq}"
+        fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+        eb_v = packed or self._array_elem_bytes(env_types[lnm])
+        elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
+        if packed is None:
+            full = CompExpr(comp_e.body, comp_e.var, comp_e.lo, IntLit(n_el, comp_e.line), comp_e.line) if prefix else comp_e
+            comp_rw = format_expr(self._rw_spec_expr(full, env_types))
+            self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
+            return dname, ", ".join(free_vs)
+        eparams = f"{fparams}, {comp_e.var}: nat" if fparams else f"{comp_e.var}: nat"
+        index = comp_e.var if "__i" in free_vs else "__i"
+        eargs = ", ".join([*free_vs, index])
+        ebody = format_expr(self._rw_spec_expr(comp_e.body, env_types))
+        self.extra_spec_fns.append(
+            f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
+        )
+        self.extra_spec_fns.append(
+            f"spec fn {dname}({fparams}) -> [u8; {n_el * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for {index} in 0..{n_el}])\n}}"
+        )
+        cargs = ", ".join(free_vs)
+        return dname, cargs
+
+    def _prefix_elements(self, inv, invs, ctx, spec_eb, expected=None):
+        """Convert a byte-prefix length to a count of whole elements."""
+        sl_e = inv.lhs
+        buf_nm = sl_e.base.name
+        env_types, sl_map = ctx["env_types"], ctx["slice_len_map"]
+        hi_rw = self._rw_spec_expr(sl_e.hi, env_types, sl_map)
+        hi_s = format_expr(hi_rw)
+        out_eb = self._array_elem_bytes(env_types[buf_nm])
+        if out_eb != 1 or spec_eb == 1:
+            return hi_s
+        q = self._exact_div_const(hi_rw, spec_eb)
+        if q is not None:
+            return format_expr(q)
+        # Use the equality for the count the cOder wrote, irrespective of
+        # the order of the other clauses. No general algebraic search.
+        if isinstance(hi_rw, IdentExpr):
+            for eq in invs:
+                if not isinstance(eq, BinExpr) or eq.op != "==":
+                    continue
+                for name, value in ((eq.lhs, eq.rhs), (eq.rhs, eq.lhs)):
+                    if not isinstance(name, IdentExpr) or name.name != hi_rw.name:
+                        continue
+                    q = self._exact_div_const(self._rw_spec_expr(value, env_types, sl_map), spec_eb)
+                    if q is not None and (expected is None or format_expr(q) == expected):
+                        return format_expr(q)
+        example = expected or "k"
+        raise Ode2LowerErr(
+            f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
+            f"uses byte bound `{hi_s}` for a {spec_eb}-byte `le_bytes({spec_eb}, ...)` specification; "
+            f"write the bound as an explicit multiple of {spec_eb} (e.g. `{buf_nm}[0..({example} * {spec_eb})] == ...` "
+            f"or include `{hi_s} == {example} * {spec_eb}` in `invariant`)"
+        )
 
     def _lower_loop_clauses_ir(self, invs, ctx):
         maintains = []
@@ -876,37 +917,57 @@ class DirectLowerer:
                     if writes:
                         raise Ode2LowerErr(f"{self.src}: line {inv.line}: a loop or join can state one output range")
                     hi_s = format_expr(self._rw_spec_expr(sl_e.hi, env_types, sl_map))
-                    rhs_comp = None
-                    if isinstance(inv.rhs, CompExpr):
-                        rhs_comp = inv.rhs
-                        rlo_zero = rhs_comp.lo is None or (isinstance(rhs_comp.lo, IntLit) and rhs_comp.lo.value == 0)
-                        if not rlo_zero:
-                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: prefix invariant comprehension must start at `0`")
-                        rhi_s = format_expr(self._rw_spec_expr(rhs_comp.hi, env_types, sl_map))
-                        n_buf = self._array_const_len(env_types.get(buf_nm))
-                        if rhi_s != hi_s:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: prefix comprehension upper bound `{rhi_s}` must match left slice bound `{hi_s}` "
-                                f"(write `{buf_nm}[0..{hi_s}] == [... for {rhs_comp.var} in 0..{hi_s}]` or slice `[... for {rhs_comp.var} in 0..{n_buf or 'N'}][0..{hi_s}]`)"
-                            )
-                    elif isinstance(inv.rhs, SliceExpr) and isinstance(inv.rhs.base, CompExpr):
+                    if isinstance(inv.rhs, SliceExpr):
                         rlo_zero = inv.rhs.lo is None or (isinstance(inv.rhs.lo, IntLit) and inv.rhs.lo.value == 0)
                         if not rlo_zero:
-                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: right-hand slice in `{format_expr(inv)}` must start at `0` (`rhs[0..i]`)")
-                        if inv.rhs.hi is not None:
-                            rhi_s = format_expr(self._rw_spec_expr(inv.rhs.hi, env_types, sl_map))
-                            if rhi_s != hi_s:
-                                raise Ode2LowerErr(
-                                    f"{self.src}: line {inv.line}: right-hand slice upper bound `{rhi_s}` must match left slice bound `{hi_s}`"
-                                )
-                        rhs_comp = inv.rhs.base
-                        clo_zero = rhs_comp.lo is None or (isinstance(rhs_comp.lo, IntLit) and rhs_comp.lo.value == 0)
-                        if not clo_zero:
-                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: prefix invariant comprehension must start at `0`")
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {inv.line}: right-hand slice in `{format_expr(inv)}` must start at `0` (`rhs[0..i]`)"
+                            )
+                        if inv.rhs.hi is None:
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {inv.line}: right-hand slice needs the same explicit upper bound as the output "
+                                f"(write `rhs[0..{hi_s}]`)"
+                            )
+                        rhi_s = format_expr(self._rw_spec_expr(inv.rhs.hi, env_types, sl_map))
+                        if rhi_s != hi_s:
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {inv.line}: right-hand slice upper bound `{rhi_s}` must match left slice bound `{hi_s}`"
+                            )
+                        rhs = inv.rhs.base
+                    else:
+                        rhs = inv.rhs
+                    packed = None
+                    rhs_comp = rhs if isinstance(rhs, CompExpr) else None
+                    if (isinstance(rhs, CallExpr) and isinstance(rhs.callee, IdentExpr)
+                            and rhs.callee.name == "le_bytes" and len(rhs.args) == 2
+                            and isinstance(rhs.args[1], CompExpr)):
+                        packed = eval_const_int(rhs.args[0], self.tm.consts, self.src)
+                        if packed not in (1, 2, 4, 8) or self._array_elem_bytes(param) != 1:
+                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: `le_bytes` requires a byte output and width 1, 2, 4 or 8")
+                        rhs_comp = rhs.args[1]
                     if rhs_comp is not None:
-                        # 1. Identity comprehension `[f(args)[k] for k in 0..hi]` -> canonicalize directly to `f(args)`
+                        width = packed or 1
+                        if rhs_comp.lo is not None and not (isinstance(rhs_comp.lo, IntLit) and rhs_comp.lo.value == 0):
+                            raise Ode2LowerErr(f"{self.src}: line {inv.line}: prefix invariant comprehension must start at `0`")
+                        if not isinstance(inv.rhs, SliceExpr):
+                            rhi_s = format_expr(self._rw_spec_expr(rhs_comp.hi, env_types, sl_map))
+                            count = self._prefix_elements(inv, invs, ctx, width, rhi_s)
+                            if rhi_s != count:
+                                raise Ode2LowerErr(
+                                    f"{self.src}: line {inv.line}: prefix comprehension upper bound `{rhi_s}` must match left slice bound "
+                                    f"`{hi_s}` expressed in elements (`{count}`)"
+                                )
+                        else:
+                            count = self._prefix_elements(inv, invs, ctx, width)
+                            n = eval_const_int(rhs_comp.hi, self.tm.consts, self.src)
+                            if n is None or n * width != self._array_const_len(param):
+                                raise Ode2LowerErr(
+                                    f"{self.src}: line {inv.line}: slice a full output or give the prefix directly "
+                                    f"with `for {rhs_comp.var} in 0..{count}`"
+                                )
+                        # A simple copy of f(args)[k] names the same sequence as f(args).
                         if (
-                            isinstance(rhs_comp.body, IndexExpr)
+                            packed is None and isinstance(rhs_comp.body, IndexExpr)
                             and isinstance(rhs_comp.body.base, CallExpr)
                             and isinstance(rhs_comp.body.idx, IdentExpr)
                             and rhs_comp.body.idx.name == rhs_comp.var
@@ -915,19 +976,16 @@ class DirectLowerer:
                             rhs_s = format_expr(self._rw_spec_expr(rhs_comp.body.base, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
                             writes.append((buf_nm, "prefix", hi_s, rhs_s))
                             continue
-                        norm_b = self._norm_comp_body(rhs_comp, env_types)
-                        # 2. Reuse matching `ensures buf == [...]` helper ONLY when body matches alpha-equivalently
-                        if (fn_name, buf_nm) in self._fn_out_comp:
-                            dname, call_args, ens_norm = self._fn_out_comp[(fn_name, buf_nm)]
-                            if ens_norm == norm_b:
-                                writes.append((buf_nm, "prefix", hi_s, f"{dname}({call_args})"))
-                                continue
-                        # 3. Synthesize a named `spec fn` from the actual invariant comprehension RHS
-                        n_el = self._array_const_len(env_types.get(buf_nm))
-                        eb = self._array_elem_bytes(env_types.get(buf_nm)) if buf_nm in env_types else 0
-                        if n_el is None or n_el <= 0 or eb not in (1, 2, 4, 8):
+                        norm_b = (packed, self._norm_comp_body(rhs_comp, env_types))
+                        known = self._fn_out_comp.get((fn_name, buf_nm))
+                        if known and known[2] == norm_b:
+                            writes.append((buf_nm, "prefix", count, f"{known[0]}({known[1]})"))
+                            continue
+                        n_el = self._array_const_len(param)
+                        eb = self._array_elem_bytes(param)
+                        if not n_el or n_el < 0 or eb not in (1, 2, 4, 8) or n_el % width:
                             raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` requires fixed-size array buffer"
+                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` requires a fixed-size buffer of whole elements"
                             )
                         # Capture function parameters AND stable scalar locals (not local arrays/structs/loop-mutated vars).
                         cap_vars = []
@@ -952,35 +1010,13 @@ class DirectLowerer:
                         for v, vt in cap_vars:
                             cap_env[v] = vt
                         ckey = (fn_name, buf_nm, norm_b, tuple(free_vs))
-                        if ckey in self._inv_comp_cache:
-                            dname, cargs = self._inv_comp_cache[ckey]
-                        else:
-                            self._comp_seq += 1
-                            dname = f"__ode2_inv_{fn_name}_{buf_nm}_{self._comp_seq}"
-                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(cap_env[v]))}" for v in free_vs)
-                            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
-                            full_comp = CompExpr(body=rhs_comp.body, var=rhs_comp.var, lo=IntLit(0, inv.line), hi=IntLit(n_el, inv.line), line=inv.line)
-                            comp_rw = format_expr(self._rw_spec_expr(full_comp, cap_env))
-                            self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
-                            cargs = ", ".join(free_vs)
-                            self._inv_comp_cache[ckey] = (dname, cargs)
-                        writes.append((buf_nm, "prefix", hi_s, f"{dname}({cargs})"))
-                        continue
-                    if isinstance(inv.rhs, SliceExpr):
-                        rlo_zero = inv.rhs.lo is None or (isinstance(inv.rhs.lo, IntLit) and inv.rhs.lo.value == 0)
-                        if not rlo_zero:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: right-hand slice in `{format_expr(inv)}` must start at `0` (`rhs[0..i]`)"
+                        if ckey not in self._inv_comp_cache:
+                            self._inv_comp_cache[ckey] = self._sequence_spec(
+                                fn_name, buf_nm, rhs_comp, n_el // width, cap_env, free_vs, packed, prefix=True
                             )
-                        if inv.rhs.hi is not None:
-                            rhi_s = format_expr(self._rw_spec_expr(inv.rhs.hi, env_types, sl_map))
-                            if rhi_s != hi_s:
-                                raise Ode2LowerErr(
-                                    f"{self.src}: line {inv.line}: right-hand slice upper bound `{rhi_s}` must match left slice bound `{hi_s}`"
-                                )
-                        rhs = inv.rhs.base
-                    else:
-                        rhs = inv.rhs
+                        dname, cargs = self._inv_comp_cache[ckey]
+                        writes.append((buf_nm, "prefix", count, f"{dname}({cargs})"))
+                        continue
                     def _is_local_buf(v):
                         if v not in env_types or v in param_types or v in ctx["flat_structs"]:
                             return False
@@ -995,33 +1031,8 @@ class DirectLowerer:
                             f"express `{buf_nm}[0..{hi_s}]` via a `spec fn` over contract inputs"
                         )
                     rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
-                    out_eb = self._array_elem_bytes(env_types.get(buf_nm)) if buf_nm in env_types else 1
-                    spec_eb = self._spec_le_bytes_width(rhs)
-                    if out_eb == 1 and spec_eb in (2, 4, 8):
-                        hi_rw = self._rw_spec_expr(sl_e.hi, env_types, sl_map)
-                        q_expr = self._exact_div_const(hi_rw, spec_eb)
-                        if q_expr is None and isinstance(hi_rw, IdentExpr):
-                            # Check if the same invariant list equates `hi_rw == E` with `E` divisible by `spec_eb`
-                            for eq_inv in invs:
-                                if isinstance(eq_inv, BinExpr) and eq_inv.op == "==":
-                                    l_rw = self._rw_spec_expr(eq_inv.lhs, env_types, sl_map)
-                                    r_rw = self._rw_spec_expr(eq_inv.rhs, env_types, sl_map)
-                                    if isinstance(l_rw, IdentExpr) and l_rw.name == hi_rw.name:
-                                        q_expr = self._exact_div_const(r_rw, spec_eb)
-                                    elif isinstance(r_rw, IdentExpr) and r_rw.name == hi_rw.name:
-                                        q_expr = self._exact_div_const(l_rw, spec_eb)
-                                    if q_expr is not None:
-                                        break
-                        if q_expr is None:
-                            raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
-                                f"uses byte bound `{hi_s}` for a {spec_eb}-byte `le_bytes({spec_eb}, ...)` specification; "
-                                f"write the bound as an explicit multiple of {spec_eb} (e.g. `{buf_nm}[0..(k * {spec_eb})] == ...` "
-                                f"or include `{hi_s} == k * {spec_eb}` in `invariant`)"
-                            )
-                        writes.append((buf_nm, "prefix", format_expr(q_expr), rhs_s))
-                    else:
-                        writes.append((buf_nm, "prefix", hi_s, rhs_s))
+                    count = self._prefix_elements(inv, invs, ctx, self._spec_le_bytes_width(rhs))
+                    writes.append((buf_nm, "prefix", count, rhs_s))
                     continue
             bad_locals = [
                 v for v in self._free_vars(inv, set())
@@ -1455,22 +1466,10 @@ class DirectLowerer:
                                 raise Ode2LowerErr(
                                     f"{self.src}: line {e.line}: `ensures {lnm} == le_bytes(eb, [...])` requires `eb` in {{1,2,4,8}} and comprehension `0..N`"
                                 )
-                            self._comp_seq += 1
-                            ename = f"__ode2_elem_{fn.name}_{lnm}_{self._comp_seq}"
-                            dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
                             free_vs = [v for v in self._free_vars(comp_e, {comp_e.var}) if v in env_types]
-                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
-                            eparams = f"{fparams}, {comp_e.var}: nat" if fparams else f"{comp_e.var}: nat"
-                            eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
-                            ebody = format_expr(self._rw_spec_expr(comp_e.body, env_types))
-                            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
-                            self.extra_spec_fns.append(
-                                f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
-                            )
-                            self.extra_spec_fns.append(
-                                f"spec fn {dname}({fparams}) -> [u8; {n_el * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{n_el}])\n}}"
-                            )
-                            cargs = ", ".join(free_vs)
+                            dname, cargs = self._sequence_spec(fn.name, lnm, comp_e, n_el, env_types, free_vs, eb_v)
+                            norm_b = (eb_v, self._norm_comp_body(comp_e, env_types))
+                            self._fn_out_comp[(fn.name, lnm)] = (dname, cargs, norm_b)
                             ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")
                             continue
                         if (
@@ -1514,15 +1513,9 @@ class DirectLowerer:
                             n_el = eval_const_int(e.rhs.hi, self.tm.consts, self.src)
                             if lo_el != 0 or n_el is None or n_el <= 0:
                                 raise Ode2LowerErr(f"{self.src}: line {e.line}: `ensures {lnm} == [...]` comprehension must range `0..N` with positive constant `N`")
-                            self._comp_seq += 1
-                            dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
                             free_vs = [v for v in self._free_vars(e.rhs, {e.rhs.var}) if v in env_types]
-                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
-                            elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
-                            comp_rw = format_expr(self._rw_spec_expr(e.rhs, env_types))
-                            self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
-                            cargs = ", ".join(free_vs)
-                            norm_b = self._norm_comp_body(e.rhs, env_types)
+                            dname, cargs = self._sequence_spec(fn.name, lnm, e.rhs, n_el, env_types, free_vs)
+                            norm_b = (None, self._norm_comp_body(e.rhs, env_types))
                             self._fn_out_comp[(fn.name, lnm)] = (dname, cargs, norm_b)
                             ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")
                             continue

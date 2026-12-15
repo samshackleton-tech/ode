@@ -209,6 +209,8 @@ class HLLower:
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
         self.loops_meta = []     # metadata for each runtime `while`/`for` loop (used by source diagnostics)
         self.joins_meta = []     # metadata for each `join` merge point (used by source diagnostics)
+        self.place_at = {}       # lowered line index -> nearest enclosing loop or join in this block
+        self.active_place = None
         self.active_facts = []   # [(fact_str, vars_used)]
         self.pure_aliases = {}   # immutable `let` var -> (spec_expr_str, vars_used)
         self.defined_vars = set(self.param_names)
@@ -414,6 +416,8 @@ class HLLower:
         s = text.strip()
         if s and not s.startswith("@") and s != "wrap":
             self._last_place = None
+            if self.active_place is not None:
+                self.place_at[len(self.out_lines)] = self.active_place
         self.out_lines.append((line, text))
 
     def fresh_label(self, prefix):
@@ -2325,6 +2329,7 @@ class HLLower:
                 # whose user clauses and lowered fact/write obligations are already covered by the
                 # loop place: absorb into the single loop place.
                 del self.out_lines[prev["start"]:prev["end"]]
+                self.joins_meta.pop()
             else:
                 prev_kind = "join invariant" if prev["is_join"] else "loop invariant"
                 cur_kind = "join invariant" if is_join else "loop invariant"
@@ -2425,11 +2430,17 @@ class HLLower:
             ) from None
 
     def lower_stmts(self, stmts):
+        enclosing = self.active_place
         for idx, st in enumerate(stmts):
             if isinstance(st, JoinStmt) and idx and _stmts_always_exit([stmts[idx-1]]):
                 raise HLErr(f"{self.src}: line {st.line}: no path to this join after a statement that always exits")
             self._lower_stmt(st)
+            if isinstance(st, (ForStmt, WhileStmt)):
+                # The loop replaces any preceding join in this block, even
+                # when it absorbs that join at the same instruction.
+                self.active_place = enclosing
             assert not self._live_temps, f"scratch-register leak after statement on line {getattr(st, 'line', 0)}: {self._live_temps}"
+        self.active_place = enclosing
 
     def _lower_stmt(self, st):
         if isinstance(st, BufStmt):
@@ -2756,6 +2767,7 @@ class HLLower:
                 "writes": [_fmt_write_clause(w) for w in st.writes],
                 "place_facts": loop_pfs,
             }
+            self.active_place = ("loops", len(self.loops_meta))
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
             self._emit_branch(st.cond, end_lbl, jump_if_true=False)
@@ -2836,6 +2848,7 @@ class HLLower:
                 "writes": [_fmt_write_clause(w) for w in st.writes],
                 "place_facts": loop_pfs,
             }
+            self.active_place = ("loops", len(self.loops_meta))
             self.loops_meta.append(lp_rec)
             body_out_start = len(self.out_lines)
             self.defined_vars.add(st.var)
@@ -2891,6 +2904,7 @@ class HLLower:
             active_w = st.writes or (self.loop_writes[-1] if self.loop_writes else getattr(st, "_carried_writes", []))
             extra_f = [] if self.loop_writes else list(getattr(st, "_carried_facts", ()))
             join_parts, join_pfs = self._emit_loop_place(st.line, set(), list(st.facts) + extra_f, active_w, None, outer_vars=self.defined_vars)
+            self.active_place = ("joins", len(self.joins_meta))
             self.joins_meta.append({
                 "line": st.line,
                 "maintains": list(st.facts),
@@ -2965,6 +2979,7 @@ class HLLower:
             "stack_breakdown": dict(getattr(self, "stack_breakdown", {})),
             "loops": list(self.loops_meta),
             "joins": joins_out,
+            "place_at": self.place_at,
         }
 
 

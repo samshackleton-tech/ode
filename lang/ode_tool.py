@@ -39,14 +39,16 @@ M64 = 1 << 64
 
 
 def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None):
-    """Compile selected (or all) functions of an Ode 2.0 `.ode` source file via odec.compile_info."""
-    import odec, ode_unified
+    """Compile the requested functions and the local callees needed to run them."""
+    import odec, ode_unified, ode_audit
     text = odec.read_source(src_path)
     src_lines_raw = text.splitlines()
     if parsed is None:
         parsed = ode_unified.parse_unified(text, src_path, stores=stores, target=target)
     arch, _, _, fns = odec.source(text, src_path, target=target, stores=stores, parsed=parsed)
-    want = fn_names if fn_names else [name for name, _, _, _ in fns]
+    names = {symbol: name for name, symbol, _, _ in fns}
+    want = list(fn_names) if fn_names else [name for name, _, _, _ in fns]
+    requested = len(want)
     if not want:
         raise ValueError(f"{src_path}: source contains no `fn` definitions")
     use_target = target or arch
@@ -69,7 +71,13 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
                         if 1 <= hl_lno <= len(src_lines_raw):
                             row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
         compiled.append(inf)
-    return arch, compiled
+        if fn_names:
+            for sym in ode_audit._called_symbols(inf['elf']):
+                if sym in names and names[sym] not in want:
+                    want.append(names[sym])
+    # The last requested function remains the focus for advice. The statement
+    # builder orders dependencies for proof independently of selection order.
+    return arch, compiled[requested:] + compiled[:requested]
 
 
 def _fmt_const(n):
@@ -525,6 +533,56 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
         "relevant_facts": rel_facts, "total_facts": len(facts),
         "var_origins": origins,
     }
+
+
+def _held_calls(reason, target, info, contract):
+    """Render the diagnostic replay, not a guess based on the source expression."""
+    if not reason.startswith('need held\n'):
+        return None
+    labels = _var_labels(target, None, contract)  # entry values, not later register owners
+
+    def argument(m):
+        nums = _parse_sparse_row_tokens(m[1].split())
+        return _fmt_lin_expr(nums, labels) if nums is not None else m[0]
+
+    def render(s):
+        return _demangle_module_names(re.sub(r'\[([-0-9: ]+)\]', argument, s), info)
+
+    lines = reason.splitlines()
+    needed = next((render(s[7:]) for s in lines if s.startswith('wanted ')), None)
+    if needed is None:
+        return None
+    held = [render(s.split(' ', 2)[2]) for s in lines if re.match(r'^held \d+ ', s)]
+    return {'needed': needed, 'held': held}
+
+
+def _place_context(info, row):
+    """The nearest lexical proof boundary, not facts inferred from nearby text."""
+    meta = (info or {}).get('hl_meta') or {}
+    site = meta.get('place_at', {}).get((row or {}).get('lowered_index'))
+    if not site:
+        return None
+    group, idx = site
+    rec = meta[group][idx]
+    return dict(kind=rec.get('kind', 'join'), line=rec['line'],
+                facts=rec['place_facts'], writes=rec['writes'], decreases=rec.get('decreases'))
+
+
+def _place_lines(place):
+    if not place:
+        return []
+    lines = [f"  lowered clauses at {place['kind']} line {place['line']}:"]
+    grouped = {}
+    for origin, clause in place['facts']:
+        label = {'maintains': 'invariant', 'type_bound': 'type', 'for_bound': 'loop bound'}.get(origin, origin)
+        grouped.setdefault(label, []).append(clause)
+    if place['writes']:
+        grouped['output'] = place['writes']
+    if place['decreases']:
+        grouped['decreases'] = [place['decreases']]
+    for label, clauses in grouped.items():
+        lines.append(f"    {label}: {', '.join(clauses)}")
+    return lines if grouped else lines + ['    no explicit facts or output prefix']
 
 
 def parse_spec_need(reason):
@@ -1209,7 +1267,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         if is_hl and re.match(r"^add\b", asm_s):
             hl_line = str((row or {}).get("hl_src") or "")
             if re.search(r"\[\s*[^\]]+\s*\]|\.u(?:16|32|64)\s*\(", hl_line) and any(
-                "2^64 - 1" in str(g) for g in (arith.get("goals") or ())
+                re.search(r"2\^64 - \d+", str(g)) for g in ((arith or {}).get("goals") or ())
             ):
                 return (
                     "hint: buffer address `base + index` must stay strictly below `base + len` (<= 2^64 - 1); "
@@ -1564,9 +1622,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if reason.lstrip().startswith("need held"):
         return (
-            "hint: the specification evaluates a nested `spec fn` call whose value is not held in context — "
-            "factor that inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, "
-            "or state `invariant v == spec_fn(...)` on the loop"
+            "hint: compare the arguments at this proof step. If a call result should be available, "
+            "check the helper's `ensures` and the loop's `invariant`."
         )
     if "has a `requires` the verifier in Lean does not read yet" in reason:
         return (
@@ -1787,6 +1844,8 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         return None
 
     def _fmt_loop_clauses(lp):
+        if _place_context(info, row):
+            return ''  # rendered below with inherited facts and type bounds
         bits = []
         if lp.get("maintains"):
             bits.append("invariant " + ", ".join(lp["maintains"][:10]))
@@ -2113,7 +2172,8 @@ def _demangle_module_names(text, info=None):
     return re.sub(r"\bm\d+__([A-Za-z_][A-Za-z0-9_]*)\b", r"\1", text)
 
 
-def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64", contract=None, spec_text=None):
+def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64", contract=None, spec_text=None,
+                             *, search_limited=False):
     """Translate a verifier refusal `(fn_sym, pc, reason)` into source file, line, reg names, frame fields,
     decoded arithmetic inequalities, and an actionable hint."""
     out = []
@@ -2163,6 +2223,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         out.append(f"refused in {fn_sym}:")
     else:
         out.append("refused:")
+    if search_limited:
+        out.append('  Search limit reached. This is a selected proof step, not evidence that a fact is missing.')
     arith = parse_arithmetic_need(reason, target, info, contract)
     site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
     if site_notes:
@@ -2174,7 +2236,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         if arith["kind"] == "compare":
             # The row is a difference A - B that the specification tests for equality: what is missing is
             # which of the three cases holds, not the inequality the row happens to print as.
-            out.append(f"  need compare (the prover did not settle the comparison from {arith['total_facts']} inequalities in context)")
+            out.append('  need compare' if search_limited else
+                       f"  need compare (the prover did not settle the comparison from {arith['total_facts']} inequalities in context)")
             rel_facts = set(arith.get("relevant_facts") or ())
             gvars = []
             for g in arith["goals"]:
@@ -2189,7 +2252,9 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                         for rf in rel_facts
                     )
                 )
-                if nonneg:
+                if search_limited:
+                    out.append(f"  comparison at this step: {a} versus {b}")
+                elif nonneg:
                     out.append(f"  cannot decide: is {a} equal to 0 or above it? (already >= 0; the proof needs one of the two to follow from the facts)")
                 else:
                     out.append(f"  cannot decide: is {a} equal to {b}, below it, or above it? (the proof needs one of the three to follow from the facts)")
@@ -2205,9 +2270,10 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 for sh in spec_hits:
                     out.append(f"    {sh}")
         else:
-            out.append(f"  need {arith['kind']} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
+            out.append(f"  need {arith['kind']}" if search_limited else
+                       f"  need {arith['kind']} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
             for g in arith["goals"]:
-                out.append(f"  cannot show: {g}")
+                out.append(f"  goal at this step: {g}" if search_limited else f"  cannot show: {g}")
             if arith["kind"] == "below":
                 gvars = []
                 for g in arith["goals"]:
@@ -2248,14 +2314,22 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 out.append("  specification calls in context: " + ", ".join(parts))
         elif raw_lines and raw_lines[0].strip() == "need held":
             n_held = next((l.split()[1] for l in raw_lines[1:] if l.startswith("c ") and len(l.split()) >= 2), "?")
-            out.append(f"  need held: specification call value not matched by any of {n_held} held value(s) in context")
+            calls = _held_calls(reason, target, info, contract)
+            if calls:
+                out.append(f"  need held: {calls['needed']}")
+                out.extend(f"    held {i}: {call}" for i, call in enumerate(calls['held']))
+                if not calls['held']:
+                    out.append("    no call values held")
+            else:
+                out.append(f"  need held: no match found among {n_held} held value(s)")
         else:
             for line in raw_lines:
                 out.append(f"  {line}")
     hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
                             contracts=_contracts_map(spec_text) if spec_text else None,
                             obligation=obligation)
-    if hint:
+    out.extend(_place_lines(_place_context(info, row)))
+    if hint and not (search_limited and (arith or {}).get('kind') == 'compare'):
         out.append(f"  {hint}")
     return _demangle_module_names("\n".join(out), info), arith
 
@@ -2500,6 +2574,7 @@ def run_check(src_path, fn_names=None, arch=None,
                 if m: pc = int(m.group(1))
             diag, arith = format_source_diagnostic(
                 by_sym, pc, fn_sym, raw, target=target, contract=contracts.get(fn_sym), spec_text=spec_text,
+                search_limited='search budget exceeded' in str(exc),
             )
             ref = None
             probe_sym = fn_sym if fn_sym in progs else compiled[-1]["symbol"]
@@ -2705,6 +2780,8 @@ def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()
             progs[sym] = dec
         results = {}
         for info in compiled:
+            if fn_names and info['name'] not in fn_names:
+                continue
             sym = info["symbol"]
             results[sym] = refute_conc.refute_function(progs, sym, spec_text, resolved_target, cases=cases, seed=seed)
         return resolved_target, results
@@ -3249,9 +3326,11 @@ def main(argv=None):
             )
         except ode_audit.PackProofError as exc:
             by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
+            search_limited = 'search budget exceeded' in str(exc)
             diag, arith = format_source_diagnostic(
                 by_sym, exc.pc, exc.fn_sym, exc.reason,
                 target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
+                search_limited=search_limited,
             )
             also_txt = format_also_proof_failures(
                 exc.also_failures, target=exc.target, spec_text=exc.spec_text,
@@ -3264,9 +3343,16 @@ def main(argv=None):
                     # A comparison is a question, not a demand for one particular inequality.
                     labels = _var_labels(exc.target, exc.info, exc.contract)
                     arith['goals'] = [_fmt_lin_expr(row, labels) + ' versus 0' for row in arith['raw_goals']]
-                selected = dict(function=exc.fn_sym, pc=exc.pc, site=site,
+                selected = dict(function=exc.fn_sym, pc=exc.pc, site=site, search_limited=search_limited,
                                 request=reason.partition('\n')[0], arithmetic=arith,
                                 spec=parse_spec_need(reason))
+                calls = _held_calls(reason, exc.target, exc.info, exc.contract)
+                if calls:
+                    selected['calls'] = calls
+                row = next((r for r in (exc.info or {}).get('line_map', ()) if r['pc'] == exc.pc), None)
+                place = _place_context(exc.info, row)
+                if place:
+                    selected['place'] = place
                 result = {} if search is None else dict(search=search)
                 result.update(diagnostic=report, selected=selected,
                               verdict='refused with a proof' if counterexample else 'no proof found')

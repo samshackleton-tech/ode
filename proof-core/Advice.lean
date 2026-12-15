@@ -272,6 +272,36 @@ def specMetaFor (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : Stri
     s!"d {idx} {c.f} {inGoal} {hasVal} {deg} {isRec} {nearGoal} {forward}\n"
   goalLine ++ String.join callLines
 
+/-- During diagnostic replay only, keep symbolic rows distinct from names.
+The source tool can then label entry registers with the caller's vocabulary. -/
+private def heldRow (r : Row) : String := s!"[{showRowSparse r}]"
+
+private def heldRegion (ctx : Ctx) (i : Nat) : String :=
+  match ctx.contract.regions[i]? with
+  | some (r, _) => heldRow (Lin.var r)
+  | none => s!"region#{i}"
+
+mutual
+  private def heldArg (ctx : Ctx) : SVal → String
+    | .lin r => heldRow r
+    | .bool b => toString b
+    | .region i => heldRegion ctx i
+    | .slice i off len => s!"slice({heldRegion ctx i}, {heldRow off}, {heldRow len})"
+    | .seq n f args eb => s!"seq({n}, {eb}, {f}({String.intercalate ", " (heldArgs ctx args)}))"
+
+  private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
+    | [] => []
+    | none :: rest => "_" :: heldArgs ctx rest
+    | some a :: rest => heldArg ctx a :: heldArgs ctx rest
+end
+
+/-- Show the call at the stopping point and the actual values in `t held` order. -/
+def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
+  let call := fun (c : SCall) => s!"{c.f}({String.intercalate ", " (c.args.map (heldArg ctx))})"
+  let held := (heldValues s.spec).zipIdx.map fun ((c, v), i) =>
+    s!"held {i} {call c} = {heldRow v}\n"
+  s!"wanted {call needed}\n" ++ String.join held
+
 /-- The advice `odeprove` gives the verifier's rules to print. -/
 def adviceFor (ctx : Ctx) : Advice :=
   { ensures := ensureRows ctx, call := callRows ctx,

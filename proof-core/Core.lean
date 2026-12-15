@@ -679,6 +679,7 @@ structure Advice where
   sameByte : Sym → Nat → Row → Bool := fun _ _ _ => false
   specMeta : Sym → SFact → List SCall → String := fun _ _ _ => ""
   needMeta : Sym → String → String := fun _ _ => ""
+  heldMeta : Sym → SCall → String := fun _ _ => ""
   deriving Inhabited
 
 structure Ctx where
@@ -3392,7 +3393,7 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (
           if k > 0 && !seenF.contains m.f then some (toString k) else none
         let holdLine := if canHold then "h 1\n" else ""
         let eqLine := if eqs.isEmpty then "" else s!"e {String.intercalate " " eqs}\n"
-        fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n{holdLine}{eqLine}"
+        fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n{holdLine}{eqLine}{ctx.advice.heldMeta s c}"
 
 def heldFor (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (holdOk : Bool) (hi : Option Nat) (s : Sym) (c : SCall) : V (Row × Sym) :=
   heldForWith ctx deeper holdOk hi DEEP [] s c

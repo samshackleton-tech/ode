@@ -906,8 +906,13 @@ def refutation(system, seed=-1, quick=False):
         found = kprove.derive(rows, 600, stats=st)
         if not found and len(rows) < len(clean):
             found = kprove.derive(clean, 600, stats=st)
-        if not found:
-            if not quick and seed_i >= 0:                # the equalities first, on the rows near the one asked about
+        if not found and quick and seed_i >= 0:
+            # Call matching: substitute local equalities once. Do not try a
+            # succession of wider neighborhoods and elimination orders.
+            close = near(clean, seed_i, 2)
+            found = derive_eq(close, 600, stats=st)
+        if not found and not quick:
+            if seed_i >= 0:                # the equalities first, on the rows near the one asked about
                 tried = None
                 for steps in (2, 3, 4, 6):
                     close = near(clean, seed_i, steps)
@@ -920,7 +925,7 @@ def refutation(system, seed=-1, quick=False):
                     if not found and last_q and len(close) <= 45:
                         found = derive_eq(close, 1200, last=frozenset(), stats=st)
                     if found: break
-            if not found and not quick and seed_i >= 0:
+            if not found and seed_i >= 0:
                 for room in (12000,):                  # the rows near the one asked about, the quotients left for last
                     tried = None
                     for steps in (1, 2, 3, 4):
@@ -931,16 +936,16 @@ def refutation(system, seed=-1, quick=False):
                         found = kprove.derive(close, room, last=last_q, stats=st)
                         if found: break
                     if found: break
-            if not found and not quick:
+            if not found:
                 multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
                 if multiplied:
                     found = kprove.derive(rows, 3000, last=multiplied, stats=st)
-            if not found and not quick and len(rows) <= 900:
+            if not found and len(rows) <= 900:
                 have_r = set(rows)
                 div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
                 if div_eqs >= 4:
                     found = derive_divmod(rows, 4000, stats=st)
-            if not found and not quick:
+            if not found:
                 found = kprove.derive(rows, 12000, stats=st)
         if len(FOUND) >= 8192:
             FOUND.clear()
@@ -1662,11 +1667,8 @@ class Prover:
                     cands.append((pc_i, r, expr))
         return cands
 
-    def _drain_need_same(self, trial, rep, quick=False, resume_out=None):
-        """Discharge any chain of `need same` equality obligations on `trial`.
-        Returns `(updated_trial, next_reply)` on success, or `None` on refusal/failure.
-        If `resume_out` is a list and `quick=True` stops on an unrefuted `need same`, appends
-        `(cur_p, cur_r)` so a later `quick=False` pass resumes from that exact step with zero duplicate `ask`s."""
+    def _drain_need_same(self, trial, rep):
+        """Try each argument equality once before committing to a call match."""
         cur_p = trial
         cur_r = rep
         while cur_r.is_need("same"):
@@ -1676,10 +1678,8 @@ class Prover:
             if not sg[0].c and sg[0].k < 0:
                 return None
             sf = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_facts]
-            rp = refutation(sf + [negation(sg[0])], quick=quick)
+            rp = refutation(sf + [negation(sg[0])], quick=True)
             if rp is None:
-                if resume_out is not None:
-                    resume_out.append((cur_p, cur_r))
                 return None
             cur_p = cur_p + proof_text(rp)
             cur_r = parse_reply(self.ask(cur_p))
@@ -1767,25 +1767,12 @@ class Prover:
         return path, rep
 
     def _iter_held_matches(self, prefix, held_ks):
-        """Yield `(matched_proof, next_reply)` for each non-refused `t held k` candidate.
-        Try cheap `quick=True` refutation first; only if no quick match succeeded, resume paused
-        `need same` steps with `quick=False` (`derive_eq`) — adding zero extra `ask` calls on false matches."""
-        deferred = []
-        any_quick = False
+        """Try held calls in the order supplied by the verifier."""
         for k in held_ks:
             trial = prefix + [f"t held {k}"]
-            rep = parse_reply(self.ask(trial))
-            if rep.is_refused and "at the " not in rep.raw:
-                continue
-            res = self._drain_need_same(trial, rep, quick=True, resume_out=deferred)
+            res = self._drain_need_same(trial, parse_reply(self.ask(trial)))
             if res is not None:
-                any_quick = True
                 yield res
-        if not any_quick:
-            for cur_p, cur_r in deferred:
-                res = self._drain_need_same(cur_p, cur_r, quick=False)
-                if res is not None:
-                    yield res
 
     def solve(self, proof, allow_split=False, split_depth=0, in_spec=False):
         """The proof extended until the verifier says shown; None if this way does not get there."""
@@ -2055,21 +2042,12 @@ class Prover:
                             hot.add(count - 1)
                         pairs = [(a, b) for a, b in pairs if a in hot or b in hot]
                         pairs.sort(key=lambda ab: (ab[0] + ab[1], ab[1]), reverse=True)
-                    deferred_same = []
                     for ci_k, cj_k in pairs:
                         p_try_s = proof + [f"t same {ci_k * 256 + cj_k}"]
-                        same_res = self._drain_need_same(
-                            p_try_s, parse_reply(self.ask(p_try_s)), quick=True, resume_out=deferred_same
-                        )
+                        same_res = self._drain_need_same(p_try_s, parse_reply(self.ask(p_try_s)))
                         if same_res is not None:
                             proof, next_rep = same_res
                             break
-                    if next_rep is None:
-                        for cur_p, cur_r in deferred_same:
-                            same_res = self._drain_need_same(cur_p, cur_r, quick=False)
-                            if same_res is not None:
-                                proof, next_rep = same_res
-                                break
                     if next_rep is not None:
                         if opened == 0 and self.spec_max_open < self.spec_budgets[-1]:
                             self.spec_max_open = self.spec_budgets[-1]

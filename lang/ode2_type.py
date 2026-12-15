@@ -641,9 +641,11 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                         cur_cl.add(st.name)
                 else:
                     inferred = _infer_expr_type(st.expr, cur_env, tm)
+                    # Lowering uses a word for a let with no explicit or inferred
+                    # type. Prefix comprehensions must still capture that name.
+                    local_types[st.name] = inferred or TypeRef(base=IntType("u64", line=st.line), line=st.line)
                     if inferred is not None:
                         cur_env[st.name] = inferred
-                        local_types[st.name] = inferred
                         sb = _scalar_bounds(inferred, tm.consts, src)
                         if sb:
                             cur_b[st.name] = sb
@@ -741,6 +743,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     )
                 f_env = dict(cur_env)
                 f_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
+                local_types[st.var] = f_env[st.var]
                 for inv in st.invariants:
                     _check_old_usage(inv, mut_caps, True, src)
                 out_cl = walk_block(st.body, f_env, cur_b, set(cur_cl) | {st.var})

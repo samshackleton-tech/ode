@@ -141,7 +141,7 @@ Specifications and machine code share one expression grammar. The table relates 
 | Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` segments; pre-join output writes, completed ranges, and vector/slot bindings survive `join` cleanly. |
 | Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
 
-**Output loops:** Specify the whole result with `ensures out == [expr for i in 0..N]` or `le_bytes(eb, [...])`. A contracted helper can establish a fixed-size local buffer for another call; in an output-prefix invariant (`out[0..i] == ...`), describe the bytes using contract inputs and scalar bindings, not that local buffer.
+**Output loops:** `ensures out == le_bytes(8, [base + k for k in 0..4])` describes four words. After `i` words, use `invariant out[0..i*8] == le_bytes(8, [base + j for j in 0..i])`. The slice counts bytes. Describe them using contract inputs and scalars, not a local buffer. A contracted helper can fill that buffer for another call.
 
 ---
 

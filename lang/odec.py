@@ -681,6 +681,7 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
             "len": blen,
             "file": src,
             "line": ln,
+            "lowered_index": ln - lines[0][0],  # retain the exact instruction after source remapping
             "typed": was,
             "asm": expanded[idx],
         })
