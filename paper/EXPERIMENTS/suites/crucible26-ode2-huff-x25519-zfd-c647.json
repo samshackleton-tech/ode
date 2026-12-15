@@ -1,0 +1,33 @@
+{
+  "name": "crucible26-ode2-huff-x25519-zfd-c647",
+  "description": "Ode Crucible Run 26: Controlled paired rerun of Crucible 25 (8/36) on pure Ode 2.0 measuring all Crucible 25 Steps 4-9 fixes (`ff18e65`: join narrow integer type-width preservation for `u8`/`u16`/`u32`, lowering-time `spec fn` arity check, named-return `ensures` diagnostic, accurate exact-`*` & C-ABI `&[T]` diagnostics, all 3 `other` classifiers), private comprehension `FrameRun` + `q.frq` preservation across `join` & `inline fn` call-contract diagnostics (`629cd89`), and Crucible 26 Steps 1-2 audit fixes (`4fd7b4d`).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible25-ode2-huff-x25519-zfd-c646.json"
+}
