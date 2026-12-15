@@ -94,6 +94,40 @@ def _make_sample_run(run_dir: pathlib.Path) -> pathlib.Path:
 
 
 class TestCruciblePostmortem(unittest.TestCase):
+    def test_search_stop_keeps_the_request_and_charges_but_not_the_register_map(self):
+        diag = ('refused in ladder (f.ode:42, pc +0x10):\n  vars: wanted=rax, expected=rdi\n'
+                '  Search limit reached. This is a selected proof step.\n'
+                '  need below\n  goal at this step: v42 >= 1')
+        event = {'reply': 'need below'}
+        probe = {'source': 'search', 'role': 'diagnostic', 'attempts': [
+            {'queries': 20, 'solver_units': 55, 'elapsed_s': 0.01, 'events': [event]}]}
+        output = json.dumps({'diagnostic': diag, 'selected': {'request': 'need below'},
+                             'stop_cause': 'search_limit', 'search': {'f': probe}})
+        record = {}
+        self.assertEqual(pm.run_suite.pack_feedback(output, record), diag)
+        self.assertEqual(record['selected']['request'], 'need below')
+        self.assertEqual(record['stop_cause'], 'search_limit')
+        stats = record['proof_search']['f']['attempts'][0]
+        self.assertNotIn('events', stats)
+        self.assertEqual((stats['queries'], stats['solver_units'], stats['elapsed_s']), (20, 55, 0.01))
+        self.assertEqual(pm.run_suite.pack_feedback('ode: syntax error', {}), 'ode: syntax error')
+        sig = pm.normalize_diag_signature('arith_need_entail', diag)
+        self.assertIn('search limit', sig)
+        self.assertIn('need below', sig)
+        self.assertIn('>= 1', sig)
+        self.assertNotIn('vars:', sig)
+        self.assertNotEqual(sig, pm.normalize_diag_signature('arith_need_entail', 'need below\ncannot show: v42 >= 1'))
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            _make_sample_run(p)
+            cell = next(p.glob('t1__gpt-6.2-sol*.json'))
+            data = json.loads(cell.read_text())
+            data['rounds'][0].update(record)
+            cell.write_text(json.dumps(data))
+            dossier = pm.extract_postmortem_dossier(p)
+            self.assertEqual(dossier['stop_causes'], {'search_limit': 1})
+            self.assertIn('`search_limit`: 1', pm.format_dossier_markdown(dossier))
+
     def test_01_dossier_clustering_meta_anomalies_and_required_dispositions(self):
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)

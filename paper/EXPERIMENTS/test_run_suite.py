@@ -365,10 +365,11 @@ class TestRunSuite(unittest.TestCase):
 
         # Non-retryable HTTP 400 must fail immediately on attempt 1.
         bad_calls = [0]
+        response = io.BytesIO(b"bad temperature")
         def _fake_400(req, timeout=60):
             bad_calls[0] += 1
             raise run_suite.urllib.error.HTTPError(
-                req.full_url, 400, "Bad Request", {}, io.BytesIO(b"bad temperature")
+                req.full_url, 400, "Bad Request", {}, response
             )
         with mock.patch.object(run_suite.urllib.request, "urlopen", side_effect=_fake_400), \
              mock.patch.object(run_suite.time, "sleep", return_value=None):
@@ -376,6 +377,7 @@ class TestRunSuite(unittest.TestCase):
                 run_suite.call_openrouter("openai/gpt-6.2-astra", msgs, "k", max_tokens=64)
         self.assertIn("HTTP 400", str(cm.exception))
         self.assertEqual(bad_calls[0], 1)
+        self.assertTrue(response.closed)
 
     def test_19_wall_clock_speedups_and_fast_panel(self):
         """Fast 3-model panel keeps Astra, Haiku-5.5, Kimi-K3.1-Pro; drops Ergo/Muse-Wonder/Neon/Fable."""

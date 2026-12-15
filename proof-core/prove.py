@@ -1367,6 +1367,7 @@ class SearchAttempt:
     """
     def __init__(self, history):
         self.history = history
+        self.started = time.monotonic()
         self.events = []
         self.work = 0
         self.trim_from = None
@@ -1402,6 +1403,7 @@ class SearchAttempt:
         self.charge(p.solver_work)
         trim = 0 if self.trim_from is None else len(self.events) - self.trim_from
         self.history.append(dict(effort='quick' if p.fast_fail else 'full',
+                                 elapsed_s=round(time.monotonic() - self.started, 6),
                                  queries=len(self.events), trim_queries=trim,
                                  fact_units=p.fact_work, solver_units=self.work,
                                  limit=self.limit, trim_limit=self.trim_limit, events=self.events))

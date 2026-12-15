@@ -4583,7 +4583,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
             obtain ⟨⟨erun, ha⟩, hb⟩ := hs
             have hce_wrap : ∀ (tgt : Sum (Nat × Nat) Int) (outFrame : Option (Int × Nat)),
                 ((match calleeB ctx c s outFrame c.args c.argRegs with
-                | none => Except.error "a called function is given a run of bytes that is no part of a run of bytes this function was given"
+                | none => Except.error (callInputError ctx s c outFrame)
                 | some env =>
                   match e.value with
                   | .call g args =>

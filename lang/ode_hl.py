@@ -1149,9 +1149,11 @@ class HLLower:
                 return
             if e.op in ("/", "%"):
                 if not isinstance(e.right, Num) or e.right.val <= 0 or (e.right.val & (e.right.val - 1)) != 0:
+                    divisor = str(e.right.val) if isinstance(e.right, Num) else (
+                        e.right.name if isinstance(e.right, Var) else 'an expression')
                     raise HLErr(
                         f"{self.src}: line {e.line}: scalar `{e.op}` requires a power-of-two constant "
-                        f"({'use >> k' if e.op == '/' else 'use & (m - 1)'})"
+                        f"divisor, got {divisor}. A shift or mask is equivalent only for a power of two."
                     )
                 if e.op == "/":
                     self._eval_scalar(BinOp(">>", e.left, Num(e.right.val.bit_length() - 1, e.line), e.line), dst)

@@ -302,6 +302,26 @@ def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
     s!"held {i} {call c} = {heldRow v}\n"
   s!"wanted {call needed}\n" ++ String.join held
 
+/-- On a failed byte-output call, ask the same rule about each input in
+isolation. Use the state at the call, after interning frame words. -/
+def inputMetaFor (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int × Nat)) : String :=
+  String.join ((c.args.zip c.argRegs).zipIdx.filterMap fun ((arg, r), i) =>
+    if (calleeB ctx c s outFrame [arg] [r]).isSome then none
+    else
+      let detail := match arg.2 with
+        | .bytes _ => "slice length and address do not identify part of an entry buffer"
+        | .bytesConst n =>
+          let why := match frameAt s r, s.sp with
+            | some off, some sp =>
+              if n == 0 || n % 8 != 0 then "local input must cover whole 8-byte cells"
+              else if off < sp ∨ off + (n : Int) > 0 then "input extends past the live frame"
+              else if (frameRun s r n).isNone then "cannot recover every 4-byte word of the local input"
+              else "local input overlaps the call output"
+            | _, _ => "neither an entry buffer range nor a known frame address"
+          s!"{n} bytes: {why}"
+        | _ => "argument kind not supported by the byte-output call rule"
+      some s!"\ninput {i} {detail}")
+
 /-- The advice `odeprove` gives the verifier's rules to print. -/
 def adviceFor (ctx : Ctx) : Advice :=
   { ensures := ensureRows ctx, call := callRows ctx,

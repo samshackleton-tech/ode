@@ -1034,6 +1034,20 @@ class DirectLowerer:
                     count = self._prefix_elements(inv, invs, ctx, self._spec_le_bytes_width(rhs))
                     writes.append((buf_nm, "prefix", count, rhs_s))
                     continue
+            if isinstance(inv, BinExpr) and inv.op == '||':
+                raise Ode2LowerErr(
+                    f"{self.src}: line {inv.line}: `invariant` cannot use disjunction `||` (`{format_expr(inv)}`); "
+                    "state facts that hold on both paths. For adjacent integers such as `x == 0 || x == 1`, "
+                    "write `0 <= x, x <= 1`."
+                )
+            if isinstance(inv, BinExpr) and inv.op == '==' and any(
+                isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
+            ):
+                raise Ode2LowerErr(
+                    f"{self.src}: line {inv.line}: list equality in a scalar invariant is not supported: "
+                    f"`{format_expr(inv)}`. A prefix `out[0..i] == ...` describes bytes already written, "
+                    "not agreement on a remaining suffix. State the relation between the scalar loop states instead."
+                )
             bad_locals = [
                 v for v in self._free_vars(inv, set())
                 if v in env_types and v not in param_types and v not in ctx["flat_structs"]
@@ -1293,7 +1307,8 @@ class DirectLowerer:
                         return (
                             f"struct field read `{format_expr(x)}` is not allowed in `requires` "
                             f"(only constant bounds `p.f < CONST` on fixed read-only `&Struct` are supported; "
-                            f"load the field and pass bounded scalar parameters with a linear `requires` instead)"
+                            f"to relate a field to another input, pass its value as a scalar and state the same "
+                            f"linear `requires` on that scalar, not just a constant bound)"
                         )
                     if isinstance(x, IndexExpr):
                         return f"buffer indexing `{format_expr(x)}` is not allowed in `requires` (pass loaded scalars with linear bounds instead)"
@@ -1555,7 +1570,8 @@ class DirectLowerer:
                         f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
                         f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`) "
                         f"or output field upper bounds (`out.field < B` / `out.u64(off) < B`); "
-                        f"express scalar return bounds with a refinement return type (`-> u64<0..B>`)"
+                        f"a refinement return type (`-> u64<0..B>`) gives a constant bound only. "
+                        f"To relate the result to another input, give an exact result equation or check the relation in the caller."
                     )
 
         # Emit automatic field upper bounds declared via refinements on `&out Struct` (`ensures`)

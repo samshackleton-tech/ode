@@ -230,6 +230,58 @@ extern "C" fn top(n: u64<0..32>) -> u64
             self.assertNotIn('cannot decide', report)
             self.assertNotIn('add the missing', report)
 
+    def test_limit_reports_the_question_without_claiming_a_cause(self):
+        questions = ['need below\nfs 0 79:1\ngs -1 79:1', 'need same\ngs -1 79:1',
+                     'need spec\no 16\nm goal value step 0', 'need held\nc 0\nwanted step([0 79:1])']
+        for question in questions:
+            text, _ = ode_tool.format_source_diagnostic({}, None, 'walk', question + '\nobligation loop-entry maintains idx=0',
+                                                        search_limited=True)
+            self.assertIn('sampled site: loop-entry', text)
+            for claim in ('hint:', 'failed on', 'goal to show', 'cannot show:', 'unfolding depth limit'):
+                self.assertNotIn(claim, text)
+        ordinary, _ = ode_tool.format_source_diagnostic({}, None, 'walk', questions[2])
+        self.assertIn('specification goal to show', ordinary)
+        self.assertNotIn('unfolding depth limit', ordinary)
+
+    def test_byte_call_names_failed_input_and_extent(self):
+        src = '''struct Pair { a: u64, b: u64, }
+fn copy(out: &out Pair, src: &Pair)
+    ensures out.a == src.a, out.b == src.b
+{
+    out.a := src.a
+    out.b := src.b
+}
+extern "C" fn top(out: &out Pair, x: u64, y: u64)
+    ensures out.a == x, out.b == y
+    stack(256)
+{
+    var tmp: Pair
+    tmp.a := x
+    tmp.b := y
+    copy(out, &tmp)
+}
+'''
+        for arch in TARGETS:
+            with self.assertRaises(ode_audit.PackProofError) as caught:
+                self.pack(src, arch)
+            exc = caught.exception
+            text, _ = ode_tool.format_source_diagnostic({exc.fn_sym: exc.info}, exc.pc, exc.fn_sym,
+                                                        exc.reason, target=arch, spec_text=exc.spec_text)
+            self.assertIn('argument 2 (`src`) of `copy`: 16 bytes', text)
+            self.assertIn('cannot recover every 4-byte word', text)
+            self.assertNotIn('argument 1', text)
+            self.assertNotIn('do NOT establish', text)
+
+    def test_suffix_equality_rejected_at_clause_not_at_the_prefix(self):
+        bad = PACKED.replace('for j in 0..i])', 'for j in 0..i]),\n            [j for j in i..4] == [base + j for j in i..4]')
+        for arch in TARGETS:
+            with self.assertRaises(ode_unified.UnifiedErr) as caught:
+                ode_unified.parse_unified(bad, '<suffix>', target=arch)
+            self.assertIn('line 7: list equality in a scalar invariant', str(caught.exception))
+            self.assertIn('remaining suffix', str(caught.exception))
+            with self.assertRaisesRegex(ode_unified.UnifiedErr, 'one index range'):
+                ode_unified.parse_unified(PACKED.replace('0..4])', '0..4, z in 0..2])'), '<range>', target=arch)
+
     def test_call_matching_does_not_retry_deep_elimination(self):
         solver = prove.Prover('sample.statement', ['for test'], 'sample.proof')
         solver.ask = lambda proof: 'need same\nfs 0 1:1\ngs -1 1:1\n'

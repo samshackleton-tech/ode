@@ -680,6 +680,7 @@ structure Advice where
   specMeta : Sym → SFact → List SCall → String := fun _ _ _ => ""
   needMeta : Sym → String → String := fun _ _ => ""
   heldMeta : Sym → SCall → String := fun _ _ => ""
+  inputMeta : Sym → Contract → Option (Int × Nat) → String := fun _ _ _ => ""
   deriving Inhabited
 
 structure Ctx where
@@ -6456,6 +6457,10 @@ inductive CallBPlan where
   | out (plan : CallW) (rg : Option RangeF)
   | frame (cw : Int) (words : Nat) (g : String) (keys : List Key) (fr : Option FrameRun)
 
+def callInputError (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int × Nat)) : String :=
+  "a called function is given a run of bytes that is no part of a run of bytes this function was given" ++
+  ctx.advice.inputMeta s c outFrame
+
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
 def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBPlan :=
   if !(c.mbounds.isEmpty && c.fixeds.isEmpty && c.inouts.isEmpty && c.ensuresW.isEmpty && c.result.isNone) then
@@ -6482,7 +6487,7 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
           | some tgt =>
             let outFrame : Option (Int × Nat) := match tgt with | .inl _ => none | .inr cw => some (cw, n)
             match calleeB ctx c s outFrame c.args c.argRegs with
-            | none => .error "a called function is given a run of bytes that is no part of a run of bytes this function was given"
+            | none => .error (callInputError ctx s c outFrame)
             | some env =>
               -- its promise: the run is the list a definition gives of its arguments
               match e.value with

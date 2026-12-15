@@ -90,7 +90,19 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
     if not txt:
         return f"{category}: <empty diagnostic>"
     lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    # Prefer the request and its operands to any source/variable preamble.
+    # A budget stop is not a failed arithmetic inference.
+    request = next((ln for ln in lines if ln.startswith('need ')), None)
+    goal = next((ln for ln in lines if ln.startswith((
+        'goal at this step:', 'comparison at this step:', 'sampled specification goal:',
+        'cannot show:', 'cannot decide:', 'specification goal to show:'))), None)
     picked = []
+    if request:
+        if any(ln.startswith('Search limit reached.') for ln in lines):
+            picked.append('search limit')
+        picked.append(request.split(' (', 1)[0])
+        if goal:
+            picked.append(goal)
     key_pats = (
         "statement:", "need entail", "need compare", "need spec", "need below", "need same",
         "cannot show:", "where the written places begin", "what a called function",
@@ -103,12 +115,12 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
         "must include a postcondition", "invalid parameter", "unknown function",
         "a byte of what is no run of bytes", "declares `-> ",
     )
-    for ln in lines:
+    for ln in (() if request else lines):
         low = ln.lower()
         if (
             low == "refused:"
             or re.match(r"^refused in [a-z0-9_]+ \(", low)
-            or low.startswith(("lowered:", "note:", "hint:", "what did you mean"))
+            or low.startswith(("lowered:", "note:", "hint:", "what did you mean", "vars:", "regs:", "frame:"))
         ):
             continue
         if any(k.lower() in low for k in key_pats) or (low.startswith("refused:") and len(low) > 9):
@@ -120,7 +132,7 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
             ln for ln in lines
             if ln.lower() != "refused:"
             and not re.match(r"^refused in ", ln.lower())
-            and not ln.lower().startswith(("lowered:", "note:", "hint:", "what did you mean"))
+            and not ln.lower().startswith(("lowered:", "note:", "hint:", "what did you mean", "vars:", "regs:", "frame:"))
         ]
         if not non_hdr:
             return f"{category}: <empty diagnostic>"
@@ -442,6 +454,7 @@ def extract_postmortem_dossier(
             all_round_rows.append({
                 "cell_id": cid, "round": rnum, "api_s": round(r_api, 2), "tool_s": round(r_tool, 2),
                 "prompt_tokens": ptok, "completion_tokens": ctok, "finish_reason": frea, "category": cat,
+                "stop_cause": r.get('stop_cause'),
             })
             if frea == "length" or cat.startswith("output_token_limit"):
                 length_truncations.append({
@@ -589,6 +602,7 @@ def extract_postmortem_dossier(
         "n_rounds": len(all_round_rows),
         "n_failing_rounds": sum(cl["count"] for cl in clusters),
         "n_clusters": len(clusters),
+        "stop_causes": dict(collections.Counter(r['stop_cause'] for r in all_round_rows if r['stop_cause'])),
         "median_cell_total_s": round(median_cell_s, 1),
         "baseline_delta": baseline_delta,
         "selfload_audit": selfload_audit,
@@ -681,6 +695,9 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
         f"**`run.log`:** {'available' if has_run_log else 'absent'}",
         "",
     ]
+    if dossier.get('stop_causes'):
+        lines += ['- **Recorded pack stops (separate from request categories):** ' + ', '.join(
+            f'`{k}`: {v}' for k, v in sorted(dossier['stop_causes'].items())), '']
     if dossier.get("baseline_delta"):
         lines += [format_baseline_delta_markdown(dossier["baseline_delta"]).rstrip(), ""]
     if dossier.get("selfload_audit"):

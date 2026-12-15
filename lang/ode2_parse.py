@@ -1554,6 +1554,8 @@ class Parser:
                 lo = self.parse_expr()
                 self.eat("..", "OP")
                 hi = self.parse_expr()
+                if self.at(",", "OP"):
+                    self.err("a comprehension has one index range; expected `]` after the range, not `,`")
                 self.eat("]", "OP")
                 return CompExpr(body=first, var=vt.val, lo=lo, hi=hi, line=t.line)
             elems = [first]

@@ -844,7 +844,8 @@ def main (args : List String) : IO UInt32 := do
         let baseCtx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
                                selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         let ctx : Ctx := { baseCtx with advice := {
-          specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx, heldMeta := heldMetaFor baseCtx } }
+          specMeta := specMetaFor baseCtx, needMeta := varOrigins baseCtx, heldMeta := heldMetaFor baseCtx,
+          inputMeta := inputMetaFor baseCtx } }
         if let ["--outline", _, focus, _, _, _] := args then
           if focus != "-" && focus.toNat?.isNone then
             IO.println "outline expects an item number or -"; return 2

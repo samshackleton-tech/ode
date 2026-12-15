@@ -749,6 +749,22 @@ def _called(asm_s, tail=False):
     return m.group(1) if m else None
 
 
+def _input_detail(line, row, contracts):
+    """Use the failing ABI position from replay, not a guess from the source line."""
+    m = re.fullmatch(r'input (\d+) (.+)', line)
+    if not m:
+        return line
+    i = int(m[1])
+    callee = _called((row or {}).get('asm'), tail=True)
+    args = _cget(contracts.get(callee), 'args') or ()
+    label = f"argument {i + 1}"
+    if i < len(args):
+        label += f" (`{args[i][0]}`)"
+    if callee:
+        label += f" of `{callee}`"
+    return f"{label}: {m[2]}"
+
+
 def _below_int(rb):
     if isinstance(rb, int):
         return rb
@@ -1336,43 +1352,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "merge paths with `join invariant ...`, or add the relation to `invariant`"
             )
         return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `join invariant`, or state the relation in the loop invariant"
-    if "reached 14 specification definition opens" in reason or (
-        "need spec" in reason and re.search(r"(?m)^o\s+(1[2-9]|[2-9]\d)\b", reason)
-    ):
-        if is_hl:
-            # Only advise `join invariant` for replicated/unrolled code, NOT ordinary runtime `for`/`while` loops!
-            in_runtime_loop = False
-            if isinstance(info, dict) and isinstance(row, dict) and row.get("line") is not None:
-                hm = info.get("hl_meta") or {}
-                rl = row["line"]
-                for lp in (hm.get("loops") or ()):
-                    if lp.get("line") is not None and lp["line"] <= rl <= lp.get("end_line", lp["line"]):
-                        in_runtime_loop = True
-                        break
-            if in_runtime_loop:
-                return (
-                    "hint: reached the specification unfolding depth limit inside this loop — "
-                    "factor the inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, "
-                    "or state `invariant v == inner_spec(...)` on the loop so the outer `spec fn` need not unfold here"
-                )
-            is_ret_site = bool(
-                (isinstance(row, dict) and str(row.get("asm") or "").strip() == "ret")
-                or (isinstance(obligation, dict) and "return" in str(obligation.get("site") or "").lower())
-            )
-            if is_ret_site:
-                return (
-                    "hint: reached the specification unfolding depth limit at function return — "
-                    "factor intermediate specification stages into small contracted helper `fn`s whose `ensures` match the named `spec fn` boundaries"
-                )
-            return (
-                "hint: reached the unfolding depth limit for a single step — "
-                "for long replicated (`unroll`) loops, insert `join invariant ...` every 8 steps to split the unfolding"
-            )
-        return (
-            "hint: reached the verifier's unfolding depth limit for a single step — "
-            "for >12x replicated loops, insert a zero-instruction mid-loop `join invariant` "
-            "(without `decreases`) every 8 steps to split the unfolding into 8 + 8"
-        )
+    if re.search(r"reached \d+ specification definition opens", reason):
+        site = " at function return" if (row or {}).get("asm", "").strip() == "ret" else ""
+        return (f"hint: the prover reached its specification unfolding limit{site}. "
+                "An intermediate helper can state the result of a named spec call in its `ensures`.")
     if "need spec" in reason:
         if is_hl:
             return (
@@ -1511,9 +1494,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
         return (
-            "hint: a read-only input must come from an entry buffer or a local array/struct filled by a plain contracted `fn` call "
-            "(direct field/element stores and `inline fn` templates do NOT establish a local buffer run). "
-            "For local storage, the callee also needs a fixed-size parameter `&[u8; N]` / `&Struct` of the same byte size, disjoint from its output."
+            "hint: a fixed local input needs whole 8-byte cells, known words and no overlap with the output. "
+            "If stores in an `inline fn` leave words missing, a contracted `fn` can establish the buffer, "
+            "or pass the scalars directly. A variable-length slice needs a range in an entry buffer."
         )
     if "a place says what is written of what is no run given to write" in reason:
         return (
@@ -2227,11 +2210,14 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         out.append('  Search limit reached. This is a selected proof step, not evidence that a fact is missing.')
     arith = parse_arithmetic_need(reason, target, info, contract)
     site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
-    if site_notes:
+    if search_limited and obligation:
+        out.append(f"  sampled site: {obligation['phase']} {obligation.get('kind', '')}".rstrip())
+    elif not search_limited:
         out.extend(site_notes)
     if obligation and obligation.get('definitions'):
         out.append('  Definition path: ' + ' -> '.join(obligation['definitions']))
     raw_lines = reason.strip().splitlines()
+    contracts = _contracts_map(spec_text) if spec_text else {}
     if arith is not None:
         if arith["kind"] == "compare":
             # The row is a difference A - B that the specification tests for equality: what is missing is
@@ -2301,7 +2287,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         if spec_need is not None:
             out.append(f"  {spec_need['header']}")
             if spec_need["goal"]:
-                out.append(f"  specification goal to show: {spec_need['goal']}")
+                label = 'sampled specification goal' if search_limited else 'specification goal to show'
+                out.append(f"  {label}: {spec_need['goal']}")
             if spec_need["calls_by_fn"]:
                 parts = []
                 for fn_nm, (n_open, n_res) in spec_need["calls_by_fn"].items():
@@ -2324,13 +2311,13 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 out.append(f"  need held: no match found among {n_held} held value(s)")
         else:
             for line in raw_lines:
-                out.append(f"  {line}")
-    hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
-                            contracts=_contracts_map(spec_text) if spec_text else None,
-                            obligation=obligation)
+                out.append('  ' + _input_detail(line, row, contracts))
+    if not search_limited:
+        hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
+                                contracts=contracts, obligation=obligation)
+        if hint:
+            out.append(f"  {hint}")
     out.extend(_place_lines(_place_context(info, row)))
-    if hint and not (search_limited and (arith or {}).get('kind') == 'compare'):
-        out.append(f"  {hint}")
     return _demangle_module_names("\n".join(out), info), arith
 
 
@@ -3335,7 +3322,13 @@ def main(argv=None):
             also_txt = format_also_proof_failures(
                 exc.also_failures, target=exc.target, spec_text=exc.spec_text,
             )
-            report = '\n'.join(s for s in (diag, exc.extra_note, also_txt) if s)
+            note = exc.extra_note
+            if search_limited:
+                # The replayed step may be a question the prover already answered.
+                # Preserve the measured limit, not advice inferred from the question.
+                limit = re.search(r'search budget exceeded after [^;)]*', str(exc))
+                note = 'NOTE: ' + limit[0] if limit else ''
+            report = '\n'.join(s for s in (diag, note, also_txt) if s)
             counterexample = exc.reason.startswith('refused with a proof:')
             if args.json:
                 reason, site = _parse_obligation_meta(exc.reason)
@@ -3355,6 +3348,8 @@ def main(argv=None):
                     selected['place'] = place
                 result = {} if search is None else dict(search=search)
                 result.update(diagnostic=report, selected=selected,
+                              stop_cause=('search_limit' if search_limited else
+                                          'counterexample' if counterexample else 'proof_stop'),
                               verdict='refused with a proof' if counterexample else 'no proof found')
                 print(json.dumps(result))
                 return 1

@@ -526,11 +526,15 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
         ) as exc:
             dt = time.monotonic() - t0
             last_err = exc
-            if cancel_event is not None and cancel_event.is_set():
-                raise _HedgeCancelled("cancelled during error recovery") from exc
-            if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
-                body = exc.read().decode("utf-8", "replace")[:400]
-                raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _HedgeCancelled("cancelled during error recovery") from exc
+                if isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429:
+                    body = exc.read().decode("utf-8", "replace")[:400]
+                    raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+            finally:
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
             if dt >= slow_drop_s:
                 slow_drops += 1
                 if slow_drops >= 2:
@@ -721,11 +725,43 @@ def extract_primary_diagnostic(out: str) -> str:
     return primary
 
 
+def pack_feedback(output: str, record: dict) -> str:
+    """Give the cOder the diagnostic. Keep search measurements separate.
+
+    Compile errors can precede JSON output. A search limit is a stop cause,
+    while the selected request remains useful for paired category counts.
+    """
+    try:
+        payload, end = json.JSONDecoder().raw_decode(output)
+    except ValueError:
+        return output
+    if not isinstance(payload, dict):
+        return output
+    if payload.get('stop_cause'):
+        record['stop_cause'] = payload['stop_cause']
+    if payload.get('selected'):
+        record['selected'] = payload['selected']
+    if payload.get('search'):
+        # Discard the per-query transcript, not the distinction between the
+        # main search, cache reuse, and probes of other functions.
+        search = payload['search']
+        for fn in search.values():
+            for attempt in fn.get('attempts', []):
+                attempt.pop('events', None)
+        record['proof_search'] = search
+    diag = payload.get('diagnostic')
+    return (diag + output[end:]).strip() if isinstance(diag, str) else output
+
+
 def classify_failure(stage: str, out: str, rc: int) -> str:
     primary = extract_primary_diagnostic(out)
     low = primary.lower()
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
+    if "4095-byte immediate limit" in low:
+        return "frame_encoding"
+    if "list equality in a scalar invariant" in low:
+        return "unsupported_spec_or_hl"
     if ("exceeding explicit `stack" in low
             or "exceeding declared `stack" in low
             or "more stack than this function's contract allows" in low
@@ -1810,7 +1846,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             pack_cmd = [
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand),
                 "--c-abi", "--fn", task["entry_fn"], "--target", target,
-                "--out", str(out_o),
+                "--json", "--show-search", "--out", str(out_o),
                 "--store", str(ROOT / "std"),
             ]
             t_q0 = time.monotonic()
@@ -1846,6 +1882,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 },
             }
 
+            out_p_txt = pack_feedback(out_p_txt, rec)
             if rc_p == 0 and out_o.exists():
                 # Run both audits and static advice in parallel. The native runner gets
                 # the library only after both verifiers accept it for the chosen contract.
