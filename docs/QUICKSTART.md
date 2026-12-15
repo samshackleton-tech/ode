@@ -116,7 +116,8 @@ Use the outcome and exit status to decide what to check next.
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Search stop (not a counterexample) or `audit` rejected proof/ELF/ID. | Read the obligation site first. A required bound must hold on this path; a specification condition may need proof cases (proof cases never permit new trace dependencies). |
+| **`no proof found`** | `check`, `pack` (`1`) | Search stopped. At a limit, the sampled step may already have an answer. | `need entail` requires a fact. `need below` asks which case holds. Neither permits new trace dependencies. |
+| Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
 | **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
 

@@ -94,6 +94,25 @@ def _make_sample_run(run_dir: pathlib.Path) -> pathlib.Path:
 
 
 class TestCruciblePostmortem(unittest.TestCase):
+    def test_repair_pairs_distinguish_access_to_notes_from_use(self):
+        def cell(arm, **fields):
+            c = dict(task='words', model='m', target='arm64', arm=arm, parent_task='x25519',
+                     expected_contract_id='chosen', strict_pass=False, experience_mode='self-load')
+            return pathlib.Path(arm + '.json'), dict(c, **fields)
+
+        old = cell('old')
+        new = cell('new', strict_pass=True, experience_loads=[{'loaded': ['field_notes.md']}])
+        inline = [cell(v, task='copy', experience_mode='prompt', strict_pass=True) for v in ('new', 'old')]
+        audit = pm.extract_selfload_audit([new, old, *inline, cell('old', task='partial')])
+        self.assertEqual(audit['repair_pairs'], dict(new=1, both=1, prompt=1, incomplete=1,
+                         old_read=0, new_read=1, different_reads=1, **{'self-load': 1}))
+        self.assertIn('new only 1', pm.format_selfload_audit_markdown(audit))
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            pm.extract_selfload_audit([old, old])
+        for field in ('experience_mode', 'parent_task', 'expected_contract_id'):
+            with self.assertRaisesRegex(ValueError, field):
+                pm.extract_selfload_audit([old, cell('new', **{field: 'different'})])
+
     def test_report_retains_the_reason_for_a_deferral(self):
         note = ('Call 2 | Call 3: ' + 'context ' * 16 + '\nThe next run needs a paired control.')
         text = pm.format_dispositions_markdown({'items': [{'id': 'wait', 'status': 'deferred', 'note': note}]})

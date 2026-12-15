@@ -669,7 +669,9 @@ def tokenize(text, src="<ode>"):
         if text.startswith("==>", i):
             raise Ode2ParseErr(
                 f"{src}: line {line}: Ode has no `==>` implication operator "
-                f"(write a conditional `if ... {{ ... }} else {{ ... }}` inside a `spec fn`)"
+                f"(use a conditional inside a `spec fn`; for `p ==> x == y`, "
+                f"a scalar example is `spec fn agree(p: nat, x: nat, y: nat) -> nat "
+                f"{{ if p == 1 {{ x }} else {{ y }} }}` with `invariant agree(p, x, y) == y` for a 0/1 flag)"
             )
         matched = False
         for op in TWO_CHAR_OPS:

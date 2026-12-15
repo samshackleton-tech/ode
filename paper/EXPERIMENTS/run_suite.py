@@ -1719,7 +1719,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 cost = float(usage.get("cost") or 0.0)
                 cell["total_cost_usd"] += cost
                 cell["total_api_s"] += api_s
-                total_spent = budget.add(cost)
+                budget.add(cost)
+                reply_utc = utc_now()
 
                 if experience_files and exp_load_turns < max_exp_loads:
                     load_reqs = parse_experience_load_requests(reply, task["entry_fn"])
@@ -1748,7 +1749,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             resp_parts.append("\nNo load turns remaining; emit your complete ```ode ... ``` implementation now.")
                         l_rtok, l_ctok = _extract_usage_details(usage)
                         cell["experience_loads"].append({
-                            "before_round": rnum,
+                            "before_round": rnum, "reply_utc": reply_utc,
                             "load_turn": exp_load_turns,
                             "requested": load_reqs,
                             "loaded": loaded_names,
@@ -1826,7 +1827,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "category": cat_t,
                     "diagnostic_head": diag_t,
                 })
-                _log(f"[fail]  {cell_id} R{rnum} ({cat_t} #{consec_trunc}, ${cost:.2f}, suite=${total_spent:.2f})")
+                _log(f"[fail]  {cell_id} R{rnum} ({cat_t} #{consec_trunc}, reply=${cost:.2f})")
                 if args.max_truncations > 0 and consec_trunc >= args.max_truncations:
                     cell["stopped_reason"] = f"consecutive_truncations_{consec_trunc}"
                     _log(f"[stop]  {cell_id}: {consec_trunc} consecutive truncation replies")
@@ -1877,7 +1878,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "stage": "no_candidate", "category": "no_candidate",
                     "diagnostic_head": diag_nc,
                 })
-                _log(f"[fail]  {cell_id} R{rnum} (no_candidate, ${cost:.2f}, suite=${total_spent:.2f})")
+                _log(f"[fail]  {cell_id} R{rnum} (no_candidate, reply=${cost:.2f})")
                 prior_round_notes.append(f"R{rnum}: no_candidate")
                 nc_msg = (
                     f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
@@ -1921,6 +1922,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 "first_content_s": usage.get("first_content_s"),
                 "provider_name": usage.get("provider_name"),
                 "tool_s": round(dt_p, 2),
+                "reply_utc": reply_utc,
+                "pack_finished_utc": utc_now(),
                 "pack_queue_s": pack_queue_s,
                 "pack_exec_s": round(dt_p, 2),
                 "effort_used": eff_effort,
@@ -2065,7 +2068,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     perf_tag = f" hot={cpb:.2f}cyc/B({perf.get('load_bytes')}B/it)" if cpb is not None else ""
                     tag_lbl = "[PASS]" if full_gate_ok else ("[PEND]" if nat_st == "transport_error" else "[FAIL]")
                     _log(
-                        f"{tag_lbl:7s} {cell_id} R{rnum} (${cell['total_cost_usd']:.2f}, suite=${total_spent:.2f}) "
+                        f"{tag_lbl:7s} {cell_id} R{rnum} (cell=${cell['total_cost_usd']:.2f}) "
                         f"{metrics.get('functions')}fns {metrics.get('instructions')}insns "
                         f"{metrics.get('code_bytes')}B verify2={v2_ok} native={nat_st}{perf_tag}"
                     )
@@ -2166,7 +2169,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
 
             cell["rounds"].append(rec)
-            _log(f"[fail]  {cell_id} R{rnum} ({cat}, {dt_p:.1f}s, ${cost:.2f}, suite=${total_spent:.2f})")
+            _log(f"[fail]  {cell_id} R{rnum} ({cat}, {dt_p:.1f}s, reply=${cost:.2f})")
 
             # Truncate huge feedback cleanly while keeping start + end
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])

@@ -512,6 +512,13 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
             if a != 0:
                 goal_vars.add(i)
     fmt_goals = [format_inequality(g, goal_labels) for g in goals[:4]]
+    if kind == 'below':
+        # The row represents d >= 0. Either that or d < 0 can answer the
+        # question. format_inequality can put a negative term on the left.
+        for i, goal in enumerate(fmt_goals):
+            left, op, right = re.split(r' (>=|<=) ', goal, maxsplit=1)
+            strict = '<' if op == '>=' else '>'
+            fmt_goals[i] = f'{left} {strict} {right} or {goal}?'
     scored = []
     for f in facts:
         fvars = {i for i, a in enumerate(f[1:]) if a != 0}
@@ -535,19 +542,23 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
     }
 
 
-def _held_calls(reason, target, info, contract):
-    """Render the diagnostic replay, not a guess based on the source expression."""
-    if not reason.startswith('need held\n'):
-        return None
-    labels = _var_labels(target, None, contract)  # entry values, not later register owners
+def _call_terms(text, target, info, contract):
+    """Label symbolic rows with entry values, not later register owners."""
+    labels = _var_labels(target, None, contract)
 
     def argument(m):
         nums = _parse_sparse_row_tokens(m[1].split())
         return _fmt_lin_expr(nums, labels) if nums is not None else m[0]
 
-    def render(s):
-        return _demangle_module_names(re.sub(r'\[([-0-9: ]+)\]', argument, s), info)
+    return _demangle_module_names(re.sub(r'\[([-0-9: ]+)\]', argument, text), info)
 
+
+def _held_calls(reason, target, info, contract):
+    """Render the diagnostic replay, not a guess based on the source expression."""
+    if not reason.startswith('need held\n'):
+        return None
+    def render(s):
+        return _call_terms(s, target, info, contract)
     lines = reason.splitlines()
     needed = next((render(s[7:]) for s in lines if s.startswith('wanted ')), None)
     if needed is None:
@@ -585,7 +596,7 @@ def _place_lines(place):
     return lines if grouped else lines + ['    no explicit facts or output prefix']
 
 
-def parse_spec_need(reason):
+def parse_spec_need(reason, target='x86_64', info=None, contract=None):
     """Parse structured `need spec` metadata (`m goal ...` and `d ...`) emitted by `odeprove`."""
     raw_lines = reason.strip().splitlines()
     if not raw_lines or not raw_lines[0].startswith("need spec"):
@@ -604,6 +615,9 @@ def parse_spec_need(reason):
             has_val = parts[4] == "1"
             ent = calls_by_fn.setdefault(fn_nm, [0, 0])
             ent[1 if has_val else 0] += 1
+    equation = next((l[9:] for l in raw_lines if l.startswith('equation ')), None)
+    if equation:
+        goal_desc = f"`{_call_terms(equation, target, info, contract)}`"
     if goal_desc is None and not calls_by_fn:
         return None
     return {"header": raw_lines[0], "goal": goal_desc, "calls_by_fn": calls_by_fn}
@@ -1307,24 +1321,9 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `invariant`"
     if "need below" in reason:
-        fact_blob = "\n".join(arith.get("facts") or ()) if isinstance(arith, dict) else ""
-        if is_hl and ("18446744073709551616*" in fact_blob or "18446744073709551616*" in reason):
-            return (
-                "hint: wrapping subtraction/addition (`-%`/`+%`) inside an inlined helper or repeated `select(...)` "
-                "left mod-2^64 wrap quotients that hide range bounds across a `join` — move the single-element decode/check "
-                "into a plain helper `fn` (with `ensures result == <spec_expr>`), "
-                "or test ranges directly (`c >= lo && c <= hi`) instead of `(c -% lo) <= (hi - lo)`"
-            )
-        if is_hl:
-            return (
-                "hint: this specification condition or bound was not decided from the facts here "
-                "(it need not hold on every input — do not add a blanket guard if the spec allows both cases); "
-                "mirror the spec's branch condition, carry the missing relation in `invariant` / `join invariant ...`, "
-                "or factor an inner scan into a small contracted helper `fn`"
-            )
         return (
-            "hint: if a specification `if` condition tests this inequality, test it with a branch or conditional select "
-            "(`cmov*`/`csel`). Use `join invariant ...` at a merge or strengthen the loop invariant."
+            "hint: which case follows on this path? If both are possible, a single bound would exclude valid inputs. "
+            "Check the facts at the proof boundary; proof cases do not require a machine branch."
         )
     if "need know" in reason:
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
@@ -1494,9 +1493,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
         return (
-            "hint: a fixed local input needs whole 8-byte cells, known words and no overlap with the output. "
-            "If stores in an `inline fn` leave words missing, a contracted `fn` can establish the buffer, "
-            "or pass the scalars directly. A variable-length slice needs a range in an entry buffer."
+            "hint: check the producer of the input before changing the calculation. "
+            "For a fixed local buffer a contracted `fn` can establish its contents; "
+            "an `inline fn` provides only the individual stores. Check whole 8-byte cells, "
+            "known words and separation from the output. A slice needs a range in an entry buffer."
         )
     if "a place says what is written of what is no run given to write" in reason:
         return (
@@ -2211,7 +2211,11 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     arith = parse_arithmetic_need(reason, target, info, contract)
     site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
     if search_limited and obligation:
-        out.append(f"  sampled site: {obligation['phase']} {obligation.get('kind', '')}".rstrip())
+        site = f"  sampled site: {obligation['phase']} {obligation.get('kind', '')}".rstrip()
+        for field in ('idx', 'run', 'offset'):
+            if field in obligation:
+                site += f" {field}={obligation[field]}"
+        out.append(site)
     elif not search_limited:
         out.extend(site_notes)
     if obligation and obligation.get('definitions'):
@@ -2256,11 +2260,10 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 for sh in spec_hits:
                     out.append(f"    {sh}")
         else:
-            out.append(f"  need {arith['kind']}" if search_limited else
-                       f"  need {arith['kind']} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
-            for g in arith["goals"]:
-                out.append(f"  goal at this step: {g}" if search_limited else f"  cannot show: {g}")
-            if arith["kind"] == "below":
+            if arith['kind'] == 'below':
+                out.append('  need below')
+                label = 'comparison at this step' if search_limited else 'which case'
+                out.extend(f'  {label}: {g}' for g in arith['goals'])
                 gvars = []
                 for g in arith["goals"]:
                     gvars.extend(re.findall(r"\(([A-Za-z_]\w*)\)", g))
@@ -2274,6 +2277,11 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                     out.append("  possible spec condition(s) (heuristic text match):")
                     for sh in spec_hits:
                         out.append(f"    {sh}")
+            else:
+                out.append(f"  need {arith['kind']}" if search_limited else
+                           f"  need {arith['kind']} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
+                for g in arith['goals']:
+                    out.append(f"  goal at this step: {g}" if search_limited else f"  cannot show: {g}")
         if arith.get("var_origins"):
             out.append("  where:")
             for vo in arith["var_origins"]:
@@ -2283,7 +2291,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             for f in arith["relevant_facts"]:
                 out.append(f"    {f}")
     else:
-        spec_need = parse_spec_need(reason)
+        spec_need = parse_spec_need(reason, target, info, contract)
         if spec_need is not None:
             out.append(f"  {spec_need['header']}")
             if spec_need["goal"]:
@@ -2355,7 +2363,9 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
             loc = f"pc +0x{pc:x}"
         arith = parse_arithmetic_need(reason, target, info, contract)
         if arith is not None:
-            if arith["kind"] == "compare":
+            if arith['kind'] == 'below':
+                short_why = 'need below: ' + ' '.join(arith['goals'])
+            elif arith["kind"] == "compare":
                 g0 = arith["goals"][0] if arith["goals"] else ""
                 m = re.match(r"^(.*?) (>=|<=) (.*)$", g0)
                 a, b = (m.group(1), m.group(3)) if m else (g0, "0")
@@ -2365,7 +2375,7 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
                 short_why = f"need {arith['kind']}: cannot show {g0}" if g0 else f"need {arith['kind']}"
             group_key = None
         else:
-            sn = parse_spec_need(reason)
+            sn = parse_spec_need(reason, target, info, contract)
             if sn is not None:
                 short_why = sn["header"] + (f" ({sn['goal']})" if sn["goal"] else "")
                 group_key = None
@@ -3328,17 +3338,17 @@ def main(argv=None):
                 # Preserve the measured limit, not advice inferred from the question.
                 limit = re.search(r'search budget exceeded after [^;)]*', str(exc))
                 note = 'NOTE: ' + limit[0] if limit else ''
-            report = '\n'.join(s for s in (diag, note, also_txt) if s)
+            report = '\n'.join(s for s in ((note, diag, also_txt) if search_limited else (diag, note, also_txt)) if s)
             counterexample = exc.reason.startswith('refused with a proof:')
             if args.json:
                 reason, site = _parse_obligation_meta(exc.reason)
-                if arith and arith['kind'] in ('compare', 'below'):
+                if arith and arith['kind'] == 'compare':
                     # A comparison is a question, not a demand for one particular inequality.
                     labels = _var_labels(exc.target, exc.info, exc.contract)
                     arith['goals'] = [_fmt_lin_expr(row, labels) + ' versus 0' for row in arith['raw_goals']]
                 selected = dict(function=exc.fn_sym, pc=exc.pc, site=site, search_limited=search_limited,
                                 request=reason.partition('\n')[0], arithmetic=arith,
-                                spec=parse_spec_need(reason))
+                                spec=parse_spec_need(reason, exc.target, exc.info, exc.contract))
                 calls = _held_calls(reason, exc.target, exc.info, exc.contract)
                 if calls:
                     selected['calls'] = calls

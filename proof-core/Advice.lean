@@ -295,12 +295,22 @@ mutual
     | some a :: rest => heldArg ctx a :: heldArgs ctx rest
 end
 
+private def showCall (ctx : Ctx) (c : SCall) : String :=
+  s!"{c.f}({String.intercalate ", " (c.args.map (heldArg ctx))})"
+
+/-- Show arguments and values only on diagnostic replay, not during search. -/
+def specMetaAtStop (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : String :=
+  let detail := match goal with
+    | .value c v => s!"equation {showCall ctx c} == {heldRow v}\n"
+    | .same a b => s!"equation {showCall ctx a} == {showCall ctx b}\n"
+    | _ => ""
+  specMetaFor ctx s goal calls ++ detail
+
 /-- Show the call at the stopping point and the actual values in `t held` order. -/
 def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
-  let call := fun (c : SCall) => s!"{c.f}({String.intercalate ", " (c.args.map (heldArg ctx))})"
   let held := (heldValues s.spec).zipIdx.map fun ((c, v), i) =>
-    s!"held {i} {call c} = {heldRow v}\n"
-  s!"wanted {call needed}\n" ++ String.join held
+    s!"held {i} {showCall ctx c} = {heldRow v}\n"
+  s!"wanted {showCall ctx needed}\n" ++ String.join held
 
 /-- On a failed byte-output call, ask the same rule about each input in
 isolation. Use the state at the call, after interning frame words. -/

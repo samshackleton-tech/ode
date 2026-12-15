@@ -95,7 +95,7 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
     request = next((ln for ln in lines if ln.startswith('need ')), None)
     goal = next((ln for ln in lines if ln.startswith((
         'goal at this step:', 'comparison at this step:', 'sampled specification goal:',
-        'cannot show:', 'cannot decide:', 'specification goal to show:'))), None)
+        'which case:', 'cannot show:', 'cannot decide:', 'specification goal to show:'))), None)
     picked = []
     if request:
         if any(ln.startswith('Search limit reached.') for ln in lines):
@@ -261,8 +261,47 @@ def compute_baseline_delta(results_json: pathlib.Path, baseline_json: pathlib.Pa
     }
 
 
+def _repair_audit(cell_files):
+    """Compare feedback within case and model. Access to notes is a block, not the treatment."""
+    pairs = {}
+    for path, cell in cell_files:
+        key = (cell['task'], cell['model'], cell['target'])
+        arm = cell['arm']
+        pair = pairs.setdefault(key, {})
+        if arm not in ('old', 'new') or arm in pair:
+            raise ValueError(f'{path.name}: wrong or duplicate feedback arm for {key}')
+        pair[arm] = cell
+    totals = collections.Counter()
+    for key, pair in pairs.items():
+        if len(pair) != 2:
+            totals['incomplete'] += 1
+            continue
+        old, new = pair['old'], pair['new']
+        for field in ('parent_task', 'expected_contract_id', 'experience_mode'):
+            if not old.get(field) or old[field] != new.get(field):
+                raise ValueError(f'{key}: repair pair differs or lacks {field}')
+        mode = old['experience_mode']
+        if mode not in ('self-load', 'prompt'):
+            raise ValueError(f'{key}: invalid repair experience mode {mode}')
+        totals[mode] += 1
+        passed = [arm for arm, c in pair.items() if c['strict_pass']]
+        if len(passed) == 1:
+            totals[passed[0]] += 1
+        else:
+            totals['both' if passed else 'neither'] += 1
+        if mode == 'self-load':
+            for arm, c in pair.items():
+                totals[arm + '_read'] += int(bool(_extract_loaded_files(c)))
+            if _extract_loaded_files(old) != _extract_loaded_files(new):
+                totals['different_reads'] += 1
+    return {'repair_pairs': dict(totals)}
+
+
 def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
-    """Audit exp_selfload file-loading behavior against matched exp_prompt cells."""
+    """Distinguish assigned access to notes from the files each session read."""
+    if any(c.get('arm') in ('old', 'new') and c.get('parent_task') != c.get('task')
+           and c.get('parent_task') for _, c in cell_files):
+        return _repair_audit(cell_files)
     by_arm_key: dict[tuple[str, str, str, str], dict] = {}
     for jp, j in cell_files:
         cid = j.get("cell_id") or jp.stem
@@ -658,6 +697,16 @@ def format_baseline_delta_markdown(bd: dict) -> str:
 def format_selfload_audit_markdown(sa: dict) -> str:
     if not sa:
         return ""
+    if 'repair_pairs' in sa:
+        t = collections.Counter(sa['repair_pairs'])
+        return (
+            '### Matched feedback and access to notes\n\n'
+            f"- **Strict passes by pair:** both {t['both']}, old only {t['old']}, new only {t['new']}, "
+            f"neither {t['neither']}. Incomplete pairs: {t['incomplete']}.\n"
+            f"- **Note delivery:** {t['prompt']} pairs with notes inline and {t['self-load']} with an index. "
+            f"Of the latter, {t['old_read']} old and {t['new_read']} new sessions read files. "
+            f"The files read differed in {t['different_reads']} pairs. Reads occur after assignment.\n"
+        )
     lines = [
         "### Self-Load Experience Audit (`exp_selfload` vs `exp_prompt`)",
         f"- **Matched pairs:** {sa['matched_prompt_pairs']} | "
@@ -704,7 +753,7 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
         lines += [format_selfload_audit_markdown(dossier["selfload_audit"]).rstrip(), ""]
     lines += [
         "## A. Step 5 Meta / Latency / Token Profile (by Model x Task)",
-        "| Model | Task | Pass | $ | API/cell | API p50/p95/max (r) | Tool/cell (max r) | Prompt R1->R5 | Comp mean/max | Finish |",
+        "| Model | Task | Pass | $ | API/cell | API p50/p95/max (r) | Tool/cell (max r) | Prompt by round | Comp mean/max | Finish |",
         "| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |",
     ]
     for mt in dossier["meta_profile"]["by_model_task"]:

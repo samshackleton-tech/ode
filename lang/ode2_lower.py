@@ -1034,6 +1034,12 @@ class DirectLowerer:
                     count = self._prefix_elements(inv, invs, ctx, self._spec_le_bytes_width(rhs))
                     writes.append((buf_nm, "prefix", count, rhs_s))
                     continue
+            if isinstance(inv, BinExpr) and inv.op == '!=':
+                raise Ode2LowerErr(
+                    f"{self.src}: line {inv.line}: `invariant` cannot state `!=` (`{format_expr(inv)}`); "
+                    "only for a value known to be 0 or 1, `x != 1` means `x == 0` and `x != 0` means `x == 1`. "
+                    "For other values, state the relation that holds on this path."
+                )
             if isinstance(inv, BinExpr) and inv.op == '||':
                 raise Ode2LowerErr(
                     f"{self.src}: line {inv.line}: `invariant` cannot use disjunction `||` (`{format_expr(inv)}`); "
@@ -1060,9 +1066,10 @@ class DirectLowerer:
                 nm = bad_locals[0]
                 raise Ode2LowerErr(
                     f"{self.src}: line {inv.line}: local buffer/struct `{nm}` cannot be named in `invariant` "
-                    f"(only scalar locals and contract buffer parameters are visible there); if `{nm}` is written once "
-                    f"before the loop by a contracted helper and only read inside the loop, its proven value survives "
-                    f"automatically — omit `{nm}` from `invariant` (or copy its scalar fields into `let`s before the loop)"
+                    f"(only scalar locals and contract buffer parameters are visible there). If `{nm}` changes, "
+                    "carry the changing fields in scalar `var`s and update them each iteration. "
+                    f"If a contracted helper filled `{nm}` before the loop and the loop only reads it, "
+                    "its value survives automatically; omit it from the invariant."
                 )
             maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"])))
         return maintains, writes
