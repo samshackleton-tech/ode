@@ -110,6 +110,15 @@ class TestCruciblePostmortem(unittest.TestCase):
         advice = pm.extract_selfload_audit([cell('advice'), cell('facts', strict_pass=True)])
         text = pm.format_selfload_audit_markdown(advice)
         self.assertIn('facts only 1, advice only 0', text)
+        self.assertIn('`x25519` 1/2', text)
+        from unittest.mock import patch
+        with patch.object(pm, 'format_dossier_markdown', return_value=text):
+            jobs = pm.build_postmortem_jobs({'selfload_audit': advice}, allow_repro=False)
+        self.assertEqual(len(jobs), 4)
+        for _, _, _, prompt in jobs:
+            self.assertIn('matched repair study', prompt)
+            for bad in ('R4-R5', 'R1->R5', '0-pass', 'run_ode_repro'):
+                self.assertNotIn(bad, prompt)
         self.assertNotIn('old only', text)
         with self.assertRaisesRegex(ValueError, 'mixed repair'):
             pm.extract_selfload_audit([old, cell('advice')])
@@ -144,6 +153,17 @@ class TestCruciblePostmortem(unittest.TestCase):
         text = pm.format_dispositions_markdown({'items': [{'id': 'wait', 'status': 'deferred', 'note': note}]})
         self.assertIn(r'Call 2 \| Call 3', text)
         self.assertTrue(text.splitlines()[-1].endswith('paired control. |'))
+
+    def test_same_huffman_question_at_two_proof_boundaries(self):
+        question = dict(request='need below', arithmetic={'goals': ['x4(nw) > 0 or x4(nw) <= 0?']})
+        def sig(phase, kind, text, cause='proof_stop'):
+            return pm.normalize_diag_signature('arith_need_below', text,
+                dict(question, site=dict(phase=phase, kind=kind)), cause)
+        inner = sig('loop-entry', 'maintains', 'need below\nwhich case: text')
+        self.assertEqual(inner, sig('loop-entry', 'maintains', 'new wording'))
+        self.assertIn('x4(nw)', inner)
+        self.assertNotEqual(inner, sig('loop-back-edge', 'byte', 'new wording'))
+        self.assertNotEqual(inner, sig('loop-entry', 'maintains', 'new wording', 'search_limit'))
 
     def test_search_stop_keeps_the_request_and_charges_but_not_the_register_map(self):
         diag = ('refused in ladder (f.ode:42, pc +0x10):\n  vars: wanted=rax, expected=rdi\n'

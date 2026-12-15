@@ -58,6 +58,12 @@ class SelfLoadExperienceTests(unittest.TestCase):
             ["field_notes.md"],
         )
 
+    def test_code_always_takes_precedence_over_note_commands(self):
+        for source in ('extern "C" fn solve(x: u64) {}', 'inline fn helper(x: u64) {}',
+                       '```ode\nextern "C" fn solve\n(\n', '```ode\nstruct Pair { x: u64, }'):
+            self.assertEqual(run_suite.parse_experience_load_requests(
+                'LOAD field_notes.md\n' + source, 'solve'), [])
+
     def test_03_extract_ode_source_exact_entry_word_boundary_and_canonical_unroll(self):
         reply = (
             "```ode\nfn seal(x: u64) -> u64 { return x }\n```\n"

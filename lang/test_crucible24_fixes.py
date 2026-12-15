@@ -251,32 +251,18 @@ extern "C" fn bad_seq4(out: &out [u8; 32], base: u64<0..1000>)
         self.assertIn("`rax`", h_rax)
         self.assertNotIn("rbp", h_rax)
 
-        h_cmp_secret = ode_tool._diagnostic_hint(
-            "need compare",
-            "x86_64",
-            info={"hl_meta": {"fn": "f"}},
-            contract={"trace": ["i"]},
-            arith={"goal": "is v94 equal to 1, below it, or above it?"},
-        )
-        self.assertIn("never add a machine branch on data kept out of the trace", h_cmp_secret)
-
-        h_cmp_mixed = ode_tool._diagnostic_hint(
-            "need compare",
-            "x86_64",
-            info={"hl_meta": {"fn": "f"}},
-            contract={"trace": ["i"]},
-            arith={"goal": "is rdi(i) equal to rsi(k), below it, or above it?"},
-        )
-        self.assertIn("never add a machine branch on data kept out of the trace", h_cmp_mixed)
-
-        h_cmp_trace_only = ode_tool._diagnostic_hint(
-            "need compare",
-            "x86_64",
-            info={"hl_meta": {"fn": "f"}},
-            contract={"trace": ["i"]},
-            arith={"goal": "is rdi(i) equal to 0, below it, or above it?"},
-        )
-        self.assertIn("`if ... { ... } else { ... }`", h_cmp_trace_only)
+        # Pass real rows through the formatter. A hand-built 'goal' string
+        # hid a bug: the live parser never supplied such a field.
+        for arch, i, k in [('x86_64', 7, 6), ('arm64', 0, 1)]:
+            def compare(row):
+                return ode_tool.format_source_diagnostic(
+                    {'f': {'hl_meta': {'fn': 'f'}}}, None, 'f', 'need compare\ngs ' + row, target=arch,
+                    contract={'trace': ['i'], 'args': [('i', 'number'), ('k', 'number')]})[0]
+            for row in ['-1 94:1', f'0 {i}:1 {k}:-1', f'0 {i}:1 14:-1']:
+                hint = compare(row)
+                self.assertIn('never add a machine branch on data kept out of the trace', hint)
+                self.assertNotIn('`if ... { ... } else { ... }`', hint)
+            self.assertIn('`if ... { ... } else { ... }`', compare(f'0 {i}:1'))
 
         self.assertEqual(
             run_suite.classify_failure(

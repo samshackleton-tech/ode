@@ -1047,10 +1047,15 @@ class TestRunSuite(unittest.TestCase):
 
     def test_29_classify_failure_v38_forensic_buckets(self):
         """`classify_failure` routes v38 forensic diagnostics out of `other` into exact buckets."""
-        self.assertEqual(
-            run_suite.classify_failure("pack", "refused in f (t.ode:10):\n  need shift\n  cannot show ...", 1),
-            "arith_need_entail",
-        )
+        for kind in ('shift', 'samebyte', 'know', 'branch', 'branch_neq'):
+            self.assertEqual(run_suite.classify_failure(
+                'pack', f'refused in f (t.ode:10):\n  need {kind}\n  cannot show ...', 1), 'proof_choice')
+        self.assertEqual(run_suite.classify_failure(
+            'pack', 'refused: word terms cover this element but the byte proof lacks a matching range', 1),
+            'place_error')
+        self.assertEqual(run_suite.classify_failure('pack', 'need below', 1), 'arith_need_below')
+        self.assertEqual(run_suite.classify_failure(
+            'pack', 'different wording', 1, {'request': 'need below'}), 'arith_need_below')
         self.assertEqual(
             run_suite.classify_failure("pack", "refused in f (t.ode:10):\n  need same\n  cannot show ...", 1),
             "arith_need_entail",
@@ -1171,6 +1176,20 @@ class TestRunSuite(unittest.TestCase):
                 self.assertTrue((td_p / f"{c['cell_id']}.o").is_file())
                 self.assertFalse((td_p / f"{c['cell_id']}.proof").is_file())
                 self.assertEqual(c["final_metrics"]["proof_bytes"], 3)
+
+                # No repair remains after a one-shot reply. Pack should not
+                # occupy an API slot, even on a failed proof.
+                args.max_rounds = 1
+                def last_pack(cmd, work, extra_env=None):
+                    self.assertIn('pack', cmd)
+                    self.assertTrue(gen_sem.acquire(blocking=False))
+                    gen_sem.release()
+                    return 1, 'need below', 0.01
+                run_suite.run_tool = last_pack
+                failed = run_suite.run_cell(task, 'm1', 'arm64', args, 'k', run_suite.BudgetGuard(10.0),
+                                             td_p, threading.BoundedSemaphore(2), arm='exp_prompt', gen_sem=gen_sem)
+                self.assertFalse(failed['strict_pass'])
+                self.assertEqual(failed['rounds'][0]['category'], 'arith_need_below')
         finally:
             run_suite.call_openrouter, run_suite.run_tool = orig_api, orig_tool
             run_suite.run_verify2_on_bundle, run_suite.run_native_test = orig_v2, orig_nat

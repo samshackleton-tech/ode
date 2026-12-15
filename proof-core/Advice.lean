@@ -312,6 +312,14 @@ def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
     s!"held {i} {showCall ctx c} = {heldRow v}\n"
   s!"wanted {showCall ctx needed}\n" ++ String.join held
 
+/-- The frame range is in bounds. Report the first gap in the same order as
+`frameRunIds`, relative to this input rather than the caller's stack. -/
+private def frameInputError (s : Sym) (off : Int) (n : Nat) : String := Id.run do
+  for k in [:n / 4] do
+    if (frameWordId s (off + 4 * (k : Int))).isNone then
+      return s!"cannot recover every 4-byte word of the local input; first missing word at byte offset {4 * k}"
+  return "local input overlaps the call output"
+
 /-- On a failed byte-output call, ask the same rule about each input in
 isolation. Use the state at the call, after interning frame words. -/
 def inputMetaFor (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int × Nat)) : String :=
@@ -325,8 +333,7 @@ def inputMetaFor (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int ×
             | some off, some sp =>
               if n == 0 || n % 8 != 0 then "local input must cover whole 8-byte cells"
               else if off < sp ∨ off + (n : Int) > 0 then "input extends past the live frame"
-              else if (frameRun s r n).isNone then "cannot recover every 4-byte word of the local input"
-              else "local input overlaps the call output"
+              else frameInputError s off n
             | _, _ => "neither an entry buffer range nor a known frame address"
           s!"{n} bytes: {why}"
         | _ => "argument kind not supported by the byte-output call rule"

@@ -431,7 +431,14 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         let here := Lin.add lo (Lin.const (k : Int))
         let byteOff := if eb == 1 then here else Lin.scale (eb : Int) here
         match wroteElemAt s.facts w byteOff s.wrote eb with
-        | none => .err s!"a place: a byte of the run is not known written (run {runName}, offset {showRowSparse byteOff}, phase {phase})"
+        | none =>
+          let atWord := match Lin.isConst byteOff with
+            | some j => j >= 0 && (wroteWIds s.wroteW w (j.toNat / 4) ((j.toNat % 4 + eb + 3) / 4) 0).isSome
+            | none => false
+          if atWord then
+            .err s!"a place: word terms cover this element but the byte proof lacks a matching range (run {runName}, offset {showRowSparse byteOff}, width {eb}, phase {phase})"
+          else
+            .err s!"a place: a byte of the run is not known written (run {runName}, offset {showRowSparse byteOff}, phase {phase})"
         | some val =>
           let oneElem : V Sym := do
             let (res, s1) ← seval ctx ((x, .lin here) :: env) s b
@@ -581,7 +588,11 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           let vs := String.intercalate " " (badVInit.map toString)
           .err s!"at the place {p'.pc} vector register {vr} is not initialized\nall-unkept-vec {vs}"
         else
-        let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1, vec := keptVec }
+        -- Match generalize: dropping a slot also drops every tracked range
+        -- it overlaps. The loop body may write a fresh range there.
+        let first : Sym := { s with frame := s.frame.filter fun c => !p'.isDroppedFrame c.1,
+                                    frameRuns := s.frameRuns.filter fun fr => !p'.isDroppedFrameRun fr,
+                                    vec := keptVec }
         let g0 := first.general ctx.nreg p'
         match assumeAtHead ctx "place" p' g0 it with
         | .error (msg, kind) => .err msg (some s!"loop-entry {kind} pc={p'.pc}")

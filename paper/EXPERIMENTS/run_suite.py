@@ -757,7 +757,7 @@ def pack_feedback(output: str, record: dict) -> str:
     return (diag + output[end:]).strip() if isinstance(diag, str) else output
 
 
-def classify_failure(stage: str, out: str, rc: int) -> str:
+def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
     primary = extract_primary_diagnostic(out)
     low = primary.lower()
     if rc == 124 or "timeout after" in low:
@@ -781,10 +781,22 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "prover_fact_cap"
     if "refused with a proof" in low or "false on probe #" in low:
         return "concrete_counterexample"
-    if "fast-fail prover stopped" in low or "need branch" in low:
+    if "fast-fail prover stopped" in low:
         return "prover_fast_fail"
-    if "cannot decide: is " in low or "need compare" in low:
-        return "arith_need_compare"
+    # Classify the request separately from the reason the search stopped.
+    # Archived reports can lack the structured record.
+    request = (selected or {}).get('request')
+    if not request:
+        match = re.search(r'(?m)^\s*(need \w+)\b', low)
+        request = match[1] if match else ''
+    if request in ('need know', 'need branch', 'need branch_neq', 'need shift', 'need samebyte'):
+        return 'proof_choice'
+    if request == 'need below':
+        return 'arith_need_below'
+    if request == 'need compare' or 'cannot decide: is ' in low:
+        return 'arith_need_compare'
+    if request in ('need entail', 'need same'):
+        return 'arith_need_entail'
     if "malformed `writes` clause" in low:
         return "compile_or_parse_error"
     if ("ode does not use semicolons" in low or "calling {" in low or "calling `" in low
@@ -820,8 +832,6 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or "a use of a definition opened where a number is needed" in low
             or "a number is expected (or a use of a definition whose value is held)" in low):
         return "spec_need_open"
-    if "need entail" in low or "need below" in low or "need know" in low or "need shift" in low or "need same" in low:
-        return "arith_need_entail"
     if (
         "is not one run" in low
         or ("writes " in low and "not one run" in low)
@@ -839,6 +849,7 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
     if (
         "place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
         or "a byte of the run is not known written" in low
+        or "word terms cover this element" in low
         or "where the written places begin is not known" in low
         or "a place says what is written" in low
         or "what a place says is written is said by the use of a definition" in low
@@ -1259,7 +1270,9 @@ def build_target_experience_views(pack: dict, target: str) -> tuple[str, str, di
 def parse_experience_load_requests(reply: str, entry_fn: str) -> list[str]:
     """If a reply asks to load experience files (`LOAD <path>` lines) and does NOT submit
     an implementation defining `fn <entry_fn>(...)`, return the ordered deduplicated filenames."""
-    if re.search(rf"(?m)^\s*fn\s+{re.escape(entry_fn)}\s*\(", reply):
+    # A draft or submission must never turn into a free generation round,
+    # including an extern entry, a wrapped signature or a partial code block.
+    if '```' in reply or re.search(r'\bfn\s+\w+\s*\(', reply):
         return []
     reqs: list[str] = []
     seen: set[str] = set()
@@ -1792,7 +1805,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         })
                         _log(f"[load]  {cell_id} R{rnum} L{exp_load_turns}: loaded={loaded_names} ({loaded_bytes} B, {api_s:.1f}s, ${cost:.3f})")
                         resp_text = "\n".join(resp_parts)
-                        messages.append({"role": "assistant", "content": reply})
+                        commands = '\n'.join('LOAD ' + name for name in load_reqs)
+                        messages.append({'role': 'assistant', 'content': commands})
                         messages.append({"role": "user", "content": resp_text})
                         if rnum == 1:
                             base_prefix_len = len(messages)
@@ -1919,6 +1933,11 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             (out_dir / f"{cell_id}.r{rnum}.ode").write_text(ode_src, encoding="utf-8")
             out_o.unlink(missing_ok=True)
 
+            # The last submission cannot need a further model call. The local
+            # pool remains bounded separately, including when every pack is slow.
+            if rnum == args.max_rounds and gen_sem is not None and gen_sem_box and gen_sem_box[0]:
+                gen_sem.release()
+                gen_sem_box[0] = False
             # Step A: `ode pack --c-abi` (bounded local prover concurrency so parallel API cells do not starve each other)
             # Neither member of a repair pair should inherit the other's proof.
             arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
@@ -2184,7 +2203,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
             else:
                 fb = out_p_txt
-                cat = classify_failure("pack", fb, rc_p)
+                cat = classify_failure("pack", fb, rc_p, rec.get('selected'))
                 rec["stage"] = "pack_failed"
                 rec["category"] = cat
                 rec["diagnostic_head"] = fb[-600:] if "Traceback" in fb else fb[:600]

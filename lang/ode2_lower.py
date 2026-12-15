@@ -1043,8 +1043,8 @@ class DirectLowerer:
             if isinstance(inv, BinExpr) and inv.op == '||':
                 raise Ode2LowerErr(
                     f"{self.src}: line {inv.line}: `invariant` cannot use disjunction `||` (`{format_expr(inv)}`); "
-                    "state facts that hold on both paths. For adjacent integers such as `x == 0 || x == 1`, "
-                    "write `0 <= x, x <= 1`."
+                    "the invariant must hold on both paths. A conditional value can be defined in a `spec fn` "
+                    "and related to the loop state by an equality."
                 )
             if isinstance(inv, BinExpr) and inv.op == '==' and any(
                 isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
@@ -1393,6 +1393,12 @@ class DirectLowerer:
                 return None
             bd_v = eval_const_int(e.rhs, self.tm.consts, self.src)
             if bd_v is None:
+                if kw == 'ensures':
+                    raise Ode2LowerErr(
+                        f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
+                        f"the upper bound for `{format_expr(lhs)}` must be a compile-time integer. "
+                        f"A constant cap does not establish this relation to `{format_expr(e.rhs)}`."
+                    )
                 return None
             eff_bd = bd_v + 1 if e.op == "<=" else bd_v
             if eff_bd <= 0:
@@ -1573,10 +1579,18 @@ class DirectLowerer:
                             f"{self.src}: line {e.line}: `fn {fn.name}` names its return `{ret_var}` "
                             f"(`-> ({ret_var}: ...)`); write `ensures {ret_var} == ...` instead of `result`"
                         )
+                    if (isinstance(e, BinExpr) and e.op in ('<', '<=', '>', '>=')
+                            and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var):
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
+                            f"the scalar result contract is an equation `{ret_var} == EXPR`. "
+                            "A return refinement such as `-> u64<0..B>` gives a constant bound only, "
+                            "not a relation to another input."
+                        )
                     raise Ode2LowerErr(
                         f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
                         f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`) "
-                        f"or output field upper bounds (`out.field < B` / `out.u64(off) < B`); "
+                        f"or constant output field upper bounds (`out.field < B` / `out.u64(off) < B`); "
                         f"a refinement return type (`-> u64<0..B>`) gives a constant bound only. "
                         f"To relate the result to another input, give an exact result equation or check the relation in the caller."
                     )

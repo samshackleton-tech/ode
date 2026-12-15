@@ -567,7 +567,7 @@ Bob wants to rule out two mistakes: checking only part of the code and checking 
 #block(width: 6.80in)[
 Distribute source or send the library from `ode pack`. `ode audit` hashes and decodes a single snapshot. It takes the proof only from that snapshot, never from a second file or a prover.
 
-#block(above: 0.42em, below: 0.42em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `dvb6kgvxowmxb5m7vc63acl4kgjxrr34amtblgawdtauao3ut67q`]
+#block(above: 0.42em, below: 0.42em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `wncgik4ltwzheqjpq2bwqq66yvq4jnekftipeobxpqe4e2fq6aba`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.

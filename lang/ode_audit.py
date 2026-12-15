@@ -1309,25 +1309,6 @@ class PackProofError(SystemExit):
         self.also_failures = list(also_failures)
 
 
-def _count_cond_splits(info):
-    """Count conditional branch / cmov / csel instructions in a compiled function `info`."""
-    if not info:
-        return 0
-    lmap = info.get("line_map") or ()
-    items = lmap.values() if isinstance(lmap, dict) else lmap
-    cnt = 0
-    for item in items:
-        if isinstance(item, dict):
-            txt = (item.get("asm") or "").strip().lower()
-        elif isinstance(item, (list, tuple)) and len(item) > 2:
-            txt = (item[2] or "").strip().lower()
-        else:
-            txt = ""
-        if txt.startswith(("cmov", "csel", "b.", "cbz ", "cbnz ", "je ", "jne ", "jb ", "jbe ", "ja ", "jae ", "jl ", "jle ", "jg ", "jge ")):
-            cnt += 1
-    return cnt
-
-
 def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None):
     """Fast (~50 ms) concrete counterexample pre-filter across entry and all reachable helpers
     before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
@@ -1454,53 +1435,13 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             contract = sp.contracts.get(orig_sym)
         except Exception:
             contract = None
+    # A static count of branches does not explain why the search stopped.
     extra_note = ""
     if "search budget exceeded" in msg:
-        mq = re.search(r"\(search budget exceeded[^)]*\)", msg)
-        q_str = mq.group(0) if mq else "(search budget exceeded)"
-        q_str = re.sub(r";\s*set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise", "", q_str)
-        n_splits = _count_cond_splits(info)
-        if n_splits >= 6:
-            extra_note = (
-                f"NOTE: prover {q_str} ({n_splits} branch/select splits in `{orig_sym}`); last open obligation above (not a counterexample). "
-                f"Many `select`s or branches one after another in one function multiply the paths the proof goes through: "
-                f"move repeated per-element checks into a small helper `fn` with its own `ensures` contract "
-                f"(Ode's fast calling convention keeps helper calls cheap), or insert a `join invariant ...` merge point. "
-                f"For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
-                f"(1 instruction, 0 path splits) over chained `select`."
-            )
-        else:
-            extra_note = (
-                f"NOTE: prover {q_str}; last open obligation above (not a counterexample). "
-                f"Inspect the open obligation above — add the missing loop `invariant` or factor a repeated step "
-                f"into a helper `fn` with its own `ensures` contract."
-            )
+        limit = re.search(r"search budget exceeded after [^;)]*", msg)
+        extra_note = "NOTE: " + (limit[0] if limit else "search budget exceeded")
     elif prove.BOTH_SEARCHES in msg:
-        # (what the quick search's note says of helping the proof; the offer to search longer has been taken)
-        n_splits = _count_cond_splits(info)
-        split_msg = f" ({n_splits} branch/select splits in `{orig_sym}` multiply proof paths)" if n_splits >= 6 else ""
-        bitop_tip = (
-            "\n  For 0/1 validity flags, prefer bitwise `ok := ok & flag` or `bad := bad | err` "
-            "(1 instruction, 0 path splits) over chained `select`."
-            if n_splits >= 6 else ""
-        )
-        extra_note = (
-            f"NOTE: the prover's quick search stopped early, and its long search found no proof either{split_msg}.\n"
-            "What did you mean here, and how should I prove this step?\n"
-            "  If the code or loop invariant needs help: add the missing bound/equation to `invariant`, "
-            "insert a `join invariant ...` merge point, or move repeated checks into a small helper `fn` "
-            f"whose contract has `ensures result == ...` for the specification's `spec fn`.{bitop_tip}"
-        )
-    elif reason.lstrip().startswith("need "):
-        n_splits = _count_cond_splits(info)
-        if n_splits >= 6:
-            extra_note = (
-                f"NOTE: {n_splits} branch/select splits in `{orig_sym}` multiply proof paths.\n"
-                "What did you mean here, and how should I prove this step?\n"
-                "  If the code or loop invariant needs help: add the missing bound/equation to `invariant`, "
-                "insert a `join invariant ...` merge point, or move repeated checks into a small helper `fn` "
-                "whose contract has `ensures result == ...` for the specification's `spec fn`."
-            )
+        extra_note = "NOTE: the quick search stopped early; the full search found no proof."
     also_out = []
     sp_all = None
     if full_spec_text and getattr(exc, "also", None):

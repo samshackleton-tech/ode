@@ -28,7 +28,7 @@ from hl_ast import (
     _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
     _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr,
     _expr_is_tail_call, _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
-    _calls_a_fn, _has_real_call_expr,
+    _calls_a_fn,
 )
 from hl_place import *  # noqa: F401,F403
 from hl_place import (
@@ -49,11 +49,12 @@ def _check_no_nested_calls(stmts, fn_names, src):
     """Refuse nested function calls inside compound expressions (Ode 2.0 §4: no silent multi-call
     hoisting — bind each call result explicitly with `let t = f(...)`)."""
     def _chk_arg(e, ctx):
-        if _has_real_call_expr(e, fn_names):
+        calls = _collect_real_calls_expr(e, fn_names)
+        if calls:
             lbl = "function call" if isinstance(e, Call) and _calls_a_fn(e.name, fn_names) else "nested function call"
             raise HLErr(
                 f"{src}: line {getattr(e, 'line', 1)}: {lbl} inside {ctx} is not allowed; "
-                f"bind each call result sequentially with `let t = ...` first"
+                f"bind each call result sequentially, starting with `let t = {calls[0].name}(...)`"
             )
 
     def _chk_rhs(e):

@@ -82,9 +82,19 @@ def _wall_elapsed_s(cell: dict) -> float | None:
         return None
 
 
-def normalize_diag_signature(category: str, diag_text: str) -> str:
-    """Distill a failing round's primary diagnostic into a stable clustering signature,
-    excluding appended secondary blocks (`also, ...`), `NOTE:` search summaries, and hints."""
+def normalize_diag_signature(category: str, diag_text: str, selected=None, stop_cause=None) -> str:
+    """Prefer the recorded question and proof phase. Parse text for older runs."""
+    selected = selected or {}
+    request = selected.get('request', '')
+    if request.startswith('need '):
+        site = selected.get('site') or {}
+        phase = ' '.join(filter(None, [site.get('phase'), site.get('kind')]))
+        goals = ((selected.get('arithmetic') or {}).get('goals') or
+                 [(selected.get('spec') or {}).get('goal') or (selected.get('calls') or {}).get('needed')])
+        sig = [request, phase, *goals]
+        if stop_cause == 'search_limit' or selected.get('search_limited'):
+            sig.insert(0, 'search limit')
+        return _normalize_signature(' | '.join(filter(None, sig)))
     primary = run_suite.extract_primary_diagnostic(diag_text or "")
     txt = primary.strip()
     if not txt:
@@ -137,7 +147,10 @@ def normalize_diag_signature(category: str, diag_text: str) -> str:
         if not non_hdr:
             return f"{category}: <empty diagnostic>"
         picked = non_hdr[:2]
-    sig = " | ".join(picked)
+    return _normalize_signature(' | '.join(picked))
+
+
+def _normalize_signature(sig):
     sig = re.sub(r"/tmp/[^\s:)]+", "<tmp>", sig)
     sig = re.sub(r"the contract of [A-Za-z0-9_]+", "the contract of <fn>", sig)
     sig = re.sub(r"in fn `[A-Za-z0-9_]+`", "in fn `<fn>`", sig)
@@ -264,6 +277,7 @@ def compute_baseline_delta(results_json: pathlib.Path, baseline_json: pathlib.Pa
 def _repair_audit(cell_files):
     """Compare feedback within case and model. Access to notes is a block, not the treatment."""
     pairs = {}
+    parent_counts = {}
     observed = {c['arm'] for _, c in cell_files}
     arms = next((a for a in run_suite.REPAIR_ARMS if observed.issubset(a)), None)
     if not arms:
@@ -283,6 +297,11 @@ def _repair_audit(cell_files):
         if arm in pair:
             raise ValueError(f'{path.name}: wrong or duplicate feedback arm for {key}')
         pair[arm] = cell
+        parent = cell.get('parent_task')
+        if parent:
+            counts = parent_counts.setdefault(parent, {'sessions': 0, 'passes': 0})
+            counts['sessions'] += 1
+            counts['passes'] += int(cell['strict_pass'])
     totals = collections.Counter()
     for key, pair in pairs.items():
         if len(pair) != 2:
@@ -310,7 +329,7 @@ def _repair_audit(cell_files):
                 totals[arm + '_read'] += int(bool(_extract_loaded_files(c)))
             if _extract_loaded_files(left) != _extract_loaded_files(right):
                 totals['different_reads'] += 1
-    return {'repair_pairs': dict(totals), 'repair_arms': list(arms)}
+    return {'repair_pairs': dict(totals), 'repair_arms': list(arms), 'parents': parent_counts}
 
 
 def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
@@ -475,15 +494,7 @@ def extract_postmortem_dossier(
         bk["cost_usd"] += total_cost
         bk["cell_api"].append(total_api)
         bk["cell_tool"].append(total_tool)
-        for ld in loads:
-            if isinstance(ld, dict) and isinstance(ld.get("loaded"), list):
-                for fnm in ld["loaded"]:
-                    bk["loads_by_file"][str(fnm)] += 1
-            elif isinstance(ld, dict):
-                fname = ld.get("file") or ld.get("name") or str(ld)
-                bk["loads_by_file"][str(fname)] += 1
-            else:
-                bk["loads_by_file"][str(ld)] += 1
+        bk['loads_by_file'].update(_extract_loaded_files(j))
 
         for idx, r in enumerate(rounds):
             rnum = int(r.get("round") or (idx + 1))
@@ -523,7 +534,7 @@ def extract_postmortem_dossier(
             ode_file = run_dir / f"{jp.stem}.r{rnum}.ode"
             # Prefer full saved `.diag.txt` over 600-char truncated JSON `diagnostic_head` so signatures never clip mid-line.
             diag_txt = _read_text_limited(diag_file, 4000) or str(r.get("diagnostic_head") or "")
-            sig = normalize_diag_signature(cat, diag_txt)
+            sig = normalize_diag_signature(cat, diag_txt, r.get('selected'), r.get('stop_cause'))
             ckey = (cat, sig)
             cl = clusters_map.get(ckey)
             if cl is None:
@@ -716,6 +727,7 @@ def format_selfload_audit_markdown(sa: dict) -> str:
     if 'repair_pairs' in sa:
         t = collections.Counter(sa['repair_pairs'])
         a, b = sa.get('repair_arms', ('old', 'new'))
+        parents = ', '.join(f"`{name}` {v['passes']}/{v['sessions']}" for name, v in sorted(sa.get('parents', {}).items()))
         return (
             '### Matched feedback and access to notes\n\n'
             f"- **Strict passes by pair:** both {t['both']}, {a} only {t[a]}, {b} only {t[b]}, "
@@ -723,6 +735,7 @@ def format_selfload_audit_markdown(sa: dict) -> str:
             f"- **Note delivery:** {t['prompt']} pairs with notes inline and {t['self-load']} with an index. "
             f"Of the latter, {t[a + '_read']} {a} and {t[b + '_read']} {b} sessions read files. "
             f"The files read differed in {t['different_reads']} pairs. Reads occur after assignment.\n"
+            + (f'- **Strict passes by parent task:** {parents}.\n' if parents else '')
         )
     lines = [
         "### Self-Load Experience Audit (`exp_selfload` vs `exp_prompt`)",
@@ -1208,9 +1221,14 @@ def run_tool_subagent(
     }
 
 
-def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None) -> list[tuple[str, str, str, str]]:
+def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None, allow_repro=True) -> list[tuple[str, str, str, str]]:
     """Build the 4 zero-history Step 4-9 post-mortem sub-agent jobs."""
     md_dossier = format_dossier_markdown(dossier)
+    if dossier.get('selfload_audit', {}).get('repair_pairs'):
+        md_dossier += ('\nThis is a matched repair study. Compare the single submissions within each case and model. '
+                       'Access to notes is paired; reading them is a later choice.\n')
+    replay = ('Use `run_ode_repro` to test whether the failures still occur.' if allow_repro else
+              'There is no execution tool. Separate source inspection from evidence in the recorded run.')
     common_rules = (
         "You have read-only tools over `repo` (current Ode HEAD) and `run_dir` (all saved Crucible "
         "cell JSONs, `.rN.ode`, `.rN.diag.txt`, and `run.log`). Always verify claims by reading the "
@@ -1228,8 +1246,7 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None) -
             f"{md_dossier}\n\n## Mission (Steps 4 & 5)\n"
             "1. Inspect `run.log`, straggler cells/rounds, `length` truncations, native anomalies, and "
             "`paper/EXPERIMENTS/run_suite.py` + `crucible.py`.\n"
-            "2. Explain WHY API latency, prompt token growth (`R1->R5`), and `output_token_limit` rounds happened "
-            "(including why cheap or mid-tier models took >250 s/task and whether `exp_selfload` helped or hurt).\n"
+            "2. Separate queue, API, pack and native costs. Inspect prompt growth and truncation only where recorded.\n"
             "3. Check `classify_failure` on every `other` cluster in `run_dir`.\n"
             "4. Propose ranked harness/prompt/panel speedups & bug fixes (never suggest adding wall-clock timeouts on local tools!).\n",
         ),
@@ -1237,12 +1254,11 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None) -
             "pm_step7_prover_compiler", m_default,
             f"You are a zero-history Step 7 Ode prover, compiler, and lowering auditor. {common_rules}",
             f"{md_dossier}\n\n## Mission (Step 7)\n"
-            "1. Read actual failing `.rN.ode` and `.rN.diag.txt` files for the top `arith_need_entail`, "
+            "1. Read actual failing `.rN.ode` and `.rN.diag.txt` files for the top `arith_need_entail`, `arith_need_below`, `proof_choice`, "
             "`arith_need_compare`, `place_error`, `reg_alloc_no_free_reg`, `compile_or_parse_error`, "
             "`spec_depth_limit`, `spec_need_open`, and `other` clusters.\n"
             "2. Inspect actual source code in `proof-core/prove.py`, `proof-core/ProveMain.lean`, `proof-core/Core.lean`, "
-            "`lang/ode_hl.py`, `lang/ode_unified.py`, and `lang/hl_alloc.py` — AND use `run_ode_repro` (with `mode=pack` "
-            "or `check`) to test whether top failures STILL reproduce on current `repo` HEAD!\n"
+            f"`lang/ode_hl.py`, `lang/ode_unified.py`, and `lang/hl_alloc.py`. {replay}\n"
             "3. Separate already-fixed bugs from STILL-OPEN prover completeness gaps and compiler bugs. Never guess root causes without reading the responsible source lines.\n"
             "4. Propose concrete, minimal, Wirth-clean fixes ranked by (Crucible cells lifted / complexity cost).\n",
         ),
@@ -1250,11 +1266,11 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None) -
             "pm_step8_docs_diagnostics", m_default,
             f"You are a zero-history Step 8 Ode diagnostics and documentation auditor applying What Would Wirth Do (WWWD). {common_rules}",
             f"{md_dossier}\n\n## Mission (Step 8)\n"
-            "1. Trace multi-round stalls (`R1->R5` on the same cells) in `run_dir` `.rN.diag.txt` files to find "
+            "1. Compare saved edits and `run_dir` `.rN.diag.txt` files to find "
             "misleading, noisy, or missing diagnostics, plus every `unsupported_spec_or_hl` and `compile_or_parse_error` cluster.\n"
             "2. Cross-check against current `lang/ode_tool.py`, `lang/ode_hl.py`, `lang/ode_unified.py`, and `docs/QUICKSTART.md`.\n"
             "3. Apply WWWD: whenever a documented 'gotcha' can be fixed directly in the parser/compiler/diagnostic instead, say so first.\n"
-            "4. Rank concrete error-message & doc improvements (respecting `docs/QUICKSTART.md <= 3,500` words).\n",
+            "4. Rank concrete error-message and doc improvements. Keep `docs/QUICKSTART.md` concise.\n",
         ),
         (
             "pm_step9_language_design", m_default,
@@ -1262,9 +1278,8 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None) -
             f"{md_dossier}\n\n## Mission (Step 9)\n"
             "1. Read ALL passing `.rN.ode` solutions listed in Section B and identify ugly workarounds or performance cliffs "
             "(e.g. redundant calls, awkward scalar-indexed helpers, byte-split hacks).\n"
-            "2. Read the deepest R4-R5 failing `.rN.ode` solutions across ALL tasks (especially 0-pass `zstd_huffman_literals`, "
-            "`zstd_frame_decode`, and `x25519`) alongside the task spec files in `paper/EXPERIMENTS/tasks/` and `proof-core/Core.lean`.\n"
-            "3. Verify top claims against current `repo` HEAD using `read_file` and `run_ode_repro`.\n"
+            "2. Compare the final submissions across the recorded tasks with `paper/EXPERIMENTS/tasks/` and `proof-core/Core.lean`.\n"
+            f"3. Verify top claims against the current source using `read_file`. {replay}\n"
             "4. Separate genuine model capability limits from structural Ode language/spec/contract friction, and rank top 3-5 "
             "Ode language or proof-rule proposals by (expected Crucible lift) vs (Meter 1 + Meter 2 cost).\n",
         ),
@@ -1289,7 +1304,9 @@ def run_postmortem(
     """Run deterministic dossier extraction + parallel Option B tool-using sub-agents."""
     repo = (repo_root or ROOT).resolve()
     dossier = extract_postmortem_dossier(run_dir, results_json=results_json, baseline_json=baseline_json)
-    jobs = build_postmortem_jobs(dossier, model_override=model_override)
+    has_odeverify = (repo / 'proof-core' / '.lake' / 'build' / 'bin' / 'odeverify').is_file()
+    eff_repro = bool(allow_repro and has_odeverify)
+    jobs = build_postmortem_jobs(dossier, model_override=model_override, allow_repro=eff_repro)
     if only_tags:
         want = set(only_tags)
         unknown = sorted(want - set(REQUIRED_SUBAGENTS))
@@ -1315,8 +1332,6 @@ def run_postmortem(
         return {"dossier": dossier, "agents": [], "total_cost_usd": 0.0, "out_dir": str(out_dir)}
 
     api_key = "" if chat_fn is not None else run_suite.load_openrouter_key()
-    has_odeverify = (repo / "proof-core" / ".lake" / "build" / "bin" / "odeverify").is_file()
-    eff_repro = bool(allow_repro and has_odeverify)
     toolset = PostmortemToolset(repo, run_dir, allow_repro=eff_repro)
 
     def _exec(job):

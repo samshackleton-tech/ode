@@ -2,7 +2,7 @@
 
 *Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf); printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
 
-Start with three questions. What is the mathematical answer? How will the machine compute it? Why do those instructions give that answer? In one Ode file (`.ode`), write a pure specification (`spec fn`) beside the implementation (`fn`). A loop invariant records the key step of the argument. The prover fills in details; the auditor need not rely on it.
+What is the mathematical answer? How should the machine compute it? Why do those instructions give that answer? Write the specification (`spec fn`) beside the implementation (`fn`) in one `.ode` file. A loop invariant records the key argument. The prover fills in details; the auditor need not rely on it.
 
 ---
 
@@ -40,7 +40,7 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
 Check each `spec fn` against its argument and result types and show that it terminates on its domain. Here `a.len - at` decreases at every recursive call. The verdict `shown` concerns the decoded statement, which omits the types of specification formals and results.
 
 - `=` binds immutable definitions (`const`, `type`, `let`, `use`), `:=` mutates (`var`, assignment, stores), and `==` tests equality everywhere including `ensures` and `invariant`.
-- `a: &[trace u8]` passes a read-only byte slice (`a` pointer + `a.len` unsigned 64-bit length) and marks its bytes `trace`-visible to allow early exit (§4 covers trace-equal code). Without `&out` or `&mut`, any write to caller memory is refused.
+- `a: &[trace u8]` passes a read-only byte slice (pointer `a` and length `a.len` of type `u64`) and marks its bytes `trace`-visible to allow early exit (§4 covers trace-equal code). Without `&out` or `&mut`, any write to caller memory is refused.
 - `ensures result == zeros(a)` fixes the return value; `stack(0)` caps stack use below the caller's return slot (inferred automatically when omitted on non-recursive `fn`).
 - With identical canonical contracts (`stack(0)`, no `needs`), x86-64 and AArch64 share the exact same 52-char contract ID (`yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra`)—matching the hand-written assembly `paper/examples/all_zero.ode` byte-for-byte.
 
@@ -116,7 +116,7 @@ Use the outcome and exit status to decide what to check next.
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** | `check`, `pack` (`1`) | Search stopped. At a limit, the sampled step may already have an answer. | `need entail` requires a fact. `need below` asks which case holds. Neither permits new trace dependencies. |
+| **`no proof found`** | `check`, `pack` (`1`) | Search stopped. At a limit, the sampled step may already have an answer. | `need entail` requires a fact. `need below` and `need compare` ask which case holds. `need know` lists candidate facts. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
 | **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
@@ -134,13 +134,13 @@ Specifications and machine code share one expression grammar. The table relates 
 | Explicit stack frames | `frame var st: S`, `frame(x86_64) var x: u64`, `frame(x86_64) p: u64`, `var tmp: [u8; 64] align(64)` | Zero hidden spills (`frame(arch)` works on locals and parameters and is stripped from `.ocl`). Regs: `x86_64` 12 scalar (6 CS), 14 `u32x4`; `arm64` 22 (10), 22. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); Wrapping mod `2^w`: `+%`, `-%`, `*%` | Exact ops prove no overflow/underflow. Wrapping ops (`+%`, `-%`, 1-insn `imul`/`mul` `*%`) work identically in `spec fn` and `fn`. |
 | Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | Scalar `&`, `\|`, `^` and constant shifts `k` in `0..63` work in code and specs (`>>>` rotates 32-bit `u32` words). |
-| Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms must be safe to evaluate and do not hide addresses/trip counts; bind runtime calls first with `let`, or use `if`/`else` when `trace`-authorized). |
+| Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms must be safe to evaluate and do not hide addresses/trip counts). |
 | Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v`, `[Struct; N]` | Read-only `&[u8]` accepts dynamic length `a.len` (fixed `&[u8; N]` coerces to `&[u8]` at calls); `&out`/`&mut` take fixed `N`. `[Struct; N]` lowers to SoA strided `le_bytes`. |
-| Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `&Struct` (never field-to-field or `spec fn` calls). Non-void `fn` uses `result == E` for `-> T`, or `r == E` for `-> (r: T)`; outputs use `out == E`, every `out.f == E`, and optional `out.f < B`. Keep `<= 6` ABI args on C-ABI `x86_64` fns (`&[T]` takes 2). |
+| Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `&Struct` (never field-to-field or `spec fn` calls). Non-void `fn` uses `result == E` for `-> T`, or `r == E` for `-> (r: T)`; outputs use `out == E`, every `out.f == E`, and optional constant bounds `out.f < B` or `out.f <= B`. Keep `<= 6` ABI args on C-ABI `x86_64` fns (`&[T]` takes 2). |
 | Runtime loops | `for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E` | `for` proves `lo <= hi` and auto-tracks `lo <= i <= hi` and `decreases hi - i`. Prefix writes on contract parameter `out` use `invariant out[0..i] == f(...)[0..i]` or `invariant out[0..i] == [expr for j in 0..i]`. |
 | Compile-time replication | `unroll i in lo..hi { ... }`, `proto` / `mixin` / `fix`, `inline fn` | Expands straight-line before lowering (`proto`/`mixin`/`fix` resolve `self`/`super`/`override` with contravariant `needs(...)`). `ODE_PROVE_MAX_FACTS` (default `1600`; `=0` disables cap) reports the `.ode` line when hit. |
 | Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` segments; pre-join output writes, completed ranges, and vector/slot bindings survive `join` cleanly. |
-| Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
+| Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Bind runtime calls with `let` before using their results in expressions. Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
 
 **Output loops:** `ensures out == le_bytes(8, [base + k for k in 0..4])` describes four words. After `i` words, use `invariant out[0..i*8] == le_bytes(8, [base + j for j in 0..i])`. The slice counts bytes. Describe them using contract inputs and scalars, not a local buffer. A contracted helper can fill that buffer for another call.
 

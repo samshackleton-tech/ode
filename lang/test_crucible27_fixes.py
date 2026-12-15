@@ -293,8 +293,32 @@ extern "C" fn top(out: &out Pair, x: u64, y: u64)
                                                         exc.reason, target=arch, spec_text=exc.spec_text)
             self.assertIn('argument 2 (`src`) of `copy`: 16 bytes', text)
             self.assertIn('cannot recover every 4-byte word', text)
+            self.assertIn('first missing word at byte offset 4', text)
             self.assertNotIn('argument 1', text)
             self.assertNotIn('do NOT establish', text)
+
+            # Both halves of a constant are known, so the gap moves to the
+            # high half of the second field. The offset is relative to tmp.
+            first = src.replace('tmp.a := x', 'tmp.a := 0').replace('out.a == x', 'out.a == 0')
+            with self.assertRaises(ode_audit.PackProofError) as caught:
+                self.pack(first, arch)
+            self.assertIn('first missing word at byte offset 12', caught.exception.reason)
+
+            # Both input cells now pass. The caller has the output words,
+            # but the byte proof cannot use them as a range at return.
+            both = first.replace('tmp.b := y', 'tmp.b := 0').replace('out.b == y', 'out.b == 0')
+            with self.assertRaises(ode_audit.PackProofError) as caught:
+                self.pack(both, arch)
+            reason = caught.exception.reason
+            self.assertIn('word terms cover this element', reason)
+            self.assertIn('offset 0, width 8, phase ensures-return', reason)
+            self.assertNotIn('not known written', reason)
+            with self.assertRaises(ode_audit.PackProofError) as caught:
+                self.pack(both.replace('    copy(out, &tmp)', ''), arch)
+            # Without the copy a concrete execution refutes the output.
+            self.assertTrue(caught.exception.reason.startswith('refused with a proof:'))
+            self.assertIn('output `out[0]` disagrees', caught.exception.reason)
+            self.assertNotIn('word terms cover', caught.exception.reason)
 
     def test_suffix_equality_rejected_at_clause_not_at_the_prefix(self):
         bad = PACKED.replace('for j in 0..i])', 'for j in 0..i]),\n            [j for j in i..4] == [base + j for j in i..4]')

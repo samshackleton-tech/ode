@@ -100,34 +100,19 @@ def _cget(contract, key, default=None):
     return getattr(contract, key, default)
 
 
-def _var_labels(target, info=None, contract=None):
-    """Map variable index i -> readable label like `rdx(len)` or `v17`."""
-    base = REG_NAMES_ARM if target == "arm64" else REG_NAMES_X86
-    arg_regs = ARG_REGS_ARM if target == "arm64" else ARG_REGS_X86
-    param_by_reg = {}
-    if contract is not None:
-        calling = _cget(contract, "calling")
-        if calling and calling.get("in"):
-            for pname, rname in calling["in"].items():
-                param_by_reg[rname] = pname
-        else:
-            for idx, (pname, _) in enumerate(_cget(contract, "args") or ()):
-                if idx < len(arg_regs):
-                    param_by_reg[arg_regs[idx]] = pname
-    alias_by_reg = {}
-    if info and info.get("regs"):
-        for alias, reg in info["regs"].items():
-            alias_by_reg.setdefault(reg, alias)
-    if info and isinstance(info.get("hl_meta"), dict):
-        for vnm, _role, vloc, _note in info["hl_meta"].get("var_map") or ():
-            if vloc and not vloc.startswith("["):
-                alias_by_reg.setdefault(vloc, vnm)
-    labels = []
-    for r in base:
-        tag = param_by_reg.get(r) or alias_by_reg.get(r)
-        labels.append(f"{r}({tag})" if tag and tag != r else r)
-    labels.append("rodata")
-    return labels
+def _entry_names(target, contract):
+    """The first variables are register values at entry, not later local aliases."""
+    calling = _cget(contract, 'calling') or {}
+    if calling.get('in'):
+        return {reg: name for name, reg in calling['in'].items()}
+    regs = ARG_REGS_ARM if target == 'arm64' else ARG_REGS_X86
+    return {reg: arg[0] for reg, arg in zip(regs, _cget(contract, 'args') or ())}
+
+
+def _var_labels(target, contract):
+    names = _entry_names(target, contract)
+    regs = REG_NAMES_ARM if target == 'arm64' else REG_NAMES_X86
+    return [f'{r}({names[r]})' if r in names and names[r] != r else r for r in regs] + ['rodata']
 
 
 def _infer_anon_var_bounds(facts, base_len):
@@ -321,33 +306,29 @@ def _matching_spec_comparisons(spec_text, raw_goals, contract=None, goal_vars=No
     return (normal_matches + table_matches)[:3]
 
 
-def format_inequality(nums, labels):
-    """Format a verifier row `[c, a0, a1, ...]` representing `c + sum a_i*v_i >= 0` cleanly."""
-    if not nums:
-        return "0 >= 0"
-    c = nums[0]
+def _row_parts(nums, labels):
+    """Put positive and negative terms on opposite sides, retaining the direction."""
+    c = nums[0] if nums else 0
     pos, neg = [], []
     for i, a in enumerate(nums[1:]):
-        if a == 0:
-            continue
-        name = labels[i] if i < len(labels) else f"v{i}"
-        term = name if abs(a) == 1 else f"{abs(a)}*{name}"
-        (pos if a > 0 else neg).append(term)
+        if a:
+            name = labels[i] if i < len(labels) else f"v{i}"
+            term = name if abs(a) == 1 else f"{abs(a)}*{name}"
+            (pos if a > 0 else neg).append(term)
     if not pos and not neg:
-        return f"{_fmt_const(c)} >= 0"
-    if pos and neg and c == 0:
-        return f"{' + '.join(pos)} >= {' + '.join(neg)}"
-    if neg and not pos:
-        return f"{' + '.join(neg)} <= {_fmt_const(c)}"
-    if pos and not neg:
-        return f"{' + '.join(pos)} >= {_fmt_const(-c)}"
-    lhs = " + ".join(pos)
-    rhs_terms = list(neg)
-    if c > 0:
-        lhs = f"{lhs} + {_fmt_const(c)}"
-    elif c < 0:
-        rhs_terms.append(_fmt_const(-c))
-    return f"{lhs} >= {' + '.join(rhs_terms)}"
+        return _fmt_const(c), '>=', '0'
+    if not pos:
+        return ' + '.join(neg), '<=', _fmt_const(c)
+    if not neg:
+        return ' + '.join(pos), '>=', _fmt_const(-c)
+    if c:
+        (pos if c > 0 else neg).append(_fmt_const(abs(c)))
+    return ' + '.join(pos), '>=', ' + '.join(neg)
+
+
+def format_inequality(nums, labels):
+    """Format a verifier row meaning c + sum a_i*v_i >= 0."""
+    return ' '.join(_row_parts(nums, labels))
 
 
 def _parse_sparse_row_tokens(toks):
@@ -497,9 +478,9 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
             if nums is None:
                 continue
             (facts if parts[0] == "fs" else goals).append(nums)
-    if not facts and not goals:
+    if not facts and not goals and kind != 'branch':
         return None
-    labels = _var_labels(target, info, contract)
+    labels = _var_labels(target, contract)
     anon_tags = _infer_anon_var_bounds(facts, len(labels))
     max_idx = max([len(labels) - 1] + list(anon_tags.keys()))
     goal_labels = [
@@ -511,14 +492,22 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
         for i, a in enumerate(g[1:]):
             if a != 0:
                 goal_vars.add(i)
-    fmt_goals = [format_inequality(g, goal_labels) for g in goals[:4]]
+    goals = goals[:4]
     if kind == 'below':
-        # The row represents d >= 0. Either that or d < 0 can answer the
-        # question. format_inequality can put a negative term on the left.
-        for i, goal in enumerate(fmt_goals):
-            left, op, right = re.split(r' (>=|<=) ', goal, maxsplit=1)
+        fmt_goals = []
+        for row in goals:
+            left, op, right = _row_parts(row, goal_labels)
             strict = '<' if op == '>=' else '>'
-            fmt_goals[i] = f'{left} {strict} {right} or {goal}?'
+            fmt_goals.append(f'{left} {strict} {right} or {left} {op} {right}?')
+    elif kind == 'compare':
+        fmt_goals = [_fmt_lin_expr(row, labels) + ' versus 0' for row in goals]
+    elif kind == 'samebyte':
+        # The first row in each pair is a variable number, not an inequality.
+        fmt_goals = [f'v{v[0]} if {_fmt_lin_expr(d, labels)} == 0' for v, d in zip(goals[::2], goals[1::2])]
+    elif kind == 'branch_neq':
+        fmt_goals = [_fmt_lin_expr(row, labels) + ' != 0' for row in goals]
+    else:
+        fmt_goals = [format_inequality(g, goal_labels) for g in goals]
     scored = []
     for f in facts:
         fvars = {i for i, a in enumerate(f[1:]) if a != 0}
@@ -535,16 +524,39 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
             break
     pretty_names = (info or {}).get("pretty_names") if isinstance(info, dict) else None
     origins = _format_var_origins(vo_lines, labels, pretty_names=pretty_names)
-    return {
-        "kind": kind, "goals": fmt_goals, "raw_goals": goals[:4],
+    data = {
+        "kind": kind, "goals": fmt_goals, "raw_goals": goals,
         "relevant_facts": rel_facts, "total_facts": len(facts),
         "var_origins": origins,
     }
+    if kind == 'compare':
+        # A matching row can rule out an endpoint. Only use facts with
+        # exactly the same coefficients, not a guess from a displayed name.
+        data['comparisons'] = []
+        for row in goals:
+            a, op, b = _row_parts(row, goal_labels)
+            opposite = [-n for n in row]
+            left, right = (row, opposite) if op == '>=' else (opposite, row)
+            ge, le = [any(f[0] <= g[0] and f[1:] == g[1:] for f in facts) for g in (left, right)]
+            choices = ['=='] + ([] if ge else ['<']) + ([] if le else ['>'])
+            data['comparisons'].append(dict(left=a, right=b, cases=choices))
+    return data
+
+
+# These requests ask the producer to choose a proof step. Only entail and
+# same ask it to establish the displayed inequalities as obligations.
+_PROOF_CHOICES = {
+    'know': 'candidate facts the prover may supply, not a list of requirements',
+    'branch': 'follow the path or prove it impossible',
+    'branch_neq': 'keep the inequality or consider the two possible signs of the difference',
+    'shift': 'prove this bound for an exact shift or use the low bits',
+    'samebyte': 'reuse a byte at an equal offset or record a new byte',
+}
 
 
 def _call_terms(text, target, info, contract):
     """Label symbolic rows with entry values, not later register owners."""
-    labels = _var_labels(target, None, contract)
+    labels = _var_labels(target, contract)
 
     def argument(m):
         nums = _parse_sparse_row_tokens(m[1].split())
@@ -1241,13 +1253,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: scalar bitwise `&`/`|`/`^` in specifications require non-negative operands below 2**64; "
             "for bit-extraction masks in specs, `% 256` / `/ 256` (powers of two) are also available"
         )
-    if "need branch" in reason:
-        if is_hl:
-            return (
-                "hint: prover hit branch-path explosion; merge paths with `join invariant ...` "
-                "(placed before decrementing a `while` `decreases` variable) or split dispatch cases into helper `fn`s"
-            )
-        return "hint: prover hit branch-path explosion; insert a `join invariant` or split into helper functions"
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
         bh = _returns_below_mismatch_hint(row, contract, arith, contracts, info=info)
@@ -1321,57 +1326,32 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `invariant`"
     if "need below" in reason:
-        return (
-            "hint: which case follows on this path? If both are possible, a single bound would exclude valid inputs. "
-            "Check the facts at the proof boundary; proof cases do not require a machine branch."
-        )
-    if "need know" in reason:
-        return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
+        return ("hint: if both cases are possible, assuming one excludes valid inputs. "
+                "A proof case split is not a machine branch.")
     if "need compare" in reason:
-        if is_hl:
-            td = {str(x) for x in (_cget(contract, "trace") or ())} if isinstance(contract, dict) else set()
-            cmp_text = (arith.get("goal") or "") if isinstance(arith, dict) else ""
-            # Only advise a machine `if` branch when the compared goal is non-empty, contains zero
-            # unnamed symbolic variables (`v\d+`), and every parenthesized source variable `(name)`
-            # in the goal is a `trace`-authorized parameter. Otherwise keep advice branch-safe.
-            named_vars = re.findall(r"\(([A-Za-z_]\w*)\)", cmp_text)
-            has_unnamed = bool(re.search(r"\bv\d+\b", cmp_text))
-            all_trace = bool(td and named_vars and not has_unnamed and all(v in td for v in named_vars))
-            if not all_trace:
-                return (
-                    "hint: specification condition not decided here — should the comparison have the same answer on every input? "
-                    "If so, add the missing bound or equality to `invariant`/`join invariant`. "
-                    "If both cases are reachable, factor the step into a helper with an exact `ensures` contract "
-                    "(never add a machine branch on data kept out of the trace)."
-                )
-            return (
-                "hint: specification condition not decided (`==`/`!=`) here; "
-                "follow the specification's `if` branch order (branch explicitly on each `trace`-authorized case guard before combined error paths), "
-                "use `if ... { ... } else { ... }` when `trace`-authorized, "
-                "merge paths with `join invariant ...`, or add the relation to `invariant`"
-            )
-        return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `join invariant`, or state the relation in the loop invariant"
+        # A register reused by a local does not grant permission to branch.
+        regs = REG_NAMES_ARM if target == 'arm64' else REG_NAMES_X86
+        names = _entry_names(target, contract)
+        trace = _cget(contract, 'trace') or ()
+        used = {i for g in (arith or {}).get('raw_goals', ()) for i, x in enumerate(g[1:]) if x}
+        if is_hl and used and all(i < len(regs) and names.get(regs[i]) in trace for i in used):
+            return ("hint: the comparison row names only inputs marked `trace`. "
+                    "A machine `if ... { ... } else { ... }` still needs a condition the trace may depend on.")
+        return ("hint: this is a proof question; never add a machine branch on data kept out of the trace.")
     if re.search(r"reached \d+ specification definition opens", reason):
         site = " at function return" if ((row or {}).get("asm") or "").strip() == "ret" else ""
         return (f"hint: the prover reached its specification unfolding limit{site}. "
                 "An intermediate helper can state the result of a named spec call in its `ensures`.")
-    if "need spec" in reason:
-        if is_hl:
-            return (
-                "hint: how does this expression connect to the specification? Check that loop `invariant` links your accumulator "
-                "to the `spec fn`, that helper `fn` `ensures result == ...` matches the exact spec call, or insert `join invariant ...`"
-            )
-        return "hint: the prover could not match symbolic register/memory values to the specification formula here; check the loop `invariant`, guard bounds, or split multi-way dispatch into small `calling` helper functions"
     if "where the written places begin is not known by a number from where they began before" in reason:
-        m_pn = re.search(r"prev=([^,)]+),\s*now=([^)]+)", reason)
-        span_note = f" (previous cursor `{m_pn.group(1).strip()}` vs current `{m_pn.group(2).strip()}`)" if m_pn else ""
-        return (
-            f"hint: could not relate the new output-range start cursor to the previous one by a constant integer{span_note} — "
-            "either (a) the start cursor lost its equality across an inner loop or branch/join (keep the cursor variable "
-            "invariant in the inner loop or chain a second sequential loop from the exact prior end variable `end` / state "
-            "`invariant start == prev_end`), or (b) the loop body advances `pos` by a non-constant stride or skips bytes "
-            "between the previous `pos` and the next `pos`"
-        )
+        cursors = re.search(r"prev=([^,)]+),\s*now=([^)]+)", reason)
+        if cursors:
+            labels = _var_labels(target, contract)
+            rows = [_parse_sparse_row_tokens(x.split()) for x in cursors.groups()]
+            if all(rows):
+                a, b = [_fmt_lin_expr(row, labels) for row in rows]
+                return (f"hint: previous cursor `{a}`, current cursor `{b}`. "
+                        "The range rule needs their difference to reduce to a constant.")
+        return "hint: the range rule needs the new cursor minus the previous one to be a constant."
     if "is not one expression" in reason and "wrote" in reason:
         return "hint: state the output prefix with `invariant out[0..i] == f(args)[0..i]`"
     if "a read of a run given only to write" in reason or "bytes of a run given only to write" in reason:
@@ -1492,12 +1472,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "or give the callee a fixed-size `&[u8; N]` / `&Struct` parameter and materialize local storage through a plain contracted `fn` (not `inline fn`)"
         )
     if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
-        return (
-            "hint: check the producer of the input before changing the calculation. "
-            "For a fixed local buffer a contracted `fn` can establish its contents; "
-            "an `inline fn` provides only the individual stores. Check whole 8-byte cells, "
-            "known words and separation from the output. A slice needs a range in an entry buffer."
-        )
+        if 'slice length and address' in reason and ' bytes:' not in reason:
+            return 'hint: a slice needs a range in an entry buffer.'
+        return ("hint: a fixed local input needs whole 8-byte cells, known words and separation from the output. "
+                "A contracted `fn` can establish an output range; an `inline fn` producer provides only its stores.")
     if "a place says what is written of what is no run given to write" in reason:
         return (
             "hint: `invariant out[0..i] == ...` applies only to a writable contract `&out` parameter, not a local stack array; "
@@ -2107,7 +2085,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             notes.append(
                 f"  obligation site: function return (after loop at line {lp_lns} — only loop `invariant` facts survive after a loop)"
             )
-            if lacks_progress and "a byte of the run is not known written" not in reason:
+            if lacks_progress and 'a byte of the run is not known written' not in reason and 'word terms cover' not in reason:
                 lp0 = lacks_progress[0]
                 notes.append(
                     f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
@@ -2207,7 +2185,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     else:
         out.append("refused:")
     if search_limited:
-        out.append('  Search limit reached. This is a selected proof step, not evidence that a fact is missing.')
+        out[0] = out[0].replace('refused', 'sampled step', 1)
+        out.insert(0, 'no proof found. Search limit reached. This step is not evidence that a fact is missing.')
     arith = parse_arithmetic_need(reason, target, info, contract)
     site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
     if search_limited and obligation:
@@ -2216,6 +2195,11 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             if field in obligation:
                 site += f" {field}={obligation[field]}"
         out.append(site)
+        place = _place_context(info, row)
+        idx = obligation.get('idx')
+        if (place and obligation.get('kind') in ('maintains', 'assume') and idx is not None
+                and idx < len(place['facts'])):
+            out.append('  sampled clause: ' + place['facts'][idx][1])
     elif not search_limited:
         out.extend(site_notes)
     if obligation and obligation.get('definitions'):
@@ -2223,65 +2207,38 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     raw_lines = reason.strip().splitlines()
     contracts = _contracts_map(spec_text) if spec_text else {}
     if arith is not None:
-        if arith["kind"] == "compare":
-            # The row is a difference A - B that the specification tests for equality: what is missing is
-            # which of the three cases holds, not the inequality the row happens to print as.
+        kind = arith['kind']
+        if kind == 'compare':
             out.append('  need compare' if search_limited else
                        f"  need compare (the prover did not settle the comparison from {arith['total_facts']} inequalities in context)")
-            rel_facts = set(arith.get("relevant_facts") or ())
-            gvars = []
-            for g in arith["goals"]:
-                m = re.match(r"^(.*?) (>=|<=) (.*)$", g)
-                a, b = (m.group(1), m.group(3)) if m else (g, "0")
-                a_raw = re.sub(r"\s*\([^)]*\)$", "", a.strip())
-                nonneg = (b == "0") and (
-                    f"{a_raw} >= 0" in rel_facts
-                    or f"0 <= {a_raw}" in rel_facts
-                    or any(
-                        (fm := re.match(rf"^{re.escape(a_raw)}\s*>=\s*(\d+)$", rf)) is not None and int(fm.group(1)) >= 0
-                        for rf in rel_facts
-                    )
-                )
+            for comparison in arith['comparisons']:
+                a, b = comparison['left'], comparison['right']
                 if search_limited:
                     out.append(f"  comparison at this step: {a} versus {b}")
-                elif nonneg:
-                    out.append(f"  cannot decide: is {a} equal to 0 or above it? (already >= 0; the proof needs one of the two to follow from the facts)")
                 else:
-                    out.append(f"  cannot decide: is {a} equal to {b}, below it, or above it? (the proof needs one of the three to follow from the facts)")
-                gvars.extend(re.findall(r"\(([A-Za-z_]\w*)\)", g))
-                for tok in re.findall(r"\b([A-Za-z_]\w*)\b", g):
-                    if not re.fullmatch(r"(?:v\d+|r\d+[a-z]*|x\d+|w\d+|rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp)", tok):
-                        gvars.append(tok)
-            spec_hits = _matching_spec_comparisons(
-                spec_text, arith.get("raw_goals"), contract, goal_vars=gvars
-            )
-            if spec_hits:
-                out.append("  possible spec comparison(s) (heuristic text match):")
-                for sh in spec_hits:
-                    out.append(f"    {sh}")
+                    out.append('  cannot decide: ' + _comparison_text(comparison))
+        elif kind == 'below':
+            out.append('  need below')
+            label = 'comparison at this step' if search_limited else 'which case'
+            out.extend(f'  {label}: {g}' for g in arith['goals'])
+        elif kind in _PROOF_CHOICES:
+            out.append(f'  need {kind} ({_PROOF_CHOICES[kind]})')
+            out.extend(f'    {g}' for g in arith['goals'])
         else:
-            if arith['kind'] == 'below':
-                out.append('  need below')
-                label = 'comparison at this step' if search_limited else 'which case'
-                out.extend(f'  {label}: {g}' for g in arith['goals'])
-                gvars = []
-                for g in arith["goals"]:
-                    gvars.extend(re.findall(r"\(([A-Za-z_]\w*)\)", g))
-                    for tok in re.findall(r"\b([A-Za-z_]\w*)\b", g):
-                        if not re.fullmatch(r"(?:v\d+|r\d+[a-z]*|x\d+|w\d+|rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp)", tok):
-                            gvars.append(tok)
-                spec_hits = _matching_spec_comparisons(
-                    spec_text, arith.get("raw_goals"), contract, goal_vars=gvars
-                )
-                if spec_hits:
-                    out.append("  possible spec condition(s) (heuristic text match):")
-                    for sh in spec_hits:
-                        out.append(f"    {sh}")
-            else:
-                out.append(f"  need {arith['kind']}" if search_limited else
-                           f"  need {arith['kind']} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
-                for g in arith['goals']:
-                    out.append(f"  goal at this step: {g}" if search_limited else f"  cannot show: {g}")
+            out.append(f"  need {kind}" if search_limited else
+                       f"  need {kind} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
+            for g in arith['goals']:
+                out.append(f"  goal at this step: {g}" if search_limited else f"  cannot show: {g}")
+        if kind in ('compare', 'below'):
+            # Use actual input names, not words scraped from a printed comparison.
+            regs = REG_NAMES_ARM if target == 'arm64' else REG_NAMES_X86
+            names = _entry_names(target, contract)
+            gvars = {names[r] for row in arith['raw_goals'] for r, a in zip(regs, row[1:]) if a and r in names}
+            spec_hits = _matching_spec_comparisons(spec_text, arith['raw_goals'], contract, goal_vars=gvars)
+            if spec_hits:
+                noun = 'comparison' if kind == 'compare' else 'condition'
+                out.append(f"  possible spec {noun}(s) (heuristic text match):")
+                out.extend(f"    {sh}" for sh in spec_hits)
         if arith.get("var_origins"):
             out.append("  where:")
             for vo in arith["var_origins"]:
@@ -2329,6 +2286,11 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     return _demangle_module_names("\n".join(out), info), arith
 
 
+def _comparison_text(comparison):
+    a, b = comparison['left'], comparison['right']
+    return ' or '.join(f'{a} {op} {b}' for op in comparison['cases']) + '?'
+
+
 def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, max_chars=2200):
     """Compact summary of other functions in the same `.ode` file that also fail proof when checked
     modularly against callees' declared contracts. Groups identical hard refusals across helpers,
@@ -2363,16 +2325,18 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
             loc = f"pc +0x{pc:x}"
         arith = parse_arithmetic_need(reason, target, info, contract)
         if arith is not None:
-            if arith['kind'] == 'below':
+            kind = arith['kind']
+            if kind in _PROOF_CHOICES:
+                short_why = f'need {kind}: {_PROOF_CHOICES[kind]}'
+                if arith['goals']:
+                    short_why += ': ' + '; '.join(arith['goals'])
+            elif kind == 'below':
                 short_why = 'need below: ' + ' '.join(arith['goals'])
-            elif arith["kind"] == "compare":
-                g0 = arith["goals"][0] if arith["goals"] else ""
-                m = re.match(r"^(.*?) (>=|<=) (.*)$", g0)
-                a, b = (m.group(1), m.group(3)) if m else (g0, "0")
-                short_why = f"need compare: cannot decide whether {a} == {b}, <, or >"
+            elif kind == 'compare' and arith['comparisons']:
+                short_why = 'need compare: ' + _comparison_text(arith['comparisons'][0])
             else:
-                g0 = arith["goals"][0] if arith["goals"] else ""
-                short_why = f"need {arith['kind']}: cannot show {g0}" if g0 else f"need {arith['kind']}"
+                g0 = arith['goals'][0] if arith['goals'] else ''
+                short_why = f"need {kind}: cannot show {g0}" if g0 else f"need {kind}"
             group_key = None
         else:
             sn = parse_spec_need(reason, target, info, contract)
@@ -3332,20 +3296,10 @@ def main(argv=None):
             also_txt = format_also_proof_failures(
                 exc.also_failures, target=exc.target, spec_text=exc.spec_text,
             )
-            note = exc.extra_note
-            if search_limited:
-                # The replayed step may be a question the prover already answered.
-                # Preserve the measured limit, not advice inferred from the question.
-                limit = re.search(r'search budget exceeded after [^;)]*', str(exc))
-                note = 'NOTE: ' + limit[0] if limit else ''
-            report = '\n'.join(s for s in ((note, diag, also_txt) if search_limited else (diag, note, also_txt)) if s)
+            report = '\n'.join(s for s in (diag, exc.extra_note, also_txt) if s)
             counterexample = exc.reason.startswith('refused with a proof:')
             if args.json:
                 reason, site = _parse_obligation_meta(exc.reason)
-                if arith and arith['kind'] == 'compare':
-                    # A comparison is a question, not a demand for one particular inequality.
-                    labels = _var_labels(exc.target, exc.info, exc.contract)
-                    arith['goals'] = [_fmt_lin_expr(row, labels) + ' versus 0' for row in arith['raw_goals']]
                 selected = dict(function=exc.fn_sym, pc=exc.pc, site=site, search_limited=search_limited,
                                 request=reason.partition('\n')[0], arithmetic=arith,
                                 spec=parse_spec_need(reason, exc.target, exc.info, exc.contract))
