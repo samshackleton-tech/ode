@@ -1,0 +1,33 @@
+{
+  "name": "crucible25-ode2-huff-x25519-zfd-c646",
+  "description": "Ode Crucible Run 25: Controlled paired rerun of Crucible 24 (5/36) on pure Ode 2.0 measuring the 4 real compiler/prover fixes landed in `5e13778` (shared `tail_call_eligible` reserving `x30`/alignment on non-tail fallback, standalone void `inline fn` tail-call statement expansion, removing the bogus x86-64 `.call` -> `rax` clobber override in `prove.py`, and `le_bytes(eb, [...])` byte-to-element prefix normalization) plus the Crucible 25 Steps 1-2 audit fixes (`87814d1`).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible24-ode2-huff-x25519-zfd-c645.json"
+}
