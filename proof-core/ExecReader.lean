@@ -119,6 +119,29 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
     if !acc.startRows.isEmpty || acc.pendingDead then
       throw "refused: `edead` inside open arithmetic derivation"
     pure { acc with pendingDead := true, inPlace := false }
+  | "esplit" :: pcS :: ws =>
+    if !acc.startRows.isEmpty || acc.pendingDead then
+      throw "refused: `esplit` inside open arithmetic derivation"
+    let pc ← match pcS.toNat? with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
+    let row ← parseExecRow ws
+    pure { acc with items := .split pc row :: acc.items, inPlace := false }
+  | "efold" :: pcS :: offS :: defName :: brS :: peelS :: _ =>
+    if !acc.startRows.isEmpty || acc.pendingDead then
+      throw "refused: `efold` inside open arithmetic derivation"
+    let pc ← match pcS.toNat? with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
+    let off ← match readInt offS with | some k => pure k | none => throw s!"cannot read offset in `{line}`"
+    let br ← parseBoolWord brS
+    let peel ← parseBoolWord peelS
+    let tail := rest line 6
+    match splitPipe tail with
+    | [exprS] =>
+      let ex ← readSExpr exprS
+      pure { acc with items := .fold pc off defName br peel ex none :: acc.items, inPlace := false }
+    | [exprS, rowS] =>
+      let ex ← readSExpr exprS
+      let row ← parseExecRow (words rowS)
+      pure { acc with items := .fold pc off defName br peel ex (some row) :: acc.items, inPlace := false }
+    | _ => throw s!"refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ROW]` in `{line}`"
   | "r" :: ws =>
     if !acc.steps.isEmpty then throw "refused: premise after arithmetic step in `_start`"
     let row ← parseExecRow ws
@@ -228,7 +251,7 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
       return .error why
   let callees := pureJob.fns.map fun f => (f.name, f.contract)
   let startProg : Program := { name := "_start", base := 0, code := startFn.code.reverse }
-  match verifyExec table.features execSpec callees startProg ep with
+  match verifyExec allDefs table.features execSpec callees startProg ep with
   | .ok () => return .ok ()
   | .error e => return .error e
 

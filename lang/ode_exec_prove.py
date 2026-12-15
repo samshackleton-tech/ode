@@ -320,6 +320,278 @@ def _parse_eff_stmts(eff_text):
     return out
 
 
+def _sexpr_to_str(e):
+    return "(" + " ".join(_sexpr_to_str(x) for x in e) + ")" if isinstance(e, list) else str(e)
+
+
+def _sym_var_name(j):
+    return f"_v{j}"
+
+
+def _parse_sym_var(x):
+    if not isinstance(x, str) or not x.startswith("_v"):
+        return None
+    rest = x[2:]
+    if not rest or not rest.isdigit():
+        return None
+    j = int(rest)
+    return j if x == f"_v{j}" else None
+
+
+def _row_side_sexpr(pos, r):
+    acc = None
+    for j, c in enumerate(r[1]):
+        k = c if pos else -c
+        if k > 0:
+            term = ["name", _sym_var_name(j)] if k == 1 else ["bin", "*", ["num", str(k)], ["name", _sym_var_name(j)]]
+            acc = term if acc is None else ["bin", "+", acc, term]
+    kc = r[0] if pos else -r[0]
+    if kc > 0:
+        term = ["num", str(kc)]
+        acc = term if acc is None else ["bin", "+", acc, term]
+    return acc
+
+
+def _row_to_sexpr_node(r):
+    pos_e = _row_side_sexpr(True, r)
+    if pos_e is None:
+        pos_e = ["num", "0"]
+    neg_e = _row_side_sexpr(False, r)
+    return pos_e if neg_e is None else ["bin", "-", pos_e, neg_e]
+
+
+def _row_to_sexpr_str(r):
+    return _sexpr_to_str(_row_to_sexpr_node(r))
+
+
+def _subst_sexpr_node(sub, bound, e):
+    if not isinstance(e, list) or not e:
+        return e
+    h = e[0]
+    if h == "num":
+        return e
+    if h == "name" and len(e) == 2:
+        x = e[1]
+        if x in bound:
+            return e
+        return sub.get(x, e)
+    if h == "bin" and len(e) == 4:
+        return ["bin", e[1], _subst_sexpr_node(sub, bound, e[2]), _subst_sexpr_node(sub, bound, e[3])]
+    if h in ("ifx", "slice") and len(e) == 4:
+        return [h, _subst_sexpr_node(sub, bound, e[1]), _subst_sexpr_node(sub, bound, e[2]), _subst_sexpr_node(sub, bound, e[3])]
+    if h == "index" and len(e) == 3:
+        return ["index", _subst_sexpr_node(sub, bound, e[1]), _subst_sexpr_node(sub, bound, e[2])]
+    if h == "call" and len(e) >= 2:
+        return ["call", e[1]] + [_subst_sexpr_node(sub, bound, a) for a in e[2:]]
+    if h in ("list", "with"):
+        return [h] + [_subst_sexpr_node(sub, bound, a) for a in e[1:]]
+    if h == "let" and len(e) == 4:
+        return ["let", e[1], _subst_sexpr_node(sub, bound, e[2]), _subst_sexpr_node(sub, bound | {e[1]}, e[3])]
+    if h == "each" and len(e) == 5:
+        return ["each", _subst_sexpr_node(sub, bound | {e[2]}, e[1]), e[2],
+                _subst_sexpr_node(sub, bound, e[3]), _subst_sexpr_node(sub, bound, e[4])]
+    if h == "record":
+        return ["record"] + [[p[0], _subst_sexpr_node(sub, bound, p[1])] for p in e[1:]]
+    if h == "field" and len(e) == 3:
+        return ["field", _subst_sexpr_node(sub, bound, e[1]), e[2]]
+    if h == "thenumber" and len(e) == 6:
+        return ["thenumber", e[1], e[2], _subst_sexpr_node(sub, bound, e[3]),
+                _subst_sexpr_node(sub, bound, e[4]), _subst_sexpr_node(sub, bound | {e[2]}, e[5])]
+    if h == "thepower" and len(e) == 4:
+        return ["thepower", e[1], e[2], _subst_sexpr_node(sub, bound | {e[2]}, e[3])]
+    return e
+
+
+def _is_nonneg_num(e):
+    return isinstance(e, list) and len(e) == 2 and e[0] == "num" and e[1].isdigit()
+
+
+def _is_lin_sexpr(e):
+    if not isinstance(e, list) or not e:
+        return False
+    h = e[0]
+    if h == "num":
+        return _is_nonneg_num(e)
+    if h == "name":
+        return len(e) == 2 and _parse_sym_var(e[1]) is not None
+    if h == "call":
+        return len(e) == 3 and e[1] == "len" and e[2] == ["name", "stdin"]
+    if h == "bin" and len(e) == 4:
+        if e[1] in ("+", "-"):
+            return _is_lin_sexpr(e[2]) and _is_lin_sexpr(e[3])
+        if e[1] == "*":
+            return ((_is_nonneg_num(e[2]) and _is_lin_sexpr(e[3]))
+                    or (_is_lin_sexpr(e[2]) and _is_nonneg_num(e[3])))
+    return False
+
+
+def _check_lin_sexpr(facts, e, items):
+    h = e[0]
+    if h == "num":
+        return r_const(int(e[1]))
+    if h == "name":
+        j = _parse_sym_var(e[1])
+        rv = r_var(j)
+        _entail(facts, rv, items)
+        return rv
+    if h == "call" and e[1] == "len" and e[2] == ["name", "stdin"]:
+        return r_var(1)
+    if h == "bin":
+        op = e[1]
+        if op == "+":
+            return r_add(_check_lin_sexpr(facts, e[2], items), _check_lin_sexpr(facts, e[3], items))
+        if op == "-":
+            ra = _check_lin_sexpr(facts, e[2], items)
+            rb = _check_lin_sexpr(facts, e[3], items)
+            d = r_sub(ra, rb)
+            _entail(facts, d, items)
+            return d
+        if op == "*":
+            if _is_nonneg_num(e[2]):
+                return r_scale(int(e[2][1]), _check_lin_sexpr(facts, e[3], items))
+            if _is_nonneg_num(e[3]):
+                return r_scale(int(e[3][1]), _check_lin_sexpr(facts, e[2], items))
+    raise RuntimeError(f"exec-prover: non-linear spec expr `{e}`")
+
+
+def _spec_expr_eq(facts, e1, e2, items):
+    if e1 == e2:
+        return
+    if _is_lin_sexpr(e1) and _is_lin_sexpr(e2):
+        r1 = _check_lin_sexpr(facts, e1, items)
+        r2 = _check_lin_sexpr(facts, e2, items)
+        _entail_eq(facts, r1, r2, items)
+        return
+    if isinstance(e1, list) and isinstance(e2, list) and len(e1) == len(e2) and e1[0] == e2[0]:
+        h = e1[0]
+        if h == "call" and e1[1] == e2[1]:
+            for a, b in zip(e1[2:], e2[2:]):
+                _spec_expr_eq(facts, a, b, items)
+            return
+        if h in ("slice", "index", "list"):
+            for a, b in zip(e1[1:], e2[1:]):
+                _spec_expr_eq(facts, a, b, items)
+            return
+        if h == "bin" and e1[1] == e2[1]:
+            _spec_expr_eq(facts, e1[2], e2[2], items)
+            _spec_expr_eq(facts, e1[3], e2[3], items)
+            return
+    raise RuntimeError(f"exec-prover: specExprEq mismatch `{_sexpr_to_str(e1)}` vs `{_sexpr_to_str(e2)}`")
+
+
+def _check_spec_cond(facts, cond, want, items):
+    op = cond[1]
+    ra = _check_lin_sexpr(facts, cond[2], items)
+    rb = _check_lin_sexpr(facts, cond[3], items)
+    if op == "==":
+        if want:
+            _entail_eq(facts, ra, rb, items)
+        else:
+            _entail(facts, r_sub(r_sub(ra, rb), r_const(1)), items)
+    elif op == "<=":
+        if want:
+            _entail(facts, r_sub(rb, ra), items)
+        else:
+            _entail(facts, r_sub(r_sub(ra, rb), r_const(1)), items)
+    elif op == "<":
+        if want:
+            _entail(facts, r_sub(r_sub(rb, ra), r_const(1)), items)
+        else:
+            _entail(facts, r_sub(ra, rb), items)
+    else:
+        raise RuntimeError(f"exec-prover: unsupported efold condition `{cond}`")
+
+
+def _is_identity_byte_def(defs, id_fn, sz):
+    if not defs or id_fn not in defs:
+        return False
+    params, body = defs[id_fn]
+    if len(params) != 1 or not isinstance(body, list) or len(body) != 5 or body[0] != "each":
+        return False
+    p = params[0]
+    bd, iv, lo, hi = body[1], body[2], body[3], body[4]
+    if p == iv or lo != ["num", "0"] or hi != ["num", str(sz)]:
+        return False
+    if isinstance(bd, list) and len(bd) == 3 and bd[0] == "index":
+        return bd[1] == ["name", p] and bd[2] == ["name", iv]
+    if isinstance(bd, list) and len(bd) == 4 and bd[0] == "call":
+        g = bd[1]
+        if bd[2] != ["name", p] or bd[3] != ["name", iv] or g not in defs:
+            return False
+        gp, gb = defs[g]
+        return (len(gp) == 2 and gp[0] != gp[1]
+                and gb == ["index", ["name", gp[0]], ["name", gp[1]]])
+    return False
+
+
+def _peel_bytes_of(peel, node):
+    if not peel:
+        return node
+    if isinstance(node, list) and len(node) == 3 and node[0] == "call" and node[1] == "bytes_of":
+        return node[2]
+    raise RuntimeError(f"exec-prover: expected `(call bytes_of ...)`, got `{_sexpr_to_str(node)}`")
+
+
+def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, items):
+    target_node = _parse_sexp(target_str)[0]
+    br_s = "true" if branch else "false"
+    peel_s = "true" if peel else "false"
+    if let_w is None:
+        items.append(f"efold {pc} {off} {def_name} {br_s} {peel_s} {target_str}")
+    else:
+        items.append(f"efold {pc} {off} {def_name} {br_s} {peel_s} {target_str} | {r_fmt(let_w)}")
+    pos = next(i for i, sp in enumerate(s["spans"]) if sp[0] == "specBytes" and sp[1] == off)
+    _, _, sz, cur_str = s["spans"][pos]
+    cur_inner = _peel_bytes_of(peel, _parse_sexp(cur_str)[0])
+    tgt_inner = _peel_bytes_of(peel, target_node)
+    arg_nodes = tgt_inner[2:]
+    for a in arg_nodes:
+        if a != ["name", "stdin"]:
+            _check_lin_sexpr(s["facts"], a, items)
+    params, body = defs[def_name]
+    inst = _subst_sexpr_node(dict(zip(params, arg_nodes)), set(), body)
+    _check_spec_cond(s["facts"], inst[1], branch, items)
+    body0 = inst[2] if branch else inst[3]
+    if let_w is not None:
+        lv = body0[1]
+        num_e, k = body0[2][2], int(body0[2][3][1])
+        _entail(s["facts"], let_w, items)
+        num_row = _check_lin_sexpr(s["facts"], num_e, items)
+        kw = r_scale(k, let_w)
+        _entail(s["facts"], r_sub(num_row, kw), items)
+        _entail(s["facts"], r_sub(r_add(kw, r_const(k - 1)), num_row), items)
+        body1 = _subst_sexpr_node({lv: _row_to_sexpr_node(let_w)}, set(), body0[3])
+    else:
+        body1 = body0
+    _spec_expr_eq(s["facts"], body1, cur_inner, items)
+    new_spans = list(s["spans"])
+    new_spans[pos] = ("specBytes", off, sz, target_str)
+    s2 = dict(s)
+    s2["spans"] = new_spans
+    return s2
+
+
+def parse_defs_from_ocl(carol_ocl_bytes, alias_ocl_pairs=()):
+    """Extract `{def_name: (params, body_sexpr_node)}` from Carol's `.ocl` plus library `.ocl` defs."""
+    carol_text = carol_ocl_bytes.decode("utf-8") if isinstance(carol_ocl_bytes, bytes) else carol_ocl_bytes
+    carol_defs_txt, _ = ode_exec._extract_carol_defs_ode2(carol_text)
+    chunks = [carol_defs_txt] if carol_defs_txt.strip() else []
+    for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
+        if isinstance(lib_ocl, bytes):
+            lib_ocl = lib_ocl.decode("utf-8")
+        def_map, priv_defs = ode_exec.match_spec_fns_to_carol(lib_ocl, carol_text, f"lib{idx}")
+        blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
+        for b in blocks:
+            if not b.lstrip().startswith("fn "):
+                chunks.append(b)
+    defs = {}
+    for ln in statement.definitions("\n\n".join(chunks)):
+        lhs, _, rhs = ln.partition(" = ")
+        ps = lhs.split()
+        defs[ps[1]] = (ps[2:], _parse_sexp(rhs)[0])
+    return defs
+
+
 def _subst_simple_sexpr(sub, sexp_str):
     """Substitute `(name X)` inside a simple `(call ...)` S-expression string."""
     node = _parse_sexp(sexp_str)[0]
@@ -369,7 +641,7 @@ def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
     arm = (target == "arm64")
     carol_text = carol_ocl_bytes.decode("utf-8")
     carol_defs_txt, _ = ode_exec._extract_carol_defs_ode2(carol_text)
-    arg_regs_default = [0, 1, 2, 3, 4, 5, 6, 7] if arm else [7, 6, 2, 1, 8, 9]
+    arg_regs_default = [0, 1, 2, 3, 31, 5, 6, 7] if arm else [7, 6, 2, 1, 8, 9]
     keeps_default = set(range(19, 30)) if arm else {3, 5, 12, 13, 14, 15}
     out = {}
     for idx, (alias, lib_ocl) in enumerate(alias_ocl_pairs):
@@ -446,7 +718,17 @@ def _parse_callee_contracts(target, lib_objs, carol_ocl_bytes):
     return parse_callee_contracts_from_ocl(target, pairs, carol_ocl_bytes)
 
 
-def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_out_sexpr, callees, places_by_pc):
+def prove_start_elf(
+    start_obj_bytes,
+    target,
+    spec_stack,
+    spec_max_stdin,
+    spec_out_sexpr,
+    callees,
+    places_by_pc,
+    defs=None,
+    directives_by_pc=None,
+):
     """Deterministically prove `_start` from its assembled `.o` bytes and loop-place descriptors.
 
     Returns the complete `for _start\\n...` proof section accepted by both `odeverify --exec` and
@@ -561,6 +843,7 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
     def copy_sym(s):
         return {
             "reg": dict(s["reg"]),
+            "byte_reg": dict(s["byte_reg"]),
             "nvars": s["nvars"],
             "facts": list(s["facts"]),
             "zf": s["zf"],
@@ -579,6 +862,7 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
         if not arm:
             s2["reg"].pop(1, None)
             s2["reg"].pop(11, None)
+        s2["byte_reg"] = {}
         s2["zf"] = ("unknown",)
         s2["cf"] = ("unknown",)
         return s2
@@ -600,8 +884,16 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
             _entail_eq(s["facts"], sout[2], r_subst(vals, pout[2]), items)
         elif pout is not None and sout is None:
             _entail_eq(s["facts"], r_subst(vals, pout[2]), r_const(0), items)
+        vsub = {_sym_var_name(j): _row_to_sexpr_node(r) for j, r in vals.items()}
         for sp in pl["spans"]:
-            if sp[0] == "stdinSlice":
+            if sp[0] == "specBytes":
+                _, off, sz, ex_str = sp
+                ex_node = _subst_sexpr_node(vsub, set(), _parse_sexp(ex_str)[0])
+                cur_str = next((x[3] for x in s["spans"] if x[0] == "specBytes" and x[1] == off and x[2] == sz), None)
+                if cur_str is None:
+                    raise RuntimeError(f"exec-prover: missing specBytes span at off {off} size {sz}")
+                _spec_expr_eq(s["facts"], ex_node, _parse_sexp(cur_str)[0], items)
+            elif sp[0] == "stdinSlice":
                 _, off, st0, ln0 = sp
                 st = r_subst(vals, st0)
                 ln = r_subst(vals, ln0)
@@ -634,6 +926,7 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
             lv_facts.extend([r_var(vid), r_sub(r_const(M64 - 1), r_var(vid))])
         return {
             "reg": regs,
+            "byte_reg": {},
             "nvars": pl["nvars"],
             "facts": list(pl["facts"]) + lv_facts + base,
             "zf": ("unknown",),
@@ -659,16 +952,49 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
                 lrow = s["reg"][reg_of[extra]]
                 _entail(s["facts"], lrow, items)
                 _entail(s["facts"], r_sub(r_const(-off), lrow), items)
-                _entail_eq(s["facts"], lrow, r_var(1), items)
-                sub[nm] = "(name stdin)"
-                sub_w[nm] = "(name stdin)"
+                exact_zero = any(
+                    sp[0] == "stdinSlice" and sp[1] == off and sp[2] == r_const(0) and sp[3] == lrow
+                    for sp in s["spans"]
+                )
+                if exact_zero:
+                    _entail_eq(s["facts"], lrow, r_var(1), items)
+                    arg_ex = "(name stdin)"
+                else:
+                    found = next(((sp[2], sp[3]) for sp in s["spans"] if sp[0] == "stdinSlice" and sp[1] == off), None)
+                    if found is None:
+                        raise RuntimeError(f"exec-prover: missing stdinSlice at off {off} for slice `{nm}`")
+                    st_r, ln_r = found
+                    _entail_eq(s["facts"], ln_r, lrow, items)
+                    _entail(s["facts"], st_r, items)
+                    hi_r = r_add(st_r, lrow)
+                    _entail(s["facts"], r_sub(r_var(1), hi_r), items)
+                    arg_ex = f"(slice (name stdin) {_row_to_sexpr_str(st_r)} {_row_to_sexpr_str(hi_r)})"
+                sub[nm] = arg_ex
+                sub_w[nm] = arg_ex
                 reads.append((off, lrow))
                 all_b[nm] = (off, lrow)
-            elif kind in ("bytesConst", "fixed"):
+            elif kind == "bytesConst":
+                off = r_sp_off(s["reg"][r])
+                sp_ex = next((sp[3] for sp in s["spans"] if sp[0] == "specBytes" and sp[1] == off and sp[2] == extra), None)
+                if sp_ex is not None:
+                    ex = sp_ex
+                else:
+                    found = next(((sp[2], sp[3]) for sp in s["spans"] if sp[0] == "stdinSlice" and sp[1] == off), None)
+                    if found is None:
+                        raise RuntimeError(f"exec-prover: missing span at off {off} for fixed arg `{nm}`")
+                    st_r, ln_r = found
+                    _entail(s["facts"], st_r, items)
+                    _entail(s["facts"], r_sub(ln_r, r_const(extra)), items)
+                    hi_r = r_add(st_r, r_const(extra))
+                    _entail(s["facts"], r_sub(r_var(1), hi_r), items)
+                    ex = f"(slice (name stdin) {_row_to_sexpr_str(st_r)} {_row_to_sexpr_str(hi_r)})"
+                sub[nm] = ex
+                sub_w[nm] = ex
+                reads.append((off, r_const(extra)))
+                all_b[nm] = (off, r_const(extra))
+            elif kind == "fixed":
                 off = r_sp_off(s["reg"][r])
                 ex = next(sp[3] for sp in s["spans"] if sp[0] == "specBytes" and sp[1] == off and sp[2] == extra)
-                if kind == "bytesConst":
-                    sub[nm] = ex
                 sub_w[nm] = ex
                 reads.append((off, r_const(extra)))
                 all_b[nm] = (off, r_const(extra))
@@ -679,6 +1005,9 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
                 for bx, bd in c["bounds"]:
                     if bx == nm:
                         _entail(s["facts"], r_sub(r_const(bd - 1), rv), items)
+                rx = _row_to_sexpr_str(rv)
+                sub[nm] = rx
+                sub_w[nm] = rx
         outs.reverse()
         reads.reverse()
         for _, oo, on in outs:
@@ -694,16 +1023,29 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
                 _entail(s["facts"], r_sub(r_const(ox - oy), ly), items)
         out_nm, out_off, out_sz = outs[0]
         if c["ensures"]:
-            ex_new = _subst_simple_sexpr(sub, c["ensures"][0][3])
+            val_str = c["ensures"][0][3]
+            val_node = _parse_sexp(val_str)[0]
+            direct_id = None
+            if (isinstance(val_node, list) and len(val_node) == 3 and val_node[0] == "call"
+                    and isinstance(val_node[2], list) and len(val_node[2]) == 2 and val_node[2][0] == "name"):
+                g, src_nm = val_node[1], val_node[2][1]
+                if (_is_identity_byte_def(defs, g, out_sz)
+                        and any(an == src_nm and ak == "bytesConst" and ae == out_sz for an, ak, ae in c["args"])
+                        and src_nm in sub):
+                    direct_id = sub[src_nm]
+            ex_new = direct_id if direct_id is not None else _subst_simple_sexpr(sub, val_str)
         else:
             ex_new = _subst_simple_sexpr(sub_w, c["ensuresW"][0][2])
         kept = [
             sp for sp in s["spans"]
-            if sp[0] == "specBytes" and sp[1] >= s["sp_off"]
-            and (sp[1] + sp[2] <= out_off or out_off + out_sz <= sp[1])
+            if sp[1] >= s["sp_off"] and (
+                (sp[0] == "specBytes" and (sp[1] + sp[2] <= out_off or out_off + out_sz <= sp[1]))
+                or (sp[0] == "stdinSlice" and out_off + out_sz <= sp[1])
+            )
         ]
         s2 = copy_sym(s)
         s2["reg"] = {r: v for r, v in s["reg"].items() if r == RSP or r in c["keeps"]}
+        s2["byte_reg"] = {}
         s2["zf"] = ("unknown",)
         s2["cf"] = ("unknown",)
         s2["spans"] = [("specBytes", out_off, out_sz, ex_new)] + kept
@@ -733,6 +1075,11 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
                  and rel == r_add(r_const(sp[1]), sp[3]) and r_add(sp[2], sp[3]) == s["stdin_pos"]),
                 None,
             )
+            kept_specs = []
+            for sp in s["spans"]:
+                if sp[0] == "specBytes":
+                    _entail(s["facts"], r_sub(rel, r_const(sp[1] + sp[2])), items)
+                    kept_specs.append(sp)
             s_eof = copy_sym(s)
             s_eof["facts"] = [r_sub(r_var(1), s["stdin_pos"]), r_sub(s["stdin_pos"], r_var(1))] + s_eof["facts"]
             s_eof["stdin_eof"] = True
@@ -748,10 +1095,11 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
             ] + s_rd["facts"]
             s_rd["stdin_pos"] = r_add(s["stdin_pos"], kv)
             if prev is not None:
-                s_rd["spans"] = [("stdinSlice", prev[1], prev[2], r_add(prev[3], kv))]
+                head_spans = [("stdinSlice", prev[1], prev[2], r_add(prev[3], kv))]
             else:
                 off = r_as_const(rel)
-                s_rd["spans"] = [("stdinSlice", off, s["stdin_pos"], kv)] if off is not None else []
+                head_spans = [("stdinSlice", off, s["stdin_pos"], kv)] if off is not None else []
+            s_rd["spans"] = head_spans + kept_specs
             s_rd = after_sys(s_rd, kv)
 
             ev = r_var(s["nvars"])
@@ -845,6 +1193,34 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
         s2 = copy_sym(s)
         for st in eff:
             _, dst, rhs = st
+            if rhs[0] == "call" and rhs[1] == "mem8":
+                base_e, disp_e = rhs[2]
+                bv, _ = step_val(bind, s2, base_e)
+                off = r_sp_off(bv) + eval_num(bind, disp_e)
+                found = next((sp for sp in s2["spans"] if sp[0] == "stdinSlice" and sp[1] <= off), None)
+                if found is None:
+                    raise RuntimeError(f"exec-prover: mem8 load at off {off} has no covering stdinSlice")
+                _, s_off, st_r, ln_r = found
+                _entail(s2["facts"], r_sub(ln_r, r_const(off - s_off + 1)), items)
+                dst_r = _reg_idx(arm, bind.get(dst, dst))
+                s2["reg"].pop(dst_r, None)
+                s2["byte_reg"][dst_r] = r_add(st_r, r_const(off - s_off))
+                continue
+            if dst.startswith("mem8(") and rhs[0] == "call" and rhs[1] == "low8":
+                lhs_e = _parse_eff_expr(dst)
+                base_e, disp_e = lhs_e[2]
+                src_nm = rhs[2][0][1]
+                src_r = _reg_idx(arm, bind.get(src_nm, src_nm))
+                idx_r = s2["byte_reg"][src_r]
+                bv, _ = step_val(bind, s2, base_e)
+                off = r_sp_off(bv) + eval_num(bind, disp_e)
+                kept = [
+                    sp for sp in s2["spans"]
+                    if sp[0] == "specBytes" and s2["sp_off"] <= sp[1]
+                    and (sp[1] + sp[2] <= off or off + 1 <= sp[1])
+                ]
+                s2["spans"] = [("stdinSlice", off, idx_r, r_const(1))] + kept
+                continue
             vr, vf = step_val(bind, s2, rhs)
             if dst == "zf":
                 s2["zf"] = vf
@@ -852,6 +1228,7 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
                 s2["cf"] = vf
             else:
                 r = _reg_idx(arm, bind.get(dst, dst))
+                s2["byte_reg"].pop(r, None)
                 if r == RSP:
                     s2["reg"][RSP] = vr
                     s2["sp_off"] = r_sp_off(vr)
@@ -861,7 +1238,30 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
                     s2["reg"].pop(r, None)
         explore(active, s2, nxt)
 
-    def explore(active, s, pc):
+    dirs = dict(directives_by_pc or {})
+
+    def run_directive(active, s, pc, spec):
+        kind = spec[0]
+        if kind == "fold":
+            _, off, def_name, br, peel, tgt_str, let_w = spec
+            s2 = _apply_fold(defs, s, pc, off, def_name, br, peel, tgt_str, let_w, items)
+            explore(active, s2, pc, skip_dir=True)
+        elif kind == "split_fold":
+            _, split_row, pos_spec, neg_spec = spec
+            items.append(f"esplit {pc} " + r_fmt(split_row))
+            s_pos = copy_sym(s)
+            s_pos["facts"] = [split_row] + s_pos["facts"]
+            run_directive(active, s_pos, pc, pos_spec)
+            s_neg = copy_sym(s)
+            s_neg["facts"] = [r_neg(split_row)] + s_neg["facts"]
+            run_directive(active, s_neg, pc, neg_spec)
+        else:
+            raise RuntimeError(f"exec-prover: unknown directive `{spec}`")
+
+    def explore(active, s, pc, skip_dir=False):
+        if not skip_dir and pc in dirs:
+            run_directive(active, s, pc, dirs[pc])
+            return
         if active is not None and active[0] == pc:
             _, first, pl = active
             check_arrival(first, pl, s, pl["decreases"])
@@ -883,6 +1283,7 @@ def prove_start_elf(start_obj_bytes, target, spec_stack, spec_max_stdin, spec_ou
         entry_facts.append(r_sub(r_const(spec_max_stdin), r_var(1)))
     entry_s = {
         "reg": {RSP: r_var(0)},
+        "byte_reg": {},
         "nvars": 2,
         "facts": entry_facts,
         "zf": ("unknown",),
@@ -1078,6 +1479,302 @@ def build_b3stdin_executable(
     out_sexpr = "(call hex64_nl (call bytes_of (call b3_one_chunk (name stdin))))"
     start_proof = prove_start_elf(
         start_o, target, 8192, 1024, out_sexpr, callees, places_by_pc
+    )
+    return ode_exec.link_executable(
+        lib_objs, start_o, start_proof, carol_ocl_bytes, target,
+        out_path=out_path, verifier=verifier,
+        verify_bin=verify_bin, verify2_script=verify2_script,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Bob's Streaming Static Linux `b3stdin` `_start` Builder (<= 2^64 - 1 B = 16 EB)
+# ---------------------------------------------------------------------------
+
+STREAM_B3_SYMS = (
+    "b3_init",
+    "b3_copy_st",
+    "b3_compute_carried_cv",
+    "b3_store_cv",
+    "b3_finalize",
+)
+
+
+def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
+    """Assemble Bob's standalone zero-libc streaming Linux `_start` for `b3stdin`
+    (arbitrary finite `stdin.len <= 2^64 - 1` B = 16 exabytes in a constant 5,152 B stack frame).
+
+    Returns `(start_o_bytes, places_by_pc, directives_by_pc)`.
+    """
+    sm = dict(zip(STREAM_B3_SYMS, STREAM_B3_SYMS))
+    if syms:
+        sm.update(syms)
+    out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
+    if target == "x86-64":
+        lines = [
+            "sub rsp, 5152",
+            "lea rdi, [rsp + 32]",
+            f"call {sm['b3_init']}",
+            ".Lafter_init:",
+            "mov r12, 0",
+            "mov rbx, 0",
+            ".Lread_loop:",
+            "mov rax, 0",
+            "mov rdi, 0",
+            "lea rsi, [rsp + 3488]",
+            "add rsi, rbx",
+            "mov rdx, 1025",
+            "sub rdx, rbx",
+            "syscall",
+            "cmp rax, 0",
+            "je .Lread_done",
+            "cmp rax, 1025",
+            "ja .Lio_err",
+            "add rbx, rax",
+            "cmp rbx, 1025",
+            "je .Lflush_chunk",
+            "jmp .Lread_loop",
+            ".Lflush_chunk:",
+            "lea rdi, [rsp + 1760]",
+            "lea rsi, [rsp + 32]",
+            f"call {sm['b3_copy_st']}",
+            "mov rdi, rsp",
+            "lea rsi, [rsp + 32]",
+            "lea rdx, [rsp + 3488]",
+            "mov rcx, r12",
+            f"call {sm['b3_compute_carried_cv']}",
+            "lea rdi, [rsp + 32]",
+            "lea rsi, [rsp + 1760]",
+            "mov rdx, rsp",
+            "mov rcx, r12",
+            f"call {sm['b3_store_cv']}",
+            "movzx eax, byte ptr [rsp + 4512]",
+            "mov byte ptr [rsp + 3488], al",
+            "add r12, 1",
+            "mov rbx, 1",
+            ".Lfold_flush:",
+            "jmp .Lread_loop",
+            ".Lread_done:",
+            "lea rdi, [rsp + 4544]",
+            "lea rsi, [rsp + 32]",
+            "lea rdx, [rsp + 3488]",
+            "mov rcx, rbx",
+            "mov r8, r12",
+            f"call {sm['b3_finalize']}",
+            ".Lafter_fin:",
+            "lea rdi, [rsp + 4576]",
+            "lea rsi, [rsp + 4544]",
+            f"call {hex_sym}",
+            "mov rbx, 0",
+            ".Lwrite_loop:",
+            "cmp rbx, 65",
+            "je .Lwrite_done",
+            "mov rax, 1",
+            "mov rdi, 1",
+            "lea rsi, [rsp + 4576]",
+            "add rsi, rbx",
+            "mov rdx, 65",
+            "sub rdx, rbx",
+            "syscall",
+            "cmp rax, 65",
+            "ja .Lio_err",
+            "add rbx, rax",
+            "jmp .Lwrite_loop",
+            ".Lwrite_done:",
+            "mov rax, 231",
+            "mov rdi, 0",
+            "syscall",
+            ".Lio_err:",
+            "mov rax, 231",
+            "mov rdi, 1",
+            "syscall",
+        ]
+        where = {}
+        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        n_reg = _reg_idx(False, "r12")
+        got_reg = _reg_idx(False, "rbx")
+    elif target == "arm64":
+        lines = [
+            "sub sp, sp, #2576",
+            "sub sp, sp, #2576",
+            "add x0, sp, #32",
+            f"bl {sm['b3_init']}",
+            ".Lafter_init:",
+            "mov x20, #0",
+            "mov x19, #0",
+            ".Lread_loop:",
+            "mov x8, #63",
+            "mov x0, #0",
+            "add x1, sp, #3488",
+            "add x1, x1, x19",
+            "mov x2, #1025",
+            "sub x2, x2, x19",
+            "svc #0",
+            "cmp x0, #0",
+            "b.eq .Lread_done",
+            "cmp x0, #1025",
+            "b.hi .Lio_err",
+            "add x19, x19, x0",
+            "cmp x19, #1025",
+            "b.eq .Lflush_chunk",
+            "b .Lread_loop",
+            ".Lflush_chunk:",
+            "add x0, sp, #1760",
+            "add x1, sp, #32",
+            f"bl {sm['b3_copy_st']}",
+            "add x0, sp, #0",
+            "add x1, sp, #32",
+            "add x2, sp, #3488",
+            "mov x3, x20",
+            f"bl {sm['b3_compute_carried_cv']}",
+            "add x0, sp, #32",
+            "add x1, sp, #1760",
+            "add x2, sp, #0",
+            "mov x3, x20",
+            f"bl {sm['b3_store_cv']}",
+            "add x1, sp, #3488",
+            "ldrb w9, [x1, #1024]",
+            "strb w9, [x1, #0]",
+            "add x20, x20, #1",
+            "mov x19, #1",
+            ".Lfold_flush:",
+            "b .Lread_loop",
+            ".Lread_done:",
+            "add x0, sp, #3488",
+            "add x0, x0, #1056",
+            "add x1, sp, #32",
+            "add x2, sp, #3488",
+            "mov x3, x19",
+            "mov x4, x20",
+            f"bl {sm['b3_finalize']}",
+            ".Lafter_fin:",
+            "add x0, sp, #3488",
+            "add x0, x0, #1088",
+            "add x1, sp, #3488",
+            "add x1, x1, #1056",
+            f"bl {hex_sym}",
+            "mov x19, #0",
+            ".Lwrite_loop:",
+            "cmp x19, #65",
+            "b.eq .Lwrite_done",
+            "mov x8, #64",
+            "mov x0, #1",
+            "add x1, sp, #3488",
+            "add x1, x1, #1088",
+            "add x1, x1, x19",
+            "mov x2, #65",
+            "sub x2, x2, x19",
+            "svc #0",
+            "cmp x0, #65",
+            "b.hi .Lio_err",
+            "add x19, x19, x0",
+            "b .Lwrite_loop",
+            ".Lwrite_done:",
+            "mov x8, #94",
+            "mov x0, #0",
+            "svc #0",
+            ".Lio_err:",
+            "mov x8, #94",
+            "mov x0, #1",
+            "svc #0",
+        ]
+        where = {}
+        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        n_reg = _reg_idx(True, "x20")
+        got_reg = _reg_idx(True, "x19")
+    else:
+        raise ValueError(f"unsupported target `{target}`")
+
+    read_pc = where[".Lread_loop"]
+    write_pc = where[".Lwrite_loop"]
+    pos_row = r_add(r_scale(1024, r_var(2)), r_var(3))
+    places_by_pc = {
+        read_pc: {
+            "pc": read_pc,
+            "nvars": 4,
+            "sp_off": -5152,
+            "failed": False,
+            "stdin_eof": False,
+            "keep": [RSP],
+            "loop_vars": [(n_reg, 2), (got_reg, 3)],
+            "facts": [
+                r_sub(r_const(1024), r_var(3)),
+                r_sub(r_var(1), pos_row),
+                r_sub(r_scale(1 << 54, r_var(3)), r_var(2)),
+            ],
+            "stdin_pos": pos_row,
+            "stdout_run": None,
+            "spans": [
+                ("specBytes", -5120, 1728, "(call b3_prefix (name stdin) (name _v2))"),
+                ("stdinSlice", -1664, r_scale(1024, r_var(2)), r_var(3)),
+            ],
+            "decreases": r_sub(r_var(1), pos_row),
+        },
+        write_pc: {
+            "pc": write_pc,
+            "nvars": 3,
+            "sp_off": -5152,
+            "failed": False,
+            "stdin_eof": True,
+            "keep": [RSP],
+            "loop_vars": [(got_reg, 2)],
+            "facts": [r_sub(r_const(65), r_var(2))],
+            "stdin_pos": r_var(1),
+            "stdout_run": (out_sexpr, 65, r_var(2)),
+            "spans": [("specBytes", -576, 65, out_sexpr)],
+            "decreases": r_sub(r_const(65), r_var(2)),
+        },
+    }
+    directives_by_pc = {
+        where[".Lafter_init"]: (
+            "fold", -5120, "b3_prefix", True, False,
+            "(call b3_prefix (name stdin) (num 0))", None,
+        ),
+        where[".Lfold_flush"]: (
+            "fold", -5120, "b3_prefix", False, False,
+            "(call b3_prefix (name stdin) (bin + (name _v2) (num 1)))", None,
+        ),
+        where[".Lafter_fin"]: (
+            "split_fold",
+            r_sub(r_var(2), r_const(1)),
+            (
+                "fold", -608, "b3_hash", False, True,
+                "(call bytes_of (call b3_hash (name stdin)))", r_var(2),
+            ),
+            (
+                "fold", -608, "b3_hash", True, True,
+                "(call bytes_of (call b3_hash (name stdin)))", None,
+            ),
+        ),
+    }
+    return o_bytes, places_by_pc, directives_by_pc
+
+
+def build_b3stdin_stream_executable(
+    alice_lib_objs,
+    bob_hex_o_bytes,
+    carol_ocl_bytes,
+    target,
+    out_path=None,
+    verifier="both",
+    verify_bin=None,
+    verify2_script=None,
+):
+    """End-to-end streaming build: reuse Alice's 5 streaming BLAKE3 `.o`s + Bob's `bob_hex.o`
+    (zero re-proving!), assemble & prove Bob's streaming `_start`, link into a standalone
+    static Linux ELF64 executable, and dual-verify against Carol's raw streaming `.ocl` bytes."""
+    lib_objs = list(alice_lib_objs) + [("hex64_nl", bob_hex_o_bytes)]
+    ocl_pairs = [
+        (alias, ode_audit.parse_elf64(ob)["by_name"][".ode.ocl"][0]["body"])
+        for alias, ob in lib_objs
+    ]
+    callees = parse_callee_contracts_from_ocl(target, ocl_pairs, carol_ocl_bytes)
+    defs = parse_defs_from_ocl(carol_ocl_bytes, ocl_pairs)
+    start_o, places_by_pc, directives_by_pc = build_b3stdin_stream_start(target)
+    out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
+    start_proof = prove_start_elf(
+        start_o, target, 32768, M64 - 1, out_sexpr, callees, places_by_pc,
+        defs=defs, directives_by_pc=directives_by_pc,
     )
     return ode_exec.link_executable(
         lib_objs, start_o, start_proof, carol_ocl_bytes, target,

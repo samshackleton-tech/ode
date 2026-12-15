@@ -159,13 +159,14 @@ def _parse_ocl_spec_fns(ocl_text):
     lines = ocl_text.splitlines()
     i = 0
     while i < len(lines):
-        m = re.match(r"^\s*spec\s+fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*->\s*(.+?)\s*$", lines[i])
+        m = re.match(r"^\s*spec\s+fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*->\s*([^{]+?)\s*(\{.*)?$", lines[i])
         if not m:
             i += 1
             continue
         name = m.group(1)
         params_raw = m.group(2).strip()
         ret_ty = m.group(3).strip()
+        brace_tail = m.group(4)
         params = []
         if params_raw:
             for part in params_raw.split(","):
@@ -173,14 +174,18 @@ def _parse_ocl_spec_fns(ocl_text):
                 params.append((pn.strip(), pt.strip()))
         i += 1
         clauses = []
-        while i < len(lines) and "{" not in lines[i]:
-            s = lines[i].strip()
-            if s:
-                clauses.append(s)
-            i += 1
-        depth = 0
         body_lines = []
-        while i < len(lines):
+        depth = 0
+        if brace_tail is not None:
+            depth = brace_tail.count("{") - brace_tail.count("}")
+            body_lines.append(brace_tail)
+        else:
+            while i < len(lines) and "{" not in lines[i]:
+                s = lines[i].strip()
+                if s:
+                    clauses.append(s)
+                i += 1
+        while i < len(lines) and (depth > 0 or not body_lines):
             ln = lines[i]
             depth += ln.count("{") - ln.count("}")
             body_lines.append(ln)
@@ -202,7 +207,23 @@ def _canon_fn_shape(name, fns_map, memo):
         r"[A-Za-z_]\w*|0[xX][0-9a-fA-F]+|\d+|>>>|\+%|-\%|\*%|\.\.|==|!=|<=|>=|->|\S",
         "\n".join(clauses) + "\n" + body,
     )
+    # Pre-find comprehension binders `[ ... for VAR in ... ]` keyed by `[` token index.
+    comp_binder = {}
+    for k, tk in enumerate(toks):
+        if tk == "[":
+            bdepth = 0
+            for m in range(k + 1, len(toks)):
+                if toks[m] == "[":
+                    bdepth += 1
+                elif toks[m] == "]":
+                    if bdepth == 0:
+                        break
+                    bdepth -= 1
+                elif bdepth == 0 and toks[m] == "for" and m + 2 < len(toks) and toks[m + 2] == "in":
+                    comp_binder[k] = toks[m + 1]
+                    break
     local_map = {}
+    comp_stack = []
     out_toks = []
     j = 0
     while j < len(toks):
@@ -210,11 +231,41 @@ def _canon_fn_shape(name, fns_map, memo):
         if t == ";":
             j += 1
             continue
-        if t in ("let", "for") and j + 1 < len(toks) and re.fullmatch(r"[A-Za-z_]\w*", toks[j + 1]):
+        if t == "," and j + 1 < len(toks) and toks[j + 1] == "]":
+            j += 1
+            continue
+        if t == "[":
+            if j in comp_binder:
+                vn = comp_binder[j]
+                prev = local_map.get(vn)
+                local_map[vn] = f"@C{len(comp_stack)}"
+                comp_stack.append((vn, prev))
+            else:
+                comp_stack.append(None)
+            out_toks.append(t)
+            j += 1
+            continue
+        if t == "]":
+            if comp_stack:
+                ent = comp_stack.pop()
+                if ent is not None:
+                    vn, prev = ent
+                    if prev is None:
+                        local_map.pop(vn, None)
+                    else:
+                        local_map[vn] = prev
+            out_toks.append(t)
+            j += 1
+            continue
+        if t == "let" and j + 1 < len(toks) and re.fullmatch(r"[A-Za-z_]\w*", toks[j + 1]):
             vn = toks[j + 1]
             if vn not in local_map:
                 local_map[vn] = f"@L{len(local_map)}"
             out_toks.extend([t, local_map[vn]])
+            j += 2
+            continue
+        if t == "for" and j + 1 < len(toks) and toks[j + 1] in local_map:
+            out_toks.extend([t, local_map[toks[j + 1]]])
             j += 2
             continue
         if t in local_map:

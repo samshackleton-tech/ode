@@ -27,9 +27,13 @@ import asm as x86_asm
 
 ALICE_B3 = str(ROOT / "examples" / "b3stdin" / "alice_blake3.ode")
 ALICE_B3_ALT = str(ROOT / "examples" / "b3stdin" / "alice_blake3_alt.ode")
+ALICE_STREAM = str(ROOT / "examples" / "b3stdin" / "alice_blake3_stream.ode")
+ALICE_STREAM_ALT = str(ROOT / "examples" / "b3stdin" / "alice_blake3_stream_alt.ode")
 BOB_HEX = str(ROOT / "examples" / "b3stdin" / "bob_hex.ode")
 CAROL_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_x86_64.ocl"
 CAROL_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_arm64.ocl"
+CAROL_STREAM_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_x86_64.ocl"
+CAROL_STREAM_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_arm64.ocl"
 VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
 STD_STORES = [str(ROOT / "std")]
 VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
@@ -574,6 +578,174 @@ class TestB3StdinExecutables(unittest.TestCase):
                         self.assertEqual(p.returncode, 0)
                         self.assertEqual(p.stdout, want)
                         self.assertEqual(p.stderr, b"")
+
+    def test_10_streaming_holy_grail_pre_delivery_swap_and_35_vectors(self):
+        """Full 16-exabyte streaming BLAKE3 Holy Grail:
+        Bob proves streaming `_start` once from `.ocl` contracts before any Alice `.o` exists;
+        Alice Streaming #1 (`alice_blake3_stream.ode`) and Alice Streaming #2
+        (`alice_blake3_stream_alt.ode`) share all 5 exact 52-char canonical contract IDs on both
+        x86-64 and AArch64 while compiling to different machine code; Bob links the exact same
+        pre-proved `_start` + proof with both Alices (zero re-proving), both pass Lean + Rust
+        directly on Carol's raw streaming `.ocl` bytes, and on Linux x86-64 both pass all 35/35
+        official BLAKE3 test vectors (0 B .. 102,400 B), a 2,049-byte cross-chunk trickled pipe,
+        and closed-stdout `-EBADF` clean nonzero exit."""
+        fns = list(ode_exec_prove.STREAM_B3_SYMS)
+        fns_v2 = [f + "_v2" for f in fns]
+        out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
+        for tgt, arch, carol_path in [
+            ("x86-64", "x86_64", CAROL_STREAM_X86),
+            ("arm64", "arm64", CAROL_STREAM_ARM),
+        ]:
+            with self.subTest(target=tgt):
+                carol_bytes = carol_path.read_bytes()
+                # Phase 1: Bob proves streaming `_start` purely from canonical `.ocl` contracts.
+                ocl_pairs = [
+                    (fn, ode_canon.canonicalize_file(ALICE_STREAM, contract_name=fn, target=arch, stores=STD_STORES)["canonical"])
+                    for fn in fns
+                ]
+                c_hex = ode_canon.canonicalize_file(BOB_HEX, contract_name="hex64_nl", target=arch, stores=STD_STORES)
+                ocl_pairs.append(("hex64_nl", c_hex["canonical"]))
+                callees = ode_exec_prove.parse_callee_contracts_from_ocl(tgt, ocl_pairs, carol_bytes)
+                defs = ode_exec_prove.parse_defs_from_ocl(carol_bytes, ocl_pairs)
+                start_o, places, dirs = ode_exec_prove.build_b3stdin_stream_start(tgt)
+                bob_proof = ode_exec_prove.prove_start_elf(
+                    start_o, tgt, 32768, ode_exec_prove.M64 - 1, out_sexpr, callees, places,
+                    defs=defs, directives_by_pc=dirs,
+                )
+
+                # Phase 2: Pack Alice Streaming #1 and Alice Streaming #2; verify identical CIDs, distinct code.
+                hex_bytes = self.libs[tgt][1][1]
+                a1_objs, a2_objs = [], []
+                for fn, fn2 in zip(fns, fns_v2):
+                    p1 = os.path.join(self.td, f"st1_{fn}_{tgt}.o")
+                    p2 = os.path.join(self.td, f"st2_{fn}_{tgt}.o")
+                    r1 = ode_audit.pack_verified(
+                        ALICE_STREAM, p1, fn_name=fn, target=arch, c_abi=True, stores=STD_STORES, verifier=self.vmode,
+                    )
+                    r2 = ode_audit.pack_verified(
+                        ALICE_STREAM_ALT, p2, fn_name=fn2, target=arch, c_abi=True, stores=STD_STORES, verifier=self.vmode,
+                    )
+                    self.assertEqual(r1["verdict"], "shown", (fn, tgt, r1))
+                    self.assertEqual(r2["verdict"], "shown", (fn2, tgt, r2))
+                    self.assertEqual(r1["contract_b32"], r2["contract_b32"], (fn, tgt))
+                    with open(p1, "rb") as f:
+                        o1 = f.read()
+                    with open(p2, "rb") as f:
+                        o2 = f.read()
+                    if fn in ("b3_compute_carried_cv", "b3_store_cv", "b3_finalize"):
+                        t1 = ode_audit.parse_elf64(o1)["by_name"][".text"][0]["body"]
+                        t2 = ode_audit.parse_elf64(o2)["by_name"][".text"][0]["body"]
+                        self.assertNotEqual(t1, t2, (fn, tgt))
+                    a1_objs.append((fn, o1))
+                    a2_objs.append((fn, o2))
+
+                # Phase 3: Link exact same pre-proved `_start` + `bob_proof` with Alice #1 & Alice #2.
+                bin1 = os.path.join(self.td, f"b3stream1_{tgt}")
+                bin2 = os.path.join(self.td, f"b3stream2_{tgt}")
+                eb1, res1 = ode_exec.link_executable(
+                    a1_objs + [("hex64_nl", hex_bytes)], start_o, bob_proof, carol_bytes, tgt,
+                    out_path=bin1, verifier=self.vmode,
+                )
+                eb2, res2 = ode_exec.link_executable(
+                    a2_objs + [("hex64_nl", hex_bytes)], start_o, bob_proof, carol_bytes, tgt,
+                    out_path=bin2, verifier=self.vmode,
+                )
+                self.assertEqual(res1["verdict"], "shown", res1)
+                self.assertEqual(res2["verdict"], "shown", res2)
+                self.assertNotEqual(eb1, eb2)
+                self.assertNotEqual(res1["coverage"]["instructions"], res2["coverage"]["instructions"])
+                if self.vmode == "both":
+                    self.assertTrue(res1["verifiers"]["odeverify"]["ok"])
+                    self.assertTrue(res1["verifiers"]["verify2"]["ok"])
+                    self.assertTrue(res2["verifiers"]["odeverify"]["ok"])
+                    self.assertTrue(res2["verifiers"]["verify2"]["ok"])
+
+                # Phase 4: Execute both streaming binaries LIVE on Linux x86-64 across all 35 vectors.
+                if tgt == "x86-64" and platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64"):
+                    with open(VECTORS, encoding="utf-8") as f:
+                        vectors = json.load(f)["cases"]
+                    self.assertEqual(len(vectors), 35)
+                    for label, bpath in (("Alice #1", bin1), ("Alice #2", bin2)):
+                        for case in vectors:
+                            n = case["input_len"]
+                            msg = bytes(i % 251 for i in range(n))
+                            want = (case["hash"][:64] + "\n").encode("ascii")
+                            p = subprocess.run([bpath], input=msg, capture_output=True, check=False)
+                            self.assertEqual(p.returncode, 0, (label, n))
+                            self.assertEqual(p.stdout, want, (label, n))
+                            self.assertEqual(p.stderr, b"", (label, n))
+                    # Cross-chunk trickled pipe (2,049 bytes in 73-byte writes):
+                    v2049 = next(c for c in vectors if c["input_len"] == 2049)
+                    msg2 = bytes(i % 251 for i in range(2049))
+                    want2 = (v2049["hash"][:64] + "\n").encode("ascii")
+                    with subprocess.Popen(
+                        [bin2], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                    ) as proc:
+                        def _feed():
+                            for off in range(0, len(msg2), 73):
+                                proc.stdin.write(msg2[off:off + 73])
+                                proc.stdin.flush()
+                                time.sleep(0.002)
+                            proc.stdin.close()
+                        th = threading.Thread(target=_feed)
+                        th.start()
+                        out2 = proc.stdout.read()
+                        err2 = proc.stderr.read()
+                        proc.wait()
+                        th.join()
+                    self.assertEqual(proc.returncode, 0)
+                    self.assertEqual(out2, want2)
+                    self.assertEqual(err2, b"")
+                    # Closed stdout (`-EBADF`) -> clean nonzero exit code 1:
+                    p_err = subprocess.run([bin2], input=b"hello", preexec_fn=lambda: os.close(1), check=False)
+                    self.assertEqual(p_err.returncode, 1)
+
+                # Phase 5 (x86-64 streaming adversarial controls):
+                # (a) Auditing streaming binary against Carol's 1 KiB contract fails closed;
+                # (b) Tampering the `efold` division witness fails in BOTH Lean and Rust;
+                # (c) Tampering the `mem8` carry-byte displacement (`4512 -> 4511`) fails in BOTH Lean and Rust.
+                if tgt == "x86-64":
+                    res_mis = ode_exec.audit_executable(
+                        bin1, expect_ocl_path=str(CAROL_X86), verifier=self.vmode
+                    )
+                    self.assertEqual(res_mis["verdict"], "refused")
+
+                    bad_proof = bob_proof.replace("| 0 0 0 1", "| 0 0 0 2")
+                    self.assertNotEqual(bad_proof, bob_proof)
+                    start_o_good, _, _ = ode_exec_prove.build_b3stdin_stream_start("x86-64")
+                    # Build raw un-audited binary with tampered proof and audit with both verifiers:
+                    with open(bin1, "rb") as f:
+                        good_b = f.read()
+                    elf = ode_exec.parse_elf64_exec(good_b)
+                    psec = elf["by_name"][ode_audit.PROOF_SECTION][0]
+                    p_ord, h_spec, r_pf = ode_audit.split_proof_bundle(psec["body"])
+                    r_pf_bad = r_pf.replace(b"| 0 0 0 1", b"| 0 0 0 2")
+                    self.assertNotEqual(r_pf_bad, r_pf)
+                    bad_bundle = ode_audit.format_proof_bundle(p_ord, h_spec, r_pf_bad.decode("utf-8")).encode("utf-8")
+                    self.assertEqual(len(bad_bundle), len(psec["body"]))
+                    mut1 = bytearray(good_b)
+                    mut1[psec["offset"]:psec["offset"] + len(bad_bundle)] = bad_bundle
+                    mp1 = os.path.join(self.td, "stream_bad_efold.bin")
+                    with open(mp1, "wb") as f:
+                        f.write(mut1)
+                    res_ef = ode_exec.audit_executable(mp1, expect_ocl_path=str(CAROL_STREAM_X86), verifier=self.vmode)
+                    self._assert_both_refused(res_ef, "streaming_tampered_efold_witness")
+
+                    # Tamper the 4-byte displacement `4512` (0x000011a0) of `movzx eax, byte ptr [rsp + 4512]` -> `4511`!
+                    tsec = elf["by_name"][".text"][0]
+                    start_sym = next(s for s in elf["symbols"] if s["name"] == "_start")
+                    s_off = tsec["offset"] + (start_sym["value"] - tsec["addr"])
+                    s_body = good_b[s_off:s_off + start_sym["size"]]
+                    disp_bytes = struct.pack("<I", 4512)
+                    pos = s_body.find(disp_bytes)
+                    self.assertGreaterEqual(pos, 0)
+                    mut2 = bytearray(good_b)
+                    mut2[s_off + pos:s_off + pos + 4] = struct.pack("<I", 4511)
+                    mp2 = os.path.join(self.td, "stream_bad_mem8.bin")
+                    with open(mp2, "wb") as f:
+                        f.write(mut2)
+                    res_m8 = ode_exec.audit_executable(mp2, expect_ocl_path=str(CAROL_STREAM_X86), verifier=self.vmode)
+                    self._assert_both_refused(res_m8, "streaming_tampered_mem8_carry_byte")
 
 
 if __name__ == "__main__":

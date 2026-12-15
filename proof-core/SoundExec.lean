@@ -1,5 +1,6 @@
 import ExecVerify
 import ExecRead
+import SoundExecFold
 /-!
 # Soundness of Direct Executable Verification (Grade A)
 
@@ -180,7 +181,7 @@ theorem entail_sound {facts : List Row} {goal : Row} {arr : Array EItem} {idx id
       exact hf f hfm
     · obtain ⟨it, im, _, h2⟩ := evBind_ok h
       cases it with
-      | live | dead _ _ => exact (evErr_ok h2).elim
+      | live | dead _ _ | split _ | fold _ _ _ _ _ _ => exact (evErr_ok h2).elim
       | refute starts steps =>
         dsimp only at h2
         split at h2
@@ -402,11 +403,14 @@ theorem substSimple_sound {defs : List Def} {env env2 : List (String × Val)} {s
     (hsub : ∀ x ex, sub.lookup x = some ex → ∀ v, env.lookup x = some v → Value defs env2 ex v) :
     ∀ {e e' : SExpr} {v : Val}, substSimple sub e = some e' → Value defs env e v → Value defs env2 e' v
   | .num k, e', v, hs, hv => by
-    simp only [substSimple, Option.some.injEq] at hs; subst hs
-    obtain ⟨f, hf⟩ := hv
-    cases f with
-    | zero => cases hf
-    | succ f' => exact ⟨f' + 1, hf⟩
+    simp only [substSimple] at hs
+    by_cases hk : 0 ≤ k
+    · simp only [hk, ↓reduceIte, Option.some.injEq] at hs; subst hs
+      obtain ⟨f, hf⟩ := hv
+      cases f with
+      | zero => cases hf
+      | succ f' => exact ⟨f' + 1, hf⟩
+    · simp only [hk, ↓reduceIte] at hs; cases hs
   | .name x, e', v, hs, hv => by
     simp only [substSimple] at hs
     obtain ⟨f, hf⟩ := hv
@@ -516,6 +520,55 @@ theorem substSimpleArgs_sound {defs : List Def} {env env2 : List (String × Val)
   | .thePower _ _ _, _, _, _, hs, _ => by cases hs
 end
 
+mutual
+theorem substSimple_bounded {n : Nat} {sub : List (String × SExpr)}
+    (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) :
+    ∀ {e e' : SExpr}, substSimple sub e = some e' → sexprBounded n [] e' = true ∧ noSymBinders e' = true
+  | .num k, e', hs => by
+    simp only [substSimple] at hs
+    by_cases hk : 0 ≤ k
+    · simp only [hk, ↓reduceIte, Option.some.injEq] at hs; subst hs; simp [sexprBounded, noSymBinders, hk]
+    · simp only [hk, ↓reduceIte] at hs; cases hs
+  | .name x, e', hs => by
+    simp only [substSimple] at hs
+    exact hsub (x, e') (SoundExecFold.lookup_mem_pair hs)
+  | .call fn args, e', hs => by
+    simp only [substSimple] at hs
+    cases hargs : substSimpleArgs sub args with
+    | none => rw [hargs] at hs; cases hs
+    | some args' =>
+      rw [hargs] at hs; simp only [Option.map_some, Option.some.injEq] at hs; subst hs
+      simp only [sexprBounded, noSymBinders]
+      exact substSimpleArgs_bounded hsub hargs
+  | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs | .list _, _, hs | .nil, _, hs
+  | .cons _ _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
+  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs | .theNumber _ _ _ _ _, _, hs
+  | .thePower _ _ _, _, hs => by cases hs
+
+theorem substSimpleArgs_bounded {n : Nat} {sub : List (String × SExpr)}
+    (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) :
+    ∀ {args args' : SExpr}, substSimpleArgs sub args = some args' →
+      sexprBounded n [] args' = true ∧ noSymBinders args' = true
+  | .nil, args', hs => by simp only [substSimpleArgs, Option.some.injEq] at hs; subst hs; exact ⟨rfl, rfl⟩
+  | .cons a rest, args', hs => by
+    simp only [substSimpleArgs] at hs
+    cases ha : substSimple sub a with
+    | none => rw [ha] at hs; cases hs
+    | some a' =>
+      rw [ha] at hs
+      cases hr : substSimpleArgs sub rest with
+      | none => rw [hr] at hs; cases hs
+      | some rest' =>
+        rw [hr] at hs; simp only [Option.some.injEq] at hs; subst hs
+        obtain ⟨hb1, hn1⟩ := substSimple_bounded hsub ha
+        obtain ⟨hb2, hn2⟩ := substSimpleArgs_bounded hsub hr
+        simp [sexprBounded, noSymBinders, hb1, hb2, hn1, hn2]
+  | .num _, _, hs | .name _, _, hs | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs
+  | .call _ _, _, hs | .list _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
+  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs | .theNumber _ _ _ _ _, _, hs
+  | .thePower _ _ _, _, hs => by cases hs
+end
+
 /-! ## 3. Concrete Invariant `EHolds` -/
 
 def flagHolds (ρ : Nat → Int) : EFlag → Bool → Prop
@@ -534,7 +587,7 @@ def stdoutHolds (defs : List Def) (input : List Byte) (ρ : Nat → Int)
       0 ≤ rowEval ρ sent ∧ (rowEval ρ sent).toNat ≤ sz ∧
       out.map (·.val) = bs.take (rowEval ρ sent).toNat
 
-def SpanHolds (defs : List Def) (input : List Byte) (s0 s : State) (ρ : Nat → Int) : FrameSpan → Prop
+def SpanHolds (defs : List Def) (input : List Byte) (s0 s : State) (ρ : Nat → Int) (n : Nat) : FrameSpan → Prop
   | .stdinSlice off st ln =>
     -(s0.reg RSP : Int) ≤ off ∧ off ≤ 0 ∧
     0 ≤ rowEval ρ st ∧ 0 ≤ rowEval ρ ln ∧
@@ -545,7 +598,7 @@ def SpanHolds (defs : List Def) (input : List Byte) (s0 s : State) (ρ : Nat →
   | .specBytes off sz ex =>
     -(s0.reg RSP : Int) ≤ off ∧ off + (sz : Int) ≤ 0 ∧
     ∃ bs : List Nat,
-      Value defs [("stdin", .bytes (input.map (·.val)))] ex (.bytes bs) ∧
+      Value defs (SoundExecFold.symEnv input ρ n) ex (.bytes bs) ∧
       bs.length = sz ∧
       ∀ j, j < sz → (s.mem ((s0.reg RSP : Int) + off + (j : Int)).toNat).val = bs.getD j 0
 
@@ -560,6 +613,9 @@ structure EHolds (spec : ExecSpec) (defs : List Def) (input : List Byte) (s0 : S
   spBounds : -(spec.stack : Int) ≤ sym.spOff ∧ sym.spOff ≤ 0
   spEq : (s.reg RSP : Int) = (s0.reg RSP : Int) + sym.spOff
   regs : ∀ r rv, sym.reg.lookup r = some rv → (s.reg r : Int) = rowEval ρ rv
+  byteRegs : ∀ r idxR, sym.byteReg.lookup r = some idxR →
+    0 ≤ rowEval ρ idxR ∧ (rowEval ρ idxR).toNat < input.length ∧
+    s.reg r % 256 = (input.getD (rowEval ρ idxR).toNat 0).val
   facts : ∀ f ∈ sym.facts, f.holds ρ
   zf : flagHolds ρ sym.zf s.zf
   cf : flagHolds ρ sym.cf s.cf
@@ -568,7 +624,7 @@ structure EHolds (spec : ExecSpec) (defs : List Def) (input : List Byte) (s0 : S
              io.stdin = input.drop (rowEval ρ sym.stdinPos).toNat
   stdinEof : sym.stdinEof = true → rowEval ρ sym.stdinPos = (input.length : Int)
   stdout : stdoutHolds defs input ρ sym.stdoutRun io.stdout
-  spans : ∀ sp ∈ sym.spans, SpanHolds defs input s0 s ρ sp
+  spans : ∀ sp ∈ sym.spans, SpanHolds defs input s0 s ρ sym.nvars sp
 
 /-! ## 4. Helper Lemmas on `allowed`, `Loaded`, `inExecFrame`, `readBytes`, `storeBytes` -/
 
@@ -958,10 +1014,52 @@ theorem stepValue_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
               · simp only [hf6, Bool.false_eq_true, ↓reduceIte] at h
                 exact (evErr_ok h).elim
 
+private theorem lookup_filter_eq_none {α : Type} (l : List (Nat × α)) (k : Nat) :
+    (l.filter fun p => p.1 != k).lookup k = none := by
+  induction l with
+  | nil => rfl
+  | cons p ps ih =>
+    simp only [List.filter]
+    by_cases hp : p.1 = k
+    · subst hp; simp [ih]
+    · have hbt : (p.1 != k) = true := bne_iff_ne.mpr hp
+      simp [hbt, List.lookup, beq_false_of_ne (Ne.symm hp), ih]
+
+private theorem byteRegs_after_setReg {input : List Byte} {ρ : Nat → Int} {s : State}
+    {br : List (Nat × Row)} {r x : Nat}
+    (hbr : ∀ k idxR, br.lookup k = some idxR →
+      0 ≤ rowEval ρ idxR ∧ (rowEval ρ idxR).toNat < input.length ∧
+      s.reg k % 256 = (input.getD (rowEval ρ idxR).toNat 0).val) :
+    ∀ k idxR, (br.filter fun p => p.1 != r).lookup k = some idxR →
+      0 ≤ rowEval ρ idxR ∧ (rowEval ρ idxR).toNat < input.length ∧
+      (setReg s r x).reg k % 256 = (input.getD (rowEval ρ idxR).toNat 0).val := by
+  intro k idxR hlk
+  by_cases hkr : k = r
+  · subst hkr; rw [lookup_filter_eq_none] at hlk; cases hlk
+  · rw [lookup_filter_ne hkr] at hlk
+    simp only [setReg, if_neg hkr]; exact hbr k idxR hlk
+
+private theorem findStdinCovering_mem {s : ESym} {off sOff : Int} {st ln : Row}
+    (h : findStdinCovering s off = some (sOff, st, ln)) :
+    FrameSpan.stdinSlice sOff st ln ∈ s.spans ∧ sOff ≤ off := by
+  unfold findStdinCovering at h
+  obtain ⟨l1, sp, l2, hspEq, hspf, _⟩ := List.findSome?_eq_some_iff.mp h
+  cases sp with
+  | specBytes _ _ _ => simp at hspf
+  | stdinSlice o' s' l' =>
+    simp only at hspf
+    by_cases hle : o' ≤ off
+    · simp only [hle, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hspf
+      obtain ⟨rfl, rfl, rfl⟩ := hspf
+      exact ⟨by rw [hspEq]; simp, hle⟩
+    · simp only [hle, ↓reduceIte] at hspf; cases hspf
+
 theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 s : State}
     {io : IoState} {ρ : Nat → Int} {sym sym' : ESym} {perm : Perm} {bind : Bind} {base u : Nat}
     {st : Stmt} {arr : Array EItem} {idx idx' : Nat}
     (H : EHolds spec defs input s0 ρ sym s io)
+    (hpermR : ∀ a, inExecFrame spec.stack s0 a = true → perm.read a = true)
+    (hpermW : ∀ a, inExecFrame spec.stack s0 a = true → perm.write a = true)
     (h : stepStmt spec bind sym st arr idx = .ok (sym', idx')) :
     st ≠ .ret ∧ (∀ r, st ≠ .retLink r) ∧
     ∃ s', execStmt perm bind base u s st = some s' ∧
@@ -971,13 +1069,36 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
   | nothing =>
     obtain ⟨hs, _⟩ := evPure_ok h; subst hs
     refine ⟨(fun x => nomatch x), (fun _ x => nomatch x), s, rfl, rfl, ?_⟩
-    exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf,
-           H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+    exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+           H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
   | set place v =>
-    cases place with
-    | name dst =>
-      simp only [stepStmt] at h
-      obtain ⟨⟨vr, vf⟩, i1, hv, h⟩ := evBind_ok h
+    have hsetNameGeneral : ∀ (dst : String),
+        (do
+          let (vr, vf) ← stepValueOrUnk bind sym v
+          if dst == "zf" then pure { sym with zf := vf }
+          else if dst == "cf" then pure { sym with cf := vf }
+          else
+            match regOf bind dst with
+            | some r =>
+              if r == RSP then
+                match vr with
+                | some row =>
+                  match rowSpOff row with
+                  | some off =>
+                    if -(spec.stack : Int) ≤ off && off ≤ 0 then
+                      pure { (sym.setReg RSP row) with spOff := off }
+                    else evErr s!"exec-verify: stack pointer offset {off} outside [-{spec.stack}, 0]"
+                  | none => evErr "exec-verify: stack pointer must remain at a constant offset from entry sp"
+                | none => evErr "exec-verify: stack pointer set to unknown value"
+              else
+                match vr with
+                | some row => pure (sym.setReg r row)
+                | none => pure (sym.clearReg r)
+            | none => evErr s!"exec-verify: unknown destination register `{dst}`") arr idx = .ok (sym', idx') →
+        ∃ s', execStmt perm bind base u s (.set (.name dst) v) = some s' ∧
+          s'.rip = s.rip ∧ EHolds spec defs input s0 ρ sym' (noted bind s (.set (.name dst) v) s') io := by
+      intro dst h'
+      obtain ⟨⟨vr, vf⟩, i1, hv, h'⟩ := evBind_ok h'
       have hval : ∃ x, (if isUnknown v = true then some u else value perm bind s v) = some x ∧
           (∀ r, vr = some r → (x : Int) = rowEval ρ r) ∧
           flagHolds ρ vf (x != 0) ∧
@@ -991,25 +1112,24 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
           obtain ⟨x, hx, hlt, hreq, hfl⟩ := stepValue_sound (perm := perm) H hv
           exact ⟨x, hx, hreq, hfl, (fun _ _ => hlt)⟩
       obtain ⟨x, hx, hreq, hfl, hltv⟩ := hval
-      refine ⟨(fun c => nomatch c), (fun _ c => nomatch c), ?_⟩
       by_cases hzf : dst == "zf"
-      · simp only [hzf, ↓reduceIte] at h
-        obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+      · simp only [hzf, ↓reduceIte] at h'
+        obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
         refine ⟨{ s with zf := x != 0 }, by simp [execStmt, hx, hzf], rfl, ?_⟩
-        exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, hfl, H.cf,
-               H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-      · simp only [hzf, Bool.false_eq_true, ↓reduceIte] at h
+        exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+               H.facts, hfl, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+      · simp only [hzf, Bool.false_eq_true, ↓reduceIte] at h'
         by_cases hcf : dst == "cf"
-        · simp only [hcf, ↓reduceIte] at h
-          obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+        · simp only [hcf, ↓reduceIte] at h'
+          obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
           refine ⟨{ s with cf := x != 0 }, by simp [execStmt, hx, hzf, hcf], rfl, ?_⟩
-          exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, hfl,
-                 H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-        · simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h
+          exact ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+                 H.facts, H.zf, hfl, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+        · simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h'
           cases hro : regOf bind dst with
-          | none => rw [hro] at h; exact (evErr_ok h).elim
+          | none => rw [hro] at h'; exact (evErr_ok h').elim
           | some r =>
-            rw [hro] at h
+            rw [hro] at h'
             have hex : execStmt perm bind base u s (.set (.name dst) v) = some (setReg s r x) := by
               simp [execStmt, hx, hzf, hcf, hro]
             have hsmall' : ∀ k, (setReg s r x).reg k < M64 := fun k => by
@@ -1020,22 +1140,23 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
               intro row hrow
               rw [Nat.mod_eq_of_lt (hltv row hrow)]; exact hreq row hrow
             by_cases hrsp : r == RSP
-            · simp only [hrsp, ↓reduceIte] at h
+            · simp only [hrsp, ↓reduceIte] at h'
               have hrsp' : r = RSP := beq_iff_eq.mp hrsp; subst hrsp'
               cases vr with
-              | none => exact (evErr_ok h).elim
+              | none => exact (evErr_ok h').elim
               | some row =>
                 cases hoff : rowSpOff row with
-                | none => simp only [hoff] at h; exact (evErr_ok h).elim
+                | none => simp only [hoff] at h'; exact (evErr_ok h').elim
                 | some off =>
-                  simp only [hoff] at h
+                  simp only [hoff] at h'
                   by_cases hbd : -(spec.stack : Int) ≤ off ∧ off ≤ 0
                   · have hbd' : (decide (-(spec.stack : Int) ≤ off) && decide (off ≤ 0)) = true := by
                       simp [hbd.1, hbd.2]
-                    simp only [hbd', ↓reduceIte] at h
-                    obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                    simp only [hbd', ↓reduceIte] at h'
+                    obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
                     refine ⟨setReg s RSP x, hex, rfl, ?_⟩
-                    refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, hbd, ?_, ?_, H.facts, H.zf, H.cf,
+                    refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, hbd, ?_, ?_,
+                            byteRegs_after_setReg H.byteRegs, H.facts, H.zf, H.cf,
                             H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                     · simp only [noted, setReg, ↓reduceIte]
                       rw [hxm row rfl, rowSpOff_eq hoff, H.v0]
@@ -1052,37 +1173,29 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
                       · cases h2 : decide (off ≤ 0)
                         · rfl
                         · exact (hbd ⟨of_decide_eq_true h1, of_decide_eq_true h2⟩).elim
-                    simp only [hbd', Bool.false_eq_true, ↓reduceIte] at h
-                    exact (evErr_ok h).elim
-            · simp only [hrsp, Bool.false_eq_true, ↓reduceIte] at h
+                    simp only [hbd', Bool.false_eq_true, ↓reduceIte] at h'
+                    exact (evErr_ok h').elim
+            · simp only [hrsp, Bool.false_eq_true, ↓reduceIte] at h'
               have hrne : r ≠ RSP := fun e => by subst e; simp at hrsp
               cases vr with
               | none =>
-                obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
                 refine ⟨setReg s r x, hex, rfl, ?_⟩
-                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_, H.facts, H.zf, H.cf,
+                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_,
+                        byteRegs_after_setReg H.byteRegs, H.facts, H.zf, H.cf,
                         H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                 · simp only [noted, setReg, if_neg hrne.symm]; exact H.spEq
                 · intro k rv hlk
                   simp only [ESym.clearReg] at hlk
                   by_cases hkr : k = r
-                  · subst hkr
-                    have hnone : (sym.reg.filter fun p => p.1 != k).lookup k = none := by
-                      induction sym.reg with
-                      | nil => rfl
-                      | cons p ps ih =>
-                        simp only [List.filter]
-                        by_cases hp : p.1 = k
-                        · subst hp; simp [ih]
-                        · have hbt : (p.1 != k) = true := bne_iff_ne.mpr hp
-                          simp [hbt, List.lookup, beq_false_of_ne (Ne.symm hp), ih]
-                    rw [hnone] at hlk; cases hlk
+                  · subst hkr; rw [lookup_filter_eq_none] at hlk; cases hlk
                   · rw [lookup_filter_ne hkr] at hlk
                     simp only [noted, setReg, if_neg hkr]; exact H.regs k rv hlk
               | some row =>
-                obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
                 refine ⟨setReg s r x, hex, rfl, ?_⟩
-                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_, H.facts, H.zf, H.cf,
+                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_,
+                        byteRegs_after_setReg H.byteRegs, H.facts, H.zf, H.cf,
                         H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                 · simp only [noted, setReg, if_neg hrne.symm]; exact H.spEq
                 · intro k rv hlk
@@ -1092,12 +1205,262 @@ theorem stepStmt_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {
                     simp only [noted, setReg, ↓reduceIte]; exact hxm row rfl
                   · simp only [beq_false_of_ne hkr, Bool.false_eq_true, ↓reduceIte] at hlk
                     simp only [noted, setReg, if_neg hkr]; exact H.regs k rv hlk
-    | number _ | lane _ _ | call _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+    cases place with
+    | name dst =>
+      refine ⟨(fun c => nomatch c), (fun _ c => nomatch c), ?_⟩
+      cases v with
+      | call fn vargs =>
+        by_cases hmem8 : fn = "mem8"
+        · subst hmem8
+          cases vargs with
+          | cons baseE rest1 =>
+            cases rest1 with
+            | cons dispE rest2 =>
+              cases rest2 with
+              | nil =>
+                simp only [stepStmt] at h
+                cases hro : regOf bind dst with
+                | none => simp only [hro] at h; exact (evErr_ok h).elim
+                | some dstR =>
+                  simp only [hro] at h
+                  cases hrsp : (dstR == RSP) with
+                  | true => simp only [hrsp, ↓reduceIte] at h; exact (evErr_ok h).elim
+                  | false =>
+                    simp only [hrsp, Bool.false_eq_true, ↓reduceIte] at h
+                    have hrne : dstR ≠ RSP := fun e => by subst e; simp at hrsp
+                    obtain ⟨⟨bv, _⟩, _, hbv, h⟩ := evBind_ok h
+                    cases hbo : (bv >>= rowSpOff) with
+                    | none => simp only [hbo] at h; exact (evErr_ok h).elim
+                    | some baseOff =>
+                      cases hd : evalNum bind dispE with
+                      | none => simp only [hbo, hd] at h; exact (evErr_ok h).elim
+                      | some k =>
+                        simp only [hbo, hd] at h
+                        by_cases hkLt : k < 2 ^ 63
+                        · simp only [hkLt, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                          cases hbd : (sym.spOff ≤ baseOff + (k : Int) && baseOff + (k : Int) < 0) with
+                          | false => simp only [hbd, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+                          | true =>
+                            simp only [hbd, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                            simp only [Bool.and_eq_true, decide_eq_true_eq] at hbd
+                            cases hcov : findStdinCovering sym (baseOff + (k : Int)) with
+                            | none => simp only [hcov] at h; exact (evErr_ok h).elim
+                            | some cov =>
+                              rcases cov with ⟨sOff, st, ln⟩; simp only [hcov] at h
+                              let off : Int := baseOff + (k : Int)
+                              obtain ⟨_, _, hlnOk, h⟩ := evBind_ok h
+                              obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                              obtain ⟨hmemCov, hsOffLe⟩ := findStdinCovering_mem hcov
+                              have hSH := H.spans _ hmemCov
+                              have gLn := entail_sound hlnOk H.facts
+                              rw [rowHolds_iff, rowEval_sub, rowEval_const] at gLn
+                              cases bv with
+                              | none => simp at hbo
+                              | some bRow =>
+                                have hnotUnk : isUnknown baseE = false := by
+                                  unfold stepValueOrUnk at hbv
+                                  cases hu : isUnknown baseE with
+                                  | false => rfl
+                                  | true => simp only [hu, ↓reduceIte] at hbv; obtain ⟨hp, _⟩ := evPure_ok hbv; cases hp
+                                unfold stepValueOrUnk at hbv; simp only [hnotUnk, Bool.false_eq_true, ↓reduceIte] at hbv
+                                obtain ⟨xb, hvBase, _, hreqB, _⟩ := stepValue_sound (perm := perm) H hbv
+                                obtain ⟨hvDisp, _⟩ := evalNum_eq (perm := perm) (s := s) hd
+                                have hxbEq : (xb : Int) = (s0.reg RSP : Int) + baseOff := by
+                                  rw [hreqB bRow rfl, rowSpOff_eq hbo, H.v0]
+                                have hspFit := H.spFit; have hspBds := H.spBounds
+                                let addr : Nat := ((s0.reg RSP : Int) + off).toNat
+                                have haddrEq : (xb + k) % M64 = addr := by
+                                  have hlt64 : xb + k < M64 := by omega
+                                  rw [Nat.mod_eq_of_lt hlt64]; omega
+                                have hinF : inExecFrame spec.stack s0 addr = true := by
+                                  simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
+                                have hallR : allowed perm.read addr 1 = true := by
+                                  simp [allowed, hpermR addr hinF]
+                                have hvMem : value perm bind s (.call "mem8" [baseE, dispE]) = some (s.mem addr).val := by
+                                  simp [value, values, hvBase, hvDisp, memSize, sumList, haddrEq, hallR, load]
+                                have hnotZf : (dst == "zf") = false := by
+                                  cases hz : (dst == "zf") with
+                                  | false => rfl
+                                  | true =>
+                                    have hdz := beq_iff_eq.mp hz; subst hdz
+                                    have := flagVal_regOf_none (bind := bind) (s := s) (n := "zf") (r := dstR) hro
+                                    simp [flagVal] at this
+                                have hnotCf : (dst == "cf") = false := by
+                                  cases hc : (dst == "cf") with
+                                  | false => rfl
+                                  | true =>
+                                    have hdc := beq_iff_eq.mp hc; subst hdc
+                                    have := flagVal_regOf_none (bind := bind) (s := s) (n := "cf") (r := dstR) hro
+                                    simp [flagVal] at this
+                                have hex : execStmt perm bind base u s (.set (.name dst) (.call "mem8" [baseE, dispE])) =
+                                    some (setReg s dstR (s.mem addr).val) := by
+                                  simp [execStmt, isUnknown, hvMem, hnotZf, hnotCf, hro]
+                                have hsmall' : ∀ r', (setReg s dstR (s.mem addr).val).reg r' < M64 := fun r' => by
+                                  simp only [setReg]; split
+                                  · exact Nat.mod_lt _ (by decide)
+                                  · exact H.small r'
+                                refine ⟨setReg s dstR (s.mem addr).val, hex, rfl, ?_⟩
+                                refine ⟨H.v0, H.v1, H.spFit, hsmall', H.data, H.outFrame, H.spBounds, ?_, ?_, ?_,
+                                        H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                                · simp only [noted, setReg, if_neg hrne.symm]; exact H.spEq
+                                · intro r' rv hlk
+                                  simp only [ESym.setByteReg] at hlk
+                                  by_cases hkr : r' = dstR
+                                  · subst hkr; rw [lookup_filter_eq_none] at hlk; cases hlk
+                                  · rw [lookup_filter_ne hkr] at hlk
+                                    simp only [noted, setReg, if_neg hkr]; exact H.regs r' rv hlk
+                                · intro r' idxR hlk
+                                  simp only [ESym.setByteReg, lookup_setReg] at hlk
+                                  by_cases hkr : r' = dstR
+                                  · subst hkr; simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hlk; subst hlk
+                                    rw [rowEval_add, rowEval_const]
+                                    obtain ⟨hsh1, hsh2, hsh3, hsh4, hsh5, hsh6, hshMem⟩ := hSH
+                                    have hj : (baseOff + (k : Int) - sOff).toNat < (rowEval ρ ln).toNat := by omega
+                                    have hmb := hshMem (baseOff + (k : Int) - sOff).toNat hj
+                                    have haddr2 : ((s0.reg RSP : Int) + sOff + ((baseOff + (k : Int) - sOff).toNat : Int)).toNat = addr := by omega
+                                    rw [haddr2] at hmb
+                                    have hidxEq : (rowEval ρ st + (baseOff + (k : Int) - sOff)).toNat = (rowEval ρ st).toNat + (baseOff + (k : Int) - sOff).toNat := by omega
+                                    have hblt : (s.mem addr).val < 256 := (s.mem addr).isLt
+                                    have hblt64 : (s.mem addr).val < M64 := Nat.lt_trans hblt (by decide)
+                                    refine ⟨by omega, by omega, ?_⟩
+                                    simp only [noted, setReg, ↓reduceIte, hmb, hidxEq]
+                                    rw [Nat.mod_eq_of_lt (Nat.lt_trans (input.getD _ 0).isLt (by decide)),
+                                        Nat.mod_eq_of_lt (input.getD _ 0).isLt]
+                                  · simp only [beq_false_of_ne hkr, Bool.false_eq_true, ↓reduceIte] at hlk
+                                    simp only [noted, setReg, if_neg hkr]; exact H.byteRegs r' idxR hlk
+                        · simp only [hkLt, decide_false, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+              | cons _ _ => exact hsetNameGeneral dst h
+            | nil => exact hsetNameGeneral dst h
+          | nil => exact hsetNameGeneral dst h
+        · rw [stepStmt.eq_5] at h
+          · exact hsetNameGeneral dst h
+          · intro _ _ heq; injection heq with hfn _; exact hmem8 hfn
+      | number _ | name _ | lane _ _ => exact hsetNameGeneral dst h
+    | call pf pargs =>
+      refine ⟨(fun c => nomatch c), (fun _ c => nomatch c), ?_⟩
+      by_cases hpf : pf = "mem8"
+      · subst hpf
+        cases pargs with
+        | cons baseE rest1 =>
+          cases rest1 with
+          | cons dispE rest2 =>
+            cases rest2 with
+            | nil =>
+              cases v with
+              | call vf vargs =>
+                by_cases hvf : vf = "low8"
+                · subst hvf
+                  cases vargs with
+                  | cons srcE vrest =>
+                    cases vrest with
+                    | nil =>
+                      cases srcE with
+                      | name srcNm =>
+                        simp only [stepStmt] at h
+                        cases hnl : isNumberLetter srcNm with
+                        | true => simp only [hnl, ↓reduceIte] at h; exact (evErr_ok h).elim
+                        | false =>
+                          simp only [hnl, Bool.false_eq_true, ↓reduceIte] at h
+                          cases hro : regOf bind srcNm with
+                          | none => simp only [hro] at h; exact (evErr_ok h).elim
+                          | some srcR =>
+                            simp only [hro] at h
+                            cases hbr : sym.byteReg.lookup srcR with
+                            | none => simp only [hbr] at h; exact (evErr_ok h).elim
+                            | some idxR =>
+                              simp only [hbr] at h
+                              obtain ⟨⟨bv, _⟩, _, hbv, h⟩ := evBind_ok h
+                              cases hbo : (bv >>= rowSpOff) with
+                              | none => simp only [hbo] at h; exact (evErr_ok h).elim
+                              | some baseOff =>
+                                cases hd : evalNum bind dispE with
+                                | none => simp only [hbo, hd] at h; exact (evErr_ok h).elim
+                                | some k =>
+                                  simp only [hbo, hd] at h
+                                  by_cases hkLt : k < 2 ^ 63
+                                  · simp only [hkLt, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                                    cases hbd : (sym.spOff ≤ baseOff + (k : Int) && baseOff + (k : Int) < 0) with
+                                    | false => simp only [hbd, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+                                    | true =>
+                                      simp only [hbd, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                                      simp only [Bool.and_eq_true, decide_eq_true_eq] at hbd
+                                      let off : Int := baseOff + (k : Int)
+                                      obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                                      cases bv with
+                                      | none => simp at hbo
+                                      | some bRow =>
+                                        have hnotUnk : isUnknown baseE = false := by
+                                          unfold stepValueOrUnk at hbv
+                                          cases hu : isUnknown baseE with
+                                          | false => rfl
+                                          | true => simp only [hu, ↓reduceIte] at hbv; obtain ⟨hp, _⟩ := evPure_ok hbv; cases hp
+                                        unfold stepValueOrUnk at hbv; simp only [hnotUnk, Bool.false_eq_true, ↓reduceIte] at hbv
+                                        obtain ⟨xb, hvBase, _, hreqB, _⟩ := stepValue_sound (perm := perm) H hbv
+                                        obtain ⟨hvDisp, _⟩ := evalNum_eq (perm := perm) (s := s) hd
+                                        have hxbEq : (xb : Int) = (s0.reg RSP : Int) + baseOff := by
+                                          rw [hreqB bRow rfl, rowSpOff_eq hbo, H.v0]
+                                        have hspFit := H.spFit; have hspBds := H.spBounds
+                                        let addr : Nat := ((s0.reg RSP : Int) + off).toNat
+                                        have haddrEq : (xb + k) % M64 = addr := by
+                                          have hlt64 : xb + k < M64 := by omega
+                                          rw [Nat.mod_eq_of_lt hlt64]; omega
+                                        have hinF : inExecFrame spec.stack s0 addr = true := by
+                                          simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
+                                        have hallW : allowed perm.write addr 1 = true := by
+                                          simp [allowed, hpermW addr hinF]
+                                        have hflSrc : flagVal s srcNm = none := flagVal_regOf_none hro
+                                        have hvSrc : value perm bind s (.name srcNm) = some (s.reg srcR) := by
+                                          simp [value, hnl, hflSrc, hro]
+                                        have hvLow8 : value perm bind s (.call "low8" [.name srcNm]) = some (s.reg srcR % 256) := by
+                                          rw [value_prim1 (by decide) (by decide) hvSrc]; rfl
+                                        let mem' : Nat → Byte := store s.mem addr (s.reg srcR % 256) 1
+                                        have hex : execStmt perm bind base u s (.set (.call "mem8" [baseE, dispE]) (.call "low8" [.name srcNm])) =
+                                            some { s with mem := mem' } := by
+                                          simp [execStmt, isUnknown, hvLow8, memSize, values, hvBase, hvDisp, sumList, haddrEq, hallW, mem']
+                                        obtain ⟨hidx0, hidxLt, hregByte⟩ := H.byteRegs srcR idxR hbr
+                                        refine ⟨{ s with mem := mem' }, hex, rfl, ?_⟩
+                                        refine ⟨H.v0, H.v1, H.spFit, H.small, H.data, ?_, H.spBounds, H.spEq, H.regs, H.byteRegs,
+                                                H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, ?_⟩
+                                        · intro a ha
+                                          have hne : a ≠ addr := fun heq => by subst heq; rw [hinF] at ha; cases ha
+                                          simp only [noted, mem', store, if_neg hne]; exact H.outFrame a ha
+                                        · intro sp hsp
+                                          simp only [List.mem_cons, List.mem_filter] at hsp
+                                          rcases hsp with rfl | ⟨hspMem, hspKeep⟩
+                                          · simp only [SpanHolds, rowEval_const]
+                                            refine ⟨by omega, by omega, hidx0, by omega, by omega, by omega, fun j hj => ?_⟩
+                                            have hj0 : j = 0 := by omega
+                                            subst hj0
+                                            have haEq : ((s0.reg RSP : Int) + (baseOff + (k : Int)) + ((0 : Nat) : Int)).toNat = addr := by omega
+                                            simp only [noted, mem', store, haEq, ↓reduceIte, Nat.add_zero]
+                                            apply Fin.ext
+                                            simp [hregByte]
+                                          · cases sp with
+                                            | stdinSlice _ _ _ => simp at hspKeep
+                                            | specBytes o sz ex =>
+                                              simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hspKeep
+                                              obtain ⟨hloO, hhiO, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ hspMem
+                                              refine ⟨hloO, hhiO, bs, hbsVal, hbsLen, fun j hj => ?_⟩
+                                              have hne : ((s0.reg RSP : Int) + o + (j : Int)).toNat ≠ addr := by omega
+                                              simp only [noted, mem', store, if_neg hne]; exact hbsMem j hj
+                                  · simp only [hkLt, decide_false, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+                      | number _ | lane _ _ | call _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+                    | cons _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+                  | nil => unfold stepStmt at h; exact (evErr_ok h).elim
+                · unfold stepStmt at h; simp [hvf] at h; exact (evErr_ok h).elim
+              | number _ | name _ | lane _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+            | cons _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+          | nil => unfold stepStmt at h; exact (evErr_ok h).elim
+        | nil => unfold stepStmt at h; exact (evErr_ok h).elim
+      · unfold stepStmt at h; simp [hpf] at h; exact (evErr_ok h).elim
+    | number _ | lane _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
   | vset _ _ | vset512 _ _ | jump _ _ | call _ | ret | touch _ | callLink _ _ | retLink _ | syscall =>
     unfold stepStmt at h; exact (evErr_ok h).elim
 
 theorem stepStmts_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 : State}
-    {io : IoState} {ρ : Nat → Int} {perm : Perm} {bind : Bind} {base : Nat} (u : Nat → Nat) :
+    {io : IoState} {ρ : Nat → Int} {perm : Perm} {bind : Bind} {base : Nat} (u : Nat → Nat)
+    (hpermR : ∀ a, inExecFrame spec.stack s0 a = true → perm.read a = true)
+    (hpermW : ∀ a, inExecFrame spec.stack s0 a = true → perm.write a = true) :
     ∀ {stmts : List Stmt} {k : Nat} {sym sym' : ESym} {s : State} {arr : Array EItem} {idx idx' : Nat},
       EHolds spec defs input s0 ρ sym s io →
       stepStmts spec bind sym stmts arr idx = .ok (sym', idx') →
@@ -1109,8 +1472,8 @@ theorem stepStmts_sound {spec : ExecSpec} {defs : List Def} {input : List Byte} 
   | st :: more, k, sym, sym', s, arr, idx, idx', H, h => by
     unfold stepStmts at h
     obtain ⟨sym1, i1, h1, h2⟩ := evBind_ok h
-    obtain ⟨hneq1, hneq2, s1, hx1, hrip1, H1⟩ := stepStmt_sound (perm := perm) (base := base) (u := u k) H h1
-    obtain ⟨s2, hx2, hrip2, H2⟩ := stepStmts_sound u H1 h2
+    obtain ⟨hneq1, hneq2, s1, hx1, hrip1, H1⟩ := stepStmt_sound (perm := perm) (base := base) (u := u k) H hpermR hpermW h1
+    obtain ⟨s2, hx2, hrip2, H2⟩ := stepStmts_sound u hpermR hpermW H1 h2
     refine ⟨s2, ?_, hrip2.trans hrip1, H2⟩
     cases st with
     | ret => exact (hneq1 rfl).elim
@@ -1307,11 +1670,12 @@ def flagBounded (n : Nat) : EFlag → Bool
 structure EWF (s : ESym) : Prop where
   ge2 : 2 ≤ s.nvars
   regs : ∀ p ∈ s.reg, rowBounded s.nvars p.2 = true
+  byteRegs : ∀ p ∈ s.byteReg, rowBounded s.nvars p.2 = true
   facts : ∀ f ∈ s.facts, rowBounded s.nvars f = true
   zf : flagBounded s.nvars s.zf = true
   cf : flagBounded s.nvars s.cf = true
   stdinPos : rowBounded s.nvars s.stdinPos = true
-  stdoutRun : ∀ ex sz r, s.stdoutRun = some (ex, sz, r) → rowBounded s.nvars r = true
+  stdoutRun : ∀ ex sz r, s.stdoutRun = some (ex, sz, r) → sexprNoSymVars [] ex = true ∧ rowBounded s.nvars r = true
   spans : ∀ sp ∈ s.spans, sp.bounded s.nvars = true
 
 theorem lookup_mem {κ α : Type} [BEq κ] [LawfulBEq κ] {l : List (κ × α)} {k : κ} {v : α}
@@ -1460,10 +1824,32 @@ theorem stepStmt_wf {spec : ExecSpec} {bind : Bind} {sym sym' : ESym} {st : Stmt
   cases st with
   | nothing => obtain ⟨hs, _⟩ := evPure_ok h; subst hs; exact ⟨W, rfl⟩
   | set place v =>
-    cases place with
-    | name dst =>
-      simp only [stepStmt] at h
-      obtain ⟨⟨vr, vf⟩, _, hv, h⟩ := evBind_ok h
+    have hwfName : ∀ (dst : String),
+        (do
+          let (vr, vf) ← stepValueOrUnk bind sym v
+          if dst == "zf" then pure { sym with zf := vf }
+          else if dst == "cf" then pure { sym with cf := vf }
+          else
+            match regOf bind dst with
+            | some r =>
+              if r == RSP then
+                match vr with
+                | some row =>
+                  match rowSpOff row with
+                  | some off =>
+                    if -(spec.stack : Int) ≤ off && off ≤ 0 then
+                      pure { (sym.setReg RSP row) with spOff := off }
+                    else evErr s!"exec-verify: stack pointer offset {off} outside [-{spec.stack}, 0]"
+                  | none => evErr "exec-verify: stack pointer must remain at a constant offset from entry sp"
+                | none => evErr "exec-verify: stack pointer set to unknown value"
+              else
+                match vr with
+                | some row => pure (sym.setReg r row)
+                | none => pure (sym.clearReg r)
+            | none => evErr s!"exec-verify: unknown destination register `{dst}`") arr idx = .ok (sym', idx') →
+        EWF sym' ∧ sym'.nvars = sym.nvars := by
+      intro dst h'
+      obtain ⟨⟨vr, vf⟩, _, hv, h'⟩ := evBind_ok h'
       have hvw : (∀ r, vr = some r → rowBounded sym.nvars r = true) ∧ flagBounded sym.nvars vf = true := by
         unfold stepValueOrUnk at hv
         by_cases hu : isUnknown v = true
@@ -1471,47 +1857,170 @@ theorem stepStmt_wf {spec : ExecSpec} {bind : Bind} {sym sym' : ESym} {st : Stmt
           exact ⟨(fun _ hc => nomatch hc), rfl⟩
         · simp only [hu, Bool.false_eq_true, ↓reduceIte] at hv; exact stepValue_wf W hv
       by_cases hzf : dst == "zf"
-      · simp only [hzf, ↓reduceIte] at h; obtain ⟨hs, _⟩ := evPure_ok h; subst hs
-        exact ⟨⟨W.ge2, W.regs, W.facts, hvw.2, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
-      · simp only [hzf, Bool.false_eq_true, ↓reduceIte] at h
+      · simp only [hzf, ↓reduceIte] at h'; obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
+        exact ⟨⟨W.ge2, W.regs, W.byteRegs, W.facts, hvw.2, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
+      · simp only [hzf, Bool.false_eq_true, ↓reduceIte] at h'
         by_cases hcf : dst == "cf"
-        · simp only [hcf, ↓reduceIte] at h; obtain ⟨hs, _⟩ := evPure_ok h; subst hs
-          exact ⟨⟨W.ge2, W.regs, W.facts, W.zf, hvw.2, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
-        · simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h
+        · simp only [hcf, ↓reduceIte] at h'; obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
+          exact ⟨⟨W.ge2, W.regs, W.byteRegs, W.facts, W.zf, hvw.2, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
+        · simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h'
           cases hro : regOf bind dst with
-          | none => simp only [hro] at h; exact (evErr_ok h).elim
+          | none => simp only [hro] at h'; exact (evErr_ok h').elim
           | some r =>
-            simp only [hro] at h
+            simp only [hro] at h'
             by_cases hrsp : r == RSP
-            · simp only [hrsp, ↓reduceIte] at h
+            · simp only [hrsp, ↓reduceIte] at h'
               cases vr with
-              | none => exact (evErr_ok h).elim
+              | none => exact (evErr_ok h').elim
               | some row =>
                 cases hoff : rowSpOff row with
-                | none => simp only [hoff] at h; exact (evErr_ok h).elim
+                | none => simp only [hoff] at h'; exact (evErr_ok h').elim
                 | some off =>
-                  simp only [hoff] at h; split at h
-                  · obtain ⟨hs, _⟩ := evPure_ok h; subst hs
-                    refine ⟨⟨W.ge2, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
-                    intro p hp; simp only [ESym.setReg, List.mem_cons, List.mem_filter] at hp
-                    rcases hp with rfl | ⟨hpm, _⟩
-                    · exact hvw.1 row rfl
-                    · exact W.regs p hpm
-                  · exact (evErr_ok h).elim
-            · simp only [hrsp, Bool.false_eq_true, ↓reduceIte] at h
+                  simp only [hoff] at h'; split at h'
+                  · obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
+                    refine ⟨⟨W.ge2, ?_, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
+                    · intro p hp; simp only [ESym.setReg, List.mem_cons, List.mem_filter] at hp
+                      rcases hp with rfl | ⟨hpm, _⟩
+                      · exact hvw.1 row rfl
+                      · exact W.regs p hpm
+                    · intro p hp; simp only [ESym.setReg, List.mem_filter] at hp; exact W.byteRegs p hp.1
+                  · exact (evErr_ok h').elim
+            · simp only [hrsp, Bool.false_eq_true, ↓reduceIte] at h'
               cases vr with
               | none =>
-                obtain ⟨hs, _⟩ := evPure_ok h; subst hs
-                refine ⟨⟨W.ge2, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
-                intro p hp; simp only [ESym.clearReg, List.mem_filter] at hp; exact W.regs p hp.1
+                obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
+                refine ⟨⟨W.ge2, ?_, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
+                · intro p hp; simp only [ESym.clearReg, List.mem_filter] at hp; exact W.regs p hp.1
+                · intro p hp; simp only [ESym.clearReg, List.mem_filter] at hp; exact W.byteRegs p hp.1
               | some row =>
-                obtain ⟨hs, _⟩ := evPure_ok h; subst hs
-                refine ⟨⟨W.ge2, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
-                intro p hp; simp only [ESym.setReg, List.mem_cons, List.mem_filter] at hp
-                rcases hp with rfl | ⟨hpm, _⟩
-                · exact hvw.1 row rfl
-                · exact W.regs p hpm
-    | number _ | lane _ _ | call _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+                obtain ⟨hs, _⟩ := evPure_ok h'; subst hs
+                refine ⟨⟨W.ge2, ?_, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
+                · intro p hp; simp only [ESym.setReg, List.mem_cons, List.mem_filter] at hp
+                  rcases hp with rfl | ⟨hpm, _⟩
+                  · exact hvw.1 row rfl
+                  · exact W.regs p hpm
+                · intro p hp; simp only [ESym.setReg, List.mem_filter] at hp; exact W.byteRegs p hp.1
+    cases place with
+    | name dst =>
+      cases v with
+      | call fn vargs =>
+        by_cases hmem8 : fn = "mem8"
+        · subst hmem8
+          cases vargs with
+          | cons baseE rest1 =>
+            cases rest1 with
+            | cons dispE rest2 =>
+              cases rest2 with
+              | nil =>
+                simp only [stepStmt] at h
+                cases hro : regOf bind dst with
+                | none => simp only [hro] at h; exact (evErr_ok h).elim
+                | some dstR =>
+                  simp only [hro] at h
+                  cases hrsp : (dstR == RSP) with
+                  | true => simp only [hrsp, ↓reduceIte] at h; exact (evErr_ok h).elim
+                  | false =>
+                    simp only [hrsp, Bool.false_eq_true, ↓reduceIte] at h
+                    obtain ⟨⟨bv, _⟩, _, _, h⟩ := evBind_ok h
+                    cases hbo : (bv >>= rowSpOff) with
+                    | none => simp only [hbo] at h; exact (evErr_ok h).elim
+                    | some baseOff =>
+                      cases hd : evalNum bind dispE with
+                      | none => simp only [hbo, hd] at h; exact (evErr_ok h).elim
+                      | some k =>
+                        simp only [hbo, hd] at h
+                        by_cases hk : k < 2 ^ 63
+                        · simp only [hk, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                          cases hbd : (sym.spOff ≤ baseOff + (k : Int) && baseOff + (k : Int) < 0) with
+                          | false => simp only [hbd, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+                          | true =>
+                            simp only [hbd, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                            cases hcov : findStdinCovering sym (baseOff + (k : Int)) with
+                            | none => simp only [hcov] at h; exact (evErr_ok h).elim
+                            | some cov =>
+                              rcases cov with ⟨sOff, st, ln⟩; simp only [hcov] at h
+                              obtain ⟨_, _, _, h⟩ := evBind_ok h
+                              obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                              obtain ⟨hmemCov, _⟩ := findStdinCovering_mem hcov
+                              have wCov := W.spans _ hmemCov; simp only [FrameSpan.bounded, Bool.and_eq_true] at wCov
+                              refine ⟨⟨W.ge2, ?_, ?_, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩, rfl⟩
+                              · intro p hp; simp only [ESym.setByteReg, List.mem_filter] at hp; exact W.regs p hp.1
+                              · intro p hp; simp only [ESym.setByteReg, List.mem_cons, List.mem_filter] at hp
+                                rcases hp with rfl | ⟨hpm, _⟩
+                                · exact combine_bounded wCov.1 (rowConst_bounded _ _)
+                                · exact W.byteRegs p hpm
+                        · simp only [hk, decide_false, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+              | cons _ _ => exact hwfName dst h
+            | nil => exact hwfName dst h
+          | nil => exact hwfName dst h
+        · rw [stepStmt.eq_5] at h
+          · exact hwfName dst h
+          · intro _ _ heq; injection heq with hfn _; exact hmem8 hfn
+      | number _ | name _ | lane _ _ => exact hwfName dst h
+    | call pf pargs =>
+      by_cases hpf : pf = "mem8"
+      · subst hpf
+        cases pargs with
+        | cons baseE rest1 =>
+          cases rest1 with
+          | cons dispE rest2 =>
+            cases rest2 with
+            | nil =>
+              cases v with
+              | call vf vargs =>
+                by_cases hvf : vf = "low8"
+                · subst hvf
+                  cases vargs with
+                  | cons srcE vrest =>
+                    cases vrest with
+                    | nil =>
+                      cases srcE with
+                      | name srcNm =>
+                        simp only [stepStmt] at h
+                        cases hnl : isNumberLetter srcNm with
+                        | true => simp only [hnl, ↓reduceIte] at h; exact (evErr_ok h).elim
+                        | false =>
+                          simp only [hnl, Bool.false_eq_true, ↓reduceIte] at h
+                          cases hro : regOf bind srcNm with
+                          | none => simp only [hro] at h; exact (evErr_ok h).elim
+                          | some srcR =>
+                            simp only [hro] at h
+                            cases hbr : sym.byteReg.lookup srcR with
+                            | none => simp only [hbr] at h; exact (evErr_ok h).elim
+                            | some idxR =>
+                              simp only [hbr] at h
+                              obtain ⟨⟨bv, _⟩, _, _, h⟩ := evBind_ok h
+                              cases hbo : (bv >>= rowSpOff) with
+                              | none => simp only [hbo] at h; exact (evErr_ok h).elim
+                              | some baseOff =>
+                                cases hd : evalNum bind dispE with
+                                | none => simp only [hbo, hd] at h; exact (evErr_ok h).elim
+                                | some k =>
+                                  simp only [hbo, hd] at h
+                                  by_cases hk : k < 2 ^ 63
+                                  · simp only [hk, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                                    cases hbd : (sym.spOff ≤ baseOff + (k : Int) && baseOff + (k : Int) < 0) with
+                                    | false => simp only [hbd, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+                                    | true =>
+                                      simp only [hbd, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                                      obtain ⟨hs, _⟩ := evPure_ok h; subst hs
+                                      refine ⟨⟨W.ge2, W.regs, W.byteRegs, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, ?_⟩, rfl⟩
+                                      intro sp hsp; simp only [List.mem_cons, List.mem_filter] at hsp
+                                      rcases hsp with rfl | ⟨hpm, _⟩
+                                      · simp only [FrameSpan.bounded, Bool.and_eq_true]
+                                        exact ⟨W.byteRegs (srcR, idxR) (lookup_mem hbr), rowConst_bounded _ _⟩
+                                      · exact W.spans sp hpm
+                                  · simp only [hk, decide_false, Bool.not_false, ↓reduceIte] at h; exact (evErr_ok h).elim
+                      | number _ | lane _ _ | call _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+                    | cons _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+                  | nil => unfold stepStmt at h; exact (evErr_ok h).elim
+                · unfold stepStmt at h; simp [hvf] at h; exact (evErr_ok h).elim
+              | number _ | name _ | lane _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+            | cons _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
+          | nil => unfold stepStmt at h; exact (evErr_ok h).elim
+        | nil => unfold stepStmt at h; exact (evErr_ok h).elim
+      · unfold stepStmt at h; simp [hpf] at h; exact (evErr_ok h).elim
+    | number _ | lane _ _ => unfold stepStmt at h; exact (evErr_ok h).elim
   | vset _ _ | vset512 _ _ | jump _ _ | call _ | ret | touch _ | callLink _ _ | retLink _ | syscall =>
     unfold stepStmt at h; exact (evErr_ok h).elim
 
@@ -1685,6 +2194,7 @@ theorem map_append_take {out more : List Byte} {bs : List Nat} {n k : Nat}
       simpa [hlenT] using hj
 
 @[simp] theorem afterSysSym_nvars (arm : Bool) (s : ESym) (r : Row) : (afterSysSym arm s r).nvars = s.nvars := by cases arm <;> rfl
+@[simp] theorem afterSysSym_byteReg (arm : Bool) (s : ESym) (r : Row) : (afterSysSym arm s r).byteReg = [] := by cases arm <;> rfl
 @[simp] theorem afterSysSym_facts (arm : Bool) (s : ESym) (r : Row) : (afterSysSym arm s r).facts = s.facts := by cases arm <;> rfl
 @[simp] theorem afterSysSym_zf (arm : Bool) (s : ESym) (r : Row) : (afterSysSym arm s r).zf = .unknown := by cases arm <;> rfl
 @[simp] theorem afterSysSym_cf (arm : Bool) (s : ESym) (r : Row) : (afterSysSym arm s r).cf = .unknown := by cases arm <;> rfl
@@ -1697,6 +2207,7 @@ theorem map_append_take {out more : List Byte} {bs : List Nat} {n k : Nat}
 
 @[simp] theorem addFact_nvars (s : ESym) (r : Row) : (s.addFact r).nvars = s.nvars := rfl
 @[simp] theorem addFact_reg (s : ESym) (r : Row) : (s.addFact r).reg = s.reg := rfl
+@[simp] theorem addFact_byteReg (s : ESym) (r : Row) : (s.addFact r).byteReg = s.byteReg := rfl
 @[simp] theorem addFact_spOff (s : ESym) (r : Row) : (s.addFact r).spOff = s.spOff := rfl
 @[simp] theorem addFact_failed (s : ESym) (r : Row) : (s.addFact r).failed = s.failed := rfl
 @[simp] theorem addFact_stdinPos (s : ESym) (r : Row) : (s.addFact r).stdinPos = s.stdinPos := rfl
@@ -1743,7 +2254,7 @@ theorem eholds_extend_var {spec : ExecSpec} {defs : List Def} {input : List Byte
       io.stdin = input.drop (rowEval (extEnv ρ sym.nvars v) sym.stdinPos).toNat) ∧
     (sym.stdinEof = true → rowEval (extEnv ρ sym.nvars v) sym.stdinPos = (input.length : Int)) ∧
     stdoutHolds defs input (extEnv ρ sym.nvars v) sym.stdoutRun io.stdout ∧
-    (∀ sp ∈ sym.spans, SpanHolds defs input s0 s (extEnv ρ sym.nvars v) sp) := by
+    (∀ sp ∈ sym.spans, SpanHolds defs input s0 s (extEnv ρ sym.nvars v) (sym.nvars + 1) sp) := by
   have hag : ∀ j, j < sym.nvars → extEnv ρ sym.nvars v j = ρ j := fun j hj => by simp [extEnv, Nat.ne_of_lt hj]
   refine ⟨hag, by simp [rowEval_var, extEnv],
     by rw [hag 0 (by have := W.ge2; omega)]; exact H.v0,
@@ -1756,14 +2267,72 @@ theorem eholds_extend_var {spec : ExecSpec} {defs : List Def} {input : List Byte
     | none => have hs' := H.stdout; rw [hso] at hs'; exact hs'
     | some tr =>
       rcases tr with ⟨e0, sz0, r0⟩; have hs' := H.stdout; rw [hso] at hs'
-      obtain ⟨bs0, hv0, hbl0, h0, hle0, hm0⟩ := hs'; have ws := W.stdoutRun e0 sz0 r0 hso
+      obtain ⟨bs0, hv0, hbl0, h0, hle0, hm0⟩ := hs'; have ws := (W.stdoutRun e0 sz0 r0 hso).2
       refine ⟨bs0, hv0, hbl0, ?_, ?_, ?_⟩ <;> rw [rowEval_agree ws hag] <;> assumption
   · intro sp hsp; have hs := H.spans sp hsp; have ws := W.spans sp hsp
     cases sp with
-    | specBytes _ _ _ => exact hs
+    | specBytes o sz ex =>
+      simp only [FrameSpan.bounded, Bool.and_eq_true] at ws
+      obtain ⟨hlo, hhi, bs, hbsVal, hbsLen, hbsMem⟩ := hs
+      exact ⟨hlo, hhi, bs, SoundExecFold.evalSpec_symEnv_ext ws.1 (Nat.le_succ _) hag hbsVal, hbsLen, hbsMem⟩
     | stdinSlice _ _ _ =>
       simp only [FrameSpan.bounded, Bool.and_eq_true] at ws
       simp only [SpanHolds, rowEval_agree ws.1 hag, rowEval_agree ws.2 hag]; exact hs
+
+private theorem sexprBounded_mono_n {n m : Nat} (hle : n ≤ m) :
+    ∀ {bound : List String} (e : SExpr), sexprBounded n bound e = true → sexprBounded m bound e = true := by
+  intro bound e
+  induction e generalizing bound with
+  | num _ | nil => intro h; exact h
+  | name x =>
+    intro h
+    simp only [sexprBounded, Bool.or_eq_true] at h ⊢
+    rcases h with (h1 | h2) | h3
+    · exact Or.inl (Or.inl h1)
+    · exact Or.inl (Or.inr h2)
+    · right; cases hp : parseSymVar x with
+      | none => simp [hp] at h3
+      | some j => simp only [hp, decide_eq_true_eq] at h3 ⊢; omega
+  | bin _ a b iha ihb | index a b iha ihb | cons a b iha ihb | withx a b iha ihb =>
+    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
+    exact ⟨iha h.1, ihb h.2⟩
+  | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
+    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨ihc h.1.1, iha h.1.2⟩, ihb h.2⟩
+  | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha h
+  | letx _ a b iha ihb =>
+    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
+    exact ⟨iha h.1, ihb h.2⟩
+  | each bd _ a b ihbd iha ihb =>
+    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨ihbd h.1.1, iha h.1.2⟩, ihb h.2⟩
+  | theNumber _ _ a b c iha ihb ihc =>
+    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨iha h.1.1, ihb h.1.2⟩, ihc h.2⟩
+  | thePower _ _ c ihc => intro h; exact ihc h
+
+theorem keepDisjointReadSpecs_sound {facts : List Row} {relBuf lenRow : Row} {ρ : Nat → Int}
+    {arr : Array EItem} {idx idx' : Nat} (hf : ∀ f ∈ facts, f.holds ρ) :
+    ∀ {sps kept : List FrameSpan},
+      keepDisjointReadSpecs facts relBuf lenRow sps arr idx = .ok (kept, idx') →
+      ∀ sp ∈ kept, sp ∈ sps ∧ ∃ o sz ex, sp = .specBytes o sz ex ∧ o + (sz : Int) ≤ rowEval ρ relBuf
+  | [], kept, h => by
+    simp only [keepDisjointReadSpecs] at h; obtain ⟨rfl, _⟩ := evPure_ok h; intro _ hm; cases hm
+  | .specBytes o sz ex :: rest, kept, h => by
+    simp only [keepDisjointReadSpecs] at h
+    obtain ⟨_, _, he, h⟩ := evBind_ok h
+    obtain ⟨r', _, hr, h⟩ := evBind_ok h
+    obtain ⟨rfl, _⟩ := evPure_ok h
+    have g := entail_sound he hf; rw [rowHolds_iff, rowEval_sub, rowEval_const] at g
+    intro sp hsp; rcases List.mem_cons.mp hsp with rfl | hsp'
+    · exact ⟨List.mem_cons_self, o, sz, ex, rfl, by omega⟩
+    · obtain ⟨hm, o', sz', ex', heq, hle⟩ := keepDisjointReadSpecs_sound hf hr sp hsp'
+      exact ⟨List.mem_cons_of_mem _ hm, o', sz', ex', heq, hle⟩
+  | .stdinSlice _ _ _ :: rest, kept, h => by
+    simp only [keepDisjointReadSpecs] at h
+    intro sp hsp
+    obtain ⟨hm, o', sz', ex', heq, hle⟩ := keepDisjointReadSpecs_sound hf h sp hsp
+    exact ⟨List.mem_cons_of_mem _ hm, o', sz', ex', heq, hle⟩
 
 theorem stepSyscall_exit_sound {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {p : Program}
@@ -1825,7 +2394,8 @@ theorem stepSyscall_exit_sound {world : List Program} {pieces : List Piece} {spe
 
 theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spec : ExecSpec} {defs : List Def}
     {input : List Byte} {s0 s : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {p : Program}
-    {i : Instr} {branches : List ESym} {arr : Array EItem} {idx idx' : Nat} {bufRow lenRow relBuf : Row}
+    {i : Instr} {branches : List ESym} {keptSpecs : List FrameSpan} {arr : Array EItem} {idx i1 i2 i3 idx' : Nat}
+    {bufRow lenRow relBuf : Row}
     (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
     (hfetch : p.fetch s.rip = some i) (heff : i.effect = [.syscall])
     (hnrEq : s.reg (sysNrReg spec.arm64) = sysReadNr spec.arm64)
@@ -1835,7 +2405,8 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
     (hrel : rowSpBase bufRow = some relBuf)
     (he1 : entail sym.facts (rowAdd relBuf (rowConst (spec.stack : Int))) arr idx = .ok ((), i1))
     (he2 : entail sym.facts (rowSub lenRow (rowConst 1)) arr i1 = .ok ((), i2))
-    (he3 : entail sym.facts (rowSub (rowConst 0) (rowAdd relBuf lenRow)) arr i2 = .ok ((), idx'))
+    (he3 : entail sym.facts (rowSub (rowConst 0) (rowAdd relBuf lenRow)) arr i2 = .ok ((), i3))
+    (hkept : keepDisjointReadSpecs sym.facts relBuf lenRow sym.spans arr i3 = .ok (keptSpecs, idx'))
     (hbr : branches =
       let arm := spec.arm64
       let prevSlice := matchPrevSlice sym relBuf
@@ -1844,8 +2415,8 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
         (rowConst 0)
       let kVar := rowVar sym.nvars
       let newSpans := match prevSlice with
-        | some (off, st, ln) => [.stdinSlice off st (rowAdd ln kVar)]
-        | none => match rowAsConst relBuf with | some off => [.stdinSlice off sym.stdinPos kVar] | none => []
+        | some (off, st, ln) => .stdinSlice off st (rowAdd ln kVar) :: keptSpecs
+        | none => match rowAsConst relBuf with | some off => .stdinSlice off sym.stdinPos kVar :: keptSpecs | none => keptSpecs
       let sRead := afterSysSym arm
         { sym with
           nvars := sym.nvars + 1
@@ -1892,10 +2463,11 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
     refine hcont _ (by rw [hbr]; exact List.mem_cons_self) ρ _ io rfl (fun _ _ => rfl) ?_ ?_
     · refine ⟨H.v0, H.v1, H.spFit, afterSyscall_small H.small, H.data, H.outFrame,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
-              afterSysSym_regs (by decide) (by simp [rowEval_const]) (by simpa using H.regs), ?_,
+              afterSysSym_regs (by decide) (by simp [rowEval_const]) (by simpa using H.regs),
+              (fun _ _ hc => by simp at hc), ?_,
               by simp [flagHolds], by simp [flagHolds], by simp [H.failed],
               by simp [H.stdinPos], (fun _ => by simp [hposEnd]), by simp [H.stdout],
-              (fun sp hsp => by simp only [afterSysSym_spans, addFact_spans] at hsp; exact H.spans sp hsp)⟩
+              (fun sp hsp => by simp only [afterSysSym_spans, addFact_spans, afterSysSym_nvars, addFact_nvars] at hsp ⊢; exact H.spans sp hsp)⟩
       intro f hf; simp only [afterSysSym_facts, ESym.addFact, List.mem_cons] at hf
       rcases hf with rfl | rfl | hf
       · rw [rowHolds_iff, rowEval_sub, rowEval_var, H.v1]; omega
@@ -1903,6 +2475,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       · exact H.facts f hf
     · refine ⟨by simp [W.ge2],
               by simp only [afterSysSym_nvars, addFact_nvars]; exact afterSysSym_regs_wf (by simpa using W.regs) (rowConst_bounded _ _),
+              (fun _ hp => by simp at hp),
               ?_, by simp [flagBounded], by simp [flagBounded], by simp [W.stdinPos],
               (fun ex sz r hr => by simp only [afterSysSym_stdoutRun, addFact_stdoutRun, afterSysSym_nvars, addFact_nvars] at hr ⊢; exact W.stdoutRun ex sz r hr),
               (fun sp hsp => by simp only [afterSysSym_spans, addFact_spans, afterSysSym_nvars, addFact_nvars] at hsp ⊢; exact W.spans sp hsp)⟩
@@ -1912,7 +2485,7 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       · exact combine_bounded W.stdinPos (rowVar_bounded (by have := W.ge2; omega))
       · exact W.facts f hf
   · intro _ _ k hk1 hkm u
-    obtain ⟨hag, hkv, hv0', hv1', hregs', hfacts', hpos', heof', hout', _⟩ := eholds_extend_var (v := (k : Int)) H W
+    obtain ⟨hag, hkv, hv0', hv1', hregs', hfacts', hpos', heof', hout', hspans'⟩ := eholds_extend_var (v := (k : Int)) H W
     have hklt : k < M64 := by omega
     have hposNat := H.stdinPos.1; have hposLe := H.stdinPos.2.1; have hdrop := H.stdinPos.2.2
     have hkin : k ≤ input.length - (rowEval ρ sym.stdinPos).toNat := by
@@ -1925,10 +2498,26 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       have hout : a < s.reg (sysArg1 spec.arm64) ∨ s.reg (sysArg1 spec.arm64) + (io.stdin.take k).length ≤ a := by
         simp only [inExecFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not] at ha; omega
       rw [storeBytes_out _ _ _ _ hout]; exact H.outFrame a ha
+    have hkeptHolds : ∀ sp ∈ keptSpecs,
+        SpanHolds defs input s0 (afterSyscall spec.arm64 p i s (storeBytes s.mem (s.reg (sysArg1 spec.arm64)) (io.stdin.take k)) k u)
+          (extEnv ρ sym.nvars (k : Int)) (sym.nvars + 1) sp := by
+      intro sp hsp
+      obtain ⟨hm, o, sz, ex, rfl, hle⟩ := keepDisjointReadSpecs_sound H.facts hkept sp hsp
+      obtain ⟨hloO, hhiO, bs, hbsVal, hbsLen, hbsMem⟩ := hspans' _ hm
+      refine ⟨hloO, hhiO, bs, hbsVal, hbsLen, fun j hj => ?_⟩
+      simp only [afterSyscall]
+      rw [storeBytes_out _ _ _ _ (Or.inl (by omega))]
+      exact hbsMem j hj
+    have hkeptWf : ∀ sp ∈ keptSpecs, sp.bounded (sym.nvars + 1) = true := by
+      intro sp hsp
+      obtain ⟨hm, o, sz, ex, rfl, _⟩ := keepDisjointReadSpecs_sound H.facts hkept sp hsp
+      have ws := W.spans _ hm; simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
+      exact ⟨sexprBounded_mono_n (Nat.le_succ _) ex ws.1, ws.2⟩
     refine hcont _ (by rw [hbr]; exact List.mem_cons_of_mem _ List.mem_cons_self) (extEnv ρ sym.nvars (k : Int)) _ _ rfl hag ?_ ?_
     · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, hbufMem,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
-              afterSysSym_regs hklt hkv.symm hregs', ?_, by simp [flagHolds], by simp [flagHolds],
+              afterSysSym_regs hklt hkv.symm hregs', (fun _ _ hc => by simp at hc), ?_,
+              by simp [flagHolds], by simp [flagHolds],
               by simp [H.failed], ?_, (fun h => by simp only [afterSysSym_stdinEof] at h; have he := H.stdinEof h; omega),
               by simp [hout'], ?_⟩
       · intro f hf; simp only [afterSysSym_facts, List.mem_cons] at hf
@@ -1940,69 +2529,72 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       · simp only [afterSysSym_stdinPos, rowEval_add, rowEval_agree W.stdinPos hag, hkv]
         refine ⟨by omega, by omega, ?_⟩
         rw [hdrop, List.drop_drop, show (rowEval ρ sym.stdinPos + (k : Int)).toNat = (rowEval ρ sym.stdinPos).toNat + k by omega]
-      · intro sp hsp; simp only [afterSysSym_spans] at hsp
+      · intro sp hsp; simp only [afterSysSym_spans, afterSysSym_nvars] at hsp ⊢
         cases hprev : matchPrevSlice sym relBuf with
         | none =>
           rw [hprev] at hsp
           cases hrc : rowAsConst relBuf with
-          | none => rw [hrc] at hsp; cases hsp
+          | none => rw [hrc] at hsp; exact hkeptHolds sp hsp
           | some off =>
-            rw [hrc] at hsp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hsp; subst hsp
-            have hrelC := rowAsConst_eq (ρ := ρ) hrc
-            have hsp0 : rowEval (extEnv ρ sym.nvars (k : Int)) sym.stdinPos = rowEval ρ sym.stdinPos := rowEval_agree W.stdinPos hag
-            simp only [SpanHolds, hsp0, hkv]
-            refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, fun j hj => ?_⟩
-            have hadr : ((s0.reg RSP : Int) + off + (j : Int)).toNat = s.reg (sysArg1 spec.arm64) + j := by omega
-            simp only [afterSyscall, hadr]; rw [storeBytes_in _ _ _ j (by omega)]
-            simp only [List.getD, List.getElem_take, hdrop, List.getElem_drop,
-              List.getElem?_eq_getElem (by omega : (rowEval ρ sym.stdinPos).toNat + j < input.length), Option.getD_some]
+            rw [hrc] at hsp; rcases List.mem_cons.mp hsp with rfl | hkm
+            · have hrelC := rowAsConst_eq (ρ := ρ) hrc
+              have hsp0 : rowEval (extEnv ρ sym.nvars (k : Int)) sym.stdinPos = rowEval ρ sym.stdinPos := rowEval_agree W.stdinPos hag
+              simp only [SpanHolds, hsp0, hkv]
+              refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, fun j hj => ?_⟩
+              have hadr : ((s0.reg RSP : Int) + off + (j : Int)).toNat = s.reg (sysArg1 spec.arm64) + j := by omega
+              simp only [afterSyscall, hadr]; rw [storeBytes_in _ _ _ j (by omega)]
+              simp only [List.getD, List.getElem_take, hdrop, List.getElem_drop,
+                List.getElem?_eq_getElem (by omega : (rowEval ρ sym.stdinPos).toNat + j < input.length), Option.getD_some]
+            · exact hkeptHolds sp hkm
         | some prev =>
           rcases prev with ⟨off, st, ln⟩; rw [hprev] at hsp
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at hsp; subst hsp
-          have hfound : FrameSpan.stdinSlice off st ln ∈ sym.spans ∧
-              rowEval ρ relBuf = off + rowEval ρ ln ∧ rowEval ρ st + rowEval ρ ln = rowEval ρ sym.stdinPos := by
-            unfold matchPrevSlice at hprev
-            obtain ⟨l1, x, l2, heq, hxf, _⟩ := List.findSome?_eq_some_iff.mp hprev
-            cases x with
-            | specBytes _ _ _ => simp at hxf
-            | stdinSlice o' s' l' =>
-              simp only at hxf
-              by_cases hcond : (rowSame relBuf (rowAdd (rowConst o') l') && rowSame (rowAdd s' l') sym.stdinPos) = true
-              · simp only [hcond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hxf
-                obtain ⟨rfl, rfl, rfl⟩ := hxf
-                simp only [Bool.and_eq_true] at hcond
-                have e1 := rowSame_eq (ρ := ρ) hcond.1; rw [rowEval_add, rowEval_const] at e1
-                have e2 := rowSame_eq (ρ := ρ) hcond.2; rw [rowEval_add] at e2
-                exact ⟨by rw [heq]; simp, e1, e2⟩
-              · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hxf; cases hxf
-          obtain ⟨hmemPrev, hrelPrev, hstPrev⟩ := hfound
-          have hspPrev := H.spans _ hmemPrev
-          have wPrev := W.spans _ hmemPrev; simp only [FrameSpan.bounded, Bool.and_eq_true] at wPrev
-          have hstAg : rowEval (extEnv ρ sym.nvars (k : Int)) st = rowEval ρ st := rowEval_agree wPrev.1 hag
-          have hlnAg : rowEval (extEnv ρ sym.nvars (k : Int)) ln = rowEval ρ ln := rowEval_agree wPrev.2 hag
-          simp only [SpanHolds, hstAg, rowEval_add, hlnAg, hkv]
-          have hlo1 : -(s0.reg RSP : Int) ≤ off := hspPrev.1
-          have hhi1 : off ≤ 0 := hspPrev.2.1
-          have hst0 : 0 ≤ rowEval ρ st := hspPrev.2.2.1
-          have hln0 : 0 ≤ rowEval ρ ln := hspPrev.2.2.2.1
-          have hstln : (rowEval ρ st).toNat + (rowEval ρ ln).toNat ≤ input.length := hspPrev.2.2.2.2.1
-          have hoffln : off + rowEval ρ ln ≤ 0 := hspPrev.2.2.2.2.2.1
-          refine ⟨hlo1, hhi1, hst0, by omega, by omega, by omega, fun j hj => ?_⟩
-          simp only [afterSyscall]
-          by_cases hlt : j < (rowEval ρ ln).toNat
-          · rw [storeBytes_out _ _ _ _ (Or.inl (by omega))]; exact hspPrev.2.2.2.2.2.2 j hlt
-          · let j2 := j - (rowEval ρ ln).toNat
-            have hj2 : j2 < k := by omega
-            have hadr : ((s0.reg RSP : Int) + off + (j : Int)).toNat = s.reg (sysArg1 spec.arm64) + j2 := by omega
-            rw [hadr, storeBytes_in _ _ _ j2 (by omega)]
-            simp only [List.getD, List.getElem_take, hdrop, List.getElem_drop,
-              List.getElem?_eq_getElem (by omega : (rowEval ρ st).toNat + j < input.length), Option.getD_some]
-            congr 1; omega
+          rcases List.mem_cons.mp hsp with rfl | hkm
+          · have hfound : FrameSpan.stdinSlice off st ln ∈ sym.spans ∧
+                rowEval ρ relBuf = off + rowEval ρ ln ∧ rowEval ρ st + rowEval ρ ln = rowEval ρ sym.stdinPos := by
+              unfold matchPrevSlice at hprev
+              obtain ⟨l1, x, l2, heq, hxf, _⟩ := List.findSome?_eq_some_iff.mp hprev
+              cases x with
+              | specBytes _ _ _ => simp at hxf
+              | stdinSlice o' s' l' =>
+                simp only at hxf
+                by_cases hcond : (rowSame relBuf (rowAdd (rowConst o') l') && rowSame (rowAdd s' l') sym.stdinPos) = true
+                · simp only [hcond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hxf
+                  obtain ⟨rfl, rfl, rfl⟩ := hxf
+                  simp only [Bool.and_eq_true] at hcond
+                  have e1 := rowSame_eq (ρ := ρ) hcond.1; rw [rowEval_add, rowEval_const] at e1
+                  have e2 := rowSame_eq (ρ := ρ) hcond.2; rw [rowEval_add] at e2
+                  exact ⟨by rw [heq]; simp, e1, e2⟩
+                · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hxf; cases hxf
+            obtain ⟨hmemPrev, hrelPrev, hstPrev⟩ := hfound
+            have hspPrev := H.spans _ hmemPrev
+            have wPrev := W.spans _ hmemPrev; simp only [FrameSpan.bounded, Bool.and_eq_true] at wPrev
+            have hstAg : rowEval (extEnv ρ sym.nvars (k : Int)) st = rowEval ρ st := rowEval_agree wPrev.1 hag
+            have hlnAg : rowEval (extEnv ρ sym.nvars (k : Int)) ln = rowEval ρ ln := rowEval_agree wPrev.2 hag
+            simp only [SpanHolds, hstAg, rowEval_add, hlnAg, hkv]
+            have hlo1 : -(s0.reg RSP : Int) ≤ off := hspPrev.1
+            have hhi1 : off ≤ 0 := hspPrev.2.1
+            have hst0 : 0 ≤ rowEval ρ st := hspPrev.2.2.1
+            have hln0 : 0 ≤ rowEval ρ ln := hspPrev.2.2.2.1
+            have hstln : (rowEval ρ st).toNat + (rowEval ρ ln).toNat ≤ input.length := hspPrev.2.2.2.2.1
+            have hoffln : off + rowEval ρ ln ≤ 0 := hspPrev.2.2.2.2.2.1
+            refine ⟨hlo1, hhi1, hst0, by omega, by omega, by omega, fun j hj => ?_⟩
+            simp only [afterSyscall]
+            by_cases hlt : j < (rowEval ρ ln).toNat
+            · rw [storeBytes_out _ _ _ _ (Or.inl (by omega))]; exact hspPrev.2.2.2.2.2.2 j hlt
+            · let j2 := j - (rowEval ρ ln).toNat
+              have hj2 : j2 < k := by omega
+              have hadr : ((s0.reg RSP : Int) + off + (j : Int)).toNat = s.reg (sysArg1 spec.arm64) + j2 := by omega
+              rw [hadr, storeBytes_in _ _ _ j2 (by omega)]
+              simp only [List.getD, List.getElem_take, hdrop, List.getElem_drop,
+                List.getElem?_eq_getElem (by omega : (rowEval ρ st).toNat + j < input.length), Option.getD_some]
+              congr 1; omega
+          · exact hkeptHolds sp hkm
     · refine ⟨by simp; have := W.ge2; omega,
               by simp only [afterSysSym_nvars]; exact afterSysSym_regs_wf (fun p hp => rowBounded_mono (Nat.le_succ _) (W.regs p hp)) (rowVar_bounded (Nat.lt_succ_self _)),
+              (fun _ hp => by simp at hp),
               ?_, by simp [flagBounded], by simp [flagBounded],
               by simp only [afterSysSym_nvars, afterSysSym_stdinPos]; exact combine_bounded (rowBounded_mono (Nat.le_succ _) W.stdinPos) (rowVar_bounded (Nat.lt_succ_self _)),
-              (fun ex sz r hr => by simp only [afterSysSym_nvars, afterSysSym_stdoutRun] at hr ⊢; exact rowBounded_mono (Nat.le_succ _) (W.stdoutRun ex sz r hr)), ?_⟩
+              (fun ex sz r hr => by simp only [afterSysSym_nvars, afterSysSym_stdoutRun] at hr ⊢; exact ⟨(W.stdoutRun ex sz r hr).1, rowBounded_mono (Nat.le_succ _) (W.stdoutRun ex sz r hr).2⟩), ?_⟩
       · intro f hf; simp only [afterSysSym_facts, afterSysSym_nvars, List.mem_cons] at hf ⊢
         rcases hf with rfl | rfl | rfl | hf
         · exact combine_bounded (rowVar_bounded (Nat.lt_succ_self _)) (rowConst_bounded _ _)
@@ -2014,29 +2606,31 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
         | none =>
           rw [hprev] at hsp
           cases hrc : rowAsConst relBuf with
-          | none => rw [hrc] at hsp; cases hsp
+          | none => rw [hrc] at hsp; exact hkeptWf sp hsp
           | some off =>
-            rw [hrc] at hsp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hsp; subst hsp
-            simp only [FrameSpan.bounded, Bool.and_eq_true]
-            exact ⟨rowBounded_mono (Nat.le_succ _) W.stdinPos, rowVar_bounded (Nat.lt_succ_self _)⟩
+            rw [hrc] at hsp; rcases List.mem_cons.mp hsp with rfl | hkm
+            · simp only [FrameSpan.bounded, Bool.and_eq_true]
+              exact ⟨rowBounded_mono (Nat.le_succ _) W.stdinPos, rowVar_bounded (Nat.lt_succ_self _)⟩
+            · exact hkeptWf sp hkm
         | some prev =>
           rcases prev with ⟨off, st, ln⟩; rw [hprev] at hsp
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at hsp; subst hsp
-          have hmemP : FrameSpan.stdinSlice off st ln ∈ sym.spans := by
-            unfold matchPrevSlice at hprev
-            obtain ⟨l1, x, l2, heq, hxf, _⟩ := List.findSome?_eq_some_iff.mp hprev
-            cases x with
-            | specBytes _ _ _ => simp at hxf
-            | stdinSlice o' s' l' =>
-              simp only at hxf
-              by_cases hcond : (rowSame relBuf (rowAdd (rowConst o') l') && rowSame (rowAdd s' l') sym.stdinPos) = true
-              · simp only [hcond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hxf
-                obtain ⟨rfl, rfl, rfl⟩ := hxf; rw [heq]; simp
-              · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hxf; cases hxf
-          have wp := W.spans _ hmemP; simp only [FrameSpan.bounded, Bool.and_eq_true] at wp
-          simp only [FrameSpan.bounded, Bool.and_eq_true]
-          exact ⟨rowBounded_mono (Nat.le_succ _) wp.1,
-                 combine_bounded (rowBounded_mono (Nat.le_succ _) wp.2) (rowVar_bounded (Nat.lt_succ_self _))⟩
+          rcases List.mem_cons.mp hsp with rfl | hkm
+          · have hmemP : FrameSpan.stdinSlice off st ln ∈ sym.spans := by
+              unfold matchPrevSlice at hprev
+              obtain ⟨l1, x, l2, heq, hxf, _⟩ := List.findSome?_eq_some_iff.mp hprev
+              cases x with
+              | specBytes _ _ _ => simp at hxf
+              | stdinSlice o' s' l' =>
+                simp only at hxf
+                by_cases hcond : (rowSame relBuf (rowAdd (rowConst o') l') && rowSame (rowAdd s' l') sym.stdinPos) = true
+                · simp only [hcond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hxf
+                  obtain ⟨rfl, rfl, rfl⟩ := hxf; rw [heq]; simp
+                · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hxf; cases hxf
+            have wp := W.spans _ hmemP; simp only [FrameSpan.bounded, Bool.and_eq_true] at wp
+            simp only [FrameSpan.bounded, Bool.and_eq_true]
+            exact ⟨rowBounded_mono (Nat.le_succ _) wp.1,
+                   combine_bounded (rowBounded_mono (Nat.le_succ _) wp.2) (rowVar_bounded (Nat.lt_succ_self _))⟩
+          · exact hkeptWf sp hkm
   · intro e he1' he2' errMem herrMem u
     obtain ⟨hag, hev, hv0', hv1', hregs', hfacts', hpos', heof', hout', _⟩ := eholds_extend_var (v := ((M64 - e : Nat) : Int)) H W
     have helt : M64 - e < M64 := by unfold M64; omega
@@ -2048,7 +2642,8 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
     refine hcont _ (by rw [hbr]; exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)) (extEnv ρ sym.nvars ((M64 - e : Nat) : Int)) _ _ rfl hag ?_ ?_
     · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, hmemE,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
-              afterSysSym_regs helt hev.symm hregs', ?_, by simp [flagHolds], by simp [flagHolds],
+              afterSysSym_regs helt hev.symm hregs', (fun _ _ hc => by simp at hc), ?_,
+              by simp [flagHolds], by simp [flagHolds],
               by simp, by simp [hpos'], (fun h => by simp only [afterSysSym_stdinEof, afterSysSym_stdinPos] at h ⊢; exact heof' h),
               by simp [hout'], (fun _ hc => by simp at hc)⟩
       intro f hf; simp only [afterSysSym_facts, List.mem_cons] at hf
@@ -2058,9 +2653,10 @@ theorem stepSyscall_read_sound {world : List Program} {pieces : List Piece} {spe
       · exact hfacts' f hf
     · refine ⟨by simp; have := W.ge2; omega,
               by simp only [afterSysSym_nvars]; exact afterSysSym_regs_wf (fun p hp => rowBounded_mono (Nat.le_succ _) (W.regs p hp)) (rowVar_bounded (Nat.lt_succ_self _)),
+              (fun _ hp => by simp at hp),
               ?_, by simp [flagBounded], by simp [flagBounded],
               by simp only [afterSysSym_nvars, afterSysSym_stdinPos]; exact rowBounded_mono (Nat.le_succ _) W.stdinPos,
-              (fun ex sz r hr => by simp only [afterSysSym_nvars, afterSysSym_stdoutRun] at hr ⊢; exact rowBounded_mono (Nat.le_succ _) (W.stdoutRun ex sz r hr)),
+              (fun ex sz r hr => by simp only [afterSysSym_nvars, afterSysSym_stdoutRun] at hr ⊢; exact ⟨(W.stdoutRun ex sz r hr).1, rowBounded_mono (Nat.le_succ _) (W.stdoutRun ex sz r hr).2⟩),
               (fun _ hc => by simp at hc)⟩
       intro f hf; simp only [afterSysSym_facts, afterSysSym_nvars, List.mem_cons] at hf ⊢
       rcases hf with rfl | rfl | hf
@@ -2130,28 +2726,37 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
     unfold sentRowOf
     cases hso : sym.stdoutRun with
     | none => simp [rowConst_bounded]
-    | some tr => rcases tr with ⟨e0, sz0, r0⟩; exact W.stdoutRun e0 sz0 r0 hso
+    | some tr => rcases tr with ⟨e0, sz0, r0⟩; exact (W.stdoutRun e0 sz0 r0 hso).2
   have hfound : ∃ off, FrameSpan.specBytes off sz ex ∈ sym.spans ∧
       rowEval ρ relBuf = off + rowEval ρ (sentRowOf sym) ∧
+      sexprNoSymVars [] ex = true ∧
       (∀ e0 sz0 r0, sym.stdoutRun = some (e0, sz0, r0) → e0 = ex ∧ sz0 = sz) := by
     unfold matchWriteSpan at hmatch
     obtain ⟨l1, x, l2, heq, hxf, _⟩ := List.findSome?_eq_some_iff.mp hmatch
     cases x with
     | stdinSlice _ _ _ => simp at hxf
     | specBytes o' sz' ex' =>
-      change (if ((match sym.stdoutRun with | none => true | some (e0, s0', _) => e0 == ex' && s0' == sz') &&
+      change (if ((match sym.stdoutRun with | none => sexprNoSymVars [] ex' | some (e0, s0', _) => e0 == ex' && s0' == sz') &&
           rowSame relBuf (rowAdd (rowConst o') (sentRowOf sym))) = true then some (ex', sz') else none) = some (ex, sz) at hxf
-      by_cases hcond : ((match sym.stdoutRun with | none => true | some (e0, s0', _) => e0 == ex' && s0' == sz') &&
+      by_cases hcond : ((match sym.stdoutRun with | none => sexprNoSymVars [] ex' | some (e0, s0', _) => e0 == ex' && s0' == sz') &&
           rowSame relBuf (rowAdd (rowConst o') (sentRowOf sym))) = true
       · rw [if_pos hcond] at hxf; injection hxf with hxf; injection hxf with h1 h2; subst h1 h2
         simp only [Bool.and_eq_true] at hcond
         have e1 := rowSame_eq (ρ := ρ) hcond.2; rw [rowEval_add, rowEval_const] at e1
-        refine ⟨o', by rw [heq]; simp, e1, fun e0 sz0 r0 hso => ?_⟩
+        have hnoSym : sexprNoSymVars [] ex' = true := by
+          cases hso : sym.stdoutRun with
+          | none => have h1 := hcond.1; rw [hso] at h1; exact h1
+          | some tr =>
+            rcases tr with ⟨e0, sz0, r0⟩; have h1 := hcond.1; rw [hso] at h1
+            simp only [Bool.and_eq_true, beq_iff_eq] at h1; rw [← h1.1]; exact (W.stdoutRun e0 sz0 r0 hso).1
+        refine ⟨o', by rw [heq]; simp, e1, hnoSym, fun e0 sz0 r0 hso => ?_⟩
         have hok := hcond.1; rw [hso] at hok
         simp only [Bool.and_eq_true, beq_iff_eq] at hok; exact hok
       · rw [if_neg hcond] at hxf; cases hxf
-  obtain ⟨off, hmemSp, hrelSp, hokEx⟩ := hfound
-  obtain ⟨_, _, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ hmemSp
+  obtain ⟨off, hmemSp, hrelSp, hnoSymEx, hokEx⟩ := hfound
+  obtain ⟨_, _, bs, hbsValSym, hbsLen, hbsMem⟩ := H.spans _ hmemSp
+  have hbsVal : Value defs [("stdin", .bytes (input.map (·.val)))] ex (.bytes bs) :=
+    (SoundExecFold.evalSpec_symEnv_stdin hnoSymEx).mp hbsValSym
   apply RunsExec.sysWrite _ _ _ s io i hfetch heff hnrEq ha0 hfit hal
   · intro hz; exact (absurd hz (by omega))
   · intro _ k hk1 hkl u
@@ -2175,9 +2780,10 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
     refine hcont _ (by rw [hbr]; exact List.mem_cons_self) (extEnv ρ sym.nvars (k : Int)) _ _ rfl hag ?_ ?_
     · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, H.outFrame,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
-              afterSysSym_regs hklt hkv.symm hregs', ?_, by simp [flagHolds], by simp [flagHolds],
+              afterSysSym_regs hklt hkv.symm hregs', (fun _ _ hc => by simp at hc), ?_,
+              by simp [flagHolds], by simp [flagHolds],
               by simp [H.failed], by simp [hpos'], (fun h => by simp only [afterSysSym_stdinEof, afterSysSym_stdinPos] at h ⊢; exact heof' h),
-              ?_, (fun sp hsp => by simp only [afterSysSym_spans] at hsp; exact hspans' sp hsp)⟩
+              ?_, (fun sp hsp => by simp only [afterSysSym_spans, afterSysSym_nvars] at hsp ⊢; exact hspans' sp hsp)⟩
       · intro f hf; simp only [afterSysSym_facts, List.mem_cons] at hf
         rcases hf with rfl | rfl | hf
         · rw [rowHolds_iff, rowEval_sub, hkv, rowEval_const]; omega
@@ -2200,6 +2806,7 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
           rw [hadr]; exact hbsMem ((rowEval ρ (sentRowOf sym)).toNat + j) (by omega)
     · refine ⟨by simp; have := W.ge2; omega,
               by simp only [afterSysSym_nvars]; exact afterSysSym_regs_wf (fun p hp => rowBounded_mono (Nat.le_succ _) (W.regs p hp)) (rowVar_bounded (Nat.lt_succ_self _)),
+              (fun _ hp => by simp at hp),
               ?_, by simp [flagBounded], by simp [flagBounded],
               by simp only [afterSysSym_nvars, afterSysSym_stdinPos]; exact rowBounded_mono (Nat.le_succ _) W.stdinPos,
               ?_, ?_⟩
@@ -2209,12 +2816,14 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
         · exact combine_bounded (rowBounded_mono (Nat.le_succ _) wLen) (rowVar_bounded (Nat.lt_succ_self _))
         · exact rowBounded_mono (Nat.le_succ _) (W.facts f hf)
       · intro e1 sz1 r1 hr1; simp only [afterSysSym_stdoutRun, afterSysSym_nvars, Option.some.injEq, Prod.mk.injEq] at hr1 ⊢
-        obtain ⟨_, _, rfl⟩ := hr1
-        exact combine_bounded (rowBounded_mono (Nat.le_succ _) wSent) (rowVar_bounded (Nat.lt_succ_self _))
+        obtain ⟨rfl, _, rfl⟩ := hr1
+        exact ⟨hnoSymEx, combine_bounded (rowBounded_mono (Nat.le_succ _) wSent) (rowVar_bounded (Nat.lt_succ_self _))⟩
       · intro sp hsp; simp only [afterSysSym_spans, afterSysSym_nvars] at hsp ⊢
         have ws := W.spans sp hsp
         cases sp with
-        | specBytes _ _ _ => rfl
+        | specBytes _ _ ex_ =>
+          simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
+          exact ⟨sexprBounded_mono_n (Nat.le_succ _) ex_ ws.1, ws.2⟩
         | stdinSlice _ _ _ =>
           simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
           exact ⟨rowBounded_mono (Nat.le_succ _) ws.1, rowBounded_mono (Nat.le_succ _) ws.2⟩
@@ -2224,9 +2833,10 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
     refine hcont _ (by rw [hbr]; exact List.mem_cons_of_mem _ List.mem_cons_self) (extEnv ρ sym.nvars ((M64 - e : Nat) : Int)) _ _ rfl hag ?_ ?_
     · refine ⟨hv0', hv1', H.spFit, afterSyscall_small H.small, H.data, H.outFrame,
               by simp [H.spBounds], by rw [afterSyscall_rsp]; simp [H.spEq],
-              afterSysSym_regs helt hev.symm hregs', ?_, by simp [flagHolds], by simp [flagHolds],
+              afterSysSym_regs helt hev.symm hregs', (fun _ _ hc => by simp at hc), ?_,
+              by simp [flagHolds], by simp [flagHolds],
               by simp, by simp [hpos'], (fun h => by simp only [afterSysSym_stdinEof, afterSysSym_stdinPos] at h ⊢; exact heof' h),
-              by simp [hout'], (fun sp hsp => by simp only [afterSysSym_spans] at hsp; exact hspans' sp hsp)⟩
+              by simp [hout'], (fun sp hsp => by simp only [afterSysSym_spans, afterSysSym_nvars] at hsp ⊢; exact hspans' sp hsp)⟩
       intro f hf; simp only [afterSysSym_facts, List.mem_cons] at hf
       rcases hf with rfl | rfl | hf
       · rw [rowHolds_iff, rowEval_sub, hev, rowEval_const]; unfold M64; omega
@@ -2234,9 +2844,10 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
       · exact hfacts' f hf
     · refine ⟨by simp; have := W.ge2; omega,
               by simp only [afterSysSym_nvars]; exact afterSysSym_regs_wf (fun p hp => rowBounded_mono (Nat.le_succ _) (W.regs p hp)) (rowVar_bounded (Nat.lt_succ_self _)),
+              (fun _ hp => by simp at hp),
               ?_, by simp [flagBounded], by simp [flagBounded],
               by simp only [afterSysSym_nvars, afterSysSym_stdinPos]; exact rowBounded_mono (Nat.le_succ _) W.stdinPos,
-              (fun ex1 sz1 r1 hr1 => by simp only [afterSysSym_nvars, afterSysSym_stdoutRun] at hr1 ⊢; exact rowBounded_mono (Nat.le_succ _) (W.stdoutRun ex1 sz1 r1 hr1)), ?_⟩
+              (fun ex1 sz1 r1 hr1 => by simp only [afterSysSym_nvars, afterSysSym_stdoutRun] at hr1 ⊢; exact ⟨(W.stdoutRun ex1 sz1 r1 hr1).1, rowBounded_mono (Nat.le_succ _) (W.stdoutRun ex1 sz1 r1 hr1).2⟩), ?_⟩
       · intro f hf; simp only [afterSysSym_facts, afterSysSym_nvars, List.mem_cons] at hf ⊢
         rcases hf with rfl | rfl | hf
         · exact combine_bounded (rowVar_bounded (Nat.lt_succ_self _)) (rowConst_bounded _ _)
@@ -2245,7 +2856,9 @@ theorem stepSyscall_write_sound {world : List Program} {pieces : List Piece} {sp
       · intro sp hsp; simp only [afterSysSym_spans, afterSysSym_nvars] at hsp ⊢
         have ws := W.spans sp hsp
         cases sp with
-        | specBytes _ _ _ => rfl
+        | specBytes _ _ ex_ =>
+          simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
+          exact ⟨sexprBounded_mono_n (Nat.le_succ _) ex_ ws.1, ws.2⟩
         | stdinSlice _ _ _ =>
           simp only [FrameSpan.bounded, Bool.and_eq_true] at ws ⊢
           exact ⟨rowBounded_mono (Nat.le_succ _) ws.1, rowBounded_mono (Nat.le_succ _) ws.2⟩
@@ -2305,8 +2918,9 @@ theorem stepSyscall_sound {world : List Program} {pieces : List Piece} {spec : E
                       obtain ⟨_, _, he1, hstep⟩ := evBind_ok hstep
                       obtain ⟨_, _, he2, hstep⟩ := evBind_ok hstep
                       obtain ⟨_, _, he3, hstep⟩ := evBind_ok hstep
+                      obtain ⟨keptSpecs, _, hkept, hstep⟩ := evBind_ok hstep
                       obtain ⟨hbr, _⟩ := evPure_ok hstep
-                      exact stepSyscall_read_sound H W hfetch heff hnrEq ha0 hbuf hlen hrel he1 he2 he3 hbr hcont
+                      exact stepSyscall_read_sound H W hfetch heff hnrEq ha0 hbuf hlen hrel he1 he2 he3 hkept hbr hcont
                 · simp only [hfd, hbuf, hlen] at hstep
                   cases fd with
                   | ofNat n => cases n with | zero => exact (hfd0 rfl).elim | succ _ => exact (evErr_ok hstep).elim
@@ -2618,10 +3232,12 @@ structure CallAcc (spec : ExecSpec) (defs : List Def) (input : List Byte) (s0 s 
   allBNames : ∀ p ∈ allB, p.1 ∉ remArgs.map Prod.fst
   subOk : ∀ x ex, (x, ex) ∈ sub →
     ∃ v, (envIn c s_in c.args c.argRegs).lookup x = some v ∧
-      Value defs [("stdin", .bytes (input.map (·.val)))] ex v
+      Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex v
   subWOk : ∀ x ex, (x, ex) ∈ subW →
     ∃ v, (envWIn c s_in c.args c.argRegs).lookup x = some v ∧
-      Value defs [("stdin", .bytes (input.map (·.val)))] ex v
+      Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex v
+  subBounded : ∀ p ∈ sub, sexprBounded sym.nvars [] p.2 = true ∧ noSymBinders p.2 = true
+  subWBounded : ∀ p ∈ subW, sexprBounded sym.nvars [] p.2 = true ∧ noSymBinders p.2 = true
   outsBounds : ∀ x o n, (x, o, n) ∈ outs → sym.spOff ≤ o ∧ o + (n : Int) ≤ 0
   readsBounds : ∀ o lr, (o, lr) ∈ reads → sym.spOff ≤ o ∧ 0 ≤ rowEval ρ lr ∧ o + rowEval ρ lr ≤ 0
   allBOk : ∀ x o lr, allB.lookup x = some (o, lr) →
@@ -2697,11 +3313,44 @@ theorem findSpecBytes_mem {spans : List FrameSpan} {off : Int} {n : Nat} {ex : S
       rw [heqSp]; simp
     · simp only [hc, Bool.false_eq_true, ↓reduceIte] at hspf; cases hspf
 
+private theorem matchStdinAtOff_mem {sym : ESym} {off : Int} {st ln : Row}
+    (h : matchStdinAtOff sym off = some (st, ln)) : FrameSpan.stdinSlice off st ln ∈ sym.spans := by
+  unfold matchStdinAtOff at h
+  obtain ⟨l1, sp, l2, hspEq, hspf, _⟩ := List.findSome?_eq_some_iff.mp h
+  cases sp with
+  | specBytes _ _ _ => simp at hspf
+  | stdinSlice o' s' l' =>
+    simp only at hspf
+    cases ho : (o' == off) with
+    | false => simp [ho] at hspf
+    | true =>
+      simp only [ho, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hspf
+      obtain ⟨rfl, rfl⟩ := hspf
+      have hoeq := beq_iff_eq.mp ho; subst hoeq; rw [hspEq]; simp
+
+private theorem slice_stdin_value {defs : List Def} {input : List Byte} {ρ : Nat → Int} {n : Nat}
+    {st hi : Row}
+    (hstB : rowBounded n st = true) (hhiB : rowBounded n hi = true)
+    (hst0 : 0 ≤ rowEval ρ st) (hle : rowEval ρ st ≤ rowEval ρ hi) (hhiIn : rowEval ρ hi ≤ (input.length : Int)) :
+    Value defs (SoundExecFold.symEnv input ρ n)
+      (.slice (.name "stdin") (rowToSExpr st) (rowToSExpr hi))
+      (.bytes (((input.drop (rowEval ρ st).toNat).take (rowEval ρ hi - rowEval ρ st).toNat).map (·.val))) := by
+  have hhi0 : 0 ≤ rowEval ρ hi := by omega
+  obtain ⟨f1, hf1⟩ := SoundExecFold.evalSpec_rowToSExpr (defs := defs) (input := input) hstB hst0
+  obtain ⟨f2, hf2⟩ := SoundExecFold.evalSpec_rowToSExpr (defs := defs) (input := input) hhiB hhi0
+  have hstM : evalSpec defs (max (max f1 f2) 1) (SoundExecFold.symEnv input ρ n) (.name "stdin") = some (.bytes (input.map (·.val))) :=
+    evalSpec_mono defs (Nat.le_max_right _ 1) (by simp [evalSpec, SoundExecFold.symEnv_lookup_stdin])
+  have h1M := evalSpec_mono defs (Nat.le_trans (Nat.le_max_left f1 f2) (Nat.le_max_left _ 1)) hf1
+  have h2M := evalSpec_mono defs (Nat.le_trans (Nat.le_max_right f1 f2) (Nat.le_max_left _ 1)) hf2
+  refine ⟨max (max f1 f2) 1 + 1, ?_⟩
+  simp only [evalSpec, hstM, h1M, h2M, Val.bytes, List.length_map, hst0, hle, hhiIn, and_self, ↓reduceIte]
+  simp only [List.map_take, List.map_drop]
+
 /-- Suffix induction lemma for `checkCallArgs`. -/
 theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List Byte}
     {s0 s s_in : State} {io : IoState} {ρ : Nat → Int} {sym : ESym} {c : Contract}
     {arr : Array EItem} {idx idx' : Nat}
-    (H : EHolds spec defs input s0 ρ sym s io)
+    (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
     (hregEq : ∀ r ∈ c.argRegs, s_in.reg r = s.reg r)
     (hmemEq : ∀ a : Nat, (s0.reg RSP : Int) + sym.spOff ≤ (a : Int) → s_in.mem a = s.mem a) :
     ∀ (args : List (String × Kind)) (regs : List Nat)
@@ -2739,7 +3388,7 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
     injection hpair with h1 h2; injection h2 with h2 h3; injection h3 with h3 h4; injection h4 with h4 h5
     subst h1 h2 h3 h4 h5
     exact ⟨⟨fun _ _ => by simp, fun _ _ => by simp, fun _ _ => by simp,
-             acc.subOk, acc.subWOk, acc.outsBounds, acc.readsBounds, acc.allBOk⟩,
+             acc.subOk, acc.subWOk, acc.subBounded, acc.subWBounded, acc.outsBounds, acc.readsBounds, acc.allBOk⟩,
            (fun _ _ _ hm => by cases hm), by simp [outsIn],
            (fun _ _ hm => by cases hm), (fun _ _ _ hm => by cases hm),
            (fun _ _ _ _ hrg _ => by simp [regOfIn] at hrg),
@@ -2788,7 +3437,7 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                 ⟨fun p hp hm => acc.subNames p hp (List.mem_cons_of_mem _ hm),
                  fun p hp hm => acc.subWNames p hp (List.mem_cons_of_mem _ hm),
                  fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
-                 acc.subOk, acc.subWOk,
+                 acc.subOk, acc.subWOk, acc.subBounded, acc.subWBounded,
                  (fun x' o' n' hm => by
                    rcases List.mem_cons.mp hm with heq | hm'
                    · injection heq with _ h2; injection h2 with ho hn; subst ho hn; exact hbd
@@ -2869,8 +3518,8 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                           rw [hb, show (rowEval ρ st).toNat + j = j by omega]
                           have hjIn' : j < input.length := by simpa using hj2
                           simp [List.getD, List.getElem?_eq_getElem hjIn']
-                    have hxVal : Value defs [("stdin", .bytes (input.map (·.val)))] (.name "stdin") (.bytes (input.map (·.val))) :=
-                      ⟨1, by simp [evalSpec]⟩
+                    have hxVal : Value defs (SoundExecFold.symEnv input ρ sym.nvars) (.name "stdin") (.bytes (input.map (·.val))) :=
+                      ⟨1, by simp [evalSpec, SoundExecFold.symEnv_lookup_stdin]⟩
                     have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes (input.map (·.val))) := by
                       rw [henv x List.mem_cons_self]; simp [envIn, hlr, hspanBytes]
                     have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes (input.map (·.val))) := by
@@ -2889,6 +3538,14 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                          rcases List.mem_cons.mp hm with heq | hm'
                          · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hxVal⟩
                          · exact acc.subWOk y ex hm'),
+                       (fun p hp => by
+                         rcases List.mem_cons.mp hp with rfl | hp'
+                         · exact ⟨by simp [sexprBounded], rfl⟩
+                         · exact acc.subBounded p hp'),
+                       (fun p hp => by
+                         rcases List.mem_cons.mp hp with rfl | hp'
+                         · exact ⟨by simp [sexprBounded], rfl⟩
+                         · exact acc.subWBounded p hp'),
                        acc.outsBounds,
                        (fun o' lr' hm => by
                          rcases List.mem_cons.mp hm with heq | hm'
@@ -2913,7 +3570,85 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                     · injection heq with h1 h2; subst h1 h2
                       exact ⟨off, lrow, hRd0 _ List.mem_cons_self, hsOff, by simpa [RegionLen.val] using hslEq, hspLe, g1, by omega⟩
                     · exact hReg r' l' hm'
-                  · simp only [hmat, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
+                  · simp only [hmat, Bool.false_eq_true, ↓reduceIte] at hok
+                    cases hst : matchStdinAtOff sym off with
+                    | none => simp only [hst] at hok; exact (evErr_ok hok).elim
+                    | some stln =>
+                      rcases stln with ⟨st, ln⟩; simp only [hst] at hok
+                      obtain ⟨_, _, hlnEq, hok⟩ := evBind_ok hok
+                      obtain ⟨_, _, hstNN, hok⟩ := evBind_ok hok
+                      obtain ⟨_, _, hhiIn, hok⟩ := evBind_ok hok
+                      have hmemSt := matchStdinAtOff_mem hst
+                      have hSH := H.spans _ hmemSt
+                      have wSt := W.spans _ hmemSt; simp only [FrameSpan.bounded, Bool.and_eq_true] at wSt
+                      have wLr : rowBounded sym.nvars lrow = true := W.regs _ (lookup_mem hlrow)
+                      have hlnEq' := entailEq_sound hlnEq H.facts
+                      have hst0 := entail_sound hstNN H.facts; rw [rowHolds_iff] at hst0
+                      have hhiLe := entail_sound hhiIn H.facts; rw [rowHolds_iff, rowEval_sub, rowEval_var, H.v1, rowEval_add] at hhiLe
+                      let hiRow := rowAdd st lrow
+                      let slBytes : List Nat := ((input.drop (rowEval ρ st).toNat).take (rowEval ρ hiRow - rowEval ρ st).toNat).map (·.val)
+                      let slEx : SExpr := SExpr.slice (.name "stdin") (rowToSExpr st) (rowToSExpr hiRow)
+                      have hspanBytes : ((List.range (s_in.reg lr)).map fun k => (s_in.mem (s_in.reg r + k)).val) = slBytes := by
+                        apply List.ext_getElem
+                        · simp only [slBytes, hiRow, rowEval_add, List.length_map, List.length_range, List.length_take, List.length_drop]; omega
+                        · intro j hj1 hj2
+                          simp only [List.length_map, List.length_range] at hj1
+                          simp only [slBytes, hiRow, rowEval_add, List.getElem_map, List.getElem_range, List.getElem_take, List.getElem_drop]
+                          have hjIn : j < (rowEval ρ ln).toNat := by omega
+                          have hadr : s_in.reg r + j = ((s0.reg RSP : Int) + off + (j : Int)).toNat := by omega
+                          rw [hmemEq (s_in.reg r + j) (by omega), hadr, hSH.2.2.2.2.2.2 j hjIn]
+                          have hjLt : (rowEval ρ st).toNat + j < input.length := by omega
+                          simp [List.getD, List.getElem?_eq_getElem hjLt]
+                      have hxVal : Value defs (SoundExecFold.symEnv input ρ sym.nvars) slEx (.bytes slBytes) :=
+                        slice_stdin_value wSt.1 (combine_bounded wSt.1 wLr) hst0 (by rw [rowEval_add]; omega) (by rw [rowEval_add]; omega)
+                      have hxBd : sexprBounded sym.nvars [] slEx = true ∧ noSymBinders slEx = true := by
+                        have b1 := SoundExecFold.rowToSExpr_bounded wSt.1
+                        have b2 := SoundExecFold.rowToSExpr_bounded (r := hiRow) (combine_bounded wSt.1 wLr)
+                        simp [slEx, sexprBounded, noSymBinders, b1.1, b1.2, b2.1, b2.2]
+                      have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
+                        rw [henv x List.mem_cons_self]; simp [envIn, hlr, hspanBytes]
+                      have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
+                        rw [henvW x List.mem_cons_self]; simp [envWIn, hlr, hspanBytes]
+                      have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
+                          ((x, slEx) :: sub0) ((x, slEx) :: subW0)
+                          outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0) :=
+                        ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
+                         fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
+                         fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
+                         (fun y ex hm => by
+                           rcases List.mem_cons.mp hm with heq | hm'
+                           · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hxVal⟩
+                           · exact acc.subOk y ex hm'),
+                         (fun y ex hm => by
+                           rcases List.mem_cons.mp hm with heq | hm'
+                           · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hxVal⟩
+                           · exact acc.subWOk y ex hm'),
+                         (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subBounded p hp'),
+                         (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subWBounded p hp'),
+                         acc.outsBounds,
+                         (fun o' lr' hm => by
+                           rcases List.mem_cons.mp hm with heq | hm'
+                           · injection heq with h1 h2; subst h1 h2; exact ⟨hspLe, g1, by omega⟩
+                           · exact acc.readsBounds o' lr' hm'),
+                         fun y o' lr' hlk bx lx hbs => by
+                           by_cases hyx : y = x
+                           · subst hyx; simp only [List.lookup, beq_self_eq_true, Option.some.injEq, Prod.mk.injEq] at hlk
+                             obtain ⟨rfl, rfl⟩ := hlk
+                             rw [hbufSp y List.mem_cons_self] at hbs
+                             simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, hlr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hbs
+                             obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, hslEq⟩
+                           · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
+                      obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
+                        ih moreRegs ((x, slEx) :: sub0) ((x, slEx) :: subW0) outs0 ((off, lrow) :: reads0) ((x, off, lrow) :: allB0)
+                          sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
+                      refine ⟨hAcc, hOutIn, hOutLen, ?_, hFix,
+                              fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
+                              hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
+                      intro r' l' hm; simp only [regionsIn, hlr, List.mem_cons] at hm
+                      rcases hm with heq | hm'
+                      · injection heq with h1 h2; subst h1 h2
+                        exact ⟨off, lrow, hRd0 _ List.mem_cons_self, hsOff, by simpa [RegionLen.val] using hslEq, hspLe, g1, by omega⟩
+                      · exact hReg r' l' hm'
                 · simp only [hspLe, decide_false, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
       | bytesConst n =>
         simp only [checkCallArgs] at hok
@@ -2931,10 +3666,89 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
               have hsOff : (s_in.reg r : Int) = (s0.reg RSP : Int) + off := by
                 rw [hsrEq, H.regs _ _ hrv, rowSpOff_eq hoff, H.v0]
               cases hsp : matchSpecBytes sym off n with
-              | none => simp only [hsp] at hok; exact (evErr_ok hok).elim
+              | none =>
+                simp only [hsp] at hok
+                cases hst : matchStdinAtOff sym off with
+                | none => simp only [hst] at hok; exact (evErr_ok hok).elim
+                | some stln =>
+                  rcases stln with ⟨st, ln⟩; simp only [hst] at hok
+                  obtain ⟨_, _, hstNN, hok⟩ := evBind_ok hok
+                  obtain ⟨_, _, hlnGe, hok⟩ := evBind_ok hok
+                  obtain ⟨_, _, hhiIn, hok⟩ := evBind_ok hok
+                  have hmemSt := matchStdinAtOff_mem hst
+                  have hSH := H.spans _ hmemSt
+                  have wSt := W.spans _ hmemSt; simp only [FrameSpan.bounded, Bool.and_eq_true] at wSt
+                  have hst0 := entail_sound hstNN H.facts; rw [rowHolds_iff] at hst0
+                  have hlnN := entail_sound hlnGe H.facts; rw [rowHolds_iff, rowEval_sub, rowEval_const] at hlnN
+                  have hhiLe := entail_sound hhiIn H.facts; rw [rowHolds_iff, rowEval_sub, rowEval_var, H.v1, rowEval_add, rowEval_const] at hhiLe
+                  let hiRow := rowAdd st (rowConst (n : Int))
+                  let slBytes : List Nat := ((input.drop (rowEval ρ st).toNat).take (rowEval ρ hiRow - rowEval ρ st).toNat).map (·.val)
+                  let slEx : SExpr := SExpr.slice (.name "stdin") (rowToSExpr st) (rowToSExpr hiRow)
+                  have hspanBytes : ((List.range n).map fun k => (s_in.mem (s_in.reg r + k)).val) = slBytes := by
+                    apply List.ext_getElem
+                    · simp only [slBytes, hiRow, rowEval_add, rowEval_const, List.length_map, List.length_range, List.length_take, List.length_drop]; omega
+                    · intro j hj1 hj2
+                      simp only [List.length_map, List.length_range] at hj1
+                      simp only [slBytes, hiRow, rowEval_add, rowEval_const, List.getElem_map, List.getElem_range, List.getElem_take, List.getElem_drop]
+                      have hjIn : j < (rowEval ρ ln).toNat := by omega
+                      have hadr : s_in.reg r + j = ((s0.reg RSP : Int) + off + (j : Int)).toNat := by omega
+                      rw [hmemEq (s_in.reg r + j) (by omega), hadr, hSH.2.2.2.2.2.2 j hjIn]
+                      have hjLt : (rowEval ρ st).toNat + j < input.length := by omega
+                      simp [List.getD, List.getElem?_eq_getElem hjLt]
+                  have hxVal : Value defs (SoundExecFold.symEnv input ρ sym.nvars) slEx (.bytes slBytes) :=
+                    slice_stdin_value wSt.1 (combine_bounded wSt.1 (rowConst_bounded _ _)) hst0
+                      (by rw [rowEval_add, rowEval_const]; omega) (by rw [rowEval_add, rowEval_const]; omega)
+                  have hxBd : sexprBounded sym.nvars [] slEx = true ∧ noSymBinders slEx = true := by
+                    have b1 := SoundExecFold.rowToSExpr_bounded wSt.1
+                    have b2 := SoundExecFold.rowToSExpr_bounded (r := hiRow) (combine_bounded wSt.1 (rowConst_bounded _ _))
+                    simp [slEx, sexprBounded, noSymBinders, b1.1, b1.2, b2.1, b2.2]
+                  have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
+                    rw [henv x List.mem_cons_self]; simp [envIn, hspanBytes]
+                  have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.bytes slBytes) := by
+                    rw [henvW x List.mem_cons_self]; simp [envWIn, hspanBytes]
+                  have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
+                      ((x, slEx) :: sub0) ((x, slEx) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0) :=
+                    ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
+                     fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
+                     fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.allBNames p hp' (List.mem_cons_of_mem _ hm),
+                     (fun y e' hm => by
+                       rcases List.mem_cons.mp hm with heq | hm'
+                       · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hxVal⟩
+                       · exact acc.subOk y e' hm'),
+                     (fun y e' hm => by
+                       rcases List.mem_cons.mp hm with heq | hm'
+                       · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hxVal⟩
+                       · exact acc.subWOk y e' hm'),
+                     (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subBounded p hp'),
+                     (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxBd; exact acc.subWBounded p hp'),
+                     acc.outsBounds,
+                     (fun o' lr' hm => by
+                       rcases List.mem_cons.mp hm with heq | hm'
+                       · injection heq with h1 h2; subst h1 h2; exact ⟨hbd.1, by simp [rowEval_const], by simp [rowEval_const]; omega⟩
+                       · exact acc.readsBounds o' lr' hm'),
+                     fun y o' lr' hlk bx lx hbs => by
+                       by_cases hyx : y = x
+                       · subst hyx; simp only [List.lookup, beq_self_eq_true, Option.some.injEq, Prod.mk.injEq] at hlk
+                         obtain ⟨rfl, rfl⟩ := hlk
+                         rw [hbufSp y List.mem_cons_self] at hbs
+                         simp only [bufSpanIn, beq_self_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hbs
+                         obtain ⟨rfl, rfl⟩ := hbs; exact ⟨hsOff, by simp [rowEval_const]⟩
+                       · rw [lookup_ne_cons hyx] at hlk; exact acc.allBOk y o' lr' hlk bx lx hbs⟩
+                  obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
+                    ih moreRegs ((x, slEx) :: sub0) ((x, slEx) :: subW0) outs0 ((off, rowConst n) :: reads0) ((x, off, rowConst n) :: allB0)
+                      sub subW outs reads allB hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
+                  refine ⟨hAcc, hOutIn, hOutLen, ?_, hFix,
+                          fun y b r' hbm hrg hk' => let ⟨hr1, hk1⟩ := bounds_step_non_number hxNotRest trivial hrg hk'; hBds y b r' hbm hr1 hk1,
+                          hOut0, fun p hp => hRd0 p (List.mem_cons_of_mem _ hp)⟩
+                  intro r' l' hm; rcases List.mem_cons.mp hm with heq | hm'
+                  · injection heq with h1 h2; subst h1 h2
+                    exact ⟨off, rowConst n, hRd0 _ List.mem_cons_self, hsOff, by simp [RegionLen.val, rowEval_const], hbd.1, by simp [rowEval_const], by simp [rowEval_const]; omega⟩
+                  · exact hReg r' l' hm'
               | some ex =>
                 simp only [hsp] at hok
-                obtain ⟨_, _, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ (findSpecBytes_mem hsp)
+                have hmemSp := findSpecBytes_mem hsp
+                obtain ⟨_, _, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ hmemSp
+                have wEx := W.spans _ hmemSp; simp only [FrameSpan.bounded, Bool.and_eq_true] at wEx
                 have hspanBytes : ((List.range n).map fun k => (s_in.mem (s_in.reg r + k)).val) = bs := by
                   apply List.ext_getElem
                   · simp [hbsLen]
@@ -2960,6 +3774,8 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                      rcases List.mem_cons.mp hm with heq | hm'
                      · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hbsVal⟩
                      · exact acc.subWOk y e' hm'),
+                   (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact wEx; exact acc.subBounded p hp'),
+                   (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact wEx; exact acc.subWBounded p hp'),
                    acc.outsBounds,
                    (fun o' lr' hm => by
                      rcases List.mem_cons.mp hm with heq | hm'
@@ -3003,7 +3819,9 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
               | none => simp only [hsp] at hok; exact (evErr_ok hok).elim
               | some ex =>
                 simp only [hsp] at hok
-                obtain ⟨_, _, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ (findSpecBytes_mem hsp)
+                have hmemSp := findSpecBytes_mem hsp
+                obtain ⟨_, _, bs, hbsVal, hbsLen, hbsMem⟩ := H.spans _ hmemSp
+                have wEx := W.spans _ hmemSp; simp only [FrameSpan.bounded, Bool.and_eq_true] at wEx
                 have hspanBytes : ((List.range n).map fun k => (s_in.mem (s_in.reg r + k)).val) = bs := by
                   apply List.ext_getElem
                   · simp [hbsLen]
@@ -3024,6 +3842,8 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
                      rcases List.mem_cons.mp hm with heq | hm'
                      · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hbsVal⟩
                      · exact acc.subWOk y e' hm'),
+                   acc.subBounded,
+                   (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact wEx; exact acc.subWBounded p hp'),
                    acc.outsBounds,
                    (fun o' lr' hm => by
                      rcases List.mem_cons.mp hm with heq | hm'
@@ -3058,13 +3878,34 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
           obtain ⟨_, _, he2, hok⟩ := evBind_ok hok
           obtain ⟨_, _, hcb, hok⟩ := evBind_ok hok
           have hrvEq : (s_in.reg r : Int) = rowEval ρ rv := by rw [hsrEq, H.regs _ _ hrv]
-          have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs sub0 subW0 outs0 reads0 allB0 :=
-            ⟨fun p hp hm => acc.subNames p hp (List.mem_cons_of_mem _ hm),
-             fun p hp hm => acc.subWNames p hp (List.mem_cons_of_mem _ hm),
+          have g1 := entail_sound he1 H.facts; rw [rowHolds_iff] at g1
+          have wRv : rowBounded sym.nvars rv = true := W.regs _ (lookup_mem hrv)
+          have hrxVal : Value defs (SoundExecFold.symEnv input ρ sym.nvars) (rowToSExpr rv) (.int (s_in.reg r : Int)) := by
+            rw [hrvEq]; exact SoundExecFold.evalSpec_rowToSExpr wRv g1
+          have hrxBd : sexprBounded sym.nvars [] (rowToSExpr rv) = true ∧ noSymBinders (rowToSExpr rv) = true :=
+            SoundExecFold.rowToSExpr_bounded wRv
+          have hxEnv : (envIn c s_in c.args c.argRegs).lookup x = some (.int (s_in.reg r : Int)) := by
+            rw [henv x List.mem_cons_self]; simp [envIn]
+          have hxEnvW : (envWIn c s_in c.args c.argRegs).lookup x = some (.int (s_in.reg r : Int)) := by
+            rw [henvW x List.mem_cons_self]; simp [envWIn]
+          have acc' : CallAcc spec defs input s0 s s_in ρ sym c rest moreRegs
+              ((x, rowToSExpr rv) :: sub0) ((x, rowToSExpr rv) :: subW0) outs0 reads0 allB0 :=
+            ⟨fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subNames p hp' (List.mem_cons_of_mem _ hm),
+             fun p hp hm => by rcases List.mem_cons.mp hp with rfl | hp'; exact hxNotRest hm; exact acc.subWNames p hp' (List.mem_cons_of_mem _ hm),
              fun p hp hm => acc.allBNames p hp (List.mem_cons_of_mem _ hm),
-             acc.subOk, acc.subWOk, acc.outsBounds, acc.readsBounds, acc.allBOk⟩
+             (fun y e' hm => by
+               rcases List.mem_cons.mp hm with heq | hm'
+               · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnv, hrxVal⟩
+               · exact acc.subOk y e' hm'),
+             (fun y e' hm => by
+               rcases List.mem_cons.mp hm with heq | hm'
+               · injection heq with h1 h2; subst h1 h2; exact ⟨_, hxEnvW, hrxVal⟩
+               · exact acc.subWOk y e' hm'),
+             (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hrxBd; exact acc.subBounded p hp'),
+             (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hrxBd; exact acc.subWBounded p hp'),
+             acc.outsBounds, acc.readsBounds, acc.allBOk⟩
           obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, hOut0, hRd0⟩ :=
-            ih moreRegs sub0 subW0 outs0 reads0 allB0 sub subW outs reads allB
+            ih moreRegs ((x, rowToSExpr rv) :: sub0) ((x, rowToSExpr rv) :: subW0) outs0 reads0 allB0 sub subW outs reads allB
               hmoreSub hdistRest henvRest henvWRest hbufRest acc' hok
           refine ⟨hAcc, hOutIn, hOutLen, hReg, hFix, ?_, hOut0, hRd0⟩
           intro y b r' hbm hrg hk'
@@ -3313,6 +4154,25 @@ theorem checkCallAligns_sound {spec : ExecSpec} {defs : List Def} {input : List 
         omega
       rw [hrin]; exact Int.ofNat.inj hmodN
 
+private theorem envIn_bytesConst_len {c : Contract} {s_in : State} {srcNm : String} {m : Nat} {v : Val} :
+    ∀ {args : List (String × Kind)} {regs : List Nat},
+      allDistinctStr (args.map Prod.fst) = true →
+      (srcNm, Kind.bytesConst m) ∈ args →
+      (envIn c s_in args regs).lookup srcNm = some v →
+      ∃ bs : List Nat, v = .bytes bs ∧ bs.length = m
+  | [], _, _, hm, _ => by cases hm
+  | (y, k) :: rest, [], _, _, hlk => by cases k <;> simp [envIn] at hlk
+  | (y, k) :: rest, r :: rgs, hdist, hm, hlk => by
+    obtain ⟨hyNot, hdistR⟩ := allDistinctStr_cons hdist
+    rcases List.mem_cons.mp hm with heq | hm'
+    · injection heq with h1 h2; subst h1 h2
+      simp only [envIn, List.lookup, beq_self_eq_true, Option.some.injEq] at hlk
+      subst hlk; exact ⟨_, rfl, by simp⟩
+    · have hne : srcNm ≠ y := fun h => by
+        subst h; exact hyNot (List.mem_map.mpr ⟨(srcNm, .bytesConst m), hm', rfl⟩)
+      rw [envIn_cons_lookup_ne hne] at hlk
+      exact envIn_bytesConst_len hdistR hm' hlk
+
 theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 s : State} {io : IoState}
     {ρ : Nat → Int} {sym sNext : ESym} {p q : Program} {i : Instr} {name : String} {c : Contract}
@@ -3322,7 +4182,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
     (hload : Loaded pieces s0) (hclear : ExecClear world pieces spec.stack s0)
     (hfetch : p.fetch s.rip = some i) (hcall : callTarget i = some name)
     (hfind : findProgram world name = some q) (hmeets : Meets world pieces c defs q)
-    (hstep : stepCall features spec sym i c arr idx = .ok (sNext, idx'))
+    (hstep : stepCall defs features spec sym i c arr idx = .ok (sNext, idx'))
     (hcont : ∀ s',
       s'.rip = p.base + i.next →
       EHolds spec defs input s0 ρ sNext s' io → EWF sNext →
@@ -3412,9 +4272,10 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
   have hinitAcc : CallAcc spec defs input s0 s s_in ρ sym c c.args c.argRegs [] [] [] [] [] :=
     ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h),
      (fun _ _ h => by cases h), (fun _ _ h => by cases h),
+     (fun _ h => by cases h), (fun _ h => by cases h),
      (fun _ _ _ h => by cases h), (fun _ _ h => by cases h), (fun _ _ _ h => by simp at h)⟩
   obtain ⟨hAcc, hOutIn, hOutLen, hReg, hFix, hBds, _, _⟩ :=
-    checkCallArgs_sound H hargRegOk hmemEq c.args c.argRegs [] [] [] [] [] sub subW outs reads allB
+    checkCallArgs_sound H W hargRegOk hmemEq c.args c.argRegs [] [] [] [] [] sub subW outs reads allB
       (fun _ h => h) hdist (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) hinitAcc hargs
   have hOutSingle : ∃ outNm outOff outSz, outs = [(outNm, outOff, outSz)] := by
     cases ho : outs with
@@ -3585,7 +4446,8 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
     have hpreVals : c.preVals defs s_in := fun _ _ _ _ _ h => by rw [hvalArr] at h; cases h
     have hens := hpost.2.2.2.2.2.2.1 hpreVals
     have hnewSpanOk : ∃ ex', newSpans = .specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans ∧
-        SpanHolds defs input s0 (backFrom c.keeps s s') ρ (.specBytes outOff outSz ex') := by
+        (sexprBounded sym.nvars [] ex' = true ∧ noSymBinders ex' = true) ∧
+        SpanHolds defs input s0 (backFrom c.keeps s s') ρ sym.nvars (.specBytes outOff outSz ex') := by
       rw [hOutsEq] at hnewSp
       cases he : c.ensures with
       | nil =>
@@ -3607,14 +4469,14 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
                 obtain ⟨r, n, l, hmo, hval, hlen, hbytes⟩ := hewH
                 rw [hcOutsEq] at hmo; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmo
                 obtain ⟨_, hrE, hnE⟩ := hmo; rw [hrE] at hbytes; rw [hnE] at hlen
-                have hval' : Value defs [("stdin", .bytes (input.map (·.val)))] ex' (.bytes l) := by
+                have hval' : Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) := by
                   apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
                   obtain ⟨v0, hlkW, hv⟩ := hAcc.subWOk x ex0 (lookup_mem hlk)
                   have hveq : v0 = v := by
                     unfold Contract.envW at hvEnv; simp only [Contract.lanesEnv, hnoTables, List.map_nil, List.nil_append] at hvEnv
                     rw [hlkW] at hvEnv; injection hvEnv
                   exact hveq ▸ hv
-                refine ⟨ex', hns, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
+                refine ⟨ex', hns, substSimple_bounded hAcc.subWBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
                 have hadr : ((s0.reg RSP : Int) + outOff + (j : Int)).toNat = s_in.reg outReg + j := by omega
                 show (s'.mem ((s0.reg RSP : Int) + outOff + (j : Int)).toNat).val = l.getD j 0
                 rw [hadr, hbytes j (by omega)]
@@ -3632,61 +4494,130 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
             · simp only [hcond, ↓reduceIte] at hnewSp
               simp only [Bool.and_eq_true, beq_iff_eq] at hcond
               obtain ⟨⟨_, hlo⟩, hhi⟩ := hcond
-              cases hsub : substSimple sub e.value with
-              | none => rw [hsub] at hnewSp; exact (evErr_ok hnewSp).elim
-              | some ex' =>
-                rw [hsub] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
-                have heH := hens.1 e (by rw [he]; exact List.mem_cons_self)
-                obtain ⟨r, n, a, b, l, hmo, hva, hvb, hval, ha0, hab, _, hbytes⟩ := heH
-                rw [hcOutsEq] at hmo; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmo
-                obtain ⟨_, hrE, _⟩ := hmo; rw [hrE] at hbytes
-                have haEq : a = 0 := by
-                  obtain ⟨fa, hfa⟩ := hva; rw [hlo] at hfa
-                  cases fa with | zero => simp [evalSpec] at hfa | succ _ => simp [evalSpec] at hfa; exact hfa.symm
-                have hbEq : b = (outSz : Int) := by
-                  obtain ⟨fb, hfb⟩ := hvb; rw [hhi] at hfb
-                  cases fb with | zero => simp [evalSpec] at hfb | succ _ => simp [evalSpec] at hfb; exact hfb.symm
-                have hlen : l.length = outSz := by omega
-                have hval' : Value defs [("stdin", .bytes (input.map (·.val)))] ex' (.bytes l) := by
-                  apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
-                  obtain ⟨v0, hlkE, hv⟩ := hAcc.subOk x ex0 (lookup_mem hlk)
-                  have hveq : v0 = v := by
-                    unfold Contract.envAfter Contract.env at hvEnv
-                    cases hres : c.result with
-                    | none => rw [hres] at hvEnv; rw [hlkE] at hvEnv; injection hvEnv
-                    | some rn =>
-                      rw [hres] at hresDisj hvEnv
-                      have hne : x ≠ rn := by
-                        intro heq; subst heq
-                        have hmemX : x ∈ c.args.map Prod.fst := by
-                          have hsubF : ∀ args regs, (envIn c s_in args regs).lookup x = some v0 → x ∈ args.map Prod.fst := by
-                            intro args; induction args with
-                            | nil => intro _ h; simp [envIn] at h
-                            | cons a as ih =>
-                              intro regs h; cases regs with
-                              | nil => cases a.2 <;> simp [envIn] at h
-                              | cons rg rgs =>
-                                by_cases hax : x = a.1
-                                · subst hax; simp
-                                · rw [envIn_cons_lookup_ne hax] at h; exact List.mem_cons_of_mem _ (ih rgs h)
-                          exact hsubF c.args c.argRegs hlkE
-                        obtain ⟨⟨y, ky⟩, hym, hyx⟩ := List.mem_map.mp hmemX
-                        have hany : c.args.any (fun p => p.1 == x) = true :=
-                          List.any_eq_true.mpr ⟨(y, ky), hym, beq_iff_eq.mpr hyx⟩
-                        simp [hany] at hresDisj
-                      rw [lookup_ne_cons hne, hlkE] at hvEnv; injection hvEnv
-                  exact hveq ▸ hv
-                refine ⟨ex', hns, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
+              have heH := hens.1 e (by rw [he]; exact List.mem_cons_self)
+              obtain ⟨r, n, a, b, l, hmo, hva, hvb, hval, ha0, hab, _, hbytes⟩ := heH
+              rw [hcOutsEq] at hmo; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmo
+              obtain ⟨_, hrE, _⟩ := hmo; rw [hrE] at hbytes
+              have haEq : a = 0 := by
+                obtain ⟨fa, hfa⟩ := hva; rw [hlo] at hfa
+                cases fa with | zero => simp [evalSpec] at hfa | succ _ => simp [evalSpec] at hfa; exact hfa.symm
+              have hbEq : b = (outSz : Int) := by
+                obtain ⟨fb, hfb⟩ := hvb; rw [hhi] at hfb
+                cases fb with | zero => simp [evalSpec] at hfb | succ _ => simp [evalSpec] at hfb; exact hfb.symm
+              have hlen : l.length = outSz := by omega
+              have henvAfter_eq : ∀ x v0, (envIn c s_in c.args c.argRegs).lookup x = some v0 →
+                  (c.envAfter s_in s').lookup x = some v0 := fun x v0 hlkE => by
+                unfold Contract.envAfter Contract.env
+                cases hres : c.result with
+                | none => exact hlkE
+                | some rn =>
+                  rw [hres] at hresDisj
+                  have hne : x ≠ rn := by
+                    intro heq; subst heq
+                    have hmemX : x ∈ c.args.map Prod.fst := by
+                      have hsubF : ∀ args regs, (envIn c s_in args regs).lookup x = some v0 → x ∈ args.map Prod.fst := by
+                        intro args; induction args with
+                        | nil => intro _ h; simp [envIn] at h
+                        | cons a as ih =>
+                          intro regs h; cases regs with
+                          | nil => cases a.2 <;> simp [envIn] at h
+                          | cons rg rgs =>
+                            by_cases hax : x = a.1
+                            · subst hax; simp
+                            · rw [envIn_cons_lookup_ne hax] at h; exact List.mem_cons_of_mem _ (ih rgs h)
+                      exact hsubF c.args c.argRegs hlkE
+                    obtain ⟨⟨y, ky⟩, hym, hyx⟩ := List.mem_map.mp hmemX
+                    have hany : c.args.any (fun p => p.1 == x) = true :=
+                      List.any_eq_true.mpr ⟨(y, ky), hym, beq_iff_eq.mpr hyx⟩
+                    simp [hany] at hresDisj
+                  rw [lookup_ne_cons hne, hlkE]
+              let directId : Option SExpr :=
+                match e.value with
+                | .call g (.cons (.name srcNm) .nil) =>
+                  if isIdentityByteDef defs g outSz && g != "len" && !own.contains g &&
+                     c.args.any (fun (y, k) => y == srcNm && match k with | .bytesConst m => m == outSz | _ => false) then
+                    sub.lookup srcNm
+                  else none
+                | _ => none
+              have hfin : ∀ ex', (sexprBounded sym.nvars [] ex' = true ∧ noSymBinders ex' = true) →
+                  Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) →
+                  newSpans = .specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans →
+                  ∃ ex', newSpans = .specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans ∧
+                    (sexprBounded sym.nvars [] ex' = true ∧ noSymBinders ex' = true) ∧
+                    SpanHolds defs input s0 (backFrom c.keeps s s') ρ sym.nvars (.specBytes outOff outSz ex') := by
+                intro ex' hbd' hval' hns
+                refine ⟨ex', hns, hbd', by omega, by omega, l, hval', hlen, fun j hj => ?_⟩
                 have hadr : ((s0.reg RSP : Int) + outOff + (j : Int)).toNat = s_in.reg outReg + a.toNat + j := by omega
                 show (s'.mem ((s0.reg RSP : Int) + outOff + (j : Int)).toNat).val = l.getD j 0
                 rw [hadr, hbytes j (by omega)]
                 simp [List.getD, List.getElem?_eq_getElem (by omega : j < l.length)]
+              cases hdir : directId with
+              | some ex' =>
+                have horel : (directId <|> substSimple sub e.value) = some ex' := by simp [hdir, Option.orElse]
+                change (match directId <|> substSimple sub e.value with
+                  | some ex' => pure (FrameSpan.specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans)
+                  | none => evErr "exec-verify: cannot substitute callee `ensures` expression") arr _ = .ok (newSpans, _) at hnewSp
+                rw [horel] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
+                dsimp only [directId] at hdir
+                cases hev : e.value with
+                | call g cargs =>
+                  cases cargs with
+                  | cons ca crest =>
+                    cases ca with
+                    | name srcNm =>
+                      cases crest with
+                      | nil =>
+                        rw [hev] at hdir hval
+                        cases hcnd : (isIdentityByteDef defs g outSz && g != "len" && !own.contains g &&
+                            c.args.any (fun (y, k) => y == srcNm && match k with | .bytesConst m => m == outSz | _ => false)) with
+                        | false => simp only [hcnd, Bool.false_eq_true, ↓reduceIte] at hdir; cases hdir
+                        | true =>
+                          simp only [hcnd, ↓reduceIte] at hdir
+                          simp only [Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hcnd
+                          obtain ⟨⟨⟨hid, hgn⟩, hgo⟩, hsrcAny⟩ := hcnd
+                          obtain ⟨⟨y, ky⟩, hym, hyCond⟩ := List.any_eq_true.mp hsrcAny
+                          simp only [Bool.and_eq_true, beq_iff_eq] at hyCond
+                          obtain ⟨rfl, hky⟩ := hyCond
+                          have hsrcMem : (y, Kind.bytesConst outSz) ∈ c.args := by
+                            cases ky with
+                            | bytesConst m => simp only [beq_iff_eq] at hky; subst hky; exact hym
+                            | _ => simp at hky
+                          obtain ⟨v0, hlkE, hv0⟩ := hAcc.subOk y ex' (lookup_mem hdir)
+                          obtain ⟨bs_src, rfl, hbsLen⟩ := envIn_bytesConst_len hdist hsrcMem hlkE
+                          have hlkA := henvAfter_eq y (.bytes bs_src) hlkE
+                          have hidVal : Value defs (c.envAfter s_in s') (.call g (.cons (.name y) .nil)) (.bytes bs_src) :=
+                            SoundExecFold.isIdentityByteDef_sound hid ⟨1, by simp [evalSpec, hlkA]⟩ hbsLen hgn hgo
+                          have hbeq : Val.bytes bs_src = Val.bytes l := SoundExecFold.evalSpec_det hidVal hval
+                          have hlEq : bs_src = l := val_bytes_inj hbeq
+                          subst hlEq
+                          exact hfin ex' (hAcc.subBounded (y, ex') (lookup_mem hdir)) hv0 hns
+                      | _ => rw [hev] at hdir; simp at hdir
+                    | _ => rw [hev] at hdir; simp at hdir
+                  | _ => rw [hev] at hdir; simp at hdir
+                | _ => rw [hev] at hdir; simp at hdir
+              | none =>
+                have horel : (directId <|> substSimple sub e.value) = substSimple sub e.value := by
+                  simp [hdir, Option.orElse]
+                change (match directId <|> substSimple sub e.value with
+                  | some ex' => pure (FrameSpan.specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans)
+                  | none => evErr "exec-verify: cannot substitute callee `ensures` expression") arr _ = .ok (newSpans, _) at hnewSp
+                rw [horel] at hnewSp
+                cases hsub : substSimple sub e.value with
+                | none => rw [hsub] at hnewSp; exact (evErr_ok hnewSp).elim
+                | some ex' =>
+                  rw [hsub] at hnewSp; obtain ⟨hns, _⟩ := evPure_ok hnewSp
+                  have hval' : Value defs (SoundExecFold.symEnv input ρ sym.nvars) ex' (.bytes l) := by
+                    apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
+                    obtain ⟨v0, hlkE, hv⟩ := hAcc.subOk x ex0 (lookup_mem hlk)
+                    have hlkA := henvAfter_eq x v0 hlkE
+                    rw [hlkA] at hvEnv; injection hvEnv with heq; exact heq ▸ hv
+                  exact hfin ex' (substSimple_bounded hAcc.subBounded hsub) hval' hns
             · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hnewSp; exact (evErr_ok hnewSp).elim
-    obtain ⟨ex', hnsEq, hexHolds⟩ := hnewSpanOk
+    obtain ⟨ex', hnsEq, hexBd, hexHolds⟩ := hnewSpanOk
     refine hcont (backFrom c.keeps s s') hrip' ?_ ?_
     · rw [hNextEq]
       refine ⟨H.v0, H.v1, H.spFit, hpost.2.2.2.2.2.1, hdata', houtFr', H.spBounds,
-        by rw [hrsp']; exact H.spEq, ?_, H.facts, by simp [flagHolds], by simp [flagHolds],
+        by rw [hrsp']; exact H.spEq, ?_, (fun _ _ hc => by simp at hc), H.facts, by simp [flagHolds], by simp [flagHolds],
         H.failed, H.stdinPos, H.stdinEof, H.stdout, ?_⟩
       · intro r rv hlk
         have hmem := lookup_mem hlk
@@ -3721,7 +4652,20 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
         · simp only [dropOverlappingConst, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true'] at hkept
           obtain ⟨hspMem, habove, hnoOv⟩ := hkept
           cases sp with
-          | stdinSlice _ _ _ => simp [spanOverlapsConst] at hnoOv
+          | stdinSlice off st0 ln0 =>
+            simp only [spanAbove, decide_eq_true_eq] at habove
+            simp only [spanOverlapsConst, Bool.not_eq_false', decide_eq_true_eq] at hnoOv
+            obtain ⟨hlo0, hst0, hln0, hhi0, hle0, htop0, hbsMem0⟩ := H.spans _ hspMem
+            refine ⟨hlo0, hst0, hln0, hhi0, hle0, htop0, fun j hj => ?_⟩
+            show (s'.mem ((s0.reg RSP : Int) + off + (j : Int)).toNat) = input.getD ((rowEval ρ st0).toNat + j) 0
+            let adr := ((s0.reg RSP : Int) + off + (j : Int)).toNat
+            have hf : c.inFrame s_in adr = false := by
+              simp only [Contract.inFrame, hstackAt, hspIn, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+            have ho : c.inOut s_in adr = false := by
+              simp only [Contract.inOut, hcOutsEq, List.any_cons, List.any_nil, Bool.or_false,
+                Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+            rw [hpost.2.2.2.1 adr hf ho, afterCall_mem_outside hlinkC (by omega) (Or.inr (by omega))]
+            exact hbsMem0 j hj
           | specBytes off sz ex0 =>
             simp only [spanAbove, decide_eq_true_eq] at habove
             simp only [spanOverlapsConst, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hnoOv
@@ -3737,11 +4681,12 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
             rw [hpost.2.2.2.1 adr hf ho, afterCall_mem_outside hlinkC (by omega) (Or.inr (by omega))]
             exact hbsMem0 j hj
     · rw [hNextEq]
-      refine ⟨W.ge2, fun p hp => W.regs p (List.mem_filter.mp hp).1, W.facts, by simp [flagBounded], by simp [flagBounded],
+      refine ⟨W.ge2, fun p hp => W.regs p (List.mem_filter.mp hp).1, (fun _ hp => by simp at hp),
+        W.facts, by simp [flagBounded], by simp [flagBounded],
         W.stdinPos, W.stdoutRun, fun sp hsp => ?_⟩
       rw [hnsEq] at hsp
       rcases List.mem_cons.mp hsp with rfl | hkept
-      · rfl
+      · simp [FrameSpan.bounded, hexBd.1, hexBd.2]
       · exact W.spans sp (List.mem_filter.mp hkept).1
 
 /-! ## Section 9: Loop-Place Abstraction, Exploration, and Grade A Top Soundness -/
@@ -3766,25 +4711,27 @@ theorem checkKeepRegs_sound {first sym : ESym} {ρ : Nat → Int} {arr : Array E
         · exact ⟨v0, v1, h0, h1, entailEq_sound heq hf⟩
         · exact checkKeepRegs_sound hf hrest r hm'
 
-theorem collectLoopVals_sound {sym : ESym} {ρ : Nat → Int} {arr : Array EItem} {idx idx' : Nat}
-    (hf : ∀ f ∈ sym.facts, f.holds ρ) :
+theorem collectLoopVals_sound {sym : ESym} {ρ : Nat → Int} {arr : Array EItem} {idx idx' : Nat} {plNvars : Nat}
+    (hf : ∀ f ∈ sym.facts, f.holds ρ) (W : EWF sym) :
     ∀ (lvs : List (Nat × Nat)) (acc vals : List (Nat × Row)),
-      (∀ p ∈ lvs, 2 ≤ p.2) →
+      (∀ p ∈ lvs, 2 ≤ p.2 ∧ p.2 < plNvars) →
       allDistinctNat (lvs.map Prod.snd) = true →
       (∀ p ∈ acc, p.1 ∉ lvs.map Prod.snd) →
+      (∀ p ∈ acc, p.1 < plNvars ∧ rowBounded sym.nvars p.2 = true ∧ 0 ≤ rowEval ρ p.2) →
       collectLoopVals sym lvs acc arr idx = .ok (vals, idx') →
       (∀ j rv, acc.lookup j = some rv → vals.lookup j = some rv) ∧
       (∀ r vid, (r, vid) ∈ lvs → ∃ rv, sym.getReg r = some rv ∧ vals.lookup vid = some rv ∧
-        0 ≤ rowEval ρ rv ∧ rowEval ρ rv < (M64 : Int)) := by
+        0 ≤ rowEval ρ rv ∧ rowEval ρ rv < (M64 : Int)) ∧
+      (∀ p ∈ vals, p.1 < plNvars ∧ rowBounded sym.nvars p.2 = true ∧ 0 ≤ rowEval ρ p.2) := by
   intro lvs
   induction lvs generalizing idx with
   | nil =>
-    intro acc vals _ _ _ hok
+    intro acc vals _ _ _ haccB hok
     simp only [collectLoopVals] at hok; obtain ⟨hveq, _⟩ := evPure_ok hok; subst hveq
-    exact ⟨fun _ _ h => h, fun _ _ h => by cases h⟩
+    exact ⟨fun _ _ h => h, (fun _ _ h => by cases h), haccB⟩
   | cons p rest ih =>
     rcases p with ⟨r0, vid0⟩
-    intro acc vals hge hdist haccDisj hok
+    intro acc vals hge hdist haccDisj haccB hok
     obtain ⟨hvidNotRest, hdistRest⟩ := allDistinctNat_cons hdist
     simp only [collectLoopVals] at hok
     cases hrv : sym.getReg r0 with
@@ -3795,16 +4742,20 @@ theorem collectLoopVals_sound {sym : ESym} {ρ : Nat → Int} {arr : Array EItem
       obtain ⟨_, _, he2, hok⟩ := evBind_ok hok
       have g1 := entail_sound he1 hf; rw [rowHolds_iff] at g1
       have g2 := entail_sound he2 hf; rw [rowHolds_iff, rowEval_sub, rowEval_const] at g2
-      have hgeRest : ∀ q ∈ rest, 2 ≤ q.2 := fun q hq => hge q (List.mem_cons_of_mem _ hq)
+      have hgeRest : ∀ q ∈ rest, 2 ≤ q.2 ∧ q.2 < plNvars := fun q hq => hge q (List.mem_cons_of_mem _ hq)
       have haccDisj' : ∀ q ∈ (vid0, rv) :: acc, q.1 ∉ rest.map Prod.snd := fun q hq hm => by
         rcases List.mem_cons.mp hq with rfl | hq'
         · exact hvidNotRest hm
         · exact haccDisj q hq' (List.mem_cons_of_mem _ hm)
-      obtain ⟨hkeep, hmem⟩ := ih ((vid0, rv) :: acc) vals hgeRest hdistRest haccDisj' hok
+      have haccB' : ∀ q ∈ (vid0, rv) :: acc, q.1 < plNvars ∧ rowBounded sym.nvars q.2 = true ∧ 0 ≤ rowEval ρ q.2 := fun q hq => by
+        rcases List.mem_cons.mp hq with rfl | hq'
+        · exact ⟨(hge (r0, vid0) List.mem_cons_self).2, W.regs (r0, rv) (lookup_mem hrv), g1⟩
+        · exact haccB q hq'
+      obtain ⟨hkeep, hmem, hvalsB⟩ := ih ((vid0, rv) :: acc) vals hgeRest hdistRest haccDisj' haccB' hok
       refine ⟨fun j rv' hlk => hkeep j rv' (by
         have hne : j ≠ vid0 := fun h => haccDisj (j, rv') (lookup_mem hlk) (h ▸ List.mem_cons_self)
         rw [lookup_ne_cons hne]; exact hlk),
-        fun r vid hm => ?_⟩
+        fun r vid hm => ?_, hvalsB⟩
       rcases List.mem_cons.mp hm with heq | hm'
       · injection heq with hrE hvE; subst hrE hvE
         exact ⟨rv, hrv, hkeep vid rv (by simp [List.lookup]), g1, by omega⟩
@@ -3827,33 +4778,107 @@ theorem checkSubstFacts_sound {facts : List Row} {vals : List (Nat × Row)} {ρ 
     · exact checkSubstFacts_sound hf hρ' hrest f hm'
 
 theorem checkSubstSpans_sound {spec : ExecSpec} {defs : List Def} {input : List Byte}
-    {s0 s : State} {io : IoState} {ρ ρ' : Nat → Int} {sym : ESym} {vals : List (Nat × Row)}
+    {s0 s : State} {io : IoState} {ρ ρ' : Nat → Int} {sym : ESym} {vals : List (Nat × Row)} {plNvars : Nat}
     {arr : Array EItem} {idx idx' : Nat}
-    (H : EHolds spec defs input s0 ρ sym s io)
-    (hρ' : ∀ j, ρ' j = match vals.lookup j with | some rv => rowEval ρ rv | none => ρ j) :
+    (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
+    (hvalsB : ∀ p ∈ vals, p.1 < plNvars ∧ rowBounded sym.nvars p.2 = true ∧ 0 ≤ rowEval ρ p.2)
+    (hρ' : ∀ j, ρ' j = match vals.lookup j with | some rv => rowEval ρ rv | none => ρ j)
+    (hge : ∀ j, j < plNvars → vals.lookup j = none → j < sym.nvars) :
     ∀ {psps : List FrameSpan},
+      (∀ sp ∈ psps, sp.bounded plNvars = true) →
       checkSubstSpans spec sym vals psps arr idx = .ok ((), idx') →
-      ∀ sp ∈ psps, SpanHolds defs input s0 s ρ' sp
-  | [], _, _, h => by cases h
-  | psp :: rest, hok, sp, hm => by
+      ∀ sp ∈ psps, SpanHolds defs input s0 s ρ' plNvars sp
+  | [], _, _, _, h => by cases h
+  | psp :: rest, hpb, hok, sp, hm => by
     unfold checkSubstSpans at hok
+    have hpbRest : ∀ sp' ∈ rest, sp'.bounded plNvars = true := fun sp' hs' => hpb sp' (List.mem_cons_of_mem _ hs')
     cases psp with
-    | specBytes off sz ex =>
+    | specBytes off sz pex =>
       simp only [substSpan] at hok
-      cases hany : hasSpecBytesExact sym off sz ex with
-      | false => simp only [hany, Bool.false_eq_true, ↓reduceIte] at hok; exact (evErr_ok hok).elim
-      | true =>
-        simp only [hany, ↓reduceIte] at hok
+      cases hmat : matchSpecBytes sym off sz with
+      | none => simp only [hmat] at hok; exact (evErr_ok hok).elim
+      | some curEx =>
+        simp only [hmat] at hok
+        obtain ⟨_, _, heqEx, hrest⟩ := evBind_ok hok
         rcases List.mem_cons.mp hm with rfl | hm'
-        · unfold hasSpecBytesExact at hany
-          obtain ⟨sp0, hspMem, hspEq⟩ := List.any_eq_true.mp hany
-          cases sp0 with
-          | stdinSlice _ _ _ => simp at hspEq
-          | specBytes o' s' e' =>
-            simp only [Bool.and_eq_true, beq_iff_eq] at hspEq
-            obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hspEq
-            exact H.spans _ hspMem
-        · exact checkSubstSpans_sound H hρ' hok sp hm'
+        · have hmemCur := findSpecBytes_mem hmat
+          obtain ⟨hlo, hhi, bs, hbsCur, hbsLen, hbsMem⟩ := H.spans _ hmemCur
+          have wCur := W.spans _ hmemCur; simp only [FrameSpan.bounded, Bool.and_eq_true] at wCur
+          have wPex := hpb _ List.mem_cons_self; simp only [FrameSpan.bounded, Bool.and_eq_true] at wPex
+          have hsubB : ∀ p ∈ valsToSub vals, sexprBounded sym.nvars [] p.2 = true := by
+            intro p hp; unfold valsToSub at hp
+            obtain ⟨⟨j, r⟩, hjm, rfl⟩ := List.mem_map.mp hp
+            exact (SoundExecFold.rowToSExpr_bounded (hvalsB (j, r) hjm).2.1).1
+          have hsubstBd : sexprBounded sym.nvars [] (substSExpr (valsToSub vals) [] pex) = true := by
+            have h1 : ∀ (bound : List String) (e : SExpr), sexprBounded plNvars bound e = true →
+                sexprBounded sym.nvars bound (substSExpr (valsToSub vals) bound e) = true := by
+              intro bound e; induction e generalizing bound with
+              | num _ | nil => intro h; exact h
+              | name x =>
+                intro h
+                cases hbx : bound.contains x with
+                | true => simp only [substSExpr, hbx, ↓reduceIte, sexprBounded, Bool.true_or]
+                | false =>
+                  simp only [substSExpr, hbx, Bool.false_eq_true, ↓reduceIte]
+                  cases hs : (valsToSub vals).lookup x with
+                  | some ex0 =>
+                    simp only [Option.getD]
+                    exact SoundExecFold.sexprBounded_mono_bound (fun _ h0 => by simp at h0) (hsubB (x, ex0) (SoundExecFold.lookup_mem_pair hs))
+                  | none =>
+                    simp only [Option.getD, sexprBounded, hbx, Bool.false_or, Bool.or_eq_true] at h ⊢
+                    rcases h with hst | hp
+                    · exact Or.inl hst
+                    · right
+                      cases hpv : parseSymVar x with
+                      | none => simp [hpv] at hp
+                      | some j =>
+                        simp only [hpv, decide_eq_true_eq] at hp ⊢
+                        have hluNone : vals.lookup j = none := by
+                          cases hl : vals.lookup j with
+                          | none => rfl
+                          | some r =>
+                            have hxe := SoundExecFold.parseSymVar_eq hpv; subst hxe
+                            have hmemJ : (symVarName j, rowToSExpr r) ∈ valsToSub vals :=
+                              List.mem_map.mpr ⟨(j, r), lookup_mem hl, rfl⟩
+                            have hne : ((valsToSub vals).lookup (symVarName j)).isSome = true := by
+                              clear hsubB hvalsB hge hpb hpbRest heqEx hrest hmat hmemCur wCur wPex
+                              generalize hvs : valsToSub vals = subL at hs hmemJ ⊢; clear hvs
+                              induction subL with
+                              | nil => cases hmemJ
+                              | cons q qs ih =>
+                                rcases q with ⟨k, v⟩; simp only [List.lookup]
+                                cases hxk : (symVarName j == k) with
+                                | true => rfl
+                                | false =>
+                                  rcases List.mem_cons.mp hmemJ with heq | hm'
+                                  · injection heq with hk _; subst hk; simp at hxk
+                                  · exact ih (by simp only [List.lookup, hxk] at hs; exact hs) hm'
+                            rw [hs] at hne; simp at hne
+                        exact hge j hp hluNone
+              | bin _ a b iha ihb | index a b iha ihb | cons a b iha ihb | withx a b iha ihb =>
+                intro h; simp only [sexprBounded, Bool.and_eq_true] at h
+                simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨iha bound h.1, ihb bound h.2⟩
+              | ifx c a b ihc iha ihb | slice c a b ihc iha ihb =>
+                intro h; simp only [sexprBounded, Bool.and_eq_true] at h
+                simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨⟨ihc bound h.1.1, iha bound h.1.2⟩, ihb bound h.2⟩
+              | call _ a iha | list a iha | record _ a iha | field a _ iha => intro h; exact iha bound h
+              | letx x a b iha ihb =>
+                intro h; simp only [sexprBounded, Bool.and_eq_true] at h
+                simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨iha bound h.1, ihb (x :: bound) h.2⟩
+              | each bd x a b ihbd iha ihb =>
+                intro h; simp only [sexprBounded, Bool.and_eq_true] at h
+                simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨⟨ihbd (x :: bound) h.1.1, iha bound h.1.2⟩, ihb bound h.2⟩
+              | theNumber _ x a b c iha ihb ihc =>
+                intro h; simp only [sexprBounded, Bool.and_eq_true] at h
+                simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨⟨iha bound h.1.1, ihb bound h.1.2⟩, ihc (x :: bound) h.2⟩
+              | thePower _ x c ihc => intro h; exact ihc (x :: bound) h
+            exact h1 [] pex wPex.1
+          have hbsSub : Value defs (SoundExecFold.symEnv input ρ sym.nvars) (substSExpr (valsToSub vals) [] pex) (.bytes bs) :=
+            SoundExecFold.specExprEq_sound H.v1 H.facts _ curEx hsubstBd wCur.1 heqEx (.bytes bs) hbsCur
+          have hbsPex : Value defs (SoundExecFold.symEnv input ρ' plNvars) pex (.bytes bs) :=
+            SoundExecFold.substSExpr_vals_sound wPex.1 wPex.2 hvalsB (fun j _ => hρ' j) hge hbsSub
+          exact ⟨hlo, hhi, bs, hbsPex, hbsLen, hbsMem⟩
+        · exact checkSubstSpans_sound H W hvalsB hρ' hge hpbRest hrest sp hm'
     | stdinSlice off st ln =>
       simp only [substSpan] at hok
       cases hmat : matchStdinAtOff sym off with
@@ -3863,24 +4888,14 @@ theorem checkSubstSpans_sound {spec : ExecSpec} {defs : List Def} {input : List 
         obtain ⟨_, _, heSt, hok⟩ := evBind_ok hok
         obtain ⟨_, _, heLn, hrest⟩ := evBind_ok hok
         rcases List.mem_cons.mp hm with rfl | hm'
-        · unfold matchStdinAtOff at hmat
-          obtain ⟨l1, sp0, l2, hspEq, hspf, _⟩ := List.findSome?_eq_some_iff.mp hmat
-          have hmem0 : FrameSpan.stdinSlice off st' ln' ∈ sym.spans := by
-            cases sp0 with
-            | specBytes _ _ _ => simp at hspf
-            | stdinSlice o' s' l' =>
-              simp only at hspf
-              by_cases hc : (o' == off) = true
-              · simp only [hc, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hspf
-                obtain ⟨rfl, rfl⟩ := hspf; have := beq_iff_eq.mp hc; subst this; rw [hspEq]; simp
-              · simp only [hc, Bool.false_eq_true, ↓reduceIte] at hspf; cases hspf
+        · have hmem0 := matchStdinAtOff_mem hmat
           have hsh := H.spans _ hmem0
           have eSt : rowEval ρ st' = rowEval ρ' st :=
             (entailEq_sound heSt H.facts).trans (substRow_eval vals ρ ρ' st hρ')
           have eLn : rowEval ρ ln' = rowEval ρ' ln :=
             (entailEq_sound heLn H.facts).trans (substRow_eval vals ρ ρ' ln hρ')
           simp only [SpanHolds, ← eSt, ← eLn]; exact hsh
-        · exact checkSubstSpans_sound H hρ' hrest sp hm'
+        · exact checkSubstSpans_sound H W hvalsB hρ' hge hpbRest hrest sp hm'
       | none =>
         simp only [hmat] at hok
         by_cases hbd : (-(spec.stack : Int) ≤ off && off ≤ 0) = true
@@ -3898,15 +4913,16 @@ theorem checkSubstSpans_sound {spec : ExecSpec} {defs : List Def} {input : List 
             have hspFit := H.spFit
             simp only [SpanHolds, gLn]
             exact ⟨by omega, hbd.2, gSt, by omega, by omega, by omega, fun j hj => by omega⟩
-          · exact checkSubstSpans_sound H hρ' hrest sp hm'
+          · exact checkSubstSpans_sound H W hvalsB hρ' hge hpbRest hrest sp hm'
         · simp only [hbd, Bool.false_eq_true, ↓reduceIte] at hok; exact (evErr_ok hok).elim
 
 theorem abstractAtPlace_wf {spec : ExecSpec} {first : ESym} {pl : ExecPlace}
     (hv : placeValid spec pl = true) : EWF (abstractAtPlace spec first pl) := by
   unfold placeValid at hv
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hv
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hge2, _⟩, _⟩, _⟩, _⟩, hlv⟩, _⟩, _⟩, hfacts⟩, hpos⟩, _⟩, hspans⟩, hout⟩ := hv
-  refine ⟨hge2, ?_, ?_, by simp [abstractAtPlace, flagBounded], by simp [abstractAtPlace, flagBounded],
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hge2, _⟩, _⟩, _⟩, _⟩, hlv⟩, _⟩, _⟩, _⟩, hfacts⟩, hpos⟩, _⟩, hspans⟩, hout⟩ := hv
+  refine ⟨hge2, ?_, (fun _ hp => by simp [abstractAtPlace] at hp), ?_,
+    by simp [abstractAtPlace, flagBounded], by simp [abstractAtPlace, flagBounded],
     hpos, ?_, fun sp hsp => List.all_eq_true.mp hspans sp hsp⟩
   · intro p hp; simp only [abstractAtPlace, List.mem_append] at hp
     rcases hp with hlp | hkp
@@ -3943,12 +4959,13 @@ theorem abstractAtPlace_wf {spec : ExecSpec} {first : ESym} {pl : ExecPlace}
         | some m =>
           simp only [hmx, List.mem_cons, List.not_mem_nil, or_false] at hm; subst hm
           exact combine_bounded (rowConst_bounded _ _) (rowVar_bounded (n := pl.nvars) (by omega))
-  · intro ex sz r hr; simp only [abstractAtPlace] at hr; rw [hr] at hout; exact hout
+  · intro ex sz r hr; simp only [abstractAtPlace] at hr; rw [hr] at hout
+    simp only [Bool.and_eq_true] at hout; exact ⟨hout.1.1, hout.2⟩
 
 theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : List Byte}
     {s0 s : State} {io : IoState} {ρ : Nat → Int} {first sym : ESym} {pl : ExecPlace}
     {prevDec : Option Row} {arr : Array EItem} {idx idx' : Nat}
-    (H : EHolds spec defs input s0 ρ sym s io)
+    (H : EHolds spec defs input s0 ρ sym s io) (W : EWF sym)
     (hmax : ∀ m, spec.maxStdin = some m → input.length ≤ m)
     (hvalid : placeValid spec pl = true)
     (harr : checkPlaceArrival spec first pl sym prevDec arr idx = .ok ((), idx')) :
@@ -3958,7 +4975,7 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
       (∀ d0, prevDec = some d0 → rowEval ρ' pl.decreases + 1 ≤ rowEval ρ d0) := by
   have hval := hvalid; unfold placeValid at hval
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hval
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hge2, hspLo⟩, hspHi⟩, _⟩, _⟩, hlvAll⟩, hdistVid⟩, hdistReg⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := hval
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hge2, hspLo⟩, hspHi⟩, _⟩, _⟩, hlvAll⟩, hlvCover⟩, hdistVid⟩, hdistReg⟩, _⟩, _⟩, _⟩, hspansAll⟩, _⟩ := hval
   unfold checkPlaceArrival at harr
   cases hsp : (sym.spOff != pl.spOff)
   case true => simp only [hsp, ↓reduceIte] at harr; exact (evErr_ok harr).elim
@@ -3982,16 +4999,33 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
   obtain ⟨_, _, hout, harr⟩ := evBind_ok harr
   obtain ⟨_, _, hsspans, harr⟩ := evBind_ok harr
   obtain ⟨_, _, hdec0, hdecPrev⟩ := evBind_ok harr
-  have hlvGe2 : ∀ p ∈ pl.loopVars, 2 ≤ p.2 := fun p hp => by
+  have hlvBounds : ∀ p ∈ pl.loopVars, 2 ≤ p.2 ∧ p.2 < pl.nvars := fun p hp => by
     have h1 := List.all_eq_true.mp hlvAll p hp
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at h1; exact h1.1.2
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h1; exact ⟨h1.1.2, h1.2⟩
   have haccDisj : ∀ p ∈ ([(0, rowVar 0), (1, rowVar 1)] : List (Nat × Row)), p.1 ∉ pl.loopVars.map Prod.snd := fun p hp hm => by
     obtain ⟨q, hqm, hqp⟩ := List.mem_map.mp hm
-    have h2 := hlvGe2 q hqm
+    have h2 := (hlvBounds q hqm).1
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl <;> omega
-  obtain ⟨hkeepAcc, hlvMem⟩ := collectLoopVals_sound H.facts pl.loopVars [(0, rowVar 0), (1, rowVar 1)] vals
-    hlvGe2 hdistVid haccDisj hvals
+  have haccB : ∀ p ∈ ([(0, rowVar 0), (1, rowVar 1)] : List (Nat × Row)),
+      p.1 < pl.nvars ∧ rowBounded sym.nvars p.2 = true ∧ 0 ≤ rowEval ρ p.2 := fun p hp => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    have hw2 := W.ge2; have hsp0 := H.spFit
+    rcases hp with rfl | rfl
+    · exact ⟨by omega, rowVar_bounded (by omega), by rw [rowEval_var, H.v0]; omega⟩
+    · exact ⟨by omega, rowVar_bounded (by omega), by rw [rowEval_var, H.v1]; omega⟩
+  obtain ⟨hkeepAcc, hlvMem, hvalsB⟩ := collectLoopVals_sound H.facts W pl.loopVars [(0, rowVar 0), (1, rowVar 1)] vals
+    hlvBounds hdistVid haccDisj haccB hvals
+  have hgeVals : ∀ j, j < pl.nvars → vals.lookup j = none → j < sym.nvars := fun j hj hnone => by
+    by_cases hj2 : j < 2
+    · have hw2 := W.ge2; omega
+    · have hmemR : j - 2 ∈ List.range (pl.nvars - 2) := by simp [List.mem_range]; omega
+      have hcov := List.all_eq_true.mp hlvCover (j - 2) hmemR
+      obtain ⟨⟨r0, vid0⟩, hm0, hvidEq⟩ := List.any_eq_true.mp hcov
+      have hjeq : vid0 = j := by have := beq_iff_eq.mp hvidEq; omega
+      subst hjeq
+      obtain ⟨rv, _, hlkV, _, _⟩ := hlvMem r0 vid0 hm0
+      rw [hnone] at hlkV; cases hlkV
   let ρ' : Nat → Int := fun j => match vals.lookup j with | some rv => rowEval ρ rv | none => ρ j
   have hρ0 : ρ' 0 = (s0.reg RSP : Int) := by
     have h0 := hkeepAcc 0 (rowVar 0) (by simp [List.lookup])
@@ -4004,8 +5038,10 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
     rw [rowHolds_iff, substRow_eval vals ρ ρ' pl.decreases (fun _ => rfl)] at g; exact g
   refine ⟨ρ', ?_, hdecNN, ?_⟩
   · refine ⟨hρ0, hρ1, H.spFit, H.small, H.data, H.outFrame, ⟨hspLo, hspHi⟩,
-      by simp only [abstractAtPlace]; rw [← hspEq]; exact H.spEq, ?_, ?_, by simp [abstractAtPlace, flagHolds], by simp [abstractAtPlace, flagHolds],
-      by simp only [abstractAtPlace]; rw [← hflEq]; exact H.failed, ?_, ?_, ?_, checkSubstSpans_sound H (fun _ => rfl) hsspans⟩
+      by simp only [abstractAtPlace]; rw [← hspEq]; exact H.spEq, ?_, (fun _ _ hc => by simp [abstractAtPlace] at hc),
+      ?_, by simp [abstractAtPlace, flagHolds], by simp [abstractAtPlace, flagHolds],
+      by simp only [abstractAtPlace]; rw [← hflEq]; exact H.failed, ?_, ?_, ?_,
+      checkSubstSpans_sound H W hvalsB (fun _ => rfl) hgeVals (fun sp hsp => List.all_eq_true.mp hspansAll sp hsp) hsspans⟩
     · intro r rv hlk
       have hmem := lookup_mem hlk
       simp only [abstractAtPlace, List.mem_append] at hmem
@@ -4088,8 +5124,10 @@ theorem checkPlaceArrival_sound {spec : ExecSpec} {defs : List Def} {input : Lis
             | stdinSlice _ _ _ => simp at hspB
             | specBytes o' s' e' =>
               simp only [Bool.and_eq_true, beq_iff_eq] at hspB
-              obtain ⟨rfl, rfl⟩ := hspB
-              obtain ⟨_, _, bs, hbsVal, hbsLen, _⟩ := H.spans _ hspMem
+              obtain ⟨⟨rfl, rfl⟩, hnoSym⟩ := hspB
+              obtain ⟨_, _, bs, hbsValSym, hbsLen, _⟩ := H.spans _ hspMem
+              have hbsVal : Value defs [("stdin", .bytes (input.map (·.val)))] e' (.bytes bs) :=
+                (SoundExecFold.evalSpec_symEnv_stdin hnoSym).mp hbsValSym
               have hio : io.stdout = [] := by
                 have hs := H.stdout; rw [hso] at hs; exact hs
               simp only [abstractAtPlace, hpo, stdoutHolds, hr0, hio]
@@ -4152,10 +5190,10 @@ theorem exploreList_sound {world : List Program} {pieces : List Piece} {features
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
+      explore defs features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io) :
     ∀ {bs : List ESym},
-      exploreList features spec callees p places fuel active pc bs arr idx = .ok ((), idx') →
+      exploreList defs features spec callees p places fuel active pc bs arr idx = .ok ((), idx') →
       ∀ b ∈ bs, ∀ ρ s io,
         s.rip = p.base + pc →
         EHolds spec defs input s0 ρ b s io → EWF b →
@@ -4181,11 +5219,11 @@ theorem exploreCases_sound {world : List Program} {pieces : List Piece} {feature
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
+      explore defs features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io) :
     ∀ {cs : List (List Row)},
       (∀ rs ∈ cs, ∀ r ∈ rs, rowBounded sym.nvars r = true) →
-      exploreCases features spec callees p places fuel active sym pc cs arr idx = .ok ((), idx') →
+      exploreCases defs features spec callees p places fuel active sym pc cs arr idx = .ok ((), idx') →
       (∃ rs ∈ cs, ∀ r ∈ rs, r.holds ρ) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io
   | [], _, _, ⟨_, hm, _⟩ => by cases hm
@@ -4193,7 +5231,7 @@ theorem exploreCases_sound {world : List Program} {pieces : List Piece} {feature
     unfold exploreCases at hok
     obtain ⟨item, _, _, hrest⟩ := evBind_ok hok
     cases item with
-    | refute _ _ => exact (evErr_ok hrest).elim
+    | refute _ _ | split _ | fold _ _ _ _ _ _ => exact (evErr_ok hrest).elim
     | dead starts steps =>
       by_cases href : refutes (extra ++ sym.facts) starts steps = true
       · simp only [href, ↓reduceIte] at hrest
@@ -4210,11 +5248,11 @@ theorem exploreCases_sound {world : List Program} {pieces : List Piece} {feature
       obtain ⟨_, _, h1, h2⟩ := evBind_ok hrest
       rcases List.mem_cons.mp hrm with rfl | hrm'
       · have H' : EHolds spec defs input s0 ρ { sym with facts := rs ++ sym.facts } s io :=
-          ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs,
+          ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
            (fun f hf => (List.mem_append.mp hf).elim (hrs f) (H.facts f)),
            H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
         have W' : EWF { sym with facts := rs ++ sym.facts } :=
-          ⟨W.ge2, W.regs, (fun f hf => (List.mem_append.mp hf).elim (hwf rs List.mem_cons_self f) (W.facts f)),
+          ⟨W.ge2, W.regs, W.byteRegs, (fun f hf => (List.mem_append.mp hf).elim (hwf rs List.mem_cons_self f) (W.facts f)),
            W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩
         exact ih active _ pc ρ s io _ _ hrip H' W' (hact.extend (Nat.le_refl _) (fun _ _ => rfl)) h1
       · exact exploreCases_sound H W hact hrip ih (fun xs hxm => hwf xs (List.mem_cons_of_mem _ hxm)) h2 ⟨rs, hrm', hrs⟩
@@ -4288,6 +5326,7 @@ theorem stepSyscall_nvars {spec : ExecSpec} {sym : ESym} {branches : List ESym}
                     obtain ⟨_, _, _, hsys⟩ := evBind_ok hsys
                     obtain ⟨_, _, _, hsys⟩ := evBind_ok hsys
                     obtain ⟨_, _, _, hsys⟩ := evBind_ok hsys
+                    obtain ⟨_, _, _, hsys⟩ := evBind_ok hsys
                     obtain ⟨hbr, _⟩ := evPure_ok hsys; rw [hbr] at hb
                     simp only [List.mem_cons, List.not_mem_nil, or_false] at hb
                     rcases hb with rfl | rfl | rfl <;> (simp only [afterSysSym_nvars, addFact_nvars]; omega)
@@ -4332,9 +5371,9 @@ theorem stepSyscall_nvars {spec : ExecSpec} {sym : ESym} {branches : List ESym}
                           rcases hb with rfl | rfl <;> (simp only [afterSysSym_nvars, addFact_nvars]; omega)
         · simp only [hwr, Bool.false_eq_true, ↓reduceIte] at hsys; exact (evErr_ok hsys).elim
 
-theorem stepCall_nvars {features : List (String × List String)} {spec : ExecSpec} {sym sNext : ESym}
+theorem stepCall_nvars {defs : List Def} {features : List (String × List String)} {spec : ExecSpec} {sym sNext : ESym}
     {i : Instr} {c : Contract} {arr : Array EItem} {idx idx' : Nat}
-    (hsc : stepCall features spec sym i c arr idx = .ok (sNext, idx')) : sNext.nvars = sym.nvars := by
+    (hsc : stepCall defs features spec sym i c arr idx = .ok (sNext, idx')) : sNext.nvars = sym.nvars := by
   unfold stepCall at hsc
   cases h1 : (c.arm64 != spec.arm64)
   · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hsc
@@ -4382,9 +5421,9 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
+      explore defs features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io)
-    (hok : exploreInstr features spec callees p places fuel active sym pc arr idx = .ok ((), idx')) :
+    (hok : exploreInstr defs features spec callees p places fuel active sym pc arr idx = .ok ((), idx')) :
     RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
   unfold exploreInstr at hok
   cases hlk : p.code.lookup pc with
@@ -4429,7 +5468,7 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
                 simp only [exec, heff, execAll, execStmt, hv, Option.map_some] at hx
                 injection hx with hx; injection hx with hx; rw [← hx]
                 have H' : EHolds spec defs input s0 ρ sym (noted i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } (.jump tgt none) { s with rip := p.base + tpc, trace := s.trace ++ [(s.rip, 0)] }) io :=
-                  ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                  ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                 exact ih active sym tpc ρ _ io _ _ rfl H' W hact hok
             | some fw =>
               rcases fw with ⟨flag, want⟩
@@ -4455,12 +5494,12 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
                   · simp only [exec, heff, execAll, execStmt, hcfEq, hc, ↓reduceIte, hv, Option.map_some, Option.some.injEq, Outcome.next.injEq] at hx
                     rw [← hx]
                     have H' : EHolds spec defs input s0 ρ sym (noted i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } (.jump tgt (some (flag, want))) { s with rip := p.base + tpc, trace := s.trace ++ [(s.rip, 0)] }) io :=
-                      ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                      ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                     exact exploreCases_sound H' W hact rfl ih hwT ht (hT (beq_iff_eq.mp hc))
                   · simp only [exec, heff, execAll, execStmt, hcfEq, hc, Bool.false_eq_true, ↓reduceIte, Option.some.injEq, Outcome.next.injEq] at hx
                     rw [← hx]
                     have H' : EHolds spec defs input s0 ρ sym (noted i.bind { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } (.jump tgt (some (flag, want))) { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] }) io :=
-                      ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+                      ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
                     exact exploreCases_sound H' W hact rfl ih hwF hf (hF (by intro heq; exact hc (beq_iff_eq.mpr heq)))
         | cons _ _ =>
           simp only [heff, callTarget] at hok
@@ -4490,21 +5529,25 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
         simp only [heff, callTarget] at hok
         obtain ⟨sNext, _, hst, hexp⟩ := evBind_ok hok
         obtain ⟨hWNext, hnv⟩ := stepStmts_wf W hst
+        have hpermR : ∀ a, inExecFrame spec.stack s0 a = true → (execPerm spec.stack pieces s0).read a = true :=
+          fun a ha => by simp [execPerm, ha]
+        have hpermW : ∀ a, inExecFrame spec.stack s0 a = true → (execPerm spec.stack pieces s0).write a = true :=
+          fun a ha => ha
         apply RunsExec.step _ _ _ s io i hfetch
         · intro u
           have Hs : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-          obtain ⟨s', hx, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u Hs hst
+            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          obtain ⟨s', hx, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u hpermR hpermW Hs hst
           unfold exec; rw [heff, hx]; intro hc; cases hc
         · intro u s' hx
           have Hs : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-          obtain ⟨s1, hx1, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u Hs hst
+            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          obtain ⟨s1, hx1, _, _⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u hpermR hpermW Hs hst
           unfold exec at hx; rw [heff, hx1] at hx; cases hx
         · intro u s' hx
           have Hs : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
-          obtain ⟨s1, hx1, hrip1, H1⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u Hs hst
+            ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          obtain ⟨s1, hx1, hrip1, H1⟩ := stepStmts_sound (perm := execPerm spec.stack pieces s0) (base := p.base) u hpermR hpermW Hs hst
           unfold exec at hx; rw [heff, hx1] at hx
           injection hx with hx; injection hx with hx; rw [← hx]
           exact ih active sNext i.next ρ s1 io _ _ hrip1 H1 hWNext (hact.extend (by omega) (fun _ _ => rfl)) hexp
@@ -4518,8 +5561,53 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
       · intro u s' hx
         simp only [exec, heff, execAll, Option.some.injEq, Outcome.next.injEq] at hx; rw [← hx]
         have H' : EHolds spec defs input s0 ρ sym { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] } io :=
-          ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+          ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs, H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
         exact ih active sym i.next ρ _ io _ _ rfl H' W hact hexp
+
+private theorem replaceSpecSpan_mem {off : Int} {targetEx : SExpr} :
+    ∀ {sps : List FrameSpan} {sz : Nat} {curEx : SExpr} {newSpans : List FrameSpan},
+      replaceSpecSpan off targetEx sps = some (sz, curEx, newSpans) →
+      FrameSpan.specBytes off sz curEx ∈ sps ∧
+      ∀ sp ∈ newSpans, sp = .specBytes off sz targetEx ∨ sp ∈ sps
+  | [], _, _, _, h => by simp [replaceSpecSpan] at h
+  | .specBytes o' sz' ex' :: rest, sz, curEx, newSpans, h => by
+    simp only [replaceSpecSpan] at h
+    cases ho : (o' == off) with
+    | true =>
+      simp only [ho, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, rfl⟩ := h; have hoeq := beq_iff_eq.mp ho; subst hoeq
+      refine ⟨List.mem_cons_self, fun sp hsp => ?_⟩
+      rcases List.mem_cons.mp hsp with rfl | hm
+      · exact Or.inl rfl
+      · exact Or.inr (List.mem_cons_of_mem _ hm)
+    | false =>
+      simp only [ho, Bool.false_eq_true, ↓reduceIte] at h
+      cases hr : replaceSpecSpan off targetEx rest with
+      | none => simp [hr] at h
+      | some t =>
+        rcases t with ⟨a, b, c⟩; simp only [hr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        obtain ⟨hcur, hnew⟩ := replaceSpecSpan_mem hr
+        refine ⟨List.mem_cons_of_mem _ hcur, fun sp hsp => ?_⟩
+        rcases List.mem_cons.mp hsp with rfl | hm
+        · exact Or.inr List.mem_cons_self
+        · rcases hnew sp hm with rfl | hm'
+          · exact Or.inl rfl
+          · exact Or.inr (List.mem_cons_of_mem _ hm')
+  | .stdinSlice o' st' ln' :: rest, sz, curEx, newSpans, h => by
+    simp only [replaceSpecSpan] at h
+    cases hr : replaceSpecSpan off targetEx rest with
+    | none => simp [hr] at h
+    | some t =>
+      rcases t with ⟨a, b, c⟩; simp only [hr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, rfl⟩ := h
+      obtain ⟨hcur, hnew⟩ := replaceSpecSpan_mem hr
+      refine ⟨List.mem_cons_of_mem _ hcur, fun sp hsp => ?_⟩
+      rcases List.mem_cons.mp hsp with rfl | hm
+      · exact Or.inr List.mem_cons_self
+      · rcases hnew sp hm with rfl | hm'
+        · exact Or.inl rfl
+        · exact Or.inr (List.mem_cons_of_mem _ hm')
 
 theorem explore_sound {world : List Program} {pieces : List Piece} {features : List (String × List String)}
     {spec : ExecSpec} {defs : List Def} {callees : List (String × Contract)}
@@ -4533,23 +5621,23 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore features spec callees p places fuel active sym pc arr idx = .ok ((), idx') →
+      explore defs features spec callees p places fuel active sym pc arr idx = .ok ((), idx') →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
   intro fuel
   induction fuel with
   | zero => intro _ _ _ _ _ _ _ _ _ _ _ _ hok; unfold explore at hok; exact (evErr_ok hok).elim
   | succ fuel ih =>
     intro active sym pc ρ s io idx idx' hrip H W hact hok
-    have enterLoop : ∀ pl : ExecPlace,
+    have enterLoop : ∀ (idx0 : Nat) (pl : ExecPlace),
         (if !placeValid spec pl then evErr s!"exec-verify: invalid loop place at pc {pc}"
          else if !(pl.keep.all fun r => match sym.getReg r with | some rv => rowBounded 2 rv | none => false) then
            evErr s!"exec-verify: kept register at loop place {pc} not bounded by entry variables"
          else do
            checkPlaceArrival spec sym pl sym none
            let abs := abstractAtPlace spec sym pl
-           exploreInstr features spec callees p places fuel (some (pc, sym, pl)) abs pc) arr idx = .ok ((), idx') →
+           exploreInstr defs features spec callees p places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
         RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
-      intro pl hlp
+      intro idx0 pl hlp
       cases hval : placeValid spec pl
       case false => simp only [hval, Bool.not_false, ↓reduceIte] at hlp; exact (evErr_ok hlp).elim
       case true =>
@@ -4559,7 +5647,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
       case true =>
       simp only [hkb, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hlp
       obtain ⟨_, _, harr, hbody⟩ := evBind_ok hlp
-      obtain ⟨ρInit, HInit, hdInit, _⟩ := checkPlaceArrival_sound H hmax hval harr
+      obtain ⟨ρInit, HInit, hdInit, _⟩ := checkPlaceArrival_sound H W hmax hval harr
       have hWAbs : EWF (abstractAtPlace spec sym pl) := abstractAtPlace_wf hval
       have hLoop : ∀ n : Nat, ∀ ρa sa ioa,
           sa.rip = p.base + pc →
@@ -4574,35 +5662,122 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
            fun ρ' s' io' hrip' H' hd' hlt => ihn (rowEval ρ' pl.decreases).toNat (hna ▸ hlt) ρ' s' io' hrip' H' hd' rfl⟩
         exact exploreInstr_sound Ha hWAbs hactA hsp16 hpfits hload hclear hcallees hripa ih hbody
       exact hLoop (rowEval ρInit pl.decreases).toNat ρInit s io hrip HInit hdInit rfl
-    unfold explore at hok
-    cases active with
-    | none =>
-      cases hfp : findPlace places pc with
+    have handleNormal : ∀ (idx0 : Nat),
+        (match active with
+         | some (apc, first, pl) =>
+           if apc == pc then
+             checkPlaceArrival spec first pl sym (some pl.decreases)
+           else
+             match findPlace places pc with
+             | none => exploreInstr defs features spec callees p places fuel active sym pc
+             | some pl2 =>
+               if !placeValid spec pl2 then evErr s!"exec-verify: invalid loop place at pc {pc}"
+               else if !(pl2.keep.all fun r => match sym.getReg r with | some rv => rowBounded 2 rv | none => false) then
+                 evErr s!"exec-verify: kept register at loop place {pc} not bounded by entry variables"
+               else do
+                 checkPlaceArrival spec sym pl2 sym none
+                 let abs := abstractAtPlace spec sym pl2
+                 exploreInstr defs features spec callees p places fuel (some (pc, sym, pl2)) abs pc
+         | none =>
+           match findPlace places pc with
+           | none => exploreInstr defs features spec callees p places fuel none sym pc
+           | some pl =>
+             if !placeValid spec pl then evErr s!"exec-verify: invalid loop place at pc {pc}"
+             else if !(pl.keep.all fun r => match sym.getReg r with | some rv => rowBounded 2 rv | none => false) then
+               evErr s!"exec-verify: kept register at loop place {pc} not bounded by entry variables"
+             else do
+               checkPlaceArrival spec sym pl sym none
+               let abs := abstractAtPlace spec sym pl
+               exploreInstr defs features spec callees p places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
+        RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
+      intro idx0 hnorm
+      cases active with
       | none =>
-        simp only [hfp] at hok
-        exact exploreInstr_sound H W hact hsp16 hpfits hload hclear hcallees hrip ih hok
-      | some pl =>
-        simp only [hfp] at hok; exact enterLoop pl hok
-    | some act =>
-      rcases act with ⟨apc, first, pl⟩
-      by_cases heq : (apc == pc) = true
-      · simp only [heq, ↓reduceIte] at hok
-        have hapc : apc = pc := beq_iff_eq.mp heq; subst hapc
-        obtain ⟨hval, hle, ρ0, hρ, hd0, hrun⟩ := hact
-        obtain ⟨ρ', H', hd', hdec⟩ := checkPlaceArrival_sound H hmax hval hok
-        have hdecLt := hdec pl.decreases rfl
-        have hwDec : rowBounded pl.nvars pl.decreases = true := by
-          unfold placeValid at hval; simp only [Bool.and_eq_true] at hval; exact hval.1.1.2
-        have hagDec : rowEval ρ pl.decreases = rowEval ρ0 pl.decreases := rowEval_agree hwDec hρ
-        rw [hagDec] at hdecLt
-        exact hrun ρ' s io hrip H' hd' (by omega)
-      · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hok
         cases hfp : findPlace places pc with
         | none =>
-          simp only [hfp] at hok
-          exact exploreInstr_sound H W hact hsp16 hpfits hload hclear hcallees hrip ih hok
-        | some pl2 =>
-          simp only [hfp] at hok; exact enterLoop pl2 hok
+          simp only [hfp] at hnorm
+          exact exploreInstr_sound H W hact hsp16 hpfits hload hclear hcallees hrip ih hnorm
+        | some pl =>
+          simp only [hfp] at hnorm; exact enterLoop idx0 pl hnorm
+      | some act =>
+        rcases act with ⟨apc, first, pl⟩
+        by_cases heq : (apc == pc) = true
+        · simp only [heq, ↓reduceIte] at hnorm
+          have hapc : apc = pc := beq_iff_eq.mp heq; subst hapc
+          obtain ⟨hval, hle, ρ0, hρ, hd0, hrun⟩ := hact
+          obtain ⟨ρ', H', hd', hdec⟩ := checkPlaceArrival_sound H W hmax hval hnorm
+          have hdecLt := hdec pl.decreases rfl
+          have hwDec : rowBounded pl.nvars pl.decreases = true := by
+            unfold placeValid at hval; simp only [Bool.and_eq_true] at hval; exact hval.1.1.2
+          have hagDec : rowEval ρ pl.decreases = rowEval ρ0 pl.decreases := rowEval_agree hwDec hρ
+          rw [hagDec] at hdecLt
+          exact hrun ρ' s io hrip H' hd' (by omega)
+        · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hnorm
+          cases hfp : findPlace places pc with
+          | none =>
+            simp only [hfp] at hnorm
+            exact exploreInstr_sound H W hact hsp16 hpfits hload hclear hcallees hrip ih hnorm
+          | some pl2 =>
+            simp only [hfp] at hnorm; exact enterLoop idx0 pl2 hnorm
+    unfold explore at hok
+    obtain ⟨dir, idx1, _, hok⟩ := evBind_ok hok
+    cases dir with
+    | none => exact handleNormal idx1 hok
+    | some it =>
+      cases it with
+      | split _ r =>
+        cases hrb : rowBounded sym.nvars r with
+        | false => simp only [hrb, Bool.not_false, ↓reduceIte] at hok; exact (evErr_ok hok).elim
+        | true =>
+          simp only [hrb, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok
+          obtain ⟨_, _, hex1, hex2⟩ := evBind_ok hok
+          by_cases hr : 0 ≤ rowEval ρ r
+          · have H1 : EHolds spec defs input s0 ρ (sym.addFact r) s io :=
+              ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+               (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hr; exact H.facts f hf'),
+               H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+            have W1 : EWF (sym.addFact r) :=
+              ⟨W.ge2, W.regs, W.byteRegs,
+               (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hrb; exact W.facts f hf'),
+               W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩
+            exact ih active (sym.addFact r) pc ρ s io _ _ hrip H1 W1 (hact.extend (Nat.le_refl _) (fun _ _ => rfl)) hex1
+          · have hrNeg : (rowNegStrict r).holds ρ := by rw [rowHolds_iff, rowEval_negStrict]; omega
+            have hrbNeg : rowBounded sym.nvars (rowNegStrict r) = true := by
+              unfold rowBounded rowNegStrict; simp only [scale_length]; exact hrb
+            have H2 : EHolds spec defs input s0 ρ (sym.addFact (rowNegStrict r)) s io :=
+              ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+               (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hrNeg; exact H.facts f hf'),
+               H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, H.spans⟩
+            have W2 : EWF (sym.addFact (rowNegStrict r)) :=
+              ⟨W.ge2, W.regs, W.byteRegs,
+               (fun f hf => by rcases List.mem_cons.mp hf with rfl | hf'; exact hrbNeg; exact W.facts f hf'),
+               W.zf, W.cf, W.stdinPos, W.stdoutRun, W.spans⟩
+            exact ih active (sym.addFact (rowNegStrict r)) pc ρ s io _ _ hrip H2 W2 (hact.extend (Nat.le_refl _) (fun _ _ => rfl)) hex2
+      | fold _ off defName br peel targetEx letW =>
+        obtain ⟨sym', _, hfold, hexp⟩ := evBind_ok hok
+        have hcurB : ∀ o sz ex, FrameSpan.specBytes o sz ex ∈ sym.spans →
+            sexprBounded sym.nvars [] ex = true ∧ noSymBinders ex = true := fun o sz ex hm => by
+          have ws := W.spans _ hm; simp only [FrameSpan.bounded, Bool.and_eq_true] at ws; exact ws
+        obtain ⟨sz, curEx, newSpans, hrep, hsym'Eq, htB, htN, hvalFold⟩ :=
+          SoundExecFold.applyFold_value_sound H.v1 H.facts hcurB hfold
+        obtain ⟨hcurMem, hnewMem⟩ := replaceSpecSpan_mem hrep
+        have H' : EHolds spec defs input s0 ρ sym' s io := by
+          rw [hsym'Eq]
+          refine ⟨H.v0, H.v1, H.spFit, H.small, H.data, H.outFrame, H.spBounds, H.spEq, H.regs, H.byteRegs,
+            H.facts, H.zf, H.cf, H.failed, H.stdinPos, H.stdinEof, H.stdout, fun sp hsp => ?_⟩
+          rcases hnewMem sp hsp with rfl | hspOld
+          · obtain ⟨hlo, hhi, bs, hbsCur, hbsLen, hbsMem⟩ := H.spans _ hcurMem
+            exact ⟨hlo, hhi, bs, hvalFold (.bytes bs) hbsCur, hbsLen, hbsMem⟩
+          · exact H.spans sp hspOld
+        have W' : EWF sym' := by
+          rw [hsym'Eq]
+          refine ⟨W.ge2, W.regs, W.byteRegs, W.facts, W.zf, W.cf, W.stdinPos, W.stdoutRun, fun sp hsp => ?_⟩
+          rcases hnewMem sp hsp with rfl | hspOld
+          · simp [FrameSpan.bounded, htB, htN]
+          · exact W.spans sp hspOld
+        have hnv : sym'.nvars = sym.nvars := by rw [hsym'Eq]
+        exact ih active sym' pc ρ s io _ _ hrip H' W' (hact.extend (by omega) (fun _ _ => rfl)) hexp
+      | refute _ _ | live | dead _ _ => exact handleNormal idx1 hok
 
 theorem entryESym_holds {spec : ExecSpec} {defs : List Def} {input : List Byte} {s0 : State}
     (hmax : ∀ m, spec.maxStdin = some m → input.length ≤ m)
@@ -4612,7 +5787,7 @@ theorem entryESym_holds {spec : ExecSpec} {defs : List Def} {input : List Byte} 
   obtain ⟨_, hsmall, hstk, hspLt, _, _⟩ := hent
   refine ⟨rfl, rfl, ⟨hstk, hspLt⟩, hsmall, rfl, (fun _ _ => rfl),
     ⟨Int.neg_nonpos_of_nonneg (Int.ofNat_nonneg _), Int.le_refl 0⟩, by simp [entryESym],
-    ?_, ?_, by simp [entryESym, flagHolds], by simp [entryESym, flagHolds], rfl,
+    ?_, (fun _ _ h => by simp [entryESym] at h), ?_, by simp [entryESym, flagHolds], by simp [entryESym, flagHolds], rfl,
     by simp [entryESym, rowEval_const], (fun h => by simp [entryESym] at h),
     by simp [entryESym, stdoutHolds], (fun _ h => by simp [entryESym] at h)⟩
   · intro r rv hlk; simp only [entryESym, List.lookup] at hlk
@@ -4633,7 +5808,8 @@ theorem entryESym_holds {spec : ExecSpec} {defs : List Def} {input : List Byte} 
         rw [rowHolds_iff, rowEval_sub, rowEval_const, rowEval_var]; simp; omega
 
 theorem entryESym_wf (spec : ExecSpec) : EWF (entryESym spec) := by
-  refine ⟨Nat.le_refl 2, ?_, ?_, by simp [entryESym, flagBounded], by simp [entryESym, flagBounded],
+  refine ⟨Nat.le_refl 2, ?_, (fun _ h => by simp [entryESym] at h), ?_,
+    by simp [entryESym, flagBounded], by simp [entryESym, flagBounded],
     by simp [entryESym, rowConst_bounded], (fun _ _ _ h => by simp [entryESym] at h),
     (fun _ h => by simp [entryESym] at h)⟩
   · intro p hp; simp only [entryESym, List.mem_cons, List.not_mem_nil, or_false] at hp; subst hp
@@ -4656,14 +5832,18 @@ theorem verifyExec_sound {world : List Program} {pieces : List Piece} {features 
     {p : Program} {ep : ExecProof}
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
       ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c defs q)
-    (hver : verifyExec features spec callees p ep = .ok ()) :
+    (hver : verifyExec defs features spec callees p ep = .ok ()) :
     MeetsExec world pieces spec defs p := by
   unfold verifyExec at hver
   cases h16 : (spec.stack % 16 != 0)
   case true => simp only [h16, ↓reduceIte] at hver; cases hver
   case false =>
   simp only [h16, Bool.false_eq_true, ↓reduceIte] at hver
-  cases hexp : explore features spec callees p ep.places 512 none (entryESym spec) 0 ep.items 0 with
+  cases hns : sexprNoSymVars [] spec.outExpr
+  case false => simp only [hns, Bool.not_false, ↓reduceIte] at hver; cases hver
+  case true =>
+  simp only [hns, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hver
+  cases hexp : explore defs features spec callees p ep.places 512 none (entryESym spec) 0 ep.items 0 with
   | error e => simp only [hexp] at hver; cases hver
   | ok res =>
     rcases res with ⟨_, used⟩
@@ -4687,7 +5867,7 @@ theorem verifyExecBytes_sound
     (_hbytes : expectedOcl == embeddedOcl)
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
       ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c defs q)
-    (hver : verifyExec features spec callees p ep = .ok ()) :
+    (hver : verifyExec defs features spec callees p ep = .ok ()) :
     MeetsExec world pieces spec defs p :=
   verifyExec_sound hcallees hver
 
@@ -4869,7 +6049,7 @@ theorem verifyExecBytes_sound_closed
     (hclosed : closedDefs defs spec.outExpr = true)
     (hcallees : ∀ nm c, (nm, c) ∈ callees →
       ∃ q, findProgram world nm = some q ∧ q.fits ∧ Meets world pieces c (defs ++ extraDefs) q)
-    (hver : verifyExec features spec callees p ep = .ok ()) :
+    (hver : verifyExec (defs ++ extraDefs) features spec callees p ep = .ok ()) :
     MeetsExec world pieces spec defs p := by
   have h1 := verifyExec_sound hcallees hver
   unfold closedDefs at hclosed

@@ -1,5 +1,5 @@
 name = "odecore"
-defaultTargets = ["arith", "odeverify", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "ExecRead", "ExecVerify", "SoundExec", "ExecReader"]
+defaultTargets = ["arith", "odeverify", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader"]
 
 [[lean_lib]]
 name = "Arithmetic"
@@ -21,6 +21,9 @@ name = "ExecRead"
 
 [[lean_lib]]
 name = "ExecVerify"
+
+[[lean_lib]]
+name = "SoundExecFold"
 
 [[lean_lib]]
 name = "SoundExec"

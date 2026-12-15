@@ -21,6 +21,7 @@ def rowConst (k : Int) : Row := ⟨[], k⟩
 def rowVar (j : Nat) : Row := ⟨List.replicate j 0 ++ [1], 0⟩
 def rowAdd (a b : Row) : Row := combine 1 a 1 b
 def rowSub (a b : Row) : Row := combine 1 a (-1) b
+def rowScale (k : Int) (a : Row) : Row := ⟨scale k a.coeff, k * a.constant⟩
 def rowNeg (a : Row) : Row := ⟨scale (-1) a.coeff, -a.constant⟩
 def rowNegStrict (a : Row) : Row := ⟨scale (-1) a.coeff, -a.constant - 1⟩
 def rowEval (ρ : Nat → Int) (r : Row) : Int := dot r.coeff ρ + r.constant
@@ -50,6 +51,78 @@ inductive EFlag where
   | below (a b : Row)
   deriving Repr, BEq, Inhabited
 
+def symVarName (j : Nat) : String := "_v" ++ Nat.repr j
+
+def parseDigsOpt : List Char → Nat → Option Nat
+  | [], acc => some acc
+  | c :: cs, acc =>
+    if '0' ≤ c && c ≤ '9' then parseDigsOpt cs (acc * 10 + (c.toNat - '0'.toNat))
+    else none
+
+def parseSymVar (x : String) : Option Nat :=
+  match x.toList with
+  | '_' :: 'v' :: (d :: ds) =>
+    match parseDigsOpt (d :: ds) 0 with
+    | some j => if x == symVarName j then some j else none
+    | none => none
+  | _ => none
+
+/-- Every free `.name x` in `e` (outside `bound`) is either `"stdin"` or `"_v{j}"` with `j < n`. -/
+def sexprBounded (n : Nat) (bound : List String) : SExpr → Bool
+  | .num k => decide (0 ≤ k)
+  | .name x =>
+    bound.contains x || x == "stdin" ||
+    match parseSymVar x with | some j => decide (j < n) | none => false
+  | .bin _ a b => sexprBounded n bound a && sexprBounded n bound b
+  | .ifx c a b => sexprBounded n bound c && sexprBounded n bound a && sexprBounded n bound b
+  | .index a i => sexprBounded n bound a && sexprBounded n bound i
+  | .call _ args => sexprBounded n bound args
+  | .list items => sexprBounded n bound items
+  | .nil => true
+  | .cons a rest => sexprBounded n bound a && sexprBounded n bound rest
+  | .letx x e rest => sexprBounded n bound e && sexprBounded n (x :: bound) rest
+  | .each body x a b =>
+    sexprBounded n (x :: bound) body && sexprBounded n bound a && sexprBounded n bound b
+  | .slice a lo hi => sexprBounded n bound a && sexprBounded n bound lo && sexprBounded n bound hi
+  | .withx a puts => sexprBounded n bound a && sexprBounded n bound puts
+  | .record _ items => sexprBounded n bound items
+  | .field e _ => sexprBounded n bound e
+  | .theNumber _ x a b cond =>
+    sexprBounded n bound a && sexprBounded n bound b && sexprBounded n (x :: bound) cond
+  | .thePower _ x cond => sexprBounded n (x :: bound) cond
+
+/-- `e` mentions no free `"_v..."` symbolic variable (only `"stdin"` if any). -/
+def allDistinctStr : List String → Bool
+  | [] => true
+  | x :: xs => !xs.contains x && allDistinctStr xs
+
+def isSymOrStdin (x : String) : Bool :=
+  x == "stdin" || (parseSymVar x).isSome
+
+def noSymBinders : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b | .withx a b => noSymBinders a && noSymBinders b
+  | .ifx c a b | .slice c a b => noSymBinders c && noSymBinders a && noSymBinders b
+  | .call _ a | .list a | .record _ a | .field a _ => noSymBinders a
+  | .letx x e rest => !isSymOrStdin x && noSymBinders e && noSymBinders rest
+  | .each body x a b => !isSymOrStdin x && noSymBinders body && noSymBinders a && noSymBinders b
+  | .theNumber _ x a b c => !isSymOrStdin x && noSymBinders a && noSymBinders b && noSymBinders c
+  | .thePower _ x c => !isSymOrStdin x && noSymBinders c
+
+def sexprOnlyBound (bound : List String) : SExpr → Bool
+  | .num k => decide (0 ≤ k)
+  | .name x => bound.contains x
+  | .bin _ a b | .index a b | .cons a b | .withx a b => sexprOnlyBound bound a && sexprOnlyBound bound b
+  | .ifx c a b | .slice c a b => sexprOnlyBound bound c && sexprOnlyBound bound a && sexprOnlyBound bound b
+  | .call _ a | .list a | .record _ a | .field a _ => sexprOnlyBound bound a
+  | .nil => true
+  | .letx x a b => sexprOnlyBound bound a && sexprOnlyBound (x :: bound) b
+  | .each bd x a b => sexprOnlyBound (x :: bound) bd && sexprOnlyBound bound a && sexprOnlyBound bound b
+  | .theNumber _ x a b c => sexprOnlyBound bound a && sexprOnlyBound bound b && sexprOnlyBound (x :: bound) c
+  | .thePower _ x c => sexprOnlyBound (x :: bound) c
+
+def sexprNoSymVars (bound : List String) : SExpr → Bool := sexprBounded 0 bound
+
 inductive FrameSpan where
   | stdinSlice (off : Int) (start len : Row)
   | specBytes (off : Int) (size : Nat) (expr : SExpr)
@@ -57,7 +130,7 @@ inductive FrameSpan where
 
 def FrameSpan.bounded (n : Nat) : FrameSpan → Bool
   | .stdinSlice _ st ln => rowBounded n st && rowBounded n ln
-  | .specBytes _ _ _ => true
+  | .specBytes _ _ ex => sexprBounded n [] ex && noSymBinders ex
 
 structure ExecPlace where
   pc        : Nat
@@ -78,6 +151,9 @@ inductive EItem where
   | refute (starts : List Row) (steps : List Step)
   | live
   | dead (starts : List Row) (steps : List Step)
+  | split (pc : Nat) (row : Row)
+  | fold (pc : Nat) (off : Int) (defName : String) (branch : Bool) (peelBytesOf : Bool)
+         (targetEx : SExpr) (letWitness : Option Row)
   deriving Repr, Inhabited
 
 structure ExecProof where
@@ -87,6 +163,7 @@ structure ExecProof where
 
 structure ESym where
   reg       : List (Nat × Row)
+  byteReg   : List (Nat × Row) := []
   nvars     : Nat
   facts     : List Row
   zf        : EFlag := .unknown
@@ -102,13 +179,110 @@ structure ESym where
 def ESym.getReg (s : ESym) (r : Nat) : Option Row := s.reg.lookup r
 
 def ESym.setReg (s : ESym) (r : Nat) (v : Row) : ESym :=
-  { s with reg := (r, v) :: s.reg.filter (fun p => p.1 != r) }
+  { s with
+    reg := (r, v) :: s.reg.filter (fun p => p.1 != r)
+    byteReg := s.byteReg.filter (fun p => p.1 != r) }
 
 def ESym.clearReg (s : ESym) (r : Nat) : ESym :=
-  { s with reg := s.reg.filter (fun p => p.1 != r) }
+  { s with
+    reg := s.reg.filter (fun p => p.1 != r)
+    byteReg := s.byteReg.filter (fun p => p.1 != r) }
+
+def ESym.setByteReg (s : ESym) (r : Nat) (idx : Row) : ESym :=
+  { s with
+    reg := s.reg.filter (fun p => p.1 != r)
+    byteReg := (r, idx) :: s.byteReg.filter (fun p => p.1 != r) }
 
 def ESym.addFact (s : ESym) (r : Row) : ESym :=
   { s with facts := r :: s.facts }
+
+/-! ## Linear `SExpr` Helpers (`_v0`, `_v1`, ...) -/
+
+def addSExprTerm (acc : Option SExpr) (t : SExpr) : Option SExpr :=
+  match acc with
+  | none => some t
+  | some a => some (.bin "+" a t)
+
+def rowTermsAux (pos : Bool) : Nat → List Int → Option SExpr → Option SExpr
+  | _, [], acc => acc
+  | j, c :: cs, acc =>
+    let k : Int := if pos then c else -c
+    let acc' :=
+      if k > 0 then
+        let term := if k == 1 then SExpr.name (symVarName j) else .bin "*" (.num k) (.name (symVarName j))
+        addSExprTerm acc term
+      else acc
+    rowTermsAux pos (j + 1) cs acc'
+
+def rowSideExpr (pos : Bool) (r : Row) : Option SExpr :=
+  let base := rowTermsAux pos 0 r.coeff none
+  let k : Int := if pos then r.constant else -r.constant
+  if k > 0 then addSExprTerm base (.num k) else base
+
+/-- Convert a linear `Row` into a canonical `SExpr` over `_v0, _v1, ...` whose `evalSpec`
+equals `rowEval ρ r` whenever `0 ≤ rowEval ρ r`. -/
+def rowToSExpr (r : Row) : SExpr :=
+  let posE := (rowSideExpr true r).getD (.num 0)
+  match rowSideExpr false r with
+  | none => posE
+  | some negE => .bin "-" posE negE
+
+/-- Substitute free variables from `sub` (respecting `let`/`each`/`theNumber`/`thePower` binders). -/
+def substSExpr (sub : List (String × SExpr)) (bound : List String) : SExpr → SExpr
+  | .num k => .num k
+  | .name x => if bound.contains x then .name x else (sub.lookup x).getD (.name x)
+  | .bin op a b => .bin op (substSExpr sub bound a) (substSExpr sub bound b)
+  | .ifx c a b => .ifx (substSExpr sub bound c) (substSExpr sub bound a) (substSExpr sub bound b)
+  | .index a i => .index (substSExpr sub bound a) (substSExpr sub bound i)
+  | .call f args => .call f (substSExpr sub bound args)
+  | .list items => .list (substSExpr sub bound items)
+  | .nil => .nil
+  | .cons a rest => .cons (substSExpr sub bound a) (substSExpr sub bound rest)
+  | .letx x e rest => .letx x (substSExpr sub bound e) (substSExpr sub (x :: bound) rest)
+  | .each body x a b =>
+    .each (substSExpr sub (x :: bound) body) x (substSExpr sub bound a) (substSExpr sub bound b)
+  | .slice a lo hi =>
+    .slice (substSExpr sub bound a) (substSExpr sub bound lo) (substSExpr sub bound hi)
+  | .withx a puts => .withx (substSExpr sub bound a) (substSExpr sub bound puts)
+  | .record nms items => .record nms (substSExpr sub bound items)
+  | .field e nm => .field (substSExpr sub bound e) nm
+  | .theNumber g x a b cond =>
+    .theNumber g x (substSExpr sub bound a) (substSExpr sub bound b) (substSExpr sub (x :: bound) cond)
+  | .thePower g x cond => .thePower g x (substSExpr sub (x :: bound) cond)
+
+def valsToSub (vals : List (Nat × Row)) : List (String × SExpr) :=
+  vals.map fun (j, r) => (symVarName j, rowToSExpr r)
+
+def isLinSExpr : SExpr → Bool
+  | .num k => decide (0 ≤ k)
+  | .name x => (parseSymVar x).isSome
+  | .call "len" (.cons (.name "stdin") .nil) => true
+  | .bin "+" a b => isLinSExpr a && isLinSExpr b
+  | .bin "-" a b => isLinSExpr a && isLinSExpr b
+  | .bin "*" (.num k) b => decide (0 ≤ k) && isLinSExpr b
+  | .bin "*" a (.num k) => decide (0 ≤ k) && isLinSExpr a
+  | _ => false
+
+/-- Check whether `defs` defines `idFn` as the exact byte-copy identity `[a[i] for i in 0..sz]`
+(either directly or via a 2-arg element helper `g(a, i) = a[i]`). -/
+def isIdentityByteDef (defs : List Def) (idFn : String) (sz : Nat) : Bool :=
+  match findDef defs idFn with
+  | some ⟨_, [p], .each body i (.num 0) (.num hi)⟩ =>
+    hi == (sz : Int) && p != i &&
+    match body with
+    | .index (.name p') (.name i') => p' == p && i' == i
+    | .call g (.cons (.name p') (.cons (.name i') .nil)) =>
+      p' == p && i' == i && g != "len" && !own.contains g &&
+      match findDef defs g with
+      | some ⟨_, [p1, i1], .index (.name p2) (.name i2)⟩ => p1 != i1 && p2 == p1 && i2 == i1
+      | _ => false
+    | _ => false
+  | _ => false
+
+def sexprArgsToList : SExpr → Option (List SExpr)
+  | .nil => some []
+  | .cons a rest => (sexprArgsToList rest).map (a :: ·)
+  | _ => none
 
 /-! ## Deterministic Proof-Stream Monad `EV` -/
 
@@ -146,6 +320,159 @@ def entail (facts : List Row) (goal : Row) : EV Unit :=
 def entailEq (facts : List Row) (a b : Row) : EV Unit := do
   entail facts (rowSub a b)
   entail facts (rowSub b a)
+
+/-! ## General Linear `SExpr` Checking, Structural Equivalence, and 1-Step Definition Folding -/
+
+def checkLinSExpr (facts : List Row) : SExpr → EV Row
+  | .num k =>
+    if 0 ≤ k then pure (rowConst k) else evErr "exec-verify: negative literal in spec expr"
+  | .name x =>
+    match parseSymVar x with
+    | some j => do
+      let rv := rowVar j
+      entail facts rv
+      pure rv
+    | none => evErr s!"exec-verify: unknown linear var `{x}` in spec expr"
+  | .call "len" (.cons (.name "stdin") .nil) => pure (rowVar 1)
+  | .bin "+" a b => do
+    let ra ← checkLinSExpr facts a
+    let rb ← checkLinSExpr facts b
+    pure (rowAdd ra rb)
+  | .bin "-" a b => do
+    let ra ← checkLinSExpr facts a
+    let rb ← checkLinSExpr facts b
+    let d := rowSub ra rb
+    entail facts d
+    pure d
+  | .bin "*" (.num k) b =>
+    if 0 ≤ k then do
+      let rb ← checkLinSExpr facts b
+      pure (rowScale k rb)
+    else evErr "exec-verify: negative scale in spec expr"
+  | .bin "*" a (.num k) =>
+    if 0 ≤ k then do
+      let ra ← checkLinSExpr facts a
+      pure (rowScale k ra)
+    else evErr "exec-verify: negative scale in spec expr"
+  | _ => evErr "exec-verify: non-linear integer expression in spec fold"
+
+mutual
+  def specExprEq (facts : List Row) (e1 e2 : SExpr) : EV Unit :=
+    if e1 == e2 then pure ()
+    else if isLinSExpr e1 && isLinSExpr e2 then do
+      let r1 ← checkLinSExpr facts e1
+      let r2 ← checkLinSExpr facts e2
+      entailEq facts r1 r2
+    else
+      match e1, e2 with
+      | .call f1 a1, .call f2 a2 =>
+        if f1 == f2 then specExprListEq facts a1 a2
+        else evErr s!"exec-verify: specExprEq mismatch `{f1}` vs `{f2}`"
+      | .slice a1 l1 h1, .slice a2 l2 h2 => do
+        specExprEq facts a1 a2
+        specExprEq facts l1 l2
+        specExprEq facts h1 h2
+      | .list i1, .list i2 => specExprListEq facts i1 i2
+      | .index a1 i1, .index a2 i2 => do
+        specExprEq facts a1 a2
+        specExprEq facts i1 i2
+      | .bin op1 a1 b1, .bin op2 a2 b2 =>
+        if op1 == op2 then do
+          specExprEq facts a1 a2
+          specExprEq facts b1 b2
+        else evErr s!"exec-verify: specExprEq binop mismatch `{op1}` vs `{op2}`"
+      | _, _ => evErr "exec-verify: specExprEq expressions do not match"
+
+  def specExprListEq (facts : List Row) : SExpr → SExpr → EV Unit
+    | .nil, .nil => pure ()
+    | .cons a1 r1, .cons a2 r2 => do
+      specExprEq facts a1 a2
+      specExprListEq facts r1 r2
+    | _, _ => evErr "exec-verify: specExprListEq arity mismatch"
+end
+
+def checkSpecCond (facts : List Row) (cond : SExpr) (want : Bool) : EV Unit :=
+  match cond with
+  | .bin "==" a b => do
+    let ra ← checkLinSExpr facts a
+    let rb ← checkLinSExpr facts b
+    if want then entailEq facts ra rb
+    else entail facts (rowSub (rowSub ra rb) (rowConst 1))
+  | .bin "<=" a b => do
+    let ra ← checkLinSExpr facts a
+    let rb ← checkLinSExpr facts b
+    if want then entail facts (rowSub rb ra)
+    else entail facts (rowSub (rowSub ra rb) (rowConst 1))
+  | .bin "<" a b => do
+    let ra ← checkLinSExpr facts a
+    let rb ← checkLinSExpr facts b
+    if want then entail facts (rowSub (rowSub rb ra) (rowConst 1))
+    else entail facts (rowSub ra rb)
+  | _ => evErr "exec-verify: unsupported condition in `efold`"
+
+def peelBytesOfExpr (peel : Bool) (e : SExpr) : Option SExpr :=
+  if !peel then some e
+  else match e with
+    | .call "bytes_of" (.cons inner .nil) => some inner
+    | _ => none
+
+def replaceSpecSpan (off : Int) (newEx : SExpr) : List FrameSpan → Option (Nat × SExpr × List FrameSpan)
+  | [] => none
+  | .specBytes o sz ex :: rest =>
+    if o == off then some (sz, ex, .specBytes o sz newEx :: rest)
+    else (replaceSpecSpan off newEx rest).map fun (sz', ex', r') => (sz', ex', .specBytes o sz ex :: r')
+  | sp :: rest =>
+    (replaceSpecSpan off newEx rest).map fun (sz', ex', r') => (sz', ex', sp :: r')
+
+def checkFoldArgs (facts : List Row) : List SExpr → EV Unit
+  | [] => pure ()
+  | .name "stdin" :: rest => checkFoldArgs facts rest
+  | a :: rest => do
+    let _ ← checkLinSExpr facts a
+    checkFoldArgs facts rest
+
+/-- 1-step general definition fold on `.specBytes off sz curEx`: checks that unfolding `defName` on
+`targetEx` takes branch `branch` (optionally witnessing an integer division `let v = num / K`) and
+matches `curEx` modulo linear arithmetic entailed by `s.facts`. -/
+def applyFold (defs : List Def) (s : ESym) (off : Int) (defName : String) (branch peelBytesOf : Bool)
+    (targetEx : SExpr) (letWitness : Option Row) : EV ESym :=
+  if !sexprBounded s.nvars [] targetEx || !noSymBinders targetEx then
+    evErr "exec-verify: `efold` target expression references out-of-range variable"
+  else
+    match replaceSpecSpan off targetEx s.spans with
+    | none => evErr s!"exec-verify: `efold` found no specBytes span at offset {off}"
+    | some (_, curEx, newSpans) =>
+      match peelBytesOfExpr peelBytesOf curEx, peelBytesOfExpr peelBytesOf targetEx with
+      | some curInner, some (.call f targs) =>
+        if f != defName then evErr "exec-verify: `efold` target expression does not call named definition"
+        else match findDef defs defName, sexprArgsToList targs with
+          | some d, some argList =>
+            if d.params.length != argList.length || !noSymBinders d.body || !sexprOnlyBound d.params d.body ||
+               !allDistinctStr d.params || d.params.any isSymOrStdin || d.name == "len" || own.contains d.name then
+              evErr "exec-verify: `efold` invalid definition shape"
+            else do
+              checkFoldArgs s.facts argList
+              match substSExpr (d.params.zip argList) [] d.body with
+              | .ifx condE thenE elseE => do
+                checkSpecCond s.facts condE branch
+                let body0 := if branch then thenE else elseE
+                let body1 ← match body0, letWitness with
+                  | .letx lv (.bin "/" numE (.num k)) rest, some wRow =>
+                    if !(0 < k) || !rowBounded s.nvars wRow || isSymOrStdin lv then
+                      evErr "exec-verify: invalid `efold` division witness"
+                    else do
+                      entail s.facts wRow
+                      let numRow ← checkLinSExpr s.facts numE
+                      entail s.facts (rowSub numRow (rowScale k wRow))
+                      entail s.facts (rowSub (rowAdd (rowScale k wRow) (rowConst (k - 1))) numRow)
+                      pure (substSExpr [(lv, rowToSExpr wRow)] [] rest)
+                  | b, none => pure b
+                  | _, _ => evErr "exec-verify: `efold` let-witness mismatch"
+                specExprEq s.facts body1 curInner
+                pure { s with spans := newSpans }
+              | _ => evErr "exec-verify: `efold` definition body must be an `if` expression"
+          | _, _ => evErr s!"exec-verify: `efold` unknown definition `{defName}`"
+      | _, _ => evErr "exec-verify: `efold` target/current expression shape mismatch"
 
 /-! ## Pure Instruction Stepping in `_start` -/
 
@@ -244,9 +571,60 @@ def stepValue (bind : Bind) (s : ESym) : Expr → EV (Option Row × EFlag)
 def stepValueOrUnk (bind : Bind) (s : ESym) (v : Expr) : EV (Option Row × EFlag) :=
   if isUnknown v then pure (none, .unknown) else stepValue bind s v
 
+def findStdinCovering (s : ESym) (off : Int) : Option (Int × Row × Row) :=
+  s.spans.findSome? fun
+    | .stdinSlice sOff st ln => if sOff ≤ off then some (sOff, st, ln) else none
+    | _ => none
+
 /-- Step one pure statement inside `_start`. -/
 def stepStmt (spec : ExecSpec) (bind : Bind) (s : ESym) : Stmt → EV ESym
   | .nothing => pure s
+  | .set (.name dst) (.call "mem8" [baseE, dispE]) =>
+    match regOf bind dst with
+    | none => evErr s!"exec-verify: unknown destination register `{dst}` in mem8 load"
+    | some dstR =>
+      if dstR == RSP then evErr "exec-verify: cannot load mem8 into RSP"
+      else do
+        let (bv, _) ← stepValueOrUnk bind s baseE
+        match bv >>= rowSpOff, evalNum bind dispE with
+        | some baseOff, some k =>
+          if !(k < 2 ^ 63) then evErr "exec-verify: mem8 load displacement too large"
+          else
+            let off := baseOff + (k : Int)
+            if !(s.spOff ≤ off && off < 0) then
+              evErr "exec-verify: mem8 load outside active stack frame"
+            else
+              match findStdinCovering s off with
+              | some (sOff, st, ln) => do
+                entail s.facts (rowSub ln (rowConst (off - sOff + 1)))
+                pure (s.setByteReg dstR (rowAdd st (rowConst (off - sOff))))
+              | none => evErr "exec-verify: mem8 load has no covering stdinSlice span"
+        | _, _ => evErr "exec-verify: mem8 load address not at constant stack offset"
+  | .set (.call "mem8" [baseE, dispE]) (.call "low8" [srcE]) =>
+    match srcE with
+    | .name srcNm =>
+      if isNumberLetter srcNm then evErr s!"exec-verify: mem8 store source `{srcNm}` is a number placeholder"
+      else match regOf bind srcNm with
+      | none => evErr s!"exec-verify: unknown source register `{srcNm}` in mem8 store"
+      | some srcR =>
+        match s.byteReg.lookup srcR with
+        | none => evErr s!"exec-verify: mem8 store source register {srcR} does not hold a tracked stdin byte"
+        | some idxR => do
+          let (bv, _) ← stepValueOrUnk bind s baseE
+          match bv >>= rowSpOff, evalNum bind dispE with
+          | some baseOff, some k =>
+            if !(k < 2 ^ 63) then evErr "exec-verify: mem8 store displacement too large"
+            else
+              let off := baseOff + (k : Int)
+              if !(s.spOff ≤ off && off < 0) then
+                evErr "exec-verify: mem8 store outside active stack frame"
+              else
+                let kept := s.spans.filter fun
+                  | FrameSpan.specBytes o sz _ => s.spOff ≤ o && (o + (sz : Int) ≤ off || off + 1 ≤ o)
+                  | FrameSpan.stdinSlice _ _ _ => false
+                pure { s with spans := .stdinSlice off idxR (rowConst 1) :: kept }
+          | _, _ => evErr "exec-verify: mem8 store address not at constant stack offset"
+    | _ => evErr "exec-verify: unsupported mem8 store operand"
   | .set (.name dst) v => do
     let (vr, vf) ← stepValueOrUnk bind s v
     if dst == "zf" then pure { s with zf := vf }
@@ -319,7 +697,7 @@ def jumpTarget (bind : Bind) : Expr → Option Nat
 
 mutual
   def substSimple (sub : List (String × SExpr)) : SExpr → Option SExpr
-    | .num k => some (.num k)
+    | .num k => if 0 ≤ k then some (.num k) else none
     | .name x => sub.lookup x
     | .call f args => (substSimpleArgs sub args).map (.call f)
     | _ => none
@@ -340,7 +718,7 @@ def spanAbove (lo : Int) : FrameSpan → Bool
 
 def spanOverlapsConst (lo hi : Int) : FrameSpan → Bool
   | .specBytes off sz _ => !(off + (sz : Int) ≤ lo || hi ≤ off)
-  | .stdinSlice _ _ _ => true
+  | .stdinSlice off _ _ => !(hi ≤ off)
 
 def dropOverlappingConst (spOff lo hi : Int) (spans : List FrameSpan) : List FrameSpan :=
   spans.filter fun sp => spanAbove spOff sp && !spanOverlapsConst lo hi sp
@@ -378,10 +756,6 @@ def checkBoundsFor (facts : List Row) (x : String) (rv : Row) : List (String × 
     if bx == x then entail facts (rowSub (rowConst ((bd : Int) - 1)) rv)
     checkBoundsFor facts x rv rest
 
-def allDistinctStr : List String → Bool
-  | [] => true
-  | x :: xs => !xs.contains x && allDistinctStr xs
-
 def checkPairDisjoint (facts : List Row) (o1 : Int) (l1 : Row) (o2 : Int) (l2 : Row) : EV Unit :=
   if o1 ≤ o2 then entail facts (rowSub (rowConst (o2 - o1)) l1)
   else entail facts (rowSub (rowConst (o1 - o2)) l2)
@@ -401,6 +775,11 @@ def matchStdinSlice (s : ESym) (off : Int) (lrow : Row) : Bool :=
   s.spans.any fun
     | .stdinSlice so st sl => so == off && rowSame st (rowConst 0) && rowSame sl lrow
     | _ => false
+
+def matchStdinAtOff (s : ESym) (off : Int) : Option (Row × Row) :=
+  s.spans.findSome? fun
+    | .stdinSlice o' st' ln' => if o' == off then some (st', ln') else none
+    | _ => none
 
 def matchSpecBytes (s : ESym) (off : Int) (n : Nat) : Option SExpr :=
   s.spans.findSome? fun
@@ -432,11 +811,20 @@ def checkCallArgs (s : ESym) (c : Contract) :
         else do
           entail s.facts lrow
           entail s.facts (rowSub (rowConst (-off)) lrow)
-          if !matchStdinSlice s off lrow then evErr s!"exec-verify: callee slice `{x}` has no matching stdinSlice span"
-          else do
+          if matchStdinSlice s off lrow then do
             entailEq s.facts lrow (rowVar 1)
             checkCallArgs s c more regs ((x, .name "stdin") :: sub) ((x, .name "stdin") :: subW)
               outs ((off, lrow) :: reads) ((x, off, lrow) :: allB)
+          else
+            match matchStdinAtOff s off with
+            | some (st, ln) => do
+              entailEq s.facts ln lrow
+              entail s.facts st
+              entail s.facts (rowSub (rowVar 1) (rowAdd st lrow))
+              let slEx := SExpr.slice (.name "stdin") (rowToSExpr st) (rowToSExpr (rowAdd st lrow))
+              checkCallArgs s c more regs ((x, slEx) :: sub) ((x, slEx) :: subW)
+                outs ((off, lrow) :: reads) ((x, off, lrow) :: allB)
+            | none => evErr s!"exec-verify: callee slice `{x}` has no matching stdinSlice span"
       | _, _ => evErr s!"exec-verify: callee slice `{x}` address/length unknown"
     | _, _ => evErr s!"exec-verify: callee slice `{x}` register unknown"
   | (x, .bytesConst n) :: more, r :: regs, sub, subW, outs, reads, allB =>
@@ -448,8 +836,19 @@ def checkCallArgs (s : ESym) (c : Contract) :
           evErr s!"exec-verify: callee fixed arg `{x}` outside active stack frame"
         else
           match matchSpecBytes s off n with
-          | some ex => checkCallArgs s c more regs ((x, ex) :: sub) ((x, ex) :: subW) outs ((off, rowConst n) :: reads) ((x, off, rowConst n) :: allB)
-          | none => evErr s!"exec-verify: callee fixed arg `{x}` has no matching specBytes span"
+          | some ex =>
+            checkCallArgs s c more regs ((x, ex) :: sub) ((x, ex) :: subW)
+              outs ((off, rowConst n) :: reads) ((x, off, rowConst n) :: allB)
+          | none =>
+            match matchStdinAtOff s off with
+            | some (st, ln) => do
+              entail s.facts st
+              entail s.facts (rowSub ln (rowConst (n : Int)))
+              entail s.facts (rowSub (rowVar 1) (rowAdd st (rowConst (n : Int))))
+              let slEx := SExpr.slice (.name "stdin") (rowToSExpr st) (rowToSExpr (rowAdd st (rowConst (n : Int))))
+              checkCallArgs s c more regs ((x, slEx) :: sub) ((x, slEx) :: subW)
+                outs ((off, rowConst n) :: reads) ((x, off, rowConst n) :: allB)
+            | none => evErr s!"exec-verify: callee fixed arg `{x}` has no matching specBytes or stdinSlice span"
       | none => evErr s!"exec-verify: callee fixed arg `{x}` not at constant stack offset"
     | none => evErr s!"exec-verify: callee fixed arg `{x}` register unknown"
   | (x, .fixed n) :: more, r :: regs, sub, subW, outs, reads, allB =>
@@ -471,16 +870,25 @@ def checkCallArgs (s : ESym) (c : Contract) :
       entail s.facts rv
       entail s.facts (rowSub (rowConst (M64 - 1 : Int)) rv)
       checkBoundsFor s.facts x rv c.bounds
-      checkCallArgs s c more regs sub subW outs reads allB
+      let rx := rowToSExpr rv
+      checkCallArgs s c more regs ((x, rx) :: sub) ((x, rx) :: subW) outs reads allB
     | none => evErr s!"exec-verify: callee number arg `{x}` register unknown"
   | _, _, _, _, _, _, _ => evErr "exec-verify: unsupported callee parameter kind or arity mismatch"
 
-def computeCallSpans (s : ESym) (c : Contract) (sub subW : List (String × SExpr))
+def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub subW : List (String × SExpr))
     (outs : List (String × Int × Nat)) : EV (List FrameSpan) :=
   match outs, c.ensures, c.ensuresW with
   | [(outNm, outOff, outSz)], [e], [] =>
     if e.run == outNm && e.lo == .num 0 && e.hi == .num (outSz : Int) then
-      match substSimple sub e.value with
+      let directId : Option SExpr :=
+        match e.value with
+        | .call g (.cons (.name srcNm) .nil) =>
+          if isIdentityByteDef defs g outSz && g != "len" && !own.contains g &&
+             c.args.any (fun (y, k) => y == srcNm && match k with | .bytesConst m => m == outSz | _ => false) then
+            sub.lookup srcNm
+          else none
+        | _ => none
+      match directId <|> substSimple sub e.value with
       | some ex' =>
         let kept := dropOverlappingConst s.spOff outOff (outOff + outSz) s.spans
         pure (.specBytes outOff outSz ex' :: kept)
@@ -516,7 +924,7 @@ def callClausesOk (c : Contract) : Bool :=
   (c.bounds.all fun (x, _) => c.args.any fun (y, k) => y == x && match k with | .number => true | _ => false) &&
   (match c.result with | none => true | some rn => !c.args.any (fun (x, _) => x == rn))
 
-def stepCall (features : List (String × List String)) (spec : ExecSpec) (s : ESym) (i : Instr)
+def stepCall (defs : List Def) (features : List (String × List String)) (spec : ExecSpec) (s : ESym) (i : Instr)
     (c : Contract) : EV ESym :=
   if c.arm64 != spec.arm64 then evErr "exec-verify: callee architecture mismatch"
   else if callLink i != (if spec.arm64 then some LINK else none) then evErr "exec-verify: call instruction ABI mismatch"
@@ -540,16 +948,24 @@ def stepCall (features : List (String × List String)) (spec : ExecSpec) (s : ES
     checkOutsPairwise outSpans
     checkOutsVsReads s.facts reads outSpans
     checkDeclaredDisjoint s.facts allB c.disjoint
-    let newSpans ← computeCallSpans s c sub subW outs
+    let newSpans ← computeCallSpans defs s c sub subW outs
     let keptRegs := s.reg.filter fun (r, _) => r == RSP || c.keeps.contains r
-    pure { s with reg := keptRegs, zf := .unknown, cf := .unknown, spans := newSpans }
+    pure { s with reg := keptRegs, byteReg := [], zf := .unknown, cf := .unknown, spans := newSpans }
 
 /-! ## Linux Syscall Verification (`read`, `write`, `exit_group`) -/
 
 def afterSysSym (arm : Bool) (s : ESym) (retRow : Row) : ESym :=
   let s1 := s.setReg (sysRetReg arm) retRow
   let s2 := if arm then s1 else (s1.clearReg 1).clearReg 11
-  { s2 with zf := .unknown, cf := .unknown }
+  { s2 with byteReg := [], zf := .unknown, cf := .unknown }
+
+def keepDisjointReadSpecs (facts : List Row) (relBuf lenRow : Row) : List FrameSpan → EV (List FrameSpan)
+  | [] => pure []
+  | .specBytes o sz ex :: rest => do
+    entail facts (rowSub relBuf (rowConst (o + (sz : Int))))
+    let r' ← keepDisjointReadSpecs facts relBuf lenRow rest
+    pure (.specBytes o sz ex :: r')
+  | .stdinSlice _ _ _ :: rest => keepDisjointReadSpecs facts relBuf lenRow rest
 
 def matchPrevSlice (s : ESym) (relBuf : Row) : Option (Int × Row × Row) :=
   s.spans.findSome? fun
@@ -566,7 +982,7 @@ def matchWriteSpan (s : ESym) (relBuf : Row) : Option (SExpr × Nat) :=
   let sentRow := sentRowOf s
   s.spans.findSome? fun
     | .specBytes off sz ex =>
-      let okEx := match s.stdoutRun with | none => true | some (e0, sz0, _) => e0 == ex && sz0 == sz
+      let okEx := match s.stdoutRun with | none => sexprNoSymVars [] ex | some (e0, sz0, _) => e0 == ex && sz0 == sz
       if okEx && rowSame relBuf (rowAdd (rowConst off) sentRow) then some (ex, sz) else none
     | _ => none
 
@@ -603,17 +1019,18 @@ def stepSyscall (spec : ExecSpec) (s : ESym) : EV (List ESym) :=
           entail s.facts (rowSub lenRow (rowConst 1))
           entail s.facts (rowSub (rowConst 0) (rowAdd relBuf lenRow))
           let prevSlice := matchPrevSlice s relBuf
+          let keptSpecs ← keepDisjointReadSpecs s.facts relBuf lenRow s.spans
           let sEof := afterSysSym arm
             { (s.addFact (rowSub s.stdinPos (rowVar 1))).addFact (rowSub (rowVar 1) s.stdinPos) with stdinEof := true }
             (rowConst 0)
           let kVar := rowVar s.nvars
           let newPos := rowAdd s.stdinPos kVar
           let newSpans := match prevSlice with
-            | some (off, st, ln) => [.stdinSlice off st (rowAdd ln kVar)]
+            | some (off, st, ln) => .stdinSlice off st (rowAdd ln kVar) :: keptSpecs
             | none =>
               match rowAsConst relBuf with
-              | some off => [.stdinSlice off s.stdinPos kVar]
-              | none => []
+              | some off => .stdinSlice off s.stdinPos kVar :: keptSpecs
+              | none => keptSpecs
           let sRead := afterSysSym arm
             { s with
               nvars := s.nvars + 1
@@ -693,7 +1110,7 @@ def substRow (vals : List (Nat × Row)) (r : Row) : Row :=
 
 def substSpan (vals : List (Nat × Row)) : FrameSpan → FrameSpan
   | .stdinSlice off st ln => .stdinSlice off (substRow vals st) (substRow vals ln)
-  | .specBytes off sz ex => .specBytes off sz ex
+  | .specBytes off sz ex => .specBytes off sz (substSExpr (valsToSub vals) [] ex)
 
 def allDistinctNat : List Nat → Bool
   | [] => true
@@ -705,6 +1122,7 @@ def placeValid (spec : ExecSpec) (pl : ExecPlace) : Bool :=
   pl.keep.contains RSP &&
   allDistinctNat pl.keep &&
   pl.loopVars.all (fun (r, v) => !pl.keep.contains r && 2 ≤ v && v < pl.nvars) &&
+  (List.range (pl.nvars - 2)).all (fun k => pl.loopVars.any fun p => p.2 == k + 2) &&
   allDistinctNat (pl.loopVars.map Prod.snd) &&
   allDistinctNat (pl.loopVars.map Prod.fst) &&
   pl.facts.all (rowBounded pl.nvars) &&
@@ -713,7 +1131,7 @@ def placeValid (spec : ExecSpec) (pl : ExecPlace) : Bool :=
   pl.spans.all (FrameSpan.bounded pl.nvars) &&
   match pl.stdoutRun with
   | none => true
-  | some (_, _, r) => rowBounded pl.nvars r
+  | some (pe, _, r) => sexprNoSymVars [] pe && noSymBinders pe && rowBounded pl.nvars r
 
 def checkKeepRegs (first s : ESym) : List Nat → EV Unit
   | [] => pure ()
@@ -740,24 +1158,16 @@ def checkSubstFacts (facts : List Row) (vals : List (Nat × Row)) : List Row →
     entail facts (substRow vals f)
     checkSubstFacts facts vals rest
 
-def hasSpecBytesExact (s : ESym) (off : Int) (sz : Nat) (ex : SExpr) : Bool :=
-  s.spans.any fun
-    | .specBytes o' s' e' => o' == off && s' == sz && e' == ex
-    | _ => false
-
-def matchStdinAtOff (s : ESym) (off : Int) : Option (Row × Row) :=
-  s.spans.findSome? fun
-    | .stdinSlice o' st' ln' => if o' == off then some (st', ln') else none
-    | _ => none
-
 def checkSubstSpans (spec : ExecSpec) (s : ESym) (vals : List (Nat × Row)) : List FrameSpan → EV Unit
   | [] => pure ()
   | psp :: rest => do
     match substSpan vals psp with
     | .specBytes off sz ex =>
-      if hasSpecBytesExact s off sz ex then
+      match matchSpecBytes s off sz with
+      | some curEx => do
+        specExprEq s.facts ex curEx
         checkSubstSpans spec s vals rest
-      else evErr "exec-verify: missing specBytes span at loop place"
+      | none => evErr "exec-verify: missing specBytes span at loop place"
     | .stdinSlice off st ln =>
       match matchStdinAtOff s off with
       | some (st', ln') => do
@@ -774,7 +1184,7 @@ def checkSubstSpans (spec : ExecSpec) (s : ESym) (vals : List (Nat × Row)) : Li
 
 def hasSpecBytesShape (s : ESym) (sz : Nat) (ex : SExpr) : Bool :=
   s.spans.any fun
-    | .specBytes _ s' e' => s' == sz && e' == ex
+    | .specBytes _ s' e' => s' == sz && e' == ex && sexprNoSymVars [] e'
     | _ => false
 
 def checkPlaceStdout (pl : ExecPlace) (s : ESym) (vals : List (Nat × Row)) : EV Unit :=
@@ -851,16 +1261,22 @@ def entryESym (spec : ExecSpec) : ESym :=
 def findPlace (places : List ExecPlace) (pc : Nat) : Option ExecPlace :=
   places.find? fun pl => pl.pc == pc
 
+def peekDirective (pc : Nat) : EV (Option EItem) := fun arr idx =>
+  match arr[idx]? with
+  | some it@(.split dpc _) => if dpc == pc then .ok (some it, idx + 1) else .ok (none, idx)
+  | some it@(.fold dpc _ _ _ _ _ _) => if dpc == pc then .ok (some it, idx + 1) else .ok (none, idx)
+  | _ => .ok (none, idx)
+
 mutual
-def exploreList (features : List (String × List String)) (spec : ExecSpec)
+def exploreList (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (places : List ExecPlace)
     (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (pc : Nat) : List ESym → EV Unit
   | [] => pure ()
   | s :: more => do
-    explore features spec callees p places fuel active s pc
-    exploreList features spec callees p places fuel active pc more
+    explore defs features spec callees p places fuel active s pc
+    exploreList defs features spec callees p places fuel active pc more
 
-def exploreCases (features : List (String × List String)) (spec : ExecSpec)
+def exploreCases (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (places : List ExecPlace)
     (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (s : ESym) (pc : Nat) : List (List Row) → EV Unit
   | [] => pure ()
@@ -868,12 +1284,12 @@ def exploreCases (features : List (String × List String)) (spec : ExecSpec)
     match ← popItem with
     | .dead starts steps =>
       if refutes (extra ++ s.facts) starts steps then
-        exploreCases features spec callees p places fuel active s pc more
+        exploreCases defs features spec callees p places fuel active s pc more
       else evErr s!"exec-verify: dead-branch refutation failed at pc {pc}"
     | .live => do
-      explore features spec callees p places fuel active { s with facts := extra ++ s.facts } pc
-      exploreCases features spec callees p places fuel active s pc more
-    | .refute _ _ => evErr s!"exec-verify: expected `live` or `dead` branch item at pc {pc}"
+      explore defs features spec callees p places fuel active { s with facts := extra ++ s.facts } pc
+      exploreCases defs features spec callees p places fuel active s pc more
+    | _ => evErr s!"exec-verify: expected `live` or `dead` branch item at pc {pc}"
 
 def checkInstrNeed (features : List (String × List String)) (spec : ExecSpec) (pc : Nat) :
     Option String → EV Unit
@@ -883,7 +1299,7 @@ def checkInstrNeed (features : List (String × List String)) (spec : ExecSpec) (
       evErr s!"exec-verify: instruction at {pc} needs feature `{w}` not in executable `needs(...)`"
     else pure ()
 
-def exploreInstr (features : List (String × List String)) (spec : ExecSpec)
+def exploreInstr (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (places : List ExecPlace)
     (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (s' : ESym) (pc : Nat) : EV Unit :=
   match p.code.lookup pc with
@@ -892,67 +1308,79 @@ def exploreInstr (features : List (String × List String)) (spec : ExecSpec)
     checkInstrNeed features spec pc i.need
     if let [.syscall] := i.effect then do
       let branches ← stepSyscall spec s'
-      exploreList features spec callees p places fuel active i.next branches
+      exploreList defs features spec callees p places fuel active i.next branches
     else if let some name := callTarget i then
       match callees.lookup name with
       | none => evErr s!"exec-verify: call to unknown pure function `{name}`"
       | some c => do
-        let sNext ← stepCall features spec s' i c
-        explore features spec callees p places fuel active sNext i.next
+        let sNext ← stepCall defs features spec s' i c
+        explore defs features spec callees p places fuel active sNext i.next
     else if let [.jump tgt cond] := i.effect then
       match jumpTarget i.bind tgt with
       | none => evErr s!"exec-verify: unreadable jump target at pc {pc}"
       | some tpc =>
         match cond with
-        | none => explore features spec callees p places fuel active s' tpc
+        | none => explore defs features spec callees p places fuel active s' tpc
         | some (flag, want) =>
           match condCases s' flag want with
           | none => evErr s!"exec-verify: jump on unknown flag `{flag}` at pc {pc}"
           | some (tCases, fCases) => do
-            exploreCases features spec callees p places fuel active s' tpc tCases
-            exploreCases features spec callees p places fuel active s' i.next fCases
+            exploreCases defs features spec callees p places fuel active s' tpc tCases
+            exploreCases defs features spec callees p places fuel active s' i.next fCases
     else do
       let sNext ← stepStmts spec i.bind s' i.effect
-      explore features spec callees p places fuel active sNext i.next
+      explore defs features spec callees p places fuel active sNext i.next
 
-def explore (features : List (String × List String)) (spec : ExecSpec)
+def explore (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (places : List ExecPlace) :
     Nat → Option (Nat × ESym × ExecPlace) → ESym → Nat → EV Unit
   | 0, _, _, _ => evErr "exec-verify: exploration exceeded fuel"
-  | fuel + 1, active, s, pc =>
-    match active with
-    | some (apc, first, pl) =>
-      if apc == pc then
-        checkPlaceArrival spec first pl s (some pl.decreases)
-      else
+  | fuel + 1, active, s, pc => do
+    match ← peekDirective pc with
+    | some (.split _ r) =>
+      if !rowBounded s.nvars r then evErr "exec-verify: `esplit` row out of range"
+      else do
+        explore defs features spec callees p places fuel active (s.addFact r) pc
+        explore defs features spec callees p places fuel active (s.addFact (rowNegStrict r)) pc
+    | some (.fold _ off defName br peel targetEx letW) => do
+      let s' ← applyFold defs s off defName br peel targetEx letW
+      explore defs features spec callees p places fuel active s' pc
+    | _ =>
+      match active with
+      | some (apc, first, pl) =>
+        if apc == pc then
+          checkPlaceArrival spec first pl s (some pl.decreases)
+        else
+          match findPlace places pc with
+          | none => exploreInstr defs features spec callees p places fuel active s pc
+          | some pl2 =>
+            if !placeValid spec pl2 then evErr s!"exec-verify: invalid loop place at pc {pc}"
+            else if !(pl2.keep.all fun r => match s.getReg r with | some rv => rowBounded 2 rv | none => false) then
+              evErr s!"exec-verify: kept register at loop place {pc} not bounded by entry variables"
+            else do
+              checkPlaceArrival spec s pl2 s none
+              let abs := abstractAtPlace spec s pl2
+              exploreInstr defs features spec callees p places fuel (some (pc, s, pl2)) abs pc
+      | none =>
         match findPlace places pc with
-        | none => exploreInstr features spec callees p places fuel active s pc
-        | some pl2 =>
-          if !placeValid spec pl2 then evErr s!"exec-verify: invalid loop place at pc {pc}"
-          else if !(pl2.keep.all fun r => match s.getReg r with | some rv => rowBounded 2 rv | none => false) then
+        | none => exploreInstr defs features spec callees p places fuel none s pc
+        | some pl =>
+          if !placeValid spec pl then evErr s!"exec-verify: invalid loop place at pc {pc}"
+          else if !(pl.keep.all fun r => match s.getReg r with | some rv => rowBounded 2 rv | none => false) then
             evErr s!"exec-verify: kept register at loop place {pc} not bounded by entry variables"
           else do
-            checkPlaceArrival spec s pl2 s none
-            let abs := abstractAtPlace spec s pl2
-            exploreInstr features spec callees p places fuel (some (pc, s, pl2)) abs pc
-    | none =>
-      match findPlace places pc with
-      | none => exploreInstr features spec callees p places fuel none s pc
-      | some pl =>
-        if !placeValid spec pl then evErr s!"exec-verify: invalid loop place at pc {pc}"
-        else if !(pl.keep.all fun r => match s.getReg r with | some rv => rowBounded 2 rv | none => false) then
-          evErr s!"exec-verify: kept register at loop place {pc} not bounded by entry variables"
-        else do
-          checkPlaceArrival spec s pl s none
-          let abs := abstractAtPlace spec s pl
-          exploreInstr features spec callees p places fuel (some (pc, s, pl)) abs pc
+            checkPlaceArrival spec s pl s none
+            let abs := abstractAtPlace spec s pl
+            exploreInstr defs features spec callees p places fuel (some (pc, s, pl)) abs pc
 end
 
-def verifyExec (features : List (String × List String)) (spec : ExecSpec)
+def verifyExec (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (ep : ExecProof) : Except String Unit :=
   if spec.stack % 16 != 0 then .error "exec-verify: executable stack budget must be a multiple of 16"
+  else if !sexprNoSymVars [] spec.outExpr then
+    .error "exec-verify: executable `ensures` expression may only reference `stdin`"
   else do
-    let ((), used) ← explore features spec callees p ep.places 512 none (entryESym spec) 0 ep.items 0
+    let ((), used) ← explore defs features spec callees p ep.places 512 none (entryESym spec) 0 ep.items 0
     if used == ep.items.size then .ok ()
     else .error s!"exec-verify: unused proof items ({used} of {ep.items.size})"
 

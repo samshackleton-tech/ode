@@ -130,7 +130,7 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
         raise OclErr(f"unsupported unary op {expr.op!r} in spec expression")
     if isinstance(expr, BinExpr):
         op = expr.op
-        if word_mode and op not in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+        if word_mode and op not in ("==", "!=", "<", "<=", ">", ">=", "&&", "||", "/", "%"):
             l = expr_to_tuple(expr.lhs, env_types, consts, slice_len_map, 32, True, allow_old=allow_old, **kw)
             rhs_wm = op not in (">>>", "<<<", "<<", ">>")
             r = expr_to_tuple(expr.rhs, env_types, consts, slice_len_map, 32 if rhs_wm else 64, rhs_wm, allow_old=allow_old, **kw)

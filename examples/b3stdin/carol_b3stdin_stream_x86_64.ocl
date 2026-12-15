@@ -1,0 +1,276 @@
+spec fn g(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+    let a1 = q[0] +% q[1] +% x
+    let d1 = (q[3] ^ a1) >>> 16
+    let c1 = q[2] +% d1
+    let b1 = (q[1] ^ c1) >>> 12
+    let a2 = a1 +% b1 +% y
+    let d2 = (d1 ^ a2) >>> 8
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 7
+    [a2, b2, c2, d2]
+}
+
+spec fn round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+    let c0 = g([v[0], v[4], v[8],  v[12]], m[0],  m[1])
+    let c1 = g([v[1], v[5], v[9],  v[13]], m[2],  m[3])
+    let c2 = g([v[2], v[6], v[10], v[14]], m[4],  m[5])
+    let c3 = g([v[3], v[7], v[11], v[15]], m[6],  m[7])
+    let d0 = g([c0[0], c1[1], c2[2], c3[3]], m[8],  m[9])
+    let d1 = g([c1[0], c2[1], c3[2], c0[3]], m[10], m[11])
+    let d2 = g([c2[0], c3[1], c0[2], c1[3]], m[12], m[13])
+    let d3 = g([c3[0], c0[1], c1[2], c2[3]], m[14], m[15])
+    [
+        d0[0], d1[0], d2[0], d3[0],
+        d3[1], d0[1], d1[1], d2[1],
+        d2[2], d3[2], d0[2], d1[2],
+        d1[3], d2[3], d3[3], d0[3],
+    ]
+}
+
+spec fn permute(m: &[u32; 16]) -> [u32; 16] {
+    [
+        m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
+    ]
+}
+
+spec fn compress8(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+    let s0 = [
+        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        lo(t), hi(t), u32(length), u32(flags),
+    ]
+    let s1 = round(s0, m)
+    let m1 = permute(m)
+    let s2 = round(s1, m1)
+    let m2 = permute(m1)
+    let s3 = round(s2, m2)
+    let m3 = permute(m2)
+    let s4 = round(s3, m3)
+    let m4 = permute(m3)
+    let s5 = round(s4, m4)
+    let m5 = permute(m4)
+    let s6 = round(s5, m5)
+    let m6 = permute(m5)
+    let s7 = round(s6, m6)
+    [
+        s7[0] ^ s7[8],  s7[1] ^ s7[9],  s7[2] ^ s7[10], s7[3] ^ s7[11],
+        s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15],
+    ]
+}
+
+spec fn blk_byte(msg: &[u8], off: nat, i: nat) -> u8 {
+    if off + i < msg.len { msg[off + i] } else { 0 }
+}
+
+spec fn blk64(msg: &[u8], off: nat) -> [u8; 64] {
+    [blk_byte(msg, off, i) for i in 0..64]
+}
+
+spec fn b3_chunk_at_nonroot(cv: &[u32; 8], msg: &[u8], off: nat, t: u64) -> [u32; 8]
+    requires off <= msg.len
+    decreases msg.len - off
+{
+    if msg.len - off <= 64 {
+        if off == 0 {
+            compress8(cv, words(blk64(msg, off)), t, msg.len - off, 3)
+        } else {
+            compress8(cv, words(blk64(msg, off)), t, msg.len - off, 2)
+        }
+    } else {
+        let nxt = if off == 0 {
+            compress8(cv, words(blk64(msg, off)), t, 64, 1)
+        } else {
+            compress8(cv, words(blk64(msg, off)), t, 64, 0)
+        }
+        b3_chunk_at_nonroot(nxt, msg, off + 64, t)
+    }
+}
+
+spec fn b3_chunk_at_root(cv: &[u32; 8], msg: &[u8], off: nat) -> [u32; 8]
+    requires off <= msg.len
+    decreases msg.len - off
+{
+    if msg.len - off <= 64 {
+        if off == 0 {
+            compress8(cv, words(blk64(msg, off)), counter(0), msg.len - off, 11)
+        } else {
+            compress8(cv, words(blk64(msg, off)), counter(0), msg.len - off, 10)
+        }
+    } else {
+        let nxt = if off == 0 {
+            compress8(cv, words(blk64(msg, off)), counter(0), 64, 1)
+        } else {
+            compress8(cv, words(blk64(msg, off)), counter(0), 64, 0)
+        }
+        b3_chunk_at_root(nxt, msg, off + 64)
+    }
+}
+
+spec fn b3_chunk_cv_nonroot(msg: &[u8], t: u64) -> [u32; 8] {
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    b3_chunk_at_nonroot(iv, msg, 0, t)
+}
+
+spec fn b3_chunk_cv_root(msg: &[u8]) -> [u32; 8] {
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    b3_chunk_at_root(iv, msg, 0)
+}
+
+spec fn b3_slot_byte(st: &[u8; 1728], k: nat, i: nat) -> u8 {
+    st[32 * k + i]
+}
+
+spec fn b3_slot_bytes(st: &[u8; 1728], k: nat) -> [u8; 32] {
+    [b3_slot_byte(st, k, i) for i in 0..32]
+}
+
+spec fn b3_parent_merge(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] {
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    let blk = [
+        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
+        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
+    ]
+    compress8(iv, blk, counter(0), 64, fl)
+}
+
+spec fn b3_parent_cv(st: &[u8; 1728], k: nat, right: &[u32; 8], fl: nat) -> [u32; 8] {
+    b3_parent_merge(words(b3_slot_bytes(st, k)), right, fl)
+}
+
+spec fn b3_carry_cv(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32; 8]
+    requires k <= 54
+    decreases 54 - k
+{
+    if k == 54 {
+        cv
+    } else if rem % 2 == 0 {
+        cv
+    } else {
+        b3_carry_cv(b3_parent_cv(st, k, cv, 4), st, rem / 2, k + 1)
+    }
+}
+
+spec fn b3_target_lvl(rem: nat, k: nat) -> nat
+    requires k <= 54
+    decreases 54 - k
+{
+    if k == 54 {
+        54
+    } else if rem % 2 == 0 {
+        k
+    } else {
+        b3_target_lvl(rem / 2, k + 1)
+    }
+}
+
+spec fn b3_push_byte(st: &[u8; 1728], cvb: &[u8; 32], target: nat, j: nat) -> u8 {
+    if j < target * 32 {
+        0
+    } else if j < target * 32 + 32 {
+        cvb[j - target * 32]
+    } else {
+        st[j]
+    }
+}
+
+spec fn b3_carried_cv(st: &[u8; 1728], chunk: &[u8; 1024], n_chunks: nat) -> [u32; 8] {
+    let cv0 = b3_chunk_cv_nonroot(chunk, counter(n_chunks))
+    b3_carry_cv(cv0, st, n_chunks, 0)
+}
+
+spec fn b3_push_table(st: &[u8; 1728], cvb: &[u8; 32], target: nat) -> [u8; 1728] {
+    [b3_push_byte(st, cvb, target, j) for j in 0..1728]
+}
+
+spec fn b3_store_spec(st: &[u8; 1728], cvb: &[u8; 32], n_chunks: nat) -> [u8; 1728] {
+    b3_push_table(st, cvb, b3_target_lvl(n_chunks, 0))
+}
+
+spec fn b3_merge_root(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32; 8]
+    requires k <= 54
+    decreases 54 - k
+{
+    if k == 54 {
+        cv
+    } else if rem == 0 {
+        cv
+    } else if rem % 2 == 0 {
+        b3_merge_root(cv, st, rem / 2, k + 1)
+    } else if rem == 1 {
+        b3_parent_cv(st, k, cv, 12)
+    } else {
+        b3_merge_root(b3_parent_cv(st, k, cv, 4), st, rem / 2, k + 1)
+    }
+}
+
+spec fn b3_finish_spec(st: &[u8; 1728], last: &[u8], n_chunks: nat) -> [u32; 8] {
+    if n_chunks == 0 {
+        b3_chunk_cv_root(last)
+    } else {
+        let cv0 = b3_chunk_cv_nonroot(last, counter(n_chunks))
+        b3_merge_root(cv0, st, n_chunks, 0)
+    }
+}
+
+spec fn b3_empty_spec() -> [u8; 1728] {
+    [u8(0) for j in 0..1728]
+}
+
+spec fn b3_prefix(msg: &[u8], n: nat) -> [u8; 1728]
+    requires n * 1024 <= msg.len
+    decreases n
+{
+    if n == 0 {
+        b3_empty_spec()
+    } else {
+        b3_store_spec(
+            b3_prefix(msg, n - 1),
+            bytes_of(b3_carried_cv(b3_prefix(msg, n - 1), msg[(n - 1) * 1024 .. n * 1024], n - 1)),
+            n - 1,
+        )
+    }
+}
+
+spec fn b3_hash(msg: &[u8]) -> [u32; 8] {
+    if msg.len <= 1024 {
+        b3_finish_spec(b3_prefix(msg, 0), msg[0 .. msg.len], 0)
+    } else {
+        let n = (msg.len - 1) / 1024
+        b3_finish_spec(b3_prefix(msg, n), msg[n * 1024 .. msg.len], n)
+    }
+}
+
+spec fn hex_digit(n: nat) -> u8 {
+    if n < 10 { u8(48 + n) } else { u8(87 + n) }
+}
+
+spec fn hex64_byte(d: &[u8; 32], i: nat) -> u8 {
+    if i == 64 {
+        10
+    } else if i % 2 == 0 {
+        hex_digit(d[i / 2] / 16)
+    } else {
+        hex_digit(d[i / 2] % 16)
+    }
+}
+
+spec fn hex64_nl(d: &[u8; 32]) -> [u8; 65] {
+    [hex64_byte(d, i) for i in 0..65]
+}
+
+executable {
+    requires stdin.len <= 18446744073709551615
+    ensures stdout == hex64_nl(bytes_of(b3_hash(stdin)))
+    stack(32768)
+    needs(avx)
+}

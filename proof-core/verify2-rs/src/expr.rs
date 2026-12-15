@@ -3196,9 +3196,18 @@ pub fn resolve_each_call<'a>(
     let Some(def) = ctx.defs.get(f_name) else {
         return Err(err_msg.to_string());
     };
-    let mut vs = Vec::with_capacity(arg_exprs.len());
+    let mut raw_args = Vec::with_capacity(arg_exprs.len());
     for ae in arg_exprs {
-        vs.push(eval_sexpr(ctx, ae, env, st, Some(stream))?);
+        raw_args.push(eval_sexpr_mode(ctx, ae, env, st, Some(stream), false)?);
+    }
+    let mut vs = vec![SpecVal::Row(r_const_i64(0)); raw_args.len()];
+    for idx in (0..raw_args.len()).rev() {
+        let (a, a_byte) = raw_args[idx].clone();
+        if matches!(a, SpecVal::Call(_, _)) {
+            vs[idx] = SpecVal::Row(as_num_with(ctx, a, a_byte, env, st, Some(stream), 8, false)?);
+        } else {
+            vs[idx] = a;
+        }
     }
     if def.params.len() != vs.len() {
         return Err(err_msg.to_string());

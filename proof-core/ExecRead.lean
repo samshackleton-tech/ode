@@ -530,7 +530,7 @@ def lowerExpr (fnParamTys : List (String × List OType)) (wmFns : List String)
     else if op == "~" then .ok (.bin "^" (.num ((2 ^ wbits : Nat) - 1)) sub)
     else .error s!"exec-ocl: unsupported unary op `{op}`"
   | .bin op a b =>
-    if wm && !(op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||") then do
+    if wm && !(op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" || op == "/" || op == "%") then do
       let la ← lowerExpr fnParamTys wmFns envTys 32 true a
       let rwm := !(op == ">>>" || op == "<<<" || op == "<<" || op == ">>")
       let rb ← lowerExpr fnParamTys wmFns envTys (if rwm then 32 else 64) rwm b
@@ -641,7 +641,8 @@ def lowerExpr (fnParamTys : List (String × List OType)) (wmFns : List String)
     .ok (.ifx lc lt le)
   | .letx v tyOpt rhs body => do
     let ew := match tyOpt with | some ty => ty.widthBits | none => wbits
-    let lr ← lowerExpr fnParamTys wmFns envTys ew wm rhs
+    let rwm := match tyOpt with | some ty => wm && ty.isWordParam | none => wm
+    let lr ← lowerExpr fnParamTys wmFns envTys ew rwm rhs
     let env' := match tyOpt with | some ty => (v, ty) :: envTys | none => envTys
     let lb ← lowerExpr fnParamTys wmFns env' wbits wm body
     .ok (.letx v lr lb)

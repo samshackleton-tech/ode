@@ -728,8 +728,11 @@ fn lower_ast(
             }
         }
         Ast::Bin(op, a, b) => {
-            let is_cmp = matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||");
-            if wm && !is_cmp {
+            let is_non_word = matches!(
+                op.as_str(),
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "/" | "%"
+            );
+            if wm && !is_non_word {
                 let la = lower_ast(fn_param_tys, wm_fns, env_tys, 32, true, a)?;
                 let rwm = !matches!(op.as_str(), ">>>" | "<<<" | "<<" | ">>");
                 let rb = lower_ast(fn_param_tys, wm_fns, env_tys, if rwm { 32 } else { 64 }, rwm, b)?;
@@ -893,7 +896,8 @@ fn lower_ast(
         }
         Ast::Let(x, ty_opt, rhs, rest) => {
             let ew = ty_opt.as_ref().map_or(wbits, SpecTy::width_bits);
-            let lr = lower_ast(fn_param_tys, wm_fns, env_tys, ew, wm, rhs)?;
+            let rwm = ty_opt.as_ref().map_or(wm, |t| wm && t.is_word_param());
+            let lr = lower_ast(fn_param_tys, wm_fns, env_tys, ew, rwm, rhs)?;
             let mut env2 = env_tys.clone();
             if let Some(ty) = ty_opt {
                 env2.insert(x.clone(), ty.clone());
@@ -1045,7 +1049,7 @@ pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefD
     ))
 }
 
-const OWN_BUILTINS: &[&str] = &[
+pub const OWN_BUILTINS: &[&str] = &[
     "len",
     "word",
     "counter",
