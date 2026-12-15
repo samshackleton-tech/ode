@@ -1,0 +1,2784 @@
+{
+  "run_id": "crucible29-ode2-advice-c650",
+  "prereg_commit": "af86435b3e8d143e99714fc9225344feb0ce401b",
+  "status": "complete",
+  "completed_cells": 72,
+  "finished_utc": "2026-12-15T18:32:42Z",
+  "tasks": [
+    "words",
+    "weights",
+    "plus",
+    "decode",
+    "scan",
+    "table",
+    "copy",
+    "payload",
+    "mul",
+    "rank",
+    "packed",
+    "raw"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "strict_passes": 7,
+  "dual_verified_passes": 7,
+  "total_cells": 72,
+  "verify2_passes": 7,
+  "native_passes": 7,
+  "dual_and_native_passes": 7,
+  "total_rounds": 72,
+  "total_cost_usd": 18.5393,
+  "wall_s": 756.98,
+  "failure_categories": {
+    "arith_need_entail": 39,
+    "arith_need_compare": 9,
+    "spec_need_open": 7,
+    "place_error": 4,
+    "compile_or_parse_error": 3,
+    "unsupported_spec_or_hl": 2,
+    "call_contract_args": 1
+  },
+  "cells": [
+    {
+      "task": "copy",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "feedback_b3": "d474d6f3e42b6534f4fb759610dc9fe4230b56f62f24f12a4fc1b79fb6501243"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0094,
+      "total_api_s": 24.84,
+      "total_tool_s": 8.81,
+      "wall_elapsed_s": 33.68,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "copy",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "feedback_b3": "6e854f9f7c29df931320ac8f5a9b4474fd9706917c46e24e6387a2e4a6a4c4a5"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0095,
+      "total_api_s": 25.2,
+      "total_tool_s": 0.39,
+      "wall_elapsed_s": 25.6,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error"
+      ]
+    },
+    {
+      "task": "copy",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "feedback_b3": "d474d6f3e42b6534f4fb759610dc9fe4230b56f62f24f12a4fc1b79fb6501243"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4864,
+      "total_api_s": 43.97,
+      "total_tool_s": 8.72,
+      "wall_elapsed_s": 52.7,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "copy",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "feedback_b3": "6e854f9f7c29df931320ac8f5a9b4474fd9706917c46e24e6387a2e4a6a4c4a5"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4851,
+      "total_api_s": 43.48,
+      "total_tool_s": 8.61,
+      "wall_elapsed_s": 52.1,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "copy",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "feedback_b3": "d474d6f3e42b6534f4fb759610dc9fe4230b56f62f24f12a4fc1b79fb6501243"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.114,
+      "total_api_s": 46.74,
+      "total_tool_s": 8.48,
+      "wall_elapsed_s": 55.24,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "copy",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "feedback_b3": "6e854f9f7c29df931320ac8f5a9b4474fd9706917c46e24e6387a2e4a6a4c4a5"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1145,
+      "total_api_s": 48.8,
+      "total_tool_s": 8.62,
+      "wall_elapsed_s": 57.43,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "feedback_b3": "a0391f4ba5a60019872cb7a1f8563927693143dc1898a3443204597a72b33b3c"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0104,
+      "total_api_s": 31.04,
+      "total_tool_s": 40.45,
+      "wall_elapsed_s": 71.52,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "decode",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "feedback_b3": "b15e458a7d51cedde94ded2ddb54d601c7aef2b5d3f29e3b94eeed18624fa8e4"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0104,
+      "total_api_s": 30.8,
+      "total_tool_s": 40.85,
+      "wall_elapsed_s": 71.67,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "feedback_b3": "a0391f4ba5a60019872cb7a1f8563927693143dc1898a3443204597a72b33b3c"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5362,
+      "total_api_s": 61.88,
+      "total_tool_s": 41.13,
+      "wall_elapsed_s": 103.03,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "feedback_b3": "b15e458a7d51cedde94ded2ddb54d601c7aef2b5d3f29e3b94eeed18624fa8e4"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.85,
+      "total_api_s": 127.97,
+      "total_tool_s": 0.48,
+      "wall_elapsed_s": 128.46,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "place_error"
+      ]
+    },
+    {
+      "task": "decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "feedback_b3": "a0391f4ba5a60019872cb7a1f8563927693143dc1898a3443204597a72b33b3c"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1518,
+      "total_api_s": 77.52,
+      "total_tool_s": 41.1,
+      "wall_elapsed_s": 118.64,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "feedback_b3": "b15e458a7d51cedde94ded2ddb54d601c7aef2b5d3f29e3b94eeed18624fa8e4"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1514,
+      "total_api_s": 77.75,
+      "total_tool_s": 38.86,
+      "wall_elapsed_s": 116.64,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "mul",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "feedback_b3": "5ee904ef06216ecd63158829beda2911611dc6976399aa237b1a5d4ca7fbd94c"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0167,
+      "total_api_s": 51.51,
+      "total_tool_s": 19.11,
+      "wall_elapsed_s": 70.63,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "mul",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "feedback_b3": "8fc7d1389f5747a9faffe78592da7b1f9433797cca3d5893207cb7d12c92a7a5"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0165,
+      "total_api_s": 47.65,
+      "total_tool_s": 19.58,
+      "wall_elapsed_s": 67.25,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "call_contract_args"
+      ]
+    },
+    {
+      "task": "mul",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "feedback_b3": "5ee904ef06216ecd63158829beda2911611dc6976399aa237b1a5d4ca7fbd94c"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.9068,
+      "total_api_s": 123.65,
+      "total_tool_s": 19.75,
+      "wall_elapsed_s": 143.41,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "mul",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "feedback_b3": "8fc7d1389f5747a9faffe78592da7b1f9433797cca3d5893207cb7d12c92a7a5"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.9077,
+      "total_api_s": 123.56,
+      "total_tool_s": 18.64,
+      "wall_elapsed_s": 142.25,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "mul",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "feedback_b3": "5ee904ef06216ecd63158829beda2911611dc6976399aa237b1a5d4ca7fbd94c"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.2168,
+      "total_api_s": 128.62,
+      "total_tool_s": 20.84,
+      "wall_elapsed_s": 149.47,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "mul",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "feedback_b3": "8fc7d1389f5747a9faffe78592da7b1f9433797cca3d5893207cb7d12c92a7a5"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.2169,
+      "total_api_s": 133.25,
+      "total_tool_s": 18.72,
+      "wall_elapsed_s": 151.99,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "packed",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "feedback_b3": "de111a2a1bf90f06ead41b8994cc5ac20c21d67c91a048fb4ae90d39e000395f"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0146,
+      "total_api_s": 58.21,
+      "total_tool_s": 19.58,
+      "wall_elapsed_s": 77.83,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "packed",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "feedback_b3": "8385641784f19b87fee643f1c8382e57384a146dbbb63a24baf4a038358233c0"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0128,
+      "total_api_s": 40.93,
+      "total_tool_s": 18.98,
+      "wall_elapsed_s": 59.94,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "packed",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "feedback_b3": "de111a2a1bf90f06ead41b8994cc5ac20c21d67c91a048fb4ae90d39e000395f"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.6403,
+      "total_api_s": 68.76,
+      "total_tool_s": 19.07,
+      "wall_elapsed_s": 87.85,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "packed",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "feedback_b3": "8385641784f19b87fee643f1c8382e57384a146dbbb63a24baf4a038358233c0"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.6368,
+      "total_api_s": 67.95,
+      "total_tool_s": 19.57,
+      "wall_elapsed_s": 87.54,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "packed",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "feedback_b3": "de111a2a1bf90f06ead41b8994cc5ac20c21d67c91a048fb4ae90d39e000395f"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1594,
+      "total_api_s": 79.2,
+      "total_tool_s": 30.55,
+      "wall_elapsed_s": 109.82,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "packed",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "feedback_b3": "8385641784f19b87fee643f1c8382e57384a146dbbb63a24baf4a038358233c0"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1652,
+      "total_api_s": 85.56,
+      "total_tool_s": 19.28,
+      "wall_elapsed_s": 104.86,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "place_error"
+      ]
+    },
+    {
+      "task": "payload",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "feedback_b3": "c63760a822df5369b7bcffb79c87dda8214c064ec036ed6a57f4e6e648a0f633"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.008,
+      "total_api_s": 25.31,
+      "total_tool_s": 5.83,
+      "wall_elapsed_s": 31.15,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "payload",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "feedback_b3": "29505daa8f8aa0dfb7190fc7026063694a0940a8c02574da9467debd0dc99cee"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0082,
+      "total_api_s": 26.76,
+      "total_tool_s": 5.35,
+      "wall_elapsed_s": 32.12,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "payload",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "feedback_b3": "c63760a822df5369b7bcffb79c87dda8214c064ec036ed6a57f4e6e648a0f633"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4322,
+      "total_api_s": 51.84,
+      "total_tool_s": 0.37,
+      "wall_elapsed_s": 52.22,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error"
+      ]
+    },
+    {
+      "task": "payload",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "feedback_b3": "29505daa8f8aa0dfb7190fc7026063694a0940a8c02574da9467debd0dc99cee"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.4131,
+      "total_api_s": 46.49,
+      "total_tool_s": 9.36,
+      "wall_elapsed_s": 57.03,
+      "native_s": 1.164,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 50/50",
+      "final_metrics": {
+        "proof_bytes": 245594,
+        "functions": 17,
+        "instructions": 986,
+        "code_bytes": 4068,
+        "contract_id": "x2n7jqk6e45n5ftjauhqc7svo2erks3kkbqckddg2cojx6753u2a",
+        "verdict": "shown",
+        "audit_s": 0.671,
+        "pack_s": 8.686,
+        "native_s": 1.164
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "payload",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "feedback_b3": "c63760a822df5369b7bcffb79c87dda8214c064ec036ed6a57f4e6e648a0f633"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1173,
+      "total_api_s": 55.17,
+      "total_tool_s": 8.79,
+      "wall_elapsed_s": 63.98,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "payload",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "feedback_b3": "29505daa8f8aa0dfb7190fc7026063694a0940a8c02574da9467debd0dc99cee"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1169,
+      "total_api_s": 54.89,
+      "total_tool_s": 9.57,
+      "wall_elapsed_s": 65.88,
+      "native_s": 1.401,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 50/50",
+      "final_metrics": {
+        "proof_bytes": 245543,
+        "functions": 17,
+        "instructions": 982,
+        "code_bytes": 4052,
+        "contract_id": "x2n7jqk6e45n5ftjauhqc7svo2erks3kkbqckddg2cojx6753u2a",
+        "verdict": "shown",
+        "audit_s": 0.662,
+        "pack_s": 8.911,
+        "native_s": 1.401
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "plus",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "feedback_b3": "908a5ddcdefe28886d895930840ba0cb756ead82f88400e4dd1cc9c9e4d8731a"
+      },
+      "parent_task": "x25519",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0132,
+      "total_api_s": 33.0,
+      "total_tool_s": 243.5,
+      "wall_elapsed_s": 277.05,
+      "native_s": 0.491,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 26/26",
+      "final_metrics": {
+        "proof_bytes": 1412239,
+        "functions": 27,
+        "instructions": 1711,
+        "code_bytes": 9001,
+        "contract_id": "o4n5hagpni5crat3xjqy4lnz5y3dkcafrxsvnwkjgth2bd7f2i6q",
+        "verdict": "shown",
+        "audit_s": 5.726,
+        "pack_s": 237.774,
+        "native_s": 0.491
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "plus",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "feedback_b3": "1324fbb774a8bbf60eb9d84c4ee8f16a4bc97f663638cdab4c900be4f984afcb"
+      },
+      "parent_task": "x25519",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.0132,
+      "total_api_s": 32.87,
+      "total_tool_s": 243.2,
+      "wall_elapsed_s": 276.62,
+      "native_s": 0.476,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 26/26",
+      "final_metrics": {
+        "proof_bytes": 1412239,
+        "functions": 27,
+        "instructions": 1711,
+        "code_bytes": 9001,
+        "contract_id": "o4n5hagpni5crat3xjqy4lnz5y3dkcafrxsvnwkjgth2bd7f2i6q",
+        "verdict": "shown",
+        "audit_s": 5.701,
+        "pack_s": 237.503,
+        "native_s": 0.476
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "plus",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "feedback_b3": "908a5ddcdefe28886d895930840ba0cb756ead82f88400e4dd1cc9c9e4d8731a"
+      },
+      "parent_task": "x25519",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.7287,
+      "total_api_s": 83.0,
+      "total_tool_s": 242.45,
+      "wall_elapsed_s": 326.01,
+      "native_s": 0.521,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 26/26",
+      "final_metrics": {
+        "proof_bytes": 1412239,
+        "functions": 27,
+        "instructions": 1711,
+        "code_bytes": 9001,
+        "contract_id": "o4n5hagpni5crat3xjqy4lnz5y3dkcafrxsvnwkjgth2bd7f2i6q",
+        "verdict": "shown",
+        "audit_s": 5.817,
+        "pack_s": 236.63,
+        "native_s": 0.521
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "plus",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "feedback_b3": "1324fbb774a8bbf60eb9d84c4ee8f16a4bc97f663638cdab4c900be4f984afcb"
+      },
+      "parent_task": "x25519",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.7284,
+      "total_api_s": 82.31,
+      "total_tool_s": 242.09,
+      "wall_elapsed_s": 324.92,
+      "native_s": 0.473,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 26/26",
+      "final_metrics": {
+        "proof_bytes": 1412239,
+        "functions": 27,
+        "instructions": 1711,
+        "code_bytes": 9001,
+        "contract_id": "o4n5hagpni5crat3xjqy4lnz5y3dkcafrxsvnwkjgth2bd7f2i6q",
+        "verdict": "shown",
+        "audit_s": 5.657,
+        "pack_s": 236.435,
+        "native_s": 0.473
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "plus",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "feedback_b3": "908a5ddcdefe28886d895930840ba0cb756ead82f88400e4dd1cc9c9e4d8731a"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1721,
+      "total_api_s": 85.24,
+      "total_tool_s": 0.52,
+      "wall_elapsed_s": 85.76,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "place_error"
+      ]
+    },
+    {
+      "task": "plus",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "feedback_b3": "1324fbb774a8bbf60eb9d84c4ee8f16a4bc97f663638cdab4c900be4f984afcb"
+      },
+      "parent_task": "x25519",
+      "dual_verified": true,
+      "strict_pass": true,
+      "rounds_used": 1,
+      "rounds_to_pass": 1,
+      "passing_rounds": 1,
+      "best_round": 1,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "passed",
+      "total_cost_usd": 0.1718,
+      "total_api_s": 86.37,
+      "total_tool_s": 239.99,
+      "wall_elapsed_s": 326.86,
+      "native_s": 0.464,
+      "verify2_pass": true,
+      "native_status": "pass",
+      "native_detail": "NATIVE_PASS 26/26",
+      "final_metrics": {
+        "proof_bytes": 1412239,
+        "functions": 27,
+        "instructions": 1711,
+        "code_bytes": 9001,
+        "contract_id": "o4n5hagpni5crat3xjqy4lnz5y3dkcafrxsvnwkjgth2bd7f2i6q",
+        "verdict": "shown",
+        "audit_s": 5.406,
+        "pack_s": 234.582,
+        "native_s": 0.464
+      },
+      "round_categories": [
+        "passed"
+      ]
+    },
+    {
+      "task": "rank",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "feedback_b3": "9c1d4728a5e9ea3801404d92fb56440103e1337bfb0661869433357ee1f2edea"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0096,
+      "total_api_s": 28.37,
+      "total_tool_s": 20.81,
+      "wall_elapsed_s": 49.22,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "rank",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "feedback_b3": "4731c69e2b1a89ffdaa91a54b13325a0bcce633917bf191d068c9fff8084e7b6"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0095,
+      "total_api_s": 28.96,
+      "total_tool_s": 0.6,
+      "wall_elapsed_s": 29.58,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "unsupported_spec_or_hl"
+      ]
+    },
+    {
+      "task": "rank",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "feedback_b3": "9c1d4728a5e9ea3801404d92fb56440103e1337bfb0661869433357ee1f2edea"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4945,
+      "total_api_s": 55.22,
+      "total_tool_s": 23.04,
+      "wall_elapsed_s": 78.32,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "rank",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "feedback_b3": "4731c69e2b1a89ffdaa91a54b13325a0bcce633917bf191d068c9fff8084e7b6"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4963,
+      "total_api_s": 56.02,
+      "total_tool_s": 21.65,
+      "wall_elapsed_s": 77.71,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "rank",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "feedback_b3": "9c1d4728a5e9ea3801404d92fb56440103e1337bfb0661869433357ee1f2edea"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.134,
+      "total_api_s": 61.66,
+      "total_tool_s": 20.9,
+      "wall_elapsed_s": 82.59,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "rank",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "feedback_b3": "4731c69e2b1a89ffdaa91a54b13325a0bcce633917bf191d068c9fff8084e7b6"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1308,
+      "total_api_s": 58.25,
+      "total_tool_s": 20.98,
+      "wall_elapsed_s": 79.27,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "raw",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "feedback_b3": "224425fec9fef0500c7b1ce3244ae2074d30ff16193d12c528e9d5e3994ddc62"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0087,
+      "total_api_s": 22.11,
+      "total_tool_s": 7.76,
+      "wall_elapsed_s": 29.88,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "raw",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "feedback_b3": "a8657f99650895cb714d752c0f1c6cc7afd7c33d4c6698e36c75782b0c06ec64"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0088,
+      "total_api_s": 24.02,
+      "total_tool_s": 0.38,
+      "wall_elapsed_s": 24.4,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "unsupported_spec_or_hl"
+      ]
+    },
+    {
+      "task": "raw",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "feedback_b3": "224425fec9fef0500c7b1ce3244ae2074d30ff16193d12c528e9d5e3994ddc62"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4784,
+      "total_api_s": 51.6,
+      "total_tool_s": 7.65,
+      "wall_elapsed_s": 59.26,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "raw",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "feedback_b3": "a8657f99650895cb714d752c0f1c6cc7afd7c33d4c6698e36c75782b0c06ec64"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.4777,
+      "total_api_s": 51.46,
+      "total_tool_s": 7.64,
+      "wall_elapsed_s": 59.13,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "raw",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "feedback_b3": "224425fec9fef0500c7b1ce3244ae2074d30ff16193d12c528e9d5e3994ddc62"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1337,
+      "total_api_s": 56.67,
+      "total_tool_s": 6.12,
+      "wall_elapsed_s": 62.8,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "raw",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "feedback_b3": "a8657f99650895cb714d752c0f1c6cc7afd7c33d4c6698e36c75782b0c06ec64"
+      },
+      "parent_task": "zstd_frame_decode",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1359,
+      "total_api_s": 57.41,
+      "total_tool_s": 7.43,
+      "wall_elapsed_s": 64.86,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "scan",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "feedback_b3": "164dedbbe23ab552eb92757380128970d0667c2223c7bbcda554958fac03fd60"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0107,
+      "total_api_s": 31.75,
+      "total_tool_s": 29.65,
+      "wall_elapsed_s": 61.46,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "scan",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "feedback_b3": "5c4d80cfee405c957690b36d8a8b042fd540af3f0ebf4ddb5bc353f9c03a5539"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0107,
+      "total_api_s": 31.04,
+      "total_tool_s": 28.44,
+      "wall_elapsed_s": 59.52,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "scan",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "feedback_b3": "164dedbbe23ab552eb92757380128970d0667c2223c7bbcda554958fac03fd60"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5566,
+      "total_api_s": 63.53,
+      "total_tool_s": 26.88,
+      "wall_elapsed_s": 90.45,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "scan",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "feedback_b3": "5c4d80cfee405c957690b36d8a8b042fd540af3f0ebf4ddb5bc353f9c03a5539"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5821,
+      "total_api_s": 71.54,
+      "total_tool_s": 26.87,
+      "wall_elapsed_s": 98.45,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "scan",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "feedback_b3": "164dedbbe23ab552eb92757380128970d0667c2223c7bbcda554958fac03fd60"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1516,
+      "total_api_s": 85.28,
+      "total_tool_s": 25.64,
+      "wall_elapsed_s": 110.96,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "scan",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "feedback_b3": "5c4d80cfee405c957690b36d8a8b042fd540af3f0ebf4ddb5bc353f9c03a5539"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1505,
+      "total_api_s": 77.17,
+      "total_tool_s": 27.46,
+      "wall_elapsed_s": 104.67,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "table",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "feedback_b3": "8e1921e1cbc0964f9259c9d9b2468838da6782a4d82a3f8ffecc547d2cb61d35"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0103,
+      "total_api_s": 34.86,
+      "total_tool_s": 0.65,
+      "wall_elapsed_s": 35.52,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "place_error"
+      ]
+    },
+    {
+      "task": "table",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "feedback_b3": "2627df9fcdeed425fb6ada67aaccf5d8712f4aa3dbda3b52429bd1ad1bdc4ee1"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0097,
+      "total_api_s": 29.79,
+      "total_tool_s": 1.7,
+      "wall_elapsed_s": 31.5,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "compile_or_parse_error"
+      ]
+    },
+    {
+      "task": "table",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "feedback_b3": "8e1921e1cbc0964f9259c9d9b2468838da6782a4d82a3f8ffecc547d2cb61d35"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5199,
+      "total_api_s": 62.24,
+      "total_tool_s": 21.5,
+      "wall_elapsed_s": 83.81,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "table",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "feedback_b3": "2627df9fcdeed425fb6ada67aaccf5d8712f4aa3dbda3b52429bd1ad1bdc4ee1"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5071,
+      "total_api_s": 58.23,
+      "total_tool_s": 23.05,
+      "wall_elapsed_s": 81.31,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "table",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "feedback_b3": "8e1921e1cbc0964f9259c9d9b2468838da6782a4d82a3f8ffecc547d2cb61d35"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1361,
+      "total_api_s": 61.75,
+      "total_tool_s": 22.3,
+      "wall_elapsed_s": 84.09,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "table",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "feedback_b3": "2627df9fcdeed425fb6ada67aaccf5d8712f4aa3dbda3b52429bd1ad1bdc4ee1"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.14,
+      "total_api_s": 67.8,
+      "total_tool_s": 20.54,
+      "wall_elapsed_s": 88.38,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "weights",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "feedback_b3": "75e5016bfba44ccfb5fef25ef363be4fef6c50ca36bd660d18db73e8ef2d8b23"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0126,
+      "total_api_s": 41.71,
+      "total_tool_s": 19.44,
+      "wall_elapsed_s": 61.21,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_compare"
+      ]
+    },
+    {
+      "task": "weights",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "feedback_b3": "c6a177a2ddb9ef2eb7412dfdf8e37d546e105f26fc438374958a33456b03800b"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0127,
+      "total_api_s": 43.4,
+      "total_tool_s": 28.63,
+      "wall_elapsed_s": 72.09,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "weights",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "feedback_b3": "75e5016bfba44ccfb5fef25ef363be4fef6c50ca36bd660d18db73e8ef2d8b23"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5904,
+      "total_api_s": 67.36,
+      "total_tool_s": 22.52,
+      "wall_elapsed_s": 89.92,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "weights",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "feedback_b3": "c6a177a2ddb9ef2eb7412dfdf8e37d546e105f26fc438374958a33456b03800b"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.5886,
+      "total_api_s": 67.23,
+      "total_tool_s": 22.42,
+      "wall_elapsed_s": 89.71,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "weights",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "feedback_b3": "75e5016bfba44ccfb5fef25ef363be4fef6c50ca36bd660d18db73e8ef2d8b23"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1655,
+      "total_api_s": 74.19,
+      "total_tool_s": 22.59,
+      "wall_elapsed_s": 96.84,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "weights",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "feedback_b3": "c6a177a2ddb9ef2eb7412dfdf8e37d546e105f26fc438374958a33456b03800b"
+      },
+      "parent_task": "zstd_huffman_literals",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.165,
+      "total_api_s": 73.98,
+      "total_tool_s": 23.75,
+      "wall_elapsed_s": 97.77,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "words",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "feedback_b3": "3e8912b507625db95f46d65e6dacc88a2a2deba1bec91fe0acfca289d3124724"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0153,
+      "total_api_s": 57.31,
+      "total_tool_s": 150.1,
+      "wall_elapsed_s": 207.45,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "words",
+      "model": "anthropic/claude-haiku-5.5",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "feedback_b3": "80c567cb76af25ba733eb75dfbeba4d2f59d90f43fe90edcef39f8af765aa284"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.0143,
+      "total_api_s": 49.36,
+      "total_tool_s": 149.28,
+      "wall_elapsed_s": 198.67,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "words",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "feedback_b3": "3e8912b507625db95f46d65e6dacc88a2a2deba1bec91fe0acfca289d3124724"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.7669,
+      "total_api_s": 106.78,
+      "total_tool_s": 291.82,
+      "wall_elapsed_s": 398.64,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "words",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "prompt",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "feedback_b3": "80c567cb76af25ba733eb75dfbeba4d2f59d90f43fe90edcef39f8af765aa284"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.7591,
+      "total_api_s": 104.94,
+      "total_tool_s": 283.36,
+      "wall_elapsed_s": 388.35,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "spec_need_open"
+      ]
+    },
+    {
+      "task": "words",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "advice",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "feedback_b3": "3e8912b507625db95f46d65e6dacc88a2a2deba1bec91fe0acfca289d3124724"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1984,
+      "total_api_s": 118.73,
+      "total_tool_s": 343.74,
+      "wall_elapsed_s": 462.53,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    },
+    {
+      "task": "words",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "arm": "facts",
+      "experience_mode": "self-load",
+      "repair": {
+        "arms": [
+          "facts",
+          "advice"
+        ],
+        "source_b3": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "feedback_b3": "80c567cb76af25ba733eb75dfbeba4d2f59d90f43fe90edcef39f8af765aa284"
+      },
+      "parent_task": "x25519",
+      "dual_verified": false,
+      "strict_pass": false,
+      "rounds_used": 1,
+      "rounds_to_pass": null,
+      "passing_rounds": 0,
+      "best_round": null,
+      "initial_perf": null,
+      "best_perf": null,
+      "stopped_reason": "max_rounds",
+      "total_cost_usd": 0.1846,
+      "total_api_s": 109.9,
+      "total_tool_s": 345.65,
+      "wall_elapsed_s": 455.58,
+      "native_s": null,
+      "verify2_pass": null,
+      "native_status": "not_run",
+      "native_detail": null,
+      "final_metrics": {},
+      "round_categories": [
+        "arith_need_entail"
+      ]
+    }
+  ]
+}
