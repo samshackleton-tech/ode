@@ -36,6 +36,19 @@ class DirectLowerer:
         self._inv_comp_cache = {}    # (fn_name, buf_name, norm_body_str, free_vs) -> (def_name, call_args_str)
         self._exported_spec_fns = self._compute_exported_spec_fns()
 
+    def _resolve_spec_fn_key(self, callee, env_types=None):
+        """Resolve an `IdentExpr` or `alias.name` `FieldExpr` callee to a key in `self.tm.spec_fns`."""
+        if isinstance(callee, IdentExpr):
+            if (env_types is None or callee.name not in env_types) and callee.name in self.tm.spec_fns:
+                return callee.name
+        elif isinstance(callee, FieldExpr) and isinstance(callee.base, IdentExpr):
+            mmap = getattr(self.tm, "mod_maps", {}).get(callee.base.name)
+            if isinstance(mmap, dict):
+                mapped = mmap.get(callee.field)
+                if isinstance(mapped, str) and mapped in self.tm.spec_fns:
+                    return mapped
+        return None
+
     def _compute_exported_spec_fns(self):
         """Transitive set of `spec fn` names reachable from exported (`extern "C"` or sole root)
         function contracts. Never rewrite their `.ocl` bodies so canonical Contract IDs never shift."""
@@ -43,8 +56,9 @@ class DirectLowerer:
             if e is None:
                 return
             if isinstance(e, CallExpr):
-                if isinstance(e.callee, IdentExpr):
-                    acc.add(e.callee.name)
+                sk = self._resolve_spec_fn_key(e.callee)
+                if sk is not None:
+                    acc.add(sk)
                 _calls_in_expr(e.callee, acc)
                 for a in e.args:
                     _calls_in_expr(a, acc)
@@ -243,13 +257,7 @@ class DirectLowerer:
             rw_callee = self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
             rw_args = [self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for a in expr.args]
             # Catch `spec fn` arity mismatches at lowering time (before proof search!).
-            sf_key = None
-            if isinstance(expr.callee, IdentExpr) and expr.callee.name in self.tm.spec_fns:
-                sf_key = expr.callee.name
-            elif isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
-                pfx = getattr(self.tm, "use_aliases", {}).get(expr.callee.base.name)
-                if isinstance(pfx, str) and f"{pfx}__{expr.callee.field}" in self.tm.spec_fns:
-                    sf_key = f"{pfx}__{expr.callee.field}"
+            sf_key = self._resolve_spec_fn_key(expr.callee, env_types)
             if sf_key is not None:
                 sf_decl = self.tm.spec_fns[sf_key]
                 if len(rw_args) != len(sf_decl.params):
@@ -304,16 +312,9 @@ class DirectLowerer:
             and expr.args[0].value in (2, 4, 8)
         ):
             return expr.args[0].value
-        fname = None
-        if isinstance(expr.callee, IdentExpr):
-            fname = expr.callee.name
-        elif isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
-            alias = expr.callee.base.name
-            pfx = getattr(self.tm, "use_aliases", {}).get(alias)
-            if isinstance(pfx, str):
-                fname = f"{pfx}__{expr.callee.field}"
+        fname = self._resolve_spec_fn_key(expr.callee)
         seen = set() if _seen is None else _seen
-        if not fname or fname in seen or len(seen) >= 8 or fname not in self.tm.spec_fns:
+        if not fname or fname in seen or len(seen) >= 8:
             return 1
         seen.add(fname)
         sf = self.tm.spec_fns[fname]
@@ -486,9 +487,15 @@ class DirectLowerer:
                 and comp.body.callee.name not in ("len", "le_bytes", "bytes_of", "word", "words")
                 and all(isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args)
             )
+            # Never split a recursive `spec fn` across `__ode2_elem_<sf>` (would turn direct recursion
+            # into mutual recursion and detach `decreases`).
+            is_recursive = sf.decreases is not None or (f"{sf.name}(" in format_expr(comp.body))
             needs_wrap = (
-                (isinstance(comp.body, CallExpr) and any(not isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args))
-                or (not is_bare_call and "__" not in sf.name and sf.name not in self._exported_spec_fns)
+                not is_recursive
+                and (
+                    (isinstance(comp.body, CallExpr) and any(not isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args))
+                    or (not is_bare_call and "__" not in sf.name and sf.name not in self._exported_spec_fns)
+                )
             )
             if needs_wrap:
                 ename = f"__ode2_elem_{sf.name}"
@@ -1134,9 +1141,9 @@ class DirectLowerer:
                         bt = bt.base
                     if isinstance(bt, IntType) and bt.name in ("u8", "u16", "u32"):
                         ub = (1 << INT_BITS[bt.name]) - 1
-                        f_str = f"{v} <= {ub}"
-                        if f_str not in m_l:
-                            m_l.append(f_str)
+                        for f_str in (f"0 <= {v}", f"{v} <= {ub}"):
+                            if f_str not in m_l:
+                                m_l.append(f_str)
                 out.append(H.JoinStmt(m_l, w_l, ln))
             elif isinstance(st, BreakStmt):
                 out.append(H.BreakStmt(ln))
