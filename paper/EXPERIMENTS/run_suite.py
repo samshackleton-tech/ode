@@ -1344,15 +1344,16 @@ def initial_messages(task, target, experience_text):
 REPAIR_ARMS = (('old', 'new'), ('facts', 'advice'))
 
 
-def repair_jobs(cases, folder, tasks, models, targets):
+def repair_jobs(cases, folder, tasks, models, targets, arms=('old', 'new')):
     """Pair reports within case and model. Read each pinned input once."""
-    import ode_canon
+    arms = tuple(arms)
+    if arms not in REPAIR_ARMS:
+        raise ValueError('expected two known repair arms')
     by_id = {t['id']: t for t in tasks}
     seen = set()
     jobs = []
     if not cases or not folder or not models or len(set(models)) != len(models):
         raise ValueError('repair runs need cases, --repair-dir and distinct models')
-    arms = REPAIR_ARMS[1] if 'suggestion' in cases[0] else REPAIR_ARMS[0]
     for i, case in enumerate(cases):
         name, target = case['case'], case['target']
         if not re.fullmatch(r'[a-z][a-z0-9_]*', name) or name in seen:
@@ -1360,29 +1361,35 @@ def repair_jobs(cases, folder, tasks, models, targets):
         seen.add(name)
         if target not in targets or case['task'] not in by_id:
             raise ValueError(f'{name}: task and target must be among the reference controls')
-        if set(case['blake3']) != {'ode', *arms} or ('suggestion' in case) != ('advice' in arms):
+        pins = case.get('blake3')
+        if (not isinstance(pins, dict) or set(pins) != {'ode', *arms}
+                or ('suggestion' in case) != ('advice' in arms)):
             raise ValueError(f'{name}: inconsistent repair arms')
         inputs = {}
         for suffix in ('ode', *arms):
-            path = Path(folder) / f'{name}.{suffix}'
-            data = path.read_bytes()
-            if not data.strip() or ode_canon.blake3_256(data).hex() != case['blake3'][suffix]:
-                raise ValueError(f'{path.name}: empty or different from the registered bytes')
+            if suffix == 'advice':
+                # Only the registered hint is independent. Derive the treatment
+                # from the exact control bytes and verify the delivered digest.
+                suggestion = case['suggestion']
+                facts = inputs['facts']
+                if (not isinstance(suggestion, str) or not suggestion.strip() or suggestion.splitlines() != [suggestion]
+                        or not facts.endswith('\n') or re.search(r'(?im)^\s*hint:', facts)):
+                    raise ValueError(f'{name}: advice must append exactly the registered hint to the facts')
+                data = (facts + '  hint: ' + suggestion + '\n').encode('utf-8')
+            else:
+                data = (Path(folder) / f'{name}.{suffix}').read_bytes()
+            if not data.strip() or blake3_bytes_hex(data) != pins[suffix]:
+                detail = ' after appending the registered hint' if suffix == 'advice' else ''
+                raise ValueError(f'{name}.{suffix}: empty or different from the registered bytes{detail}')
             inputs[suffix] = data.decode('utf-8')
         if inputs[arms[0]] == inputs[arms[1]]:
             raise ValueError(f'{name}: identical reports do not test a feedback change')
-        if 'advice' in arms:
-            suggestion = case['suggestion']
-            facts = inputs['facts']
-            if (not isinstance(suggestion, str) or not suggestion.strip() or suggestion.splitlines() != [suggestion]
-                    or not facts.endswith('\n') or re.search(r'(?im)^\s*hint:', facts)
-                    or inputs['advice'] != facts + '  hint: ' + suggestion + '\n'):
-                raise ValueError(f'{name}: advice must append exactly the registered hint to the facts')
         for j, model in enumerate(models):
             experience = 'exp_selfload' if (i + j) % 2 else 'exp_prompt'
             order = arms[::-1] if (i // 2 + j) % 2 else arms
             for arm in order:
-                repair = dict(source=inputs['ode'], diagnostic=inputs[arm], experience=experience)
+                repair = dict(source=inputs['ode'], diagnostic=inputs[arm], experience=experience,
+                              arms=arms, source_b3=pins['ode'], feedback_b3=pins[arm])
                 task = dict(by_id[case['task']], case=name, repair=repair)
                 jobs.append((task, model, target, arm))
     return jobs
@@ -1663,6 +1670,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         "final_metrics": {},
         "rounds": [],
     }
+    if 'repair' in task:
+        cell['repair'] = {k: task['repair'][k] for k in ('arms', 'source_b3', 'feedback_b3')}
     is_perf_arm = 'repair' not in task and bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
     opt_rounds_left = args.opt_rounds if is_perf_arm else 0
     best_rank = None
@@ -2340,6 +2349,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                 "target": c["target"],
                 "arm": c.get("arm"),
                 "experience_mode": c.get("experience_mode", "none"),
+                **({'repair': c['repair'], 'parent_task': c['parent_task']} if 'repair' in c else {}),
                 "dual_verified": c.get("dual_verified", c["strict_pass"]),
                 "strict_pass": c["strict_pass"],
                 "rounds_used": len(c["rounds"]),
@@ -2837,7 +2847,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Push-button pre-registered cold-room experiment runner for Ode.")
     ap.add_argument("--run-id", required=True, help="Short run identifier, e.g. ebpf-v2")
     ap.add_argument("--preset", default="", help="Named fixed suite JSON in paper/EXPERIMENTS/suites/ (e.g. regression-v1)")
-    ap.add_argument('--repair-dir', type=Path, help='Directory with the frozen source and two reports per repair case')
+    ap.add_argument('--repair-dir', type=Path, help='Directory with each frozen source and its factual report (both reports for old/new)')
     ap.add_argument("--tasks", default=None, help="Comma-separated task IDs from paper/EXPERIMENTS/tasks/")
     ap.add_argument("--models", default=None)
     ap.add_argument("--targets", default=None)
@@ -2978,8 +2988,8 @@ def main(argv=None) -> int:
                                   capture_output=True)
             if blob.returncode or not blob.stdout.strip() or path.read_bytes() != blob.stdout:
                 raise SystemExit(f'{path.name}: register these study inputs in git before running')
-        jobs = repair_jobs(preset['repair_cases'], args.repair_dir, tasks, models, targets)
-        arms = list(dict.fromkeys(arm for _, _, _, arm in jobs))
+        arms = preset.get('repair_arms', ['old', 'new'])
+        jobs = repair_jobs(preset['repair_cases'], args.repair_dir, tasks, models, targets, arms)
     else:
         if args.repair_dir:
             raise SystemExit('--repair-dir requires a preset with repair_cases')

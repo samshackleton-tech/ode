@@ -1,0 +1,219 @@
+{
+  "name": "crucible29-ode2-advice-c650",
+  "description": "Same facts, one added automatic suggestion.",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 1,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "opt_rounds": 0,
+  "repair_arms": [
+    "facts",
+    "advice"
+  ],
+  "repair_cases": [
+    {
+      "case": "words",
+      "task": "x25519",
+      "target": "arm64",
+      "family": "held",
+      "origin": "C26:x25519__gpt-6.2-sol__arm64__exp_prompt.r2",
+      "function": "ladder",
+      "pc": "0xb4",
+      "suggestion": "factor that inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, or state `invariant v == spec_fn(...)` on the loop",
+      "blake3": {
+        "ode": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "facts": "80c567cb76af25ba733eb75dfbeba4d2f59d90f43fe90edcef39f8af765aa284",
+        "advice": "3e8912b507625db95f46d65e6dacc88a2a2deba1bec91fe0acfca289d3124724"
+      }
+    },
+    {
+      "case": "weights",
+      "task": "zstd_huffman_literals",
+      "target": "x86_64",
+      "family": "held",
+      "origin": "C26:zstd_huffman_literals__gpt-6.2-astra__x86_64__exp_prompt.r5",
+      "function": "tree",
+      "pc": "0x143",
+      "suggestion": "factor that inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, or state `invariant v == spec_fn(...)` on the loop",
+      "blake3": {
+        "ode": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "facts": "c6a177a2ddb9ef2eb7412dfdf8e37d546e105f26fc438374958a33456b03800b",
+        "advice": "75e5016bfba44ccfb5fef25ef363be4fef6c50ca36bd660d18db73e8ef2d8b23"
+      }
+    },
+    {
+      "case": "plus",
+      "task": "x25519",
+      "target": "x86_64",
+      "family": "call",
+      "origin": "C27:x25519__gpt-6.2-astra__x86_64__exp_prompt.r5",
+      "function": "ladder",
+      "pc": "0x4e5",
+      "suggestion": "If stores in an `inline fn` leave words missing, a contracted `fn` can establish the buffer, or pass the scalars directly.",
+      "blake3": {
+        "ode": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "facts": "1324fbb774a8bbf60eb9d84c4ee8f16a4bc97f663638cdab4c900be4f984afcb",
+        "advice": "908a5ddcdefe28886d895930840ba0cb756ead82f88400e4dd1cc9c9e4d8731a"
+      }
+    },
+    {
+      "case": "decode",
+      "task": "x25519",
+      "target": "arm64",
+      "family": "call",
+      "origin": "C27:x25519__gpt-6.2-astra__arm64__exp_prompt.r1",
+      "function": "decode",
+      "pc": "0x64",
+      "suggestion": "If stores in an `inline fn` leave words missing, a contracted `fn` can establish the buffer, or pass the scalars directly.",
+      "blake3": {
+        "ode": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "facts": "b15e458a7d51cedde94ded2ddb54d601c7aef2b5d3f29e3b94eeed18624fa8e4",
+        "advice": "a0391f4ba5a60019872cb7a1f8563927693143dc1898a3443204597a72b33b3c"
+      }
+    },
+    {
+      "case": "scan",
+      "task": "zstd_huffman_literals",
+      "target": "arm64",
+      "family": "symbol",
+      "origin": "C27:zstd_huffman_literals__gpt-6.2-astra__arm64__exp_prompt.r5",
+      "function": "sorted",
+      "pc": "0xdc",
+      "suggestion": "mirror the spec's branch condition, carry the missing relation in `invariant` / `join invariant ...`, or factor an inner scan into a small contracted helper `fn`",
+      "blake3": {
+        "ode": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "facts": "5c4d80cfee405c957690b36d8a8b042fd540af3f0ebf4ddb5bc353f9c03a5539",
+        "advice": "164dedbbe23ab552eb92757380128970d0667c2223c7bbcda554958fac03fd60"
+      }
+    },
+    {
+      "case": "table",
+      "task": "zstd_huffman_literals",
+      "target": "arm64",
+      "family": "symbol",
+      "origin": "C27:zstd_huffman_literals__gpt-6.2-astra__arm64__exp_selfload.r5",
+      "function": "symbol_table",
+      "pc": "0x6c",
+      "suggestion": "mirror the spec's branch condition, carry the missing relation in `invariant` / `join invariant ...`, or factor an inner scan into a small contracted helper `fn`",
+      "blake3": {
+        "ode": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "facts": "2627df9fcdeed425fb6ada67aaccf5d8712f4aa3dbda3b52429bd1ad1bdc4ee1",
+        "advice": "8e1921e1cbc0964f9259c9d9b2468838da6782a4d82a3f8ffecc547d2cb61d35"
+      }
+    },
+    {
+      "case": "copy",
+      "task": "zstd_frame_decode",
+      "target": "x86_64",
+      "family": "prefix",
+      "origin": "C27:zstd_frame_decode__gpt-6.2-sol__x86_64__exp_selfload.r2",
+      "function": "write_payload",
+      "pc": "0x49",
+      "suggestion": "mirror the spec's branch condition, carry the missing relation in `invariant` / `join invariant ...`, or factor an inner scan into a small contracted helper `fn`",
+      "blake3": {
+        "ode": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "facts": "6e854f9f7c29df931320ac8f5a9b4474fd9706917c46e24e6387a2e4a6a4c4a5",
+        "advice": "d474d6f3e42b6534f4fb759610dc9fe4230b56f62f24f12a4fc1b79fb6501243"
+      }
+    },
+    {
+      "case": "payload",
+      "task": "zstd_frame_decode",
+      "target": "arm64",
+      "family": "prefix",
+      "origin": "C27:zstd_frame_decode__gpt-6.2-astra__arm64__exp_prompt.r2",
+      "function": "payload",
+      "pc": "0x44",
+      "suggestion": "mirror the spec's branch condition, carry the missing relation in `invariant` / `join invariant ...`, or factor an inner scan into a small contracted helper `fn`",
+      "blake3": {
+        "ode": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "facts": "29505daa8f8aa0dfb7190fc7026063694a0940a8c02574da9467debd0dc99cee",
+        "advice": "c63760a822df5369b7bcffb79c87dda8214c064ec036ed6a57f4e6e648a0f633"
+      }
+    },
+    {
+      "case": "mul",
+      "task": "x25519",
+      "target": "x86_64",
+      "family": "call",
+      "origin": "C27:x25519__gpt-6.2-sol__x86_64__exp_prompt.r4",
+      "function": "mul_bits",
+      "pc": "0x224",
+      "suggestion": "If stores in an `inline fn` leave words missing, a contracted `fn` can establish the buffer, or pass the scalars directly.",
+      "blake3": {
+        "ode": "393882ea0ed1fcddc36fc6de39f883fe79555eb4b5488ffce7629831df824497",
+        "facts": "8fc7d1389f5747a9faffe78592da7b1f9433797cca3d5893207cb7d12c92a7a5",
+        "advice": "5ee904ef06216ecd63158829beda2911611dc6976399aa237b1a5d4ca7fbd94c"
+      }
+    },
+    {
+      "case": "rank",
+      "task": "zstd_huffman_literals",
+      "target": "arm64",
+      "family": "extent",
+      "origin": "C27:zstd_huffman_literals__gpt-6.2-astra__arm64__exp_selfload.r4",
+      "function": "rank_table",
+      "pc": "0xbc",
+      "suggestion": "annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `-> u64<0..N>`) so callers know their return range, or guard/bound operands explicitly",
+      "blake3": {
+        "ode": "f75f57d062dacc1717b8d86b951d514c14720bc497e7b2a4be8234d8b80db883",
+        "facts": "4731c69e2b1a89ffdaa91a54b13325a0bcce633917bf191d068c9fff8084e7b6",
+        "advice": "9c1d4728a5e9ea3801404d92fb56440103e1337bfb0661869433357ee1f2edea"
+      }
+    },
+    {
+      "case": "packed",
+      "task": "zstd_huffman_literals",
+      "target": "x86_64",
+      "family": "extent",
+      "origin": "C26:zstd_huffman_literals__gpt-6.2-astra__x86_64__exp_selfload.r5",
+      "function": "weights",
+      "pc": "0x107",
+      "suggestion": "keep `invariant off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes)",
+      "blake3": {
+        "ode": "5e8ae2616ce6f13c84440d60b5099c43a36c5b52f3ca09f96f6a158e338d9125",
+        "facts": "8385641784f19b87fee643f1c8382e57384a146dbbb63a24baf4a038358233c0",
+        "advice": "de111a2a1bf90f06ead41b8994cc5ac20c21d67c91a048fb4ae90d39e000395f"
+      }
+    },
+    {
+      "case": "raw",
+      "task": "zstd_frame_decode",
+      "target": "x86_64",
+      "family": "extent",
+      "origin": "C26:zstd_frame_decode__gpt-6.2-sol__x86_64__exp_prompt.r2",
+      "function": "raw_output",
+      "pc": "0x17a",
+      "suggestion": "Check off-by-one guards, add the bound to the loop's `invariant` clause, or inline a small helper (`inline fn`) if callers need its internal bounds",
+      "blake3": {
+        "ode": "eb1fe91a0d6fa4adbc7762b9715d9a6bbb8cf7dcc204d6177bd4728b79834d63",
+        "facts": "a8657f99650895cb714d752c0f1c6cc7afd7c33d4c6698e36c75782b0c06ec64",
+        "advice": "224425fec9fef0500c7b1ce3244ae2074d30ff16193d12c528e9d5e3994ddc62"
+      }
+    }
+  ]
+}

@@ -119,6 +119,26 @@ class TestCruciblePostmortem(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, field):
                 pm.extract_selfload_audit([old, cell('new', **{field: 'different'})])
 
+    def test_repair_case_can_have_its_parent_name(self):
+        def cell(arm, **changes):
+            record = dict(arms=['facts', 'advice'], source_b3='src', feedback_b3=arm)
+            record.update(changes)
+            return pathlib.Path(arm), dict(task='x25519', parent_task='x25519', model='m', target='arm64',
+                                          expected_contract_id='chosen', experience_mode='prompt',
+                                          arm=arm, repair=record, strict_pass=True)
+
+        facts = cell('facts')
+        pair = [facts, cell('advice')]
+        self.assertEqual(pm.extract_selfload_audit(pair)['repair_pairs'], dict(both=1, prompt=1))
+        for field, value in [('arms', ['old', 'new']), ('source_b3', 'other'), ('feedback_b3', 'facts'),
+                             ('feedback_b3', '')]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                pm.extract_selfload_audit([facts, cell('advice', **{field: value})])
+        for (_, c), label in zip(pair, ['old', 'new']):
+            del c['repair']
+            c['arm'] = label
+        self.assertEqual(pm.extract_selfload_audit(pair)['repair_pairs'], dict(both=1, prompt=1))
+
     def test_report_retains_the_reason_for_a_deferral(self):
         note = ('Call 2 | Call 3: ' + 'context ' * 16 + '\nThe next run needs a paired control.')
         text = pm.format_dispositions_markdown({'items': [{'id': 'wait', 'status': 'deferred', 'note': note}]})

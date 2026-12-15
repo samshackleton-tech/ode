@@ -268,6 +268,14 @@ def _repair_audit(cell_files):
     arms = next((a for a in run_suite.REPAIR_ARMS if observed.issubset(a)), None)
     if not arms:
         raise ValueError('mixed repair comparisons')
+    # The first repair study predates the per-session input record.
+    if any('repair' in c for _, c in cell_files):
+        for path, cell in cell_files:
+            record = cell.get('repair', {})
+            if tuple(record.get('arms', ())) != arms:
+                raise ValueError(f'{path.name}: inconsistent repair arms')
+            if not record.get('source_b3') or not record.get('feedback_b3'):
+                raise ValueError(f'{path.name}: missing repair digest')
     for path, cell in cell_files:
         key = (cell['task'], cell['model'], cell['target'])
         arm = cell['arm']
@@ -281,6 +289,10 @@ def _repair_audit(cell_files):
             totals['incomplete'] += 1
             continue
         left, right = (pair[arm] for arm in arms)
+        if 'repair' in left:
+            a, b = left['repair'], right['repair']
+            if a['source_b3'] != b['source_b3'] or a['feedback_b3'] == b['feedback_b3']:
+                raise ValueError(f'{key}: expected the same source and different reports')
         for field in ('parent_task', 'expected_contract_id', 'experience_mode'):
             if not left.get(field) or left[field] != right.get(field):
                 raise ValueError(f'{key}: repair pair differs or lacks {field}')
@@ -303,7 +315,8 @@ def _repair_audit(cell_files):
 
 def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
     """Distinguish assigned access to notes from the files each session read."""
-    if any(c.get('parent_task') and c['parent_task'] != c.get('task') for _, c in cell_files):
+    if any('repair' in c or (c.get('parent_task') and any(c.get('arm') in arms for arms in run_suite.REPAIR_ARMS))
+           for _, c in cell_files):
         return _repair_audit(cell_files)
     by_arm_key: dict[tuple[str, str, str, str], dict] = {}
     for jp, j in cell_files:

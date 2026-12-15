@@ -94,6 +94,41 @@ even; otherwise give both sessions the same optional index. Submit facts
 first if `floor(i/2)+j` is even, advice first otherwise. This balances queue
 order and access within model, not provider start time. No optimization
 rounds or hedges. Disable the producer proof cache in both sessions.
-Temperature 0.2, 32,768 response tokens, 12 workers, $45 suite spending
-allowance. Do not run live before the diagnostics and prompt digests are
+The harness sends temperature 0.2 to Haiku. It omits that field for both
+GPT-6 models, which do not advertise it. Use a 32,768-token response limit,
+12 workers and a $45 suite spending allowance. Do not run live before the diagnostics and prompt digests are
 pinned in Git and the six native reference controls have run.
+
+## Frozen inputs
+
+[The suite](suites/crucible29-ode2-advice-c650.json) records each file's origin,
+function, instruction offset, exact hint and three BLAKE3-256 digests. All
+12 replays reached the specified sites. The harness builds the second report
+by appending the registered line to the first and checks the result against
+the frozen digest. We checked all 36 pairs at the message level: deleting
+just that line gives the same messages and the same set of loadable files.
+Each treatment has 18 sessions with notes inline and 18 with the index.
+
+The following BLAKE3-256 digests identify the inputs. The submission digest
+covers the ordered list of keys `[case, model, target, feedback, experience]`.
+The messages digest covers the ordered list of `[key, initial messages,
+loadable files or null]`. Both use compact JSON, sorted keys, ASCII escapes
+and no final newline.
+
+- `submission`: `312688c11c37e2296e98ca8a0847bfb28411afa95b782bb0603b24040326d933`
+- `messages`: `5c38c3ad9662c4683e1aa03c00992c6425d14d2a7887c1f631145b2c4daace26`
+- `paper/EXPERIMENTS/suites/crucible29-ode2-advice-c650.json`: `5aea381012e5814de21d3e5d53176d344267e5cffe9dada241b23cdcdfe5d92c`
+- `docs/QUICKSTART.md`: `527d9822fee02771f92470e2bd5a6c1bf8249d786601f4815a5e11daf7a163ce`
+- `paper/EXPERIMENTS/run_suite.py`: `c627c21236630904af08c070a4af3ea4f08719c63b2b1d2fcd0754213c50c144`
+- `proof-core/.lake/build/bin/odeverify`: `949bfa280f2466c9c85904aff85edde63571b154fef1e23cf320453dffe1fcc8`
+- `proof-core/.lake/build/bin/odeprove`: `a5b80dd937ace26db065ca5cfcefafeb01c7a5171b18f6ace9edeb64ead767b4`
+- `proof-core/verify2-rs/target/release/ode-verify2`: `37a9ca1008258eafa518c092f57ce4117328d844fe8bdf9d880ae63d1013e47c`
+- `paper/EXPERIMENTS/experience/v5-ode2/gpt-6.2-astra.json`: `dc9eed9e169ebb99f9985177bc2ff57809c34267c95905834cf316a97b6f7cc3`
+- `paper/EXPERIMENTS/experience/v5-ode2/gpt-6.2-sol.json`: `32550faca250bfcbf43bc06d16c3589fb068628e660a9e30c88457c57fbd77a0`
+- `paper/EXPERIMENTS/experience/v5-ode2/claude-haiku-5.5.json`: `fe1004542423ddaf490c2ce83f4003537910a7f2b03f5381a04e2e9401d1c9b6`
+- `paper/EXPERIMENTS/tasks/zstd_huffman_literals_spec.ode`: `241f2576477a436e9f40f4bd2f64734ccd61146191b68e5384eee68773732662`
+- `paper/EXPERIMENTS/tasks/zstd_huffman_literals_native.c`: `ac4d19ea49736cfc52d98488eed27a2f135d36fb8407bf3e8ce91bde7e1c4c86`
+- `paper/EXPERIMENTS/tasks/x25519_spec.ode`: `cbd452079d0e94593ddc62615d3ff4a740e48999516a6f80c4c7c20346a7e527`
+- `paper/EXPERIMENTS/tasks/x25519_native.c`: `150b19b888d6e457054cc3437fc003d6d2a8f553c0d4286478d324a2283094b7`
+- `paper/EXPERIMENTS/tasks/zstd_frame_decode_spec.ode`: `589607d385ea0651146c3c794bb5fa0ff169a6861867d0f1c2897902f19897fe`
+- `paper/EXPERIMENTS/tasks/zstd_frame_decode_native.c`: `0bde7c3fac0d5fd9a81bd73d50d317baa57602223730220745a251e5d6755b9b`
