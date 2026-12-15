@@ -1,0 +1,265 @@
+"""A cOder's working file. The only route to a score is the usual full submission."""
+from __future__ import annotations
+
+import collections
+import re
+import time
+
+
+WORKFLOWS = ('batch', 'workshop')
+NS = 1_000_000_000
+
+
+class SessionClock:
+    """Measure delivery, not subprocess lifetime. Never interrupt a local proof."""
+    def __init__(self, trial):
+        self.start = time.monotonic_ns()
+        self.limit = trial['window_s'] * NS
+
+    def elapsed(self):
+        return time.monotonic_ns() - self.start
+
+    def remaining(self):
+        return max(0, self.limit - self.elapsed()) / NS
+
+    def finish(self, cell):
+        delivered = cell.get('delivery_ns')
+        if cell['strict_pass'] != (delivered is not None):
+            raise ValueError('missing delivery time or result')
+        cell['late_pass'] = delivered is not None and delivered > self.limit
+        if cell['late_pass']:
+            cell['strict_pass'] = False
+            cell['stopped_reason'] = 'late_pass'
+        cell['wait_ns'] = delivered if cell['strict_pass'] else self.limit
+
+INSTRUCTIONS = '''- Work on one persistent .ode file. You see its current numbered lines after each action.
+  Line numbers are for editing, NOT part of the code. Start with an empty file.
+- Reply with zero or more edits followed by ONE action. No prose or shell.
+  Each edit is a header on its own line, then a fenced ```ode block:
+    WRITE       replace the file
+    APPEND      add lines to the end
+    EDIT N M    replace lines N through M inclusive (empty block deletes them)
+  Multiple EDIT blocks refer to the same line numbers and must not overlap.
+  WRITE or APPEND must be the only edit in its turn.
+- Choose one action on a final line OUTSIDE the fence:
+    SHOW        save and display the current file
+    ASM name    compile and inspect generated code for that function
+    PROBE name  try concrete examples for that function (not a proof)
+    PROVE name  try to prove a helper with its dependencies, not the entry
+    SUBMIT      grade the entire program and return the result
+  You can work on helpers before writing the entry. A helper proof is not a submission.
+  The whole file still has to parse. You decide what to work on and when to submit.
+  For example, to add a helper to the end of your file and check it:
+APPEND
+```ode
+fn take(x: u64) -> u64 ensures result == x stack(0) { return x }
+```
+PROVE take
+- A single complete ```ode block by itself means WRITE then SUBMIT. You may
+  also reply with just SUBMIT for the current file. Only SUBMIT can succeed.
+  Submit before exhausting the budget. Keep notes in source comments if needed.
+  Only the latest file, tool report and a short action log carry forward.
+  If offered a note index, LOAD lines go in a separate reply.'''
+
+
+def jobs(tasks, models, targets, config):
+    """Pair adjacent sessions. Flip the first treatment within each notes block."""
+    if type(config['window_s']) is not int or config['window_s'] <= 0:
+        raise ValueError('expected a positive observation window in seconds')
+    for keys in (models, targets, [t['id'] for t in tasks]):
+        if not keys or len(keys) != len(set(keys)):
+            raise ValueError('duplicate or empty Workshop dimension')
+    out = []
+    for i, t in enumerate(tasks):
+        if not t.get('native_harness'):
+            raise ValueError('Workshop tasks require native tests')
+        for j, m in enumerate(models):
+            for k, target in enumerate(targets):
+                for b, mode in enumerate(('prompt', 'selfload')):
+                    first = (i+j+k+b) % 2
+                    for flow in (WORKFLOWS[first], WORKFLOWS[1-first]):
+                        trial = dict(workflow=flow, window_s=config['window_s'], experience='exp_' + mode)
+                        out.append((dict(t, trial=trial), m, target, flow + '_' + mode))
+    return out
+
+
+def prompts(system, user, trial):
+    if trial['workflow'] == 'workshop':
+        # Replace delivery instructions only. Keep the same language and task material.
+        a = system.index('- Output the complete')
+        b = system.index('- Correctness first', a)
+        c = system.index('- If the compiler', b)
+        system = system[:a] + system[b:c] + INSTRUCTIONS
+        user = user.replace('Return a single complete `.ode` file implementing',
+                            'Your eventual SUBMIT must be a single complete `.ode` file implementing', 1)
+    system += (f"\n- Finish within {trial['window_s']} seconds of real time. No limit on submissions. "
+               "Your thinking, replies, tools, verification and native tests all take time. "
+               "Only a complete program passing every check before the clock runs out counts. "
+               "Aim to finish as early as possible.")
+    return system, user
+
+
+def apply_action(source, reply, entry):
+    """Validate the whole transaction against one snapshot before writing anything."""
+    lines = source.splitlines()
+    commands = collections.deque(reply.strip().splitlines())
+    if commands and commands[0].strip() in ('```ode', '```'):
+        commands.appendleft('WRITE')
+    edits = []
+    while commands:
+        cmd = commands.popleft().strip()
+        if not cmd:
+            continue
+        span = re.fullmatch(r'EDIT\s+([0-9]+)\s+([0-9]+)', cmd)
+        if cmd not in ('WRITE', 'APPEND') and not span:
+            break
+        if not commands or commands.popleft().strip() not in ('```ode', '```'):
+            raise ValueError('an edit needs a fenced ode block')
+        body = []
+        while commands and commands[0].strip() != '```':
+            body.append(commands.popleft())
+        if not commands:
+            raise ValueError('missing closing fence')
+        commands.popleft()
+        if span:
+            lo, hi = map(int, span.groups())
+            if not 1 <= lo <= hi <= len(lines):
+                raise ValueError(f'EDIT outside current lines 1..{len(lines)}')
+            edits.append((lo - 1, hi, body, 'EDIT'))
+        else:
+            edits.append((0 if cmd == 'WRITE' else len(lines), len(lines), body, cmd))
+    else:
+        if len(edits) != 1 or edits[0][3] != 'WRITE':
+            raise ValueError('end the turn with one action, for example SHOW or SUBMIT')
+        cmd = 'SUBMIT'
+    action = re.fullmatch(r'(SHOW|SUBMIT)|(?:ASM|PROBE|PROVE)\s+([A-Za-z_][A-Za-z_0-9]*)', cmd)
+    if not action or any(x.strip() for x in commands):
+        raise ValueError('expected one final action: SHOW, ASM name, PROBE name, PROVE name or SUBMIT')
+    op, name = cmd.split()[0], action[2]
+    if op == 'PROVE' and name == entry:
+        raise ValueError('use SUBMIT to prove the entry')
+    if len(edits) > 1 and any(e[3] != 'EDIT' for e in edits):
+        raise ValueError('only EDIT blocks may be combined')
+    previous = len(lines)
+    for start, end, body, _ in sorted(edits, reverse=True):
+        if end > previous:
+            raise ValueError('overlapping EDIT ranges')
+        lines[start:end] = body
+        previous = start
+    updated = '\n'.join(lines) + ('\n' if lines else '')
+    if '\x00' in updated:
+        raise ValueError('source contains a NUL')
+    if op != 'SHOW' and not updated.strip():
+        raise ValueError('the file is empty')
+    return updated, op, name, [dict(op=k, removed=b-a, added=len(c)) for a, b, c, k in edits]
+
+
+def tool_command(python, cli, std, source, target, op, name):
+    # The model supplies one identifier, not a command line or filesystem path.
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+        raise ValueError('expected a function identifier')
+    command, options = {
+        'ASM': ('advise', ['--asm']),
+        'PROBE': ('refute', []),
+        'PROVE': ('pack', ['--verifier', 'both', '--show-search', '--json', '--out', str(source.parent/'helper.o')]),
+    }[op]
+    return [python, str(cli), command, str(source), '--target', target, '--fn', name, '--store', str(std), *options]
+
+
+def status(source, cell, feedback):
+    """Show the actual saved file, not the model's proposed edit."""
+    history = cell['actions']
+    log = []
+    for i, a in enumerate(history, 1):
+        line = f"{i}: {a['op']} {a.get('fn') or ''} {a.get('result', '')}"
+        log.append(line.strip())
+    numbered = '\n'.join(f'{n}: {s}' for n, s in enumerate(source.splitlines(), 1))
+    return ('\n'.join(log) + '\nCurrent file:\n' + (numbered or '(empty)')
+            + '\nLast report:\n' + feedback + '\nReply with optional edits and one action, or LOAD if offered.')
+
+
+def measure(cells):
+    """All assigned sessions count. A missing answer is distinct from a missing record."""
+    pairs = {}
+    for c in cells:
+        key = (c['task'], c['model'], c['target'], c['experience_mode'])
+        trial = c['trial']
+        flow = trial['workflow']
+        p = pairs.setdefault(key, {})
+        if (flow not in WORKFLOWS or flow in p or trial['experience'] not in ('exp_prompt', 'exp_selfload')
+                or c['arm'] != flow + '_' + trial['experience'][4:]
+                or c['experience_mode'] != ('prompt' if trial['experience'] == 'exp_prompt' else 'self-load')):
+            raise ValueError(f'wrong or duplicate workflow for {key}')
+        delivery = c.get('delivery_ns')
+        window = trial['window_s'] * NS
+        if delivery is not None and not (type(delivery) is int and delivery >= 0 and c['dual_verified']
+                                         and c['verify2_pass'] and c['native_status'] == 'pass'
+                                         and c.get('rounds_to_pass')):
+            raise ValueError(f'incomplete success evidence for {key}')
+        if (c['strict_pass'] != (delivery is not None and delivery <= window)
+                or c['late_pass'] != (delivery is not None and delivery > window)
+                or c['wait_ns'] != (delivery if c['strict_pass'] else window)):
+            raise ValueError(f'inconsistent clock for {key}')
+        p[flow] = c
+    counts = collections.Counter()
+    for key, pair in pairs.items():
+        if len(pair) != 2:
+            raise ValueError(f'missing workflow record for {key}')
+        a, b = (pair[k] for k in WORKFLOWS)
+        if (not a.get('expected_contract_id') or a['expected_contract_id'] != b.get('expected_contract_id')
+                or a['trial']['window_s'] != b['trial']['window_s']):
+            raise ValueError(f'pair differs on contract or window: {key}')
+        winners = [k for k in WORKFLOWS if pair[k]['strict_pass']]
+        counts[winners[0] if len(winners) == 1 else 'both' if winners else 'neither'] += 1
+    windows = {c['trial']['window_s'] for c in cells}
+    if len(windows) != 1:
+        raise ValueError('expected one common window')
+    horizon, = windows
+    report = {'pairs': dict(counts), 'window_s': horizon}
+    for flow in WORKFLOWS:
+        cohort = [p[flow] for p in pairs.values()]
+        passes = sorted(c['delivery_ns'] for c in cohort if c['strict_pass'])
+        report[flow] = dict(
+            mean_wait_s=sum(c['wait_ns'] for c in cohort) / (NS * len(cohort)),
+            deliveries_ns=passes, late=sum(c['late_pass'] for c in cohort),
+            by_second={str(t): sum(x <= t*NS for x in passes) for t in (120, 300, 600, horizon) if t <= horizon},
+        )
+    report['mean_seconds_saved'] = report['batch']['mean_wait_s'] - report['workshop']['mean_wait_s']
+    return report
+
+
+def format_score(report):
+    """The score uses all assigned sessions, not just those that delivered."""
+    counts = collections.Counter(report['pairs'])
+    n = sum(counts.values())
+    times = list(report['batch']['by_second'])
+    lines = ['### Time to a working library', '',
+             f"A miss counts as {report['window_s']} seconds. The columns count complete deliveries by each time, out of {n} assignments per workflow.", '',
+             '| Workflow | Mean wait | ' + ' | '.join(t + ' s' for t in times) + ' | Late passes |',
+             '| --- | ---: |' + ' ---: |' * (len(times) + 1)]
+    for flow in WORKFLOWS:
+        row = report[flow]
+        values = ' | '.join(str(row['by_second'][t]) for t in times)
+        lines.append(f"| {flow} | {row['mean_wait_s']:.2f} s | {values} | {row['late']} |")
+    lines += ['', f"Mean seconds saved per assignment by the Workshop: {report['mean_seconds_saved']:+.2f}.",
+              f"Pairs delivered on time: both {counts['both']}, batch only {counts['batch']}, "
+              f"Workshop only {counts['workshop']}, neither {counts['neither']}."]
+    return '\n'.join(lines)
+
+
+def summary(cell):
+    """Separate local work from attempts to deliver an object. Count each search once."""
+    actions = cell['actions']
+    counts = collections.Counter(a['op'] for a in actions if a['op'] != 'SUBMIT')
+    searches = [r.get('proof_search', {}) for r in cell['rounds'] + actions]
+    primary = [f for s in searches for f in s.values() if f.get('role') == 'primary']
+    return dict(
+        trial=cell['trial'], expected_contract_id=cell['expected_contract_id'], local_actions=dict(counts),
+        edits=sum(e['op'] == 'EDIT' for a in actions for e in a.get('edits', ())),
+        helper_passes=sum(a['op'] == 'PROVE' and a['result'] == 'shown' for a in actions),
+        primary_queries=sum(a['queries'] for f in primary for a in f['attempts']),
+        primary_cache_hits=sum(f.get('source') == 'cache' for f in primary),
+        note_requests=len(cell.get('experience_loads', ())),
+        late_reply='late_reply' in cell, queue_wait_s=cell.get('queue_wait_s'),
+        delivery_ns=cell.get('delivery_ns'), wait_ns=cell['wait_ns'], late_pass=cell['late_pass'],
+    )

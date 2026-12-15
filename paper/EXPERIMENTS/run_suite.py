@@ -28,11 +28,17 @@ import socket
 import subprocess
 import sys
 import tempfile
+import itertools
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+if __package__:
+    from . import workshop
+else:
+    import workshop
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 EXP_DIR = ROOT / "paper" / "EXPERIMENTS"
@@ -455,6 +461,7 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
                     run_title: str = "Ode Pre-Registered Suite",
                     provider_sort: str = "throughput",
                     slow_drop_s: float = 120.0,
+                    admit_until_ns: int | None = None,
                     deadline_monotonic: float | None = None,
                     stream: bool = False,
                     stall_timeout_s: float = 0.0,
@@ -468,6 +475,8 @@ def call_openrouter(model: str, messages: list[dict], api_key: str,
     slow_drops = 0
     t_call0 = time.monotonic()
     for attempt in range(max_attempts):
+        if admit_until_ns is not None and time.monotonic_ns() >= admit_until_ns:
+            raise RuntimeError('session window ended before API request')
         if cancel_event is not None and cancel_event.is_set():
             raise _HedgeCancelled("cancelled before attempt")
         eff_timeout = timeout
@@ -1340,6 +1349,9 @@ def initial_messages(task, target, experience_text):
     """Start fresh. A repair pair differs only in the diagnostic at the end."""
     system = SYSTEM_PROMPT
     user = build_initial_user_prompt(task, target, experience_text=experience_text)
+    if 'trial' in task:
+        system, user = workshop.prompts(system, user, task['trial'])
+        user = user.replace('up to 3 load turns per cell; batch all files', 'batch all files')
     if 'repair' in task:
         system = system.replace('You have NEVER seen an implementation of this task before.',
                                 'You are repairing an existing implementation.')
@@ -1406,6 +1418,21 @@ def repair_jobs(cases, folder, tasks, models, targets, arms=('old', 'new')):
                 task = dict(by_id[case['task']], case=name, repair=repair)
                 jobs.append((task, model, target, arm))
     return jobs
+
+
+def workshop_inputs(jobs, packs):
+    """Pin order, individual messages and all material the cOder can request."""
+    def digest(value):
+        return blake3_bytes_hex(json.dumps(value, sort_keys=True, ensure_ascii=True,
+                                           separators=(',', ':')).encode('ascii'))
+    rows = []
+    for task, model, target, arm in jobs:
+        prompt, index, files = build_target_experience_views(packs[model], target)
+        trial = task['trial']
+        optional = trial['experience'] == 'exp_selfload'
+        messages = initial_messages(task, target, index if optional else prompt)
+        rows.append([task['id'], model, target, arm, trial, digest([messages, files if optional else None])])
+    return digest(rows)
 
 
 class BudgetGuard:
@@ -1629,6 +1656,51 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             gen_sem_box[0] = False
 
 
+def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, prover_sem, env):
+    """A tool action can edit one file but cannot set the cell's verdict."""
+    event = dict(op='INVALID', api_s=round(api_s, 3), cost_usd=cost, tool_s=0,
+                 cumulative_usd=cell['total_cost_usd'], finish_reason=usage.get('finish_reason'),
+                 prompt_tokens=usage.get('prompt_tokens'), completion_tokens=usage.get('completion_tokens'))
+    cell['actions'].append(event)
+    prefix = folder / f"{cell['cell_id']}.w{len(cell['actions'])}"
+    Path(str(prefix) + '.reply.txt').write_text(reply, encoding='utf-8')
+    source = cand.read_text(encoding='utf-8') if cand.exists() else ''
+    try:
+        if usage.get('finish_reason') == 'length':
+            raise ValueError('reply hit the token limit; no edits applied')
+        text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'])
+    except ValueError as exc:
+        event['result'] = 'rejected'
+        return source, f'No changes. {exc}'
+    event.update(op=op, fn=name, edits=edits, source_b3=blake3_bytes_hex(text.encode()))
+    cand.write_text(text, encoding='utf-8')
+    Path(str(prefix) + '.ode').write_text(text, encoding='utf-8')
+    if op == 'SUBMIT':
+        event['round'] = len(cell['rounds']) + 1
+        return text, None
+    if op == 'SHOW':
+        event['result'] = 'saved'
+        return text, 'Saved.'
+    cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name)
+    queued = time.monotonic()
+    with prover_sem:
+        event['queue_s'] = round(time.monotonic() - queued, 3)
+        rc, output, seconds = run_tool(cmd, cand.parent, extra_env=env)
+    cell['total_tool_s'] += seconds
+    event.update(rc=rc, tool_s=round(seconds, 3))
+    if op == 'PROVE':
+        if rc == 0:
+            proof = json.loads(output)
+            if (proof['verdict'] != 'shown' or not all(proof['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
+                raise ValueError('helper proof did not pass both verifiers')
+        output = pack_feedback(output, event)
+        if rc == 0:
+            output = f'{name}: shown by both verifiers for this helper contract. No entry verdict.'
+    event['result'] = ('shown' if op == 'PROVE' else 'run') if rc == 0 else 'stopped'
+    Path(str(prefix) + '.diag.txt').write_text(output, encoding='utf-8')
+    return text, output
+
+
 def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     budget: BudgetGuard, out_dir: Path, prover_sem: threading.BoundedSemaphore,
                     arm: str | None = None, experience_text: str | None = None,
@@ -1643,6 +1715,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     cell_id = f"{case_id}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     _log(f"[start] {cell_id}")
     t_cell_start = time.monotonic()
+    trial = task.get('trial')
+    clock = workshop.SessionClock(trial) if trial else None
     consec_trunc = 0
     exp_load_turns = 0
     retained_loads: list[str] = []
@@ -1685,7 +1759,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     }
     if 'repair' in task:
         cell['repair'] = {k: task['repair'][k] for k in ('arms', 'source_b3', 'feedback_b3')}
-    is_perf_arm = 'repair' not in task and bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
+    interactive = trial and trial['workflow'] == 'workshop'
+    if trial:
+        cell.update(trial=trial, actions=[])
+    is_perf_arm = not trial and 'repair' not in task and bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
     opt_rounds_left = args.opt_rounds if is_perf_arm else 0
     best_rank = None
     history_mode = str(getattr(args, "history_mode", "full") or "full")
@@ -1703,8 +1780,19 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             shutil.copy2(ep, work / ep.name)
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
+        # Both workflows start cold; no progress can leak to a different session.
+        arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
+        if trial:
+            arm_env = {'ODE_PROOF_CACHE': str(work / 'proof-cache')}
 
-        for rnum in range(1, args.max_rounds + 1):
+        def desk_messages(source, feedback):
+            if len(feedback) > 6000:
+                feedback = feedback[:4200] + '\n... [truncated] ...\n' + feedback[-1500:]
+            return _append_repair_turn(messages, base_prefix_len, [], 'latest',
+                cell['actions'][-1]['op'], workshop.status(source, cell, feedback), retained_loads)
+
+        rounds = itertools.count(1) if clock else range(1, args.max_rounds + 1)
+        for rnum in rounds:
             if cell["strict_pass"]:
                 if arm is None or opt_rounds_left <= 0:
                     break
@@ -1723,6 +1811,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             # Allow up to `max_exp_loads` non-consuming `LOAD <filename>` turns when self-load mode is active.
             api_failed = False
             while True:
+                if clock and not clock.remaining():
+                    cell['stopped_reason'] = 'window_closed'
+                    api_failed = True
+                    break
                 if budget.exceeded():
                     cell["stopped_reason"] = f"budget_cap_{args.max_usd}"
                     api_failed = True
@@ -1731,9 +1823,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     cell["stopped_reason"] = f"cell_timeout_{args.cell_timeout}s"
                     api_failed = True
                     break
+                sent = messages
+                if clock and len(messages) > 2:
+                    reminder = f"\nTime left: {clock.remaining():.1f} seconds, including all checks."
+                    sent = messages[:-1] + [dict(messages[-1], content=messages[-1]['content'] + reminder)]
                 try:
                     reply, usage, api_s = call_openrouter_hedged(
-                        model, messages, api_key,
+                        model, sent, api_key,
+                        **({'admit_until_ns': clock.start + clock.limit} if clock else {}),
                         hedge_after_s=float(getattr(args, "hedge_after", 0.0) or 0.0),
                         budget=budget,
                         temperature=args.temperature, max_tokens=eff_max_tokens,
@@ -1745,6 +1842,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         stall_timeout_s=float(getattr(args, "stall_timeout", 0.0) or 0.0),
                     )
                 except Exception as exc:
+                    if clock:
+                        cell['stopped_reason'] = 'window_closed' if not clock.remaining() else 'api_error'
                     cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
                                            "error": str(exc)[:400]})
                     _log(f"[err]   {cell_id} R{rnum}: API error: {exc}")
@@ -1757,14 +1856,24 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 budget.add(cost)
                 reply_utc = utc_now()
 
-                if experience_files and exp_load_turns < max_exp_loads:
+                if clock and not clock.remaining():
+                    # Charge the completed API call, but do not start new work.
+                    (out_dir / f'{cell_id}.late.txt').write_text(reply, encoding='utf-8')
+                    cell['late_reply'] = dict(api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed())
+                    cell['stopped_reason'] = 'window_closed'
+                    api_failed = True
+                    break
+                if experience_files and (clock or exp_load_turns < max_exp_loads):
                     load_reqs = parse_experience_load_requests(reply, task["entry_fn"])
+                    if trial and not all(re.fullmatch(r'LOAD\s+[A-Za-z0-9_./-]+', line.strip().strip('`'))
+                                         for line in reply.splitlines() if line.strip()):
+                        load_reqs = []
                     if load_reqs:
                         exp_load_turns += 1
                         loaded_names: list[str] = []
                         missing_names: list[str] = []
                         loaded_bytes = 0
-                        resp_parts = [f"Experience load turn {exp_load_turns}/{max_exp_loads} (does not consume a compilation round):"]
+                        resp_parts = ['Experience files:' if clock else f"Experience load turn {exp_load_turns}/{max_exp_loads} (does not consume a compilation round):"]
                         for req_nm in load_reqs:
                             if req_nm in experience_files:
                                 txt = experience_files[req_nm]
@@ -1778,7 +1887,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                             avail = ", ".join(f"`{k}`" for k in experience_files)
                             resp_parts.append(f"\nUnknown file(s): {', '.join(missing_names)}. Available: {avail}.")
                         rem_loads = max_exp_loads - exp_load_turns
-                        if rem_loads > 0:
+                        if clock:
+                            resp_parts.append('Continue with your next action.' if interactive else 'Return your complete file or request more notes.')
+                        elif rem_loads > 0:
                             resp_parts.append(f"\nYou may `LOAD` more files ({rem_loads} load turn(s) remaining) or emit your complete ```ode ... ``` implementation now.")
                         else:
                             resp_parts.append("\nNo load turns remaining; emit your complete ```ode ... ``` implementation now.")
@@ -1808,11 +1919,22 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         commands = '\n'.join('LOAD ' + name for name in load_reqs)
                         messages.append({'role': 'assistant', 'content': commands})
                         messages.append({"role": "user", "content": resp_text})
+                        if interactive:
+                            retained_loads.append(resp_text)
+                            continue
                         if rnum == 1:
                             base_prefix_len = len(messages)
                         elif loaded_names:
                             retained_loads.append(resp_text)
                         continue
+                if interactive:
+                    text, feedback = _workshop_turn(reply, usage, api_s, cost, task, target, cand,
+                                                     out_dir, cell, prover_sem, arm_env)
+                    cell['actions'][-1]['elapsed_ns'] = clock.elapsed()
+                    if feedback is not None:
+                        messages = desk_messages(text, feedback)
+                        continue
+                    reply = text
                 break
             if api_failed:
                 break
@@ -1891,7 +2013,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 continue
 
             consec_trunc = 0
-            ode_src = extract_ode_source(reply, task["entry_fn"])
+            ode_src = reply if interactive else extract_ode_source(reply, task["entry_fn"])
             if not has_ode_declaration(ode_src):
                 (out_dir / f"{cell_id}.r{rnum}.raw.txt").write_text(reply, encoding="utf-8")
                 diag_nc = "no `.ode` source code found in reply (prose-only response; nothing compiled)"
@@ -1916,6 +2038,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 })
                 _log(f"[fail]  {cell_id} R{rnum} (no_candidate, reply=${cost:.2f})")
                 prior_round_notes.append(f"R{rnum}: no_candidate")
+                if interactive:
+                    cell['actions'][-1]['result'] = 'no_candidate'
+                    messages = desk_messages(ode_src, diag_nc)
+                    continue
                 nc_msg = (
                     f"Round {rnum}: your reply contained no complete `.ode` file (nothing reached the compiler). "
                     f"Do not withhold code in prose even if unsure whether every proof obligation passes yet: "
@@ -1935,12 +2061,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
 
             # The last submission cannot need a further model call. The local
             # pool remains bounded separately, including when every pack is slow.
-            if rnum == args.max_rounds and gen_sem is not None and gen_sem_box and gen_sem_box[0]:
+            if not clock and rnum == args.max_rounds and gen_sem is not None and gen_sem_box and gen_sem_box[0]:
                 gen_sem.release()
                 gen_sem_box[0] = False
             # Step A: `ode pack --c-abi` (bounded local prover concurrency so parallel API cells do not starve each other)
-            # Neither member of a repair pair should inherit the other's proof.
-            arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
             pack_cmd = [
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand),
                 "--c-abi", "--fn", task["entry_fn"], "--target", target,
@@ -1982,6 +2106,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 },
             }
 
+            if clock:
+                rec['pack_finished_ns'] = clock.elapsed()
+                rec['cumulative_usd'] = cell['total_cost_usd']
+                rec['prove_settings']['arm_env'] = {'ODE_PROOF_CACHE': 'session'}
             out_p_txt = pack_feedback(out_p_txt, rec)
             if rc_p == 0 and out_o.exists():
                 # Run both audits and static advice in parallel. The native runner gets
@@ -2028,6 +2156,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         out_o, task, target, args.x86_exec_script or None,
                         getattr(args, "arm64_exec_script", None) or None,
                     )
+                    if clock and nat_st == 'pass':
+                        cell['delivery_ns'] = clock.elapsed()
                     dt_nat = round(time.monotonic() - t_n0, 3)
                 else:
                     nat_st, nat_det, dt_nat = "not_run", "requires both audits", 0.0
@@ -2108,6 +2238,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     cell["rounds"].append(rec)
                     perf_tag = f" hot={cpb:.2f}cyc/B({perf.get('load_bytes')}B/it)" if cpb is not None else ""
                     tag_lbl = "[PASS]" if full_gate_ok else ("[PEND]" if nat_st == "transport_error" else "[FAIL]")
+                    if clock and full_gate_ok and cell['delivery_ns'] > clock.limit:
+                        tag_lbl = '[LATE]'
                     _log(
                         f"{tag_lbl:7s} {cell_id} R{rnum} (cell=${cell['total_cost_usd']:.2f}) "
                         f"{metrics.get('functions')}fns {metrics.get('instructions')}insns "
@@ -2212,6 +2344,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             cell["rounds"].append(rec)
             _log(f"[fail]  {cell_id} R{rnum} ({cat}, {dt_p:.1f}s, reply=${cost:.2f})")
 
+            if interactive:
+                cell['actions'][-1]['result'] = cat
+                messages = desk_messages(ode_src, fb)
+                continue
             # Truncate huge feedback cleanly while keeping start + end
             fb_send = fb if len(fb) <= 6000 else (fb[:4200] + "\n... [truncated] ...\n" + fb[-1500:])
             prior_round_notes.append(f"R{rnum}: {cat} ({rec['stage']})")
@@ -2234,7 +2370,13 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         gen_sem.release()
         gen_sem_box[0] = False
     if cell["stopped_reason"] is None:
-        cell["stopped_reason"] = "passed" if cell["strict_pass"] else "max_rounds"
+        cell["stopped_reason"] = "passed" if cell["strict_pass"] else ('delivery_failed' if clock else 'max_rounds')
+    if clock:
+        clock.finish(cell)
+    if interactive:
+        for action in cell['actions']:
+            if action.get('round'):
+                action['result'] = cell['rounds'][action['round'] - 1]['category']
     cell["finished_utc"] = utc_now()
     cell["wall_elapsed_s"] = round(time.monotonic() - t_cell_start, 2)
     cell["total_cost_usd"] = round(cell["total_cost_usd"], 4)
@@ -2369,6 +2511,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                 "arm": c.get("arm"),
                 "experience_mode": c.get("experience_mode", "none"),
                 **({'repair': c['repair'], 'parent_task': c['parent_task']} if 'repair' in c else {}),
+                **(workshop.summary(c) if 'trial' in c else {}),
                 "dual_verified": c.get("dual_verified", c["strict_pass"]),
                 "strict_pass": c["strict_pass"],
                 "rounds_used": len(c["rounds"]),
@@ -2393,6 +2536,8 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         ],
     }
 
+    if not in_progress and any('trial' in c for c in cells_sorted):
+        summary['paired_outcomes'] = workshop.measure(cells_sorted)
     json_path = EXP_DIR / f"results-{run_id}.json"
     tmp_json = EXP_DIR / f".results-{run_id}.json.tmp"
     with tmp_json.open("w", encoding="utf-8") as f:
@@ -2406,12 +2551,14 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         f"- **Pre-registration commit:** `{prereg_commit}`",
         f"- **Updated (UTC):** `{summary['finished_utc']}`" if in_progress else f"- **Finished (UTC):** `{summary['finished_utc']}`",
         f"- **Strict pass rate:** **{strict_passes}/{len(cells_sorted)}** finished cells" + (f" ({total_expected} scheduled)" if in_progress else ""),
-        f"- **Independent second verifier (`ode-verify2`):** **{v2_passes}/{strict_passes}** passing cells dual-verified",
-        f"- **Real-silicon native harness:** **{nat_passes}/{strict_passes}** passing cells executed and passed on matching hardware",
+        f"- **Independent second verifier (`ode-verify2`):** {v2_passes} successful audits, including late results",
+        f"- **Real-silicon native harness:** {nat_passes} passes on matching hardware, including late results",
         f"- **Dual-verified + native intersection:** **{dual_and_nat}/{len(cells_sorted)}** finished cells",
         f"- **Total rounds / API spend:** {total_rounds} rounds, **${total_cost:.2f}** USD",
         "",
     ]
+    if 'paired_outcomes' in summary:
+        md_lines += [workshop.format_score(summary['paired_outcomes']), '']
     distinct_arms = sorted({c.get("arm") for c in summary["cells"] if c.get("arm")})
     if len(distinct_arms) >= 2:
         md_lines += [
@@ -2460,6 +2607,11 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         ]
         for c in summary["cells"]:
             verdict = f"PASS (R{c['rounds_to_pass']}, best R{c['best_round']})" if c["strict_pass"] else f"FAIL ({c['round_categories'][-1] if c['round_categories'] else 'none'})"
+            if 'trial' in c:
+                if c['delivery_ns'] is not None:
+                    verdict = ('PASS' if c['strict_pass'] else 'LATE') + f" ({c['delivery_ns']/workshop.NS:.3f} s)"
+                else:
+                    verdict = f"MISS ({c['stopped_reason']})"
             ip = (c.get("initial_perf") or {}).get("cyc_per_b")
             bp = (c.get("best_perf") or {}).get("cyc_per_b")
             lb = (c.get("best_perf") or {}).get("load_bytes")
@@ -2996,17 +3148,40 @@ def main(argv=None) -> int:
             hashes[rel_p] = info["blake3"]
 
     repair = 'repair_cases' in preset
-    if repair:
-        if (args.run_id != preset['name'] or args.max_rounds != 1 or args.opt_rounds != 0 or args.hedge_after
+    study = 'workshop' in preset
+    if repair or study:
+        if (args.run_id != preset['name'] or args.max_rounds != (1 if repair else 0) or args.opt_rounds or args.hedge_after
                 or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != 'both'
                 or models != preset['models'] or task_ids != preset['tasks'] or targets != preset['targets']):
-            raise SystemExit('repair runs use the registered matrix, both experience modes, one round and no optimization or hedge')
+            raise SystemExit('matched studies require the registered matrix, note modes and rounds with no optimization or hedge')
         prereg = EXP_DIR / f'prereg-{args.run_id}.md'
         for path in (prereg, preset_path):
             blob = subprocess.run(['git', '-C', str(ROOT), 'show', 'HEAD:' + str(path.relative_to(ROOT))],
                                   capture_output=True)
             if blob.returncode or not blob.stdout.strip() or path.read_bytes() != blob.stdout:
                 raise SystemExit(f'{path.name}: register these study inputs in git before running')
+    if study:
+        settings = ('max_rounds', 'max_tokens', 'max_truncations', 'max_usd', 'workers', 'effort',
+                    'effort_by_model', 'history_mode', 'experience_dir', 'experience_mode', 'api_timeout')
+        if (repair or args.repair_dir or args.cell_timeout or args.stall_timeout or args.temperature != 0.2
+                or not args.stream or args.provider_sort != 'throughput'
+                or any(getattr(args, k) != preset[k] for k in settings)):
+            raise SystemExit('use the registered Workshop settings without overrides')
+        jobs = workshop.jobs(tasks, models, targets, preset['workshop'])
+        arms = sorted({job[3] for job in jobs})
+        hashes['workshop_inputs'] = workshop_inputs(jobs, exp_packs)
+        hashes['paper/EXPERIMENTS/workshop.py'] = blake3_hex(EXP_DIR / 'workshop.py')
+        hashes['proof-core/.lake/build/bin/odeprove'] = blake3_hex(ODEVERIFY.with_name('odeprove'))
+        for task in tasks:
+            for rel in task.get('extra_modules') or ():
+                hashes[rel] = blake3_hex(ROOT / rel)
+        registered = prereg.read_text(encoding='utf-8').splitlines()
+        for key in ('workshop_inputs', 'paper/EXPERIMENTS/run_suite.py', 'paper/EXPERIMENTS/workshop.py',
+                    str(preset_path.relative_to(ROOT)), 'proof-core/.lake/build/bin/odeprove',
+                    str(ODEVERIFY.relative_to(ROOT)), str(VERIFY2.relative_to(ROOT))):
+            if f'- `{key}`: `{hashes[key]}`' not in registered:
+                raise SystemExit(f'Workshop digest differs from registration: {key}')
+    elif repair:
         arms = preset.get('repair_arms', ['old', 'new'])
         jobs = repair_jobs(preset['repair_cases'], args.repair_dir, tasks, models, targets, arms)
     else:
@@ -3042,7 +3217,7 @@ def main(argv=None) -> int:
 
     started_utc = utc_now()
     base_sha = git_head()
-    if not repair:
+    if not repair and not study:
         prereg_path = write_prereg(args.run_id, tasks, models, targets, args, hashes, base_sha, started_utc, arms=arms)
         print(f"[prereg] wrote {prereg_path.relative_to(ROOT)}", flush=True)
 
@@ -3089,16 +3264,27 @@ def main(argv=None) -> int:
             return self_sec, tgt_files, "self-load"
         return prompt_sec, None, "prompt"
 
-    pool_cap = min(max(len(jobs), 1), max(n_workers * 2, 1))
+    # A timed pair starts together. No charge for waiting to get a seat.
+    pool_cap = n_workers if study else min(max(len(jobs), 1), max(n_workers * 2, 1))
+    if study and (n_workers < 2 or n_workers % 2):
+        raise ValueError('timed studies need an even number of workers')
+
+    def start_session(barrier, *params):
+        if barrier:
+            barrier.wait()
+        return run_cell(*params)
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=pool_cap) as ex:
         futs = []
-        for (t, m, tgt, arm) in jobs:
-            mode = t['repair']['experience'] if repair else arm
+        for index, (t, m, tgt, arm) in enumerate(jobs):
+            if index % 2 == 0:
+                barrier = threading.Barrier(2) if study else None
+            mode = t['trial']['experience'] if study else t['repair']['experience'] if repair else arm
             exp_txt, exp_files, exp_m = _exp_for_cell(m, mode, tgt)
             futs.append(
                 ex.submit(
-                    run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
-                    exp_txt, exp_files, exp_m, 3, gen_sem, utc_now(), time.monotonic(),
+                    start_session, barrier, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
+                    exp_txt, exp_files, exp_m, 3, None if study else gen_sem, utc_now(), time.monotonic(),
                 )
             )
         for fut in concurrent.futures.as_completed(futs):

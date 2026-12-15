@@ -334,6 +334,10 @@ def _repair_audit(cell_files):
 
 def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
     """Distinguish assigned access to notes from the files each session read."""
+    if any('trial' in c for _, c in cell_files):
+        cells = [c for _, c in cell_files]
+        notes = collections.Counter(c['trial']['workflow'] for c in cells if _extract_loaded_files(c))
+        return {'timed': run_suite.workshop.measure(cells), 'readers': dict(notes)}
     if any('repair' in c or (c.get('parent_task') and any(c.get('arm') in arms for arms in run_suite.REPAIR_ARMS))
            for _, c in cell_files):
         return _repair_audit(cell_files)
@@ -724,6 +728,11 @@ def format_baseline_delta_markdown(bd: dict) -> str:
 def format_selfload_audit_markdown(sa: dict) -> str:
     if not sa:
         return ""
+    if 'timed' in sa:
+        readers = collections.Counter(sa['readers'])
+        return (run_suite.workshop.format_score(sa['timed']) + '\n\n'
+                f"Sessions reading notes from the index: batch {readers['batch']}, "
+                f"Workshop {readers['workshop']}. Note access was paired; reads were choices.\n")
     if 'repair_pairs' in sa:
         t = collections.Counter(sa['repair_pairs'])
         a, b = sa.get('repair_arms', ('old', 'new'))
@@ -1224,6 +1233,10 @@ def run_tool_subagent(
 def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None, allow_repro=True) -> list[tuple[str, str, str, str]]:
     """Build the 4 zero-history Step 4-9 post-mortem sub-agent jobs."""
     md_dossier = format_dossier_markdown(dossier)
+    if dossier.get('selfload_audit', {}).get('timed'):
+        md_dossier += ('\nCompare workflows at equal wall time. Only on-time deliveries count. '
+                       'Distinguish local Workshop actions (.wN) from whole submissions (.rN), '
+                       'and explain the cost of each. Never equate a helper check with delivery.\n')
     if dossier.get('selfload_audit', {}).get('repair_pairs'):
         md_dossier += ('\nThis is a matched repair study. Compare the single submissions within each case and model. '
                        'Access to notes is paired; reading them is a later choice.\n')
