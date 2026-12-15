@@ -1,0 +1,33 @@
+{
+  "name": "crucible27-ode2-huff-x25519-zfd-c648",
+  "description": "Crucible 27: Can the cOder make a deliberate repair with a simpler prover and a clearer account of what the verifier knows? Repeat the Crucible 26 matrix.",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible26-ode2-huff-x25519-zfd-c647.json"
+}
