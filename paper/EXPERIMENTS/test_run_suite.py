@@ -14,6 +14,41 @@ import run_suite
 
 class TestRunSuite(unittest.TestCase):
 
+    def test_repair_pair_isolation_and_input_pinning(self):
+        import ode_canon
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            inputs = {'ode': 'fn example() {}', 'old': 'need held', 'new': 'need held: f(x)'}
+            cases = []
+            for label in ('words', 'bytes', 'scan', 'table'):
+                case = dict(case=label, task='task', target='arm64', blake3={})
+                for suffix, content in inputs.items():
+                    case['blake3'][suffix] = ode_canon.blake3_256(content).hex()
+                    (Path(td) / f'{label}.{suffix}').write_bytes(content.encode())
+                cases.append(case)
+            args = td, [{'id': 'task', 'entry_fn': 'example'}], ['a', 'b', 'c'], ['arm64']
+            jobs = run_suite.repair_jobs(cases, *args)
+            self.assertEqual(len(jobs), 24)
+            self.assertEqual(sum(arm == 'old' for *_, arm in jobs[::2]), 6)
+            self.assertEqual(sum(t['repair']['experience'] == 'exp_selfload' for t, *_ in jobs), 12)
+            with patch.object(run_suite, 'build_initial_user_prompt', return_value='task and notes'):
+                for (a, m, tgt, arm), (b, m2, tgt2, arm2) in zip(jobs[::2], jobs[1::2]):
+                    self.assertEqual({arm, arm2}, {'old', 'new'})
+                    self.assertEqual((a['id'], m, tgt), (b['id'], m2, tgt2))
+                    self.assertEqual(a['repair']['experience'], b['repair']['experience'])
+                    left, right = [run_suite.initial_messages(t, tgt, 'notes') for t in (a, b)]
+                    self.assertEqual(left[0], right[0])
+                    self.assertIn(inputs['ode'], left[1]['content'])
+                    self.assertEqual(left[1]['content'].replace(inputs[arm], 'REPORT'),
+                                     right[1]['content'].replace(inputs[arm2], 'REPORT'))
+                    self.assertNotEqual(left[1], right[1])
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                run_suite.repair_jobs(cases + cases[:1], *args)
+            (Path(td) / 'scan.new').write_text('different')
+            with self.assertRaisesRegex(ValueError, 'registered bytes'):
+                run_suite.repair_jobs(cases, *args)
+            self.assertEqual(next(j[0] for j in jobs if j[0]['id'] == 'scan' and j[3] == 'new')['repair']['diagnostic'], inputs['new'])
+
     def test_02_progressive_results_writes_in_progress_then_complete(self):
         orig_exp = run_suite.EXP_DIR
         try:

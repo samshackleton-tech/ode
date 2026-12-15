@@ -1319,6 +1319,58 @@ def build_initial_user_prompt(task: dict, target: str, experience_text: str | No
     )
 
 
+def initial_messages(task, target, experience_text):
+    """Start fresh. A repair pair differs only in the diagnostic at the end."""
+    system = SYSTEM_PROMPT
+    user = build_initial_user_prompt(task, target, experience_text=experience_text)
+    if 'repair' in task:
+        system = system.replace('You have NEVER seen an implementation of this task before.',
+                                'You are repairing an existing implementation.')
+        user += (
+            '\n\n## Repair task\n\n'
+            'Make a focused edit that resolves the reported difficulty. Keep the entry contract and '
+            'the intended computation. Preserve helper interfaces and the existing approach where '
+            'possible. Return the complete edited file, not a patch. You have one submission.\n\n'
+            '### Starting file\n\n```ode\n' + task['repair']['source'] + '\n```\n\n'
+            '### Tool report\n\n```\n' + task['repair']['diagnostic'] + '\n```\n'
+        )
+    return [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]
+
+
+def repair_jobs(cases, folder, tasks, models, targets):
+    """Pair old/new feedback within case and model. Read each pinned input once."""
+    import ode_canon
+    by_id = {t['id']: t for t in tasks}
+    seen = set()
+    jobs = []
+    if not cases or not folder or not models or len(set(models)) != len(models):
+        raise ValueError('repair runs need cases, --repair-dir and distinct models')
+    for i, case in enumerate(cases):
+        name, target = case['case'], case['target']
+        if not re.fullmatch(r'[a-z][a-z0-9_]*', name) or name in seen:
+            raise ValueError(f'bad or duplicate repair case: {name}')
+        seen.add(name)
+        if target not in targets or case['task'] not in by_id:
+            raise ValueError(f'{name}: task and target must be among the reference controls')
+        inputs = {}
+        for suffix in ('ode', 'old', 'new'):
+            path = Path(folder) / f'{name}.{suffix}'
+            data = path.read_bytes()
+            if not data.strip() or ode_canon.blake3_256(data).hex() != case['blake3'][suffix]:
+                raise ValueError(f'{path.name}: empty or different from the registered bytes')
+            inputs[suffix] = data.decode('utf-8')
+        if inputs['old'] == inputs['new']:
+            raise ValueError(f'{name}: identical reports do not test a feedback change')
+        for j, model in enumerate(models):
+            experience = 'exp_selfload' if (i + j) % 2 else 'exp_prompt'
+            order = ('new', 'old') if (i // 2 + j) % 2 else ('old', 'new')
+            for arm in order:
+                repair = dict(source=inputs['ode'], diagnostic=inputs[arm], experience=experience)
+                task = dict(by_id[case['task']], id=name, repair=repair)
+                jobs.append((task, model, target, arm))
+    return jobs
+
+
 class BudgetGuard:
     def __init__(self, max_usd: float):
         self.max_usd = max_usd
@@ -1556,10 +1608,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     consec_trunc = 0
     exp_load_turns = 0
     retained_loads: list[str] = []
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": build_initial_user_prompt(task, target, experience_text=experience_text)},
-    ]
+    messages = initial_messages(task, target, experience_text)
     started = utc_now()
     cell = {
         "cell_id": cell_id,
@@ -1595,7 +1644,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         "final_metrics": {},
         "rounds": [],
     }
-    is_perf_arm = bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
+    is_perf_arm = 'repair' not in task and bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
     opt_rounds_left = args.opt_rounds if is_perf_arm else 0
     best_rank = None
     history_mode = str(getattr(args, "history_mode", "full") or "full")
@@ -1842,7 +1891,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             out_o.unlink(missing_ok=True)
 
             # Step A: `ode pack --c-abi` (bounded local prover concurrency so parallel API cells do not starve each other)
-            arm_env = ARM_ENV.get(arm) if arm else None
+            # Neither member of a repair pair should inherit the other's proof.
+            arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
             pack_cmd = [
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand),
                 "--c-abi", "--fn", task["entry_fn"], "--target", target,
@@ -2267,6 +2317,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                 "model": c["model"],
                 "target": c["target"],
                 "arm": c.get("arm"),
+                "experience_mode": c.get("experience_mode", "none"),
                 "dual_verified": c.get("dual_verified", c["strict_pass"]),
                 "strict_pass": c["strict_pass"],
                 "rounds_used": len(c["rounds"]),
@@ -2764,6 +2815,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Push-button pre-registered cold-room experiment runner for Ode.")
     ap.add_argument("--run-id", required=True, help="Short run identifier, e.g. ebpf-v2")
     ap.add_argument("--preset", default="", help="Named fixed suite JSON in paper/EXPERIMENTS/suites/ (e.g. regression-v1)")
+    ap.add_argument('--repair-dir', type=Path, help='Directory with the frozen source and two reports per repair case')
     ap.add_argument("--tasks", default=None, help="Comma-separated task IDs from paper/EXPERIMENTS/tasks/")
     ap.add_argument("--models", default=None)
     ap.add_argument("--targets", default=None)
@@ -2892,13 +2944,28 @@ def main(argv=None) -> int:
             rel_p = str(info["path"].relative_to(ROOT)) if info["path"].is_relative_to(ROOT) else str(info["path"])
             hashes[rel_p] = info["blake3"]
 
+    repair = 'repair_cases' in preset
+    if repair:
+        if (args.run_id != preset['name'] or args.max_rounds != 1 or args.opt_rounds != 0 or args.hedge_after
+                or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != 'both'
+                or models != preset['models'] or task_ids != preset['tasks'] or targets != preset['targets']):
+            raise SystemExit('repair runs use the registered matrix, both experience modes, one round and no optimization or hedge')
+        if not (EXP_DIR / f'prereg-{args.run_id}.md').is_file():
+            raise SystemExit('register the repair study in git before running it')
+        jobs = repair_jobs(preset['repair_cases'], args.repair_dir, tasks, models, targets)
+        arms = ['old', 'new']
+    else:
+        if args.repair_dir:
+            raise SystemExit('--repair-dir requires a preset with repair_cases')
+        jobs = schedule_jobs_lpt([(t, m, tgt, arm) for t in tasks for m in models for tgt in targets for arm in arms])
+
     if args.dry_run:
         self_test_cli(targets)
         check_references(
             tasks, targets, args.x86_exec_script or None, args.arm64_exec_script or None,
             use_cache=not args.no_ref_cache, max_workers=args.prover_slots,
         )
-        print(f"DRY-RUN OK (CLI self-test passed on {targets}): run_id={args.run_id} tasks={task_ids} models={len(models)} targets={targets} arms={arms} cells={len(tasks)*len(models)*len(targets)*len(arms)}")
+        print(f"DRY-RUN OK (CLI self-test passed on {targets}): run_id={args.run_id} tasks={task_ids} models={len(models)} targets={targets} arms={arms} cells={len(jobs)}")
         for k, v in sorted(hashes.items()):
             print(f"  {v[:16]}...  {k}")
         return 0
@@ -2920,8 +2987,9 @@ def main(argv=None) -> int:
 
     started_utc = utc_now()
     base_sha = git_head()
-    prereg_path = write_prereg(args.run_id, tasks, models, targets, args, hashes, base_sha, started_utc, arms=arms)
-    print(f"[prereg] wrote {prereg_path.relative_to(ROOT)}", flush=True)
+    if not repair:
+        prereg_path = write_prereg(args.run_id, tasks, models, targets, args, hashes, base_sha, started_utc, arms=arms)
+        print(f"[prereg] wrote {prereg_path.relative_to(ROOT)}", flush=True)
 
     prereg_sha = base_sha
     if args.commit_prereg:
@@ -2943,7 +3011,9 @@ def main(argv=None) -> int:
     if baseline_p and not baseline_p.is_absolute():
         baseline_p = ROOT / baseline_p
 
-    jobs = schedule_jobs_lpt([(t, m, tgt, arm) for t in tasks for m in models for tgt in targets for arm in arms])
+    if repair:
+        # Results group by the individual starting program, not the parent task.
+        tasks = list({t['id']: t for t, _, _, _ in jobs}.values())
     cells = []
     t_run_start = time.monotonic()
     n_workers = _resolve_workers(args.workers, len(jobs))
@@ -2968,7 +3038,8 @@ def main(argv=None) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=pool_cap) as ex:
         futs = []
         for (t, m, tgt, arm) in jobs:
-            exp_txt, exp_files, exp_m = _exp_for_cell(m, arm, tgt)
+            mode = t['repair']['experience'] if repair else arm
+            exp_txt, exp_files, exp_m = _exp_for_cell(m, mode, tgt)
             futs.append(
                 ex.submit(
                     run_cell, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
