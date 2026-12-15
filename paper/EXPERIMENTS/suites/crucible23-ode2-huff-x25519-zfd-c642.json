@@ -1,0 +1,33 @@
+{
+  "name": "crucible23-ode2-huff-x25519-zfd-c642",
+  "description": "Ode Crucible Run 23: Controlled paired rerun of Crucible 22 on pure Ode 2.0 measuring all Commit 307 (`7c26e7f`) compiler, prover, diagnostic, and harness fixes (`spec fn` scalar `let` inlining, x86-64 >32-bit mask direct-dst materialization, pure Ode 2.0 `invariant out[0..j]` and `need compare` diagnostics, `stack` line numbers, `buf[i]` / void-fn hints, reference-cache verify2 & native gating) plus the Crucible 23 Steps 1-2 audit fixes (`ode2_ocl` call-argument width, `verify2-rs` i128 stack-budget safety, and executable CLI stack).",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 5,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 45,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "baseline": "paper/EXPERIMENTS/results-crucible22-ode2-huff-x25519-zfd-c306.json"
+}
