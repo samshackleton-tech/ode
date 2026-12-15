@@ -664,12 +664,12 @@ def tokenize(text, src="<ode>"):
         if text.startswith("<<<", i):
             raise Ode2ParseErr(
                 f"{src}: line {line}: Ode has no `<<<` operator "
-                f"(use `(x << k) | (x >> (W - k))` for shifts/rotations, or `>>>` for 32-bit `u32` right rotation)"
+                f"(use `>>>` for 32-bit `u32` right rotation, or explicit shifts)"
             )
         if text.startswith("==>", i):
             raise Ode2ParseErr(
                 f"{src}: line {line}: Ode has no `==>` implication operator "
-                f"(express conditional relations via `if ... {{ ... }} else {{ ... }}` in `spec fn` or separate `invariant` clauses)"
+                f"(write a conditional `if ... {{ ... }} else {{ ... }}` inside a `spec fn`)"
             )
         matched = False
         for op in TWO_CHAR_OPS:

@@ -6,6 +6,7 @@
 Zero pre-2.0 syntax is ever emitted or parsed anywhere in this module.
 """
 import copy
+import math
 import hl_ast as H
 from ode2_parse import (
     ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec,
@@ -199,11 +200,19 @@ class DirectLowerer:
                 raise Ode2LowerErr(f"{self.src}: line {st.line}: unsupported statement `{type(st).__name__}` inside `spec fn` body")
         return Block(stmts=stmts, tail_expr=self._rw_spec_expr(blk.tail_expr, env_types, slice_len_map), line=blk.line)
 
-    def _spec_le_bytes_width(self, expr):
-        """If `expr` calls a `spec fn` whose body is `le_bytes(eb, [...])` with `eb in {2, 4, 8}`,
-        return `eb`; otherwise return 1."""
+    def _spec_le_bytes_width(self, expr, _seen=None):
+        """If `expr` is `le_bytes(eb, [...])` or calls a (possibly forwarding) `spec fn` whose
+        body returns `le_bytes(eb, [...])` with `eb in {2, 4, 8}`, return `eb`; else 1."""
         if not isinstance(expr, CallExpr):
             return 1
+        if (
+            isinstance(expr.callee, IdentExpr)
+            and expr.callee.name == "le_bytes"
+            and len(expr.args) == 2
+            and isinstance(expr.args[0], IntLit)
+            and expr.args[0].value in (2, 4, 8)
+        ):
+            return expr.args[0].value
         fname = None
         if isinstance(expr.callee, IdentExpr):
             fname = expr.callee.name
@@ -212,38 +221,47 @@ class DirectLowerer:
             pfx = getattr(self.tm, "use_aliases", {}).get(alias)
             if isinstance(pfx, str):
                 fname = f"{pfx}__{expr.callee.field}"
-        if not fname or fname not in self.tm.spec_fns:
+        seen = set() if _seen is None else _seen
+        if not fname or fname in seen or len(seen) >= 8 or fname not in self.tm.spec_fns:
             return 1
+        seen.add(fname)
         sf = self.tm.spec_fns[fname]
         body_e = sf.body.tail_expr
         if body_e is None and len(sf.body.stmts) == 1 and isinstance(sf.body.stmts[0], ReturnStmt):
             body_e = sf.body.stmts[0].expr
-        if (
-            isinstance(body_e, CallExpr)
-            and isinstance(body_e.callee, IdentExpr)
-            and body_e.callee.name == "le_bytes"
-            and len(body_e.args) == 2
-            and isinstance(body_e.args[0], IntLit)
-            and body_e.args[0].value in (2, 4, 8)
-        ):
-            return body_e.args[0].value
-        return 1
+        return self._spec_le_bytes_width(body_e, seen)
 
     def _exact_div_const(self, expr, d):
         """Return an AST expression equal to `expr / d` when `expr` is syntactically divisible by `d`,
         or `None` otherwise (avoiding opaque quotient variables in `wrote` range deltas)."""
+        if d == 1:
+            return expr
         if isinstance(expr, IntLit):
             if expr.value % d == 0:
                 return IntLit(expr.value // d, expr.line)
             return None
         if isinstance(expr, BinExpr):
             if expr.op == "*":
-                if isinstance(expr.rhs, IntLit) and expr.rhs.value % d == 0:
-                    q = expr.rhs.value // d
-                    return expr.lhs if q == 1 else BinExpr("*", expr.lhs, IntLit(q, expr.rhs.line), expr.line)
-                if isinstance(expr.lhs, IntLit) and expr.lhs.value % d == 0:
-                    q = expr.lhs.value // d
-                    return expr.rhs if q == 1 else BinExpr("*", IntLit(q, expr.lhs.line), expr.rhs, expr.line)
+                if isinstance(expr.rhs, IntLit) and expr.rhs.value > 0:
+                    g = math.gcd(expr.rhs.value, d)
+                    if g > 1:
+                        sub = self._exact_div_const(expr.lhs, d // g)
+                        if sub is not None:
+                            q = expr.rhs.value // g
+                            return sub if q == 1 else BinExpr("*", sub, IntLit(q, expr.rhs.line), expr.line)
+                if isinstance(expr.lhs, IntLit) and expr.lhs.value > 0:
+                    g = math.gcd(expr.lhs.value, d)
+                    if g > 1:
+                        sub = self._exact_div_const(expr.rhs, d // g)
+                        if sub is not None:
+                            q = expr.lhs.value // g
+                            return sub if q == 1 else BinExpr("*", IntLit(q, expr.lhs.line), sub, expr.line)
+                ql = self._exact_div_const(expr.lhs, d)
+                if ql is not None:
+                    return BinExpr("*", ql, expr.rhs, expr.line)
+                qr = self._exact_div_const(expr.rhs, d)
+                if qr is not None:
+                    return BinExpr("*", expr.lhs, qr, expr.line)
                 return None
             if expr.op in ("+", "-"):
                 ql = self._exact_div_const(expr.lhs, d)

@@ -1256,17 +1256,19 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
     if "need compare" in reason:
         if is_hl:
-            td = set(_cget(contract, "trace") or ()) if isinstance(contract, dict) else set()
-            has_trace = bool(td or (isinstance(contract, dict) and contract.get("trace_exprs")))
-            # Only advise a machine `if` branch when the compared subject itself is trace-authorized
-            # (never suggest branching on non-trace data just because another parameter is `trace`).
+            td = {str(x) for x in (_cget(contract, "trace") or ())} if isinstance(contract, dict) else set()
             cmp_text = (arith.get("goal") or "") if isinstance(arith, dict) else ""
-            cmp_has_trace_var = bool(td and any(re.search(rf"\({re.escape(str(t))}\)|\b{re.escape(str(t))}\b", cmp_text) for t in td))
-            if not has_trace or (cmp_text and not cmp_has_trace_var):
+            # Only advise a machine `if` branch when the compared goal is non-empty, contains zero
+            # unnamed symbolic variables (`v\d+`), and every parenthesized source variable `(name)`
+            # in the goal is a `trace`-authorized parameter. Otherwise keep advice branch-safe.
+            named_vars = re.findall(r"\(([A-Za-z_]\w*)\)", cmp_text)
+            has_unnamed = bool(re.search(r"\bv\d+\b", cmp_text))
+            all_trace = bool(td and named_vars and not has_unnamed and all(v in td for v in named_vars))
+            if not all_trace:
                 return (
                     "hint: specification condition not decided here — should the comparison have the same answer on every input? "
                     "If so, add the missing bound or equality to `invariant`/`join invariant`. "
-                    "If both cases are reachable, factor the step into a helper with an exact `ensures` contract or split in the return proof "
+                    "If both cases are reachable, factor the step into a helper with an exact `ensures` contract "
                     "(never add a machine branch on data kept out of the trace)."
                 )
             return (

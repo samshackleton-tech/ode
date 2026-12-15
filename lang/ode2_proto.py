@@ -724,19 +724,32 @@ def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted, consts=None,
     return expr
 
 
+def _try_expand_inline_stmt(expr, inlines, counter, src, depth, out, consts, target, fn_needs, *, void_only=False):
+    """If `expr` is a direct call to an `inline fn` (restricted to void when `void_only=True`),
+    expand its arguments and body into `out` and return `(True, ret_expr)`; else `(False, None)`."""
+    if not (isinstance(expr, CallExpr) and isinstance(expr.callee, IdentExpr) and expr.callee.name in inlines):
+        return False, None
+    inl = inlines[expr.callee.name]
+    if void_only and inl.ret is not None:
+        return False, None
+    hoisted = []
+    new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted, consts, target, fn_needs) for a in expr.args]
+    stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
+    out.extend(hoisted)
+    out.extend(stmts)
+    return True, ret_expr
+
+
 def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None, fn_needs=()):
     out = []
     for st in blk.stmts:
         hoisted = []
-        if isinstance(st, ExprStmt) and isinstance(st.expr, CallExpr) and isinstance(st.expr.callee, IdentExpr) and st.expr.callee.name in inlines:
-            inl = inlines[st.expr.callee.name]
-            new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted, consts, target, fn_needs) for a in st.expr.args]
-            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
-            out.extend(hoisted)
-            out.extend(stmts)
-            if ret_expr is not None:
-                out.append(ExprStmt(expr=ret_expr, line=st.line))
-            continue
+        if isinstance(st, ExprStmt):
+            did, ret_expr = _try_expand_inline_stmt(st.expr, inlines, counter, src, depth, out, consts, target, fn_needs)
+            if did:
+                if ret_expr is not None:
+                    out.append(ExprStmt(expr=ret_expr, line=st.line))
+                continue
         if isinstance(st, LetStmt):
             e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
             out.extend(hoisted)
@@ -776,20 +789,11 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
             out.append(_expand_block(st, inlines, counter, src, depth, consts, target, fn_needs))
         else:
             out.append(st)
-    hoisted_tail = []
-    if (
-        isinstance(blk.tail_expr, CallExpr)
-        and isinstance(blk.tail_expr.callee, IdentExpr)
-        and blk.tail_expr.callee.name in inlines
-        and inlines[blk.tail_expr.callee.name].ret is None
-    ):
-        inl = inlines[blk.tail_expr.callee.name]
-        new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted_tail, consts, target, fn_needs) for a in blk.tail_expr.args]
-        stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
-        out.extend(hoisted_tail)
-        out.extend(stmts)
-        tail2 = ret_expr
-    else:
+    did_tail, tail2 = _try_expand_inline_stmt(
+        blk.tail_expr, inlines, counter, src, depth, out, consts, target, fn_needs, void_only=True
+    )
+    if not did_tail:
+        hoisted_tail = []
         tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, hoisted_tail, consts, target, fn_needs)
         out.extend(hoisted_tail)
     return Block(stmts=out, tail_expr=tail2, line=blk.line)

@@ -182,16 +182,20 @@ spec fn seq4(base: nat) -> [u8; 32] {
     le_bytes(8, [base + j for j in 0..4])
 }
 
+spec fn wrap_seq4(base: nat) -> [u8; 32] {
+    seq4(base)
+}
+
 extern "C" fn fill_seq4(out: &out [u8; 32], base: u64<0..1000>)
-    ensures out == seq4(base)
+    ensures out == wrap_seq4(base)
     stack(0)
 {
     out.u64(0) := base
     out.u64(8) := base + 1
     var rank: trace u64 := 1
     for off in 16..32 step 8
-        invariant off == rank * 8 + 8, rank >= 1, rank <= 3,
-                  out[0..off] == seq4(base)[0..off]
+        invariant off == (rank * 2) * 4 + 8, rank >= 1, rank <= 3,
+                  out[0..off] == wrap_seq4(base)[0..off]
     {
         out.u64(off) := base + rank + 1
         rank := rank + 1
@@ -255,6 +259,24 @@ extern "C" fn bad_seq4(out: &out [u8; 32], base: u64<0..1000>)
             arith={"goal": "is v94 equal to 1, below it, or above it?"},
         )
         self.assertIn("never add a machine branch on data kept out of the trace", h_cmp_secret)
+
+        h_cmp_mixed = ode_tool._diagnostic_hint(
+            "need compare",
+            "x86_64",
+            info={"hl_meta": {"fn": "f"}},
+            contract={"trace": ["i"]},
+            arith={"goal": "is rdi(i) equal to rsi(k), below it, or above it?"},
+        )
+        self.assertIn("never add a machine branch on data kept out of the trace", h_cmp_mixed)
+
+        h_cmp_trace_only = ode_tool._diagnostic_hint(
+            "need compare",
+            "x86_64",
+            info={"hl_meta": {"fn": "f"}},
+            contract={"trace": ["i"]},
+            arith={"goal": "is rdi(i) equal to 0, below it, or above it?"},
+        )
+        self.assertIn("`if ... { ... } else { ... }`", h_cmp_trace_only)
 
         self.assertEqual(
             run_suite.classify_failure(
