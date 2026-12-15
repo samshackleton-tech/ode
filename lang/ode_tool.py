@@ -1297,6 +1297,15 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                     "factor the inner `spec fn` into a checked helper `fn` whose `ensures result == ...` names it, "
                     "or state `invariant v == inner_spec(...)` on the loop so the outer `spec fn` need not unfold here"
                 )
+            is_ret_site = bool(
+                (isinstance(row, dict) and str(row.get("asm") or "").strip() == "ret")
+                or (isinstance(obligation, dict) and "return" in str(obligation.get("site") or "").lower())
+            )
+            if is_ret_site:
+                return (
+                    "hint: reached the specification unfolding depth limit at function return — "
+                    "factor intermediate specification stages into small contracted helper `fn`s whose `ensures` match the named `spec fn` boundaries"
+                )
             return (
                 "hint: reached the unfolding depth limit for a single step — "
                 "for long replicated (`unroll`) loops, insert `join invariant ...` every 8 steps to split the unfolding"

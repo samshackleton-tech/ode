@@ -2210,8 +2210,9 @@ class HLLower:
                 )
             if _has_top_level_op(mf, "||"):
                 raise HLErr(
-                    f"{self.src}: line {line}: `invariant` cannot use `||` (`{mf.strip()}`); "
-                    f"write linear bounds instead (for example `0 <= x, x <= 1` instead of `x == 0 || x == 1`)"
+                    f"{self.src}: line {line}: `invariant` cannot use disjunction `||` (`{mf.strip()}`); "
+                    f"invariants accept conjunctions of `==` and linear bounds (for adjacent integers like `x == 0 || x == 1` write `0 <= x, x <= 1`; "
+                    f"otherwise express the case split via a `spec fn` equality or separate helper boundary)"
                 )
             for part in _split_top_level_and(mf):
                 if not part:

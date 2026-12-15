@@ -782,28 +782,36 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "spec_need_open"
     if "need entail" in low or "need below" in low or "need know" in low or "need shift" in low or "need same" in low:
         return "arith_need_entail"
-    if ("place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
-            or "a byte of the run is not known written" in low
-            or "where the written places begin is not known" in low
-            or "a place says what is written" in low
-            or "what a place says is written is said by the use of a definition" in low
-            or "local buffer" in low
-            or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
-            or "a read of the frame where nothing was written" in low
-            or "a read that is neither of the frame nor of a run given" in low
-            or "the frame does not hold what it held on first coming there" in low
-            or "a write at a place not known apart from one written before" in low):
-        return "place_error"
-    if "a write to a run given only to read" in low:
-        return "write_permission_error"
-    if ("is not one run" in low or ("writes " in low and "not one run" in low)
-            or "writes a run of bytes for its caller and does more" in low
-            or "byte-output call rule does not cover" in low
-            or "call output must cover whole" in low
-            or "a called function is given to write what is not whole words" in low):
+    if (
+        "is not one run" in low
+        or ("writes " in low and "not one run" in low)
+        or "writes a run of bytes for its caller and does more" in low
+        or "byte-output call rule does not cover" in low
+        or "call output must cover whole" in low
+        or "a called function is given to write what is not whole words" in low
+    ):
         return "call_write_contract"
     if "what a called function" in low or "a called function is given a run of bytes" in low:
         return "call_contract_args"
+    non_hint_low = "\n".join(
+        ln for ln in low.splitlines() if not ln.lstrip().startswith("hint:")
+    )
+    if (
+        "place`" in low or "place {" in low or "at the place" in low or "does not drop" in low
+        or "a byte of the run is not known written" in low
+        or "where the written places begin is not known" in low
+        or "a place says what is written" in low
+        or "what a place says is written is said by the use of a definition" in low
+        or "local buffer" in non_hint_low
+        or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
+        or "a read of the frame where nothing was written" in low
+        or "a read that is neither of the frame nor of a run given" in low
+        or "the frame does not hold what it held on first coming there" in low
+        or "a write at a place not known apart from one written before" in low
+    ):
+        return "place_error"
+    if "a write to a run given only to read" in low:
+        return "write_permission_error"
     if ("a use of a definition can only be said to be equal to a number" in low
             or "can only say a definition equals" in low
             or "a fact that is no comparison" in low

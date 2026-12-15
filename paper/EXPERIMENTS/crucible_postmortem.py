@@ -1328,8 +1328,12 @@ def validate_postmortem_gate(
         if not isinstance(items, list):
             errors.append("dispositions.json missing `items` list")
         else:
+            seen_ids: set[str] = set()
             for item in items:
                 iid = item.get("id", "<missing id>")
+                if iid in seen_ids:
+                    errors.append(f"duplicate disposition id `{iid}`")
+                seen_ids.add(iid)
                 st = item.get("status", "open")
                 note = str(item.get("note") or "").strip()
                 if st not in VALID_DISPOSITION_STATUSES:
@@ -1377,6 +1381,34 @@ def validate_postmortem_gate(
                         f"disposition `{iid}` has status=`deferred` with terse note (<30 chars); "
                         "state concrete blocking cause or fix it before closing"
                     )
+            dossier_path = postmortem_dir / "triage_dossier.json"
+            if dossier_path.is_file():
+                try:
+                    dos = json.loads(dossier_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    errors.append(f"invalid triage_dossier.json: {exc}")
+                else:
+                    req_items = dos.get("required_dispositions") if isinstance(dos, dict) else None
+                    if isinstance(req_items, list):
+                        expected_ids = {
+                            str(it.get("id")) for it in req_items if isinstance(it, dict) and it.get("id")
+                        }
+                        missing_ids = sorted(expected_ids - seen_ids)
+                        extra_ids = sorted(seen_ids - expected_ids)
+                        if missing_ids:
+                            errors.append(
+                                f"dispositions.json missing {len(missing_ids)} required disposition(s) from triage_dossier.json: "
+                                + ", ".join(missing_ids[:5])
+                            )
+                        if extra_ids:
+                            errors.append(
+                                f"dispositions.json has {len(extra_ids)} unknown disposition(s) not in triage_dossier.json: "
+                                + ", ".join(extra_ids[:5])
+                            )
+                    dos_run = str(dos.get("run_dir") or "").strip() if isinstance(dos, dict) else ""
+                    disp_run = str(disp_data.get("run_dir") or "").strip() if isinstance(disp_data, dict) else ""
+                    if dos_run and disp_run and dos_run != disp_run:
+                        errors.append(f"dispositions.json run_dir `{disp_run}` != triage_dossier.json run_dir `{dos_run}`")
     return (len(errors) == 0), errors, disp_data
 
 

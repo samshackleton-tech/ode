@@ -738,6 +738,13 @@ class DirectLowerer:
                     raise Ode2LowerErr(
                         f"{self.src}: line {ln}: use byte indexing `{bnm}[{format_expr(expr.args[0])}]` instead of `{bnm}.u8(...)`"
                     )
+                if fld == "u16" and len(expr.args) == 1:
+                    idx_s = format_expr(expr.args[0])
+                    raise Ode2LowerErr(
+                        f"{self.src}: line {ln}: runtime `{bnm}.u16({idx_s})` is not a 1-instruction load in Ode "
+                        f"(use `load_u16_le({bnm}, {idx_s})` from `std/bytes.ode`, or explicit "
+                        f"`{bnm}[{idx_s}] + {bnm}[{idx_s} + 1] * 256`)"
+                    )
                 if fld in ("u32", "u64", "u32x4", "u32x16") and len(expr.args) == 1:
                     return H.IndexLoad(bnm, self._lower_expr_ir(expr.args[0], ctx), fld, ln)
                 if bnm in self.tm.use_aliases:
@@ -985,7 +992,7 @@ class DirectLowerer:
                         raise Ode2LowerErr(
                             f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
                             f"cannot reference local buffer `{nm}` on the right-hand side; "
-                            f"express `out[0..{hi_s}]` via a `spec fn` over contract inputs or materialize `{nm}` through a contracted helper"
+                            f"express `{buf_nm}[0..{hi_s}]` via a `spec fn` over contract inputs"
                         )
                     rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
                     out_eb = self._array_elem_bytes(env_types.get(buf_nm)) if buf_nm in env_types else 1
