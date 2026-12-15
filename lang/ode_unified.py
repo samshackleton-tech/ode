@@ -543,8 +543,9 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         tm = ode2_type.check_module(staged_all, mod_maps=mod_maps)
         bundle = ode2_lower.DirectLowerer(tm).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
-        msg = re.sub(r'\bm\d+__\w+\b', lambda m: pretty_names.get(m[0], m[0]), str(exc))
-        raise UnifiedErr(msg) from exc
+        location, sep, body = str(exc).partition(': line ')
+        body = re.sub(r'\bm\d+__\w+\b', lambda m: pretty_names.get(m[0], m[0]), body)
+        raise UnifiedErr(location + sep + body) from exc
 
     spec_def_names = {sf.name: pretty_names.get(sf.name, sf.name) for sf in tm.spec_order}
     ordered_fns = _lower_all_hl(

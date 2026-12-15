@@ -745,7 +745,11 @@ def pack_feedback(output: str, record: dict) -> str:
         # Discard the per-query transcript, not the distinction between the
         # main search, cache reuse, and probes of other functions.
         search = payload['search']
+        if not isinstance(search, dict):
+            raise ValueError('pack search metadata must be a function map')
         for fn in search.values():
+            if not isinstance(fn, dict):
+                raise ValueError('pack search metadata must describe each function')
             for attempt in fn.get('attempts', []):
                 attempt.pop('events', None)
         record['proof_search'] = search
@@ -1366,7 +1370,7 @@ def repair_jobs(cases, folder, tasks, models, targets):
             order = ('new', 'old') if (i // 2 + j) % 2 else ('old', 'new')
             for arm in order:
                 repair = dict(source=inputs['ode'], diagnostic=inputs[arm], experience=experience)
-                task = dict(by_id[case['task']], id=name, repair=repair)
+                task = dict(by_id[case['task']], case=name, repair=repair)
                 jobs.append((task, model, target, arm))
     return jobs
 
@@ -1602,7 +1606,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     submitted_utc: str | None = None,
                     queue_wait_s: float = 0.0) -> dict:
     arm_tag = f"__{arm}" if arm else ""
-    cell_id = f"{task['id']}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
+    case_id = task.get('case', task['id'])
+    cell_id = f"{case_id}__{slug(model.split('/')[-1])}__{target}{arm_tag}"
     _log(f"[start] {cell_id}")
     t_cell_start = time.monotonic()
     consec_trunc = 0
@@ -1612,7 +1617,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     started = utc_now()
     cell = {
         "cell_id": cell_id,
-        "task": task["id"],
+        "task": case_id,
+        "parent_task": task['id'],
         "model": model,
         "target": target,
         "arm": arm,
@@ -2950,8 +2956,12 @@ def main(argv=None) -> int:
                 or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != 'both'
                 or models != preset['models'] or task_ids != preset['tasks'] or targets != preset['targets']):
             raise SystemExit('repair runs use the registered matrix, both experience modes, one round and no optimization or hedge')
-        if not (EXP_DIR / f'prereg-{args.run_id}.md').is_file():
-            raise SystemExit('register the repair study in git before running it')
+        prereg = EXP_DIR / f'prereg-{args.run_id}.md'
+        for path in (prereg, preset_path):
+            blob = subprocess.run(['git', '-C', str(ROOT), 'show', 'HEAD:' + str(path.relative_to(ROOT))],
+                                  capture_output=True)
+            if blob.returncode or not blob.stdout.strip() or path.read_bytes() != blob.stdout:
+                raise SystemExit(f'{path.name}: register these study inputs in git before running')
         jobs = repair_jobs(preset['repair_cases'], args.repair_dir, tasks, models, targets)
         arms = ['old', 'new']
     else:
@@ -3013,7 +3023,7 @@ def main(argv=None) -> int:
 
     if repair:
         # Results group by the individual starting program, not the parent task.
-        tasks = list({t['id']: t for t, _, _, _ in jobs}.values())
+        tasks = [{'id': case['case']} for case in preset['repair_cases']]
     cells = []
     t_run_start = time.monotonic()
     n_workers = _resolve_workers(args.workers, len(jobs))

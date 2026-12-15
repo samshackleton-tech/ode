@@ -1353,7 +1353,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `join invariant`, or state the relation in the loop invariant"
     if re.search(r"reached \d+ specification definition opens", reason):
-        site = " at function return" if (row or {}).get("asm", "").strip() == "ret" else ""
+        site = " at function return" if ((row or {}).get("asm") or "").strip() == "ret" else ""
         return (f"hint: the prover reached its specification unfolding limit{site}. "
                 "An intermediate helper can state the result of a named spec call in its `ensures`.")
     if "need spec" in reason:

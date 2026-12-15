@@ -219,6 +219,30 @@ extern "C" fn top(n: u64<0..32>) -> u64
         self.assertIn('buffer address', hint)
         self.assertNotIn('+%', hint)
 
+    def test_diagnostic_keeps_the_location_and_allows_a_missing_instruction(self):
+        hint = ode_tool._diagnostic_hint('need spec\nreached 14 specification definition opens',
+                                         'arm64', row={'asm': None})
+        self.assertIn('unfolding limit', hint)
+        folder = self.src.parent / 'm1__word'
+        folder.mkdir()
+        module = folder / 'words.ode'
+        module.write_text('spec fn word(x: nat) -> nat { x }\n')
+        path = folder / 'root.ode'
+        text = '''use m = "words.ode"
+extern "C" fn top(n: trace u64) -> u64
+    ensures result == n
+    stack(0)
+{
+    for i in 0..n invariant i == m.word(n) || i == 0 { }
+    return n
+}
+'''
+        path.write_text(text)
+        with self.assertRaises(ode_unified.UnifiedErr) as caught:
+            ode_unified.parse_unified(text, str(path), target='arm64')
+        self.assertIn(str(path), str(caught.exception))
+        self.assertIn('m.word(n)', str(caught.exception))
+
     def test_limit_is_not_a_claim_about_the_selected_fact(self):
         question = 'need compare\nfs -8 79:1\nfs 8 79:-1\ngs -8 79:1\n'
         for arch in TARGETS:

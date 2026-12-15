@@ -1,0 +1,147 @@
+{
+  "name": "crucible28-ode2-repair-c649",
+  "description": "Single-edit paired repairs. Only the primary report varies within each case and model. See pre-registration for the blinded site review.",
+  "tasks": [
+    "zstd_huffman_literals",
+    "x25519",
+    "zstd_frame_decode"
+  ],
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5"
+  ],
+  "targets": [
+    "x86_64",
+    "arm64"
+  ],
+  "max_rounds": 1,
+  "max_tokens": 32768,
+  "max_truncations": 2,
+  "effort": "medium",
+  "effort_by_model": {
+    "anthropic/claude-haiku-5.5": "low"
+  },
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "max_usd": 35,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "both",
+  "opt_rounds": 0,
+  "repair_cases": [
+    {
+      "case": "words",
+      "task": "x25519",
+      "target": "arm64",
+      "family": "held",
+      "origin": "C26:x25519__gpt-6.2-sol__arm64__exp_prompt.r2",
+      "function": "ladder",
+      "pc": "0xb4",
+      "blake3": {
+        "ode": "ce6f501b73091b6c71f0475214626d3ad632d02fd16582014b6ba3651e9fcb11",
+        "old": "3ea37783d11d26458c9944c89fddb6f23c2a059e14f216d12184e8bc86a6ce89",
+        "new": "df4f45a7fb7dfc669194748a2e1e39dfeb177db8121b8fa534d86c08da1bc21b"
+      }
+    },
+    {
+      "case": "weights",
+      "task": "zstd_huffman_literals",
+      "target": "x86_64",
+      "family": "held",
+      "origin": "C26:zstd_huffman_literals__gpt-6.2-astra__x86_64__exp_prompt.r5",
+      "function": "tree",
+      "pc": "0x143",
+      "blake3": {
+        "ode": "de9d418be9e05048eac7b337a3ad8616560f8a92907ade5fd22d5b2a56412dc5",
+        "old": "feaffd33d5d042a05635dfc2ce42358e356a8d2ace28b6f10c0abec5765f6052",
+        "new": "7d3f2f705577dba630b1b212639988160d045325d4bbb56280165bf4bc913177"
+      }
+    },
+    {
+      "case": "plus",
+      "task": "x25519",
+      "target": "x86_64",
+      "family": "call",
+      "origin": "C27:x25519__gpt-6.2-astra__x86_64__exp_prompt.r5",
+      "function": "ladder",
+      "pc": "0x4e5",
+      "blake3": {
+        "ode": "fb1a9696abc6cd379bbf16c6d636de6c4a2d3932f79d284c6d8a2c494781d1fb",
+        "old": "d832126ae550491c6abb47270a34a33320a07c51f8d810c9de612ce1eb4d0ef4",
+        "new": "2c0351cd36ff27acee522d31a72850e0f2ee229e39a515ecea3460d163808da7"
+      }
+    },
+    {
+      "case": "decode",
+      "task": "x25519",
+      "target": "arm64",
+      "family": "call",
+      "origin": "C27:x25519__gpt-6.2-astra__arm64__exp_prompt.r1",
+      "function": "decode",
+      "pc": "0x64",
+      "blake3": {
+        "ode": "fe0aa3029f97f32443da64dc8a45b2254efcfecfe78a9de8ec401045d720b098",
+        "old": "ff434b6d1020280e8f2ac4a8af910671c5a6be32673e5d2e8b1ca31669fbf1ab",
+        "new": "9797e63dcb37d46ac78d994d4ef9bcb9bbc0327f274ab954767ef01fc782292c"
+      }
+    },
+    {
+      "case": "scan",
+      "task": "zstd_huffman_literals",
+      "target": "arm64",
+      "family": "symbol",
+      "origin": "C27:zstd_huffman_literals__gpt-6.2-astra__arm64__exp_prompt.r5",
+      "function": "sorted",
+      "pc": "0xdc",
+      "blake3": {
+        "ode": "669d744d4562303e59879363868b195d03ad38ffb12ec9590f88da84a5b74b64",
+        "old": "3e04a0dfcc8f9deaac87bcbb4ee0ab6bf8681ffd3dd9ad8831e744b237143417",
+        "new": "287c608c7714ffa3afc49ab90df608cee6415a982e42802cbfeeeea486f7c0f9"
+      }
+    },
+    {
+      "case": "table",
+      "task": "zstd_huffman_literals",
+      "target": "arm64",
+      "family": "symbol",
+      "origin": "C27:zstd_huffman_literals__gpt-6.2-astra__arm64__exp_selfload.r5",
+      "function": "symbol_table",
+      "pc": "0x6c",
+      "blake3": {
+        "ode": "18f45ef37947ce572738dca1a77801ac85717648f3ad6ba0d7542b6308d54869",
+        "old": "65153d212f758e30cb9ec24423e87f40c3b3cf69b8ba605df57d6484b53b4fb1",
+        "new": "06d9c9b0fb918a0f64ea0775a1961bb808eff942cc8f7aaa9e03b200c593082e"
+      }
+    },
+    {
+      "case": "copy",
+      "task": "zstd_frame_decode",
+      "target": "x86_64",
+      "family": "prefix",
+      "origin": "C27:zstd_frame_decode__gpt-6.2-sol__x86_64__exp_selfload.r2",
+      "function": "write_payload",
+      "pc": "0x49",
+      "blake3": {
+        "ode": "fde1f0f9e163c1ed0d6129530aec030ead30489b51019e3a20350c6cb1dc026b",
+        "old": "7bd873757da6ea4e579205c5124a28c91a7874d772659f90eab16ba1356106d8",
+        "new": "3e6a84dcfff495e919228919c3b4498a72d46cbc8c341c1200cec321a12a7095"
+      }
+    },
+    {
+      "case": "payload",
+      "task": "zstd_frame_decode",
+      "target": "arm64",
+      "family": "prefix",
+      "origin": "C27:zstd_frame_decode__gpt-6.2-astra__arm64__exp_prompt.r2",
+      "function": "payload",
+      "pc": "0x44",
+      "blake3": {
+        "ode": "53446477a9a849ed989c4065b5e5b1d82ad6ff150e971cc606f5c25c29b0f2bb",
+        "old": "4a79554d0955e6279f76ed108f7e1e068fc04a2493a9a7fc9cc5bfba95254fba",
+        "new": "5d5f41d1c5d218e0b58cec4dee86accebce0e7feed3532b921bc82bdcc0db2cc"
+      }
+    }
+  ]
+}

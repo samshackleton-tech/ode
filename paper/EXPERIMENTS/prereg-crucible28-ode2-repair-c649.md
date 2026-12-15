@@ -89,3 +89,27 @@ work and note loading. Compare within pairs, not against the pass rates of
 fresh-program suites. Eight starting programs limit generalization. The
 purpose is to understand which messages help and which mislead; no threshold
 or aggregate score determines the conclusion.
+
+## Frozen inputs
+
+[The suite](suites/crucible28-ode2-repair-c649.json) identifies the archived inputs by origin and full BLAKE3-256 digest. The reports and source remain in the experiment archive. All eight replays reached their registered functions and instruction offsets. The 24 pairs have matching initial messages apart from the report. Each feedback version has 12 inline and 12 index sessions. The response limit is 32,768 tokens, temperature 0.2, medium effort for Astra and Sol and low for Haiku. Up to 12 workers run concurrently. The reference controls use the parent tasks on both architectures, not the eight candidate helpers.
+
+The following BLAKE3-256 digests pin the run. The submission digest covers the ordered list of keys `[case, model, target, feedback, experience]`. The messages digest covers the ordered list of `[key, initial messages, loadable files or null]`. Both use compact JSON, sorted keys, ASCII escapes and no final newline.
+
+- `submission`: `b0ff59862a49c62547c05619eb51ae6b99bf0817711e21cc0a5cdebf0ad56047`
+- `messages`: `9e09d1eff2e137100c4650e39b5ddb212b8ce8f3fb1dffac20ae6ed653be499d`
+- `paper/EXPERIMENTS/suites/crucible28-ode2-repair-c649.json`: `e439b2b5f2585e4f250664b6230b01861d96d23921fbee6710301c7e8fcd1c1f`
+- `docs/QUICKSTART.md`: `854b6e355b8af742741d98ed6b4363ec08c285f20d436556f2a1216ad11d7b1b`
+- `paper/EXPERIMENTS/run_suite.py`: `9903f1569f314bbff7185d515edd7e3f8d4204efb4ec5f44e103e8d36220ddb5`
+- `proof-core/.lake/build/bin/odeverify`: `949bfa280f2466c9c85904aff85edde63571b154fef1e23cf320453dffe1fcc8`
+- `proof-core/.lake/build/bin/odeprove`: `d10632df4fd4a7aa23c9f34a8da8dccea3b4db33d79925309c991af603221106`
+- `proof-core/verify2-rs/target/release/ode-verify2`: `37a9ca1008258eafa518c092f57ce4117328d844fe8bdf9d880ae63d1013e47c`
+- `paper/EXPERIMENTS/experience/v5-ode2/gpt-6.2-astra.json`: `dc9eed9e169ebb99f9985177bc2ff57809c34267c95905834cf316a97b6f7cc3`
+- `paper/EXPERIMENTS/experience/v5-ode2/gpt-6.2-sol.json`: `32550faca250bfcbf43bc06d16c3589fb068628e660a9e30c88457c57fbd77a0`
+- `paper/EXPERIMENTS/experience/v5-ode2/claude-haiku-5.5.json`: `fe1004542423ddaf490c2ce83f4003537910a7f2b03f5381a04e2e9401d1c9b6`
+- `paper/EXPERIMENTS/tasks/zstd_huffman_literals_spec.ode`: `241f2576477a436e9f40f4bd2f64734ccd61146191b68e5384eee68773732662`
+- `paper/EXPERIMENTS/tasks/zstd_huffman_literals_native.c`: `ac4d19ea49736cfc52d98488eed27a2f135d36fb8407bf3e8ce91bde7e1c4c86`
+- `paper/EXPERIMENTS/tasks/x25519_spec.ode`: `cbd452079d0e94593ddc62615d3ff4a740e48999516a6f80c4c7c20346a7e527`
+- `paper/EXPERIMENTS/tasks/x25519_native.c`: `150b19b888d6e457054cc3437fc003d6d2a8f553c0d4286478d324a2283094b7`
+- `paper/EXPERIMENTS/tasks/zstd_frame_decode_spec.ode`: `589607d385ea0651146c3c794bb5fa0ff169a6861867d0f1c2897902f19897fe`
+- `paper/EXPERIMENTS/tasks/zstd_frame_decode_native.c`: `0bde7c3fac0d5fd9a81bd73d50d317baa57602223730220745a251e5d6755b9b`

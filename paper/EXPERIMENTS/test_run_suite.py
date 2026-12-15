@@ -34,7 +34,8 @@ class TestRunSuite(unittest.TestCase):
             with patch.object(run_suite, 'build_initial_user_prompt', return_value='task and notes'):
                 for (a, m, tgt, arm), (b, m2, tgt2, arm2) in zip(jobs[::2], jobs[1::2]):
                     self.assertEqual({arm, arm2}, {'old', 'new'})
-                    self.assertEqual((a['id'], m, tgt), (b['id'], m2, tgt2))
+                    self.assertEqual((a['case'], a['id'], m, tgt), (b['case'], b['id'], m2, tgt2))
+                    self.assertEqual(a['id'], 'task')
                     self.assertEqual(a['repair']['experience'], b['repair']['experience'])
                     left, right = [run_suite.initial_messages(t, tgt, 'notes') for t in (a, b)]
                     self.assertEqual(left[0], right[0])
@@ -47,7 +48,7 @@ class TestRunSuite(unittest.TestCase):
             (Path(td) / 'scan.new').write_text('different')
             with self.assertRaisesRegex(ValueError, 'registered bytes'):
                 run_suite.repair_jobs(cases, *args)
-            self.assertEqual(next(j[0] for j in jobs if j[0]['id'] == 'scan' and j[3] == 'new')['repair']['diagnostic'], inputs['new'])
+            self.assertEqual(next(j[0] for j in jobs if j[0]['case'] == 'scan' and j[3] == 'new')['repair']['diagnostic'], inputs['new'])
 
     def test_02_progressive_results_writes_in_progress_then_complete(self):
         orig_exp = run_suite.EXP_DIR
