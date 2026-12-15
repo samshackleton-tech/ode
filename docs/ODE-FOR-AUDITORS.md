@@ -229,14 +229,18 @@ by `./ode build-exec` or `./ode link-exec`:
 ```
 
 For an `ET_EXEC` binary, the auditor enforces strict W^X static layout (only `PT_LOAD` and
-non-executable `PT_GNU_STACK`, zero writable `PT_LOAD` segments, zero dynamic loader or startup
-hooks, zero external `SHN_UNDEF` symbols, `e_entry == _start`, and 100% `.text` coverage with
-NOP-only padding). Both `odeverify --exec` (Lean 4) and `ode-verify2 --exec` (Rust) parse Carol's
-raw `.ocl` bytes directly, require exact byte equality with the embedded `.ode.ocl`, verify every
-pure callee, and verify `_start` against the Linux `read(0, ...)`, `write(1, ...)`, and
-`exit_group(...)` syscall model (including adversarial short reads, short writes, and errno
-returns). Lean's executable soundness theorems (`verifyExec_sound`, `verifyExecBytes_sound`, and
-`verifyExecBytes_sound_closed`) are checked alongside the pure theorems by
+non-executable `PT_GNU_STACK`, zero writable `PT_LOAD` segments, 4 KiB page alignment, zero
+dynamic loader or startup hooks, zero external `SHN_UNDEF` symbols, `e_entry == _start`, and 100%
+`.text` coverage with NOP-only padding). Both `odeverify --exec` (Lean 4) and `ode-verify2 --exec`
+(Rust) parse Carol's raw `.ocl` bytes directly, require exact byte equality with the embedded
+`.ode.ocl`, verify every pure callee, and verify `_start` against the modeled Linux `read(0, ...)`,
+`write(1, ...)`, and `exit_group(...)` syscall outcomes (including arbitrary short reads, short
+writes, and negative errno returns). Termination and I/O guarantees hold under the modeled syscall
+outcomes (assuming stack availability, declared CPU features, syscall return progress, and absence
+of external signals such as `SIGPIPE`). For the link between ELF bytes, pure-callee statements, and
+the executable verdict, Carol still relies on the shared Python ELF decoder and statement builder.
+Lean's executable soundness theorems (`verifyExec_sound`, `verifyExecBytes_sound`, and
+`verifyExecBytes_sound_closed`) are checked alongside all 11 pure theorems by
 `proof-core/test_sound.py`.
 
 ---

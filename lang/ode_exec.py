@@ -334,6 +334,25 @@ def _rewrite_proof_sections(raw_proof_text, sym_map, def_map):
     return "\n".join(out_lines)
 
 
+def parse_exec_contract_params(ocl_bytes):
+    """Parse `(stack_bytes, max_stdin_or_none, ensures_rhs_text)` from Carol's `executable { ... }` `.ocl`."""
+    text = ocl_bytes.decode("utf-8") if isinstance(ocl_bytes, bytes) else ocl_bytes
+    m = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", text)
+    if not m:
+        raise ValueError("missing `executable { ... }` block in `.ocl` contract")
+    body = m.group(1)
+    sm = re.search(r"(?m)^\s*stack\s*\(\s*(\d+)\s*\)\s*$", body)
+    if not sm:
+        raise ValueError("missing constant `stack(N)` in `executable { ... }` block")
+    stack = int(sm.group(1))
+    rm = re.search(r"(?m)^\s*requires\s+stdin\.len\s*<=\s*(\d+)\s*$", body)
+    max_stdin = int(rm.group(1)) if rm else None
+    em = re.search(r"(?m)^\s*ensures\s+stdout\s*==\s*(.+?)\s*$", body)
+    if not em:
+        raise ValueError("missing `ensures stdout == ...` in `executable { ... }` block")
+    return stack, max_stdin, em.group(1).strip()
+
+
 def _extract_exec_obligations(ocl_text):
     """Extract display-only `requires`, `needs`, and `stack` summaries from `executable { ... }`."""
     m = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", ocl_text)

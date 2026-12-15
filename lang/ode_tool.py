@@ -2813,8 +2813,7 @@ def _run_build_exec(args):
             (fn, (fn + "_v2") if args.impl == "alt" else fn)
             for fn in ode_exec_prove.STREAM_B3_SYMS
         ]
-        spec_stack = 32768
-        spec_max_stdin = ode_exec_prove.M64 - 1
+        want_ensures = "hex64_nl(bytes_of(b3_hash(stdin)))"
         out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
     elif args.preset == "b3stdin-1k":
         carol_path = args.contract or os.path.join(
@@ -2828,8 +2827,7 @@ def _run_build_exec(args):
         fn_specs = [
             ("blake3_one_chunk", "blake3_one_chunk_v2" if args.impl == "alt" else "blake3_one_chunk"),
         ]
-        spec_stack = 8192
-        spec_max_stdin = 1024
+        want_ensures = "hex64_nl(bytes_of(b3_one_chunk(stdin)))"
         out_sexpr = "(call hex64_nl (call bytes_of (call b3_one_chunk (name stdin))))"
     else:
         raise ValueError(f"unsupported preset `{args.preset}`")
@@ -2838,6 +2836,11 @@ def _run_build_exec(args):
         raise FileNotFoundError(f"contract file not found: {carol_path}")
     with open(carol_path, "rb") as f:
         carol_bytes = f.read()
+    spec_stack, spec_max_stdin, got_ensures = ode_exec.parse_exec_contract_params(carol_bytes)
+    if got_ensures != want_ensures:
+        raise ValueError(
+            f"contract `{carol_path}` ensures `{got_ensures}`, incompatible with preset `{args.preset}` (`{want_ensures}`)"
+        )
 
     # Phase 1: Prove `_start` from canonical `.ocl` contracts before packing any library `.o`.
     ocl_pairs = []

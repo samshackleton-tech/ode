@@ -38,6 +38,20 @@ def _is_word_param_type(ty):
     return isinstance(b, IntType) and b.name == "u32"
 
 
+def _param_width_bits(ty, default=64):
+    """Return the declared integer bit width for a `spec fn` parameter type (`u8`/`u16`/`u32`/`u64`)."""
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PredType):
+        b = b.base
+    if isinstance(b, RefType):
+        b = b.inner.base if isinstance(b.inner, TypeRef) else b.inner
+    if isinstance(b, (ArrayType, SliceType)):
+        b = b.elem.base if isinstance(b.elem, TypeRef) else b.elem
+    if isinstance(b, IntType):
+        return {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64, "nat": 64, "int": 64}.get(b.name, default)
+    return default
+
+
 def _expr_calls_any(node, names):
     if node is None:
         return False
@@ -219,7 +233,7 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
                 args = [
                     expr_to_tuple(
                         a, env_types, consts, slice_len_map,
-                        32 if (callee_wm and _is_word_param_type(pty)) else 64,
+                        32 if (callee_wm and _is_word_param_type(pty)) else _param_width_bits(pty, default=width_bits),
                         callee_wm and _is_word_param_type(pty),
                         allow_old=allow_old, **kw,
                     )

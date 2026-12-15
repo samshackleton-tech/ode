@@ -843,6 +843,29 @@ class TestB3StdinExecutables(unittest.TestCase):
                 self.assertEqual(p.stdout, want, tgt)
                 self.assertEqual(p.stderr, b"", tgt)
 
+        # Incompatible `--contract` passed to `build-exec` must fail before proving:
+        r_bad_c = subprocess.run(
+            [ODE_CLI, "build-exec", "--preset", "b3stdin-stream", "--target", "x86-64",
+             "--contract", str(CAROL_X86), "--prove-start-only", os.path.join(self.td, "bad_start")],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(r_bad_c.returncode, 0)
+        self.assertIn("incompatible with preset", r_bad_c.stderr)
+
+        # Causal test for `lang/ode2_ocl.py` call-argument width (`u8` arg wraps mod 256, not 2^64):
+        import ode2_ocl, ode2_parse
+        mod = ode2_parse.parse_ode2(
+            "spec fn id8(y: u8) -> u8 { y }\nspec fn f(x: u8) -> u8 { id8(x +% 1) }\n",
+            src="<test_u8_wrap>",
+        )
+        fns = {it.name: it for it in mod.items if isinstance(it, ode2_parse.SpecFnDecl)}
+        fpt = {nm: [p.ty for p in sf.params] for nm, sf in fns.items()}
+        tup = ode2_ocl.block_to_tuple(
+            fns["f"].body, {"x": fns["f"].params[0].ty}, {}, {}, 8, False,
+            fn_param_types=fpt, word_mode_fns=set(),
+        )
+        self.assertEqual(tup, ("call", "id8", [("bin", "%", ("bin", "+", ("name", "x"), ("num", 1)), ("num", 256))]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -988,8 +988,10 @@ impl FrameSpan {
     }
     fn overlaps_const(&self, lo: i64, hi: i64) -> bool {
         match self {
-            FrameSpan::SpecBytes { off, sz, .. } => !(*off + (*sz as i64) <= lo || hi <= *off),
-            FrameSpan::StdinSlice { off, .. } => !(hi <= *off),
+            FrameSpan::SpecBytes { off, sz, .. } => {
+                !((*off as i128) + (*sz as i128) <= (lo as i128) || (hi as i128) <= (*off as i128))
+            }
+            FrameSpan::StdinSlice { off, .. } => !((hi as i128) <= (*off as i128)),
         }
     }
     fn subst(&self, vals: &HashMap<usize, Row>) -> FrameSpan {
@@ -1292,10 +1294,11 @@ fn step_stmt(
             if k >= (1u64 << 63) {
                 return Err("exec-verify: mem8 load displacement too large".to_string());
             }
-            let off = base_off + (k as i64);
-            if !(s.sp_off <= off && off < 0) {
+            let off128 = (base_off as i128) + (k as i128);
+            if !((s.sp_off as i128) <= off128 && off128 < 0) {
                 return Err("exec-verify: mem8 load outside active stack frame".to_string());
             }
+            let off = off128 as i64;
             let found = s.spans.iter().find_map(|sp| match sp {
                 FrameSpan::StdinSlice { off: s_off, st, ln } if *s_off <= off => {
                     Some((*s_off, st.clone(), ln.clone()))
@@ -1305,8 +1308,8 @@ fn step_stmt(
             let Some((s_off, st_row, ln_row)) = found else {
                 return Err("exec-verify: mem8 load has no covering stdinSlice span".to_string());
             };
-            ev_entail(&s.facts, &r_sub(&ln_row, &r_const_i64(off - s_off + 1)), stream)?;
-            s.set_byte_reg(dst_r, r_add(&st_row, &r_const_i64(off - s_off)));
+            ev_entail(&s.facts, &r_sub(&ln_row, &r_const(Int::from((off as i128) - (s_off as i128) + 1))), stream)?;
+            s.set_byte_reg(dst_r, r_add(&st_row, &r_const(Int::from((off as i128) - (s_off as i128)))));
             Ok(())
         }
         EffStmt::Set(EffExpr::Call(f, args), EffExpr::Call(g, gargs))
@@ -1338,10 +1341,11 @@ fn step_stmt(
             if k >= (1u64 << 63) {
                 return Err("exec-verify: mem8 store displacement too large".to_string());
             }
-            let off = base_off + (k as i64);
-            if !(s.sp_off <= off && off < 0) {
+            let off128 = (base_off as i128) + (k as i128);
+            if !((s.sp_off as i128) <= off128 && off128 < 0) {
                 return Err("exec-verify: mem8 store outside active stack frame".to_string());
             }
+            let off = off128 as i64;
             let mut new_spans = vec![FrameSpan::StdinSlice {
                 off,
                 st: idx_r,
@@ -1349,7 +1353,7 @@ fn step_stmt(
             }];
             for sp in &s.spans {
                 if let FrameSpan::SpecBytes { off: o, sz, .. } = sp {
-                    if s.sp_off <= *o && (*o + (*sz as i64) <= off || off + 1 <= *o) {
+                    if s.sp_off <= *o && ((*o as i128) + (*sz as i128) <= off128 || off128 + 1 <= (*o as i128)) {
                         new_spans.push(sp.clone());
                     }
                 }
@@ -1539,8 +1543,11 @@ fn step_call(
     if s.sp_off % 16 != 0 {
         return Err("exec-verify: stack pointer must be 16-byte aligned at call site".to_string());
     }
-    let slot: i64 = if c_arm { 0 } else { 8 };
-    if -spec.stack > s.sp_off - slot - c.stack {
+    let slot: i128 = if c_arm { 0 } else { 8 };
+    if spec.stack < 0
+        || c.stack < 0
+        || -(spec.stack as i128) > (s.sp_off as i128) - slot - (c.stack as i128)
+    {
         return Err("exec-verify: insufficient executable stack budget for callee".to_string());
     }
     if c.args.len() > arg_regs.len() {
@@ -1558,7 +1565,7 @@ fn step_call(
                 let n = parse_const_size(ns)?;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee `&out` arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee `&out` arg `{}` not at constant stack offset", arg.name))?;
-                if !(s.sp_off <= off && off + (n as i64) <= 0) {
+                if !((s.sp_off as i128) <= (off as i128) && (off as i128) + (n as i128) <= 0) {
                     return Err(format!("exec-verify: callee `&out` arg `{}` outside active stack frame", arg.name));
                 }
                 outs.push((arg.name.clone(), off, n));
@@ -1604,7 +1611,7 @@ fn step_call(
                 let n = *n;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` not at constant stack offset", arg.name))?;
-                if !(s.sp_off <= off && off + (n as i64) <= 0) {
+                if !((s.sp_off as i128) <= (off as i128) && (off as i128) + (n as i128) <= 0) {
                     return Err(format!("exec-verify: callee fixed arg `{}` outside active stack frame", arg.name));
                 }
                 let ex = if let Some(sp_ex) = s.spans.iter().find_map(|sp| match sp {
@@ -1636,7 +1643,7 @@ fn step_call(
                 let n = parse_const_size(ns)?;
                 let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` register unknown", arg.name))?;
                 let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee fixed arg `{}` not at constant stack offset", arg.name))?;
-                if !(s.sp_off <= off && off + (n as i64) <= 0) {
+                if !((s.sp_off as i128) <= (off as i128) && (off as i128) + (n as i128) <= 0) {
                     return Err(format!("exec-verify: callee fixed arg `{}` outside active stack frame", arg.name));
                 }
                 let ex = s.spans.iter().find_map(|sp| match sp {
@@ -1668,15 +1675,15 @@ fn step_call(
     for i in 0..outs.len() {
         let (_, o1, n1) = outs[i];
         for &(_, o2, n2) in &outs[i + 1..] {
-            if !(o1 + (n1 as i64) <= o2 || o2 + (n2 as i64) <= o1) {
+            if !((o1 as i128) + (n1 as i128) <= (o2 as i128) || (o2 as i128) + (n2 as i128) <= (o1 as i128)) {
                 return Err("exec-verify: callee output buffers overlap".to_string());
             }
         }
     }
     for &(_, oo, on) in &outs {
         for (ro, rlen) in &reads {
-            if oo + (on as i64) > *ro {
-                ev_entail(&s.facts, &r_sub(&r_const_i64(oo - *ro), rlen), stream)?;
+            if (oo as i128) + (on as i128) > (*ro as i128) {
+                ev_entail(&s.facts, &r_sub(&r_const(Int::from((oo as i128) - (*ro as i128))), rlen), stream)?;
             }
         }
     }
@@ -2694,8 +2701,8 @@ pub fn verify_exec_files(
             return Err(format!("statement `def {nm}` collides with Carol's `.ocl` definition"));
         }
     }
-    if exec_spec.stack % 16 != 0 {
-        return Err("exec-verify: executable stack budget must be a multiple of 16".to_string());
+    if exec_spec.stack < 0 || exec_spec.stack % 16 != 0 {
+        return Err("exec-verify: executable stack budget must be a non-negative multiple of 16".to_string());
     }
     if !sexpr_no_sym_vars(&[], &exec_spec.out_expr) {
         return Err("exec-verify: executable `ensures` expression may only reference `stdin`".to_string());
@@ -2784,6 +2791,30 @@ mod tests {
             assert!(closed_defs(&defs, &spec.out_expr));
             assert!(sexpr_no_sym_vars(&[], &spec.out_expr));
         }
+    }
+
+    #[test]
+    fn step_call_refuses_i64_stack_overflow() {
+        let table_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/x86.tab");
+        let table = Table::read(&table_path).expect("read x86.tab");
+        let spec = ExecSpec {
+            arm64: false,
+            stack: 64,
+            max_stdin: Some(1024),
+            out_expr: parse_sexpr("(name stdin)").unwrap(),
+            needs: Vec::new(),
+        };
+        let mut s = entry_esym(&spec);
+        s.sp_off = -16;
+        s.regs.insert(RSP_IDX, r_sub(&r_var(0), &r_const_i64(16)));
+        let stmt = crate::parser::parse_statement_str("fn huge_stack\nstack 9223372036854775807\n")
+            .expect("parse huge_stack");
+        let callee = &stmt.fns[0];
+        let defs = HashMap::new();
+        let mut stream = EStream { items: &[], pos: 0 };
+        let err = step_call(&defs, &table, &spec, &s, &None, callee, &mut stream)
+            .expect_err("i64::MAX stack must be refused without overflow");
+        assert!(err.contains("insufficient executable stack budget"), "got: {err}");
     }
 
     #[test]
