@@ -1032,7 +1032,6 @@ def fn_statement_info(statement_path, symbol, reg_list):
                     ck = fn_keeps.get(callee, default_keeps)
                     dests |= (reg_set - ck)
                     if op == ".bl" and "x30" in reg_set: dests.add("x30")
-                    if op == ".call" and "rax" in reg_set: dests.add("rax")
                 elif op in (".jmp", ".je", ".jne", ".jb", ".jae", ".ja", ".jbe",
                             ".b", ".beq", ".bne", ".bhs", ".blo", ".bhi", ".bls"):
                     if len(parts) >= 5:

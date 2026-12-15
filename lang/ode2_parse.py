@@ -661,6 +661,16 @@ def tokenize(text, src="<ode>"):
                     i = j
                     line = ln_j
             continue
+        if text.startswith("<<<", i):
+            raise Ode2ParseErr(
+                f"{src}: line {line}: Ode has no `<<<` operator "
+                f"(use `(x << k) | (x >> (W - k))` for shifts/rotations, or `>>>` for 32-bit `u32` right rotation)"
+            )
+        if text.startswith("==>", i):
+            raise Ode2ParseErr(
+                f"{src}: line {line}: Ode has no `==>` implication operator "
+                f"(express conditional relations via `if ... {{ ... }} else {{ ... }}` in `spec fn` or separate `invariant` clauses)"
+            )
         matched = False
         for op in TWO_CHAR_OPS:
             if text.startswith(op, i):

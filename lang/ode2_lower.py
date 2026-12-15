@@ -199,6 +199,59 @@ class DirectLowerer:
                 raise Ode2LowerErr(f"{self.src}: line {st.line}: unsupported statement `{type(st).__name__}` inside `spec fn` body")
         return Block(stmts=stmts, tail_expr=self._rw_spec_expr(blk.tail_expr, env_types, slice_len_map), line=blk.line)
 
+    def _spec_le_bytes_width(self, expr):
+        """If `expr` calls a `spec fn` whose body is `le_bytes(eb, [...])` with `eb in {2, 4, 8}`,
+        return `eb`; otherwise return 1."""
+        if not isinstance(expr, CallExpr):
+            return 1
+        fname = None
+        if isinstance(expr.callee, IdentExpr):
+            fname = expr.callee.name
+        elif isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
+            alias = expr.callee.base.name
+            pfx = getattr(self.tm, "use_aliases", {}).get(alias)
+            if isinstance(pfx, str):
+                fname = f"{pfx}__{expr.callee.field}"
+        if not fname or fname not in self.tm.spec_fns:
+            return 1
+        sf = self.tm.spec_fns[fname]
+        body_e = sf.body.tail_expr
+        if body_e is None and len(sf.body.stmts) == 1 and isinstance(sf.body.stmts[0], ReturnStmt):
+            body_e = sf.body.stmts[0].expr
+        if (
+            isinstance(body_e, CallExpr)
+            and isinstance(body_e.callee, IdentExpr)
+            and body_e.callee.name == "le_bytes"
+            and len(body_e.args) == 2
+            and isinstance(body_e.args[0], IntLit)
+            and body_e.args[0].value in (2, 4, 8)
+        ):
+            return body_e.args[0].value
+        return 1
+
+    def _exact_div_const(self, expr, d):
+        """Return an AST expression equal to `expr / d` when `expr` is syntactically divisible by `d`,
+        or `None` otherwise (avoiding opaque quotient variables in `wrote` range deltas)."""
+        if isinstance(expr, IntLit):
+            if expr.value % d == 0:
+                return IntLit(expr.value // d, expr.line)
+            return None
+        if isinstance(expr, BinExpr):
+            if expr.op == "*":
+                if isinstance(expr.rhs, IntLit) and expr.rhs.value % d == 0:
+                    q = expr.rhs.value // d
+                    return expr.lhs if q == 1 else BinExpr("*", expr.lhs, IntLit(q, expr.rhs.line), expr.line)
+                if isinstance(expr.lhs, IntLit) and expr.lhs.value % d == 0:
+                    q = expr.lhs.value // d
+                    return expr.rhs if q == 1 else BinExpr("*", IntLit(q, expr.lhs.line), expr.rhs, expr.line)
+                return None
+            if expr.op in ("+", "-"):
+                ql = self._exact_div_const(expr.lhs, d)
+                qr = self._exact_div_const(expr.rhs, d)
+                if ql is not None and qr is not None:
+                    return BinExpr(expr.op, ql, qr, expr.line)
+        return None
+
     def _free_vars(self, expr, bound):
         out = []
         def walk(e, b):
@@ -811,7 +864,33 @@ class DirectLowerer:
                             f"express `out[0..{hi_s}]` via a `spec fn` over contract inputs or materialize `{nm}` through a contracted helper"
                         )
                     rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
-                    writes.append((buf_nm, "prefix", hi_s, rhs_s))
+                    out_eb = self._array_elem_bytes(env_types.get(buf_nm)) if buf_nm in env_types else 1
+                    spec_eb = self._spec_le_bytes_width(rhs)
+                    if out_eb == 1 and spec_eb in (2, 4, 8):
+                        hi_rw = self._rw_spec_expr(sl_e.hi, env_types, sl_map)
+                        q_expr = self._exact_div_const(hi_rw, spec_eb)
+                        if q_expr is None and isinstance(hi_rw, IdentExpr):
+                            # Check if the same invariant list equates `hi_rw == E` with `E` divisible by `spec_eb`
+                            for eq_inv in invs:
+                                if isinstance(eq_inv, BinExpr) and eq_inv.op == "==":
+                                    l_rw = self._rw_spec_expr(eq_inv.lhs, env_types, sl_map)
+                                    r_rw = self._rw_spec_expr(eq_inv.rhs, env_types, sl_map)
+                                    if isinstance(l_rw, IdentExpr) and l_rw.name == hi_rw.name:
+                                        q_expr = self._exact_div_const(r_rw, spec_eb)
+                                    elif isinstance(r_rw, IdentExpr) and r_rw.name == hi_rw.name:
+                                        q_expr = self._exact_div_const(l_rw, spec_eb)
+                                    if q_expr is not None:
+                                        break
+                        if q_expr is None:
+                            raise Ode2LowerErr(
+                                f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
+                                f"uses byte bound `{hi_s}` for a {spec_eb}-byte `le_bytes({spec_eb}, ...)` specification; "
+                                f"write the bound as an explicit multiple of {spec_eb} (e.g. `{buf_nm}[0..(k * {spec_eb})] == ...` "
+                                f"or include `{hi_s} == k * {spec_eb}` in `invariant`)"
+                            )
+                        writes.append((buf_nm, "prefix", format_expr(q_expr), rhs_s))
+                    else:
+                        writes.append((buf_nm, "prefix", hi_s, rhs_s))
                     continue
             bad_locals = [
                 v for v in self._free_vars(inv, set())

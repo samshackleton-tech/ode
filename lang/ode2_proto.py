@@ -777,8 +777,21 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
         else:
             out.append(st)
     hoisted_tail = []
-    tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, hoisted_tail, consts, target, fn_needs)
-    out.extend(hoisted_tail)
+    if (
+        isinstance(blk.tail_expr, CallExpr)
+        and isinstance(blk.tail_expr.callee, IdentExpr)
+        and blk.tail_expr.callee.name in inlines
+        and inlines[blk.tail_expr.callee.name].ret is None
+    ):
+        inl = inlines[blk.tail_expr.callee.name]
+        new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted_tail, consts, target, fn_needs) for a in blk.tail_expr.args]
+        stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
+        out.extend(hoisted_tail)
+        out.extend(stmts)
+        tail2 = ret_expr
+    else:
+        tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, hoisted_tail, consts, target, fn_needs)
+        out.extend(hoisted_tail)
     return Block(stmts=out, tail_expr=tail2, line=blk.line)
 
 

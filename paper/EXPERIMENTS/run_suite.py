@@ -755,9 +755,16 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "isa_table_error"
     if "a byte of what is no run of bytes" in low:
         return "spec_operand_kind"
-    if ("return address (x30)" in low or "stack pointer (sp)" in low or "values kept out of the trace" in low
-            or "respect the caller's trace contract" in low):
+    if (
+        "return address (x30)" in low
+        or "stack pointer (sp)" in low
+        or "values kept out of the trace" in low
+        or "respect the caller's trace contract" in low
+        or "must be `trace`-authorized" in low
+    ):
         return "trace_refusal"
+    if "the address to return to" in low:
+        return "return_address_refusal"
     if "a register a callee keeps" in low:
         return "kept_reg_refusal"
     if "contract_id_mismatch" in low or "contract hash mismatch" in low or "expected contract" in low:

@@ -37,7 +37,7 @@ from hl_place import (
 )
 from hl_alloc import (
     _analyze_calls_and_vars, compute_interference, allocate_vars,
-    _compute_clobbered_regs, _build_auto_calling,
+    tail_call_eligible, _compute_clobbered_regs, _build_auto_calling,
 )
 
 
@@ -2895,16 +2895,9 @@ class HLLower:
 
         if isinstance(st, ReturnStmt):
             if st.expr is not None:
-                if _expr_is_tail_call(st.expr, self.fn_names, self.fn_name):
-                    c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
-                    c_arg_regs = self.callee_arg_regs.get(st.expr.name, c_abi_regs)
-                    uses_local_buf = any(
-                        self.var_loc.get(v, (None,))[0] == "buf"
-                        for v in _used_vars_expr(st.expr)
-                    )
-                    if not uses_local_buf and not self.extra_preserves and not any(r in self.callee_saved for r in c_arg_regs[:len(st.expr.args)]):
-                        self._emit_call(st.expr, tail=True)
-                        return
+                if tail_call_eligible(st.expr, self):
+                    self._emit_call(st.expr, tail=True)
+                    return
                 ret_reg = "x0" if self.arch == "arm64" else "rax"
                 self._eval_scalar(st.expr, ret_reg)
             self._emit_epilogue(st.line)

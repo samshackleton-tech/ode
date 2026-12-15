@@ -116,7 +116,7 @@ Use the outcome and exit status to decide what to check next.
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Search stop (not a counterexample) or `audit` rejected proof/ELF/ID. | Start with the named clause (a spec comparison may need a case decision, not a universal bound; never narrow entry contract). |
+| **`no proof found`** / `refused` | `check`, `pack`, `audit`, verifiers (`1`) | Search stop (not a counterexample) or `audit` rejected proof/ELF/ID. | Read the obligation site first. A required bound must hold on this path; a specification condition may need proof cases (proof cases never permit new trace dependencies). |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
 | **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
 
@@ -141,7 +141,7 @@ Specifications and machine code share one expression grammar. The table relates 
 | Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` `if`/`else` diamonds into `2k` segments; pre-join output writes, completed ranges, and vector/slot bindings survive `join` cleanly. |
 | Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
 
-**Output loops:** Specify the whole result with `ensures out == [expr for i in 0..N]` or `le_bytes(eb, [...])`. The invariant describes the prefix already written. Pass several words between helpers in a stack array such as `var tmp: [u64; 4] align(8)`.
+**Output loops:** Specify the whole result with `ensures out == [expr for i in 0..N]` or `le_bytes(eb, [...])`. A prefix invariant describes one already-written, zero-based prefix of a writable contract parameter; express its value using contract inputs and supported scalar bindings, not a local scratch buffer. Pass several words between helpers in a stack array such as `var tmp: [u64; 4] align(8)`.
 
 ---
 
@@ -294,7 +294,7 @@ On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; AAP
 
 ### `inline fn` Templates and the `std/` Library
 
-Use `inline fn` for small straight-line templates (and checked `fn` for repeated branching work). Parameters take `: type` (`comptime` for compile-time constants); value-returning templates declare `-> ty` and use explicit `return`:
+A callable `fn` requires `ensures`. Use `inline fn` for small straight-line templates: a void `inline fn` is called as a statement, while a value-returning template declares `-> ty` and returns a value (`comptime` binds compile-time constants):
 
 ```ode
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"  // std/vec.ode

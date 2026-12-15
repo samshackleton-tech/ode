@@ -1247,6 +1247,16 @@ def allocate_vars(self):
             callee_used_set.add(r)
             self.callee_saved.append(r)
 
+    # Single source of truth with emission (`ode_hl.py`): if any syntactic tail call must lower as
+    # an ordinary `call`/`bl` (e.g. `preserves_all` / `extra_preserves`, local `buf` argument, or
+    # callee-saved arg marshal), reserve the return-address slot (`x30` on AArch64) and call stack
+    # alignment before computing frame layout.
+    if not self.has_calls:
+        for c in all_call_nodes:
+            if not tail_call_eligible(c, self):
+                self.has_calls = True
+                break
+
     # 4. Exact stack frame layout & alignment
     stack_var_bytes_total = max(0, off - buf_bytes_total)
     if self.arch == "x86_64":
@@ -1299,6 +1309,22 @@ def allocate_vars(self):
             "local_total": self.total_stack,
         }
 
+
+
+def tail_call_eligible(expr, lowerer):
+    """Single source of truth for whether `return f(...)` lowers as a tail jump (`jmp`/`b`).
+    Shared by frame planning (`allocate_vars`) and emission (`ode_hl.py`)."""
+    if not _expr_is_tail_call(expr, lowerer.fn_names, lowerer.fn_name):
+        return False
+    if lowerer.extra_preserves:
+        return False
+    c_abi_regs = ARM_ARGS if lowerer.arch == "arm64" else X86_ARGS
+    c_arg_regs = lowerer.callee_arg_regs.get(expr.name, c_abi_regs)
+    if any(r in lowerer.callee_saved for r in c_arg_regs[:len(expr.args)]):
+        return False
+    if any(lowerer.var_loc.get(v, (None,))[0] == "buf" for v in _used_vars_expr(expr)):
+        return False
+    return True
 
 
 def _compute_clobbered_regs(asm_lines, arch, callee_saved, callee_clobbers, self_name=None, self_preserved=(), has_return=True):

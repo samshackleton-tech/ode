@@ -1106,6 +1106,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (f"hint: `trace` parameters are {listed}; avoid branching/indexing on non-`trace` inputs, "
                 f"use `select`/branchless instructions, or check whether a called helper omits `trace` on an argument it branches on")
     if "register a callee keeps" in reason:
+        m_reg = re.search(r"register a callee keeps \(([^)]+)\)", reason)
+        if m_reg:
+            reg = m_reg.group(1)
+            return (
+                f"hint: `{reg}` is in this function's effective `preserves` set but did not hold its entry value at `ret`; "
+                f"check prologue/epilogue save-restore and loop `keep` preservation for `{reg}`"
+            )
         saved = CALLEE_SAVED_ARM if target == "arm64" else CALLEE_SAVED_X86
         touched = []
         if info and info.get("line_map"):
@@ -1249,18 +1256,23 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return "hint: split on the missing comparison or add an explicit branch/invariant establishing the condition"
     if "need compare" in reason:
         if is_hl:
-            has_trace = bool(isinstance(contract, dict) and (contract.get("trace") or contract.get("trace_exprs")))
-            if not has_trace:
+            td = set(_cget(contract, "trace") or ()) if isinstance(contract, dict) else set()
+            has_trace = bool(td or (isinstance(contract, dict) and contract.get("trace_exprs")))
+            # Only advise a machine `if` branch when the compared subject itself is trace-authorized
+            # (never suggest branching on non-trace data just because another parameter is `trace`).
+            cmp_text = (arith.get("goal") or "") if isinstance(arith, dict) else ""
+            cmp_has_trace_var = bool(td and any(re.search(rf"\({re.escape(str(t))}\)|\b{re.escape(str(t))}\b", cmp_text) for t in td))
+            if not has_trace or (cmp_text and not cmp_has_trace_var):
                 return (
-                    "hint: should the comparison have the same answer on every input here? "
-                    "If so, look for the missing bound or equality. If not, the proof may need cases. "
-                    "A case in a return proof does not permit a machine branch on data kept out of the trace."
+                    "hint: specification condition not decided here — should the comparison have the same answer on every input? "
+                    "If so, add the missing bound or equality to `invariant`/`join invariant`. "
+                    "If both cases are reachable, factor the step into a helper with an exact `ensures` contract or split in the return proof "
+                    "(never add a machine branch on data kept out of the trace)."
                 )
             return (
-                "hint: the specification tests these two for equality (`==`/`!=`) here; "
-                "follow the specification's `if` branch order (branch explicitly on each case guard before combined error paths when trace-authorized), "
-                "use `if ... { ... } else { ... }` "
-                "(branchless `select(...)` merges paths and does not split facts for a spec `if`), "
+                "hint: specification condition not decided (`==`/`!=`) here; "
+                "follow the specification's `if` branch order (branch explicitly on each `trace`-authorized case guard before combined error paths), "
+                "use `if ... { ... } else { ... }` when `trace`-authorized, "
                 "merge paths with `join invariant ...`, or add the relation to `invariant`"
             )
         return "hint: the specification tests these two for equality (`==`/`!=`) at this point; make the code compare them and branch first (so each path knows the answer), merge branches with a `join invariant`, or state the relation in the loop invariant"
