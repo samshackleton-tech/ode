@@ -1199,25 +1199,6 @@ fn holds_spec(eqs: &[(SpecVal, SpecVal)], lhs: &SpecVal, rhs: &SpecVal) -> bool 
     }
 }
 
-fn direct_rows<'a>(eqs: &'a [(SpecVal, SpecVal)], v: &'a SpecVal) -> Vec<&'a Row> {
-    match v {
-        SpecVal::Row(r) => vec![r],
-        SpecVal::Call(_, _) => {
-            let cs = reach_calls(eqs, v);
-            let mut out = Vec::new();
-            for (a, b) in eqs {
-                if let (SpecVal::Row(r), c) | (c, SpecVal::Row(r)) = (a, b) {
-                    if cs.contains(c) {
-                        out.push(r);
-                    }
-                }
-            }
-            out
-        }
-        _ => Vec::new(),
-    }
-}
-
 fn push_call_if_absent(v: &SpecVal, out: &mut Vec<SpecVal>) {
     if matches!(v, SpecVal::Call(_, _)) && !out.contains(v) {
         out.push(v.clone());
@@ -1238,25 +1219,6 @@ pub fn expand_eq(
         if let (SpecVal::Row(lr), SpecVal::Row(rr)) = (lhs, rhs) {
             entail_eq(&st.facts, lr, rr, stream)?;
             return Ok(());
-        }
-        let next_is_spec_tag = matches!(
-            stream.peek(),
-            Some(ProofItem::Tag(t, _)) if t == "open" || t == "carry" || t == "same"
-        );
-        if !next_is_spec_tag {
-            let l_rows = direct_rows(&st.eqs, lhs);
-            let r_rows = direct_rows(&st.eqs, rhs);
-            if !l_rows.is_empty() && !r_rows.is_empty() {
-                for lr in &l_rows {
-                    for rr in &r_rows {
-                        if r_same_row(&st.facts, lr, rr) {
-                            return Ok(());
-                        }
-                    }
-                }
-                entail_eq(&st.facts, l_rows[0], r_rows[0], stream)?;
-                return Ok(());
-            }
         }
         let mut calls = Vec::new();
         for (a, b) in st.eqs.iter().rev() {

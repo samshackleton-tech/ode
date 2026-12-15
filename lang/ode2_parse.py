@@ -1046,7 +1046,7 @@ class Parser:
         t = self.eat("contract", "KW")
         name = None
         if not self.at("(", "OP"):
-            name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+            name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
         params = self.parse_params()
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
         self.eat("{", "OP")
@@ -1066,7 +1066,7 @@ class Parser:
     def parse_spec_fn(self):
         t = self.eat("spec", "KW")
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
         idx_params = self.parse_idx_params()
         params = self.parse_params()
         self.eat("->", "OP")
@@ -1102,7 +1102,7 @@ class Parser:
     def parse_inline_fn(self):
         t = self.eat("inline", "KW")
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
         gparams = self.parse_gen_params()
         params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
@@ -1119,7 +1119,7 @@ class Parser:
         if self.maybe("override", "KW"):
             is_ovr = True
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack")).val
+        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
         idx_params = self.parse_idx_params()
         params = self.parse_params()
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None

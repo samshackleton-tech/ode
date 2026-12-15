@@ -1356,10 +1356,15 @@ class TestRunSuite(unittest.TestCase):
             run_suite.classify_failure("pack", "refused: lt or ge is expected", 1),
             "proof_step_mismatch",
         )
-        # Haiku must not be scheduled dead last behind Astra/Sol
+        # Crucible 23 empirical LPT order: slow Sol/Astra cells must launch before fast Haiku cells
+        # so Astra X25519 does not sit queued behind fast Haiku runs.
         self.assertGreater(
-            run_suite._LPT_MODEL_WEIGHT["anthropic/claude-haiku-5.5"],
+            run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-sol"],
             run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
+        )
+        self.assertGreater(
+            run_suite._LPT_MODEL_WEIGHT["openai/gpt-6.2-astra"],
+            run_suite._LPT_MODEL_WEIGHT["anthropic/claude-haiku-5.5"],
         )
 
     def test_call_refusals(self):

@@ -204,6 +204,7 @@ class HLLower:
 
         self.out_lines = []      # [(src_line, text)]
         self._place_line = None  # one place per instruction offset
+        self._place_meta = None  # (line, is_join, start_idx, end_idx, user_parts_set)
         self.lbl_seq = 0
         self.loop_stack = []     # [(head_lbl, end_lbl, step_lbl_or_None)]
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
@@ -392,10 +393,12 @@ class HLLower:
                                     tail_written = _written_vars(st.body[bidx + 1:])
                                     if not (dec_vars & tail_written):
                                         dv = sorted(dec_vars)[0]
+                                        dec_s = st.decreases.strip()
                                         raise HLErr(
                                             f"{self.src}: line {bst.line}: `join invariant` appears after updating loop "
-                                            f"`decreases` variable `{dv}`, which forgets `{dv} < {dv}_entry` at the `while` "
-                                            f"back-edge; move `{dv}`'s decrement after `join invariant`, or place `join invariant` before updating `{dv}`"
+                                            f"`decreases` variable `{dv}` (measure `{dec_s}`), which discards the relation "
+                                            f"needed to show `{dec_s}` strictly decreased at the `while` back-edge; "
+                                            f"join before updating `{dv}`, or update `{dv}` after `join invariant`"
                                         )
                                 if _written_vars([bst]) & dec_vars:
                                     seen_dec_write = True
@@ -412,6 +415,7 @@ class HLLower:
         s = text.strip()
         if s and not s.startswith("@") and s != "wrap":
             self._place_line = None
+            self._place_meta = None
         self.out_lines.append((line, text))
 
     def fresh_label(self, prefix):
@@ -2300,17 +2304,37 @@ class HLLower:
         if slot_header:
             place_lines = slot_header + place_lines
 
+        cur_user_set = set(user_parts)
         if self._place_line is not None:
-            raise HLErr(
-                f"{self.src}: line {line}: two proof places at the same instruction "
-                f"(first on line {self._place_line}); put their facts in one invariant"
-            )
+            if (
+                self._place_meta is not None
+                and self._place_meta[1]
+                and not is_join
+                and self._place_meta[4].issubset(cur_user_set)
+            ):
+                # Redundant `join invariant` immediately preceding a loop header at the exact same PC
+                # whose clauses are already included in the loop's invariant: absorb into the loop place.
+                _, _, p_start, p_end, _ = self._place_meta
+                del self.out_lines[p_start:p_end]
+            else:
+                prev_kind = "join invariant" if (self._place_meta and self._place_meta[1]) else "loop invariant"
+                cur_kind = "join invariant" if is_join else "loop invariant"
+                extra = sorted(self._place_meta[4] - cur_user_set) if self._place_meta else []
+                extra_note = f" (facts only in first place: {', '.join(extra[:3])})" if extra else ""
+                raise HLErr(
+                    f"{self.src}: line {line}: two proof places at the same instruction "
+                    f"({prev_kind} on line {self._place_line}, {cur_kind} on line {line}){extra_note}; "
+                    f"fold entry/back-edge facts into one loop invariant or omit the redundant join"
+                )
 
+        p_start = len(self.out_lines)
         self.out_lines.append((line, "place {"))
         for pl in place_lines:
             self.out_lines.append((line, f"    {pl}"))
         self.out_lines.append((line, "}"))
+        p_end = len(self.out_lines)
         self._place_line = line
+        self._place_meta = (line, is_join, p_start, p_end, cur_user_set)
         return user_parts, place_facts
 
     def _spec_fact_vars(self, s):

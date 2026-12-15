@@ -784,13 +784,15 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
             or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
             or "a read of the frame where nothing was written" in low
             or "a read that is neither of the frame nor of a run given" in low
-            or "the frame does not hold what it held on first coming there" in low):
+            or "the frame does not hold what it held on first coming there" in low
+            or "a write at a place not known apart from one written before" in low):
         return "place_error"
     if "a write to a run given only to read" in low:
         return "write_permission_error"
     if ("is not one run" in low or ("writes " in low and "not one run" in low)
             or "writes a run of bytes for its caller and does more" in low
             or "byte-output call rule does not cover" in low
+            or "call output must cover whole" in low
             or "a called function is given to write what is not whole words" in low):
         return "call_write_contract"
     if "what a called function" in low or "a called function is given a run of bytes" in low:
@@ -2463,8 +2465,8 @@ DEFAULT_FAST_MODELS = [
 ]
 
 _LPT_TASK_WEIGHT = {
-    "zstd_huffman_literals": 95,
-    "x25519": 90,
+    "x25519": 100,
+    "zstd_huffman_literals": 85,
     "chacha20_poly1305": 80,
     "zstd_compressed_block": 75,
     "aes128_gcm": 72,
@@ -2497,15 +2499,15 @@ _LPT_MODEL_WEIGHT = {
     "openai/gpt-6.2-astra-pro": 38,
     "z-ai/glm-5.3-prime": 32,
     "qwen/qwen4-max": 32,
-    "anthropic/claude-haiku-5.5": 44,
+    "anthropic/claude-haiku-5.5": 20,
     "meta/muse-wonder": 28,
     "amazon/ergo-1.0": 26,
     "meta/muse-spark-open": 26,
     "anthropic/claude-sonnet-5.5": 24,
     "x-ai/grok-4.7": 24,
     "google/gemini-4-hydrogen": 20,
-    "openai/gpt-6.2-sol": 55,
-    "openai/gpt-6.2-astra": 38,
+    "openai/gpt-6.2-sol": 62,
+    "openai/gpt-6.2-astra": 54,
 }
 
 

@@ -797,6 +797,18 @@ class DirectLowerer:
                         rhs = inv.rhs.base
                     else:
                         rhs = inv.rhs
+                    bad_rhs_locals = [
+                        v for v in self._free_vars(rhs, set())
+                        if v in env_types and v not in param_types and v not in ctx["flat_structs"]
+                        and isinstance(env_types[v].base, (ArrayType, NamedType))
+                    ]
+                    if bad_rhs_locals:
+                        nm = bad_rhs_locals[0]
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {inv.line}: output-prefix invariant `{format_expr(inv)}` "
+                            f"cannot reference local buffer `{nm}` on the right-hand side; "
+                            f"express `out[0..{hi_s}]` via a `spec fn` over contract inputs or materialize `{nm}` through a contracted helper"
+                        )
                     rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
                     writes.append((buf_nm, "prefix", hi_s, rhs_s))
                     continue
@@ -1037,11 +1049,20 @@ class DirectLowerer:
                 es = format_expr(e)
                 def _find_bad(x):
                     if isinstance(x, FieldExpr) and x.field != "len":
-                        return f"struct field read `{format_expr(x)}` is not allowed in `requires` (pass bounded scalars as parameters or prove the bound inside the caller/callee)"
+                        return (
+                            f"relational struct field read `{format_expr(x)}` is not allowed in `requires` "
+                            f"(only constant upper bounds `p.f < CONST` on fixed read-only `&Struct` are supported; "
+                            f"load the field and pass bounded scalar parameters with a linear `requires` instead)"
+                        )
                     if isinstance(x, IndexExpr):
                         return f"buffer indexing `{format_expr(x)}` is not allowed in `requires` (pass loaded scalars with linear bounds instead)"
                     if isinstance(x, CallExpr):
-                        return f"call to `{format_expr(x.callee)}(...)` is not allowed in `requires` (pass the derived value as a scalar parameter or compute it inside the helper)"
+                        cnm = format_expr(x.callee)
+                        return (
+                            f"call to `{cnm}(...)` is not allowed in `requires` "
+                            f"(passing a plain scalar parameter does not preserve equality with `{cnm}(...)`; "
+                            f"establish the relation via a helper `ensures` postcondition or compute it inside the helper)"
+                        )
                     if isinstance(x, BinExpr):
                         if x.op in ("||", "&&"):
                             return f"boolean `{x.op}` is not allowed in `requires` (write separate `requires` clauses)"

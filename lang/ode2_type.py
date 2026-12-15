@@ -719,9 +719,9 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             elif isinstance(st, IfStmt):
                 if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
                     raise Ode2TypeErr(
-                        f"{src}: line {st.line}: branch condition may depend on oblivious values kept out of the trace"
+                        f"{src}: line {st.line}: branch condition may depend on values kept out of the trace"
                         f"{_trace_blame(st.cond, cur_cl)} "
-                        f"(mark parameter/local `trace T` if allowed by the contract, or use branchless `select(...)`)"
+                        f"(derive the condition from `trace`-authorized inputs/helper returns, or use eager branchless `select(...)` for pure scalar choices without conditional memory accesses)"
                     )
                 _check_expr_caps(st.cond, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
                 tb, eb = _narrow_from_cond(st.cond, cur_b, tm.consts, src)
@@ -753,8 +753,9 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop must declare a `decreases` measure (Layer 1 totality)")
                 if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
                     raise Ode2TypeErr(
-                        f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace"
-                        f"{_trace_blame(st.cond, cur_cl)}"
+                        f"{src}: line {st.line}: `while` loop condition may depend on values kept out of the trace"
+                        f"{_trace_blame(st.cond, cur_cl)} "
+                        f"(drive the loop from `trace`-authorized inputs/bounds or use a fixed-bound `for` loop with eager `select(...)` inside)"
                     )
                 for inv in st.invariants:
                     _check_old_usage(inv, mut_caps, True, src)
@@ -763,8 +764,9 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     cur_cl = cur_cl & out_cl
                     if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params):
                         raise Ode2TypeErr(
-                            f"{src}: line {st.line}: `while` loop condition may depend on oblivious values kept out of the trace"
-                            f"{_trace_blame(st.cond, cur_cl)}"
+                            f"{src}: line {st.line}: `while` loop condition may depend on values kept out of the trace"
+                            f"{_trace_blame(st.cond, cur_cl)} "
+                            f"(drive the loop from `trace`-authorized inputs/bounds or use a fixed-bound `for` loop with eager `select(...)` inside)"
                         )
                     out_cl = walk_block(st.body, cur_env, cur_b, cur_cl)
                     cur_cl = cur_cl & out_cl
