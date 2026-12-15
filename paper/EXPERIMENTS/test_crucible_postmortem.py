@@ -94,6 +94,12 @@ def _make_sample_run(run_dir: pathlib.Path) -> pathlib.Path:
 
 
 class TestCruciblePostmortem(unittest.TestCase):
+    def test_report_retains_the_reason_for_a_deferral(self):
+        note = ('Call 2 | Call 3: ' + 'context ' * 16 + '\nThe next run needs a paired control.')
+        text = pm.format_dispositions_markdown({'items': [{'id': 'wait', 'status': 'deferred', 'note': note}]})
+        self.assertIn(r'Call 2 \| Call 3', text)
+        self.assertTrue(text.splitlines()[-1].endswith('paired control. |'))
+
     def test_search_stop_keeps_the_request_and_charges_but_not_the_register_map(self):
         diag = ('refused in ladder (f.ode:42, pc +0x10):\n  vars: wanted=rax, expected=rdi\n'
                 '  Search limit reached. This is a selected proof step.\n'

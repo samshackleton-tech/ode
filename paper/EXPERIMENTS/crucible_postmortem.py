@@ -1440,7 +1440,7 @@ def format_dispositions_markdown(disp_data: dict) -> str:
     ]
     for it in items:
         ref = it.get("commit") or it.get("proposal_path") or ""
-        note = str(it.get("note") or "").replace("|", "/")[:120]
+        note = " ".join(str(it.get("note") or "").splitlines()).replace("|", r"\|")
         ref_note = f"`{ref}` — {note}" if ref else note
         lines.append(
             f"| `{it.get('id')}` | `{it.get('category')}` | {it.get('count', 0)} ({it.get('final_round_count', 0)}) | "
