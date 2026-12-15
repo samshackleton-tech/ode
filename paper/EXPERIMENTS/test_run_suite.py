@@ -50,6 +50,29 @@ class TestRunSuite(unittest.TestCase):
                 run_suite.repair_jobs(cases, *args)
             self.assertEqual(next(j[0] for j in jobs if j[0]['case'] == 'scan' and j[3] == 'new')['repair']['diagnostic'], inputs['new'])
 
+    def test_advice_is_exactly_one_append_even_when_both_hashes_match(self):
+        import ode_canon
+        with tempfile.TemporaryDirectory() as td:
+            case = dict(case='probe', task='task', target='arm64', suggestion='Name the bound.', blake3={})
+            args = [case], td, [{'id': 'task'}], ['a', 'b'], ['arm64']
+            def freeze(suffix, text):
+                (Path(td) / f'probe.{suffix}').write_bytes(text.encode())
+                case['blake3'][suffix] = ode_canon.blake3_256(text).hex()
+            freeze('ode', 'body')
+            freeze('facts', 'n <= 8\n')
+            freeze('advice', 'n <= 8\n  hint: Name the bound.\n')
+            jobs = run_suite.repair_jobs(*args)
+            self.assertEqual([x[3] for x in jobs], ['facts', 'advice', 'advice', 'facts'])
+            for bad in ('n <= 9\n  hint: Name the bound.\n', 'n <= 8\n  hint: Change the bound.\n',
+                        'n <= 8\n  hint: Name the bound.\nMore details.\n'):
+                freeze('advice', bad)
+                with self.assertRaisesRegex(ValueError, 'registered hint'):
+                    run_suite.repair_jobs(*args)
+            freeze('facts', '  hint: already here\n')
+            freeze('advice', '  hint: already here\n  hint: Name the bound.\n')
+            with self.assertRaisesRegex(ValueError, 'registered hint'):
+                run_suite.repair_jobs(*args)
+
     def test_02_progressive_results_writes_in_progress_then_complete(self):
         orig_exp = run_suite.EXP_DIR
         try:

@@ -264,11 +264,15 @@ def compute_baseline_delta(results_json: pathlib.Path, baseline_json: pathlib.Pa
 def _repair_audit(cell_files):
     """Compare feedback within case and model. Access to notes is a block, not the treatment."""
     pairs = {}
+    observed = {c['arm'] for _, c in cell_files}
+    arms = next((a for a in run_suite.REPAIR_ARMS if observed.issubset(a)), None)
+    if not arms:
+        raise ValueError('mixed repair comparisons')
     for path, cell in cell_files:
         key = (cell['task'], cell['model'], cell['target'])
         arm = cell['arm']
         pair = pairs.setdefault(key, {})
-        if arm not in ('old', 'new') or arm in pair:
+        if arm in pair:
             raise ValueError(f'{path.name}: wrong or duplicate feedback arm for {key}')
         pair[arm] = cell
     totals = collections.Counter()
@@ -276,11 +280,11 @@ def _repair_audit(cell_files):
         if len(pair) != 2:
             totals['incomplete'] += 1
             continue
-        old, new = pair['old'], pair['new']
+        left, right = (pair[arm] for arm in arms)
         for field in ('parent_task', 'expected_contract_id', 'experience_mode'):
-            if not old.get(field) or old[field] != new.get(field):
+            if not left.get(field) or left[field] != right.get(field):
                 raise ValueError(f'{key}: repair pair differs or lacks {field}')
-        mode = old['experience_mode']
+        mode = left['experience_mode']
         if mode not in ('self-load', 'prompt'):
             raise ValueError(f'{key}: invalid repair experience mode {mode}')
         totals[mode] += 1
@@ -292,15 +296,14 @@ def _repair_audit(cell_files):
         if mode == 'self-load':
             for arm, c in pair.items():
                 totals[arm + '_read'] += int(bool(_extract_loaded_files(c)))
-            if _extract_loaded_files(old) != _extract_loaded_files(new):
+            if _extract_loaded_files(left) != _extract_loaded_files(right):
                 totals['different_reads'] += 1
-    return {'repair_pairs': dict(totals)}
+    return {'repair_pairs': dict(totals), 'repair_arms': list(arms)}
 
 
 def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
     """Distinguish assigned access to notes from the files each session read."""
-    if any(c.get('arm') in ('old', 'new') and c.get('parent_task') != c.get('task')
-           and c.get('parent_task') for _, c in cell_files):
+    if any(c.get('parent_task') and c['parent_task'] != c.get('task') for _, c in cell_files):
         return _repair_audit(cell_files)
     by_arm_key: dict[tuple[str, str, str, str], dict] = {}
     for jp, j in cell_files:
@@ -699,12 +702,13 @@ def format_selfload_audit_markdown(sa: dict) -> str:
         return ""
     if 'repair_pairs' in sa:
         t = collections.Counter(sa['repair_pairs'])
+        a, b = sa.get('repair_arms', ('old', 'new'))
         return (
             '### Matched feedback and access to notes\n\n'
-            f"- **Strict passes by pair:** both {t['both']}, old only {t['old']}, new only {t['new']}, "
+            f"- **Strict passes by pair:** both {t['both']}, {a} only {t[a]}, {b} only {t[b]}, "
             f"neither {t['neither']}. Incomplete pairs: {t['incomplete']}.\n"
             f"- **Note delivery:** {t['prompt']} pairs with notes inline and {t['self-load']} with an index. "
-            f"Of the latter, {t['old_read']} old and {t['new_read']} new sessions read files. "
+            f"Of the latter, {t[a + '_read']} {a} and {t[b + '_read']} {b} sessions read files. "
             f"The files read differed in {t['different_reads']} pairs. Reads occur after assignment.\n"
         )
     lines = [

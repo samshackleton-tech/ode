@@ -107,6 +107,12 @@ class TestCruciblePostmortem(unittest.TestCase):
         self.assertEqual(audit['repair_pairs'], dict(new=1, both=1, prompt=1, incomplete=1,
                          old_read=0, new_read=1, different_reads=1, **{'self-load': 1}))
         self.assertIn('new only 1', pm.format_selfload_audit_markdown(audit))
+        advice = pm.extract_selfload_audit([cell('advice'), cell('facts', strict_pass=True)])
+        text = pm.format_selfload_audit_markdown(advice)
+        self.assertIn('facts only 1, advice only 0', text)
+        self.assertNotIn('old only', text)
+        with self.assertRaisesRegex(ValueError, 'mixed repair'):
+            pm.extract_selfload_audit([old, cell('advice')])
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             pm.extract_selfload_audit([old, old])
         for field in ('experience_mode', 'parent_task', 'expected_contract_id'):

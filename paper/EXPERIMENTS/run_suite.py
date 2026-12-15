@@ -1341,14 +1341,18 @@ def initial_messages(task, target, experience_text):
     return [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]
 
 
+REPAIR_ARMS = (('old', 'new'), ('facts', 'advice'))
+
+
 def repair_jobs(cases, folder, tasks, models, targets):
-    """Pair old/new feedback within case and model. Read each pinned input once."""
+    """Pair reports within case and model. Read each pinned input once."""
     import ode_canon
     by_id = {t['id']: t for t in tasks}
     seen = set()
     jobs = []
     if not cases or not folder or not models or len(set(models)) != len(models):
         raise ValueError('repair runs need cases, --repair-dir and distinct models')
+    arms = REPAIR_ARMS[1] if 'suggestion' in cases[0] else REPAIR_ARMS[0]
     for i, case in enumerate(cases):
         name, target = case['case'], case['target']
         if not re.fullmatch(r'[a-z][a-z0-9_]*', name) or name in seen:
@@ -1356,18 +1360,27 @@ def repair_jobs(cases, folder, tasks, models, targets):
         seen.add(name)
         if target not in targets or case['task'] not in by_id:
             raise ValueError(f'{name}: task and target must be among the reference controls')
+        if set(case['blake3']) != {'ode', *arms} or ('suggestion' in case) != ('advice' in arms):
+            raise ValueError(f'{name}: inconsistent repair arms')
         inputs = {}
-        for suffix in ('ode', 'old', 'new'):
+        for suffix in ('ode', *arms):
             path = Path(folder) / f'{name}.{suffix}'
             data = path.read_bytes()
             if not data.strip() or ode_canon.blake3_256(data).hex() != case['blake3'][suffix]:
                 raise ValueError(f'{path.name}: empty or different from the registered bytes')
             inputs[suffix] = data.decode('utf-8')
-        if inputs['old'] == inputs['new']:
+        if inputs[arms[0]] == inputs[arms[1]]:
             raise ValueError(f'{name}: identical reports do not test a feedback change')
+        if 'advice' in arms:
+            suggestion = case['suggestion']
+            facts = inputs['facts']
+            if (not isinstance(suggestion, str) or not suggestion.strip() or suggestion.splitlines() != [suggestion]
+                    or not facts.endswith('\n') or re.search(r'(?im)^\s*hint:', facts)
+                    or inputs['advice'] != facts + '  hint: ' + suggestion + '\n'):
+                raise ValueError(f'{name}: advice must append exactly the registered hint to the facts')
         for j, model in enumerate(models):
             experience = 'exp_selfload' if (i + j) % 2 else 'exp_prompt'
-            order = ('new', 'old') if (i // 2 + j) % 2 else ('old', 'new')
+            order = arms[::-1] if (i // 2 + j) % 2 else arms
             for arm in order:
                 repair = dict(source=inputs['ode'], diagnostic=inputs[arm], experience=experience)
                 task = dict(by_id[case['task']], case=name, repair=repair)
@@ -2966,7 +2979,7 @@ def main(argv=None) -> int:
             if blob.returncode or not blob.stdout.strip() or path.read_bytes() != blob.stdout:
                 raise SystemExit(f'{path.name}: register these study inputs in git before running')
         jobs = repair_jobs(preset['repair_cases'], args.repair_dir, tasks, models, targets)
-        arms = ['old', 'new']
+        arms = list(dict.fromkeys(arm for _, _, _, arm in jobs))
     else:
         if args.repair_dir:
             raise SystemExit('--repair-dir requires a preset with repair_cases')
