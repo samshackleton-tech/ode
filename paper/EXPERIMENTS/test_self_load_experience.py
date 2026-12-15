@@ -59,7 +59,8 @@ class SelfLoadExperienceTests(unittest.TestCase):
         )
 
     def test_code_always_takes_precedence_over_note_commands(self):
-        for source in ('extern "C" fn solve(x: u64) {}', 'inline fn helper(x: u64) {}',
+        for source in ('fn solve', 'extern "C" fn solve', 'inline fn helper', 'spec fn partial',
+                       'extern "C" fn solve(x: u64) {}', 'inline fn helper(x: u64) {}',
                        '```ode\nextern "C" fn solve\n(\n', '```ode\nstruct Pair { x: u64, }'):
             self.assertEqual(run_suite.parse_experience_load_requests(
                 'LOAD field_notes.md\n' + source, 'solve'), [])

@@ -14,6 +14,15 @@ import run_suite
 
 class TestRunSuite(unittest.TestCase):
 
+    def test_recorded_request_and_archived_inline_refusal(self):
+        cf = run_suite.classify_failure
+        for line in ('refused: need entail', 'refused: arith: need entail: 1 <= 0'):
+            self.assertEqual(cf('pack', line, 1), 'arith_need_entail')
+        text = 'need entail\nrefused: word terms cover this element'
+        self.assertEqual(cf('pack', text, 1), 'place_error')
+        self.assertEqual(cf('pack', text, 1, {'request': 'need entail: a >= b'}), 'arith_need_entail')
+        self.assertEqual(cf('pack', text, 1, {'request': 'need below (sample)'}), 'arith_need_below')
+
     def test_repair_pair_isolation_and_input_pinning(self):
         import ode_canon
         from unittest.mock import patch

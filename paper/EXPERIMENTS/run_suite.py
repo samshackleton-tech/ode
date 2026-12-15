@@ -785,17 +785,17 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         return "prover_fast_fail"
     # Classify the request separately from the reason the search stopped.
     # Archived reports can lack the structured record.
-    request = (selected or {}).get('request')
-    if not request:
-        match = re.search(r'(?m)^\s*(need \w+)\b', low)
-        request = match[1] if match else ''
+    recorded = (selected or {}).get('request')
+    match = (re.match(r'(need \w+)\b', recorded) if recorded else
+             re.search(r'(?m)^\s*(?:refused:\s*(?:arith:\s*)?)?(need \w+)\b', low))
+    request = match[1] if match else ''
     if request in ('need know', 'need branch', 'need branch_neq', 'need shift', 'need samebyte'):
         return 'proof_choice'
     if request == 'need below':
         return 'arith_need_below'
     if request == 'need compare' or 'cannot decide: is ' in low:
         return 'arith_need_compare'
-    if request in ('need entail', 'need same'):
+    if recorded and request in ('need entail', 'need same'):
         return 'arith_need_entail'
     if "malformed `writes` clause" in low:
         return "compile_or_parse_error"
@@ -861,6 +861,8 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         or "a write at a place not known apart from one written before" in low
     ):
         return "place_error"
+    if request in ('need entail', 'need same'):
+        return 'arith_need_entail'
     if "a write to a run given only to read" in low:
         return "write_permission_error"
     if ("a use of a definition can only be said to be equal to a number" in low
@@ -1268,11 +1270,9 @@ def build_target_experience_views(pack: dict, target: str) -> tuple[str, str, di
 
 
 def parse_experience_load_requests(reply: str, entry_fn: str) -> list[str]:
-    """If a reply asks to load experience files (`LOAD <path>` lines) and does NOT submit
-    an implementation defining `fn <entry_fn>(...)`, return the ordered deduplicated filenames."""
-    # A draft or submission must never turn into a free generation round,
-    # including an extern entry, a wrapped signature or a partial code block.
-    if '```' in reply or re.search(r'\bfn\s+\w+\s*\(', reply):
+    """Recognize note requests, not complete or partial source declarations."""
+    if ('```' in reply or re.search(r'\bfn\s+\w+\s*\(', reply)
+            or re.search(r'(?m)^\s*(?:extern\s+"C"\s+|inline\s+|spec\s+)?fn\b', reply)):
         return []
     reqs: list[str] = []
     seen: set[str] = set()

@@ -1043,8 +1043,8 @@ class DirectLowerer:
             if isinstance(inv, BinExpr) and inv.op == '||':
                 raise Ode2LowerErr(
                     f"{self.src}: line {inv.line}: `invariant` cannot use disjunction `||` (`{format_expr(inv)}`); "
-                    "the invariant must hold on both paths. A conditional value can be defined in a `spec fn` "
-                    "and related to the loop state by an equality."
+                    "this proof form accepts a conjunction of facts, not a choice between facts. "
+                    "A conditional value in a `spec fn` can occur in an equality."
                 )
             if isinstance(inv, BinExpr) and inv.op == '==' and any(
                 isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
