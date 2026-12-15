@@ -218,6 +218,27 @@ separately. A verdict on one object is not coverage of the final executable.
 Where legacy C or Rust callers expect a fixed legacy name, keep that alias as a one-line wrapper
 outside Ode pointing to `ode_<52-character-hash>`, so the link still fails if the contract changes.
 
+### Auditing standalone static Linux ELF64 executables (`ET_EXEC`)
+
+`./ode audit` also audits standalone zero-libc static Linux ELF64 executables (`ET_EXEC`) produced
+by `./ode build-exec` or `./ode link-exec`:
+
+```sh
+./ode audit path/to/b3stdin --verifier both \
+    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
+```
+
+For an `ET_EXEC` binary, the auditor enforces strict W^X static layout (only `PT_LOAD` and
+non-executable `PT_GNU_STACK`, zero writable `PT_LOAD` segments, zero dynamic loader or startup
+hooks, zero external `SHN_UNDEF` symbols, `e_entry == _start`, and 100% `.text` coverage with
+NOP-only padding). Both `odeverify --exec` (Lean 4) and `ode-verify2 --exec` (Rust) parse Carol's
+raw `.ocl` bytes directly, require exact byte equality with the embedded `.ode.ocl`, verify every
+pure callee, and verify `_start` against the Linux `read(0, ...)`, `write(1, ...)`, and
+`exit_group(...)` syscall model (including adversarial short reads, short writes, and errno
+returns). Lean's executable soundness theorems (`verifyExec_sound`, `verifyExecBytes_sound`, and
+`verifyExecBytes_sound_closed`) are checked alongside the pure theorems by
+`proof-core/test_sound.py`.
+
 ---
 
 ## Advanced Chapter C: Installing and Verifying Ode Itself

@@ -334,6 +334,29 @@ def _rewrite_proof_sections(raw_proof_text, sym_map, def_map):
     return "\n".join(out_lines)
 
 
+def _extract_exec_obligations(ocl_text):
+    """Extract display-only `requires`, `needs`, and `stack` summaries from `executable { ... }`."""
+    m = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", ocl_text)
+    if not m:
+        return {}
+    body = m.group(1)
+    reqs = [rm.group(1).strip() for rm in re.finditer(r"(?m)^\s*requires\s+(.+)$", body)]
+    needs = []
+    for nm in re.finditer(r"(?m)^\s*needs\s*\(([^)]*)\)", body):
+        for tok in nm.group(1).split(","):
+            t = tok.strip()
+            if t:
+                needs.append(t)
+    sm = re.search(r"(?m)^\s*stack\s*\(\s*([^)]+?)\s*\)", body)
+    return {
+        "requires": reqs,
+        "requires_count": len(reqs),
+        "needs": needs,
+        "stack": sm.group(1).strip() if sm else "0",
+        "trace": "Linux read(0)/write(1)/exit_group syscalls only",
+    }
+
+
 def _extract_carol_defs_ode2(carol_ocl_text):
     """Return `(defs_ode2_text, set_of_def_names)` for all `spec fn` and `const` in Carol's `.ocl`."""
     head = re.split(r"(?m)^\s*executable\s*\{", carol_ocl_text, maxsplit=1)[0]
@@ -837,6 +860,7 @@ def audit_executable(
     res["contract_id"] = cid
     res["contract_b32"] = cid
     res["canonical_ocl"] = emb_ocl_bytes.decode("utf-8", errors="replace")
+    res["obligations"] = _extract_exec_obligations(res["canonical_ocl"])
     res["contract_source"] = (
         "embedded .ode.ocl (exact byte match with --contract)" if expect_ocl_path is not None
         else "embedded .ode.ocl"

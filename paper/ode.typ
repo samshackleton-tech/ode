@@ -733,8 +733,8 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   size: 9.0pt,
   y_inset: 5.4pt,
   ([Command synopsis & behavior (defaults and per-command exit statuses)],),
-  [`audit OBJ [--expect-contract ID] [--contract FILE] [--verifier V] [--show-contract] [--glossary G] [--json]`\
-  Bob's auditor (section 6). `V` is `odeverify` (default), `verify2`, or `both`. `--glossary` requires `--show-contract` (exit `2` otherwise); mismatched expectation always returns `refused` (exit `1`). Prints `AUDIT MODE`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE`, `PROOF`, `FRONT END`, `VERIFIERS`, `VERDICT`. Exit `0` iff `shown`.],
+  [`audit BIN [--expect-contract ID] [--contract FILE] [--verifier V] [--show-contract] [--glossary G] [--json]`\
+  Bob's auditor (section 6), supporting both relocatable ELF64 objects (`.o`) and standalone static Linux ELF64 executables (`ET_EXEC`). `V` is `odeverify` (default), `verify2`, or `both`. `--glossary` requires `--show-contract` (exit `2` otherwise); mismatched expectation always returns `refused` (exit `1`). Prints `AUDIT MODE`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE`, `PROOF`, `FRONT END`, `VERIFIERS`, `VERDICT`. Exit `0` iff `shown`.],
   [`spec-test SPEC --call NAME [--arg JSON]... [--store DIR]... [--glossary G]`\
   Evaluates pure `spec fn` `NAME` (canonical `f0` or authored name via `--glossary`) on concrete JSON inputs (`run`). Exit `0` on evaluation.],
   [`canon SPEC [--fn NAME | --contract NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
@@ -744,6 +744,12 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   [`pack SRC --out OBJ [--fn NAME] [--target T] [--c-abi] [--verifier V]`\
   `    [--store DIR]... [--glossary-out G] [--show-search] [--json]`\
   Compiles (`--fn` defaults to last `fn` in `SRC`; `--c-abi` forces C ABI on exported entry), proves, embeds the certificate and audits with `V` before writing the library. `--show-search` reports actual search attempts and work. Exit `0` iff `shown`, `1` on refusal, `2` on syntax/CLI error.],
+  [`build-exec [--preset P] [--impl primary|alt] [--target T] [--contract FILE]`\
+  `    [--out BIN | --prove-start-only DIR] [--save-libs DIR] [--lib-override A=O]... [--verifier V] [--json]`\
+  Builds and verifies a standalone zero-libc static Linux ELF64 executable (`--preset b3stdin-stream` default; `b3stdin-1k` single-chunk). With `--prove-start-only DIR`, proves `_start` purely from canonical `.ocl` contracts before any library `.o` exists. Exit `0` iff `shown` (or `_start` proved).],
+  [`link-exec --start S.o --start-proof S.proof --contract FILE --out BIN`\
+  `    [--lib ALIAS=OBJ]... [--target T] [--verifier V] [--json]`\
+  Links a pre-proved `_start` and proof-carrying `.o` libraries into a strict-W^X static Linux ELF64 executable without re-proving any library or `_start`, then audits the finished binary directly against `--contract`. Exit `0` iff `shown`.],
   [`check SRC [--fn NAME]... [--target T] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N ...] [--json]`\
   Development loop: compiles, proves, verifies via `odeverify`, reports counterexamples when found (exit `1`), and evaluates `budget`/limit flags (exit `2` on syntax/CLI error or `budget FAIL` even after `shown`).],
   [`advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N] [--json]`\

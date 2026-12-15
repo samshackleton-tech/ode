@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import shutil
 import struct
 import subprocess
 import sys
@@ -37,10 +38,26 @@ CAROL_STREAM_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_arm64.o
 VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
 STD_STORES = [str(ROOT / "std")]
 VERIFY2_BIN = ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"
+ODE_CLI = str(ROOT / "ode")
 
 
 def _vmode():
     return "both" if VERIFY2_BIN.exists() else "odeverify"
+
+
+def _exec_argv(target, bin_path):
+    """Return argv to execute a static Linux ELF64 `bin_path` on this host, or `None` if unavailable."""
+    if platform.system() != "Linux":
+        return None
+    mach = platform.machine()
+    if target == "x86-64":
+        return [bin_path] if mach in ("x86_64", "AMD64") else None
+    if target == "arm64":
+        if mach in ("aarch64", "arm64"):
+            return [bin_path]
+        qa = shutil.which("qemu-aarch64") or shutil.which("qemu-aarch64-static")
+        return [qa, bin_path] if qa else None
+    return None
 
 
 def _build_adversarial_x86(lib_objs, start_lines, start_proof, carol_ocl_bytes, tmp_dir, tag="adv"):
@@ -660,26 +677,29 @@ class TestB3StdinExecutables(unittest.TestCase):
                     self.assertTrue(res2["verifiers"]["odeverify"]["ok"])
                     self.assertTrue(res2["verifiers"]["verify2"]["ok"])
 
-                # Phase 4: Execute both streaming binaries LIVE on Linux x86-64 across all 35 vectors.
-                if tgt == "x86-64" and platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64"):
+                # Phase 4: Execute both streaming binaries LIVE across all 35 vectors
+                # (native on Linux x86-64, and native or via `qemu-aarch64` on Linux AArch64).
+                run1 = _exec_argv(tgt, bin1)
+                run2 = _exec_argv(tgt, bin2)
+                if run1 is not None and run2 is not None:
                     with open(VECTORS, encoding="utf-8") as f:
                         vectors = json.load(f)["cases"]
                     self.assertEqual(len(vectors), 35)
-                    for label, bpath in (("Alice #1", bin1), ("Alice #2", bin2)):
+                    for label, cmd in (("Alice #1", run1), ("Alice #2", run2)):
                         for case in vectors:
                             n = case["input_len"]
                             msg = bytes(i % 251 for i in range(n))
                             want = (case["hash"][:64] + "\n").encode("ascii")
-                            p = subprocess.run([bpath], input=msg, capture_output=True, check=False)
-                            self.assertEqual(p.returncode, 0, (label, n))
-                            self.assertEqual(p.stdout, want, (label, n))
-                            self.assertEqual(p.stderr, b"", (label, n))
+                            p = subprocess.run(cmd, input=msg, capture_output=True, check=False)
+                            self.assertEqual(p.returncode, 0, (tgt, label, n))
+                            self.assertEqual(p.stdout, want, (tgt, label, n))
+                            self.assertEqual(p.stderr, b"", (tgt, label, n))
                     # Cross-chunk trickled pipe (2,049 bytes in 73-byte writes):
                     v2049 = next(c for c in vectors if c["input_len"] == 2049)
                     msg2 = bytes(i % 251 for i in range(2049))
                     want2 = (v2049["hash"][:64] + "\n").encode("ascii")
                     with subprocess.Popen(
-                        [bin2], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                        run2, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
                     ) as proc:
                         def _feed():
                             for off in range(0, len(msg2), 73):
@@ -697,7 +717,7 @@ class TestB3StdinExecutables(unittest.TestCase):
                     self.assertEqual(out2, want2)
                     self.assertEqual(err2, b"")
                     # Closed stdout (`-EBADF`) -> clean nonzero exit code 1:
-                    p_err = subprocess.run([bin2], input=b"hello", preexec_fn=lambda: os.close(1), check=False)
+                    p_err = subprocess.run(run2, input=b"hello", preexec_fn=lambda: os.close(1), check=False)
                     self.assertEqual(p_err.returncode, 1)
 
                 # Phase 5 (x86-64 streaming adversarial controls):
@@ -746,6 +766,82 @@ class TestB3StdinExecutables(unittest.TestCase):
                         f.write(mut2)
                     res_m8 = ode_exec.audit_executable(mp2, expect_ocl_path=str(CAROL_STREAM_X86), verifier=self.vmode)
                     self._assert_both_refused(res_m8, "streaming_tampered_mem8_carry_byte")
+
+    def test_11_cli_build_exec_link_exec_and_audit(self):
+        """End-to-end user-facing `./ode` CLI workflow:
+        one-command `build-exec`, decoupled `--prove-start-only` + `link-exec` without
+        re-proving, `audit --contract ... --verifier both` (text + JSON), and live execution."""
+        out_x86 = os.path.join(self.td, "cli_b3_x86")
+        r_b1 = subprocess.run(
+            [ODE_CLI, "build-exec", "--preset", "b3stdin-stream", "--target", "x86-64",
+             "--verifier", self.vmode, "--out", out_x86],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(r_b1.returncode, 0, r_b1.stdout + r_b1.stderr)
+        self.assertIn("VERDICT:           shown", r_b1.stdout)
+        self.assertIn("OBLIGATIONS:", r_b1.stdout)
+
+        r_aud = subprocess.run(
+            [ODE_CLI, "audit", out_x86, "--contract", str(CAROL_STREAM_X86),
+             "--verifier", self.vmode, "--json"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(r_aud.returncode, 0, r_aud.stdout + r_aud.stderr)
+        aj = json.loads(r_aud.stdout)
+        self.assertEqual(aj["verdict"], "shown")
+        self.assertEqual(aj["obligations"]["stack"], "32768")
+
+        # Decoupled AArch64 CLI workflow: prove `_start` alone, save Alice #2 libs, link via `link-exec`.
+        bob_dir = os.path.join(self.td, "cli_bob_arm64")
+        libs_dir = os.path.join(self.td, "cli_libs_arm64")
+        out_arm_alt = os.path.join(self.td, "cli_b3_arm64_alt")
+        out_arm_linked = os.path.join(self.td, "cli_b3_arm64_linked")
+        r_ps = subprocess.run(
+            [ODE_CLI, "build-exec", "--preset", "b3stdin-stream", "--target", "arm64",
+             "--prove-start-only", bob_dir, "--json"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(r_ps.returncode, 0, r_ps.stdout + r_ps.stderr)
+        ps_j = json.loads(r_ps.stdout)
+        self.assertEqual(ps_j["verdict"], "proved_start")
+        self.assertEqual(len(ps_j["callee_contracts"]), 6)
+
+        r_alt = subprocess.run(
+            [ODE_CLI, "build-exec", "--preset", "b3stdin-stream", "--impl", "alt",
+             "--target", "arm64", "--save-libs", libs_dir, "--verifier", self.vmode,
+             "--out", out_arm_alt],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(r_alt.returncode, 0, r_alt.stdout + r_alt.stderr)
+        self.assertIn("VERDICT:           shown", r_alt.stdout)
+
+        lib_flags = []
+        for nm in list(ode_exec_prove.STREAM_B3_SYMS) + ["hex64_nl"]:
+            lib_flags += ["--lib", f"{nm}={os.path.join(libs_dir, nm + '.o')}"]
+        r_lnk = subprocess.run(
+            [ODE_CLI, "link-exec",
+             "--start", ps_j["start_object"],
+             "--start-proof", ps_j["start_proof"],
+             "--contract", str(CAROL_STREAM_ARM),
+             "--verifier", self.vmode,
+             "--out", out_arm_linked] + lib_flags,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(r_lnk.returncode, 0, r_lnk.stdout + r_lnk.stderr)
+        self.assertIn("VERDICT:           shown", r_lnk.stdout)
+
+        # Live execution of CLI-built x86-64 and AArch64 executables on a multi-chunk official vector (4096 B).
+        with open(VECTORS, encoding="utf-8") as f:
+            v4096 = next(c for c in json.load(f)["cases"] if c["input_len"] == 4096)
+        msg = bytes(i % 251 for i in range(4096))
+        want = (v4096["hash"][:64] + "\n").encode("ascii")
+        for tgt, bpath in (("x86-64", out_x86), ("arm64", out_arm_linked)):
+            cmd = _exec_argv(tgt, bpath)
+            if cmd is not None:
+                p = subprocess.run(cmd, input=msg, capture_output=True, check=False)
+                self.assertEqual(p.returncode, 0, tgt)
+                self.assertEqual(p.stdout, want, tgt)
+                self.assertEqual(p.stderr, b"", tgt)
 
 
 if __name__ == "__main__":

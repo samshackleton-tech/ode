@@ -34,22 +34,38 @@ The verifiers share a Python front end that decodes the object and translates th
 
 ## Quick Commands
 
+Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
+
 ```bash
 # Type-check, compile, and verify a single function during development
-python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
+./ode check paper/examples/all_zero_hl.ode --target arm64
 
 # Compile, prove, and dual-verify a proof-carrying ELF64 library
-python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
+./ode pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
     --verifier both --out /tmp/all_zero.o
 
 # Audit the library with both independent verifiers
 # (pass --verifier verify2 to audit with the Rust verifier alone, without Lean installed)
-python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
+./ode audit /tmp/all_zero.o --verifier both \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 
+# Build and dual-verify a standalone zero-libc static Linux streaming BLAKE3 executable
+# (arbitrary finite stdin up to 2^64 - 1 bytes; use --impl alt to swap implementations,
+#  or --target arm64 to cross-build for AArch64)
+./ode build-exec --preset b3stdin-stream --target x86-64 --verifier both --out /tmp/b3stdin
+printf 'hello world' | /tmp/b3stdin
+
+# Independently audit the static executable directly against Carol's raw `.ocl` bytes
+./ode audit /tmp/b3stdin --verifier both \
+    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
+
+# Decoupled workflow: prove `_start` from `.ocl` contracts before Alice delivers any `.o`,
+# then link with pre-packed library objects without re-proving via `link-exec`
+./ode build-exec --preset b3stdin-stream --target x86-64 --prove-start-only /tmp/bob_start
+
 # Locate a deduction, then inspect its premises, steps and machine instruction.
-python3 lang/ode_tool.py advise /tmp/all_zero.o
-python3 lang/ode_tool.py advise /tmp/all_zero.o --line 12
+./ode advise /tmp/all_zero.o
+./ode advise /tmp/all_zero.o --line 12
 ```
 
 To see how the prover **found** the argument, add `--show-search` to `pack` above. The [search view](paper/EXPERIMENTS/results-search-view.md) reports attempts, work and retries, including when there is no proof. Add `--json` for individual requests. A cache hit reports reuse, not a new search.
