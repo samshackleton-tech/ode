@@ -1484,6 +1484,37 @@ class Prover:
                 break
         return None
 
+    def _try_return_split(self, proof, said, split_row, allow_split, split_depth):
+        """Pass 2 proof-only case split at `symReturnSplit` (`t split` + `k <row>`).
+        Shared by undecided `need below` and half-bounded `need compare` (e.g. branchless
+        constant-time 0/1 flags and finite-case `select` dispatch) without machine branches."""
+        self.saw_undecided_below = True
+        if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
+            start_cut = len(proof) if (not proof or proof[-1].startswith("k ")) else len(proof) - 1
+            for cut in range(start_cut, max(-1, len(proof) - 96), -1):
+                if cut < len(proof) and proof[cut].startswith("k "):
+                    continue
+                if cut > 0 and proof[cut - 1].startswith(("r ", "s ")):
+                    continue
+                cand = proof[:cut] + ["t split", "k " + split_row]
+                ans = parse_reply(self.ask(cand))
+                if ans.is_refused and "split row references an unknown variable" in ans.raw:
+                    break
+                if ans.raw != said and (ans.is_shown or ans.is_need()):
+                    self.split_tries += 1
+                    with self.speculative() as ok:
+                        done = self._solve_from(cand, ans, allow_split=allow_split,
+                                                split_depth=split_depth + 1, in_spec=False)
+                        if done is not None:
+                            ok[0] = True
+                            return done
+                    break
+                if cut > 0 and proof[cut - 1] in ("t live", "t dead", "t neq 0"):
+                    break
+        elif allow_split and self.fast_fail:
+            self.fast_limit_reasons.add(f"case-split limit (depth {self.split_depth_cap}, tries {self.split_tries_cap})")
+        return None
+
     def _note_inner_arith_fail(self, nxt_rep, p_try, first_hold_prefix):
         if first_hold_prefix is None and (
             self.first_inner_arith_fail is None
@@ -1935,31 +1966,10 @@ class Prover:
                 if refutation(facts + [d]): proof = proof + ["t lt"]
                 elif refutation(facts + [negation(d)]): proof = proof + ["t ge"]
                 else:
-                    self.saw_undecided_below = True
-                    # Pass 2 only: branchless single-compare range checks like `(c -% lo) <= hi - lo`:
-                    # split on `d >= 0` vs `d < 0` via `t split` + `k <row>` (bounded by per-path
-                    # `split_depth < 4` so 3+ range checks like Base64 A-Z/a-z/0-9 and multi-`join`
-                    # functions work without exponential blowup).
                     split_row = row_text(dict(d.c), d.k)
-                    if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
-                        for cut in range(len(proof) - 1, max(-1, len(proof) - 96), -1):
-                            if cut < len(proof) and proof[cut].startswith("k "):
-                                continue
-                            if cut > 0 and proof[cut - 1].startswith(("r ", "s ")):
-                                continue
-                            cand = proof[:cut] + ["t split", "k " + split_row]
-                            ans = parse_reply(self.ask(cand))
-                            if ans.raw != said and (ans.is_shown or ans.is_need()):
-                                self.split_tries += 1
-                                with self.speculative() as ok:
-                                    done = self._solve_from(cand, ans, allow_split=allow_split,
-                                                            split_depth=split_depth + 1, in_spec=in_spec)
-                                    if done is not None:
-                                        ok[0] = True
-                                        return done
-                                break
-                    elif allow_split and self.fast_fail:
-                        self.fast_limit_reasons.add(f"case-split limit (depth {self.split_depth_cap}, tries {self.split_tries_cap})")
+                    done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth)
+                    if done_split is not None:
+                        return done_split
                     if not in_spec:
                         done_each = self._try_range_each(proof, said, allow_split, split_depth)
                         if done_each is not None:
@@ -1989,10 +1999,21 @@ class Prover:
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
             elif what == "compare":
                 d = goals[0]
-                if refutation(facts + [negation(d)]) and refutation(facts + [negation(-d)]): proof = proof + ["t eq"]
+                d_ge0 = refutation(facts + [negation(d)])
+                if d_ge0 and refutation(facts + [negation(-d)]): proof = proof + ["t eq"]
                 elif refutation(facts + [d]): proof = proof + ["t lt"]
                 elif refutation(facts + [-d]): proof = proof + ["t gt"]
                 else:
+                    split_row = None
+                    if d_ge0:
+                        split_row = row_text(dict(d.c), d.k - 1)
+                    elif refutation(facts + [negation(-d)]):
+                        nd = -d
+                        split_row = row_text(dict(nd.c), nd.k - 1)
+                    if split_row is not None:
+                        done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth)
+                        if done_split is not None:
+                            return done_split
                     if not in_spec:
                         done_each = self._try_range_each(proof, said, allow_split, split_depth)
                         if done_each is not None:
@@ -2012,11 +2033,17 @@ class Prover:
                 deg_by_idx = {idx: deg for idx, _fn, _ig, _hv, deg, _ir in spec_meta}
                 # First try exact congruence (`t same (i * 256 + j)`) on same-function call pairs
                 # reported by `p ...` whose arguments are provably equal.
+                # At `opened == 0`, require at least one endpoint in the current goal so leftover
+                # pairs from an earlier multi-field `ensures` clause do not bump `opened` to 1 and
+                # bypass the deterministic `opened == 0` wrapper collapse below.
                 if rep.same_pairs:
                     pairs = list(rep.same_pairs)
                     hv_by_idx = {idx: hv for idx, _fn, _ig, hv, _deg, _ir in spec_meta}
+                    ig_by_idx = {idx: ig for idx, _fn, ig, _hv, _deg, _ir in spec_meta}
                     if hv_by_idx:
                         pairs = [(a, b) for a, b in pairs if hv_by_idx.get(a, 0) == 0 or hv_by_idx.get(b, 0) == 0]
+                    if opened == 0 and ig_by_idx:
+                        pairs = [(a, b) for a, b in pairs if ig_by_idx.get(a, 0) == 1 or ig_by_idx.get(b, 0) == 1]
                     if opened >= 1:
                         tips = [idx for idx, _fn, _ig, hv, deg, _ir in spec_meta if hv == 0 and deg == 1]
                         unres = [idx for idx, _fn, _ig, hv, _deg, _ir in spec_meta if hv == 0]
@@ -2029,12 +2056,21 @@ class Prover:
                             hot.add(count - 1)
                         pairs = [(a, b) for a, b in pairs if a in hot or b in hot]
                         pairs.sort(key=lambda ab: (ab[0] + ab[1], ab[1]), reverse=True)
+                    deferred_same = []
                     for ci_k, cj_k in pairs:
                         p_try_s = proof + [f"t same {ci_k * 256 + cj_k}"]
-                        same_res = self._drain_need_same(p_try_s, parse_reply(self.ask(p_try_s)), quick=False)
+                        same_res = self._drain_need_same(
+                            p_try_s, parse_reply(self.ask(p_try_s)), quick=True, resume_out=deferred_same
+                        )
                         if same_res is not None:
                             proof, next_rep = same_res
                             break
+                    if next_rep is None:
+                        for cur_p, cur_r in deferred_same:
+                            same_res = self._drain_need_same(cur_p, cur_r, quick=False)
+                            if same_res is not None:
+                                proof, next_rep = same_res
+                                break
                     if next_rep is not None:
                         if opened == 0 and self.spec_max_open < self.spec_budgets[-1]:
                             self.spec_max_open = self.spec_budgets[-1]
