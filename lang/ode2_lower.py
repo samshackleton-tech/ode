@@ -167,7 +167,25 @@ class DirectLowerer:
                 bs = self._rw_spec_expr(expr.callee.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
                 ix = self._rw_spec_expr(expr.args[0], env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
                 return CallExpr(callee=IdentExpr(h, expr.line), args=[bs, ix], line=expr.line)
-            return CallExpr(callee=self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), args=[self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for a in expr.args], line=expr.line)
+            rw_callee = self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
+            rw_args = [self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for a in expr.args]
+            # Catch `spec fn` arity mismatches at lowering time (before proof search!).
+            sf_key = None
+            if isinstance(expr.callee, IdentExpr) and expr.callee.name in self.tm.spec_fns:
+                sf_key = expr.callee.name
+            elif isinstance(expr.callee, FieldExpr) and isinstance(expr.callee.base, IdentExpr):
+                pfx = getattr(self.tm, "use_aliases", {}).get(expr.callee.base.name)
+                if isinstance(pfx, str) and f"{pfx}__{expr.callee.field}" in self.tm.spec_fns:
+                    sf_key = f"{pfx}__{expr.callee.field}"
+            if sf_key is not None:
+                sf_decl = self.tm.spec_fns[sf_key]
+                if len(rw_args) != len(sf_decl.params):
+                    disp_name = format_expr(expr.callee)
+                    raise Ode2LowerErr(
+                        f"{self.src}: line {expr.line}: `spec fn {disp_name}` expects {len(sf_decl.params)} "
+                        f"argument(s), got {len(rw_args)}"
+                    )
+            return CallExpr(callee=rw_callee, args=rw_args, line=expr.line)
         if isinstance(expr, IndexExpr):
             bs = self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
             ix = self._rw_spec_expr(expr.idx, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
@@ -1022,6 +1040,22 @@ class DirectLowerer:
                 out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), 1, True, [], [], None, self._lower_block_ir(st.body, ctx, arch), ln))
             elif isinstance(st, JoinStmt):
                 m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
+                env_types = ctx["env_types"]
+                param_types = ctx.get("param_types", env_types)
+                mentioned = []
+                for inv in st.invariants:
+                    for v in self._free_vars(inv, set()):
+                        if v in env_types and v not in param_types and v not in mentioned:
+                            mentioned.append(v)
+                for v in mentioned:
+                    bt = env_types[v].base
+                    if isinstance(bt, PredType):
+                        bt = bt.base
+                    if isinstance(bt, IntType) and bt.name in ("u8", "u16", "u32"):
+                        ub = (1 << INT_BITS[bt.name]) - 1
+                        f_str = f"{v} <= {ub}"
+                        if f_str not in m_l:
+                            m_l.append(f_str)
                 out.append(H.JoinStmt(m_l, w_l, ln))
             elif isinstance(st, BreakStmt):
                 out.append(H.BreakStmt(ln))
@@ -1418,6 +1452,17 @@ class DirectLowerer:
                             grp[e.lhs.field] = e.rhs
                             sf_lines[(snm, e.lhs.field)] = e.line
                             continue
+                    if (
+                        isinstance(e, BinExpr)
+                        and e.op == "=="
+                        and isinstance(e.lhs, IdentExpr)
+                        and e.lhs.name == "result"
+                        and ret_var != "result"
+                    ):
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {e.line}: `fn {fn.name}` names its return `{ret_var}` "
+                            f"(`-> ({ret_var}: ...)`); write `ensures {ret_var} == ...` instead of `result`"
+                        )
                     raise Ode2LowerErr(
                         f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
                         f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`) "

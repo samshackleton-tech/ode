@@ -826,6 +826,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
         return "unsupported_spec_or_hl"
     if re.search(r"\bfunction\s+\S+\s+not found\b", low):
         return "entry_missing"
+    if "takes another number of things" in low:
+        return "compile_or_parse_error"
     if stage == "pack" and (
         "statement:" in low
         or (
@@ -839,6 +841,8 @@ def classify_failure(stage: str, out: str, rc: int) -> str:
                 or "which is a specification `def`" in low
                 or "which is a specification `spec fn`" in low
                 or "no `fn` implementation found for target" in low
+                or "in c-abi registers" in low
+                or "abi register arguments" in low
                 or "does not fit" in low
                 or "hlerr" in low or "unifiederr" in low or "specerr" in low
             )

@@ -1133,10 +1133,9 @@ class HLLower:
                     fac, k = e.right, e.left.val
                 else:
                     raise HLErr(
-                        f"{self.src}: line {e.line}: scalar `*` takes a constant factor (neither machine's table has a multiply "
-                        f"instruction): where a factor is one of a few values, write one case for each with its constant in a small "
-                        f"helper `fn` (`if w == 2 {{ return v * 2 }}`, or `select(w == 2, v * 2, ...)`) rather than nesting two "
-                        f"factor ladders in one function; for a 0/1 flag, `select(b == 0, 0, a)`"
+                        f"{self.src}: line {e.line}: exact scalar `*` requires a compile-time constant factor "
+                        f"(use wrapping `*%` for mod-2^w multiplication with two variables; or where a factor takes "
+                        f"a few known values, dispatch per constant in a small helper `fn`, or `select(b == 0, 0, a)` for a 0/1 flag)"
                     )
                 if isinstance(fac, Var) and self.var_loc.get(fac.name, (None,))[0] == "reg":
                     self._emit_const_mul(e.line, dst, self.var_loc[fac.name][1], k)
@@ -2078,17 +2077,27 @@ class HLLower:
                 if call_ok and not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
                     add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots), origin="inherited", human=cur_s)
 
-        # 3. Automatic `u8`/`u32` range bounds ONLY for loop-carried outer bounded variables (not body-local `let`s!)
-        for v in sorted(loop_written):
+        # 3. Automatic `u8`/`u16`/`u32` range bounds for loop-carried outer bounded variables AND
+        #    declared `u8`/`u16`/`u32` locals named in a `join invariant` (`is_join`), so narrowing
+        #    types like `var v: trace u8` keep `0 <= v <= 255` across `join` without repeating it.
+        is_join = (decreases is None)
+        if is_join:
+            join_mentioned = set()
+            for mf in maintains:
+                join_mentioned |= self._spec_fact_vars(mf)
+            type_bound_vars = sorted(outer_vars & join_mentioned)
+        else:
+            type_bound_vars = sorted(loop_written & outer_vars)
+        for v in type_bound_vars:
             vty = self.var_ty.get(v)
             ub = SCALAR_INT_TYPES.get(vty)
-            if v in outer_vars and ub is not None:
+            if ub is not None:
                 loc = self.var_loc.get(v)
-                if loc and loc[0] == "reg":
+                if loc and loc[0] == "reg" and (not is_join or self.reg_owner.get(loc[1]) == v):
                     r = loc[1]
                     add_fact(f"0 <= {r}", origin="type_bound", human=f"0 <= {v}")
                     add_fact(f"{r} <= {ub - 1}", origin="type_bound", human=f"{v} <= {ub - 1}")
-                elif loc and loc[0] == "spill":
+                elif loc and loc[0] == "spill" and (not is_join or self.slot_owner.get(loc[1]) == v):
                     sn = self._slot_sym(v)
                     used_slots.add(v)
                     add_fact(f"0 <= {sn}", origin="type_bound", human=f"0 <= {v}")
@@ -2268,7 +2277,6 @@ class HLLower:
         #    - At a `join`: every scalar slot in use is named. Which of them hold the same value on every
         #      path into the `join` is for the prover to find, as it finds the registers a `join`
         #      keeps: it keeps each named slot (`keep_slot`) until the verifier refuses that one.
-        is_join = (decreases is None)
         slot_header = []
         keep_slot_offs = []
         emitted_slot_offs = set()

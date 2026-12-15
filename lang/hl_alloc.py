@@ -399,10 +399,14 @@ def allocate_vars(self):
     if len(self.params) > len(arg_regs):
         if (not self.allow_private_args) and len(self.params) <= len(priv_regs):
             raise HLErr(
-                f"{self.src}: fn `{self.fn_name}` has {len(self.params)} parameters "
-                f"(max {len(c_abi_regs)} in C-ABI registers; private Ode helper `fn`s allow up to {len(priv_regs)})"
+                f"{self.src}: fn `{self.fn_name}` has {len(self.params)} ABI register arguments "
+                f"(max {len(c_abi_regs)} in C-ABI registers; note each `&[T]` slice expands to 2 arguments `ptr` + `len`; "
+                f"private called helper `fn`s allow up to {len(priv_regs)}, whereas `extern \"C\"` or uncalled root functions use the C ABI)"
             )
-        raise HLErr(f"{self.src}: fn `{self.fn_name}` has {len(self.params)} parameters (max {len(arg_regs)} in registers)")
+        raise HLErr(
+            f"{self.src}: fn `{self.fn_name}` has {len(self.params)} ABI register arguments "
+            f"(max {len(arg_regs)} in registers; note each `&[T]` slice expands to 2 arguments `ptr` + `len`)"
+        )
     self.fn_arg_regs = list(arg_regs[:len(self.params)])
 
     interf = compute_interference(self)
