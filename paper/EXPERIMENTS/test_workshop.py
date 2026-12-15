@@ -22,6 +22,10 @@ ENTRY = 'extern "C" fn demo(x: u64) -> u64 ensures result == x stack(32) { retur
 class WorkshopTests(unittest.TestCase):
     def test_pairs(self):
         _, p = suite.load_preset(PRESET)
+        # An omitted optimization setting defaults to three performance rounds.
+        self.assertEqual([p[key] for key in ('max_rounds', 'opt_rounds', 'max_truncations', 'hedge_after')],
+                         [0, 0, 0, 0])
+        self.assertEqual(p['workshop'], {'window_s': 720})
         tasks = [json.loads((suite.TASKS_DIR / (k + '.json')).read_text()) for k in p['tasks']]
         jobs = workshop.jobs(tasks, p['models'], p['targets'], p['workshop'])
         self.assertEqual(len(jobs), 72)

@@ -114,7 +114,10 @@ in submission order. Within each combination, inline notes precede the
 optional index. Even parity queues batch first, odd parity queues Workshop
 first. The session clock, not a count of calls, governs both. Both groups
 use the same model-specific settings: the temperature field is 0.2 for
-Haiku and omitted for GPT-6. There are no other live candidate runs.
+Haiku and omitted for GPT-6. The first dry run stopped before generation:
+the preset lacked an explicit zero for optimization rounds. The corrected
+preset below disables them as planned. All prompt and tool digests match
+the first registration.
 
 The following BLAKE3-256 digests include the harness and the actual tools.
 The first covers the ordered list of rows [task ID, model, target, arm,
@@ -124,7 +127,7 @@ keys, ASCII escapes and no final newline. In all 36 pairs we checked the
 same task material, apart from the instructions for how to submit it.
 
 - `workshop_inputs`: `83317ead30b8486fddb0e2aae825d0506a7cc79dc2b4b9226a1278b48a8dd59c`
-- `paper/EXPERIMENTS/suites/crucible30-ode2-workshop-c651.json`: `284df8c2df82fb4f5af7b8e29cd834772aff05a2e2a6d2356dd2ec779254b724`
+- `paper/EXPERIMENTS/suites/crucible30-ode2-workshop-c651.json`: `048e8db1690706b350cd9bbe4126ad94d38737b710c34c08e6a324dac4e91e77`
 - `docs/QUICKSTART.md`: `7a4f29d1c477bf2675cd1912b53538378f754163357501bf7f7965fa514c4186`
 - `core/x86.tab`: `4db6fbc7c74ac40971e7f1212484972ef1e4088e1425affa6b97c5600ca46323`
 - `arm64/arm64.tab`: `08cb3ee65341f1f1478ac55259f0648716380771011fea77fb4094c8af1bf5f7`
