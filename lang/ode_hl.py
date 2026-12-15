@@ -203,8 +203,7 @@ class HLLower:
                 raise
 
         self.out_lines = []      # [(src_line, text)]
-        self._place_line = None  # one place per instruction offset
-        self._place_meta = None  # (line, is_join, start_idx, end_idx, user_parts_set)
+        self._last_place = None  # active place at current instruction offset (dict or None)
         self.lbl_seq = 0
         self.loop_stack = []     # [(head_lbl, end_lbl, step_lbl_or_None)]
         self.loop_writes = []    # stack of active enclosing loop `writes` clauses (forwarded to inner `join`s)
@@ -414,8 +413,7 @@ class HLLower:
     def emit(self, line, text):
         s = text.strip()
         if s and not s.startswith("@") and s != "wrap":
-            self._place_line = None
-            self._place_meta = None
+            self._last_place = None
         self.out_lines.append((line, text))
 
     def fresh_label(self, prefix):
@@ -2305,25 +2303,27 @@ class HLLower:
             place_lines = slot_header + place_lines
 
         cur_user_set = set(user_parts)
-        if self._place_line is not None:
+        cur_obligations = {pl for pl in place_lines if pl.startswith(("fact ", "wrote "))}
+        if self._last_place is not None:
+            prev = self._last_place
             if (
-                self._place_meta is not None
-                and self._place_meta[1]
+                prev["is_join"]
                 and not is_join
-                and self._place_meta[4].issubset(cur_user_set)
+                and prev["user_parts"].issubset(cur_user_set)
+                and prev["obligations"].issubset(cur_obligations)
             ):
                 # Redundant `join invariant` immediately preceding a loop header at the exact same PC
-                # whose clauses are already included in the loop's invariant: absorb into the loop place.
-                _, _, p_start, p_end, _ = self._place_meta
-                del self.out_lines[p_start:p_end]
+                # whose user clauses and lowered fact/write obligations are already covered by the
+                # loop place: absorb into the single loop place.
+                del self.out_lines[prev["start"]:prev["end"]]
             else:
-                prev_kind = "join invariant" if (self._place_meta and self._place_meta[1]) else "loop invariant"
+                prev_kind = "join invariant" if prev["is_join"] else "loop invariant"
                 cur_kind = "join invariant" if is_join else "loop invariant"
-                extra = sorted(self._place_meta[4] - cur_user_set) if self._place_meta else []
+                extra = sorted(prev["user_parts"] - cur_user_set)
                 extra_note = f" (facts only in first place: {', '.join(extra[:3])})" if extra else ""
                 raise HLErr(
                     f"{self.src}: line {line}: two proof places at the same instruction "
-                    f"({prev_kind} on line {self._place_line}, {cur_kind} on line {line}){extra_note}; "
+                    f"({prev_kind} on line {prev['line']}, {cur_kind} on line {line}){extra_note}; "
                     f"fold entry/back-edge facts into one loop invariant or omit the redundant join"
                 )
 
@@ -2333,8 +2333,14 @@ class HLLower:
             self.out_lines.append((line, f"    {pl}"))
         self.out_lines.append((line, "}"))
         p_end = len(self.out_lines)
-        self._place_line = line
-        self._place_meta = (line, is_join, p_start, p_end, cur_user_set)
+        self._last_place = {
+            "line": line,
+            "is_join": is_join,
+            "start": p_start,
+            "end": p_end,
+            "user_parts": cur_user_set,
+            "obligations": cur_obligations,
+        }
         return user_parts, place_facts
 
     def _spec_fact_vars(self, s):

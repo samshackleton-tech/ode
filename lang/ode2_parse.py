@@ -527,6 +527,7 @@ KEYWORDS = frozenset({
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
+_DECL_SOFT_KW = ("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")
 
 TWO_CHAR_OPS = (
     "..=", ">>>", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
@@ -1046,7 +1047,7 @@ class Parser:
         t = self.eat("contract", "KW")
         name = None
         if not self.at("(", "OP"):
-            name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
+            name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
         params = self.parse_params()
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
         self.eat("{", "OP")
@@ -1066,7 +1067,7 @@ class Parser:
     def parse_spec_fn(self):
         t = self.eat("spec", "KW")
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
+        name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
         idx_params = self.parse_idx_params()
         params = self.parse_params()
         self.eat("->", "OP")
@@ -1102,7 +1103,7 @@ class Parser:
     def parse_inline_fn(self):
         t = self.eat("inline", "KW")
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
+        name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
         gparams = self.parse_gen_params()
         params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
@@ -1119,7 +1120,7 @@ class Parser:
         if self.maybe("override", "KW"):
             is_ovr = True
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")).val
+        name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
         idx_params = self.parse_idx_params()
         params = self.parse_params()
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None

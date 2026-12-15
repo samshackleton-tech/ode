@@ -1446,7 +1446,7 @@ class Prover:
         self.reg_list = list(reg_list)
         self.wrap_pcs = set(wrap_pcs)
         self.tried_clears = set()
-        self.saw_undecided_below = False
+        self.saw_undecided_split = False
         self.split_tries = 0
         self.tried_each_cuts = set() if has_range_ensures else None
         self.fast_limit_reasons = set()
@@ -1484,11 +1484,11 @@ class Prover:
                 break
         return None
 
-    def _try_return_split(self, proof, said, split_row, allow_split, split_depth):
+    def _try_return_split(self, proof, said, split_row, allow_split, split_depth, in_spec):
         """Pass 2 proof-only case split at `symReturnSplit` (`t split` + `k <row>`).
         Shared by undecided `need below` and half-bounded `need compare` (e.g. branchless
         constant-time 0/1 flags and finite-case `select` dispatch) without machine branches."""
-        self.saw_undecided_below = True
+        self.saw_undecided_split = True
         if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
             start_cut = len(proof) if (not proof or proof[-1].startswith("k ")) else len(proof) - 1
             for cut in range(start_cut, max(-1, len(proof) - 96), -1):
@@ -1504,7 +1504,7 @@ class Prover:
                     self.split_tries += 1
                     with self.speculative() as ok:
                         done = self._solve_from(cand, ans, allow_split=allow_split,
-                                                split_depth=split_depth + 1, in_spec=False)
+                                                split_depth=split_depth + 1, in_spec=in_spec)
                         if done is not None:
                             ok[0] = True
                             return done
@@ -1967,7 +1967,7 @@ class Prover:
                 elif refutation(facts + [negation(d)]): proof = proof + ["t ge"]
                 else:
                     split_row = row_text(dict(d.c), d.k)
-                    done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth)
+                    done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth, in_spec)
                     if done_split is not None:
                         return done_split
                     if not in_spec:
@@ -2011,7 +2011,7 @@ class Prover:
                         nd = -d
                         split_row = row_text(dict(nd.c), nd.k - 1)
                     if split_row is not None:
-                        done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth)
+                        done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth, in_spec)
                         if done_split is not None:
                             return done_split
                     if not in_spec:
@@ -2668,7 +2668,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         p.first_inner_arith_fail = None
                         p.spec_fuel_hit = False
                         proof = p.solve([], allow_split=False)
-                    if proof is None and p.saw_undecided_below and not p.hard_refusal:
+                    if proof is None and p.saw_undecided_split and not p.hard_refusal:
                         p.furthest_root = 0
                         p.first_inner_arith_fail = None
                         p.spec_fuel_hit = False

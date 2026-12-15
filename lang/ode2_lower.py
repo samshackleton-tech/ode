@@ -797,11 +797,12 @@ class DirectLowerer:
                         rhs = inv.rhs.base
                     else:
                         rhs = inv.rhs
-                    bad_rhs_locals = [
-                        v for v in self._free_vars(rhs, set())
-                        if v in env_types and v not in param_types and v not in ctx["flat_structs"]
-                        and isinstance(env_types[v].base, (ArrayType, NamedType))
-                    ]
+                    def _is_local_buf(v):
+                        if v not in env_types or v in param_types or v in ctx["flat_structs"]:
+                            return False
+                        b = env_types[v].base
+                        return isinstance(b, ArrayType) or (isinstance(b, NamedType) and b.name in self.tm.structs)
+                    bad_rhs_locals = [v for v in self._free_vars(rhs, set()) if _is_local_buf(v)]
                     if bad_rhs_locals:
                         nm = bad_rhs_locals[0]
                         raise Ode2LowerErr(
@@ -815,7 +816,10 @@ class DirectLowerer:
             bad_locals = [
                 v for v in self._free_vars(inv, set())
                 if v in env_types and v not in param_types and v not in ctx["flat_structs"]
-                and isinstance(env_types[v].base, (ArrayType, NamedType))
+                and (
+                    isinstance(env_types[v].base, ArrayType)
+                    or (isinstance(env_types[v].base, NamedType) and env_types[v].base.name in self.tm.structs)
+                )
             ]
             if bad_locals:
                 nm = bad_locals[0]
@@ -1050,8 +1054,8 @@ class DirectLowerer:
                 def _find_bad(x):
                     if isinstance(x, FieldExpr) and x.field != "len":
                         return (
-                            f"relational struct field read `{format_expr(x)}` is not allowed in `requires` "
-                            f"(only constant upper bounds `p.f < CONST` on fixed read-only `&Struct` are supported; "
+                            f"struct field read `{format_expr(x)}` is not allowed in `requires` "
+                            f"(only constant bounds `p.f < CONST` on fixed read-only `&Struct` are supported; "
                             f"load the field and pass bounded scalar parameters with a linear `requires` instead)"
                         )
                     if isinstance(x, IndexExpr):
