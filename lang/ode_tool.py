@@ -1436,12 +1436,17 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: proof-item mismatch — the verifier expected an ordering decision (`lt` or `ge`) at this obligation phase; "
             "check the reported function/site and ensure the ordered comparison or loop/return facts decide the branch"
         )
-    if ("a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason
-            or "a called function is given a run of bytes that is not one this function was given" in reason):
+    if "a called function is given a run of bytes that is not one this function was given, whole" in reason:
         return (
-            "hint: a read-only input must come from an entry buffer or a local array filled by a helper call. "
-            "For a local array the callee needs a fixed-size parameter `&[u8; N]` of the same length, "
-            "disjoint from its output."
+            "hint: this callee requires a whole read-only buffer passed in from the caller's entry contract "
+            "(not a sub-slice or local stack buffer filled by stores/`inline fn`); pass the entry buffer whole, "
+            "or give the callee a fixed-size `&[u8; N]` / `&Struct` parameter and materialize local storage through a plain contracted `fn` (not `inline fn`)"
+        )
+    if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
+        return (
+            "hint: a read-only input must come from an entry buffer or a local array/struct filled by a plain contracted `fn` call "
+            "(direct field/element stores and `inline fn` templates do NOT establish a local buffer run). "
+            "For local storage, the callee also needs a fixed-size parameter `&[u8; N]` / `&Struct` of the same byte size, disjoint from its output."
         )
     if "a place says what is written of what is no run given to write" in reason:
         return (

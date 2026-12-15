@@ -34,6 +34,79 @@ class DirectLowerer:
         self._comp_seq = 0
         self._fn_out_comp = {}       # (fn_name, out_name) -> (def_name, call_args_str, norm_body_str)
         self._inv_comp_cache = {}    # (fn_name, buf_name, norm_body_str, free_vs) -> (def_name, call_args_str)
+        self._exported_spec_fns = self._compute_exported_spec_fns()
+
+    def _compute_exported_spec_fns(self):
+        """Transitive set of `spec fn` names reachable from exported (`extern "C"` or sole root)
+        function contracts. Never rewrite their `.ocl` bodies so canonical Contract IDs never shift."""
+        def _calls_in_expr(e, acc):
+            if e is None:
+                return
+            if isinstance(e, CallExpr):
+                if isinstance(e.callee, IdentExpr):
+                    acc.add(e.callee.name)
+                _calls_in_expr(e.callee, acc)
+                for a in e.args:
+                    _calls_in_expr(a, acc)
+            elif isinstance(e, BinExpr):
+                _calls_in_expr(e.lhs, acc); _calls_in_expr(e.rhs, acc)
+            elif isinstance(e, UnaryExpr):
+                _calls_in_expr(e.expr, acc)
+            elif isinstance(e, IndexExpr):
+                _calls_in_expr(e.base, acc); _calls_in_expr(e.idx, acc)
+            elif isinstance(e, SliceExpr):
+                _calls_in_expr(e.base, acc); _calls_in_expr(e.lo, acc); _calls_in_expr(e.hi, acc)
+            elif isinstance(e, FieldExpr):
+                _calls_in_expr(e.base, acc)
+            elif isinstance(e, IfExpr):
+                _calls_in_expr(e.cond, acc)
+                _calls_in_blk(e.then_blk, acc)
+                if isinstance(e.else_blk, IfExpr):
+                    _calls_in_expr(e.else_blk, acc)
+                else:
+                    _calls_in_blk(e.else_blk, acc)
+            elif isinstance(e, CompExpr):
+                _calls_in_expr(e.lo, acc); _calls_in_expr(e.hi, acc); _calls_in_expr(e.body, acc)
+            elif isinstance(e, ListExpr):
+                for x in e.elems:
+                    _calls_in_expr(x, acc)
+            elif isinstance(e, (OldExpr, RefExpr)):
+                _calls_in_expr(e.expr, acc)
+
+        def _calls_in_blk(b, acc):
+            if b is None:
+                return
+            for st in b.stmts:
+                if isinstance(st, LetStmt):
+                    _calls_in_expr(st.expr, acc)
+                elif isinstance(st, ExprStmt):
+                    _calls_in_expr(st.expr, acc)
+                elif isinstance(st, ReturnStmt):
+                    _calls_in_expr(st.expr, acc)
+            _calls_in_expr(b.tail_expr, acc)
+
+        roots = [fn for fn in self.tm.fns.values() if getattr(fn, "extern_c", False)]
+        if not roots and self.tm.fns:
+            roots = [list(self.tm.fns.values())[-1]]
+        seen = set()
+        work = set()
+        for fn in roots:
+            for cl in fn.contracts:
+                for it in cl.items:
+                    _calls_in_expr(it, work)
+        while work:
+            nm = work.pop()
+            if nm in seen:
+                continue
+            seen.add(nm)
+            sf = self.tm.spec_fns.get(nm)
+            if sf is not None:
+                for rq in sf.requires:
+                    _calls_in_expr(rq, work)
+                if sf.decreases is not None:
+                    _calls_in_expr(sf.decreases, work)
+                _calls_in_blk(sf.body, work)
+        return seen
 
     def _need_rd_helper(self, eb):
         if eb in (2, 4, 8):
@@ -396,8 +469,10 @@ class DirectLowerer:
         if not is_word_ret and any(isinstance(st, LetStmt) for st in blk.stmts):
             blk = self._inline_scalar_spec_lets(blk)
         # If a `[u8; N]` comprehension `spec fn` calls a helper with non-bare args (e.g. `src.len`),
-        # lift the element expression into `__ode2_elem_<sf>(params..., var)` so `Core.lean:frameRunOf`
-        # recognizes it as a strided `FrameRun` automatically (M2 = 0).
+        # or is a private helper `spec fn` whose element body is not a bare `h(ident/int...)` call
+        # (e.g. `[if i % 8 == 0 { ... } else ... for i in 0..104]`), lift the element expression into
+        # `__ode2_elem_<sf>(params..., var)` so `Core.lean:frameRunOf` recognizes it as a `FrameRun`
+        # and preserves local-buffer `q.frq` trace authorization across `join invariant` (M2 = 0).
         if (
             not blk.stmts
             and isinstance(blk.tail_expr, CompExpr)
@@ -405,9 +480,15 @@ class DirectLowerer:
             and self._array_elem_bytes(sf.ret_ty) == 1
         ):
             comp = blk.tail_expr
-            needs_wrap = (
+            is_bare_call = (
                 isinstance(comp.body, CallExpr)
-                and any(not isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args)
+                and isinstance(comp.body.callee, IdentExpr)
+                and comp.body.callee.name not in ("len", "le_bytes", "bytes_of", "word", "words")
+                and all(isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args)
+            )
+            needs_wrap = (
+                (isinstance(comp.body, CallExpr) and any(not isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args))
+                or (not is_bare_call and "__" not in sf.name and sf.name not in self._exported_spec_fns)
             )
             if needs_wrap:
                 ename = f"__ode2_elem_{sf.name}"

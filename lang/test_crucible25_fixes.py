@@ -164,6 +164,80 @@ extern "C" fn too_many(src: &[u8], a: u64, b: u64, c: u64, d: u64, e: u64) -> u6
             "arith_need_entail",
         )
 
+    def test_05_private_if_comp_local_buf_survives_join_and_loop_both_isas(self):
+        """A local `[trace u8; 8]` filled by a helper whose private `spec fn` body is
+        `[if ... for i in 0..8]` registers as a `FrameRun` and keeps trace-clean `frq`
+        across `join invariant` inside a `for` loop on both x86-64 and AArch64."""
+        src = """\
+spec fn tbl_bytes(src: &[u8]) -> [u8; 8] {
+    [if i % 2 == 0 { src[i] } else { 0 } for i in 0..8]
+}
+
+spec fn out_byte(src: &[u8], ok: nat, i: nat) -> nat {
+    if ok == 1 { if i % 2 == 0 { src[i] } else { 0 } } else { 0 }
+}
+
+spec fn out_all(src: &[u8], ok: nat) -> [u8; 8] {
+    [out_byte(src, ok, i) for i in 0..8]
+}
+
+fn fill_tbl(t: &out [u8; 8], src: &[trace u8; 8])
+    ensures t == tbl_bytes(src)
+    stack(0)
+{
+    for i in 0..8
+        invariant t[0..i] == tbl_bytes(src)[0..i]
+    {
+        if (i & 1) == 0 {
+            t[i] := src[i]
+        } else {
+            t[i] := 0
+        }
+    }
+}
+
+extern "C" fn use_tbl(out: &out [u8; 8], src: &[trace u8; 8], ok: trace u64)
+    ensures out == out_all(src, ok)
+    stack(128)
+{
+    var tbl: [trace u8; 8]
+    fill_tbl(&out tbl, src)
+    for i in 0..8
+        invariant out[0..i] == out_all(src, ok)[0..i]
+    {
+        var v: trace u8 := 0
+        if ok == 1 {
+            if (i & 1) == 0 {
+                v := tbl[i]
+            } else {
+                v := tbl[i]
+            }
+        }
+        join invariant v == out_byte(src, ok, i)
+        out[i] := v
+    }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="ode_c26_frq_") as td:
+            sp = os.path.join(td, "frq_join.ode")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                op = os.path.join(td, f"frq_join_{arch}.o")
+                res = ode_audit.pack_verified(
+                    sp, op, fn_name="use_tbl", target=arch,
+                    c_abi=True, verifier=_vmode(),
+                )
+                self.assertEqual(res["verdict"], "shown", (arch, res))
+
+        import ode_tool
+        h = ode_tool._diagnostic_hint(
+            "a called function is given a run of bytes that is no part of a run of bytes this function was given",
+            "arm64",
+        )
+        self.assertIn("inline fn", h)
+        self.assertIn("contracted `fn`", h)
+
 
 if __name__ == "__main__":
     unittest.main()
