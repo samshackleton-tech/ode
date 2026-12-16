@@ -48,6 +48,7 @@ INSTRUCTIONS = '''- Work on one persistent .ode file. You see its current number
     PROVE name  try to prove a helper with its dependencies, not the entry
     SUBMIT      grade the entire program and return the result
   You can work on helpers before writing the entry. A helper proof is not a submission.
+  PROVE uses the private Ode calling convention. It does not export a C library.
   The whole file still has to parse. You decide what to work on and when to submit.
   For example, to add a helper to the end of your file and check it:
 APPEND
@@ -92,7 +93,9 @@ def prompts(system, user, trial):
         system = system[:a] + system[b:c] + INSTRUCTIONS
         user = user.replace('Return a single complete `.ode` file implementing',
                             'Your eventual SUBMIT must be a single complete `.ode` file implementing', 1)
-    system += (f"\n- Finish within {trial['window_s']} seconds of real time. No limit on submissions. "
+    system += ("\n- A reply of just STOP ends work with no delivery and the full time penalty. "
+               "Use it rather than repeating a failed submission or explaining that you cannot finish."
+               f"\n- Finish within {trial['window_s']} seconds of real time. No limit on submissions. "
                "Your thinking, replies, tools, verification and native tests all take time. "
                "Only a complete program passing every check before the clock runs out counts. "
                "Aim to finish as early as possible.")
@@ -161,16 +164,42 @@ def tool_command(python, cli, std, source, target, op, name):
     command, options = {
         'ASM': ('advise', ['--asm']),
         'PROBE': ('refute', []),
-        'PROVE': ('pack', ['--verifier', 'both', '--show-search', '--json', '--out', str(source.parent/'helper.o')]),
+        'PROVE': ('check', ['--as-helper', '--verifier', 'both', '--search-summary', '--json']),
     }[op]
     return [python, str(cli), command, str(source), '--target', target, '--fn', name, '--store', str(std), *options]
+
+
+class LastStop:
+    """One negative diagnostic per private workspace, never a proof or verdict.
+
+    The target, tool revision, stores and proof settings are fixed for the
+    session. Any intervening invocation invalidates the saved report.
+    """
+    def __init__(self):
+        self.last = None
+
+    def recall(self, command, source):
+        if self.last:
+            previous, text, step, rc, report = self.last
+            if command == previous and text == source:
+                return step, rc, f'Same source and operation as {step}. No new check.\n{report}'
+        self.last = None
+        return None
+
+    def remember(self, command, source, step, rc, report, cause):
+        if ((rc == 2 and report.startswith('ode:')) or (rc == 1 and cause in ('proof_stop', 'counterexample'))):
+            self.last = (command, source, step, rc, report)
 
 
 def status(source, cell, feedback):
     """Show the actual saved file, not the model's proposed edit."""
     history = cell['actions']
     log = []
-    for i, a in enumerate(history, 1):
+    older = len(history[:-8])
+    if older:
+        counts = collections.Counter(a['op'] for a in history[:older])
+        log.append('Earlier actions: ' + ', '.join(f'{n} {op}' for op, n in counts.items()))
+    for i, a in enumerate(history[older:], older+1):
         line = f"{i}: {a['op']} {a.get('fn') or ''} {a.get('result', '')}"
         log.append(line.strip())
     numbered = '\n'.join(f'{n}: {s}' for n, s in enumerate(source.splitlines(), 1))

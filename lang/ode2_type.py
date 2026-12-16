@@ -61,9 +61,8 @@ class TypedModule:
     spec_order: list           # [SpecFnDecl]
     use_aliases: set           # {alias}
     fn_trace_params: dict      # fn_name -> [param_name_or_len]
-    fn_local_types: dict       # fn_name -> {var_name: TypeRef}
-    fn_soa_arrays: dict        # fn_name -> {var_name: (StructLayout, count)}
-    fn_frame_vars: dict        # fn_name -> {var_name: (StorageSpec, TypeRef)}
+    fn_local_types: dict       # fn_name -> {id(declaration): TypeRef}
+    fn_soa_arrays: dict        # fn_name -> {id(declaration): (StructLayout, count)}
     mod_maps: dict = field(default_factory=dict)
 
 
@@ -514,9 +513,10 @@ def _infer_expr_type(expr, env_types, tm):
 
 
 def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src):
-    local_types = dict(env_types)
+    # Keep declaration identity through lowering. Later declarations can
+    # reuse a spelling in a disjoint block with a different layout.
+    local_types = {}
     soa_arrays = {}
-    frame_vars = {}
 
     def _check_expr_caps(expr, ro, outs, cl, has_rev, line):
         if expr is None:
@@ -633,7 +633,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     st.ty = rty
                     _check_no_silent_narrow(rty, st.expr, cur_env, cur_b, tm.consts, src, st.line, f"`let {st.name}`")
                     cur_env[st.name] = rty
-                    local_types[st.name] = rty
+                    local_types[id(st)] = rty
                     sb = _scalar_bounds(rty, tm.consts, src)
                     if sb:
                         cur_b[st.name] = sb
@@ -643,7 +643,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     inferred = _infer_expr_type(st.expr, cur_env, tm)
                     # Lowering uses a word for a let with no explicit or inferred
                     # type. Prefix comprehensions must still capture that name.
-                    local_types[st.name] = inferred or TypeRef(base=IntType("u64", line=st.line), line=st.line)
+                    local_types[id(st)] = inferred or TypeRef(base=IntType("u64", line=st.line), line=st.line)
                     if inferred is not None:
                         cur_env[st.name] = inferred
                         sb = _scalar_bounds(inferred, tm.consts, src)
@@ -651,15 +651,13 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                             cur_b[st.name] = sb
                     if _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
                         cur_cl.add(st.name)
-                if st.storage is not None:
-                    frame_vars[st.name] = (st.storage, cur_env.get(st.name))
                 _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
                 _update_out_arg_clean(st.expr, cur_cl)
             elif isinstance(st, VarStmt):
                 rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
                 st.ty = rty
                 cur_env[st.name] = rty
-                local_types[st.name] = rty
+                local_types[id(st)] = rty
                 sb = _scalar_bounds(rty, tm.consts, src)
                 if sb:
                     cur_b[st.name] = sb
@@ -673,9 +671,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     if n is None or n <= 0:
                         raise Ode2TypeErr(f"{src}: line {st.line}: array `{st.name}` length must be a positive constant")
                     sl = tm.structs[rty.base.elem.base.name]
-                    soa_arrays[st.name] = (sl, n)
-                if st.storage is not None:
-                    frame_vars[st.name] = (st.storage, rty)
+                    soa_arrays[id(st)] = (sl, n)
             elif isinstance(st, AssignStmt):
                 root = st.target
                 if isinstance(root, CallExpr) and isinstance(root.callee, FieldExpr) and root.callee.field in ("u32", "u64", "u32x4", "u32x16") and len(root.args) == 1:
@@ -743,7 +739,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     )
                 f_env = dict(cur_env)
                 f_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
-                local_types[st.var] = f_env[st.var]
+                local_types[id(st)] = f_env[st.var]
                 for inv in st.invariants:
                     _check_old_usage(inv, mut_caps, True, src)
                 out_cl = walk_block(st.body, f_env, cur_b, set(cur_cl) | {st.var})
@@ -776,6 +772,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             elif isinstance(st, UnrollStmt):
                 u_env = dict(cur_env)
                 u_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
+                local_types[id(st)] = u_env[st.var]
                 out_cl = walk_block(st.body, u_env, cur_b, set(cur_cl) | {st.var})
                 cur_cl = cur_cl & out_cl
             elif isinstance(st, ReturnStmt):
@@ -790,7 +787,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
         return cur_cl
 
     walk_block(fn.body, env_types, bounds, clean_vars)
-    return local_types, soa_arrays, frame_vars
+    return local_types, soa_arrays
 
 
 def check_module(file_ast, mod_maps=None):
@@ -900,7 +897,7 @@ def check_module(file_ast, mod_maps=None):
         file_ast=file_ast, consts=consts, type_aliases=type_aliases, structs=structs,
         spec_fns=spec_fns, fns=fns, fn_order=fn_order, spec_order=spec_order,
         use_aliases=use_aliases, fn_trace_params={}, fn_local_types={},
-        fn_soa_arrays={}, fn_frame_vars={}, mod_maps=dict(mod_maps or {}),
+        fn_soa_arrays={}, mod_maps=dict(mod_maps or {}),
     )
 
     # Pre-populate `fn_trace_params` for all functions before walking any body.
@@ -962,9 +959,8 @@ def check_module(file_ast, mod_maps=None):
                         _check_old_usage(e.rhs, mut_caps, True, src)
 
         fn_src = getattr(fn, "_src", src)
-        ltypes, soas, fvars = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
+        ltypes, soas = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
         tm.fn_local_types[fn.name] = ltypes
         tm.fn_soa_arrays[fn.name] = soas
-        tm.fn_frame_vars[fn.name] = fvars
 
     return tm

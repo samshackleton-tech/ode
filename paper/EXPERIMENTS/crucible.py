@@ -247,7 +247,8 @@ def triage_run(
             parity_mismatches.append((cid, "cell", True, False))
         for r in rounds:
             fk = r.get("category") or r.get("failure_kind") or ("pass" if r.get("strict_pass") else "unknown")
-            fail_kinds[fk] += 1
+            if fk not in ('pass', 'passed') and r.get('stage') != 'passed':
+                fail_kinds[fk] += 1
             v1_ok = r.get("odeverify_ok")
             if v1_ok is None and r.get("audit_rc") is not None:
                 v1_ok = (r.get("audit_rc") == 0)
@@ -255,15 +256,15 @@ def triage_run(
             if v1_ok is not None and v2_ok is not None and bool(v1_ok) != bool(v2_ok):
                 parity_mismatches.append((cid, r.get("round"), v1_ok, v2_ok))
 
-    for op in sorted(run_dir.glob("*.ode")):
-        if op.name.endswith(".last.ode"):
-            continue
+    # Count each submitted file once, not its winning copy, last draft or
+    # the Workshop snapshots taken between submissions.
+    for op in sorted(run_dir.glob("*.r[0-9]*.ode")):
         with op.open("r", encoding="utf-8", errors="replace") as f:
             txt = f.read()
         for h in re.findall(r'^use\s+\S+\s*=\s*"([a-z2-7]{52})"', txt, re.M):
             use_counts[h] += 1
 
-    for dp in sorted(run_dir.glob("*.diag.txt")):
+    for dp in sorted(run_dir.glob("*.r[0-9]*.diag.txt")):
         with dp.open("r", encoding="utf-8", errors="replace") as f:
             txt = f.read()
         for sname, pat in SMELL_PATTERNS:

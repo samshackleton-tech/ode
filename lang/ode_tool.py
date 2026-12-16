@@ -45,31 +45,36 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
     src_lines_raw = text.splitlines()
     if parsed is None:
         parsed = ode_unified.parse_unified(text, src_path, stores=stores, target=target)
-    arch, _, _, fns = odec.source(text, src_path, target=target, stores=stores, parsed=parsed)
-    names = {symbol: name for name, symbol, _, _ in fns}
-    want = list(fn_names) if fn_names else [name for name, _, _, _ in fns]
+    names = {fn['symbol']: fn['name'] for fn in parsed['fns']}
+    want = list(fn_names) if fn_names else list(names.values())
     requested = len(want)
     if not want:
         raise ValueError(f"{src_path}: source contains no `fn` definitions")
-    use_target = target or arch
+    # Infer calling conventions over the module. Demand machine code only
+    # for the selection and its actual call edges, not other drafts.
+    use_target = target
     compiled = []
     for name in want:
-        inf = odec.compile_info(src_path, name, target=use_target, stores=stores, parsed=parsed)
-        if parsed is not None:
-            rec_n = parsed["fns_by_name"].get(name)
-            impl_n = ode_unified._select_impl(rec_n, use_target, src_path) if rec_n else None
-            if impl_n and impl_n.get("hl_meta"):
-                hm = impl_n["hl_meta"]
-                inf["hl_meta"] = hm
-                lnos = hm.get("line_nos") or ()
-                first_l = impl_n.get("first_line", 1)
-                for row in inf.get("line_map") or ():
-                    aidx = row["line"] - first_l
-                    if 0 <= aidx < len(lnos):
-                        hl_lno = lnos[aidx]
-                        row["line"] = hl_lno
-                        if 1 <= hl_lno <= len(src_lines_raw):
-                            row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
+        rec = parsed['fns_by_name'].get(name)
+        if rec is None:
+            raise ValueError(f'{src_path}: no function {name}')
+        one = dict(parsed, fns=[rec])
+        if not use_target:
+            use_target = ode_unified.target_source_view(one, None, src_path)[0]
+        inf = odec.compile_info(src_path, name, target=use_target, stores=stores, parsed=one)
+        impl_n = ode_unified._select_impl(rec, use_target, src_path)
+        if impl_n and impl_n.get("hl_meta"):
+            hm = impl_n["hl_meta"]
+            inf["hl_meta"] = hm
+            lnos = hm.get("line_nos") or ()
+            first_l = impl_n.get("first_line", 1)
+            for row in inf.get("line_map") or ():
+                aidx = row["line"] - first_l
+                if 0 <= aidx < len(lnos):
+                    hl_lno = lnos[aidx]
+                    row["line"] = hl_lno
+                    if 1 <= hl_lno <= len(src_lines_raw):
+                        row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
         compiled.append(inf)
         if fn_names:
             for sym in ode_audit._called_symbols(inf['elf']):
@@ -77,7 +82,7 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
                     want.append(names[sym])
     # The last requested function remains the focus for advice. The statement
     # builder orders dependencies for proof independently of selection order.
-    return arch, compiled[requested:] + compiled[:requested]
+    return use_target.split(':', 1)[0], compiled[requested:] + compiled[:requested]
 
 
 def _fmt_const(n):
@@ -1598,10 +1603,11 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "to merge lanes from two `u32x4` vectors, use `blend32(a, b, mask)` or `shufps(a, b, imm)` instead of `(a & mask) | (b & mask)`"
         )
     if "a list written out where a number or a use of a definition is expected" in reason:
-        return (
-            "hint: `invariant out[..i] == ...` / `ensures out == ...` expects a named `spec fn` call (`f(args)`), not an inline `[ ... for ... ]` list literal — "
-            "define `spec fn f(args) -> [u8; N] { [ expr for i in 0..N ] }` and call `f(args)`"
-        )
+        return ("hint: a list reached a scalar position. This can occur inside a named definition, "
+                "for example when a condition chooses between lists rather than individual elements.")
+    if 'list length or width disagrees with the written range' in reason:
+        return ('hint: the output check compares element count and element width separately. '
+                'Equal byte counts alone do not establish the same layout.')
     if "a byte of the run is not known written" in reason:
         m_run = re.search(r"\(run\s+([A-Za-z_]\w*),\s*offset\s+(\d+),\s*phase\s+([^)]+)\)", reason)
         rnm = m_run.group(1) if m_run else "out"
@@ -1750,6 +1756,8 @@ def _parse_obligation_meta(reason):
                 ob["run"] = kv["run"]
             if "offset" in kv:
                 ob["offset"] = kv["offset"]
+            if phase == 'instruction' and kind in ('prefix', 'suffix') and ' boundary=' in ln:
+                ob['boundary'] = _parse_sparse_row_tokens(ln.split(' boundary=', 1)[1].split())
             if kv.get('unfold'):
                 ob['definitions'] = kv['unfold'].split('->')
             continue
@@ -2163,16 +2171,9 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 out.append(f"  {row['line']:4d} | {row['typed']}")
                 if row["asm"] != row["typed"]:
                     out.append(f"       | expanded: {row['asm']}")
-            if isinstance(info.get("hl_meta"), dict) and info["hl_meta"].get("var_map"):
-                user_vm = [
-                    f"{vnm}={vloc}" for vnm, _role, vloc, _note in info["hl_meta"]["var_map"]
-                    if not vnm.startswith("__inl_") and "$" not in vnm
-                ]
-                if user_vm:
-                    shown_vm = user_vm[:20]
-                    tail_vm = f", ... (+{len(user_vm) - 20} more)" if len(user_vm) > 20 else ""
-                    out.append(f"  vars:  {', '.join(shown_vm)}{tail_vm}")
-            elif info["regs"]:
+            # A function-wide allocation map is not a live register map at
+            # this PC. `advise --asm` shows it separately from the obligation.
+            if not info.get('hl_meta') and info.get('regs'):
                 inv = ", ".join(f"{reg}={name}" for name, reg in info["regs"].items())
                 out.append(f"  regs:  {inv}")
             if info["frame"]:
@@ -2202,6 +2203,11 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             out.append('  sampled clause: ' + place['facts'][idx][1])
     elif not search_limited:
         out.extend(site_notes)
+    if obligation and obligation.get('boundary'):
+        boundary = _fmt_lin_expr(obligation['boundary'], _var_labels(target, contract))
+        side = 'start at or after' if obligation['kind'] == 'prefix' else 'end at or before'
+        out.append(f"  active output {obligation['kind']} (run {obligation['run']}): "
+                   f"a store to this run must {side} byte offset {boundary}")
     if obligation and obligation.get('definitions'):
         out.append('  Definition path: ' + ' -> '.join(obligation['definitions']))
     raw_lines = reason.strip().splitlines()
@@ -2277,7 +2283,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         else:
             for line in raw_lines:
                 out.append('  ' + _input_detail(line, row, contracts))
-    if not search_limited:
+    if not search_limited and not (obligation and obligation.get('boundary')):
         hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
                                 contracts=contracts, obligation=obligation)
         if hint:
@@ -2472,19 +2478,30 @@ def _contracts_map(spec_text):
 
 
 def run_check(src_path, fn_names=None, arch=None,
-              do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=()):
+              do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=(),
+              *, verifier='odeverify', as_helper=False, search=None):
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
     Returns a structured dict with verdict (`shown`, `refused`, `no proof found`, or `FALSE`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
     import built, estimate, odec, ode_unified, prove, refute_conc, statement
+    if verifier not in ('odeverify', 'both'):
+        raise ValueError('source checks use odeverify or both')
+    if as_helper and not fn_names:
+        raise ValueError('--as-helper requires --fn')
     t0 = time.time()
     src_text = odec.read_source(src_path)
-    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target)
+    parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target,
+                                       helper_names=fn_names if as_helper else ())
+    if as_helper:
+        for name in fn_names:
+            if parsed['fns_by_name'].get(name, {}).get('extern_c'):
+                raise ValueError(f'`{name}` is an external C entry, not a private helper')
     resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
     t_compile = time.time() - t0
     by_sym = {info["symbol"]: info for info in compiled}
 
-    spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True, src=src_path)
+    spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True,
+                                           fn_names=[x['name'] for x in compiled], src=src_path)
     target = resolved_target
     contracts = _contracts_map(spec_text)
 
@@ -2511,7 +2528,7 @@ def run_check(src_path, fn_names=None, arch=None,
         verify_exe = prove.EXE
         t1 = time.time()
         try:
-            numbers = prove.prove(spec_text, targets, st_path, pf_path)
+            numbers = prove.prove(spec_text, targets, st_path, pf_path, search=search)
             t_prove = time.time() - t1
         except SystemExit as exc:
             t_prove = time.time() - t1
@@ -2545,6 +2562,8 @@ def run_check(src_path, fn_names=None, arch=None,
             verdict = "FALSE" if (ref and ref["status"] == "FALSE") else "no proof found"
             return {
                 "verdict": verdict,
+                "stop_cause": ('search_limit' if 'search budget exceeded' in str(exc) else
+                               'counterexample' if ref and ref['status'] == 'FALSE' else 'proof_stop'),
                 "target": target,
                 "compile_s": round(t_compile, 3),
                 "prove_s": round(t_prove, 3),
@@ -2557,12 +2576,25 @@ def run_check(src_path, fn_names=None, arch=None,
                 "raw": str(exc),
             }
 
-        # Run the independent Lean verifier binary `odeverify` directly as the final arbiter
+        # Both readers get exactly the same private producer records. No
+        # object is exported; library delivery still goes through pack/audit.
         t2 = time.time()
         tab = statement.table_for(st_path)
-        vr = subprocess.run([verify_exe, tab, st_path, pf_path], capture_output=True, text=True)
+        commands = {'odeverify': [verify_exe]}
+        if verifier == 'both':
+            import ode_audit
+            commands['verify2'] = ode_audit._find_verify2()
+        checked = {}
+        for name, command in commands.items():
+            vr = subprocess.run([*command, tab, st_path, pf_path], capture_output=True, text=True)
+            checked[name] = dict(ok=vr.returncode == 0 and vr.stdout.startswith('shown'),
+                                 output=(vr.stdout + vr.stderr).strip())
         t_verify = time.time() - t2
-        if vr.returncode != 0 or not vr.stdout.startswith("shown"):
+        if not all(v['ok'] for v in checked.values()):
+            if verifier == 'both' and checked['odeverify']['ok'] != checked['verify2']['ok']:
+                return dict(verdict='no proof found', target=target, verifiers=checked,
+                            diagnostic='verifiers disagree on the helper proof: ' +
+                            ' | '.join(f"{k}: {v['output']}" for k, v in checked.items()))
             pc, fn_sym, loc_msg = prove.locate(st_path, pf_path)
             diag, arith = format_source_diagnostic(
                 by_sym, pc, fn_sym, loc_msg or vr.stdout, target=target, contract=contracts.get(fn_sym), spec_text=spec_text,
@@ -2606,6 +2638,7 @@ def run_check(src_path, fn_names=None, arch=None,
             "verdict": "shown",
             "target": target,
             "functions": [info["symbol"] for info in compiled],
+            "verifiers": checked,
             "code_bytes": {info["symbol"]: info["code_bytes"] for info in compiled},
             "proof_bytes": os.path.getsize(pf_path),
             "proof_runs": numbers,
@@ -2729,7 +2762,8 @@ def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()
     src_text = odec.read_source(src_path)
     parsed = ode_unified.parse_unified(src_text, src_path, stores=stores, target=target)
     resolved_target, compiled = compile_source(src_path, fn_names, target=target, stores=stores, parsed=parsed)
-    spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True, src=src_path)
+    spec_text, _ = ode_unified.extract_spec(parsed, target_key=target or resolved_target, include_calling=True,
+                                           fn_names=[x['name'] for x in compiled], src=src_path)
     with tempfile.TemporaryDirectory() as td:
         progs = {}
         for info in compiled:
@@ -2772,6 +2806,15 @@ def _add_common_flags(p):
     p.add_argument("--max-page-crossings", type=int, default=None)
     p.add_argument("--max-stlf-partial", type=int, default=None)
     p.add_argument("--max-alias-4k", type=int, default=None)
+
+
+def _search_counts(search):
+    """Discard per-query text before serializing a requested summary."""
+    for name, row in search.items():
+        row.setdefault('function', name)
+        for attempt in row['attempts']:
+            attempt.pop('events', None)
+    return search
 
 
 def _json_safe(obj):
@@ -3039,6 +3082,8 @@ def main(argv=None):
     p_chk = sub.add_parser("check", help="compile, prove, verify via odeverify, and print advice")
     p_chk.add_argument("source", help="Ode 2.0 .ode source file")
     p_chk.add_argument("--fn", action="append", default=None, help="function name(s) in source (default: all)")
+    p_chk.add_argument('--as-helper', action='store_true', help='check the selected functions as private Ode callees')
+    p_chk.add_argument('--verifier', choices=('odeverify', 'both'), default='odeverify')
     p_chk.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     _add_common_flags(p_chk)
 
@@ -3093,6 +3138,8 @@ def main(argv=None):
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
     p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="verifier(s) used to audit the packed binary (default: odeverify; use `both` for dual verification)")
     p_pck.add_argument("--show-search", action="store_true", help="report proof discovery and trimming; with --json include every query")
+    for p in (p_pck, p_chk):
+        p.add_argument('--search-summary', action='store_true', help='include per-function counts without query transcripts in JSON')
     p_pck.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_aud = sub.add_parser("audit", help="check coverage, .ode.ocl, BLAKE3 hashes and .ode.proof (object or static ELF64 executable)")
@@ -3168,11 +3215,17 @@ def main(argv=None):
             print(f"{ode_unified.module_hash_file(fp)}  {fp}")
         return 0
 
+    if getattr(args, 'search_summary', False) and (not args.json or getattr(args, 'show_search', False)):
+        raise ValueError('--search-summary requires --json and excludes --show-search')
     if args.cmd == "check":
+        search = {} if args.search_summary else None
         res = run_check(args.source, fn_names=args.fn, arch=args.arch,
                         do_trace=args.trace, align=args.align, arg_overrides=overrides,
-                        budgets=budgets, target=args.target, stores=args.store)
+                        budgets=budgets, target=args.target, stores=args.store,
+                        as_helper=args.as_helper, verifier=args.verifier, search=search)
         if args.json:
+            if search is not None:
+                res['search'] = _search_counts(search)
             print(json.dumps(_json_safe(res)))
             if res["verdict"] != "shown": return 1
             return 2 if res["budget_errors"] else 0
@@ -3278,7 +3331,7 @@ def main(argv=None):
 
     if args.cmd == "pack":
         import ode_audit
-        search = {} if args.show_search else None
+        search = {} if args.show_search or args.search_summary else None
         try:
             res = ode_audit.pack_verified(
                 args.source, args.out,
@@ -3310,7 +3363,7 @@ def main(argv=None):
                 place = _place_context(exc.info, row)
                 if place:
                     selected['place'] = place
-                result = {} if search is None else dict(search=search)
+                result = {} if search is None else dict(search=_search_counts(search) if args.search_summary else search)
                 result.update(diagnostic=report, selected=selected,
                               stop_cause=('search_limit' if search_limited else
                                           'counterexample' if counterexample else 'proof_stop'),
@@ -3340,7 +3393,7 @@ def main(argv=None):
                 return 1
             raise
         if search is not None:
-            res['search'] = search
+            res['search'] = _search_counts(search) if args.search_summary else search
             if not args.json:
                 print(format_search(search))
         if args.json:

@@ -108,9 +108,9 @@ The audit stops at `.o`. Linking relies on the linker and loader for placement, 
 
 For C/Rust callers, pass capabilities as pointers (`const uint8_t *`/`uint8_t *`, `*const u8`/`*mut u8`); `&[T]` adds a trailing `uint64_t` length. Declare scalar arguments and returns as `uint64_t`/`u64`, even for narrow types. Supply values in `[0, 2^w - 1]` for width `w`. Use `void`/`()` for no result.
 
-### Verifier Verdicts, Tool Outcomes, and Exit Statuses
+### Verdicts and exit statuses
 
-Use the outcome and exit status to decide what to check next.
+`ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its callees, not a C export. Read the verdict for that scope.
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
@@ -125,7 +125,7 @@ Use the outcome and exit status to decide what to check next.
 
 ## 3. Structured Language, Types, and Memory Model
 
-Specifications and machine code share one expression grammar. The table relates each construct to its effect. The compiler lowers instructions in written order without adding spills. `ode advise SRC --asm` shows each register or stack slot.
+Specifications and code share an expression grammar. The compiler preserves instruction order and adds no spills. `ode advise SRC --asm` shows registers and stack slots.
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|

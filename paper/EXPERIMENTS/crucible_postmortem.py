@@ -422,6 +422,7 @@ def extract_postmortem_dossier(
     passing_anomalies: list[dict] = []
     parity_mismatches: list[dict] = []
     length_truncations: list[dict] = []
+    turns = collections.defaultdict(collections.Counter)
 
     for jp, j in cell_files:
         cid = j.get("cell_id") or jp.stem
@@ -446,6 +447,24 @@ def extract_postmortem_dossier(
         total_tool = float(j.get("total_tool_s") or sum(float(r.get("tool_s") or 0.0) for r in rounds))
         total_cost = float(j.get("total_cost_usd") or j.get("cost_usd") or sum(float(r.get("cost_usd") or 0.0) for r in rounds))
         loads = list(j.get("experience_loads") or [])
+        local = [a for a in j.get('actions', []) if a['op'] != 'SUBMIT']
+        # A SUBMIT already has a round. Its API charge belongs there once.
+        if 'trial' in j:
+            flow = j['trial']['workflow']
+            events = [('note', a) for a in loads] + [('action', a) for a in local]
+            events += [('infrastructure' if r.get('stage') == 'api_error' else 'submission', r) for r in rounds]
+            events += [(k, j[k]) for k in ('late_reply', 'stop_reply') if j.get(k)]
+            for kind, event in events:
+                bucket = turns[(flow, kind)]
+                bucket['count'] += 1
+                if event.get('op') == 'INVALID':
+                    bucket['invalid'] += 1
+                if event.get('finish_reason') == 'length':
+                    bucket['length'] += 1
+                for metric in ('api_s', 'tool_s', 'prompt_tokens', 'completion_tokens', 'cached_tokens', 'cost_usd'):
+                    if event.get(metric) is not None:
+                        bucket[metric] += event[metric]
+                        bucket[metric + '_n'] += 1
 
         wall_s = _wall_elapsed_s(j)
         acct_s = round(total_api + total_tool, 2)
@@ -455,6 +474,11 @@ def extract_postmortem_dossier(
             "verify2_pass": verify2_pass, "native_status": native_status,
             "native_detail": native_detail[:200], "stopped_reason": j.get("stopped_reason") or "",
             "rounds": len(rounds), "loads": len(loads),
+            'seat_queue_s': j.get('queue_wait_s'), 'late_pass': j.get('late_pass', False),
+            'tool_queue_s': sum(r.get('pack_queue_s') or 0 for r in rounds) + sum(a.get('queue_s') or 0 for a in local),
+            'audit_phase_s': sum(r['audit_phase_s'] for r in rounds if 'audit_phase_s' in r)
+                             if any('audit_phase_s' in r for r in rounds) else None,
+            'native_s': j.get('native_s'),
             "api_s": round(total_api, 2), "tool_s": round(total_tool, 2),
             "accounted_s": acct_s, "wall_elapsed_s": wall_s,
             "total_s": round(wall_s if wall_s is not None else acct_s, 2), "cost_usd": round(total_cost, 4),
@@ -476,7 +500,7 @@ def extract_postmortem_dossier(
             nat_s = fm.get("native_s") if fm.get("native_s") is not None else best_round_obj.get("native_s")
             passing_anomalies.append({
                 "cell_id": cid, "task": task, "model": _short_model(model), "target": target, "arm": arm,
-                "pass_round": best_r, "cost_usd": round(total_cost, 4),
+                "pass_round": best_r, "cost_usd": round(total_cost, 4), 'late_pass': j.get('late_pass', False),
                 "functions": fm.get("functions"), "instructions": fm.get("instructions"),
                 "code_bytes": fm.get("code_bytes"), "proof_bytes": fm.get("proof_bytes"),
                 "audit_s": fm.get("audit_s"), "pack_s": fm.get("pack_s"),
@@ -678,6 +702,7 @@ def extract_postmortem_dossier(
         "selfload_audit": selfload_audit,
         "failure_clusters": clusters,
         "meta_profile": {
+            'turns': [dict(flow=flow, kind=kind, **values) for (flow, kind), values in sorted(turns.items())],
             "by_model_task": by_mt,
             "stragglers_cells": stragglers_cells,
             "stragglers_rounds": stragglers_rounds,
@@ -790,8 +815,18 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
         lines += [format_baseline_delta_markdown(dossier["baseline_delta"]).rstrip(), ""]
     if dossier.get("selfload_audit"):
         lines += [format_selfload_audit_markdown(dossier["selfload_audit"]).rstrip(), ""]
+    turns = dossier['meta_profile'].get('turns')
+    if turns:
+        lines += ['### Model turns by workflow', '',
+                  'Local actions exclude SUBMIT. A dash means missing data, not zero time. Length counts known token-limit replies.', '',
+                  '| Workflow | Turn | Count | API s | Invalid | Length |', '| --- | --- | ---: | ---: | ---: | ---: |']
+        for row in turns:
+            api = f"{row['api_s']:.2f}" if row.get('api_s_n') == row['count'] else '—'
+            lines.append(f"| {row['flow']} | {row['kind']} | {row['count']} | {api} | {row.get('invalid', 0)} | {row.get('length', 0)} |")
+        lines.append('')
     lines += [
         "## A. Step 5 Meta / Latency / Token Profile (by Model x Task)",
+        'Cell totals cover all turns. Round percentiles and token counts cover recorded submission rounds only.', '',
         "| Model | Task | Pass | $ | API/cell | API p50/p95/max (r) | Tool/cell (max r) | Prompt by round | Comp mean/max | Finish |",
         "| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |",
     ]
@@ -809,12 +844,13 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
             f"{mt['tool_s_mean_cell']}s ({mt['tool_s_max_round']}s) | {p_s} | "
             f"{mt['completion_tokens_mean']}/{mt['completion_tokens_max']} | {fr_s} |"
         )
-    lines += ["", "### Slowest Cells (Stragglers — ranked by max(wall_elapsed, api+tool))"]
+    lines += ['', '### Slowest Cells (wall time; API plus tool time if wall time is missing)']
     for sc in dossier["meta_profile"]["stragglers_cells"]:
         w_s = f"wall={sc['wall_elapsed_s']}s, " if sc.get("wall_elapsed_s") is not None else ""
         lines.append(
             f"- `{sc['cell_id']}`: {w_s}accounted={sc['accounted_s']}s (api={sc['api_s']}s, tool={sc['tool_s']}s), "
             f"cost=${sc['cost_usd']:.3f}, rounds={sc['rounds']}, pass={sc['strict_pass']}, native={sc['native_status']}"
+            + (f", seat wait={sc['seat_queue_s']}s, tool wait={sc['tool_queue_s']:.3f}s" if sc.get('seat_queue_s') is not None else '')
         )
     if dossier["meta_profile"].get("stragglers_rounds"):
         lines += ["", "### Slowest Rounds (top 6 by api+tool)"]
@@ -836,13 +872,20 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
         for na in dossier["native_anomalies"]:
             lines.append(f"- `{na['cell_id']}`: verify2={na['verify2_pass']}, native={na['native_status']} ({na['native_detail']})")
     lines += ["", "## B. Passing Cells & Code Size / Efficiency (Step 9)"]
-    nat_vals = [pa["native_s"] for pa in dossier["passing_anomalies"] if pa.get("native_s") is not None]
-    nat_med = statistics.median(nat_vals) if nat_vals else None
+    lines.append('Native time covers the harness and any relay. Relative comparisons are within task and target.')
+    native_groups = collections.defaultdict(list)
+    for pa in dossier['passing_anomalies']:
+        if pa.get('native_s') is not None:
+            native_groups[pa.get('task'), pa.get('target')].append(pa['native_s'])
     for pa in dossier["passing_anomalies"]:
+        times = native_groups[pa.get('task'), pa.get('target')]
+        nat_med = statistics.median(times) if times else None
         ns = pa.get("native_s")
         ns_s = f", native_s={ns}s" if ns is not None else ""
         if ns is not None and nat_med is not None and (ns >= 45.0 or (nat_med > 0 and ns >= 3.0 * nat_med)):
             ns_s += " [OUTLIER]"
+        if pa.get('late_pass'):
+            ns_s += ' [late, not an on-time delivery]'
         lines.append(
             f"- `{pa['cell_id']}` (R{pa['pass_round']}, `{pa['ode_file']}`): "
             f"{pa['functions']} fns, {pa['instructions']} insns, {pa['code_bytes']} B, "

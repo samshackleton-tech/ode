@@ -74,12 +74,18 @@ class WorkshopTests(unittest.TestCase):
         def tool(cmd, work, extra_env=None):
             now[0] += tool_ns
             tools.append(cmd)
-            if 'pack' in cmd:
+            if 'pack' in cmd or 'check' in cmd:
                 self.assertEqual(extra_env, {'ODE_PROOF_CACHE': str(work / 'proof-cache')})
-                data = Path(cmd[cmd.index('pack') + 1]).read_text()
+                data = Path(cmd[3]).read_text()
                 if 'wrong' in data:
                     return 1, 'refused: need below', 0.3
-                output = Path(cmd[cmd.index('--out') + 1]); output.write_bytes(b'object')
+                if 'bad_shape' in data:
+                    return 2, 'ode: invalid argument count', 0.3
+                if 'pack' in cmd:
+                    output = Path(cmd[cmd.index('--out') + 1]); output.write_bytes(b'object')
+                else:
+                    self.assertIn('--as-helper', cmd)
+                    self.assertNotIn('--out', cmd)
                 return 0, json.dumps(dict(verdict='shown', verifiers={v:{'ok':True} for v in ('odeverify', 'verify2')})), 0.3
             self.assertIn('--expect-contract', cmd)
             self.assertIn(task['expected_contract_id'], cmd)
@@ -187,6 +193,70 @@ class WorkshopTests(unittest.TestCase):
             self.assertNotIn('FAIL (passed)', md.read_text())
             result = pm.extract_selfload_audit([(js, batch), (md, desk)])
             self.assertIn('Workshop only 1', pm.format_selfload_audit_markdown(result))
+
+    def test_repeat_is_not_a_new_proof_or_a_free_reply(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            replies = ['WRITE\n```ode\n' + ENTRY.replace('take(x)', 'bad_shape(x)') + '\n```\nSUBMIT',
+                       'SUBMIT', 'STOP']
+            cell, prompts, cmds, calls = self.exercise(folder, replies)
+            self.assertEqual(len(cmds), 1)
+            self.assertIn('Same source and operation as R1', prompts[-1][-1])
+            self.assertEqual(cell['rounds'][-1]['stage'], 'repeat')
+            self.assertNotIn('proof_search', cell['rounds'][-1])
+            self.assertEqual(cell['total_cost_usd'], 0.3)
+            self.assertEqual(cell['wait_ns'], 720*workshop.NS)
+            self.assertEqual(cell['stopped_reason'], 'voluntary_stop')
+            self.assertFalse(cell['strict_pass']); self.assertEqual(calls, 0)
+            a = workshop.LastStop()
+            for code, cause in ((0, None), (1, 'search_limit'), (1, None), (124, None)):
+                a.remember(['pack'], 'x', 'R1', code, 'full report', cause)
+                self.assertIsNone(a.recall(['pack'], 'x'))
+            a.remember(['pack'], 'x', 'R1', 1, 'report', 'proof_stop')
+            self.assertTrue(a.recall(['pack'], 'x'))
+            self.assertIsNone(a.recall(['check'], 'x'))
+            self.assertIsNone(a.recall(['pack'], 'x'))
+
+    def test_evidence_profile_counts_submit_once_and_keeps_local_costs(self):
+        import crucible_postmortem as pm
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            reply = '```ode\n' + ENTRY + '\n```'
+            self.exercise(folder, [reply], flow='batch')
+            self.exercise(folder, ['LOAD notes.md', 'not a command', reply])
+            dossier = pm.extract_postmortem_dossier(folder)
+            turns = {(v['flow'], v['kind']): v for v in dossier['meta_profile']['turns']}
+            self.assertEqual(turns['workshop', 'action']['invalid'], 1)
+            self.assertEqual(turns['workshop', 'note']['count'], 1)
+            self.assertEqual(turns['workshop', 'submission']['count'], 1)
+            self.assertEqual(turns['batch', 'submission']['count'], 1)
+            self.assertAlmostEqual(sum(v['api_s'] for v in turns.values()), 1.4)
+            self.assertIn('Local actions exclude SUBMIT', pm.format_dossier_markdown(dossier))
+        for message, category in [('what is written does not reach from where the place says', 'place_error'),
+                                  ('list length or width disagrees with the written range', 'spec_fact_form')]:
+            self.assertEqual(suite.classify_failure('pack', 'refused: ' + message, 1), category)
+
+    def test_real_private_helper_and_its_caller(self):
+        import ode_audit
+        source = HELPER + '\n' + ENTRY + '\n'
+        for target in ('arm64', 'x86_64'):
+            with tempfile.TemporaryDirectory() as td:
+                folder = Path(td); cand = folder/'demo.ode'
+                cell = dict(actions=[], cell_id='private', total_cost_usd=0, total_tool_s=0)
+                _, report = suite._workshop_turn('WRITE\n```ode\n'+source+'```\nPROVE take',
+                    {}, 0, 0, dict(entry_fn='demo'), target, cand, folder, cell, threading.BoundedSemaphore(1),
+                    {'ODE_PROOF_CACHE': '0'})
+                self.assertIn('shown by both', report)
+                self.assertEqual(cell['actions'][0]['result'], 'shown')
+                self.assertFalse((folder/'helper.o').exists())
+                # A private helper still cannot be exported as a C library using that convention.
+                with self.assertRaisesRegex(ValueError, 'cannot declare custom'):
+                    ode_audit.pack_verified(str(cand), str(folder/'private.o'), fn_name='take',
+                                             target=target, verifier='both')
+                actual = ode_audit.pack_verified(str(cand), str(folder/'entry.o'), fn_name='demo',
+                                                 c_abi=True, target=target, verifier='both')
+                self.assertEqual(actual['verdict'], 'shown')
+                self.assertEqual(actual['coverage']['functions'], 2)
 
     def test_real_helper_commands_on_both_targets(self):
         for target in ('x86_64', 'arm64'):

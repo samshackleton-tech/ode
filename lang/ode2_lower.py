@@ -162,6 +162,8 @@ class DirectLowerer:
     def _fn_is_word_mode(self, fn):
         for p in fn.params:
             b = p.ty.base
+            if isinstance(b, PrimType) and b.name in ('u32x4', 'u32x16'):
+                return True
             if isinstance(b, RefType) and b.mode == "mut" and isinstance(b.inner.base, ArrayType):
                 eb = b.inner.base.elem.base
                 if isinstance(eb, IntType) and eb.name == "u32":
@@ -543,12 +545,16 @@ class DirectLowerer:
 
     def _collect_addr_taken(self, blk):
         taken = set()
+        bindings = {}
+        def take(name):
+            if name in bindings:
+                taken.add(bindings[name])
         def walk_e(e):
             if e is None: return
             if isinstance(e, RefExpr):
                 r = e.expr
                 while isinstance(r, (FieldExpr, IndexExpr, SliceExpr)): r = r.base
-                if isinstance(r, IdentExpr): taken.add(r.name)
+                if isinstance(r, IdentExpr): take(r.name)
                 walk_e(e.expr)
             elif isinstance(e, CallExpr):
                 walk_e(e.callee)
@@ -560,7 +566,7 @@ class DirectLowerer:
                         and isinstance(fn_decl.params[idx].ty.base, RefType)
                         and isinstance(a, IdentExpr)
                     ):
-                        taken.add(a.name)
+                        take(a.name)
                     walk_e(a)
             elif isinstance(e, BinExpr): walk_e(e.lhs); walk_e(e.rhs)
             elif isinstance(e, UnaryExpr): walk_e(e.expr)
@@ -574,9 +580,11 @@ class DirectLowerer:
                 if isinstance(e.else_blk, IfExpr): walk_e(e.else_blk)
                 elif isinstance(e.else_blk, Block): walk_b(e.else_blk)
         def walk_b(b):
+            outer = bindings.copy()
             for st in b.stmts:
-                if isinstance(st, LetStmt): walk_e(st.expr)
-                elif isinstance(st, VarStmt): walk_e(st.init)
+                if isinstance(st, (LetStmt, VarStmt)):
+                    walk_e(st.expr if isinstance(st, LetStmt) else st.init)
+                    bindings[st.name] = id(st)
                 elif isinstance(st, AssignStmt): walk_e(st.target); walk_e(st.expr)
                 elif isinstance(st, ExprStmt): walk_e(st.expr)
                 elif isinstance(st, ReturnStmt): walk_e(st.expr)
@@ -588,6 +596,8 @@ class DirectLowerer:
                 elif isinstance(st, WhileStmt): walk_e(st.cond); walk_b(st.body)
                 elif isinstance(st, (UnrollStmt, TargetBlockStmt)): walk_b(st.body)
                 elif isinstance(st, Block): walk_b(st)
+            bindings.clear()
+            bindings.update(outer)
         walk_b(blk)
         return taken
 
@@ -722,7 +732,7 @@ class DirectLowerer:
                 if sn and sn in self.tm.structs and expr.field in self.tm.structs[sn].field_map:
                     fl = self.tm.structs[sn].field_map[expr.field]
                     return self._ir_off_load(expr.base.name, H.Num(fl.offset, ln), fl.elem_bytes, ln)
-            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported field access `{expr.field}`")
+            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported field access `{format_expr(expr)}`")
         if isinstance(expr, IndexExpr):
             if not isinstance(expr.base, IdentExpr):
                 raise Ode2LowerErr(f"{self.src}: line {ln}: indexing requires a named buffer or array")
@@ -1074,7 +1084,21 @@ class DirectLowerer:
             maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"])))
         return maintains, writes
 
+    @staticmethod
+    def _scope(ctx):
+        return dict(ctx, env_types=dict(ctx['env_types']), flat_structs=set(ctx['flat_structs']),
+                    soa_arrays=dict(ctx['soa_arrays']))
+
+    def _bind(self, ctx, st, name):
+        ctx['env_types'][name] = self.tm.fn_local_types[ctx['fn_name']][id(st)]
+        ctx['flat_structs'].discard(name)
+        ctx['soa_arrays'].pop(name, None)
+        layout = self.tm.fn_soa_arrays[ctx['fn_name']].get(id(st))
+        if layout is not None:
+            ctx['soa_arrays'][name] = layout
+
     def _lower_block_ir(self, blk, ctx, arch):
+        ctx = self._scope(ctx)
         out = []
         for st in blk.stmts:
             ln = st.line
@@ -1082,7 +1106,9 @@ class DirectLowerer:
                 on_stk = self._is_frame_on(st.storage, arch)
                 hty = self._hl_type_str(st.ty)
                 out.append(H.LetStmt(st.name, hty, self._lower_expr_ir(st.expr, ctx), False, ln, on_stack=on_stk))
+                self._bind(ctx, st, st.name)
             elif isinstance(st, VarStmt):
+                self._bind(ctx, st, st.name)
                 on_stk = self._is_frame_on(st.storage, arch)
                 rty = st.ty
                 b = rty.base
@@ -1101,7 +1127,7 @@ class DirectLowerer:
                         out.append(H.BufStmt(st.name, nbytes, max(al, rty.align, 1), ln))
                 elif isinstance(b, NamedType) and b.name in self.tm.structs:
                     sl = self.tm.structs[b.name]
-                    if st.name in ctx["addr_taken"] or not sl.all_scalar:
+                    if id(st) in ctx["addr_taken"] or not sl.all_scalar:
                         if st.init is not None:
                             raise Ode2LowerErr(
                                 f"{self.src}: line {ln}: address-taken struct `var {st.name}` cannot take an aggregate initializer; "
@@ -1155,16 +1181,19 @@ class DirectLowerer:
                       if isinstance(st.else_blk, IfStmt)
                       else (self._lower_block_ir(st.else_blk, ctx, arch) if isinstance(st.else_blk, Block) else []))
                 out.append(H.IfStmt(self._lower_cond_ir(st.cond, ctx), self._lower_block_ir(st.then_blk, ctx, arch), eb, ln))
-            elif isinstance(st, ForStmt):
-                m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
-                dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"], fold_consts=True, flat_structs=ctx["flat_structs"])) if st.decreases is not None else None
-                out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), st.step, False, m_l, w_l, dec_s, self._lower_block_ir(st.body, ctx, arch), ln))
+            elif isinstance(st, (ForStmt, UnrollStmt)):
+                inner = self._scope(ctx)
+                self._bind(inner, st, st.var)
+                expand = isinstance(st, UnrollStmt)
+                m_l, w_l = ([], []) if expand else self._lower_loop_clauses_ir(st.invariants, inner)
+                dec_s = None if expand or st.decreases is None else format_expr(self._rw_spec_expr(
+                    st.decreases, inner['env_types'], inner['slice_len_map'], fold_consts=True, flat_structs=inner['flat_structs']))
+                out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx),
+                                     1 if expand else st.step, expand, m_l, w_l, dec_s, self._lower_block_ir(st.body, inner, arch), ln))
             elif isinstance(st, WhileStmt):
                 m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
                 dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"], fold_consts=True, flat_structs=ctx["flat_structs"])) if st.decreases is not None else None
                 out.append(H.WhileStmt(self._lower_cond_ir(st.cond, ctx), m_l, w_l, dec_s, self._lower_block_ir(st.body, ctx, arch), ln))
-            elif isinstance(st, UnrollStmt):
-                out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx), 1, True, [], [], None, self._lower_block_ir(st.body, ctx, arch), ln))
             elif isinstance(st, JoinStmt):
                 m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
                 env_types = ctx["env_types"]
@@ -1214,8 +1243,6 @@ class DirectLowerer:
 
     def _lower_fn_record_inner(self, fn):
         env_types = {p.name: p.ty for p in fn.params}
-        all_env = dict(env_types)
-        all_env.update(self.tm.fn_local_types.get(fn.name, {}))
         word_mode = self._fn_is_word_mode(fn)
         hl_params = []
         ocl_params = []
@@ -1732,7 +1759,8 @@ class DirectLowerer:
             rty = format_type(rw_rty)
             ocl_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
 
-        addr_taken = self._collect_addr_taken(fn.body)
+        ctx = dict(fn_name=fn.name, env_types=env_types, param_types=env_types, slice_len_map=slice_len_map,
+                   soa_arrays={}, addr_taken=self._collect_addr_taken(fn.body), flat_structs=set())
         asm_blocks = [st for st in fn.body.stmts if isinstance(st, AsmBlockStmt)]
         tgt_blocks = [st for st in fn.body.stmts if isinstance(st, TargetBlockStmt)]
         impls = {}
@@ -1744,7 +1772,7 @@ class DirectLowerer:
                 if ab.needs:
                     ex_cl.append(f"needs({', '.join(ab.needs)})")
                 if ab.stack_expr is not None:
-                    ex_cl.append(f"stack({format_expr(self._rw_spec_expr(ab.stack_expr, all_env, slice_len_map))})")
+                    ex_cl.append(f"stack({format_expr(self._rw_spec_expr(ab.stack_expr, env_types, slice_len_map))})")
                 ct = None
                 if ab.calling is not None:
                     parts = []
@@ -1769,11 +1797,6 @@ class DirectLowerer:
             for tb in tgt_blocks:
                 if tb.arch in impls:
                     raise Ode2LowerErr(f"{self.src}: line {tb.line}: duplicate `for {tb.arch}` block in `fn {fn.name}`")
-                ctx = {
-                    "fn_name": fn.name, "env_types": all_env, "param_types": env_types, "slice_len_map": slice_len_map,
-                    "soa_arrays": self.tm.fn_soa_arrays.get(fn.name, {}),
-                    "addr_taken": addr_taken, "flat_structs": set(),
-                }
                 stmts_ir = self._lower_block_ir(tb.body, ctx, tb.arch)
                 ex_cl = [f"needs({', '.join(tb.needs)})"] if tb.needs else []
                 impls[tb.arch] = {
@@ -1782,11 +1805,6 @@ class DirectLowerer:
                 }
         else:
             for arch in ("x86_64", "arm64"):
-                ctx = {
-                    "fn_name": fn.name, "env_types": all_env, "param_types": env_types, "slice_len_map": slice_len_map,
-                    "soa_arrays": self.tm.fn_soa_arrays.get(fn.name, {}),
-                    "addr_taken": addr_taken, "flat_structs": set(),
-                }
                 stmts_ir = self._lower_block_ir(fn.body, ctx, arch)
                 impls[arch] = {
                     "arch": arch, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": fn.line,

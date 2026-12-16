@@ -397,15 +397,11 @@ def allocate_vars(self):
     else:
         arg_regs = c_abi_regs
     if len(self.params) > len(arg_regs):
-        if (not self.allow_private_args) and len(self.params) <= len(priv_regs):
-            raise HLErr(
-                f"{self.src}: fn `{self.fn_name}` has {len(self.params)} ABI register arguments "
-                f"(max {len(c_abi_regs)} in C-ABI registers; note each `&[T]` slice expands to 2 arguments `ptr` + `len`; "
-                f"private called helper `fn`s allow up to {len(priv_regs)}, whereas `extern \"C\"` or uncalled root functions use the C ABI)"
-            )
+        convention = 'private' if self.allow_private_args else 'C-ABI'
+        slots = ', '.join(p for p, _ in self.params)
         raise HLErr(
-            f"{self.src}: fn `{self.fn_name}` has {len(self.params)} ABI register arguments "
-            f"(max {len(arg_regs)} in registers; note each `&[T]` slice expands to 2 arguments `ptr` + `len`)"
+            f"{self.src}: line {self.fn_line}: fn `{self.fn_name}` has {len(self.params)} ABI register arguments "
+            f"(max {len(arg_regs)} in {convention} registers; each `&[T]` slice expands to `ptr` + `len`): {slots}"
         )
     self.fn_arg_regs = list(arg_regs[:len(self.params)])
 

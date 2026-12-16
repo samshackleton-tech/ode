@@ -47,7 +47,15 @@ class CrucibleCliTests(unittest.TestCase):
                 "cannot show: -44 >= 0\nhint: call/bl stack budget exhausted\n",
                 encoding="utf-8",
             )
+            # Local edits and final copies are not additional submissions.
+            for name in ('cell1.w1.ode', 'cell1.ode', 'cell1.last.ode'):
+                (p/name).write_bytes((p/'cell1.r1.ode').read_bytes())
+            (p/'cell1.w1.diag.txt').write_bytes((p/'cell1.r1.diag.txt').read_bytes())
+            (p/'cell2.json').write_text(json.dumps({'strict_pass': True, 'rounds': [
+                {'round': 1, 'stage': 'passed', 'category': 'passed'}]}))
             s = crucible.triage_run(p)
+            self.assertNotIn('passed', s['fail_kinds'])
+            self.assertEqual(s['smell_hits']['false_stack_budget_hint'], ['cell1.r1.diag.txt'])
             self.assertEqual(s["use_hashes"]["24yyo5fjzzn5ysgcjqi657ngrneqwmksb7strghbztbeharly4qa"], 1)
             self.assertIn("false_stack_budget_hint", s["smell_hits"])
             self.assertEqual(len(s["parity_mismatches"]), 1)

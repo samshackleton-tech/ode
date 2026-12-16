@@ -469,7 +469,8 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
     return ordered
 
 
-def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify"):
+def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify",
+                  helper_names=()):
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
     store_dirs = ode_lib.default_stores(stores)
     dir_cache = {}
@@ -551,7 +552,9 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     ordered_fns = _lower_all_hl(
         bundle["fns"], src, c_abi_fn=c_abi_fn,
         file_consts=bundle["consts"], spec_def_names=spec_def_names,
-        root_names=root_fn_names,
+        # Source checks can select a private helper before it has a caller.
+        # Pack never passes this selection. An explicit C entry remains C.
+        root_names=root_fn_names.difference(helper_names),
     )
     fns_by_name = {f["name"]: f for f in ordered_fns}
     root_fns = [f for f in ordered_fns if f["name"] in root_fn_names]

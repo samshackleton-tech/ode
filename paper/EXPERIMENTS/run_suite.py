@@ -814,6 +814,8 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         return "calling_syntax_error"
     if "no row in" in low and ".tab matches" in low:
         return "isa_table_error"
+    if 'list length or width disagrees with the written range' in low:
+        return 'spec_fact_form'
     if "a byte of what is no run of bytes" in low:
         return "spec_operand_kind"
     if (
@@ -860,6 +862,7 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         or "a byte of the run is not known written" in low
         or "word terms cover this element" in low
         or "where the written places begin is not known" in low
+        or "what is written does not reach from where the place says" in low
         or "a place says what is written" in low
         or "what a place says is written is said by the use of a definition" in low
         or "local buffer" in non_hint_low
@@ -1656,11 +1659,12 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
             gen_sem_box[0] = False
 
 
-def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, prover_sem, env):
+def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, prover_sem, env, last_stop=None):
     """A tool action can edit one file but cannot set the cell's verdict."""
     event = dict(op='INVALID', api_s=round(api_s, 3), cost_usd=cost, tool_s=0,
                  cumulative_usd=cell['total_cost_usd'], finish_reason=usage.get('finish_reason'),
-                 prompt_tokens=usage.get('prompt_tokens'), completion_tokens=usage.get('completion_tokens'))
+                 prompt_tokens=usage.get('prompt_tokens'), completion_tokens=usage.get('completion_tokens'),
+                 first_content_s=usage.get('first_content_s'), cached_tokens=_extract_usage_details(usage)[1])
     cell['actions'].append(event)
     prefix = folder / f"{cell['cell_id']}.w{len(cell['actions'])}"
     Path(str(prefix) + '.reply.txt').write_text(reply, encoding='utf-8')
@@ -1670,7 +1674,7 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
             raise ValueError('reply hit the token limit; no edits applied')
         text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'])
     except ValueError as exc:
-        event['result'] = 'rejected'
+        event.update(result='rejected', reason=str(exc))
         return source, f'No changes. {exc}'
     event.update(op=op, fn=name, edits=edits, source_b3=blake3_bytes_hex(text.encode()))
     cand.write_text(text, encoding='utf-8')
@@ -1682,6 +1686,12 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         event['result'] = 'saved'
         return text, 'Saved.'
     cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name)
+    prior = last_stop.recall(cmd, text) if last_stop else None
+    if prior:
+        step, _, report = prior
+        event.update(result='repeat', repeat_of=step)
+        Path(str(prefix) + '.diag.txt').write_text(report, encoding='utf-8')
+        return text, report
     queued = time.monotonic()
     with prover_sem:
         event['queue_s'] = round(time.monotonic() - queued, 3)
@@ -1696,6 +1706,9 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         output = pack_feedback(output, event)
         if rc == 0:
             output = f'{name}: shown by both verifiers for this helper contract. No entry verdict.'
+        elif last_stop:
+            last_stop.remember(cmd, text, f"W{len(cell['actions'])}", rc, output, event.get('stop_cause'))
+        output = f'Private helper check for {name}, not a C export:\n{output}'
     event['result'] = ('shown' if op == 'PROVE' else 'run') if rc == 0 else 'stopped'
     Path(str(prefix) + '.diag.txt').write_text(output, encoding='utf-8')
     return text, output
@@ -1781,6 +1794,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
         # Both workflows start cold; no progress can leak to a different session.
+        last_stop = workshop.LastStop() if trial else None
         arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
         if trial:
             arm_env = {'ODE_PROOF_CACHE': str(work / 'proof-cache')}
@@ -1859,7 +1873,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 if clock and not clock.remaining():
                     # Charge the completed API call, but do not start new work.
                     (out_dir / f'{cell_id}.late.txt').write_text(reply, encoding='utf-8')
-                    cell['late_reply'] = dict(api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed())
+                    cell['late_reply'] = dict(api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed(),
+                                              finish_reason=usage.get('finish_reason'), prompt_tokens=usage.get('prompt_tokens'),
+                                              completion_tokens=usage.get('completion_tokens'),
+                                              first_content_s=usage.get('first_content_s'), cached_tokens=_extract_usage_details(usage)[1])
                     cell['stopped_reason'] = 'window_closed'
                     api_failed = True
                     break
@@ -1927,9 +1944,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         elif loaded_names:
                             retained_loads.append(resp_text)
                         continue
+                if trial and reply.strip() == 'STOP':
+                    cell['stopped_reason'] = 'voluntary_stop'
+                    cell['stop_reply'] = dict(api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed())
+                    api_failed = True
+                    break
                 if interactive:
                     text, feedback = _workshop_turn(reply, usage, api_s, cost, task, target, cand,
-                                                     out_dir, cell, prover_sem, arm_env)
+                                                     out_dir, cell, prover_sem, arm_env, last_stop)
                     cell['actions'][-1]['elapsed_ns'] = clock.elapsed()
                     if feedback is not None:
                         messages = desk_messages(text, feedback)
@@ -2068,13 +2090,18 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             pack_cmd = [
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand),
                 "--c-abi", "--fn", task["entry_fn"], "--target", target,
-                "--json", "--show-search", "--out", str(out_o),
+                "--json", "--search-summary", "--out", str(out_o),
                 "--store", str(ROOT / "std"),
             ]
-            t_q0 = time.monotonic()
-            with prover_sem:
-                pack_queue_s = round(time.monotonic() - t_q0, 3)
-                rc_p, out_p_txt, dt_p = run_tool(pack_cmd, work, extra_env=arm_env)
+            prior = last_stop.recall(pack_cmd, ode_src) if last_stop else None
+            if prior:
+                _, rc_p, out_p_txt = prior
+                pack_queue_s = dt_p = 0.0
+            else:
+                t_q0 = time.monotonic()
+                with prover_sem:
+                    pack_queue_s = round(time.monotonic() - t_q0, 3)
+                    rc_p, out_p_txt, dt_p = run_tool(pack_cmd, work, extra_env=arm_env)
             cell["total_tool_s"] += dt_p
 
             rec = {
@@ -2111,6 +2138,13 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 rec['cumulative_usd'] = cell['total_cost_usd']
                 rec['prove_settings']['arm_env'] = {'ODE_PROOF_CACHE': 'session'}
             out_p_txt = pack_feedback(out_p_txt, rec)
+            if prior:
+                rec['repeat_of'] = prior[0]
+                rec['pack_rc'] = None
+                rec.pop('pack_finished_ns', None)
+                rec.pop('pack_finished_utc', None)
+            elif last_stop:
+                last_stop.remember(pack_cmd, ode_src, f'R{rnum}', rc_p, out_p_txt, rec.get('stop_cause'))
             if rc_p == 0 and out_o.exists():
                 # Run both audits and static advice in parallel. The native runner gets
                 # the library only after both verifiers accept it for the chosen contract.
@@ -2134,6 +2168,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         extra_env=arm_env,
                     )
                     return txt_a, perf_a, round(time.monotonic() - t_a0, 3)
+                t_audit = time.monotonic()
                 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pex:
                     f_aud = pex.submit(_do_audit)
                     f_v2 = pex.submit(_do_verify2)
@@ -2141,6 +2176,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     rc_a, out_a_txt, dt_a = f_aud.result()
                     v2_ok, v2_msg, v2_s = f_v2.result()
                     adv_txt, perf, dt_adv = f_adv.result()
+                rec['audit_phase_s'] = round(time.monotonic() - t_audit, 3)
                 audit_shown = (rc_a == 0 and "VERDICT:           shown" in out_a_txt)
                 if audit_shown:
                     metrics = parse_audit_metrics(out_a_txt)
@@ -2335,8 +2371,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
             else:
                 fb = out_p_txt
-                cat = classify_failure("pack", fb, rc_p, rec.get('selected'))
-                rec["stage"] = "pack_failed"
+                cat = 'repeat_submission' if prior else classify_failure('pack', fb, rc_p, rec.get('selected'))
+                rec['stage'] = 'repeat' if prior else 'pack_failed'
                 rec["category"] = cat
                 rec["diagnostic_head"] = fb[-600:] if "Traceback" in fb else fb[:600]
                 (out_dir / f"{cell_id}.r{rnum}.diag.txt").write_text(fb, encoding="utf-8")
@@ -2354,7 +2390,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             next_action = "Diagnose the root cause and return the complete updated `.ode` file in a single ```ode ... ``` block."
             asst_msg = f"```ode\n{ode_src}\n```" if history_mode == "latest" else reply
             usr_msg = (
-                f"Round {rnum} failed ({rec['stage']}, exit {rc_p if rec['stage']=='pack_failed' else rec.get('audit_rc')}).\n\n"
+                f"Round {rnum}: {rec['stage']}.\n\n"
                 f"Tool output:\n```\n{fb_send}\n```\n\n"
                 f"{next_action}"
             )

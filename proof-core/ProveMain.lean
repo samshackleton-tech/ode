@@ -117,7 +117,7 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
               let start := if fromStart then base else lo
               match constOf s3.facts diff with
               | some k =>
-                if k < 0 || GROW < k then refuse "a place: what is written does not reach from where the place says"
+                if k < 0 || GROW < k then refuse s!"a place: what is written does not reach from where the place says (run {run}, change {k} elements; expected 0 through {GROW})"
                 else pure (params.zip vs, x, b, start, eb, k.toNat, s3)
               | none => refuse s!"a place: where the written places begin is not known by a number from where they began before (run {run}, prev={showRowSparse base}, now={showRowSparse lo})"
         match prep (itemsAt arr st.next) with
@@ -700,6 +700,16 @@ def describeTask (msg : String) : StepTask → Option String
     some s!"ensures-return run={e.run}"
   | .afterRetEnsures _ _ =>
     some "returns"
+  | .afterClears _ _ _ _ _ s pc _ =>
+    -- Context, not an inference about which rule requested a proof.
+    match s.range with
+    | some rg =>
+      if msg.startsWith "need entail" then
+        let kind := if rg.fromStart then "prefix" else "suffix"
+        let boundary := Lin.scale (rg.elemBytes : Int) rg.lo
+        some s!"instruction {kind} pc={pc} run={rg.w} boundary={showRowSparse boundary}"
+      else none
+    | none => none
   | _ => none
 
 /-- Replay a failed proof once via `stepOnce` to capture the exact failing message and top `StepTask`
@@ -872,6 +882,7 @@ def main (args : List String) : IO UInt32 := do
             | some (w2, _) =>
               if (why.splitOn "a byte of the run is not known written").length > 1
                  || (why.splitOn "where the written places begin is not known").length > 1
+                 || (why.splitOn "what is written does not reach").length > 1
                  || (w2.splitOn "(while unfolding ").length > 1 then
                 let pcHdr := match (why.splitOn "\n") with | h :: _ => if h.startsWith "at +" then h ++ "\n" else "" | _ => ""
                 if w2.startsWith "at +" then w2 else pcHdr ++ w2

@@ -787,6 +787,10 @@ class Parser:
             return self.parse_module()
         if t.kind == "KW" and t.val == "contract":
             return self.parse_contract_decl()
+        if t.val in ('for', 'while', 'if'):
+            self.err(f"`{t.val}` outside a function body; expected a declaration here")
+        if t.val == '}':
+            self.err("closing `}` has no matching block here")
         self.err(f"unexpected top-level token {t.val!r}")
 
     def parse_idx_params(self):
@@ -1140,6 +1144,9 @@ class Parser:
         calling = self.parse_calling_clause() if self.at("calling", "KW") else None
         if self.at("for", "KW"):
             self.err("expected `{` to start function body (place `for x86_64 { ... }` / `for arm64 asm { ... }` inside `{ ... }`)")
+        if not self.at('{', 'OP'):
+            found = 'end of file' if self.cur().kind == 'EOF' else repr(self.cur().val)
+            self.err(f"expected `{{` to start the body of `fn {name}` before {found}")
         body = self.parse_block(allow_tail=False)
         return FnDecl(name=name, idx_params=idx_params, params=params, ret=ret, contracts=contracts, calling=calling, body=body, extern_abi=ext, is_override=is_ovr, line=t.line)
 
@@ -1203,6 +1210,9 @@ class Parser:
         return StorageSpec(target=tgt, line=t.line)
 
     def parse_block(self, allow_tail=False):
+        if not self.at('{', 'OP'):
+            found = 'end of file' if self.cur().kind == 'EOF' else repr(self.cur().val)
+            self.err(f"expected `{{` to start this block before {found}")
         t = self.eat("{", "OP")
         stmts = []
         tail = None
