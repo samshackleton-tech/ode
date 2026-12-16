@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 974" width="1020" height="974" role="img" aria-labelledby="title desc">
+<title id="title">Time to a working library, 36 pairs</title>
+<desc id="desc">Workshop led 8 to 4 after five minutes, trailed 9 to 10 after ten minutes and led 12 to 10 at the deadline. It delivered earlier in eight of nine shared successes. In 23 pairs neither delivered by 12 minutes.</desc>
+<rect width="1020" height="974" fill="#fff"/>
+<g font-family="Arial, sans-serif" fill="#1b2532">
+<text x="35.00" y="40.00" fill="#1b2532" font-size="24" text-anchor="start" font-weight="700">Workshop delivered 12 of 36 libraries by the deadline. Batch delivered 10.</text>
+<text x="35.00" y="68.00" fill="#526373" font-size="16" text-anchor="start" font-weight="400">Each step marks a proof accepted by both verifiers and a native test pass. Nine pairs delivered both ways.</text>
+<text x="35.00" y="123.00" fill="#1b2532" font-size="19" text-anchor="start" font-weight="700">Cumulative deliveries</text>
+<text x="35.00" y="162.00" fill="#526373" font-size="16" text-anchor="start" font-weight="400">Mean wait, counting misses</text>
+<text x="35.00" y="196.00" fill="#00669a" font-size="18" text-anchor="start" font-weight="700">Workshop</text>
+<text x="248.00" y="196.00" fill="#00669a" font-size="18" text-anchor="end" font-weight="700">575 s</text>
+<text x="35.00" y="225.00" fill="#ae4308" font-size="18" text-anchor="start" font-weight="700">Batch</text>
+<text x="248.00" y="225.00" fill="#ae4308" font-size="18" text-anchor="end" font-weight="700">616 s</text>
+<text x="35.00" y="267.00" fill="#526373" font-size="15" text-anchor="start" font-weight="400">A miss counts as 720 s.</text>
+<path d="M298.00,104.00 L298.00,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="298.00" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">0</text>
+<path d="M298.00,368.00 L888.40,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="373.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">0</text>
+<path d="M396.40,104.00 L396.40,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="396.40" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">2</text>
+<path d="M298.00,324.00 L888.40,324.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="329.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">2</text>
+<path d="M494.80,104.00 L494.80,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="494.80" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">4</text>
+<path d="M298.00,280.00 L888.40,280.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="285.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">4</text>
+<path d="M593.20,104.00 L593.20,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="593.20" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">6</text>
+<path d="M298.00,236.00 L888.40,236.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="241.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">6</text>
+<path d="M691.60,104.00 L691.60,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="691.60" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">8</text>
+<path d="M298.00,192.00 L888.40,192.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="197.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">8</text>
+<path d="M790.00,104.00 L790.00,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="790.00" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">10</text>
+<path d="M298.00,148.00 L888.40,148.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="153.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">10</text>
+<path d="M888.40,104.00 L888.40,368.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="888.40" y="392.00" fill="#526373" font-size="15" text-anchor="middle" font-weight="400">12</text>
+<path d="M298.00,104.00 L888.40,104.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="286.00" y="109.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">12</text>
+<text x="593.20" y="420.00" fill="#526373" font-size="16" text-anchor="middle" font-weight="400">Elapsed minutes</text>
+<path d="M298.0,368 H378.81 V346 H382.39 V324 H382.71 V302 H383.78 V280 H404.55 V258 H425.22 V236 H449.79 V214 H471.19 V192 H562.54 V170 H820.55 V148 H840.03 V126 H884.49 V104 H888.40" stroke="#00669a" fill="none" stroke-width="3"/>
+<text x="903.00" y="110.00" fill="#00669a" font-size="20" text-anchor="start" font-weight="700">12</text>
+<path d="M298.0,368 H441.27 V346 H455.44 V324 H496.88 V302 H504.94 V280 H548.52 V258 H579.31 V236 H599.64 V214 H662.58 V192 H735.29 V170 H778.26 V148 H888.40" stroke="#ae4308" fill="none" stroke-width="3" stroke-dasharray="8 5"/>
+<text x="903.00" y="154.00" fill="#ae4308" font-size="20" text-anchor="start" font-weight="700">10</text>
+<path d="M35.00,441.00 L980.00,441.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="35.00" y="476.00" fill="#1b2532" font-size="21" text-anchor="start" font-weight="700">The 13 pairs with at least one delivery</text>
+<text x="35.00" y="503.00" fill="#526373" font-size="15" text-anchor="start" font-weight="400">The other 23 pairs missed both ways. Times use the scale above. The last column means no delivery by 12 minutes.</text>
+<path d="M298.00,546.00 L298.00,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<path d="M396.40,546.00 L396.40,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="396.40" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">2m</text>
+<path d="M494.80,546.00 L494.80,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="494.80" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">4m</text>
+<path d="M593.20,546.00 L593.20,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="593.20" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">6m</text>
+<path d="M691.60,546.00 L691.60,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="691.60" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">8m</text>
+<path d="M790.00,546.00 L790.00,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="790.00" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">10m</text>
+<path d="M888.40,546.00 L888.40,922.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="888.40" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">12m</text>
+<text x="950.00" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Miss</text>
+<path d="M918.00,524.00 L918.00,922.00" fill="none" stroke="#526373" stroke-width="1"/>
+<text x="35.00" y="537.00" fill="#526373" font-size="14" text-anchor="start" font-weight="400">Task</text>
+<text x="116.00" y="537.00" fill="#526373" font-size="14" text-anchor="start" font-weight="400">Model</text>
+<text x="176.00" y="537.00" fill="#526373" font-size="14" text-anchor="start" font-weight="400">Target</text>
+<text x="257.00" y="537.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Notes</text>
+<text x="35.00" y="565.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="565.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="565.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">ARM64</text>
+<text x="257.00" y="565.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<path d="M548.52,560.00 L378.81,560.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="544.02" y="555.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="378.81" cy="560" r="5" fill="#00669a"/>
+<text x="35.00" y="594.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="594.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="594.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">ARM64</text>
+<text x="257.00" y="594.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Inline</text>
+<path d="M662.58,589.00 L383.78,589.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="658.08" y="584.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="383.78" cy="589" r="5" fill="#00669a"/>
+<text x="35.00" y="623.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="623.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="623.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="623.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<path d="M504.94,618.00 L382.39,618.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="500.44" y="613.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="382.39" cy="618" r="5" fill="#00669a"/>
+<text x="35.00" y="652.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="652.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="652.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="652.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Inline</text>
+<path d="M441.27,647.00 L382.71,647.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="436.77" y="642.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="382.71" cy="647" r="5" fill="#00669a"/>
+<text x="35.00" y="681.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="681.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Sol</text>
+<text x="176.00" y="681.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">ARM64</text>
+<text x="257.00" y="681.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<rect x="492.38" y="671.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="950.00" cy="676" r="5" fill="#00669a"/>
+<text x="35.00" y="710.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="710.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Sol</text>
+<text x="176.00" y="710.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">ARM64</text>
+<text x="257.00" y="710.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Inline</text>
+<path d="M599.64,705.00 L425.22,705.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="595.14" y="700.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="425.22" cy="705" r="5" fill="#00669a"/>
+<text x="35.00" y="739.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="739.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Sol</text>
+<text x="176.00" y="739.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="739.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<path d="M735.29,734.00 L840.03,734.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="730.79" y="729.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="840.03" cy="734" r="5" fill="#00669a"/>
+<text x="35.00" y="768.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Frame</text>
+<text x="116.00" y="768.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Sol</text>
+<text x="176.00" y="768.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="768.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Inline</text>
+<path d="M455.44,763.00 L404.55,763.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="450.94" y="758.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="404.55" cy="763" r="5" fill="#00669a"/>
+<path d="M35.00,777.00 L982.00,777.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="35.00" y="797.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Huffman</text>
+<text x="116.00" y="797.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="797.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="797.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<rect x="945.50" y="787.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="884.49" cy="792" r="5" fill="#00669a"/>
+<path d="M35.00,806.00 L982.00,806.00" fill="none" stroke="#d8e0e5" stroke-width="1"/>
+<text x="35.00" y="826.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">X25519</text>
+<text x="116.00" y="826.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="826.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">ARM64</text>
+<text x="257.00" y="826.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<rect x="945.50" y="816.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="820.55" cy="821" r="5" fill="#00669a"/>
+<text x="35.00" y="855.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">X25519</text>
+<text x="116.00" y="855.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="855.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">ARM64</text>
+<text x="257.00" y="855.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Inline</text>
+<rect x="945.50" y="845.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="562.54" cy="850" r="5" fill="#00669a"/>
+<text x="35.00" y="884.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">X25519</text>
+<text x="116.00" y="884.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="884.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="884.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Index</text>
+<path d="M778.26,879.00 L449.79,879.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="773.76" y="874.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="449.79" cy="879" r="5" fill="#00669a"/>
+<text x="35.00" y="913.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">X25519</text>
+<text x="116.00" y="913.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">Astra</text>
+<text x="176.00" y="913.00" fill="#1b2532" font-size="15" text-anchor="start" font-weight="400">x86-64</text>
+<text x="257.00" y="913.00" fill="#526373" font-size="14" text-anchor="middle" font-weight="400">Inline</text>
+<path d="M579.31,908.00 L471.19,908.00" fill="none" stroke="#a5b3c1" stroke-width="2"/>
+<rect x="574.81" y="903.5" width="9" height="9" fill="#ae4308"/>
+<circle cx="471.19" cy="908" r="5" fill="#00669a"/>
+<circle cx="300.00" cy="945" r="5" fill="#00669a"/>
+<text x="314.00" y="950.00" fill="#00669a" font-size="16" text-anchor="start" font-weight="700">Workshop</text>
+<rect x="432.50" y="940.5" width="9" height="9" fill="#ae4308"/>
+<text x="450.00" y="950.00" fill="#ae4308" font-size="16" text-anchor="start" font-weight="700">Batch</text>
+<text x="985.00" y="950.00" fill="#526373" font-size="14" text-anchor="end" font-weight="400">Crucible 30   /   12-minute window</text>
+</g></svg>
