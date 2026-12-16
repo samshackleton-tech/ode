@@ -1,0 +1,6935 @@
+{
+  "study": "crucible31-ode2-incremental-c652",
+  "registered_revision": "b9daf091551340a5d7f37e89f2d246159466a3c6",
+  "scope": "Offline replay only. One row per original session. Split and shared are replay policies, not new assignments. The original delivery score does not change.",
+  "patched": "Registered sources with only the producer key and statement index changes. The same registered binaries read the evidence. The index changes are the three cache_inputs hunks in prove.py.",
+  "patched_source_sha256": {
+    "proof-core/statement.py": "4a8ebae974fce8fa513aa640fd5742c3b2b4db60bd9c6effd951f8cdfd7822cd",
+    "proof-core/prove.py": "a3e54c8ab0cdf23761db424d132d93404fe1b0783c3fb145a946d7f206b3674d",
+    "proof-core/proof_cache.py": "44e3f252a33a165958396189f4910dfbc75bb552093b37e445057b27e1c883b0"
+  },
+  "policy_columns": [
+    "primary_queries",
+    "primary_hits",
+    "secondary_queries",
+    "primary_solver_units",
+    "summed_operation_seconds"
+  ],
+  "all_sites_and_statuses_match": "Operation, saved source, target function, tool status, stop cause, selected pack site when recorded and complete audit outcome agree across all four replays. Both versions reproduce the original private tree disagreement under both policies.",
+  "primary_records": "Number of function records per policy. A hit is replayed rather than proved again.",
+  "exact_objects": "Number of replays yielding the entire original delivery object, including embedded proof. Includes the late pass. No native tests or model calls in replay.",
+  "rows": [
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          394,
+          0,
+          0,
+          42515,
+          2.668966
+        ],
+        "shared": [
+          394,
+          0,
+          0,
+          42515,
+          2.555696
+        ]
+      },
+      "patched": {
+        "split": [
+          394,
+          0,
+          0,
+          42515,
+          2.848156
+        ],
+        "shared": [
+          394,
+          0,
+          0,
+          42515,
+          2.952215
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          401,
+          0,
+          0,
+          46661,
+          2.025179
+        ],
+        "shared": [
+          401,
+          0,
+          0,
+          46661,
+          2.189496
+        ]
+      },
+      "patched": {
+        "split": [
+          401,
+          0,
+          0,
+          46661,
+          2.195529
+        ],
+        "shared": [
+          401,
+          0,
+          0,
+          46661,
+          2.450708
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          401,
+          0,
+          0,
+          46393,
+          2.33631
+        ],
+        "shared": [
+          401,
+          0,
+          0,
+          46393,
+          2.258231
+        ]
+      },
+      "patched": {
+        "split": [
+          401,
+          0,
+          0,
+          46393,
+          2.714601
+        ],
+        "shared": [
+          401,
+          0,
+          0,
+          46393,
+          2.620355
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          423,
+          0,
+          0,
+          50580,
+          2.155265
+        ],
+        "shared": [
+          423,
+          0,
+          0,
+          50580,
+          2.096869
+        ]
+      },
+      "patched": {
+        "split": [
+          423,
+          0,
+          0,
+          50580,
+          2.414218
+        ],
+        "shared": [
+          423,
+          0,
+          0,
+          50580,
+          2.656167
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          419,
+          0,
+          0,
+          54307,
+          2.091214
+        ],
+        "shared": [
+          419,
+          0,
+          0,
+          54307,
+          2.175974
+        ]
+      },
+      "patched": {
+        "split": [
+          419,
+          0,
+          0,
+          54307,
+          2.544985
+        ],
+        "shared": [
+          419,
+          0,
+          0,
+          54307,
+          2.521515
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          421,
+          0,
+          0,
+          52998,
+          2.34553
+        ],
+        "shared": [
+          421,
+          0,
+          0,
+          52998,
+          2.252664
+        ]
+      },
+      "patched": {
+        "split": [
+          421,
+          0,
+          0,
+          52998,
+          3.046023
+        ],
+        "shared": [
+          421,
+          0,
+          0,
+          52998,
+          2.768401
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          431,
+          0,
+          0,
+          48696,
+          2.156209
+        ],
+        "shared": [
+          431,
+          0,
+          0,
+          48696,
+          2.156231
+        ]
+      },
+      "patched": {
+        "split": [
+          431,
+          0,
+          0,
+          48696,
+          2.694985
+        ],
+        "shared": [
+          431,
+          0,
+          0,
+          48696,
+          2.740412
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          439,
+          0,
+          0,
+          52230,
+          2.165341
+        ],
+        "shared": [
+          439,
+          0,
+          0,
+          52230,
+          2.172277
+        ]
+      },
+      "patched": {
+        "split": [
+          439,
+          0,
+          0,
+          52230,
+          2.577075
+        ],
+        "shared": [
+          439,
+          0,
+          0,
+          52230,
+          2.80687
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 1,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 12,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          655,
+          0,
+          0,
+          56102,
+          3.884707
+        ],
+        "shared": [
+          655,
+          0,
+          0,
+          56102,
+          3.417955
+        ]
+      },
+      "patched": {
+        "split": [
+          655,
+          0,
+          0,
+          56102,
+          4.451617
+        ],
+        "shared": [
+          376,
+          4,
+          0,
+          32707,
+          3.626208
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          354,
+          0,
+          0,
+          35423,
+          2.488101
+        ],
+        "shared": [
+          354,
+          0,
+          0,
+          35423,
+          2.456511
+        ]
+      },
+      "patched": {
+        "split": [
+          354,
+          0,
+          0,
+          35423,
+          2.781307
+        ],
+        "shared": [
+          354,
+          0,
+          0,
+          35423,
+          3.37349
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          437,
+          0,
+          0,
+          49151,
+          2.198225
+        ],
+        "shared": [
+          437,
+          0,
+          0,
+          49151,
+          2.214359
+        ]
+      },
+      "patched": {
+        "split": [
+          437,
+          0,
+          0,
+          49151,
+          2.968324
+        ],
+        "shared": [
+          437,
+          0,
+          0,
+          49151,
+          2.567456
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 7,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          417,
+          0,
+          0,
+          47391,
+          2.270352
+        ],
+        "shared": [
+          417,
+          0,
+          0,
+          47391,
+          2.307436
+        ]
+      },
+      "patched": {
+        "split": [
+          417,
+          0,
+          0,
+          47391,
+          2.629605
+        ],
+        "shared": [
+          417,
+          0,
+          0,
+          47391,
+          3.09061
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          413,
+          0,
+          0,
+          49934,
+          2.325905
+        ],
+        "shared": [
+          413,
+          0,
+          0,
+          49934,
+          2.321093
+        ]
+      },
+      "patched": {
+        "split": [
+          413,
+          0,
+          0,
+          49934,
+          2.785712
+        ],
+        "shared": [
+          413,
+          0,
+          0,
+          49934,
+          2.913941
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          423,
+          0,
+          0,
+          50897,
+          2.163547
+        ],
+        "shared": [
+          423,
+          0,
+          0,
+          50897,
+          2.203844
+        ]
+      },
+      "patched": {
+        "split": [
+          423,
+          0,
+          0,
+          50897,
+          2.64955
+        ],
+        "shared": [
+          423,
+          0,
+          0,
+          50897,
+          2.4877
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          450,
+          0,
+          0,
+          61375,
+          2.282128
+        ],
+        "shared": [
+          450,
+          0,
+          0,
+          61375,
+          2.342207
+        ]
+      },
+      "patched": {
+        "split": [
+          450,
+          0,
+          0,
+          61375,
+          2.75
+        ],
+        "shared": [
+          450,
+          0,
+          0,
+          61375,
+          2.955911
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 10,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          420,
+          3,
+          65,
+          52815,
+          3.608102
+        ],
+        "shared": [
+          420,
+          3,
+          65,
+          52815,
+          4.075664
+        ]
+      },
+      "patched": {
+        "split": [
+          420,
+          3,
+          65,
+          52815,
+          4.484125
+        ],
+        "shared": [
+          420,
+          3,
+          65,
+          52815,
+          4.388705
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 6,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          412,
+          0,
+          0,
+          49377,
+          2.167865
+        ],
+        "shared": [
+          412,
+          0,
+          0,
+          49377,
+          2.152771
+        ]
+      },
+      "patched": {
+        "split": [
+          412,
+          0,
+          0,
+          49377,
+          2.674773
+        ],
+        "shared": [
+          412,
+          0,
+          0,
+          49377,
+          2.406321
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 7,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          726,
+          0,
+          217,
+          52072,
+          4.353815
+        ],
+        "shared": [
+          726,
+          0,
+          217,
+          52072,
+          3.978401
+        ]
+      },
+      "patched": {
+        "split": [
+          726,
+          0,
+          217,
+          52072,
+          4.793817
+        ],
+        "shared": [
+          726,
+          0,
+          217,
+          52072,
+          5.126181
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          428,
+          0,
+          0,
+          44664,
+          2.239417
+        ],
+        "shared": [
+          428,
+          0,
+          0,
+          44664,
+          2.265184
+        ]
+      },
+      "patched": {
+        "split": [
+          428,
+          0,
+          0,
+          44664,
+          2.813834
+        ],
+        "shared": [
+          428,
+          0,
+          0,
+          44664,
+          3.022105
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 5,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          470,
+          0,
+          0,
+          70549,
+          2.33768
+        ],
+        "shared": [
+          470,
+          0,
+          0,
+          70549,
+          2.265018
+        ]
+      },
+      "patched": {
+        "split": [
+          470,
+          0,
+          0,
+          70549,
+          2.886309
+        ],
+        "shared": [
+          470,
+          0,
+          0,
+          70549,
+          2.674548
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          415,
+          0,
+          0,
+          43024,
+          2.32256
+        ],
+        "shared": [
+          415,
+          0,
+          0,
+          43024,
+          2.28498
+        ]
+      },
+      "patched": {
+        "split": [
+          415,
+          0,
+          0,
+          43024,
+          2.875178
+        ],
+        "shared": [
+          415,
+          0,
+          0,
+          43024,
+          2.899228
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          407,
+          0,
+          0,
+          42319,
+          2.302452
+        ],
+        "shared": [
+          407,
+          0,
+          0,
+          42319,
+          2.361963
+        ]
+      },
+      "patched": {
+        "split": [
+          407,
+          0,
+          0,
+          42319,
+          3.067441
+        ],
+        "shared": [
+          407,
+          0,
+          0,
+          42319,
+          2.686721
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 7,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          421,
+          0,
+          0,
+          42525,
+          2.255982
+        ],
+        "shared": [
+          421,
+          0,
+          0,
+          42525,
+          2.229656
+        ]
+      },
+      "patched": {
+        "split": [
+          421,
+          0,
+          0,
+          42525,
+          2.507339
+        ],
+        "shared": [
+          421,
+          0,
+          0,
+          42525,
+          2.599517
+        ]
+      }
+    },
+    {
+      "task": "base64_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          335,
+          0,
+          0,
+          30189,
+          2.429586
+        ],
+        "shared": [
+          335,
+          0,
+          0,
+          30189,
+          2.419031
+        ]
+      },
+      "patched": {
+        "split": [
+          335,
+          0,
+          0,
+          30189,
+          3.288524
+        ],
+        "shared": [
+          335,
+          0,
+          0,
+          30189,
+          2.847195
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 3,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 49,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          4527,
+          26,
+          564,
+          21666138,
+          28.524036
+        ],
+        "shared": [
+          4527,
+          26,
+          564,
+          21666138,
+          29.674192
+        ]
+      },
+      "patched": {
+        "split": [
+          4527,
+          26,
+          564,
+          21666138,
+          35.266902
+        ],
+        "shared": [
+          4527,
+          26,
+          564,
+          21666138,
+          34.345743
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 5,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 74,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          6040,
+          31,
+          0,
+          26318710,
+          28.156008
+        ],
+        "shared": [
+          6040,
+          31,
+          0,
+          26318710,
+          29.323006
+        ]
+      },
+      "patched": {
+        "split": [
+          6040,
+          31,
+          0,
+          26318710,
+          34.779798
+        ],
+        "shared": [
+          4725,
+          48,
+          0,
+          22095515,
+          31.297796
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 7,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 88,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          13840,
+          46,
+          0,
+          37685256,
+          71.04403
+        ],
+        "shared": [
+          13840,
+          46,
+          0,
+          37685256,
+          68.522233
+        ]
+      },
+      "patched": {
+        "split": [
+          13840,
+          46,
+          0,
+          37685256,
+          80.780376
+        ],
+        "shared": [
+          11857,
+          63,
+          0,
+          33194556,
+          74.432948
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 4,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 49,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          5397,
+          29,
+          636,
+          22121196,
+          32.812895
+        ],
+        "shared": [
+          5397,
+          29,
+          636,
+          22121196,
+          35.068653
+        ]
+      },
+      "patched": {
+        "split": [
+          5397,
+          29,
+          636,
+          22121196,
+          37.818017
+        ],
+        "shared": [
+          5397,
+          29,
+          636,
+          22121196,
+          39.156519
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 5,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 85,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          7493,
+          44,
+          0,
+          11785912,
+          40.124925
+        ],
+        "shared": [
+          7493,
+          44,
+          0,
+          11785912,
+          40.671888
+        ]
+      },
+      "patched": {
+        "split": [
+          7493,
+          44,
+          0,
+          11785912,
+          46.035828
+        ],
+        "shared": [
+          4647,
+          59,
+          0,
+          6165778,
+          32.632138
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 44,
+        "SUBMIT": 13,
+        "ASM": 20,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 955,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          115593,
+          781,
+          2345,
+          324735889,
+          552.100137
+        ],
+        "shared": [
+          115593,
+          781,
+          2345,
+          324735889,
+          551.974292
+        ]
+      },
+      "patched": {
+        "split": [
+          115593,
+          781,
+          2345,
+          324735889,
+          611.739924
+        ],
+        "shared": [
+          113958,
+          800,
+          2345,
+          320455032,
+          605.229287
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 7,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 113,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          7292,
+          87,
+          734,
+          22349724,
+          62.268121
+        ],
+        "shared": [
+          7292,
+          87,
+          734,
+          22349724,
+          60.803421
+        ]
+      },
+      "patched": {
+        "split": [
+          7292,
+          87,
+          734,
+          22349724,
+          72.44773
+        ],
+        "shared": [
+          7292,
+          87,
+          734,
+          22349724,
+          68.107897
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 5,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 91,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          5947,
+          45,
+          0,
+          25639813,
+          30.898636
+        ],
+        "shared": [
+          5947,
+          45,
+          0,
+          25639813,
+          31.838751
+        ]
+      },
+      "patched": {
+        "split": [
+          5947,
+          45,
+          0,
+          25639813,
+          37.278764
+        ],
+        "shared": [
+          4645,
+          64,
+          0,
+          21629691,
+          32.830447
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 4,
+        "SUBMIT": 4,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 125,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          8404,
+          80,
+          0,
+          25778572,
+          42.660059
+        ],
+        "shared": [
+          8404,
+          80,
+          0,
+          25778572,
+          43.319935
+        ]
+      },
+      "patched": {
+        "split": [
+          8404,
+          80,
+          0,
+          25778572,
+          49.145643
+        ],
+        "shared": [
+          7255,
+          97,
+          0,
+          21919056,
+          46.306616
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 29,
+        "ASM": 27,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 563,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          120361,
+          488,
+          4280,
+          121596195,
+          601.640386
+        ],
+        "shared": [
+          120361,
+          488,
+          4280,
+          121596195,
+          602.743076
+        ]
+      },
+      "patched": {
+        "split": [
+          120361,
+          488,
+          4280,
+          121596195,
+          656.105948
+        ],
+        "shared": [
+          120361,
+          488,
+          4280,
+          121596195,
+          661.078822
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 33,
+        "SUBMIT": 24,
+        "ASM": 30,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1021,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          103278,
+          848,
+          3601,
+          250899820,
+          443.596748
+        ],
+        "shared": [
+          103278,
+          848,
+          3601,
+          250899820,
+          444.793432
+        ]
+      },
+      "patched": {
+        "split": [
+          103278,
+          848,
+          3601,
+          250899820,
+          490.109255
+        ],
+        "shared": [
+          102089,
+          867,
+          3601,
+          246993463,
+          484.914365
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 5,
+        "SUBMIT": 3,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 108,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          4388,
+          66,
+          0,
+          8473552,
+          28.664236
+        ],
+        "shared": [
+          4388,
+          66,
+          0,
+          8473552,
+          30.21854
+        ]
+      },
+      "patched": {
+        "split": [
+          4388,
+          66,
+          0,
+          8473552,
+          35.709665
+        ],
+        "shared": [
+          3004,
+          85,
+          0,
+          4375980,
+          31.837125
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 6,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 60,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          8873,
+          31,
+          385,
+          26429011,
+          34.590334
+        ],
+        "shared": [
+          8873,
+          31,
+          385,
+          26429011,
+          36.343185
+        ]
+      },
+      "patched": {
+        "split": [
+          8873,
+          31,
+          385,
+          26429011,
+          40.595283
+        ],
+        "shared": [
+          8873,
+          31,
+          385,
+          26429011,
+          39.996487
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 5,
+        "SUBMIT": 0,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 33,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          17811,
+          22,
+          0,
+          135223641,
+          122.894798
+        ],
+        "shared": [
+          17811,
+          22,
+          0,
+          135223641,
+          120.219671
+        ]
+      },
+      "patched": {
+        "split": [
+          17811,
+          22,
+          0,
+          135223641,
+          136.523939
+        ],
+        "shared": [
+          17811,
+          22,
+          0,
+          135223641,
+          136.75885
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 9,
+        "SUBMIT": 3,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 129,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          9225,
+          76,
+          0,
+          53203431,
+          66.679306
+        ],
+        "shared": [
+          9216,
+          77,
+          0,
+          53203431,
+          63.283598
+        ]
+      },
+      "patched": {
+        "split": [
+          9225,
+          76,
+          0,
+          53203431,
+          73.498002
+        ],
+        "shared": [
+          7596,
+          98,
+          0,
+          48740290,
+          68.26928
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 12,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 73,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          38240,
+          48,
+          3025,
+          191293674,
+          123.682176
+        ],
+        "shared": [
+          38240,
+          48,
+          3025,
+          191293674,
+          125.160791
+        ]
+      },
+      "patched": {
+        "split": [
+          38240,
+          48,
+          3025,
+          191293674,
+          135.728607
+        ],
+        "shared": [
+          38240,
+          48,
+          3025,
+          191293674,
+          135.635269
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 6,
+        "SUBMIT": 3,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 141,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          13812,
+          91,
+          0,
+          99207122,
+          83.578917
+        ],
+        "shared": [
+          13803,
+          92,
+          0,
+          99207122,
+          86.137009
+        ]
+      },
+      "patched": {
+        "split": [
+          13812,
+          91,
+          0,
+          99207122,
+          94.516995
+        ],
+        "shared": [
+          12171,
+          112,
+          0,
+          94032865,
+          90.977729
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 5,
+        "SUBMIT": 4,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 124,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          8617,
+          78,
+          24,
+          30266512,
+          45.002948
+        ],
+        "shared": [
+          8617,
+          78,
+          24,
+          30266512,
+          44.373514
+        ]
+      },
+      "patched": {
+        "split": [
+          8617,
+          78,
+          24,
+          30266512,
+          51.592433
+        ],
+        "shared": [
+          6646,
+          96,
+          24,
+          24525250,
+          46.90944
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 10,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 120,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          28105,
+          88,
+          2641,
+          34149752,
+          81.120897
+        ],
+        "shared": [
+          28105,
+          88,
+          2641,
+          34149752,
+          82.169323
+        ]
+      },
+      "patched": {
+        "split": [
+          28105,
+          88,
+          2641,
+          34149752,
+          91.291286
+        ],
+        "shared": [
+          28105,
+          88,
+          2641,
+          34149752,
+          90.721903
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 13,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 140,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          7225,
+          78,
+          0,
+          26785354,
+          39.63494
+        ],
+        "shared": [
+          7225,
+          78,
+          0,
+          26785354,
+          41.264997
+        ]
+      },
+      "patched": {
+        "split": [
+          7225,
+          78,
+          0,
+          26785354,
+          44.888516
+        ],
+        "shared": [
+          5513,
+          100,
+          0,
+          22095494,
+          42.349632
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 20,
+        "SUBMIT": 7,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 288,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          31798,
+          188,
+          64,
+          39307874,
+          82.485452
+        ],
+        "shared": [
+          31798,
+          188,
+          64,
+          39307874,
+          84.153617
+        ]
+      },
+      "patched": {
+        "split": [
+          31798,
+          188,
+          64,
+          39307874,
+          93.71609
+        ],
+        "shared": [
+          28061,
+          208,
+          64,
+          33992738,
+          87.160606
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 3,
+        "ASM": 3,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 33,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          4089,
+          6,
+          652,
+          21519974,
+          25.489824
+        ],
+        "shared": [
+          4089,
+          6,
+          652,
+          21519974,
+          23.027079
+        ]
+      },
+      "patched": {
+        "split": [
+          4089,
+          6,
+          652,
+          21519974,
+          29.950135
+        ],
+        "shared": [
+          4089,
+          6,
+          652,
+          21519974,
+          26.435358
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 8,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 71,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          6593,
+          26,
+          0,
+          26875047,
+          32.073402
+        ],
+        "shared": [
+          6586,
+          27,
+          0,
+          26875047,
+          30.783322
+        ]
+      },
+      "patched": {
+        "split": [
+          6593,
+          26,
+          0,
+          26875047,
+          36.183345
+        ],
+        "shared": [
+          5183,
+          44,
+          0,
+          22627150,
+          35.118639
+        ]
+      }
+    },
+    {
+      "task": "zstd_frame_decode",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 13,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 153,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          8649,
+          95,
+          25,
+          28255930,
+          43.751492
+        ],
+        "shared": [
+          8649,
+          95,
+          25,
+          28255930,
+          44.779715
+        ]
+      },
+      "patched": {
+        "split": [
+          8649,
+          95,
+          25,
+          28255930,
+          50.140915
+        ],
+        "shared": [
+          6371,
+          119,
+          25,
+          23168925,
+          44.362311
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 36,
+        "ASM": 6,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1700,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          36720,
+          1600,
+          8043,
+          23126407,
+          489.260537
+        ],
+        "shared": [
+          36720,
+          1600,
+          8043,
+          23126407,
+          484.863438
+        ]
+      },
+      "patched": {
+        "split": [
+          36720,
+          1600,
+          8043,
+          23126407,
+          516.843254
+        ],
+        "shared": [
+          36720,
+          1600,
+          8043,
+          23126407,
+          522.903425
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 27,
+        "SUBMIT": 17,
+        "ASM": 9,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1801,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          117744,
+          1622,
+          5928,
+          109126116,
+          541.136469
+        ],
+        "shared": [
+          117744,
+          1622,
+          5928,
+          109126116,
+          550.013012
+        ]
+      },
+      "patched": {
+        "split": [
+          117744,
+          1622,
+          5928,
+          109126116,
+          601.347219
+        ],
+        "shared": [
+          109139,
+          1676,
+          3407,
+          99271612,
+          574.365329
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 30,
+        "SUBMIT": 12,
+        "ASM": 3,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1778,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          84253,
+          1567,
+          6096,
+          66091200,
+          535.279378
+        ],
+        "shared": [
+          84253,
+          1567,
+          6096,
+          66091200,
+          542.265642
+        ]
+      },
+      "patched": {
+        "split": [
+          84253,
+          1567,
+          6096,
+          66091200,
+          589.113823
+        ],
+        "shared": [
+          73016,
+          1626,
+          1566,
+          50576403,
+          559.526614
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 21,
+        "ASM": 5,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1103,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          65054,
+          1020,
+          6832,
+          50538255,
+          607.449227
+        ],
+        "shared": [
+          65054,
+          1020,
+          6832,
+          50538255,
+          605.345146
+        ]
+      },
+      "patched": {
+        "split": [
+          65054,
+          1020,
+          6832,
+          50538255,
+          664.720188
+        ],
+        "shared": [
+          65054,
+          1020,
+          6832,
+          50538255,
+          667.572236
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 13,
+        "SUBMIT": 10,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 983,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          65149,
+          847,
+          3517,
+          38890236,
+          605.185853
+        ],
+        "shared": [
+          65144,
+          848,
+          3507,
+          38890173,
+          620.000848
+        ]
+      },
+      "patched": {
+        "split": [
+          65149,
+          847,
+          3517,
+          38890236,
+          678.223195
+        ],
+        "shared": [
+          54992,
+          905,
+          261,
+          25662037,
+          639.875813
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 25,
+        "SUBMIT": 10,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1337,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          64280,
+          1163,
+          3042,
+          43556830,
+          594.53314
+        ],
+        "shared": [
+          64275,
+          1164,
+          3037,
+          43556767,
+          586.407676
+        ]
+      },
+      "patched": {
+        "split": [
+          64280,
+          1163,
+          3042,
+          43556830,
+          649.072768
+        ],
+        "shared": [
+          53531,
+          1228,
+          134,
+          31279118,
+          619.731425
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 24,
+        "ASM": 10,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1265,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          76098,
+          1169,
+          4668,
+          61603178,
+          548.210524
+        ],
+        "shared": [
+          76098,
+          1169,
+          4668,
+          61603178,
+          549.256265
+        ]
+      },
+      "patched": {
+        "split": [
+          76098,
+          1169,
+          4668,
+          61603178,
+          602.515577
+        ],
+        "shared": [
+          76098,
+          1169,
+          4668,
+          61603178,
+          596.578057
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 51,
+        "SUBMIT": 3,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 2545,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          82419,
+          2314,
+          192,
+          84317471,
+          525.074395
+        ],
+        "shared": [
+          82292,
+          2316,
+          192,
+          84294639,
+          525.304964
+        ]
+      },
+      "patched": {
+        "split": [
+          78106,
+          2345,
+          192,
+          77488211,
+          560.839833
+        ],
+        "shared": [
+          65374,
+          2411,
+          192,
+          63820967,
+          546.493312
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 21,
+        "SUBMIT": 19,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1710,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          76995,
+          1562,
+          576,
+          56988370,
+          525.291819
+        ],
+        "shared": [
+          76995,
+          1562,
+          576,
+          56988370,
+          522.255724
+        ]
+      },
+      "patched": {
+        "split": [
+          76995,
+          1562,
+          576,
+          56988370,
+          564.981479
+        ],
+        "shared": [
+          64143,
+          1618,
+          576,
+          38670071,
+          545.292662
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 29,
+        "ASM": 8,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1226,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          35268,
+          1117,
+          7898,
+          74795796,
+          412.483125
+        ],
+        "shared": [
+          35268,
+          1117,
+          7898,
+          74795796,
+          418.804505
+        ]
+      },
+      "patched": {
+        "split": [
+          35268,
+          1117,
+          7898,
+          74795796,
+          455.780559
+        ],
+        "shared": [
+          35268,
+          1117,
+          7898,
+          74795796,
+          448.522902
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 45,
+        "SUBMIT": 4,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1611,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          98750,
+          1432,
+          1166,
+          349414176,
+          423.36428
+        ],
+        "shared": [
+          98750,
+          1432,
+          1166,
+          349414176,
+          425.476935
+        ]
+      },
+      "patched": {
+        "split": [
+          98750,
+          1432,
+          1166,
+          349414176,
+          465.805117
+        ],
+        "shared": [
+          86156,
+          1484,
+          512,
+          331464273,
+          441.329757
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 47,
+        "SUBMIT": 4,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1996,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          45707,
+          1816,
+          192,
+          43697463,
+          351.797038
+        ],
+        "shared": [
+          45695,
+          1818,
+          192,
+          43697231,
+          350.010794
+        ]
+      },
+      "patched": {
+        "split": [
+          45707,
+          1816,
+          192,
+          43697463,
+          368.08891
+        ],
+        "shared": [
+          36122,
+          1883,
+          192,
+          33249729,
+          358.250591
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 18,
+        "ASM": 4,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 639,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          50842,
+          561,
+          2541,
+          78570302,
+          377.524368
+        ],
+        "shared": [
+          50842,
+          561,
+          2541,
+          78570302,
+          365.331853
+        ]
+      },
+      "patched": {
+        "split": [
+          50842,
+          561,
+          2541,
+          78570302,
+          399.826997
+        ],
+        "shared": [
+          50842,
+          561,
+          2541,
+          78570302,
+          401.161517
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 40,
+        "SUBMIT": 12,
+        "ASM": 3,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1807,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          70706,
+          1612,
+          926,
+          59264136,
+          392.748717
+        ],
+        "shared": [
+          70631,
+          1615,
+          926,
+          59245605,
+          385.594232
+        ]
+      },
+      "patched": {
+        "split": [
+          70706,
+          1612,
+          926,
+          59264136,
+          414.653193
+        ],
+        "shared": [
+          56665,
+          1672,
+          814,
+          42881675,
+          394.951367
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 31,
+        "SUBMIT": 11,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1309,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          83918,
+          1145,
+          1779,
+          55483578,
+          373.736628
+        ],
+        "shared": [
+          83918,
+          1145,
+          1779,
+          55483578,
+          365.191875
+        ]
+      },
+      "patched": {
+        "split": [
+          83918,
+          1145,
+          1779,
+          55483578,
+          395.747116
+        ],
+        "shared": [
+          69916,
+          1200,
+          1111,
+          43895442,
+          374.018769
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 29,
+        "ASM": 8,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 949,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          45096,
+          874,
+          6239,
+          146403940,
+          434.914431
+        ],
+        "shared": [
+          45096,
+          874,
+          6239,
+          146403940,
+          432.951178
+        ]
+      },
+      "patched": {
+        "split": [
+          45096,
+          874,
+          6239,
+          146403940,
+          483.428788
+        ],
+        "shared": [
+          45096,
+          874,
+          6239,
+          146403940,
+          478.938008
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 22,
+        "SUBMIT": 17,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1345,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          113660,
+          1226,
+          8952,
+          41456924,
+          437.379921
+        ],
+        "shared": [
+          113660,
+          1226,
+          8952,
+          41456924,
+          434.769589
+        ]
+      },
+      "patched": {
+        "split": [
+          113660,
+          1226,
+          8952,
+          41456924,
+          485.25952
+        ],
+        "shared": [
+          106337,
+          1266,
+          6264,
+          32035285,
+          454.004377
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 21,
+        "SUBMIT": 23,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1395,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          38519,
+          1255,
+          7257,
+          33977557,
+          332.491785
+        ],
+        "shared": [
+          38519,
+          1255,
+          7257,
+          33977557,
+          326.785581
+        ]
+      },
+      "patched": {
+        "split": [
+          38519,
+          1255,
+          7257,
+          33977557,
+          350.149447
+        ],
+        "shared": [
+          30436,
+          1301,
+          2687,
+          24508021,
+          324.182002
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 45,
+        "ASM": 5,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1260,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          54055,
+          1162,
+          24708,
+          31692496,
+          385.822136
+        ],
+        "shared": [
+          54055,
+          1162,
+          24708,
+          31692496,
+          388.222669
+        ]
+      },
+      "patched": {
+        "split": [
+          54055,
+          1162,
+          24708,
+          31692496,
+          418.797972
+        ],
+        "shared": [
+          54055,
+          1162,
+          24708,
+          31692496,
+          413.687627
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 7,
+        "SUBMIT": 36,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 916,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          81766,
+          776,
+          16980,
+          59855531,
+          348.867769
+        ],
+        "shared": [
+          81766,
+          776,
+          16980,
+          59855531,
+          349.115758
+        ]
+      },
+      "patched": {
+        "split": [
+          81766,
+          776,
+          16980,
+          59855531,
+          369.549878
+        ],
+        "shared": [
+          74076,
+          820,
+          16548,
+          50211501,
+          357.536336
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 22,
+        "SUBMIT": 0,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 687,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          35752,
+          589,
+          0,
+          18397812,
+          209.593647
+        ],
+        "shared": [
+          35752,
+          589,
+          0,
+          18397812,
+          210.084539
+        ]
+      },
+      "patched": {
+        "split": [
+          35752,
+          589,
+          0,
+          18397812,
+          217.660371
+        ],
+        "shared": [
+          35752,
+          589,
+          0,
+          18397812,
+          218.233145
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 34,
+        "ASM": 5,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1253,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          73471,
+          1160,
+          4262,
+          40820765,
+          361.161968
+        ],
+        "shared": [
+          73471,
+          1160,
+          4262,
+          40820765,
+          361.472727
+        ]
+      },
+      "patched": {
+        "split": [
+          73471,
+          1160,
+          4262,
+          40820765,
+          393.406717
+        ],
+        "shared": [
+          73471,
+          1160,
+          4262,
+          40820765,
+          383.749366
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 36,
+        "SUBMIT": 15,
+        "ASM": 3,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 1610,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          95173,
+          1461,
+          13784,
+          108753490,
+          438.555516
+        ],
+        "shared": [
+          95173,
+          1461,
+          13784,
+          108753490,
+          438.781067
+        ]
+      },
+      "patched": {
+        "split": [
+          95173,
+          1461,
+          13784,
+          108753490,
+          480.757392
+        ],
+        "shared": [
+          86308,
+          1513,
+          3116,
+          98282860,
+          454.815178
+        ]
+      }
+    },
+    {
+      "task": "zstd_huffman_literals",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 6,
+        "SUBMIT": 8,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 342,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          34109,
+          244,
+          1593,
+          27573505,
+          117.150647
+        ],
+        "shared": [
+          34098,
+          245,
+          1593,
+          27573320,
+          114.372312
+        ]
+      },
+      "patched": {
+        "split": [
+          34109,
+          244,
+          1593,
+          27573505,
+          124.657557
+        ],
+        "shared": [
+          26743,
+          282,
+          1593,
+          17768351,
+          113.376192
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          205,
+          0,
+          0,
+          16542,
+          1.888661
+        ],
+        "shared": [
+          205,
+          0,
+          0,
+          16542,
+          1.889359
+        ]
+      },
+      "patched": {
+        "split": [
+          205,
+          0,
+          0,
+          16542,
+          2.025249
+        ],
+        "shared": [
+          205,
+          0,
+          0,
+          16542,
+          2.102588
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          200,
+          0,
+          0,
+          17469,
+          1.910375
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          17469,
+          1.899177
+        ]
+      },
+      "patched": {
+        "split": [
+          200,
+          0,
+          0,
+          17469,
+          2.096144
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          17469,
+          1.989773
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          200,
+          0,
+          0,
+          16310,
+          1.856914
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          16310,
+          1.824681
+        ]
+      },
+      "patched": {
+        "split": [
+          200,
+          0,
+          0,
+          16310,
+          1.958863
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          16310,
+          1.957868
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          200,
+          0,
+          0,
+          16310,
+          1.803509
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          16310,
+          1.736527
+        ]
+      },
+      "patched": {
+        "split": [
+          200,
+          0,
+          0,
+          16310,
+          2.079046
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          16310,
+          1.972229
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          200,
+          0,
+          0,
+          17635,
+          1.8975
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          17635,
+          1.891414
+        ]
+      },
+      "patched": {
+        "split": [
+          200,
+          0,
+          0,
+          17635,
+          2.104646
+        ],
+        "shared": [
+          200,
+          0,
+          0,
+          17635,
+          2.008938
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          205,
+          0,
+          0,
+          17867,
+          1.770431
+        ],
+        "shared": [
+          205,
+          0,
+          0,
+          17867,
+          1.870036
+        ]
+      },
+      "patched": {
+        "split": [
+          205,
+          0,
+          0,
+          17867,
+          2.078471
+        ],
+        "shared": [
+          205,
+          0,
+          0,
+          17867,
+          2.159782
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          216,
+          0,
+          0,
+          17509,
+          1.893865
+        ],
+        "shared": [
+          216,
+          0,
+          0,
+          17509,
+          1.960988
+        ]
+      },
+      "patched": {
+        "split": [
+          216,
+          0,
+          0,
+          17509,
+          2.229421
+        ],
+        "shared": [
+          216,
+          0,
+          0,
+          17509,
+          2.311286
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          211,
+          0,
+          0,
+          16178,
+          2.106792
+        ],
+        "shared": [
+          211,
+          0,
+          0,
+          16178,
+          2.133153
+        ]
+      },
+      "patched": {
+        "split": [
+          211,
+          0,
+          0,
+          16178,
+          2.825181
+        ],
+        "shared": [
+          211,
+          0,
+          0,
+          16178,
+          2.806813
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          206,
+          0,
+          0,
+          15547,
+          2.014326
+        ],
+        "shared": [
+          206,
+          0,
+          0,
+          15547,
+          1.928001
+        ]
+      },
+      "patched": {
+        "split": [
+          206,
+          0,
+          0,
+          15547,
+          2.71254
+        ],
+        "shared": [
+          206,
+          0,
+          0,
+          15547,
+          2.627908
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          227,
+          0,
+          0,
+          19177,
+          1.919403
+        ],
+        "shared": [
+          227,
+          0,
+          0,
+          19177,
+          2.03488
+        ]
+      },
+      "patched": {
+        "split": [
+          227,
+          0,
+          0,
+          19177,
+          2.19693
+        ],
+        "shared": [
+          227,
+          0,
+          0,
+          19177,
+          2.308231
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          206,
+          0,
+          0,
+          15734,
+          2.14807
+        ],
+        "shared": [
+          206,
+          0,
+          0,
+          15734,
+          2.117014
+        ]
+      },
+      "patched": {
+        "split": [
+          206,
+          0,
+          0,
+          15734,
+          2.540787
+        ],
+        "shared": [
+          206,
+          0,
+          0,
+          15734,
+          2.635792
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          216,
+          0,
+          0,
+          17557,
+          1.897979
+        ],
+        "shared": [
+          216,
+          0,
+          0,
+          17557,
+          2.091597
+        ]
+      },
+      "patched": {
+        "split": [
+          216,
+          0,
+          0,
+          17557,
+          2.50404
+        ],
+        "shared": [
+          216,
+          0,
+          0,
+          17557,
+          2.649891
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          212,
+          0,
+          0,
+          17587,
+          1.854686
+        ],
+        "shared": [
+          212,
+          0,
+          0,
+          17587,
+          1.730567
+        ]
+      },
+      "patched": {
+        "split": [
+          212,
+          0,
+          0,
+          17587,
+          1.932734
+        ],
+        "shared": [
+          212,
+          0,
+          0,
+          17587,
+          2.006397
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          201,
+          0,
+          0,
+          16858,
+          2.186031
+        ],
+        "shared": [
+          201,
+          0,
+          0,
+          16858,
+          2.104956
+        ]
+      },
+      "patched": {
+        "split": [
+          201,
+          0,
+          0,
+          16858,
+          2.575139
+        ],
+        "shared": [
+          201,
+          0,
+          0,
+          16858,
+          2.361074
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 16,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          232,
+          5,
+          30,
+          19157,
+          3.609213
+        ],
+        "shared": [
+          232,
+          5,
+          30,
+          19157,
+          3.928207
+        ]
+      },
+      "patched": {
+        "split": [
+          232,
+          5,
+          30,
+          19157,
+          4.149542
+        ],
+        "shared": [
+          232,
+          5,
+          30,
+          19157,
+          4.781746
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          207,
+          0,
+          0,
+          17371,
+          1.798176
+        ],
+        "shared": [
+          207,
+          0,
+          0,
+          17371,
+          1.721487
+        ]
+      },
+      "patched": {
+        "split": [
+          207,
+          0,
+          0,
+          17371,
+          1.978274
+        ],
+        "shared": [
+          207,
+          0,
+          0,
+          17371,
+          2.201238
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          205,
+          0,
+          0,
+          17247,
+          1.82114
+        ],
+        "shared": [
+          205,
+          0,
+          0,
+          17247,
+          1.753682
+        ]
+      },
+      "patched": {
+        "split": [
+          205,
+          0,
+          0,
+          17247,
+          2.367409
+        ],
+        "shared": [
+          205,
+          0,
+          0,
+          17247,
+          2.10501
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 15,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          228,
+          5,
+          26,
+          17922,
+          3.321903
+        ],
+        "shared": [
+          228,
+          5,
+          26,
+          17922,
+          3.171552
+        ]
+      },
+      "patched": {
+        "split": [
+          228,
+          5,
+          26,
+          17922,
+          3.829623
+        ],
+        "shared": [
+          228,
+          5,
+          26,
+          17922,
+          3.786955
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          209,
+          0,
+          0,
+          16858,
+          2.027585
+        ],
+        "shared": [
+          209,
+          0,
+          0,
+          16858,
+          2.217153
+        ]
+      },
+      "patched": {
+        "split": [
+          209,
+          0,
+          0,
+          16858,
+          2.415929
+        ],
+        "shared": [
+          209,
+          0,
+          0,
+          16858,
+          2.522568
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          229,
+          0,
+          0,
+          19371,
+          1.790682
+        ],
+        "shared": [
+          229,
+          0,
+          0,
+          19371,
+          1.85582
+        ]
+      },
+      "patched": {
+        "split": [
+          229,
+          0,
+          0,
+          19371,
+          2.00667
+        ],
+        "shared": [
+          229,
+          0,
+          0,
+          19371,
+          2.069119
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          229,
+          0,
+          0,
+          19852,
+          1.804194
+        ],
+        "shared": [
+          229,
+          0,
+          0,
+          19852,
+          1.91241
+        ]
+      },
+      "patched": {
+        "split": [
+          229,
+          0,
+          0,
+          19852,
+          2.207343
+        ],
+        "shared": [
+          229,
+          0,
+          0,
+          19852,
+          2.413674
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 8,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          229,
+          0,
+          0,
+          18664,
+          1.991245
+        ],
+        "shared": [
+          229,
+          0,
+          0,
+          18664,
+          1.895066
+        ]
+      },
+      "patched": {
+        "split": [
+          229,
+          0,
+          0,
+          18664,
+          2.357205
+        ],
+        "shared": [
+          229,
+          0,
+          0,
+          18664,
+          2.580697
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          217,
+          0,
+          0,
+          17345,
+          2.00211
+        ],
+        "shared": [
+          217,
+          0,
+          0,
+          17345,
+          2.027091
+        ]
+      },
+      "patched": {
+        "split": [
+          217,
+          0,
+          0,
+          17345,
+          2.214882
+        ],
+        "shared": [
+          217,
+          0,
+          0,
+          17345,
+          2.781115
+        ]
+      }
+    },
+    {
+      "task": "png_chunk",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 9,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          206,
+          0,
+          0,
+          15801,
+          1.963596
+        ],
+        "shared": [
+          206,
+          0,
+          0,
+          15801,
+          2.067306
+        ]
+      },
+      "patched": {
+        "split": [
+          206,
+          0,
+          0,
+          15801,
+          2.5539
+        ],
+        "shared": [
+          206,
+          0,
+          0,
+          15801,
+          2.358402
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          523,
+          0,
+          0,
+          71331,
+          3.135329
+        ],
+        "shared": [
+          523,
+          0,
+          0,
+          71331,
+          3.111203
+        ]
+      },
+      "patched": {
+        "split": [
+          523,
+          0,
+          0,
+          71331,
+          3.976055
+        ],
+        "shared": [
+          523,
+          0,
+          0,
+          71331,
+          3.808072
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 2,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 26,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          912,
+          5,
+          0,
+          116955,
+          5.883754
+        ],
+        "shared": [
+          912,
+          5,
+          0,
+          116955,
+          6.544212
+        ]
+      },
+      "patched": {
+        "split": [
+          912,
+          5,
+          0,
+          116955,
+          7.31103
+        ],
+        "shared": [
+          516,
+          13,
+          0,
+          65525,
+          5.713263
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          524,
+          0,
+          0,
+          70981,
+          3.305161
+        ],
+        "shared": [
+          524,
+          0,
+          0,
+          70981,
+          3.182773
+        ]
+      },
+      "patched": {
+        "split": [
+          524,
+          0,
+          0,
+          70981,
+          3.989008
+        ],
+        "shared": [
+          524,
+          0,
+          0,
+          70981,
+          4.09017
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          523,
+          0,
+          0,
+          67204,
+          3.164086
+        ],
+        "shared": [
+          523,
+          0,
+          0,
+          67204,
+          3.330058
+        ]
+      },
+      "patched": {
+        "split": [
+          523,
+          0,
+          0,
+          67204,
+          3.846376
+        ],
+        "shared": [
+          523,
+          0,
+          0,
+          67204,
+          3.824835
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 3,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 25,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          11467,
+          4,
+          0,
+          3140656,
+          27.633288
+        ],
+        "shared": [
+          11467,
+          4,
+          0,
+          3140656,
+          26.089043
+        ]
+      },
+      "patched": {
+        "split": [
+          11467,
+          4,
+          0,
+          3140656,
+          32.349114
+        ],
+        "shared": [
+          11167,
+          9,
+          0,
+          3091168,
+          31.215558
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          531,
+          0,
+          0,
+          70492,
+          3.900085
+        ],
+        "shared": [
+          531,
+          0,
+          0,
+          70492,
+          4.023364
+        ]
+      },
+      "patched": {
+        "split": [
+          531,
+          0,
+          0,
+          70492,
+          4.133778
+        ],
+        "shared": [
+          531,
+          0,
+          0,
+          70492,
+          4.763472
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          479,
+          0,
+          0,
+          63389,
+          3.504533
+        ],
+        "shared": [
+          479,
+          0,
+          0,
+          63389,
+          3.243092
+        ]
+      },
+      "patched": {
+        "split": [
+          479,
+          0,
+          0,
+          63389,
+          3.701821
+        ],
+        "shared": [
+          479,
+          0,
+          0,
+          63389,
+          3.92693
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 1,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 21,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          848,
+          0,
+          0,
+          110100,
+          5.282057
+        ],
+        "shared": [
+          848,
+          0,
+          0,
+          110100,
+          5.087809
+        ]
+      },
+      "patched": {
+        "split": [
+          848,
+          0,
+          0,
+          110100,
+          6.130805
+        ],
+        "shared": [
+          471,
+          8,
+          0,
+          60107,
+          5.24501
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          477,
+          0,
+          0,
+          64544,
+          3.275144
+        ],
+        "shared": [
+          477,
+          0,
+          0,
+          64544,
+          3.584944
+        ]
+      },
+      "patched": {
+        "split": [
+          477,
+          0,
+          0,
+          64544,
+          3.893877
+        ],
+        "shared": [
+          477,
+          0,
+          0,
+          64544,
+          3.831718
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          477,
+          0,
+          0,
+          60543,
+          3.260427
+        ],
+        "shared": [
+          477,
+          0,
+          0,
+          60543,
+          3.626862
+        ]
+      },
+      "patched": {
+        "split": [
+          477,
+          0,
+          0,
+          60543,
+          3.976029
+        ],
+        "shared": [
+          477,
+          0,
+          0,
+          60543,
+          3.848622
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 2,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 26,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          862,
+          5,
+          0,
+          121528,
+          6.535759
+        ],
+        "shared": [
+          862,
+          5,
+          0,
+          121528,
+          6.168621
+        ]
+      },
+      "patched": {
+        "split": [
+          862,
+          5,
+          0,
+          121528,
+          7.385433
+        ],
+        "shared": [
+          479,
+          13,
+          0,
+          67121,
+          6.244655
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 2,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 26,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          862,
+          5,
+          0,
+          121580,
+          6.900021
+        ],
+        "shared": [
+          862,
+          5,
+          0,
+          121580,
+          6.175516
+        ]
+      },
+      "patched": {
+        "split": [
+          862,
+          5,
+          0,
+          121580,
+          7.745312
+        ],
+        "shared": [
+          479,
+          13,
+          0,
+          67157,
+          6.463022
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 17,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          2739,
+          3,
+          277,
+          1113812,
+          10.968904
+        ],
+        "shared": [
+          2739,
+          3,
+          277,
+          1113812,
+          11.064764
+        ]
+      },
+      "patched": {
+        "split": [
+          2739,
+          3,
+          277,
+          1113812,
+          12.693222
+        ],
+        "shared": [
+          2739,
+          3,
+          277,
+          1113812,
+          12.477077
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 3,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 24,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          3464,
+          8,
+          0,
+          501064,
+          8.567179
+        ],
+        "shared": [
+          3464,
+          8,
+          0,
+          501064,
+          8.356448
+        ]
+      },
+      "patched": {
+        "split": [
+          3464,
+          8,
+          0,
+          501064,
+          9.943655
+        ],
+        "shared": [
+          1744,
+          15,
+          0,
+          251338,
+          7.223809
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 4,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 32,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          2118,
+          10,
+          244,
+          316726,
+          10.440598
+        ],
+        "shared": [
+          2118,
+          10,
+          244,
+          316726,
+          9.795213
+        ]
+      },
+      "patched": {
+        "split": [
+          2118,
+          10,
+          244,
+          316726,
+          11.631317
+        ],
+        "shared": [
+          1298,
+          19,
+          244,
+          182115,
+          10.29873
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 10,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          835,
+          0,
+          0,
+          128754,
+          2.807918
+        ],
+        "shared": [
+          835,
+          0,
+          0,
+          128754,
+          2.735717
+        ]
+      },
+      "patched": {
+        "split": [
+          835,
+          0,
+          0,
+          128754,
+          3.541503
+        ],
+        "shared": [
+          835,
+          0,
+          0,
+          128754,
+          3.237642
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 2,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 20,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          2115,
+          4,
+          0,
+          269341,
+          6.587623
+        ],
+        "shared": [
+          2115,
+          4,
+          0,
+          269341,
+          6.305986
+        ]
+      },
+      "patched": {
+        "split": [
+          2115,
+          4,
+          0,
+          269341,
+          7.128275
+        ],
+        "shared": [
+          1542,
+          8,
+          0,
+          173629,
+          6.463262
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 2,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 23,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          1513,
+          4,
+          0,
+          231303,
+          5.639315
+        ],
+        "shared": [
+          1513,
+          4,
+          0,
+          231303,
+          5.467738
+        ]
+      },
+      "patched": {
+        "split": [
+          1513,
+          4,
+          0,
+          231303,
+          6.425906
+        ],
+        "shared": [
+          823,
+          11,
+          0,
+          124875,
+          5.730818
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 10,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          863,
+          0,
+          0,
+          146469,
+          4.0348
+        ],
+        "shared": [
+          863,
+          0,
+          0,
+          146469,
+          4.069455
+        ]
+      },
+      "patched": {
+        "split": [
+          863,
+          0,
+          0,
+          146469,
+          4.463343
+        ],
+        "shared": [
+          863,
+          0,
+          0,
+          146469,
+          5.016423
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 11,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          815,
+          0,
+          0,
+          132288,
+          3.405051
+        ],
+        "shared": [
+          815,
+          0,
+          0,
+          132288,
+          3.195564
+        ]
+      },
+      "patched": {
+        "split": [
+          815,
+          0,
+          0,
+          132288,
+          3.465641
+        ],
+        "shared": [
+          815,
+          0,
+          0,
+          132288,
+          3.836576
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 12,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          1068,
+          0,
+          214,
+          140912,
+          6.476221
+        ],
+        "shared": [
+          1068,
+          0,
+          214,
+          140912,
+          6.267612
+        ]
+      },
+      "patched": {
+        "split": [
+          1068,
+          0,
+          214,
+          140912,
+          7.46021
+        ],
+        "shared": [
+          1068,
+          0,
+          214,
+          140912,
+          6.537144
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 10,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          1329,
+          0,
+          215,
+          320110,
+          6.160086
+        ],
+        "shared": [
+          1329,
+          0,
+          215,
+          320110,
+          6.770954
+        ]
+      },
+      "patched": {
+        "split": [
+          1329,
+          0,
+          215,
+          320110,
+          6.903894
+        ],
+        "shared": [
+          1329,
+          0,
+          215,
+          320110,
+          7.542871
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 11,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          759,
+          0,
+          0,
+          114054,
+          3.143966
+        ],
+        "shared": [
+          759,
+          0,
+          0,
+          114054,
+          3.12618
+        ]
+      },
+      "patched": {
+        "split": [
+          759,
+          0,
+          0,
+          114054,
+          3.992309
+        ],
+        "shared": [
+          759,
+          0,
+          0,
+          114054,
+          4.38721
+        ]
+      }
+    },
+    {
+      "task": "utf8_to_utf16",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 2,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 13,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          2015,
+          1,
+          0,
+          570018,
+          6.198106
+        ],
+        "shared": [
+          2015,
+          1,
+          0,
+          570018,
+          6.021623
+        ]
+      },
+      "patched": {
+        "split": [
+          2015,
+          1,
+          0,
+          570018,
+          7.407159
+        ],
+        "shared": [
+          1073,
+          5,
+          0,
+          294379,
+          5.650285
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 4,
+        "ASM": 6,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 97,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          8722,
+          51,
+          2263,
+          28543774,
+          111.54154
+        ],
+        "shared": [
+          8722,
+          51,
+          2263,
+          28543774,
+          110.250031
+        ]
+      },
+      "patched": {
+        "split": [
+          8722,
+          51,
+          2263,
+          28543774,
+          122.511638
+        ],
+        "shared": [
+          8722,
+          51,
+          2263,
+          28543774,
+          120.282985
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 11,
+        "SUBMIT": 3,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 153,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          18238,
+          91,
+          64,
+          67511330,
+          246.874466
+        ],
+        "shared": [
+          18221,
+          92,
+          64,
+          67506582,
+          245.112333
+        ]
+      },
+      "patched": {
+        "split": [
+          18238,
+          91,
+          64,
+          67511330,
+          260.805255
+        ],
+        "shared": [
+          13696,
+          119,
+          64,
+          51934050,
+          236.73123
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 7,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 126,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          29348,
+          66,
+          0,
+          24538056,
+          945.133659
+        ],
+        "shared": [
+          29331,
+          67,
+          0,
+          24533308,
+          947.7301
+        ]
+      },
+      "patched": {
+        "split": [
+          29348,
+          66,
+          0,
+          24538056,
+          1021.778833
+        ],
+        "shared": [
+          15687,
+          94,
+          0,
+          14702375,
+          545.131626
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 9,
+        "ASM": 6,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 119,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          25457,
+          88,
+          2121,
+          93342602,
+          323.644856
+        ],
+        "shared": [
+          25457,
+          88,
+          2121,
+          93342602,
+          320.570621
+        ]
+      },
+      "patched": {
+        "split": [
+          25457,
+          88,
+          2121,
+          93342602,
+          345.976903
+        ],
+        "shared": [
+          25457,
+          88,
+          2121,
+          93342602,
+          339.761768
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 18,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 228,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          64627,
+          175,
+          610,
+          348120988,
+          676.398846
+        ],
+        "shared": [
+          64610,
+          176,
+          610,
+          348116240,
+          676.118101
+        ]
+      },
+      "patched": {
+        "split": [
+          64627,
+          175,
+          610,
+          348120988,
+          751.676814
+        ],
+        "shared": [
+          60289,
+          196,
+          482,
+          339134582,
+          730.235617
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 9,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 80,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          12576,
+          38,
+          0,
+          46650616,
+          135.712304
+        ],
+        "shared": [
+          12559,
+          39,
+          0,
+          46645868,
+          139.72126
+        ]
+      },
+      "patched": {
+        "split": [
+          12576,
+          38,
+          0,
+          46650616,
+          146.529187
+        ],
+        "shared": [
+          8645,
+          50,
+          0,
+          32628037,
+          128.486538
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 4,
+        "ASM": 6,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 35,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          9024,
+          6,
+          669,
+          31059167,
+          173.649258
+        ],
+        "shared": [
+          9024,
+          6,
+          669,
+          31059167,
+          165.607873
+        ]
+      },
+      "patched": {
+        "split": [
+          9024,
+          6,
+          669,
+          31059167,
+          178.979054
+        ],
+        "shared": [
+          9024,
+          6,
+          669,
+          31059167,
+          178.609398
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 11,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 150,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          12404,
+          81,
+          1077,
+          74422005,
+          185.624888
+        ],
+        "shared": [
+          12248,
+          86,
+          989,
+          74104557,
+          188.207119
+        ]
+      },
+      "patched": {
+        "split": [
+          12404,
+          81,
+          1077,
+          74422005,
+          197.34019
+        ],
+        "shared": [
+          9057,
+          106,
+          530,
+          57995361,
+          167.958839
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 22,
+        "SUBMIT": 2,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 235,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          37052,
+          156,
+          0,
+          148174410,
+          439.896553
+        ],
+        "shared": [
+          36963,
+          159,
+          0,
+          147801372,
+          437.045545
+        ]
+      },
+      "patched": {
+        "split": [
+          36953,
+          157,
+          0,
+          146059423,
+          474.128358
+        ],
+        "shared": [
+          34076,
+          178,
+          0,
+          136837815,
+          468.932747
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 4,
+        "ASM": 5,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 63,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          8252,
+          34,
+          1101,
+          61718655,
+          96.100711
+        ],
+        "shared": [
+          8252,
+          34,
+          1101,
+          61718655,
+          94.082923
+        ]
+      },
+      "patched": {
+        "split": [
+          8252,
+          34,
+          1101,
+          61718655,
+          106.939667
+        ],
+        "shared": [
+          8252,
+          34,
+          1101,
+          61718655,
+          102.470426
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 24,
+        "SUBMIT": 1,
+        "ASM": 5,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 255,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          11409,
+          158,
+          0,
+          26068836,
+          102.556442
+        ],
+        "shared": [
+          11371,
+          160,
+          0,
+          26056308,
+          104.036753
+        ]
+      },
+      "patched": {
+        "split": [
+          11409,
+          158,
+          0,
+          26068836,
+          116.916151
+        ],
+        "shared": [
+          8402,
+          182,
+          0,
+          18181324,
+          102.565108
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-astra",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 62,
+        "SUBMIT": 0,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 829,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          65948,
+          679,
+          0,
+          223664565,
+          482.341717
+        ],
+        "shared": [
+          65948,
+          679,
+          0,
+          223664565,
+          483.763751
+        ]
+      },
+      "patched": {
+        "split": [
+          65948,
+          679,
+          0,
+          223664565,
+          525.942709
+        ],
+        "shared": [
+          65948,
+          679,
+          0,
+          223664565,
+          526.646774
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 11,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 75,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          42798,
+          52,
+          1735,
+          183388226,
+          632.149111
+        ],
+        "shared": [
+          42798,
+          52,
+          1735,
+          183388226,
+          624.737863
+        ]
+      },
+      "patched": {
+        "split": [
+          42798,
+          52,
+          1735,
+          183388226,
+          688.929032
+        ],
+        "shared": [
+          42798,
+          52,
+          1735,
+          183388226,
+          692.247433
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 15,
+        "SUBMIT": 3,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 131,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          44075,
+          89,
+          1549,
+          183169982,
+          711.941109
+        ],
+        "shared": [
+          44075,
+          89,
+          1549,
+          183169982,
+          702.751742
+        ]
+      },
+      "patched": {
+        "split": [
+          44075,
+          89,
+          1549,
+          183169982,
+          768.376039
+        ],
+        "shared": [
+          43013,
+          100,
+          1403,
+          174114280,
+          758.687783
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 10,
+        "SUBMIT": 3,
+        "ASM": 1,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 96,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          66964,
+          53,
+          1200,
+          221780432,
+          769.934824
+        ],
+        "shared": [
+          66947,
+          54,
+          1200,
+          221775684,
+          771.110522
+        ]
+      },
+      "patched": {
+        "split": [
+          66964,
+          53,
+          1200,
+          221780432,
+          848.646148
+        ],
+        "shared": [
+          65678,
+          62,
+          1136,
+          211347180,
+          818.410931
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 7,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 93,
+      "exact_objects": 4,
+      "original": {
+        "split": [
+          44419,
+          61,
+          2913,
+          138398514,
+          617.005563
+        ],
+        "shared": [
+          44419,
+          61,
+          2913,
+          138398514,
+          614.056322
+        ]
+      },
+      "patched": {
+        "split": [
+          44419,
+          61,
+          2913,
+          138398514,
+          663.605324
+        ],
+        "shared": [
+          44419,
+          61,
+          2913,
+          138398514,
+          674.599473
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 16,
+        "SUBMIT": 1,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 240,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          57229,
+          159,
+          0,
+          168221514,
+          725.289654
+        ],
+        "shared": [
+          57212,
+          160,
+          0,
+          168216766,
+          716.277548
+        ]
+      },
+      "patched": {
+        "split": [
+          57229,
+          159,
+          0,
+          168221514,
+          789.680091
+        ],
+        "shared": [
+          40454,
+          187,
+          0,
+          149806668,
+          628.727511
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "arm64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 14,
+        "SUBMIT": 6,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 178,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          29932,
+          120,
+          1864,
+          54095591,
+          608.932188
+        ],
+        "shared": [
+          29915,
+          121,
+          1864,
+          54090843,
+          621.330413
+        ]
+      },
+      "patched": {
+        "split": [
+          29932,
+          120,
+          1864,
+          54095591,
+          654.412754
+        ],
+        "shared": [
+          24833,
+          137,
+          1160,
+          41966374,
+          622.203557
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 11,
+        "ASM": 4,
+        "PROBE": 1
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 97,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          12342,
+          71,
+          4289,
+          50331252,
+          134.232789
+        ],
+        "shared": [
+          12342,
+          71,
+          4289,
+          50331252,
+          128.199371
+        ]
+      },
+      "patched": {
+        "split": [
+          12342,
+          71,
+          4289,
+          50331252,
+          141.416846
+        ],
+        "shared": [
+          12342,
+          71,
+          4289,
+          50331252,
+          141.406091
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 19,
+        "SUBMIT": 5,
+        "ASM": 3,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 143,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          60062,
+          91,
+          1760,
+          425371725,
+          1060.966007
+        ],
+        "shared": [
+          60062,
+          91,
+          1760,
+          425371725,
+          1067.678877
+        ]
+      },
+      "patched": {
+        "split": [
+          60062,
+          91,
+          1760,
+          425371725,
+          1147.565555
+        ],
+        "shared": [
+          59122,
+          100,
+          1592,
+          413388733,
+          1142.135269
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 1,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 13,
+        "SUBMIT": 6,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 127,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          93584,
+          76,
+          2288,
+          323673541,
+          655.245419
+        ],
+        "shared": [
+          93584,
+          76,
+          2288,
+          323673541,
+          664.150486
+        ]
+      },
+      "patched": {
+        "split": [
+          93584,
+          76,
+          2288,
+          323673541,
+          732.357973
+        ],
+        "shared": [
+          92173,
+          81,
+          2214,
+          316724812,
+          716.065174
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "editor",
+      "operations": {
+        "PROVE": 0,
+        "SUBMIT": 16,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 194,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          40231,
+          159,
+          16837,
+          213834931,
+          670.689683
+        ],
+        "shared": [
+          40231,
+          159,
+          16837,
+          213834931,
+          663.412662
+        ]
+      },
+      "patched": {
+        "split": [
+          40192,
+          160,
+          16837,
+          213833011,
+          734.997238
+        ],
+        "shared": [
+          40192,
+          160,
+          16837,
+          213833011,
+          736.79218
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "split",
+      "operations": {
+        "PROVE": 35,
+        "SUBMIT": 6,
+        "ASM": 0,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 267,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          48116,
+          191,
+          3428,
+          204173702,
+          474.203625
+        ],
+        "shared": [
+          48116,
+          191,
+          3323,
+          204173702,
+          474.474374
+        ]
+      },
+      "patched": {
+        "split": [
+          48116,
+          191,
+          3428,
+          204173702,
+          514.759278
+        ],
+        "shared": [
+          47081,
+          198,
+          1980,
+          197956218,
+          493.19616
+        ]
+      }
+    },
+    {
+      "task": "x25519",
+      "model": "openai/gpt-6.2-sol",
+      "target": "x86_64",
+      "wave": 2,
+      "workflow": "shared",
+      "operations": {
+        "PROVE": 32,
+        "SUBMIT": 8,
+        "ASM": 2,
+        "PROBE": 0
+      },
+      "all_sites_and_statuses_match": true,
+      "primary_records": 423,
+      "exact_objects": 0,
+      "original": {
+        "split": [
+          51717,
+          324,
+          4874,
+          355414578,
+          426.140047
+        ],
+        "shared": [
+          51696,
+          325,
+          4811,
+          355407583,
+          432.608878
+        ]
+      },
+      "patched": {
+        "split": [
+          51717,
+          324,
+          4874,
+          355414578,
+          472.600206
+        ],
+        "shared": [
+          50992,
+          336,
+          4363,
+          349190298,
+          469.03374
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,325 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1470" width="1080" height="1470" role="img" aria-labelledby="title desc">
+<title id="title">Three workflows on each of 48 assignments</title>
+<desc id="desc">Each row gives the delivery times for one task, model, architecture and wave. The final column marks misses.</desc>
+<rect x="0" y="0" width="1080" height="1470" fill="white"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="35.00" y="40.00" font-size="25" text-anchor="start" font-weight="700" fill="#172432">Three workflows on each of 48 assignments</text>
+<text x="35.00" y="72.00" font-size="16" text-anchor="start" font-weight="400" fill="#536275">Lines span deliveries within 12 minutes. In the Miss column, A, B and C run left to right. A ring marks the late pass.</text>
+<circle cx="46.00" cy="111.00" r="5" fill="#3d4654"/>
+<text x="61.00" y="117.00" font-size="16" text-anchor="start" font-weight="700" fill="#3d4654">A   Editor</text>
+<rect x="283.00" y="106.00" width="10" height="10" fill="#b6450a"/>
+<text x="303.00" y="117.00" font-size="16" text-anchor="start" font-weight="700" fill="#b6450a">B   Separate</text>
+<path d="M649.00,105.00 l6.10,11.00 h-12.20 Z" fill="#00699b"/>
+<text x="664.00" y="117.00" font-size="16" text-anchor="start" font-weight="700" fill="#00699b">C   Shared</text>
+<text x="35.00" y="157.00" font-size="14" text-anchor="start" font-weight="400" fill="#536275">Task</text>
+<text x="146.00" y="157.00" font-size="14" text-anchor="start" font-weight="400" fill="#536275">Model</text>
+<text x="212.00" y="157.00" font-size="14" text-anchor="start" font-weight="400" fill="#536275">Target</text>
+<text x="277.00" y="157.00" font-size="14" text-anchor="start" font-weight="400" fill="#536275">Wave</text>
+<path d="M347.00,171.00 L347.00,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="347.00" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">0m</text>
+<text x="347.00" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">0m</text>
+<path d="M446.67,171.00 L446.67,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="446.67" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">2m</text>
+<text x="446.67" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">2m</text>
+<path d="M546.33,171.00 L546.33,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="546.33" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">4m</text>
+<text x="546.33" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">4m</text>
+<path d="M646.00,171.00 L646.00,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="646.00" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">6m</text>
+<text x="646.00" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">6m</text>
+<path d="M745.67,171.00 L745.67,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="745.67" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">8m</text>
+<text x="745.67" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">8m</text>
+<path d="M845.33,171.00 L845.33,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="845.33" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">10m</text>
+<text x="845.33" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">10m</text>
+<path d="M945.00,171.00 L945.00,1414.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="945.00" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">12m</text>
+<text x="945.00" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">12m</text>
+<path d="M980.00,133.00 L980.00,1414.00" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="1017.00" y="157.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">Miss</text>
+<text x="1017.00" y="1443.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">Miss</text>
+<path d="M35.00,171.00 L1045.00,171.00" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="35.00" y="189.00" font-size="16" text-anchor="start" font-weight="700" fill="#172432">Base64</text>
+<text x="146.00" y="189.00" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Astra</text>
+<text x="212.00" y="189.00" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="189.00" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M356.70,184.00 L359.04,184.00" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="359.04" cy="176.80" r="3.1" fill="#3d4654"/>
+<rect x="353.60" y="180.90" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M358.03,187.10 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="214.90" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M355.52,209.90 L356.51,209.90" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="355.52" cy="202.70" r="3.1" fill="#3d4654"/>
+<rect x="353.40" y="206.80" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M356.51,213.00 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="240.80" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="240.80" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M359.98,235.80 L364.79,235.80" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="360.14" cy="228.60" r="3.1" fill="#3d4654"/>
+<rect x="356.88" y="232.70" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M364.79,238.90 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="266.70" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M360.50,261.70 L361.62,261.70" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="361.62" cy="254.50" r="3.1" fill="#3d4654"/>
+<rect x="357.40" y="258.60" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M360.65,264.80 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M143.00,274.70 L1045.00,274.70" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="146.00" y="292.60" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Sol</text>
+<text x="212.00" y="292.60" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="292.60" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M361.99,287.60 L395.26,287.60" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="395.26" cy="280.40" r="3.1" fill="#3d4654"/>
+<rect x="358.89" y="284.50" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M368.86,290.70 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="318.50" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M363.14,313.50 L382.65,313.50" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="382.65" cy="306.30" r="3.1" fill="#3d4654"/>
+<rect x="374.00" y="310.40" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M363.14,316.60 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="344.40" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="344.40" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M372.86,339.40 L377.20,339.40" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="376.66" cy="332.20" r="3.1" fill="#3d4654"/>
+<rect x="369.76" y="336.30" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M377.20,342.50 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="370.30" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M361.59,365.30 L375.88,365.30" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="375.88" cy="358.10" r="3.1" fill="#3d4654"/>
+<rect x="363.30" y="362.20" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M361.59,368.40 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M35.00,378.20 L1045.00,378.20" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="35.00" y="396.20" font-size="16" text-anchor="start" font-weight="700" fill="#172432">PNG chunk</text>
+<text x="146.00" y="396.20" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Astra</text>
+<text x="212.00" y="396.20" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="396.20" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M357.59,391.20 L369.66,391.20" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="369.66" cy="384.00" r="3.1" fill="#3d4654"/>
+<rect x="356.47" y="388.10" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M357.59,394.30 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="422.10" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M359.46,417.10 L359.60,417.10" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="359.46" cy="409.90" r="3.1" fill="#3d4654"/>
+<rect x="356.50" y="414.00" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M359.60,420.20 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="448.00" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="448.00" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M356.40,443.00 L358.77,443.00" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="356.40" cy="435.80" r="3.1" fill="#3d4654"/>
+<rect x="355.67" y="439.90" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M358.06,446.10 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="473.90" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M357.20,468.90 L374.18,468.90" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="364.23" cy="461.70" r="3.1" fill="#3d4654"/>
+<rect x="354.10" y="465.80" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M374.18,472.00 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M143.00,481.90 L1045.00,481.90" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="146.00" y="499.80" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Sol</text>
+<text x="212.00" y="499.80" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="499.80" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M361.00,494.80 L378.04,494.80" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="378.04" cy="487.60" r="3.1" fill="#3d4654"/>
+<rect x="357.90" y="491.70" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M362.56,497.90 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="525.70" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M359.13,520.70 L369.81,520.70" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="369.81" cy="513.50" r="3.1" fill="#3d4654"/>
+<rect x="356.03" y="517.60" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M360.61,523.80 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="551.60" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="551.60" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M357.60,546.60 L378.33,546.60" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="378.33" cy="539.40" r="3.1" fill="#3d4654"/>
+<rect x="354.50" y="543.50" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M357.89,549.70 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="577.50" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M358.37,572.50 L377.32,572.50" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="358.37" cy="565.30" r="3.1" fill="#3d4654"/>
+<rect x="356.53" y="569.40" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M377.32,575.60 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M35.00,585.40 L1045.00,585.40" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="35.00" y="603.40" font-size="16" text-anchor="start" font-weight="700" fill="#172432">UTF-16LE</text>
+<text x="146.00" y="603.40" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Astra</text>
+<text x="212.00" y="603.40" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="603.40" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M362.48,598.40 L366.07,598.40" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="362.48" cy="591.20" r="3.1" fill="#3d4654"/>
+<rect x="362.97" y="595.30" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M362.81,601.50 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="629.30" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M361.22,624.30 L382.74,624.30" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="361.22" cy="617.10" r="3.1" fill="#3d4654"/>
+<rect x="379.64" y="621.20" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M361.98,627.40 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="655.20" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="655.20" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M367.31,650.20 L369.72,650.20" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="367.55" cy="643.00" r="3.1" fill="#3d4654"/>
+<rect x="366.62" y="647.10" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M367.31,653.30 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="681.10" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M366.64,676.10 L372.06,676.10" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="366.64" cy="668.90" r="3.1" fill="#3d4654"/>
+<rect x="368.96" y="673.00" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M371.98,679.20 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M143.00,689.10 L1045.00,689.10" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="146.00" y="707.00" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Sol</text>
+<text x="212.00" y="707.00" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="707.00" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M397.21,702.00 L412.43,702.00" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="408.97" cy="694.80" r="3.1" fill="#3d4654"/>
+<rect x="409.33" y="698.90" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M397.21,705.10 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="732.90" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M368.15,727.90 L403.14,727.90" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="368.15" cy="720.70" r="3.1" fill="#3d4654"/>
+<rect x="400.04" y="724.80" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M387.78,731.00 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="758.80" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="758.80" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M361.96,753.80 L375.28,753.80" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="361.96" cy="746.60" r="3.1" fill="#3d4654"/>
+<rect x="359.84" y="750.70" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M375.28,756.90 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="784.70" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M365.55,779.70 L385.70,779.70" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="380.03" cy="772.50" r="3.1" fill="#3d4654"/>
+<rect x="362.45" y="776.60" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M385.70,782.80 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M35.00,792.60 L1045.00,792.60" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="35.00" y="810.60" font-size="16" text-anchor="start" font-weight="700" fill="#172432">Frame</text>
+<text x="146.00" y="810.60" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Astra</text>
+<text x="212.00" y="810.60" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="810.60" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M413.54,805.60 L470.11,805.60" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="413.54" cy="798.40" r="3.1" fill="#3d4654"/>
+<rect x="421.52" y="802.50" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M470.11,808.70 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="836.50" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M421.48,831.50 L429.58,831.50" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="421.48" cy="824.30" r="3.1" fill="#3d4654"/>
+<rect x="426.48" y="828.40" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,834.60 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="862.40" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="862.40" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M424.92,857.40 L448.62,857.40" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="448.62" cy="850.20" r="3.1" fill="#3d4654"/>
+<rect x="421.82" y="854.30" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M441.37,860.50 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="888.30" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M425.35,883.30 L928.18,883.30" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="1002.00" cy="876.10" r="3.1" fill="#3d4654"/>
+<rect x="925.08" y="880.20" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M425.35,886.40 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M143.00,896.30 L1045.00,896.30" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="146.00" y="914.20" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Sol</text>
+<text x="212.00" y="914.20" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="914.20" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M489.51,909.20 L510.95,909.20" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="510.95" cy="902.00" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="906.10" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M489.51,912.30 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="940.10" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M462.84,935.10 L560.75,935.10" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="560.75" cy="927.90" r="3.1" fill="#3d4654"/>
+<rect x="495.49" y="932.00" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M462.84,938.20 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="966.00" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="966.00" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M490.95,961.00 L547.87,961.00" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="490.95" cy="953.80" r="3.1" fill="#3d4654"/>
+<rect x="534.07" y="957.90" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M547.87,964.10 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="991.90" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M446.37,986.90 L602.99,986.90" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="471.27" cy="979.70" r="3.1" fill="#3d4654"/>
+<rect x="443.27" y="983.80" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M602.99,990.00 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M35.00,999.80 L1045.00,999.80" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="35.00" y="1017.80" font-size="16" text-anchor="start" font-weight="700" fill="#172432">X25519</text>
+<text x="146.00" y="1017.80" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Astra</text>
+<text x="212.00" y="1017.80" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="1017.80" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M533.37,1012.80 L607.60,1012.80" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="533.37" cy="1005.60" r="3.1" fill="#3d4654"/>
+<rect x="604.50" y="1009.70" width="6.2" height="6.2" fill="#b6450a"/>
+<circle cx="1032.00" cy="1020.00" r="6.4" stroke="#172432" stroke-width="1.4" fill="none"/>
+<path d="M1032.00,1015.90 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1043.70" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M537.12,1038.70 L704.27,1038.70" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="704.27" cy="1031.50" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1035.60" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M537.12,1041.80 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="1069.60" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="1069.60" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<path d="M550.84,1064.60 L788.76,1064.60" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="550.84" cy="1057.40" r="3.1" fill="#3d4654"/>
+<rect x="574.86" y="1061.50" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M788.76,1067.70 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1095.50" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M492.85,1090.50 L560.97,1090.50" fill="none" stroke="#94a5b2" stroke-width="1.4"/>
+<circle cx="492.85" cy="1083.30" r="3.1" fill="#3d4654"/>
+<rect x="557.87" y="1087.40" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1093.60 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M143.00,1103.50 L1045.00,1103.50" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="146.00" y="1121.40" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Sol</text>
+<text x="212.00" y="1121.40" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="1121.40" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<circle cx="1002.00" cy="1109.20" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1113.30" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1119.50 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1147.30" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<circle cx="935.13" cy="1135.10" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1139.20" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1145.40 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="1173.20" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="1173.20" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<circle cx="1002.00" cy="1161.00" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1165.10" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1171.30 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1199.10" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<circle cx="1002.00" cy="1186.90" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1191.00" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1197.20 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M35.00,1207.00 L1045.00,1207.00" fill="none" stroke="#536275" stroke-width="1"/>
+<text x="35.00" y="1225.00" font-size="16" text-anchor="start" font-weight="700" fill="#172432">Huffman</text>
+<text x="146.00" y="1225.00" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Astra</text>
+<text x="212.00" y="1225.00" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="1225.00" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<circle cx="1002.00" cy="1212.80" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1216.90" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1223.10 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1250.90" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<circle cx="1002.00" cy="1238.70" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1242.80" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1249.00 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="1276.80" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="1276.80" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<circle cx="1002.00" cy="1264.60" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1268.70" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1274.90 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1302.70" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<circle cx="1002.00" cy="1290.50" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1294.60" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1300.80 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<path d="M143.00,1310.70 L1045.00,1310.70" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="146.00" y="1328.60" font-size="15" text-anchor="start" font-weight="400" fill="#172432">Sol</text>
+<text x="212.00" y="1328.60" font-size="14" text-anchor="start" font-weight="400" fill="#172432">ARM64</text>
+<text x="291.00" y="1328.60" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<circle cx="855.53" cy="1316.40" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1320.50" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1326.70 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1354.50" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<circle cx="1002.00" cy="1342.30" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1346.40" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1352.60 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="212.00" y="1380.40" font-size="14" text-anchor="start" font-weight="400" fill="#172432">x86-64</text>
+<text x="291.00" y="1380.40" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">1</text>
+<circle cx="1002.00" cy="1368.20" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1372.30" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1378.50 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+<text x="291.00" y="1406.30" font-size="14" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<circle cx="1002.00" cy="1394.10" r="3.1" fill="#3d4654"/>
+<rect x="1013.90" y="1398.20" width="6.2" height="6.2" fill="#b6450a"/>
+<path d="M1032.00,1404.40 l3.78,7.20 h-7.56 Z" fill="#00699b"/>
+</g></svg>

@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1024" width="1080" height="1024" role="img" aria-labelledby="title desc">
+<title id="title">The editor delivered the most libraries in this set of six tasks</title>
+<desc id="desc">Each step is one of 48 assignments per workflow delivered by the time shown. A miss counts as twelve minutes in the means. The panels below give mean waits in seconds, on two different scales.</desc>
+<rect x="0" y="0" width="1080" height="1024" fill="white"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="35.00" y="40.00" font-size="25" text-anchor="start" font-weight="700" fill="#172432">The editor delivered the most libraries in this set of six tasks</text>
+<text x="35.00" y="70.00" font-size="16" text-anchor="start" font-weight="400" fill="#536275">Each workflow had 48 assignments. Both verifiers checked each delivery against the chosen contract. All native tests had to pass.</text>
+<text x="35.00" y="115.00" font-size="18" text-anchor="start" font-weight="700" fill="#172432">Three workflows</text>
+<text x="378.00" y="115.00" font-size="18" text-anchor="start" font-weight="700" fill="#172432">Cumulative deliveries</text>
+<path d="M419.00,140.00 L419.00,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="419.00" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">0</text>
+<path d="M516.17,140.00 L516.17,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="516.17" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">2</text>
+<path d="M613.33,140.00 L613.33,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="613.33" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">4</text>
+<path d="M710.50,140.00 L710.50,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="710.50" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">6</text>
+<path d="M807.67,140.00 L807.67,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="807.67" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">8</text>
+<path d="M904.83,140.00 L904.83,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="904.83" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">10</text>
+<path d="M1002.00,140.00 L1002.00,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="1002.00" y="451.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">12</text>
+<path d="M419.00,428.00 L1002.00,428.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="405.00" y="433.00" font-size="16" text-anchor="end" font-weight="400" fill="#536275">0</text>
+<path d="M419.00,370.40 L1002.00,370.40" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="405.00" y="375.40" font-size="16" text-anchor="end" font-weight="400" fill="#536275">8</text>
+<path d="M419.00,312.80 L1002.00,312.80" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="405.00" y="317.80" font-size="16" text-anchor="end" font-weight="400" fill="#536275">16</text>
+<path d="M419.00,255.20 L1002.00,255.20" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="405.00" y="260.20" font-size="16" text-anchor="end" font-weight="400" fill="#536275">24</text>
+<path d="M419.00,197.60 L1002.00,197.60" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="405.00" y="202.60" font-size="16" text-anchor="end" font-weight="400" fill="#536275">32</text>
+<path d="M419.00,140.00 L1002.00,140.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="405.00" y="145.00" font-size="16" text-anchor="end" font-weight="400" fill="#536275">40</text>
+<path d="M35.00,151.00 L74.00,151.00" fill="none" stroke="#3d4654" stroke-width="3" stroke-dasharray="3 4"/>
+<circle cx="54.00" cy="151.00" r="4.5" fill="#3d4654"/>
+<text x="85.00" y="156.00" font-size="18" text-anchor="start" font-weight="700" fill="#3d4654">A   Editor</text>
+<text x="35.00" y="179.00" font-size="15" text-anchor="start" font-weight="400" fill="#536275">Edit, inspect, probe and submit.</text>
+<path id="time-A" d="M419.00,428.00 H427.30 V420.80 H428.17 V413.60 H430.09 V406.40 H430.74 V399.20 H431.15 V392.00 H431.81 V384.80 H432.86 V377.60 H433.25 V370.40 H433.59 V363.20 H434.09 V356.00 H435.80 V348.80 H438.15 V341.60 H439.03 V334.40 H439.62 V327.20 H441.09 V320.00 H441.24 V312.80 H447.16 V305.60 H447.92 V298.40 H449.27 V291.20 H449.55 V284.00 H451.20 V276.80 H453.76 V269.60 H466.05 V262.40 H479.41 V255.20 H483.88 V248.00 H491.62 V240.80 H518.07 V233.60 H540.15 V226.40 H559.34 V219.20 H561.19 V212.00 H578.84 V204.80 H600.70 V197.60 H617.72 V190.40 H627.39 V183.20 H767.31 V176.00 H914.77 V168.80 H992.38 V161.60 H1002.00" stroke="#3d4654" fill="none" stroke-width="2.7" stroke-dasharray="3 4"/>
+<path d="M1007.00,161.60 L1018.00,161.60" fill="none" stroke="#aab3be" stroke-width="1"/>
+<text x="1021.00" y="166.60" font-size="15" text-anchor="start" font-weight="700" fill="#3d4654">37</text>
+<path d="M35.00,217.00 L74.00,217.00" fill="none" stroke="#b6450a" stroke-width="3" stroke-dasharray="11 5"/>
+<rect x="49.50" y="212.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="85.00" y="222.00" font-size="18" text-anchor="start" font-weight="700" fill="#b6450a">B   Separate</text>
+<text x="35.00" y="245.00" font-size="15" text-anchor="start" font-weight="400" fill="#536275">Also check helpers. Keep caches separate.</text>
+<path id="time-B" d="M419.00,428.00 H428.26 V420.80 H428.46 V413.60 H428.95 V406.40 H429.33 V399.20 H430.48 V392.00 H430.83 V384.80 H431.25 V377.60 H431.28 V370.40 H431.32 V363.20 H431.66 V356.00 H432.16 V348.80 H432.65 V341.60 H433.61 V334.40 H434.54 V327.20 H437.08 V320.00 H437.59 V312.80 H437.91 V305.60 H441.15 V298.40 H443.43 V291.20 H444.21 V284.00 H448.34 V276.80 H453.84 V269.60 H473.73 V262.40 H482.79 V255.20 H494.68 V248.00 H494.96 V240.80 H499.51 V233.60 H515.88 V226.40 H566.79 V219.20 H604.40 V212.00 H627.60 V204.80 H644.17 V197.60 H673.07 V190.40 H985.60 V183.20 H1002.00" stroke="#b6450a" fill="none" stroke-width="2.7" stroke-dasharray="11 5"/>
+<path d="M1007.00,183.20 L1018.00,180.20" fill="none" stroke="#aab3be" stroke-width="1"/>
+<text x="1021.00" y="185.20" font-size="15" text-anchor="start" font-weight="700" fill="#b6450a">34</text>
+<path d="M35.00,283.00 L74.00,283.00" fill="none" stroke="#00699b" stroke-width="3"/>
+<path d="M54.00,277.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<text x="85.00" y="288.00" font-size="18" text-anchor="start" font-weight="700" fill="#00699b">C   Shared</text>
+<text x="35.00" y="311.00" font-size="15" text-anchor="start" font-weight="400" fill="#536275">Share proof work across checks and builds.</text>
+<path id="time-C" d="M419.00,428.00 H428.27 V420.80 H429.33 V413.60 H429.61 V406.40 H429.75 V399.20 H429.78 V392.00 H431.28 V384.80 H432.27 V377.60 H432.30 V370.40 H433.23 V363.20 H433.61 V356.00 H434.17 V348.80 H434.41 V341.60 H434.73 V334.40 H436.34 V327.20 H438.80 V320.00 H440.31 V312.80 H443.35 V305.60 H445.50 V298.40 H446.57 V291.20 H448.44 V284.00 H448.56 V276.80 H456.73 V269.60 H458.76 V262.40 H467.95 V255.20 H495.38 V248.00 H511.00 V240.80 H531.93 V233.60 H539.03 V226.40 H557.93 V219.20 H604.35 V212.00 H614.83 V204.80 H668.57 V197.60 H849.68 V190.40 H1002.00" stroke="#00699b" fill="none" stroke-width="2.7"/>
+<path d="M1007.00,190.40 L1018.00,199.40" fill="none" stroke="#aab3be" stroke-width="1"/>
+<text x="1021.00" y="204.40" font-size="15" text-anchor="start" font-weight="700" fill="#00699b">33</text>
+<text x="35.00" y="355.00" font-size="15" text-anchor="start" font-weight="400" fill="#536275">Workflow</text>
+<text x="212.00" y="355.00" font-size="15" text-anchor="end" font-weight="400" fill="#536275">Delivered</text>
+<text x="333.00" y="355.00" font-size="15" text-anchor="end" font-weight="400" fill="#536275">Mean wait</text>
+<text x="35.00" y="379.00" font-size="16" text-anchor="start" font-weight="700" fill="#3d4654">Editor</text>
+<text x="212.00" y="379.00" font-size="16" text-anchor="end" font-weight="700" fill="#3d4654">37/48</text>
+<text x="333.00" y="379.00" font-size="16" text-anchor="end" font-weight="700" fill="#3d4654">251.0 s</text>
+<text x="35.00" y="402.00" font-size="16" text-anchor="start" font-weight="700" fill="#b6450a">Separate</text>
+<text x="212.00" y="402.00" font-size="16" text-anchor="end" font-weight="700" fill="#b6450a">34/48</text>
+<text x="333.00" y="402.00" font-size="16" text-anchor="end" font-weight="700" fill="#b6450a">271.6 s</text>
+<text x="35.00" y="425.00" font-size="16" text-anchor="start" font-weight="700" fill="#00699b">Shared</text>
+<text x="212.00" y="425.00" font-size="16" text-anchor="end" font-weight="700" fill="#00699b">33/48</text>
+<text x="333.00" y="425.00" font-size="16" text-anchor="end" font-weight="700" fill="#00699b">278.8 s</text>
+<text x="720.00" y="477.00" font-size="16" text-anchor="middle" font-weight="400" fill="#536275">Minutes from start</text>
+<path d="M35.00,501.00 L1045.00,501.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="35.00" y="457.00" font-size="15" text-anchor="start" font-weight="400" fill="#536275">Each miss counts as 720 s.</text>
+<text x="35.00" y="536.00" font-size="20" text-anchor="start" font-weight="700" fill="#172432">Mean wait in seconds, by task</text>
+<text x="35.00" y="563.00" font-size="16" text-anchor="start" font-weight="400" fill="#536275">Eight assignments per task and workflow. Shorter is better. The two groups use different scales.</text>
+<text x="35.00" y="602.00" font-size="15" text-anchor="start" font-weight="700" fill="#536275">New tasks</text>
+<text x="182.00" y="602.00" font-size="15" text-anchor="middle" font-weight="700" fill="#3d4654">A</text>
+<text x="258.00" y="602.00" font-size="15" text-anchor="middle" font-weight="700" fill="#b6450a">B</text>
+<text x="334.00" y="602.00" font-size="15" text-anchor="middle" font-weight="700" fill="#00699b">C</text>
+<path d="M419.00,612.00 L419.00,754.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="419.00" y="602.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">0 s</text>
+<path d="M569.50,612.00 L569.50,754.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="569.50" y="602.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">10 s</text>
+<path d="M720.00,612.00 L720.00,754.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="720.00" y="602.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">20 s</text>
+<path d="M870.50,612.00 L870.50,754.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="870.50" y="602.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">30 s</text>
+<path d="M1021.00,612.00 L1021.00,754.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="1021.00" y="602.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">40 s</text>
+<text x="35.00" y="641.00" font-size="16" text-anchor="start" font-weight="400" fill="#172432">Base64</text>
+<text x="182.00" y="641.00" font-size="15" text-anchor="middle" font-weight="400" fill="#3d4654">28.7</text>
+<circle cx="851.12" cy="626.00" r="4.5" fill="#3d4654"/>
+<text x="258.00" y="641.00" font-size="15" text-anchor="middle" font-weight="400" fill="#b6450a">20.5</text>
+<rect x="722.63" y="631.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="334.00" y="641.00" font-size="15" text-anchor="middle" font-weight="700" fill="#00699b">20.3</text>
+<path d="M724.23,640.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<text x="35.00" y="688.00" font-size="16" text-anchor="start" font-weight="400" fill="#172432">PNG chunk</text>
+<text x="182.00" y="688.00" font-size="15" text-anchor="middle" font-weight="400" fill="#3d4654">23.8</text>
+<circle cx="777.60" cy="673.00" r="4.5" fill="#3d4654"/>
+<text x="258.00" y="688.00" font-size="15" text-anchor="middle" font-weight="700" fill="#b6450a">14.5</text>
+<rect x="633.10" y="678.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="334.00" y="688.00" font-size="15" text-anchor="middle" font-weight="400" fill="#00699b">19.8</text>
+<path d="M717.53,687.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<text x="35.00" y="735.00" font-size="16" text-anchor="start" font-weight="400" fill="#172432">UTF-16LE</text>
+<text x="182.00" y="735.00" font-size="15" text-anchor="middle" font-weight="700" fill="#3d4654">30.3</text>
+<circle cx="874.27" cy="720.00" r="4.5" fill="#3d4654"/>
+<text x="258.00" y="735.00" font-size="15" text-anchor="middle" font-weight="400" fill="#b6450a">38.9</text>
+<rect x="1000.33" y="725.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="334.00" y="735.00" font-size="15" text-anchor="middle" font-weight="400" fill="#00699b">35.2</text>
+<path d="M949.13,734.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<text x="35.00" y="794.00" font-size="15" text-anchor="start" font-weight="700" fill="#536275">Returning</text>
+<text x="182.00" y="794.00" font-size="15" text-anchor="middle" font-weight="700" fill="#3d4654">A</text>
+<text x="258.00" y="794.00" font-size="15" text-anchor="middle" font-weight="700" fill="#b6450a">B</text>
+<text x="334.00" y="794.00" font-size="15" text-anchor="middle" font-weight="700" fill="#00699b">C</text>
+<path d="M419.00,804.00 L419.00,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="419.00" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">0 s</text>
+<path d="M519.33,804.00 L519.33,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="519.33" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">120 s</text>
+<path d="M619.67,804.00 L619.67,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="619.67" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">240 s</text>
+<path d="M720.00,804.00 L720.00,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="720.00" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">360 s</text>
+<path d="M820.33,804.00 L820.33,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="820.33" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">480 s</text>
+<path d="M920.67,804.00 L920.67,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="920.67" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">600 s</text>
+<path d="M1021.00,804.00 L1021.00,946.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="1021.00" y="794.00" font-size="15" text-anchor="middle" font-weight="400" fill="#536275">720 s</text>
+<text x="35.00" y="833.00" font-size="16" text-anchor="start" font-weight="400" fill="#172432">Frame</text>
+<text x="182.00" y="833.00" font-size="15" text-anchor="middle" font-weight="700" fill="#3d4654">223.7</text>
+<circle cx="606.06" cy="818.00" r="4.5" fill="#3d4654"/>
+<text x="258.00" y="833.00" font-size="15" text-anchor="middle" font-weight="400" fill="#b6450a">279.7</text>
+<rect x="648.36" y="823.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="334.00" y="833.00" font-size="15" text-anchor="middle" font-weight="400" fill="#00699b">242.2</text>
+<path d="M621.48,832.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<text x="35.00" y="880.00" font-size="16" text-anchor="start" font-weight="400" fill="#172432">X25519</text>
+<text x="182.00" y="880.00" font-size="15" text-anchor="middle" font-weight="700" fill="#3d4654">493.0</text>
+<circle cx="831.17" cy="865.00" r="4.5" fill="#3d4654"/>
+<text x="258.00" y="880.00" font-size="15" text-anchor="middle" font-weight="400" fill="#b6450a">556.2</text>
+<rect x="879.53" y="870.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="334.00" y="880.00" font-size="15" text-anchor="middle" font-weight="400" fill="#00699b">635.1</text>
+<path d="M950.01,879.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<text x="35.00" y="927.00" font-size="16" text-anchor="start" font-weight="400" fill="#172432">Huffman</text>
+<text x="182.00" y="927.00" font-size="15" text-anchor="middle" font-weight="700" fill="#3d4654">706.5</text>
+<circle cx="1009.74" cy="912.00" r="4.5" fill="#3d4654"/>
+<text x="258.00" y="927.00" font-size="15" text-anchor="middle" font-weight="400" fill="#b6450a">720.0</text>
+<rect x="1016.50" y="917.50" width="9.0" height="9.0" fill="#b6450a"/>
+<text x="334.00" y="927.00" font-size="15" text-anchor="middle" font-weight="400" fill="#00699b">720.0</text>
+<path d="M1021.00,926.50 l5.49,10.00 h-10.98 Z" fill="#00699b"/>
+<path d="M35.00,764.00 L1045.00,764.00" fill="none" stroke="#d7e1e7" stroke-width="1"/>
+<text x="35.00" y="989.00" font-size="16" text-anchor="start" font-weight="400" fill="#536275">The editor led by 27.8 s over shared across all tasks, but by only 4.9 s without X25519.</text>
+</g></svg>
