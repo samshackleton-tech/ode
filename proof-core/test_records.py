@@ -554,6 +554,34 @@ class Records:
 
 
 class RecordNames(TestCase):
+    def test_source_clauses_keep_their_tags_and_local_scope(self):
+        before = '''place +0x4 {
+    name a0 = r9
+    keep r9
+    fact a0 == fact
+    wrote out[.. a0] = f(f)
+    lane i: zmm0 .. zmm3 = f(f) after after
+    decreases 8 - a0
+}
+check +0x8 {
+    fact a0 == r9
+}
+'''
+        expected = '''place +0x4 {
+    name ode_p0 = r9
+    keep r9
+    fact ode_p0 == a0
+    wrote a1[.. ode_p0] = f0(a2)
+    lane i: zmm0 .. zmm3 = f0(a2) after a3
+    decreases 8 - ode_p0
+}
+check +0x8 {
+    fact a4 == a5
+}
+'''
+        variables = dict(fact='a0', out='a1', f='a2', after='a3', a0='a4', r9='a5')
+        self.assertEqual(ode_canon.remap_places(before, {'f': 'f0'}, variables), expected)
+
     def test_remap_whole_atoms(self):
         before = ['  for   h ', 'fact (call   F  (name p))', 'for  fn', 'fact (call Foo (name   p2))',
                   ' wrote_pre   p  (index ( call  F.part ( name  p )) (num 1))']

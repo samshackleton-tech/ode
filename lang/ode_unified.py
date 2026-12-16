@@ -14,6 +14,8 @@ Every `.ode` source file is parsed strictly as Ode 2.0 via `ode2_parse.parse_ode
 Zero pre-2.0 syntax is accepted or produced anywhere in this file.
 """
 import copy
+from collections.abc import Set
+from dataclasses import dataclass, replace
 import os
 import platform
 import re
@@ -76,148 +78,165 @@ def _select_impl(fn_rec, target_key, src="<ode>"):
     return im
 
 
-def _rewrite_qual_refs(node, alias_maps, self_map, bound=frozenset()):
-    """Rewrite `alias.member` and local top-level names cleanly on an Ode 2.0 AST."""
-    if node is None:
-        return None
-    if isinstance(node, P.IdentExpr):
-        if node.name not in bound and node.name in self_map:
-            return P.IdentExpr(name=self_map[node.name], line=node.line)
-        return node
-    if isinstance(node, P.FieldExpr):
-        if isinstance(node.base, P.IdentExpr) and node.base.name in alias_maps:
-            amap = alias_maps[node.base.name]
-            if node.field in amap:
-                return P.IdentExpr(name=amap[node.field], line=node.line)
-        return P.FieldExpr(base=_rewrite_qual_refs(node.base, alias_maps, self_map, bound), field=node.field, line=node.line)
-    if isinstance(node, P.CallExpr):
-        return P.CallExpr(
-            callee=_rewrite_qual_refs(node.callee, alias_maps, self_map, bound),
-            args=[_rewrite_qual_refs(a, alias_maps, self_map, bound) for a in node.args],
-            line=node.line,
-        )
-    if isinstance(node, P.BinExpr):
-        return P.BinExpr(op=node.op, lhs=_rewrite_qual_refs(node.lhs, alias_maps, self_map, bound), rhs=_rewrite_qual_refs(node.rhs, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.UnaryExpr):
-        return P.UnaryExpr(op=node.op, expr=_rewrite_qual_refs(node.expr, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.IndexExpr):
-        return P.IndexExpr(base=_rewrite_qual_refs(node.base, alias_maps, self_map, bound), idx=_rewrite_qual_refs(node.idx, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.SliceExpr):
-        return P.SliceExpr(base=_rewrite_qual_refs(node.base, alias_maps, self_map, bound), lo=_rewrite_qual_refs(node.lo, alias_maps, self_map, bound), hi=_rewrite_qual_refs(node.hi, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.IfExpr):
-        eb = _rewrite_qual_refs(node.else_blk, alias_maps, self_map, bound) if isinstance(node.else_blk, P.IfExpr) else _rewrite_qual_block(node.else_blk, alias_maps, self_map, bound)
-        return P.IfExpr(cond=_rewrite_qual_refs(node.cond, alias_maps, self_map, bound), then_blk=_rewrite_qual_block(node.then_blk, alias_maps, self_map, bound), else_blk=eb, line=node.line)
-    if isinstance(node, P.CompExpr):
-        return P.CompExpr(body=_rewrite_qual_refs(node.body, alias_maps, self_map, bound | {node.var}), var=node.var, lo=_rewrite_qual_refs(node.lo, alias_maps, self_map, bound), hi=_rewrite_qual_refs(node.hi, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.ListExpr):
-        return P.ListExpr(elems=[_rewrite_qual_refs(x, alias_maps, self_map, bound) for x in node.elems], line=node.line)
-    if isinstance(node, P.StructLitExpr):
-        nm = self_map.get(node.name, node.name)
-        return P.StructLitExpr(name=nm, fields=[(k, _rewrite_qual_refs(v, alias_maps, self_map, bound)) for k, v in node.fields], line=node.line)
-    if isinstance(node, P.OldExpr):
-        return P.OldExpr(expr=_rewrite_qual_refs(node.expr, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.RefExpr):
-        return P.RefExpr(mode=node.mode, expr=_rewrite_qual_refs(node.expr, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.TypeRef):
-        return P.TypeRef(base=_rewrite_qual_refs(node.base, alias_maps, self_map, bound), trace=node.trace, align=node.align, line=node.line)
-    if isinstance(node, P.IntType):
-        return P.IntType(name=node.name, lo=_rewrite_qual_refs(node.lo, alias_maps, self_map, bound), hi=_rewrite_qual_refs(node.hi, alias_maps, self_map, bound), inclusive=node.inclusive, line=node.line)
-    if isinstance(node, P.ArrayType):
-        return P.ArrayType(elem=_rewrite_qual_refs(node.elem, alias_maps, self_map, bound), length=_rewrite_qual_refs(node.length, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.SliceType):
-        return P.SliceType(elem=_rewrite_qual_refs(node.elem, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.RefType):
-        return P.RefType(mode=node.mode, inner=_rewrite_qual_refs(node.inner, alias_maps, self_map, bound), exit_type=_rewrite_qual_refs(node.exit_type, alias_maps, self_map, bound), line=node.line)
-    if isinstance(node, P.NamedType):
-        nm = self_map.get(node.name, node.name)
-        return P.NamedType(name=nm, idx_args=[_rewrite_qual_refs(a, alias_maps, self_map, bound) for a in node.idx_args], line=node.line)
-    if isinstance(node, P.PredType):
-        return P.PredType(var=node.var, base=_rewrite_qual_refs(node.base, alias_maps, self_map, bound), pred=_rewrite_qual_refs(node.pred, alias_maps, self_map, bound | {node.var}), line=node.line)
-    return node
+@dataclass(frozen=True)
+class _Scope:
+    """Resolve names in their file before linking declarations from different files."""
+    src: str
+    local: dict
+    aliases: dict
+    linked: frozenset
+    values: Set = frozenset()
+    callbacks: frozenset = frozenset()
 
+    def bind(self, name):
+        return replace(self, values=self.values | {name})
 
-def _rewrite_qual_block(blk, alias_maps, self_map, bound):
-    cur = set(bound)
-    out = []
-    for st in blk.stmts:
-        if isinstance(st, P.LetStmt):
-            out.append(P.LetStmt(name=st.name, ty=_rewrite_qual_refs(st.ty, alias_maps, self_map, cur), expr=_rewrite_qual_refs(st.expr, alias_maps, self_map, cur), storage=st.storage, line=st.line))
-            cur.add(st.name)
-        elif isinstance(st, P.VarStmt):
-            out.append(P.VarStmt(name=st.name, ty=_rewrite_qual_refs(st.ty, alias_maps, self_map, cur), init=_rewrite_qual_refs(st.init, alias_maps, self_map, cur), storage=st.storage, line=st.line))
-            cur.add(st.name)
-        elif isinstance(st, P.AssignStmt):
-            out.append(P.AssignStmt(target=_rewrite_qual_refs(st.target, alias_maps, self_map, cur), expr=_rewrite_qual_refs(st.expr, alias_maps, self_map, cur), line=st.line))
-        elif isinstance(st, P.ExprStmt):
-            out.append(P.ExprStmt(expr=_rewrite_qual_refs(st.expr, alias_maps, self_map, cur), line=st.line))
-        elif isinstance(st, P.IfStmt):
-            eb = _rewrite_qual_block(P.Block([st.else_blk], line=st.else_blk.line), alias_maps, self_map, cur).stmts[0] if isinstance(st.else_blk, P.IfStmt) else (_rewrite_qual_block(st.else_blk, alias_maps, self_map, cur) if isinstance(st.else_blk, P.Block) else None)
-            out.append(P.IfStmt(cond=_rewrite_qual_refs(st.cond, alias_maps, self_map, cur), then_blk=_rewrite_qual_block(st.then_blk, alias_maps, self_map, cur), else_blk=eb, line=st.line))
-        elif isinstance(st, P.ForStmt):
-            b2 = cur | {st.var}
-            out.append(P.ForStmt(var=st.var, lo=_rewrite_qual_refs(st.lo, alias_maps, self_map, cur), hi=_rewrite_qual_refs(st.hi, alias_maps, self_map, cur), step=st.step, invariants=[_rewrite_qual_refs(e, alias_maps, self_map, b2) for e in st.invariants], decreases=_rewrite_qual_refs(st.decreases, alias_maps, self_map, b2), body=_rewrite_qual_block(st.body, alias_maps, self_map, b2), line=st.line))
-        elif isinstance(st, P.WhileStmt):
-            out.append(P.WhileStmt(cond=_rewrite_qual_refs(st.cond, alias_maps, self_map, cur), invariants=[_rewrite_qual_refs(e, alias_maps, self_map, cur) for e in st.invariants], decreases=_rewrite_qual_refs(st.decreases, alias_maps, self_map, cur), body=_rewrite_qual_block(st.body, alias_maps, self_map, cur), line=st.line))
-        elif isinstance(st, P.UnrollStmt):
-            b2 = cur | {st.var}
-            out.append(P.UnrollStmt(var=st.var, lo=_rewrite_qual_refs(st.lo, alias_maps, self_map, cur), hi=_rewrite_qual_refs(st.hi, alias_maps, self_map, cur), body=_rewrite_qual_block(st.body, alias_maps, self_map, b2), line=st.line))
-        elif isinstance(st, P.JoinStmt):
-            out.append(P.JoinStmt(invariants=[_rewrite_qual_refs(e, alias_maps, self_map, cur) for e in st.invariants], line=st.line))
-        elif isinstance(st, P.ReturnStmt):
-            out.append(P.ReturnStmt(expr=_rewrite_qual_refs(st.expr, alias_maps, self_map, cur), line=st.line))
-        elif isinstance(st, P.TargetBlockStmt):
-            out.append(P.TargetBlockStmt(arch=st.arch, body=_rewrite_qual_block(st.body, alias_maps, self_map, cur), needs=list(st.needs), line=st.line))
-        elif isinstance(st, P.Block):
-            out.append(_rewrite_qual_block(st, alias_maps, self_map, cur))
+    def resolve(self, name, line, bound=()):
+        if name in bound:
+            return name
+        if name in self.local:
+            return self.local[name]
+        if name in self.linked:
+            raise UnifiedErr(f"{self.src}: line {line}: name `{name}` belongs to another file; "
+                             "use a local declaration or qualify the name through `use`")
+        return name
+
+    def expr(self, e):
+        if isinstance(e, P.IdentExpr):
+            name = self.resolve(e.name, e.line, self.values)
+            return e if name == e.name else replace(e, name=name)
+        if isinstance(e, P.FieldExpr):
+            if isinstance(e.base, P.IdentExpr):
+                exports = self.aliases.get(e.base.name, {})
+                if e.field in exports:
+                    return P.IdentExpr(name=exports[e.field], line=e.line)
+            return replace(e, base=self.expr(e.base))
+        if isinstance(e, P.CallExpr):
+            # In f(f) only a function parameter can bind the first f.
+            fn = e.callee
+            if isinstance(fn, P.IdentExpr):
+                fn = replace(fn, name=self.resolve(fn.name, fn.line, self.callbacks))
+            else:
+                fn = self.expr(fn)
+            return replace(e, callee=fn, args=[self.expr(a) for a in e.args])
+        if isinstance(e, P.BinExpr):
+            return replace(e, lhs=self.expr(e.lhs), rhs=self.expr(e.rhs))
+        if isinstance(e, (P.UnaryExpr, P.OldExpr, P.RefExpr)):
+            return replace(e, expr=self.expr(e.expr))
+        if isinstance(e, P.IndexExpr):
+            return replace(e, base=self.expr(e.base), idx=self.expr(e.idx))
+        if isinstance(e, P.SliceExpr):
+            return replace(e, base=self.expr(e.base), lo=self.expr(e.lo), hi=self.expr(e.hi))
+        if isinstance(e, P.IfExpr):
+            return replace(e, cond=self.expr(e.cond), then_blk=self.block(e.then_blk), else_blk=self.expr(e.else_blk))
+        if isinstance(e, P.Block):
+            return self.block(e)
+        if isinstance(e, P.CompExpr):
+            return replace(e, body=self.bind(e.var).expr(e.body), lo=self.expr(e.lo), hi=self.expr(e.hi))
+        if isinstance(e, P.ListExpr):
+            return replace(e, elems=[self.expr(x) for x in e.elems])
+        if isinstance(e, P.StructLitExpr):
+            return replace(e, name=self.resolve(e.name, e.line), fields=[(k, self.expr(v)) for k, v in e.fields])
+        if isinstance(e, P.TypeRef):
+            return replace(e, base=self.expr(e.base))
+        if isinstance(e, P.IntType):
+            return replace(e, lo=self.expr(e.lo), hi=self.expr(e.hi))
+        if isinstance(e, P.ArrayType):
+            return replace(e, elem=self.expr(e.elem), length=self.expr(e.length))
+        if isinstance(e, P.SliceType):
+            return replace(e, elem=self.expr(e.elem))
+        if isinstance(e, P.RefType):
+            return replace(e, inner=self.expr(e.inner), exit_type=self.expr(e.exit_type))
+        if isinstance(e, P.NamedType):
+            return replace(e, name=self.resolve(e.name, e.line), idx_args=[self.expr(a) for a in e.idx_args])
+        if isinstance(e, P.PredType):
+            return replace(e, base=self.expr(e.base), pred=self.bind(e.var).expr(e.pred))
+        if isinstance(e, (P.LambdaExpr, P.FnType)):
+            return self.function(e)
+        return e
+
+    def statement(self, s):
+        if isinstance(s, P.LetStmt):
+            return replace(s, ty=self.expr(s.ty), expr=self.expr(s.expr))
+        if isinstance(s, P.VarStmt):
+            return replace(s, ty=self.expr(s.ty), init=self.expr(s.init))
+        if isinstance(s, P.AssignStmt):
+            return replace(s, target=self.expr(s.target), expr=self.expr(s.expr))
+        if isinstance(s, (P.ExprStmt, P.ReturnStmt)):
+            return replace(s, expr=self.expr(s.expr))
+        if isinstance(s, P.IfStmt):
+            return replace(s, cond=self.expr(s.cond), then_blk=self.block(s.then_blk),
+                           else_blk=self.statement(s.else_blk))
+        if isinstance(s, P.ForStmt):
+            inner = self.bind(s.var)
+            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=inner.block(s.body),
+                           invariants=[inner.expr(e) for e in s.invariants], decreases=inner.expr(s.decreases))
+        if isinstance(s, P.WhileStmt):
+            return replace(s, cond=self.expr(s.cond), body=self.block(s.body),
+                           invariants=[self.expr(e) for e in s.invariants], decreases=self.expr(s.decreases))
+        if isinstance(s, P.UnrollStmt):
+            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=self.bind(s.var).block(s.body))
+        if isinstance(s, P.JoinStmt):
+            return replace(s, invariants=[self.expr(e) for e in s.invariants])
+        if isinstance(s, P.TargetBlockStmt):
+            return replace(s, body=self.block(s.body))
+        if isinstance(s, P.Block):
+            return self.block(s)
+        return s
+
+    def block(self, block):
+        # Copy once per block. An initializer sees the preceding declarations;
+        # the next statement sees its new binding, a sibling block does not.
+        local = set(self.values)
+        scope = replace(self, values=local)
+        statements = []
+        for s in block.stmts:
+            statements.append(scope.statement(s))
+            if isinstance(s, (P.LetStmt, P.VarStmt)):
+                local.add(s.name)
+        return replace(block, stmts=statements, tail_expr=scope.expr(block.tail_expr))
+
+    def function(self, fn):
+        scope = replace(self, values=self.values.union(p.name for p in fn.params),
+                        callbacks=self.callbacks.union(p.name for p in fn.params if isinstance(p.ty.base, P.FnType)))
+        for p in fn.params:
+            p.ty = scope.expr(p.ty)
+        if isinstance(fn, P.SpecFnDecl):
+            fn.ret_ty = scope.expr(fn.ret_ty)
+            fn.requires = [scope.expr(r) for r in fn.requires]
+            fn.decreases = scope.expr(fn.decreases)
         else:
-            out.append(st)
-    return P.Block(stmts=out, tail_expr=_rewrite_qual_refs(blk.tail_expr, alias_maps, self_map, cur), line=blk.line)
+            if fn.ret is not None:
+                fn.ret.ty = scope.expr(fn.ret.ty)
+            post = scope.bind(fn.ret.name or 'result') if fn.ret else scope
+            for cl in fn.contracts:
+                if cl.kind in ('requires', 'ensures', 'reveal', 'decreases', 'stack'):
+                    at = post if cl.kind == 'ensures' else scope
+                    cl.items = [at.expr(e) for e in cl.items]
+        if not isinstance(fn, P.FnType):
+            fn.body = scope.block(fn.body)
+        return fn
 
 
-def _rewrite_item_names(it, pref, alias_maps, self_map):
+def _rewrite_item_names(it, pref, alias_maps, self_map, *, linked=frozenset(), src='<ode>'):
     it = copy.deepcopy(it)
-    if pref and hasattr(it, "name") and it.name:
+    if pref and getattr(it, 'name', None):
         it.name = pref + it.name
+    scope = _Scope(src, self_map, alias_maps, linked)
+    for p in getattr(it, 'idx_params', ()):
+        scope = scope.bind(p.name)
     if isinstance(it, P.ConstDecl):
-        it.ty = _rewrite_qual_refs(it.ty, alias_maps, self_map)
-        it.expr = _rewrite_qual_refs(it.expr, alias_maps, self_map)
+        it.ty = scope.expr(it.ty)
+        it.expr = scope.expr(it.expr)
     elif isinstance(it, P.TypeDecl):
-        b = {ip.name for ip in it.idx_params}
-        it.ty = _rewrite_qual_refs(it.ty, alias_maps, self_map, b)
+        it.ty = scope.expr(it.ty)
     elif isinstance(it, P.StructDecl):
-        b = {ip.name for ip in it.idx_params}
         for fd in it.fields:
-            fd.ty = _rewrite_qual_refs(fd.ty, alias_maps, self_map, b)
-    elif isinstance(it, P.SpecFnDecl):
-        b = {p.name for p in it.params} | {ip.name for ip in it.idx_params}
-        for p in it.params:
-            p.ty = _rewrite_qual_refs(p.ty, alias_maps, self_map, b)
-        it.ret_ty = _rewrite_qual_refs(it.ret_ty, alias_maps, self_map, b)
-        it.requires = [_rewrite_qual_refs(r, alias_maps, self_map, b) for r in it.requires]
-        it.decreases = _rewrite_qual_refs(it.decreases, alias_maps, self_map, b)
-        it.body = _rewrite_qual_block(it.body, alias_maps, self_map, b)
-    elif isinstance(it, P.InlineFnDecl):
-        b = {p.name for p in it.params} | {g[0] for g in it.gen_params}
-        for p in it.params:
-            p.ty = _rewrite_qual_refs(p.ty, alias_maps, self_map, b)
-        if it.ret is not None:
-            it.ret.ty = _rewrite_qual_refs(it.ret.ty, alias_maps, self_map, b)
-        for cl in it.contracts:
-            if cl.kind in ("requires", "ensures", "reveal", "decreases", "stack"):
-                cl.items = [_rewrite_qual_refs(e, alias_maps, self_map, b) for e in cl.items]
-        it.body = _rewrite_qual_block(it.body, alias_maps, self_map, b)
-    elif isinstance(it, P.FnDecl):
-        b = {p.name for p in it.params} | {ip.name for ip in it.idx_params}
-        if it.ret and it.ret.name:
-            b.add(it.ret.name)
-        for p in it.params:
-            p.ty = _rewrite_qual_refs(p.ty, alias_maps, self_map, b)
-        if it.ret is not None:
-            it.ret.ty = _rewrite_qual_refs(it.ret.ty, alias_maps, self_map, b)
-        for cl in it.contracts:
-            if cl.kind in ("requires", "ensures", "reveal", "decreases", "stack"):
-                cl.items = [_rewrite_qual_refs(e, alias_maps, self_map, b) for e in cl.items]
-        it.body = _rewrite_qual_block(it.body, alias_maps, self_map, b)
+            fd.ty = scope.expr(fd.ty)
+    elif isinstance(it, (P.SpecFnDecl, P.FnDecl, P.InlineFnDecl)):
+        for name, _ in getattr(it, 'gen_params', ()):
+            scope = scope.bind(name)
+        scope.function(it)
     return it
 
 
@@ -530,6 +549,8 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     merged_items = []
     root_fn_names = set()
 
+    linked = frozenset(rec['prefix'] + it.name for rec in mods.values()
+                       for it in rec['ast'].items if getattr(it, 'name', None))
     for mkey in order:
         rec = mods[mkey]
         pref = rec["prefix"]
@@ -541,7 +562,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
                 self_map[nm] = pref + nm
         export_maps[mkey] = self_map
         for it in rec["ast"].items:
-            rew = _rewrite_item_names(it, pref, alias_maps, self_map)
+            rew = _rewrite_item_names(it, pref, alias_maps, self_map, linked=linked, src=rec["path"])
             rew._src = rec["path"]
             merged_items.append(rew)
             if mkey == ROOT_KEY and isinstance(rew, P.FnDecl):

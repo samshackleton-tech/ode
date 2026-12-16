@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ode_tool, ode_audit, proof_cache, prove
+from elf_fixture import changed as with_section
 
 
 HELPER = '''spec fn bump(word: nat) -> nat { (word+7) % 256 }
@@ -31,6 +32,58 @@ ENTRY = '''extern "C" fn entry(x: u8, n: trace u64<0..17>) -> u64<0..10000>
 
 
 class Transfer(unittest.TestCase):
+    def test_parameter_names_cannot_relabel_the_output_or_loop_proof(self):
+        program = '''spec fn single(x: nat, i: nat) -> nat { x }
+spec fn repeat(x: nat) -> [u8; 8] { [single(x,i) for i in 0..8] }
+extern "C" fn fill(DEST: &out [u8; 8], BYTE: trace u64<0..256>) -> trace u64
+    ensures DEST == repeat(BYTE), result == BYTE
+    stack(0)
+{
+    for i in 0..8 invariant DEST[0..i] == repeat(BYTE)[0..i] {
+        DEST[i] := BYTE
+    }
+    return BYTE
+}
+'''
+        for target in ('arm64', 'x86_64'):
+            baseline = None
+            for dest, byte in [('dst', 'v'), ('out', 'v'), ('arg', 'number'),
+                               ('dst', 'name'), ('dst', 'call'), ('dst', 'bin'),
+                               ('dst', 'place'), ('out', 'fact'), ('out', 'wrote'),
+                               ('dst', 'wrote_pre'), ('dst', 'repeat'), ('repeat', 'n'),
+                               ('dst', 'fill'), ('dst', 'x8'), ('dst', 'r9')]:
+                with self.subTest(target=target, dest=dest, byte=byte), tempfile.TemporaryDirectory() as td:
+                    path, lib = Path(td)/'fill.ode', Path(td)/'fill.o'
+                    path.write_text(program.replace('DEST', dest).replace('BYTE', byte))
+                    def pack(search=None):
+                        r = ode_audit.pack_verified(str(path), str(lib), target=target,
+                                                    verifier='both', search=search)
+                        self.assertEqual(r['verdict'], 'shown')
+                        return lib.read_bytes()
+
+                    check, hits = prove.SearchCounts(), prove.SearchCounts()
+                    with patch.dict(os.environ, ODE_PROOF_CACHE=td):
+                        r = ode_tool.run_check(str(path), ['fill'], target=target, verifier='both', search=check)
+                        self.assertEqual(r['verdict'], 'shown')
+                        self.assertTrue(check['fill']['saved'])
+                        obj = pack(hits)
+                    hit, = hits.values()
+                    self.assertEqual(hit['cache_key'], check['fill']['cache_key'])
+                    self.assertEqual(hit['source'], 'cache')
+                    self.assertEqual(hit['attempts'], [])
+                    with patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+                        self.assertEqual(pack(), obj)
+
+                    # If a proof names the register like an argument, only
+                    # the fresh spelling of that proof binder may differ.
+                    if byte == ('x8' if target == 'arm64' else 'r9'):
+                        proof = ode_audit.read_proof(lib)
+                        self.assertIn(f'name _{byte} {byte}\n'.encode(), proof)
+                        obj = with_section(obj, body=proof.replace(('_' + byte).encode(), byte.encode()))
+                    if baseline is None:
+                        baseline = obj
+                    self.assertEqual(obj, baseline)
+
     def test_append_then_pack_reuses_the_actual_helper_proof(self):
         for target in ('arm64','x86_64'):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as td, patch.dict(os.environ, ODE_PROOF_CACHE=td):

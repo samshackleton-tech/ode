@@ -527,7 +527,10 @@ def _rename_ast_names(node, top_map, bound=frozenset()):
             return IdentExpr(name=top_map[node.name], line=node.line)
         return node
     if isinstance(node, CallExpr):
-        return CallExpr(callee=_rename_ast_names(node.callee, top_map, bound), args=[_rename_ast_names(a, top_map, bound) for a in node.args], line=node.line)
+        # A helper's parameters bind value uses, not definition calls.
+        scope = frozenset() if isinstance(node.callee, IdentExpr) else bound
+        return CallExpr(callee=_rename_ast_names(node.callee, top_map, scope),
+                        args=[_rename_ast_names(a, top_map, bound) for a in node.args], line=node.line)
     if isinstance(node, BinExpr):
         return BinExpr(op=node.op, lhs=_rename_ast_names(node.lhs, top_map, bound), rhs=_rename_ast_names(node.rhs, top_map, bound), line=node.line)
     if isinstance(node, UnaryExpr):
@@ -717,8 +720,8 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     for pl_txt in (extra_place_texts or ()):
         if not pl_txt:
             continue
-        for tok in re.findall(r"\b[A-Za-z_][A-Za-z_0-9]*\b", pl_txt):
-            if tok in decl_by_name and tok not in reachable:
+        for tok, call in place_references(pl_txt):
+            if (call or tok in consts) and tok in decl_by_name and tok not in reachable:
                 reachable.add(tok)
                 work.append(tok)
     while work:
@@ -752,6 +755,70 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     return "\n\n".join(blocks) + ("\n" if blocks else ""), dict(top_map)
 
 
+_PLACE_FIELD = re.compile(r'^(\s*(?:(?:fact|decreases|wrote)\s+|(?:lane|cell)\s+[^=]+=\s*))(.*)$')
+_OPERAND = re.compile(r'(?<![.\w])([A-Za-z_]\w*)(\s*\()?')
+
+
+def _operands(match):
+    prefix, body = match.groups()
+    if prefix.lstrip().startswith('lane '):
+        return body.rpartition(' after ')
+    return body, '', ''
+
+
+def place_references(text):
+    """Names in the source expressions of a place, with their role at this use."""
+    for line in text.splitlines():
+        if field := _PLACE_FIELD.match(line):
+            left, _, right = _operands(field)
+            for expr in (left, right):
+                for word, call in _OPERAND.findall(expr):
+                    yield word, bool(call)
+
+
+def remap_places(text, definitions, names):
+    """Rename the operands of place clauses, not their tags or machine bindings.
+
+    `wrote out[.. i] = f(f)` has three value uses and one definition use.
+    A name given to a register or slot belongs to this site alone.
+    """
+    if not text:
+        return text
+    binding = re.compile(r'^(\s*(?:name|slot)\s+)(\w+)(\s*=.*)$')
+    reserved = set(names) | set(names.values())
+
+    def site(block):
+        lines = block.splitlines(keepends=True)
+        local = dict.fromkeys(m[2] for line in lines if (m := binding.match(line)))
+        fresh = 0
+        for name in local:
+            if name not in reserved:
+                local[name] = name
+                continue
+            while f'ode_p{fresh}' in reserved or f'ode_p{fresh}' in local:
+                fresh += 1
+            local[name] = f'ode_p{fresh}'
+            fresh += 1
+
+        def replace(m):
+            word = m[1]
+            if m[2]:
+                return definitions.get(word, word) + m[2]
+            return local.get(word, names.get(word, word))
+
+        def clause(m):
+            left, after, right = _operands(m)
+            return m[1] + _OPERAND.sub(replace, left) + after + _OPERAND.sub(replace, right)
+
+        for line in lines:
+            if binding.match(line):
+                yield binding.sub(lambda m: m[1] + local[m[2]] + m[3], line)
+            else:
+                yield _PLACE_FIELD.sub(clause, line)
+
+    return ''.join(line for block in re.split(r'(?m)(?=^(?:place|check) \+)', text) for line in site(block))
+
+
 def remap_proof_expr(line, top_map, names):
     """Rename whole atoms, independent of the spacing in the expression."""
     if "(" not in line:
@@ -767,6 +834,13 @@ def remap_proof_expr(line, top_map, names):
     return re.sub(r'(\( *(call|name) +)([^ ()]+)', replace, line)
 
 
+def remap_proof_field(line, top_map, names):
+    """In proof records the output of a write sits outside the expression."""
+    if names and line.lstrip(' ').startswith('wrote'):
+        line = re.sub(r'^( *wrote(?:_pre)? +)([^ ]+)', lambda m: m[1] + names.get(m[2], m[2]), line)
+    return remap_proof_expr(line, top_map, names)
+
+
 def remap_proof_lines(lines, fn_rename_map, top_map, export, params):
     """Rename symbols in validated records after canonicalizing the contract."""
     names = {}
@@ -777,7 +851,4 @@ def remap_proof_lines(lines, fn_rename_map, top_map, export, params):
             names = params if symbol == export else {}
             yield 'for ' + fn_rename_map.get(symbol, symbol)
         else:
-            if names and line.lstrip(' ').startswith('wrote'):
-                line = re.sub(r'^( *wrote(?:_pre)? +)([^ ]+)',
-                              lambda m: m[1] + names.get(m[2], m[2]), line)
-            yield remap_proof_expr(line, top_map, names)
+            yield remap_proof_field(line, top_map, names)

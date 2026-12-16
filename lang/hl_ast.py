@@ -517,12 +517,15 @@ def _is_on_stack(on_stack, arch):
     return False
 
 
+# In a lowered clause, `f(f)` calls a specification on a value. Only the
+# second occurrence follows a local binding. A field after `.` is neither.
+_SPEC_VAR = re.compile(r"(?<![\w$.])[A-Za-z_]\w*(?:\$\d+)?(?![\w$]|\s*\()")
+
+
 def _subst_spec_var(text, vname, kval):
-    """Substitute loop-index identifier `vname -> kval` inside a specification clause,
-    skipping record field accesses (`.vname`) and partial identifier matches."""
     if text is None:
         return None
-    return re.sub(rf"(?<!\.)\b{re.escape(vname)}\b", str(kval), text)
+    return _SPEC_VAR.sub(lambda m: str(kval) if m[0] == vname else m[0], text)
 
 
 def _subst_writes_var(writes, vname, kval):
@@ -620,7 +623,7 @@ def _alpha_rename_blocks(stmts, param_names):
     def ren_spec(s, env):
         if not s:
             return s
-        return re.sub(r"(?<!\.)\b[A-Za-z_]\w*\b", lambda m: env.get(m.group(0), m.group(0)), s)
+        return _SPEC_VAR.sub(lambda m: env.get(m[0], m[0]), s)
 
     def fresh(nm):
         if nm not in seen:
@@ -1016,11 +1019,12 @@ def _fold_const_lets(stmts, arch=None, init_consts=None):
     base_consts = dict(init_consts) if init_consts else {}
 
     def _sub_cs(s, env):
-        for k, v in env.items():
+        def replace(m):
+            k = m[0]
             if k in base_consts and k not in const_vals:
-                continue
-            s = re.sub(rf"(?<![\w$.]){re.escape(k)}(?![\w$])", str(v), s)
-        return s
+                return k
+            return str(env.get(k, k))
+        return _SPEC_VAR.sub(replace, s) if env else s
 
     def walk(body, env):
         out = []

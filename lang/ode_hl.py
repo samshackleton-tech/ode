@@ -28,7 +28,7 @@ from hl_ast import (
     _alpha_rename_blocks, _fold_const_lets, _mutated_vars, _written_vars,
     _written_bufs, _first_self_call_line, _used_vars_expr, _collect_real_calls_expr,
     _expr_is_tail_call, _stmts_always_exit, _expr_brief, _clobber_sensitive_vars,
-    _calls_a_fn,
+    _calls_a_fn, _SPEC_VAR, _subst_spec_var,
 )
 from hl_place import *  # noqa: F401,F403
 from hl_place import (
@@ -227,15 +227,21 @@ class HLLower:
             return sp_off - (8 * len(self.callee_saved) + self.frame_bytes)
         return sp_off - self.frame_bytes
 
-    @staticmethod
-    def _slot_sym(var_name):
+    def _place_name(self, name):
+        # A proof can refer to both the entry parameter `x8` and the
+        # current occupant of register x8. Give the latter a distinct name.
+        while name in self.param_set:
+            name = '_' + name
+        return name
+
+    def _slot_sym(self, var_name):
         """The name a place gives the stack slot of `var_name`. No two variables get one name: a variable
         declared again is `NAME$N` here (`hl_ast`), `$` is no letter of a place's names, and to write it
         `_` would give `q$1` the name of a variable `q_1`."""
         base, _, again = var_name.partition("$")
         sym = f"ode_r{again}_{base}" if again else f"ode_s_{base}"
         assert re.fullmatch(r"\w+", sym), var_name
-        return sym
+        return self._place_name(sym)
 
     def _carry_unmodified_writes(self):
         """Carry a completed loop's `writes out[.. expr] = rhs` across a subsequent
@@ -1972,7 +1978,15 @@ class HLLower:
         raise HLErr(f"{self.src}: line {line}: unsupported vector expression")
 
     # -- Automatic `place { ... }` Fact Substitution & Outer-Context Inheritance --
-    def _subst_spec_vars(self, expr_str, line=0, used_slots=None):
+    def _bind_reg(self, regs, reg):
+        regs[reg] = self._place_name(reg)
+        return regs[reg]
+
+    @staticmethod
+    def _reg_bindings(regs):
+        return [f'name {name} = {reg}' for reg, name in regs.items() if name != reg]
+
+    def _subst_spec_vars(self, expr_str, line, used_slots, regs):
         """Substitute High-Level Ode local variable names (including `name$k`) with allocated registers or `slot` symbols."""
         def repl(m):
             tok = m.group(0)
@@ -1986,12 +2000,11 @@ class HLLower:
                 return str(self.const_vals[tok])
             if tok in self.var_loc:
                 if self.var_loc[tok][0] == "reg":
-                    return self.var_loc[tok][1]
+                    return self._bind_reg(regs, self.var_loc[tok][1])
                 if self.var_loc[tok][0] == "spill":
                     vty = self.var_ty.get(tok, "u64")
                     if vty in SCALAR_LOCAL_TYPES:
-                        if used_slots is not None:
-                            used_slots.add(tok)
+                        used_slots.add(tok)
                         return self._slot_sym(tok)
                     base_tok = re.sub(r"\$\d+$", "", tok)
                     raise HLErr(
@@ -1999,7 +2012,7 @@ class HLLower:
                         f"in scalar `invariant`/`decreases`/`join invariant` clauses"
                     )
             return tok
-        return re.sub(r"(?<![\w$.])[A-Za-z_]\w*(?:\$\d+)?(?![\w$])", repl, expr_str)
+        return _SPEC_VAR.sub(repl, expr_str)
 
     def _emit_loop_place(self, line, loop_written, maintains, writes, decreases, extra_facts=(), outer_vars=(), clobbered_regs=()):
         """Emit automatic `place { ... }` inheriting all invariant outer facts + user clauses + scalar stack slots."""
@@ -2007,6 +2020,10 @@ class HLLower:
         place_facts = []
         seen = set()
         used_slots = set()
+        regs = {}
+
+        def subst(expr):
+            return self._subst_spec_vars(expr, line, used_slots, regs)
 
         def add_fact(s, origin="fact", human=None):
             s = s.strip()
@@ -2058,7 +2075,7 @@ class HLLower:
                     if alias is None or (alias[1] & loop_written):
                         ok = False
                         break
-                    cur_s = re.sub(rf"(?<![\w$.]){re.escape(v)}(?![\w$])", f"({alias[0]})", cur_s)
+                    cur_s = _subst_spec_var(cur_s, v, f"({alias[0]})")
                     cur_v.discard(v)
                     cur_v |= alias[1]
                     expanded_any = True
@@ -2081,7 +2098,7 @@ class HLLower:
                             if re.search(r"\b[A-Za-z_]\w*\s*\(", s_un) and not re.fullmatch(r"[A-Za-z_][\w.]*\([^()]*\)", s_un):
                                 call_ok = False
                 if call_ok and not (m_eq and m_eq.group(1).strip("()") == m_eq.group(2).strip("()")):
-                    add_fact(self._subst_spec_vars(cur_s, line=line, used_slots=used_slots), origin="inherited", human=cur_s)
+                    add_fact(subst(cur_s), origin="inherited", human=cur_s)
 
         # 3. Automatic `u8`/`u16`/`u32` range bounds for loop-carried outer bounded variables AND
         #    declared `u8`/`u16`/`u32` locals named in a `join invariant` (`is_join`), so narrowing
@@ -2100,7 +2117,7 @@ class HLLower:
             if ub is not None:
                 loc = self.var_loc.get(v)
                 if loc and loc[0] == "reg" and (not is_join or self.reg_owner.get(loc[1]) == v):
-                    r = loc[1]
+                    r = self._bind_reg(regs, loc[1])
                     add_fact(f"0 <= {r}", origin="type_bound", human=f"0 <= {v}")
                     add_fact(f"{r} <= {ub - 1}", origin="type_bound", human=f"{v} <= {ub - 1}")
                 elif loc and loc[0] == "spill" and (not is_join or self.slot_owner.get(loc[1]) == v):
@@ -2111,7 +2128,7 @@ class HLLower:
 
         # 4. Extra structural loop facts (e.g., `for i in lo..hi` bounds)
         for ef in extra_facts:
-            add_fact(self._subst_spec_vars(ef, line=line, used_slots=used_slots), origin="for_bound", human=ef)
+            add_fact(subst(ef), origin="for_bound", human=ef)
 
         # 5. User `maintains` clauses (split top-level `&&` ONLY at paren depth 0 outside `if ... then`;
         # give crisp diagnostics on top-level `||` and top-level `!=`)
@@ -2233,15 +2250,15 @@ class HLLower:
                     raise HLErr(
                         f"{self.src}: line {line}: `invariant` uses `==` for equality, not single `=` (`{part}`)"
                     )
-                sub_part = self._subst_spec_vars(part, line=line, used_slots=used_slots)
+                sub_part = subst(part)
                 self._validate_spec_expr("maintains", part, sub_part, line)
                 add_fact(sub_part, origin="maintains", human=part)
                 user_parts.append(part)
 
         # 6. Output-prefix range clauses lowered from Ode 2.0 `invariant out[0..i] == ...`
         for buf_nm, mode, idx_s, rhs_s in writes:
-            idx_r = self._subst_spec_vars(idx_s, line=line, used_slots=used_slots)
-            rhs_r = self._subst_spec_vars(rhs_s, line=line, used_slots=used_slots).strip()
+            idx_r = subst(idx_s)
+            rhs_r = subst(rhs_s).strip()
             self._validate_spec_expr("writes", idx_s, idx_r, line)
             self._validate_spec_expr("writes", rhs_s, rhs_r, line)
             if mode == "prefix":
@@ -2253,23 +2270,11 @@ class HLLower:
         #    (`prove.py` strips any `name R = R` register out of `keep` unless `keep R` is listed,
         #    which otherwise wipes loop-invariant `let` values like `let init_r := helper(...)`!).
         if decreases is not None:
-            dec_r = self._subst_spec_vars(decreases, line=line, used_slots=used_slots)
+            dec_r = subst(decreases)
             self._validate_spec_expr("decreases", decreases, dec_r, line)
-            dec_line = f"decreases {dec_r}"
-        else:
-            dec_line = None
-        if dec_line is not None:
-            place_lines.append(dec_line)
-            all_regs = (
-                set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL + ARM_CALLEE_SAVED)
-                if self.arch == "arm64"
-                else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL + X86_CALLEE_SAVED)
-            )
-            mentioned_regs = set()
-            for pl in place_lines:
-                mentioned_regs.update(tok for tok in re.findall(r"\b[a-z][a-z0-9]+\b", pl) if tok in all_regs)
+            place_lines.append(f"decreases {dec_r}")
             inv_keep = sorted(
-                r for r in mentioned_regs
+                r for r in regs
                 if r not in loop_written_regs
                 and self.reg_owner.get(r) in (self.defined_vars | self.param_set)
                 and self.reg_owner.get(r) not in loop_written
@@ -2284,7 +2289,7 @@ class HLLower:
         #    - At a `join`: every scalar slot in use is named. Which of them hold the same value on every
         #      path into the `join` is for the prover to find, as it finds the registers a `join`
         #      keeps: it keeps each named slot (`keep_slot`) until the verifier refuses that one.
-        slot_header = []
+        slot_header = self._reg_bindings(regs)
         keep_slot_offs = []
         emitted_slot_offs = set()
         for sp_off, v in sorted(self.slot_owner.items()):    # (only scalar `u64`/`u8` slots have an owner)
@@ -2361,11 +2366,7 @@ class HLLower:
 
     def _spec_fact_vars(self, s):
         known = self.defined_vars | self.param_set
-        return {
-            m.group(1)
-            for m in re.finditer(r"(?<!\.)\b([A-Za-z_]\w*(?:\$\d+)?)\b(?!\s*\()", s)
-            if m.group(1) in known
-        }
+        return {tok for tok in _SPEC_VAR.findall(s) if tok in known}
 
     # -- Statement Lowering --
     def _call_ret_facts(self, dst_name, expr):
@@ -2394,11 +2395,7 @@ class HLLower:
                     return out
                 sub_map[cp] = ps[0]
                 arg_vars |= ps[1]
-        if sub_map:
-            pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(sub_map, key=len, reverse=True)) + r")\b")
-            sub_ret = pat.sub(lambda m: sub_map[m.group(1)], ret_expr)
-        else:
-            sub_ret = ret_expr
+        sub_ret = _SPEC_VAR.sub(lambda m: sub_map.get(m[0], m[0]), ret_expr)
         out.append((f"{dst_name} == {sub_ret}", {dst_name} | arg_vars))
         return out
 
@@ -2450,15 +2447,15 @@ class HLLower:
         if isinstance(st, CheckStmt):
             check_lines = []
             seen = set()
-            chk_slots = set()
+            chk_slots, regs = set(), {}
             for mf in st.facts:
-                s = self._subst_spec_vars(mf, line=st.line, used_slots=chk_slots).strip()
+                s = self._subst_spec_vars(mf, st.line, chk_slots, regs).strip()
                 if s and s not in seen:
                     self._validate_spec_expr("check", mf, s, st.line)
                     seen.add(s)
                     check_lines.append(f"fact {s}")
             if check_lines:
-                slot_hdr = []
+                slot_hdr = self._reg_bindings(regs)
                 for v in sorted(chk_slots):
                     loc = self.var_loc.get(v)
                     if loc and loc[0] == "spill" and self.var_ty.get(v, "u64") in SCALAR_LOCAL_TYPES:

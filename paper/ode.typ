@@ -363,7 +363,7 @@ Hashing the canonical bytes gives the contract identifier (O’Connor et al., 20
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `kzohdsa46ashb6ffccofxspsx2zk3jhznddhgwcglvjkfkflc6iq`
+  BLAKE3 `jlikzkbkrka63ikgs6jx6o5cgq2ifhqtjmswsgqciupklbtzsycq`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
@@ -567,11 +567,11 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `ct32327ujnprib65ir5wayoaqdndgjmtg5bvpmgddjp3xqsdaypa`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `52bzy32vxveopwea4xewdjb7d23gkic2mwfkvtjxmlrddla3figa`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
-+ *Symbols.* Apart from index zero, every symbol must be defined and its binding local, global or weak. Exactly one is nonlocal. It must be a function in `.text`. The packer uses global binding. A library’s helper block begins with `=== ode-helpers ===` and has an `order:` line listing the local functions, then the export. Require an exact match to the function symbols in `.text`, with distinct names.
++ *Symbols.* Apart from index zero, every symbol must be defined. Exactly one symbol must have global or weak binding and name a function in `.text`. All other symbols must be local. A library’s helper block begins with `=== ode-helpers ===` and has an `order:` line listing the local functions, then the export. Require an exact match to the function symbols in `.text`, with distinct names.
 + *Contract.* Accept at most one `.ode.ocl` section, with flags zero. If present, verify that its bytes are canonical UTF-8, hash them and require the export name `ode_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.ocl` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
 + *Proof.* Require exactly one `.ode.proof` section of type `SHT_PROGBITS` with flags zero. Reject any `SHT_REL` or `SHT_RELA` section targeting it.
 + *Instructions and relocations.* Decode each function contiguously from relative offset zero using the selected ISA table. Examine relocation sections by their `sh_info` target index, regardless of name. Reject `SHT_REL` targeting `.text` or `.rodata` and `SHT_RELA` targeting `.rodata`. For every `SHT_RELA` targeting `.text`, require `sh_link` to point to the sole symbol table, size divisible by 24, and valid symbol indices. Each patch site may occur only once across all these sections.

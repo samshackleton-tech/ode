@@ -486,10 +486,13 @@ def _subst_expr(expr, env, lam_env, counter, src):
         return expr
     if isinstance(expr, CallExpr):
         args2 = [_subst_expr(a, env, lam_env, counter, src) for a in expr.args]
-        if isinstance(expr.callee, IdentExpr) and expr.callee.name in lam_env:
-            lam = lam_env[expr.callee.name]
-            return _inline_lambda_expr(lam, args2, counter, src)
-        return CallExpr(callee=_subst_expr(expr.callee, env, lam_env, counter, src), args=args2, line=expr.line)
+        callee = expr.callee
+        if isinstance(callee, IdentExpr):
+            if callee.name in lam_env:
+                return _inline_lambda_expr(lam_env[callee.name], args2, counter, src)
+        else:
+            callee = _subst_expr(callee, env, lam_env, counter, src)
+        return CallExpr(callee=callee, args=args2, line=expr.line)
     if isinstance(expr, BinExpr):
         return BinExpr(op=expr.op, lhs=_subst_expr(expr.lhs, env, lam_env, counter, src), rhs=_subst_expr(expr.rhs, env, lam_env, counter, src), line=expr.line)
     if isinstance(expr, UnaryExpr):

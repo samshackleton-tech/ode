@@ -272,6 +272,51 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                 proof_cache._VERIFIER_FP_CACHE.clear()
 
 
+    def test_key_binds_parameters_not_permissions_registers_or_opcodes(self):
+        def key(*lines):
+            index = proof_cache.key_inputs(['fn f', 'i 0 1 .ret', *lines])
+            return proof_cache.build_fn_key(index, 'f', '', 'x86.tab')[0]
+
+        # In `arg out out 8`, only the first `out` names the argument.
+        self.assertEqual(key('arg buf out 8'), key('arg out out 8'))
+        self.assertNotEqual(key('arg out out 8'), key('arg fixed fixed 8'))
+        self.assertNotEqual(key('arg out out 8'), key('arg inout inout 8'))
+        self.assertEqual(key('arg bytes bytes count', 'arg count number'),
+                         key('arg buf bytes number', 'arg number number'))
+        self.assertEqual(key('arg rax number', 'retreg rax', 'returns (name rax)'),
+                         key('arg name number', 'retreg rax', 'returns (name name)'))
+        self.assertNotEqual(key('arg rax number', 'retreg rax'), key('arg rcx number', 'retreg rcx'))
+        self.assertEqual(key('arg sha number', 'needsif sha sha 1'),
+                         key('arg bit number', 'needsif sha bit 1'))
+        self.assertNotEqual(key('arg sha number', 'needsif sha sha 1'),
+                            key('arg crc number', 'needsif crc crc 1'))
+
+    def test_a_place_reaches_definitions_by_use_not_by_spelling(self):
+        rows = ['fn f', 'i 0 1 .ret', 'arg n number', 'stack 0']
+        site = 'check +0x0 {\n    fact n <= limit(n)\n}\n'
+
+        def key(*extra, bound=2):
+            index = proof_cache.key_inputs([*rows, f'def limit x = (num {bound})', *extra])
+            return proof_cache.build_fn_key(index, 'f', site, 'x86.tab')[0]
+
+        self.assertEqual(key(), key('def fact x = (name x)', 'def n x = (name x)'))
+        self.assertNotEqual(key(), key(bound=3))
+
+    def test_only_branch_operands_can_introduce_a_callee(self):
+        def key(machine, op, fn, param, access, extra=()):
+            rows = [f'fn {fn}', f'arg {param} {access} 8', 'fn g', *machine,
+                    f'i 0 4 {op} {fn}', 'stack 32', *extra]
+            return proof_cache.build_fn_key(proof_cache.key_inputs(rows), 'g', '', 'test.tab')[0]
+
+        for arch, ops in [([], ['.call', '.jmp']), (['machine arm64'], ['.bl', '.b'])]:
+            for op in ops:
+                with self.subTest(op=op):
+                    plain = key(arch, op, 'callee', 'buf', 'out')
+                    self.assertEqual(plain, key(arch, op, 'i', 'out', 'out'))
+                    self.assertEqual(plain, key(arch, op, 'callee', 'buf', 'out',
+                                                ['fn i', 'stack 16', 'fn arm64', 'stack 64']))
+                    self.assertNotEqual(plain, key(arch, op, 'callee', 'buf', 'fixed'))
+
     def test_binders_do_not_capture_names_or_relabel_fields(self):
         def shape(args,body):
             return proof_cache._definition_shape('def point ' + args + ' = ' + body)
