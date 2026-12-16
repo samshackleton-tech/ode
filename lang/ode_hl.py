@@ -1478,12 +1478,18 @@ class HLLower:
         return clob
 
     def _emit_call(self, call, dst=None, tail=False):
-        if call.name in self.spec_def_names and (self.fn_names is None or call.name not in self.fn_names):
+        if call.name in self.spec_def_names and not self._own_fn(call.name):
             shown = self.spec_def_names[call.name]
             raise HLErr(
                 f"{self.src}: line {call.line}: `{self.fn_name}` calls `{shown}`, which is a specification `spec fn`: "
                 f"executable code calls only `fn`s — write a `fn` that computes it with `ensures result == {shown}(...)` and call that"
             )
+        # Emit a call only if the allocator accounted for it as a call.
+        if not _calls_a_fn(call.name, self.fn_names):
+            cands = [nm for nm in self.callee_param_names
+                     if nm.endswith(call.name) or call.name.endswith(nm)]
+            hint = f" (did you mean `{cands[0]}`?)" if len(cands) == 1 else ""
+            raise HLErr(f"{self.src}: line {call.line}: unknown function `{call.name}`{hint}")
         c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
         arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)
         exp_params = self.callee_param_names.get(call.name)
@@ -1494,13 +1500,6 @@ class HLLower:
                 f"({p_desc}), got {len(call.args)}"
             )
         if len(call.args) > len(arg_regs):
-            if self.fn_names is not None and call.name not in self.fn_names:
-                cands = sorted(
-                    nm for nm in self.callee_param_names
-                    if nm.endswith(call.name) or call.name.endswith(nm)
-                )
-                hint = f" (did you mean `{cands[0]}`?)" if len(cands) == 1 else ""
-                raise HLErr(f"{self.src}: line {call.line}: unknown function `{call.name}`{hint}")
             raise HLErr(
                 f"{self.src}: line {call.line}: call `{call.name}` has too many arguments "
                 f"(max {len(arg_regs)}, got {len(call.args)})"

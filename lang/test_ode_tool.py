@@ -52,6 +52,36 @@ def _run(*args, stdin_text=None):
 
 
 class TestOdeToolCLI(unittest.TestCase):
+    def test_call_needs_a_declaration_even_when_the_arguments_fit(self):
+        import odec, ode_unified
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'caller.ode'
+            # y must survive the call. A leaf allocation would lose it.
+            body = ('extern "C" fn caller(x: u64, y: u64) -> u64 '
+                    'ensures result == x +% y stack(128) {\n'
+                    '    let a = read_word(x)\n    return a +% y\n}\n')
+            helper = 'extern "C" fn read_word(x: u64) -> u64 ensures result == x stack(0) { return x }\n'
+            error = 'unknown function `read_word`'
+            for target in ('arm64', 'x86_64'):
+                # Include both sides of the six- and eight-register limits.
+                for arity in range(10):
+                    with self.subTest(target=target, arity=arity):
+                        args = ', '.join(['x'] * arity)
+                        path.write_text(body.replace('read_word(x)', f'read_word({args})'))
+                        with self.assertRaisesRegex(ode_unified.UnifiedErr, error):
+                            odec.compile_info(str(path), 'caller', target=target)
+                with self.subTest(target=target, action='advise'):
+                    path.write_text(body)
+                    advice = _run('advise', str(path), '--target', target, '--asm')
+                    self.assertNotEqual(advice.returncode, 0)
+                    self.assertIn(error, advice.stderr + advice.stdout)
+                with self.subTest(target=target, action='pack'):
+                    path.write_text(helper + body)
+                    complete = audit.pack_verified(str(path), str(path.with_suffix('.o')),
+                                                   fn_name='caller', c_abi=True, target=target, verifier='both')
+                    self.assertEqual(complete['verdict'], 'shown')
+                    self.assertEqual(complete['coverage']['functions'], 2)
+
     def test_no_detached_proof_option(self):
         for cmd in (('audit', 'example.o'), ('advise', 'example.o'),
                     ('pack', 'example.ode', '--out', 'example.o')):
