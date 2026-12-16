@@ -1,0 +1,61 @@
+// Read one 512-byte POSIX ustar header. Profile: a regular file, unsigned
+// checksum, eleven size digits and six checksum digits. Read no file data.
+// 8^11 is the first integer that cannot fit in the size field. Use it for errors.
+spec fn octal(s: &[u8], p: nat, end: nat, x: nat) -> nat
+    requires p <= end, end <= s.len
+    decreases end - p
+{
+    if p == end { x }
+    else if s[p] < 48 || s[p] > 55 || x >= 1073741824 { 8589934592 }
+    else { octal(s,p+1,end,x*8+s[p]-48) }
+}
+
+// Count spaces in place of the eight checksum bytes.
+spec fn weight(s: &[u8], p: nat) -> nat
+    requires p < s.len
+{ if p >= 148 && p < 156 { 32 } else { s[p] } }
+
+spec fn sum_from(s: &[u8], p: nat, total: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { total } else { sum_from(s,p+1,total+weight(s,p)) }
+}
+
+spec fn format(s: &[u8]) -> nat {
+    if s.len != 512 { 0 }
+    else if s[257] != 117 || s[258] != 115 || s[259] != 116 || s[260] != 97 || s[261] != 114 { 0 }
+    else if s[262] != 0 || s[263] != 48 || s[264] != 48 { 0 }
+    else if s[156] != 48 && s[156] != 0 { 0 }
+    else if s[0] == 0 || s[135] != 0 || s[154] != 0 || s[155] != 32 { 0 }
+    else { 1 }
+}
+
+spec fn file_size(s: &[u8]) -> nat {
+    if s.len != 512 || format(s) == 0 { 8589934592 }
+    else if octal(s,148,154,0) != sum_from(s,0,0) { 8589934592 }
+    else { octal(s,124,135,0) }
+}
+
+// Each field stops at the first NUL or the end of the field.
+spec fn terminator(s: &[u8], p: nat, end: nat) -> nat
+    requires p <= end, end <= s.len
+    decreases end - p
+{
+    if p == end || s[p] == 0 { p } else { terminator(s,p+1,end) }
+}
+
+spec fn joined(s: &[u8], pre: nat, name: nat, i: nat) -> nat
+    requires s.len == 512, pre <= 155, name <= 100
+{
+    if pre == 0 { if i < name { s[i] } else { 0 } }
+    else if i < pre { s[345+i] }
+    else if i == pre { 47 }
+    else if i < pre+1+name { s[i-pre-1] } else { 0 }
+}
+
+spec fn octet(s: &[u8], n: nat, i: nat) -> nat {
+    if n == 8589934592 || s.len != 512 { 0 }
+    else { joined(s,terminator(s,345,500)-345,terminator(s,0,100),i) }
+}
+
+spec fn pathname(s: &[u8]) -> [u8; 256] { [octet(s,file_size(s),i) for i in 0..256] }

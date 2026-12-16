@@ -1,4 +1,4 @@
-/* The three bounded codecs share the slice ABI and frame test runner. */
+/* The bounded codecs share a slice ABI and a whole-output comparison. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

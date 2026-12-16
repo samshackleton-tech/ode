@@ -772,7 +772,7 @@ def format_selfload_audit_markdown(sa: dict) -> str:
         return ""
     if 'timed' in sa:
         readers = collections.Counter(sa['readers'])
-        groups = (run_suite.workshop.INCREMENTAL if 'triplets' in sa['timed'] else run_suite.workshop.WORKFLOWS)
+        groups = run_suite.workshop.workflows(sa['timed'])
         text = ', '.join(f"{'Workshop' if k == 'workshop' else k} {readers[k]}" for k in groups)
         return (run_suite.workshop.format_score(sa['timed']) + '\n\n'
                 f"Sessions reading notes from the index: {text}. Note access was matched; reads were choices.\n")
@@ -1305,6 +1305,11 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None, a
         md_dossier += ('\nCompare workflows at equal wall time. Only on-time deliveries count. '
                        'Distinguish local Workshop actions (.wN) from whole submissions (.rN), '
                        'and explain the cost of each. Never equate a helper check with delivery.\n')
+        if 'headers' in dossier['selfload_audit']['timed']:
+            md_dossier += ('Both workflows allow PROVE on entries and helpers, and retain work in a session. '
+                           'Only headers offers HEADER. Distinguish a conditional proof from a delivery. '
+                           'What changed before a body arrived? Count a BLOCKED submit as a local action. '
+                           'Measure both gains and costs. Wording or tool use is not an assignment.\n')
         if 'triplets' in dossier['selfload_audit']['timed']:
             md_dossier += ('All three groups can edit. Only split and shared have PROVE. Split keeps separate '
                            'producer caches for helpers and submissions; shared reuses work across both. '

@@ -1,0 +1,69 @@
+// A single RFC 1950 stream containing only stored DEFLATE blocks (RFC 1951).
+// At most 256 input bytes. A zlib header, one block header and Adler-32
+// take at least eleven bytes. The error result is one past the largest payload.
+spec fn rem31(n: nat) -> nat
+    decreases n
+{
+    if n < 31 { n } else { rem31(n - 31) }
+}
+
+spec fn header(s: &[u8]) -> nat {
+    if s.len < 2 { 0 }
+    else if s[0] % 16 != 8 || s[0] >= 128 || (s[1] / 32) % 2 != 0 { 0 }
+    else if rem31(s[0] * 256 + s[1]) == 0 { 1 } else { 0 }
+}
+
+spec fn word(s: &[u8], p: nat) -> nat
+    requires p + 2 <= s.len
+{ s[p] + s[p+1] * 256 }
+
+// The five high bits of each block's first byte are padding. Ignore them.
+spec fn blocks(s: &[u8], p: nat, n: nat) -> nat
+    decreases s.len - p
+{
+    if p + 9 > s.len { 246 }
+    else if s[p] % 8 > 1 || word(s,p+1) + word(s,p+3) != 65535 { 246 }
+    else if p + 9 + word(s,p+1) > s.len || n + word(s,p+1) > 245 { 246 }
+    else if s[p] % 2 == 1 {
+        if p + 9 + word(s,p+1) == s.len { n + word(s,p+1) } else { 246 }
+    } else { blocks(s,p+5+word(s,p+1),n+word(s,p+1)) }
+}
+
+spec fn size(s: &[u8]) -> nat {
+    if header(s) == 1 { blocks(s,2,0) } else { 246 }
+}
+
+spec fn payload(s: &[u8], p: nat, k: nat) -> nat
+    decreases s.len - p
+{
+    if p + 5 > s.len { 0 }
+    else if p + 5 + word(s,p+1) > s.len { 0 }
+    else if k < word(s,p+1) { s[p+5+k] }
+    else if s[p] % 2 == 1 { 0 }
+    else { payload(s,p+5+word(s,p+1),k-word(s,p+1)) }
+}
+
+// Both running sums are below 65521; at most one subtraction per addition.
+spec fn residue(x: nat) -> nat { if x >= 65521 { x - 65521 } else { x } }
+
+spec fn adler(s: &[u8], n: nat, i: nat, a: nat, b: nat) -> nat
+    decreases n - i
+{
+    if i >= n { b * 65536 + a }
+    else { adler(s,n,i+1,residue(a + payload(s,2,i)),residue(b + residue(a + payload(s,2,i)))) }
+}
+
+spec fn trailer(s: &[u8], p: nat) -> nat
+    requires p + 4 <= s.len
+{ s[p] * 16777216 + s[p+1] * 65536 + s[p+2] * 256 + s[p+3] }
+
+spec fn decoded_size(s: &[u8]) -> nat {
+    if s.len < 11 || size(s) == 246 { 246 }
+    else if trailer(s,s.len-4) == adler(s,size(s),0,1,0) { size(s) } else { 246 }
+}
+
+spec fn octet(s: &[u8], n: nat, i: nat) -> nat {
+    if n == 246 || i >= n { 0 } else { payload(s,2,i) }
+}
+
+spec fn decoded(s: &[u8]) -> [u8; 245] { [octet(s,decoded_size(s),i) for i in 0..245] }

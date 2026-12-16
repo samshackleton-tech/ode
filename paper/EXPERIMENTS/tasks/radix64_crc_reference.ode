@@ -1,0 +1,177 @@
+use spec = "hn37nurqlbh7vjjk7usnyk7jss54gbjpajrmkr4hfjnhrhl7rs5a"  // radix64_crc_spec.ode
+use b64 = "evmpsaq27hodtg2lakt4kbmotn3oyzit74gmbeag4j4u4n4hmy7a"
+
+fn digit(c: trace u64<0..256>) -> trace u64<0..65>
+    ensures result == b64.digit(c)
+{
+    if c >= 65 { if c <= 90 { return c - 65 } }
+    if c >= 97 { if c <= 122 { return c - 97 + 26 } }
+    if c >= 48 { if c <= 57 { return c - 48 + 52 } }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    return 64
+}
+
+fn width(s: &[trace u8], p: trace u64) -> trace u64<0..4>
+    requires s.len <= 82, p + 4 <= s.len
+    ensures result == b64.size_at(s,p)
+{
+    let a = digit(s[p])
+    if a == 64 { return 0 }
+    let b = digit(s[p+1])
+    if b == 64 { return 0 }
+    if s[p+2] == 61 {
+        if s[p+3] != 61 { return 0 }
+        if (b & 15) != 0 { return 0 }
+        return 1
+    }
+    let c = digit(s[p+2])
+    if c == 64 { return 0 }
+    if s[p+3] == 61 {
+        if (c & 3) != 0 { return 0 }
+        return 2
+    }
+    let d = digit(s[p+3])
+    if d == 64 { return 0 }
+    return 3
+}
+
+fn size(s: &[trace u8]) -> trace u64<0..59>
+    requires s.len <= 82, 6 <= s.len
+    ensures result == spec.scan(s,0,0)
+{
+    var n: u64 := 0
+    var p: u64 := 0
+    while p + 6 < s.len
+        invariant p + 6 <= s.len, 4 * n == 3 * p
+        invariant spec.scan(s,0,0) == spec.scan(s,p,n)
+        decreases s.len - p
+    {
+        if p + 10 > s.len { return 58 }
+        let w = width(s,p)
+        if w == 0 { return 58 }
+        if w < 3 {
+            if p + 10 == s.len { return n + w }
+            return 58
+        }
+        p := p + 4
+        n := n + 3
+    }
+    return n
+}
+
+fn payload(s: &[trace u8], i: trace u64<0..57>) -> trace u64<0..256>
+    requires s.len <= 82
+    ensures result == b64.payload(s,0,i)
+{
+    var p: u64 := 0
+    var k: u64 := i
+    while k >= 3
+        invariant p <= s.len, k <= i, b64.payload(s,0,i) == b64.payload(s,p,k)
+        decreases k
+    {
+        if p + 4 > s.len { return 0 }
+        p := p + 4
+        k := k - 3
+    }
+    if p + 4 > s.len { return 0 }
+    if k == 0 {
+        let x = digit(s[p])
+        let y = digit(s[p+1])
+        return ((x << 2) + (y >> 4)) & 255
+    }
+    if k == 1 {
+        let x = digit(s[p+1])
+        let y = digit(s[p+2])
+        return (((x & 15) << 4) + (y >> 2)) & 255
+    }
+    let x = digit(s[p+2])
+    let y = digit(s[p+3])
+    return (((x & 3) << 6) + y) & 255
+}
+
+fn trailer(s: &[trace u8], p: trace u64) -> trace u64<0..16777217>
+    requires s.len <= 82, p + 6 <= s.len
+    ensures result == spec.trailer(s,p)
+{
+    if s[p] != 10 { return 16777216 }
+    if s[p+1] != 61 { return 16777216 }
+    let a = digit(s[p+2])
+    if a == 64 { return 16777216 }
+    let b = digit(s[p+3])
+    if b == 64 { return 16777216 }
+    let c = digit(s[p+4])
+    if c == 64 { return 16777216 }
+    let d = digit(s[p+5])
+    if d == 64 { return 16777216 }
+    return (a << 18) + (b << 12) + (c << 6) + d
+}
+
+fn step(x: trace u64) -> trace u64
+    ensures result == spec.advance(x)
+{
+    let v = (x +% x) & 16777215
+    if ((x >> 23) & 1) == 0 { return v }
+    return v ^ 8801531
+}
+
+fn update(h: trace u64, b: trace u64<0..256>) -> trace u64
+    ensures result == spec.update(h,b)
+{
+    let h1 = step(h ^ (b << 16))
+    let h2 = step(h1)
+    let h3 = step(h2)
+    let h4 = step(h3)
+    let h5 = step(h4)
+    let h6 = step(h5)
+    let h7 = step(h6)
+    return step(h7)
+}
+
+fn checksum(s: &[trace u8], n: trace u64<0..58>) -> trace u64
+    requires s.len <= 82
+    ensures result == spec.crc(s,n,0,11994318)
+{
+    var h: u64 := 11994318
+    for i in 0..n
+        invariant spec.crc(s,n,0,11994318) == spec.crc(s,n,i,h)
+    {
+        let b = payload(s,i)
+        h := update(h,b)
+    }
+    return h
+}
+
+fn checked(s: &[trace u8]) -> trace u64<0..59>
+    requires s.len <= 82
+    ensures result == spec.decoded_size(s)
+{
+    if s.len < 6 { return 58 }
+    let n = size(s)
+    if n == 58 { return 58 }
+    let want = trailer(s,s.len-6)
+    if want == 16777216 { return 58 }
+    let got = checksum(s,n)
+    if got == want { return n }
+    return 58
+}
+
+extern "C" fn radix64_crc(out: &out [u8; 57], src: &[trace u8]) -> trace u64<0..59>
+    requires src.len <= 82
+    ensures out == spec.decoded(src), result == spec.decoded_size(src)
+    stack(768)
+{
+    let n = checked(src)
+    for i in 0..57
+        invariant n == spec.decoded_size(src), n < 59
+        invariant out[0..i] == spec.decoded(src)[0..i]
+    {
+        if n == 58 { out[i] := 0 }
+        else if i >= n { out[i] := 0 }
+        else {
+            let b = payload(src,i)
+            out[i] := b
+        }
+    }
+    return n
+}

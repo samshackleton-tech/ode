@@ -199,7 +199,7 @@ class TestRunSuite(unittest.TestCase):
         orig_exp = run_suite.expected_contract_id_for
         try:
             run_suite.expected_contract_id_for = lambda t, tgt: "a" * 52
-            run_suite.run_verify2_on_bundle = lambda o, tgt: (True, "shown", 0.01)
+            run_suite.run_verify2_on_bundle = lambda o, tgt, expected: (True, "shown", 0.01)
             run_suite.run_native_test = lambda o, t, tgt, x, a=None: ("pass", "NATIVE_PASS")
             args = types.SimpleNamespace(
                 run_id="t6", max_rounds=8, opt_rounds=2, max_usd=10.0, cell_timeout=0,
@@ -1209,8 +1209,10 @@ class TestRunSuite(unittest.TestCase):
         task = dict(id="demo", entry_fn="demo", spec_file="std/xxh64.ode", spec_basename="spec.ode",
                     reference_solution="std/xxh64.ode", expected_contract_id="a" * 52, skip_verify2=True)
 
-        def tool(cmd, work):
+        def tool(cmd, work, extra_env=None):
             if "pack" in cmd:
+                self.assertEqual(extra_env, {'ODE_PROOF_CACHE':'0'})
+                self.assertEqual(cmd[cmd.index('--verifier')+1], 'both')
                 (work / "out.o").write_bytes(b"fixture")
             return 0, "VERDICT:           shown", 0.0
 
@@ -1222,6 +1224,7 @@ class TestRunSuite(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "ode-verify2"):
                 run_suite.check_references([task], ["x86_64"], None, use_cache=False)
             rust.assert_called_once()
+            self.assertEqual(rust.call_args.args[2], task['expected_contract_id'])
             native.assert_not_called()
 
     def test_32_audit_refusal_keeps_gen_sem_and_none_verify2_not_dual_ok(self):

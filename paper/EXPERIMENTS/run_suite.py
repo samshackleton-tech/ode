@@ -746,6 +746,8 @@ def pack_feedback(output: str, record: dict) -> str:
         return output
     if not isinstance(payload, dict):
         return output
+    if payload.get('draft'):
+        record['draft'] = payload['draft']
     if payload.get('stop_cause'):
         record['stop_cause'] = payload['stop_cause']
     if payload.get('selected'):
@@ -1003,12 +1005,12 @@ def expected_contract_id_for(task: dict, target: str) -> str:
     return task["expected_contract_id"]
 
 
-def run_verify2_on_bundle(out_o: Path, target: str) -> tuple[bool, str, float]:
-    """Run the independent Rust verifier on the library itself."""
+def run_verify2_on_bundle(out_o: Path, target: str, expected: str) -> tuple[bool, str, float]:
+    """Ask the Rust reader about the same order as the separate Lean audit."""
     import ode_audit
     t0 = time.monotonic()
     try:
-        result = ode_audit.audit_binary(str(out_o), verifier="verify2")
+        result = ode_audit.audit_binary(str(out_o), expect_contract=expected, verifier="verify2")
         if result["verdict"] != "shown":
             raise ValueError("; ".join(result["errors"]))
         if result["target"] != target.replace("_", "-"):
@@ -1113,6 +1115,9 @@ def _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script):
 
 def parse_audit_metrics(audit_out: str) -> dict:
     m = {}
+    binary = re.search(r"BLAKE3\(binary\):\s+([a-z2-7]{52})", audit_out)
+    if binary:
+        m['binary_id'] = binary.group(1)
     proof = re.search(r"PROOF:\s+(\d+) B in \.ode\.proof", audit_out)
     if proof:
         m["proof_bytes"] = int(proof.group(1))
@@ -1361,6 +1366,10 @@ def build_initial_user_prompt(task: dict, target: str, experience_text: str | No
             f"(either as a portable High-Level Ode body `{{ ... }}` or inside `{blk_hdr}`, "
             f"plus any optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`)."
         )
+    if task.get('trial', {}).get('workflow') in workshop.CONTRACT_FIRST:
+        body_instr = body_instr.replace(
+            f"optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`",
+            'optional helper `fn`s or `inline fn`s in any order')
     extra_spec_sections = ""
     for rel in task.get("prompt_extra_specs") or []:
         ep = ROOT / rel
@@ -1462,6 +1471,22 @@ def repair_jobs(cases, folder, tasks, models, targets, arms=('old', 'new')):
                 task = dict(by_id[case['task']], case=name, repair=repair)
                 jobs.append((task, model, target, arm))
     return jobs
+
+
+def contract_first_inputs():
+    """Include the active translators, both replay paths and the scoring code."""
+    for rel in ('draft.py', 'workshop_pairs.py', 'incremental.py', 'tasks/codec_test.h'):
+        yield EXP_DIR / rel
+    for rel in ('statement.py', 'session.py', 'DraftMain.lean', 'Core.lean', 'Reader.lean',
+                'verify2-rs/workshop.rs', 'verify2-rs/Cargo.toml'):
+        yield ROOT / 'proof-core' / rel
+    for d in ('lang', 'kcheck', 'core', 'arm64', 'advice'):
+        for f in sorted((ROOT / d).glob('*.py')):
+            if not f.name.startswith('test_'):
+                yield f
+    for exe in (ODEVERIFY, ODEVERIFY.with_name('odespec'), ODEVERIFY.with_name('ode-draft'),
+                VERIFY2, VERIFY2.with_name('ode-draft2')):
+        yield exe
 
 
 def workshop_inputs(jobs, packs):
@@ -1713,24 +1738,46 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
     try:
         if usage.get('finish_reason') == 'length':
             raise ValueError('reply hit the token limit; no edits applied')
-        helpers = task.get('trial', {}).get('workflow') != 'editor'
-        text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'], helpers=helpers)
+        flow = task.get('trial', {}).get('workflow')
+        text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'],
+                                                     helpers=flow != 'editor', workflow=flow)
+        gaps, bodies = [], None
+        if flow in workshop.CONTRACT_FIRST:
+            if __package__:
+                from .draft import snapshot
+            else:
+                from draft import snapshot
+            gaps, bodies = snapshot(text)
+            if gaps and flow != 'headers':
+                raise ValueError('only complete declarations are available')
+            event.update(pending=gaps, bodies=bodies, is_entry=name == task['entry_fn'])
     except ValueError as exc:
         event.update(result='rejected', reason=str(exc))
         return source, f'No changes. {exc}'
-    code = re.sub(r'//[^\n]*', '', text)
-    entry = bool(re.search(rf"\bfn\s+{re.escape(task['entry_fn'])}\b", code))
+    if flow in workshop.CONTRACT_FIRST:
+        entry = None if bodies is None else task['entry_fn'] in bodies
+    else:
+        code = re.sub(r'//[^\n]*', '', text)
+        entry = bool(re.search(rf"\bfn\s+{re.escape(task['entry_fn'])}\b", code))
     event.update(op=op, fn=name, edits=edits, entry_present=entry, source_b3=blake3_bytes_hex(text.encode()))
     cand.write_text(text, encoding='utf-8')
     Path(str(prefix) + '.ode').write_text(text, encoding='utf-8')
+    if op == 'SUBMIT' and gaps:
+        event.update(op='BLOCKED', result='needs bodies')
+        return text, 'Not submitted. Fill the body rows for: ' + ', '.join(gaps)
     if op == 'SUBMIT':
         event['round'] = len(cell['rounds']) + 1
         return text, None
     if op == 'SHOW':
         event['result'] = 'saved'
         return text, 'Saved.'
-    cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name,
-                                entry=task['entry_fn'])
+    external = (bodies or {}).get(name, False)
+    if gaps:
+        cmd = [ODE_PYTHON, str(EXP_DIR/'draft.py'), str(cand), target, op, name, task['entry_fn']]
+    else:
+        cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name,
+                                    entry=task['entry_fn'] if flow in workshop.CONTRACT_FIRST else None,
+                                    external=external)
     prior = last_stop.recall(cmd, text) if last_stop else None
     if prior:
         step, _, report = prior
@@ -1746,18 +1793,26 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         rc, output, seconds = run_tool(cmd, cand.parent, extra_env=env)
     cell['total_tool_s'] += seconds
     event.update(rc=rc, tool_s=round(seconds, 3))
-    if op == 'PROVE':
-        if rc == 0:
+    result = 'run'
+    if op == 'PROVE' or gaps:
+        if rc == 0 and op == 'PROVE':
             proof = json.loads(output)
-            if (proof['verdict'] != 'shown' or not all(proof['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
-                raise ValueError('helper proof did not pass both verifiers')
+            required = proof['draft']['required'] if gaps else {}
+            if (proof['verdict'] != (None if required else 'shown')
+                    or not set(required) <= set(gaps)
+                    or not all(proof['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
+                raise ValueError('proof did not pass both readers for this selection')
+            result = 'conditional' if required else 'shown'
+            event['verifiers'] = proof['verifiers']
         output = pack_feedback(output, event)
-        if rc == 0:
-            output = f'{name}: shown by both verifiers for this helper contract. No entry verdict.'
-        elif last_stop:
+        if op == 'PROVE' and not gaps:
+            if rc == 0:
+                output = f'{name}: shown by both verifiers for this function. No delivery.'
+            if name != task['entry_fn'] and not external:
+                output = f'Private helper check for {name}, not a C export:\n{output}'
+        if rc and last_stop:
             last_stop.remember(cmd, text, f"W{len(cell['actions'])}", rc, output, event.get('stop_cause'))
-        output = f'Private helper check for {name}, not a C export:\n{output}'
-    event['result'] = ('shown' if op == 'PROVE' else 'run') if rc == 0 else 'stopped'
+    event['result'] = result if rc == 0 else 'stopped'
     Path(str(prefix) + '.diag.txt').write_text(output, encoding='utf-8')
     return text, output
 
@@ -2147,7 +2202,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand),
                 "--c-abi", "--fn", task["entry_fn"], "--target", target,
                 "--json", "--search-summary", "--out", str(out_o),
-                "--store", str(ROOT / "std"),
+                "--store", str(ROOT / "std"), "--verifier", "both",
             ]
             prior = last_stop.recall(pack_cmd, ode_src) if last_stop else None
             if prior:
@@ -2214,7 +2269,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         return run_tool(audit_cmd, work)
                 def _do_verify2():
                     with prover_sem:
-                        return run_verify2_on_bundle(out_o, target)
+                        return run_verify2_on_bundle(out_o, target, cell['expected_contract_id'])
                 def _do_advise():
                     if not is_perf_arm:
                         return "", None, 0.0
@@ -2856,7 +2911,7 @@ def self_test_cli(targets: list[str]) -> None:
             ], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in out_a_txt:
                 raise SystemExit(f"CLI self-test failed on `ode audit` ({tgt}): {out_a_txt}")
-            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt)
+            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt, cid_m.group(1))
             if not v2_ok:
                 raise SystemExit(f"CLI self-test failed on `ode-verify2` ({tgt}): {v2_msg}")
 
@@ -3027,7 +3082,8 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
             out_o = td_p / "out.o"
             rc_p, txt_p, _ = run_tool([
                 ODE_PYTHON, str(ODE_TOOL), "pack", str(cand), "--c-abi", "--fn", task["entry_fn"],
-                "--target", tgt, "--store", str(ROOT / "std"), "--out", str(out_o)], td_p)
+                "--target", tgt, "--store", str(ROOT / "std"), "--out", str(out_o),
+                "--verifier", "both"], td_p, extra_env={'ODE_PROOF_CACHE':'0'})
             if rc_p != 0 or not out_o.exists():
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode pack` ({tgt}): {txt_p[-800:]}")
             rc_a, txt_a, _ = run_tool([
@@ -3035,7 +3091,7 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
                 "--expect-contract", expected_contract_id_for(task, tgt)], td_p)
             if rc_a != 0 or "VERDICT:           shown" not in txt_a:
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode audit` ({tgt}): {txt_a[-800:]}")
-            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt)
+            v2_ok, v2_msg, _ = run_verify2_on_bundle(out_o, tgt, expected_contract_id_for(task, tgt))
             if v2_ok is not True:
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode-verify2` ({tgt}): {v2_msg}")
             nat_st, nat_det = run_native_test(out_o, task, tgt, x86_exec_script, arm64_exec_script)
@@ -3247,10 +3303,12 @@ def main(argv=None) -> int:
 
     repair = 'repair_cases' in preset
     study = 'workshop' in preset
-    triple = study and 'waves' in preset['workshop']
+    repeated = study and 'waves' in preset['workshop']
+    headers = study and preset['workshop'].get('contrast') == 'contract-first'
+    width = 3 if repeated and not headers else 2 if study else 1
     if repair or study:
         if (args.run_id != preset['name'] or args.max_rounds != (1 if repair else 0) or args.opt_rounds or args.hedge_after
-                or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != ('self-load' if triple else 'both')
+                or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != ('self-load' if repeated else 'both')
                 or models != preset['models'] or task_ids != preset['tasks'] or targets != preset['targets']):
             raise SystemExit('matched studies require the registered matrix, note modes and rounds with no optimization or hedge')
         prereg = EXP_DIR / f'prereg-{args.run_id}.md'
@@ -3262,10 +3320,10 @@ def main(argv=None) -> int:
     if study:
         settings = ('max_rounds', 'max_tokens', 'max_truncations', 'max_usd', 'workers', 'effort',
                     'effort_by_model', 'history_mode', 'experience_dir', 'experience_mode', 'api_timeout')
-        if triple:
+        if repeated:
             settings += ('prover_slots',)
-            if args.allow_dirty or args.workers < 3 or args.workers % 3:
-                raise SystemExit('triplets require a clean checkout and complete groups of three seats')
+            if args.allow_dirty or args.workers < width or args.workers % width:
+                raise SystemExit(f'require a clean checkout and complete groups of {width} seats')
         if (repair or args.repair_dir or args.cell_timeout or args.stall_timeout or args.temperature != 0.2
                 or not args.stream or args.provider_sort != 'throughput'
                 or any(getattr(args, k) != preset[k] for k in settings)):
@@ -3278,14 +3336,17 @@ def main(argv=None) -> int:
         for task in tasks:
             for rel in task.get('extra_modules') or ():
                 hashes[rel] = blake3_hex(ROOT / rel)
-        if triple:
+        if headers:
+            for path in contract_first_inputs():
+                hashes[str(path.relative_to(ROOT))] = blake3_hex(path)
+        if repeated:
             for task in tasks:
                 for path in (TASKS_DIR / (task['id'] + '.json'), ROOT / task['reference_solution']):
                     hashes[str(path.relative_to(ROOT))] = blake3_hex(path)
             for rel in ('proof-core/prove.py', 'proof-core/proof_cache.py'):
                 hashes[rel] = blake3_hex(ROOT / rel)
         registered = prereg.read_text(encoding='utf-8').splitlines()
-        required = hashes if triple else ('workshop_inputs', 'paper/EXPERIMENTS/run_suite.py',
+        required = hashes if repeated else ('workshop_inputs', 'paper/EXPERIMENTS/run_suite.py',
             'paper/EXPERIMENTS/workshop.py', str(preset_path.relative_to(ROOT)), 'proof-core/.lake/build/bin/odeprove',
             str(ODEVERIFY.relative_to(ROOT)), str(VERIFY2.relative_to(ROOT)))
         for key in required:
@@ -3377,7 +3438,6 @@ def main(argv=None) -> int:
     # Group members get their clocks after admission. Drain a whole wave
     # (including late calls) before any repetition can start.
     pool_cap = n_workers if study else min(max(len(jobs), 1), max(n_workers * 2, 1))
-    width = 3 if triple else 2 if study else 1
     if n_workers < width or n_workers % width:
         raise ValueError(f'timed studies need groups of {width} workers')
 

@@ -1,0 +1,31 @@
+{
+  "name": "crucible32-ode2-contract-first-c653",
+  "description": "Compare the same Workshop with and without optional proof of callers before helper bodies exist.",
+  "tasks": [
+    "zstd_huffman_literals", "x25519", "zstd_frame_decode",
+    "radix64_crc", "ustar_file", "zlib_stored"
+  ],
+  "models": ["openai/gpt-6.2-astra", "openai/gpt-6.2-sol"],
+  "targets": ["x86_64", "arm64"],
+  "max_rounds": 0,
+  "opt_rounds": 0,
+  "max_tokens": 32768,
+  "max_truncations": 0,
+  "effort": "medium",
+  "effort_by_model": {},
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "prover_slots": 24,
+  "max_usd": 480,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "self-load",
+  "omit_warmups": ["utf8_valid"],
+  "workshop": {
+    "contrast": "contract-first",
+    "window_s": 720,
+    "waves": 2,
+    "seed": "7873863fef9ad43f27ff87d2e95549b5"
+  }
+}

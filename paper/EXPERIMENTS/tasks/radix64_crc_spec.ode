@@ -1,0 +1,57 @@
+// One OpenPGP Radix-64 data line and one CRC-24 line (RFC 4880, section 6).
+// No wrapping, labels, armor headers, or newline after the checksum. The
+// first line has 0..76 characters. Use the strict RFC 4648 group rules.
+use b64 = "evmpsaq27hodtg2lakt4kbmotn3oyzit74gmbeag4j4u4n4hmy7a"  // base64_decode_spec.ode
+
+spec fn scan(s: &[u8], p: nat, n: nat) -> nat
+    decreases s.len - p
+{
+    if p + 6 == s.len { n }
+    else if p + 10 > s.len || b64.size_at(s,p) == 0 { 58 }
+    else if b64.size_at(s,p) < 3 {
+        if p + 10 == s.len { n + b64.size_at(s,p) } else { 58 }
+    } else { scan(s,p+4,n+3) }
+}
+
+// The checksum consists of four digits with no padding. The error value
+// 2^24 cannot be a CRC-24.
+spec fn checkword(a: nat, b: nat, c: nat, d: nat) -> nat {
+    if b64.digit(a) == 64 || b64.digit(b) == 64 || b64.digit(c) == 64 || b64.digit(d) == 64 { 16777216 }
+    else { b64.digit(a)*262144 + b64.digit(b)*4096 + b64.digit(c)*64 + b64.digit(d) }
+}
+
+spec fn trailer(s: &[u8], p: nat) -> nat
+    requires p + 6 <= s.len
+{
+    if s[p] != 10 || s[p+1] != 61 { 16777216 }
+    else { checkword(s[p+2],s[p+3],s[p+4],s[p+5]) }
+}
+
+// Initial value 0xB704CE, polynomial 0x1864CFB, high bit first.
+spec fn advance(x: u64) -> u64 {
+    if (x / 8388608) % 2 == 0 { (x +% x) % 16777216 }
+    else { ((x +% x) % 16777216) ^ 8801531 }
+}
+
+spec fn update(h: u64, b: u64) -> u64 {
+    advance(advance(advance(advance(advance(advance(advance(advance(h ^ (b * 65536)))))))))
+}
+
+spec fn crc(s: &[u8], n: nat, p: nat, h: u64) -> u64
+    decreases n - p
+{
+    if p >= n { h } else { crc(s,n,p+1,update(h,b64.payload(s,0,p))) }
+}
+
+spec fn decoded_size(s: &[u8]) -> nat {
+    if s.len < 6 || scan(s,0,0) == 58 { 58 }
+    else if trailer(s,s.len-6) == 16777216 { 58 }
+    else if crc(s,scan(s,0,0),0,11994318) == trailer(s,s.len-6) { scan(s,0,0) }
+    else { 58 }
+}
+
+spec fn octet(s: &[u8], n: nat, i: nat) -> nat {
+    if n == 58 || i >= n { 0 } else { b64.payload(s,0,i) }
+}
+
+spec fn decoded(s: &[u8]) -> [u8; 57] { [octet(s,decoded_size(s),i) for i in 0..57] }

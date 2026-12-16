@@ -1,0 +1,16 @@
+{
+  "id": "radix64_crc",
+  "title": "OpenPGP Radix-64 data line with CRC-24",
+  "spec_file": "paper/EXPERIMENTS/tasks/radix64_crc_spec.ode",
+  "spec_basename": "radix64_crc_spec.ode",
+  "extra_modules": ["paper/EXPERIMENTS/tasks/base64_decode_spec.ode"],
+  "prompt_extra_specs": ["paper/EXPERIMENTS/tasks/base64_decode_spec.ode"],
+  "reference_solution": "paper/EXPERIMENTS/tasks/radix64_crc_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/radix64_crc_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "radix64_crc",
+  "expected_contract_id": "kf3m45x5dhu56naljmmwap4t326fqscilabi5azxx5fqxmd2uh7a",
+  "input_bytes_per_call": 82,
+  "contract_header": "use spec = \"hn37nurqlbh7vjjk7usnyk7jss54gbjpajrmkr4hfjnhrhl7rs5a\"  // radix64_crc_spec.ode\n\nextern \"C\" fn radix64_crc(out: &out [u8; 57], src: &[trace u8]) -> trace u64<0..59>\n    requires src.len <= 82\n    ensures out == spec.decoded(src), result == spec.decoded_size(src)\n    stack(768)\n",
+  "task_summary": "Check and decode one data line plus one checksum line in the OpenPGP Radix-64 format (RFC 4880 section 6). No labels, armor headers, wrapping or final newline. The first line has 0 through 76 bytes of strict RFC 4648 Base64 using the standard alphabet, required padding and zero pad bits. A single LF and `=` follow, then exactly four Base64 digits encoding the three CRC-24 bytes most significant first. Use the CRC of the decoded bytes, including for an empty first line. On success return the decoded length (0 through 57) and write the decoded bytes followed by zeros to fill out. Otherwise return 58 and write 57 zeros. Branches and addresses may depend on the input bytes and length. The supplied base64_decode_spec.ode is also available via `use b64 = \"evmpsaq27hodtg2lakt4kbmotn3oyzit74gmbeag4j4u4n4hmy7a\"`."
+}

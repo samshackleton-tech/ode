@@ -1,0 +1,140 @@
+use spec = "oorych23c3vr3xip3olrz2rrdwdolqxkzcgsk4cj2qwvpz7rdimq"  // ustar_file_spec.ode
+
+fn parse(s: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..8589934593>
+    requires s.len == 512, start <= end, end <= 512
+    ensures result == spec.octal(s,start,end,0)
+{
+    var n: u64 := 0
+    for p in start..end
+        invariant n < 8589934592
+        invariant spec.octal(s,start,end,0) == spec.octal(s,p,end,n)
+    {
+        let c: u64 = s[p]
+        if c < 48 { return 8589934592 }
+        if c > 55 { return 8589934592 }
+        if n >= 1073741824 { return 8589934592 }
+        n := (n << 3) + c - 48
+    }
+    return n
+}
+
+fn weight(s: &[trace u8], p: trace u64<0..512>) -> trace u64<0..256>
+    requires s.len == 512
+    ensures result == spec.weight(s,p)
+{
+    if p >= 148 {
+        if p < 156 { return 32 }
+    }
+    return s[p]
+}
+
+fn checksum(s: &[trace u8]) -> trace u64<0..130561>
+    requires s.len == 512
+    ensures result == spec.sum_from(s,0,0)
+{
+    var x: u64 := 0
+    for p in 0..512
+        invariant x <= p * 255
+        invariant spec.sum_from(s,0,0) == spec.sum_from(s,p,x)
+    {
+        let w = weight(s,p)
+        x := x + w
+    }
+    return x
+}
+
+fn format(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len == 512
+    ensures result == spec.format(s)
+{
+    if s[257] != 117 { return 0 }
+    if s[258] != 115 { return 0 }
+    if s[259] != 116 { return 0 }
+    if s[260] != 97 { return 0 }
+    if s[261] != 114 { return 0 }
+    if s[262] != 0 { return 0 }
+    if s[263] != 48 { return 0 }
+    if s[264] != 48 { return 0 }
+    if s[156] != 48 {
+        if s[156] != 0 { return 0 }
+    }
+    if s[0] == 0 { return 0 }
+    if s[135] != 0 { return 0 }
+    if s[154] != 0 { return 0 }
+    if s[155] != 32 { return 0 }
+    return 1
+}
+
+fn size(s: &[trace u8]) -> trace u64<0..8589934593>
+    requires s.len == 512
+    ensures result == spec.file_size(s)
+{
+    let ok = format(s)
+    if ok == 0 { return 8589934592 }
+    let witness = parse(s,148,154)
+    let got = checksum(s)
+    if witness != got { return 8589934592 }
+    return parse(s,124,135)
+}
+
+fn name_size(s: &[trace u8]) -> trace u64<0..101>
+    requires s.len == 512
+    ensures result == spec.terminator(s,0,100)
+{
+    for p in 0..100
+        invariant spec.terminator(s,0,100) == spec.terminator(s,p,100)
+    { if s[p] == 0 { return p } }
+    return 100
+}
+
+fn joined(s: &[trace u8], pre: trace u64<0..156>, name: trace u64<0..101>, i: trace u64<0..256>) -> trace u64<0..256>
+    requires s.len == 512
+    ensures result == spec.joined(s,pre,name,i)
+{
+    if pre == 0 {
+        if i < name { return s[i] }
+        return 0
+    }
+    if i < pre { return s[345+i] }
+    if i == pre { return 47 }
+    if i < pre+1+name { return s[i-pre-1] }
+    return 0
+}
+
+extern "C" fn ustar_file(out: &out [u8; 256], src: &[trace u8]) -> trace u64<0..8589934593>
+    requires src.len <= 512
+    ensures out == spec.pathname(src), result == spec.file_size(src)
+    stack(768)
+{
+    if src.len < 512 {
+        for i in 0..256
+            invariant src.len < 512
+            invariant out[0..i] == spec.pathname(src)[0..i]
+        { out[i] := 0 }
+        return 8589934592
+    }
+    var last: u64 := 345
+    while last < 500
+        invariant src.len == 512, 345 <= last, last <= 500
+        invariant spec.terminator(src,345,500) == spec.terminator(src,last,500)
+        decreases 500 - last
+    {
+        if src[last] == 0 { break }
+        last := last + 1
+    }
+    let n = size(src)
+    let name = name_size(src)
+    for i in 0..256
+        invariant src.len == 512, n == spec.file_size(src), n < 8589934593
+        invariant last == spec.terminator(src,345,500), 345 <= last, last <= 500
+        invariant name == spec.terminator(src,0,100), name <= 100
+        invariant out[0..i] == spec.pathname(src)[0..i]
+    {
+        if n == 8589934592 { out[i] := 0 }
+        else {
+            let b = joined(src,last-345,name,i)
+            out[i] := b
+        }
+    }
+    return n
+}

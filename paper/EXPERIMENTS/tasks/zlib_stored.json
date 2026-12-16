@@ -1,0 +1,14 @@
+{
+  "id": "zlib_stored",
+  "title": "Zlib streams with stored DEFLATE blocks and Adler-32",
+  "spec_file": "paper/EXPERIMENTS/tasks/zlib_stored_spec.ode",
+  "spec_basename": "zlib_stored_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/zlib_stored_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/zlib_stored_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "zlib_stored",
+  "expected_contract_id": "tuofzn637td32weaxbb7rtz2g22oui4ijyxsjin45hy65pdv4dwq",
+  "input_bytes_per_call": 128,
+  "contract_header": "use spec = \"diqiemo7trrhnl4qzdsupyaskzuba5z2ba7qen2x2k4orqoubpha\"  // zlib_stored_spec.ode\n\nextern \"C\" fn zlib_stored(out: &out [u8; 245], src: &[trace u8]) -> trace u64<0..247>\n    requires src.len <= 256\n    ensures out == spec.decoded(src), result == spec.decoded_size(src)\n    stack(768)\n",
+  "task_summary": "Decode exactly one RFC 1950 zlib stream, at most 256 input bytes, with DEFLATE method 8, CINFO at most 7, correct FCHECK, any compression level and no preset dictionary. Require one or more RFC 1951 stored blocks (BTYPE 00). Ignore the five alignment bits. Check each LEN/NLEN pair and payload including empty blocks, stop at BFINAL, and require exactly four more bytes equal to the big-endian Adler-32 of the concatenated payload. Return its length from 0 through 245 and write the bytes followed by zeros to fill out. Reject any other input, including other block types, truncation, a bad checksum and trailing bytes, by returning 246 and writing 245 zeros. Branches and addresses may depend on the input bytes and length."
+}
