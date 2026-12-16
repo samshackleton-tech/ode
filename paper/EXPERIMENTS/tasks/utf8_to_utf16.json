@@ -1,0 +1,14 @@
+{
+  "id": "utf8_to_utf16",
+  "title": "Strict UTF-8 to UTF-16LE transcoder",
+  "spec_file": "paper/EXPERIMENTS/tasks/utf8_to_utf16_spec.ode",
+  "spec_basename": "utf8_to_utf16_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/utf8_to_utf16_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/utf8_to_utf16_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "utf8_to_utf16",
+  "expected_contract_id": "o7ct6bl5kiwxeoe565qfkfryik5yqwiqgugyzoriodwpscp43bha",
+  "input_bytes_per_call": 64,
+  "contract_header": "use spec = \"7rlocvngpovxsrpk4ftmwze64ejd2klewalybq3brm6aheoghcya\"  // utf8_to_utf16_spec.ode\n\nextern \"C\" fn utf8_to_utf16(out: &out [u8; 256], src: &[trace u8]) -> trace u64<0..130>\n    requires src.len <= 128\n    ensures out == spec.decoded(src), result == spec.count(src)\n    stack(768)\n",
+  "task_summary": "Transcode 0 to 128 bytes of RFC 3629 UTF-8 into little-endian UTF-16. Accept all Unicode scalar values, including NUL and noncharacters. Do not insert or strip a byte order mark. Use a surrogate pair for each scalar above U+FFFF. Reject malformed or truncated sequences, overlong encodings, surrogate code points and values above U+10FFFF. On success pad `out` with zeros and return the number of 16-bit code units (0 to 128), not the byte count. On any error return 129 and write 256 zeros. Branches and addresses may depend on input bytes and length."
+}

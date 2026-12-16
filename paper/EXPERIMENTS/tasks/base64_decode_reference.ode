@@ -1,0 +1,125 @@
+// A complete reference, separate from the supplied specifications and the native tests.
+use spec = "evmpsaq27hodtg2lakt4kbmotn3oyzit74gmbeag4j4u4n4hmy7a"  // base64_decode_spec.ode
+
+fn value(c: trace u64) -> trace u64<0..65>
+    ensures result == spec.digit(c)
+{
+    if c >= 65 {
+        if c <= 90 { return c - 65 }
+    }
+    if c >= 97 {
+        if c <= 122 { return c - 97 + 26 }
+    }
+    if c >= 48 {
+        if c <= 57 { return c - 48 + 52 }
+    }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    return 64
+}
+
+fn group(a: trace u64, b: trace u64, c: trace u64, d: trace u64) -> trace u64<0..4>
+    ensures result == spec.group_size(a,b,c,d)
+{
+    let x = value(a)
+    if x == 64 { return 0 }
+    let y = value(b)
+    if y == 64 { return 0 }
+    if c == 61 {
+        if d != 61 { return 0 }
+        if (y & 15) == 0 { return 1 }
+        return 0
+    }
+    let z = value(c)
+    if z == 64 { return 0 }
+    if d == 61 {
+        if (z & 3) == 0 { return 2 }
+        return 0
+    }
+    let w = value(d)
+    if w == 64 { return 0 }
+    return 3
+}
+
+fn width(src: &[trace u8], p: trace u64) -> trace u64<0..4>
+    requires src.len <= 256, p <= src.len
+    ensures result == spec.size_at(src,p)
+{
+    if p + 4 > src.len { return 0 }
+    return group(src[p], src[p+1], src[p+2], src[p+3])
+}
+
+fn size(src: &[trace u8]) -> trace u64<0..194>
+    requires src.len <= 256
+    ensures result == spec.decoded_size(src)
+{
+    var p: u64 := 0
+    var used: u64 := 0
+    while p < src.len
+        invariant p <= src.len, used * 4 == p * 3,
+                  spec.scan(src,p,used) == spec.decoded_size(src)
+        decreases src.len - p
+    {
+        if p + 4 > src.len { return 193 }
+        let n = width(src,p)
+        if n == 0 { return 193 }
+        if n < 3 {
+            if p + 4 != src.len { return 193 }
+            return used + n
+        }
+        p := p + 4
+        used := used + 3
+    }
+    return used
+}
+
+fn unpack(a: trace u64, b: trace u64, c: trace u64, d: trace u64, k: trace u64) -> trace u64<0..261>
+    ensures result == spec.group_byte(a,b,c,d,k)
+{
+    let x = value(a)
+    let y = value(b)
+    if k == 0 { return (x << 2) + (y >> 4) }
+    let z = value(c)
+    if k == 1 { return ((y & 15) << 4) + (z >> 2) }
+    let w = value(d)
+    return ((z & 3) << 6) + w
+}
+
+fn octet(src: &[trace u8], n: trace u64, i: trace u64) -> trace u64<0..256>
+    requires src.len <= 256, i < 192, n < 194
+    ensures result == spec.octet(src,n,i)
+{
+    if n == 193 { return 0 }
+    if i >= n { return 0 }
+    var p: u64 := 0
+    var k: u64 := i
+    while p + 4 <= src.len
+        invariant p <= src.len, k <= i, n < 193, i < n,
+                  spec.payload(src,p,k) == spec.payload(src,0,i)
+        decreases src.len - p
+    {
+        if k < 3 {
+            let v = unpack(src[p],src[p+1],src[p+2],src[p+3],k)
+            return v & 255
+        }
+        p := p + 4
+        k := k - 3
+    }
+    return 0
+}
+
+extern "C" fn base64_decode(out: &out [u8; 192], src: &[trace u8]) -> trace u64<0..194>
+    requires src.len <= 256
+    ensures out == spec.decoded(src), result == spec.decoded_size(src)
+    stack(512)
+{
+    let n = size(src)
+    for i in 0..192
+        invariant n == spec.decoded_size(src), n < 194,
+                  out[0..i] == spec.decoded(src)[0..i]
+    {
+        let b = octet(src,n,i)
+        out[i] := u8(b)
+    }
+    return n
+}

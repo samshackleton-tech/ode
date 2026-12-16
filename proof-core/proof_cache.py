@@ -247,9 +247,9 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
 
 
 def store(cdir, key, cur_to_norm, fn_lines):
-    """Atomically store alpha-normalized proof lines for one function."""
+    """Atomically store alpha-normalized proof lines. Report whether a write completed."""
     if not cdir or not key or not fn_lines:
-        return
+        return False
     tmp_path = None
     try:
         os.makedirs(cdir, mode=0o700, exist_ok=True)
@@ -263,8 +263,9 @@ def store(cdir, key, cur_to_norm, fn_lines):
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, dst_path)
         tmp_path = None
+        return True
     except OSError:
-        pass
+        return False
     finally:
         if tmp_path is not None:
             try:

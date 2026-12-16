@@ -1,0 +1,30 @@
+{
+  "name": "crucible31-ode2-incremental-c652",
+  "description": "Separate early helper checks from proof reuse in matched triplets on a common delivery clock.",
+  "tasks": [
+    "zstd_huffman_literals", "x25519", "zstd_frame_decode",
+    "base64_decode", "png_chunk", "utf8_to_utf16"
+  ],
+  "models": ["openai/gpt-6.2-astra", "openai/gpt-6.2-sol"],
+  "targets": ["x86_64", "arm64"],
+  "max_rounds": 0,
+  "opt_rounds": 0,
+  "max_tokens": 32768,
+  "max_truncations": 0,
+  "effort": "medium",
+  "effort_by_model": {},
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "prover_slots": 24,
+  "max_usd": 500,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "self-load",
+  "omit_warmups": ["utf8_valid"],
+  "workshop": {
+    "window_s": 720,
+    "waves": 2,
+    "seed": "9d41303da9b4005ca1fad739c32edfda"
+  }
+}

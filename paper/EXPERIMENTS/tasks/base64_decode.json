@@ -1,0 +1,14 @@
+{
+  "id": "base64_decode",
+  "title": "Strict RFC 4648 Base64 decoder",
+  "spec_file": "paper/EXPERIMENTS/tasks/base64_decode_spec.ode",
+  "spec_basename": "base64_decode_spec.ode",
+  "reference_solution": "paper/EXPERIMENTS/tasks/base64_decode_reference.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/base64_decode_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "base64_decode",
+  "expected_contract_id": "qk7bawxh7mlkdcahqtud663bomtflaxnmg5vqrnpqns3kmlurevq",
+  "input_bytes_per_call": 128,
+  "contract_header": "use spec = \"evmpsaq27hodtg2lakt4kbmotn3oyzit74gmbeag4j4u4n4hmy7a\"  // base64_decode_spec.ode\n\nextern \"C\" fn base64_decode(out: &out [u8; 192], src: &[trace u8]) -> trace u64<0..194>\n    requires src.len <= 256\n    ensures out == spec.decoded(src), result == spec.decoded_size(src)\n    stack(512)\n",
+  "task_summary": "Decode a complete Base64 string of 0 to 256 bytes. Use the RFC 4648 standard alphabet, including `+` and `/`. Reject whitespace, any other alphabet, partial groups, missing or misplaced `=` padding and nonzero pad bits. Accept the empty string. Write the decoded bytes followed by zeros to fill `out` and return the number of decoded bytes, from 0 to 192. On any error return 193 and write 192 zeros. Branches and addresses may depend on input bytes and length."
+}

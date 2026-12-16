@@ -755,9 +755,10 @@ def format_selfload_audit_markdown(sa: dict) -> str:
         return ""
     if 'timed' in sa:
         readers = collections.Counter(sa['readers'])
+        groups = (run_suite.workshop.INCREMENTAL if 'triplets' in sa['timed'] else run_suite.workshop.WORKFLOWS)
+        text = ', '.join(f"{'Workshop' if k == 'workshop' else k} {readers[k]}" for k in groups)
         return (run_suite.workshop.format_score(sa['timed']) + '\n\n'
-                f"Sessions reading notes from the index: batch {readers['batch']}, "
-                f"Workshop {readers['workshop']}. Note access was paired; reads were choices.\n")
+                f"Sessions reading notes from the index: {text}. Note access was matched; reads were choices.\n")
     if 'repair_pairs' in sa:
         t = collections.Counter(sa['repair_pairs'])
         a, b = sa.get('repair_arms', ('old', 'new'))
@@ -1280,6 +1281,10 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None, a
         md_dossier += ('\nCompare workflows at equal wall time. Only on-time deliveries count. '
                        'Distinguish local Workshop actions (.wN) from whole submissions (.rN), '
                        'and explain the cost of each. Never equate a helper check with delivery.\n')
+        if 'triplets' in dossier['selfload_audit']['timed']:
+            md_dossier += ('All three groups can edit. Only split and shared have PROVE. Split keeps separate '
+                           'producer caches for helpers and submissions; shared reuses work across both. '
+                           'Waves are independent repetitions, not new tasks. Repeated diagnostics report no new check.\n')
     if dossier.get('selfload_audit', {}).get('repair_pairs'):
         md_dossier += ('\nThis is a matched repair study. Compare the single submissions within each case and model. '
                        'Access to notes is paired; reading them is a later choice.\n')

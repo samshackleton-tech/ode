@@ -1002,10 +1002,25 @@ def run_verify2_on_bundle(out_o: Path, target: str) -> tuple[bool, str, float]:
 
 def run_native_test(out_o: Path, task: dict, target: str, x86_exec_script: str | None,
                     arm64_exec_script: str | None = None) -> tuple[str, str]:
-    """Execute the verified binary on real silicon matching `target`."""
-    harness = ROOT / task["native_harness"]
+    """Execute the verified binary on real silicon matching the target."""
+    harness = ROOT / task['native_harness']
     if not harness.exists():
-        return "skipped", "no native harness configured"
+        return 'skipped', 'no native harness configured'
+    if not task.get('native_header'):
+        return _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script)
+    # The relay takes one translation unit. Feed identical source on both targets.
+    header = ROOT / task['native_header']
+    include = f'#include "{header.name}"'
+    code = harness.read_text(encoding='utf-8')
+    if code.count(include) != 1 or harness.parent != header.parent:
+        raise ValueError('native test requires one adjacent header')
+    with tempfile.TemporaryDirectory(prefix='ode_fixture_') as tmp:
+        unit = Path(tmp) / harness.name
+        unit.write_text(code.replace(include, header.read_text(encoding='utf-8')), encoding='utf-8')
+        return _native(out_o, task, target, unit, x86_exec_script, arm64_exec_script)
+
+
+def _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script):
     if target == "arm64":
         if platform.system() == "Darwin" and platform.machine() == "arm64":
             import struct
@@ -1096,7 +1111,7 @@ def parse_audit_metrics(audit_out: str) -> dict:
     return m
 
 
-def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dict]) -> dict[str, dict]:
+def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dict], *, omit=()) -> dict[str, dict]:
     """Load per-model prior-task experience packs from `exp_dir` and enforce strict zero-leakage.
 
     Each model `<provider>/<name>` reads `<exp_dir>/<slug(name)>.json`, containing:
@@ -1124,6 +1139,11 @@ def load_experience_packs(exp_dir: Path, models: list[str], eval_tasks: list[dic
             )
         notes = str(pack.get("field_notes") or "").strip()
         examples = list(pack.get("verified_examples") or [])
+        if omit:
+            if set(omit) - set(warm_ids):
+                raise ValueError(f'{m}: example exclusion does not match this note pack')
+            warm_ids = [name for name in warm_ids if name not in omit]
+            examples = [ex for ex in examples if ex['task'] not in omit]
         for ex in examples:
             if ex.get("task") in eval_ids:
                 raise SystemExit(
@@ -1674,11 +1694,14 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
     try:
         if usage.get('finish_reason') == 'length':
             raise ValueError('reply hit the token limit; no edits applied')
-        text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'])
+        helpers = task.get('trial', {}).get('workflow') != 'editor'
+        text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'], helpers=helpers)
     except ValueError as exc:
         event.update(result='rejected', reason=str(exc))
         return source, f'No changes. {exc}'
-    event.update(op=op, fn=name, edits=edits, source_b3=blake3_bytes_hex(text.encode()))
+    code = re.sub(r'//[^\n]*', '', text)
+    entry = bool(re.search(rf"\bfn\s+{re.escape(task['entry_fn'])}\b", code))
+    event.update(op=op, fn=name, edits=edits, entry_present=entry, source_b3=blake3_bytes_hex(text.encode()))
     cand.write_text(text, encoding='utf-8')
     Path(str(prefix) + '.ode').write_text(text, encoding='utf-8')
     if op == 'SUBMIT':
@@ -1695,6 +1718,9 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         event.update(result='repeat', repeat_of=step)
         Path(str(prefix) + '.diag.txt').write_text(report, encoding='utf-8')
         return text, report
+    if op == 'PROVE' and 'trial' in task:
+        env = workshop.cache_env(cand.parent, task['trial'], op)
+        event['cache'] = Path(env['ODE_PROOF_CACHE']).name
     queued = time.monotonic()
     with prover_sem:
         event['queue_s'] = round(time.monotonic() - queued, 3)
@@ -1775,9 +1801,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     }
     if 'repair' in task:
         cell['repair'] = {k: task['repair'][k] for k in ('arms', 'source_b3', 'feedback_b3')}
-    interactive = trial and trial['workflow'] == 'workshop'
+    interactive = trial and trial['workflow'] != 'batch'
     if trial:
-        cell.update(trial=trial, actions=[])
+        cell.update(trial=trial, actions=[], clock_start_ns=clock.start)
     is_perf_arm = not trial and 'repair' not in task and bool(arm) and (arm not in CORRECTNESS_ONLY_ARMS)
     opt_rounds_left = args.opt_rounds if is_perf_arm else 0
     best_rank = None
@@ -1788,7 +1814,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     spec_src = ROOT / task["spec_file"]
     last_ode = ""
     effort_override: str | None = None
-    with tempfile.TemporaryDirectory(prefix=f"ode_cell_{cell_id}_") as td:
+    with tempfile.TemporaryDirectory(prefix='ode_work_' if trial else f'ode_cell_{cell_id}_') as td:
         work = Path(td)
         shutil.copy2(spec_src, work / task["spec_basename"])
         for rel in task.get("extra_modules") or []:
@@ -1796,13 +1822,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             shutil.copy2(ep, work / ep.name)
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
-        # Both workflows start cold; no progress can leak to a different session.
+    # No session inherits producer work from another session.
         last_stop = workshop.LastStop() if trial else None
         arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
         if trial:
-            arm_env = {'ODE_PROOF_CACHE': str(work / 'proof-cache')}
+            arm_env = workshop.cache_env(work, trial, 'SUBMIT')
 
         def desk_messages(source, feedback):
+            feedback = feedback.replace(str(work) + os.sep, '')
             if len(feedback) > 6000:
                 feedback = feedback[:4200] + '\n... [truncated] ...\n' + feedback[-1500:]
             return _append_repair_turn(messages, base_prefix_len, [], 'latest',
@@ -1844,6 +1871,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 if clock and len(messages) > 2:
                     reminder = f"\nTime left: {clock.remaining():.1f} seconds, including all checks."
                     sent = messages[:-1] + [dict(messages[-1], content=messages[-1]['content'] + reminder)]
+                request_ns = clock.elapsed() if clock else None
                 try:
                     reply, usage, api_s = call_openrouter_hedged(
                         model, sent, api_key,
@@ -1862,11 +1890,13 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     if clock:
                         cell['stopped_reason'] = 'window_closed' if not clock.remaining() else 'api_error'
                     cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
+                                           **(dict(request_ns=request_ns, elapsed_ns=clock.elapsed()) if clock else {}),
                                            "error": str(exc)[:400]})
                     _log(f"[err]   {cell_id} R{rnum}: API error: {exc}")
                     api_failed = True
                     break
 
+                reply_ns = clock.elapsed() if clock else None
                 cost = float(usage.get("cost") or 0.0)
                 cell["total_cost_usd"] += cost
                 cell["total_api_s"] += api_s
@@ -1879,7 +1909,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     if late:
                         (out_dir / f'{cell_id}.late.txt').write_text(reply, encoding='utf-8')
                     cell['late_reply' if late else 'stop_reply'] = dict(
-                        api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed(),
+                        api_s=api_s, cost_usd=cost, request_ns=request_ns, elapsed_ns=reply_ns,
                         finish_reason=usage.get('finish_reason'), prompt_tokens=usage.get('prompt_tokens'),
                         completion_tokens=usage.get('completion_tokens'), first_content_s=usage.get('first_content_s'),
                         cached_tokens=_extract_usage_details(usage)[1])
@@ -1919,6 +1949,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         l_rtok, l_ctok = _extract_usage_details(usage)
                         cell["experience_loads"].append({
                             "before_round": rnum, "reply_utc": reply_utc,
+                            **(dict(request_ns=request_ns, elapsed_ns=reply_ns) if clock else {}),
                             "load_turn": exp_load_turns,
                             "requested": load_reqs,
                             "loaded": loaded_names,
@@ -1953,7 +1984,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 if interactive:
                     text, feedback = _workshop_turn(reply, usage, api_s, cost, task, target, cand,
                                                      out_dir, cell, prover_sem, arm_env, last_stop)
-                    cell['actions'][-1]['elapsed_ns'] = clock.elapsed()
+                    cell['actions'][-1].update(request_ns=request_ns, reply_ns=reply_ns, elapsed_ns=clock.elapsed())
                     if feedback is not None:
                         messages = desk_messages(text, feedback)
                         continue
@@ -2137,6 +2168,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             if clock:
                 rec['pack_finished_ns'] = clock.elapsed()
                 rec['cumulative_usd'] = cell['total_cost_usd']
+                rec['cache'] = Path(arm_env['ODE_PROOF_CACHE']).name
                 rec['prove_settings']['arm_env'] = {'ODE_PROOF_CACHE': 'session'}
             out_p_txt = pack_feedback(out_p_txt, rec)
             if prior:
@@ -2410,6 +2442,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
         cell["stopped_reason"] = "passed" if cell["strict_pass"] else ('delivery_failed' if clock else 'max_rounds')
     if clock:
         clock.finish(cell)
+        cell['clock_finish_ns'] = clock.start + clock.elapsed()
     if interactive:
         for action in cell['actions']:
             if action.get('round'):
@@ -2597,7 +2630,7 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
     if 'paired_outcomes' in summary:
         md_lines += [workshop.format_score(summary['paired_outcomes']), '']
     distinct_arms = sorted({c.get("arm") for c in summary["cells"] if c.get("arm")})
-    if len(distinct_arms) >= 2:
+    if len(distinct_arms) >= 2 and not any('trial' in c for c in cells_sorted):
         md_lines += [
             "## Arm-by-Arm Controlled A/B Comparison",
             "",
@@ -2906,8 +2939,9 @@ def _ref_cache_key(task: dict, tgt: str) -> str:
         paths.extend(sorted((VERIFY2_DIR / "src").glob("*.rs")))
     if VERIFY2.exists():
         paths.append(VERIFY2)
-    if task.get("native_harness"):
-        paths.append(ROOT / task["native_harness"])
+    for key in ('native_harness', 'native_header'):
+        if task.get(key):
+            paths.append(ROOT / task[key])
     for rel in task.get("extra_modules") or []:
         paths.append(ROOT / rel)
     std_dir = ROOT / "std"
@@ -2979,7 +3013,7 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
             if v2_ok is not True:
                 raise SystemExit(f"reference of task `{task['id']}` fails `ode-verify2` ({tgt}): {v2_msg}")
             nat_st, nat_det = run_native_test(out_o, task, tgt, x86_exec_script, arm64_exec_script)
-            if nat_st in ("fail", "transport_error"):
+            if nat_st in ('fail', 'transport_error') or (task.get('native_harness') and nat_st != 'pass'):
                 raise SystemExit(f"reference of task `{task['id']}` fails the native harness ({tgt}, {nat_st}): {nat_det}")
             summary = f"pack+audit shown; verify2: {v2_msg}; native: {nat_st} ({nat_det})"
             print(f"[reference] {task['id']} {tgt}: {summary}", flush=True)
@@ -3135,7 +3169,7 @@ def main(argv=None) -> int:
                 "use `--experience-mode prompt` or `--experience-mode self-load`."
             )
     if args.prover_slots is None:
-        args.prover_slots = max(6, (os.cpu_count() or 8) * 3 // 4)
+        args.prover_slots = preset.get('prover_slots', max(6, (os.cpu_count() or 8) * 3 // 4))
 
     tasks = []
     for tid in task_ids:
@@ -3169,8 +3203,9 @@ def main(argv=None) -> int:
             hashes[str(sp.relative_to(ROOT))] = blake3_hex(sp)
     for t in tasks:
         hashes[t["spec_file"]] = blake3_hex(ROOT / t["spec_file"])
-        if t.get("native_harness"):
-            hashes[t["native_harness"]] = blake3_hex(ROOT / t["native_harness"])
+        for key in ('native_harness', 'native_header'):
+            if t.get(key):
+                hashes[t[key]] = blake3_hex(ROOT / t[key])
 
     check_quickstart_leakage(tasks)
 
@@ -3179,16 +3214,17 @@ def main(argv=None) -> int:
         exp_p = Path(args.experience_dir)
         if not exp_p.is_absolute():
             exp_p = ROOT / exp_p
-        exp_packs = load_experience_packs(exp_p, models, tasks)
+        exp_packs = load_experience_packs(exp_p, models, tasks, omit=preset.get('omit_warmups', ()))
         for m, info in sorted(exp_packs.items()):
             rel_p = str(info["path"].relative_to(ROOT)) if info["path"].is_relative_to(ROOT) else str(info["path"])
             hashes[rel_p] = info["blake3"]
 
     repair = 'repair_cases' in preset
     study = 'workshop' in preset
+    triple = study and 'waves' in preset['workshop']
     if repair or study:
         if (args.run_id != preset['name'] or args.max_rounds != (1 if repair else 0) or args.opt_rounds or args.hedge_after
-                or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != 'both'
+                or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != ('self-load' if triple else 'both')
                 or models != preset['models'] or task_ids != preset['tasks'] or targets != preset['targets']):
             raise SystemExit('matched studies require the registered matrix, note modes and rounds with no optimization or hedge')
         prereg = EXP_DIR / f'prereg-{args.run_id}.md'
@@ -3200,6 +3236,10 @@ def main(argv=None) -> int:
     if study:
         settings = ('max_rounds', 'max_tokens', 'max_truncations', 'max_usd', 'workers', 'effort',
                     'effort_by_model', 'history_mode', 'experience_dir', 'experience_mode', 'api_timeout')
+        if triple:
+            settings += ('prover_slots',)
+            if args.allow_dirty or args.workers < 3 or args.workers % 3:
+                raise SystemExit('triplets require a clean checkout and complete groups of three seats')
         if (repair or args.repair_dir or args.cell_timeout or args.stall_timeout or args.temperature != 0.2
                 or not args.stream or args.provider_sort != 'throughput'
                 or any(getattr(args, k) != preset[k] for k in settings)):
@@ -3212,10 +3252,17 @@ def main(argv=None) -> int:
         for task in tasks:
             for rel in task.get('extra_modules') or ():
                 hashes[rel] = blake3_hex(ROOT / rel)
+        if triple:
+            for task in tasks:
+                for path in (TASKS_DIR / (task['id'] + '.json'), ROOT / task['reference_solution']):
+                    hashes[str(path.relative_to(ROOT))] = blake3_hex(path)
+            for rel in ('proof-core/prove.py', 'proof-core/proof_cache.py'):
+                hashes[rel] = blake3_hex(ROOT / rel)
         registered = prereg.read_text(encoding='utf-8').splitlines()
-        for key in ('workshop_inputs', 'paper/EXPERIMENTS/run_suite.py', 'paper/EXPERIMENTS/workshop.py',
-                    str(preset_path.relative_to(ROOT)), 'proof-core/.lake/build/bin/odeprove',
-                    str(ODEVERIFY.relative_to(ROOT)), str(VERIFY2.relative_to(ROOT))):
+        required = hashes if triple else ('workshop_inputs', 'paper/EXPERIMENTS/run_suite.py',
+            'paper/EXPERIMENTS/workshop.py', str(preset_path.relative_to(ROOT)), 'proof-core/.lake/build/bin/odeprove',
+            str(ODEVERIFY.relative_to(ROOT)), str(VERIFY2.relative_to(ROOT)))
+        for key in required:
             if f'- `{key}`: `{hashes[key]}`' not in registered:
                 raise SystemExit(f'Workshop digest differs from registration: {key}')
     elif repair:
@@ -3301,10 +3348,12 @@ def main(argv=None) -> int:
             return self_sec, tgt_files, "self-load"
         return prompt_sec, None, "prompt"
 
-    # A timed pair starts together. No charge for waiting to get a seat.
+    # Group members get their clocks after admission. Drain a whole wave
+    # (including late calls) before any repetition can start.
     pool_cap = n_workers if study else min(max(len(jobs), 1), max(n_workers * 2, 1))
-    if study and (n_workers < 2 or n_workers % 2):
-        raise ValueError('timed studies need an even number of workers')
+    width = 3 if triple else 2 if study else 1
+    if n_workers < width or n_workers % width:
+        raise ValueError(f'timed studies need groups of {width} workers')
 
     def start_session(barrier, *params):
         if barrier:
@@ -3312,27 +3361,28 @@ def main(argv=None) -> int:
         return run_cell(*params)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=pool_cap) as ex:
-        futs = []
-        for index, (t, m, tgt, arm) in enumerate(jobs):
-            if index % 2 == 0:
-                barrier = threading.Barrier(2) if study else None
-            mode = t['trial']['experience'] if study else t['repair']['experience'] if repair else arm
-            exp_txt, exp_files, exp_m = _exp_for_cell(m, mode, tgt)
-            futs.append(
-                ex.submit(
-                    start_session, barrier, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
-                    exp_txt, exp_files, exp_m, 3, None if study else gen_sem, utc_now(), time.monotonic(),
+        for _, wave in itertools.groupby(jobs, key=lambda j: j[0].get('trial', {}).get('wave')):
+            futs = []
+            for index, (t, m, tgt, arm) in enumerate(wave):
+                if index % width == 0:
+                    barrier = threading.Barrier(width) if study else None
+                mode = t['trial']['experience'] if study else t['repair']['experience'] if repair else arm
+                exp_txt, exp_files, exp_m = _exp_for_cell(m, mode, tgt)
+                futs.append(
+                    ex.submit(
+                        start_session, barrier, t, m, tgt, args, api_key, budget, out_dir, prover_sem, arm,
+                        exp_txt, exp_files, exp_m, 3, None if study else gen_sem, utc_now(), time.monotonic(),
+                    )
                 )
-            )
-        for fut in concurrent.futures.as_completed(futs):
-            cells.append(fut.result())
-            # Progressive atomic summary update so finished cells are readable immediately without waiting for stragglers.
-            write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p,
-                          expected_total=len(jobs), wall_s=time.monotonic() - t_run_start)
-            if len(cells) % 10 == 0 or len(cells) == len(jobs):
-                n_ok = sum(1 for c in cells if c.get("strict_pass"))
-                el_m = (time.monotonic() - t_run_start) / 60.0
-                _log(f"[progress] {len(cells)}/{len(jobs)} done in {el_m:.1f}m | {n_ok} pass | ${budget.spent:.2f}")
+            for fut in concurrent.futures.as_completed(futs):
+                cells.append(fut.result())
+                # Progressive atomic summary update so finished cells are readable immediately without waiting for stragglers.
+                write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p,
+                              expected_total=len(jobs), wall_s=time.monotonic() - t_run_start)
+                if len(cells) % 10 == 0 or len(cells) == len(jobs):
+                    n_ok = sum(1 for c in cells if c.get("strict_pass"))
+                    el_m = (time.monotonic() - t_run_start) / 60.0
+                    _log(f"[progress] {len(cells)}/{len(jobs)} done in {el_m:.1f}m | {n_ok} pass | ${budget.spent:.2f}")
 
     j_path, m_path = write_results(args.run_id, prereg_sha, tasks, models, targets, cells, baseline_p,
                                    expected_total=len(jobs), wall_s=time.monotonic() - t_run_start)

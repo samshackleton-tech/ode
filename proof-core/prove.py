@@ -2902,6 +2902,10 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             proof_cache.build_fn_key(stmt_lines, symbol, places_of[symbol], table_path)
             if cdir else (None, {}, {})
         )
+        if isinstance(search, SearchCounts):
+            # Producer work only. Packing may sort the JSON by symbol, so
+            # retain order to distinguish earlier writes in this same pack.
+            search[symbol].update(order=at, cache_key=ckey)
         if cdir and ckey:
             cached_lines = cached(symbol, ckey, norm_to_cur)
             if cached_lines is not None:
@@ -2919,7 +2923,9 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             )
             numbers[symbol] = (fn_runs, fn_len)
             if cdir and ckey and len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
-                proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
+                saved = proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
+                if isinstance(search, SearchCounts):
+                    search[symbol]['saved'] = saved
         except SystemExit as primary_stop:
             if not collect_all or not later:
                 raise

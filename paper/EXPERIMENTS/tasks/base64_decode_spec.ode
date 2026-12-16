@@ -1,0 +1,55 @@
+// RFC 4648 sections 3 and 4: standard alphabet, mandatory padding and zero pad bits.
+// A slice of at most 256 characters decodes to at most 192 bytes. Error length: 193.
+spec fn digit(c: nat) -> nat {
+    if c >= 65 && c <= 90 { c - 65 }
+    else if c >= 97 && c <= 122 { c - 97 + 26 }
+    else if c >= 48 && c <= 57 { c - 48 + 52 }
+    else if c == 43 { 62 } else if c == 47 { 63 } else { 64 }
+}
+
+// Returns the number of octets, or zero for a malformed group.
+spec fn group_size(a: nat, b: nat, c: nat, d: nat) -> nat {
+    if digit(a) == 64 || digit(b) == 64 { 0 }
+    else if c == 61 {
+        if d == 61 && digit(b) % 16 == 0 { 1 } else { 0 }
+    } else if digit(c) == 64 { 0 }
+    else if d == 61 { if digit(c) % 4 == 0 { 2 } else { 0 } }
+    else if digit(d) == 64 { 0 }
+    else { 3 }
+}
+
+spec fn size_at(s: &[u8], p: nat) -> nat {
+    if p + 4 > s.len { 0 } else { group_size(s[p], s[p+1], s[p+2], s[p+3]) }
+}
+
+spec fn scan(s: &[u8], p: nat, used: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { used }
+    else if p + 4 > s.len || size_at(s,p) == 0 { 193 }
+    else if size_at(s,p) < 3 {
+        if p + 4 == s.len { used + size_at(s,p) } else { 193 }
+    } else { scan(s,p + 4,used + 3) }
+}
+
+spec fn decoded_size(s: &[u8]) -> nat { scan(s,0,0) }
+
+spec fn group_byte(a: nat, b: nat, c: nat, d: nat, k: nat) -> nat {
+    if k == 0 { digit(a) * 4 + digit(b) / 16 }
+    else if k == 1 { (digit(b) % 16) * 16 + digit(c) / 4 }
+    else { (digit(c) % 4) * 64 + digit(d) }
+}
+
+spec fn payload(s: &[u8], p: nat, k: nat) -> nat
+    decreases s.len - p
+{
+    if p + 4 > s.len { 0 }
+    else if k < 3 { group_byte(s[p],s[p+1],s[p+2],s[p+3],k) % 256 }
+    else { payload(s,p+4,k-3) }
+}
+
+spec fn octet(s: &[u8], n: nat, i: nat) -> nat {
+    if n == 193 || i >= n { 0 } else { payload(s,0,i) }
+}
+
+spec fn decoded(s: &[u8]) -> [u8; 192] { [octet(s,decoded_size(s),i) for i in 0..192] }

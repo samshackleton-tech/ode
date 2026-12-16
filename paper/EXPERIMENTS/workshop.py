@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import collections
+import hashlib
+import itertools
 import re
 import time
 
 
-WORKFLOWS = ('batch', 'workshop')
+WORKFLOWS = ('batch', 'workshop')  # prior pairs
+INCREMENTAL = ('editor', 'split', 'shared')
 NS = 1_000_000_000
 
 
@@ -45,17 +48,16 @@ INSTRUCTIONS = '''- Work on one persistent .ode file. You see its current number
     SHOW        save and display the current file
     ASM name    compile and inspect generated code for that function
     PROBE name  try concrete examples for that function (not a proof)
-    PROVE name  try to prove a helper with its dependencies, not the entry
     SUBMIT      grade the entire program and return the result
-  You can work on helpers before writing the entry. A helper proof is not a submission.
-  ASM, PROBE and PROVE use the private Ode convention for helpers. Only SUBMIT exports.
+  Use only the actions listed above. You can work on helpers before writing the entry.
+  Tools use the private Ode convention for helpers. Only SUBMIT exports the entry.
   The whole file still has to parse. You decide what to work on and when to submit.
-  For example, to add a helper to the end of your file and check it:
+  For example, to add a helper to the end of your file and display it:
 APPEND
 ```ode
 fn take(x: u64) -> u64 ensures result == x stack(0) { return x }
 ```
-PROVE take
+SHOW
 - A single complete ```ode block by itself means WRITE then SUBMIT. You may
   also reply with just SUBMIT for the current file. Only SUBMIT can succeed.
   Submit before exhausting the budget. Keep notes in source comments if needed.
@@ -63,17 +65,41 @@ PROVE take
   If offered a note index, LOAD lines go in a separate reply.'''
 
 
+def _triplets(tasks, models, targets, config):
+    """Use each of the six seat orders once per model, target and wave."""
+    seed = config['seed']
+    orders = list(itertools.permutations(INCREMENTAL))
+    if len(tasks) != len(orders) or config['waves'] != 2 or not isinstance(seed, str) or not seed:
+        raise ValueError('triplets require six tasks, two waves and a seed')
+
+    def rank(*fields):
+        return hashlib.sha256('\n'.join((seed, *map(str, fields))).encode()).digest()
+
+    for wave in range(1, config['waves'] + 1):
+        groups = []
+        for model, target in itertools.product(models, targets):
+            shuffled = sorted(orders, key=lambda p: rank('seats', wave, model, target, *p))
+            for task, order in zip(tasks, shuffled):
+                groups.append((rank('queue', wave, model, target, task['id']), task, model, target, order))
+        for _, task, model, target, order in sorted(groups, key=lambda g: g[0]):
+            for seat, flow in enumerate(order, 1):
+                trial = dict(workflow=flow, wave=wave, seat=seat, window_s=config['window_s'], experience='exp_selfload')
+                yield dict(task, trial=trial), model, target, f'{flow}_w{wave}'
+
+
 def jobs(tasks, models, targets, config):
-    """Pair adjacent sessions. Flip the first treatment within each notes block."""
+    """Admit a matched group together, without sharing any session state."""
     if type(config['window_s']) is not int or config['window_s'] <= 0:
         raise ValueError('expected a positive observation window in seconds')
     for keys in (models, targets, [t['id'] for t in tasks]):
         if not keys or len(keys) != len(set(keys)):
             raise ValueError('duplicate or empty Workshop dimension')
+    if not all(t.get('native_harness') for t in tasks):
+        raise ValueError('Workshop tasks require native tests')
+    if 'waves' in config:
+        return list(_triplets(tasks, models, targets, config))
     out = []
     for i, t in enumerate(tasks):
-        if not t.get('native_harness'):
-            raise ValueError('Workshop tasks require native tests')
         for j, m in enumerate(models):
             for k, target in enumerate(targets):
                 for b, mode in enumerate(('prompt', 'selfload')):
@@ -84,13 +110,22 @@ def jobs(tasks, models, targets, config):
     return out
 
 
+def cache_env(work, trial, operation):
+    """One private producer cache per session, except for B's local work."""
+    separate = trial['workflow'] == 'split' and operation == 'PROVE'
+    return {'ODE_PROOF_CACHE': str(work / ('helper-cache' if separate else 'proof-cache'))}
+
+
 def prompts(system, user, trial):
-    if trial['workflow'] == 'workshop':
+    if trial['workflow'] != 'batch':
         # Replace delivery instructions only. Keep the same language and task material.
         a = system.index('- Output the complete')
         b = system.index('- Correctness first', a)
         c = system.index('- If the compiler', b)
-        system = system[:a] + system[b:c] + INSTRUCTIONS
+        instructions = INSTRUCTIONS
+        if trial['workflow'] != 'editor':
+            instructions = instructions.replace('    SUBMIT ', '    PROVE name  try to prove a helper with its dependencies, not the entry\n    SUBMIT ')
+        system = system[:a] + system[b:c] + instructions
         user = user.replace('Return a single complete `.ode` file implementing',
                             'Your eventual SUBMIT must be a single complete `.ode` file implementing', 1)
     system += ("\n- A reply of just STOP ends work with no delivery and the full time penalty. "
@@ -102,7 +137,7 @@ def prompts(system, user, trial):
     return system, user
 
 
-def apply_action(source, reply, entry):
+def apply_action(source, reply, entry, *, helpers=True):
     """Validate the whole transaction against one snapshot before writing anything."""
     lines = source.splitlines()
     commands = collections.deque(reply.strip().splitlines())
@@ -136,8 +171,9 @@ def apply_action(source, reply, entry):
             raise ValueError('end the turn with one action, for example SHOW or SUBMIT')
         cmd = 'SUBMIT'
     action = re.fullmatch(r'(SHOW|SUBMIT)|(?:ASM|PROBE|PROVE)\s+([A-Za-z_][A-Za-z_0-9]*)', cmd)
-    if not action or any(x.strip() for x in commands):
-        raise ValueError('expected one final action: SHOW, ASM name, PROBE name, PROVE name or SUBMIT')
+    if not action or any(x.strip() for x in commands) or (not helpers and cmd.startswith('PROVE')):
+        choices = 'SHOW, ASM name, PROBE name' + (', PROVE name' if helpers else '')
+        raise ValueError(f'expected one final action: {choices} or SUBMIT')
     op, name = cmd.split()[0], action[2]
     if op == 'PROVE' and name == entry:
         raise ValueError('use SUBMIT to prove the entry')
@@ -213,14 +249,20 @@ def status(source, cell, feedback):
 
 def measure(cells):
     """All assigned sessions count. A missing answer is distinct from a missing record."""
-    pairs = {}
+    groups = {}
+    triple = any('wave' in c['trial'] for c in cells)
+    flows = INCREMENTAL if triple else WORKFLOWS
     for c in cells:
-        key = (c['task'], c['model'], c['target'], c['experience_mode'])
         trial = c['trial']
+        wave = trial.get('wave')
+        key = (c['task'], c['model'], c['target'], c['experience_mode'], wave)
         flow = trial['workflow']
-        p = pairs.setdefault(key, {})
-        if (flow not in WORKFLOWS or flow in p or trial['experience'] not in ('exp_prompt', 'exp_selfload')
-                or c['arm'] != flow + '_' + trial['experience'][4:]
+        p = groups.setdefault(key, {})
+        if triple and (wave not in (1,2) or trial['experience'] != 'exp_selfload' or trial.get('seat') not in (1,2,3)):
+            raise ValueError(f'wrong triplet assignment for {key}')
+        arm = f'{flow}_w{wave}' if triple else flow + '_' + trial['experience'][4:]
+        if (flow not in flows or flow in p or trial['experience'] not in ('exp_prompt', 'exp_selfload')
+                or c['arm'] != arm or type(trial['window_s']) is not int or trial['window_s'] <= 0
                 or c['experience_mode'] != ('prompt' if trial['experience'] == 'exp_prompt' else 'self-load')):
             raise ValueError(f'wrong or duplicate workflow for {key}')
         delivery = c.get('delivery_ns')
@@ -229,55 +271,112 @@ def measure(cells):
                                          and c['verify2_pass'] and c['native_status'] == 'pass'
                                          and c.get('rounds_to_pass')):
             raise ValueError(f'incomplete success evidence for {key}')
-        if (c['strict_pass'] != (delivery is not None and delivery <= window)
+        if ((delivery is None) != (c['native_status'] != 'pass')
+                or c['strict_pass'] != (delivery is not None and delivery <= window)
                 or c['late_pass'] != (delivery is not None and delivery > window)
                 or c['wait_ns'] != (delivery if c['strict_pass'] else window)):
             raise ValueError(f'inconsistent clock for {key}')
         p[flow] = c
     counts = collections.Counter()
-    for key, pair in pairs.items():
-        if len(pair) != 2:
+    for key, group in groups.items():
+        if set(group) != set(flows):
             raise ValueError(f'missing workflow record for {key}')
-        a, b = (pair[k] for k in WORKFLOWS)
-        if (not a.get('expected_contract_id') or a['expected_contract_id'] != b.get('expected_contract_id')
-                or a['trial']['window_s'] != b['trial']['window_s']):
-            raise ValueError(f'pair differs on contract or window: {key}')
-        winners = [k for k in WORKFLOWS if pair[k]['strict_pass']]
-        counts[winners[0] if len(winners) == 1 else 'both' if winners else 'neither'] += 1
+        ids = {v.get('expected_contract_id') for v in group.values()}
+        if len(ids) != 1 or not all(ids):
+            raise ValueError(f'group differs on contract: {key}')
+        if triple and {c['trial']['seat'] for c in group.values()} != {1,2,3}:
+            raise ValueError(f'duplicate seat for {key}')
+        winners = [k for k in flows if group[k]['strict_pass']]
+        if triple:
+            counts['+'.join(winners) or 'none'] += 1
+        else:
+            counts[winners[0] if len(winners) == 1 else 'both' if winners else 'neither'] += 1
     windows = {c['trial']['window_s'] for c in cells}
     if len(windows) != 1:
         raise ValueError('expected one common window')
     horizon, = windows
-    report = {'pairs': dict(counts), 'window_s': horizon}
-    for flow in WORKFLOWS:
-        cohort = [p[flow] for p in pairs.values()]
+    report = {'triplets' if triple else 'pairs': dict(counts), 'window_s': horizon}
+    for flow in flows:
+        cohort = [p[flow] for p in groups.values()]
         passes = sorted(c['delivery_ns'] for c in cohort if c['strict_pass'])
         report[flow] = dict(
             mean_wait_s=sum(c['wait_ns'] for c in cohort) / (NS * len(cohort)),
             deliveries_ns=passes, late=sum(c['late_pass'] for c in cohort),
             by_second={str(t): sum(x <= t*NS for x in passes) for t in (120, 300, 600, horizon) if t <= horizon},
         )
-    report['mean_seconds_saved'] = report['batch']['mean_wait_s'] - report['workshop']['mean_wait_s']
+    if triple:
+        report['seconds_saved'] = {f'{b}_over_{a}': report[a]['mean_wait_s'] - report[b]['mean_wait_s']
+                                   for a, b in (('editor','shared'), ('editor','split'), ('split','shared'))}
+    else:
+        report['mean_seconds_saved'] = report['batch']['mean_wait_s'] - report['workshop']['mean_wait_s']
     return report
 
 
 def format_score(report):
     """The score uses all assigned sessions, not just those that delivered."""
-    counts = collections.Counter(report['pairs'])
+    triple = 'triplets' in report
+    flows = INCREMENTAL if triple else WORKFLOWS
+    counts = collections.Counter(report['triplets' if triple else 'pairs'])
     n = sum(counts.values())
-    times = list(report['batch']['by_second'])
+    times = list(report[flows[0]]['by_second'])
     lines = ['### Time to a working library', '',
              f"A miss counts as {report['window_s']} seconds. The columns count complete deliveries by each time, out of {n} assignments per workflow.", '',
              '| Workflow | Mean wait | ' + ' | '.join(t + ' s' for t in times) + ' | Late passes |',
              '| --- | ---: |' + ' ---: |' * (len(times) + 1)]
-    for flow in WORKFLOWS:
+    for flow in flows:
         row = report[flow]
         values = ' | '.join(str(row['by_second'][t]) for t in times)
         lines.append(f"| {flow} | {row['mean_wait_s']:.2f} s | {values} | {row['late']} |")
+    if triple:
+        lines += ['', 'Mean seconds saved per assignment (positive favors the first workflow):', '']
+        lines += [f"- {k.replace('_over_', ' over ')}: {v:+.2f} s" for k,v in report['seconds_saved'].items()]
+        lines += ['', 'Timely deliveries within triplets: ' + ', '.join(f'{k}: {v}' for k,v in sorted(counts.items())) + '.']
+        return '\n'.join(lines)
     lines += ['', f"Mean seconds saved per assignment by the Workshop: {report['mean_seconds_saved']:+.2f}.",
               f"Pairs delivered on time: both {counts['both']}, batch only {counts['batch']}, "
               f"Workshop only {counts['workshop']}, neither {counts['neither']}."]
     return '\n'.join(lines)
+
+
+def milestones(cell):
+    """Observe accepted snapshots and primary cache writes, never diagnostic probes."""
+    first_entry = first_helper = first_submit = None
+    before_entry = stops = 0
+    hits = collections.Counter()
+    last_writer = {}
+    for event in cell['actions']:
+        op = event['op']
+        if first_entry is None and event.get('entry_present'):
+            first_entry = event['reply_ns']
+        if op == 'SUBMIT':
+            row = cell['rounds'][event['round']-1]
+            if first_submit is None:
+                first_submit = event['elapsed_ns']
+        elif op == 'PROVE':
+            row = event
+            if first_entry is None:
+                before_entry += 1
+                stops += event['result'] == 'stopped'
+            if first_helper is None and event['result'] == 'shown':
+                first_helper = event['elapsed_ns']
+        else:
+            continue
+        primary = [f for f in row.get('proof_search', {}).values() if f['role']=='primary']
+        for fn in sorted(primary, key=lambda f:f.get('order', -1)):
+            key = fn.get('cache_key')
+            if not key:
+                if fn['source'] == 'cache':
+                    hits['unknown'] += 1
+                continue
+            location = row.get('cache'), key
+            if fn['source'] == 'cache':
+                from_op = last_writer.get(location, 'unknown')
+                hits[f'{from_op}_to_{op}'] += 1
+            if fn.get('saved'):
+                last_writer[location] = op
+    return dict(first_entry_reply_ns=first_entry, first_helper_shown_ns=first_helper,
+                first_submit_ns=first_submit, pre_entry_requests=before_entry,
+                pre_entry_stops=stops, primary_reuse=dict(hits))
 
 
 def summary(cell):
@@ -288,6 +387,7 @@ def summary(cell):
     primary = [f for s in searches for f in s.values() if f.get('role') == 'primary']
     return dict(
         trial=cell['trial'], expected_contract_id=cell['expected_contract_id'], local_actions=dict(counts),
+        **(milestones(cell) if 'wave' in cell['trial'] else {}),
         edits=sum(e['op'] == 'EDIT' for a in actions for e in a.get('edits', ())),
         helper_passes=sum(a['op'] == 'PROVE' and a['result'] == 'shown' for a in actions),
         primary_queries=sum(a['queries'] for f in primary for a in f['attempts']),
