@@ -9,7 +9,7 @@ import copy
 import math
 import hl_ast as H
 from ode2_parse import (
-    ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec,
+    ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec, call_targets,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
@@ -25,8 +25,15 @@ class Ode2LowerErr(Exception):
     """Lowering error translating typed Ode 2.0 into `hl_ast` IR and Ode 2.0 `.ocl`."""
 
 
+def _is_simple_frame_arg(a):
+    """The element call can refer directly to these values at a frame load."""
+    return isinstance(a, (IdentExpr, IntLit)) or (
+        isinstance(a, FieldExpr) and isinstance(a.base, IdentExpr) and a.field == 'len'
+    )
+
+
 class DirectLowerer:
-    def __init__(self, tm):
+    def __init__(self, tm, helper_names=()):
         self.tm = tm
         self.src = tm.file_ast.src
         self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.ocl`
@@ -34,12 +41,17 @@ class DirectLowerer:
         self._comp_seq = 0
         self._fn_out_comp = {}       # (fn_name, out_name) -> (def_name, call_args_str, norm_body_str)
         self._inv_comp_cache = {}    # (fn_name, buf_name, norm_body_str, free_vs) -> (def_name, call_args_str)
+        called = set(helper_names)
+        for fn in tm.fn_order:
+            called.update(c.name for c in call_targets(fn.body)
+                          if isinstance(c, IdentExpr) and c.name != fn.name)
+        self._private = {fn.name for fn in tm.fn_order if fn.extern_abi is None and fn.name in called}
         self._exported_spec_fns = self._compute_exported_spec_fns()
 
-    def _resolve_spec_fn_key(self, callee, env_types=None):
+    def _resolve_spec_fn_key(self, callee):
         """Resolve an `IdentExpr` or `alias.name` `FieldExpr` callee to a key in `self.tm.spec_fns`."""
         if isinstance(callee, IdentExpr):
-            if (env_types is None or callee.name not in env_types) and callee.name in self.tm.spec_fns:
+            if callee.name in self.tm.spec_fns:
                 return callee.name
         elif isinstance(callee, FieldExpr) and isinstance(callee.base, IdentExpr):
             mmap = getattr(self.tm, "mod_maps", {}).get(callee.base.name)
@@ -50,76 +62,15 @@ class DirectLowerer:
         return None
 
     def _compute_exported_spec_fns(self):
-        """Transitive set of `spec fn` names reachable from exported (`extern "C"` or sole root)
-        function contracts. Never rewrite their `.ocl` bodies so canonical Contract IDs never shift."""
-        def _calls_in_expr(e, acc):
-            if e is None:
-                return
-            if isinstance(e, CallExpr):
-                sk = self._resolve_spec_fn_key(e.callee)
-                if sk is not None:
-                    acc.add(sk)
-                _calls_in_expr(e.callee, acc)
-                for a in e.args:
-                    _calls_in_expr(a, acc)
-            elif isinstance(e, BinExpr):
-                _calls_in_expr(e.lhs, acc); _calls_in_expr(e.rhs, acc)
-            elif isinstance(e, UnaryExpr):
-                _calls_in_expr(e.expr, acc)
-            elif isinstance(e, IndexExpr):
-                _calls_in_expr(e.base, acc); _calls_in_expr(e.idx, acc)
-            elif isinstance(e, SliceExpr):
-                _calls_in_expr(e.base, acc); _calls_in_expr(e.lo, acc); _calls_in_expr(e.hi, acc)
-            elif isinstance(e, FieldExpr):
-                _calls_in_expr(e.base, acc)
-            elif isinstance(e, IfExpr):
-                _calls_in_expr(e.cond, acc)
-                _calls_in_blk(e.then_blk, acc)
-                if isinstance(e.else_blk, IfExpr):
-                    _calls_in_expr(e.else_blk, acc)
-                else:
-                    _calls_in_blk(e.else_blk, acc)
-            elif isinstance(e, CompExpr):
-                _calls_in_expr(e.lo, acc); _calls_in_expr(e.hi, acc); _calls_in_expr(e.body, acc)
-            elif isinstance(e, ListExpr):
-                for x in e.elems:
-                    _calls_in_expr(x, acc)
-            elif isinstance(e, (OldExpr, RefExpr)):
-                _calls_in_expr(e.expr, acc)
-
-        def _calls_in_blk(b, acc):
-            if b is None:
-                return
-            for st in b.stmts:
-                if isinstance(st, LetStmt):
-                    _calls_in_expr(st.expr, acc)
-                elif isinstance(st, ExprStmt):
-                    _calls_in_expr(st.expr, acc)
-                elif isinstance(st, ReturnStmt):
-                    _calls_in_expr(st.expr, acc)
-            _calls_in_expr(b.tail_expr, acc)
-
-        roots = [fn for fn in self.tm.fns.values() if getattr(fn, "extern_c", False)]
-        if not roots and self.tm.fns:
-            roots = [list(self.tm.fns.values())[-1]]
+        """Protect every entry's contract from private rewrites, in any declaration order."""
         seen = set()
-        work = set()
-        for fn in roots:
-            for cl in fn.contracts:
-                for it in cl.items:
-                    _calls_in_expr(it, work)
-        while work:
-            nm = work.pop()
-            if nm in seen:
-                continue
-            seen.add(nm)
-            sf = self.tm.spec_fns.get(nm)
-            if sf is not None:
-                for rq in sf.requires:
-                    _calls_in_expr(rq, work)
-                if sf.decreases is not None:
-                    _calls_in_expr(sf.decreases, work)
-                _calls_in_blk(sf.body, work)
+        pending = [fn.contracts for fn in self.tm.fn_order if fn.name not in self._private]
+        while pending:
+            for callee in call_targets(pending.pop()):
+                name = self._resolve_spec_fn_key(callee)
+                if name is not None and name not in seen:
+                    seen.add(name)
+                    pending.append(self.tm.spec_fns[name])
         return seen
 
     def _need_rd_helper(self, eb):
@@ -209,97 +160,106 @@ class DirectLowerer:
             return IntType(name=ty.name, lo=lo_e, hi=hi_e, inclusive=ty.inclusive, line=ty.line)
         return ty
 
-    def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False, flat_structs=None):
-        """Rewrite struct field projections (`s.l0` -> `s__l0` for flattened local structs, else `__ode2_rd_u64(s, 0)`),
-        `.len` (in place facts), and (when `fold_consts=True`) non-shadowed declared integer constants."""
-        slice_len_map = slice_len_map or {}
-        flat_structs = flat_structs or ()
-        if expr is None:
-            return None
+    def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False, flat_structs=None, bindings=None):
+        """Lower pure expressions. Bind scalar lets at their definitions, never at their uses.
+
+        `bindings=None` retains word-level let expressions for the word evaluator.
+        A replacement is already in its defining scope: never substitute through it again.
+        """
+        def rw(e, scope=env_types, values=bindings):
+            return self._rw_spec_expr(e, scope, slice_len_map, fold_consts, flat_structs, values)
+
+        if isinstance(expr, Block):
+            scope = dict(env_types)
+            values = None if bindings is None else dict(bindings)
+            stmts = []
+            for st in expr.stmts:
+                if isinstance(st, LetStmt):
+                    value = rw(st.expr, scope, values)
+                    if values is None:
+                        stmts.append(LetStmt(st.name, self._rw_spec_type(st.ty), value, line=st.line))
+                    else:
+                        values[st.name] = value
+                    scope[st.name] = st.ty
+                elif isinstance(st, ExprStmt):
+                    stmts.append(ExprStmt(rw(st.expr, scope, values), st.line))
+                else:
+                    raise Ode2LowerErr(f"{self.src}: line {st.line}: unsupported statement `{type(st).__name__}` inside `spec fn` body")
+            return Block(stmts, rw(expr.tail_expr, scope, values), expr.line)
         if isinstance(expr, IdentExpr):
+            if bindings and expr.name in bindings:
+                return bindings[expr.name]
             if fold_consts and expr.name in self.tm.consts and expr.name not in env_types:
                 return IntLit(self.tm.consts[expr.name], expr.line)
             return expr
         if isinstance(expr, OldExpr):
-            return OldExpr(expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
+            return OldExpr(rw(expr.expr), expr.line)
         if isinstance(expr, RefExpr):
-            return self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
+            return rw(expr.expr)
         if isinstance(expr, FieldExpr):
-            if expr.field == "len":
-                if isinstance(expr.base, IdentExpr) and expr.base.name in slice_len_map:
-                    return IdentExpr(name=slice_len_map[expr.base.name], line=expr.line)
-                return FieldExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), field="len", line=expr.line)
-            base_inner = expr.base.expr if isinstance(expr.base, OldExpr) else expr.base
-            if isinstance(base_inner, IdentExpr) and base_inner.name in env_types:
-                sn = _base_struct_name(env_types[base_inner.name])
-                if sn and sn in self.tm.structs and expr.field in self.tm.structs[sn].field_map:
-                    if base_inner.name in flat_structs:
-                        return IdentExpr(name=f"{base_inner.name}__{expr.field}", line=expr.line)
+            base = rw(expr.base)
+            if expr.field == 'len':
+                if isinstance(base, IdentExpr) and base.name in (slice_len_map or {}):
+                    return IdentExpr(slice_len_map[base.name], expr.line)
+                return FieldExpr(base, 'len', expr.line)
+            inner = base.expr if isinstance(base, OldExpr) else base
+            if isinstance(inner, IdentExpr):
+                sn = _base_struct_name(env_types.get(inner.name))
+                if sn in self.tm.structs and expr.field in self.tm.structs[sn].field_map:
+                    if inner.name in (flat_structs or ()):
+                        return IdentExpr(f"{inner.name}__{expr.field}", expr.line)
                     fl = self.tm.structs[sn].field_map[expr.field]
+                    offset = IntLit(fl.offset, expr.line)
                     if fl.elem_bytes == 1:
-                        return IndexExpr(base=IdentExpr(base_inner.name, expr.line), idx=IntLit(fl.offset, expr.line), line=expr.line)
+                        return IndexExpr(inner, offset, expr.line)
                     h = self._need_rd_helper(fl.elem_bytes)
-                    return CallExpr(callee=IdentExpr(h, expr.line), args=[IdentExpr(base_inner.name, expr.line), IntLit(fl.offset, expr.line)], line=expr.line)
-            return FieldExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), field=expr.field, line=expr.line)
+                    return CallExpr(IdentExpr(h, expr.line), [inner, offset], expr.line)
+            return FieldExpr(base, expr.field, expr.line)
         if isinstance(expr, BinExpr):
-            return BinExpr(op=expr.op, lhs=self._rw_spec_expr(expr.lhs, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), rhs=self._rw_spec_expr(expr.rhs, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
+            return BinExpr(expr.op, rw(expr.lhs), rw(expr.rhs), expr.line)
         if isinstance(expr, UnaryExpr):
-            return UnaryExpr(op=expr.op, expr=self._rw_spec_expr(expr.expr, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
+            return UnaryExpr(expr.op, rw(expr.expr), expr.line)
         if isinstance(expr, CallExpr):
-            if (
-                isinstance(expr.callee, FieldExpr)
-                and expr.callee.field in ("u16", "u32", "u64")
-                and len(expr.args) == 1
-            ):
-                eb_m = {"u16": 2, "u32": 4, "u64": 8}[expr.callee.field]
-                h = self._need_rd_helper(eb_m)
-                bs = self._rw_spec_expr(expr.callee.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
-                ix = self._rw_spec_expr(expr.args[0], env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
-                return CallExpr(callee=IdentExpr(h, expr.line), args=[bs, ix], line=expr.line)
-            rw_callee = self._rw_spec_expr(expr.callee, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
-            rw_args = [self._rw_spec_expr(a, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for a in expr.args]
-            # Catch `spec fn` arity mismatches at lowering time (before proof search!).
-            sf_key = self._resolve_spec_fn_key(expr.callee, env_types)
-            if sf_key is not None:
-                sf_decl = self.tm.spec_fns[sf_key]
-                if len(rw_args) != len(sf_decl.params):
-                    disp_name = format_expr(expr.callee)
-                    raise Ode2LowerErr(
-                        f"{self.src}: line {expr.line}: `spec fn {disp_name}` expects {len(sf_decl.params)} "
-                        f"argument(s), got {len(rw_args)}"
-                    )
-            return CallExpr(callee=rw_callee, args=rw_args, line=expr.line)
+            if (isinstance(expr.callee, FieldExpr) and expr.callee.field in ("u16", "u32", "u64")
+                    and len(expr.args) == 1):
+                h = self._need_rd_helper({"u16": 2, "u32": 4, "u64": 8}[expr.callee.field])
+                return CallExpr(IdentExpr(h, expr.line), [rw(expr.callee.base), rw(expr.args[0])], expr.line)
+            # A definition's name and a value at the call site occupy different roles.
+            callee = expr.callee if isinstance(expr.callee, IdentExpr) else rw(expr.callee)
+            args = [rw(a) for a in expr.args]
+            key = self._resolve_spec_fn_key(expr.callee)
+            if key is not None and len(args) != len(self.tm.spec_fns[key].params):
+                raise Ode2LowerErr(
+                    f"{self.src}: line {expr.line}: `spec fn {format_expr(expr.callee)}` expects "
+                    f"{len(self.tm.spec_fns[key].params)} argument(s), got {len(args)}"
+                )
+            return CallExpr(callee, args, expr.line)
         if isinstance(expr, IndexExpr):
-            bs = self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
-            ix = self._rw_spec_expr(expr.idx, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs)
-            if isinstance(expr.base, IdentExpr) and expr.base.name in env_types:
-                eb = self._array_elem_bytes(env_types[expr.base.name])
-                if eb > 1 and not (isinstance(env_types[expr.base.name].base, RefType) and env_types[expr.base.name].base.mode == "mut" and eb == 4):
-                    # Byte-backed strided array indexing inside a spec
-                    pass
-            return IndexExpr(base=bs, idx=ix, line=expr.line)
+            return IndexExpr(rw(expr.base), rw(expr.idx), expr.line)
         if isinstance(expr, SliceExpr):
-            return SliceExpr(base=self._rw_spec_expr(expr.base, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), lo=self._rw_spec_expr(expr.lo, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), hi=self._rw_spec_expr(expr.hi, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
+            return SliceExpr(rw(expr.base), rw(expr.lo), rw(expr.hi), expr.line)
         if isinstance(expr, IfExpr):
-            eb = self._rw_spec_expr(expr.else_blk, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) if isinstance(expr.else_blk, IfExpr) else self._rw_spec_block(expr.else_blk, env_types, slice_len_map)
-            return IfExpr(cond=self._rw_spec_expr(expr.cond, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), then_blk=self._rw_spec_block(expr.then_blk, env_types, slice_len_map), else_blk=eb, line=expr.line)
+            return IfExpr(rw(expr.cond), rw(expr.then_blk), rw(expr.else_blk), expr.line)
         if isinstance(expr, CompExpr):
-            sub = dict(env_types); sub[expr.var] = TypeRef(base=IntType("u64", line=expr.line), line=expr.line)
-            return CompExpr(body=self._rw_spec_expr(expr.body, sub, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), var=expr.var, lo=self._rw_spec_expr(expr.lo, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), hi=self._rw_spec_expr(expr.hi, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs), line=expr.line)
+            var = expr.var
+            values = bindings
+            if bindings is not None:
+                # A let in the enclosing block can still refer to the outer `i`
+                # in `[t+i for i in ...]`. Rename the index, not the inserted value.
+                if var in env_types or var in self.tm.consts or any(
+                        var in self._free_vars(v, set()) for v in bindings.values()):
+                    var = '__ode2_index'
+                    used = format_expr(expr) + ' '.join(format_expr(v) for v in bindings.values())
+                    while var in env_types or var in used:
+                        var += '_'
+                values = dict(bindings)
+                values[expr.var] = IdentExpr(var, expr.line)
+            scope = dict(env_types)
+            scope[var] = TypeRef(base=IntType('u64', line=expr.line), line=expr.line)
+            return CompExpr(rw(expr.body, scope, values), var, rw(expr.lo), rw(expr.hi), expr.line)
         if isinstance(expr, ListExpr):
-            return ListExpr(elems=[self._rw_spec_expr(x, env_types, slice_len_map, fold_consts=fold_consts, flat_structs=flat_structs) for x in expr.elems], line=expr.line)
+            return ListExpr([rw(x) for x in expr.elems], expr.line)
         return expr
-
-    def _rw_spec_block(self, blk, env_types, slice_len_map=None):
-        stmts = []
-        for st in blk.stmts:
-            if isinstance(st, LetStmt):
-                stmts.append(LetStmt(name=st.name, ty=self._rw_spec_type(st.ty), expr=self._rw_spec_expr(st.expr, env_types, slice_len_map), line=st.line))
-            elif isinstance(st, ExprStmt):
-                stmts.append(ExprStmt(expr=self._rw_spec_expr(st.expr, env_types, slice_len_map), line=st.line))
-            else:
-                raise Ode2LowerErr(f"{self.src}: line {st.line}: unsupported statement `{type(st).__name__}` inside `spec fn` body")
-        return Block(stmts=stmts, tail_expr=self._rw_spec_expr(blk.tail_expr, env_types, slice_len_map), line=blk.line)
 
     def _spec_le_bytes_width(self, expr, _seen=None):
         """If `expr` is `le_bytes(eb, [...])` or calls a (possibly forwarding) `spec fn` whose
@@ -381,14 +341,12 @@ class DirectLowerer:
             elif isinstance(e, FieldExpr): walk(e.base, b)
             elif isinstance(e, IfExpr):
                 walk(e.cond, b)
-                for st in e.then_blk.stmts:
-                    if isinstance(st, LetStmt): walk(st.expr, b); b = b | {st.name}
-                walk(e.then_blk.tail_expr, b)
-                if isinstance(e.else_blk, IfExpr): walk(e.else_blk, b)
-                else:
-                    for st in e.else_blk.stmts:
-                        if isinstance(st, LetStmt): walk(st.expr, b); b = b | {st.name}
-                    walk(e.else_blk.tail_expr, b)
+                walk(e.then_blk, b); walk(e.else_blk, b)
+            elif isinstance(e, Block):
+                for st in e.stmts:
+                    if isinstance(st, (LetStmt, ExprStmt)): walk(st.expr, b)
+                    if isinstance(st, LetStmt): b = b | {st.name}
+                walk(e.tail_expr, b)
             elif isinstance(e, CompExpr): walk(e.lo, b); walk(e.hi, b); walk(e.body, b | {e.var})
             elif isinstance(e, ListExpr):
                 for x in e.elems: walk(x, b)
@@ -396,67 +354,13 @@ class DirectLowerer:
         walk(expr, set(bound))
         return out
 
-    def _subst_spec_var(self, expr, name, repl):
-        """Capture-avoiding substitution of pure Layer-0 `let` binding `name -> repl` inside a `spec fn` expression."""
-        if expr is None:
-            return None
-        if isinstance(expr, IdentExpr):
-            return repl if expr.name == name else expr
-        if isinstance(expr, BinExpr):
-            return BinExpr(expr.op, self._subst_spec_var(expr.lhs, name, repl), self._subst_spec_var(expr.rhs, name, repl), expr.line)
-        if isinstance(expr, UnaryExpr):
-            return UnaryExpr(expr.op, self._subst_spec_var(expr.expr, name, repl), expr.line)
-        if isinstance(expr, CallExpr):
-            return CallExpr(expr.callee, [self._subst_spec_var(a, name, repl) for a in expr.args], expr.line)
-        if isinstance(expr, IndexExpr):
-            return IndexExpr(self._subst_spec_var(expr.base, name, repl), self._subst_spec_var(expr.idx, name, repl), expr.line)
-        if isinstance(expr, SliceExpr):
-            return SliceExpr(self._subst_spec_var(expr.base, name, repl), self._subst_spec_var(expr.lo, name, repl), self._subst_spec_var(expr.hi, name, repl), expr.line)
-        if isinstance(expr, FieldExpr):
-            return FieldExpr(self._subst_spec_var(expr.base, name, repl), expr.field, expr.line)
-        if isinstance(expr, CompExpr):
-            lo2 = self._subst_spec_var(expr.lo, name, repl)
-            hi2 = self._subst_spec_var(expr.hi, name, repl)
-            b2 = expr.body if expr.var == name else self._subst_spec_var(expr.body, name, repl)
-            return CompExpr(b2, expr.var, lo2, hi2, expr.line)
-        if isinstance(expr, ListExpr):
-            return ListExpr([self._subst_spec_var(x, name, repl) for x in expr.elems], expr.line)
-        if isinstance(expr, IfExpr):
-            c2 = self._subst_spec_var(expr.cond, name, repl)
-            tb2 = self._subst_spec_blk(expr.then_blk, name, repl)
-            eb2 = self._subst_spec_var(expr.else_blk, name, repl) if isinstance(expr.else_blk, IfExpr) else self._subst_spec_blk(expr.else_blk, name, repl)
-            return IfExpr(c2, tb2, eb2, expr.line)
-        return expr
-
-    def _subst_spec_blk(self, blk, name, repl):
-        out_st = []
-        shadowed = False
-        for st in blk.stmts:
-            if shadowed:
-                out_st.append(st)
-                continue
-            if isinstance(st, LetStmt):
-                out_st.append(LetStmt(st.name, st.ty, self._subst_spec_var(st.expr, name, repl), st.storage, st.line))
-                if st.name == name:
-                    shadowed = True
-            elif isinstance(st, ExprStmt):
-                out_st.append(ExprStmt(self._subst_spec_var(st.expr, name, repl), st.line))
-            else:
-                out_st.append(st)
-        tail = blk.tail_expr if shadowed else self._subst_spec_var(blk.tail_expr, name, repl)
-        return Block(out_st, tail, blk.line)
-
-    def _inline_scalar_spec_lets(self, blk):
-        """Inline pure Layer-0 `let` bindings inside scalar/byte `spec fn` blocks (`Core.lean:seval` does not eval `.letx`)."""
-        expr = blk.tail_expr
-        for st in reversed(blk.stmts):
-            if isinstance(st, LetStmt):
-                expr = self._subst_spec_var(expr, st.name, st.expr)
-        if isinstance(expr, IfExpr):
-            tb = self._inline_scalar_spec_lets(expr.then_blk)
-            eb = self._inline_scalar_spec_lets(Block([], expr.else_blk, expr.else_blk.line)).tail_expr if isinstance(expr.else_blk, IfExpr) else self._inline_scalar_spec_lets(expr.else_blk)
-            expr = IfExpr(expr.cond, tb, eb, expr.line)
-        return Block([], expr, blk.line)
+    def _name_byte_element(self, comp, name, params, names):
+        """Keep a computed argument inside the element, not in the range index."""
+        body = comp.body
+        args = ', '.join([*names, comp.var])
+        formals = (params + ', ' if params else '') + comp.var + ': nat'
+        self.extra_spec_fns.append(f"spec fn {name}({formals}) -> nat {{\n    {format_expr(body)}\n}}")
+        return f"[{name}({args}) for {comp.var} in {format_expr(comp.lo)}..{format_expr(comp.hi)}]"
 
     def _format_spec_fn(self, sf):
         env_types = {p.name: p.ty for p in sf.params}
@@ -467,52 +371,23 @@ class DirectLowerer:
             lines.append(f"    requires {format_expr(self._rw_spec_expr(rq, env_types))}")
         if sf.decreases is not None:
             lines.append(f"    decreases {format_expr(self._rw_spec_expr(sf.decreases, env_types))}")
-        blk = self._rw_spec_block(sf.body, env_types)
         is_word_ret = isinstance(sf.ret_ty.base, ArrayType) and self._array_elem_bytes(sf.ret_ty) == 4
-        if not is_word_ret and any(isinstance(st, LetStmt) for st in blk.stmts):
-            blk = self._inline_scalar_spec_lets(blk)
-        # If a `[u8; N]` comprehension `spec fn` calls a helper with non-bare args (e.g. `src.len`),
-        # or is a private helper `spec fn` whose element body is not a bare `h(ident/int...)` call
-        # (e.g. `[if i % 8 == 0 { ... } else ... for i in 0..104]`), lift the element expression into
-        # `__ode2_elem_<sf>(params..., var)` so `Core.lean:frameRunOf` recognizes it as a `FrameRun`
-        # and preserves local-buffer `q.frq` trace authorization across `join invariant` (M2 = 0).
-        if (
-            not blk.stmts
-            and isinstance(blk.tail_expr, CompExpr)
-            and isinstance(sf.ret_ty.base, ArrayType)
-            and self._array_elem_bytes(sf.ret_ty) == 1
-        ):
-            comp = blk.tail_expr
-            is_bare_call = (
-                isinstance(comp.body, CallExpr)
-                and isinstance(comp.body.callee, IdentExpr)
-                and comp.body.callee.name not in ("len", "le_bytes", "bytes_of", "word", "words")
-                and all(isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args)
-            )
-            # Never split a recursive `spec fn` across `__ode2_elem_<sf>` (would turn direct recursion
-            # into mutual recursion and detach `decreases`).
-            is_recursive = sf.decreases is not None or (f"{sf.name}(" in format_expr(comp.body))
-            needs_wrap = (
-                not is_recursive
-                and (
-                    (isinstance(comp.body, CallExpr) and any(not isinstance(a, (IdentExpr, IntLit)) for a in comp.body.args))
-                    or (not is_bare_call and "__" not in sf.name and sf.name not in self._exported_spec_fns)
-                )
-            )
-            if needs_wrap:
-                ename = f"__ode2_elem_{sf.name}"
-                pnames = [p.name for p in sf.params]
-                eparams = f"{ps}, {comp.var}: nat" if ps else f"{comp.var}: nat"
-                eargs = f"{', '.join(pnames)}, {comp.var}" if pnames else comp.var
-                self.extra_spec_fns.append(
-                    f"spec fn {ename}({eparams}) -> nat {{\n    {format_expr(comp.body)}\n}}"
-                )
-                lo_s = format_expr(comp.lo)
-                hi_s = format_expr(comp.hi)
-                lines.append("{")
-                lines.append(f"    [{ename}({eargs}) for {comp.var} in {lo_s}..{hi_s}]")
-                lines.append("}")
-                return "\n".join(lines)
+        blk = self._rw_spec_expr(sf.body, env_types, bindings=None if is_word_ret else {})
+        # A recursive definition keeps its measure, never a second recursive edge.
+        if (not blk.stmts and isinstance(blk.tail_expr, CompExpr)
+                and isinstance(sf.ret_ty.base, ArrayType) and self._array_elem_bytes(sf.ret_ty) == 1
+                and sf.decreases is None):
+            body = blk.tail_expr.body
+            call = isinstance(body, CallExpr)
+            # The canonical form of a named sequence factors computed
+            # arguments (including length projections) into its element.
+            computed = call and any(not isinstance(a, (IdentExpr, IntLit)) for a in body.args)
+            bare = (call and isinstance(body.callee, IdentExpr)
+                    and body.callee.name not in ('len', 'le_bytes', 'bytes_of', 'word', 'words'))
+            private = '__' not in sf.name and sf.name not in self._exported_spec_fns
+            if computed or (private and not bare):
+                seq = self._name_byte_element(blk.tail_expr, f'__ode2_elem_{sf.name}', ps, [p.name for p in sf.params])
+                return '\n'.join([*lines, '{', '    ' + seq, '}'])
         lines.append("{")
         for st in blk.stmts:
             if isinstance(st, LetStmt):
@@ -831,8 +706,7 @@ class DirectLowerer:
     def _norm_comp_body(self, comp, env_types):
         """Compare bodies modulo the binder. '#' cannot occur in a source name."""
         slot = IdentExpr("#index", comp.line)
-        body = self._subst_spec_var(comp.body, comp.var, slot)
-        return format_expr(self._rw_spec_expr(body, env_types))
+        return format_expr(self._rw_spec_expr(comp.body, env_types, bindings={comp.var: slot}))
 
     def _array_const_len(self, ty):
         if ty is None:
@@ -855,7 +729,16 @@ class DirectLowerer:
         elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
         if packed is None:
             full = CompExpr(comp_e.body, comp_e.var, comp_e.lo, IntLit(n_el, comp_e.line), comp_e.line) if prefix else comp_e
-            comp_rw = format_expr(self._rw_spec_expr(full, env_types))
+            lowered = self._rw_spec_expr(full, env_types, bindings={})
+            # A caller can receive only whole eight-byte frame cells. Keep
+            # scalar values and calls on plain arguments available directly.
+            body = lowered.body
+            direct = (all(_is_simple_frame_arg(a) for a in body.args) if isinstance(body, CallExpr)
+                      else _is_simple_frame_arg(body))
+            if eb_v == 1 and n_el % 8 == 0 and not prefix and fn_name in self._private and not direct:
+                comp_rw = self._name_byte_element(lowered, ename, fparams, free_vs)
+            else:
+                comp_rw = format_expr(lowered)
             self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
             return dname, ", ".join(free_vs)
         eparams = f"{fparams}, {comp_e.var}: nat" if fparams else f"{comp_e.var}: nat"
@@ -915,17 +798,19 @@ class DirectLowerer:
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr):
                 sl_e = inv.lhs
                 if isinstance(sl_e.base, IdentExpr):
-                    lo_is_zero = sl_e.lo is None or (isinstance(sl_e.lo, IntLit) and sl_e.lo.value == 0)
-                    if not lo_is_zero or sl_e.hi is None:
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {inv.line}: loop prefix invariant `{format_expr(inv)}` must start at `0` (`out[0..i] == ...`)"
-                        )
                     buf_nm = sl_e.base.name
                     param = param_types.get(buf_nm)
                     if param is None or not isinstance(param.base, RefType) or param.base.mode not in ("out", "mut"):
                         raise Ode2LowerErr(
                             f"{self.src}: line {inv.line}: a prefix invariant describes an output parameter; "
                             f"`{buf_nm}` is not an output of `{fn_name}`"
+                        )
+                    lo_is_zero = sl_e.lo is None or (isinstance(sl_e.lo, IntLit) and sl_e.lo.value == 0)
+                    if sl_e.hi is None:
+                        raise Ode2LowerErr(f"{self.src}: line {inv.line}: output prefix `{format_expr(inv)}` needs an end index")
+                    if not lo_is_zero:
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {inv.line}: loop prefix invariant `{format_expr(inv)}` must start at `0` (`out[0..i] == ...`)"
                         )
                     if writes:
                         raise Ode2LowerErr(f"{self.src}: line {inv.line}: a loop or join can state one output range")
@@ -1161,22 +1046,30 @@ class DirectLowerer:
                 elif isinstance(tgt, CallExpr) and isinstance(tgt.callee, FieldExpr) and isinstance(tgt.callee.base, IdentExpr) and tgt.callee.field in ("u32", "u64", "u32x4", "u32x16") and len(tgt.args) == 1:
                     out.append(H.StoreStmt(tgt.callee.base.name, self._lower_expr_ir(tgt.args[0], ctx), tgt.callee.field, val_ir, ln))
                 elif isinstance(tgt, FieldExpr):
-                    if isinstance(tgt.base, IndexExpr) and isinstance(tgt.base.base, IdentExpr) and tgt.base.base.name in ctx["soa_arrays"]:
-                        anm = tgt.base.base.name
-                        sl, _ = ctx["soa_arrays"][anm]
-                        fl = sl.field_map[tgt.field]
-                        self._ir_strided_store(f"{anm}__{fl.name}", self._lower_expr_ir(tgt.base.idx, ctx), val_ir, fl.elem_bytes, ln, out)
-                    elif isinstance(tgt.base, IdentExpr) and tgt.base.name in ctx["flat_structs"]:
-                        out.append(H.AssignStmt(f"{tgt.base.name}__{tgt.field}", ":=", val_ir, ln))
-                    elif isinstance(tgt.base, IdentExpr) and tgt.base.name in ctx["env_types"]:
-                        sn = _base_struct_name(ctx["env_types"][tgt.base.name])
-                        if sn and sn in self.tm.structs and tgt.field in self.tm.structs[sn].field_map:
-                            fl = self.tm.structs[sn].field_map[tgt.field]
-                            self._ir_off_store(tgt.base.name, H.Num(fl.offset, ln), val_ir, fl.elem_bytes, ln, out)
-                        else:
-                            raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported field store target `{tgt.field}`")
+                    base = tgt.base
+                    indexed = (isinstance(base, IndexExpr) and isinstance(base.base, IdentExpr)
+                               and base.base.name in ctx["soa_arrays"])
+                    if indexed:
+                        sl, _ = ctx["soa_arrays"][base.base.name]
+                    elif isinstance(base, IdentExpr) and base.name in ctx["env_types"]:
+                        ty = ctx["env_types"][base.name]
+                        sl = self.tm.structs.get(_base_struct_name(ty))
+                        if sl is None:
+                            raise Ode2LowerErr(f"{self.src}: line {ln}: cannot store to `{format_expr(tgt)}`: "
+                                               f"`{base.name}` has type `{format_type(ty)}`, not a struct")
                     else:
-                        raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported field store target")
+                        raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported field store target `{format_expr(tgt)}`: "
+                                           f"no struct binding for `{format_expr(base)}`")
+                    fl = sl.field_map.get(tgt.field)
+                    if fl is None:
+                        raise Ode2LowerErr(f"{self.src}: line {ln}: cannot store to `{format_expr(tgt)}`: "
+                                           f"`{sl.name}` has no field `{tgt.field}`")
+                    if indexed:
+                        self._ir_strided_store(f"{base.base.name}__{fl.name}", self._lower_expr_ir(base.idx, ctx), val_ir, fl.elem_bytes, ln, out)
+                    elif base.name in ctx["flat_structs"]:
+                        out.append(H.AssignStmt(f"{base.name}__{fl.name}", ":=", val_ir, ln))
+                    else:
+                        self._ir_off_store(base.name, H.Num(fl.offset, ln), val_ir, fl.elem_bytes, ln, out)
                 elif isinstance(tgt, IndexExpr) and isinstance(tgt.base, IdentExpr):
                     bnm = tgt.base.name
                     eb = self._array_elem_bytes(ctx["env_types"].get(bnm))
@@ -1347,12 +1240,17 @@ class DirectLowerer:
                 es = format_expr(e)
                 def _find_bad(x):
                     if isinstance(x, FieldExpr) and x.field != "len":
-                        return (
-                            f"struct field read `{format_expr(x)}` is not allowed in `requires` "
-                            f"(only constant bounds `p.f < CONST` on fixed read-only `&Struct` are supported; "
-                            f"to relate a field to another input, pass its value as a scalar and state the same "
-                            f"linear `requires` on that scalar, not just a constant bound)"
-                        )
+                        if e.lhs is not x:
+                            why = "the field must be the entire left side of the comparison"
+                        elif e.op in ('>', '>=', '=='):
+                            why = "this is not an upper-bound clause"
+                        elif eval_const_int(e.rhs, self.tm.consts, self.src) is None:
+                            why = f"`{format_expr(e.rhs)}` is not constant"
+                        else:
+                            why = "a fixed scalar field of a read-only input is required"
+                        return (f"struct field read `{format_expr(x)}` is not allowed in `requires` here: {why}. "
+                                "A fixed read-only `&Struct` accepts `p.f < CONST` or `p.f <= CONST`. "
+                                "A constant cap does not relate a field to another input.")
                     if isinstance(x, IndexExpr):
                         return f"buffer indexing `{format_expr(x)}` is not allowed in `requires` (pass loaded scalars with linear bounds instead)"
                     if isinstance(x, CallExpr):
@@ -1701,10 +1599,6 @@ class DirectLowerer:
             #   Core.lean `frameRunOf` holds `h(A..., k)` with zero wrapper.
             # - Otherwise wrap `h(A..., __i)` in `__ode2_elem(free_vs..., __i)` whose args are all plain names
             #   so `frameRunOf` still succeeds for struct-field-derived arguments (`__ode2_rd_u64(a, 0)`).
-            def _is_simple_frame_arg(a):
-                return isinstance(a, (IdentExpr, IntLit)) or (
-                    isinstance(a, FieldExpr) and isinstance(a.base, IdentExpr) and a.field == "len"
-                )
             direct_body = None
             direct_all_simple = False
             if len(exprs_rw) == 1 and isinstance(exprs_rw[0], CallExpr):

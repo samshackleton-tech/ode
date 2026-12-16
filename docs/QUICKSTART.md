@@ -50,7 +50,7 @@ Check each `spec fn` against its argument and result types and show that it term
 
 Run from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
 
-`check` covers all functions unless you select one. Before writing a caller, use `ode check SRC --fn NAME --as-helper --verifier both`. This checks a private callee and its dependencies, not a C export. `advise` and `refute` accept the same `--fn NAME --as-helper` selection.
+`check` covers all functions by default. Before writing a caller, use `ode check SRC --fn NAME --as-helper --verifier both`. This checks a private helper and its dependencies, not the exported entry. `advise` and `refute` accept the same selection.
 
 ```sh
 # Development: type-check, compile, prove, and verify one target
@@ -118,7 +118,7 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** | `check`, `pack` (`1`) | Search stopped. At a limit, the sampled step may already have an answer. | `need entail` requires a fact. `need below` and `need compare` ask which case holds. `need know` lists candidate facts. |
+| **`no proof found`** | `check`, `pack` (`1`) | At a search limit, the displayed step is a sample, not a diagnosis. | Otherwise inspect the named site. `need entail` requires a fact; `need below` and `need compare` ask which case holds; `need know` lists candidates. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
 | **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
@@ -127,11 +127,11 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 
 ## 3. Structured Language, Types, and Memory Model
 
-Specifications and code share an expression grammar. Runtime calls occur at statement boundaries. The compiler preserves order and adds no spills. `ode advise SRC --asm` shows registers and stack slots.
+The table pairs syntax with its proof obligations. The compiler preserves order and adds no spills. `ode advise SRC --asm` shows registers and stack slots.
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
-| Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | `const` requires a type; `let` binds immutably (`=`); `var` mutates (`:=`). `{ ... }` and `drop x` release registers immediately. |
+| Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | `const` requires a type. The initializer of `let x` can refer to an outer `x`. `var` permits assignment. Blocks and `drop x` release registers. |
 | Refinements & capabilities | `u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)` | Bounds are constant; `hi` is **exclusive** (`u64<0..B>` means `< B`). Refinement returns and refined struct fields (`&out Struct` / `&Struct` / `Fe[B]`) propagate bounds across calls. `&out` writes disjoint memory; `&mut` reads/writes; `&Struct` passes read-only structs (1 reg). |
 | Explicit stack frames | `frame var st: S`, `frame(x86_64) var x: u64`, `frame(x86_64) p: u64`, `var tmp: [u8; 64] align(64)` | Zero hidden spills (`frame(arch)` works on locals and parameters and is stripped from `.ocl`). Regs: `x86_64` 12 scalar (6 CS), 14 `u32x4`; `arm64` 22 (10), 22. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); Wrapping mod `2^w`: `+%`, `-%`, `*%` | Exact ops prove no overflow/underflow. Wrapping ops (`+%`, `-%`, 1-insn `imul`/`mul` `*%`) work identically in `spec fn` and `fn`. |
@@ -141,10 +141,10 @@ Specifications and code share an expression grammar. Runtime calls occur at stat
 | Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `&Struct` (never field-to-field or `spec fn` calls). Non-void `fn` uses `result == E` for `-> T`, or `r == E` for `-> (r: T)`; outputs use `out == E`, every `out.f == E`, and optional constant bounds `out.f < B` or `out.f <= B`. Keep `<= 6` ABI args on C-ABI `x86_64` fns (`&[T]` takes 2). |
 | Runtime loops | `for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E` | `for` proves `lo <= hi` and auto-tracks `lo <= i <= hi` and `decreases hi - i`. Prefix writes on contract parameter `out` use `invariant out[0..i] == f(...)[0..i]` or `invariant out[0..i] == [expr for j in 0..i]`. |
 | Compile-time replication | `unroll i in lo..hi { ... }`, `proto` / `mixin` / `fix`, `inline fn` | Expands before lowering. `proto`/`mixin`/`fix` resolve `self`/`super`/`override` with contravariant `needs(...)`. |
-| Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` diamonds into `2k` segments. Retained writes, ranges and bindings must remain in scope and agree across paths. |
-| Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Bind runtime calls with `let` before using their results in expressions. Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
+| Acyclic branch merge | `join invariant fact1, fact2` | Every path must establish both facts. Retained writes, ranges and bindings must agree across paths and refer only to values in their shared scope. |
+| Calls & tail calls | `let r = helper(a, b)`<br>`out[i] := r` | Bind a call before storing its result. Private calls derive `preserves`; `calling { preserves_all }` preserves every general register except the result. A helper can fill `&out` and return a scalar. `return helper(...)` tail-jumps when frame and ABI match. |
 
-**Output loops:** `ensures out == le_bytes(8, [base + k for k in 0..4])` describes four words. After `i` words, use `invariant out[0..i*8] == le_bytes(8, [base + j for j in 0..i])`. The slice counts bytes. Describe them using contract inputs and scalars, not a local buffer. A contracted helper can fill that buffer for another call.
+**Output loops:** `ensures out == le_bytes(8, [base + k for k in 0..4])` describes four words. After `i` words, use `invariant out[0..i*8] == le_bytes(8, [base + j for j in 0..i])`. The prefix starts at byte zero of a contract output. Describe it using inputs and scalars. A contracted helper can fill a local array for another call.
 
 ---
 

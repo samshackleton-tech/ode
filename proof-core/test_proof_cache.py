@@ -257,7 +257,7 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
                 f.write(b"verifier-build-1")
             with open(v2, "wb") as f:
                 f.write(b"verifier-build-2")
-            stmt = ["fn f", "machine x86_64", "i 0 1 ret", "returns (num 0)"]
+            stmt = proof_cache.key_inputs(["fn f", "machine x86_64", "i 0 1 ret", "returns (num 0)"])
             orig_bin = proof_cache._VERIFY_BIN
             try:
                 proof_cache._VERIFIER_FP_CACHE.clear()
@@ -270,6 +270,19 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
             finally:
                 proof_cache._VERIFY_BIN = orig_bin
                 proof_cache._VERIFIER_FP_CACHE.clear()
+
+
+    def test_binders_do_not_capture_names_or_relabel_fields(self):
+        def shape(args,body):
+            return proof_cache._definition_shape('def point ' + args + ' = ' + body)
+        a = shape('lower x', '(each (call x (name x)) x (name lower) (name x))')
+        b = shape('first last', '(each (call x (name i)) i (name first) (name last))')
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, shape('first last', '(each (call x (name last)) i (name first) (name last))'))
+        self.assertNotEqual(a, shape('first last', '(each (call i (name i)) i (name first) (name last))'))
+        let = shape('x', '(let y (name x) (record (x (name y))))')
+        self.assertEqual(let, shape('tmp', '(let n (name tmp) (record (x (name n))))'))
+        self.assertNotEqual(let, shape('tmp', '(let n (name tmp) (record (tmp (name n))))'))
 
 
 if __name__ == "__main__":

@@ -56,10 +56,8 @@ def _source_module(src_path, fn_names, target, stores, as_helper):
 def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None):
     """Compile the requested functions and the local callees needed to run them."""
     import odec, ode_unified, ode_audit
-    text = odec.read_source(src_path)
-    src_lines_raw = text.splitlines()
     if parsed is None:
-        parsed = ode_unified.parse_unified(text, src_path, stores=stores, target=target)
+        parsed = ode_unified.parse_unified(odec.read_source(src_path), src_path, stores=stores, target=target)
     names = {fn['symbol']: fn['name'] for fn in parsed['fns']}
     want = list(fn_names) if fn_names else list(names.values())
     requested = len(want)
@@ -74,19 +72,6 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
         if rec is None:
             raise ValueError(f'{src_path}: no function {name}')
         inf = odec.compile_info(src_path, name, target=use_target, stores=stores, parsed=parsed)
-        impl_n = ode_unified._select_impl(rec, use_target, src_path)
-        if impl_n and impl_n.get("hl_meta"):
-            hm = impl_n["hl_meta"]
-            inf["hl_meta"] = hm
-            lnos = hm.get("line_nos") or ()
-            first_l = impl_n.get("first_line", 1)
-            for row in inf.get("line_map") or ():
-                aidx = row["line"] - first_l
-                if 0 <= aidx < len(lnos):
-                    hl_lno = lnos[aidx]
-                    row["line"] = hl_lno
-                    if 1 <= hl_lno <= len(src_lines_raw):
-                        row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
         compiled.append(inf)
         if fn_names:
             for sym in ode_audit._called_symbols(inf['elf']):
@@ -160,6 +145,8 @@ def _infer_anon_var_bounds(facts, base_len):
             tags[idx] = f"v{idx} (u16 0..65535)"
         elif l == 0 and h == (1 << 32) - 1:
             tags[idx] = f"v{idx} (u32 0..2^32-1)"
+        elif l == 0 and h == M64 - 1:
+            tags[idx] = f"v{idx} (u64 0..2^64-1)"
         elif 0 <= l <= h <= 1000000:
             tags[idx] = f"v{idx} ({l}..{h})"
     return tags
@@ -407,11 +394,10 @@ def _fmt_lin_expr(nums, labels):
     return "".join(parts)
 
 
-def _format_var_origins(vo_lines, labels, pretty_names=None):
-    """Format `vo <idx> <kind> ...` provenance lines from `odeprove --locate` into readable strings."""
+def _format_var_origins(vo_lines, labels, info=None, bounds=None):
+    """Render origins with source names when available, or just rows for an object."""
     out = []
     seen = set()
-    pnames = pretty_names or {}
     for ln in vo_lines:
         body = ln[3:].strip()
         parts = body.split(None, 2)
@@ -460,15 +446,14 @@ def _format_var_origins(vo_lines, labels, pretty_names=None):
                     desc = f"{bnm}.u64({off_c})"
                 except ValueError:
                     pass
-        elif kind == "call":
-            fn_nm = rest.strip()
-            fn_nm = pnames.get(fn_nm, fn_nm)
-            desc = f"{fn_nm}(...)"
+        elif kind == 'call':
+            desc = _call_rows(rest, labels, info)
         elif kind == "word32":
             desc = f"u32 word term #{rest.strip()}"
         if desc is not None:
             seen.add(vidx)
-            out.append(f"v{vidx} = {desc}")
+            name = (bounds or {}).get(vidx, f'v{vidx}') if kind == 'call' else f'v{vidx}'
+            out.append(f"{name} = {desc}")
     return out
 
 
@@ -539,8 +524,7 @@ def parse_arithmetic_need(reason, target, info=None, contract=None):
             rel_facts.append(txt)
         if len(rel_facts) >= 6:
             break
-    pretty_names = (info or {}).get("pretty_names") if isinstance(info, dict) else None
-    origins = _format_var_origins(vo_lines, labels, pretty_names=pretty_names)
+    origins = _format_var_origins(vo_lines, labels, info, anon_tags)
     data = {
         "kind": kind, "goals": fmt_goals, "raw_goals": goals,
         "relevant_facts": rel_facts, "total_facts": len(facts),
@@ -573,8 +557,10 @@ _PROOF_CHOICES = {
 
 def _call_terms(text, target, info, contract):
     """Label symbolic rows with entry values, not later register owners."""
-    labels = _var_labels(target, contract)
+    return _call_rows(text, _var_labels(target, contract), info)
 
+
+def _call_rows(text, labels, info):
     def argument(m):
         nums = _parse_sparse_row_tokens(m[1].split())
         return _fmt_lin_expr(nums, labels) if nums is not None else m[0]
@@ -743,20 +729,6 @@ def _local_frame_bytes(info):
     if isinstance(hl, dict) and hl.get("local_stack"):
         return hl["local_stack"]
     return info["frame"]["size"] if info.get("frame") else 0
-
-
-def _fn_has_join(info):
-    """Return True if this function lowers any `join` (a `place` block without a `decreases` line)."""
-    if not info:
-        return False
-    places = info.get("places") or {}
-    for txt in places.values():
-        if not isinstance(txt, str):
-            continue
-        for blk in re.findall(r"(?m)^place\b[^{]*\{([^}]*)\}", txt):
-            if not re.search(r"(?m)^\s*decreases\b", blk):
-                return True
-    return False
 
 
 def _find_shift_xor_rotate_line(info, row):
@@ -1144,48 +1116,73 @@ def _local_buf_names(info):
     ]
 
 
-def _local_buf_unroll_hint(info, row, *, is_vec=False):
-    """Return an `unroll` hint when a non-unrolled loop accesses a local stack `buf` dynamically."""
-    bufs = _local_buf_names(info)
-    if not bufs:
-        return None
-    hm = info.get("hl_meta") or {}
-    loops = hm.get("loops") or []
-    src_line = (row.get("src") or "") if isinstance(row, dict) else ""
-    row_line = row.get("line") if isinstance(row, dict) else None
-    used = [b for b in bufs if re.search(rf"\b{re.escape(b)}\b", src_line)]
-    if not used and not loops:
-        return None
-    shown = ", ".join(f"`{b}`" for b in (used or bufs))
-    lp_note = ""
-    if loops:
-        encl = [
-            lp for lp in loops
-            if row_line is not None and lp["line"] <= row_line <= lp.get("end_line", lp["line"])
-        ]
-        if encl:
-            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in encl}))
-            lp_note = f" (enclosing loop line {lp_lns})"
-        elif row_line is None:
-            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
-            lp_note = f" (loop line {lp_lns})"
-    if not is_vec and any(re.search(rf"\b{re.escape(b)}\.u(?:16|32|64)\s*\(", src_line) for b in (used or bufs)):
-        b0 = (used or bufs)[0]
-        return (
-            f"hint: dynamic multi-byte loads (`.u32`/`.u64`) on local stack `buf` {shown} require {shown} to carry a retained byte-ensuring call on every path reaching this load{lp_note} — "
-            f"across a `join`, each arriving branch must retain the same byte-ensuring call descriptor with arguments already in scope before the branch; "
-            f"otherwise use `unroll` for constant offsets or pass a caller-supplied buffer parameter"
-        )
-    kind = "vector load/store on local stack `buf`" if is_vec else "local stack `buf`"
-    join_note = (
-        " (callee-filled `buf` reads work dynamically, including across `join` when every arriving branch retains the same scope-bounded call; manually filled `buf`s require constant offsets)"
-        if not is_vec else ""
-    )
-    return (
-        f"hint: {kind} {shown} requires a constant byte offset at verification time{lp_note} — "
-        f"use `unroll` on fixed-count loops indexing it (e.g. `unroll i in 0..N`), "
-        f"or pass a caller-supplied buffer parameter{join_note}"
-    )
+def _frame_read_notes(info, row, ob, labels):
+    """Join the observed load to local spans, without guessing from nearby loops."""
+    addr = ob['addr']
+    width = int(ob['width'])
+    lines = [f"  frame read: {width} byte{'s' if width != 1 else ''} at sp + ({_fmt_lin_expr(addr, labels)})"]
+    meta = (info or {}).get('hl_meta') or {}
+    src = (row or {}).get('hl_src') or ''
+    active = {int(a): (int(n), int(w)) for a, n, w in ob['active']}
+    events = {int(a): (int(pc), kind) for a, pc, kind in ob['events']}
+    for name, role, loc, _ in meta.get('var_map') or ():
+        buf = re.fullmatch(r'buf\[(\d+)\]', str(role))
+        slot = re.fullmatch(r'\[sp\+(\d+)\]', str(loc))
+        if not buf or not slot:
+            continue
+        size, off = int(buf[1]), int(slot[1])
+        operand = re.search(rf'\b{re.escape(name)}\s*(?:\[[^\]]+\]|\.\w+(?:\([^()]*\))?)', src)
+        if len(addr) == 1:
+            if not off <= addr[0] < off + size:
+                continue
+        elif not operand:
+            continue
+        lines.append(f"  local: `{operand[0] if operand else name}` in {size} bytes at {loc}")
+        if off in active:
+            n, eb = active[off]
+            lines.append(f"  indexed range: {n} bytes, {eb}-byte elements" +
+                         ("; load width differs" if eb not in (1, width) else ''))
+        elif off in events:
+            pc, kind = events[off]
+            change = {
+                'cells': 'call wrote cells but established no indexed range',
+                'indirect': 'call wrote cells but established no indexed range: its list definition is not a direct comprehension',
+                'element': 'call wrote cells but established no indexed range: its element is not a definition call',
+                'scope': 'join dropped the indexed range: an argument is outside the shared scope',
+                'join': 'join dropped a slot overlapping the indexed range',
+                'loop': 'loop dropped a slot overlapping the indexed range',
+                'instruction': 'instruction removed the indexed range',
+            }.get(kind)
+            if change:
+                source = next((r for r in info['line_map'] if r['pc'] == pc), {})
+                site = source.get('line')
+                callee = _called(source.get('asm')) if kind in ('cells', 'indirect', 'element') else None
+                if kind in ('scope', 'join'):
+                    site = next((j['line'] for j in meta.get('joins', ()) if j.get('inst_line') == site), None)
+                where = (f'`{callee}`, ' if callee else '') + (f'line {site}, ' if site is not None else '')
+                lines.append(f"  {change} ({where}pc +0x{pc:x})")
+        else:
+            lines.append('  no indexed range at this slot')
+    return lines
+
+
+def _return_notes(ob, contract):
+    if ob['kind'] == 'field':
+        run, offset = ob['run'], int(ob['offset'])
+        width, cap = int(ob['width']), int(ob['cap'])
+        matches = [name for name, pos, size, bd in _cget(contract, 'out_bounds', ())
+                   if (pos, size, bd) == (offset, width, cap)]
+        if len(matches) == 1:
+            run = matches[0]
+        value = f'{run}[{offset}]' if width == 1 else f'{run}.u{width * 8}({offset})'
+        lines = [f'  obligation site: output field bound `{value} < {cap}` at function return']
+        if 'recorded' in ob:
+            lines.append(f"  bound in the current output range: `{value} < {ob['recorded']}`")
+        return lines
+    if ob['kind'] == 'ceiling':
+        return ['  obligation site: upper bound on the return value']
+    return ['  obligation site: function return (`ensures result == ...`)']
+
 
 
 def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=None, contracts=None, obligation=None):
@@ -1336,7 +1333,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "hint: pointer address could pass buffer end or 2^64 - 1; for a W-byte load (`.u32` = 4 B, `.u64` = 8 B) "
                 "at `off + stride * k`, keep `invariant off + max_idx + W <= len` (e.g. `ab + 64 <= rn` for 16 `u32` lanes)"
             )
-        if obligation and obligation.get('boundary'):
+        if obligation and obligation.get('phase') == 'returns':
+            if re.search(r'(?m)^vo \d+ call ', reason):
+                return ('A held call gives this proof a value. Its defining equation need not be among the '
+                        'arithmetic facts at return.')
+            return None
+        if obligation and (obligation.get('boundary') or obligation.get('addr')):
             return None  # A range in scope does not explain an arbitrary entailment.
         if is_hl:
             return (
@@ -1390,12 +1392,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return _fixed_count_hint(contract, m_name.group(1))
     if m_name and m_name.group(1) in _local_buf_names(info):
         bname = m_name.group(1)
-        return (
-            f"hint: `{bname}` is a local stack buffer/struct, not a contract buffer parameter, so specification clauses "
-            f"(`invariant`/`ensures`) cannot name it; if `{bname}` is written once before the loop by a contracted helper "
-            f"and only read inside the loop, its proven value survives the loop automatically — omit `{bname}` from "
-            f"`invariant` (or copy its scalar fields into local `let`s before the loop; for tiny fixed loops, use `unroll`)"
-        )
+        return (f"`{bname}` is a local stack buffer, not a contract parameter. "
+                "A scalar invariant can name its scalar inputs, not this buffer.")
     if m_name:
         nm = m_name.group(1)
         return (
@@ -1403,25 +1401,15 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             f"qualify imported `use` definitions as `alias.{nm}`, and note that local `fn` variables or "
             f"stack arrays cannot be named in contracts unless passed as contract parameters"
         )
-    if ("neither of the frame nor of a run given" in reason
-            or "a write to a run given only to read, or to no run given" in reason):
-        bh = _local_buf_unroll_hint(info, row, is_vec=False)
-        if bh:
-            return bh
-        return (
-            "hint: this memory address did not match a contract buffer parameter (`base + offset`) or a constant stack-frame offset; "
-            "index buffer parameters directly (`buf[i]` / `buf.u32(off)`) rather than walking a mutated pointer without "
-            "`invariant p == buf + ...`, and add `unroll` to fixed-count `for` loops indexing a local stack array"
-        )
+    if "neither of the frame nor of a run given" in reason or "a read of the frame where nothing was written" in reason:
+        if obligation and obligation.get('kind') == 'read':
+            return None  # The frame report already gives the offset, width and range.
+        return "the proof has no matching frame value or input range at this address and width."
+    if "a write to a run given only to read, or to no run given" in reason:
+        return "the store address must identify a writable output or a fixed offset in the local frame."
     if ("bytes that are of no run of words given to read" in reason
             or "bytes written to what is no run given to write" in reason):
-        bh = _local_buf_unroll_hint(info, row, is_vec=True)
-        if bh:
-            return bh
-        return (
-            "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset into a local stack array "
-            "or a fixed-count contract buffer parameter (add `unroll` to fixed-count `for` loops so `i * 16` folds to a constant)"
-        )
+        return "vector memory operations need a constant offset into a local array or a fixed-size buffer."
     if "a product of two unknowns: not here yet" in reason:
         return (
             "hint: this refusal came from evaluating a specification expression (`ensures` / `spec fn`) where neither factor of `*` resolved to a constant "
@@ -1429,56 +1417,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if ("a use of a definition can only be said to be equal to a number" in reason
             or "two uses of definitions can only be said to be equal" in reason):
-        bad_cl = None
-        _def_call_re = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\(")
-        if isinstance(info, dict) and isinstance(row, dict):
-            rl = row.get("line")
-            hm = info.get("hl_meta") or {}
-            ob_idx = obligation.get("idx") if isinstance(obligation, dict) else None
-            if ob_idx is not None and rl is not None:
-                for rec in list(hm.get("loops") or ()) + list(hm.get("joins") or ()):
-                    if rec.get("line") == rl or rec.get("inst_line") == rl:
-                        pfs = rec.get("place_facts") or ()
-                        if 0 <= ob_idx < len(pfs):
-                            bad_cl = str(pfs[ob_idx][1]).strip()
-                            break
-            if not bad_cl:
-                for lp in (hm.get("loops") or ()):
-                    if rl is None or lp.get("line") == rl:
-                        for mc in (lp.get("maintains") or ()):
-                            if re.search(r"(?:<=|>=|<|>)", mc) and _def_call_re.search(mc):
-                                bad_cl = mc.strip()
-                                break
-                    if bad_cl:
-                        break
-            if not bad_cl:
-                hl_src = str(row.get("hl_src") or "").strip()
-                m_jm = re.match(r"^join\s+invariant\s+(.+)$", hl_src)
-                if m_jm:
-                    parts, cur_p, dep = [], [], 0
-                    for ch in m_jm.group(1):
-                        if ch in "([":
-                            dep += 1
-                            cur_p.append(ch)
-                        elif ch in ")]":
-                            dep = max(0, dep - 1)
-                            cur_p.append(ch)
-                        elif ch == "," and dep == 0:
-                            parts.append("".join(cur_p))
-                            cur_p = []
-                        else:
-                            cur_p.append(ch)
-                    parts.append("".join(cur_p))
-                    for part in parts:
-                        ps = part.strip()
-                        if re.search(r"(?:<=|>=|<|>)", ps) and _def_call_re.search(ps):
-                            bad_cl = ps
-                            break
-        cl_note = f" (offending clause: `{bad_cl}`)" if bad_cl else ""
-        return (
-            f"hint: `invariant` and `join invariant` can only equate a `spec fn` call (`v == f(...)` or `f(...) == K`), "
-            f"not compare it with `<`, `<=`, `>`, or `>=`{cl_note} — bind a local variable `let v = ...` and keep `invariant v == f(...)` plus `v < bound`"
-        )
+        return ("An invariant can equate a definition call to a value or another call. "
+                "An ordering comparison needs numeric operands.")
     if "lt or ge is expected" in reason:
         return (
             "hint: proof-item mismatch — the verifier expected an ordering decision (`lt` or `ge`) at this obligation phase; "
@@ -1503,25 +1443,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if "a list is expected" in reason:
         return _unwritten_list_hint(info, contract, row)
     if "bytes of the frame that are not known words" in reason:
-        loops = (info.get("hl_meta") or {}).get("loops") if (info and isinstance(info.get("hl_meta"), dict)) else []
-        if loops:
-            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in loops}))
-            return (
-                f"hint: a stack `buf` written before runtime loop (line {lp_lns}) is forgotten when the loop header generalizes its frame; "
-                f"use `unroll` on fixed-count loops (e.g. `unroll r in 0..7 {{ ... }}`) so frame words stay known across iterations, "
-                f"or initialize/reload the `buf` inside the loop"
-            )
-        if is_hl and _fn_has_join(info):
-            return (
-                "hint: a vector `frame var` (or stack `buf` words) written before a `join` is forgotten at the `join` — "
-                "scalar `u64`/`u8` `frame var`s survive `join`, a vector does not (in a stack slot or in a register): "
-                "load or compute the vector after the `join`, or move the `join` after the last use of it"
-            )
-        return (
-            "hint: reading a `u32x4` vector from a stack `buf` requires 32-bit word writes at that offset — "
-            "scalar `buf.u64(off) := x` on a plain `u64` parameter and vector `buf.u32x4(off)` are tracked separately "
-            "(use `vec.pack_u64x2(lo, hi)` from `std/vec.ode` to build a `u32x4` from scalars, or write `buf.u32x4(off)` directly)"
-        )
+        return "the proof has no matching 32-bit words for this vector read. Scalar slots are tracked separately."
     if "a part of a list: not here yet" in reason:
         return (
             "hint: non-prefix list slices `f(...)[lo..hi]` with `lo != 0` are not supported in `invariant`; "
@@ -1534,41 +1456,10 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "(one declared inside the loop's body, or in one branch of an `if`) — declare it, with a first value, before the loop or the `if`"
             )
         return "hint: a place may name only stack slots that every path to it has written"
-    if "a read of the frame where nothing was written" in reason:
-        if _fn_has_join(info):
-            if is_hl:
-                return (
-                    "hint: a `frame var` read after a `join` must be written on every path that reaches the `join` "
-                    "(a slot written in only one branch is dropped there) — write it before the `if`, or move `join` after reading it"
-                )
-            return (
-                "hint: a join `place` without `decreases` clears frame slots holding values introduced after the enclosing loop head — "
-                "keep values read after the join in registers, or move the join after reading them"
-            )
-        return (
-            "hint: stack slots must be written before reading (with matching offset within bounds of the frame)"
-        )
     if "a number is expected (or a use of a definition whose value is held)" in reason:
-        if _fn_has_join(info):
-            if is_hl:
-                return (
-                    "hint: a specification call inside an `if`/`+` had no held value — "
-                    "`join invariant ...` drops earlier held helper-call results unless restated in `invariant` "
-                    "(straight-line `if ... { return ... }` guards with no `else` merge need no `join`)"
-                )
-            return (
-                "hint: a specification call inside an `if`/`+` had no held value — "
-                "a join `place` drops earlier held helper-call results unless restated in the `place` block"
-            )
-        return (
-            "hint: a specification call inside an `if`/`+` had no held value; "
-            "call a helper `fn` whose `ensures result == ...` matches that exact spec call before using its result"
-        )
+        return "This position needs a number or the value of a specification call held here."
     if "the frame does not hold what it held on first coming there" in reason:
-        return (
-            "hint: a `frame` local declared before a `while` loop cannot be overwritten inside the loop body; "
-            "declare loop-local `frame` temporaries *inside* the `while` body (or keep loop-carried state in register `var`s)"
-        )
+        return "A retained frame value must match on every arrival at this place."
     if "bytes at a place of a run that is no number" in reason:
         return (
             "hint: vector loads/stores (`.u32x4`, `.u32x16`) require a constant byte offset divisible by 4/16 "
@@ -1616,6 +1507,11 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: vector bitwise `|` only proves 32-bit rotates (`(v >> k) | (v << (32 - k))` or `vec.rotr32(v, k)` from `std/vec.ode`); "
             "to merge lanes from two `u32x4` vectors, use `blend32(a, b, mask)` or `shufps(a, b, imm)` instead of `(a & mask) | (b & mask)`"
         )
+    if 'a condition that is not true or false' in reason:
+        return ("a specification condition must produce a truth value at this step. "
+                "A comparison of two byte sequences is not a scalar comparison.")
+    if 'a list made thing by thing: not here yet' in reason:
+        return "a comprehension reached the scalar evaluator. Its list of elements is not one numeric value."
     if "a list written out where a number or a use of a definition is expected" in reason:
         return ("hint: a list reached a scalar position. This can occur inside a named definition, "
                 "for example when a condition chooses between lists rather than individual elements.")
@@ -1684,11 +1580,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "on a loop so the loop keeps pre-computed values abstract instead of opening outer `spec fn`s"
         )
     if "what a called function's contract says of its arguments is not followed" in reason:
-        return (
-            "hint: a callee's `ensures out == g(args...)` requires every argument of `g` to be a plain parameter "
-            "or linear expression (not a nested `spec fn` call like `g(f(...), ...)`) and all callee preconditions to match; "
-            "if `g` takes nested `spec fn` calls, wrap the composition in one top-level `spec fn` passing simple arguments"
-        )
+        return ("The call rule could not bind the arguments in the callee's output equation. "
+                "It needs their values at the call, not just a matching result type.")
     if "a byte of what is no run of bytes" in reason:
         return (
             "hint: byte-index syntax `X[i]` expects a byte slice/array, not a list-valued `spec fn` call like `f(...)[i]` — "
@@ -1768,8 +1661,13 @@ def _parse_obligation_meta(reason):
                 ob["pc"] = int(kv["pc"])
             if "run" in kv:
                 ob["run"] = kv["run"]
-            if "offset" in kv:
-                ob["offset"] = kv["offset"]
+            for key in ('offset', 'width', 'cap', 'recorded'):
+                if key in kv:
+                    ob[key] = kv[key]
+            if phase == 'instruction' and kind == 'read' and ' addr=' in ln:
+                ob['addr'] = _parse_sparse_row_tokens(ln.split(' addr=', 1)[1].split())
+                for key in ('active', 'events'):
+                    ob[key] = [s.split(':') for s in kv[key].split(',') if s]
             if phase == 'instruction' and kind in ('prefix', 'suffix') and ' boundary=' in ln:
                 ob['boundary'] = _parse_sparse_row_tokens(ln.split(' boundary=', 1)[1].split())
             if kv.get('unfold'):
@@ -1782,20 +1680,21 @@ def _parse_obligation_meta(reason):
 def _obligation_site_notes(reason, target, info, row, arith, contract=None, obligation=None):
     """Identify the exact obligation site from `odeprove --locate` metadata (or PC fallback):
     loop entry vs back-edge clause, join merge clause, `ensures` exit, or call site."""
+    if obligation and obligation['phase'] == 'returns':
+        return _return_notes(obligation, contract)
+    if obligation and obligation['phase'] == 'instruction' and obligation.get('addr'):
+        return _frame_read_notes(info, row, obligation, _var_labels(target, contract))
     if not info or not isinstance(info.get("hl_meta"), dict):
         if obligation and obligation.get("phase") == "ensures-return":
             rnm = obligation.get("run") or "out"
             off = obligation.get("offset")
             pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
             return [f"  obligation site: ensures-return (run `{rnm}`{pos})"]
-        if obligation and obligation.get("phase") == "returns":
-            return ["  obligation site: function return (`ensures result == ...`)"]
         return []
     loops = info["hl_meta"].get("loops") or []
     joins = info["hl_meta"].get("joins") or []
     asm_s = (row.get("asm") or "").strip() if row else ""
     notes = []
-    base_regs = len(REG_NAMES_ARM if target == "arm64" else REG_NAMES_X86) + 1
 
     def _find_loop_by_label(lbl):
         for lp in loops:
@@ -1892,16 +1791,6 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                 cl = _fmt_loop_clauses(lp)
                 if cl and okind not in ("assume", "maintains", "lanes", "cells", "vec-init", "frame-init"):
                     notes.append(f"  loop clauses (line {lp['line']}): {cl}")
-                has_inner = any(
-                    x is not lp and lp["line"] < x["line"] <= lp.get("end_line", lp["line"])
-                    for x in loops
-                )
-                if has_inner and ph == "loop-back-edge":
-                    notes.append(
-                        f"  nested-loop note: facts established before an inner loop inside line {lp['line']} "
-                        f"do not survive across it unless carried in the inner loop's `invariant` "
-                        f"(or factored into a small contracted helper `fn`)"
-                    )
             return notes
         if ph in ("join-entry", "join-merge"):
             jn = next((x for x in joins if x.get("line") == ob_ln or x.get("inst_line") == ob_ln), None)
@@ -1941,179 +1830,24 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             pos = ", symbolic offset" if off == "symbolic" else (f", byte offset {off}" if off is not None else "")
             notes.append(f"  obligation site: `ensures {rnm} == ...` at function return (run `{rnm}`{pos})")
             return notes
-        if ph == "returns":
-            notes.append("  obligation site: function return (`ensures result == ...`)")
-            return notes
 
     if not row:
         return []
 
-    def _goal_uses_post_entry_vars():
-        raw_g = (arith or {}).get("raw_goals") or []
-        return any(
-            any(a != 0 and i >= base_regs for i, a in enumerate(g[1:]))
-            for g in raw_g
-        )
-
-    def _emit_backedge(lp):
-        clause_names = ["`invariant`"]
-        if lp.get("writes"):
-            clause_names.append("the output prefix")
-        clause_names.append("strictly drop `decreases`")
-        if len(clause_names) == 3:
-            need_s = f"preserve {clause_names[0]}/{clause_names[1]} or {clause_names[2]}"
-        else:
-            need_s = f"preserve {clause_names[0]} or {clause_names[1]}"
-        notes.append(
-            f"  obligation site: loop back-edge -> `{lp['kind']}` loop at line {lp['line']} "
-            f"(entry succeeded; one iteration failed to {need_s})"
-        )
-        cl = _fmt_loop_clauses(lp)
-        if cl:
-            notes.append(f"  loop clauses (line {lp['line']}): {cl}")
-        if arith and arith.get("kind") == "entail":
-            matched_mc = []
-            for g in (arith.get("goals") or ()):
-                m_le = re.search(r"<=\s*(\d+)\s*$", g)
-                if m_le:
-                    b = int(m_le.group(1))
-                    m_var = re.match(r"^[a-z0-9]+\(([A-Za-z_]\w*)\)", g)
-                    g_var = m_var.group(1) if m_var else None
-                    cands = []
-                    for mc in (lp.get("maintains") or ()):
-                        if re.search(rf"<\s*{b + 1}\b|<=\s*{b}\b", mc) or (b >= 4 and re.search(rf"<\s*{b + 2}\b|<=\s*{b + 1}\b", mc)):
-                            if g_var is None or re.search(rf"\b{re.escape(g_var)}\b", mc):
-                                if mc not in cands:
-                                    cands.append(mc)
-                    for mc in cands:
-                        if mc not in matched_mc:
-                            matched_mc.append(mc)
-            if matched_mc:
-                shown = ", ".join(f"`{mc}`" for mc in matched_mc[:6])
-                notes.append(
-                    f"  matching invariant clause(s): {shown} "
-                    f"(check whether the loop body increments past this bound by 1)"
-                )
-            notes.append(
-                "  loop check: if `invariant` states a fixed global cap (e.g. `acc <= MAX`), replace it with an inductive bound "
-                "scaling with the loop index (`acc <= K * i`), or fix an off-by-one exit bound (e.g. `4*g <= n`, not `4*g + 4 <= n`)"
-            )
-
-    # 1. Loop back-edge via explicit backward jump instruction (`jmp @while_1` / `b @for_2`)
-    m_jmp = re.match(r"^(?:jmp|b)\s+(@(?:while|for)_\d+)\b", asm_s)
-    if m_jmp:
-        lp = _find_loop_by_label(m_jmp.group(1))
-        if lp is not None:
-            _emit_backedge(lp)
-            return notes
-
-    # 2. Loop header PC (where `odeprove --locate` reports both loop-entry and loop-back-edge place obligations)
-    if loops:
-        matching_lp = next((lp for lp in loops if lp.get("line") == row.get("line")), None)
-        if matching_lp is not None and not re.match(r"^(?:jmp|b)\s+", asm_s):
-            if "does not drop" in reason:
-                notes.append(
-                    f"  obligation site: loop back-edge (`{matching_lp['kind']}` loop at line {matching_lp['line']}: "
-                    f"`decreases {matching_lp.get('decreases') or '?'}` did not strictly drop)"
-                )
-                return notes
-            if "at the place" in reason or (arith and arith.get("kind") in ("entail", "compare", "below")):
-                has_inner_loop = any(
-                    lp is not matching_lp
-                    and matching_lp["line"] < lp["line"] <= matching_lp.get("end_line", matching_lp["line"])
-                    for lp in loops
-                )
-                has_maint = bool(matching_lp.get("maintains"))
-                has_writes = bool(matching_lp.get("writes"))
-                if _goal_uses_post_entry_vars():
-                    _emit_backedge(matching_lp)
-                elif has_writes and not has_maint:
-                    notes.append(
-                        f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
-                        f"phase not identified from PC alone — check output invariant (entry or back-edge))"
-                    )
-                    cl = _fmt_loop_clauses(matching_lp)
-                    if cl:
-                        notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
-                else:
-                    notes.append(
-                        f"  obligation site: loop header (`{matching_lp['kind']}` loop at line {matching_lp['line']}; "
-                        f"phase not identified from PC alone — check entry and back-edge of every clause below on all incoming paths)"
-                    )
-                    cl = _fmt_loop_clauses(matching_lp)
-                    if cl:
-                        notes.append(f"  loop clauses (line {matching_lp['line']}): {cl}")
-                if has_inner_loop:
-                    notes.append(
-                        f"  nested-loop note: facts established before an inner loop inside line {matching_lp['line']} "
-                        f"do not survive across it unless carried in the inner loop's `invariant` "
-                        f"(or factored into a small contracted helper `fn`)"
-                    )
-                return notes
-
-    # 3. Return site: distinguish explicit early `return` inside a loop body from function return after a loop
-    # (an implicit epilogue `ret` inherits the last statement's line number inside the loop body, NOT an early return!)
-    if asm_s == "ret" and loops:
-        ret_line = row.get("line")
-        src_txt = (row.get("hl_src") or "").strip()
-        is_explicit_ret = bool(re.search(r"\breturn\b", src_txt))
-        enclosing = [
-            lp for lp in loops
-            if is_explicit_ret and ret_line is not None and lp["line"] <= ret_line <= lp.get("end_line", lp["line"])
-        ]
-        if enclosing:
-            lp_in = max(enclosing, key=lambda lp: lp["line"])
-            notes.append(
-                f"  obligation site: early return inside `{lp_in['kind']}` loop (lines {lp_in['line']}..{lp_in.get('end_line', lp_in['line'])}) — "
-                f"check branch guards and loop `invariant`"
-            )
-            cl = _fmt_loop_clauses(lp_in)
-            if cl:
-                notes.append(f"  loop clauses (line {lp_in['line']}): {cl}")
-            if is_explicit_ret:
-                ak = (arith or {}).get("kind") if isinstance(arith, dict) else None
-                if ak in ("compare", "below"):
-                    notes.append(
-                        f"  early-return check: at this early `{src_txt}`, branch on the matching specification condition first "
-                        f"(or move this guard inside each branch) if the specification tests another condition before this guard"
-                    )
-                else:
-                    notes.append(
-                        f"  early-return check: at this early `{src_txt}`, the specification may step onward "
-                        f"to the next loop state rather than return the same value — check whether the guard "
-                        f"on this return rejects inputs the specification still steps through "
-                        f"(for example, a bound on the next index that the contract's `requires` still allows)"
-                    )
-            if contract is not None:
-                ret_txt = str(_cget(contract, "returns") or "")
-                if "(" in ret_txt and not any("(" in m for m in (lp_in.get("maintains") or ())):
-                    notes.append(
-                        f"  missing progress relation: loop at line {lp_in['line']} has no specification equation "
-                        f"in `invariant` linking loop state to the contract's `ensures result == ...` "
-                        f"(add e.g. `invariant spec(start) == spec(cur)` so early and final returns follow)"
-                    )
-            return notes
-        prior = [
-            lp for lp in loops
-            if ret_line is None or ret_line > lp.get("end_line", lp["line"]) or not is_explicit_ret
-        ]
-        if prior:
-            lp_lns = ", ".join(str(ln) for ln in sorted({lp["line"] for lp in prior}))
-            lacks_progress = [
-                lp for lp in prior
-                if not any("==" in m and "(" in m for m in (lp.get("maintains") or ()))
-                and not lp.get("writes")
-            ]
-            notes.append(
-                f"  obligation site: function return (after loop at line {lp_lns} — only loop `invariant` facts survive after a loop)"
-            )
-            if lacks_progress and 'a byte of the run is not known written' not in reason and 'word terms cover' not in reason:
-                lp0 = lacks_progress[0]
-                notes.append(
-                    f"  missing progress relation: loop at line {lp0['line']} bounds counters/accumulators without linking them to the "
-                    f"contract's `ensures` spec (add e.g. `invariant spec(start) == spec(cur)` so the return value follows at loop exit)"
-                )
-            return notes
+    # Without phase metadata a source line can identify a loop, not which
+    # invariant failed or whether the prover had reached a second iteration.
+    jump = re.match(r"^(?:jmp|b)\s+(@(?:while|for)_\d+)\b", asm_s)
+    lp = _find_loop_by_label(jump[1]) if jump else next(
+        (loop for loop in loops if loop['line'] == row.get('line')), None)
+    if lp and (jump or 'at the place' in reason or 'does not drop' in reason or arith):
+        site = 'loop back-edge' if jump or 'does not drop' in reason else 'loop header'
+        notes.append(f"  obligation site: {site} of `{lp['kind']}` loop at line {lp['line']}")
+        clauses = _fmt_loop_clauses(lp)
+        if clauses:
+            notes.append(f"  loop clauses (line {lp['line']}): {clauses}")
+        return notes
+    if asm_s == 'ret' and loops:
+        return ['  obligation site: function return']
 
     # 3b. Implicit function exit `ret` when there are no loops (lowered `ret` inherits the final statement's line)
     if asm_s == "ret" and not loops:
@@ -2177,7 +1911,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 joins = (info.get("hl_meta") or {}).get("joins") or ()
                 join = next((j for j in joins if j.get("inst_line") == row["line"]), None)
             line = join["line"] if join else row["line"]
-            out.append(f"refused in {fn_sym} ({rel}:{line}, pc +0x{pc:x}):")
+            near = 'nearest mapped line ' if row['pc'] != pc else ''
+            out.append(f"refused in {fn_sym} ({near}{rel}:{line}, pc +0x{pc:x}):")
             if join is None and row.get("hl_src"):
                 out.append(f"  {row['line']:4d} | {row['hl_src']}")
                 out.append(f"       | lowered: {row['asm']}")
@@ -2220,7 +1955,10 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     if obligation and obligation.get('boundary'):
         boundary = _fmt_lin_expr(obligation['boundary'], _var_labels(target, contract))
         side = 'start at or after' if obligation['kind'] == 'prefix' else 'end at or before'
-        out.append(f"  context: active output {obligation['kind']} (run {obligation['run']}): "
+        index = int(obligation['run'])
+        outputs = [v.get('name') for v in (_cget(contract, 'leaves') or ()) if isinstance(v, dict)]
+        run = f'{index}, {outputs[0]}' if index == 0 and len(outputs) == 1 and outputs[0] else str(index)
+        out.append(f"  context: active output {obligation['kind']} (run {run}): "
                    f"a store to this run must {side} byte offset {boundary}")
     if obligation and obligation.get('definitions'):
         out.append('  Definition path: ' + ' -> '.join(obligation['definitions']))
@@ -2263,6 +2001,13 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             out.append("  where:")
             for vo in arith["var_origins"]:
                 out.append(f"    {vo}")
+            elements = set(re.findall(r'(?m)^vo \d+ call (__ode2_elem_\w+)\(', reason))
+            if elements and spec_text:
+                for name, line in _spec_body_lines(spec_text):
+                    if name in elements and not line.startswith('spec fn ') and line not in ('{', '}'):
+                        body = line if len(line) <= 180 else line[:177] + '...'
+                        out.append(f"    body of `{name}`: {body}")
+                        elements.remove(name)
         if arith["relevant_facts"]:
             out.append("  relevant facts:")
             for f in arith["relevant_facts"]:
@@ -2296,6 +2041,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                 out.append(f"  need held: no match found among {n_held} held value(s)")
         else:
             for line in raw_lines:
+                line = line.replace('a read of the frame where nothing was written',
+                                    'the proof has no value for this frame read')
                 out.append('  ' + _input_detail(line, row, contracts))
     if not search_limited:
         hint = _diagnostic_hint(reason, target, info, contract, row, arith=arith,
@@ -2404,6 +2151,14 @@ def format_also_proof_failures(also_failures, target="x86-64", spec_text=None, m
             lines.append(f"    {e['hint']}")
         return "\n".join(lines)
 
+    # Show identical explanations once, keeping each distinct source site.
+    seen_hints = set()
+    for block in reversed(rendered):
+        e = block['entry']
+        if e['hint'] in seen_hints:
+            e['hint'] = ''
+        else:
+            seen_hints.add(e['hint'])
     header = "also, other functions in this file also fail proof (checked against callees' contracts):"
     out_blocks = []
     used = len(header) + 1
@@ -2538,24 +2293,7 @@ def run_check(src_path, fn_names=None, arch=None,
             t_prove = time.time() - t1
         except SystemExit as exc:
             t_prove = time.time() - t1
-            if prove.is_fact_cap_msg(str(exc)):
-                m_pc = re.search(r"(?m)^at \+(\d+)\b", str(exc))
-                m_fn = re.search(r"(?m)^in (\S+)\b", str(exc))
-                pc = int(m_pc.group(1)) if m_pc else None
-                fn_sym = m_fn.group(1) if m_fn else None
-                loc_msg = str(exc)
-            else:
-                pc, fn_sym, loc_msg = prove.locate(st_path, pf_path)
-            raw = loc_msg or str(exc)
-            if fn_sym is None:
-                m = re.search(r"in (\S+)", str(exc))
-                if m: fn_sym = m.group(1)
-            if fn_sym is None:
-                m = re.search(r"no proof of (\S+) found", str(exc))
-                if m: fn_sym = m.group(1)
-            if pc is None:
-                m = re.search(r"at \+(\d+)", str(exc))
-                if m: pc = int(m.group(1))
+            pc, fn_sym, raw = prove.locate_failure(st_path, pf_path, str(exc))
             diag, arith = format_source_diagnostic(
                 by_sym, pc, fn_sym, raw, target=target, contract=contracts.get(fn_sym), spec_text=spec_text,
                 search_limited='search budget exceeded' in str(exc),
@@ -2563,7 +2301,7 @@ def run_check(src_path, fn_names=None, arch=None,
             ref = None
             probe_sym = fn_sym if fn_sym in progs else compiled[-1]["symbol"]
             if probe_sym in progs:
-                ref = refute_conc.refute_function(progs, probe_sym, spec_text, target)
+                ref = refute_conc.refute_function(progs, probe_sym, spec_text, target, line_maps=lmaps)
                 diag = diag + "\n" + refute_conc.format_refutation(ref, probe_sym)
             verdict = "FALSE" if (ref and ref["status"] == "FALSE") else "no proof found"
             return {
@@ -2609,7 +2347,7 @@ def run_check(src_path, fn_names=None, arch=None,
                 by_sym, pc, fn_sym, loc_msg or failure['raw'], target=target, contract=contracts.get(fn_sym), spec_text=spec_text,
             )
             probe_sym = fn_sym if fn_sym in progs else compiled[-1]["symbol"]
-            ref = refute_conc.refute_function(progs, probe_sym, spec_text, target) if probe_sym in progs else None
+            ref = refute_conc.refute_function(progs, probe_sym, spec_text, target, line_maps=lmaps) if probe_sym in progs else None
             if ref is not None:
                 diag = diag + "\n" + refute_conc.format_refutation(ref, probe_sym)
             if ref and ref['status'] == 'FALSE':
@@ -2760,12 +2498,14 @@ def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=()
                 f.write(info["elf"])
             _, dec = estimate.decode_object(op, sym, resolved_target)
             progs[sym] = dec
+        lmaps = {info['symbol']: info['line_map'] for info in compiled}
         results = {}
         for info in compiled:
             if fn_names and info['name'] not in fn_names:
                 continue
             sym = info["symbol"]
-            results[sym] = refute_conc.refute_function(progs, sym, spec_text, resolved_target, cases=cases, seed=seed)
+            results[sym] = refute_conc.refute_function(progs, sym, spec_text, resolved_target,
+                                                       cases=cases, seed=seed, line_maps=lmaps)
         return resolved_target, results
 
 

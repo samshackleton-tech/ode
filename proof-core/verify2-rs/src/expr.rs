@@ -596,6 +596,33 @@ fn le_reader(params: &[String], mut e: &SExpr, width: usize) -> bool {
     false
 }
 
+/// Core.sevalWith evaluates each `.cons` head before its tail, then calls
+/// argumentV on the way back. Opening a call can consume proof records and
+/// establish a value for an earlier item. Keep the result in source order.
+fn eval_arguments(
+    ctx: &FnCtx<'_>,
+    items: &[SExpr],
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    mut stream: Option<&mut ProofStream<'_>>,
+) -> Result<Vec<SpecVal>, String> {
+    let mut raw = Vec::with_capacity(items.len());
+    for e in items {
+        raw.push(eval_sexpr_mode(ctx, e, env, st, stream.as_deref_mut(), false)?);
+    }
+    let mut args = Vec::with_capacity(raw.len());
+    for (v, hi) in raw.into_iter().rev() {
+        args.push(match v {
+            SpecVal::Call(_, _) => SpecVal::Row(as_num_with(
+                ctx, v, hi, env, st, stream.as_deref_mut(), 8, false,
+            )?),
+            other => other,
+        });
+    }
+    args.reverse();
+    Ok(args)
+}
+
 fn eval_sexpr_mode(
     ctx: &FnCtx<'_>,
     e: &SExpr,
@@ -717,29 +744,7 @@ fn eval_sexpr_mode(
                 return Err(format!("malformed call expr {e:?}"));
             }
             let fn_nm = items[1].as_atom().ok_or("malformed call name")?;
-            let mut raw_args = Vec::with_capacity(items.len() - 2);
-            for a in &items[2..] {
-                raw_args.push(eval_sexpr_mode(ctx, a, env, st, stream.as_deref_mut(), false)?);
-            }
-            // Match Core.lean `.cons`: evaluate args left-to-right, resolve `argumentV` right-to-left
-            let mut args = vec![SpecVal::Row(r_const_i64(0)); raw_args.len()];
-            for idx in (0..raw_args.len()).rev() {
-                let (a, a_byte) = raw_args[idx].clone();
-                if matches!(a, SpecVal::Call(_, _)) {
-                    args[idx] = SpecVal::Row(as_num_with(
-                        ctx,
-                        a,
-                        a_byte,
-                        env,
-                        st,
-                        stream.as_deref_mut(),
-                        8,
-                        false,
-                    )?);
-                } else {
-                    args[idx] = a;
-                }
-            }
+            let args = eval_arguments(ctx, &items[2..], env, st, stream.as_deref_mut())?;
             if fn_nm == "len" {
                 if args.len() == 1 {
                     match &args[0] {
@@ -3158,19 +3163,7 @@ pub fn resolve_each_call<'a>(
     let Some(def) = ctx.defs.get(f_name) else {
         return Err(err_msg.to_string());
     };
-    let mut raw_args = Vec::with_capacity(arg_exprs.len());
-    for ae in arg_exprs {
-        raw_args.push(eval_sexpr_mode(ctx, ae, env, st, Some(stream), false)?);
-    }
-    let mut vs = vec![SpecVal::Row(r_const_i64(0)); raw_args.len()];
-    for idx in (0..raw_args.len()).rev() {
-        let (a, a_byte) = raw_args[idx].clone();
-        if matches!(a, SpecVal::Call(_, _)) {
-            vs[idx] = SpecVal::Row(as_num_with(ctx, a, a_byte, env, st, Some(stream), 8, false)?);
-        } else {
-            vs[idx] = a;
-        }
-    }
+    let vs = eval_arguments(ctx, arg_exprs, env, st, Some(stream))?;
     if def.params.len() != vs.len() {
         return Err(err_msg.to_string());
     }
@@ -3238,11 +3231,12 @@ pub fn eval_slist(
                 return Err("ensures list longer than output buffer".to_string());
             }
             let mut rows = Vec::with_capacity(n);
-            for it in &items[1..] {
-                rows.push(eval_sexpr_num(ctx, it, env, st, Some(stream))?);
-            }
-            for r in &rows {
-                entail(&st.facts, r, stream)?;
+            for v in eval_arguments(ctx, &items[1..], env, st, Some(stream))? {
+                let SpecVal::Row(r) = v else {
+                    return Err("a list written out of what are no numbers".to_string());
+                };
+                entail(&st.facts, &r, stream)?;
+                rows.push(r);
             }
             Ok(rows)
         }
@@ -3255,7 +3249,7 @@ pub fn eval_slist(
             a.extend(b);
             Ok(a)
         }
-        "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, true)? {
+        "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, false)? {
             CondVal::Bool(taken) => eval_slist(
                 ctx,
                 fuel - 1,
@@ -3271,10 +3265,7 @@ pub fn eval_slist(
             let f_name = items[1]
                 .as_atom()
                 .ok_or_else(|| "a list is expected".to_string())?;
-            let mut vs = Vec::with_capacity(items.len() - 2);
-            for ae in &items[2..] {
-                vs.push(eval_sexpr(ctx, ae, env, st, Some(stream))?);
-            }
+            let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
             if matches!(
                 f_name,
                 "len" | "word" | "counter" | "lo" | "hi" | "words" | "bytes_of" | "le_bytes" | "number.le"

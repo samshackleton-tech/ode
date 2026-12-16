@@ -92,6 +92,24 @@ class Scope:
         return Scope(self.consts, None if self.given is None else self.given | {x}, self.local, self.own, self.before)
 
 
+def parse_forms(text):
+    """Read the parenthesized terms emitted by sexp for the producer tools."""
+    stack = [[]]
+    for tok in re.findall(r"\(|\)|[^\s()]+", text):
+        if tok == "(":
+            stack.append([])
+        elif tok == ")":
+            if len(stack) == 1:
+                raise ValueError('extra closing parenthesis')
+            form = stack.pop()
+            stack[-1].append(form)
+        else:
+            stack[-1].append(tok)
+    if len(stack) != 1:
+        raise ValueError('missing closing parenthesis')
+    return stack[0]
+
+
 def sexp(e, seqs={}, scope=None):
     """An expression as Reader.lean reads one. `seqs`: the specification's sequences, each with how many things
     it is of; NAME(x)[k], the sequence's value at place k, is written as the use NAME(x, k) of the

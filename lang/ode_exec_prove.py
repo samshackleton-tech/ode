@@ -206,24 +206,6 @@ def _sys_write_nr(arm): return 64 if arm else 1
 def _sys_exit_nr(arm): return 94 if arm else 231
 
 
-def _parse_sexp_tokens(text):
-    return re.findall(r"\(|\)|[^\s()]+", text)
-
-
-def _parse_sexp(text):
-    toks = _parse_sexp_tokens(text)
-    stack = [[]]
-    for t in toks:
-        if t == "(":
-            stack.append([])
-        elif t == ")":
-            done = stack.pop()
-            stack[-1].append(done)
-        else:
-            stack[-1].append(t)
-    return stack[0]
-
-
 def _match_pat(pat, ins, bind):
     if isinstance(pat, list):
         if not isinstance(ins, list) or len(pat) != len(ins):
@@ -533,7 +515,7 @@ def _peel_bytes_of(peel, node):
 
 
 def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, items):
-    target_node = _parse_sexp(target_str)[0]
+    target_node = statement.parse_forms(target_str)[0]
     br_s = "true" if branch else "false"
     peel_s = "true" if peel else "false"
     if let_w is None:
@@ -542,7 +524,7 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
         items.append(f"efold {pc} {off} {def_name} {br_s} {peel_s} {target_str} | {r_fmt(let_w)}")
     pos = next(i for i, sp in enumerate(s["spans"]) if sp[0] == "specBytes" and sp[1] == off)
     _, _, sz, cur_str = s["spans"][pos]
-    cur_inner = _peel_bytes_of(peel, _parse_sexp(cur_str)[0])
+    cur_inner = _peel_bytes_of(peel, statement.parse_forms(cur_str)[0])
     tgt_inner = _peel_bytes_of(peel, target_node)
     arg_nodes = tgt_inner[2:]
     for a in arg_nodes:
@@ -588,13 +570,13 @@ def parse_defs_from_ocl(carol_ocl_bytes, alias_ocl_pairs=()):
     for ln in statement.definitions("\n\n".join(chunks)):
         lhs, _, rhs = ln.partition(" = ")
         ps = lhs.split()
-        defs[ps[1]] = (ps[2:], _parse_sexp(rhs)[0])
+        defs[ps[1]] = (ps[2:], statement.parse_forms(rhs)[0])
     return defs
 
 
 def _subst_simple_sexpr(sub, sexp_str):
     """Substitute `(name X)` inside a simple `(call ...)` S-expression string."""
-    node = _parse_sexp(sexp_str)[0]
+    node = statement.parse_forms(sexp_str)[0]
     def go(e):
         if isinstance(e, list) and len(e) == 2 and e[0] == "num":
             return f"(num {e[1]})"
@@ -687,7 +669,7 @@ def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
                 keeps = {_reg_idx(arm, r) for r in ws[1:]}
             elif tag == "ensures":
                 rest = ln.split(None, 2)[2]
-                sexps = _parse_sexp(rest)
+                sexps = statement.parse_forms(rest)
                 def _fmt_s(e):
                     return "(" + " ".join(_fmt_s(x) for x in e) + ")" if isinstance(e, list) else str(e)
                 ens.append((ws[1], _fmt_s(sexps[0]), _fmt_s(sexps[1]), _fmt_s(sexps[2])))
@@ -888,11 +870,11 @@ def prove_start_elf(
         for sp in pl["spans"]:
             if sp[0] == "specBytes":
                 _, off, sz, ex_str = sp
-                ex_node = _subst_sexpr_node(vsub, set(), _parse_sexp(ex_str)[0])
+                ex_node = _subst_sexpr_node(vsub, set(), statement.parse_forms(ex_str)[0])
                 cur_str = next((x[3] for x in s["spans"] if x[0] == "specBytes" and x[1] == off and x[2] == sz), None)
                 if cur_str is None:
                     raise RuntimeError(f"exec-prover: missing specBytes span at off {off} size {sz}")
-                _spec_expr_eq(s["facts"], ex_node, _parse_sexp(cur_str)[0], items)
+                _spec_expr_eq(s["facts"], ex_node, statement.parse_forms(cur_str)[0], items)
             elif sp[0] == "stdinSlice":
                 _, off, st0, ln0 = sp
                 st = r_subst(vals, st0)
@@ -1024,7 +1006,7 @@ def prove_start_elf(
         out_nm, out_off, out_sz = outs[0]
         if c["ensures"]:
             val_str = c["ensures"][0][3]
-            val_node = _parse_sexp(val_str)[0]
+            val_node = statement.parse_forms(val_str)[0]
             direct_id = None
             if (isinstance(val_node, list) and len(val_node) == 3 and val_node[0] == "call"
                     and isinstance(val_node[2], list) and len(val_node[2]) == 2 and val_node[2][0] == "name"):

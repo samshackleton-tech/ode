@@ -12,7 +12,7 @@ nodes (0 vtables, 0 indirect jumps, 0 `Core.lean` lines):
 """
 import copy
 from ode2_parse import (
-    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl,
+    FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes,
     ProtoDecl, MixinDecl, ModuleDecl, ContractClause, Param, RetSpec,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, FnType,
     Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
@@ -643,7 +643,7 @@ def _select_inline_target_block(stmts, target, fn_needs):
     return stmts
 
 
-def _expand_inline_call(inl, args, inlines, counter, src, depth, consts=None, target=None, fn_needs=()):
+def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=None, target=None, fn_needs=()):
     if depth > 32:
         raise Ode2ProtoErr(f"{src}: line {inl.line}: `inline fn {inl.name}` expansion exceeded depth 32 (possible recursion)")
     if len(args) != len(inl.params):
@@ -680,8 +680,16 @@ def _expand_inline_call(inl, args, inlines, counter, src, depth, consts=None, ta
             tmp = f"__inl_arg_{counter[0]}_{p.name}"
             preamble.append(LetStmt(name=tmp, ty=p.ty, expr=a, line=a.line))
             val_env[p.name] = IdentExpr(name=tmp, line=a.line)
-    sel_stmts = _select_inline_target_block(inl.body.stmts, target, set(fn_needs))
-    blk = _subst_block(Block(stmts=sel_stmts, tail_expr=inl.body.tail_expr, line=inl.body.line), val_env, lam_env, counter, src, hygienic=True)
+    body = inl.body
+    if getattr(inl, '_src', src) != src:
+        # An imported template expands into the caller's instruction map.
+        # Its own line numbers would identify unrelated lines in the caller.
+        body = copy.deepcopy(body)
+        for node in syntax_nodes(body):
+            if hasattr(node, 'line'):
+                node.line = line
+    sel_stmts = _select_inline_target_block(body.stmts, target, set(fn_needs))
+    blk = _subst_block(Block(stmts=sel_stmts, tail_expr=body.tail_expr, line=body.line), val_env, lam_env, counter, src, hygienic=True)
     blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
     blk2 = _expand_block(blk, inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
     stmts = preamble + list(blk2.stmts)
@@ -702,7 +710,7 @@ def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted, consts=None,
         new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted, consts, target, fn_needs) for a in expr.args]
         if isinstance(expr.callee, IdentExpr) and expr.callee.name in inlines:
             inl = inlines[expr.callee.name]
-            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
+            stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, expr.line, depth, consts=consts, target=target, fn_needs=fn_needs)
             hoisted.extend(stmts)
             if ret_expr is None:
                 raise Ode2ProtoErr(
@@ -734,7 +742,7 @@ def _try_expand_inline_stmt(expr, inlines, counter, src, depth, out, consts, tar
         return False, None
     hoisted = []
     new_args = [_expand_expr_hoist(a, inlines, counter, src, depth, hoisted, consts, target, fn_needs) for a in expr.args]
-    stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, depth, consts=consts, target=target, fn_needs=fn_needs)
+    stmts, ret_expr = _expand_inline_call(inl, new_args, inlines, counter, src, expr.line, depth, consts=consts, target=target, fn_needs=fn_needs)
     out.extend(hoisted)
     out.extend(stmts)
     return True, ret_expr
@@ -836,15 +844,16 @@ def stage_file(file_ast, target=None):
         for it in items_no_inlines:
             if isinstance(it, FnDecl):
                 fn_needs = _fn_needs(it)
+                fn_src = getattr(it, '_src', src)
                 has_explicit_tb = any(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
                 if has_tgt_inlines and not has_explicit_tb and target is None:
                     arms = []
                     for arch in ("x86_64", "arm64"):
-                        b_arch = _expand_block(copy.deepcopy(it.body), inlines, counter, src, 0, consts=consts, target=arch, fn_needs=fn_needs)
+                        b_arch = _expand_block(copy.deepcopy(it.body), inlines, counter, fn_src, 0, consts=consts, target=arch, fn_needs=fn_needs)
                         arms.append(TargetBlockStmt(arch=arch, body=b_arch, line=it.line))
                     it.body = Block(stmts=arms, line=it.line)
                 else:
-                    it.body = _expand_block(it.body, inlines, counter, src, 0, consts=consts, target=target, fn_needs=fn_needs)
+                    it.body = _expand_block(it.body, inlines, counter, fn_src, 0, consts=consts, target=target, fn_needs=fn_needs)
             elif isinstance(it, StructDecl):
                 for m in it.methods:
                     if isinstance(m, FnDecl):

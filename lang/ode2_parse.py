@@ -12,7 +12,7 @@ Implements the unambiguous EBNF grammar locked in
     Post-ABI `calling { preserves_all | preserves(...) | args(...) | ret(...) }`,
     and compile-time staged `proto` / `mixin` / `fix` + contracted `inline fn` lambdas.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 import re
 
 
@@ -510,6 +510,21 @@ class LambdaExpr:
     contracts: list            # [ContractClause]
     body: Block
     line: int = 1
+
+
+def syntax_nodes(node):
+    """Visit the syntax tree, not annotations attached during later passes."""
+    if isinstance(node, (list, tuple)):
+        for child in node:
+            yield from syntax_nodes(child)
+    elif is_dataclass(node):
+        yield node
+        for f in fields(node):
+            yield from syntax_nodes(getattr(node, f.name))
+
+
+def call_targets(node):
+    return (e.callee for e in syntax_nodes(node) if isinstance(e, CallExpr))
 
 
 # --- Lexer ---
@@ -1216,6 +1231,8 @@ class Parser:
         while not self.at("}", "OP"):
             if self.cur().kind == "EOF":
                 self.err("unclosed `{` block", t)
+            if self.at('fn', 'KW') or self.at('extern', 'KW') or (self.at('spec', 'KW') and self.peek(1).val == 'fn'):
+                self.err(f"expected `}}` to close the block from line {t.line} before `{self.cur().val}`")
             st = self.parse_stmt(allow_tail=allow_tail)
             if allow_tail and isinstance(st, ExprStmt) and self.at("}", "OP"):
                 tail = st.expr
@@ -1278,10 +1295,10 @@ class Parser:
                 then_b = self.parse_block(allow_tail=True)
                 if self.maybe("else", "KW"):
                     if then_b.tail_expr is not None:
-                        else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True)
+                        else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True, context='the `else` block')
                         self.maybe(";", "OP")
                         return ExprStmt(expr=IfExpr(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line), line=t.line)
-                    else_b = self.parse_if_stmt() if self.at("if", "KW") else self.parse_block(allow_tail=False)
+                    else_b = self.parse_if_stmt() if self.at("if", "KW") else self.parse_block(allow_tail=False, context='the `else` block')
                     return IfStmt(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
                 if then_b.tail_expr is not None:
                     self.err("expected `else` after value-producing `if` expression")
@@ -1386,7 +1403,7 @@ class Parser:
         then_b = self.parse_block(allow_tail=False)
         else_b = None
         if self.maybe("else", "KW"):
-            else_b = self.parse_if_stmt() if self.at("if", "KW") else self.parse_block(allow_tail=False)
+            else_b = self.parse_if_stmt() if self.at("if", "KW") else self.parse_block(allow_tail=False, context='the `else` block')
         return IfStmt(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
 
     def parse_if_expr(self):
@@ -1394,7 +1411,7 @@ class Parser:
         cond = self.parse_expr()
         then_b = self.parse_block(allow_tail=True)
         self.eat("else", "KW")
-        else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True)
+        else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True, context='the `else` block')
         return IfExpr(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
 
     # --- Expressions (precedence climbing) ---

@@ -1390,27 +1390,8 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
     """Locate the exact failing function & PC while `stmt_path` is still on disk and raise `PackProofError`."""
     import prove
     msg = str(exc)
-    if "prover resource limit reached" in msg or "symbolic state grew past" in msg:
-        m_pc = re.search(r"(?m)^at \+(\d+)\b", msg)
-        m_fn = re.search(r"(?m)^in (\S+)\b", msg)
-        pc = int(m_pc.group(1)) if m_pc else None
-        can_sym = m_fn.group(1) if m_fn else None
-        loc_msg = msg
-    elif stmt_path and os.path.exists(stmt_path):
-        m_fail = re.search(r"no proof of (\S+) found", msg)
-        only_sym = m_fail.group(1) if m_fail else None
-        pc, can_sym, loc_msg = prove.locate(stmt_path, proof_path, only_fn=only_sym)
-        if (loc_msg or "").strip().startswith("shown") or (only_sym and can_sym is None):
-            m_in = re.search(r"(?m)^in (\S+)\b", msg)
-            pc, can_sym, loc_msg = None, (only_sym or (m_in.group(1) if m_in else None)), msg
-    else:
-        pc, can_sym, loc_msg = None, None, msg
+    pc, can_sym, reason = prove.locate_failure(stmt_path, proof_path, msg)
     orig_sym = inv_rename.get(can_sym, can_sym)
-    if orig_sym is None:
-        m = re.search(r"no proof of (\S+) found", msg)
-        if m:
-            orig_sym = inv_rename.get(m.group(1), m.group(1))
-    reason = loc_msg or msg
     sym_map = {}
     if def_rename:
         sym_map.update({k: v for k, v in def_rename.items() if k and v and k != v})
@@ -1726,8 +1707,6 @@ def pack_verified(
     visiting = set()
     visited = set()
 
-    src_lines_raw = src_text.splitlines()
-
     def visit(name):
         if name in visited or name in visiting:
             return
@@ -1740,19 +1719,6 @@ def pack_verified(
             topo_fns.append(name)
             return
         inf = odec.compile_info(source_path, name, target=use_target, parsed=parsed)
-        impl_n = ode_unified._select_impl(rec_n, use_target, source_path) if rec_n else None
-        if impl_n and impl_n.get("hl_meta"):
-            hm = impl_n["hl_meta"]
-            inf["hl_meta"] = hm
-            lnos = hm.get("line_nos") or ()
-            first_l = impl_n.get("first_line", 1)
-            for row in inf.get("line_map") or ():
-                aidx = row["line"] - first_l
-                if 0 <= aidx < len(lnos):
-                    hl_lno = lnos[aidx]
-                    row["line"] = hl_lno
-                    if 1 <= hl_lno <= len(src_lines_raw):
-                        row["hl_src"] = src_lines_raw[hl_lno - 1].rstrip()
         compiled[name] = inf
         for csym in _called_symbols(inf["elf"]):
             if csym == inf["symbol"]:

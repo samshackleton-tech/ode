@@ -395,7 +395,7 @@ private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List
       s.spec.findSome? fun
         | .value c row =>
           if row.constant == 0 && varIdx row.coeff 0 == some v then
-            some (s!"vo {v} call {c.f}\n", [])
+            some (s!"vo {v} call {showCall ctx c}\n", [])
           else none
         | _ => none
 

@@ -600,8 +600,40 @@ class TestCruciblePostmortem(unittest.TestCase):
             (pm_dir / "dispositions.json").write_text(json.dumps({
                 "items": [{"id": "straggler:c1", "status": "deferred", "note": "Provider API queuing dominates 92% of wait; evaluate compact history_mode in next run."}],
             }), encoding="utf-8")
+            dossier = pm_dir/'triage_dossier.json'
+            for bad in (None, {}, {'required_dispositions': [None]},
+                        {'required_dispositions': [{'id':'straggler:c1'}]*2}):
+                if bad is not None:
+                    dossier.write_text(json.dumps(bad))
+                ok, errs, _ = pm.validate_postmortem_gate(pm_dir)
+                self.assertFalse(ok)
+                self.assertTrue(any('triage_dossier' in e for e in errs),errs)
+            dossier.write_text(json.dumps({'required_dispositions': [{'id':'straggler:c1'}]}))
             ok_good, errs_good, _ = pm.validate_postmortem_gate(pm_dir)
             self.assertTrue(ok_good, errs_good)
+
+    def test_local_disagreement_is_required_and_api_error_is_not_a_proof(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = pathlib.Path(td)
+            for workflow in ('batch','workshop'):
+                cell = dict(cell_id=workflow, task='t', model='m', target='arm64', arm=workflow+'_selfload',
+                            trial=dict(workflow=workflow,experience='exp_selfload',window_s=720),
+                            strict_pass=False, native_status='not_run', expected_contract_id='a'*52,
+                            late_pass=False, wait_ns=720*10**9, experience_mode='self-load',actions=[],
+                            rounds=[dict(stage='api_error',round=1,category='api_error',error='Prompt flagged under usage policy')])
+                if workflow=='workshop':
+                    cell['actions']=[dict(op='PROVE',result='stopped',stop_cause='verifier_disagreement',
+                        verifiers={'odeverify':{'ok':True},'verify2':{'ok':False}})]
+                (folder/(workflow+'.json')).write_text(json.dumps(cell))
+            d=pm.extract_postmortem_dossier(folder)
+            self.assertIn('parity:workshop_w1', {x['id'] for x in d['required_dispositions']})
+            self.assertEqual(d['parity_mismatches'][0]['round'],'w1')
+            self.assertIn('provider: policy',d['failure_clusters'][0]['signature'])
+            self.assertEqual(d['meta_profile']['by_model_task'][0]['api_samples'],0)
+            self.assertEqual(d['meta_profile']['by_model_task'][0]['tool_samples'],0)
+            for headline in ('Search limit reached.', 'no proof found. Search limit reached.'):
+                signature=pm.normalize_diag_signature('arith_need_compare',headline+'\nneed compare\ncomparison at this step: x versus y')
+                self.assertIn('search limit',signature)
 
     def test_dossier_renders_round_stragglers_and_tail_other_clusters(self):
         fake_dossier = {

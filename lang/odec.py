@@ -582,12 +582,12 @@ def found(src, name, target=None, parsed=None, stores=()):
     arch, data, _, fns = ode_unified.target_source_view(parsed, target, src, [name])
     (_, symbol, lines, first), = fns
     params = ode_unified._collect_param_names(parsed["fns_by_name"][name]["params_text"])
-    return arch, data, symbol, list(enumerate(lines, first)), params
+    return arch, data, symbol, list(enumerate(lines, first)), params, parsed
 
 
 def assembly(src, name, symbol=None, target=None, stores=()):
     """Display the instructions. Prover annotations are not part of the object."""
-    target, _, own, lines, params = found(src, name, target=target, stores=stores)
+    target, _, own, lines, params, _ = found(src, name, target=target, stores=stores)
     symbol = symbol or own
     notes = []
     ins = expand(src, name, lines, notes, target=target, contract_params=params)
@@ -647,7 +647,12 @@ def elf(src, name, symbol, expanded, typed, notes, data, where=None, target="x86
 def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
     """Compile one function to ELF bytes and return its full metadata (target, symbol, ELF bytes, exact
     pc-to-source line_map, user register names, frame layout, label offsets, and per-entry places text)."""
-    target, data, own, lines, cparams = found(src, name, target=target, parsed=parsed, stores=stores)
+    import ode_unified
+    requested = target
+    target, data, own, lines, cparams, parsed = found(src, name, target=target, parsed=parsed, stores=stores)
+    rec = parsed['fns_by_name'][name]
+    impl = ode_unified._select_impl(rec, requested or target, src)
+    src = rec.get('src', src)
     sym = symbol or own
     notes, typed, meta = [], [], {}
     expanded = expand(src, name, lines, notes, typed, target=target, meta=meta, contract_params=cparams)
@@ -672,18 +677,22 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
             pc = where[f".Lode_{label}_{k}"]
             if pc not in starts or pc < where[note[2] or sym]:
                 stop(src, note[4], f"fn {name}: no instruction at this {kind}; put the block before its instruction")
+    # Every consumer sees the same PC, module and source snapshot. An
+    # imported function's line 4 need not be line 4 of the entry file.
+    hm = impl.get('hl_meta')
+    origins = (hm or {}).get('line_nos') or ()
+    source = parsed.get('source_lines', {}).get(src, ())
     line_map = []
     for off, blen, idx in locs:
         ln, was = typed[idx]
-        line_map.append({
-            "pc": off - base,
-            "len": blen,
-            "file": src,
-            "line": ln,
-            "lowered_index": ln - lines[0][0],  # retain the exact instruction after source remapping
-            "typed": was,
-            "asm": expanded[idx],
-        })
+        index = ln - lines[0][0]
+        row = dict(pc=off - base, len=blen, file=str(src), line=ln, lowered_index=index,
+                   typed=was, asm=expanded[idx])
+        if 0 <= index < len(origins):
+            row['line'] = ln = origins[index]
+            if 1 <= ln <= len(source):
+                row['hl_src'] = source[ln - 1].rstrip()
+        line_map.append(row)
     places_by_entry = {}
     for entry in sorted(entries):
         mine = [(k, note) for k, note in enumerate(at_notes) if (note[2] or sym) == entry]
@@ -729,7 +738,8 @@ def compile_info(src, name, symbol=None, target=None, parsed=None, stores=()):
         "regs": meta["regs"],
         "frame": frame_info,
         "budget": meta["budget"],
-        "pretty_names": dict(parsed.get("pretty_names") or {}) if parsed else {},
+        "hl_meta": hm,
+        "pretty_names": dict(parsed.get("pretty_names") or {}),
         "places": places_by_entry,
         "code_bytes": code_bytes,
     }

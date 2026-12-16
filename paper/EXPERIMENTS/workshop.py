@@ -42,14 +42,15 @@ INSTRUCTIONS = '''- Work on one persistent .ode file. You see its current number
     WRITE       replace the file
     APPEND      add lines to the end
     EDIT N M    replace lines N through M inclusive (empty block deletes them)
-  Multiple EDIT blocks refer to the same line numbers and must not overlap.
-  WRITE or APPEND must be the only edit in its turn.
+  All EDIT ranges use the old line numbers and must not overlap. EDIT 5 4 inserts
+  before line 5. Use WRITE alone, or any number of EDITs followed by at most one APPEND.
 - Choose one action on a final line OUTSIDE the fence:
     SHOW        save and display the current file
     ASM name    compile and inspect generated code for that function
     PROBE name  try concrete examples for that function (not a proof)
     SUBMIT      grade the entire program and return the result
-  Use only the actions listed above. You can work on helpers before writing the entry.
+  The action line ends the edit. Text after it is only a note; another command or
+  fence rejects the turn. You can work on helpers before writing the entry.
   Tools use the private Ode convention for helpers. Only SUBMIT exports the entry.
   The whole file still has to parse. You decide what to work on and when to submit.
   For example, to add a helper to the end of your file and display it:
@@ -161,7 +162,7 @@ def apply_action(source, reply, entry, *, helpers=True):
         commands.popleft()
         if span:
             lo, hi = map(int, span.groups())
-            if not 1 <= lo <= hi <= len(lines):
+            if not (1 <= lo <= len(lines) and lo - 1 <= hi <= len(lines)):
                 raise ValueError(f'EDIT outside current lines 1..{len(lines)}')
             edits.append((lo - 1, hi, body, 'EDIT'))
         else:
@@ -171,17 +172,20 @@ def apply_action(source, reply, entry, *, helpers=True):
             raise ValueError('end the turn with one action, for example SHOW or SUBMIT')
         cmd = 'SUBMIT'
     action = re.fullmatch(r'(SHOW|SUBMIT)|(?:ASM|PROBE|PROVE)\s+([A-Za-z_][A-Za-z_0-9]*)', cmd)
-    if not action or any(x.strip() for x in commands) or (not helpers and cmd.startswith('PROVE')):
+    # A note cannot add another operation or supply more source blocks.
+    conflict = any('```' in line or re.match(r'\s*(?:WRITE|APPEND|EDIT|SHOW|SUBMIT|ASM|PROBE|PROVE|STOP|LOAD)\b', line)
+                   for line in commands)
+    if not action or conflict or (not helpers and cmd.startswith('PROVE')):
         choices = 'SHOW, ASM name, PROBE name' + (', PROVE name' if helpers else '')
         raise ValueError(f'expected one final action: {choices} or SUBMIT')
     op, name = cmd.split()[0], action[2]
     if op == 'PROVE' and name == entry:
         raise ValueError('use SUBMIT to prove the entry')
-    if len(edits) > 1 and any(e[3] != 'EDIT' for e in edits):
-        raise ValueError('only EDIT blocks may be combined')
-    previous = len(lines)
+    if len(edits) > 1 and (any(e[3] != 'EDIT' for e in edits[:-1]) or edits[-1][3] == 'WRITE'):
+        raise ValueError('use WRITE alone, or EDITs followed by at most one APPEND')
+    previous = len(lines) + 1
     for start, end, body, _ in sorted(edits, reverse=True):
-        if end > previous:
+        if end > previous or start == end == previous:
             raise ValueError('overlapping EDIT ranges')
         lines[start:end] = body
         previous = start

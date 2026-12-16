@@ -808,6 +808,14 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         return 'arith_need_compare'
     if recorded and request in ('need entail', 'need same'):
         return 'arith_need_entail'
+    if request in ('need held', 'need spec'):
+        return 'spec_need_open'
+    if 'a condition that is not true or false' in low:
+        return 'spec_condition_not_decided'
+    if 'an output field bound (`outbelow`) was not shown at return' in low:
+        return 'output_field_bound'
+    if 'a `let`: not here yet' in low:
+        return 'unsupported_spec_or_hl'
     if "malformed `writes` clause" in low:
         return "compile_or_parse_error"
     if ("ode does not use semicolons" in low or "calling {" in low or "calling `" in low
@@ -870,6 +878,7 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         or "local buffer" in non_hint_low
         or ("a write to a run given only to read" in low and ("constant offset" in low or "buf`" in low))
         or "a read of the frame where nothing was written" in low
+        or "the proof has no value for this frame read" in low
         or "a read that is neither of the frame nor of a run given" in low
         or "the frame does not hold what it held on first coming there" in low
         or "a write at a place not known apart from one written before" in low
@@ -939,6 +948,16 @@ def _extract_usage_details(usage: dict | None) -> tuple[int | None, int | None]:
     rtok = cdet.get("reasoning_tokens") if isinstance(cdet, dict) else None
     ctok = pdet.get("cached_tokens") if isinstance(pdet, dict) else None
     return (int(rtok) if rtok is not None else None), (int(ctok) if ctok is not None else None)
+
+
+def provider_error_kind(message):
+    """Describe the recorded service response, not the candidate program."""
+    low = message.lower()
+    if 'flagged' in low and 'usage policy' in low:
+        return 'policy'
+    if 'rate limit' in low or 'http 429' in low:
+        return 'rate_limit'
+    return 'request_failed'
 
 
 def _is_native_transport_error(out: str) -> bool:
@@ -1887,11 +1906,15 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         stall_timeout_s=float(getattr(args, "stall_timeout", 0.0) or 0.0),
                     )
                 except Exception as exc:
+                    failure = dict(round=rnum, stage='api_error', category='api_error', error=str(exc)[:400],
+                                   provider_error=provider_error_kind(str(exc)))
                     if clock:
-                        cell['stopped_reason'] = 'window_closed' if not clock.remaining() else 'api_error'
-                    cell["rounds"].append({"round": rnum, "stage": "api_error", "category": "api_error",
-                                           **(dict(request_ns=request_ns, elapsed_ns=clock.elapsed()) if clock else {}),
-                                           "error": str(exc)[:400]})
+                        ended = clock.elapsed()
+                        duration = (ended - request_ns) / workshop.NS
+                        cell['total_api_s'] += duration
+                        failure.update(request_ns=request_ns, elapsed_ns=ended, api_s=duration)
+                        cell['stopped_reason'] = 'window_closed' if ended >= clock.limit else 'api_error'
+                    cell['rounds'].append(failure)
                     _log(f"[err]   {cell_id} R{rnum}: API error: {exc}")
                     api_failed = True
                     break
@@ -1974,7 +1997,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         messages.append({'role': 'assistant', 'content': commands})
                         messages.append({"role": "user", "content": resp_text})
                         if interactive:
-                            retained_loads.append(resp_text)
+                            if resp_text not in retained_loads:
+                                retained_loads.append(resp_text)
                             continue
                         if rnum == 1:
                             base_prefix_len = len(messages)
@@ -2230,7 +2254,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     dt_nat = round(time.monotonic() - t_n0, 3)
                 else:
                     nat_st, nat_det, dt_nat = "not_run", "requires both audits", 0.0
-                cell["total_tool_s"] += dt_a
+                # The two readers can overlap. Account for the elapsed phase
+                # once, not only the first reader or the sum of both readers.
+                cell["total_tool_s"] += rec['audit_phase_s'] if clock else dt_a
                 cell["advise_s"] = round(cell["advise_s"] + dt_adv, 3)
                 rec["audit_rc"] = rc_a
                 rec["audit_s"] = round(dt_a, 3)

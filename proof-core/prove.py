@@ -64,6 +64,19 @@ def locate(statement_path, proof_path, only_fn=None):
     return pc, fn, "\n".join(body)
 
 
+def locate_failure(statement_path, proof_path, msg, symbol=None):
+    """Locate only the failed function. Later sections need not exist yet."""
+    if symbol is None and (failure := re.search(r'no proof of (\S+) found', msg)):
+        symbol = failure[1]
+    if not is_fact_cap_msg(msg) and statement_path and proof_path:
+        pc, fn, detail = locate(statement_path, proof_path, only_fn=symbol)
+        if detail and not detail.startswith('shown') and (not symbol or fn == symbol):
+            return pc, fn, detail
+    at = re.search(r'(?m)^at \+(\d+)\b', msg)
+    inside = re.search(r'(?m)^in (\S+)', msg)
+    return int(at[1]) if at else None, symbol or (inside[1] if inside else None), msg
+
+
 def lane_line(var, regs, use, after, seqs, kinds, counted, name):
     """`lane I: zmmA .. zmmB = SEQUENCE(things) after K`, a line of a place, as the verifier reads it: in each
     lane I (0 to 15) the words of the vector registers, in their order, are the value of the counted sequence
@@ -2527,6 +2540,10 @@ def _minimize_proof(p, proof):
             try:
                 if p.finished(p.ask(proof[:k] + proof[k + 1:])):
                     del proof[k]
+                else:
+                    # Removing any line in this run gives the same failed proof.
+                    while k and proof[k - 1] == proof[k]:
+                        k -= 1
             except GaveUp:
                 break
         k -= 1
@@ -2864,6 +2881,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
         if (Prover.__init__ is _ORIG_PROVER_INIT and Prover.ask is _ORIG_PROVER_ASK and os.path.exists(session.EXE))
         else None
     )
+    cache_inputs = proof_cache.key_inputs(stmt_lines) if cdir else None
     # Allocate in program order. Secondary diagnostics run concurrently,
     # each writing to its own function's record.
     if search is not None:
@@ -2899,7 +2917,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             numbers[symbol] = (0, len(pb_lines))
             continue
         ckey, cur_to_norm, norm_to_cur = (
-            proof_cache.build_fn_key(stmt_lines, symbol, places_of[symbol], table_path)
+            proof_cache.build_fn_key(cache_inputs, symbol, places_of[symbol], table_path)
             if cdir else (None, {}, {})
         )
         if isinstance(search, SearchCounts):
@@ -2944,7 +2962,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                 tmp_pf = f"{out}.extra.{idx_k}"
                 try:
                     if cdir:
-                        ck_k, _, n2c_k = proof_cache.build_fn_key(stmt_lines, sym_k, places_of[sym_k], table_path)
+                        ck_k, _, n2c_k = proof_cache.build_fn_key(cache_inputs, sym_k, places_of[sym_k], table_path)
                         if ck_k and cached(sym_k, ck_k, n2c_k) is not None:
                             record(sym_k, 'cache')
                             return None
@@ -2969,13 +2987,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                         or "symbolic state grew past" in ex_msg
                     ) and not re.search(r"(?m)^refused:", ex_msg):
                         return None
-                    if is_fact_cap_msg(ex_msg):
-                        m_pc = re.search(r"(?m)^at \+(\d+)\b", ex_msg)
-                        ex_pc = int(m_pc.group(1)) if m_pc else None
-                        ex_reason = ex_msg
-                    else:
-                        ex_pc, _ex_fn, ex_loc = locate(statement_out, tmp_pf, only_fn=sym_k)
-                        ex_reason = ex_loc or ex_msg
+                    ex_pc, _ex_fn, ex_reason = locate_failure(statement_out, tmp_pf, ex_msg, sym_k)
                     return {"can_sym": sym_k, "pc": ex_pc, "reason": ex_reason, "msg": ex_msg}
                 finally:
                     try:

@@ -560,31 +560,31 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 
 = Auditing Delivered Artifacts
 
-Bob wants to rule out two mistakes: checking only part of the code and checking the right code against the wrong contract. He supplies the expected contract separately. The front end must account for every executable byte and bind each function to the right promise.
+#block(width: 6.80in)[Bob wants to rule out two mistakes: checking only part of the code and checking the right code against the wrong contract. He supplies the expected contract separately. The front end must account for every executable byte and bind each function to the right promise.]
 
 == Binding an ELF64 Object to a Contract
 
 #block(width: 6.80in)[
-Distribute source or send the library from `ode pack`. `ode audit` hashes and decodes a single snapshot. It takes the proof only from that snapshot, never from a second file or a prover.
+`ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.42em, below: 0.42em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `wncgik4ltwzheqjpq2bwqq66yvq4jnekftipeobxpqe4e2fq6aba`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `ct32327ujnprib65ir5wayoaqdndgjmtg5bvpmgddjp3xqsdaypa`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
-+ *Symbols.* Apart from index zero, every symbol must be defined and its binding local, global or weak. Exactly one is nonlocal. It must be a function in `.text`. The packer uses global binding. A library’s helper block starts with `=== ode-helpers ===`. Its `order:` line lists local functions followed by the export. Require an exact match to the function symbols in `.text`, with distinct names.
-+ *Contract.* Accept at most one `.ode.ocl` section, with flags zero. Check its canonical UTF-8 bytes before hashing. If present, require the export name `ode_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.ocl` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
++ *Symbols.* Apart from index zero, every symbol must be defined and its binding local, global or weak. Exactly one is nonlocal. It must be a function in `.text`. The packer uses global binding. A library’s helper block begins with `=== ode-helpers ===` and has an `order:` line listing the local functions, then the export. Require an exact match to the function symbols in `.text`, with distinct names.
++ *Contract.* Accept at most one `.ode.ocl` section, with flags zero. If present, verify that its bytes are canonical UTF-8, hash them and require the export name `ode_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.ocl` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
 + *Proof.* Require exactly one `.ode.proof` section of type `SHT_PROGBITS` with flags zero. Reject any `SHT_REL` or `SHT_RELA` section targeting it.
 + *Instructions and relocations.* Decode each function contiguously from relative offset zero using the selected ISA table. Examine relocation sections by their `sh_info` target index, regardless of name. Reject `SHT_REL` targeting `.text` or `.rodata` and `SHT_RELA` targeting `.rodata`. For every `SHT_RELA` targeting `.text`, require `sh_link` to point to the sole symbol table, size divisible by 24, and valid symbol indices. Each patch site may occur only once across all these sections.
 ]
 
-#block(width: 6.80in)[Table 7 lists the permitted relocation fields. `P` is the patch location, `A` the addend and `S` the referenced symbol. The audit binds a load to the resolved piece and offset, or a call to a local function entry with its own proved contract. Displacement checks after placement belong to the linker.]
+#block(width: 6.80in)[A relocation changes bytes after audit. Table 7 limits each patch to a specified field and target. `P` is the patch location, `A` the addend and `S` the referenced symbol. The audit binds a load to the data and offset, or a call to a local function with its own proved contract. The linker checks the final displacement.]
 
 #booktable(
   7, "Relocations targeting .text",
   columns: (1.53in, 3.41in, 1.86in),
   size: 8.1pt, breakable: false,
   ([Relocation], [Object check], [After placement]),
-  [x86-64 `R_X86_64_PC32` (2)], [RIP-relative 32-bit load displacement. In `.rodata` the offset `S_off + A + (next_pc - P)` and access width must fit. Section alignment and offset must meet the load’s alignment.], [`S_addr + A - P_addr` fits a signed 32-bit displacement.],
+  [x86-64 `R_X86_64_PC32` (2)], [RIP-relative 32-bit load displacement. The load starting at `S_off + A + (next_pc - P)` must fit inside `.rodata`. Section alignment and offset must meet the load’s alignment.], [`S_addr + A - P_addr` fits a signed 32-bit displacement.],
   [x86-64 `R_X86_64_PLT32` (4)], [32-bit displacement of `call` or `jmp`. Require `A == -(next_pc - P)`, i.e. `-4` for `rel32`, so the transfer targets `S` exactly.], [Signed 32-bit range, direct to the local function without a PLT stub.],
   [AArch64 `R_AARCH64_CALL26` (283) or `R_AARCH64_JUMP26` (282)], [`bl` for a call or `b` for a tail jump. Require `A == 0`, an encoded `imm26` of zero and 4-byte alignment of the instruction start `P` and local entry `S`.], [4-byte alignment; `(S_addr - P_addr) / 4` fits a signed 26-bit word displacement. No veneer.],
 )
@@ -592,7 +592,7 @@ Distribute source or send the library from `ode pack`. `ode audit` hashes and de
 #block(width: 6.80in)[
 *Coverage.* Sort spans by section offset, longest first at ties. The first starts at zero. Only NOP padding may occupy gaps or the remaining tail: `0x90` bytes on x86-64, whole little-endian `0xd503201f` words on AArch64. An overlapping entry must start at a decoded instruction boundary and end at the same address as the enclosing function. Verify each such entry separately and count a shared instruction once.
 
-*Binding and deployment.* The statement pairs the exported span with the selected contract under the platform C ABI. Proof helpers cannot change that convention. The caller relies on the linker and loader to preserve these spans and call edges, map read-only data faithfully, resolve the intended entry point and keep executable pages write-protected.
+*Binding and deployment.* The statement pairs the exported span with the selected contract under the platform C ABI. This convention applies regardless of the helpers’ calling conventions. The caller relies on the linker and loader to preserve these spans and call edges, map read-only data faithfully, resolve the intended entry point and keep executable pages write-protected.
 ]
 
 #block(width: 6.80in, breakable: false)[
@@ -671,7 +671,7 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 = What Bob Relies On
 
 #block(width: 6.80in)[
-Reliance depends on the verifier mode selected. *All three modes* share the Python ELF64-to-statement front end (`ode audit`), the instruction tables (`x86.tab`/`arm64.tab`), the BLAKE3 contract-ID computation, and—in match mode—Bob's authoritative source of `EXPECTED_ID`. After decoding:
+For the conclusion that the object meets the contract he chose, Bob relies on the Python ELF64-to-statement front end (`ode audit`), the instruction tables (`x86.tab`/`arm64.tab`), the BLAKE3 contract-ID computation and his own source of `EXPECTED_ID`. His remaining reliance depends on the verifier mode:
 - *Lean (`--verifier odeverify`).* Bob relies on the Lean kernel and three axioms (`propext`, `Classical.choice`, `Quot.sound`) for the soundness theorem. To apply it to a file, he also needs `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
 - *Rust (`--verifier verify2`).* Bob relies on `rustc` (`overflow-checks = true`) and the independent Rust verifier, `ode-verify2`. The Lean theorem does not cover this implementation.
 - *Both (`--verifier both`).* Both must answer `shown` for the same statement and proof bytes. Agreement cannot detect an error in the shared translation or in the specification itself.
@@ -710,7 +710,7 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   [Lean verifier & machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files Lean files, including #commas(F.lean.core_lines) lines in `Core.lean`. The Lean kernel is separate.],
   [Independent Rust verifier (`ode-verify2`)], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`; independent alternative or cross-check to `odeverify`.],
   [Lean soundness proofs (`Sound*.lean`)], [#commas(F.lean.sound_lines) lines], [#F.lean.sound_files files checked by Lean's kernel; Bob does not need to read or execute them.],
-  [Instruction tables], [#F.tables.x86_rows x86-64, #F.tables.arm64_rows AArch64 rows], [`core/x86.tab` and `arm64/arm64.tab` (rows are not additive across components).],
+  [Instruction tables], [#F.tables.x86_rows and #F.tables.arm64_rows rows], [`core/x86.tab` defines x86-64 instructions. `arm64/arm64.tab` defines AArch64 instructions.],
 )
 
 #block(width: 6.80in)[

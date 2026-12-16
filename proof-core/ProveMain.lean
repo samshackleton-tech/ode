@@ -669,8 +669,75 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
           go cur' cs (since + 1)
   go ckpts.back! ckpts 0
 
-/-- Exact failing obligation metadata from the top `StepTask` (used only by `odeprove --locate`). -/
-def describeTask (msg : String) : StepTask → Option String
+/-- For a return diagnostic, replay the existing bound checks separately.
+Only the first failure consumes our attention; never infer it from a nearby call. -/
+private def returnSite (ctx : Ctx) (s : Sym) (it : Items) : String := Id.run do
+  let .ok (_, rest) := symRetBelow ctx s it | return "returns ceiling"
+  let mut cursor := rest
+  for bound in ctx.contract.outBounds do
+    let c := { ctx.contract with outBounds := [bound] }
+    match symOutBounds { ctx with contract := c } s cursor with
+    | .ok (_, more) => cursor := more
+    | .error _ =>
+      let (x, off, width, cap) := bound
+      let recorded : Option Nat := do
+        let r ← s.range
+        let (name, _, _) ← ctx.contract.outs[r.w]?
+        guard (name == x && r.elemBytes == width)
+        r.bounds.lookup off
+      let detail := match recorded with | some n => s!" recorded={n}" | none => ""
+      return s!"returns field run={x} offset={off} width={width} cap={cap}{detail}"
+  return "returns"
+
+/-- Last change to an indexed frame range at each offset on this path.
+Only diagnostic replay carries this information. Offsets are from entry SP. -/
+private abbrev FrameNotes := List (Int × Nat × String)
+
+private def frameChanges (ctx : Ctx) (before after : DriverState) (notes : FrameNotes) : FrameNotes :=
+  let record (xs : FrameNotes) (off : Int) (pc : Nat) (why : String) :=
+    (off, pc, why) :: xs.filter (fun e => e.1 != off)
+  let lost (s t : Sym) (pc : Nat) (why : FrameRun → String) :=
+    s.frameRuns.foldl (fun xs r => if t.frameRuns.contains r then xs else record xs r.off pc (why r)) notes
+  match before.stack, after.stack with
+  | .onward _ _ _ _ _ (s, _) _ :: _, .placeFacts p _ _ _ (.genJoin _ base _ _ _ first) :: _ =>
+    lost s first p.pc fun r => if !frameRunScoped base.nvars r then "scope" else "join"
+  | .afterRange p s (.genLoop ..) :: _, .instr _ _ _ _ _ t _ :: _ =>
+    lost s t p.pc fun _ => "loop"
+  | .afterClears _ _ _ _ _ s pc i :: _, .onward _ _ _ _ _ (t, .at _) _ :: _ =>
+    match (callTarget i).bind (ctx.callees.lookup ·) with
+    | none => if s.frameRuns.length == t.frameRuns.length then notes else lost s t pc fun _ => "instruction"
+    | some c =>
+      let cells := match c.ensures with
+        | [e] => match e.value with
+          | .call f _ => match findDef ctx.defs f with
+            | some d => match eachOfStrided ctx f d.params.length with
+              | none => "indirect"
+              | some (_, _, .call .., _, _) => "cells"
+              | some _ => "element"
+            | none => "cells"
+          | _ => "cells"
+        | _ => "cells"
+      c.outs.foldl (fun acc (_, r, n) =>
+        match frameAt s r with
+        | some off =>
+          let indexed := t.frameRuns.any fun fr => fr.off == off && fr.byteLen == n
+          record acc off pc (if indexed then "indexed" else cells)
+        | none => acc) (lost s t pc fun _ => "instruction")
+  | _, _ => notes
+
+private def frameSite (ctx : Ctx) (s : Sym) (pc : Nat) (i : Instr) (notes : FrameNotes) : Option String := do
+  let [.set _ (.call f args)] := i.effect | none
+  let size ← memSize f
+  let addr ← symWordAddr ctx i.bind s args
+  let sp ← s.sp
+  let rel := Lin.sub addr (s.reg RSP)
+  guard (rel.coeff.getD RSP 0 == 0)
+  let active := s.frameRuns.map fun r => s!"{r.off - sp}:{r.byteLen}:{r.elemBytes}"
+  let events := notes.map fun (off, atPc, why) => s!"{off - sp}:{atPc}:{why}"
+  return s!"instruction read pc={pc} width={size} active={String.intercalate "," active} events={String.intercalate "," events} addr={showRowSparse rel}"
+
+/-- Exact obligation from diagnostic replay, not part of the certificate. -/
+def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : StepTask → Option String
   | .placeFacts p _ _ rem cont =>
     some s!"{contPhase cont} maintains idx={p.facts.length - rem.length} pc={p.pc}"
   | .specFacts p _ _ _ remExprs cont =>
@@ -698,18 +765,20 @@ def describeTask (msg : String) : StepTask → Option String
     some s!"loop-entry {kind} pc={p'.pc}"
   | .retEnsures _ _ (e :: _) _ =>
     some s!"ensures-return run={e.run}"
-  | .afterRetEnsures _ _ =>
-    some "returns"
-  | .afterClears _ _ _ _ _ s pc _ =>
+  | .afterRetEnsures s _ => some (returnSite ctx s it)
+  | .afterClears _ _ _ _ _ s pc i =>
     -- Context, not an inference about which rule requested a proof.
-    match s.range with
-    | some rg =>
-      if msg.startsWith "need entail" then
-        let kind := if rg.fromStart then "prefix" else "suffix"
-        let boundary := Lin.scale (rg.elemBytes : Int) rg.lo
-        some s!"instruction {kind} pc={pc} run={rg.w} boundary={showRowSparse boundary}"
-      else none
-    | none => none
+    if msg.contains "frame" || msg.startsWith "need entail" then
+      if let some desc := frameSite ctx s pc i notes then some desc
+      else match s.range with
+        | some rg =>
+          if msg.startsWith "need entail" then
+            let kind := if rg.fromStart then "prefix" else "suffix"
+            let boundary := Lin.scale (rg.elemBytes : Int) rg.lo
+            some s!"instruction {kind} pc={pc} run={rg.w} boundary={showRowSparse boundary}"
+          else none
+        | none => none
+    else none
   | _ => none
 
 /-- Replay a failed proof once via `stepOnce` to capture the exact failing message and top `StepTask`
@@ -717,14 +786,25 @@ def describeTask (msg : String) : StepTask → Option String
 partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) :
     Option (String × Option String) :=
   let s0 := entrySym ctx
-  let rec go (cur : DriverState) : Option (String × Option String) :=
+  let rec go (cur : DriverState) (notes : FrameNotes) (forks : List (Nat × FrameNotes)) : Option (String × Option String) :=
     match stepOnce ctx codeMap cur arr with
     | .done => none
     | .err msg site =>
       let msg' := if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
-      some (msg', site.orElse fun _ => cur.stack.head?.bind (describeTask msg'))
-    | .next cur' => go cur'
-  go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
+      let describe := describeTask ctx (itemsAt arr cur.next) notes msg'
+      some (msg', site.orElse fun _ => cur.stack.head?.bind describe)
+    | .next cur' =>
+      let updated := frameChanges ctx cur cur' notes
+      match cur'.stack with
+      | .onward _ _ _ _ _ _ last :: tail =>
+        -- A pending sibling starts with the history at the fork, not the
+        -- events on the path just completed. The stack shrinks to its depth.
+        let (path, rest) := match forks with
+          | (depth, prior) :: older => if tail.length + 1 == depth then (prior, older) else (updated, forks)
+          | [] => (updated, [])
+        go cur' path (if last then rest else (tail.length, path) :: rest)
+      | _ => go cur' updated forks
+  go { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] } [] []
 
 /-- After `name` passes `verify`, check optional `result depends on` and any subsequent functions. -/
 def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter : List (String × Contract))

@@ -105,6 +105,20 @@ class TestSearchView(unittest.TestCase):
                         self.assertEqual(pack(path, fn, arch)['verdict'], 'shown')
                         self.assertEqual(audit.read_proof(path/'p.o'), proof)
 
+    def test_trim_does_not_retry_the_same_deletion(self):
+        # Four consecutive opens with three required. Remove one, then
+        # removing any of the three remaining lines asks the same question.
+        for step in ('t open', 't open 2', 't next'):
+            queries = []
+            class Attempt:
+                def ask(self, body):
+                    queries.append(body)
+                    return len(body) >= 3
+                def finished(self, answer):
+                    return answer
+            self.assertEqual(prove._minimize_proof(Attempt(), [step]*4), [step]*3)
+            self.assertEqual(queries, [[step]*3, [step]*2])
+
     def test_continue_from_the_accepted_probe(self):
         # On these paths the first request after a probe must differ
         # from it. Check the whole prefix, separately for each session.

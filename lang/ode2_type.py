@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import copy
 from ode2_parse import (
     FileAst, UseDecl, ConstDecl, TypeDecl, StructDecl, FieldDecl, SpecFnDecl, FnDecl,
-    ContractClause, Param, RetSpec,
+    ContractClause, Param, RetSpec, call_targets,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
@@ -176,45 +176,6 @@ def _scalar_bounds(ty, consts, src):
                 hi = min(hi, v + 1 if b.inclusive else v)
         return (lo, hi)
     return None
-
-
-def _expr_calls_name(expr, target_name):
-    if expr is None:
-        return False
-    if isinstance(expr, CallExpr):
-        if isinstance(expr.callee, IdentExpr) and expr.callee.name == target_name:
-            return True
-        return _expr_calls_name(expr.callee, target_name) or any(_expr_calls_name(a, target_name) for a in expr.args)
-    if isinstance(expr, BinExpr):
-        return _expr_calls_name(expr.lhs, target_name) or _expr_calls_name(expr.rhs, target_name)
-    if isinstance(expr, UnaryExpr):
-        return _expr_calls_name(expr.expr, target_name)
-    if isinstance(expr, IndexExpr):
-        return _expr_calls_name(expr.base, target_name) or _expr_calls_name(expr.idx, target_name)
-    if isinstance(expr, SliceExpr):
-        return _expr_calls_name(expr.base, target_name) or _expr_calls_name(expr.lo, target_name) or _expr_calls_name(expr.hi, target_name)
-    if isinstance(expr, FieldExpr):
-        return _expr_calls_name(expr.base, target_name)
-    if isinstance(expr, IfExpr):
-        return _expr_calls_name(expr.cond, target_name) or _block_calls_name(expr.then_blk, target_name) or (
-            _expr_calls_name(expr.else_blk, target_name) if isinstance(expr.else_blk, IfExpr) else _block_calls_name(expr.else_blk, target_name)
-        )
-    if isinstance(expr, CompExpr):
-        return _expr_calls_name(expr.body, target_name) or _expr_calls_name(expr.lo, target_name) or _expr_calls_name(expr.hi, target_name)
-    if isinstance(expr, ListExpr):
-        return any(_expr_calls_name(e, target_name) for e in expr.elems)
-    return False
-
-
-def _block_calls_name(blk, target_name):
-    if blk is None:
-        return False
-    for st in blk.stmts:
-        if isinstance(st, LetStmt) and _expr_calls_name(st.expr, target_name):
-            return True
-        if isinstance(st, ExprStmt) and _expr_calls_name(st.expr, target_name):
-            return True
-    return _expr_calls_name(blk.tail_expr, target_name)
 
 
 def _has_mutable_cap(ty):
@@ -852,7 +813,7 @@ def check_module(file_ast, mod_maps=None):
                 if _has_mutable_cap(p.ty):
                     raise Ode2TypeErr(f"{src}: line {p.line}: `spec fn {it.name}` parameter `{p.name}` cannot be `&out` or `&mut` (Layer 0 is pure)")
             it.ret_ty = resolve_type_alias(it.ret_ty, type_aliases, consts, src)
-            if _block_calls_name(it.body, it.name) and it.decreases is None:
+            if it.decreases is None and any(isinstance(c, IdentExpr) and c.name == it.name for c in call_targets(it.body)):
                 raise Ode2TypeErr(f"{src}: line {it.line}: recursive `spec fn {it.name}` must declare a `decreases` measure (Layer 0 totality)")
             spec_fns[it.name] = it
             spec_order.append(it)

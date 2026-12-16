@@ -456,9 +456,13 @@ def _outside(tr, buf_info, target, line_maps):
         else:
             short = f"at address {lo:#x}"
             where = f"{short}, which is in no argument and not on the stack"
-        rows = (line_maps or {}).get(a["fn"])
-        at = next(r for r in rows if r["pc"] == a["pc"]) if rows else None
-        src = f"line {at['line']} (`{(at.get('hl_src') or at['asm']).strip()}`)" if at else f"`{a['fn']}`+{a['pc']:#x}"
+        rows = (line_maps or {}).get(a['fn']) or ()
+        at = next((r for r in rows if r['pc'] == a['pc']), None)
+        src = f"`{a['fn']}`+{a['pc']:#x}"
+        if at:
+            file = os.path.basename(at.get('file', ''))
+            source = (at.get('hl_src') or at['asm']).strip()
+            src = (f'{file}, ' if file else '') + f"line {at['line']} (`{source}`)"
         verb, done = ("reads", "read") if a["kind"] == "R" else ("writes", "written")
         nbytes = f"{size} byte{'' if size == 1 else 's'}"
         return f"{src} {verb} {nbytes} {where}", f"{nbytes} {done} {short}"

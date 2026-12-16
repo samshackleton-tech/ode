@@ -14,7 +14,7 @@ import stat
 import subprocess
 import tempfile
 
-from statement import proof_body, records, record_text
+from statement import parse_forms, proof_body, records, record_text
 
 _IDENT_RE = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_.]*(?![A-Za-z0-9_.])")
 _PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "lane ", "cell ")
@@ -56,7 +56,48 @@ def cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "ode", "fn_proofs")
 
 
-def _parse_stmt_blocks(stmt_lines):
+# Binder position and the one child in its scope, in statement.sexp.
+_BINDERS = {'let': (1, 3), 'each': (2, 1), 'thenumber': (2, 5), 'thepower': (2, 3)}
+_CALL = re.compile(r'\(call ([^ ()]+)')
+
+
+def _definition_shape(line):
+    """Normalize local names before a function chooses its reachable definitions.
+
+    Packing can number the formals of the same definition differently from
+    a private source check. A variable, a field and a called definition can
+    also share a spelling. Only a (name ...) follows the lexical bindings.
+    """
+    header, body = line.split(' = ', 1)
+    _, _, *formals = header.split()
+    expr, = parse_forms(body)
+
+    def render(node, env, depth):
+        if isinstance(node, str):
+            return node
+        head = node[0]
+        if head == 'name':
+            return f"(name {env.get(node[1], node[1])})"
+        if head == 'record':
+            fields = [f'({field} {render(v, env, depth)})' for field, v in node[1:]]
+            return '(' + ' '.join([head, *fields]) + ')'
+        if head in _BINDERS:
+            binder, child = _BINDERS[head]
+            slot = f'@v{depth}'
+            scoped = dict(env)
+            scoped[node[binder]] = slot
+            parts = [slot if i == binder else render(part, scoped, depth + 1) if i == child
+                     else render(part, env, depth) for i, part in enumerate(node)]
+        else:
+            parts = [render(part, env, depth) for part in node]
+        return '(' + ' '.join(parts) + ')'
+
+    args = {name: f'@p{i}' for i, name in enumerate(formals)}
+    return f'{len(formals)} = ' + render(expr, args, 0)
+
+
+def key_inputs(stmt_lines):
+    """Index the statement once for all primary and diagnostic attempts."""
     pieces, fn_blocks, def_lines = [], {}, {}
     cur_fn = None
     for raw in stmt_lines:
@@ -68,7 +109,7 @@ def _parse_stmt_blocks(stmt_lines):
         elif raw.startswith("def "):
             cur_fn = None
             name = raw[4:].split(" ", 1)[0].strip()
-            def_lines[name] = raw
+            def_lines[name] = _definition_shape(raw)
         elif cur_fn is not None:
             if raw.startswith(("machine ", "data ", "i ")):
                 fn_blocks[cur_fn]["instr"].append(raw)
@@ -93,9 +134,9 @@ def _extract_params(contract_lines):
     return params
 
 
-def build_fn_key(stmt_lines, symbol, places_text, table_path):
+def build_fn_key(inputs, symbol, places_text, table_path):
     """Compute canonical content-addressed key + def/param maps for one function."""
-    pieces, fn_blocks, def_lines = _parse_stmt_blocks(stmt_lines)
+    pieces, fn_blocks, def_lines = inputs
     blk = fn_blocks.get(symbol)
     if blk is None:
         return None, {}, {}
@@ -113,31 +154,27 @@ def build_fn_key(stmt_lines, symbol, places_text, table_path):
 
     # 2. Transitive reachable `def`s in deterministic order of first appearance.
     def_order = []
-    def_seen = set()
-    queue = []
+    def_map = {}
 
-    def _scan_defs(txt):
-        for tok in _IDENT_RE.findall(txt):
-            if tok in def_lines and tok not in def_seen:
-                def_seen.add(tok)
-                def_order.append(tok)
-                queue.append(tok)
+    def include(names):
+        for name in names:
+            if name in def_lines and name not in def_map:
+                def_map[name] = f'__D{len(def_order)}__'
+                def_order.append(name)
 
     for ln in blk["contract"]:
-        _scan_defs(ln)
-    _scan_defs(places_text or "")
+        include(_CALL.findall(ln))
+    include(_IDENT_RE.findall(places_text or ''))
     for c in callees:
         for ln in fn_blocks[c]["contract"]:
-            _scan_defs(ln)
-    while queue:
-        dname = queue.pop(0)
-        _scan_defs(def_lines[dname][4 + len(dname):])
+            include(_CALL.findall(ln))
+    for name in def_order:  # Visit new definitions as they join the list.
+        include(_CALL.findall(def_lines[name]))
 
     # 3. Deterministic alpha-renaming for symbols, defs, and `symbol`'s own params.
     sym_map = {symbol: "__SELF__"}
     for idx, c in enumerate(callees):
         sym_map[c] = f"__C{idx}__"
-    def_map = {d: f"__D{idx}__" for idx, d in enumerate(def_order)}
     param_list = _extract_params(blk["contract"])
     param_map = {p: f"__P{idx}__" for idx, p in enumerate(param_list)}
 
@@ -147,7 +184,7 @@ def build_fn_key(stmt_lines, symbol, places_text, table_path):
     self_contract_map = dict(canon_map)
     self_contract_map.update(param_map)
 
-    parts = ["v2", f"verifier:{_verifier_fingerprint()}", f"table:{os.path.basename(table_path)}"]
+    parts = ["v3", f"verifier:{_verifier_fingerprint()}", f"table:{os.path.basename(table_path)}"]
     if any(ln.startswith("data ") for ln in blk["instr"]):
         parts.extend(pieces)
     parts.append("SELF_INSTR:")
@@ -168,7 +205,8 @@ def build_fn_key(stmt_lines, symbol, places_text, table_path):
             parts.append(_subst_idents(ln, c_map))
     parts.append("DEFS:")
     for d in def_order:
-        parts.append(_subst_idents(def_lines[d], def_map))
+        body = _CALL.sub(lambda m: '(call ' + def_map.get(m[1], m[1]), def_lines[d])
+        parts.append(f'def {def_map[d]} {body}')
 
     key = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:48]
     cur_to_norm = {}

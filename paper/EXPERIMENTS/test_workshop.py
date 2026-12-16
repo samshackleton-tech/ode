@@ -57,6 +57,24 @@ class WorkshopTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 apply(bad)
 
+    def test_terminal_operation_and_atomic_append(self):
+        update = 'EDIT 2 2\n```ode\nnew\n```\nAPPEND\n```ode\nend\n```\nPROVE f'
+        row = workshop.apply_action('a\nb\n', update, 'entry')
+        self.assertEqual(row[:3], ('a\nnew\nend\n','PROVE','f'))
+        no_op = update.replace('end\n```','```')
+        self.assertEqual(workshop.apply_action('a\nb\n', no_op, 'entry')[0], 'a\nnew\n')
+        self.assertEqual(workshop.apply_action('a\nb\n', 'EDIT 2 1\n```ode\ni\n```\nSHOW', 'entry')[0], 'a\ni\nb\n')
+        for extra in ('Done.', 'time left?', 'fin de semana.'):
+            self.assertEqual(workshop.apply_action('a\nb\n', update+'\n'+extra, 'entry'), row)
+        for extra in ('\nSUBMIT','\nSTOP','\nWRITE','\n```ode\ncode\n```','\nLOAD notes.md','\nEDIT 3 3',
+                      '\nPROVE f','\nAPPEND','\nASM f','\nSHOW','\nPROBE f'):
+            with self.assertRaises(ValueError):
+                workshop.apply_action('a\nb\n', update+extra, 'entry')
+        for invalid in (update.replace('EDIT 2 2', 'WRITE'), update.replace('EDIT 2 2','APPEND'),
+                        update.replace('2 2','2 0'), 'EDIT 2 1\n```ode\nzero\n```\n'+update.replace('2 2','2 1')):
+            with self.assertRaises(ValueError):
+                workshop.apply_action('a\nb\n', invalid,'entry')
+
     def exercise(self, folder, answers, *, flow='workshop', window=720, api_ns=1, tool_ns=1, native_ns=1, native='pass'):
         trial = dict(workflow=flow, window_s=window, experience='exp_selfload')
         now = [0]
@@ -70,6 +88,8 @@ class WorkshopTests(unittest.TestCase):
         def chat(model, messages, *a, **kw):
             now[0] += api_ns
             prompts.append([msg['content'] for msg in messages])
+            if isinstance(answers[len(prompts)-1], Exception):
+                raise answers[len(prompts)-1]
             return answers[len(prompts)-1], {'cost': 0.1, 'finish_reason': 'stop',
                                            'prompt_tokens': 51, 'completion_tokens': 1}, 0.35
         def tool(cmd, work, extra_env=None):
@@ -103,6 +123,18 @@ class WorkshopTests(unittest.TestCase):
                 experience_text='Optional notes', experience_files={'notes.md': 'Remember me'})
         self.assertEqual(len(prompts), len(answers))
         return result, prompts, tools, runner.call_count
+
+    def test_provider_refusal_records_elapsed_time_but_no_tool_or_tokens(self):
+        with tempfile.TemporaryDirectory() as td:
+            err = RuntimeError('Invalid prompt: flagged as potentially violating our usage policy.')
+            cell, _, calls, _ = self.exercise(Path(td), [err], api_ns=7*workshop.NS)
+            self.assertFalse(calls)
+            self.assertEqual(cell['total_api_s'], 7)
+            self.assertEqual(cell['wait_ns'], 720*workshop.NS)
+            self.assertEqual(cell['rounds'][0]['provider_error'], 'policy')
+            self.assertEqual(cell['rounds'][0]['api_s'], 7)
+            self.assertNotIn('prompt_tokens',cell['rounds'][0])
+            self.assertNotIn('tool_s',cell['rounds'][0])
 
     def test_progress_and_delivery(self):
         with tempfile.TemporaryDirectory() as td:

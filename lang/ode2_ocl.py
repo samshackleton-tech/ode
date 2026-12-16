@@ -6,7 +6,7 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 from ode2_parse import (
-    parse_ode2, parse_ode2_expr, Ode2ParseErr,
+    parse_ode2, parse_ode2_expr, Ode2ParseErr, call_targets,
     ConstDecl, SpecFnDecl, ContractDecl, StructDecl, Param, RetSpec, ContractClause, CallingClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -50,36 +50,6 @@ def _param_width_bits(ty, default=64):
     if isinstance(b, IntType):
         return {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64, "nat": 64, "int": 64}.get(b.name, default)
     return default
-
-
-def _expr_calls_any(node, names):
-    if node is None:
-        return False
-    if isinstance(node, CallExpr):
-        if isinstance(node.callee, IdentExpr) and node.callee.name in names:
-            return True
-        return _expr_calls_any(node.callee, names) or any(_expr_calls_any(a, names) for a in node.args)
-    if isinstance(node, Block):
-        return any(_expr_calls_any(st.expr, names) for st in node.stmts if isinstance(st, (LetStmt, ExprStmt))) or _expr_calls_any(node.tail_expr, names)
-    if isinstance(node, BinExpr):
-        return _expr_calls_any(node.lhs, names) or _expr_calls_any(node.rhs, names)
-    if isinstance(node, UnaryExpr):
-        return _expr_calls_any(node.expr, names)
-    if isinstance(node, IfExpr):
-        return _expr_calls_any(node.cond, names) or _expr_calls_any(node.then_blk, names) or _expr_calls_any(node.else_blk, names)
-    if isinstance(node, IndexExpr):
-        return _expr_calls_any(node.base, names) or _expr_calls_any(node.idx, names)
-    if isinstance(node, SliceExpr):
-        return _expr_calls_any(node.base, names) or _expr_calls_any(node.lo, names) or _expr_calls_any(node.hi, names)
-    if isinstance(node, CompExpr):
-        return _expr_calls_any(node.body, names) or _expr_calls_any(node.lo, names) or _expr_calls_any(node.hi, names)
-    if isinstance(node, ListExpr):
-        return any(_expr_calls_any(x, names) for x in node.elems)
-    if isinstance(node, (RefExpr, OldExpr)):
-        return _expr_calls_any(node.expr, names)
-    if isinstance(node, FieldExpr):
-        return _expr_calls_any(node.base, names)
-    return False
 
 
 def _type_width_bits(ty):
@@ -668,7 +638,8 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
     while changed:
         changed = False
         for sf in spec_decls:
-            if sf.name not in word_mode_fns and _is_word_array_type(sf.ret_ty) and _expr_calls_any(sf.body, word_mode_fns):
+            if (sf.name not in word_mode_fns and _is_word_array_type(sf.ret_ty)
+                    and any(isinstance(c, IdentExpr) and c.name in word_mode_fns for c in call_targets(sf.body))):
                 word_mode_fns.add(sf.name)
                 changed = True
     contracts = {}

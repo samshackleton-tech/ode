@@ -174,6 +174,16 @@ class Incremental(unittest.TestCase):
         row=workshop.milestones(dict(actions=[helper,submit],rounds=[pack]))
         self.assertEqual(row['primary_reuse'],{'unknown_to_SUBMIT':1})
 
+    def test_primary_diagnostic_categories(self):
+        examples = [('an output field bound (`outbelow`) was not shown at return','output_field_bound'),
+                    ('a `let`: not here yet','unsupported_spec_or_hl'),
+                    ('a condition that is not true or false (while unfolding f)','spec_condition_not_decided')]
+        for reason, category in examples:
+            diag = 'refused in f:\n  refused: '+reason+'\nalso, in fn g: prover resource limit reached'
+            self.assertEqual(suite.classify_failure('pack',diag,1),category)
+        self.assertEqual(suite.classify_failure('pack','a condition that is not true or false',1,
+                                                {'request':'need held'}),'spec_need_open')
+
     def test_fresh_contract_ids_from_the_prompt_not_the_supplied_object(self):
         import ode_canon
         _,tasks,_,_=matrix()

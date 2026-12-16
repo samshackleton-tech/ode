@@ -108,7 +108,7 @@ def normalize_diag_signature(category: str, diag_text: str, selected=None, stop_
         'which case:', 'cannot show:', 'cannot decide:', 'specification goal to show:'))), None)
     picked = []
     if request:
-        if any(ln.startswith('Search limit reached.') for ln in lines):
+        if stop_cause == 'search_limit' or any('Search limit reached.' in ln for ln in lines):
             picked.append('search limit')
         picked.append(request.split(' (', 1)[0])
         if goal:
@@ -451,6 +451,14 @@ def extract_postmortem_dossier(
         # A SUBMIT already has a round. Its API charge belongs there once.
         if 'trial' in j:
             flow = j['trial']['workflow']
+            # A helper disagreement is still a reader mismatch even if no
+            # whole program was ever submitted. Keep its Workshop action ID.
+            for i, action in enumerate(j.get('actions', []), 1):
+                readers = action.get('verifiers', {})
+                if action.get('stop_cause') == 'verifier_disagreement':
+                    parity_mismatches.append(dict(cell_id=cid, round=f'w{i}',
+                        odeverify_ok=readers.get('odeverify', {}).get('ok'),
+                        verify2_ok=readers.get('verify2', {}).get('ok')))
             events = [('note', a) for a in loads] + [('action', a) for a in local]
             events += [('infrastructure' if r.get('stage') == 'api_error' else 'submission', r) for r in rounds]
             events += [(k, j[k]) for k in ('late_reply', 'stop_reply') if j.get(k)]
@@ -475,6 +483,8 @@ def extract_postmortem_dossier(
             "native_detail": native_detail[:200], "stopped_reason": j.get("stopped_reason") or "",
             "rounds": len(rounds), "loads": len(loads),
             'seat_queue_s': j.get('queue_wait_s'), 'late_pass': j.get('late_pass', False),
+            'local_s': round(sum(a.get('tool_s') or 0 for a in local), 3),
+            'pack_s': round(sum(r.get('pack_exec_s') or 0 for r in rounds), 3),
             'tool_queue_s': sum(r.get('pack_queue_s') or 0 for r in rounds) + sum(a.get('queue_s') or 0 for a in local),
             'audit_phase_s': sum(r['audit_phase_s'] for r in rounds if 'audit_phase_s' in r)
                              if any('audit_phase_s' in r for r in rounds) else None,
@@ -538,8 +548,10 @@ def extract_postmortem_dossier(
             v2_ok = r.get("verify2_ok") if r.get("verify2_ok") is not None else r.get("verify2_pass")
             if v1_ok is not None and v2_ok is not None and bool(v1_ok) != bool(v2_ok):
                 parity_mismatches.append({"cell_id": cid, "round": rnum, "odeverify_ok": v1_ok, "verify2_ok": v2_ok})
-            bk["round_api"].append(r_api)
-            bk["round_tool"].append(r_tool)
+            if r.get('api_s') is not None:
+                bk['round_api'].append(r_api)
+            if r.get('tool_s') is not None:
+                bk['round_tool'].append(r_tool)
             if ptok > 0:
                 bk["prompt_by_r"][rnum].append(ptok)
             if ctok > 0:
@@ -562,6 +574,9 @@ def extract_postmortem_dossier(
             ode_file = run_dir / f"{jp.stem}.r{rnum}.ode"
             # Prefer full saved `.diag.txt` over 600-char truncated JSON `diagnostic_head` so signatures never clip mid-line.
             diag_txt = _read_text_limited(diag_file, 4000) or str(r.get("diagnostic_head") or "")
+            if cat == 'api_error' and not diag_txt:
+                kind = r.get('provider_error') or run_suite.provider_error_kind(r.get('error') or '')
+                diag_txt = f'provider: {kind}'
             sig = normalize_diag_signature(cat, diag_txt, r.get('selected'), r.get('stop_cause'))
             ckey = (cat, sig)
             cl = clusters_map.get(ckey)
@@ -604,6 +619,7 @@ def extract_postmortem_dossier(
             "model": bk["model"], "task": bk["task"], "n_cells": bk["n_cells"],
             "n_rounds": bk["n_rounds"], "passes": bk["passes"], "cost_usd": round(bk["cost_usd"], 4),
             "api_s_mean_cell": round(statistics.mean(bk["cell_api"]), 1) if bk["cell_api"] else 0.0,
+            'api_samples': len(bk['round_api']), 'tool_samples': len(bk['round_tool']),
             "api_s_p50_round": _percentile(bk["round_api"], 50),
             "api_s_p95_round": _percentile(bk["round_api"], 95),
             "api_s_max_round": round(max(bk["round_api"]), 1) if bk["round_api"] else 0.0,
@@ -648,8 +664,9 @@ def extract_postmortem_dossier(
             "examples": [na["cell_id"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
         })
     for pm in parity_mismatches:
+        step = f"r{pm['round']}" if isinstance(pm['round'], int) else pm['round']
         required_dispositions.append({
-            "id": f"parity:{pm['cell_id']}_r{pm['round']}", "kind": "parity_mismatch", "category": "parity_mismatch",
+            "id": f"parity:{pm['cell_id']}_{step}", "kind": "parity_mismatch", "category": "parity_mismatch",
             "count": 1, "final_round_count": 1, "summary": json.dumps(pm),
             "examples": [pm["cell_id"]], "status": "open", "note": "", "commit": "", "proposal_path": "",
         })
@@ -839,15 +856,22 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40) -> str:
             return f"{pr[k]}(n={n_k})" if (n_k is not None and n_k != mt["n_cells"]) else str(pr[k])
         p_s = "->".join(_fmt_pr(k) for k in sorted(pr.keys(), key=lambda x: int(x[1:]))) if pr else "-"
         fr_s = ", ".join(f"{k}:{v}" for k, v in sorted(mt["finish_reasons"].items()))
+        n_api = mt.get('api_samples', mt.get('n_rounds'))
+        n_tool = mt.get('tool_samples', mt.get('n_rounds'))
+        api = f"{mt['api_s_p50_round']}/{mt['api_s_p95_round']}/{mt['api_s_max_round']}s" if n_api else '—'
+        tool = f"{mt['tool_s_max_round']}s" if n_tool else '—'
         lines.append(
             f"| `{mt['model']}` | `{mt['task']}` | {mt['passes']}/{mt['n_cells']} | ${mt['cost_usd']:.2f} | "
-            f"{mt['api_s_mean_cell']}s | {mt['api_s_p50_round']}/{mt['api_s_p95_round']}/{mt['api_s_max_round']}s | "
-            f"{mt['tool_s_mean_cell']}s ({mt['tool_s_max_round']}s) | {p_s} | "
+            f"{mt['api_s_mean_cell']}s | {api} (n={n_api}) | "
+            f"{mt['tool_s_mean_cell']}s ({tool}; n={n_tool}) | {p_s} | "
             f"{mt['completion_tokens_mean']}/{mt['completion_tokens_max']} | {fr_s} |"
         )
     lines += ['', '### Slowest Cells (wall time; API plus tool time if wall time is missing)']
     for sc in dossier["meta_profile"]["stragglers_cells"]:
         w_s = f"wall={sc['wall_elapsed_s']}s, " if sc.get("wall_elapsed_s") is not None else ""
+        if sc.get('seat_queue_s') is not None:
+            w_s += (f"seat wait outside clock={sc['seat_queue_s']}s, local={sc['local_s']}s, pack={sc['pack_s']}s, "
+                    f"tool queue={sc['tool_queue_s']:.3f}s, audits in parallel={sc['audit_phase_s']}, native={sc['native_s']}, ")
         lines.append(
             f"- `{sc['cell_id']}`: {w_s}accounted={sc['accounted_s']}s (api={sc['api_s']}s, tool={sc['tool_s']}s), "
             f"cost=${sc['cost_usd']:.3f}, rounds={sc['rounds']}, pass={sc['strict_pass']}, native={sc['native_status']}"
@@ -1489,7 +1513,10 @@ def validate_postmortem_gate(
         else:
             seen_ids: set[str] = set()
             for item in items:
-                iid = item.get("id", "<missing id>")
+                if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id']:
+                    errors.append('dispositions.json contains an item without an id')
+                    continue
+                iid = item['id']
                 if iid in seen_ids:
                     errors.append(f"duplicate disposition id `{iid}`")
                 seen_ids.add(iid)
@@ -1541,17 +1568,22 @@ def validate_postmortem_gate(
                         "state concrete blocking cause or fix it before closing"
                     )
             dossier_path = postmortem_dir / "triage_dossier.json"
-            if dossier_path.is_file():
+            if not dossier_path.is_file():
+                errors.append('missing triage_dossier.json')
+            else:
                 try:
                     dos = json.loads(dossier_path.read_text(encoding="utf-8"))
                 except Exception as exc:
                     errors.append(f"invalid triage_dossier.json: {exc}")
                 else:
                     req_items = dos.get("required_dispositions") if isinstance(dos, dict) else None
-                    if isinstance(req_items, list):
-                        expected_ids = {
-                            str(it.get("id")) for it in req_items if isinstance(it, dict) and it.get("id")
-                        }
+                    if not isinstance(req_items, list):
+                        errors.append('triage_dossier.json missing `required_dispositions` list')
+                    else:
+                        expected_ids = {it['id'] for it in req_items if isinstance(it, dict)
+                                        and isinstance(it.get('id'), str) and it['id']}
+                        if len(expected_ids) != len(req_items):
+                            errors.append('triage_dossier.json requires distinct nonempty disposition ids')
                         missing_ids = sorted(expected_ids - seen_ids)
                         extra_ids = sorted(seen_ids - expected_ids)
                         if missing_ids:

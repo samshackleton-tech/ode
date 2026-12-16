@@ -5,7 +5,7 @@
   },
   "frontend": {
     "files": 15,
-    "lines": 12863
+    "lines": 12545
   },
   "lean": {
     "core_lines": 8191,
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 12,
-    "lines": 19058
+    "lines": 19049
   }
 }

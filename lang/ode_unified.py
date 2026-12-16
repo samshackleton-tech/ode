@@ -416,6 +416,18 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                 )
             except ode_hl.HLErr as exc:
                 im["hl_err"] = str(exc)
+                if 'ABI register arguments' in str(exc):
+                    if fn_rec['extern_c']:
+                        why = 'declared `extern "C"`'
+                    elif fn_rec['name'] == c_abi_fn:
+                        why = 'selected as the C entry'
+                    elif fn_rec['name'] in called_by_other:
+                        why = 'called by another Ode function'
+                    elif is_priv:
+                        why = 'selected or imported as a helper'
+                    else:
+                        why = 'no caller in this module, so compiled as an entry'
+                    im['hl_err'] += f"\n  calling convention: {why}"
                 continue
 
             im["lines"] = list(res["lines"])
@@ -476,6 +488,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     dir_cache = {}
     ROOT_KEY = "__root__"
     mods = {}
+    source_lines = {}
     order = []
     visiting = []
 
@@ -486,6 +499,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         if key in mods:
             return mods[key]
         visiting.append(key)
+        source_lines[path] = raw_text.splitlines()
         try:
             ast = P.parse_ode2(raw_text, src=path)
             staged, mod_maps = ode2_proto.resolve_prototypes(ast)
@@ -542,7 +556,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     try:
         staged_all, mod_maps = ode2_proto.stage_file(merged_ast, target=target)
         tm = ode2_type.check_module(staged_all, mod_maps=mod_maps)
-        bundle = ode2_lower.DirectLowerer(tm).lower()
+        bundle = ode2_lower.DirectLowerer(tm, helper_names=helper_names).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
         location, sep, body = str(exc).partition(': line ')
         body = re.sub(r'\bm\d+__\w+\b', lambda m: pretty_names.get(m[0], m[0]), body)
@@ -561,6 +575,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     return {
         "spec_defs": bundle["ocl_decls"],
+        "source_lines": source_lines,
         "data": [],
         "inlines": [],
         "hl_inlines": [],
