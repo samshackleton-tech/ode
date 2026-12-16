@@ -70,7 +70,8 @@ class WorkshopTests(unittest.TestCase):
         def chat(model, messages, *a, **kw):
             now[0] += api_ns
             prompts.append([msg['content'] for msg in messages])
-            return answers[len(prompts)-1], {'cost': 0.1, 'finish_reason': 'stop'}, 0.35
+            return answers[len(prompts)-1], {'cost': 0.1, 'finish_reason': 'stop',
+                                           'prompt_tokens': 51, 'completion_tokens': 1}, 0.35
         def tool(cmd, work, extra_env=None):
             now[0] += tool_ns
             tools.append(cmd)
@@ -208,6 +209,9 @@ class WorkshopTests(unittest.TestCase):
             self.assertEqual(cell['wait_ns'], 720*workshop.NS)
             self.assertEqual(cell['stopped_reason'], 'voluntary_stop')
             self.assertFalse(cell['strict_pass']); self.assertEqual(calls, 0)
+            self.assertEqual(cell['stop_reply']['completion_tokens'], 1)
+            self.assertEqual(cell['stop_reply']['prompt_tokens'], 51)
+            self.assertEqual(cell['stop_reply']['finish_reason'], 'stop')
             a = workshop.LastStop()
             for code, cause in ((0, None), (1, 'search_limit'), (1, None), (124, None)):
                 a.remember(['pack'], 'x', 'R1', code, 'full report', cause)
@@ -235,6 +239,14 @@ class WorkshopTests(unittest.TestCase):
         for message, category in [('what is written does not reach from where the place says', 'place_error'),
                                   ('list length or width disagrees with the written range', 'spec_fact_form')]:
             self.assertEqual(suite.classify_failure('pack', 'refused: ' + message, 1), category)
+
+    def test_inspect_and_probe_use_the_same_private_convention_as_prove(self):
+        for op in ('ASM', 'PROBE', 'PROVE'):
+            cmd = workshop.tool_command('py', 'cli', 'std', 'src', 'arm64', op, 'f', entry='entry')
+            self.assertIn('--as-helper', cmd)
+            if op != 'PROVE':
+                cmd = workshop.tool_command('py', 'cli', 'std', 'src', 'arm64', op, 'entry', entry='entry')
+                self.assertNotIn('--as-helper', cmd)
 
     def test_real_private_helper_and_its_caller(self):
         import ode_audit

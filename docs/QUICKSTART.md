@@ -2,7 +2,7 @@
 
 *Language Report: [`paper/ODE.pdf`](../paper/ODE.pdf); printable edition: [`paper/quickstart.pdf`](../paper/quickstart.pdf); auditor guide: [`docs/ODE-FOR-AUDITORS.md`](ODE-FOR-AUDITORS.md).*
 
-What is the mathematical answer? How should the machine compute it? Why do those instructions give that answer? Write the specification (`spec fn`) beside the implementation (`fn`) in one `.ode` file. A loop invariant records the key argument. The prover fills in details; the auditor need not rely on it.
+Write the mathematical answer (`spec fn`) beside the implementation (`fn`) in one `.ode` file. A loop invariant explains why the code works. The auditor checks the proof without relying on how the prover found it.
 
 ---
 
@@ -48,7 +48,9 @@ Check each `spec fn` against its argument and result types and show that it term
 
 ## 2. Checking, Packing, and Dual Auditing
 
-Run all commands from the repository root (`python3 lang/ode_tool.py ...`, abbreviated `ode ...`). `--target` selects the target ISA (`x86_64` or `arm64`); `--arch NAME` or `--all-archs` selects calibrated pipeline models for static advice:
+Run from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
+
+`check` covers all functions unless you select one. Before writing a caller, use `ode check SRC --fn NAME --as-helper --verifier both`. This checks a private callee and its dependencies, not a C export. `advise` and `refute` accept the same `--fn NAME --as-helper` selection.
 
 ```sh
 # Development: type-check, compile, prove, and verify one target
@@ -58,7 +60,7 @@ python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
 # Release: one ELF64 library with .ode.ocl and .ode.proof inside
-# --fn defaults to the last fn in SRC; --c-abi exports the C ABI; --verifier both runs Lean + Rust
+# pack defaults to the last fn. --verifier both runs Lean + Rust.
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
   --verifier both --out /tmp/all_zero.o
 
@@ -110,11 +112,11 @@ For C/Rust callers, pass capabilities as pointers (`const uint8_t *`/`uint8_t *`
 
 ### Verdicts and exit statuses
 
-`ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its callees, not a C export. Read the verdict for that scope.
+Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default `1600`) limits proof search, not verification.
 
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
-| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | Run `ode audit OBJ --expect-contract EXPECTED_ID --verifier both`; confirm `TARGET`, `ABI`, `COVERAGE: 100% of .text`. |
+| **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
 | **`no proof found`** | `check`, `pack` (`1`) | Search stopped. At a limit, the sampled step may already have an answer. | `need entail` requires a fact. `need below` and `need compare` ask which case holds. `need know` lists candidate facts. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
@@ -125,7 +127,7 @@ For C/Rust callers, pass capabilities as pointers (`const uint8_t *`/`uint8_t *`
 
 ## 3. Structured Language, Types, and Memory Model
 
-Specifications and code share an expression grammar. The compiler preserves instruction order and adds no spills. `ode advise SRC --asm` shows registers and stack slots.
+Specifications and code share an expression grammar. Runtime calls occur at statement boundaries. The compiler preserves order and adds no spills. `ode advise SRC --asm` shows registers and stack slots.
 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
@@ -138,7 +140,7 @@ Specifications and code share an expression grammar. The compiler preserves inst
 | Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v`, `[Struct; N]` | Read-only `&[u8]` accepts dynamic length `a.len` (fixed `&[u8; N]` coerces to `&[u8]` at calls); `&out`/`&mut` take fixed `N`. `[Struct; N]` lowers to SoA strided `le_bytes`. |
 | Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `&Struct` (never field-to-field or `spec fn` calls). Non-void `fn` uses `result == E` for `-> T`, or `r == E` for `-> (r: T)`; outputs use `out == E`, every `out.f == E`, and optional constant bounds `out.f < B` or `out.f <= B`. Keep `<= 6` ABI args on C-ABI `x86_64` fns (`&[T]` takes 2). |
 | Runtime loops | `for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E` | `for` proves `lo <= hi` and auto-tracks `lo <= i <= hi` and `decreases hi - i`. Prefix writes on contract parameter `out` use `invariant out[0..i] == f(...)[0..i]` or `invariant out[0..i] == [expr for j in 0..i]`. |
-| Compile-time replication | `unroll i in lo..hi { ... }`, `proto` / `mixin` / `fix`, `inline fn` | Expands straight-line before lowering (`proto`/`mixin`/`fix` resolve `self`/`super`/`override` with contravariant `needs(...)`). `ODE_PROVE_MAX_FACTS` (default `1600`; `=0` disables cap) reports the `.ode` line when hit. |
+| Compile-time replication | `unroll i in lo..hi { ... }`, `proto` / `mixin` / `fix`, `inline fn` | Expands before lowering. `proto`/`mixin`/`fix` resolve `self`/`super`/`override` with contravariant `needs(...)`. |
 | Acyclic branch merge | `join invariant fact1, fact2` | Merges `k` diamonds into `2k` segments. Retained writes, ranges and bindings must remain in scope and agree across paths. |
 | Calls & tail calls | `let r = helper(a, b)`, `return helper(a, b)`, `calling { preserves_all }` | Bind runtime calls with `let` before using their results in expressions. Private calls derive exact `preserves` (`calling { preserves_all }` preserves every non-return GPR). Byte-output callees support strided `le_bytes(1\|2\|4\|8, ...)` runs and combined `&out` + scalar returns; `return helper(...)` tail-jumps when frame/ABI match. |
 
@@ -155,7 +157,7 @@ The **trace** is the sequence of executed instruction addresses and accessed mem
 
 Every `.ode` file is a closed local namespace. Use `ode hash file.ode` to obtain the 52-character BLAKE3 digest of the source. Write `use alias = "DIGEST"` and refer to a definition as `alias.name`. The default store includes `std/`; add other stores with `--store DIR`. A module digest identifies source, not a contract or an object.
 
-Below is a dual-verified, constant-time example importing `std/xxh64.ode` (`cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya`). Neither `seed` nor `lane` is marked `trace`, so `shown` proves the instruction stream and memory addresses are independent of both inputs:
+Both verifiers accept this equal-trace example importing `std/xxh64.ode` (`cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya`). Neither `seed` nor `lane` is marked `trace`, so `shown` proves the instruction stream and memory addresses are independent of both inputs:
 
 ```ode
 use xxh = "cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya"  // std/xxh64.ode

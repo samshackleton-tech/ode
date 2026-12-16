@@ -594,18 +594,26 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
     return "\n\n".join(blocks) + "\n", last_sym
 
 
-def target_source_view(parsed, target_key, src="<ode>"):
-    """Return `(arch, data, inlines, [(name, symbol, lines, first_line)])` for `odec.py` assembly emission."""
+def target_source_view(parsed, target_key, src="<ode>", fn_names=None):
+    """Select implementations from the intact module for `odec.py` assembly emission."""
+    selected = parsed['fns']
+    if fn_names is not None:
+        for name in fn_names:
+            if name not in parsed['fns_by_name']:
+                raise UnifiedErr(f'{src}: no function {name}')
+        selected = [parsed['fns_by_name'][name] for name in fn_names]
     if target_key:
         arch = target_key.split(":", 1)[0]
     else:
         host = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
-        if parsed["fns"] and host not in parsed["fns"][0]["impls"]:
-            arch = next(iter(parsed["fns"][0]["impls"].keys()))
-        else:
-            arch = host
+        common = set(TARGETS).intersection(*(f['impls'] for f in selected))
+        if not common:
+            raise UnifiedErr(f'{src}: the selected functions have no common target')
+        arch = host if host in common else sorted(common)[0]
     fns_out = []
-    for fn_rec in parsed["fns"]:
+    for fn_rec in selected:
+        if arch not in fn_rec['impls'] and target_key not in fn_rec['impls']:
+            raise UnifiedErr(f"{src}: fn `{fn_rec['name']}` has no implementation for `{arch}`")
         im = _select_impl(fn_rec, target_key or arch, src)
         fns_out.append((fn_rec["name"], fn_rec["symbol"], im["lines"], im["first_line"]))
     return arch, [], [], fns_out

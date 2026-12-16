@@ -750,6 +750,8 @@ def pack_feedback(output: str, record: dict) -> str:
         record['stop_cause'] = payload['stop_cause']
     if payload.get('selected'):
         record['selected'] = payload['selected']
+    if payload.get('stop_cause') in ('verifier_disagreement', 'evidence_rejected'):
+        record['verifiers'] = payload['verifiers']
     if payload.get('search'):
         # Discard the per-query transcript, not the distinction between the
         # main search, cache reuse, and probes of other functions.
@@ -1685,7 +1687,8 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
     if op == 'SHOW':
         event['result'] = 'saved'
         return text, 'Saved.'
-    cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name)
+    cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name,
+                                entry=task['entry_fn'])
     prior = last_stop.recall(cmd, text) if last_stop else None
     if prior:
         step, _, report = prior
@@ -1870,14 +1873,17 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                 budget.add(cost)
                 reply_utc = utc_now()
 
-                if clock and not clock.remaining():
-                    # Charge the completed API call, but do not start new work.
-                    (out_dir / f'{cell_id}.late.txt').write_text(reply, encoding='utf-8')
-                    cell['late_reply'] = dict(api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed(),
-                                              finish_reason=usage.get('finish_reason'), prompt_tokens=usage.get('prompt_tokens'),
-                                              completion_tokens=usage.get('completion_tokens'),
-                                              first_content_s=usage.get('first_content_s'), cached_tokens=_extract_usage_details(usage)[1])
-                    cell['stopped_reason'] = 'window_closed'
+                late = clock is not None and not clock.remaining()
+                if late or (trial and reply.strip() == 'STOP'):
+                    # Both calls used model time. A late STOP is a late reply.
+                    if late:
+                        (out_dir / f'{cell_id}.late.txt').write_text(reply, encoding='utf-8')
+                    cell['late_reply' if late else 'stop_reply'] = dict(
+                        api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed(),
+                        finish_reason=usage.get('finish_reason'), prompt_tokens=usage.get('prompt_tokens'),
+                        completion_tokens=usage.get('completion_tokens'), first_content_s=usage.get('first_content_s'),
+                        cached_tokens=_extract_usage_details(usage)[1])
+                    cell['stopped_reason'] = 'window_closed' if late else 'voluntary_stop'
                     api_failed = True
                     break
                 if experience_files and (clock or exp_load_turns < max_exp_loads):
@@ -1944,11 +1950,6 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         elif loaded_names:
                             retained_loads.append(resp_text)
                         continue
-                if trial and reply.strip() == 'STOP':
-                    cell['stopped_reason'] = 'voluntary_stop'
-                    cell['stop_reply'] = dict(api_s=api_s, cost_usd=cost, elapsed_ns=clock.elapsed())
-                    api_failed = True
-                    break
                 if interactive:
                     text, feedback = _workshop_turn(reply, usage, api_s, cost, task, target, cand,
                                                      out_dir, cell, prover_sem, arm_env, last_stop)

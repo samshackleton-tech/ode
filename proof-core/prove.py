@@ -1359,6 +1359,12 @@ def _answer_samebyte(facts, goals):
     return "t newbyte 0"
 
 
+class SearchCounts(dict):
+    """Per-function statistics for tools that never display individual queries."""
+    class Attempts(list):
+        pass
+
+
 class SearchAttempt:
     """Observe one search session. Never issue a query or keep a candidate proof.
 
@@ -1368,7 +1374,8 @@ class SearchAttempt:
     def __init__(self, history):
         self.history = history
         self.started = time.monotonic()
-        self.events = []
+        self.queries = 0
+        self.events = None if isinstance(history, SearchCounts.Attempts) else []
         self.work = 0
         self.trim_from = None
         self.limit = None
@@ -1380,6 +1387,9 @@ class SearchAttempt:
         self.work = work
 
     def answer(self, proof, depth, reply, work):
+        self.queries += 1
+        if self.events is None:
+            return
         self.charge(work)
         last = proof[-1] if proof else 'start'
         if last == 'q':
@@ -1401,12 +1411,15 @@ class SearchAttempt:
 
     def finish(self, p):
         self.charge(p.solver_work)
-        trim = 0 if self.trim_from is None else len(self.events) - self.trim_from
-        self.history.append(dict(effort='quick' if p.fast_fail else 'full',
-                                 elapsed_s=round(time.monotonic() - self.started, 6),
-                                 queries=len(self.events), trim_queries=trim,
-                                 fact_units=p.fact_work, solver_units=self.work,
-                                 limit=self.limit, trim_limit=self.trim_limit, events=self.events))
+        trim = 0 if self.trim_from is None else self.queries - self.trim_from
+        row = dict(effort='quick' if p.fast_fail else 'full',
+                   elapsed_s=round(time.monotonic() - self.started, 6),
+                   queries=self.queries, trim_queries=trim,
+                   fact_units=p.fact_work, solver_units=self.work,
+                   limit=self.limit, trim_limit=self.trim_limit)
+        if self.events is not None:
+            row['events'] = self.events
+        self.history.append(row)
 
 
 class Prover:
@@ -2855,8 +2868,9 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
     # each writing to its own function's record.
     if search is not None:
         search.clear()
+        attempts = SearchCounts.Attempts if isinstance(search, SearchCounts) else list
         for _, symbol in functions:
-            search[symbol] = dict(role='primary', source='not started', attempts=[])
+            search[symbol] = dict(role='primary', source='not started', attempts=attempts())
 
     def record(symbol, source):
         if search is not None:

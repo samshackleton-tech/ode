@@ -579,8 +579,10 @@ class DirectLowerer:
                 walk_e(e.cond); walk_b(e.then_blk)
                 if isinstance(e.else_blk, IfExpr): walk_e(e.else_blk)
                 elif isinstance(e.else_blk, Block): walk_b(e.else_blk)
-        def walk_b(b):
+        def walk_b(b, index=None):
             outer = bindings.copy()
+            if index is not None:
+                bindings.pop(index, None)
             for st in b.stmts:
                 if isinstance(st, (LetStmt, VarStmt)):
                     walk_e(st.expr if isinstance(st, LetStmt) else st.init)
@@ -592,9 +594,10 @@ class DirectLowerer:
                     walk_e(st.cond); walk_b(st.then_blk)
                     if isinstance(st.else_blk, IfStmt): walk_b(Block([st.else_blk]))
                     elif isinstance(st.else_blk, Block): walk_b(st.else_blk)
-                elif isinstance(st, ForStmt): walk_e(st.lo); walk_e(st.hi); walk_b(st.body)
+                elif isinstance(st, (ForStmt, UnrollStmt)):
+                    walk_e(st.lo); walk_e(st.hi); walk_b(st.body, st.var)
                 elif isinstance(st, WhileStmt): walk_e(st.cond); walk_b(st.body)
-                elif isinstance(st, (UnrollStmt, TargetBlockStmt)): walk_b(st.body)
+                elif isinstance(st, TargetBlockStmt): walk_b(st.body)
                 elif isinstance(st, Block): walk_b(st)
             bindings.clear()
             bindings.update(outer)
@@ -1087,9 +1090,12 @@ class DirectLowerer:
     @staticmethod
     def _scope(ctx):
         return dict(ctx, env_types=dict(ctx['env_types']), flat_structs=set(ctx['flat_structs']),
-                    soa_arrays=dict(ctx['soa_arrays']))
+                    soa_arrays=dict(ctx['soa_arrays']), slice_len_map=dict(ctx['slice_len_map']),
+                    param_types=dict(ctx['param_types']))
 
     def _bind(self, ctx, st, name):
+        ctx['slice_len_map'].pop(name, None)
+        ctx['param_types'].pop(name, None)
         ctx['env_types'][name] = self.tm.fn_local_types[ctx['fn_name']][id(st)]
         ctx['flat_structs'].discard(name)
         ctx['soa_arrays'].pop(name, None)
@@ -1108,11 +1114,11 @@ class DirectLowerer:
                 out.append(H.LetStmt(st.name, hty, self._lower_expr_ir(st.expr, ctx), False, ln, on_stack=on_stk))
                 self._bind(ctx, st, st.name)
             elif isinstance(st, VarStmt):
-                self._bind(ctx, st, st.name)
                 on_stk = self._is_frame_on(st.storage, arch)
                 rty = st.ty
                 b = rty.base
                 if isinstance(b, ArrayType):
+                    self._bind(ctx, st, st.name)
                     if st.init is not None:
                         raise Ode2LowerErr(
                             f"{self.src}: line {ln}: local array `var {st.name}` cannot take an aggregate initializer; "
@@ -1134,16 +1140,19 @@ class DirectLowerer:
                                 f"assign fields explicitly after declaration"
                             )
                         out.append(H.BufStmt(st.name, sl.total_bytes, max(sl.align, rty.align, 1), ln))
+                        self._bind(ctx, st, st.name)
                     else:
-                        ctx["flat_structs"].add(st.name)
                         init_map = {k: v for k, v in st.init.fields} if isinstance(st.init, StructLitExpr) else {}
                         for fl in sl.fields:
                             iv = self._lower_expr_ir(init_map[fl.name], ctx) if fl.name in init_map else H.Num(0, ln)
                             out.append(H.LetStmt(f"{st.name}__{fl.name}", "u64", iv, True, ln, on_stack=on_stk))
+                        self._bind(ctx, st, st.name)
+                        ctx["flat_structs"].add(st.name)
                 else:
                     hty = self._hl_type_str(rty)
                     iv = self._lower_expr_ir(st.init, ctx) if st.init is not None else H.Num(0, ln)
                     out.append(H.LetStmt(st.name, hty, iv, True, ln, on_stack=on_stk))
+                    self._bind(ctx, st, st.name)
             elif isinstance(st, AssignStmt):
                 val_ir = self._lower_expr_ir(st.expr, ctx)
                 tgt = st.target

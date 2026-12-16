@@ -579,11 +579,10 @@ def found(src, name, target=None, parsed=None, stores=()):
     import ode_unified
     if parsed is None:
         parsed = ode_unified.parse_unified(read_source(src), src, stores=stores, target=target)
-    arch, data, _, fns = ode_unified.target_source_view(parsed, target, src)
-    got = [(symbol, [(first + k, line) for k, line in enumerate(lines)]) for n, symbol, lines, first in fns if n == name]
-    if len(got) != 1: sys.exit(f"{src}: no `fn {name}`")
+    arch, data, _, fns = ode_unified.target_source_view(parsed, target, src, [name])
+    (_, symbol, lines, first), = fns
     params = ode_unified._collect_param_names(parsed["fns_by_name"][name]["params_text"])
-    return arch, data, *got[0], params
+    return arch, data, symbol, list(enumerate(lines, first)), params
 
 
 def assembly(src, name, symbol=None, target=None, stores=()):

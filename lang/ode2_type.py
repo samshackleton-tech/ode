@@ -626,47 +626,38 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
         cur_env = dict(l_env)
         cur_b = dict(l_bounds)
         cur_cl = set(l_clean)
+        shadowed = {}
         for st in blk.stmts:
-            if isinstance(st, LetStmt):
+            if isinstance(st, (LetStmt, VarStmt)):
+                # The initializer reads the enclosing bindings, including their
+                # bounds. A declaration cannot justify its own narrowing.
+                mutable = isinstance(st, VarStmt)
+                expr = st.init if mutable else st.expr
                 if st.ty is not None:
                     rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
                     st.ty = rty
-                    _check_no_silent_narrow(rty, st.expr, cur_env, cur_b, tm.consts, src, st.line, f"`let {st.name}`")
-                    cur_env[st.name] = rty
-                    local_types[id(st)] = rty
-                    sb = _scalar_bounds(rty, tm.consts, src)
-                    if sb:
-                        cur_b[st.name] = sb
-                    if _is_trace_type(rty) or _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
-                        cur_cl.add(st.name)
+                    if expr is not None:
+                        kind = 'var' if mutable else 'let'
+                        _check_no_silent_narrow(rty, expr, cur_env, cur_b, tm.consts, src, st.line, f"`{kind} {st.name}`")
                 else:
-                    inferred = _infer_expr_type(st.expr, cur_env, tm)
-                    # Lowering uses a word for a let with no explicit or inferred
-                    # type. Prefix comprehensions must still capture that name.
-                    local_types[id(st)] = inferred or TypeRef(base=IntType("u64", line=st.line), line=st.line)
-                    if inferred is not None:
-                        cur_env[st.name] = inferred
-                        sb = _scalar_bounds(inferred, tm.consts, src)
-                        if sb:
-                            cur_b[st.name] = sb
-                    if _expr_is_trace_clean(st.expr, cur_cl, tm.structs, tm.fn_trace_params):
-                        cur_cl.add(st.name)
-                _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
-                _update_out_arg_clean(st.expr, cur_cl)
-            elif isinstance(st, VarStmt):
-                rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, src)
-                st.ty = rty
-                cur_env[st.name] = rty
-                local_types[id(st)] = rty
+                    rty = _infer_expr_type(expr, cur_env, tm) or TypeRef(base=IntType('u64', line=st.line), line=st.line)
+                _check_expr_caps(expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
+                clean = (expr is None or (st.ty is not None and _is_trace_type(rty))
+                         or _expr_is_trace_clean(expr, cur_cl, tm.structs, tm.fn_trace_params))
+                if expr is not None:
+                    _update_out_arg_clean(expr, cur_cl)
+                if st.name in l_env:
+                    shadowed.setdefault(st.name, st.name in cur_cl)
+                cur_env[st.name] = local_types[id(st)] = rty
+                cur_b.pop(st.name, None)
                 sb = _scalar_bounds(rty, tm.consts, src)
                 if sb:
                     cur_b[st.name] = sb
-                if _is_trace_type(rty) or st.init is None or _expr_is_trace_clean(st.init, cur_cl, tm.structs, tm.fn_trace_params):
+                if clean:
                     cur_cl.add(st.name)
-                if st.init is not None:
-                    _check_no_silent_narrow(rty, st.init, cur_env, cur_b, tm.consts, src, st.line, f"`var {st.name}`")
-                    _check_expr_caps(st.init, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
-                if isinstance(rty.base, ArrayType) and isinstance(rty.base.elem.base, NamedType) and rty.base.elem.base.name in tm.structs:
+                else:
+                    cur_cl.discard(st.name)
+                if mutable and isinstance(rty.base, ArrayType) and isinstance(rty.base.elem.base, NamedType) and rty.base.elem.base.name in tm.structs:
                     n = eval_const_int(rty.base.length, tm.consts, src)
                     if n is None or n <= 0:
                         raise Ode2TypeErr(f"{src}: line {st.line}: array `{st.name}` length must be a positive constant")
@@ -784,6 +775,11 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
             elif isinstance(st, Block):
                 out_cl = walk_block(st, cur_env, cur_b, cur_cl)
                 cur_cl = cur_cl & out_cl
+        for name, was_clean in shadowed.items():
+            if was_clean:
+                cur_cl.add(name)
+            else:
+                cur_cl.discard(name)
         return cur_cl
 
     walk_block(fn.body, env_types, bounds, clean_vars)

@@ -1144,10 +1144,7 @@ class Parser:
         calling = self.parse_calling_clause() if self.at("calling", "KW") else None
         if self.at("for", "KW"):
             self.err("expected `{` to start function body (place `for x86_64 { ... }` / `for arm64 asm { ... }` inside `{ ... }`)")
-        if not self.at('{', 'OP'):
-            found = 'end of file' if self.cur().kind == 'EOF' else repr(self.cur().val)
-            self.err(f"expected `{{` to start the body of `fn {name}` before {found}")
-        body = self.parse_block(allow_tail=False)
+        body = self.parse_block(context=f'the body of `fn {name}`')
         return FnDecl(name=name, idx_params=idx_params, params=params, ret=ret, contracts=contracts, calling=calling, body=body, extern_abi=ext, is_override=is_ovr, line=t.line)
 
     def parse_proto(self):
@@ -1209,10 +1206,10 @@ class Parser:
             self.eat(")", "OP")
         return StorageSpec(target=tgt, line=t.line)
 
-    def parse_block(self, allow_tail=False):
+    def parse_block(self, allow_tail=False, context='this block'):
         if not self.at('{', 'OP'):
             found = 'end of file' if self.cur().kind == 'EOF' else repr(self.cur().val)
-            self.err(f"expected `{{` to start this block before {found}")
+            self.err(f"expected `{{` to start {context} before {found}")
         t = self.eat("{", "OP")
         stmts = []
         tail = None

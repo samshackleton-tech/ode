@@ -48,7 +48,7 @@ INSTRUCTIONS = '''- Work on one persistent .ode file. You see its current number
     PROVE name  try to prove a helper with its dependencies, not the entry
     SUBMIT      grade the entire program and return the result
   You can work on helpers before writing the entry. A helper proof is not a submission.
-  PROVE uses the private Ode calling convention. It does not export a C library.
+  ASM, PROBE and PROVE use the private Ode convention for helpers. Only SUBMIT exports.
   The whole file still has to parse. You decide what to work on and when to submit.
   For example, to add a helper to the end of your file and check it:
 APPEND
@@ -157,15 +157,19 @@ def apply_action(source, reply, entry):
     return updated, op, name, [dict(op=k, removed=b-a, added=len(c)) for a, b, c, k in edits]
 
 
-def tool_command(python, cli, std, source, target, op, name):
+def tool_command(python, cli, std, source, target, op, name, *, entry=None):
     # The model supplies one identifier, not a command line or filesystem path.
     if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
         raise ValueError('expected a function identifier')
     command, options = {
         'ASM': ('advise', ['--asm']),
         'PROBE': ('refute', []),
-        'PROVE': ('check', ['--as-helper', '--verifier', 'both', '--search-summary', '--json']),
+        'PROVE': ('check', ['--verifier', 'both', '--search-summary', '--json']),
     }[op]
+    if name != entry:
+        options.append('--as-helper')
+    elif op == 'PROVE':
+        raise ValueError('use SUBMIT to prove the entry')
     return [python, str(cli), command, str(source), '--target', target, '--fn', name, '--store', str(std), *options]
 
 
