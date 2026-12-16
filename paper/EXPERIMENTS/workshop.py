@@ -279,6 +279,9 @@ class LastStop:
         return None
 
     def remember(self, command, source, step, rc, report, cause):
+        if cause == 'workspace_storage':
+            self.last = None
+            return
         if ((rc == 2 and report.startswith('ode:')) or (rc == 1 and cause in ('proof_stop', 'counterexample'))):
             self.last = (command, source, step, rc, report)
 
@@ -466,6 +469,7 @@ def summary(cell):
         primary_queries=sum(a['queries'] for f in primary for a in f['attempts']),
         primary_cache_hits=sum(f.get('source') == 'cache' for f in primary),
         note_requests=len(cell.get('experience_loads', ())),
+        storage_faults=sum(x.get('stop_cause') == 'workspace_storage' for x in cell['rounds'] + actions),
         late_reply='late_reply' in cell, queue_wait_s=cell.get('queue_wait_s'),
         delivery_ns=cell.get('delivery_ns'), wait_ns=cell['wait_ns'], late_pass=cell['late_pass'],
     )

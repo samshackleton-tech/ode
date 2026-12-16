@@ -93,6 +93,7 @@ class WorkshopTests(unittest.TestCase):
             return answers[len(prompts)-1], {'cost': 0.1, 'finish_reason': 'stop',
                                            'prompt_tokens': 51, 'completion_tokens': 1}, 0.35
         def tool(cmd, work, extra_env=None):
+            self.assertEqual(work.parent, folder, 'the run owns the working file and persistent proof fragments')
             now[0] += tool_ns
             tools.append(cmd)
             if 'pack' in cmd or 'check' in cmd:
@@ -148,6 +149,8 @@ class WorkshopTests(unittest.TestCase):
             self.assertNotIn('bad\n', prompts[-1][-1])
             self.assertEqual(cell['rounds_to_pass'], 2)
             self.assertEqual([r['category'] for r in cell['rounds']], ['arith_need_below', 'passed'])
+            for name in ('lean_queue_s','rust_queue_s'):
+                self.assertGreaterEqual(cell['rounds'][-1][name], 0)
             self.assertTrue(cell['strict_pass']); self.assertEqual(calls, 1)
             self.assertIn('both', tools[0]); self.assertIn('--c-abi', tools[1])
             self.assertEqual((folder / (cell['cell_id']+'.ode')).read_text(), HELPER+'\n'+ENTRY+'\n')
@@ -161,6 +164,27 @@ class WorkshopTests(unittest.TestCase):
                         [dict(cell, verify2_pass=False), batch]):
                 with self.assertRaises(ValueError):
                     workshop.measure(bad)
+
+    def test_tool_storage_is_not_a_source_error_or_a_repeatable_stop(self):
+        diagnostic = "Traceback (most recent call last):\nOSError: [Errno 28] No space left on device: 't.head'"
+        self.assertEqual(suite.classify_failure('pack',diagnostic,1),'workspace_storage')
+        for call in ('call', 'tail call'):
+            msg = f'refused: a {call} of f, which is not a function shown before this one'
+            self.assertEqual(suite.classify_failure('pack',msg,1),'call_target_not_shown')
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); src=root/'a.ode';src.write_text(HELPER+'\n')
+            task=dict(entry_fn='entry',trial=dict(workflow='headers'))
+            cell=dict(actions=[],rounds=[],cell_id='cell',total_cost_usd=0,total_tool_s=0)
+            prior=workshop.LastStop()
+            for diag,rc in ((diagnostic,1),('ode: workspace storage exhausted: no file slots',2)):
+                with patch.object(suite,'run_tool',return_value=(rc,diag,0.2)) as tool:
+                    for _ in range(2):
+                        _,report=suite._workshop_turn('PROVE take',{},0,0,task,'arm64',src,root,cell,
+                            threading.BoundedSemaphore(1),None,prior)
+                        self.assertEqual(cell['actions'][-1]['stop_cause'],'workspace_storage')
+                        self.assertIn('storage',report.lower())
+                        self.assertNotIn('Traceback',report)
+                    self.assertEqual(tool.call_count,2)
 
     def test_clock_not_submission_count(self):
         second = workshop.NS

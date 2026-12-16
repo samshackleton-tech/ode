@@ -241,6 +241,12 @@ class TestCruciblePostmortem(unittest.TestCase):
             jobs = pm.build_postmortem_jobs(d)
             self.assertEqual(len(jobs), 4)
             self.assertTrue(all(j[1] == "openai/gpt-6.2-sol" for j in jobs))
+            for i, (_,_,_,packet) in enumerate(jobs):
+                self.assertEqual('## A. Step 5' in packet, i == 0)
+                self.assertEqual('## B. Passing Cells' in packet, i == 3)
+                self.assertIn('Native / Relay Anomalies', packet)
+                self.assertIn('18*v0 <= 2^64 - 1', packet)
+            self.assertEqual(pm.format_dossier_markdown(d),md)
 
     def test_02_toolset_readonly_sandbox_and_credential_refusal(self):
         with tempfile.TemporaryDirectory() as td:
@@ -634,6 +640,36 @@ class TestCruciblePostmortem(unittest.TestCase):
             for headline in ('Search limit reached.', 'no proof found. Search limit reached.'):
                 signature=pm.normalize_diag_signature('arith_need_compare',headline+'\nneed compare\ncomparison at this step: x versus y')
                 self.assertIn('search limit',signature)
+
+    def test_account_for_local_limits_and_resource_failures(self):
+        storage = "OSError: [Errno 28] No space left on device: 'tmp.head'"
+        with tempfile.TemporaryDirectory() as td:
+            folder = pathlib.Path(td)
+            for flow in ('workshop','batch'):
+                cell = dict(cell_id=flow,task='t',model='m',target='arm64',arm=flow+'_selfload',
+                    trial=dict(workflow=flow,experience='exp_selfload',window_s=720),strict_pass=False,
+                    native_status='not_run',expected_contract_id='a'*52,late_pass=False,wait_ns=720*10**9,
+                    experience_mode='self-load',actions=[],total_api_s=10,total_tool_s=4,wall_elapsed_s=21,
+                    rounds=[dict(round=1,stage='pack_failed',category='compile_or_parse_error',
+                                 api_s=1,tool_s=2,pack_queue_s=3,audit_phase_s=2,native_s=4,
+                                 lean_queue_s=1.1,rust_queue_s=1.3,diagnostic_head='bad syntax')])
+                if flow=='workshop':
+                    cell['actions']=[dict(op='PROVE',rc=1,result='stopped'),
+                        dict(op='INVALID',result='rejected',finish_reason='length',completion_tokens=32768,api_s=9)]
+                    (folder/'workshop.w1.diag.txt').write_text('Traceback\n'+storage)
+                else:
+                    (folder/'batch.r1.diag.txt').write_text('Traceback\n'+storage)
+                (folder/(flow+'.json')).write_text(json.dumps(cell))
+            d=pm.extract_postmortem_dossier(folder)
+            ids={x['id'] for x in d['required_dispositions']}
+            self.assertTrue({'storage:workshop_w1','storage:batch_r1','length:workshop_w2'} <= ids,ids)
+            self.assertEqual(d['n_failing_rounds'],2)  # no new submission
+            self.assertEqual(d['meta_profile']['full_path_rounds'][0]['path_s'],12)
+            self.assertEqual(d['meta_profile']['stragglers_cells'][0]['accounted_s'],21)
+            md=pm.format_dossier_markdown(d)
+            self.assertIn('workshop.w2',md)
+            self.assertIn('workshop.w1',md)
+            self.assertNotIn('workshop.rw',md)
 
     def test_dossier_renders_round_stragglers_and_tail_other_clusters(self):
         fake_dossier = {

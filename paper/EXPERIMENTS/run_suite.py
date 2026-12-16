@@ -734,12 +734,21 @@ def extract_primary_diagnostic(out: str) -> str:
     return primary
 
 
+def storage_failure(output: str) -> bool:
+    """Resource stops from the tool or the final line of an older traceback."""
+    return (output.startswith('ode: workspace storage exhausted:') or
+            bool(re.search(r'(?m)^OSError: \[Errno (?:28|122)\] (?:No space left on device|Disk quota exceeded)', output)))
+
+
 def pack_feedback(output: str, record: dict) -> str:
     """Give the cOder the diagnostic. Keep search measurements separate.
 
     Compile errors can precede JSON output. A search limit is a stop cause,
     while the selected request remains useful for paired category counts.
     """
+    if storage_failure(output):
+        record['stop_cause'] = 'workspace_storage'
+        return 'Tool storage exhausted. The system could not write a working file; this is not a source diagnostic.'
     try:
         payload, end = json.JSONDecoder().raw_decode(output)
     except ValueError:
@@ -771,8 +780,12 @@ def pack_feedback(output: str, record: dict) -> str:
 
 
 def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
+    if storage_failure(out) or out.startswith('Tool storage exhausted.'):
+        return 'workspace_storage'
     primary = extract_primary_diagnostic(out)
     low = primary.lower()
+    if re.search(r'a (?:tail )?call of \S+, which is not a function shown before this one', low):
+        return 'call_target_not_shown'
     if rc == 124 or "timeout after" in low:
         return "prover_timeout"
     if "4095-byte immediate limit" in low:
@@ -1794,7 +1807,7 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
     cell['total_tool_s'] += seconds
     event.update(rc=rc, tool_s=round(seconds, 3))
     result = 'run'
-    if op == 'PROVE' or gaps:
+    if op == 'PROVE' or gaps or (rc and storage_failure(output)):
         if rc == 0 and op == 'PROVE':
             proof = json.loads(output)
             required = proof['draft']['required'] if gaps else {}
@@ -1888,7 +1901,9 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
     spec_src = ROOT / task["spec_file"]
     last_ode = ""
     effort_override: str | None = None
-    with tempfile.TemporaryDirectory(prefix='ode_work_' if trial else f'ode_cell_{cell_id}_') as td:
+    # Keep session-long files, including one fragment per distinct function,
+    # on the run's volume. The system temporary directory is shared by jobs.
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix='ode_work_' if trial else f'ode_cell_{cell_id}_') as td:
         work = Path(td)
         shutil.copy2(spec_src, work / task["spec_basename"])
         for rel in task.get("extra_modules") or []:
@@ -1896,7 +1911,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             shutil.copy2(ep, work / ep.name)
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
-    # No session inherits producer work from another session.
+        # No session inherits producer work from another session.
         last_stop = workshop.LastStop() if trial else None
         arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
         if trial:
@@ -2265,10 +2280,14 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                     "--expect-contract", expected_contract_id_for(task, target),
                 ]
                 def _do_audit():
+                    queued = time.monotonic()
                     with prover_sem:
+                        rec['lean_queue_s'] = round(time.monotonic() - queued, 3)
                         return run_tool(audit_cmd, work)
                 def _do_verify2():
+                    queued = time.monotonic()
                     with prover_sem:
+                        rec['rust_queue_s'] = round(time.monotonic() - queued, 3)
                         return run_verify2_on_bundle(out_o, target, cell['expected_contract_id'])
                 def _do_advise():
                     if not is_perf_arm:

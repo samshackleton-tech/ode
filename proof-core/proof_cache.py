@@ -269,7 +269,7 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
     fn_lines = _remap_proof_lines(norm_lines, norm_to_cur)
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", suffix=".proof", delete=False) as tf:
+        with tempfile.NamedTemporaryFile(mode="w", dir=cdir, encoding="utf-8", newline="\n", suffix=".proof", delete=False) as tf:
             tmp_path = tf.name
             tf.write(record_text([f"for {symbol}", *fn_lines]))
         res = subprocess.run(

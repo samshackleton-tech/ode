@@ -52,6 +52,19 @@ def _run(*args, stdin_text=None):
 
 
 class TestOdeToolCLI(unittest.TestCase):
+    def test_file_capacity_is_not_a_rejection_of_the_program(self):
+        import contextlib, errno, io, ode_tool
+        from unittest.mock import patch
+        errors = io.StringIO()
+        failure = OSError(errno.ENOSPC, 'No space left on device', 'tmp.head')
+        with patch.object(ode_tool,'main',side_effect=failure), contextlib.redirect_stderr(errors):
+            self.assertEqual(ode_tool._cli(), 2)
+        self.assertIn('workspace storage exhausted', errors.getvalue())
+        self.assertNotIn('Traceback',errors.getvalue())
+        with patch.object(ode_tool,'main',side_effect=OSError(errno.EIO,'read failed')):
+            with self.assertRaises(OSError):
+                ode_tool._cli()
+
     def test_call_needs_a_declaration_even_when_the_arguments_fit(self):
         import odec, ode_unified
         with tempfile.TemporaryDirectory() as td:

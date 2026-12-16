@@ -481,6 +481,25 @@ class Records:
         self.assertEqual(query.ask([]), 'shown\n')
         self.assertFalse(session.whole(['r -1', '   ']))
 
+    def test_prover_reads_the_head_once_in_the_statement_workspace(self):
+        x = self.x
+        st = put(self.d/'trial.statement', x.st)
+        names = []
+        create = session.tempfile.NamedTemporaryFile
+        def observe(*args, **kwargs):
+            f = create(*args, **kwargs)
+            names.append(Path(f.name))
+            return f
+        with mock.patch.object(session.tempfile,'NamedTemporaryFile',observe):
+            query = session.Session(st, ['for '+x.name], x.name, only=True)
+        try:
+            head, = names
+            self.assertEqual(head.resolve().parent, self.d.resolve())
+            self.assertFalse(head.exists())
+            self.assertEqual(query.ask(x.body.decode().splitlines()), 'shown\n')
+        finally:
+            query.close()
+
     def test_session_and_cache_writers(self):
         x = self.x
         st = put(self.d/'job.statement', x.st)

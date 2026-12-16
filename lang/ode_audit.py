@@ -1257,7 +1257,7 @@ class PackProofError(SystemExit):
         self.also_failures = list(also_failures)
 
 
-def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None):
+def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None, *, folder=None):
     """Fast (~50 ms) concrete counterexample pre-filter across entry and all reachable helpers
     before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
     then every reachable helper in `orig_order`, reporting all concretely failing functions."""
@@ -1274,7 +1274,7 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
             elf = info.get("elf")
             if not elf:
                 continue
-            with tempfile.NamedTemporaryFile(suffix=".o", delete=False) as tf:
+            with tempfile.NamedTemporaryFile(dir=folder, suffix=".o", delete=False) as tf:
                 tf.write(elf)
                 tpath = tf.name
             try:
@@ -1518,7 +1518,9 @@ def pack_bundle(
             orig_lines, rename_map, top_map, export_orig_sym, export_param_map,
         ))
     else:
-        with tempfile.TemporaryDirectory(prefix="ode_bundle_") as tmp:
+        parent = os.path.dirname(os.path.abspath(out_obj))
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent, prefix=".ode-bundle-") as tmp:
             input_obj = os.path.join(tmp, "input.o")
             with open(input_obj, "wb") as f:
                 f.write(obj_bytes)
@@ -1554,7 +1556,7 @@ def pack_bundle(
                 raise
             _prefilter_concrete(
                 compiled_by_sym, export_orig_sym, full_spec_text, target,
-                orig_order=(orig_order if len(orig_order) > 1 else None),
+                orig_order=(orig_order if len(orig_order) > 1 else None), folder=tmp,
             )
             mapped_prebuilt = None
             if prebuilt_proofs:

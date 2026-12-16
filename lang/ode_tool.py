@@ -17,7 +17,7 @@ Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` f
     refute     Search for concrete counterexamples to a failing contract obligation.
     spec-test  Execute a contract specification on concrete JSON arguments.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, errno, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -3189,6 +3189,9 @@ def _cli():
             return 2
         raise
     except Exception as exc:
+        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, getattr(errno, 'EDQUOT', -1)):
+            print('ode: workspace storage exhausted: check free bytes, file slots and quota', file=sys.stderr)
+            return 2
         if isinstance(exc, (ValueError, FileNotFoundError)) or type(exc).__name__ in ("UnifiedErr", "Err"):
             print(f"ode: {exc}", file=sys.stderr)
             hint = _compile_error_hint(str(exc))
