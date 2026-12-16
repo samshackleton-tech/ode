@@ -69,3 +69,8 @@ root = "SpecMain"
 [[lean_exe]]
 name = "odeprove"
 root = "ProveMain"
+
+# Experimental producer tool only. Not a target of the audit installation.
+[[lean_exe]]
+name = "ode-draft"
+root = "DraftMain"

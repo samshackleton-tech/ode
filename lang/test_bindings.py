@@ -81,6 +81,50 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, r'math\.ode: line 1:.*(plus|delta)'):
                     ode_unified.parse_unified(client, str(self.entry))
 
+    def test_a_value_field_is_not_an_import(self):
+        self.math.write_text('const len: u64 = 7\n')
+        self.entry.write_text('''use lib = "math.ode"
+extern "C" fn apply(lib: &[trace u8]) -> trace u64
+    requires lib.len <= 64
+    ensures result == lib.len
+    stack(0)
+{ return lib.len }
+''')
+        wanted = ode_canon.canonicalize('''contract (s: &[trace u8]) -> trace u64 {
+    requires s.len <= 64
+    ensures result == s.len
+    stack(0)
+}''')
+        for target in ('arm64', 'x86_64'):
+            with self.subTest(target=target):
+                self.assertEqual(self.pack(target)['contract_b32'], wanted['contract_id'])
+
+    def test_inline_parameter_can_call_a_named_function(self):
+        self.math.write_text('''fn inc(v: u8) -> u64 ensures result == v + 1 stack(0) { return v + 1 }
+''')
+        self.entry.write_text('''use lib = "math.ode"
+inline fn invoke(x: u8, op: inline fn(y: u8) -> u64 ensures result == y + 1) -> u64
+    ensures result == x + 1 { return op(x) }
+extern "C" fn apply(x: u8) -> u64 ensures result == x + 1 stack(16) {
+    return invoke(x, lib.inc)
+}
+''')
+        for target in ('arm64', 'x86_64'):
+            with self.subTest(target=target):
+                r = self.pack(target)
+                self.assertEqual(r['verdict'], 'shown')
+                self.assertEqual(r['coverage']['functions'], 2)
+
+    def test_callback_clause_ends_before_the_next_parameter(self):
+        self.entry.write_text('''inline fn inc(y: u64) -> u64 ensures result == y +% 1 { return y +% 1 }
+inline fn via(op: inline fn(y: u64) -> u64 ensures result == y +% 1, x: u64) -> u64
+    ensures result == x +% 1 { return op(x) }
+extern "C" fn apply(v: u64) -> u64 ensures result == v +% 1 stack(0) { return via(inc, v) }
+''')
+        for target in ('arm64', 'x86_64'):
+            with self.subTest(target=target):
+                self.assertEqual(self.pack(target)['verdict'], 'shown')
+
     def test_only_function_parameters_bind_a_call(self):
         helper = 'fn plus(n: u8) -> u64 ensures result == n + 1 stack(0) { return n + 1 }\n'
         for kind in ('fn', 'inline fn'):

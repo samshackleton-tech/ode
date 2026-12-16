@@ -387,17 +387,20 @@ def split_proof_bundle(proof):
 
 
 def _called_symbols(elf_bytes):
-    """Return ordered list of called function symbol names referenced by `.rela.text`."""
+    """Called symbols in order of first relocation."""
+    return list(dict.fromkeys(name for name, _ in _call_relocations(elf_bytes)))
+
+
+def _call_relocations(elf_bytes):
+    """Yield each call or tail branch's binding and byte offset in `.text`."""
     elf = parse_elf64(elf_bytes)
     text_secs = elf["by_name"].get(".text", [])
     if not text_secs:
-        return []
+        return
     text_idx = text_secs[0]["idx"]
     ro_secs = elf["by_name"].get(".rodata", [])
     ro_idx = ro_secs[0]["idx"] if ro_secs else -1
     syms = elf["symbols"]
-    called = []
-    seen = set()
     for s in elf["sections"]:
         if s["type"] == SHT_RELA and s["info"] == text_idx:
             for pos in range(0, len(s["body"]), 24):
@@ -408,10 +411,8 @@ def _called_symbols(elf_bytes):
                     r_type in (R_X86_64_PLT32, R_AARCH64_CALL26, R_AARCH64_JUMP26)
                     or (r_type == R_X86_64_PC32 and rsym["shndx"] != ro_idx)
                 )
-                if is_call and rsym["name"] and rsym["name"] not in seen:
-                    seen.add(rsym["name"])
-                    called.append(rsym["name"])
-    return called
+                if is_call and rsym["name"]:
+                    yield rsym["name"], _off
 
 
 def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=None):

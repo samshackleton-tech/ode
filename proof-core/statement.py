@@ -782,14 +782,14 @@ def called(obj, symbol):
     return out
 
 
-def ordered(functions):
+def ordered(functions, *, headers=()):
     """The functions [(object, symbol)], each after those it calls. A function called must be among them; a
     ring of calls is refused. (Only a help to whoever asks: the verifier refuses a call of a function it has
     not shown before, whatever the order here.)"""
     obj_of = {}
     for obj, symbol in functions:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.$]*", symbol): raise SystemExit(f"statement: a function's name that is no plain name: {symbol!r}")
-        if symbol in obj_of: raise SystemExit(f"statement: two functions are named {symbol}")
+        if symbol in obj_of or symbol in headers: raise SystemExit(f"statement: two functions are named {symbol}")
         obj_of[symbol] = obj
     calls = {symbol: called(obj, symbol) for obj, symbol in functions}
     out = []
@@ -797,7 +797,7 @@ def ordered(functions):
         if symbol in path: raise SystemExit(f"statement: a ring of calls: {' -> '.join(path + [symbol])}")
         if symbol in out: return
         for name in calls[symbol]:
-            if name == symbol: continue
+            if name == symbol or name in headers: continue
             if name not in calls: raise SystemExit(f"statement: {symbol} calls {name}, which is not among the functions to be shown")
             visit(name, path + [symbol])
         out.append(symbol)
@@ -819,12 +819,12 @@ def takes_data(rows):
     return any(r[2].split()[0] == ".lea_data" for r in rows)
 
 
-def pieces(functions):
+def pieces(functions, *, headers=()):
     """The read-only data of the object files in which a function to be shown takes an address:
     [(object, the boundary the data lies on, its bytes)], each file once, in the order of the functions (a
     function after those it calls). A file's number in the statement is its place in this list."""
     out, seen = [], set()
-    for obj, symbol in ordered(functions):
+    for obj, symbol in ordered(functions, headers=headers):
         if arm64(obj): continue           # (no row of the AArch64 table takes an address in a file's data yet)
         rows, rodata = kdecode.read(obj, symbol, 0, 0)
         if takes_data(rows) and os.path.realpath(obj) not in seen:
@@ -833,7 +833,7 @@ def pieces(functions):
     return out
 
 
-def statement(spec_text, functions):
+def statement(spec_text, functions, *, headers=()):
     """The lines that say what is to be shown of the functions [(object, symbol)]: the read-only data of
     the object files, where a function takes an address there; each function's instructions and its
     contract, a function after those it calls; then the definitions."""
@@ -848,10 +848,18 @@ def statement(spec_text, functions):
     # A function may read the read-only data of the program's object files. The statement gives each file's
     # bytes once, before the functions, with the boundary they lie on; what is shown holds wherever the
     # program is loaded (those bytes in memory, each file's at the address its instructions take).
-    files = pieces(functions)
+    files = pieces(functions, headers=headers)
     number = {os.path.realpath(obj): k for k, (obj, _, _) in enumerate(files)}
     for _, align, rodata in files: out.append(f"piece {align} {rodata.hex().upper()}")
-    for obj, symbol in ordered(functions):
+    # In a producer's draft only, emit explicit contracts with no code.
+    # Delivery always uses the complete function list and no headers.
+    for symbol in headers:
+        out.append(f'fn {symbol}')
+        arm = arm64(functions[0][0])
+        if arm:
+            out.append('machine arm64')
+        out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=arm)
+    for obj, symbol in ordered(functions, headers=headers):
         out.append(f"fn {symbol}")
         if arm64(obj):
             # A function for AArch64: its machine, its instructions by the AArch64 table, its contract.

@@ -3,8 +3,8 @@
 
 Provides 1 ms static feedback and produces a `TypedModule` with resolved struct layouts, SoA
 metadata, contract obligations, and trace-clean parameter sets for `ode2_lower.py`.
-Bob's verifier never relies on this pass: every contract obligation is lowered into `.ocl` and
-independently verified on native ELF instructions by Lean `odeverify` and Rust `ode-verify2`.
+The two readers check machine statements. For the meaning of an Ode contract the recipient
+also relies on its translation to a statement, including the bounds on function results.
 """
 from dataclasses import dataclass, field
 import copy
@@ -176,6 +176,36 @@ def _scalar_bounds(ty, consts, src):
                 hi = min(hi, v + 1 if b.inclusive else v)
         return (lo, hi)
     return None
+
+
+def contract_upper(ty, consts, site):
+    """The statement has one constant, exclusive upper bound per result or field."""
+    b = ty.base
+    if isinstance(b, PrimType) and b.name == 'bool':
+        return 2
+    if not isinstance(b, IntType) or b.name not in INT_BITS:
+        raise Ode2TypeErr(f'{site}: the statement needs a scalar integer or bool, not a predicate or aggregate')
+    if b.lo is not None and eval_const_int(b.lo, consts) != 0:
+        raise Ode2TypeErr(f'{site}: the statement records an upper bound only; a range must start at zero')
+    if b.hi is not None:
+        v = eval_const_int(b.hi, consts)
+        if v is None or v + int(b.inclusive) <= 0:
+            raise Ode2TypeErr(f'{site}: expected a positive constant exclusive upper bound')
+    _, hi = _scalar_bounds(ty, consts, site)
+    return hi if hi < 1 << 64 else None
+
+
+def check_element_type(ref, site):
+    """A byte or word run does not record an interval for each element."""
+    for ty in (ref.inner, ref.exit_type):
+        if ty is None:
+            continue
+        b = ty.base
+        while isinstance(b, (ArrayType, SliceType)):
+            b = b.elem.base
+            if (isinstance(b, PredType) or (isinstance(b, PrimType) and b.name == 'bool')
+                    or (isinstance(b, IntType) and (b.lo is not None or b.hi is not None))):
+                raise Ode2TypeErr(f'{site}: the statement cannot represent a bound on each array or slice element')
 
 
 def _has_mutable_cap(ty):
@@ -828,6 +858,7 @@ def check_module(file_ast, mod_maps=None):
             for p in it.params:
                 p.ty = resolve_type_alias(p.ty, type_aliases, consts, src)
                 if isinstance(p.ty.base, RefType):
+                    check_element_type(p.ty.base, f'{src}: line {p.line}: parameter `{p.name}`')
                     if isinstance(p.ty.base.inner.base, SliceType):
                         esize, _, _ = type_byte_size(p.ty.base.inner.base.elem, structs, consts, src)
                         if esize != 1:
@@ -847,6 +878,7 @@ def check_module(file_ast, mod_maps=None):
                             )
             if it.ret is not None:
                 it.ret.ty = resolve_type_alias(it.ret.ty, type_aliases, consts, src)
+                contract_upper(it.ret.ty, consts, f'{src}: line {it.line}: result of `{it.name}`')
             fns[it.name] = it
             fn_order.append(it)
 
@@ -915,6 +947,10 @@ def check_module(file_ast, mod_maps=None):
                     if is_whole_mut:
                         _check_old_usage(e.rhs, mut_caps, True, src)
 
+        if fn.body is None:
+            if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params or fn.is_override:
+                raise Ode2TypeErr(f'{src}: line {fn.line}: a pending header requires a fixed extern "C" interface')
+            continue
         fn_src = getattr(fn, "_src", src)
         ltypes, soas = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
         tm.fn_local_types[fn.name] = ltypes

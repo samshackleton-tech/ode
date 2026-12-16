@@ -958,7 +958,7 @@ class Parser:
             self.eat("fn", "KW")
             params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
             ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
-            contracts = self.parse_contract_clauses()
+            contracts = self.parse_contract_clauses(in_signature=True)
             return FnType(params=params, ret=ret, contracts=contracts, line=t.line)
         if t.kind == "IDENT":
             self.i += 1
@@ -1015,13 +1015,14 @@ class Parser:
                 break
         return out
 
-    def parse_contract_clauses(self):
+    def parse_contract_clauses(self, *, in_signature=False):
         clauses = []
         while self.cur().kind == "KW" and self.cur().val in ("requires", "ensures", "decreases", "reveal", "stack", "needs"):
             t = self.cur()
             self.i += 1
             if t.val in ("requires", "ensures", "reveal"):
-                clauses.append(ContractClause(kind=t.val, items=self.parse_expr_list(), line=t.line))
+                items = self.parse_expr_list(in_signature=in_signature)
+                clauses.append(ContractClause(kind=t.val, items=items, line=t.line))
             elif t.val == "decreases":
                 clauses.append(ContractClause(kind="decreases", items=[self.parse_expr()], line=t.line))
             elif t.val == "stack":
@@ -1416,9 +1417,18 @@ class Parser:
 
     # --- Expressions (precedence climbing) ---
 
-    def parse_expr_list(self):
+    def parse_expr_list(self, *, in_signature=False):
         out = [self.parse_expr()]
-        while self.maybe(",", "OP"):
+        while self.at(",", "OP"):
+            # In an inline function type the surrounding parameter list
+            # owns the comma before the next parameter or closing paren.
+            if in_signature:
+                nxt = self.peek(1)
+                if ((nxt.kind == 'KW' and nxt.val in ('frame', 'comptime')) or
+                        (nxt.kind == 'OP' and nxt.val == ')') or
+                        (self.peek(2).kind == 'OP' and self.peek(2).val == ':')):
+                    break
+            self.i += 1
             # Stop cleanly if a trailing comma precedes `{` or another clause keyword
             if self.at("{", "OP") or (self.cur().kind == "KW" and self.cur().val in (
                 "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs", "calling"

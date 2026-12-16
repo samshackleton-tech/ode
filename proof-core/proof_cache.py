@@ -190,8 +190,14 @@ def build_fn_key(inputs, symbol, places_text, table_path):
         include(_CALL.findall(ln))
     # A constant can occur without parentheses. A directive like `fact`
     # is never a reference to the author's definition of the same name.
-    include(name for name, call in place_references(places_text or '')
-            if call or def_lines.get(name, '').startswith('0 = '))
+    params = _params(blk['contract'])
+    values = dict(params)
+    for name, call in place_references(places_text or ''):
+        if call:
+            include([name])
+        elif name not in params and def_lines.get(name, '').startswith('0 = '):
+            include([name])
+            values[name] = def_map[name]
     for c in callees:
         for ln in fn_blocks[c]["contract"]:
             include(_CALL.findall(ln))
@@ -199,13 +205,12 @@ def build_fn_key(inputs, symbol, places_text, table_path):
         include(_CALL.findall(def_lines[name]))
 
     # Keep definitions, arguments and machine symbols in separate maps.
-    params = _params(blk['contract'])
-    parts = ['v4', f'verifier:{_verifier_fingerprint()}', f'table:{os.path.basename(table_path)}']
+    parts = ['v5', f'verifier:{_verifier_fingerprint()}', f'table:{os.path.basename(table_path)}']
     if any(ln.startswith('data ') for ln in instructions):
         parts.extend(pieces)
     parts.extend(['SELF_INSTR:', *instructions, 'SELF_CONTRACT:'])
     parts.extend(_contract_line(ln, def_map, params) for ln in blk['contract'])
-    parts.extend(['SELF_PLACES:', remap_places(places_text or '', def_map, params)])
+    parts.extend(['SELF_PLACES:', remap_places(places_text or '', def_map, values)])
     for idx, c in enumerate(callees):
         contract = fn_blocks[c]['contract']
         args = _params(contract)
@@ -217,7 +222,7 @@ def build_fn_key(inputs, symbol, places_text, table_path):
         parts.append(f'def {def_map[d]} {body}')
 
     key = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:48]
-    maps = (def_map, params)
+    maps = (def_map, values)
     return key, maps, tuple({v: k for k, v in m.items()} for m in maps)
 
 
@@ -245,7 +250,7 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > _MAX_CACHE_ENTRY_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_CACHE_ENTRY_BYTES:
             return None
         with os.fdopen(fd, "rb") as f:
             fd = None
@@ -259,8 +264,8 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
                 os.close(fd)
             except OSError:
                 pass
-    if not norm_lines:
-        return None
+    # A tail call can need just `for f`, with no extra records. Replay
+    # the complete section below even when the stored fragment is empty.
     fn_lines = _remap_proof_lines(norm_lines, norm_to_cur)
     tmp_path = None
     try:
@@ -286,7 +291,7 @@ def lookup_verified(cdir, key, norm_to_cur, odeprove_bin, table_path, statement_
 
 def store(cdir, key, cur_to_norm, fn_lines):
     """Atomically store alpha-normalized proof lines. Report whether a write completed."""
-    if not cdir or not key or not fn_lines:
+    if not cdir or not key:
         return False
     tmp_path = None
     try:

@@ -17,10 +17,18 @@ fi
 if [ -n "$lake" ] && [ "${ODE_SKIP_LEAN_BUILD:-0}" != "1" ]; then
     (
         cd "$here/proof-core"
-        PATH="$(dirname "$lake"):$PATH" "$lake" build odeverify odeprove odespec arith odemachine SoundTop SoundExec
+        PATH="$(dirname "$lake"):$PATH" "$lake" build odeverify odeprove odespec arith odemachine SoundTop SoundExec ode-draft
     )
     export ODE_LEAN_BUILT=1
 fi
+
+# The full suite exercises the normal receipt and the two separate Workshop
+# producers. Build the ordinary Rust binary without the Workshop feature.
+(
+    cd "$here/proof-core/verify2-rs"
+    cargo build --release --locked
+    cargo build --release --locked --features workshop --bin ode-draft2
+)
 
 if [ -n "${PYTEST:-}" ]; then
     exec "$PYTEST" "$@"

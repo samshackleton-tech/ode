@@ -21,7 +21,7 @@ finds a line, adds it and repeats. How each kind of line is found:
 The finished library carries the records in its .ode.proof section."""
 import contextlib
 from dataclasses import dataclass
-import os, re, subprocess, sys, threading, time
+import hashlib, os, re, subprocess, sys, threading, time
 from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
 KCHECK = os.path.join(HERE, "..", "kcheck")
@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, write_records
+from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records
 import built, ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
@@ -2865,14 +2865,25 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
     also checks remaining functions modularly against callees' contracts and attaches their refusals.
     The packer supplies any reused fragments from the input ELF sections under their
     new names. The final audit checks the complete library, including these steps."""
-    functions = ordered([(obj, symbol) for obj, symbol, _ in targets])
+    numbers = discover(spec_text, targets, statement_out, out, collect_all=collect_all,
+                       stmt_lines=stmt_lines, prebuilt_proofs=prebuilt_proofs, search=search)
+    said = subprocess.run([EXE, table_for(statement_out), statement_out, out], capture_output=True, text=True).stdout
+    if not said.startswith('shown'):
+        raise SystemExit(f'prove: the verifier does not take the proof that was found:\n{said[:400]}')
+    return numbers
+
+
+def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None,
+             prebuilt_proofs=None, search=None, headers=()):
+    """Find candidate records, not a verdict. The caller must verify them."""
+    functions = ordered([(obj, symbol) for obj, symbol, _ in targets], headers=headers)
     places_of = {symbol: text for _, symbol, text in targets}
     efforts = [True, False]
     spec = ode.Spec(spec_text)
     seqs = sequences(spec)
     counted = {name: m["state"] for name, m in ode.Parser(spec_text).file()[2].items()}
     if stmt_lines is None:
-        stmt_lines = statement(spec_text, functions)
+        stmt_lines = statement(spec_text, functions, headers=headers)
     write_records(statement_out, stmt_lines)
     table_path = table_for(statement_out)
     reg_list = REGISTERS_ARM if table_path.endswith("arm64.tab") else REGISTERS
@@ -2894,6 +2905,13 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
         if search is not None:
             search[symbol]['source'] = source
             return search[symbol]['attempts']
+
+    def observe(symbol, lines):
+        # The key describes the question. This digest describes the exact
+        # answer used this time, excluding the section's own `for` line.
+        if isinstance(search, SearchCounts):
+            raw = record_text(lines).encode('utf-8')
+            search[symbol].update(records_sha256=hashlib.sha256(raw).hexdigest(), record_count=len(lines))
 
     def cached(symbol, key, mapping):
         lines = proof_cache.lookup_verified(cdir, key, mapping, session.EXE, table_path, statement_out, symbol)
@@ -2928,6 +2946,7 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
             cached_lines = cached(symbol, ckey, norm_to_cur)
             if cached_lines is not None:
                 record(symbol, 'cache')
+                observe(symbol, cached_lines)
                 CACHE_STATS["hits"] += 1
                 done = list(done) + [f"for {symbol}"] + cached_lines
                 numbers[symbol] = (0, len(cached_lines))
@@ -2940,10 +2959,13 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                 history=record(symbol, 'search'),
             )
             numbers[symbol] = (fn_runs, fn_len)
-            if cdir and ckey and len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
-                saved = proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
+            if len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
                 if isinstance(search, SearchCounts):
-                    search[symbol]['saved'] = saved
+                    observe(symbol, done[prev_done_len + 1:])
+                if cdir and ckey:
+                    saved = proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
+                    if isinstance(search, SearchCounts):
+                        search[symbol]['saved'] = saved
         except SystemExit as primary_stop:
             if not collect_all or not later:
                 raise
@@ -3000,9 +3022,6 @@ def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lin
                 raise
             raise ProofFailure(str(primary_stop), also=extras) from primary_stop
     write_records(out, done)
-    # the prover's helper is not the verifier: what was found is a proof only if `odeverify` says so
-    said = subprocess.run([EXE, table_for(statement_out), statement_out, out], capture_output=True, text=True).stdout
-    if not said.startswith("shown"): raise SystemExit(f"prove: the verifier does not take the proof that was found:\n{said[:400]}")
     return numbers
 
 

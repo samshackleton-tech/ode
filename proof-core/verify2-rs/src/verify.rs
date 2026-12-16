@@ -2085,6 +2085,17 @@ pub fn verify_statement(
     stmt: &Statement,
     proofs: &HashMap<String, ProofSection>,
 ) -> Result<usize, String> {
+    verify_after(table, stmt, proofs, HashMap::new())
+}
+
+// A delivery always starts with the empty map above. Only the separate
+// Workshop program can ask about a draft with explicit premises.
+pub(crate) fn verify_after(
+    table: &Table,
+    stmt: &Statement,
+    proofs: &HashMap<String, ProofSection>,
+    mut proven: HashMap<String, FnDecl>,
+) -> Result<usize, String> {
     if stmt.fns.is_empty() {
         return Err("the statement has no function".to_owned());
     }
@@ -2094,7 +2105,6 @@ pub fn verify_statement(
             return Err(format!("proof section `for {pname}` names no function in statement"));
         }
     }
-    let mut proven: HashMap<String, FnDecl> = HashMap::new();
     for fn_decl in &stmt.fns {
         if proven.contains_key(&fn_decl.name) {
             return Err(format!("two functions are named `{}`", fn_decl.name));

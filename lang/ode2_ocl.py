@@ -14,7 +14,9 @@ from ode2_parse import (
     FieldExpr, IfExpr, CompExpr, ListExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
-from ode2_type import INT_BITS, INT_BYTES, _is_trace_type, _base_struct_name
+from ode2_type import (
+    INT_BITS, INT_BYTES, _is_trace_type, _base_struct_name, Ode2TypeErr, contract_upper, check_element_type,
+)
 
 
 class OclErr(Exception):
@@ -265,24 +267,6 @@ def block_to_tuple(blk, env_types=None, consts=None, slice_len_map=None, width_b
     return res
 
 
-def _ret_below_of(ret_spec, consts):
-    if ret_spec is None:
-        return None
-    b = ret_spec.ty.base
-    if isinstance(b, PredType):
-        b = b.base
-    if isinstance(b, PrimType) and b.name == "bool":
-        return 2
-    if isinstance(b, IntType):
-        if b.hi is not None:
-            v = eval_const_int(b.hi, consts)
-            if v is not None:
-                return v + 1 if b.inclusive else v
-        if INT_BITS[b.name] < 64:
-            return 1 << INT_BITS[b.name]
-    return None
-
-
 def _emit_scalar_req_tuples(var_name, ty, consts, asks):
     b = ty.base if isinstance(ty, TypeRef) else ty
     if isinstance(b, PredType):
@@ -297,7 +281,8 @@ def _emit_scalar_req_tuples(var_name, ty, consts, asks):
         return
     if isinstance(b, IntType):
         bits = INT_BITS[b.name]
-        if bits < 64 and b.hi is None:
+        hi = eval_const_int(b.hi, consts) if b.hi is not None else None
+        if bits < 64 and (hi is None or hi + int(b.inclusive) > 1 << bits):
             asks.append(("bin", "<", ("name", var_name), ("num", 1 << bits)))
         if b.lo is not None:
             lo_t = expr_to_tuple(b.lo, {}, consts)
@@ -353,7 +338,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     spoils = []
     conditions = []
     returns = None
-    ret_below = _ret_below_of(cd.ret, consts)
+    ret_below = contract_upper(cd.ret.ty, consts, 'contract result') if cd.ret else None
     stack = None
     needs = []
     decreases = None
@@ -392,6 +377,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     for p in cd.params:
         b = p.ty.base
         if isinstance(b, RefType):
+            check_element_type(b, f'contract parameter `{p.name}`')
             ib = b.inner.base
             if isinstance(ib, SliceType):
                 eb = _array_elem_bytes(b.inner)
@@ -440,7 +426,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
                 args.append((p.name, "counter"))
             else:
                 args.append((p.name, "number"))
-                _emit_scalar_req_tuples(p.name, p.ty, consts, asks)
+            _emit_scalar_req_tuples(p.name, p.ty, consts, asks)
             if _is_trace_type(p.ty):
                 trace.append(p.name)
 
@@ -580,6 +566,8 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
     if stack is None:
         raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
+    if cd.ret is not None and returns is None:
+        raise OclErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
     if not (leaves or spoils or conditions or returns is not None):
         raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
@@ -647,7 +635,10 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
         cname = cd.name if cd.name is not None else default_name
         if cname in contracts:
             raise OclErr(f"{src}: line {cd.line}: duplicate `contract {cname}`")
-        contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns, fn_param_types=fn_param_types)
+        try:
+            contracts[cname] = _contract_decl_to_dict(cd, consts_val, word_mode_fns, fn_param_types=fn_param_types)
+        except Ode2TypeErr as exc:
+            raise OclErr(f'{src}: line {cd.line}: {exc}') from exc
 
     fns = {}
     for sf in spec_decls:

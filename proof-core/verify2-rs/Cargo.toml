@@ -2,7 +2,17 @@
 name = "ode-verify2"
 version = "0.1.0"
 edition = "2021"
+default-run = "ode-verify2"
 description = "Standalone Rust proof verifier for Ode .statement and .proof files"
+
+[features]
+workshop = []
+
+[[bin]]
+name = "ode-draft2"
+path = "workshop.rs"
+required-features = ["workshop"]
+test = false
 
 [dependencies]
 chumsky = { version = "1.0.0-alpha.8", default-features = false, features = ["std"] }

@@ -766,14 +766,25 @@ def _operands(match):
     return body, '', ''
 
 
+_BINDING = re.compile(r'^(\s*(?:name|slot)\s+)(\w+)(\s*=.*)$')
+
+
+def _place_sites(text):
+    for block in re.split(r'(?m)(?=^(?:place|check) \+)', text):
+        lines = block.splitlines(keepends=True)
+        yield lines, dict.fromkeys(m[2] for line in lines if (m := _BINDING.match(line)))
+
+
 def place_references(text):
-    """Names in the source expressions of a place, with their role at this use."""
-    for line in text.splitlines():
-        if field := _PLACE_FIELD.match(line):
-            left, _, right = _operands(field)
-            for expr in (left, right):
-                for word, call in _OPERAND.findall(expr):
-                    yield word, bool(call)
+    """Free references in source expressions, in the same scopes as remap_places."""
+    for lines, local in _place_sites(text):
+        for line in lines:
+            if field := _PLACE_FIELD.match(line):
+                left, _, right = _operands(field)
+                for expr in (left, right):
+                    for word, call in _OPERAND.findall(expr):
+                        if call or word not in local:
+                            yield word, bool(call)
 
 
 def remap_places(text, definitions, names):
@@ -784,12 +795,9 @@ def remap_places(text, definitions, names):
     """
     if not text:
         return text
-    binding = re.compile(r'^(\s*(?:name|slot)\s+)(\w+)(\s*=.*)$')
     reserved = set(names) | set(names.values())
 
-    def site(block):
-        lines = block.splitlines(keepends=True)
-        local = dict.fromkeys(m[2] for line in lines if (m := binding.match(line)))
+    def site(lines, local):
         fresh = 0
         for name in local:
             if name not in reserved:
@@ -811,12 +819,12 @@ def remap_places(text, definitions, names):
             return m[1] + _OPERAND.sub(replace, left) + after + _OPERAND.sub(replace, right)
 
         for line in lines:
-            if binding.match(line):
-                yield binding.sub(lambda m: m[1] + local[m[2]] + m[3], line)
+            if _BINDING.match(line):
+                yield _BINDING.sub(lambda m: m[1] + local[m[2]] + m[3], line)
             else:
                 yield _PLACE_FIELD.sub(clause, line)
 
-    return ''.join(line for block in re.split(r'(?m)(?=^(?:place|check) \+)', text) for line in site(block))
+    return ''.join(line for lines, local in _place_sites(text) for line in site(lines, local))
 
 
 def remap_proof_expr(line, top_map, names):

@@ -50,7 +50,7 @@ Check each `spec fn` against its argument and result types and show that it term
 
 Run from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
 
-`check` covers all functions by default. Before writing a caller, use `ode check SRC --fn NAME --as-helper --verifier both`. This checks a private helper and its dependencies, not the exported entry. `advise` and `refute` accept the same selection.
+`check` covers every body by default. `ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its dependencies. Omit `--as-helper` for `extern "C"`. `advise` and `refute` accept the same selection.
 
 ```sh
 # Development: type-check, compile, prove, and verify one target
@@ -132,10 +132,10 @@ The table pairs syntax with its proof obligations. The compiler preserves order 
 | Construct | Syntax | Deterministic lowering & proof semantics |
 |---|---|---|
 | Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | `const` requires a type. The initializer of `let x` can refer to an outer `x`. `var` permits assignment. Blocks and `drop x` release registers. |
-| Refinements & capabilities | `u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)` | Bounds are constant; `hi` is **exclusive** (`u64<0..B>` means `< B`). Refinement returns and refined struct fields (`&out Struct` / `&Struct` / `Fe[B]`) propagate bounds across calls. `&out` writes disjoint memory; `&mut` reads/writes; `&Struct` passes read-only structs (1 reg). |
+| Refinements & capabilities | `u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)` | `hi` is **exclusive**. Inputs can specify both bounds. Results and integer fields in `&out Struct` / `&Struct` specify only an upper bound (`u64<0..B>`, constant `B`). Arrays carry no element refinements. `&out` writes disjoint memory; `&mut` reads/writes; `&Struct` reads (1 register). |
 | Explicit stack frames | `frame var st: S`, `frame(x86_64) var x: u64`, `frame(x86_64) p: u64`, `var tmp: [u8; 64] align(64)` | Zero hidden spills (`frame(arch)` works on locals and parameters and is stripped from `.ocl`). Regs: `x86_64` 12 scalar (6 CS), 14 `u32x4`; `arm64` 22 (10), 22. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); Wrapping mod `2^w`: `+%`, `-%`, `*%` | Exact ops prove no overflow/underflow. Wrapping ops (`+%`, `-%`, 1-insn `imul`/`mul` `*%`) work identically in `spec fn` and `fn`. |
-| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | Scalar `&`, `\|`, `^` and constant shifts `k` in `0..63` work in code and specs (`>>>` rotates 32-bit `u32` words). |
+| Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | Scalar `&`, `\|`, `^`, `<<` and `>>` work in code and specs (constant shifts `0..=63`). In specs, `>>>` rotates `u32` right by `0..=32` bits. |
 | Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms must be safe to evaluate and do not hide addresses/trip counts). |
 | Scalar & strided memory | `a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `out.u64(i) := v`, `[Struct; N]` | Read-only `&[u8]` accepts dynamic length `a.len` (fixed `&[u8; N]` coerces to `&[u8]` at calls); `&out`/`&mut` take fixed `N`. `[Struct; N]` lowers to SoA strided `le_bytes`. |
 | Contracts, prefetch, streams | `requires ...`, `ensures ...`, `aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_*`, `stream_*` | `requires`: linear comparisons over scalar params, `.len`, `const`s, or constant bounds `p.f < CONST` on fixed `&Struct` (never field-to-field or `spec fn` calls). Non-void `fn` uses `result == E` for `-> T`, or `r == E` for `-> (r: T)`; outputs use `out == E`, every `out.f == E`, and optional constant bounds `out.f < B` or `out.f <= B`. Keep `<= 6` ABI args on C-ABI `x86_64` fns (`&[T]` takes 2). |
@@ -297,7 +297,7 @@ On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; AAP
 
 ### `inline fn` Templates and the `std/` Library
 
-A callable `fn` requires `ensures`. Use `inline fn` for small straight-line templates: a void `inline fn` is called as a statement, while a value-returning template declares `-> ty` and returns a value (`comptime` binds compile-time constants):
+A callable `fn` requires `ensures`. A template (`inline fn`) can take constants (`comptime`) and callbacks (`f: inline fn(x: u64) -> u64`). Pass a named function or an inline lambda. Call a void template as a statement. Here a template returns a vector:
 
 ```ode
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"  // std/vec.ode
@@ -308,7 +308,7 @@ inline fn mix_step(a: u32x4, b: u32x4, c: u32x4, comptime r: u64) -> u32x4 {
 }
 ```
 
-`std/` modules have zero compiler privilege and sit in the default hash-matched store (`ode hash std/*.ode`); structurally identical `spec fn`/`const` blocks unify across imported modules:
+The default store contains these ordinary modules. Each digest identifies a file, not a contract. To share a definition, import the same module.
 
 | Module | BLAKE3-256 digest (`ode hash`) | Exports / helpers |
 |---|---|---|

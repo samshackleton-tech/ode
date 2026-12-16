@@ -489,7 +489,10 @@ def _subst_expr(expr, env, lam_env, counter, src):
         callee = expr.callee
         if isinstance(callee, IdentExpr):
             if callee.name in lam_env:
-                return _inline_lambda_expr(lam_env[callee.name], args2, counter, src)
+                target = lam_env[callee.name]
+                if isinstance(target, LambdaExpr):
+                    return _inline_lambda_expr(target, args2, counter, src)
+                callee = target
         else:
             callee = _subst_expr(callee, env, lam_env, counter, src)
         return CallExpr(callee=callee, args=args2, line=expr.line)
@@ -658,9 +661,10 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
     for p, a in zip(inl.params, args):
         if isinstance(a, LambdaExpr):
             lam_env[p.name] = a
-        elif isinstance(a, IdentExpr) and a.name in inlines:
-            other = inlines[a.name]
-            lam_env[p.name] = LambdaExpr(params=other.params, ret=other.ret, contracts=other.contracts, body=other.body, line=other.line)
+        elif isinstance(p.ty.base, FnType) and isinstance(a, IdentExpr):
+            # The argument names a function. Preserve the target through
+            # staging; a named template expands at the call like any other.
+            lam_env[p.name] = a
         elif isinstance(p.ty.base, RefType) and isinstance(a, RefExpr):
             want_m = p.ty.base.mode
             got_m = a.mode

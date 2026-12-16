@@ -316,12 +316,12 @@ The `extern "C" fn` contract promises `result == zeros(a)` and no local stack be
 An address calculation must not wrap. A hash round often must. Table 1 distinguishes exact arithmetic from arithmetic modulo the width of a machine value.
 
 #booktable(
-  1, "Value domains, machine carriers, and operator rules",
+  1, "Values, operations and proof obligations",
   columns: (1.02in, 1.38in, 2.15in, 2.25in),
   size: 7.9pt,
-  ([Carrier / type], [Domain & injection], [Operators & definedness], [Code lowering & proof notes]),
-  [`nat` / `bool` (spec)], [Natural numbers; truth values represented by 0 and 1], [Exact `+` and `*`; `-` requires a nonnegative result; `/` and `%` require a positive divisor.], [Each machine integer here denotes a natural number within its width bound. `bool` occupies a register in code.],
-  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64<lo..hi>` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` wrap at $2^w$. Bitwise `& | ^`, constant shifts, `>>>` rotates a 32-bit word right.], [Machine code must show that exact operations fit. Parameter and result refinements give entry and return bounds.],
+  ([Type], [Values], [Operations], [Machine code and proof]),
+  [`nat` / `bool` (spec)], [Natural numbers; truth values represented by 0 and 1], [Exact `+` and `*`; `-` requires a nonnegative result; `/` and `%` require a positive divisor.], [The proof must show that exact results fit their machine type. In code a `bool` occupies a register.],
+  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64<lo..hi>` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` wrap at $2^w$. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. In specifications `>>>` rotates `u32` right by 0 to 32 bits.], [A parameter may give both bounds, as in `u64<1..9>`. Results and integer fields may give only a constant upper bound, as in `u64<0..9>`.],
   [Capabilities], [Shared `&T`, exclusive `&out T` or `&mut T`], [Length `a.len`, element `a[i]`, slice `a[lo..hi]` and field `s.field`.], [The verifier checks permissions and disjointness (§3). Arrays of structures use strided byte runs.],
   [`u32x4`, `u32x16` (code)], [4 or 16 lanes of 32 bits each], [Per-lane modular arithmetic, bitwise operations, shifts, shuffles and selected cryptographic instructions.], [Four lanes use `xmm` or `v` registers. Sixteen lanes require x86-64 `zmm` registers.],
   [`select(cmp, t, f)` (code)], [Scalar selection], [Both arms evaluate. Both must meet their obligations. Bind calls before the selection.], [`cmp` and `cmov*` on x86-64 or `csel` on AArch64; no branch on the comparison.],
@@ -331,20 +331,26 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
 
 *Definedness.* Floor division `a / b` and remainder `a % b` require `b > 0`; `a - b` on `nat` requires `a >= b`; `a[i]` requires `0 <= i < a.len`.
 
-*Precedence* (high to low, left-associative within binary levels; chained comparisons such as `a < b < c` are rejected): call/index/field, unary `!`/`~`/`-`, `* *% / %`, `+ - +% -%`, `<< >> >>>`, `&`, `^`, `|`, relational comparisons (`== != < <= > >=`, non-associative), `&&`, `||`. Three punctuation roles remain strictly distinct: `=` binds immutable definitions (`const`, `type`, `spec fn`, `let`), `:=` mutates (`var`, assignment, buffer store), and `==` tests equality everywhere including `ensures` and `invariant`.
+*Precedence.* Each group below binds more tightly than the next. Binary operators at the same level group to the left, except that comparisons cannot chain (`a < b < c`).
+#block(above: 0.55em, below: 0.55em)[
+  #set par(justify: false)
+  1–5. Call, index and field → unary `! ~ -` → `* *% / %` → `+ - +% -%` → `<< >> >>>`\
+  6–11. `&` → `^` → `|` → `== != < <= > >=` → `&&` → `||`
+]
+`=` binds a definition, `:=` stores a value and `==` tests equality. In Ode, unlike C, `x & 1 == 0` tests `(x & 1) == 0`.
 
 == Canonical-Text Contract Identifiers
 
-Two implementations may call the same quantity by different names. Bob needs an identifier that survives this choice. `ode canon` keeps the contract and the definitions it uses, removes comments and hardware assignments, and numbers names in a fixed order.
+How can Bob tell whether an object carries the contract he chose, even if the programmer renamed the parameters? `ode canon` keeps the contract and the definitions it uses, removes comments and hardware assignments, and numbers names in a fixed order.
 
 #fig(
   2,
   "figures/fig2-canon.svg",
-  "From authored .ode contract to canonical .ocl text and BLAKE3-256 identifier",
-  [Source, canonical contract and its 52-character BLAKE3-256 ID (lowercase RFC 4648 base 32, no padding). Long lines wrap for display. Only the canonical bytes enter the digest. The glossary is optional.],
+  "From an Ode contract to its identifier",
+  [Only the canonical bytes enter the digest. The 52-character ID uses lowercase RFC 4648 base 32 without padding. Long lines wrap for display.],
 )
 
-Hashing the canonical bytes gives the contract identifier (O’Connor et al., 2020). Renaming bound variables consistently preserves it. Algebraic equivalence alone does not guarantee the same ID. `ode hash file.ode` hashes every byte in a module, including comments. Table 2 identifies what contributes to the contract digest.
+The contract ID is the BLAKE3-256 digest of the canonical `.ocl` text (O’Connor et al., 2020). The object carries that text in `.ode.ocl`. Renaming bound variables consistently preserves the ID. Rewriting an equation can change it. The module ID (`ode hash file.ode`) covers the entire file, comments included. Table 2 lists the inputs to the contract digest.
 
 #booktable(
   2, "Field-by-field canonicalization: what enters .ode.ocl and the 52-char BLAKE3 identifier",
@@ -356,14 +362,14 @@ Hashing the canonical bytes gives the contract identifier (O’Connor et al., 20
   [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures out == ...`), and `reveal` clause is hashed into `.ode.ocl`.],
   [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`, explicit or compiler-inferred) are caller duties; `decreases` records recursive termination. Implementation changes that alter inferred `stack` or `needs` change `.ode.ocl` and its ID.],
   [Author names & comments], [No], [Stripped; optional display glossaries map `f0`/`a0` back to names without affecting the hash.],
-  [`calling { ... }`, `proto`/`mixin`/`fix`, `inline fn`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.ocl`.],
-  [`for <arch>` body, `frame`/`frame(arch)`, `budget`], [No], [Implementation instructions, stack-slot placement hints, and static speed budgets never enter `.ode.ocl` directly (only inferred `stack`/`needs` obligations do).],
+  [`calling { ... }`, `inline fn`, `proto`, `mixin`, `fix`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.ocl`.],
+  [`for <arch>` body, `frame`, `frame(arch)`, `budget`], [No], [Implementation instructions, stack-slot placement hints, and static speed budgets never enter `.ode.ocl` directly (only inferred `stack`/`needs` obligations do).],
 )
 
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `jlikzkbkrka63ikgs6jx6o5cgq2ifhqtjmswsgqciupklbtzsycq`
+  BLAKE3 `za4oznjgdtur5ar6pmuuto3jiojaed3obfirdmrdo6jjptwjfwfa`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
@@ -567,7 +573,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `52bzy32vxveopwea4xewdjb7d23gkic2mwfkvtjxmlrddla3figa`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `c4nywxo6e5b7dkjqxwr7ytyebuybtvupjf7rpq65bs4qvqkm3ska`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.

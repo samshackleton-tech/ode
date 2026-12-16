@@ -106,7 +106,7 @@ class _Scope:
             name = self.resolve(e.name, e.line, self.values)
             return e if name == e.name else replace(e, name=name)
         if isinstance(e, P.FieldExpr):
-            if isinstance(e.base, P.IdentExpr):
+            if isinstance(e.base, P.IdentExpr) and e.base.name not in self.values:
                 exports = self.aliases.get(e.base.name, {})
                 if e.field in exports:
                     return P.IdentExpr(name=exports[e.field], line=e.line)
@@ -213,7 +213,7 @@ class _Scope:
                 if cl.kind in ('requires', 'ensures', 'reveal', 'decreases', 'stack'):
                     at = post if cl.kind == 'ensures' else scope
                     cl.items = [at.expr(e) for e in cl.items]
-        if not isinstance(fn, P.FnType):
+        if not isinstance(fn, P.FnType) and fn.body is not None:
             fn.body = scope.block(fn.body)
         return fn
 
@@ -407,6 +407,11 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             fn_rec["name"] in called_by_other or (root_names is not None and fn_rec["name"] not in root_names)
         )
         for arch in TARGETS:
+            if not fn_rec['impls']:
+                # A declared C interface contributes its full stack demand,
+                # never private register or preservation facts from a body.
+                callee_stack[arch][fn_rec['name']] = fn_rec['stack_budget']
+                continue
             im = fn_rec["impls"].get(arch)
             if im is None or not im.get("hl"):
                 continue
@@ -501,7 +506,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
 
 
 def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify",
-                  helper_names=()):
+                  helper_names=(), *, declarations=()):
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
     store_dirs = ode_lib.default_stores(stores)
     dir_cache = {}
@@ -551,6 +556,13 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
 
     linked = frozenset(rec['prefix'] + it.name for rec in mods.values()
                        for it in rec['ast'].items if getattr(it, 'name', None))
+    # A Workshop header is local to the root file from the start. An
+    # imported module cannot borrow it to supply a missing declaration.
+    for decl in declarations:
+        if not isinstance(decl, P.FnDecl) or decl.body is not None or decl.name in linked:
+            raise UnifiedErr(f'{src}: expected a distinct function header')
+        linked = linked | {decl.name}
+    headers = []
     for mkey in order:
         rec = mods[mkey]
         pref = rec["prefix"]
@@ -560,6 +572,10 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
             nm = getattr(it, "name", None)
             if nm:
                 self_map[nm] = pref + nm
+        if mkey == ROOT_KEY:
+            self_map.update((d.name, d.name) for d in declarations)
+            headers = [_rewrite_item_names(d, pref, alias_maps, self_map, linked=linked, src=src)
+                       for d in declarations]
         export_maps[mkey] = self_map
         for it in rec["ast"].items:
             rew = _rewrite_item_names(it, pref, alias_maps, self_map, linked=linked, src=rec["path"])
@@ -576,6 +592,8 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     merged_ast = P.FileAst(uses=[], items=merged_items, src=src)
     try:
         staged_all, mod_maps = ode2_proto.stage_file(merged_ast, target=target)
+        # Headers have no body to stage. Type their signatures with the rest.
+        staged_all.items.extend(headers)
         tm = ode2_type.check_module(staged_all, mod_maps=mod_maps)
         bundle = ode2_lower.DirectLowerer(tm, helper_names=helper_names).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
@@ -617,12 +635,15 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
     for fn_rec in target_fns:
         sym = fn_rec["symbol"]
         last_sym = sym
-        impl = _select_impl(fn_rec, target_key, src) if target_key is not None else next(iter(fn_rec["impls"].values()))
-        clauses = list(fn_rec["ocl_clauses"]) + list(impl.get("extra_clauses") or ())
+        clauses = list(fn_rec['ocl_clauses'])
+        impl = None
+        if fn_rec['impls']:
+            impl = _select_impl(fn_rec, target_key, src) if target_key is not None else next(iter(fn_rec['impls'].values()))
+            clauses.extend(impl.get('extra_clauses') or ())
         lines = [f"contract {sym}({fn_rec['ocl_params_text']}){fn_rec['ocl_ret']} {{"]
         for cl in clauses:
             lines.append(f"    {cl}")
-        if include_calling and impl.get("calling_text"):
+        if include_calling and impl and impl.get("calling_text"):
             for ln in impl["calling_text"].splitlines():
                 lines.append(f"    {ln}")
         lines.append("}")

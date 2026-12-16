@@ -302,6 +302,23 @@ extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
         self.assertEqual(key(), key('def fact x = (name x)', 'def n x = (name x)'))
         self.assertNotEqual(key(), key(bound=3))
 
+    def test_bare_annotation_constant_follows_its_definition(self):
+        def key(name, value, parameter='n'):
+            rows = ['fn f', 'i 0 1 .ret', f'arg {parameter} number', f'def {name} = (num {value})']
+            site = 'check +0x0 {\n    fact ' + parameter + ' <= ' + name + '\n}\n'
+            return proof_cache.build_fn_key(proof_cache.key_inputs(rows), 'f', site, 'x86.tab')[0]
+
+        self.assertEqual(key('Limit', 8), key('C0', 8))
+        self.assertNotEqual(key('Limit', 8), key('Limit', 9))
+        self.assertEqual(key('n', 8), key('n', 9))  # the parameter shadows the constant
+
+        def local(value):
+            rows = ['fn f', 'i 0 1 .ret', f'def limit = (num {value})']
+            site = 'check +0x0 {\n    name limit = rax\n    fact limit <= 8\n}\n'
+            return proof_cache.build_fn_key(proof_cache.key_inputs(rows), 'f', site, 'x86.tab')[0]
+
+        self.assertEqual(local(7), local(8))
+
     def test_only_branch_operands_can_introduce_a_callee(self):
         def key(machine, op, fn, param, access, extra=()):
             rows = [f'fn {fn}', f'arg {param} {access} 8', 'fn g', *machine,

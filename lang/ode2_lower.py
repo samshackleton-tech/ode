@@ -17,7 +17,7 @@ from ode2_parse import (
     FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
-from ode2_type import INT_BITS, INT_BYTES, type_byte_size, _base_struct_name, _is_trace_type
+from ode2_type import INT_BITS, INT_BYTES, contract_upper, type_byte_size, _base_struct_name, _is_trace_type
 from ode2_ocl import format_type, format_expr, format_block_inline
 
 
@@ -1379,7 +1379,10 @@ class DirectLowerer:
                         if kv is not None and kv >= 0:
                             ub = kv if e.op == "<" else kv + 1
                             if 0 < ub < (1 << 64):
-                                ret_below_from_ensures = ub if ret_below_from_ensures is None else min(ret_below_from_ensures, ub)
+                                if isinstance(fn.ret.ty.base, IntType):
+                                    ret_below_from_ensures = ub if ret_below_from_ensures is None else min(ret_below_from_ensures, ub)
+                                elif ub < 2:
+                                    raise Ode2LowerErr(f'{self.src}: line {e.line}: a bool result cannot record a tighter bound')
                                 continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                         lnm = e.lhs.name
@@ -1546,14 +1549,11 @@ class DirectLowerer:
                     for fl in sl.fields:
                         if fl.elem_bytes not in (1, 2, 4, 8):
                             continue
-                        fb = fl.ty.base.base if isinstance(fl.ty.base, PredType) else fl.ty.base
-                        eff_bd = None
-                        if isinstance(fb, PrimType) and fb.name == "bool":
-                            eff_bd = 2
-                        elif isinstance(fb, IntType) and fb.hi is not None:
-                            hv = eval_const_int(fb.hi, env_c, self.src)
-                            if hv is not None:
-                                eff_bd = hv + 1 if fb.inclusive else hv
+                        fb = fl.ty.base
+                        if not (isinstance(fb, (IntType, PredType)) or isinstance(fb, PrimType) and fb.name == 'bool'):
+                            continue
+                        site = f'{self.src}: line {p.line}: field `{p.name}.{fl.name}`'
+                        eff_bd = contract_upper(fl.ty, env_c, site)
                         if eff_bd is not None and 0 < eff_bd < (1 << (fl.elem_bytes * 8)):
                             cl_s = _fmt_buf_bound(kw, p.name, fl.offset, fl.elem_bytes, eff_bd)
                             if cl_s not in ocl_clauses:
@@ -1662,6 +1662,38 @@ class DirectLowerer:
             rty = format_type(rw_rty)
             ocl_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
 
+        if fn.body is None:
+            if not explicit_stack or stack_budget is None or base_needs or any(c.kind == 'decreases' for c in fn.contracts):
+                raise Ode2LowerErr(f'{self.src}: line {fn.line}: header `{fn.name}` needs stack(N), no features or recursion')
+            impls = {}
+        else:
+            impls = self._implementations(fn, env_types, slice_len_map)
+
+        return {
+            "name": fn.name,
+            "symbol": fn.name,
+            "line": fn.line,
+            "extern_c": fn.extern_abi == "C",
+            "preserves_all": bool(fn.calling and fn.calling.preserves_all),
+            "has_return": fn.ret is not None,
+            "hl_params": hl_params,
+            "param_storage": {
+                p.name: (True if p.storage.target is None else frozenset({p.storage.target}))
+                for p in fn.params if p.storage is not None
+            },
+            "params_text": ", ".join(f"{n}: {k}" for n, k in hl_params),
+            "ocl_params_text": ", ".join(ocl_params),
+            "ocl_ret": ocl_ret,
+            "ocl_clauses": ocl_clauses,
+            "explicit_stack": explicit_stack,
+            "stack_budget": stack_budget,
+            "base_needs": base_needs,
+            "writable_bufs": writable_bufs,
+            "src": self.src,
+            "impls": impls,
+        }
+
+    def _implementations(self, fn, env_types, slice_len_map):
         ctx = dict(fn_name=fn.name, env_types=env_types, param_types=env_types, slice_len_map=slice_len_map,
                    soa_arrays={}, addr_taken=self._collect_addr_taken(fn.body), flat_structs=set())
         asm_blocks = [st for st in fn.body.stmts if isinstance(st, AsmBlockStmt)]
@@ -1713,30 +1745,7 @@ class DirectLowerer:
                     "arch": arch, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": fn.line,
                     "extra_clauses": [], "calling_text": None, "portable": True,
                 }
-
-        return {
-            "name": fn.name,
-            "symbol": fn.name,
-            "line": fn.line,
-            "extern_c": fn.extern_abi == "C",
-            "preserves_all": bool(fn.calling and fn.calling.preserves_all),
-            "has_return": fn.ret is not None,
-            "hl_params": hl_params,
-            "param_storage": {
-                p.name: (True if p.storage.target is None else frozenset({p.storage.target}))
-                for p in fn.params if p.storage is not None
-            },
-            "params_text": ", ".join(f"{n}: {k}" for n, k in hl_params),
-            "ocl_params_text": ", ".join(ocl_params),
-            "ocl_ret": ocl_ret,
-            "ocl_clauses": ocl_clauses,
-            "explicit_stack": explicit_stack,
-            "stack_budget": stack_budget,
-            "base_needs": base_needs,
-            "writable_bufs": writable_bufs,
-            "src": self.src,
-            "impls": impls,
-        }
+        return impls
 
     def lower(self):
         const_ocl = [f"const {nm}: u64 = {val}" for nm, val in self.tm.consts.items()]
