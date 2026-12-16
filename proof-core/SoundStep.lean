@@ -2380,6 +2380,16 @@ private theorem rowUpperBoundAux_sound {facts : List Row} {ρ : Nat → Int} (hf
             simp only [Arithmetic.dot, Nat.add_zero, shift_dot]
             omega
 
+private theorem rowUpperBound_sound {facts : List Row} {r : Row} {u : Int} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (h : rowUpperBound facts r = some u) : ev ρ r ≤ u := by
+  unfold rowUpperBound at h
+  obtain ⟨a, ha, rfl⟩ := Option.map_eq_some_iff.mp h
+  have ih := rowUpperBoundAux_sound hf r.coeff 0 ha
+  have hfn : (fun k => ρ (0 + k)) = ρ := by funext k; simp
+  rw [hfn] at ih
+  simp only [ev]
+  omega
+
 theorem rowBoundedBy_sound {facts : List Row} {r : Row} {hi : Int} {ρ : Nat → Int}
     (hf : ∀ f ∈ facts, f.holds ρ) (h : rowBoundedBy facts r hi = true) : ev ρ r ≤ hi := by
   unfold rowBoundedBy at h
@@ -2388,17 +2398,40 @@ theorem rowBoundedBy_sound {facts : List Row} {r : Row} {hi : Int} {ρ : Nat →
   · have g := plain_sound hp ρ hf
     rw [ev_sub, ev_const] at g
     omega
-  · simp only [Bool.and_eq_true] at hub
-    unfold rowUpperBound at hub
-    cases ha : rowUpperBoundAux facts r.coeff 0 with
-    | none => simp [ha] at hub
+  · cases hu : rowUpperBound facts r with
+    | none => simp [hu] at hub
     | some u =>
-      simp only [ha, Option.map_some, decide_eq_true_eq] at hub
-      have ih := rowUpperBoundAux_sound hf r.coeff 0 ha
-      have hfn : (fun k => ρ (0 + k)) = ρ := by funext k; simp
-      rw [hfn] at ih
-      simp only [ev]
+      simp only [hu, Bool.and_eq_true, decide_eq_true_eq] at hub
+      exact Int.le_trans (rowUpperBound_sound hf hu) hub.2
+
+private theorem bitCeiling_sound {facts : List Row} {r : Row} {u : Int} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (h : bitCeiling facts r = some u) : ev ρ r ≤ u := by
+  unfold bitCeiling at h
+  split at h
+  next c hc => injection h with e; rw [ev_isConst hc, e]; exact Int.le_refl _
+  next =>
+    split at h
+    · rcases List.mem_append.mp (least_mem h) with hd | hi
+      · exact boundOf_sound (Option.mem_toList.mp hd) ρ hf
+      · exact rowUpperBound_sound hf (Option.mem_toList.mp hi)
+    · exact boundOf_sound h ρ hf
+
+private theorem commonWidth_sound {facts : List Row} {x y : Row} {k xa xb : Nat} {ρ : Nat → Int}
+    (hf : ∀ f ∈ facts, f.holds ρ) (h : commonWidth facts x y = some k)
+    (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) : xa < 2 ^ k ∧ xb < 2 ^ k := by
+  unfold commonWidth at h
+  split at h
+  next a b ha hb =>
+    dsimp only at h
+    split at h
+    · injection h with e
+      subst k
+      have ax := bitCeiling_sound hf ha
+      have by' := bitCeiling_sound hf hb
+      have lt := Nat.lt_log2_self (n := (max a b).toNat)
       omega
+    · cases h
+  next => cases h
 
 theorem symLow_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : bounded s.nvars x) (pos : 0 < m) (x0 : 0 ≤ ev ρ x) :
@@ -2559,11 +2592,7 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
       · unfold orBound at m
         split at m
         next hfind =>
-          have hp := List.find?_some hfind
-          simp only [Bool.and_eq_true] at hp
-          have g1 := plain_sound hp.1 ρ H.facts
-          have g2 := plain_sound hp.2 ρ H.facts
-          simp only [ev_sub, ev_const] at g1 g2
+          have hp := commonWidth_sound H.facts hfind hx2 hy2
           have a1 : xa ≤ 1 := by omega
           have a2 : xb ≤ 1 := by omega
           have h_or : xa ||| xb ≤ 1 ∧ xa ||| xb ≤ xa + xb := by
@@ -2576,14 +2605,8 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
         next k _ hfind =>
           simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
           subst m
-          have hp := List.find?_some hfind
-          simp only [Bool.and_eq_true] at hp
-          have g1 := plain_sound hp.1 ρ H.facts
-          have g2 := plain_sound hp.2 ρ H.facts
-          simp only [ev_sub, ev_const] at g1 g2
+          obtain ⟨a1, a2⟩ := commonWidth_sound H.facts hfind hx2 hy2
           have cast : ((2 ^ k : Nat) : Int) = (2 : Int) ^ k := by simp
-          have a1 : xa < 2 ^ k := Int.ofNat_lt.mp (by rw [cast]; omega)
-          have a2 : xb < 2 ^ k := Int.ofNat_lt.mp (by rw [cast]; omega)
           have a3 : ((xa ||| xb : Nat) : Int) < ((2 ^ k : Nat) : Int) := Int.ofNat_lt.mpr (Nat.or_lt_two_pow a1 a2)
           rw [holds_iff, ev_sub, ev_const, ev_var, new]
           rw [cast] at a3
@@ -3394,13 +3417,8 @@ private theorem bitWidthBound_holds {facts : List Row} {x y : Row} {v : Nat} {ρ
   unfold bitWidthBound at m
   split at m
   next k hfind =>
-    have hp := List.find?_some hfind
-    simp only [Bool.and_eq_true] at hp
-    have g1 := rowBoundedBy_sound hf hp.1
-    have g2 := rowBoundedBy_sound hf hp.2
+    obtain ⟨hxa, hxb⟩ := commonWidth_sound hf hfind hx hy
     have hpow : ((2 ^ k : Nat) : Int) = (2 : Int) ^ k := by simp
-    have hxa : xa < 2 ^ k := by omega
-    have hxb : xb < 2 ^ k := by omega
     have hz : z < 2 ^ k := hstep k hxa hxb
     simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
     rw [holds_iff, ev_sub, ev_const, ev_var, hv]; omega

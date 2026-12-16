@@ -1612,11 +1612,26 @@ def knownXorParts (r : Row) (known : List Known) : Option (Row × Row) :=
     | none => none
   else none
 
-/-- Width bound shared by `&` and `^`: if both `x` and `y` lie below `2^k` (`k ∈ [1, 8, 16, 32]`)
-by `plain` or `rowUpperBound`, then `x & y` and `x ^ y` also lie below `2^k`. -/
+/-- The tightest upper bound available to `rowBoundedBy`, read once rather than once per width. -/
+def bitCeiling (facts : List Row) (r : Row) : Option Int :=
+  match Lin.isConst r with
+  | some c => some c
+  | none =>
+    let direct := boundOf facts r
+    if rowNeedsInterval r.coeff false then least (direct.toList ++ (rowUpperBound facts r).toList)
+    else direct
+
+/-- The least positive width covering both operands. `ranged` already gives 64 bits. -/
+def commonWidth (facts : List Row) (x y : Row) : Option Nat :=
+  match bitCeiling facts x, bitCeiling facts y with
+  | some a, some b =>
+    let k := (max a b).toNat.log2 + 1
+    if k < 64 then some k else none
+  | _, _ => none
+
+/-- Neither `&` nor `^` sets a bit above those of the operands. -/
 def bitWidthBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
-  match [1, 8, 16, 32].find? fun (k : Nat) =>
-      rowBoundedBy facts x (2 ^ k - 1) && rowBoundedBy facts y (2 ^ k - 1) with
+  match commonWidth facts x y with
   | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
   | none => []
 
@@ -1748,7 +1763,7 @@ def knownXorFlat (s : Sym) (x y : Row) : Option Row :=
 /-- Pure non-splitting bitwise XOR of two non-negative rows `< 2^64`, caching via `Known.xor`
 with identity (`x ^ 0 = x`, `x ^ x = 0`, modulo plain facts), constant folding, self-cancellation
 (`(a ^ b) ^ b = a`), flat associative/commutative/multi-cancelling XOR matching, exact `{0,1}²`
-hull on 1-bit values, and `bitWidthBound` (`k ∈ [1, 8, 16, 32]`). -/
+hull on 1-bit values, and `bitWidthBound`. -/
 def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
   if plainEq s.facts x y then (Lin.const 0, s)
   else if Lin.isConst y = some 0 || constOf s.facts y = some 0 then (x, s)
@@ -1851,11 +1866,9 @@ def symOrBitKnown (s : Sym) (x y : Row) : Row × Sym :=
           facts := ranged v ++ [Lin.sub rv x, Lin.sub rv y,
                                 Lin.sub (Lin.const 1) rv, Lin.sub (Lin.add x y) rv] ++ s.facts })
 
-/-- Where both numbers are seen at once to lie below 2^1, 2^8, 2^16 or 2^32, the unknown `v` that is their
-bits put together lies below it too. For 1-bit values (`k = 1`), also add `v ≤ x + y` so `0 | 0 = 0` is
-known linearly with zero path splits. -/
+/-- `x | y` fits the same width as the operands. For bits, also record `v ≤ x + y`. -/
 def orBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
-  match [1, 8, 16, 32].find? fun (k : Nat) => plain facts (Lin.sub (Lin.const (2 ^ k - 1)) x) && plain facts (Lin.sub (Lin.const (2 ^ k - 1)) y) with
+  match commonWidth facts x y with
   | some 1 => [Lin.sub (Lin.const 1) (Lin.var v), Lin.sub (Lin.add x y) (Lin.var v)]
   | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
   | none => []

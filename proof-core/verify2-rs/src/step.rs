@@ -1507,14 +1507,27 @@ fn known_xor_flat(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     }
 }
 
-fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) {
-    for kbits in [1u32, 8, 16, 32] {
-        let hi = pow2(kbits) - Int::one();
-        if st.facts.row_bounded_by(x, &hi) && st.facts.row_bounded_by(y, &hi) {
-            st.facts.push(r_sub(&r_const(hi), v));
-            break;
-        }
+fn bit_ceiling(facts: &FactList, r: &Row) -> Option<Int> {
+    if r.v.is_empty() {
+        return Some(r.c.clone());
     }
+    let direct = facts.bound_of(r);
+    if r.v.len() == 1 && r.v[0].1.is_one() {
+        return direct;
+    }
+    direct.into_iter().chain(facts.row_upper_bound(r)).min()
+}
+
+/// Record the common operand width for AND, XOR or OR. Full words already have a bound.
+fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) -> u32 {
+    let (Some(a), Some(b)) = (bit_ceiling(&st.facts, x), bit_ceiling(&st.facts, y)) else {
+        return 64;
+    };
+    let bits = a.max(b).max(Int::one()).bits().min(64) as u32;
+    if bits < 64 {
+        st.facts.push(r_sub(&r_const(pow2(bits) - Int::one()), v));
+    }
+    bits
 }
 
 fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
@@ -1808,15 +1821,8 @@ fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));
-    for kbits in [1u32, 8, 16, 32] {
-        let lim = r_const(pow2(kbits) - Int::one());
-        if st.facts.plain(&r_sub(&lim, x)) && st.facts.plain(&r_sub(&lim, y)) {
-            st.facts.push(r_sub(&lim, &v));
-            if kbits == 1 {
-                st.facts.push(r_sub(&r_add(x, y), &v));
-            }
-            break;
-        }
+    if bit_width_bound(st, x, y, &v) == 1 {
+        st.facts.push(r_sub(&r_add(x, y), &v));
     }
     v
 }
