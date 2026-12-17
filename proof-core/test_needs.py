@@ -218,8 +218,10 @@ class TestTableFeaturesAndOracle(unittest.TestCase):
         counts = {}
         for w in xways:
             counts[w.need] = counts.get(w.need, 0) + 1
-        self.assertEqual(len(xways), 183)
-        self.assertEqual(counts, {None: 126, "sse41": 2, "avx": 25, "avx2": 1, "avx512": 26, "sha": 3})
+        self.assertEqual(len(xways), 184)
+        self.assertEqual(counts, {None: 126, "sse41": 2, "avx": 26, "avx2": 1, "avx512": 26, "sha": 3})
+        self.assertEqual([(w.kind, w.need) for w in xways if w.row.name == 'pshufb128'],
+                         [('L', 'sse41'), ('V', 'avx')])
 
         aways = arm64_word.ways(arm_rows)
         acounts = {}

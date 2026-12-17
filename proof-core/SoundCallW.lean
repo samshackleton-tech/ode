@@ -1585,40 +1585,6 @@ theorem evalSpec_none_fail (defs : List Def) (fuel : Nat) (env : List (String ×
       | zero => rfl
       | succ f3 => simp [evalSpec, evalList]
 
-theorem toWords_eq_some_inv : ∀ {vs : List Val} {ws : List Nat},
-    toWords vs = some (ws.map Val.word) → (∀ w ∈ ws, w < W32) → vs = wordBytes ws
-  | [], [], _, _ => rfl
-  | [], _ :: _, h, _ => by simp [toWords] at h
-  | [_], _, h, _ => by simp [toWords] at h
-  | [_, _], _, h, _ => by simp [toWords] at h
-  | [_, _, _], _, h, _ => by simp [toWords] at h
-  | a :: b :: c :: d :: rest, ws, h, hlt => by
-    cases a <;> cases b <;> cases c <;> cases d <;> simp only [toWords] at h <;> try cases h
-    rename_i i0 i1 i2 i3
-    split at h
-    next hb =>
-      cases hr : toWords rest with
-      | none => simp [hr] at h
-      | some wrest =>
-        simp only [hr, Option.map_some, Option.some.injEq] at h
-        cases ws with
-        | nil => simp at h
-        | cons w wtail =>
-          simp only [List.map_cons, List.cons.injEq, Val.word.injEq] at h
-          obtain ⟨hw, htail⟩ := h
-          have hrest := toWords_eq_some_inv (by rw [hr, htail]) (fun x m => hlt x (List.mem_cons_of_mem _ m))
-          have hw0 : w < W32 := hlt w (List.mem_cons_self ..)
-          unfold W32 at hw0
-          obtain ⟨h0a, h0b, h1a, h1b, h2a, h2b, h3a, h3b⟩ := hb
-          rw [hrest, wordBytes, ← hw]
-          simp only [List.cons.injEq, Val.int.injEq, and_true]
-          have e0 : (i0.toNat : Int) = i0 := Int.toNat_of_nonneg h0a
-          have e1 : (i1.toNat : Int) = i1 := Int.toNat_of_nonneg h1a
-          have e2 : (i2.toNat : Int) = i2 := Int.toNat_of_nonneg h2a
-          have e3 : (i3.toNat : Int) = i3 := Int.toNat_of_nonneg h3a
-          refine ⟨by omega, by omega, by omega, by omega⟩
-    next => cases h
-
 theorem returnsRecord_sound (defs : List Def) (fnames : List String) :
     ∀ (fuel : Nat) (env : List (String × Val)) (e : SExpr) (rv : Val),
       returnsRecord fnames e = true → evalSpec defs fuel env e = some rv →

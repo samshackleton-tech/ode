@@ -168,17 +168,19 @@ The first nonzero byte settles the question. The trace records the instructions 
 #pagebreak()
 = Checking, Packing, and Dual Auditing
 
-Use `check` to try a proof and `advise` to inspect the instructions. The author runs `pack` to put code, contract and proof in one library. The recipient runs `audit` with the ID chosen in §1. Run from the repository root; `ode` abbreviates `python3 lang/ode_tool.py`.
+You want the exact contract you chose in §1, not just a proof of some contract. The author uses `check` and `advise` to develop the code, then `pack` to ship it with its contract and proof. You run `audit` with your ID. From the repository root, `./ode` runs `python3 lang/ode_tool.py`.
 
 #codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
-  1. `--expect-contract` or `--contract` → *match mode* (mismatch refuses).
-  2. Else `--show-contract` → *review mode* (`--glossary` requires it, else exit `2`).
-  3. Else → *validate-embedded mode*.
+  1. `--expect-contract` or `--contract`: match your choice.
+  2. Else `--show-contract`: review the claim. Add `--glossary` for local names.
+  3. Else: check the embedded claim alone.
 ])[
-  `--verifier both` requires Lean 4 `odeverify` and Rust `ode-verify2` to accept the same proof. They share a front end. An error in its translation can affect both. Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier.
+  To catch a mistake in one verifier, `--verifier both` requires Lean and Rust to accept the same proof. A translation error in their shared front end can affect both. Rust alone (`--verifier verify2`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
+
+  Check for match mode, your contract ID, the target and ABI you need, and coverage of all instructions.
 ]
 
 #codebox("AArch64 audit — selected fields from the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq\nBLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)\nSYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra\nOBLIGATIONS:       requires=0, needs=none, stack=0\nTRACE POLICY:      a0, a0.len\nCOVERAGE:          100% of .text (1 fn, 13 insns, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\nPROOF:             1467 B in .ode.proof\nFRONT END:         ELF64 + decoder (Python)\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
@@ -196,7 +198,7 @@ Use `check` to try a proof and `advise` to inspect the instructions. The author 
     table.header([*Outcome*], [*Command & exit*], [*Meaning*], [*Next action*]),
     [#text(font: "Menlo", size: 7.4pt)[shown]], [`pack`, `audit`: 0\ `check`: 0 or 2], [All selected verifiers accepted the proof.], [Check the expected ID, target, ABI and full code coverage.],
     [#text(font: "Menlo", size: 7.4pt)[refused with a proof]], [`check`, `refute`: 1], [A concrete execution contradicts the contract.], [Inspect the input and the violated clause.],
-    [#text(font: "Menlo", size: 7.4pt)[no proof found]], [`check`, `pack`: 1], [The prover stopped. The code may be correct.], [Inspect the goal. At a search limit, the step is only a sample.],
+    [#text(font: "Menlo", size: 7.4pt)[no proof found]], [`check`, `pack`: 1], [The prover stopped. The code may be correct.], [At a limit, the displayed step is only a sample. For long expansions try a loop with an invariant. Otherwise inspect the goal.],
     [#text(font: "Menlo", size: 7.4pt)[run]], [`spec-test`: 0], [A test on selected inputs.], [Ask for a proof before release.],
   )
 ]
@@ -207,10 +209,10 @@ Use `check` to try a proof and `advise` to inspect the instructions. The author 
   *Exit status.* With `shown`, `check` exits 0, or 2 if a separate limit such as code size failed. A rejected file or ID ends `audit` with status 1. Invalid command options give status 2.
 
   #v(5pt)
-  *Read one deduction.* The load must stay inside `a`. To rule out address wrap, the verifier needs bounds on the sum of the address and the loop index. Here is the lower bound. Ask `ode advise` to check the certificate and display the argument.
+  *Read one deduction.* The verifier needs bounds on the address of the load. Why is the base address of `a` (`v0`) plus the loop index (`v41`) at least zero? Ask `./ode advise` to check the certificate and display the argument.
 ]
 
-#codebox("Inspect the AArch64 object and its certificate", "ode advise /tmp/all_zero.o\node advise /tmp/all_zero.o --line 12", size: 8pt)
+#codebox("Inspect the AArch64 object and its certificate", "./ode advise /tmp/all_zero.o\n./ode advise /tmp/all_zero.o --line 12", size: 8pt)
 
 #codebox("Reading the group that starts at line 12 — excerpt", "   +12  .add .x13 .x0 .x8\n   To show: v0 + v41 >= 0\n   12  [0] v41 >= 0           in prefix context\n   13  [1] v0 >= 0            also an entry fact\n   14  [2] v0 + v41 <= -1     negated goal\n   15  [3] v41 <= -1          1 * [1] + 1 * [2]\n   16  [4] -1 >= 0            1 * [0] + 1 * [3]\n   Last row: contradiction.", size: 8pt)
 
@@ -325,6 +327,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
     [Lane arithmetic and shifts], [`a +% b`, `a ^ b`; on `u32x4` also `a << k`, `a >> k`], [For example, addition uses `vpaddd` or `add.4s`; left shift uses `vpslld` or `shl`.],
     [Indexed add (`u32x16`)], [`vpaddd(a, inp.u32x16(i + k))`], [One `vpaddd` adds from memory. `a` and `i` occupy registers; `k` is a constant byte offset.],
     [Shuffles], [`shuf32`, `ext4`, `uzp1_32`, `uzp2_32`], [Examples: `vpshufd` on x86-64; `ext` or `uzp1` on AArch64.],
+    [Byte shuffle (x86-64)], [`pshufb(data, selectors)` on `u32x4`], [One `vpshufb`. The proof follows constant selectors rotating each word by the same byte count.],
     [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)`)], [One instruction each (`x` first; copy `abcd` before `sha256h` for `sha256h2`); x86-64 `sha256rnds2` is raw `asm` (`needs(sha)`).],
   )
 ]

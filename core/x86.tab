@@ -289,8 +289,9 @@ pand128      | vpand xmmX, xmmY, xmmZ  | .xpand X Y Z                  | X = eac
 por128       | vpor xmmX, xmmY, xmmZ   | .xpor X Y Z                   | X = each32(or32, Y, Z)
              = 66 0F EB /r ; reg=X,Y rm=Z
              = VEX.128.66.0F.W0 EB /r ; reg=X vvvv=Y rm=Z needs=avx
-pshufb128    | pshufb xmmX, xmmZ       | .xpshufb X X Z                | X = shuffle_bytes(X, Z)
-             = 66 0F 38 00 /r ; reg=X rm=Z needs=sse41
+pshufb128    | vpshufb xmmX, xmmY, xmmZ | .xpshufb X Y Z               | X = shuffle_bytes(Y, Z)
+             = 66 0F 38 00 /r ; reg=X,Y rm=Z needs=sse41
+             = VEX.128.66.0F38.W0 00 /r ; reg=X vvvv=Y rm=Z needs=avx
 pshufd128    | vpshufd xmmX, xmmY, I   | .xpshufd X Y I                | X = pick4(Y, Y, I)
              = 66 0F 70 /r cb ; reg=X rm=Y imm=I
              = VEX.128.66.0F.W0 70 /r cb ; reg=X rm=Y imm=I needs=avx

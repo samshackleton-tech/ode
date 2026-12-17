@@ -37,6 +37,7 @@ VEC128 = {
     "pxor": ("pxor128", "L"), "vpxor": ("pxor128", "V"), "vpxord": ("pxor128", "E"),
     "pand": ("pand128", "L"), "vpand": ("pand128", "V"),
     "por": ("por128", "L"), "vpor": ("por128", "V"),
+    "pshufb": ("pshufb128", "L"), "vpshufb": ("pshufb128", "V"),
     "punpckldq": ("unpckldq", "L"), "vpunpckldq": ("unpckldq", "V"),
     "punpckhdq": ("unpckhdq", "L"), "vpunpckhdq": ("unpckhdq", "V"),
     "punpcklqdq": ("unpcklqdq", "L"), "vpunpcklqdq": ("unpcklqdq", "V"),
@@ -385,7 +386,6 @@ def write(line, mn, ops):
         return ("fixed", pick(f"{mn}128", {"X": x, "Y": x, "I": num(ops[1])}, lambda w: w.kind == "L"))
     if mn in ("vpslld", "vpsrld"):
         return ("fixed", pick(f"{mn[1:]}128", {"X": int(ops[0][3:]), "Y": int(ops[1][3:]), "I": num(ops[2])}, lambda w: w.kind == "V"))
-    if mn == "pshufb": return ("fixed", pick("pshufb128", {"X": int(ops[0][3:]), "Z": int(ops[1][3:])}))
     if mn == "pblendw": return ("fixed", pick("pblendw128", {"X": int(ops[0][3:]), "Z": int(ops[1][3:]), "I": num(ops[2])}))
     if mn in ("pshufd", "vpshufd"):
         k = "V" if mn.startswith("v") else "L"

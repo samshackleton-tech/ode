@@ -1190,9 +1190,9 @@ pub fn eval_vec128(
         "shuffle_bytes" if args.len() == 2 => {
             let x = sym_vec4(bind, st, &args[0]).ok_or("`shuffle_bytes` vector has unknown words")?;
             let y = sym_vec4(bind, st, &args[1]).ok_or("`shuffle_bytes` vector has unknown words")?;
-            let ks = st.tab.const_words(&y).ok_or("`shuffle_bytes` is not an 8-bit or 16-bit word rotation")?;
-            let turn = crate::word::WordTab::shuffle_turn(&ks)
-                .ok_or("`shuffle_bytes` is not an 8-bit or 16-bit word rotation")?;
+            let turn = st.tab.shuffle_turn(&y)
+                .ok_or("the byte shuffle proof needs a constant selector that rotates every word by the same number of bytes")?;
+            if turn == 0 { return Ok(x); }
             Ok(x.into_iter().map(|a| st.tab.w_rotr(a, turn)).collect())
         }
         "sha256msg1" | "sha256msg2" if args.len() == 2 => {

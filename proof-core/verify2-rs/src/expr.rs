@@ -2875,8 +2875,23 @@ pub fn check_ensuresw(
     Ok(())
 }
 
-/// Mirror of `Core.lean:symEnsureBytesW`: `ensures RUN[a .. b] = EXPR` satisfied directly by a
-/// `callB` result (`WVal::WBytes(ids)`) written as words of `RUN` at `[a/4 .. b/4)`.
+/// A word store may promise the bytes of a call result or a copy of an
+/// input. Do not expand a claimed input beyond the words actually stored.
+fn promised_words(ctx: &FnCtx<'_>, st: &SymState, v: WVal) -> Option<Vec<usize>> {
+    let (reg, off, len) = match v {
+        WVal::WBytes(ids) => return Some(ids),
+        WVal::Run(reg, len) => (reg, 0, len),
+        WVal::Part(reg, off, len) => (reg, off, len),
+        _ => return None,
+    };
+    if off % 4 != 0 || len % 4 != 0 || len / 4 > st.wrote_w.len() {
+        return None;
+    }
+    let WVal::List(words) = input_words(ctx, &st.tab, st, reg, off, len)? else { return None };
+    word_ids(&st.tab, &words)
+}
+
+/// Check the entire promised byte range against the recorded word stores.
 pub fn check_ensure_bytes_w(
     ctx: &FnCtx<'_>,
     st_r: &SymState,
@@ -2913,7 +2928,8 @@ pub fn check_ensure_bytes_w(
         return false;
     }
     let we = w_env(ctx);
-    let Some(WVal::WBytes(ids)) = weval(ctx, &st_r.tab, st_r, &we, val_e, 1000) else {
+    let Some(ids) = weval(ctx, &st_r.tab, st_r, &we, val_e, 1000)
+        .and_then(|v| promised_words(ctx, st_r, v)) else {
         return false;
     };
     if ids.len() * 4 != (b - a) as usize {

@@ -34,11 +34,31 @@ WAYS = [
     ("= EVEX.512.66.0F.W0 62 /r ; reg=X vvvv=Y rm=Z needs=avx512", "= EVEX.512.66.0F.W0 6A /r ; reg=X vvvv=Y rm=Z needs=avx512", "unpckldq512"),
     ("= 50+r ; r=P", "= 58+r ; r=P", "push"),
     ("= 74 rel8 ; rel=I", "= 75 rel8 ; rel=I", "je"),
+    ("= VEX.128.66.0F38.W0 00 /r ; reg=X vvvv=Y rm=Z needs=avx", "= VEX.128.66.0F38.W0 00 /r ; reg=X vvvv=Z rm=Y needs=avx", "pshufb128"),
     ("= VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Y rm=Z imm=I needs=avx", "= VEX.128.0F.W0 C6 /r cb ; reg=X vvvv=Z rm=Y imm=I needs=avx", "shufps128"),
 ]
 
 
 class Core(unittest.TestCase):
+    def test_shuffle_bytes_reads_the_mask_last(self):
+        import asm, conc, decode
+        for line, hex_bytes, operands, need in [
+            ('pshufb xmm9, xmm13', '66450f3800cd', '9 9 13', 'sse41'),
+            ('vpshufb xmm9, xmm2, xmm13', 'c4426900cd', '9 2 13', 'avx'),
+            ('vpshufb xmm9, xmm13, xmm2', 'c4621100ca', '9 13 2', 'avx'),
+            ('vpshufb xmm13, xmm2, xmm13', 'c4426900ed', '13 2 13', 'avx'),
+        ]:
+            with self.subTest(line=line):
+                raw = bytes.fromhex(hex_bytes)
+                self.assertEqual(asm.instruction(line), ('fixed', raw))
+                self.assertEqual(decode.decode_with_need(raw, 0, 0, None),
+                                 (len(raw), '.xpshufb ' + operands, need))
+        # Ignored bits 4..6 must not change an index. Bit 7 gives zero,
+        # not byte zero. Include cross-word selections in both directions.
+        data = (0x04030201, 0x08070605, 0x0c0b0a09, 0x100f0e0d)
+        mask = (0xff107f82, 0x03020100, 0x11111111, 0x0c0d0e0f)
+        self.assertEqual(conc.shuffle_bytes(data, mask), (0x00011000, 0x04030201, 0x02020202, 0x0d0e0f10))
+
     def test_table_parses_cleanly(self):
         rows = table.read(os.path.join(HERE, "x86.tab"))
         self.assertGreaterEqual(len(rows), 118)

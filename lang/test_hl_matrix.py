@@ -64,6 +64,7 @@ class TestHighLevelMatrix(unittest.TestCase):
             "rev32_16": ("u32x4", "rev32_16(a)", ("arm64",), ""),
             "vprord": ("u32x4", "vprord(a, 12)", ("x86_64",), "needs(avx512)"),
             "shuf32": ("u32x4", "shuf32(a, 0x39)", ("x86_64",), ""),
+            "pshufb": ("u32x4", "pshufb(a, b)", ("x86_64",), ""),
             "shufps": ("u32x4", "shufps(a, b, 0x88)", ("x86_64",), ""),
             "shufi32x4": ("u32x16", "shufi32x4(z0, z0, 0x4E)", ("x86_64",), "needs(avx512)"),
             "blend32": ("u32x4", "blend32(a, b, 0x5)", ("x86_64",), ""),
@@ -188,6 +189,132 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
         _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64")
         parsed = ode_unified.parse_unified(src_shuf, src="shuf_only_x86.ode", c_abi_fn="shuf_only_x86", target="arm64")
         self.assertTrue(parsed["fns"][0]["impls"]["arm64"].get("hl_err"))
+
+    def test_byte_shuffle(self):
+        from elf_fixture import rebound
+        # Supply the selector bytes, even for a rotation by zero. Bits
+        # 4..6 can vary independently without affecting a selection.
+        for shift in range(4):
+            for padding in (0, 0x70):
+                with self.subTest(shift=shift, padding=padding), tempfile.TemporaryDirectory() as td:
+                    mask = bytes(4*(j//4) + (j+shift)%4 + (padding & (j*16))
+                                 for j in range(16))
+                    words = ', '.join(hex(int.from_bytes(mask[i:i+4],'little')) for i in range(0,16,4))
+                    expr = 'src[i]' if not shift else f'src[i] >>> {shift*8}'
+                    source = f'''use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+extern "C" fn rotate(out: &out [u32; 4], src: &[u32; 4])
+    ensures out == [{expr} for i in 0..4]
+    stack(0)
+{{
+    let v = src.u32x4(0)
+    let picks = vec.const_u32x4({words})
+    out.u32x4(0) := pshufb(v, picks)
+}}
+'''
+                    path, obj = Path(td)/'rotate.ode', Path(td)/'rotate.o'
+                    path.write_text(source)
+                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='rotate', target='x86_64',
+                                                c_abi=True, stores=STD_STORES, verifier='both')
+                    self.assertEqual(r['verdict'], 'shown')
+                    blob = obj.read_bytes()
+                    self.assertEqual(blob.count(mask[:8]), 1)
+                    false = ode_canon.canonicalize_ode(source.replace(expr, 'src[0]'), 'rotate',
+                                                       target='x86_64', src=str(path), stores=STD_STORES)
+                    for wrong, order in [(rebound(blob, r['symbol'], false), false['contract_id']),
+                                         (blob.replace(mask[:8], bytes([mask[0]^4])+mask[1:8]), r['contract_b32']),
+                                         (blob.replace(mask[:8], bytes([mask[0]|128])+mask[1:8]), r['contract_b32'])]:
+                        obj.write_bytes(wrong)
+                        check = ode_audit.audit_binary(str(obj),expect_contract=order,verifier='both')
+                        for key in ('odeverify','verify2'):
+                            self.assertTrue(r['verifiers'][key]['ok'])
+                            self.assertFalse(check['verifiers'][key]['ok'])
+
+    def test_byte_copy_uses_the_promised_slice(self):
+        from elf_fixture import rebound
+        for arch in ('x86_64', 'arm64'):
+            for offset, promise in [(0, 'src'), (16, 'src[16..32]')]:
+                with self.subTest(arch=arch, promise=promise), tempfile.TemporaryDirectory() as td:
+                    source = f'''extern "C" fn copy(out: &out [u8; 16], src: &[u8; {16+offset}], other: &[u8; 16])
+    ensures out == {promise}
+    stack(0)
+{{
+    out.u32x4(0) := src.u32x4({offset})
+}}
+'''
+                    path, obj = Path(td)/'copy.ode', Path(td)/'copy.o'
+                    path.write_text(source)
+                    r = ode_audit.pack_verified(str(path), str(obj), fn_name='copy', target=arch,
+                                                c_abi=True, verifier='both')
+                    self.assertEqual(r['verdict'], 'shown')
+                    exact = obj.read_bytes()
+                    bad = ['other', 'src[0..12]']
+                    if offset:
+                        bad.extend(['src[0..16]', 'src[1..17]', 'src[12..28]'])
+                    for expr in bad:
+                        claim = source.replace('== '+promise, '== '+expr)
+                        wrong = ode_canon.canonicalize_ode(claim, 'copy', target=arch)
+                        obj.write_bytes(rebound(exact, r['symbol'], wrong))
+                        result = ode_audit.audit_binary(str(obj),expect_contract=wrong['contract_id'],verifier='both')
+                        for name in ('odeverify','verify2'):
+                            self.assertTrue(r['verifiers'][name]['ok'])
+                            self.assertFalse(result['verifiers'][name]['ok'], expr)
+
+    def test_nested_vector_operands(self):
+        # First the destination holds a source on the left, then on the
+        # right. Nested unpacking still has two temporary registers.
+        for first, second, expected in [
+            ('v ^ src.u32x4(16)', 'unpacklo64(src.u32x4(32), src.u32x4(48))',
+             'src[0] ^ src[4], src[1] ^ src[5], src[8], src[9]'),
+            ('src.u32x4(16) ^ src.u32x4(32)', 'v ^ src.u32x4(48)',
+             'src[4] ^ src[8], src[5] ^ src[9], src[0] ^ src[12], src[1] ^ src[13]'),
+        ]:
+            source = f'''spec fn picks(src: &[u32; 16]) -> [u32; 4] {{ [{expected}] }}
+extern "C" fn nested(out: &out [u32; 4], src: &[u32; 16])
+    ensures out == picks(src)
+    stack(0)
+{{
+    var v: u32x4 := src.u32x4(0)
+    v := unpacklo64({first}, {second})
+    out.u32x4(0) := v
+}}
+'''
+            for arch in ('x86_64','arm64'):
+                with self.subTest(arch=arch,first=first):
+                    _pack_and_verify(source, 'nested', arch)
+                    code = odec.source(source, '<operands>', target=arch)[3][0][2]
+                    loads = [op for op in code if op.startswith(('vmovdqu ', 'ldr ')) and ', [' in op]
+                    self.assertEqual(len(loads), 4)
+                    for offset, op in zip((16,32,48),loads[1:]):
+                        self.assertIn(str(offset), op)
+
+    def test_shuffle_operands(self):
+        def code(expr, width='u32x4', arch='x86_64'):
+            s = f'''fn copy(out: &out [u8; 64], src: &[u8; 64])
+    ensures out == src
+{{
+    let a = src.{width}(0)
+    let b = src.u32x4(16)
+    out.{width}(0) := {expr}
+}}
+'''
+            return odec.source(s, '<shuffle>', target=arch)[3][0][2]
+        for expr in ('pshufb(a)', 'pshufb(a,b,0)', 'shufps(a,b)', 'shufps(a,b,a)', 'blend32(a,b)',
+                     'blend32(a,b,256)', 'shuf32(a,256)', 'shuf32(a,b)', 'shufi32x4(a)', 'shufi32x4(a,a,b)'):
+            with self.subTest(expr=expr), self.assertRaisesRegex(
+                    (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), expr.split('(')[0]):
+                code(expr, 'u32x16' if expr.startswith('shufi32x4') else 'u32x4')
+        for name in ('uzp1_32','uzp2_32','ext4','ext8','ext12','unpacklo32','unpackhi32','unpacklo64','unpackhi64'):
+            for arch in ('x86_64','arm64'):
+                for args in ('a','a,b,a'):
+                    with self.subTest(name=name,arch=arch,args=args), self.assertRaisesRegex(
+                            (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), name):
+                        code(f'{name}({args})',arch=arch)
+        for width, arch, why in [('u32x16', 'x86_64', 'u32x4'), ('u32x4', 'arm64', 'x86')]:
+            with self.subTest(arch=arch), self.assertRaisesRegex(
+                    (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), why):
+                code('pshufb(a,b)', width, arch)
+        lines = code('pshufb(a,b)')
+        self.assertEqual(sum(op.startswith('vpshufb ') for op in lines), 1)
 
     def test_all_zmm_registers_and_scratch(self):
         def columns(count, middle=''):
@@ -367,6 +494,7 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
             ("ext8", "ext8(x, y)", ("x86_64", "arm64")),
             ("ext12", "ext12(x, y)", ("x86_64", "arm64")),
             ("shuf32", "shuf32(x, 0x39)", ("x86_64",)),
+            ("pshufb", "pshufb(x, y)", ("x86_64",)),
             ("shufps", "shufps(x, y, 0x88)", ("x86_64",)),
             ("blend32", "blend32(x, y, 0x5)", ("x86_64",)),
         ]

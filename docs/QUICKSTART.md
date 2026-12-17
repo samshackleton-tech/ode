@@ -117,10 +117,10 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
 | **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** | `check`, `pack` (`1`) | At a search limit, the displayed step is a sample, not a diagnosis. | Otherwise inspect the named site. `need entail` requires a fact; `need below` and `need compare` ask which case holds; `need know` lists candidates. |
+| **`no proof found`** | `check`, `pack` (`1`) | At a search limit the step is a sample. | For a large `unroll`, try a `for` loop with an invariant. Otherwise inspect the obligation: `entail` asks for a fact, `below` and `compare` for a case. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
 | **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
-| **`run`** / sampled check | `spec-test` (`0`), `refute` no-hit (`0`) | Concrete execution without a proof (never a verification verdict). | Verify with `ode check` and `ode pack` / `ode audit`. |
+| **`run`** | `spec-test` (`0`), `refute` (`0` without mismatch) | A test, not a proof. Zero cases give no result. | Use `ode pack` and `ode audit` for delivery. |
 
 ---
 
@@ -130,7 +130,7 @@ Statements run in source order. You decide what goes on the stack. `ode advise S
 
 | Construct | Example | Effect and proof obligations |
 |---|---|---|
-| Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | `const` requires a type. The initializer of `let x` can refer to an outer `x`. `var` permits assignment. Blocks and `drop x` release registers. |
+| Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | Declare typed `const` at file scope. A local `let x` can use an outer `x`. Assign to `var`. Blocks and `drop x` release registers. |
 | Refinements & capabilities | `u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)` | `hi` is **exclusive**. A parameter `u64<1..9>` accepts 1 to 8; a result promises 1 to 8. Result bounds must be constants. Integer fields allow only a constant upper bound. Arrays carry no element refinements. `&out` writes disjoint memory; `&mut` reads/writes; `&Struct` reads (1 register). |
 | Stack frames | `frame(x86_64) var x: u64`<br>`var tmp: [u8; 64] align(16)` | `frame(arch)` selects stack storage for that target only, on locals or parameters. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); Wrapping mod `2^w`: `+%`, `-%`, `*%` | Exact ops prove no overflow/underflow. Wrapping ops (`+%`, `-%`, 1-insn `imul`/`mul` `*%`) work identically in `spec fn` and `fn`. |
@@ -293,6 +293,7 @@ Use one body for portable code. For different instructions, put `for x86_64 need
 | Indexed add (`u32x16`) | `vpaddd(a, inp.u32x16(i + k))` | One `vpaddd` adds from memory. `a` and `i` occupy registers; `k` is a constant byte offset. |
 | Lane arithmetic | Both widths: `+%`, `^`, `vprord(a,k)` (`avx512`). Four lanes only: `&`, `\|`, `>>`, `<<`, `rev32_16(a)` (`arm64`) | `vpaddd`/`vpxor`/`vpxord`/`vprord`/`vpand`/`vpor`/`vpsrld`/`vpslld`; `add`/`eor`/`and`/`orr`/`ushr`/`shl`/`rev32` |
 | Shuffles & align | `ext4`, `ext8`, `ext12`, `unpacklo32`, `unpackhi32`, `unpacklo64`, `unpackhi64`, `uzp1_32`, `uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`, `zip2`, `uzp1`, `uzp2` |
+| Byte shuffle (x86-64) | `pshufb(data, selectors)` | One `vpshufb` on `u32x4`. The proof follows constant selectors rotating each word by the same byte count. |
 | SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)` auto-added) | One instruction each (`x` must be the first argument; copy `abcd` before `sha256h` for `sha256h2`) |
 
 `u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers. A temporary needs a free register only at its own statement. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`. The x86-64 SHA instructions use `asm` and `needs(sha)`.

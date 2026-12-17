@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use num_traits::{ToPrimitive, Zero};
+use num_traits::Zero;
 
 use crate::arith::{r_add, r_const_u64, r_var_idx, r_word, rem_u64_pos, FactList, Int, Row, W32_U64};
 
@@ -250,25 +250,29 @@ impl WordTab {
         Some(out)
     }
 
-    pub fn const_words(&self, ids: &[usize]) -> Option<Vec<u64>> {
-        let mut out = Vec::with_capacity(ids.len());
-        for &a in ids {
-            match self.arr.get(a)? {
-                WordNode::Atom(r) if r.v.is_empty() => out.push(r.c.to_u64()?),
+    /// Return a common rotation only when all sixteen selectors agree.
+    /// Bit 7 requests zero instead of a byte. Bits 4..6 are immaterial.
+    pub fn shuffle_turn(&self, ids: &[usize]) -> Option<u32> {
+        if ids.len() != 4 {
+            return None;
+        }
+        let mut turn = 0;
+        for (lane, &id) in ids.iter().enumerate() {
+            let word = match self.arr.get(id)? {
+                WordNode::Atom(r) if r.v.is_empty() => rem_u64_pos(&r.c, W32_U64) as u32,
                 _ => return None,
+            };
+            if lane == 0 {
+                turn = word & 3;
+            }
+            for (i, byte) in word.to_le_bytes().iter().enumerate() {
+                let expected = 4 * lane + (i + turn as usize) % 4;
+                if byte & 0x8f != expected as u8 {
+                    return None;
+                }
             }
         }
-        Some(out)
-    }
-
-    pub fn shuffle_turn(ks: &[u64]) -> Option<u32> {
-        if ks == [0x00030201, 0x04070605, 0x080B0A09, 0x0C0F0E0D] {
-            Some(8)
-        } else if ks == [0x01000302, 0x05040706, 0x09080B0A, 0x0D0C0F0E] {
-            Some(16)
-        } else {
-            None
-        }
+        Some(turn * 8)
     }
 
     // Hardware SHA-256 word combinators (x86 SHA-NI and AArch64 SHA2)

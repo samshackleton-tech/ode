@@ -651,7 +651,7 @@ _INTRINSICS = frozenset({
     "load_u32x4", "store_u32x4", "load_u32x16", "store_u32x16", "broadcast_u32x16",
     "vpaddd", "zeros_u32x16", "shl32", "shr32",
     "vprord", "rev32_16", "u64_to_vec",
-    "shuf32", "shufps", "shufi32x4",
+    "shuf32", "pshufb", "shufps", "shufi32x4",
     "unpacklo32", "unpackhi32", "unpacklo64", "unpackhi64",
     "uzp1_32", "uzp2_32",
     "blend32", "ext4", "ext8", "ext12",
@@ -666,7 +666,7 @@ _INTRINSICS = frozenset({
 _IN_PLACE_VEC4 = {"sha256h": 3, "sha256h2": 3, "sha256su0": 2, "sha256su1": 3}
 
 _VEC4_INTRINSICS = frozenset({
-    "load_u32x4", "rev32_16", "u64_to_vec", "shuf32", "shufps", "blend32",
+    "load_u32x4", "rev32_16", "u64_to_vec", "shuf32", "pshufb", "shufps", "blend32",
     "uzp1_32", "uzp2_32",
     "ext4", "ext8", "ext12",
     "sha256h", "sha256h2", "sha256su0", "sha256su1",

@@ -1862,20 +1862,45 @@ theorem constWord_den {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List N
   rw [den_node hw hy]
   simp only [Node.value, ev_isConst hk]
 
-/-- The shuffle of bytes a turn by 8 bits is written as: each word turned right by 8 bits. -/
-theorem shuffle_rot8 {a0 a1 a2 a3 : Nat} (h0 : a0 < W32) (h1 : a1 < W32) (h2 : a2 < W32) (h3 : a3 < W32) :
-    shuffleBytes [a0, a1, a2, a3] [0x00030201, 0x04070605, 0x080B0A09, 0x0C0F0E0D] =
-      [rotr a0 8, rotr a1 8, rotr a2 8, rotr a3 8] := by
-  unfold W32 at h0 h1 h2 h3
-  simp [shuffleBytes, byteOf, rotr, List.range, List.range.loop]
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> omega
+private theorem turn_bytes (x d : Nat) (hx : x < W32) (hd : d < 4) :
+    let pick := fun j => x / 256 ^ ((j + d) % 4) % 256
+    pick 0 + 256 * pick 1 + 65536 * pick 2 + 16777216 * pick 3 = rotr x (8 * d) := by
+  unfold W32 at hx
+  rcases lt4 hd with rfl | rfl | rfl | rfl <;> simp [rotr] <;> omega
 
-theorem shuffle_rot16 {a0 a1 a2 a3 : Nat} (h0 : a0 < W32) (h1 : a1 < W32) (h2 : a2 < W32) (h3 : a3 < W32) :
-    shuffleBytes [a0, a1, a2, a3] [0x01000302, 0x05040706, 0x09080B0A, 0x0D0C0F0E] =
-      [rotr a0 16, rotr a1 16, rotr a2 16, rotr a3 16] := by
-  unfold W32 at h0 h1 h2 h3
-  simp [shuffleBytes, byteOf, rotr, List.range, List.range.loop]
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> omega
+/-- The first byte proposes a distance. Every byte must actually select
+that position in its own word. In particular none may request a zero. -/
+private theorem shuffleTurn_sound {ks : List Int} {n : Nat} (ht : shuffleTurn ks = some n)
+    (a : List Nat) (ha : ∀ k, k < 4 → a.getD k 0 < W32) :
+    n ≤ 32 ∧ shuffleBytes a (ks.map fun z => (z % W32i).toNat) =
+      (List.range 4).map fun k => rotr (a.getD k 0) n := by
+  let b := ks.map fun z => (z % W32i).toNat
+  let d := byteOf b 0 % 4
+  have hd : d < 4 := Nat.mod_lt _ (by decide)
+  dsimp only [shuffleTurn] at ht
+  split at ht
+  · rename_i hits
+    have eq : 8 * d = n := Option.some.inj ht
+    subst n
+    refine ⟨by omega, List.map_congr_left ?_⟩
+    intro k hk
+    have h := List.mem_range.mp hk
+    have atByte (j : Nat) (hj : j < 4) :
+        (if 128 ≤ byteOf b (4*k+j) then 0 else byteOf a (byteOf b (4*k+j) % 16)) =
+          a.getD k 0 / 256 ^ ((j + d) % 4) % 256 := by
+      have good : byteOf b (4*k+j) < 128 ∧ byteOf b (4*k+j) % 16 = 4*k + (j+d)%4 := by
+        have ok := of_decide_eq_true (List.all_eq_true.mp hits (4*k+j) (List.mem_range.mpr (by omega)))
+        change byteOf b _ < 128 ∧ byteOf b _ % 16 = 4 * ((4*k+j)/4) + (4*k+j+d)%4 at ok
+        omega
+      simp only [Nat.not_le_of_gt good.1, ↓reduceIte]
+      rw [good.2, byteOf,
+          show (4*k + (j+d)%4) / 4 = k by omega, show (4*k + (j+d)%4) % 4 = (j+d)%4 by omega]
+    have h0 := atByte 0 (by decide)
+    simp only [Nat.add_zero] at h0
+    dsimp only
+    rw [h0, atByte 1 (by decide), atByte 2 (by decide), atByte 3 (by decide)]
+    exact turn_bytes _ _ (ha k h) hd
+  · cases ht
 
 /-- A blend of halves in which the two halves of each word come from one register: each word whole. -/
 theorem blend_words {a0 a1 a2 a3 b0 b1 b2 b3 i : Nat} (ha0 : a0 < W32) (ha1 : a1 < W32) (ha2 : a2 < W32) (ha3 : a3 < W32)
@@ -2187,30 +2212,21 @@ theorem symShuffle_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {ar
       have turn : n ≤ 32 ∧ shuffleBytes [st.vec rx 0, st.vec rx 1, st.vec rx 2, st.vec rx 3] [st.vec ry 0, st.vec ry 1, st.vec ry 2, st.vec ry 3] =
           [rotr (st.vec rx 0) n, rotr (st.vec rx 1) n, rotr (st.vec rx 2) n, rotr (st.vec rx 3) n] := by
         rw [d0, d1, d2, d3]
-        unfold shuffleTurn at htn
-        split at htn
-        next e8 =>
-          injection htn with htn; subst htn
-          injection e8 with e0 e8; injection e8 with e1 e8; injection e8 with e2 e8; injection e8 with e3 _
-          subst e0 e1 e2 e3
-          exact ⟨by decide, shuffle_rot8 (vx 0 (by omega)) (vx 1 (by omega)) (vx 2 (by omega)) (vx 3 (by omega))⟩
-        next =>
-          split at htn
-          next e16 =>
-            injection htn with htn; subst htn
-            injection e16 with e0 e16; injection e16 with e1 e16; injection e16 with e2 e16; injection e16 with e3 _
-            subst e0 e1 e2 e3
-            exact ⟨by decide, shuffle_rot16 (vx 0 (by omega)) (vx 1 (by omega)) (vx 2 (by omega)) (vx 3 (by omega))⟩
-          next => cases htn
-      obtain ⟨e, ok, len, lt, dn⟩ := termsOf_step (mk := fun q => wRotr q n)
+        exact shuffleTurn_sound htn [st.vec rx 0, st.vec rx 1, st.vec rx 2, st.vec rx 3] (fun k hk => by
+          rcases lt4 hk with rfl | rfl | rfl | rfl <;> exact vx _ (by decide))
+      obtain ⟨e, ok, len, lt, dn⟩ := termsOf_step (mk := byteTurn n)
         (val := fun q => rotr (den (inpOf ctx s0) ρ s.terms q) n)
         (inp := inpOf ctx s0) (ρ := ρ) (nv := s.nvars) (T0 := s.terms) [x0, x1, x2, x3] s.tab
         (by
           intro q mq T eT okT
           have m1 := ltx q mq
-          have S := wRotr_step (inp := inpOf ctx s0) (ρ := ρ) (n := n) okT (Nat.lt_of_lt_of_le m1 eT.le) turn.1
-          rw [den_ext wf.words.table eT m1] at S
-          exact S)
+          have bound := Nat.lt_of_lt_of_le m1 eT.le
+          by_cases zero : n = 0
+          · subst n
+            exact ⟨Ext.refl _, okT, bound, by simp [byteTurn, rotr, Nat.mod_one, den_ext wf.words.table eT m1]⟩
+          · have S := wRotr_step (inp := inpOf ctx s0) (ρ := ρ) (n := n) okT bound turn.1
+            rw [den_ext wf.words.table eT m1] at S
+            simpa only [byteTurn, zero, ↓reduceIte] using S)
         (Ext.refl _) wf.words.ok
       refine ⟨ρ, Carried.terms H wf e ok,
         [rotr (st.vec rx 0) n, rotr (st.vec rx 1) n, rotr (st.vec rx 2) n, rotr (st.vec rx 3) n], ?_, lt, ?_⟩

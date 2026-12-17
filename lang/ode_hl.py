@@ -1695,6 +1695,23 @@ class HLLower:
             return self.var_loc.get(e.name) == ("reg", reg)
         return any(self._vec_expr_uses_reg(ch, reg) for ch in expr_children(e))
 
+    @contextlib.contextmanager
+    def _vec_pair(self, left, right, dst, ty, line):
+        """Evaluate left then right. Use the destination for one compound
+        operand if that cannot overwrite a value the other one needs."""
+        if not isinstance(left, Var) and not self._vec_expr_uses_reg(right, dst):
+            self._eval_vec(left, dst, ty)
+            with self._protect_vec(dst), self._hold_vec_expr(right, ty, line) as b:
+                yield dst, b
+            return
+        with self._hold_vec_expr(left, ty, line) as a:
+            if not isinstance(right, Var) and a != dst:
+                self._eval_vec(right, dst, ty)
+                yield a, dst
+            else:
+                with self._hold_vec_expr(right, ty, line) as b:
+                    yield a, b
+
     def _indexed_add(self, line, dst, args):
         """The operands of x86.tab's paddd512m, with no address or load instructions."""
         if self.arch != 'x86_64':
@@ -1807,22 +1824,8 @@ class HLLower:
                     else:
                         raise HLErr(f"{self.src}: line {line}: unsupported u32x4 op `{e.op}`")
 
-            # Use `dst` directly for a compound operand when safe (saving 1 scratch register),
-            # and protect it in `_vec_scratch_held` if `dst` itself is a scratch register!
-            if not isinstance(e.left, Var) and not self._vec_expr_uses_reg(e.right, dst):
-                self._eval_vec(e.left, dst, ty, s_idx)
-                with self._protect_vec(dst) if dst in self._vec_scratch_pool(ty) else contextlib.nullcontext():
-                    with self._hold_vec_expr(e.right, ty, line) as rr:
-                        _emit_vec_binop(dst, rr)
-            elif not isinstance(e.right, Var) and not self._vec_expr_uses_reg(e.left, dst):
-                self._eval_vec(e.right, dst, ty, s_idx)
-                with self._protect_vec(dst) if dst in self._vec_scratch_pool(ty) else contextlib.nullcontext():
-                    with self._hold_vec_expr(e.left, ty, line) as lr:
-                        _emit_vec_binop(lr, dst)
-            else:
-                with self._hold_vec_expr(e.left, ty, line) as lr:
-                    with self._hold_vec_expr(e.right, ty, line) as rr:
-                        _emit_vec_binop(lr, rr)
+            with self._vec_pair(e.left, e.right, dst, ty, line) as (lr, rr):
+                _emit_vec_binop(lr, rr)
             return
         if isinstance(e, Call):
             nm, args = e.name, e.args
@@ -1890,106 +1893,67 @@ class HLLower:
                     raise HLErr(f"{self.src}: line {line}: `{nm}(vec, imm)` takes 2 arguments")
                 self._eval_vec(BinOp(op, args[0], args[1], line), dst, ty, s_idx)
                 return
-            if nm == "shufi32x4":
+            if nm in ("shuf32", "shufps", "blend32", "pshufb", "shufi32x4"):
                 if self.arch != "x86_64":
-                    raise HLErr(f"{self.src}: line {line}: `shufi32x4` (AVX-512) is only supported on `x86_64`")
+                    raise HLErr(f"{self.src}: line {line}: `{nm}` is x86-64 only; Arm lane operations include "
+                                "`ext4`, `unpacklo32` and `uzp1_32`")
+                if nm != "shufi32x4" and ty != "u32x4":
+                    raise HLErr(f"{self.src}: line {line}: `{nm}` takes 128-bit `u32x4` vectors, not `{ty}`")
+                if nm == "pshufb":
+                    if len(args) != 2:
+                        raise HLErr(f"{self.src}: line {line}: `pshufb(data, selectors)` takes two `u32x4` vectors")
+                    with self._vec_pair(*args, dst, ty, line) as (a, b):
+                        self.emit(line, f"vpshufb {dst}, {a}, {b}")
+                    return
+                arity = (2,) if nm == "shuf32" else (2, 3) if nm == "shufi32x4" else (3,)
+                if len(args) not in arity or not isinstance(args[-1], Num) or not 0 <= args[-1].val < 256:
+                    count = {"shuf32": "one vector", "shufi32x4": "one or two vectors"}.get(nm, "two vectors")
+                    raise HLErr(f"{self.src}: line {line}: `{nm}` takes {count} and a constant mask from 0 to 255")
                 imm = args[-1].val
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    if len(args) == 3:
-                        with self._hold_vec_expr(args[1], ty, line) as b:
-                            self.emit(line, f"vshufi32x4 {dst}, {a}, {b}, {imm}")
-                    else:
-                        self.emit(line, f"vshufi32x4 {dst}, {a}, {a}, {imm}")
+                if len(args) == 2:
+                    with self._hold_vec_expr(args[0], ty, line) as a:
+                        if nm == "shuf32":
+                            self.emit(line, f"vpshufd {dst}, {a}, {imm}")
+                        else:
+                            self.emit(line, f"vshufi32x4 {dst}, {a}, {a}, {imm}")
+                else:
+                    mn = {"shufps": "vshufps", "blend32": "vpblendd", "shufi32x4": "vshufi32x4"}[nm]
+                    with self._vec_pair(args[0], args[1], dst, ty, line) as (a, b):
+                        self.emit(line, f"{mn} {dst}, {a}, {b}, {imm}")
                 return
-            if nm == "shuf32":
-                if self.arch != "x86_64":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `shuf32` (`vpshufd`) is x86-64 only; on `arm64` use 1-instruction "
-                        f"NEON ops directly (`ext4`/`ext8`/`ext12` for lane rotations, `unpacklo32`/`unpackhi32`, "
-                        f"`unpacklo64`/`unpackhi64`, `uzp1_32`/`uzp2_32`)"
-                    )
-                if ty != "u32x4":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `shuf32` operates on 128-bit `u32x4` vectors, not `{ty}` "
-                        f"(for 512-bit AVX-512 `u32x16` use lane-wise ops, `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`, or `shufi32x4`)"
-                    )
-                if len(args) != 2 or not isinstance(args[1], Num):
-                    raise HLErr(f"{self.src}: line {line}: `shuf32(vec, imm)` requires a constant 8-bit lane mask")
-                imm = args[1].val & 0xFF
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    self.emit(line, f"vpshufd {dst}, {a}, {imm}")
-                return
-            if nm == "shufps":
-                if self.arch != "x86_64":
-                    raise HLErr(f"{self.src}: line {line}: `shufps` is x86-64 only; on `arm64` use `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`/`uzp1_32`/`uzp2_32`/`ext4`/`ext8`/`ext12`")
-                if ty != "u32x4":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `shufps` operates on 128-bit `u32x4` vectors, not `{ty}` "
-                        f"(for 512-bit AVX-512 `u32x16` use `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64` or `shufi32x4`)"
-                    )
-                imm = args[2].val
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    with self._hold_vec_expr(args[1], ty, line) as b:
-                        self.emit(line, f"vshufps {dst}, {a}, {b}, {imm}")
-                return
-            if nm == "blend32":
-                if self.arch != "x86_64":
-                    raise HLErr(f"{self.src}: line {line}: `blend32` is x86-64 only; on `arm64` use `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`/`uzp1_32`/`uzp2_32`/`ext4`/`ext8`/`ext12`")
-                if ty != "u32x4":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `blend32` operates on 128-bit `u32x4` vectors, not `{ty}` "
-                        f"(for 512-bit AVX-512 `u32x16` use `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64` or `shufi32x4`)"
-                    )
-                imm = args[2].val
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    with self._hold_vec_expr(args[1], ty, line) as b:
-                        self.emit(line, f"vpblendd {dst}, {a}, {b}, {imm}")
-                return
-            if nm in ("uzp1_32", "uzp2_32"):
-                if ty != "u32x4":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `{nm}` operates on 128-bit `u32x4` vectors, not `{ty}` "
-                        f"(for 512-bit AVX-512 `u32x16` use `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64` or `shufi32x4`)"
-                    )
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    with self._hold_vec_expr(args[1], ty, line) as b:
+            if nm in ("uzp1_32", "uzp2_32", "ext4", "ext8", "ext12",
+                      "unpacklo32", "unpackhi32", "unpacklo64", "unpackhi64"):
+                if len(args) != 2:
+                    raise HLErr(f"{self.src}: line {line}: `{nm}` takes two vectors")
+                if ty != "u32x4" and not nm.startswith("unpack"):
+                    raise HLErr(f"{self.src}: line {line}: `{nm}` takes 128-bit `u32x4` vectors, not `{ty}`")
+                with self._vec_pair(*args, dst, ty, line) as (a, b):
+                    if nm.startswith("uzp"):
                         if self.arch == "arm64":
                             mn = "uzp1" if nm == "uzp1_32" else "uzp2"
                             self.emit(line, f"{mn} {dst}.4s, {a}.4s, {b}.4s")
                         else:
                             imm = 136 if nm == "uzp1_32" else 221
                             self.emit(line, f"vshufps {dst}, {a}, {b}, {imm}")
-                return
-            if nm in ("ext4", "ext8", "ext12"):
-                if ty != "u32x4":
-                    raise HLErr(
-                        f"{self.src}: line {line}: `{nm}` operates on 128-bit `u32x4` vectors, not `{ty}` "
-                        f"(for 512-bit AVX-512 `u32x16` use `unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64` or `shufi32x4`)"
-                    )
-                k = int(nm[3:])
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    with self._hold_vec_expr(args[1], ty, line) as b:
+                    elif nm.startswith("ext"):
+                        k = int(nm[3:])
                         if self.arch == "arm64":
                             self.emit(line, f"ext {dst}.16b, {a}.16b, {b}.16b, {k}")
                         else:
                             self.emit(line, f"vpalignr {dst}, {b}, {a}, {k}")
-                return
-            if nm in ("unpacklo32", "unpackhi32", "unpacklo64", "unpackhi64"):
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    with self._hold_vec_expr(args[1], ty, line) as b:
-                        if self.arch == "arm64":
-                            mn, suf = {
-                                "unpacklo32": ("zip1", "4s"), "unpackhi32": ("zip2", "4s"),
-                                "unpacklo64": ("zip1", "2d"), "unpackhi64": ("zip2", "2d"),
-                            }[nm]
-                            self.emit(line, f"{mn} {dst}.{suf}, {a}.{suf}, {b}.{suf}")
-                        elif nm == "unpackhi64" and ty == "u32x4":
-                            # `x86.tab` has `vshufps xmm` (`0xEE` = lanes(a.2, a.3, b.2, b.3)); `vpunpckhqdq` is ZMM-only.
-                            self.emit(line, f"vshufps {dst}, {a}, {b}, 238")
-                        else:
-                            mn = {"unpacklo32": "vpunpckldq", "unpackhi32": "vpunpckhdq",
-                                  "unpacklo64": "vpunpcklqdq", "unpackhi64": "vpunpckhqdq"}[nm]
-                            self.emit(line, f"{mn} {dst}, {a}, {b}")
+                    elif self.arch == "arm64":
+                        mn, suf = {
+                            "unpacklo32": ("zip1", "4s"), "unpackhi32": ("zip2", "4s"),
+                            "unpacklo64": ("zip1", "2d"), "unpackhi64": ("zip2", "2d"),
+                        }[nm]
+                        self.emit(line, f"{mn} {dst}.{suf}, {a}.{suf}, {b}.{suf}")
+                    elif nm == "unpackhi64" and ty == "u32x4":
+                        # 0xee selects the upper pair of lanes from each operand.
+                        self.emit(line, f"vshufps {dst}, {a}, {b}, 238")
+                    else:
+                        mn = {"unpacklo32": "vpunpckldq", "unpackhi32": "vpunpckhdq",
+                              "unpacklo64": "vpunpcklqdq", "unpackhi64": "vpunpckhqdq"}[nm]
+                        self.emit(line, f"{mn} {dst}, {a}, {b}")
                 return
             if nm in _IN_PLACE_VEC4:
                 raise HLErr(self._in_place_vec_rule(line, nm))
@@ -1997,7 +1961,7 @@ class HLLower:
                 f"{self.src}: line {line}: unknown vector intrinsic `{nm}` "
                 f"(portable 1-to-1 u32x4 ops: `u64_to_vec(x)`, `v >> k`, `v << k`, "
                 f"`unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`, `uzp1_32`/`uzp2_32`, `ext4`/`ext8`/`ext12`; "
-                f"x86-64 only: `vpaddd(v, buf.u32x16(i + k))`, `vprord(v,k)`, `shuf32(v,imm)`, `shufps`, `blend32`; "
+                f"x86-64 only: `vpaddd(v, buf.u32x16(i + k))`, `vprord(v,k)`, `shuf32(v,imm)`, `pshufb(data,selectors)`, `shufps`, `blend32`; "
                 f"arm64 only: `rev32_16(v)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
                 f"`x := sha256su1(x, y, z)`; for `rotr32`/`rotl32`/`pack_u64x2`/`const_u32x4` import `std/vec.ode` via `--store std`)"
             )

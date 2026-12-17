@@ -498,12 +498,17 @@ def constWords (T : List Node) : List Nat → Option (List Int)
     | some (.atom r), some ks => (Lin.isConst r).map fun k => k :: ks
     | _, _ => none
 
-/-- A shuffle of bytes by these four words is a turn of each word to the right by so many bits: the two
-shuffles a rotation by 8 and by 16 bits is written as. -/
+/-- A byte shuffle rotates each word by the same amount when all sixteen
+selectors name the corresponding bytes. Bits 4 to 6 have no effect. -/
 def shuffleTurn (ks : List Int) : Option Nat :=
-  if ks = [0x00030201, 0x04070605, 0x080B0A09, 0x0C0F0E0D] then some 8
-  else if ks = [0x01000302, 0x05040706, 0x09080B0A, 0x0D0C0F0E] then some 16
-  else none
+  let b := ks.map fun k => (k % W32i).toNat
+  let d := byteOf b 0 % 4
+  if (List.range 16).all fun j =>
+      decide (byteOf b j < 128 ∧ byteOf b j % 16 = 4 * (j / 4) + (j + d) % 4)
+  then some (8 * d) else none
+
+def byteTurn (n a : Nat) (t : Tab) : Nat × Tab :=
+  if n = 0 then (a, t) else wRotr a n t
 
 /-! ## Numbers that are no rows
 
@@ -2317,16 +2322,15 @@ def symEach32 (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :
     | _ => refuse "a row over a vector register of a form that is not read"
   | _ => refuse "a row over a vector register of a form that is not read"
 
-/-- `shuffle_bytes(X, Z)`: the bytes of each word moved round within the word. -/
+/-- `shuffle_bytes(data, selectors)`: turn all four words. -/
 def symShuffle (bind : Bind) (s : Sym) (args : List Expr) : V (List Nat × Sym) :=
-  -- the bytes of each word moved round within the word: a turn of the word, by a register of four numbers
   match args with
   | [a, b] =>
     match symVec bind s a, symVec bind s b with
     | some x, some y =>
       match (constWords s.terms y).bind shuffleTurn with
-      | some n => withTab s (termsOf (fun p => wRotr p n) x)
-      | none => refuse "a shuffle of bytes that is no turn of each word by 8 or 16 bits: not here yet"
+      | some n => withTab s (termsOf (byteTurn n) x)
+      | none => refuse "the byte shuffle proof needs a constant selector that rotates every word by the same number of bytes"
     | _, _ => refuse "a vector register whose words are not known"
   | _ => refuse "a row over a vector register of a form that is not read"
 
@@ -4999,16 +5003,30 @@ def symEnsureW (ctx : Ctx) (s : Sym) (e : EnsureW) : V Unit :=
     else refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
   | _ => refuse "an `ensures` of a whole run that is not the bytes of words: not here yet"
 
-/-- `ensures RUN[a .. b] = EXPR` satisfied directly by a `callB` result (`WVal.wbytes ids`)
-written as words of `RUN` at `[a/4 .. b/4)`. -/
+/-- Get the terms for the promised bytes. For a copy, use the words of
+that input run or slice. Check the count before expanding the input. -/
+def promisedWords (ctx : Ctx) (s : Sym) (v : WVal) : Option (List Nat) :=
+  match v with
+  | .wbytes ids => some ids
+  | _ =>
+    let fits := match v with
+      | .run _ n | .part _ _ n => decide (n / 4 ≤ s.wroteW.length)
+      | _ => false
+    if fits then
+      match wown ctx s.tab.find s "words" [v] with
+      | some (.list ws) => wordIds s.tab.find ws
+      | _ => none
+    else none
+
+/-- All the promised bytes occupy the specified words of the output. -/
 def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
   if ctx.contract.result.isSome || !ctx.contract.tables.isEmpty ||
      !ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) then false
   else match findOutNamed e.run ctx.contract.outs 0, e.lo, e.hi with
     | some (w, n), .num a, .num b =>
       if 0 ≤ a ∧ a % 4 = 0 ∧ a ≤ b ∧ (b - a) % 4 = 0 ∧ b ≤ (n : Int) then
-        match weval ctx s.tab.find s WFUEL (wenv ctx.contract) e.value with
-        | some (.wbytes ids) =>
+        match (weval ctx s.tab.find s WFUEL (wenv ctx.contract) e.value).bind (promisedWords ctx s) with
+        | some ids =>
           ids.length * 4 == (b - a).toNat &&
           wordsWritten s.tab.find s.wroteW w (a.toNat / 4) (ids.map fun i => WVal.word [(i, 1)])
         | _ => false
