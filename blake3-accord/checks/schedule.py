@@ -1,4 +1,4 @@
-"""Prove the plain serial hash and check the parallel schedule on a delivery."""
+"""Check the plain hash against its mathematical definition on a delivery."""
 from argparse import ArgumentParser
 import json
 from pathlib import Path
@@ -30,7 +30,8 @@ ORDERS = {
 
 def build():
     """Elaborate the buyer's proofs against the same Lean project as the reader."""
-    for module in ('AccordBlake', 'Schedule', 'AccordCompression', 'AccordSerial'):
+    for module in ('AccordBlake', 'Schedule', 'AccordCompression', 'AccordSerial',
+                   'AccordLayout', 'AccordLanes', 'AccordGroups', 'AccordDouble', 'AccordPlain'):
         path = CORE/'.lake/build/lib/lean'/(module+'.olean')
         subprocess.run(['lake', 'env', 'lean', '-R', HERE, '-o', path, HERE/(module+'.lean')],
                        cwd=CORE, check=True)
@@ -48,6 +49,36 @@ def vectors():
         if bytes(map(int, line.split())) != bytes.fromhex(case['hash'])[:32]:
             raise ValueError(f"different reference answer at {case['input_len']} bytes")
     print(f'Lean definition: {len(cases)} plain hash vectors run.')
+
+
+def equation_changes(wide):
+    """Change each decoded equation once, keeping the name and arguments."""
+    # A bad byte split and a wrong first cutoff challenge the two
+    # equations that select the order of the tree.
+    yield 'def f1 ', '(bin + (name a1) (name v1))', '(bin + (name a1) (name v0))', 'schedule'
+    yield 'def f0 ', '(num 65536)', '(num 65535)', 'schedule'
+    yield 'def f3 ', '(call words ', '(call bytes_of ', 'equations'
+    yield 'def f5 ', '(call hi (name a2))', '(call lo (name a2))', 'equations'
+    # Shared compression, then start and end flags, padding and the
+    # single-block root flag. The leaf follows the vector definitions.
+    leaf = 29 if wide else 9
+    for i, old, new in (
+        (2, 0, 1), (4, 4294967296, 1), (6, 12, 11), (7, 12, 13), (8, 6, 7),
+        (leaf, 1, 0), (leaf+1, 2, 0), (leaf+2, 64, 63), (leaf+3, 0, 1), (leaf+4, 11, 3),
+    ):
+        yield f'def f{i} ', f'(num {old})', f'(num {new})', 'equations'
+    if wide:
+        # Test the byte and word offsets, lane selectors, group sizes,
+        # parent flag and choice of counter. Detect the exact definition.
+        for i, old, new in (
+            (9, 16384, 16383), (10, 128, 127), (11, 8, 4), (12, 192, 128),
+            (13, 64, 63), (14, 16, 15), (15, 112, 96), (16, 256, 255),
+            (17, 4, 5), (18, 128, 127), (19, 8, 4), (20, 8, 4),
+            (22, 4, 12), (23, 2, 1), (24, 256, 128), (25, 128, 64),
+            (26, 64, 65), (27, 128, 127), (28, 256, 255),
+        ):
+            yield f'def f{i} ', f'(num {old})', f'(num {new})', f'equations: f{i}'
+        yield 'def f21 ', '(name a1)', '(num 0)', 'equations: f21'
 
 
 def replay(directory, raw, name, tier):
@@ -72,27 +103,12 @@ def replay(directory, raw, name, tier):
         if result.returncode != code or not result.stdout.rstrip().endswith(message):
             raise ValueError(f'{tier}: expected {message}:\n{result.stdout}')
 
-    serial = tier != 'avx512'
-    claim = 'plain hash matches' if serial else 'schedule matches under Parts'
-    trial(rows, evidence, 0, claim)
-    # Keep instructions and names. Move the right child back one byte,
-    # change only the root cutoff, then change only the stack allowance.
-    changes = [
-        ('def f1 ', '(bin + (name a1) (name v1))', '(bin + (name a1) (name v0))', 'schedule'),
-        ('def f0 ', '(num 65536)', '(num 65535)', 'schedule'),
-        ('stack ', 'stack 18432', 'stack 18431', 'entry'),
-    ]
-    if serial:
-        # Also challenge the smaller equations: rotation, word order,
-        # counter, start bit, padding and the short-message root flag.
-        changes += [
-            ('def f7 ', '(num 12)', '(num 13)', 'equations'),
-            ('def f8 ', '(num 6)', '(num 7)', 'equations'),
-            ('def f5 ', '(call hi (name a2))', '(call lo (name a2))', 'equations'),
-            ('def f9 ', '(num 1)', '(num 0)', 'equations'),
-            ('def f12 ', '(num 0)', '(num 1)', 'equations'),
-            ('def f13 ', '(num 11)', '(num 3)', 'equations'),
-        ]
+    trial(rows, evidence, 0, 'plain hash matches')
+    changes = list(equation_changes(tier == 'avx512'))
+    names = {r.split()[1] for r in rows if r.startswith('def f') and r.split()[1][1:].isdigit()}
+    if len(names) != len(changes) or names != {prefix.split()[1] for prefix, *_ in changes}:
+        raise ValueError('expected a control for every equation')
+    changes.append(('stack ', 'stack 18432', 'stack 18431', 'entry'))
     for prefix, old, new, why in changes:
         altered = [r.replace(old, new, 1) if r.startswith(prefix) else r for r in rows]
         if sum(a != b for a, b in zip(rows, altered)) != 1:
@@ -100,7 +116,7 @@ def replay(directory, raw, name, tier):
         trial(altered, evidence, 1, 'different ' + why)
     # A matching contract with no arithmetic evidence must also stop.
     trial(rows, ''.join(f'for {n}\n' for n in order).encode(), 1, 'different proof')
-    print(f'{tier}: {claim}; {len(changes) + 1} changes detected')
+    print(f'{tier}: plain hash matches; {len(changes) + 1} changes detected', flush=True)
 
 
 def check(path, arch):
@@ -117,9 +133,7 @@ def check(path, arch):
             raw = receipt.selected(archive, report, cid)
             replay(Path(tmp), raw, ode_canon.ode_symbol(cid), tier)
     print('Both verifiers: shown against the selected contracts.')
-    print('Serial digest: all 32 output bytes shown against AccordBlake.digest in the machine model.')
-    if arch == 'x86_64':
-        print('AVX-512: schedule agreement still assumes Parts. See Schedule.lean.')
+    print('Plain hash: all 32 output bytes shown against AccordBlake.digest in the machine model.')
 
 
 if __name__ == '__main__':

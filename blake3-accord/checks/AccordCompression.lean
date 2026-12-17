@@ -47,27 +47,33 @@ def roundStep : Def :=
     ("v0", column 0), ("v1", column 1), ("v2", column 2), ("v3", column 3),
     ("v4", diagonal 0), ("v5", diagonal 1), ("v6", diagonal 2), ("v7", diagonal 3)]
     (tuple ((List.range 16).map fun i => item (localV (4+(i%4+4-i/4)%4)) (i/4)))⟩
+
 def wordLit (n : Nat) := invoke "word" [lit n]
 
 def initial := tuple (((List.range 8).map (item (arg 0))) ++
   ([1779033703,3144134277,1013904242,2773480762].map wordLit) ++
   [invoke "lo" [arg 2], invoke "hi" [arg 2], invoke "lo" [arg 3], invoke "hi" [arg 3]])
 
-def answer := tuple (((List.range 8).map fun i =>
-    bin "^" (item (localV 13) i) (item (localV 13) (8+i))) ++
-  ((List.range 8).map fun i => bin "^" (item (localV 13) (8+i)) (item (arg 0) i)))
+def answer (result initial : SExpr) := tuple (((List.range 8).map fun i =>
+    bin "^" (item result i) (item result (8+i))) ++
+  ((List.range 8).map fun i => bin "^" (item result (8+i)) (item initial i)))
+
+/-- The serial order starts with a block argument. A parallel lane
+first collects its words into v2. The rounds then have the same form. -/
+def passes : Nat → Nat → SExpr → SExpr → SExpr → SExpr
+  | 0, _, state, _, key => answer state key
+  | n+1, i, state, msg, key =>
+    letx ("v" ++ toString i) (invoke "f6" [state,msg]) <|
+    if n = 0 then answer (localV i) key else
+    letx ("v" ++ toString (i+1)) (invoke "f8" [msg]) <|
+    passes n (i+2) (localV i) (localV (i+1)) key
+
+def stages (lane : Bool) :=
+  passes 7 (if lane then 3 else 1) (localV 0) (if lane then localV 2 else arg 1)
+    (if lane then localV 0 else arg 0)
 
 def compression : Def :=
-  let step a b := invoke "f6" [localV a, localV b]
-  let next i := invoke "f8" [localV i]
-  ⟨"f5", ["a0","a1","a2","a3"], lets [
-    ("v0",initial), ("v1",invoke "f6" [localV 0, arg 1]),
-    ("v2",invoke "f8" [arg 1]), ("v3",step 1 2),
-    ("v4",next 2), ("v5",step 3 4),
-    ("v6",next 4), ("v7",step 5 6),
-    ("v8",next 6), ("v9",step 7 8),
-    ("v10",next 8), ("v11",step 9 10),
-    ("v12",next 10), ("v13",step 11 12)] answer⟩
+  ⟨"f5", ["a0","a1","a2","a3"], letx "v0" initial (stages false)⟩
 end Syntax
 
 open Syntax
@@ -130,44 +136,52 @@ private theorem startValue (ds : List Def) (h : CV) (m : Block) (t n fl : Nat)
   rw [← same]
   exact ⟨5, rfl⟩
 
+def startEnv (lane : Bool) (s m : Block) (h : CV) (rest : List (String × Val)) :=
+  if lane then ("v2",m.value)::("v0",s.value)::rest
+  else ("v0",s.value)::("a0",h.value)::("a1",m.value)::rest
+
 /-- The seven rounds, all six message permutations and the final XORs. -/
+theorem stagesValue (shape : Compression ds) (lane : Bool) (rest : List (String × Val))
+    (h : CV) (m : Block) (t n fl : Nat) :
+    Value ds (startEnv lane (start h t n fl) m h rest) (stages lane) (compress h m t n fl).value := by
+  obtain ⟨_,step,mix,permutation⟩ := shape
+  let stepValue := roundValue step mix
+  let next := permuteValue permutation
+  let s := start h t n fl
+  refine bindVal (stepValue s m ⟨1,by cases lane <;> rfl⟩) ?_
+  let s1 := round s m
+  let m1 := permute m
+  refine bindVal (next m ⟨1,by cases lane <;> rfl⟩) ?_
+  refine bindVal (stepValue s1 m1 ⟨1,by cases lane <;> rfl⟩) ?_
+  let s2 := round s1 m1
+  let m2 := permute m1
+  refine bindVal (next m1 ⟨1,by cases lane <;> rfl⟩) ?_
+  refine bindVal (stepValue s2 m2 ⟨1,by cases lane <;> rfl⟩) ?_
+  let s3 := round s2 m2
+  let m3 := permute m2
+  refine bindVal (next m2 ⟨1,by cases lane <;> rfl⟩) ?_
+  refine bindVal (stepValue s3 m3 ⟨1,by cases lane <;> rfl⟩) ?_
+  let s4 := round s3 m3
+  let m4 := permute m3
+  refine bindVal (next m3 ⟨1,by cases lane <;> rfl⟩) ?_
+  refine bindVal (stepValue s4 m4 ⟨1,by cases lane <;> rfl⟩) ?_
+  let s5 := round s4 m4
+  let m5 := permute m4
+  refine bindVal (next m4 ⟨1,by cases lane <;> rfl⟩) ?_
+  refine bindVal (stepValue s5 m5 ⟨1,by cases lane <;> rfl⟩) ?_
+  let s6 := round s5 m5
+  let m6 := permute m5
+  refine bindVal (next m5 ⟨1,by cases lane <;> rfl⟩) ?_
+  refine bindVal (stepValue s6 m6 ⟨1,by cases lane <;> rfl⟩) ?_
+  exact ⟨5,by cases lane <;> rfl⟩
+
 theorem compressValue (shape : Compression ds) (h : CV) (m : Block) (t n fl : Nat)
     (ht : t < 2^64) (hn : n < 2^32) (hf : fl < 2^32) :
     Gives ds "f5" (inArgs h m t n fl) (compress h m t n fl).value := by
   intro env xs actual
-  obtain ⟨top,step,mix,permutation⟩ := shape
-  apply (Value.call (by decide) (by decide) top (by rfl) actual _).mpr
+  apply (Value.call (by decide) (by decide) shape.1 (by rfl) actual _).mpr
   refine bindVal (startValue ds h m t n fl ht hn hf) ?_
-  let stepValue := roundValue step mix
-  let next := permuteValue permutation
-  let s := start h t n fl
-  refine bindVal (stepValue s m ⟨1,rfl⟩) ?_
-  let s1 := round s m
-  let m1 := permute m
-  refine bindVal (next m ⟨1,rfl⟩) ?_
-  refine bindVal (stepValue s1 m1 ⟨1,rfl⟩) ?_
-  let s2 := round s1 m1
-  let m2 := permute m1
-  refine bindVal (next m1 ⟨1,rfl⟩) ?_
-  refine bindVal (stepValue s2 m2 ⟨1,rfl⟩) ?_
-  let s3 := round s2 m2
-  let m3 := permute m2
-  refine bindVal (next m2 ⟨1,rfl⟩) ?_
-  refine bindVal (stepValue s3 m3 ⟨1,rfl⟩) ?_
-  let s4 := round s3 m3
-  let m4 := permute m3
-  refine bindVal (next m3 ⟨1,rfl⟩) ?_
-  refine bindVal (stepValue s4 m4 ⟨1,rfl⟩) ?_
-  let s5 := round s4 m4
-  let m5 := permute m4
-  refine bindVal (next m4 ⟨1,rfl⟩) ?_
-  refine bindVal (stepValue s5 m5 ⟨1,rfl⟩) ?_
-  let s6 := round s5 m5
-  let m6 := permute m5
-  refine bindVal (next m5 ⟨1,rfl⟩) ?_
-  refine bindVal (stepValue s6 m6 ⟨1,rfl⟩) ?_
-  exact ⟨5,rfl⟩
-
+  exact stagesValue shape false [("a2",.counter t),("a3",.counter (n+2^32*fl))] h m t n fl
 
 /-! From the sixteen output words of compression to an eight-word
 chaining value. Check both conversions between bytes and words. -/

@@ -8,8 +8,8 @@ Keep the block and parent operations arbitrary. In particular there is no
 assumption that a parent is associative or commutative. Compare the block
 positions, lengths, counters, flags and tree shape. Below, identify the
 actual decoded entry and recursive equations. The interpretation of the
-block, chunk and group calculations is a hypothesis here. AccordSerial
-proves these hypotheses for the serial orders.
+block, chunk and group calculations is a hypothesis here. AccordPlain
+proves these hypotheses for both the serial and parallel orders.
 -/
 namespace AccordTree
 

@@ -1,6 +1,6 @@
 # BLAKE3 Accord
 
-**BLAKE3 Accord is a single-threaded Rust hash library. Its native object files carry their own proofs.** Choose a [contract](kernels/orders/): an `.ocl` file with equations for the result you want. [Ode](../README.md) packages the instructions and a proof that they meet that contract in one object file. Two verifiers, one in Lean and one in Rust, check the proof independently of the compiler.
+**BLAKE3 Accord is a single-threaded Rust hash library. Its native object files carry their own proofs.** Choose a [contract](kernels/orders/): an `.ocl` file with equations for the result you want. [Ode](../README.md) packages the instructions and a proof that they meet that contract in one object file. Two verifiers, one in Lean and one in Rust, check the proof independently of the compiler. They share a decoder. The result concerns the native functions, not the surrounding Rust code.
 
 The [sample client](examples/derive.rs) derives a key from a context string and an empty message:
 
@@ -24,7 +24,7 @@ rustc --edition 2024 examples/derive.rs -o derive \
 python3 -B checks/receipt.py derive --target x86_64
 ```
 
-The second command reads the program and your chosen contracts. It replays the proofs and compares the code at the linked addresses without running the program. The Rust caller remains outside the proof.
+The second command reads the program and your chosen contracts. It replays the proofs and compares the code at the linked addresses without running the program.
 
 To inspect a library, give the same command a Rust archive. Use `--target arm64` for AArch64. The report lists contract IDs, instruction counts and requirements such as stack space. Look for `shown by both verifiers`.
 
@@ -52,16 +52,16 @@ blake3-servil-core = { package = "blake3-accord", path = "../ode/blake3-accord" 
 
 The [plain entry](kernels/digest.ode) supplies the BLAKE3 initial value. The [keyed entry](kernels/domain.ode) uses the caller's 32-byte key at the start of each chunk and each parent. Both number chunks, pad the last block, set the flags and combine the results. Both include the empty message.
 
-**Do the equations describe BLAKE3?** For the serial `digest` entries on x86-64 with AVX and AArch64 with NEON, you can check all 32 output bytes against a separate [mathematical definition](checks/AccordBlake.lean). The proof applies to every legal input length through 2⁶⁴ − 1 bytes in the machine model. It includes the seven rounds, padding, counters, tree shape and byte order.
+**Do the equations describe BLAKE3?** For all three plain hash entries, you can check all 32 output bytes against the same [mathematical definition](checks/AccordBlake.lean). The proof applies to every legal input length through 2⁶⁴ − 1 bytes in the machine model. It covers the seven rounds, padding, counters, tree shape and byte order, including the parallel computation.
 
 ```sh
 python3 -B checks/schedule.py target/release/libblake3_accord.rlib \
     --target x86_64 --vectors
 ```
 
-Use `--target arm64` for an Arm archive. On x86-64 Linux you can supply a linked program with symbols in place of the archive. Look for `plain hash matches` beside the serial path.
+Use `--target arm64` for an Arm archive. On x86-64 Linux you can supply a linked program with symbols in place of the archive. Look for `plain hash matches` beside each processor path.
 
-Each link in the table opens one entry’s contract. All entries have proofs against their own contracts. The additional mathematical result is conditional for `digest16`. It does not cover the keyed or derivation entries.
+Each link in the table opens one entry’s contract. All entries have proofs against their own contracts. The additional proof against the mathematical definition covers the three entries in the **Plain** column.
 
 | Target | Chunks in a group | Plain | Key and mode | Derivation |
 |---|---|---|---|---|
@@ -77,7 +77,7 @@ domain(out, key, input, byte_count, mode)
 derive(out, context, context_bytes, material, material_bytes)
 ```
 
-Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. Inputs may overlap each other. The caller provides 18,432 bytes of stack for a digest or domain call and 18,688 for derivation. The domain contract covers mode arguments from 0 through 64. BLAKE3 uses 0 for plain hashing, 16 for keyed hashing and 32 and 64 for key derivation.
+Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. Inputs may overlap each other. The caller provides 18,432 bytes of stack for a digest or domain call and 18,688 for derivation. The domain contract accepts a number from 0 through 64 and adds it to each block’s flags. BLAKE3 uses 0 for plain hashing, 16 for keyed hashing and 32 and 64 for key derivation.
 
 ### Which key and mode?
 
@@ -87,7 +87,7 @@ For `DeriveKeyWith` the caller supplies a prepared context key, so only the seco
 
 ### Parallel groups
 
-Different chunks can advance independently. The `16` in `digest16` is the number of 32-bit lanes in a vector. The AVX-512 entries group 4, 8, 16 or 32 chunks at a time. For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. A [separate Lean proof](checks/Schedule.lean) compares the plain hash schedules under explicit assumptions about the smaller equations.
+Different chunks can advance independently. The `16` in `digest16` is the number of 32-bit lanes in a vector. The AVX-512 entries group 4, 8, 16 or 32 chunks at a time. For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. The [proof of the tree order](checks/Schedule.lean) works for any parent operation. In particular, it never assumes that combining hashes is associative.
 
 ### Batches, chains and compression
 
@@ -152,16 +152,20 @@ For example, a five-chunk message must split after the fourth chunk. Changing th
 
 The [driver](checks/schedule.py) in [A whole hash](#a-whole-hash) first checks the delivery with both verifiers. Then [Lean](checks/Replay.lean) reads the same decoded definitions, instructions and proof. It applies the verifier’s soundness theorem and checks the connection to the mathematical definition. As controls, the driver changes one item at a time, such as a rotation, a counter word or the tree split. Each change must stop the comparison.
 
-**Serial entries.** [AccordCompression.lean](checks/AccordCompression.lean) proves what the compression equations compute. [AccordSerial.lean](checks/AccordSerial.lean) proves the remaining equations for a chunk and a short message. For every legal call, the bytes written by `digest` match `AccordBlake.digest`. See the theorem `computes`. The optional `--vectors` runs the mathematical definition on the official plain hash vectors. Those tests are separate from the proof.
+**Start at the result.** In [AccordPlain.lean](checks/AccordPlain.lean), `Computes` says that the native entry writes the 32 bytes of `AccordBlake.digest`. The theorem `computes` proves this for both `digest` and `digest16`. It uses the tree proof together with proofs of the smaller equations:
 
-**Parallel entry.** [Schedule.lean](checks/Schedule.lean) proves that grouping chunks in vectors preserves the serial tree, even for an operation that is not associative. The result for `digest16` still assumes `Parts`: what the smaller equations compute for a short message, a chunk, a parent and each parallel group. Given those assumptions the theorem `agreement` compares all 32 output bytes.
+- [Compression](checks/AccordCompression.lean) connects the decoded rounds and word operations to the mathematical definition. [Chunk processing](checks/AccordSerial.lean) handles the last block, including the empty input.
+- [The parallel equations](checks/AccordLayout.lean) specify the layout. [The lane proof](checks/AccordLanes.lean) follows one message through compression and one pair of children into a parent.
+- [Groups of 4, 8 and 16](checks/AccordGroups.lean) select the same chunk for the input and the counter. [Groups of 32](checks/AccordDouble.lean) pair the even and odd chunks before reducing the tree.
+
+The optional `--vectors` runs the mathematical definition on the official plain hash vectors. Those tests are separate from the proof.
 
 </details>
 
 <details>
 <summary>Reuse another contract’s equations by content hash</summary>
 
-Suppose you have chosen the Arm contract for the plain hash. You want exactly its mathematics on x86-64, with an AVX requirement. Here is a complete example using [compose](../lang/ode_compose.py). Run this Python code from `lang/` in the Ode checkout:
+A change of processor need not mean writing the hash equations again. Suppose you have chosen the Arm contract for the plain hash. You want exactly its mathematics on x86-64, with an AVX requirement. Here is a complete example using [compose](../lang/ode_compose.py). Run this Python code from `lang/` in the Ode checkout:
 
 ```python
 from pathlib import Path

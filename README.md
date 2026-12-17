@@ -6,7 +6,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and t
 
 ## Where to Start
 
-- **[BLAKE3 Accord](blake3-accord/).** Check the native code for a plain hash, keyed hash or two-stage key derivation in a Rust library or a linked Linux program. Reuse contract equations by content hash.
+- **[BLAKE3 Accord](blake3-accord/).** Check the native code for a plain hash, keyed hash or two-stage key derivation in a Rust library or a linked Linux program. For plain hashing, check all 32 output bytes against a separate [mathematical definition](blake3-accord/checks/AccordBlake.lean) on both processors.
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
 - **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
 - **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).
@@ -18,14 +18,14 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and t
 ## How Verification Works
 
 1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces.
-2. **Contract identity.** Ode removes chosen names and hashes the resulting `.ocl` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `ode_` followed by that ID.
+2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.ocl` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `ode_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
-4. **Two independent verifiers.**
+4. **Two proof verifiers, one decoder.** A shared Python front end decodes the object and translates the contract. Two separate implementations check the resulting statement against the proof.
    - **`odeverify`** (Lean 4) — proved sound against formal x86-64 and AArch64 machine semantics ([`SoundTop.lean`](proof-core/SoundTop.lean), standard axioms only).
    - **`ode-verify2`** ([Rust](proof-core/verify2-rs)) — a separate implementation that checks the same decoded statement and embedded proof records.
 5. **Read the result.** Distinguish `shown` from `refused with a proof` and `no proof found`. A test is a `run`, not a proof.
 
-Both verifiers use the same Python front end to decode library objects and translate their contracts. The decoded statement omits the argument and result types of `spec fn` definitions. Review those interfaces and the definitions' domains and termination separately.
+The decoded statement omits the argument and result types of `spec fn` definitions. Review those interfaces and the definitions' domains and termination separately.
 
 ## Quick Commands
 
