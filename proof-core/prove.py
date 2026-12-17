@@ -478,12 +478,11 @@ def _strip_isolated_bounds(system):
     for n, bs in singles.items():
         if n in multi:
             continue
-        # Only drop if every pos/neg pair of bounds on `n` has a non-negative combination (satisfiable).
-        pos = [(a, k) for a, k in bs if a > 0]
-        neg = [(-a, k) for a, k in bs if a < 0]
-        if not pos or not neg:
-            dead_vars.add(n)
-        elif all(k1 * b + k2 * a >= 0 for a, k1 in pos for b, k2 in neg):
+        # The interval must contain a whole number. The rational
+        # interval 1/2 <= x <= 1/2 is nonempty but refutes the path.
+        lo = max((-(k // a) for a, k in bs if a > 0), default=None)
+        hi = min((k // -a for a, k in bs if a < 0), default=None)
+        if lo is None or hi is None or lo <= hi:
             dead_vars.add(n)
     if not dead_vars:
         return system
@@ -929,10 +928,10 @@ def refutation(system, seed=-1, quick=False):
         if not found and len(rows) < len(clean):
             found = kprove.derive(clean, 600, stats=st)
         if not found and quick and seed_i >= 0:
-            # Call matching: substitute local equalities once. Do not try a
-            # succession of wider neighborhoods and elimination orders.
+            # Use each fixed value as it appears, including a quotient
+            # exposed by an integer cut. One neighborhood, one order.
             close = near(clean, seed_i, 2)
-            found = derive_eq(close, 600, stats=st)
+            found = derive_eq(close, 600, sub_unit=True, stats=st)
         if not found and not quick:
             if seed_i >= 0:                # the equalities first, on the rows near the one asked about
                 tried = None
@@ -2337,7 +2336,7 @@ class Prover:
                     cap = 3 if opened == 1 else (2 if self.fast_fail else 3)
                     cands = frontier[:cap]
                     any_cands_fuel = False
-                    deferred = []
+                    followed = False
                     for k in cands:
                         pending_tries = [(proof + [f"t open {k}"], False)]
                         while pending_tries:
@@ -2409,17 +2408,20 @@ class Prover:
                                 if first_hold_prefix is not None:
                                     pending_tries.append((first_hold_prefix, True))
                                 continue
-                            if nxt_rep.is_need("spec"):
-                                if nxt_rep.opened > 0:
-                                    if nxt_rep.count <= count and nxt_rep.held <= held and not nxt_rep.carry_ks:
-                                        continue                   # already-opened call with no new held value or carry match; skip without branching
-                                    deferred.append(p_try)
+                            extends = nxt_rep.is_need('spec') and nxt_rep.opened > 0
+                            if extends:
+                                # Follow a new tip before going back to older equations.
+                                # Keep the verifier's reply with its prefix. As before,
+                                # from the third opening on follow only one extension.
+                                if nxt_rep.count <= count and nxt_rep.held <= held and not nxt_rep.carry_ks:
                                     continue
+                                if followed and opened >= 3:
+                                    continue
+                                followed = True
                             if nxt_rep.is_refused and nxt_rep.raw.startswith("refused: definitions opened one inside another, too many deep"):
                                 if self.depth_hit is None:
                                     self.depth_hit = (p_try, nxt_rep.raw)
                                 continue
-                            # Spec goal closed (or moved past `spec` to next instruction)!
                             self.spec_fuel_hit = False
                             closed_spec = not (nxt_rep.is_need("spec") or nxt_rep.is_need("held") or nxt_rep.is_need("samebyte"))
                             done = self._solve_from(p_try, nxt_rep, allow_split=allow_split,
@@ -2427,20 +2429,13 @@ class Prover:
                             if done is not None: return done
                             if self.spec_fuel_hit:
                                 any_cands_fuel = True
+                                if extends and self.spec_max_open < self.spec_budgets[-1]:
+                                    return None
                             if self.hard_refusal or self.furthest_root > start_len:
                                 if any_cands_fuel: self.spec_fuel_hit = True
                                 return None
-                            if first_hold_prefix is not None and not self.spec_fuel_hit:
+                            if not extends and first_hold_prefix is not None and not self.spec_fuel_hit:
                                 pending_tries.append((first_hold_prefix, True))
-                    for p_try in deferred:
-                        self.spec_fuel_hit = False
-                        done = self.solve(p_try, allow_split=allow_split, split_depth=split_depth, in_spec=True) # brand-new call or next path (`no == 0`)
-                        if done is not None: return done
-                        if self.spec_fuel_hit:
-                            any_cands_fuel = True
-                        if opened >= 3 or self.hard_refusal or self.furthest_root > start_len:
-                            if any_cands_fuel: self.spec_fuel_hit = True
-                            return None
                     if any_cands_fuel:
                         self.spec_fuel_hit = True
                     if opened >= 1:
@@ -2461,6 +2456,7 @@ class Prover:
                 if not open_order:
                     open_order = list(reversed(range(count)))
                 budgets = tuple(b + collapsed_n for b in self.spec_budgets) if opened == 0 else (prev_max,)
+                recursive = {row[0] for row in spec_meta if row[5]}
                 tried_each_here = False
                 for bud_i, bud in enumerate(budgets):
                     self.spec_max_open = bud
@@ -2479,6 +2475,10 @@ class Prover:
                             return None
                         if self.spec_fuel_hit:
                             any_fuel_hit = True
+                            # Deepen the recursive chain first. Opening a wrapper
+                            # alone is not progress down that chain.
+                            if k in recursive and bud_i + 1 < len(budgets):
+                                break
                     if opened == 0 and not tried_each_here and (not any_fuel_hit or bud_i == 1):
                         tried_each_here = True
                         self.spec_max_open = prev_max

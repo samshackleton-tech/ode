@@ -16,6 +16,7 @@ Covers every feature locked in `paper/PROPOSALS/ode-2-typeful-capability-languag
      branch narrowing, capability exclusivity/aliasing, `&out` read refusal, `&` write refusal,
      `old(...)` misuse, trace-boundary leak, and verifier refusal on wrong postconditions.
 """
+import itertools
 import os
 import sys
 import tempfile
@@ -1798,6 +1799,110 @@ extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
         for r in _pack_both(source,'nibble').values():
             self.assertTrue(r['verifiers']['verify2']['ok'])
 
+    def test_masked_union_excludes_a_byte_at_each_loop_step(self):
+        # A set bit in each position of the mask excludes LF from the
+        # whole word. A clear bit only says to examine the bytes in order.
+        from elf_fixture import rebound
+        src = '''spec fn line(s: &[u8], i: nat) -> nat
+    requires i <= s.len
+    decreases s.len - i
+{
+    if i == s.len { i }
+    else if s[i] == 10 { i }
+    else { line(s, i+1) }
+}
+extern "C" fn scan(s: &[trace u8]) -> trace u64<0..65536>
+    requires s.len <= 65535
+    ensures result == line(s,0)
+    stack(256)
+{
+    var p: u64 := 0
+    while p + 8 <= s.len
+        invariant p <= s.len, line(s,0) == line(s,p)
+        decreases s.len - p
+    {
+        let w = s.u64(p)
+        let m: u64 = 0x2020202020202020
+        if ((w | (w >> 1)) & m) != m {
+            unroll i in 0..8 {
+                if s[p+i] == 10 { return p+i }
+            }
+        }
+        p := p+8
+    }
+    for i in p..s.len
+        invariant line(s,0) == line(s,i)
+    {
+        if s[i] == 10 { return i }
+    }
+    return s.len
+}
+'''
+        # Use adjacent bits in either direction. The left shift discards
+        # the top bit. The other seven bytes must not hide that fact.
+        left = src.replace('>> 1', '<< 1').replace('0x2020202020202020', '0x4040404040404040')
+        for arch, program in itertools.product(ARCHES, (src, left)):
+            with self.subTest(arch=arch, left=program == left), tempfile.TemporaryDirectory() as td:
+                path, obj = Path(td)/'scan.ode', Path(td)/'scan.o'
+                path.write_text(program)
+                history = {}
+                r = ode_audit.pack_verified(str(path), str(obj), fn_name='scan', target=arch,
+                                            verifier='both', search=history)
+                self.assertEqual(r['verdict'], 'shown')
+                # Reopening the oldest suffix before following each new
+                # one used up the quick pass on both architectures.
+                self.assertIsNone(history[r['symbol']]['attempts'][0]['limit'])
+                # Eight 64s satisfy every marker. The word cannot be
+                # skipped when looking for 64.
+                bad = ode_canon.canonicalize_ode(program.replace('== 10', '== 64', 1), 'scan', target=arch)
+                obj.write_bytes(rebound(obj.read_bytes(), r['symbol'], bad))
+                audit = ode_audit.audit_binary(str(obj), expect_contract=bad['contract_id'], verifier='both')
+                for name in ('odeverify', 'verify2'):
+                    self.assertTrue(r['verifiers'][name]['ok'])
+                    self.assertFalse(audit['verifiers'][name]['ok'])
+
+    def test_masked_union_of_separate_inputs(self):
+        src = '''extern "C" fn flag(x: trace u8, y: trace u8) -> trace u64<0..2>
+    ensures result == 1
+    stack(0)
+{
+    if ((x | y) & 8) == 8 {
+        if x + y < 8 { return 0 }
+    }
+    return 1
+}
+'''
+        for arch in ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                path = Path(td)/'flag.ode'
+                path.write_text(src)
+                r = ode_audit.pack_verified(str(path), str(path.with_suffix('.o')), fn_name='flag',
+                                            target=arch, verifier='both')
+                self.assertEqual(r['verdict'], 'shown')
+                self.assertTrue(r['verifiers']['verify2']['ok'])
+
+    def test_zero_union_implies_each_difference_is_zero(self):
+        src = '''extern "C" fn matches(x: trace u32, y: trace u32, z: trace u32) -> trace u64<0..2>
+    ensures result == 1
+    stack(0)
+{
+    if (x | y) > x + y { return 0 }
+    if ((x ^ y) | (z ^ x)) == 0 {
+        if y != x { return 0 }
+        if x != z { return 0 }
+    }
+    return 1
+}
+'''
+        for arch in ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                path = Path(td)/'matches.ode'
+                path.write_text(src)
+                result = ode_audit.pack_verified(str(path), str(path.with_suffix('.o')), fn_name='matches',
+                                                 target=arch, verifier='both')
+                self.assertEqual(result['verdict'], 'shown')
+                self.assertTrue(result['verifiers']['verify2']['ok'])
+
     def test_scalar_mask_fields(self):
         # A byte in every other position, two separated bit fields in one
         # byte, and the highest and lowest bits of a full machine word.
@@ -1832,6 +1937,27 @@ extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
                     self.assertNotEqual(answer['verdict'],'shown')
                     for name in ('odeverify','verify2'):
                         self.assertFalse(answer['verifiers'][name]['ok'])
+
+    def test_quick_call_match_uses_fixed_quotients(self):
+        # At a loop header the initial decimal accumulator can be written
+        # either with the digits or with their source bytes minus 48.
+        # Each accepted digit forces its wrapping quotient to be one.
+        import prove, klin, kprove, varith
+        rows = []
+        diff = klin.Lin.of(0)
+        for j in range(9):
+            c, q, d = (klin.sym(f'v{3*j+i:05d}') for i in range(3))
+            eq = c - 48 + (1-q).scale(1 << 64) - d
+            rows[:0] = [9-d, 1-q, q, eq, -eq, d, (1 << 64)-1-d, c, 255-c]
+            diff = diff.scale(10) + c - 48 - d
+        for side in (diff,-diff):
+            given = rows + [prove.negation(side)]
+            proof = prove.refutation(given, quick=True)
+            self.assertIsNotNone(proof)
+            self.assertTrue(varith.refutes({varith.key(kprove.row(f)) for f in given}, proof))
+        # The most recent digit is 9 for the byte 57. A claim that
+        # changes its weight cannot be deduced.
+        self.assertIsNone(prove.refutation(rows+[prove.negation(diff-d)], quick=True))
 
     def test_bound_propagation_uses_the_divided_row(self):
         import prove, klin, kprove, varith

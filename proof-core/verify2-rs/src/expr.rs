@@ -124,7 +124,8 @@ pub fn r_row_upper(facts: &FactList, row: &Row, wvars: &HashSet<usize>) -> Optio
     Some(total)
 }
 
-pub fn sym_split(facts: &FactList, x: &Row, m: &Int, wvars: &HashSet<usize>) -> Option<(Row, Row)> {
+/// Pull out whole multiples. The remaining terms need not yet be in [0,m).
+pub fn split_terms(x: &Row, m: &Int) -> (Row, Row) {
     let mut q_cs = Vec::with_capacity(x.v.len());
     let mut r_cs = Vec::with_capacity(x.v.len());
     for &(i, ref c) in &x.v {
@@ -138,6 +139,11 @@ pub fn sym_split(facts: &FactList, x: &Row, m: &Int, wvars: &HashSet<usize>) -> 
     }
     let q = Row { c: div_floor_pos(&x.c, m), v: q_cs };
     let r = Row { c: rem_floor_pos(&x.c, m), v: r_cs };
+    (q, r)
+}
+
+pub fn sym_split(facts: &FactList, x: &Row, m: &Int, wvars: &HashSet<usize>) -> Option<(Row, Row)> {
+    let (q, r) = split_terms(x, m);
     let ub = r_row_upper(facts, &r, wvars)?;
     if ub < *m {
         Some((q, r))

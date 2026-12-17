@@ -11,7 +11,7 @@ use crate::arith::{
 };
 use crate::expr::{
     entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
-    sym_low, sym_quot, sym_split, w_known_or, DEEP,
+    split_terms, sym_low, sym_quot, sym_split, w_known_or, DEEP,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
 use crate::state::{FlagRel, FnCtx, FrameRun, SymState};
@@ -338,21 +338,7 @@ fn frq_hit(ctx: &FnCtx<'_>, st: &SymState, addr: &Row, size: usize) -> bool {
 }
 
 pub(crate) fn row_split_mod(x: &Row, m: i64) -> (Row, Row) {
-    let mi = Int::from(m);
-    let mut q_v = Vec::new();
-    let mut r_v = Vec::new();
-    for &(i, ref c) in &x.v {
-        if let Some(q) = div_exact_pos(c, &mi) {
-            if !q.is_zero() {
-                q_v.push((i, q));
-            }
-        } else if !c.is_zero() {
-            r_v.push((i, c.clone()));
-        }
-    }
-    let q_c = div_floor_pos(&x.c, &mi);
-    let r_c = rem_floor_pos(&x.c, &mi);
-    (Row { c: q_c, v: q_v }, Row { c: r_c, v: r_v })
+    split_terms(x, &Int::from(m))
 }
 
 fn sym_load_frame_run(
@@ -1519,15 +1505,14 @@ fn bit_ceiling(facts: &FactList, r: &Row) -> Option<Int> {
 }
 
 /// Record the common operand width for AND, XOR or OR. Full words already have a bound.
-fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) -> u32 {
+fn bit_width_bound(st: &mut SymState, x: &Row, y: &Row, v: &Row) {
     let (Some(a), Some(b)) = (bit_ceiling(&st.facts, x), bit_ceiling(&st.facts, y)) else {
-        return 64;
+        return;
     };
     let bits = a.max(b).max(Int::one()).bits().min(64) as u32;
     if bits < 64 {
         st.facts.push(r_sub(&r_const(pow2(bits) - Int::one()), v));
     }
-    bits
 }
 
 fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
@@ -1621,6 +1606,8 @@ pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     st.xor_cache.insert((x.clone(), y.clone()), v.clone());
     st.xor_parts.insert(idx, (x.clone(), y.clone()));
     st.facts.push(r_sub(&r_add(x, y), &v));
+    st.facts.push(r_sub(&r_add(&v, x), y));
+    st.facts.push(r_sub(&r_add(&v, y), x));
     bit_width_bound(st, x, y, &v);
     v
 }
@@ -1758,7 +1745,32 @@ fn sym_and_fields(ctx: Option<&FnCtx<'_>>, st: &mut SymState, mut val_x: Row, or
     answer
 }
 
+// Strip multiples of the modulus, or multiples of the scaled modulus
+// before a known division. A nonnegative residual bounds the low bits.
+fn low_ceiling(st: &SymState, x: &Row, modulus: &Int) -> Row {
+    let (_, rest) = st.div_cache.iter().find_map(|((a, d), (q, r))| {
+        if !d.is_positive() || !x.c.is_zero() || x.v.len() != 1 { return None; }
+        if q == x { return Some(split_terms(a, &(d * modulus))); }
+        let (idx, c) = &x.v[0];
+        if r_var_idx(r) == Some(*idx) && rem_floor_pos(&(c * d), modulus).is_zero() {
+            return Some(split_terms(&r_scale(c, a), modulus));
+        }
+        None
+    }).unwrap_or_else(|| split_terms(x, modulus));
+    if r_row_upper(&st.facts, &rest, &st.word32_vars).is_some() { rest } else { x.clone() }
+}
+
 fn sym_and_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w: u32) -> Row {
+    let field = extract_field(ctx, st, x, k, w);
+    if let Some(((a, b), _)) = st.or_cache.iter().find(|(_, result)| *result == x) {
+        let modulus = pow2(k + w);
+        let bound = r_add(&low_ceiling(st, a, &modulus), &low_ceiling(st, b, &modulus));
+        st.facts.push(r_sub(&bound, &field));
+    }
+    field
+}
+
+fn extract_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w: u32) -> Row {
     if k == 0 {
         let m = pow2(w);
         if ctx.is_some_and(|c| is_aligned(c, x, &m)) {
@@ -1847,9 +1859,8 @@ fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));
-    if bit_width_bound(st, x, y, &v) == 1 {
-        st.facts.push(r_sub(&r_add(x, y), &v));
-    }
+    st.facts.push(r_sub(&r_add(x, y), &v));
+    bit_width_bound(st, x, y, &v);
     v
 }
 

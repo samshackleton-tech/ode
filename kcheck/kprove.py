@@ -141,6 +141,16 @@ def derive(system, limit=30000, last=frozenset(), order=None, stats=None):
                 if r not in how: how[r] = (p, b // g, n, a // g)
                 if not r.c:
                     if r.k < 0: return done(r)
+                    # The bounds may meet only at fractions. Round each
+                    # endpoint only when ordinary cancellation missed an
+                    # integer contradiction. A self-sum proves each cut.
+                    if len(p.c) == 1 and p.k // a + n.k // b < 0 and work + 2 <= limit:
+                        real_work += 2
+                        lo, hi = Facts.norm(p), Facts.norm(n)
+                        how.setdefault(lo, (p, 1, p, 1))
+                        how.setdefault(hi, (n, 1, n, 1))
+                        how.setdefault(lo + hi, (lo, 1, hi, 1))
+                        return done(lo + hi)
                 else: rows[r] = None
     if stats is not None:
         stats[0] += real_work

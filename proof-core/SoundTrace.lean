@@ -3132,9 +3132,9 @@ theorem symOrSmall_lin {s s1 : Sym} {x : Row} {k : Int} {j : Nat} {val : EV} {it
     | lin ur => have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, hsf⟩
     | equal _ _ | below _ _ => exact (refuse_ok hp).elim
 
-theorem symAndField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
-    (h : symAndField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symAndField at h
+theorem extractField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
+    (h : extractField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold extractField at h
   by_cases hm0 : (m == 0) = true
   · simp only [hm0, ite_true] at h
     have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
@@ -3165,6 +3165,14 @@ theorem symAndField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int
           have f1 := symQuot_flags s x ((2 : Int) ^ (k' + 1))
           have f2 := symLow_flags (symQuot s x ((2 : Int) ^ (k' + 1))).2 (symQuot s x ((2 : Int) ^ (k' + 1))).1 ((2 : Int) ^ w)
           exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
+
+theorem symAndField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
+    (h : symAndField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symAndField at h
+  obtain ⟨⟨v,t⟩, _, field, done⟩ := V.bind_ok h
+  have hp := V.pure_ok done
+  injection hp with eq _; injection eq with evv es; subst evv es
+  exact extractField_flags (s1 := t) field
 
 theorem symAndFields_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Nat} {val : Row} {items rest : Items}
     (h : symAndFields oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by

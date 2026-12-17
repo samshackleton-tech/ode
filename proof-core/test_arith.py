@@ -113,6 +113,31 @@ class Lean(unittest.TestCase):
         r = subprocess.run([self.exe], input=example + possible, capture_output=True, text=True, check=True)
         self.assertEqual(r.stdout.split(), ['y', 'n'])
 
+    def test_isolated_integer_bounds(self):
+        # The bounds on x admit a rational number but no integer.
+        # Neither row can be dropped when looking for a contradiction.
+        import prove
+        x, y = klin.sym('x'), klin.sym('y')
+        for k in (-7, -1, 1, 3, 13):
+            with self.subTest(k=k):
+                lo, hi = x.scale(2) - k, k - x.scale(2)
+                given = [lo, hi, y]
+                self.assertEqual(prove._strip_isolated_bounds(given), [lo, hi])
+                self.assertIsNone(kprove.derive([lo, hi], limit=2))
+                self.assertIsNotNone(kprove.derive([lo, hi], limit=3))
+                # Where the endpoints already cross, a single addition
+                # suffices. Never insert two extra steps into that proof.
+                direct = kprove.derive([lo, hi-1], limit=1)
+                self.assertEqual(len(direct[1]), 1)
+                self.assertEqual(self.says([direct]), ['y'])
+                for solve in (kprove.derive, prove.refutation):
+                    proof = solve(given)
+                    self.assertIsNotNone(proof)
+                    self.assertTrue(varith.refutes({varith.key(kprove.row(r)) for r in given}, proof))
+                    self.assertEqual(self.says([proof]), ['y'])
+                    self.assertIsNone(solve([lo, hi+1, y]))
+                    self.assertIsNone(solve([lo+1, hi, y]))
+
     def test_generated_linear_proofs(self):
         proofs = self.proofs()
         self.assertGreater(len(proofs), 150)

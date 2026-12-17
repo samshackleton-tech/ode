@@ -1640,7 +1640,7 @@ def commonWidth (facts : List Row) (x y : Row) : Option Nat :=
     if k < 64 then some k else none
   | _, _ => none
 
-/-- Neither `&` nor `^` sets a bit above those of the operands. -/
+/-- AND, OR and XOR set no bit above those of their operands. -/
 def bitWidthBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
   match commonWidth facts x y with
   | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
@@ -1774,7 +1774,7 @@ def knownXorFlat (s : Sym) (x y : Row) : Option Row :=
 /-- Pure non-splitting bitwise XOR of two non-negative rows `< 2^64`, caching via `Known.xor`
 with identity (`x ^ 0 = x`, `x ^ x = 0`, modulo plain facts), constant folding, self-cancellation
 (`(a ^ b) ^ b = a`), flat associative/commutative/multi-cancelling XOR matching, exact `{0,1}²`
-hull on 1-bit values, and `bitWidthBound`. -/
+hull on 1-bit values, and the inequalities `|x-y| ≤ x XOR y ≤ x+y`. -/
 def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
   if plainEq s.facts x y then (Lin.const 0, s)
   else if Lin.isConst y = some 0 || constOf s.facts y = some 0 then (x, s)
@@ -1801,7 +1801,8 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
                 { s with
                   nvars := v + 1,
                   known := .xor v x y :: s.known,
-                  facts := ranged v ++ [Lin.sub (Lin.add x y) rv] ++ bitWidthBound s.facts x y v ++ s.facts })
+                  facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
+                    Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
 
 /-- Symbolic 64-bit bitwise XOR (`xor64(x, y)`). -/
 def symXor (s : Sym) (x y : Row) : V (EV × Sym) := do
@@ -1874,22 +1875,16 @@ def symOrBitKnown (s : Sym) (x y : Row) : Row × Sym :=
           facts := ranged v ++ [Lin.sub rv x, Lin.sub rv y,
                                 Lin.sub (Lin.const 1) rv, Lin.sub (Lin.add x y) rv] ++ s.facts })
 
-/-- `x | y` fits the same width as the operands. For bits, also record `v ≤ x + y`. -/
-def orBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
-  match commonWidth facts x y with
-  | some 1 => [Lin.sub (Lin.const 1) (Lin.var v), Lin.sub (Lin.add x y) (Lin.var v)]
-  | some k => [Lin.sub (Lin.const (2 ^ k - 1)) (Lin.var v)]
-  | none => []
-
-/-- Two numbers' bits put together (`x | y`). It is no row: one unknown stands for one pair of numbers. It
-is a number below 2^64, no less than either of the two. -/
+/-- A bitwise OR is at least each operand and at most their sum. -/
 def symOrKnown (s : Sym) (x y : Row) : V (EV × Sym) :=
   match knownOr x y s.known with
   | some v => pure (.lin (Lin.var v), s)
   | none =>
-    pure (.lin (Lin.var s.nvars),
+    let v := Lin.var s.nvars
+    pure (.lin v,
       { s with nvars := s.nvars + 1, known := .or s.nvars x y :: s.known,
-               facts := ranged s.nvars ++ [Lin.sub (Lin.var s.nvars) x, Lin.sub (Lin.var s.nvars) y] ++ orBound s.facts x y s.nvars ++ s.facts })
+               facts := ranged s.nvars ++ [Lin.sub v x, Lin.sub v y, Lin.sub (Lin.add x y) v] ++
+                        bitWidthBound s.facts x y s.nvars ++ s.facts })
 
 /-- The least of 8, 16 and 32 for which the facts say at once that the number lies from 0 to below 2 to that
 power. -/
@@ -1974,7 +1969,7 @@ def isAligned (c : Contract) (addr : Row) (al : Nat) : Bool :=
     (i == RSP && (if c.arm64 then 16 else 8) % al == 0)
 
 /-- Select one field. A known entry alignment may settle a low or high mask. -/
-def symAndField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row × Sym) :=
+def extractField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row × Sym) :=
   if m == 0 then pure (Lin.const 0, s)
   else match maskSpan m with
   | some (0, w) =>
@@ -1994,6 +1989,42 @@ def symAndField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row ×
       pure (Lin.scale ((2 : Int) ^ k) d2.1, d2.2)
   | none =>
     refuse "expected one field of a 64-bit mask"
+
+/-- Find a/d with the same low bits as x. A right shift uses a quotient.
+A left shift scales a remainder; its discarded multiples must vanish
+modulo m before we can use the original dividend. -/
+def maskDividend (s : Sym) (x : Row) (m : Int) : Row × Int :=
+  (s.known.findSome? fun
+    | .div a d q =>
+      if 0 < d ∧ x = Lin.var q then some (a,d) else
+      let c := Lin.coeffOf x (q+1)
+      if 0 < d ∧ c ≠ 0 ∧ x = Lin.scale c (Lin.var (q+1)) ∧ m ∣ c*d then some (Lin.scale c a,1)
+      else none
+    | _ => none).getD (x,1)
+
+/-- An upper bound for x mod m. Dropping multiples of d*m from the
+numerator leaves a bound if what remains is nonnegative. -/
+def lowCeiling (s : Sym) (x : Row) (m : Int) : Row :=
+  let (a,d) := maskDividend s x m
+  let r := (Lin.splitMod a (d*m)).2
+  if (rowUpper s.facts s.known r).isSome then r else x
+
+/-- Each field of a bitwise OR is at most the sum of the two inputs
+below its upper edge. Higher bytes cannot set the bit under test. -/
+def unionFacts (s : Sym) (x v : Row) (m : Int) : List Row :=
+  if m == 0 then [] else
+  match s.known.findSome? fun
+    | .or q a b => if x = Lin.var q then some (a,b) else none
+    | _ => none
+  with
+  | none => []
+  | some (a,b) =>
+    let d := (2 : Int) ^ (m.toNat.log2 + 1)
+    [Lin.sub (Lin.add (lowCeiling s a d) (lowCeiling s b d)) v]
+
+def symAndField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row × Sym) := do
+  let (v, t) ← extractField oc s x m
+  pure (v, { t with facts := unionFacts t x v m ++ t.facts })
 
 /-- Peel off one field at a time, from low to high. The masked parts add
 without carries. No case split, new proof record or machine instruction. -/

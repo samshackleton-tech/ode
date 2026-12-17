@@ -152,6 +152,44 @@ extern "C" fn spell(s: &[trace u8]) -> trace u64<0..2>
                     for v in ('odeverify','verify2'):
                         self.assertFalse(answer['verifiers'][v]['ok'])
 
+    def test_two_packed_words_advance_the_same_recursive_equation(self):
+        # A mismatch can be in the second word. Follow the suffix at
+        # the cursor before spending the search on earlier calls.
+        source = '''use spec = "records.ode"
+extern "C" fn cancel(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len <= 65535
+    ensures result == spec.contradiction(s)
+    stack(256)
+{
+    if s.len < 2 { return 0 }
+    if s[0] + s[1] >= 256 { return 0 }
+    var p: u64 := 2
+    while p + 16 <= s.len
+        invariant 2 <= p, p <= s.len
+        invariant spec.contradiction(s) == spec.opposed(s,p)
+        decreases s.len - p
+    {
+        unroll i in 0..2 {
+            let w = s.u64(p + i*8)
+            let m: u64 = 0x00ff00ff00ff00ff
+            if (w & m) + ((w >> 8) & m) != 0x0100010001000100 { return 0 }
+        }
+        p := p + 16
+    }
+    while p < s.len
+        invariant 2 <= p, p <= s.len
+        invariant spec.contradiction(s) == spec.opposed(s,p)
+        decreases s.len - p
+    {
+        if p+1 >= s.len { return 0 }
+        if s[p] + s[p+1] != 256 { return 0 }
+        p := p+2
+    }
+    return 1
+}
+'''
+        self.check_both(source, 'cancel')
+
     def test_two_letters_with_one_bit_cleared(self):
         self.check_both('''extern "C" fn flag(c: trace u64<0..256>) -> trace u64<0..2>
     ensures result == if c == 97 || c == 113 { 1 } else { 0 }
@@ -185,6 +223,8 @@ extern "C" fn sums(s: &[trace u8; 8]) -> trace u64<0..2>
         with tempfile.TemporaryDirectory() as td:
             p, obj = Path(td)/'sample.ode', Path(td)/'sample.o'
             p.write_text(source)
+            if '"records.ode"' in source:
+                (p.parent/'records.ode').write_bytes((ROOT/'examples/reading/records.ode').read_bytes())
             for arch in ('x86_64','arm64'):
                 with self.subTest(arch=arch):
                     result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,

@@ -2516,7 +2516,43 @@ theorem knownOr_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownOr x y l 
     | word32 _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | termVal _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
 
-/-- Two numbers' bits put together: the unknown the state knows as that number is it. -/
+/-- A bit set in both inputs appears once in each term on the left. -/
+private theorem or_and_sum (a b : Nat) : (a ||| b) + (a &&& b) = a + b := by
+  by_cases ha : a = 0
+  · simp [ha]
+  have ih := or_and_sum (a / 2) (b / 2)
+  rw [← Nat.or_div_two, ← Nat.and_div_two] at ih
+  have hor := Nat.or_mod_two_eq_one (a := a) (b := b)
+  have hand := Nat.and_mod_two_eq_one (a := a) (b := b)
+  omega
+termination_by a
+decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero ha) (by decide)
+
+private theorem bitWidthBound_wf {facts : List Row} {x y : Row} {v n : Nat} (hv : v < n) :
+    ∀ f ∈ bitWidthBound facts x y v, bounded n f := by
+  intro f m
+  unfold bitWidthBound at m
+  split at m
+  · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
+    exact bounded_sub (bounded_const _ _) (bounded_var hv)
+  · cases m
+
+private theorem bitWidthBound_holds {facts : List Row} {x y : Row} {v : Nat} {ρ : Nat → Int}
+    (hf : ∀ g ∈ facts, g.holds ρ) {xa xb z : Nat}
+    (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) (hv : ρ v = (z : Int))
+    (hstep : ∀ k : Nat, xa < 2 ^ k → xb < 2 ^ k → z < 2 ^ k) :
+    ∀ f ∈ bitWidthBound facts x y v, f.holds ρ := by
+  intro f m
+  unfold bitWidthBound at m
+  split at m
+  next k hfind =>
+    obtain ⟨hxa, hxb⟩ := commonWidth_sound hf hfind hx hy
+    have hpow : ((2 ^ k : Nat) : Int) = (2 : Int) ^ k := by simp
+    have hz : z < 2 ^ k := hstep k hxa hxb
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
+    rw [holds_iff, ev_sub, ev_const, ev_var, hv]; omega
+  · cases m
+
 theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symOrKnown s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
@@ -2555,6 +2591,7 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
     have by' := bounded_mono le hy3
     have l1 : xa ≤ xa ||| xb := Nat.left_le_or
     have l2 : xb ≤ xa ||| xb := Nat.right_le_or
+    have sum := or_and_sum xa xb
     have lt2 : xa ||| xb < 2 ^ 64 := by have := lt; unfold M64 at this; exact this
     refine ⟨_, Carried.fresh H wf ((xa ||| xb : Nat) : Int) _ (.or s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx, by'⟩ ?_ ?_, lt, lt, by rw [ev_var, new], bv⟩
     · intro f m
@@ -2565,19 +2602,11 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
           · exact bv
           · exact bounded_sub (bounded_const _ _) bv
         · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-          rcases m with rfl | rfl
+          rcases m with rfl | rfl | rfl
           · exact bounded_sub bv bx
           · exact bounded_sub bv by'
-      · unfold orBound at m
-        split at m
-        · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-          rcases m with rfl | rfl
-          · exact bounded_sub (bounded_const _ _) bv
           · exact bounded_sub (bounded_add bx by') bv
-        · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-          subst m
-          exact bounded_sub (bounded_const _ _) bv
-        · cases m
+      · exact bitWidthBound_wf (Nat.lt_succ_self _) f m
     · intro f m
       rcases List.mem_append.mp m with m | m
       · rcases List.mem_append.mp m with m | m
@@ -2586,32 +2615,13 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
           · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
           · rw [holds_iff, ev_sub, ev_const, ev_var, new]; simp only [top]; omega
         · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-          rcases m with rfl | rfl
+          rcases m with rfl | rfl | rfl
           · rw [holds_iff, ev_sub, ev_var, new, ex]; omega
           · rw [holds_iff, ev_sub, ev_var, new, ey]; omega
-      · unfold orBound at m
-        split at m
-        next hfind =>
-          have hp := commonWidth_sound H.facts hfind hx2 hy2
-          have a1 : xa ≤ 1 := by omega
-          have a2 : xb ≤ 1 := by omega
-          have h_or : xa ||| xb ≤ 1 ∧ xa ||| xb ≤ xa + xb := by
-            rcases Nat.le_one_iff_eq_zero_or_eq_one.mp a1 with rfl | rfl <;>
-            rcases Nat.le_one_iff_eq_zero_or_eq_one.mp a2 with rfl | rfl <;> decide
-          simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-          rcases m with rfl | rfl
-          · rw [holds_iff, ev_sub, ev_const, ev_var, new]; omega
           · rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
-        next k _ hfind =>
-          simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-          subst m
-          obtain ⟨a1, a2⟩ := commonWidth_sound H.facts hfind hx2 hy2
-          have cast : ((2 ^ k : Nat) : Int) = (2 : Int) ^ k := by simp
-          have a3 : ((xa ||| xb : Nat) : Int) < ((2 ^ k : Nat) : Int) := Int.ofNat_lt.mpr (Nat.or_lt_two_pow a1 a2)
-          rw [holds_iff, ev_sub, ev_const, ev_var, new]
-          rw [cast] at a3
-          omega
-        next => cases m
+      · exact bitWidthBound_holds
+          (fun g mg => by rw [holds_iff, ← ev_agree (wf.facts g mg) ag, ← holds_iff]; exact H.facts g mg)
+          ex.symm ey.symm new (fun _ ha hb => Nat.or_lt_two_pow ha hb) f m
     · refine ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, ?_⟩
       rw [new, ex, ey]; simp
 
@@ -2903,16 +2913,16 @@ theorem isAligned_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       exact_mod_cast E.alignedSp)
     h
 
-theorem symAndField_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : Row}
+theorem extractField_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : Row}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
     (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
-    (h : symAndField oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : extractField oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hxb : (xb : Int) = m) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) (.lin v) := by
   obtain ⟨hx1, hx2, hx3⟩ := hx
   have hx1' : xa < M64 := hx1
-  unfold symAndField at h
+  unfold extractField at h
   split at h
   next hm0 =>
     simp only [beq_iff_eq] at hm0
@@ -3042,6 +3052,137 @@ private theorem and_parts (a m n : Nat) :
       Nat.and_div_two_pow, Nat.mul_div_cancel_left _ (Nat.two_pow_pos n)] at high
   rw [low, rest, ← high, ← Nat.and_div_two_pow, Nat.mod_add_div]
 
+theorem Holds.more {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
+    (rows : List Row) (hr : ∀ r ∈ rows, r.holds ρ) : Holds ctx s0 ρ { s with facts := rows ++ s.facts } st :=
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns,
+   fun f m => (List.mem_append.mp m).elim (hr f) (H.facts f), H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
+
+theorem WF.more {ctx : Ctx} {s : Sym} (wf : WF ctx s) (rows : List Row) (hb : ∀ r ∈ rows, bounded s.nvars r) : WF ctx { s with facts := rows ++ s.facts } :=
+  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, fun f m => (List.mem_append.mp m).elim (hb f) (wf.facts f), wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
+
+private theorem maskDividend_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    {x a : Row} {d limit : Int} (h : maskDividend s x limit = (a,d))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (b : bounded s.nvars x) :
+    0 < d ∧ bounded s.nvars a ∧ ev ρ x % limit = ev ρ a / d % limit := by
+  unfold maskDividend at h
+  generalize hf : List.findSome? _ _ = hit at h
+  cases hit with
+  | none =>
+    change (x, (1 : Int)) = (a,d) at h
+    cases h
+    exact ⟨by decide, b, by rw [Int.ediv_one]⟩
+  | some pair =>
+    change pair = (a,d) at h
+    subst pair
+    obtain ⟨l, k, r, lk, pick, _⟩ := List.findSome?_eq_some_iff.mp hf
+    have mem : k ∈ s.known := by rw [lk]; simp
+    cases k with
+    | div u m q =>
+      dsimp only at pick
+      split at pick
+      next hm =>
+        injection pick with eq
+        cases eq
+        exact ⟨hm.1, (wf.known _ mem).1, by rw [hm.2, ev_var, (H.known _ mem hm.1).1]⟩
+      next =>
+        split at pick
+        next hm =>
+          injection pick with eq
+          cases eq
+          refine ⟨by decide, bounded_scale _ (wf.known _ mem).1, ?_⟩
+          rw [congrArg (ev ρ) hm.2.2.1, ev_scale, ev_var, (H.known _ mem hm.1).2, ev_scale, Int.ediv_one,
+              Int.emod_def (ev ρ u) m, Int.mul_sub, ← Int.mul_assoc, Int.sub_emod,
+              Int.emod_eq_zero_of_dvd (Int.dvd_mul_of_dvd_left hm.2.2.2), Int.sub_zero, Int.emod_emod]
+        next => cases pick
+    | _ => cases pick
+
+private theorem lowCeiling_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {x : Row} (hx : 0 ≤ ev ρ x) (bx : bounded s.nvars x)
+    {m : Int} (pos : 0 < m) :
+    ev ρ x % m ≤ ev ρ (lowCeiling s x m) ∧ bounded s.nvars (lowCeiling s x m) := by
+  have rem {z : Int} (hz : 0 ≤ z) : z % m ≤ z := by
+    rw [Int.emod_def]
+    exact Int.sub_le_self _ (Int.mul_nonneg (Int.le_of_lt pos) (Int.ediv_nonneg hz (Int.le_of_lt pos)))
+  unfold lowCeiling
+  rcases h : maskDividend s x m with ⟨a,d⟩
+  obtain ⟨hd, ba, eq⟩ := maskDividend_sound h H wf bx
+  dsimp only
+  split
+  next good =>
+    obtain ⟨_, bound⟩ := Option.isSome_iff_exists.mp good
+    have nn := (rowUpper_sound H.facts H.known bound).1
+    refine ⟨?_, Nat.le_trans (strip_length _) (by rw [List.length_map]; exact ba)⟩
+    rw [eq, ev_splitMod ρ a (d*m), Int.mul_assoc, Int.mul_add_ediv_left _ _ (Int.ne_of_gt hd),
+        Int.mul_add_emod_self_left]
+    exact Int.le_trans (rem (Int.ediv_nonneg nn (Int.le_of_lt hd))) (Int.ediv_le_self d nn)
+  next => exact ⟨rem hx, bx⟩
+
+private theorem unionFacts_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    {x v : Row} {u m : Nat} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (hx : EV.sem ρ s.nvars u (.lin x)) (hv : EV.sem ρ s.nvars ((u &&& m) % M64) (.lin v))
+    (f : Row) (hf : f ∈ unionFacts s x v m) : f.holds ρ ∧ bounded s.nvars f := by
+  unfold unionFacts at hf
+  split at hf
+  · cases hf
+  generalize hp : List.findSome? _ _ = pair at hf
+  rcases pair with _ | ⟨a,b⟩
+  · cases hf
+  have src : ∃ q, Known.or q a b ∈ s.known ∧ x = Lin.var q := by
+    obtain ⟨l, k, r, lk, pick, _⟩ := List.findSome?_eq_some_iff.mp hp
+    have mem : k ∈ s.known := by rw [lk]; simp
+    cases k with
+    | or q y z =>
+      dsimp only at pick
+      split at pick
+      next h => injection pick with eq; cases eq; exact ⟨q, mem, h⟩
+      next => cases pick
+    | _ => cases pick
+  obtain ⟨q, mem, rfl⟩ := src
+  obtain ⟨ha,hb,hq⟩ := H.known _ mem
+  obtain ⟨_,ba,bb⟩ := wf.known _ mem
+  have eu := hx.2.1
+  rw [ev_var, hq] at eu
+  let k := m.log2 + 1
+  have lim : m < 2^k := Nat.lt_log2_self
+  have cut : (u &&& m) % M64 ≤ (ev ρ a).toNat % 2^k + (ev ρ b).toNat % 2^k := by
+    refine Nat.le_trans (Nat.mod_le _ _) (Nat.le_trans (m := u % 2^k) ?_ ?_)
+    · rw [← Nat.mod_eq_of_lt (Nat.and_lt_two_pow u lim), Nat.and_mod_two_pow]
+      exact Nat.and_le_left
+    · rw [Int.ofNat_inj.mp eu, Nat.or_mod_two_pow]
+      have := or_and_sum ((ev ρ a).toNat % 2^k) ((ev ρ b).toNat % 2^k)
+      omega
+  have le := Int.ofNat_le.mpr cut
+  rw [hv.2.1, Int.natCast_add, Int.natCast_emod, Int.natCast_emod,
+      Int.toNat_of_nonneg ha, Int.toNat_of_nonneg hb] at le
+  have pos : 0 < (2 : Int)^k := Int.pow_pos (by decide)
+  obtain ⟨la,ra⟩ := lowCeiling_sound H wf ha ba pos
+  obtain ⟨lb,rb⟩ := lowCeiling_sound H wf hb bb pos
+  simp only [Int.toNat_natCast, List.mem_singleton] at hf
+  subst f
+  refine ⟨?_,bounded_sub (bounded_add ra rb) hv.2.2⟩
+  rw [holds_iff, ev_sub, ev_add]
+  have pow : ((2^k : Nat) : Int) = (2 : Int)^k := by simp
+  rw [pow] at le
+  exact Int.sub_nonneg.mpr (Int.le_trans le (Int.add_le_add la lb))
+
+theorem symAndField_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : Row}
+    {items rest : Items} {ρ : Nat → Int} {st : State}
+    (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
+    (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
+    (h : symAndField oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hxb : (xb : Int) = m) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) (.lin v) := by
+  unfold symAndField at h
+  obtain ⟨⟨r,t⟩, _, field, done⟩ := V.bind_ok h
+  have hp := V.pure_ok done
+  injection hp with eq _; injection eq with rv es; subst rv es
+  obtain ⟨σ,c,hv⟩ := extractField_sound halign harm field H wf xa xb hx hxb
+  subst m
+  have facts := unionFacts_sound c.holds c.wf (EV.sem_agree hx c.agree c.mono) hv
+  refine ⟨σ,⟨c.agree,c.mono,c.holds.more _ ?_,c.wf.more _ ?_⟩,hv⟩
+  · exact fun f mem => (facts f mem).1
+  · exact fun f mem => (facts f mem).2
+
 theorem symAndFields_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Nat} {v : Row}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
@@ -3096,25 +3237,6 @@ theorem symAndFields_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s'
   · exact symAndField_sound halign harm h H wf xa m hx rfl
 termination_by m
 decreasing_by all_goals first | omega | exact Nat.div_lt_self (by omega) (by omega)
-
-theorem Holds.more {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
-    (rows : List Row) (hr : ∀ r ∈ rows, r.holds ρ) : Holds ctx s0 ρ { s with facts := rows ++ s.facts } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns,
-   fun f m => (List.mem_append.mp m).elim (hr f) (H.facts f), H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact⟩
-
-theorem WF.more {ctx : Ctx} {s : Sym} (wf : WF ctx s) (rows : List Row) (hb : ∀ r ∈ rows, bounded s.nvars r) : WF ctx { s with facts := rows ++ s.facts } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, fun f m => (List.mem_append.mp m).elim (hb f) (wf.facts f), wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range⟩
-
-private theorem or_and_sum (a b : Nat) : (a ||| b) + (a &&& b) = a + b := by
-  by_cases ha : a = 0
-  · simp [ha]
-  have ih := or_and_sum (a / 2) (b / 2)
-  rw [← Nat.or_div_two, ← Nat.and_div_two] at ih
-  have hor := Nat.or_mod_two_eq_one (a := a) (b := b)
-  have hand := Nat.and_mod_two_eq_one (a := a) (b := b)
-  omega
-termination_by a
-decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero ha) (by decide)
 
 private theorem orOverlap_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {r x : Row} {m : Int}
     {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -3531,31 +3653,6 @@ private theorem nat_xor_le_add (a b : Nat) : a ^^^ b ≤ a + b := by
       omega
 termination_by a
 decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero ha) (by decide)
-
-private theorem bitWidthBound_wf {facts : List Row} {x y : Row} {v n : Nat} (hv : v < n) :
-    ∀ f ∈ bitWidthBound facts x y v, bounded n f := by
-  intro f m
-  unfold bitWidthBound at m
-  split at m
-  · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
-    exact bounded_sub (bounded_const _ _) (bounded_var hv)
-  · cases m
-
-private theorem bitWidthBound_holds {facts : List Row} {x y : Row} {v : Nat} {ρ : Nat → Int}
-    (hf : ∀ g ∈ facts, g.holds ρ) {xa xb z : Nat}
-    (hx : (xa : Int) = ev ρ x) (hy : (xb : Int) = ev ρ y) (hv : ρ v = (z : Int))
-    (hstep : ∀ k : Nat, xa < 2 ^ k → xb < 2 ^ k → z < 2 ^ k) :
-    ∀ f ∈ bitWidthBound facts x y v, f.holds ρ := by
-  intro f m
-  unfold bitWidthBound at m
-  split at m
-  next k hfind =>
-    obtain ⟨hxa, hxb⟩ := commonWidth_sound hf hfind hx hy
-    have hpow : ((2 ^ k : Nat) : Int) = (2 : Int) ^ k := by simp
-    have hz : z < 2 ^ k := hstep k hxa hxb
-    simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
-    rw [holds_iff, ev_sub, ev_const, ev_var, hv]; omega
-  · cases m
 
 theorem symXorBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -4072,6 +4169,8 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
                   have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
                   have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
                   have hle_add : z ≤ xa + xb := nat_xor_le_add xa xb
+                  have hxz : xa ≤ z + xb := by simpa [z, Nat.xor_assoc] using nat_xor_le_add z xb
+                  have hyz : xb ≤ z + xa := by simpa [show z = xb ^^^ xa from Nat.xor_comm _ _, Nat.xor_assoc] using nat_xor_le_add z xa
                   refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
                   · intro f m
                     rcases List.mem_append.mp m with m | m
@@ -4080,8 +4179,11 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
                         rcases m with rfl | rfl
                         · exact bv
                         · exact bounded_sub (bounded_const _ _) bv
-                      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
-                        exact bounded_sub (bounded_add bx1 by1) bv
+                      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
+                        rcases m with rfl | rfl | rfl
+                        · exact bounded_sub (bounded_add bx1 by1) bv
+                        · exact bounded_sub (bounded_add bv bx1) by1
+                        · exact bounded_sub (bounded_add bv by1) bx1
                     · exact bitWidthBound_wf (Nat.lt_succ_self _) f m
                   · intro f m
                     rcases List.mem_append.mp m with m | m
@@ -4090,8 +4192,9 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
                         rcases m with rfl | rfl
                         · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
                         · rw [holds_iff, ev_sub, ev_const, ev_var, new]; unfold top M64 at *; omega
-                      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m
-                        rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
+                      · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
+                        rcases m with rfl | rfl | rfl <;>
+                          rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey] <;> omega
                     · exact bitWidthBound_holds
                         (fun g mg => by rw [holds_iff, ← ev_agree (wf.facts g mg) ag, ← holds_iff]; exact H.facts g mg)
                         ex.symm ey.symm new (fun k h1 h2 => Nat.xor_lt_two_pow h1 h2) f m
