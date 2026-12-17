@@ -683,7 +683,7 @@ fn stripe32(cv: &mut [u32; 256] ~> [u32; 256], data: &[u8; 31808], ct: &[u32; 64
 }
 
 fn apply2(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 31872], ct: &[u32; 64],
-          start: trace u32, end: trace u32)
+          start: u32, end: u32)
     ensures cv == chain2(old(cv), src, ct, start, end)
     needs(avx512)
     stack(2096)
@@ -764,6 +764,33 @@ fn pair32(out: &out [u32; 128], message: &[u32; 256])
     out.u32x16(448) := v7 ^ v15
 }
 
+// Lay out four chunk counters at a time. Low and high words go
+// to corresponding positions in successive vectors of sixteen words.
+inline fn put4(ct: &out [u32], comptime offset: u64, a: usize, b: usize, c: usize, d: usize) {
+    let x = vec.pack_u64x2(a, b)
+    let y = vec.pack_u64x2(c, d)
+    ct.u32x4(offset) := uzp1_32(x, y)
+    ct.u32x4(offset + 64) := uzp2_32(x, y)
+}
+
+inline fn counts32(ct: &out [u32; 64], first: usize) {
+    put4(ct, 0, first, first + 16, first + 8, first + 24)
+    put4(ct, 16, first + 4, first + 20, first + 12, first + 28)
+    put4(ct, 32, first + 2, first + 18, first + 10, first + 26)
+    put4(ct, 48, first + 6, first + 22, first + 14, first + 30)
+    put4(ct, 128, first + 1, first + 17, first + 9, first + 25)
+    put4(ct, 144, first + 5, first + 21, first + 13, first + 29)
+    put4(ct, 160, first + 3, first + 19, first + 11, first + 27)
+    put4(ct, 176, first + 7, first + 23, first + 15, first + 31)
+}
+
+inline fn counts16(ct: &out [u32; 32], a: usize, b: usize, c: usize, d: usize) {
+    put4(ct, 0, a, c, b, d)
+    put4(ct, 16, a + 2, c + 2, b + 2, d + 2)
+    put4(ct, 32, a + 1, c + 1, b + 1, d + 1)
+    put4(ct, 48, a + 3, c + 3, b + 3, d + 3)
+}
+
 // Form sixteen parent values in the same order as sixteen leaves.
 // Both sides of a pair use the same reversed position, but their
 // 64-bit chunk counters differ by one.
@@ -799,54 +826,7 @@ fn reduce32(out: &out [u32; 128], src: &[u8; 32768], first: trace usize)
     let c7 = broadcast_u32x16(0x5BE0CD19)
     cv.u32x16(448) := c7
     cv.u32x16(960) := c7
-    {
-        let z0 = vec.pack_u64x2(first + 0, first + 16)
-        let z1 = vec.pack_u64x2(first + 8, first + 24)
-        ct.u32x4(0) := uzp1_32(z0, z1)
-        ct.u32x4(64) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 4, first + 20)
-        let z1 = vec.pack_u64x2(first + 12, first + 28)
-        ct.u32x4(16) := uzp1_32(z0, z1)
-        ct.u32x4(80) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 2, first + 18)
-        let z1 = vec.pack_u64x2(first + 10, first + 26)
-        ct.u32x4(32) := uzp1_32(z0, z1)
-        ct.u32x4(96) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 6, first + 22)
-        let z1 = vec.pack_u64x2(first + 14, first + 30)
-        ct.u32x4(48) := uzp1_32(z0, z1)
-        ct.u32x4(112) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 1, first + 17)
-        let z1 = vec.pack_u64x2(first + 9, first + 25)
-        ct.u32x4(128) := uzp1_32(z0, z1)
-        ct.u32x4(192) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 5, first + 21)
-        let z1 = vec.pack_u64x2(first + 13, first + 29)
-        ct.u32x4(144) := uzp1_32(z0, z1)
-        ct.u32x4(208) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 3, first + 19)
-        let z1 = vec.pack_u64x2(first + 11, first + 27)
-        ct.u32x4(160) := uzp1_32(z0, z1)
-        ct.u32x4(224) := uzp2_32(z0, z1)
-    }
-    {
-        let z0 = vec.pack_u64x2(first + 7, first + 23)
-        let z1 = vec.pack_u64x2(first + 15, first + 31)
-        ct.u32x4(176) := uzp1_32(z0, z1)
-        ct.u32x4(240) := uzp2_32(z0, z1)
-    }
+    counts32(&out ct, first)
     apply8(&mut cv, src, &ct, 1, 0)
     apply8(&mut cv, src + 512, &ct, 0, 2)
     pair32(out, &cv)

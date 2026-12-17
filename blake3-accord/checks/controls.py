@@ -26,7 +26,7 @@ def altered_code(obj, name):
     if ARCH == 'arm64':
         sites = [i for i in range(0, len(code), 4)
                  if int.from_bytes(code[i:i+4], 'little') & 0xffffffe0 == 0xd2800000 | (0xe667 << 5)]
-        if name == 'digest':
+        if name in ('digest', 'domain'):
             # Initialization constants occur in both a helper and the entry.
             site = sites[0]
             if not site < entry['value'] <= sites[-1]:
@@ -39,7 +39,7 @@ def altered_code(obj, name):
         site = re.search(b'\x62...\x43.\x44', code, re.S).end() - 1
     else:
         site = code.index(bytes.fromhex('67 e6 09 6a'))
-    if name in ('digest', 'digest16') and site >= entry['value']:
+    if name in ('digest', 'digest16', 'domain', 'domain16') and site >= entry['value']:
         raise AssertionError('the digest control must change a local function')
     altered = bytearray(obj)
     altered[section['offset'] + site] ^= bit
@@ -101,7 +101,7 @@ class Controls(unittest.TestCase):
                     altered, site, bit = altered_code(good, name)
                     cases = [('code', [altered]), ('proof', [changed(good, body=b'')]),
                              ('duplicate', [good, good]), ('missing', [])]
-                    if name == 'digest16':
+                    if name in ('digest16', 'domain16'):
                         # Remove the odd chunks' 1024-byte offset. Every
                         # read still fits, but the code now reads the even
                         # chunks twice. A long zero displacement fails to

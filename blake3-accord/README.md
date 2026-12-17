@@ -1,8 +1,8 @@
 # BLAKE3 Accord
 
-**For a plain hash in one call, you can check the machine code from input bytes to the 32-byte digest.** Choose a [contract](kernels/orders/) first: equations specifying the result you want. The native object file (`.o`) carries a proof that its instructions meet that contract. Two verifiers, one in Lean and one in Rust, check the proof without relying on the compiler to have produced the right instructions.
+**For a plain or keyed hash in one call, you can check the machine code from input bytes to the 32-byte digest.** Choose a [contract](kernels/orders/) first: equations specifying the result you want. The native object file (`.o`) carries a proof that its instructions meet that contract. Two verifiers, one in Lean and one in Rust, check the proof without relying on the compiler to have produced the right instructions.
 
-This single-threaded crate uses `no_std` and needs neither an allocator nor runtime crate dependencies. The proof for `convenience::hash` covers the native computation. It does not cover the Rust state of a streaming `Hasher`.
+This single-threaded crate uses `no_std` and needs neither an allocator nor runtime crate dependencies. The proof covers the native computation. The Rust state of a streaming `Hasher` is outside it.
 
 Here is the same message in two pieces and in one call:
 
@@ -37,25 +37,38 @@ blake3-servil-core = { package = "blake3-accord", path = "../ode/blake3-accord" 
 
 ## What the proofs cover
 
-**A whole plain hash.** The [digest code](kernels/digest.ode) supplies the initial value, numbers chunks, pads the last block, sets the flags and combines the results. It includes the empty case. `digest` and `digest16` take the destination, input pointer and byte count, in that order. The caller must provide separate input and output regions and 18,432 bytes of stack for the native call. Both buffers can start at any byte address.
+### A whole hash
 
-Choose the contract for your processor and the number of chunks processed together. Each object includes its local functions and a proof of their composition.
+The [plain entry](kernels/digest.ode) supplies the BLAKE3 initial value. The [keyed entry](kernels/domain.ode) uses the caller's 32-byte key at the start of each chunk and each parent. Both number chunks, pad the last block, set the flags and combine the results. Both include the empty message.
 
-| Entry | Target | Caller’s contract (`.ocl`) |
-|---|---|---|
-| `digest` | x86-64 with AVX | [AVX, one chunk at a time](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) |
-| `digest` | AArch64 | [NEON, one chunk at a time](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) |
-| `digest16` | x86-64 with AVX-512 | [Groups of 4, 8, 16 or 32 chunks](kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl) |
+Each link in the table opens the caller’s contract (`.ocl`) for one native entry. The corresponding object carries the local functions and a proof of their composition.
 
-For example, 16 KiB gives sixteen 1 KiB chunks. `digest16` compresses the first block of each chunk in parallel, then the second, and so on. It combines adjacent results in pairs: 16 → 8 → 4 → 2 → 1.
+| Target | Chunks processed together | Plain | Key and mode supplied |
+|---|---|---|---|
+| x86-64 with AVX | 1 | [`digest`](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) | [`domain`](kernels/orders/x86_64/e3aj3ydfj5edvyaobphtk2bzppxmgcnq5dau3eirsy4m6qck6pdq.ocl) |
+| AArch64 with NEON | 1 | [`digest`](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) | [`domain`](kernels/orders/arm64/e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma.ocl) |
+| x86-64 with AVX-512 | 4, 8, 16 or 32 | [`digest16`](kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl) | [`domain16`](kernels/orders/x86_64/heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa.ocl) |
 
-For [32 chunks](kernels/twins.ode), one group holds the even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy the same position in their respective groups, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. Each machine proof establishes its own equations. A [separate Lean proof](checks/Schedule.lean) compares the tree schedules under explicit assumptions about the smaller equations.
+The two columns of entries have these argument orders, respectively:
+
+```text
+digest(out, input, byte_count)
+domain(out, key, input, byte_count, mode)
+```
+
+For all six entries the caller supplies 18,432 bytes of stack. Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. The input message and key may overlap. The mode argument must be at most 64.
+
+**Which key and mode?** For `Mode::Keyed` Rust supplies the caller's key and the BLAKE3 flag 16. Key derivation takes two calls. First hash a context string with the BLAKE3 initial value and flag 32. Then use the resulting key and flag 64 to hash the key material. `DeriveKeyWith` takes a prepared context key and needs only the second call. The proof covers each native call. Rust chooses the arguments and passes the first result to the second call.
+
+**Parallel groups.** For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. A [separate Lean proof](checks/Schedule.lean) compares the plain hash schedules under explicit assumptions about the smaller equations.
+
+### Other operations and limits
 
 **Short batches.** The six [packed functions](kernels/packed.ode) each read sixteen messages side by side. For each input length (16, 32 or 64 bytes), one function returns 32 bytes per message and the other returns the first 16. Each proof covers padding, compression with the supplied key, counters and flags, and output in message order. Rust chooses those arguments, divides larger batches into groups and handles the tail.
 
-**Other operations.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust schedules keyed hashing, key derivation, streaming and extended output. The component proofs do not cover those Rust decisions.
+**Compression.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust schedules streaming and extended output. The component proofs do not cover those Rust decisions.
 
-**What the trace reveals.** Keep the input length and buffer addresses fixed. Changing any input bytes leaves the sequence of instruction and memory addresses the same for the whole digest. This is a property of the machine model, not a hardware timing measurement.
+**What the trace reveals.** Keep the input length and buffer addresses fixed. For each whole-hash entry, changing any input or key bytes leaves the sequence of instruction and memory addresses the same. This is a property of the machine model, not a hardware timing measurement.
 
 **Where the proof ends.** The verdict concerns the native code and the chosen equations. The caller still checks that those equations describe the desired hash. Rust dispatch, the foreign call, compiler, linker, loader and processor remain outside the proof. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and shared front end. The [Linux stdin program](../examples/b3stdin/) is a separate example with modeled I/O.
 
@@ -78,7 +91,7 @@ You can now run the receipt command above. The build includes these implementati
 | AArch64 macOS | NEON | — | Yes |
 | AArch64 Linux | NEON | — | No |
 
-Call `initialize()` before hashing. It checks the empty digest and the first 64 output bytes for the empty message. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares `digest16` with `digest` on four chunks and checks all six packed functions and the parallel compressor against single-block results. A mismatch aborts the process. These tests are separate from the proofs.
+Call `initialize()` before hashing. It checks the plain and keyed digests of the empty message and the first 64 bytes of plain output. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares `digest16` with `digest` on four chunks and checks all six packed functions and the parallel compressor against single-block results. A mismatch aborts the process. These tests are separate from the proofs.
 
 <details>
 <summary>Read the contract and verify a whole hash directly</summary>
@@ -96,7 +109,7 @@ The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.
 </details>
 
 <details>
-<summary>Why can the parallel hash combine chunks in that order?</summary>
+<summary>Why can the parallel plain hash combine chunks in that order?</summary>
 
 For a five-chunk message, BLAKE3 first builds the tree for chunks 0 through 3. It combines that result with chunk 4. Pairing chunk 3 with chunk 4 instead would make a different tree. You cannot assume that combining hash values is associative.
 

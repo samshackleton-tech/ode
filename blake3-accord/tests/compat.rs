@@ -81,6 +81,23 @@ fn all_official_vectors() {
 }
 
 #[test]
+fn derivation_across_two_tree_boundaries() {
+    start();
+    let material = data(65539);
+    for len in [0, 1, 63, 64, 65, 1024, 1025, 4096, 16384, 32768, 65537] {
+        let context = "a".repeat(len);
+        let key = t::context_key(&context);
+        assert_eq!(key.as_bytes(), b::context_key(&context).as_bytes());
+        for n in [0, 17, 64, 1024, 1025, 8192, 32768, 65536, 65537] {
+            let input = &material[1..][..n];
+            let expected = blake3::derive_key(&context, input);
+            assert_eq!(c::hash_with(Mode::DeriveKey(&context), input), expected);
+            assert_eq!(c::hash_with(Mode::DeriveKeyWith(&key), input), expected);
+        }
+    }
+}
+
+#[test]
 fn incremental_clone_output_and_seek() {
     start();
     let bytes = data(1_048_583);

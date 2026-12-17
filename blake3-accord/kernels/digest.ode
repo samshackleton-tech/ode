@@ -1,7 +1,7 @@
 // Whole-message BLAKE3, from a byte slice to the first 32 root bytes.
 // digest works one chunk at a time. digest16 also groups full subtrees
 // of 4, 8, 16 or 32 chunks. Both expose only the input length to the trace.
-use twins = "d67ia25n3mud4cl3rsmovjzcdvrl3pqfdyvnuzc4tmykloexneba"
+use twins = "3evudyy7vftmbyygjjkvqou54lygf66rvq6wjyxqij5tnbw6exoa"
 use base = "nqtfkzimguewxkkixs3uzbxcr3bt64cn3s6styy4tisbrcipla4a"
 use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
@@ -400,7 +400,7 @@ module Col = fix(Rotate mix Chunk)
 fn process(
     cv: &mut [u32; 128] ~> [u32; 128],
     q0: &[u8; 3136], q1: &[u8; 3136], q2: &[u8; 3136], q3: &[u8; 3136],
-    ct: &[u32; 32], flag: trace u32,
+    ct: &[u32; 32], flag: u32,
 )
     ensures cv == compress_group(old(cv), q0, q1, q2, q3, ct, flag)
     needs(avx512)
@@ -508,30 +508,7 @@ fn sixteen(
     cv.u32x16(320) := broadcast_u32x16(0x9B05688C)
     cv.u32x16(384) := broadcast_u32x16(0x1F83D9AB)
     cv.u32x16(448) := broadcast_u32x16(0x5BE0CD19)
-    {
-        let z0: u32x4 = vec.pack_u64x2(t0, t2)
-        let z1: u32x4 = vec.pack_u64x2(t1, t3)
-        ct.u32x4(0) := uzp1_32(z0, z1)
-        ct.u32x4(64) := uzp2_32(z0, z1)
-    }
-    {
-        let z0: u32x4 = vec.pack_u64x2(t0 + 2, t2 + 2)
-        let z1: u32x4 = vec.pack_u64x2(t1 + 2, t3 + 2)
-        ct.u32x4(16) := uzp1_32(z0, z1)
-        ct.u32x4(80) := uzp2_32(z0, z1)
-    }
-    {
-        let z0: u32x4 = vec.pack_u64x2(t0 + 1, t2 + 1)
-        let z1: u32x4 = vec.pack_u64x2(t1 + 1, t3 + 1)
-        ct.u32x4(32) := uzp1_32(z0, z1)
-        ct.u32x4(96) := uzp2_32(z0, z1)
-    }
-    {
-        let z0: u32x4 = vec.pack_u64x2(t0 + 3, t2 + 3)
-        let z1: u32x4 = vec.pack_u64x2(t1 + 3, t3 + 3)
-        ct.u32x4(48) := uzp1_32(z0, z1)
-        ct.u32x4(112) := uzp2_32(z0, z1)
-    }
+    twins.counts16(&out ct, t0, t1, t2, t3)
     four(&mut cv, q0, q1, q2, q3, &ct, 1, 0)
     four(&mut cv, q0 + 256, q1 + 256, q2 + 256, q3 + 256, &ct, 0, 0)
     four(&mut cv, q0 + 512, q1 + 512, q2 + 512, q3 + 512, &ct, 0, 0)
@@ -541,29 +518,15 @@ fn sixteen(
     }
 }
 
-// Form the left and right halves of every parent message by shuffling
-// 256-bit halves, 128-bit quarters or 64-bit pairs of words.
-fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
-    ensures cv == parent_row(old(cv), width)
-    needs(avx512)
-    stack(320)
-{
-    var m0: u32x16 := cv.u32x16(0)
-    var m1: u32x16 := cv.u32x16(64)
-    var m2: u32x16 := cv.u32x16(128)
-    var m3: u32x16 := cv.u32x16(192)
-    var m4: u32x16 := cv.u32x16(256)
-    var m5: u32x16 := cv.u32x16(320)
-    var m6: u32x16 := cv.u32x16(384)
-    var m7: u32x16 := cv.u32x16(448)
-    var m8: u32x16 := zeros_u32x16()
-    var m9: u32x16 := zeros_u32x16()
-    var m10: u32x16 := zeros_u32x16()
-    var m11: u32x16 := zeros_u32x16()
-    var m12: u32x16 := zeros_u32x16()
-    var m13: u32x16 := zeros_u32x16()
-    var m14: u32x16 := zeros_u32x16()
-    var m15: u32x16 := zeros_u32x16()
+// Split the two children of each active parent into separate
+// message columns, in units of eight, four or two lanes.
+inline fn separate(
+    m0: &mut u32x16, m1: &mut u32x16, m2: &mut u32x16, m3: &mut u32x16,
+    m4: &mut u32x16, m5: &mut u32x16, m6: &mut u32x16, m7: &mut u32x16,
+    m8: &mut u32x16, m9: &mut u32x16, m10: &mut u32x16, m11: &mut u32x16,
+    m12: &mut u32x16, m13: &mut u32x16, m14: &mut u32x16, m15: &mut u32x16,
+    width: trace u32,
+) {
     if width >= 8 {
         m8 := shufi32x4(m0, 0xee)
         m0 := shufi32x4(m0, 0x44)
@@ -616,6 +579,33 @@ fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
         m15 := unpackhi64(m7, m7)
         m7 := unpacklo64(m7, m7)
     }
+}
+
+// Form the left and right halves of every parent message by shuffling
+// 256-bit halves, 128-bit quarters or 64-bit pairs of words.
+fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
+    ensures cv == parent_row(old(cv), width)
+    needs(avx512)
+    stack(320)
+{
+    var m0: u32x16 := cv.u32x16(0)
+    var m1: u32x16 := cv.u32x16(64)
+    var m2: u32x16 := cv.u32x16(128)
+    var m3: u32x16 := cv.u32x16(192)
+    var m4: u32x16 := cv.u32x16(256)
+    var m5: u32x16 := cv.u32x16(320)
+    var m6: u32x16 := cv.u32x16(384)
+    var m7: u32x16 := cv.u32x16(448)
+    var m8: u32x16 := zeros_u32x16()
+    var m9: u32x16 := zeros_u32x16()
+    var m10: u32x16 := zeros_u32x16()
+    var m11: u32x16 := zeros_u32x16()
+    var m12: u32x16 := zeros_u32x16()
+    var m13: u32x16 := zeros_u32x16()
+    var m14: u32x16 := zeros_u32x16()
+    var m15: u32x16 := zeros_u32x16()
+    separate(m0, m1, m2, m3, m4, m5, m6, m7,
+             m8, m9, m10, m11, m12, m13, m14, m15, width)
     frame let b6: u32x16 = m6
     frame let b11: u32x16 = m11
     frame let b13: u32x16 = m13
@@ -803,12 +793,9 @@ fn build_wide(
     out.u32x4(16) := right.u32x4(16)
 }
 
-inline fn small_hash(out: &out [u8; 32], src: &[u8]) {
-    let zero: u32x4 = u64_to_vec(0)
-    var a: u32x4 := zero
-    var b: u32x4 := zero
-    var c: u32x4 := zero
-    var d: u32x4 := zero
+// The destination registers start at zero. A partial vector
+// comes from a padded local block, never a load beyond the input.
+inline fn read_short(src: &[u8], a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4) {
     if src.len == 64 {
         a := src.u32x4(0)
         b := src.u32x4(16)
@@ -831,6 +818,15 @@ inline fn small_hash(out: &out [u8; 32], src: &[u8]) {
         c := temp.u32x4(32)
         d := temp.u32x4(48)
     }
+}
+
+inline fn small_hash(out: &out [u8; 32], src: &[u8]) {
+    let zero: u32x4 = u64_to_vec(0)
+    var a: u32x4 := zero
+    var b: u32x4 := zero
+    var c: u32x4 := zero
+    var d: u32x4 := zero
+    read_short(src, a, b, c, d)
     var v0: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     var v1: u32x4 := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
     var v2: u32x4 := v0

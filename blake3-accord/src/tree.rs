@@ -94,19 +94,20 @@ impl Domain {
 
     #[inline]
     pub(crate) fn hash(&self, bytes: &[u8]) -> Hash {
-        if self.flags == 0 {
-            // Only the plain domain has no mode flags. SAFETY: lanes()
-            // requires initialization and selects the checked CPU path.
-            Hash::from_bytes(match crate::lanes() {
+        // Only the plain domain has no mode flags. SAFETY: lanes()
+        // requires initialization and selects the checked CPU path.
+        let width = crate::lanes();
+        let value = unsafe {
+            match (self.flags, width) {
                 #[cfg(target_arch = "x86_64")]
-                16 => unsafe { crate::digest::<true>(bytes) },
-                _ => unsafe { crate::digest::<false>(bytes) },
-            })
-        } else if bytes.len() <= BLOCK_LEN {
-            Hash::from_bytes(self.single(bytes, 0))
-        } else {
-            self.node(bytes, 0).hash()
-        }
+                (0, 16) => crate::digest::<true>(bytes),
+                (0, _) => crate::digest::<false>(bytes),
+                #[cfg(target_arch = "x86_64")]
+                (_, 16) => crate::domain::<true>(self, bytes),
+                _ => crate::domain::<false>(self, bytes),
+            }
+        };
+        Hash::from_bytes(value)
     }
 
     #[inline]

@@ -22,6 +22,10 @@ DIGEST = {
     'x86_64': 'h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq',
     'arm64': 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa',
 }
+DOMAIN = {
+    'x86_64': 'e3aj3ydfj5edvyaobphtk2bzppxmgcnq5dau3eirsy4m6qck6pdq',
+    'arm64': 'e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma',
+}
 PACKED = {
     'bs5ctfhs2sp22oim7h7ahm4jayczgac35slnl6j6bqhkapjsx2sq': 'packed16',
     'xrewo4opliyvgnccjix3rrjgnff7yvlbrn5pup2atqpt2nc5gggq': 'packed32',
@@ -36,10 +40,13 @@ def bindings_for(arch):
     block = 'dst: *mut u8, cv: *const u8, msg: *const u8, ctr: u64, control: u64'
     matrix = 'dst: *mut u8, src: *const u8'
     digest = 'dst: *mut u8, src: *const u8, size: usize'
-    entries = {BLOCK[arch]: ('block', block), DIGEST[arch]: ('digest', digest)}
+    domain = 'dst: *mut u8, key: *const u8, src: *const u8, size: usize, mode: u64'
+    entries = {BLOCK[arch]: ('block', block), DIGEST[arch]: ('digest', digest),
+               DOMAIN[arch]: ('domain', domain)}
     if arch == 'x86_64':
         entries.update({
             'b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga': ('digest16', digest),
+            'heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa': ('domain16', domain),
             'gw5gsievoxk5m4giy2czmea5bafjsogddcaelxch6dz5trpkozja': ('fast', block),
             'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
                 ('parallel', 'dst: *mut u32, cv: *const u32, msg: *const u32, meta: *const u32'),
@@ -61,6 +68,7 @@ def receive(out, arch):
             for cid, (name, _) in bindings_for(arch).items():
                 module = 'packed' if cid in PACKED else {
                     'block': 'block', 'digest': 'digest', 'digest16': 'digest',
+                    'domain': 'domain', 'domain16': 'domain',
                 }.get(name, 'wide')
                 source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
@@ -88,10 +96,16 @@ def receive(out, arch):
         duties = row['obligations']
         if duties['alignments'] != expected:
             raise ValueError(f'{name}: kernel alignment differs from the Rust buffers')
-        if name in ('digest', 'digest16'):
-            features = [] if arch == 'arm64' else ['avx' if name == 'digest' else 'avx512']
-            if (duties['stack'] != '18432' or duties['needs'] != features or duties['trace'] != 'a1.len'
-                    or duties['requires'] != ['disjoint(a0, a1, 1)']):
+        if name in ('digest', 'digest16', 'domain', 'domain16'):
+            features = [] if arch == 'arm64' else ['avx512' if name.endswith('16') else 'avx']
+            if name in ('domain', 'domain16'):
+                trace = 'a2.len'
+                requires = ['a3 <= 64', 'disjoint(a0, a1, 1)', 'disjoint(a0, a2, 1)']
+            else:
+                trace = 'a1.len'
+                requires = ['disjoint(a0, a1, 1)']
+            if (duties['stack'] != '18432' or duties['needs'] != features or duties['trace'] != trace
+                    or duties['requires'] != requires):
                 raise ValueError(f'{name}: digest contract differs from the Rust call')
         units[cid] = raw
     (out/'kernels.a').write_bytes(data)

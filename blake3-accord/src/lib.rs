@@ -1,7 +1,7 @@
-//! Single-threaded BLAKE3. A plain [one-shot hash](convenience::hash)
+//! Single-threaded BLAKE3. A plain or keyed [one-shot hash](convenience::hash_with)
 //! runs one native Ode function whose proof covers the entire tree.
-//! Other modes, streaming and extended output use checked compression
-//! kernels. Their Rust scheduling, like the FFI, is outside those proofs.
+//! Key derivation uses two such calls. The Rust choice of arguments,
+//! FFI, streaming state and extended output are outside those proofs.
 //!
 //! ```
 //! use blake3_accord::{initialize, convenience::{Hasher, hash}, Mode};
@@ -92,8 +92,23 @@ pub fn initialize() {
             __private::fail_stop("BLAKE3 startup test failed");
         }
     }
+    let keyed = Domain {
+        key: *b"whats the Elvish word for friend",
+        flags: KEYED,
+    };
+    let expected =
+        Hash::from_hex("92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26")
+            .expect("known keyed answer");
+    // SAFETY: the baseline CPU check covers both types of digest.
+    if unsafe { domain::<false>(&keyed, &[]) } != *expected.as_bytes() {
+        __private::fail_stop("BLAKE3 keyed startup test failed");
+    }
     #[cfg(target_arch = "x86_64")]
     if let Some(wide) = parallel {
+        // SAFETY: detect() checked AVX-512 and operating system support.
+        if unsafe { domain::<true>(&keyed, &[]) } != *expected.as_bytes() {
+            __private::fail_stop("BLAKE3 parallel keyed startup test failed");
+        }
         wide.check();
         LANES.store(16, Ordering::Release);
         return;
@@ -131,6 +146,35 @@ unsafe fn digest<const FAST: bool>(input: &[u8]) -> Value {
     // byte alignment, initialize all of out, and retain no pointers.
     unsafe {
         hash(out.as_mut_ptr().cast(), input.as_ptr(), input.len());
+        out.assume_init()
+    }
+}
+
+/// One complete hash under a supplied key and mode. The caller establishes
+/// CPU support before using either implementation.
+#[inline]
+unsafe fn domain<const FAST: bool>(params: &Domain, input: &[u8]) -> Value {
+    assert!(params.flags <= MATERIAL);
+    let mut out = core::mem::MaybeUninit::<Value>::uninit();
+    #[cfg(target_arch = "x86_64")]
+    let hash = if FAST {
+        native::domain16
+    } else {
+        native::domain
+    };
+    #[cfg(target_arch = "aarch64")]
+    let hash = native::domain;
+    // SAFETY: the fresh output is separate from both readable inputs.
+    // The entry reads a 32-byte key, allows any byte alignment, takes a
+    // full argument register for the mode and initializes all 32 bytes.
+    unsafe {
+        hash(
+            out.as_mut_ptr().cast(),
+            params.key.as_ptr(),
+            input.as_ptr(),
+            input.len(),
+            u64::from(params.flags),
+        );
         out.assume_init()
     }
 }
@@ -325,6 +369,48 @@ fn whole_digest_entries() {
             check(native::digest16);
         }
         assert_eq!(convenience::hash(input).as_bytes(), expected.as_bytes());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn whole_keyed_entries() {
+    initialize();
+    let bytes: [u8; 65664] = core::array::from_fn(|i| (i % 251) as u8);
+    let edges = [64, 1024, 4096, 8192, 16384, 32768, 65536];
+    for n in (0..=64).chain(edges.into_iter().flat_map(|n| n - 1..=n + 1)) {
+        let src = &bytes[n % 64..][..n];
+        // The two read-only arguments can overlap. Exercise both
+        // orders of their starting addresses and every byte alignment.
+        let key = bytes[63 - n % 64..].first_chunk::<32>().unwrap();
+        let expected = blake3::keyed_hash(key, src);
+        let check = |kernel: unsafe extern "C" fn(*mut u8, *const u8, *const u8, usize, u64)| {
+            let mut dst = [0x73; 96];
+            let start = n % 64;
+            // SAFETY: initialization checked the processor. Both inputs
+            // are disjoint from the 32-byte output and KEYED fits.
+            unsafe {
+                kernel(
+                    dst[start..].as_mut_ptr(),
+                    key.as_ptr(),
+                    src.as_ptr(),
+                    n,
+                    u64::from(KEYED),
+                );
+            }
+            assert_eq!(&dst[start..start + 32], expected.as_bytes(), "keyed {n}");
+            assert!(
+                dst[..start]
+                    .iter()
+                    .chain(&dst[start + 32..])
+                    .all(|&b| b == 0x73)
+            );
+        };
+        check(native::domain);
+        #[cfg(target_arch = "x86_64")]
+        if lanes() == 16 {
+            check(native::domain16);
+        }
     }
 }
 
