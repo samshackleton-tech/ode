@@ -1,0 +1,28 @@
+use spec = "unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq"
+
+fn digit(c: trace u64<0..256>) -> trace u64<0..17>
+    ensures result == spec.nibble(c)
+{
+    if c >= 48 { if c <= 57 { return c - 48 } }
+    if c >= 65 { if c <= 70 { return c - 55 } }
+    if c >= 97 { if c <= 102 { return c - 87 } }
+    return 16
+}
+
+extern "C" fn hex_chunk(s: &[trace u8]) -> trace u64<0..4294967297>
+    requires s.len <= 65535
+    ensures result == spec.octets(s)
+    stack(256)
+{
+    if s.len == 0 { return 4294967296 }
+    if s.len > 8 { return 4294967296 }
+    if (s.len & 1) != 0 { return 4294967296 }
+    var x: u64 := 0
+    unroll p in 0..8 {
+        if p == s.len { return x }
+        let c = digit(s[p])
+        if c == 16 { return 4294967296 }
+        x := (x << 4) + c
+    }
+    return x
+}

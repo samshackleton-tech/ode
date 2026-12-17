@@ -1379,7 +1379,8 @@ def build_initial_user_prompt(task: dict, target: str, experience_text: str | No
             f"(either as a portable High-Level Ode body `{{ ... }}` or inside `{blk_hdr}`, "
             f"plus any optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`)."
         )
-    if task.get('trial', {}).get('workflow') in workshop.CONTRACT_FIRST:
+    flow = task.get('trial', {}).get('workflow')
+    if flow in workshop.ENTRY_PROOF:
         body_instr = body_instr.replace(
             f"optional private helper `fn`s or `inline fn`s defined before `{task['entry_fn']}`",
             'optional helper `fn`s or `inline fn`s in any order')
@@ -1391,6 +1392,22 @@ def build_initial_user_prompt(task: dict, target: str, experience_text: str | No
             f"## Imported Specification (`{ep.name}`)\n\n"
             f"```ode\n{ep.read_text(encoding='utf-8')}\n```\n"
         )
+    if flow in workshop.FORECAST:
+        import forecast
+        seed = (ROOT/task['reference_solution']).read_text(encoding='utf-8')
+        lines = '\n'.join(f'{i}: {line}' for i,line in enumerate(seed.splitlines(),1))
+        math = '' if task['reference_solution'] == task['spec_file'] else (
+            f"\n\n## Specification (`{task['spec_basename']}`)\n```ode\n{spec_text}```")
+        prompt = (f"## Task\n\n{task['task_summary']}\nTarget: {target}, {forecast.TARGET[target]}. "
+                  f"Entry: `{task['entry_fn']}`. Required contract: `{exp_cid}`.\n"
+                  f"{forecast.workload(task['id'])} Hardware runs different examples from the same workload.\n"
+                  f"\n## Starting file (already in your editor)\n{lines}{math}"
+                  f"\n\n## Quickstart\n{quickstart}\n\n## Target instruction table\n```\n{tab_text}```"
+                  + (f"\n\n{experience_text}" if experience_text else ''))
+        if flow == 'forecast':
+            prompt += ('\n\n## Pipeline estimates\nPROVE on the entry updates this estimate after both verifiers accept '
+                       'the ordered entry.\n' + task['practice'][target])
+        return prompt
     return (
         f"## Task\n\n"
         f"{task['task_summary']} Target architecture: `{target}`.\n\n"
@@ -1500,6 +1517,16 @@ def contract_first_inputs():
     for exe in (ODEVERIFY, ODEVERIFY.with_name('odespec'), ODEVERIFY.with_name('ode-draft'),
                 VERIFY2, VERIFY2.with_name('ode-draft2')):
         yield exe
+
+
+def forecast_inputs(tasks, targets):
+    import forecast
+    for task in tasks:
+        task['practice'] = {a:forecast.starting(task, a, expected_contract_id_for(task,a)) for a in targets}
+    files = [EXP_DIR / f'forecast{suffix}' for suffix in ('.py','_receipt.py','_bench.py','_clock.rs','_score.py')]
+    orders = [ROOT/t['orders_dir']/a/(expected_contract_id_for(t,a)+'.ocl')
+              for t in tasks if 'orders_dir' in t for a in targets]
+    return files + orders + [ROOT/'advice/arch.json', ROOT/'advice/uops_ports.json']
 
 
 def workshop_inputs(jobs, packs):
@@ -1755,7 +1782,10 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'],
                                                      helpers=flow != 'editor', workflow=flow)
         gaps, bodies = [], None
-        if flow in workshop.CONTRACT_FIRST:
+        if flow in workshop.FORECAST:
+            import forecast
+            forecast.high_level(text, complete=op == 'SUBMIT')
+        if flow in workshop.ENTRY_PROOF:
             if __package__:
                 from .draft import snapshot
             else:
@@ -1767,7 +1797,7 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
     except ValueError as exc:
         event.update(result='rejected', reason=str(exc))
         return source, f'No changes. {exc}'
-    if flow in workshop.CONTRACT_FIRST:
+    if flow in workshop.ENTRY_PROOF:
         entry = None if bodies is None else task['entry_fn'] in bodies
     else:
         code = re.sub(r'//[^\n]*', '', text)
@@ -1785,12 +1815,20 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         event['result'] = 'saved'
         return text, 'Saved.'
     external = (bodies or {}).get(name, False)
-    if gaps:
+    preview = flow in workshop.FORECAST and op == 'PROVE' and name == task['entry_fn']
+    if preview:
+        image = cand.with_suffix('.preview.o')
+        cmd = [ODE_PYTHON, str(ODE_TOOL), 'pack', str(cand), '--target', target, '--fn', name,
+               '--store', str(ROOT/'std'), '--verifier', 'both', '--c-abi', '--json', '--search-summary',
+               '--out', str(image)]
+    elif gaps:
         cmd = [ODE_PYTHON, str(EXP_DIR/'draft.py'), str(cand), target, op, name, task['entry_fn']]
     else:
         cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name,
-                                    entry=task['entry_fn'] if flow in workshop.CONTRACT_FIRST else None,
+                                    entry=task['entry_fn'] if flow in workshop.ENTRY_PROOF else None,
                                     external=external)
+        if flow in workshop.FORECAST and op == 'ASM':
+            cmd.append('--json')
     prior = last_stop.recall(cmd, text) if last_stop else None
     if prior:
         step, _, report = prior
@@ -1806,6 +1844,9 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         rc, output, seconds = run_tool(cmd, cand.parent, extra_env=env)
     cell['total_tool_s'] += seconds
     event.update(rc=rc, tool_s=round(seconds, 3))
+    if flow in workshop.FORECAST and op == 'ASM' and rc == 0:
+        # The normal textual report also contains the static cost model.
+        output = json.loads(output)['asm_text']
     result = 'run'
     if op == 'PROVE' or gaps or (rc and storage_failure(output)):
         if rc == 0 and op == 'PROVE':
@@ -1821,6 +1862,19 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         if op == 'PROVE' and not gaps:
             if rc == 0:
                 output = f'{name}: shown by both verifiers for this function. No delivery.'
+                if preview:
+                    cid = expected_contract_id_for(task, target)
+                    if proof['contract_b32'] != cid:
+                        output += '\nThis is not the requested entry contract.'
+                    else:
+                        # Both seats pay for the same simulation. Only its display differs.
+                        before = time.monotonic()
+                        report = forecast.predict(image, task['id'], target, cid, practice=True)
+                        elapsed = time.monotonic() - before
+                        cell['total_tool_s'] += elapsed
+                        event.update(forecast=report, forecast_s=elapsed, tool_s=round(seconds+elapsed, 3))
+                        if flow == 'forecast':
+                            output += '\n' + forecast.feedback(report, proof.get('helper_map'))
             if name != task['entry_fn'] and not external:
                 output = f'Private helper check for {name}, not a C export:\n{output}'
         if rc and last_stop:
@@ -1911,6 +1965,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
             shutil.copy2(ep, work / ep.name)
         cand = work / f"{task['id']}.ode"
         out_o = work / "out.o"
+        if trial and trial['workflow'] in workshop.FORECAST:
+            shutil.copy2(ROOT/task['reference_solution'], cand)
         # No session inherits producer work from another session.
         last_stop = workshop.LastStop() if trial else None
         arm_env = {'ODE_PROOF_CACHE': '0'} if 'repair' in task else ARM_ENV.get(arm)
@@ -3077,7 +3133,7 @@ def check_references(tasks: list[dict], targets: list[str], x86_exec_script: str
             print(f"[reference] {task['id']}: no reference solution named (solvability not shown beforehand)", flush=True)
             continue
         for tgt in targets:
-            ckey = _ref_cache_key(task, tgt)
+            ckey = _ref_cache_key(task, tgt) if use_cache else None
             cached = cache.get(ckey) if use_cache else None
             if cached:
                 print(f"[reference] {task['id']} {tgt}: CACHED ({cached})", flush=True)
@@ -3323,8 +3379,8 @@ def main(argv=None) -> int:
     repair = 'repair_cases' in preset
     study = 'workshop' in preset
     repeated = study and 'waves' in preset['workshop']
-    headers = study and preset['workshop'].get('contrast') == 'contract-first'
-    width = 3 if repeated and not headers else 2 if study else 1
+    contrast = preset['workshop'].get('contrast') if study else None
+    width = 3 if repeated and contrast not in workshop.PAIRS else 2 if study else 1
     if repair or study:
         if (args.run_id != preset['name'] or args.max_rounds != (1 if repair else 0) or args.opt_rounds or args.hedge_after
                 or args.perf_arms or args.commit_prereg or not exp_packs or args.experience_mode != ('self-load' if repeated else 'both')
@@ -3347,6 +3403,9 @@ def main(argv=None) -> int:
                 or not args.stream or args.provider_sort != 'throughput'
                 or any(getattr(args, k) != preset[k] for k in settings)):
             raise SystemExit('use the registered Workshop settings without overrides')
+        if contrast == 'forecast':
+            for path in forecast_inputs(tasks,targets):
+                hashes[str(path.relative_to(ROOT))] = blake3_hex(path)
         jobs = workshop.jobs(tasks, models, targets, preset['workshop'])
         arms = sorted({job[3] for job in jobs})
         hashes['workshop_inputs'] = workshop_inputs(jobs, exp_packs)
@@ -3355,7 +3414,7 @@ def main(argv=None) -> int:
         for task in tasks:
             for rel in task.get('extra_modules') or ():
                 hashes[rel] = blake3_hex(ROOT / rel)
-        if headers:
+        if contrast in workshop.PAIRS:
             for path in contract_first_inputs():
                 hashes[str(path.relative_to(ROOT))] = blake3_hex(path)
         if repeated:

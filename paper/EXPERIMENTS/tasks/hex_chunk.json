@@ -1,0 +1,13 @@
+{
+  "id": "hex_chunk",
+  "title": "Read one to four bytes of a piece record",
+  "spec_file": "examples/reading/records.ode",
+  "spec_basename": "records.ode",
+  "reference_solution": "examples/reading/hex_chunk.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/hex_chunk_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "hex_chunk",
+  "expected_contract_id": "ssocq3lb57zu6oypfndf45xqyqke3e5fffkpe4cmjik4p6cwurda",
+  "contract_header": "use spec = \"unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq\"\n\nextern \"C\" fn hex_chunk(s: &[trace u8]) -> trace u64<0..4294967297>\n    requires s.len <= 65535\n    ensures result == spec.octets(s)\n    stack(256)\n",
+  "task_summary": "Read 2, 4, 6 or 8 ASCII hex digits as bytes in order, first byte most significant. Return 4294967296 for any other length or character. Both letter cases are valid; signs and spaces are not. Expect many full chunks as well as tails and errors."
+}

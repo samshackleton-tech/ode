@@ -1,0 +1,13 @@
+{
+  "id": "line_end",
+  "title": "Proof record boundary",
+  "spec_file": "examples/reading/records.ode",
+  "spec_basename": "records.ode",
+  "reference_solution": "examples/reading/line_end.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/line_end_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "line_end",
+  "expected_contract_id": "2b2tr2v72a6cmzr3nrpecy2zu5dhp3ahbjirgybyvyxaqst6gn3q",
+  "contract_header": "use spec = \"unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq\"\n\nextern \"C\" fn line_end(s: &[trace u8]) -> trace u64<0..65536>\n    requires s.len <= 65535\n    ensures result == spec.end_from(s,0)\n    stack(256)\n",
+  "task_summary": "Locate the first LF (byte 10) in the supplied buffer or return its length. A CR before LF belongs to the prefix. This is the index a streaming proof reader needs before deciding what to consume. Inputs include short lines, long lines and runs with no delimiter."
+}

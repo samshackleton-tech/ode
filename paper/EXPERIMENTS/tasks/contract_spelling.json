@@ -1,0 +1,13 @@
+{
+  "id": "contract_spelling",
+  "title": "Canonical base-32 digest spelling",
+  "spec_file": "examples/reading/records.ode",
+  "spec_basename": "records.ode",
+  "reference_solution": "examples/reading/contract_spelling.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/contract_spelling_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "contract_spelling",
+  "expected_contract_id": "wghfepzfq4gjz6bger4imh4apagz3ud35cso53nrz6azrd3ahchq",
+  "contract_header": "use spec = \"unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq\"\n\nextern \"C\" fn contract_spelling(s: &[trace u8]) -> trace u64<0..2>\n    requires s.len <= 65535\n    ensures result == spec.spelling(s)\n    stack(256)\n",
+  "task_summary": "Return 1 just for the lowercase RFC 4648 base-32 spelling of some 256-bit value without padding characters, else 0. There must be 52 digits in a-z or 2-7. The last is a or q because the four padding bits are zero. This tests the spelling only, not the hash. Expect valid names and first, middle, last and length errors."
+}

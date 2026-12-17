@@ -21,6 +21,8 @@ memory (9 dynamic steps, returned=True): 1 loads (1 B), 0 stores (0 B)
 
 The empty slice needs no load. The 64-byte slice needs **one**: the first sample byte is 1, so `all_zero` returns false immediately. A trace of one run is different from the verifier’s claim about all admissible inputs.
 
+A cheap loop can be expensive if its body calls a helper many times. With `--trace`, the `path` line estimates the cost of a single call from entry to return, including the helpers it actually visits. The following lines count calls and instructions by function. The simulator follows register dependencies and overlapping bytes in memory. It assumes hot data and correct branch prediction. A missing helper or exhausted step budget gives only a prefix, not a prediction for the whole call.
+
 ## Reading the report
 
 * **Code.** [estimate.py](estimate.py) counts bytes and instructions and locates loops in the decoded function. Add `--asm` to inspect the instructions.

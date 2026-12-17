@@ -1,0 +1,27 @@
+{
+  "name": "crucible33-ode2-forecast",
+  "description": "Compare assembly alone with the same assembly and full-call forecasts while improving five verifier operations and BLAKE3 compression.",
+  "tasks": ["line_end", "decimal_word", "hex_chunk", "contract_spelling", "cancel_pair", "blake3_block"],
+  "models": ["openai/gpt-6.2-astra", "openai/gpt-6.2-sol"],
+  "targets": ["x86_64", "arm64"],
+  "max_rounds": 0,
+  "opt_rounds": 0,
+  "max_tokens": 32768,
+  "max_truncations": 0,
+  "effort": "medium",
+  "effort_by_model": {},
+  "api_timeout": 540,
+  "hedge_after": 0,
+  "workers": 12,
+  "prover_slots": 24,
+  "max_usd": 400,
+  "history_mode": "latest",
+  "experience_dir": "paper/EXPERIMENTS/experience/v5-ode2",
+  "experience_mode": "self-load",
+  "workshop": {
+    "contrast": "forecast",
+    "window_s": 360,
+    "waves": 2,
+    "seed": "3547956ec03fd12abaa1ef2fe8759cd3"
+  }
+}

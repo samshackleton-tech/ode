@@ -412,6 +412,7 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
                 "pc": it["pc"],
                 "line64": it["pc"] // 64,
                 "row": f"{it['row']}+{nxt['row']}",
+                "taken": nxt.get("taken", False),
                 "reads": it["reads"] | (nxt["reads"] - it["writes"]),
                 "writes": it["writes"] | nxt["writes"],
                 "groups": [(pipe["branch_ports"], 1.0)],
@@ -444,6 +445,7 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
             "pc": it["pc"],
             "line64": it["pc"] // 64,
             "row": it["row"],
+            "taken": it.get("taken", False),
             "reads": set(it["reads"]),
             "writes": set(it["writes"]),
             "groups": groups,
@@ -648,6 +650,10 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
                 iter_max_done = exec_done
             for _ in range(u):
                 rob_complete.append(exec_done)
+            # An executed path can include several taken edges, unlike a
+            # static loop body whose only known edge ends the iteration.
+            if op["taken"] and branch_ends_fetch and disp_used > 0:
+                advance_disp_cycle(disp_cyc + 1)
 
         if branch_ends_fetch and disp_used > 0:
             advance_disp_cycle(disp_cyc + 1)

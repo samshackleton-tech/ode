@@ -50,6 +50,30 @@ class StaticTests(unittest.TestCase):
                 self.assertTrue(trace['returned'], trace['fault'])
                 self.assertEqual(trace['steps'], 3)
 
+    def test_one_call_includes_helpers_taken_paths_and_overlapping_stores(self):
+        for target, call, cmp, skip, store, load, addr in (
+            ('x86_64', '.call child', '.cmp 64 (.reg .rdi) (.imm 0)', '.je 12',
+             '.mov 64 (.mem .rsi 0) (.reg .rax)', '.mov 32 (.reg .rax) (.mem .rsi 4)', 'rdi'),
+            ('arm64', '.bl child', '.cmpi .x0 0', '.beq 12',
+             '.str64 .x2 .x1 0', '.ldr32 .x2 .x1 4', 'x0'),
+        ):
+            def code(*rows):
+                return [(4*i, 4*i+4, s) for i, s in enumerate(rows)]
+            programs = {'main': code(cmp, skip, call, '.ret'), 'child': code(store, load, '.ret')}
+            with self.subTest(target=target):
+                def trace(value, **opts):
+                    return estimate.trace_call(programs, 'main', target, init_regs={addr: value}, **opts)
+                for value, expected in [(0, {'main': 3}), (1, {'main': 4, 'child': 3})]:
+                    tr = trace(value)
+                    self.assertTrue(tr['returned'], tr['fault'])
+                    self.assertEqual(tr['schedule']['instructions'], expected)
+                    self.assertEqual(sum(expected.values()), tr['steps'])
+                    self.assertEqual(tr['schedule']['calls'], {fn: 1 for fn in expected})
+                self.assertGreater(trace(1)['schedule']['cycles'], trace(0)['schedule']['cycles'])
+                self.assertIsNone(trace(1, max_steps=4)['schedule'])
+                del programs['child']
+                self.assertIsNone(trace(1)['schedule'])
+
     def test_jump_over_code_costs_bytes_not_cycles(self):
         for target, jmp, op in [('x86_64', '.jmp', '.add 64 (.reg .rax) (.reg .rbx)'),
                                 ('arm64', '.b', '.add .x0 .x0 .x1')]:

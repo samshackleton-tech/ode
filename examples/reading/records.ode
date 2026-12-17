@@ -1,0 +1,76 @@
+// Five operations on bytes. Only the equations reachable from a chosen
+// entry belong to its contract. A suffix may start at the end of the slice.
+spec fn end_from(s: &[u8], p: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { s.len }
+    else if s[p] == 10 { p }
+    else { end_from(s,p+1) }
+}
+
+// 2^32 is outside the range of a word. It directs a caller to its general
+// reader, so a large valid number never turns into a smaller one.
+spec fn decimal(s: &[u8], p: nat, x: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { x }
+    else if s[p] < 48 || s[p] > 57 { 4294967296 }
+    else if 10*x + s[p] >= 4294967344 { 4294967296 }
+    else { decimal(s,p+1,10*x+s[p]-48) }
+}
+
+spec fn number(s: &[u8]) -> nat {
+    if s.len == 0 { 4294967296 } else { decimal(s,0,0) }
+}
+
+spec fn nibble(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { 16 }
+}
+
+// Decode one to four complete bytes, most significant first. The number
+// of bytes is half the length of the input, including any leading zeros.
+spec fn digits(s: &[u8], p: nat, x: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { x }
+    else if nibble(s[p]) == 16 { 4294967296 }
+    else { digits(s,p+1,16*x+nibble(s[p])) }
+}
+
+spec fn octets(s: &[u8]) -> nat {
+    if s.len == 0 || s.len > 8 || s.len % 2 != 0 { 4294967296 }
+    else { digits(s,0,0) }
+}
+
+// A 256-bit hash has one bit left after 51 full base-32 digits.
+spec fn letters(s: &[u8], p: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { 0 }
+    else if p == 51 { if s[p] == 97 || s[p] == 113 { 1 } else { 0 } }
+    else if (s[p] >= 97 && s[p] <= 122) || (s[p] >= 50 && s[p] <= 55) { letters(s,p+1) }
+    else { 0 }
+}
+
+spec fn spelling(s: &[u8]) -> nat {
+    if s.len == 52 { letters(s,0) } else { 0 }
+}
+
+// In a pair of rows, a byte b represents the integer b - 128. Constants
+// come first. Pair the coefficients of the same variable, padding the
+// shorter row with mathematical zeros (byte 128). The final sum must have
+// no variables and a negative constant. There is no arithmetic modulo 256.
+spec fn opposed(s: &[u8], p: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { 1 }
+    else if p+1 >= s.len || s[p]+s[p+1] != 256 { 0 }
+    else { opposed(s,p+2) }
+}
+
+spec fn contradiction(s: &[u8]) -> nat {
+    if s.len < 2 || s[0]+s[1] >= 256 { 0 } else { opposed(s,2) }
+}

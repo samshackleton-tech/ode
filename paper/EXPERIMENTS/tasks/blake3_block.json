@@ -1,0 +1,17 @@
+{
+  "id": "blake3_block",
+  "title": "BLAKE3 compression for content-addressed orders",
+  "spec_file": "blake3-accord/kernels/block.ode",
+  "spec_basename": "block.ode",
+  "reference_solution": "blake3-accord/kernels/block.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/blake3_block_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "block",
+  "orders_dir": "blake3-accord/kernels/orders",
+  "expected_contract_ids": {
+    "x86_64": "gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a",
+    "arm64": "uupg6t5g2mm3elt5v4no4dnxnk6fs3kkowr7i2ul7tv5bswo376a"
+  },
+  "contract_header": "use vec = \"iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa\"\n\nextern \"C\" fn block(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u64)\n    ensures out == bytes_of(compress16(words(h), words(m), counter(t), counter(control)))\n    stack(0)\n",
+  "task_summary": "Improve the full seven-round compression function using High-Level Ode. The two read-only arguments may overlap. Preserve all 64 bytes of output, all bits of counter and control, the feature requirements, the empty trace policy and the zero stack allowance. Use the existing mathematical definitions and the supplied vec module. The current implementation ships in a library; seek a real improvement, not an easier claim."
+}

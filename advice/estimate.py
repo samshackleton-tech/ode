@@ -1084,6 +1084,50 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
     }
 
 
+def trace_call(programs, entry, target, arch_name=None, **inputs):
+    """Schedule one concrete execution, including calls, not a sum of loop estimates.
+
+    Count instructions and entries on the actual path. Readiness follows
+    registers and bytes, so that stores and loads through distinct pointers
+    can depend on each other. Assume hot data and correct branch prediction.
+    A prefix has counts but no cycle prediction for the call.
+    """
+    arch = arch_name or DEFAULT_ARCH[target]
+    if ARCHS[arch]['target'] != target:
+        raise ValueError(f'{arch} does not describe {target}')
+    calls = collections.Counter({entry: 1})
+    counts = collections.Counter()
+    sites = []
+
+    def visit(name, pc, row, state):
+        counts[name] += 1
+        if state.called is not None:
+            calls[state.called] += 1
+        elif not state.returned and isinstance(state.to, str):
+            calls[state.to] += 1  # tail call
+        sites.append((pc, state.to is not None or state.called is not None or state.returned))
+
+    tr = trace_memory(programs, entry, target, on_step=visit, **inputs)
+    tr['schedule'] = None
+    if not tr['returned']:
+        return tr
+    seq = []
+    for (row, reads, writes), (pc, taken) in zip(tr['dyn_ops'], sites, strict=True):
+        # Replace static frame labels with the addresses seen in this call.
+        seq.append({'pc': pc, 'row': row, 'class': classify_row(row, target), 'taken': taken,
+                    'reads': {r for r in reads if not r.startswith('frame:')},
+                    'writes': {r for r in writes if not r.startswith('frame:')}})
+    for access in tr['accesses']:
+        if access['kind'] in ('R', 'W'):
+            op = seq[access['step']]
+            deps = op['reads' if access['kind'] == 'R' else 'writes']
+            deps.update(range(access['addr'], access['addr'] + access['size']))
+    sim = uica_sim.simulate_loop(seq, arch, iterations=1)
+    tr['schedule'] = {'arch': arch, 'cycles': sim['cycles_per_iter'], 'bottleneck': sim['bottleneck'],
+                      'instructions': dict(counts), 'calls': dict(calls), 'fused_pairs': sim['fused_pairs']}
+    return tr
+
+
 def _sim_l1d(accesses, l1d_cfg, warm=False):
     """Exact LRU set-associative L1D cache simulation over an access trace."""
     line = l1d_cfg["line"]
@@ -1263,6 +1307,7 @@ def analyze_memory(trace_result, target, arch_name=None, frame=None, store_windo
     cold_miss_cyc = cold_misses * hz["l1_miss"]
     return {
         "steps": trace_result["steps"],
+        "schedule": trace_result.get("schedule"),
         "returned": trace_result["returned"],
         "fault": trace_result["fault"],
         "dyn_compute_cycles": round(d_compute, 2),
@@ -1450,6 +1495,14 @@ def format_report(symbol, static_rep, mem_rep=None):
                     + ")"
                 )
     if mem_rep is not None:
+        schedule = mem_rep.get('schedule')
+        if schedule:
+            lines.append(f"  path:   ~{schedule['cycles']:.1f} cycles including callees "
+                         f"({schedule['arch']}, hot data, correct branch prediction)")
+            for name, count in sorted(schedule['instructions'].items(), key=lambda p: -p[1]):
+                lines.append(f"    {name}: {count} instructions in {schedule['calls'][name]} invocation(s)")
+        elif mem_rep.get('fault'):
+            lines.append(f"  incomplete trace: {mem_rep['fault']}; counts cover only the executed prefix")
         lines.append(
             f"  memory ({mem_rep['steps']} dynamic steps, returned={mem_rep['returned']}): "
             f"{mem_rep['reads']} loads ({mem_rep['bytes_read']} B), {mem_rep['writes']} stores ({mem_rep['bytes_written']} B)"

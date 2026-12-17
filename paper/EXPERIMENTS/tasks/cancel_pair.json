@@ -1,0 +1,13 @@
+{
+  "id": "cancel_pair",
+  "title": "Cancellation of two integer inequalities",
+  "spec_file": "examples/reading/records.ode",
+  "spec_basename": "records.ode",
+  "reference_solution": "examples/reading/cancel_pair.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/cancel_pair_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "cancel_pair",
+  "expected_contract_id": "s3xeqviywdeppqmcbbjlmuj3wqlmtwficwxndxhkkyroagouub3q",
+  "contract_header": "use spec = \"unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq\"\n\nextern \"C\" fn cancel_pair(s: &[trace u8]) -> trace u64<0..2>\n    requires s.len <= 65535\n    ensures result == spec.contradiction(s)\n    stack(256)\n",
+  "task_summary": "Take two rows of the form constant + dot(coefficients, variables) >= 0, paired by position. Each input byte encodes its signed value plus 128. The two constants come first, followed by the two coefficients of each variable in turn. Return 1 if the rows add to a contradiction with no variables left, else 0. Fewer than two bytes or odd length returns 0. Require ordinary integer equality, never equality modulo 256. Both short and long rows, exact cancellations and near misses occur."
+}

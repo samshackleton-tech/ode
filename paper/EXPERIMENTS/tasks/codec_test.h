@@ -1,10 +1,18 @@
-/* The bounded codecs share a slice ABI and a whole-output comparison. */
+/* Run one selected entry. The same typed call tests an ELF export and
+   the instructions placed by the AArch64 native runner. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef uint64_t (*codec_fn)(uint8_t *out, const uint8_t *src, uint64_t sn);
+#if defined(RECORD_READER)
+typedef uint64_t entry_fn(const uint8_t *, uint64_t);
+#elif defined(BLOCK_COMPRESSION)
+typedef void entry_fn(uint8_t *, const uint8_t *, const uint8_t *, uint64_t, uint64_t);
+#else
+typedef uint64_t entry_fn(uint8_t *, const uint8_t *, uint64_t);
+#endif
+typedef entry_fn *codec_fn;
 static codec_fn g_fn = NULL;
 
 #ifdef NATIVE_JIT_BIN
@@ -48,10 +56,40 @@ static codec_fn load_jit(const char *path, size_t entry_off) {
     return (codec_fn)((uint8_t *)mem + entry_off);
 }
 #else
-extern uint64_t NATIVE_SYM(uint8_t *, const uint8_t *, uint64_t);
+extern entry_fn NATIVE_SYM;
 #endif
 
 static unsigned cases;
+#ifdef RECORD_READER
+static uint64_t reference(const uint8_t *src, size_t n);
+static void check(const uint8_t *src, size_t n) {
+    uint8_t copy[65535 + 64];
+    if (n > 65535) abort();
+    uint64_t expected = reference(src, n);
+    uint8_t *input = copy + (cases % 64);
+    memcpy(input, src, n);
+    uint64_t actual = g_fn(input, n);
+    ++cases;
+    if (actual != expected || memcmp(input, src, n)) {
+        fprintf(stderr, "case %u, length %zu: got %llu, expected %llu\n",
+                cases, n, (unsigned long long)actual, (unsigned long long)expected);
+        exit(1);
+    }
+}
+
+/* Include every one-byte change to a valid field. Restore the original. */
+static void sweep(uint8_t *src, size_t n) {
+    check(src, n);
+    for (size_t i = 0; i < n; ++i) {
+        uint8_t byte = src[i];
+        for (unsigned v = 0; v < 256; ++v) {
+            src[i] = (uint8_t)v;
+            check(src, n);
+        }
+        src[i] = byte;
+    }
+}
+#elif !defined(BLOCK_COMPRESSION)
 static void check(const uint8_t *src, size_t n, uint64_t result,
                   const uint8_t *data, size_t used) {
     uint8_t in[MAX_SRC + 16], out[OUT_BYTES + 16], expected[OUT_BYTES + 16];
@@ -70,6 +108,7 @@ static void check(const uint8_t *src, size_t n, uint64_t result,
         exit(1);
     }
 }
+#endif
 
 static void examples(void);
 int main(int argc, char **argv) {

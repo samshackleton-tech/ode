@@ -1,0 +1,13 @@
+{
+  "id": "decimal_word",
+  "title": "Decimal word from a proof field",
+  "spec_file": "examples/reading/records.ode",
+  "spec_basename": "records.ode",
+  "reference_solution": "examples/reading/decimal_word.ode",
+  "native_harness": "paper/EXPERIMENTS/tasks/decimal_word_native.c",
+  "native_header": "paper/EXPERIMENTS/tasks/codec_test.h",
+  "entry_fn": "decimal_word",
+  "expected_contract_id": "e77dynin5slf5gx3aiikcd263i223qij2mvpvw4xreeq4fb3fy6q",
+  "contract_header": "use spec = \"unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq\"\n\nextern \"C\" fn decimal_word(s: &[trace u8]) -> trace u64<0..4294967297>\n    requires s.len <= 65535\n    ensures result == spec.number(s)\n    stack(256)\n",
+  "task_summary": "Return the value of a nonempty string of ASCII decimal digits if it fits in 32 bits. Permit leading zeros. Otherwise return 4294967296, so the caller knows to consult its general reader. Do not accept signs, whitespace or wraparound. Expect both small numbers and fields near the limit."
+}

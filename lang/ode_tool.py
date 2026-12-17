@@ -2354,7 +2354,7 @@ def run_check(src_path, fn_names=None, arch=None,
             init_r, init_m = default_args_from_spec(spec_text, top_sym, target, align=align)
             if arg_overrides:
                 init_r.update(arg_overrides)
-            tr = estimate.trace_memory(progs, top_sym, target, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
+            tr = estimate.trace_call(progs, top_sym, target, arch, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
             mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
         eff_budgets = dict(top.get("budget") or {})
         if budgets:
@@ -2441,7 +2441,7 @@ def _source_advice(src_path, fn_name=None, arch=None, do_trace=False, align=0,
             init_r, init_m = default_args_from_spec(spec_text, top_sym, target, align=align) if spec_text else ({}, {})
             if arg_overrides:
                 init_r.update(arg_overrides)
-            tr = estimate.trace_memory(progs, top_sym, target, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
+            tr = estimate.trace_call(progs, top_sym, target, arch, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
             mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
         lanes_text = None
         if show_lanes and spec_text:

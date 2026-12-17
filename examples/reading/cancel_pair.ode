@@ -1,0 +1,21 @@
+use spec = "unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq"
+
+extern "C" fn cancel_pair(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len <= 65535
+    ensures result == spec.contradiction(s)
+    stack(256)
+{
+    if s.len < 2 { return 0 }
+    if s[0] + s[1] >= 256 { return 0 }
+    var p: u64 := 2
+    while p < s.len
+        invariant 2 <= p, p <= s.len
+        invariant spec.contradiction(s) == spec.opposed(s,p)
+        decreases s.len - p
+    {
+        if p + 1 >= s.len { return 0 }
+        if s[p] + s[p+1] != 256 { return 0 }
+        p := p + 2
+    }
+    return 1
+}

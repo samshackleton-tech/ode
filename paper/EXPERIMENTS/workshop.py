@@ -11,6 +11,9 @@ import time
 WORKFLOWS = ('batch', 'workshop')  # prior pairs
 INCREMENTAL = ('editor', 'split', 'shared')
 CONTRACT_FIRST = ('current', 'headers')
+FORECAST = ('listing', 'forecast')
+PAIRS = {'contract-first': CONTRACT_FIRST, 'forecast': FORECAST}
+ENTRY_PROOF = CONTRACT_FIRST + FORECAST
 NS = 1_000_000_000
 
 
@@ -70,12 +73,12 @@ SHOW
 def _waves(tasks, models, targets, config):
     """Reverse each pair between waves, or balance all six triplet orders."""
     seed = config['seed']
-    pairs = config.get('contrast') == 'contract-first'
+    pairs = PAIRS.get(config.get('contrast'))
     orders = list(itertools.permutations(INCREMENTAL))
     if config['waves'] != 2 or not isinstance(seed, str) or not seed:
         raise ValueError('repeated assignments require two waves and a seed')
     if not pairs and ('contrast' in config or len(tasks) != len(orders)):
-        raise ValueError('expected six tasks for triplets or a contract-first comparison')
+        raise ValueError('expected six tasks for triplets or a registered paired comparison')
 
     def rank(*fields):
         return hashlib.sha256('\n'.join((seed, *map(str, fields))).encode()).digest()
@@ -87,7 +90,7 @@ def _waves(tasks, models, targets, config):
             for index, task in enumerate(tasks):
                 if pairs:
                     reverse = (rank('seats', model, target, task['id'])[0] & 1) ^ (wave - 1)
-                    order = CONTRACT_FIRST[::-1] if reverse else CONTRACT_FIRST
+                    order = pairs[::-1] if reverse else pairs
                 else:
                     order = shuffled[index]
                 groups.append((rank('queue', wave, model, target, task['id']), task, model, target, order))
@@ -133,7 +136,7 @@ def prompts(system, user, trial):
         b = system.index('- Correctness first', a)
         c = system.index('- If the compiler', b)
         instructions = INSTRUCTIONS
-        if trial['workflow'] in CONTRACT_FIRST:
+        if trial['workflow'] in ENTRY_PROOF:
             instructions = instructions.replace('    SUBMIT ', '    PROVE name  check a helper or the entry with its dependencies (no delivery)\n    SUBMIT ')
             instructions = instructions.replace('Tools use the private Ode convention for helpers. Only SUBMIT exports the entry.',
                 'Helpers use the private Ode convention unless you declare extern "C".')
@@ -161,15 +164,30 @@ PROVE caller
   edits, ask again to see the current obligations.'''
         elif trial['workflow'] != 'editor':
             instructions = instructions.replace('    SUBMIT ', '    PROVE name  try to prove a helper with its dependencies, not the entry\n    SUBMIT ')
-        system = system[:a] + system[b:c] + instructions
-        user = user.replace('Return a single complete `.ode` file implementing',
-                            'Your eventual SUBMIT must be a single complete `.ode` file implementing', 1)
+        if trial['workflow'] in FORECAST:
+            system = '''You are a systems programmer improving a working High-Level Ode implementation.
+Make it run faster on the target CPU over the workload described. Keep the exact
+entry name, signature, mathematical definitions, contract ID and CPU requirements.
+Use only High-Level Ode, no asm bodies. Use the supplied spec and std modules by
+full digest. Factor repeated work with helpers, inline templates or unroll.
+
+No hardware timing is available here. ASM shows registers and instructions. Use
+PROVE on the entry as often as useful while comparing designs. SUBMIT the file
+YOU choose. The first successful SUBMIT is final. The starting file is eligible
+but keeping its machine code earns no speed improvement.
+
+''' + instructions.replace('Start with an empty file.', 'Start with the supplied numbered file.')
+        else:
+            system = system[:a] + system[b:c] + instructions
+            user = user.replace('Return a single complete `.ode` file implementing',
+                                'Your eventual SUBMIT must be a single complete `.ode` file implementing', 1)
     system += ("\n- A reply of just STOP ends work with no delivery and the full time penalty. "
                "Use it rather than repeating a failed submission or explaining that you cannot finish."
                f"\n- Finish within {trial['window_s']} seconds of real time. No limit on submissions. "
                "Your thinking, replies, tools, verification and native tests all take time. "
                "Only a complete program passing every check before the clock runs out counts. "
-               "Aim to finish as early as possible.")
+               + ("Use the time to improve execution speed; leave time for the final checks."
+                  if trial['workflow'] in FORECAST else "Aim to finish as early as possible."))
     return system, user
 
 
@@ -223,7 +241,7 @@ def apply_action(source, reply, entry, *, helpers=True, workflow=None):
         choices = 'SHOW, ASM name, PROBE name' + (', PROVE name' if helpers else '')
         raise ValueError(f'expected one final action: {choices} or SUBMIT')
     op, name = cmd.split()[0], action[2]
-    if op == 'PROVE' and name == entry and workflow not in CONTRACT_FIRST:
+    if op == 'PROVE' and name == entry and workflow not in ENTRY_PROOF:
         raise ValueError('use SUBMIT to prove the entry')
     cut = next((i for i,e in enumerate(edits) if e[3] == 'HEADER'), len(edits))
     regular = edits[:cut]
@@ -306,9 +324,10 @@ def measure(cells):
     """All assigned sessions count. A missing answer is distinct from a missing record."""
     groups = {}
     repeated = any('wave' in c['trial'] for c in cells)
-    new_pairs = any(c['trial']['workflow'] in CONTRACT_FIRST for c in cells)
+    new_pairs = next((pair for pair in PAIRS.values()
+                      if any(c['trial']['workflow'] in pair for c in cells)), None)
     triple = repeated and not new_pairs
-    flows = CONTRACT_FIRST if new_pairs else INCREMENTAL if triple else WORKFLOWS
+    flows = new_pairs or (INCREMENTAL if triple else WORKFLOWS)
     seats = set(range(1, len(flows)+1))
     for c in cells:
         trial = c['trial']
@@ -375,7 +394,8 @@ def measure(cells):
 
 
 def workflows(report):
-    return CONTRACT_FIRST if 'headers' in report else INCREMENTAL if 'triplets' in report else WORKFLOWS
+    return next((pair for pair in PAIRS.values() if pair[1] in report),
+                INCREMENTAL if 'triplets' in report else WORKFLOWS)
 
 
 def format_score(report):
@@ -454,6 +474,9 @@ def summary(cell):
     searches = [r.get('proof_search', {}) for r in cell['rounds'] + actions]
     primary = [f for s in searches for f in s.values() if f.get('role') == 'primary']
     design = {}
+    if cell['trial']['workflow'] in FORECAST:
+        design['forecasts'] = sum('forecast' in a for a in actions)
+        design['asm_queries'] = counts['ASM']
     if cell['trial']['workflow'] in CONTRACT_FIRST:
         if __package__:
             from .workshop_pairs import history

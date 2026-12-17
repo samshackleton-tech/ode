@@ -1,0 +1,14 @@
+use spec = "unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq"
+
+extern "C" fn line_end(s: &[trace u8]) -> trace u64<0..65536>
+    requires s.len <= 65535
+    ensures result == spec.end_from(s,0)
+    stack(256)
+{
+    for p in 0..s.len
+        invariant spec.end_from(s,0) == spec.end_from(s,p)
+    {
+        if s[p] == 10 { return p }
+    }
+    return s.len
+}
