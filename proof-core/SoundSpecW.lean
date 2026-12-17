@@ -441,7 +441,10 @@ theorem idOf_den (wf : WF ctx s) {xs : List (Nat × Nat)} {a : Nat} (h : idOf lo
     injection h with h; subst h
     simp only [sumTerms, Nat.one_mul, Nat.add_zero]
     exact (Nat.mod_eq_of_lt (Holds.den_lt wf b)).symm
-  | [], h => exact key [] h
+  | [], h =>
+    simp only [idOf] at h
+    rw [den_node wf.words.table (Looks.found h)]
+    simp [sumTerms, Node.value, ev_const]
   | [(b, 0)], h => simp only [idOf] at h; exact key [(b, 0)] h
   | [(b, c + 2)], h => simp only [idOf] at h; exact key [(b, c + 2)] h
   | b :: c :: more, h => simp only [idOf] at h; exact key _ h
@@ -1045,8 +1048,9 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
         simp only [Option.some.injEq] at h; subst h
         refine ⟨.word ((sumTerms 𝔻 xs % W32 + sumTerms 𝔻 ys % W32) % W32), by simp [binop, wordop], ?_⟩
         have e : (sumTerms 𝔻 xs % W32 + sumTerms 𝔻 ys % W32) % W32 =
-            sumTerms 𝔻 (mergeAdd xs ys) % W32 := by
-          rw [sumTerms_mergeAdd]; exact (Nat.add_mod _ _ _).symm
+            sumTerms 𝔻 (mergeAdd (addends s.tab xs) (addends s.tab ys)) % W32 := by
+          symm
+          rw [sumTerms_mergeAdd, Nat.add_mod, sumTerms_addends wf.words.table, sumTerms_addends wf.words.table]
         rw [e]; exact WDen.word _
       next hop =>
         split at h
@@ -1351,7 +1355,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
       cases hm : look (.ult a l) with
       | none => simp [hm] at h
       | some m =>
-        cases hs : look (.add (mergeAdd [(hh, 1)] [(one, 1)])) with
+        cases hs : idOf look (mergeAdd (addends s.tab [(hh, 1)]) (addends s.tab [(one, 1)])) with
         | none => simp [hm, hs] at h
         | some h1 =>
           simp only [hm, hs, Option.bind_some] at h
@@ -1361,7 +1365,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
             simp only [hq, Option.bind_some] at hhh
             have di := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h
             have dm := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hm
-            have d1 := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hs
+            have d1 := idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hs
             have da := atomId_sound H wf ha
             have dl := atomId_sound H wf hl
             have dh := atomId_sound H wf hhh
@@ -1369,8 +1373,9 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
             have eq := highOf_sound (ρ := ρ) H hq
             have b0 := knownNonneg_sound (ρ := ρ) H hn
             have er : ev ρ r = ev ρ ⟨r.coeff, 0⟩ + r.constant := by simp [ev]
-            simp only [Node.value] at di dm d1 d0
-            rw [sumTerms_mergeAdd] at d1
+            simp only [Node.value] at di dm d0
+            rw [sumTerms_mergeAdd, Nat.add_mod, sumTerms_addends wf.words.table,
+                sumTerms_addends wf.words.table, ← Nat.add_mod] at d1
             simp only [sumTerms, Nat.one_mul, Nat.add_zero] at d1
             rw [ev_word, ev_const] at d0
             rw [di, dm, d1, da, dl, dh, d0, eq, er]
@@ -1674,9 +1679,15 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
           split at h
           next n0 =>
             cases hfn : look (.atom (Lin.word (Lin.const n))) with
-            | none => simp [hfn] at h
+            | none =>
+              simp only [hfn] at h
+              split at h
+              next hz =>
+                simp only [Option.some.injEq] at h; subst h
+                exact ⟨.word 0, by simp [builtin, n0, hz], WDen.word []⟩
+              next => cases h
             | some i =>
-              simp only [hfn, Option.map_some, Option.some.injEq] at h; subst h
+              simp only [hfn, Option.some.injEq] at h; subst h
               have di : 𝔻 i = (ev ρ (Lin.word (Lin.const n)) % W32i).toNat := found_den wf hfn
               refine ⟨.word (n.toNat % W32), by simp [builtin, n0], ?_⟩
               have e : n.toNat % W32 = 𝔻 i := by rw [di, ev_word, ev_const]; unfold W32 W32i; omega

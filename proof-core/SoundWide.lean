@@ -193,7 +193,7 @@ theorem symEachOp_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s s' : S
     simp only [beq_iff_eq] at hA
     subst op
     exact ⟨fun p q => (p + q) % W32, fun _ _ => rfl,
-      eachTerms_sound (fn := fun p q => (p + q) % W32) H wf lx ly ltx lty h (fun _ _ _ ok hp hq => wAdd_step ok hp hq)⟩
+      eachTerms_sound (fn := fun p q => (p + q) % W32) H wf lx ly ltx lty h (fun _ _ _ ok hp hq => wAdd_step (inpOf_lt ctx s0) ok hp hq)⟩
   next =>
     split at h
     next hX =>

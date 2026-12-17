@@ -1420,10 +1420,11 @@ pub fn run_at(r_idx: usize, runs: &[(String, usize, usize)]) -> Option<usize> {
 }
 
 pub fn w_id_of(tab: &WordTab, xs: &[(usize, u32)]) -> Option<usize> {
-    if xs.len() == 1 && xs[0].1 == 1 {
-        return Some(xs[0].0);
+    match xs {
+        [] => tab.find(&WordNode::Atom(r_const_u64(0))),
+        [(i, 1)] => Some(*i),
+        _ => tab.find(&WordNode::Add(xs.to_vec())),
     }
-    tab.find(&WordNode::Add(xs.to_vec()))
 }
 
 pub fn w_atom_id(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
@@ -1513,7 +1514,7 @@ fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
             let h = w_atom_id(tab, st, &hq)?;
             let one = tab.find(&WordNode::Atom(r_word(&r_const_i64(1))))?;
             let m = tab.find(&WordNode::Ult(a, l))?;
-            let h1 = tab.find(&WordNode::Add(merge_add(&[(h, 1)], &[(one, 1)])))?;
+            let h1 = w_id_of(tab, &merge_add(tab.addends(&[(h, 1)]), tab.addends(&[(one, 1)])))?;
             return tab.find(&WordNode::Sel(m, h1, h));
         }
     }
@@ -1802,7 +1803,7 @@ pub fn weval(
             match (&xv, &yv) {
                 (WVal::Int(a), WVal::Int(b)) => w_int_bin(op, a, b),
                 (WVal::Word(xs), WVal::Word(ys)) => match op {
-                    "+" => Some(WVal::Word(merge_add(xs, ys))),
+                    "+" => Some(WVal::Word(merge_add(tab.addends(xs), tab.addends(ys)))),
                     "^" | "&" => {
                         let term = w_id_of(tab, xs).zip(w_id_of(tab, ys)).and_then(|(x, y)| {
                             let (a, b) = (x.min(y), x.max(y));
@@ -1959,8 +1960,13 @@ pub fn weval(
                 return match &vs[0] {
                     WVal::Int(n) => {
                         if fn_nm == "word" && !n.is_negative() {
-                            let i = tab.find(&WordNode::Atom(r_word(&r_const(n.clone()))))?;
-                            Some(WVal::Word(vec![(i, 1)]))
+                            let r = r_word(&r_const(n.clone()));
+                            let zero = r.c.is_zero();
+                            match tab.find(&WordNode::Atom(r)) {
+                                Some(i) => Some(WVal::Word(vec![(i, 1)])),
+                                None if zero => Some(WVal::Word(Vec::new())),
+                                None => None,
+                            }
                         } else if fn_nm == "counter" && !n.is_negative() {
                             Some(WVal::Counter(r_const(n.clone())))
                         } else {

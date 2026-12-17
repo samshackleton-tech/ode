@@ -115,11 +115,23 @@ impl WordTab {
         self.arr.len() <= other.arr.len() && self.arr.iter().zip(other.arr.iter()).all(|(a, b)| a == b)
     }
 
-    pub fn addends(&self, a: usize) -> Vec<(usize, u32)> {
-        if let Some(WordNode::Add(ts)) = self.arr.get(a) {
-            ts.clone()
-        } else {
-            vec![(a, 1)]
+    /// Look through a single term before adding. A literal zero is the empty sum.
+    pub fn addends<'a>(&'a self, xs: &'a [(usize, u32)]) -> &'a [(usize, u32)] {
+        if let [(i, 1)] = xs {
+            match self.arr.get(*i) {
+                Some(WordNode::Add(ts)) => return ts,
+                Some(WordNode::Atom(r)) if r.c.is_zero() && r.v.is_empty() => return &[],
+                _ => {}
+            }
+        }
+        xs
+    }
+
+    fn w_sum(&mut self, xs: Vec<(usize, u32)>) -> usize {
+        match xs.as_slice() {
+            [] => self.w_atom(&r_const_u64(0)),
+            [(i, 1)] => *i,
+            _ => self.intern(WordNode::Add(xs)),
         }
     }
 
@@ -151,8 +163,7 @@ impl WordTab {
                 if let Some(&tid) = var_to_term.get(&v) {
                     if tid < n_arr {
                         pulled = true;
-                        let add = if cm == 1 { self.addends(tid) } else { vec![(tid, cm)] };
-                        ts = merge_add(&add, &ts);
+                        ts = merge_add(self.addends(&[(tid, cm)]), &ts);
                         continue;
                     }
                 }
@@ -164,26 +175,14 @@ impl WordTab {
         }
         let rem_row = Row { c: w.c, v: rem };
         if rem_row.c.is_zero() && rem_row.v.is_empty() {
-            if ts.is_empty() {
-                return self.w_atom(&r_const_u64(0));
-            }
-            if ts.len() == 1 && ts[0].1 == 1 {
-                return ts[0].0;
-            }
-            return self.intern(WordNode::Add(ts));
+            return self.w_sum(ts);
         }
         let rid = self.w_atom(&rem_row);
-        if ts.is_empty() {
-            return rid;
-        }
-        let merged = merge_add(&[(rid, 1)], &ts);
-        self.intern(WordNode::Add(merged))
+        self.w_sum(merge_add(&[(rid, 1)], &ts))
     }
 
     pub fn w_add(&mut self, a: usize, b: usize) -> usize {
-        let aa = self.addends(a);
-        let bb = self.addends(b);
-        self.intern(WordNode::Add(merge_add(&aa, &bb)))
+        self.w_sum(merge_add(self.addends(&[(a, 1)]), self.addends(&[(b, 1)])))
     }
 
     pub fn w_xor(&mut self, a: usize, b: usize) -> usize {

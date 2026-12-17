@@ -41,6 +41,45 @@ class WordViews(unittest.TestCase):
         self.assertTrue('verifiers' in got, got['errors'])
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
 
+    def test_zero_in_word_sums(self):
+        # Independently choose whether the equation or the code adds
+        # zero. A copy need not put zero in the machine's term table.
+        text = '''spec fn sum(s: &[u32; 4]) -> [u32; 4] {
+    [EXPR for i in 0..4]
+}
+extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == sum(src) stack(0) {
+    let x: u32x4 = src.u32x4(0)
+    dst.u32x4(0) := VALUE
+}
+'''
+        z = 'u64_to_vec(0)'
+        cases = [
+            ('s[i] +% 0', 'x'), ('u32(0) +% s[i]', 'x'),
+            ('s[i] +% u32(4294967296)', 'x'),
+            ('s[i]', f'x +% {z}'), ('s[i]', f'{z} +% x'),
+            ('s[i] +% 0', f'x +% {z}'), ('u32(0) +% 0', z),
+            ('s[i] +% 0 +% s[i]', 'x +% x'),
+            ('s[i] +% s[i]', f'x +% ({z} +% x)'),
+            ('s[i] +% hi(counter(1))', f'x +% {z}'),
+        ]
+        wrong = [
+            ('s[i] +% 1', 'x'), ('s[i] +% 4294967297', f'x +% {z}'),
+            ('s[i]', 'x +% u64_to_vec(1)'), ('u32(0)', 'x'),
+            ('s[i] +% s[4]', 'x'), ('s[i] +% s[0]', f'x +% {z}'),
+            ('s[i] +% 1', 'x +% u64_to_vec(1)'),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            for arch in ('x86_64', 'arm64'):
+                for examples, answers in [(cases, [0, 0]), (wrong, [1, 1])]:
+                    for spec, code in examples:
+                        with self.subTest(arch=arch, spec=spec, code=code):
+                            src = text.replace('EXPR', spec).replace('VALUE', code)
+                            self.straight_line(root, src, arch, answers)
+                # Word four is now in bounds, but the machine never reads
+                # it. Absence of a term is not evidence that it is zero.
+                unseen = text.replace('&[u32; 4]', '&[u32; 8]').replace('EXPR', 's[i] +% s[4]')
+                self.straight_line(root, unseen.replace('VALUE', 'x'), arch, [1, 1])
+
     def test_selecting_a_prefix_does_not_require_the_extra_words(self):
         text = '''spec fn expanded(s: &[u32; 4]) -> [u32; 5] {
     [s[0], s[1], s[2], s[3], EXTRA]

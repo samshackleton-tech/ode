@@ -175,20 +175,9 @@ private theorem splitTermCoeffs_spec {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
                 show id < t.arr.toList.length
                 rw [Array.length_toList]; exact hid
               obtain ⟨_, hρk⟩ := hkn k id hkv
-              have hadd_lt : ∀ j ∈ (if (c % W32i).toNat == 1 then addends t id else [(id, (c % W32i).toNat)]).map Prod.fst, j < t.list.length := by
-                cases h1 : ((c % W32i).toNat == 1) with
-                | true => simp only [h1, ↓reduceIte]; exact (addends_spec (inp := inpOf ctx s0) (ρ := ρ) hw hid').2
-                | false => simp only [h1, Bool.false_eq_true, ↓reduceIte]; intro j mj; simp at mj; subst mj; exact hid'
-              have hadd_sum : sumTerms (den (inpOf ctx s0) ρ t.list) (if (c % W32i).toNat == 1 then addends t id else [(id, (c % W32i).toNat)]) % W32 =
-                  ((c % W32i).toNat * den (inpOf ctx s0) ρ t.list id) % W32 := by
-                cases h1 : ((c % W32i).toNat == 1) with
-                | true =>
-                  simp only [h1, ↓reduceIte]
-                  have heq : (c % W32i).toNat = 1 := by simpa using h1
-                  rw [heq, Nat.one_mul]
-                  exact (addends_spec (inp := inpOf ctx s0) (ρ := ρ) hw hid').1
-                | false =>
-                  simp only [h1, Bool.false_eq_true, ↓reduceIte, sumTerms, Nat.add_zero]
+              obtain ⟨hadd_sum, bounds⟩ := addends_spec (inp := inpOf ctx s0) (ρ := ρ) hw [(id, (c % W32i).toNat)]
+              have hadd_lt := bounds (by simpa using hid')
+              simp only [sumTerms, Nat.add_zero] at hadd_sum
               refine ⟨fun j mj => (mem_mergeAdd mj).elim (hadd_lt j) (ih_lt j), by simp [ih_len], ?_⟩
               simp only [Arithmetic.dot, Nat.add_zero, Int.zero_mul, Int.zero_add, shift_dot]
               have hprod : ((c * ρ k) % W32i).toNat = ((c % W32i).toNat * den (inpOf ctx s0) ρ t.list id) % W32 := by
@@ -277,6 +266,20 @@ private theorem resolveDivRem_sound {ρ : Nat → Int} {nv : Nat} {known : List 
           rw [hc0, Int.add_zero]; simpa using hdot
         exact ⟨hbx, by rw [← ev_word ρ r, ew, hρv, Int.emod_emod]⟩
 
+/-- An empty sum is the zero word. A single term with coefficient one
+    already has the right value; no new term is needed. -/
+theorem wSum_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {xs : List (Nat × Nat)}
+    (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list) (lt : ∀ j ∈ xs.map Prod.fst, j < t.list.length) :
+    Step inp ρ nv t.list (wSum xs t).2.list (wSum xs t).1 (sumTerms (den inp ρ t.list) xs % W32) := by
+  unfold wSum
+  split
+  · simpa [sumTerms, ev_const] using wAtom_step (inp := inp) (ρ := ρ) (t := t) ok (bounded_const nv 0)
+  · rename_i i
+    simp only [sumTerms, Nat.one_mul, Nat.add_zero, Nat.mod_eq_of_lt (den_lt (ρ := ρ) ok.wf hinp ok.rotrs i)]
+    exact ⟨Ext.refl _, ok, lt i (by simp), rfl⟩
+  · exact step_of_made ok (made (inp := inp) (ρ := ρ) (t := t) (n := .add xs) rfl ok.wf lt)
+      (fun _ e => by cases e) (fun _ _ e => by cases e)
+
 theorem wAtomK_step {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {known : List Known} {t : Tab} {r : Row}
     (ok : TableOk nv t.list) (hb : bounded nv r)
     (hkn : ∀ v id, knownVarTerm v known = some id → id < t.list.length ∧ ρ v = (den (inpOf ctx s0) ρ t.list id : Int))
@@ -289,35 +292,17 @@ theorem wAtomK_step {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {know
   have hspec := splitTermCoeffs_spec ok.wf hkn (Lin.word r').coeff 0
   unfold wAtomK
   dsimp only
-  change Step (inpOf ctx s0) ρ nv t.list
-    (let sp := splitTermCoeffs known t (Lin.word r').coeff 0
-     if !sp.1 then wAtom r t
-     else
-       let remRow : Row := ⟨Lin.strip sp.2.2, (Lin.word r').constant⟩
-       if remRow == Lin.const 0 then
-         match sp.2.1 with
-         | [] => wAtom (Lin.const 0) t
-         | [(id, 1)] => (id, t)
-         | _ => intern (.add sp.2.1) t
-       else
-         let (rid, t1) := wAtom remRow t
-         if sp.2.1.isEmpty then (rid, t1)
-         else intern (.add (mergeAdd [(rid, 1)] sp.2.1)) t1).2.list
-    (let sp := splitTermCoeffs known t (Lin.word r').coeff 0
-     if !sp.1 then wAtom r t
-     else
-       let remRow : Row := ⟨Lin.strip sp.2.2, (Lin.word r').constant⟩
-       if remRow == Lin.const 0 then
-         match sp.2.1 with
-         | [] => wAtom (Lin.const 0) t
-         | [(id, 1)] => (id, t)
-         | _ => intern (.add sp.2.1) t
-       else
-         let (rid, t1) := wAtom remRow t
-         if sp.2.1.isEmpty then (rid, t1)
-         else intern (.add (mergeAdd [(rid, 1)] sp.2.1)) t1).1
-    (ev ρ r % W32i).toNat
-  dsimp only
+  let result :=
+    let sp := splitTermCoeffs known t (Lin.word r').coeff 0
+    if !sp.1 then wAtom r t
+    else
+      let remRow : Row := ⟨Lin.strip sp.2.2, (Lin.word r').constant⟩
+      if remRow == Lin.const 0 then wSum sp.2.1 t
+      else
+        let (rid, t1) := wAtom remRow t
+        wSum (mergeAdd [(rid, 1)] sp.2.1) t1
+  change Step (inpOf ctx s0) ρ nv t.list result.2.list result.1 (ev ρ r % W32i).toNat
+  dsimp only [result]
   cases hsp : splitTermCoeffs known t (Lin.word r').coeff 0 with
   | mk pulled p2 =>
     cases p2 with
@@ -358,66 +343,21 @@ theorem wAtomK_step {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {know
           have hre : remRow = Lin.const 0 := by simpa [remRow] using hrem0
           have hre0 : (ev ρ remRow % W32i).toNat = 0 := by rw [hre, ev_const]; rfl
           rw [hre0, Nat.add_zero] at hevFull
-          cases ts with
-          | nil =>
-            simp only [sumTerms, Nat.zero_mod] at hevFull
-            have s0' := wAtom_step (inp := inpOf ctx s0) (ρ := ρ) (t := t) ok (bounded_const nv 0)
-            simpa [hevFull, ev_const] using s0'
-          | cons p ps =>
-            cases ps with
-            | nil =>
-              cases p with
-              | mk id c =>
-                cases c with
-                | zero =>
-                  have m := made (inp := inpOf ctx s0) (ρ := ρ) (n := .add [(id, 0)]) (t := t) rfl ok.wf ts_lt
-                  have st := step_of_made ok m (fun _ e => by cases e) (fun _ _ e => by cases e)
-                  rw [hevFull]; simpa [Node.value] using st
-                | succ c' =>
-                  cases c' with
-                  | zero =>
-                    have hid : id < t.list.length := ts_lt id (by simp)
-                    have hdn_lt := den_lt (ρ := ρ) ok.wf (inpOf_lt_vec ctx s0) ok.rotrs id
-                    rw [hevFull]
-                    simp only [sumTerms, Nat.zero_add, Nat.one_mul, Nat.add_zero]
-                    rw [Nat.mod_eq_of_lt hdn_lt]
-                    exact ⟨Ext.refl _, ok, hid, rfl⟩
-                  | succ c'' =>
-                    have m := made (inp := inpOf ctx s0) (ρ := ρ) (n := .add [(id, c'' + 2)]) (t := t) rfl ok.wf ts_lt
-                    have st := step_of_made ok m (fun _ e => by cases e) (fun _ _ e => by cases e)
-                    rw [hevFull]; simpa [Node.value] using st
-            | cons q qs =>
-              have m := made (inp := inpOf ctx s0) (ρ := ρ) (n := .add (p :: q :: qs)) (t := t) rfl ok.wf ts_lt
-              have st := step_of_made ok m (fun _ e => by cases e) (fun _ _ e => by cases e)
-              rw [hevFull]; simpa [Node.value] using st
+          rw [hevFull]
+          exact wSum_step (inpOf_lt_vec ctx s0) ok ts_lt
         next =>
           have s1 := wAtom_step (inp := inpOf ctx s0) (ρ := ρ) (t := t) ok hbRem
-          split
-          next hts0 =>
-            have hts : ts = [] := by simpa using hts0
-            subst hts
-            simp only [sumTerms, Nat.zero_add] at hevFull
-            have hmod : (ev ρ remRow % W32i).toNat < W32 := by
-              have := Int.emod_lt_of_pos (ev ρ remRow) (by decide : (0 : Int) < W32i); unfold W32 W32i at *; omega
-            rw [Nat.mod_eq_of_lt hmod] at hevFull
-            rw [hevFull]; exact s1
-          next =>
-            have hp : ∀ j ∈ (Node.add (mergeAdd [((wAtom remRow t).1, 1)] ts)).parts, j < (wAtom remRow t).2.list.length := by
+          have s2 := wSum_step (ρ := ρ) (xs := mergeAdd [((wAtom remRow t).1, 1)] ts)
+            (inpOf_lt_vec ctx s0) s1.ok (by
               intro j mj
-              simp only [Node.parts] at mj
               rcases mem_mergeAdd mj with mj | mj
               · simp at mj; subst mj; exact s1.lt
-              · exact Nat.lt_of_lt_of_le (ts_lt j mj) s1.ext.le
-            have m := made (inp := inpOf ctx s0) (ρ := ρ) (n := .add (mergeAdd [((wAtom remRow t).1, 1)] ts))
-              (t := (wAtom remRow t).2) rfl s1.ok.wf hp
-            have s2 := step_of_made s1.ok m (fun _ e => by cases e) (fun _ _ e => by cases e)
-            have hsum_ext := sumTerms_ext (inp := inpOf ctx s0) (ρ := ρ) ok.wf s1.ext ts ts_lt
-            refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
-            rw [s2.den]
-            simp only [Node.value]
-            rw [sumTerms_mergeAdd, hsum_ext]
-            simp only [sumTerms, Nat.one_mul, Nat.add_zero, s1.den]
-            rw [hevFull, Nat.add_comm]
+              · exact Nat.lt_of_lt_of_le (ts_lt j mj) s1.ext.le)
+          have hsum_ext := sumTerms_ext (inp := inpOf ctx s0) (ρ := ρ) ok.wf s1.ext ts ts_lt
+          refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
+          rw [s2.den, sumTerms_mergeAdd, hsum_ext]
+          simp only [sumTerms, Nat.one_mul, Nat.add_zero, s1.den]
+          rw [hevFull, Nat.add_comm]
 
 theorem wAtomK_step_of {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} {t : Tab} {r : Row}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (he : Ext s.terms t.list)
@@ -436,10 +376,15 @@ theorem wAtomK_step_of {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     subst hq
     exact ⟨hwf.1, hho.2⟩
 
-theorem wAdd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
-    (ha : a < t.list.length) (hb : b < t.list.length) :
-    Step inp ρ nv t.list (wAdd a b t).2.list (wAdd a b t).1 ((den inp ρ t.list a + den inp ρ t.list b) % W32) :=
-  step_of_made ok (wAdd_made (t' := (wAdd a b t).2) (i := (wAdd a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
+theorem wAdd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat}
+    (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
+    Step inp ρ nv t.list (wAdd a b t).2.list (wAdd a b t).1 ((den inp ρ t.list a + den inp ρ t.list b) % W32) := by
+  obtain ⟨sa, la⟩ := addends_spec (inp := inp) (ρ := ρ) ok.wf [(a, 1)]
+  obtain ⟨sb, lb⟩ := addends_spec (inp := inp) (ρ := ρ) ok.wf [(b, 1)]
+  have st := wSum_step (ρ := ρ) (xs := mergeAdd (addends t [(a, 1)]) (addends t [(b, 1)])) hinp ok
+    (fun j mj => (mem_mergeAdd mj).elim (la (by simpa using ha) j) (lb (by simpa using hb) j))
+  rw [sumTerms_mergeAdd, Nat.add_mod, sa, sb, ← Nat.add_mod] at st
+  simpa only [wAdd, sumTerms, Nat.one_mul, Nat.add_zero] using st
 
 theorem wXor_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) :
@@ -512,7 +457,7 @@ theorem wAddConst_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat}
       rw [da, ← e2]; exact z
     next =>
       have s1 := wAtom_step (inp := inp) (ρ := ρ) (t := t) (r := Lin.const k) ok (bounded_const nv k)
-      have s2 := wAdd_step (inp := inp) (ρ := ρ) (t := (wAtom (Lin.const k) t).2) (a := a) (b := (wAtom (Lin.const k) t).1) s1.ok
+      have s2 := wAdd_step (inp := inp) (ρ := ρ) (t := (wAtom (Lin.const k) t).2) (a := a) (b := (wAtom (Lin.const k) t).1) hinp s1.ok
         (Nat.lt_of_lt_of_le ha s1.ext.le) s1.lt
       refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
       rw [s2.den, den_ext ok.wf s1.ext ha, s1.den, ev_const]
@@ -1986,7 +1931,7 @@ theorem symEach32_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym}  {ar
                 intro q mq T eT okT
                 have m1 := ltx q.1 (List.of_mem_zip (a := q.1) (b := q.2) mq).1
                 have m2 := lty q.2 (List.of_mem_zip (a := q.1) (b := q.2) mq).2
-                have S := wAdd_step (inp := inpOf ctx s0) (ρ := ρ) okT (Nat.lt_of_lt_of_le m1 eT.le) (Nat.lt_of_lt_of_le m2 eT.le)
+                have S := wAdd_step (ρ := ρ) (inpOf_lt ctx s0) okT (Nat.lt_of_lt_of_le m1 eT.le) (Nat.lt_of_lt_of_le m2 eT.le)
                 rw [den_ext wf.words.table eT m1, den_ext wf.words.table eT m2] at S
                 exact S)
               (Ext.refl _) wf.words.ok
@@ -2686,6 +2631,7 @@ structure RoundStep (inp : Nat → Nat → Nat) (ρ : Nat → Int) (nv : Nat) (T
   dh : den inp ρ T' ids.2.2.2.2.2.2.2 = vals.2.2.2.2.2.2.2
 
 theorem wSha256Round_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab}
+    (hinp : ∀ j k, inp j k < W32)
     {a b c d e f g h wk : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) (hc : c < t.list.length) (hd : d < t.list.length)
     (he : e < t.list.length) (hf : f < t.list.length) (hg : g < t.list.length) (hh : h < t.list.length)
@@ -2700,25 +2646,25 @@ theorem wSha256Round_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
   have st2 := wSha256Ch_step (inp := inp) (ρ := ρ) st1.ok
     (Nat.lt_of_lt_of_le he st1.ext.le) (Nat.lt_of_lt_of_le hf st1.ext.le) (Nat.lt_of_lt_of_le hg st1.ext.le)
   have e12 := st1.ext.trans st2.ext
-  have st3 := wAdd_step (inp := inp) (ρ := ρ) st2.ok
+  have st3 := wAdd_step (ρ := ρ) hinp st2.ok
     (Nat.lt_of_lt_of_le hh e12.le) (Nat.lt_of_lt_of_le st1.lt st2.ext.le)
   have e13 := e12.trans st3.ext
-  have st4 := wAdd_step (inp := inp) (ρ := ρ) st3.ok st3.lt (Nat.lt_of_lt_of_le st2.lt st3.ext.le)
+  have st4 := wAdd_step (ρ := ρ) hinp st3.ok st3.lt (Nat.lt_of_lt_of_le st2.lt st3.ext.le)
   have e14 := e13.trans st4.ext
-  have st5 := wAdd_step (inp := inp) (ρ := ρ) st4.ok st4.lt (Nat.lt_of_lt_of_le hwk e14.le)
+  have st5 := wAdd_step (ρ := ρ) hinp st4.ok st4.lt (Nat.lt_of_lt_of_le hwk e14.le)
   have e15 := e14.trans st5.ext
   have st6 := wSha256S0_step (inp := inp) (ρ := ρ) st5.ok (Nat.lt_of_lt_of_le ha e15.le)
   have e16 := e15.trans st6.ext
   have st7 := wSha256Maj_step (inp := inp) (ρ := ρ) st6.ok
     (Nat.lt_of_lt_of_le ha e16.le) (Nat.lt_of_lt_of_le hb e16.le) (Nat.lt_of_lt_of_le hc e16.le)
   have e17 := e16.trans st7.ext
-  have st8 := wAdd_step (inp := inp) (ρ := ρ) st7.ok (Nat.lt_of_lt_of_le st6.lt st7.ext.le) st7.lt
+  have st8 := wAdd_step (ρ := ρ) hinp st7.ok (Nat.lt_of_lt_of_le st6.lt st7.ext.le) st7.lt
   have e58 := (st6.ext.trans st7.ext).trans st8.ext
   have e18 := e17.trans st8.ext
-  have st9 := wAdd_step (inp := inp) (ρ := ρ) st8.ok (Nat.lt_of_lt_of_le st5.lt e58.le) st8.lt
+  have st9 := wAdd_step (ρ := ρ) hinp st8.ok (Nat.lt_of_lt_of_le st5.lt e58.le) st8.lt
   have e59 := e58.trans st9.ext
   have e19 := e18.trans st9.ext
-  have st10 := wAdd_step (inp := inp) (ρ := ρ) st9.ok (Nat.lt_of_lt_of_le hd e19.le) (Nat.lt_of_lt_of_le st5.lt e59.le)
+  have st10 := wAdd_step (ρ := ρ) hinp st9.ok (Nat.lt_of_lt_of_le hd e19.le) (Nat.lt_of_lt_of_le st5.lt e59.le)
   have e110 := e19.trans st10.ext
   exact ⟨e110, st10.ok,
     Nat.lt_of_lt_of_le st9.lt st10.ext.le,
@@ -2774,11 +2720,13 @@ theorem wSha256s1_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
   have s := wSha256s1_step (inp := inp) (ρ := ρ) ok ha; rw [h] at s; exact s
 
 theorem wAdd_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab} {a b r : Nat}
+    (hinp : ∀ j k, inp j k < W32)
     (h : wAdd a b t = (r, t')) (ok : TableOk nv t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
     Step inp ρ nv t.list t'.list r ((den inp ρ t.list a + den inp ρ t.list b) % W32) := by
-  have s := wAdd_step (inp := inp) (ρ := ρ) ok ha hb; rw [h] at s; exact s
+  have s := wAdd_step (ρ := ρ) hinp ok ha hb; rw [h] at s; exact s
 
 theorem wSha256Round_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab}
+    (hinp : ∀ j k, inp j k < W32)
     {a b c d e f g h wk a' b' c' d' e' f' g' h' : Nat}
     (hr : wSha256Round a b c d e f g h wk t = ((a', b', c', d', e', f', g', h'), t'))
     (ok : TableOk nv t.list)
@@ -2789,7 +2737,7 @@ theorem wSha256Round_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv 
       (sha256Round (den inp ρ t.list a) (den inp ρ t.list b) (den inp ρ t.list c) (den inp ρ t.list d)
                    (den inp ρ t.list e) (den inp ρ t.list f) (den inp ρ t.list g) (den inp ρ t.list h)
                    (den inp ρ t.list wk)) := by
-  have st := wSha256Round_step (inp := inp) (ρ := ρ) ok ha hb hc hd he hf hg hh hwk
+  have st := wSha256Round_step (ρ := ρ) hinp ok ha hb hc hd he hf hg hh hwk
   rw [hr] at st; exact st
 
 private theorem wSha256Msg1_gen {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat}
@@ -2851,6 +2799,7 @@ private theorem wSha256Msg1_gen {inp : Nat → Nat → Nat} {ρ : Nat → Int} {
     rw [r3.den, den_ext ok.wf (e02.trans s3.ext) x3, s3.den, den_ext ok.wf e02 y0]
 
 theorem wSha256Msg1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x y : List Nat}
+    (hinp : ∀ j k, inp j k < W32)
     (ok : TableOk nv t.list) (hx : ∀ i ∈ x, i < t.list.length) (hy : ∀ i ∈ y, i < t.list.length)
     (lx : x.length = 4) (ly : y.length = 4) :
     Ext t.list (wSha256Msg1 x y t).2.list ∧ TableOk nv (wSha256Msg1 x y t).2.list ∧
@@ -2862,10 +2811,11 @@ theorem wSha256Msg1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Na
   simp only [range4_map, getD4_0, getD4_1, getD4_2, getD4_3]
   exact wSha256Msg1_gen wSha256s0 sha256s0
     (fun ok' ha => wSha256s0_step (inp := inp) (ρ := ρ) ok' ha)
-    wAdd (fun ok' ha hb => wAdd_step (inp := inp) (ρ := ρ) ok' ha hb)
+    wAdd (fun ok' ha hb => wAdd_step (ρ := ρ) hinp ok' ha hb)
     ok hx hy lx ly
 
 theorem wSha256Msg2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x z : List Nat}
+    (hinp : ∀ j k, inp j k < W32)
     (ok : TableOk nv t.list) (hx : ∀ i ∈ x, i < t.list.length) (hz : ∀ i ∈ z, i < t.list.length)
     (lx : x.length = 4) (lz : z.length = 4) :
     Ext t.list (wSha256Msg2 x z t).2.list ∧ TableOk nv (wSha256Msg2 x z t).2.list ∧
@@ -2884,22 +2834,22 @@ theorem wSha256Msg2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Na
   rcases hs0 : wSha256s1 (z.getD 2 0) t with ⟨v0, ts0⟩
   have s0 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs0 ok z2
   rcases hr0 : wAdd (x.getD 0 0) v0 ts0 with ⟨u0, t0⟩
-  have r0 := wAdd_step_eq (inp := inp) (ρ := ρ) hr0 s0.ok (Nat.lt_of_lt_of_le x0 s0.ext.le) s0.lt
+  have r0 := wAdd_step_eq (ρ := ρ) hinp hr0 s0.ok (Nat.lt_of_lt_of_le x0 s0.ext.le) s0.lt
   have e0 := s0.ext.trans r0.ext
   rcases hs1 : wSha256s1 (z.getD 3 0) t0 with ⟨v1, ts1⟩
   have s1 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs1 r0.ok (Nat.lt_of_lt_of_le z3 e0.le)
   rcases hr1 : wAdd (x.getD 1 0) v1 ts1 with ⟨u1, t1⟩
-  have r1 := wAdd_step_eq (inp := inp) (ρ := ρ) hr1 s1.ok (Nat.lt_of_lt_of_le x1 (e0.trans s1.ext).le) s1.lt
+  have r1 := wAdd_step_eq (ρ := ρ) hinp hr1 s1.ok (Nat.lt_of_lt_of_le x1 (e0.trans s1.ext).le) s1.lt
   have e1 := s1.ext.trans r1.ext; have e01 := e0.trans e1
   rcases hs2 : wSha256s1 u0 t1 with ⟨v2, ts2⟩
   have s2 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs2 r1.ok (Nat.lt_of_lt_of_le r0.lt e1.le)
   rcases hr2 : wAdd (x.getD 2 0) v2 ts2 with ⟨u2, t2⟩
-  have r2 := wAdd_step_eq (inp := inp) (ρ := ρ) hr2 s2.ok (Nat.lt_of_lt_of_le x2 (e01.trans s2.ext).le) s2.lt
+  have r2 := wAdd_step_eq (ρ := ρ) hinp hr2 s2.ok (Nat.lt_of_lt_of_le x2 (e01.trans s2.ext).le) s2.lt
   have e2 := s2.ext.trans r2.ext; have e02 := e01.trans e2
   rcases hs3 : wSha256s1 u1 t2 with ⟨v3, ts3⟩
   have s3 := wSha256s1_step_eq (inp := inp) (ρ := ρ) hs3 r2.ok (Nat.lt_of_lt_of_le r1.lt e2.le)
   rcases hr3 : wAdd (x.getD 3 0) v3 ts3 with ⟨u3, t3⟩
-  have r3 := wAdd_step_eq (inp := inp) (ρ := ρ) hr3 s3.ok (Nat.lt_of_lt_of_le x3 (e02.trans s3.ext).le) s3.lt
+  have r3 := wAdd_step_eq (ρ := ρ) hinp hr3 s3.ok (Nat.lt_of_lt_of_le x3 (e02.trans s3.ext).le) s3.lt
   have e3 := s3.ext.trans r3.ext; have e03 := e02.trans e3
   refine ⟨e03, r3.ok, list4_lt rfl (Nat.lt_of_lt_of_le r0.lt (e1.trans (e2.trans e3)).le)
     (Nat.lt_of_lt_of_le r1.lt (e2.trans e3).le) (Nat.lt_of_lt_of_le r2.lt e3.le) r3.lt, ?_⟩
@@ -2915,6 +2865,7 @@ theorem wSha256Msg2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Na
     rw [r3.den, den_ext ok.wf (e02.trans s3.ext) x3, s3.den, den_ext r1.ok.wf e2 r1.lt, r1.den, den_ext ok.wf (e0.trans s1.ext) x1, s1.den, den_ext ok.wf e0 z3]
 
 theorem wSha256Su1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x y z : List Nat}
+    (hinp : ∀ j k, inp j k < W32)
     (ok : TableOk nv t.list)
     (hx : ∀ i ∈ x, i < t.list.length) (hy : ∀ i ∈ y, i < t.list.length) (hz : ∀ i ∈ z, i < t.list.length)
     (lx : x.length = 4) (ly : y.length = 4) (lz : z.length = 4) :
@@ -2934,21 +2885,21 @@ theorem wSha256Su1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat
   have y3 := vec_lt_getD hy ly (k := 3) (by decide)
   have z0 := vec_lt_getD hz lz (k := 0) (by decide)
   rcases hp0 : wAdd (x.getD 0 0) (y.getD 1 0) t with ⟨u0, t0⟩; dsimp
-  have st0 := wAdd_step_eq (inp := inp) (ρ := ρ) hp0 ok x0 y1
+  have st0 := wAdd_step_eq (ρ := ρ) hinp hp0 ok x0 y1
   rcases hp1 : wAdd (x.getD 1 0) (y.getD 2 0) t0 with ⟨u1, t1⟩; dsimp
-  have st1 := wAdd_step_eq (inp := inp) (ρ := ρ) hp1 st0.ok (Nat.lt_of_lt_of_le x1 st0.ext.le) (Nat.lt_of_lt_of_le y2 st0.ext.le)
+  have st1 := wAdd_step_eq (ρ := ρ) hinp hp1 st0.ok (Nat.lt_of_lt_of_le x1 st0.ext.le) (Nat.lt_of_lt_of_le y2 st0.ext.le)
   have e01 := st0.ext.trans st1.ext
   rcases hp2 : wAdd (x.getD 2 0) (y.getD 3 0) t1 with ⟨u2, t2⟩; dsimp
-  have st2 := wAdd_step_eq (inp := inp) (ρ := ρ) hp2 st1.ok (Nat.lt_of_lt_of_le x2 e01.le) (Nat.lt_of_lt_of_le y3 e01.le)
+  have st2 := wAdd_step_eq (ρ := ρ) hinp hp2 st1.ok (Nat.lt_of_lt_of_le x2 e01.le) (Nat.lt_of_lt_of_le y3 e01.le)
   have e02 := e01.trans st2.ext
   rcases hp3 : wAdd (x.getD 3 0) (z.getD 0 0) t2 with ⟨u3, t3⟩; dsimp
-  have st3 := wAdd_step_eq (inp := inp) (ρ := ρ) hp3 st2.ok (Nat.lt_of_lt_of_le x3 e02.le) (Nat.lt_of_lt_of_le z0 e02.le)
+  have st3 := wAdd_step_eq (ρ := ρ) hinp hp3 st2.ok (Nat.lt_of_lt_of_le x3 e02.le) (Nat.lt_of_lt_of_le z0 e02.le)
   have e03 := e02.trans st3.ext
   have hts : ∀ i ∈ [u0, u1, u2, u3], i < t3.list.length :=
     list4_lt rfl (Nat.lt_of_lt_of_le st0.lt (st1.ext.trans (st2.ext.trans st3.ext)).le)
       (Nat.lt_of_lt_of_le st1.lt (st2.ext.trans st3.ext).le) (Nat.lt_of_lt_of_le st2.lt st3.ext.le) st3.lt
   have hz' : ∀ i ∈ z, i < t3.list.length := fun i mi => Nat.lt_of_lt_of_le (hz i mi) e03.le
-  obtain ⟨em, okm, ltm, dnm⟩ := wSha256Msg2_step (inp := inp) (ρ := ρ) st3.ok hts hz' rfl lz
+  obtain ⟨em, okm, ltm, dnm⟩ := wSha256Msg2_step (ρ := ρ) hinp st3.ok hts hz' rfl lz
   refine ⟨e03.trans em, okm, ltm, ?_⟩
   intro k hk
   have eqL : ((List.range 4).map fun j => den inp ρ t3.list ([u0, u1, u2, u3].getD j 0)) =
@@ -2970,6 +2921,7 @@ theorem wSha256Su1_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat
   simpa only [range4_map, getD4_0, getD4_1, getD4_2, getD4_3] using d
 
 theorem wSha256Rnds2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x z wk : List Nat}
+    (hinp : ∀ j k, inp j k < W32)
     (ok : TableOk nv t.list)
     (hx : ∀ i ∈ x, i < t.list.length) (hz : ∀ i ∈ z, i < t.list.length) (hwk : ∀ i ∈ wk, i < t.list.length)
     (lx : x.length = 4) (lz : z.length = 4) (lwk : wk.length = 4) :
@@ -2983,7 +2935,7 @@ theorem wSha256Rnds2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
   simp only [range4_map, getD4_0, getD4_1, getD4_2, getD4_3]
   rcases hr1 : wSha256Round (z.getD 3 0) (z.getD 2 0) (x.getD 3 0) (x.getD 2 0)
       (z.getD 1 0) (z.getD 0 0) (x.getD 1 0) (x.getD 0 0) (wk.getD 0 0) t with ⟨⟨a1, b1, c1, d1, e1, f1, g1, h1⟩, t1⟩
-  have r1 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr1 ok
+  have r1 := wSha256Round_step_eq (ρ := ρ) hinp hr1 ok
     (vec_lt_getD hz lz (k := 3) (by decide)) (vec_lt_getD hz lz (k := 2) (by decide))
     (vec_lt_getD hx lx (k := 3) (by decide)) (vec_lt_getD hx lx (k := 2) (by decide))
     (vec_lt_getD hz lz (k := 1) (by decide)) (vec_lt_getD hz lz (k := 0) (by decide))
@@ -2996,7 +2948,7 @@ theorem wSha256Rnds2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
       (den inp ρ t.list (wk.getD 0 0)) with ⟨A1, B1, C1, D1, E1, F1, G1, H1⟩
   rw [hc1] at r1
   rcases hr2 : wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t1 with ⟨⟨a2, b2, c2, d2, e2, f2, g2, h2⟩, t2⟩
-  have r2 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr2 r1.ok
+  have r2 := wSha256Round_step_eq (ρ := ρ) hinp hr2 r1.ok
     r1.la r1.lb r1.lc r1.ld r1.le_ r1.lf r1.lg r1.lh
     (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 1) (by decide)) r1.ext.le)
   have w1 := den_ext (inp := inp) (ρ := ρ) ok.wf r1.ext (vec_lt_getD hwk lwk (k := 1) (by decide))
@@ -3011,21 +2963,29 @@ theorem wSha256Rnds2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : N
   · simp only [getD4_2]; exact r2.db.symm
   · simp only [getD4_3]; exact r2.da.symm
 
-theorem wSha256H_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x y wk : List Nat}
-    (ok : TableOk nv t.list)
+/-- Both halves of the four-round operation use the same table and the
+    same eight words, with the two inputs in opposite argument order. -/
+theorem wSha256Halves_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x y wk : List Nat}
+    (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list)
     (hx : ∀ i ∈ x, i < t.list.length) (hy : ∀ i ∈ y, i < t.list.length) (hwk : ∀ i ∈ wk, i < t.list.length)
     (lx : x.length = 4) (ly : y.length = 4) (lwk : wk.length = 4) :
-    Ext t.list (wSha256H x y wk t).2.list ∧ TableOk nv (wSha256H x y wk t).2.list ∧
+    (Ext t.list (wSha256H x y wk t).2.list ∧ TableOk nv (wSha256H x y wk t).2.list ∧
     (∀ i ∈ (wSha256H x y wk t).1, i < (wSha256H x y wk t).2.list.length) ∧
     ∀ k, k < 4 → (sha256H ((List.range 4).map fun j => den inp ρ t.list (x.getD j 0))
                           ((List.range 4).map fun j => den inp ρ t.list (y.getD j 0))
                           ((List.range 4).map fun j => den inp ρ t.list (wk.getD j 0))).getD k 0 =
-                 den inp ρ (wSha256H x y wk t).2.list ((wSha256H x y wk t).1.getD k 0) := by
-  unfold wSha256H sha256H
+                 den inp ρ (wSha256H x y wk t).2.list ((wSha256H x y wk t).1.getD k 0)) ∧
+    (Ext t.list (wSha256H2 y x wk t).2.list ∧ TableOk nv (wSha256H2 y x wk t).2.list ∧
+    (∀ i ∈ (wSha256H2 y x wk t).1, i < (wSha256H2 y x wk t).2.list.length) ∧
+    ∀ k, k < 4 → (sha256H2 ((List.range 4).map fun j => den inp ρ t.list (y.getD j 0))
+                           ((List.range 4).map fun j => den inp ρ t.list (x.getD j 0))
+                           ((List.range 4).map fun j => den inp ρ t.list (wk.getD j 0))).getD k 0 =
+                 den inp ρ (wSha256H2 y x wk t).2.list ((wSha256H2 y x wk t).1.getD k 0)) := by
+  unfold wSha256H wSha256H2 sha256H sha256H2
   simp only [range4_map, getD4_0, getD4_1, getD4_2, getD4_3]
   rcases hr1 : wSha256Round (x.getD 0 0) (x.getD 1 0) (x.getD 2 0) (x.getD 3 0)
       (y.getD 0 0) (y.getD 1 0) (y.getD 2 0) (y.getD 3 0) (wk.getD 0 0) t with ⟨⟨a1, b1, c1, d1, e1, f1, g1, h1⟩, t1⟩
-  have r1 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr1 ok
+  have r1 := wSha256Round_step_eq (ρ := ρ) hinp hr1 ok
     (vec_lt_getD hx lx (k := 0) (by decide)) (vec_lt_getD hx lx (k := 1) (by decide))
     (vec_lt_getD hx lx (k := 2) (by decide)) (vec_lt_getD hx lx (k := 3) (by decide))
     (vec_lt_getD hy ly (k := 0) (by decide)) (vec_lt_getD hy ly (k := 1) (by decide))
@@ -3038,7 +2998,7 @@ theorem wSha256H_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} 
       (den inp ρ t.list (wk.getD 0 0)) with ⟨A1, B1, C1, D1, E1, F1, G1, H1⟩
   rw [hc1] at r1
   rcases hr2 : wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t1 with ⟨⟨a2, b2, c2, d2, e2, f2, g2, h2⟩, t2⟩
-  have r2 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr2 r1.ok
+  have r2 := wSha256Round_step_eq (ρ := ρ) hinp hr2 r1.ok
     r1.la r1.lb r1.lc r1.ld r1.le_ r1.lf r1.lg r1.lh
     (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 1) (by decide)) r1.ext.le)
   have w1 := den_ext (inp := inp) (ρ := ρ) ok.wf r1.ext (vec_lt_getD hwk lwk (k := 1) (by decide))
@@ -3047,7 +3007,7 @@ theorem wSha256H_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} 
   rw [hc2] at r2
   have e12 := r1.ext.trans r2.ext
   rcases hr3 : wSha256Round a2 b2 c2 d2 e2 f2 g2 h2 (wk.getD 2 0) t2 with ⟨⟨a3, b3, c3, d3, e3, f3, g3, h3⟩, t3⟩
-  have r3 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr3 r2.ok
+  have r3 := wSha256Round_step_eq (ρ := ρ) hinp hr3 r2.ok
     r2.la r2.lb r2.lc r2.ld r2.le_ r2.lf r2.lg r2.lh
     (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 2) (by decide)) e12.le)
   have w2 := den_ext (inp := inp) (ρ := ρ) ok.wf e12 (vec_lt_getD hwk lwk (k := 2) (by decide))
@@ -3056,80 +3016,28 @@ theorem wSha256H_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} 
   rw [hc3] at r3
   have e13 := e12.trans r3.ext
   rcases hr4 : wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t3 with ⟨⟨a4, b4, c4, d4, e4, f4, g4, h4⟩, t4⟩
-  have r4 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr4 r3.ok
+  have r4 := wSha256Round_step_eq (ρ := ρ) hinp hr4 r3.ok
     r3.la r3.lb r3.lc r3.ld r3.le_ r3.lf r3.lg r3.lh
     (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 3) (by decide)) e13.le)
   have w3 := den_ext (inp := inp) (ρ := ρ) ok.wf e13 (vec_lt_getD hwk lwk (k := 3) (by decide))
   rw [r3.da, r3.db, r3.dc, r3.dd, r3.de, r3.df, r3.dg, r3.dh, w3] at r4
   rcases hc4 : sha256Round A3 B3 C3 D3 E3 F3 G3 H3 (den inp ρ t.list (wk.getD 3 0)) with ⟨A4, B4, C4, D4, E4, F4, G4, H4⟩
   rw [hc4] at r4
-  refine ⟨e13.trans r4.ext, r4.ok, list4_lt rfl r4.la r4.lb r4.lc r4.ld, ?_⟩
-  intro k hk
-  rcases lt4 hk with rfl | rfl | rfl | rfl
-  · simp only [getD4_0]; exact r4.da.symm
-  · simp only [getD4_1]; exact r4.db.symm
-  · simp only [getD4_2]; exact r4.dc.symm
-  · simp only [getD4_3]; exact r4.dd.symm
-
-theorem wSha256H2_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {x y wk : List Nat}
-    (ok : TableOk nv t.list)
-    (hx : ∀ i ∈ x, i < t.list.length) (hy : ∀ i ∈ y, i < t.list.length) (hwk : ∀ i ∈ wk, i < t.list.length)
-    (lx : x.length = 4) (ly : y.length = 4) (lwk : wk.length = 4) :
-    Ext t.list (wSha256H2 x y wk t).2.list ∧ TableOk nv (wSha256H2 x y wk t).2.list ∧
-    (∀ i ∈ (wSha256H2 x y wk t).1, i < (wSha256H2 x y wk t).2.list.length) ∧
-    ∀ k, k < 4 → (sha256H2 ((List.range 4).map fun j => den inp ρ t.list (x.getD j 0))
-                           ((List.range 4).map fun j => den inp ρ t.list (y.getD j 0))
-                           ((List.range 4).map fun j => den inp ρ t.list (wk.getD j 0))).getD k 0 =
-                 den inp ρ (wSha256H2 x y wk t).2.list ((wSha256H2 x y wk t).1.getD k 0) := by
-  unfold wSha256H2 sha256H2
-  simp only [range4_map, getD4_0, getD4_1, getD4_2, getD4_3]
-  rcases hr1 : wSha256Round (y.getD 0 0) (y.getD 1 0) (y.getD 2 0) (y.getD 3 0)
-      (x.getD 0 0) (x.getD 1 0) (x.getD 2 0) (x.getD 3 0) (wk.getD 0 0) t with ⟨⟨a1, b1, c1, d1, e1, f1, g1, h1⟩, t1⟩
-  have r1 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr1 ok
-    (vec_lt_getD hy ly (k := 0) (by decide)) (vec_lt_getD hy ly (k := 1) (by decide))
-    (vec_lt_getD hy ly (k := 2) (by decide)) (vec_lt_getD hy ly (k := 3) (by decide))
-    (vec_lt_getD hx lx (k := 0) (by decide)) (vec_lt_getD hx lx (k := 1) (by decide))
-    (vec_lt_getD hx lx (k := 2) (by decide)) (vec_lt_getD hx lx (k := 3) (by decide))
-    (vec_lt_getD hwk lwk (k := 0) (by decide))
-  rcases hc1 : sha256Round (den inp ρ t.list (y.getD 0 0)) (den inp ρ t.list (y.getD 1 0))
-      (den inp ρ t.list (y.getD 2 0)) (den inp ρ t.list (y.getD 3 0))
-      (den inp ρ t.list (x.getD 0 0)) (den inp ρ t.list (x.getD 1 0))
-      (den inp ρ t.list (x.getD 2 0)) (den inp ρ t.list (x.getD 3 0))
-      (den inp ρ t.list (wk.getD 0 0)) with ⟨A1, B1, C1, D1, E1, F1, G1, H1⟩
-  rw [hc1] at r1
-  rcases hr2 : wSha256Round a1 b1 c1 d1 e1 f1 g1 h1 (wk.getD 1 0) t1 with ⟨⟨a2, b2, c2, d2, e2, f2, g2, h2⟩, t2⟩
-  have r2 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr2 r1.ok
-    r1.la r1.lb r1.lc r1.ld r1.le_ r1.lf r1.lg r1.lh
-    (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 1) (by decide)) r1.ext.le)
-  have w1 := den_ext (inp := inp) (ρ := ρ) ok.wf r1.ext (vec_lt_getD hwk lwk (k := 1) (by decide))
-  rw [r1.da, r1.db, r1.dc, r1.dd, r1.de, r1.df, r1.dg, r1.dh, w1] at r2
-  rcases hc2 : sha256Round A1 B1 C1 D1 E1 F1 G1 H1 (den inp ρ t.list (wk.getD 1 0)) with ⟨A2, B2, C2, D2, E2, F2, G2, H2⟩
-  rw [hc2] at r2
-  have e12 := r1.ext.trans r2.ext
-  rcases hr3 : wSha256Round a2 b2 c2 d2 e2 f2 g2 h2 (wk.getD 2 0) t2 with ⟨⟨a3, b3, c3, d3, e3, f3, g3, h3⟩, t3⟩
-  have r3 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr3 r2.ok
-    r2.la r2.lb r2.lc r2.ld r2.le_ r2.lf r2.lg r2.lh
-    (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 2) (by decide)) e12.le)
-  have w2 := den_ext (inp := inp) (ρ := ρ) ok.wf e12 (vec_lt_getD hwk lwk (k := 2) (by decide))
-  rw [r2.da, r2.db, r2.dc, r2.dd, r2.de, r2.df, r2.dg, r2.dh, w2] at r3
-  rcases hc3 : sha256Round A2 B2 C2 D2 E2 F2 G2 H2 (den inp ρ t.list (wk.getD 2 0)) with ⟨A3, B3, C3, D3, E3, F3, G3, H3⟩
-  rw [hc3] at r3
-  have e13 := e12.trans r3.ext
-  rcases hr4 : wSha256Round a3 b3 c3 d3 e3 f3 g3 h3 (wk.getD 3 0) t3 with ⟨⟨a4, b4, c4, d4, e4, f4, g4, h4⟩, t4⟩
-  have r4 := wSha256Round_step_eq (inp := inp) (ρ := ρ) hr4 r3.ok
-    r3.la r3.lb r3.lc r3.ld r3.le_ r3.lf r3.lg r3.lh
-    (Nat.lt_of_lt_of_le (vec_lt_getD hwk lwk (k := 3) (by decide)) e13.le)
-  have w3 := den_ext (inp := inp) (ρ := ρ) ok.wf e13 (vec_lt_getD hwk lwk (k := 3) (by decide))
-  rw [r3.da, r3.db, r3.dc, r3.dd, r3.de, r3.df, r3.dg, r3.dh, w3] at r4
-  rcases hc4 : sha256Round A3 B3 C3 D3 E3 F3 G3 H3 (den inp ρ t.list (wk.getD 3 0)) with ⟨A4, B4, C4, D4, E4, F4, G4, H4⟩
-  rw [hc4] at r4
-  refine ⟨e13.trans r4.ext, r4.ok, list4_lt rfl r4.le_ r4.lf r4.lg r4.lh, ?_⟩
-  intro k hk
-  rcases lt4 hk with rfl | rfl | rfl | rfl
-  · simp only [getD4_0]; exact r4.de.symm
-  · simp only [getD4_1]; exact r4.df.symm
-  · simp only [getD4_2]; exact r4.dg.symm
-  · simp only [getD4_3]; exact r4.dh.symm
+  constructor
+  · refine ⟨e13.trans r4.ext, r4.ok, list4_lt rfl r4.la r4.lb r4.lc r4.ld, ?_⟩
+    intro k hk
+    rcases lt4 hk with rfl | rfl | rfl | rfl
+    · simp only [getD4_0]; exact r4.da.symm
+    · simp only [getD4_1]; exact r4.db.symm
+    · simp only [getD4_2]; exact r4.dc.symm
+    · simp only [getD4_3]; exact r4.dd.symm
+  · refine ⟨e13.trans r4.ext, r4.ok, list4_lt rfl r4.le_ r4.lf r4.lg r4.lh, ?_⟩
+    intro k hk
+    rcases lt4 hk with rfl | rfl | rfl | rfl
+    · simp only [getD4_0]; exact r4.de.symm
+    · simp only [getD4_1]; exact r4.df.symm
+    · simp only [getD4_2]; exact r4.dg.symm
+    · simp only [getD4_3]; exact r4.dh.symm
 
 theorem vec4_eq_den {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {r : Nat} {x : List Nat}
     (hd : ∀ k, k < 4 → st.vec r k = den (inpOf ctx s0) ρ s.terms (x.getD k 0)) :
@@ -3156,7 +3064,7 @@ theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f :
       have fe : f = "sha256msg1" := by simpa using hf1
       subst fe
       obtain ⟨rfl, rfl⟩ := pure_pair h
-      obtain ⟨e, ok, lt, dn⟩ := wSha256Msg1_step (inp := inpOf ctx s0) (ρ := ρ) wf.words.ok ltx lty lx ly
+      obtain ⟨e, ok, lt, dn⟩ := wSha256Msg1_step (ρ := ρ) (inpOf_lt ctx s0) wf.words.ok ltx lty lx ly
       refine ⟨ρ, Carried.terms H wf e ok, sha256Msg1 ((List.range 4).map (st.vec rx)) ((List.range 4).map (st.vec ry)), ?_, lt, ?_⟩
       · simp only [lanesOf, vax, vay, Option.bind_some, Option.map_some]; rfl
       · rw [vec4_eq_den hdx, vec4_eq_den hdy]; exact dn
@@ -3166,7 +3074,7 @@ theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f :
         have fe : f = "sha256msg2" := by simpa using hf2
         subst fe
         obtain ⟨rfl, rfl⟩ := pure_pair h
-        obtain ⟨e, ok, lt, dn⟩ := wSha256Msg2_step (inp := inpOf ctx s0) (ρ := ρ) wf.words.ok ltx lty lx ly
+        obtain ⟨e, ok, lt, dn⟩ := wSha256Msg2_step (ρ := ρ) (inpOf_lt ctx s0) wf.words.ok ltx lty lx ly
         refine ⟨ρ, Carried.terms H wf e ok, sha256Msg2 ((List.range 4).map (st.vec rx)) ((List.range 4).map (st.vec ry)), ?_, lt, ?_⟩
         · simp only [lanesOf, vax, vay, Option.bind_some, Option.map_some]; rfl
         · rw [vec4_eq_den hdx, vec4_eq_den hdy]; exact dn
@@ -3182,7 +3090,7 @@ theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f :
       have fe : f = "sha256su1" := by simpa using hf1
       subst fe
       obtain ⟨rfl, rfl⟩ := pure_pair h
-      obtain ⟨e, ok, lt, dn⟩ := wSha256Su1_step (inp := inpOf ctx s0) (ρ := ρ) wf.words.ok ltx lty ltz lx ly lz
+      obtain ⟨e, ok, lt, dn⟩ := wSha256Su1_step (ρ := ρ) (inpOf_lt ctx s0) wf.words.ok ltx lty ltz lx ly lz
       refine ⟨ρ, Carried.terms H wf e ok, sha256Su1 ((List.range 4).map (st.vec rx)) ((List.range 4).map (st.vec ry)) ((List.range 4).map (st.vec rz)), ?_, lt, ?_⟩
       · simp only [lanesOf, vax, vay, vaz]; rfl
       · rw [vec4_eq_den hdx, vec4_eq_den hdy, vec4_eq_den hdz]; exact dn
@@ -3192,7 +3100,7 @@ theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f :
         have fe : f = "sha256rnds2" := by simpa using hf2
         subst fe
         obtain ⟨rfl, rfl⟩ := pure_pair h
-        obtain ⟨e, ok, lt, dn⟩ := wSha256Rnds2_step (inp := inpOf ctx s0) (ρ := ρ) wf.words.ok ltx lty ltz lx ly lz
+        obtain ⟨e, ok, lt, dn⟩ := wSha256Rnds2_step (ρ := ρ) (inpOf_lt ctx s0) wf.words.ok ltx lty ltz lx ly lz
         refine ⟨ρ, Carried.terms H wf e ok, sha256Rnds2 ((List.range 4).map (st.vec rx)) ((List.range 4).map (st.vec ry)) ((List.range 4).map (st.vec rz)), ?_, lt, ?_⟩
         · simp only [lanesOf, vax, vay, vaz]; rfl
         · rw [vec4_eq_den hdx, vec4_eq_den hdy, vec4_eq_den hdz]; exact dn
@@ -3202,7 +3110,7 @@ theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f :
           have fe : f = "sha256h" := by simpa using hf3
           subst fe
           obtain ⟨rfl, rfl⟩ := pure_pair h
-          obtain ⟨e, ok, lt, dn⟩ := wSha256H_step (inp := inpOf ctx s0) (ρ := ρ) wf.words.ok ltx lty ltz lx ly lz
+          obtain ⟨e, ok, lt, dn⟩ := (wSha256Halves_step (ρ := ρ) (inpOf_lt ctx s0) wf.words.ok ltx lty ltz lx ly lz).1
           refine ⟨ρ, Carried.terms H wf e ok, sha256H ((List.range 4).map (st.vec rx)) ((List.range 4).map (st.vec ry)) ((List.range 4).map (st.vec rz)), ?_, lt, ?_⟩
           · simp only [lanesOf, vax, vay, vaz]; rfl
           · rw [vec4_eq_den hdx, vec4_eq_den hdy, vec4_eq_den hdz]; exact dn
@@ -3212,7 +3120,7 @@ theorem symSha256_sound {ctx : Ctx} {s0 : State} (bind : Bind) {s s1 : Sym} {f :
             have fe : f = "sha256h2" := by simpa using hf4
             subst fe
             obtain ⟨rfl, rfl⟩ := pure_pair h
-            obtain ⟨e, ok, lt, dn⟩ := wSha256H2_step (inp := inpOf ctx s0) (ρ := ρ) wf.words.ok ltx lty ltz lx ly lz
+            obtain ⟨e, ok, lt, dn⟩ := (wSha256Halves_step (ρ := ρ) (inpOf_lt ctx s0) wf.words.ok lty ltx ltz ly lx lz).2
             refine ⟨ρ, Carried.terms H wf e ok, sha256H2 ((List.range 4).map (st.vec rx)) ((List.range 4).map (st.vec ry)) ((List.range 4).map (st.vec rz)), ?_, lt, ?_⟩
             · simp only [lanesOf, vax, vay, vaz]; rfl
             · rw [vec4_eq_den hdx, vec4_eq_den hdy, vec4_eq_den hdz]; exact dn

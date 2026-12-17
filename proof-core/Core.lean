@@ -430,14 +430,25 @@ def Lin.hasHigh (r : Row) : Bool := r.coeff.any fun c => c != 0 && c % W32i == 0
 
 def wAtom (r : Row) (t : Tab) : Nat × Tab := intern (.atom (Lin.word r)) t
 
-/-- What a term is a sum of: itself (with coeff 1), or the terms it sums. -/
-def addends (t : Tab) (a : Nat) : List (Nat × Nat) :=
-  match t.arr[a]? with
-  | some (.add xs) => xs
-  | _ => [(a, 1)]
+/-- Expose the addends of one term before merging two sums. A zero
+    word contributes no terms. Keep a scaled term with its coefficient. -/
+def addends (t : Tab) : List (Nat × Nat) → List (Nat × Nat)
+  | [(a, 1)] =>
+    match t.arr[a]? with
+    | some (.add xs) => xs
+    | some (.atom r) => if r == Lin.const 0 then [] else [(a, 1)]
+    | _ => [(a, 1)]
+  | xs => xs
+
+/-- Only a sum that needs its own term gets one. `idOf` looks it up. -/
+def wSum (xs : List (Nat × Nat)) (t : Tab) : Nat × Tab :=
+  match xs with
+  | [] => wAtom (Lin.const 0) t
+  | [(i, 1)] => (i, t)
+  | _ => intern (.add xs) t
 
 def wAdd (a b : Nat) (t : Tab) : Nat × Tab :=
-  intern (.add (mergeAdd (addends t a) (addends t b))) t
+  wSum (mergeAdd (addends t [(a, 1)]) (addends t [(b, 1)])) t
 
 def wXor (a b : Nat) (t : Tab) : Nat × Tab := intern (.xor (min a b) (max a b)) t
 
@@ -1033,7 +1044,7 @@ def splitTermCoeffs (known : List Known) (t : Tab) : List Int → Nat → Bool �
       match knownVarTerm v known with
       | some id =>
         if id < t.arr.size then
-          let add := if cm == 1 then addends t id else [(id, cm)]
+          let add := addends t [(id, cm)]
           (true, mergeAdd add ts, 0 :: rem)
         else (p, ts, c :: rem)
       | none => (p, ts, c :: rem)
@@ -1052,15 +1063,10 @@ def wAtomK (known : List Known) (r : Row) (t : Tab) : Nat × Tab :=
   if !pulled then wAtom r t
   else
     let remRow : Row := ⟨Lin.strip rem, w.constant⟩
-    if remRow == Lin.const 0 then
-      match ts with
-      | [] => wAtom (Lin.const 0) t
-      | [(id, 1)] => (id, t)
-      | _ => intern (.add ts) t
+    if remRow == Lin.const 0 then wSum ts t
     else
       let (rid, t1) := wAtom remRow t
-      if ts.isEmpty then (rid, t1)
-      else intern (.add (mergeAdd [(rid, 1)] ts)) t1
+      wSum (mergeAdd [(rid, 1)] ts) t1
 
 /-- A linear row for the 32-bit word term `id`: directly its `atom` row if known in `[0, 2^32)`,
 reusing an existing `Known.termVal` unknown if present, or allocating one fresh unknown in `[0, 2^32)`. -/
@@ -4212,6 +4218,7 @@ inductive WVal where
 /-- The term a word is: the one term, or the sum, which must be in the table. (`look`: where a term is in
 the table, if it is there. Here and below the table is only looked up in, through this.) -/
 def idOf (look : Node → Option Nat) : List (Nat × Nat) → Option Nat
+  | [] => look (.atom (Lin.const 0))
   | [(a, 1)] => some a
   | xs => look (.add xs)
 
@@ -4348,7 +4355,7 @@ def wbin (look : Node → Option Nat) (s : Sym) (op : String) : WVal → WVal �
     | some (.bool c) => some (.bool c)
     | _ => none
   | .word xs, .word ys =>
-    if op == "+" then some (.word (mergeAdd xs ys))
+    if op == "+" then some (.word (mergeAdd (addends s.tab xs) (addends s.tab ys)))
     else if op == "^" then some (wordValue (do
       let a ← idOf look xs
       let b ← idOf look ys
@@ -4412,7 +4419,8 @@ def hiPlus (look : Node → Option Nat) (s : Sym) (r : Row) : Option Nat :=
     match atomId look s r, atomId look s ⟨r.coeff, 0⟩,
           (highOf s ⟨r.coeff, 0⟩).bind (atomId look s), look (.atom (Lin.word (Lin.const 1))) with
     | some a, some l, some h, some one =>
-      (look (.ult a l)).bind fun m => (look (.add (mergeAdd [(h, 1)] [(one, 1)]))).bind fun h1 => look (.sel m h1 h)
+      (look (.ult a l)).bind fun m =>
+        (idOf look (mergeAdd (addends s.tab [(h, 1)]) (addends s.tab [(one, 1)]))).bind fun h1 => look (.sel m h1 h)
     | _, _, _, _ => none
   else none
 
@@ -4460,7 +4468,12 @@ def wordIds (look : Node → Option Nat) : List WVal → Option (List Nat)
 /-- The language's own names (`builtin` of the account), on words. -/
 def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List WVal → Option WVal
   | [.int n] =>
-    if f == "word" then (if 0 ≤ n then (look (.atom (Lin.word (Lin.const n)))).map fun i => .word [(i, 1)] else none)
+    if f == "word" then
+      if 0 ≤ n then
+        match look (.atom (Lin.word (Lin.const n))) with
+        | some i => some (.word [(i, 1)])
+        | none => if n.toNat % W32 = 0 then some (.word []) else none
+      else none
     else if f == "counter" then (if 0 ≤ n then some (.counter (Lin.const n)) else none)
     else none
   | [.num r] =>

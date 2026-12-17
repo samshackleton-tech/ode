@@ -4,7 +4,7 @@ import SoundLin
 
 What a term of the verifier's table of words is (`den`): a number below nothing in particular, worked out
 from the terms it is made of, which stand before it in the table. The lemmas here say that a term keeps what
-it is when the table grows, and what the terms the verifier makes (`wAtom`, `wAdd`, `wXor`, `wRotr`) are.
+it is when the table grows, and what the terms the verifier makes (`wAtom`, `wXor`, `wRotr`) are.
 -/
 namespace Ode
 open Arithmetic
@@ -291,30 +291,34 @@ theorem mem_mergeAdd {j : Nat} : ∀ {xs ys : List (Nat × Nat)},
             · exact Or.inl (Or.inr h)
             · exact Or.inr (Or.inr h)
 
-/-- What a term is a sum of: summed and wrapped they are the term, wrapped; and they are terms of the table. -/
-theorem addends_spec {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t : Tab} (hw : WFT t.list) {a : Nat} (ha : a < t.list.length) :
-    sumTerms (den inp ρ t.list) (addends t a) % W32 = den inp ρ t.list a % W32 ∧ ∀ j ∈ (addends t a).map Prod.fst, j < t.list.length := by
+/-- Exposing addends preserves the sum. If all the original terms are
+    in the table, the exposed terms are there too. -/
+theorem addends_spec {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t : Tab} (hw : WFT t.list) (xs : List (Nat × Nat)) :
+    sumTerms (den inp ρ t.list) (addends t xs) % W32 = sumTerms (den inp ρ t.list) xs % W32 ∧
+    ((∀ j ∈ xs.map Prod.fst, j < t.list.length) → ∀ j ∈ (addends t xs).map Prod.fst, j < t.list.length) := by
   unfold addends
-  have at_list : t.arr[a]? = t.list[a]? := by simp [Tab.list]
-  rw [at_list]
-  generalize t.list = T at *
-  cases h : T[a]? with
-  | none => rw [List.getElem?_eq_none_iff] at h; omega
-  | some n =>
-    cases n with
-    | add xs =>
-      refine ⟨?_, fun j m => Nat.lt_trans (hw a _ h j m) ha⟩
-      rw [den_node hw h]
+  split
+  next a =>
+    have e : t.arr[a]? = t.list[a]? := by simp [Tab.list]
+    rw [e]
+    split
+    next ys h =>
+      refine ⟨?_, fun ha j m => Nat.lt_trans (hw a _ h j m) (ha a (by simp))⟩
+      rw [show sumTerms (den inp ρ t.list) [(a, 1)] = den inp ρ t.list a by simp [sumTerms], den_node hw h]
       simp only [Node.value, Nat.mod_mod]
-    | atom r => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | input r k => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | xor x y => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | band x y => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | rotr x k => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | shl x k => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | shr x k => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | ult x y => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
-    | sel c x y => exact ⟨by simp [sumTerms], fun j m => by simp at m; omega⟩
+    next r h =>
+      split
+      next hr =>
+        have : r = Lin.const 0 := by simpa using hr
+        subst r
+        simp [sumTerms, den_node hw h, Node.value, ev_const]
+      next => exact ⟨rfl, id⟩
+    next => exact ⟨rfl, id⟩
+  next => exact ⟨rfl, id⟩
+
+theorem sumTerms_addends {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t : Tab} (hw : WFT t.list) (xs : List (Nat × Nat)) :
+    sumTerms (den inp ρ t.list) (addends t xs) % W32 = sumTerms (den inp ρ t.list) xs % W32 :=
+  (addends_spec hw xs).1
 
 /-- What each term the verifier makes is, the table having grown by it at most. -/
 structure Made (inp : Nat → Nat → Nat) (ρ : Nat → Int) (T T' : List Node) (i : Nat) (v : Nat) : Prop where
@@ -326,22 +330,6 @@ structure Made (inp : Nat → Nat → Nat) (ρ : Nat → Int) (T T' : List Node)
 theorem made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {n : Node} {t t' : Tab} {i : Nat} (h : intern n t = (i, t'))
     (hw : WFT t.list) (hp : ∀ j ∈ n.parts, j < t.list.length) : Made inp ρ t.list t'.list i (n.value inp ρ (Ode.den inp ρ t.list)) :=
   ⟨(intern_spec h).2.1, (intern_spec h).2.2.2 hw hp, (intern_spec h).2.2.1, intern_den h hw hp⟩
-
-theorem wAdd_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wAdd a b t = (i, t'))
-    (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
-    Made inp ρ t.list t'.list i ((den inp ρ t.list a + den inp ρ t.list b) % W32) := by
-  obtain ⟨sa, la⟩ := addends_spec (inp := inp) (ρ := ρ) hw ha
-  obtain ⟨sb, lb⟩ := addends_spec (inp := inp) (ρ := ρ) hw hb
-  have m := made (inp := inp) (ρ := ρ) h hw (by
-    intro j mj
-    simp only [Node.parts] at mj
-    rcases mem_mergeAdd mj with mj | mj
-    · exact la j mj
-    · exact lb j mj)
-  refine ⟨m.ext, m.wf, m.lt, ?_⟩
-  rw [m.den]
-  simp only [Node.value]
-  rw [sumTerms_mergeAdd, Nat.add_mod, sa, sb, ← Nat.add_mod]
 
 theorem wXor_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wXor a b t = (i, t'))
     (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
