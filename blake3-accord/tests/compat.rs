@@ -143,6 +143,42 @@ fn incremental_clone_output_and_seek() {
 }
 
 #[test]
+fn last_group_across_clones_and_worker_boundaries() {
+    start();
+    let data = data(160 * 1024 + 7);
+    let cuts = [
+        1, 1023, 1024, 1025, 2048, 4095, 4096, 8192, 16383, 16384, 16385, 32768,
+    ];
+    for (mode, reference) in MODES {
+        let mut h = c::Hasher::new(mode, Some(100_000));
+        let mut seen = 0;
+        let workers = a::__private::tree_subtree_halves;
+        for (i, n) in cuts.into_iter().chain(cuts.into_iter().rev()).enumerate() {
+            let stop = data.len().min(seen + n);
+            let piece = &data[seen..stop];
+            if i % 3 == 1 {
+                a::__private::hasher_update_with(&mut h, piece, 2048, &workers);
+            } else {
+                h.update(piece);
+            }
+            seen = stop;
+            let mut saved = h.clone();
+            let mut buf = [0; 129];
+            let mut expected = [0; 129];
+            h.finalize_xof().fill(&mut buf);
+            old::hash_xof(reference, &data[..seen]).fill(&mut expected);
+            assert_eq!(buf, expected);
+            assert_eq!(saved.update(b"").finalize(), expected[..32]);
+            saved.update(&data[seen..]);
+            assert_eq!(
+                saved.finalize().as_bytes(),
+                old::hash_with(reference, &data).as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
 fn wide_boundaries_and_partial_groups() {
     start();
     #[cfg(target_arch = "x86_64")]
