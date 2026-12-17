@@ -1,4 +1,4 @@
-"""Reconstruct nine buyer contracts from three others. No code or proof inputs."""
+"""Reconstruct buyer contracts from other orders. No code or proof inputs."""
 from pathlib import Path
 import sys
 
@@ -12,6 +12,7 @@ from ode_compose import compose
 BLOCK = 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a'
 GROUP = 'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa'
 DIGEST = 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa'
+NODES = '2slptvkkldlusvkvj7mz4j62kpujlyi5k42ot4poyzqkbra2niqa'
 
 
 def orders(read):
@@ -59,6 +60,21 @@ def orders(read):
 }}'''
             yield 'x86_64', compose(pack + answer + claim, {'group': (GROUP, 'f0')}, read)
 
+    # Reuse the truncation equation of the 16-node order above. Each
+    # half takes 16 low words followed by the corresponding high words.
+    both = '''spec fn step(k:&[u8;32], data:&[u8;512], ct:&[u32;64], flags:nat) -> [u32;128] {
+    let first = [ct[i/16*32 + i%16] for i in 0..32]
+    let second = [ct[i/16*32 + i%16 + 16] for i in 0..32]
+    let a = nodes(k, data[0..256], first, flags, 4)
+    let b = nodes(k, data[256..512], second, flags, 4)
+    [if j < 64 { a[j] } else { b[j-64] } for j in 0..128]
+}
+contract (out:&out [u8;512], k:&[u8;32], data:&[u8;512], ct:&[u32;64], f:u32) {
+    ensures out == bytes_of(step(k, data, ct, f))
+    needs(avx512) stack(512)
+}'''
+    yield 'x86_64', compose(both, {'nodes': (NODES, 'f0')}, read)
+
 
 def check():
     root = CRATE/'kernels'/'orders'
@@ -72,9 +88,9 @@ def check():
             raise ValueError(f'contract bytes differ: {cid}')
         found.add(cid)
         print(arch, cid)
-    if len(found) != 9:
-        raise ValueError('expected nine distinct orders')
-    print('Nine contracts match byte for byte.')
+    if len(found) != 10:
+        raise ValueError('expected ten distinct orders')
+    print('Ten contracts match byte for byte.')
 
 
 if __name__ == '__main__':

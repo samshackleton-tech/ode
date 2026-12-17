@@ -1,9 +1,9 @@
 // Whole-message BLAKE3, from a byte slice to the first 32 root bytes.
 // digest works one chunk at a time. digest16 also groups full subtrees
 // of 4, 8, 16 or 32 chunks. Both expose only the input length to the trace.
-use twins = "3evudyy7vftmbyygjjkvqou54lygf66rvq6wjyxqij5tnbw6exoa"
+use twins = "m374hcwp4h4ggtzyr5yufwostpvaltdw44b2iyrdcusdlhsmliuq"
 use base = "nqtfkzimguewxkkixs3uzbxcr3bt64cn3s6styy4tisbrcipla4a"
-use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
+use v = "tjmpt33r52joetznzvosthwlmoui4btl6o5shtnhqp7exj4y2xma"
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
 
 // In either a chaining value or a 32-byte digest we need the first
@@ -454,6 +454,7 @@ fn process(
     var v15: u32x16 := broadcast_u32x16(flag)
 
     v.rounds(
+        16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
         m0, m1, m2, m3, m4, m5, &b6, m7,
@@ -628,6 +629,7 @@ fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
     var v15: u32x16 := broadcast_u32x16(4)
 
     v.rounds(
+        16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
         m0, m1, m2, m3, m4, m5, &b6, m7,

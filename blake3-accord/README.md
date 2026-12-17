@@ -64,7 +64,9 @@ For all six entries the caller supplies 18,432 bytes of stack. Buffers can start
 
 ### Other operations and limits
 
-**Short batches.** The six [packed functions](kernels/packed.ode) each read sixteen messages side by side. For each input length (16, 32 or 64 bytes), one function returns 32 bytes per message and the other returns the first 16. Each proof covers padding, compression with the supplied key, counters and flags, and output in message order. Rust chooses those arguments, divides larger batches into groups and handles the tail.
+**Short batches.** The six [packed functions](kernels/packed.ode) each read sixteen messages side by side. For each input length (16, 32 or 64 bytes), one function returns 32 bytes per message and the other returns the first 16. The equations pad each message to 64 bytes. The instructions skip additions of padding zeros.
+
+**Chains.** Each 16-byte result becomes the next input, with the counter advanced by one. The [chain step](kernels/chains.ode) processes 32 such chains together. Its [contract](kernels/orders/x86_64/reqg2qebs55qi6ktbj2nwcuktamzbhakcnt5igd4chxkhgb5w74a.ocl) applies the same equation to two groups of sixteen. Each batch or step proof covers compression with the supplied key, counters and flags, and output in message order. Rust groups the inputs, advances the counters, passes results to the next step and handles the tail.
 
 **Compression.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust schedules streaming and extended output. The component proofs do not cover those Rust decisions.
 
@@ -148,7 +150,7 @@ print(order['contract_id'])
 
 `read(cid)` supplies the bytes of the [chosen contract](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl). `compose` checks the digest and canonical form. The local name `hash` refers to its `spec fn f0`. The new contract includes that function and all the definitions it uses. It does not require an Arm implementation or inherit the original caller’s obligations.
 
-This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct nine of this library’s contracts from three others and compare every byte:
+This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct ten of this library’s contracts from three others and compare every byte. The last example uses the hash of an order reconstructed earlier in the same run:
 
 ```sh
 python3 -B checks/equations.py
@@ -177,15 +179,16 @@ On x86-64 Linux you can add `--linked FILE` to the receipt command for an execut
 Run the [tests](tests/compat.rs) and compare with the BLAKE3-Servil release pinned in `Cargo.lock`. The comparison libraries are test dependencies only.
 
 ```sh
+cargo build --release --locked
 cargo test --release --locked
-python3 -B checks/controls.py
+python3 -B checks/controls.py target/release/libblake3_accord.rlib
 cargo fetch --locked
 python3 -B checks/api.py
 ```
 
 The tests use the official vectors in all three modes. They check 131 bytes of extended output per vector, spanning three 64-byte blocks. They also compare streaming, seeking, batches, subtree coordinates, counters, chains and Merkle paths against the release.
 
-The [controls](checks/controls.py) check each kernel in turn. Changing a constant or lane selector, removing a proof, repeating an object or omitting it must stop the build. Reordering the archive members must work.
+The [controls](checks/controls.py) take one snapshot of the named archive and check each kernel in turn. Changing a constant, a counter load or a lane selector, removing a proof, repeating an object or omitting it must stop the build. Reordering the archive members must work.
 
 The [API comparison](checks/api.py) uses Rust nightly `2026-09-24` for its rustdoc JSON schema. It compares signatures, trait implementations, constants and constructors, including the interfaces used by the multithreaded `blake3-servil` crate. It tests that changing a return width and removing a method each produce a difference. Matching interfaces does not establish equal behavior, speed or platform coverage.
 

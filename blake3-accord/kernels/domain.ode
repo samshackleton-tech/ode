@@ -1,8 +1,8 @@
 use base = "nqtfkzimguewxkkixs3uzbxcr3bt64cn3s6styy4tisbrcipla4a"
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
-use d = "ialb3gozqbj6bmkfvo6rllj3uaxvvspquazdtogpjji3inoioqda"
-use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
-use twins = "3evudyy7vftmbyygjjkvqou54lygf66rvq6wjyxqij5tnbw6exoa"
+use d = "v64vg2bmgx6n5r447ampx6jz3cu67isrclbhidqoabfc5ytwvydq"
+use v = "tjmpt33r52joetznzvosthwlmoui4btl6o5shtnhqp7exj4y2xma"
+use twins = "m374hcwp4h4ggtzyr5yufwostpvaltdw44b2iyrdcusdlhsmliuq"
 
 // A BLAKE3 domain supplies all eight initial words and its mode bits.
 // Start every chunk and every parent with that key. The block length,
@@ -426,6 +426,7 @@ fn pair(out: &out [u32; 128], key: &[u8; 32], cv: &[u32; 128], right: &[u32; 128
     var v15: u32x16 := broadcast_u32x16(fl)
 
     v.rounds(
+        16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
         m0, m1, m2, m3, m4, m5, &b6, m7,

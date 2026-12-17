@@ -1,4 +1,5 @@
 """Each kernel must carry its own evidence. Check the receipt without running it."""
+from argparse import ArgumentParser
 from pathlib import Path
 import os
 import re
@@ -35,6 +36,13 @@ def altered_code(obj, name):
         else:
             site, = sites
         bit = 32
+    elif name == 'nodes16x2':
+        # Give lanes 16..31 the high counter words of lanes 0..15.
+        # The new load is still a valid instruction within the array.
+        load = bytes.fromhex('62 61 7e 48 6f 69 03')
+        if code.count(load) != 1:
+            raise AssertionError('expected the second high counter load')
+        site = code.index(load) + len(load) - 1
     elif name in ('transpose', 'stripes'):
         # vshufi32x4, immediate 0x44 -> 0x45.
         site = re.search(b'\x62...\x43.\x44', code, re.S).end() - 1
@@ -48,6 +56,13 @@ def altered_code(obj, name):
 
 
 class Controls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Every control starts from the same delivery, even if Cargo
+        # publishes another build at this path while the tests run.
+        cls.snapshot = RLIB.read_bytes()
+        cls.archive, cls.receipt = receipt.inspect(cls.snapshot, ARCH)
+
     def test_comparison_inputs_follow_contents_not_dates(self):
         meta = pairs.inputs()
         paths = ['src/lib.rs', 'kernels/block.ode', 'checks/pairs.py',
@@ -73,7 +88,7 @@ class Controls(unittest.TestCase):
     def test_linked_sections_include_the_local_functions(self):
         if ARCH != 'x86_64' or sys.platform != 'linux':
             self.skipTest('Linux x86-64 comparison link')
-        data, result = receipt.inspect(RLIB.read_bytes(), ARCH)
+        data, result = self.archive, self.receipt
         entry = 'ode_' + prepare.DIGEST[ARCH]
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -103,8 +118,8 @@ class Controls(unittest.TestCase):
                 receipt.linked_x86(bytes(different), result)
 
     def test_bad_archive(self):
-        raw = RLIB.read_bytes()
-        data, result = receipt.inspect(raw, ARCH)
+        raw = self.snapshot
+        data, result = self.archive, self.receipt
         units = ode_link.members(data)
         bindings = prepare.bindings_for(ARCH)
         self.assertEqual({m['contract_b32'] for m in result['members']}, set(bindings))
@@ -158,7 +173,7 @@ class Controls(unittest.TestCase):
                             if why in ('code', 'odd chunks'):
                                 self.assertEqual({k:t['returncode'] for k,t in r['verifiers'].items()},
                                                  {'odeverify':1, 'verify2':1})
-                            if why == 'odd chunks':
+                            if why == 'odd chunks' or (name == 'nodes16x2' and why == 'code'):
                                 for v in r['verifiers'].values():
                                     self.assertIn('specification\'s words', v['output'])
                             with self.assertRaisesRegex(ValueError, 'kernel receipt'):
@@ -190,5 +205,8 @@ class Controls(unittest.TestCase):
 
 if __name__ == '__main__':
     ARCH = 'arm64' if os.uname().machine in ('arm64', 'aarch64') else 'x86_64'
-    RLIB = receipt.CRATE/'target/release/libblake3_accord.rlib'
-    unittest.main()
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('rlib', type=Path)
+    args, tests = parser.parse_known_args()
+    RLIB = args.rlib
+    unittest.main(argv=[sys.argv[0], *tests])

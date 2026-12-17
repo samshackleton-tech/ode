@@ -1,5 +1,5 @@
-//! Sixteen independent compressions in one pass, including both output halves.
-//! Rows belong to messages. Columns hold the same word of sixteen messages.
+//! Sixteen independent compressions, or two groups of sixteen for chains.
+//! Rows belong to messages. A column holds the same word of each message.
 //! Enter the AVX-512 functions only after CPU and OS feature checks.
 use crate::tree::Node;
 use crate::{BLOCK_LEN, CHUNK_LEN, Domain, END, Message, PARENT, ROOT, START, Value, native};
@@ -7,6 +7,7 @@ use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
 use core::mem::MaybeUninit;
 
 const LANES: usize = 16;
+const PAIR: usize = 2 * LANES;
 const TILE: usize = LANES * BLOCK_LEN;
 const STRIPE: usize = (LANES - 1) * CHUNK_LEN + BLOCK_LEN;
 const LEAVES: usize = LANES * LANES;
@@ -14,28 +15,28 @@ pub(super) const GROUP_BYTES: usize = LEAVES * CHUNK_LEN;
 
 type Column = [u32; LANES];
 #[repr(C, align(64))]
-struct Columns<const N: usize>([Column; N]);
+struct Columns<const N: usize, const WIDTH: usize = LANES>([[u32; WIDTH]; N]);
 type Matrix = Columns<16>;
 // Pass the destination to the kernel. Returning a Matrix by value moves
 // 1024 bytes, even when the next operation only needs a pointer to it.
 type Slot = MaybeUninit<Matrix>;
 type Key = Columns<8>;
 type Control = Columns<4>;
-type Counters = Columns<2>;
+type Counters<const WIDTH: usize> = Columns<2, WIDTH>;
 
-impl<const N: usize> Columns<N> {
+impl<const N: usize, const WIDTH: usize> Columns<N, WIDTH> {
     /// Broadcast one little-endian word at a time into a whole column.
     #[inline]
     fn repeated(bytes: &[u8]) -> Self {
         assert_eq!(bytes.len(), N * 4);
         Self(core::array::from_fn(|i| {
-            [u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap()); LANES]
+            [u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap()); WIDTH]
         }))
     }
 
     #[inline]
     fn counters(&mut self, counter: impl Fn(usize) -> u64) {
-        for i in 0..LANES {
+        for i in 0..WIDTH {
             let n = counter(i);
             self.0[0][i] = n as u32;
             self.0[1][i] = (n >> 32) as u32;
@@ -148,23 +149,23 @@ impl Wide {
         }
     }
 
-    /// Exactly sixteen independent one-block messages. Select by both
-    /// extents: 16-, 32- and 64-byte inputs; 16- and 32-byte results.
+    /// Select by message count, total input bytes and bytes per result.
     #[inline]
-    fn packed<const N: usize>(
+    fn packed<const N: usize, const WIDTH: usize>(
         self,
         domain: &Domain,
         slots: &[u8],
-        counters: &Counters,
-        dst: &mut [[u8; N]; LANES],
+        counters: &Counters<WIDTH>,
+        dst: &mut [[u8; N]; WIDTH],
     ) {
-        let kernel = match (slots.len(), N) {
-            (256, 32) => native::packed16,
-            (512, 32) => native::packed32,
-            (1024, 32) => native::packed64,
-            (256, 16) => native::nodes16,
-            (512, 16) => native::nodes32,
-            (1024, 16) => native::nodes64,
+        let kernel = match (WIDTH, slots.len(), N) {
+            (LANES, 256, 32) => native::packed16,
+            (LANES, 512, 32) => native::packed32,
+            (LANES, 1024, 32) => native::packed64,
+            (LANES, 256, 16) => native::nodes16,
+            (LANES, 512, 16) => native::nodes32,
+            (LANES, 1024, 16) => native::nodes64,
+            (PAIR, 512, 16) => native::nodes16x2,
             _ => panic!("invalid BLAKE3 block group"),
         };
         // SAFETY: the token covers the ISA. The match above establishes
@@ -223,6 +224,20 @@ impl Wide {
                 if full[i] != answer[..32] || short[i] != answer[..16] {
                     crate::__private::fail_stop("BLAKE3 packed startup test failed");
                 }
+            }
+        }
+        // Check both groups of the chain step against the single group.
+        let mut both = [[0; 16]; PAIR];
+        let mut pair_counters = Columns([[0; PAIR]; 2]);
+        pair_counters.counters(count);
+        self.packed(&Domain::PLAIN, &src[..PAIR * 16], &pair_counters, &mut both);
+        for (i, group) in both.as_chunks::<LANES>().0.iter().enumerate() {
+            let mut one = [[0; 16]; LANES];
+            counters.counters(|j| count(i * LANES + j));
+            let messages = &src[i * LANES * 16..][..LANES * 16];
+            self.packed(&Domain::PLAIN, messages, &counters, &mut one);
+            if one != *group {
+                crate::__private::fail_stop("BLAKE3 chain startup test failed");
             }
         }
         let key = Key::repeated(&crate::IV);
@@ -403,8 +418,8 @@ impl Wide {
         groups.len() * LANES
     }
 
-    /// Each step consumes the previous 16-byte nodes. Choose the first
-    /// destination by parity so the last step writes the caller's buffer.
+    /// A chain step consumes and produces 16 bytes. Do two groups
+    /// together where possible, then use the single-group entry.
     pub(super) fn truncated<const N: usize>(
         self,
         domain: &Domain,
@@ -414,17 +429,42 @@ impl Wide {
         out: &mut [[u8; 16]],
     ) -> usize {
         assert!(steps == 1 || (N == 16 && steps != 0));
-        let groups = out.as_chunks_mut::<LANES>().0;
-        let mut ct = Columns([[0; LANES]; 2]);
+        let done = if N == 16 {
+            self.steps::<N, PAIR>(domain, initial, counter, steps, out)
+        } else {
+            0
+        };
+        done + self.steps::<N, LANES>(
+            domain,
+            &initial[done..],
+            &|i| counter(done + i),
+            steps,
+            &mut out[done..],
+        )
+    }
+
+    /// Choose the first destination by parity so the last step writes
+    /// the caller's buffer. Each lane increments its own 64-bit counter.
+    #[inline]
+    fn steps<const N: usize, const WIDTH: usize>(
+        self,
+        domain: &Domain,
+        initial: &[[u8; N]],
+        counter: &impl Fn(usize) -> u64,
+        steps: u32,
+        out: &mut [[u8; 16]],
+    ) -> usize {
+        let groups = out.as_chunks_mut::<WIDTH>().0;
+        let mut ct = Columns([[0; WIDTH]; 2]);
         for (g, dst) in groups.iter_mut().enumerate() {
-            let start = g * LANES;
-            let src = initial[start..start + LANES].as_flattened();
+            let start = g * WIDTH;
+            let src = initial[start..start + WIDTH].as_flattened();
             ct.counters(|i| counter(start + i));
             if steps == 1 {
                 self.packed(domain, src, &ct, dst);
                 continue;
             }
-            let mut work = [[0; 16]; LANES];
+            let mut work = [[0; 16]; WIDTH];
             let (mut last, mut next) = if steps & 1 == 0 {
                 (&mut work, dst)
             } else {
@@ -432,7 +472,7 @@ impl Wide {
             };
             self.packed(domain, src, &ct, last);
             for _ in 1..steps {
-                for i in 0..LANES {
+                for i in 0..WIDTH {
                     let (lo, carry) = ct.0[0][i].overflowing_add(1);
                     ct.0[0][i] = lo;
                     ct.0[1][i] = ct.0[1][i].wrapping_add(carry as u32);
@@ -441,7 +481,7 @@ impl Wide {
                 core::mem::swap(&mut last, &mut next);
             }
         }
-        groups.len() * LANES
+        groups.len() * WIDTH
     }
 
     /// Walk sixteen paths level by level. The caller has checked the last

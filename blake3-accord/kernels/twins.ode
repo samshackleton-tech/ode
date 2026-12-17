@@ -1,4 +1,4 @@
-use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
+use v = "tjmpt33r52joetznzvosthwlmoui4btl6o5shtnhqp7exj4y2xma"
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
 
 // Take 32 whole chunks to the first 16 parent values. Two groups
@@ -748,6 +748,7 @@ fn pair32(out: &out [u32; 128], message: &[u32; 256])
     let m15 = message.u32x16(960)
 
     v.rounds(
+        16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
         m0, m1, m2, m3, m4, m5, &message.u32x16(384), m7,

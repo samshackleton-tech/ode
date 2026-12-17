@@ -33,6 +33,7 @@ PACKED = {
     '2slptvkkldlusvkvj7mz4j62kpujlyi5k42ot4poyzqkbra2niqa': 'nodes16',
     'juqw6wt4ojffuqgmcd2eqdwth6ti6gzb3udvbro72hxvloyncxsa': 'nodes32',
     'wiqouh6o7igorqnmqpgdzzmxe2qmyq54btbyeslppykprxjaiaca': 'nodes64',
+    'reqg2qebs55qi6ktbj2nwcuktamzbhakcnt5igd4chxkhgb5w74a': 'nodes16x2',
 }
 
 
@@ -66,10 +67,10 @@ def receive(out, arch):
         objects = []
         with TemporaryDirectory(dir=out) as tmp:
             for cid, (name, _) in bindings_for(arch).items():
-                module = 'packed' if cid in PACKED else {
+                module = {
                     'block': 'block', 'digest': 'digest', 'digest16': 'digest',
-                    'domain': 'domain', 'domain16': 'domain',
-                }.get(name, 'wide')
+                    'domain': 'domain', 'domain16': 'domain', 'nodes16x2': 'chains',
+                }.get(name, 'packed' if cid in PACKED else 'wide')
                 source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
                 r = ode_audit.pack_verified(str(source), str(product), fn_name=name, target=arch,

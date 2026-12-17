@@ -1,4 +1,4 @@
-use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
+use v = "tjmpt33r52joetznzvosthwlmoui4btl6o5shtnhqp7exj4y2xma"
 
 // Sixteen messages start in consecutive slots and finish in the same order.
 // Each slot holds n words with no trailing space. The counters are 16
@@ -63,6 +63,7 @@ inline fn compute(
     var v15: u32x16 := broadcast_u32x16(flags)
 
     v.rounds(
+        length / 4,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
         m0, m1, m2, m3, m4, m5, &m6, m7,
@@ -104,10 +105,11 @@ inline fn slots16(
     var m3: u32x16 := data.u32x16(192)
     v.quarters(m0, m1, m2, m3)
     v.words4(m0, m1, m2, m3)
-    let zero = zeros_u32x16()
+    // Columns after m3 are absent. The template never reads those
+    // arguments, so they may refer to m0 without a further load.
     compute(out, key, ct, flags, 16, size,
-            m0, m1, m2, m3, zero, zero, zero, zero,
-            zero, zero, zero, zero, zero, zero, zero, zero)
+            m0, m1, m2, m3, m0, m0, m0, m0,
+            m0, m0, m0, m0, m0, m0, m0, m0)
 }
 
 extern "C" fn packed16(out: &out [u8; 512], key: &[u8; 32], data: &[u8; 256],
@@ -154,10 +156,10 @@ inline fn slots32(
     v.words4(m0, m1, m2, m3)
     v.quarters(m4, m5, m6, m7)
     v.words4(m4, m5, m6, m7)
-    let zero = zeros_u32x16()
+    // As above, here all columns after m7 are absent.
     compute(out, key, ct, flags, 32, size,
             m0, m1, m2, m3, m4, m5, m6, m7,
-            zero, zero, zero, zero, zero, zero, zero, zero)
+            m0, m0, m0, m0, m0, m0, m0, m0)
 }
 
 extern "C" fn packed32(out: &out [u8; 512], key: &[u8; 32], data: &[u8; 512],

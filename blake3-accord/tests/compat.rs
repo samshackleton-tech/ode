@@ -464,6 +464,30 @@ fn packed_offsets_and_counter_halves() {
 }
 
 #[test]
+fn chain_groups_carry_between_steps() {
+    start();
+    let tree = t::TreeHasher::new(Mode::Keyed(KEY));
+    // Two 32-chain calls, a group of 16 and one final message.
+    const N: usize = 81;
+    let seeds: [[u8; 16]; N] = std::array::from_fn(|i| std::array::from_fn(|j| (i * 53 + j) as u8));
+    let bases: [u64; N] = std::array::from_fn(|i| {
+        let high = if i % 7 == 0 { u32::MAX } else { i as u32 };
+        (u64::from(high) << 32) | u64::from(u32::MAX - (i % 13) as u32)
+    });
+    let mut expected = seeds;
+    for step in 0..=16 {
+        let mut out = [[0x79; 16]; N + 2];
+        tree.compress_chains_16_trunc16(&seeds, &bases, step, &mut out[1..=N]);
+        assert_eq!(&out[1..=N], &expected);
+        assert_eq!((out[0], out[N + 1]), ([0x79; 16], [0x79; 16]));
+        for (i, node) in expected.iter_mut().enumerate() {
+            let hash = tree.compress_at(node, bases[i].wrapping_add(u64::from(step)));
+            node.copy_from_slice(&hash.as_bytes()[..16]);
+        }
+    }
+}
+
+#[test]
 fn counter_tweaks_chains_and_merkle_paths() {
     start();
     let msg = data(65);
