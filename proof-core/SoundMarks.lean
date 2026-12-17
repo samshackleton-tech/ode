@@ -956,10 +956,8 @@ theorem stmtMarks_light (ctx : Ctx) (bind : Bind) (s s1 : Sym) (st : Stmt) :
     stmtMarks ctx bind s.light s1 st = stmtMarks ctx bind s s1 st := by
   cases st with
   | set place v => simp only [stmtMarks, markOf_light, lowClean_light, cellsAfter_light, frqAfter_light]; rfl
-  | vset place v =>
-    cases place <;> simp only [stmtMarks, cellsAfterSize_light, frqAfterSize_light] <;> rfl
-  | vset512 place v =>
-    cases place <;> simp only [stmtMarks] <;> rfl
+  | vset place v | vset512 place v =>
+    cases place <;> simp only [stmtMarks, vecMarks, cellsAfterSize_light, frqAfterSize_light] <;> rfl
   | _ => rfl
 
 /-- Where the verifier has the lowest byte of what an expression stands for as not marked, it is not. -/
@@ -1023,8 +1021,8 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   | callLink _ _ => simp [stmtMarks] at hm
   | syscall => simp [stmtMarks] at hm
   | jump _ _ => simp [stmtMarks] at hm
-  | vset place v =>
-    simp only [stmtMarks] at hm
+  | vset place v | vset512 place v =>
+    simp only [stmtMarks, vecMarks] at hm
     split at hm
     next hqv =>
       have qv := quietS_sound M.reg v hqv
@@ -1035,33 +1033,15 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next hc =>
           injection hm with hm; subst hm
           obtain ⟨c1, c2⟩ := cleanAll_sound M.reg args hc
-          have hcs := cellsAfterSize_sound E M H wf C (bind := bind) (stmt := .vset (.call f args) v) (f := f) (args := args) (v := v) (size := 16) (m := true) (b := true)
-            (by omega) (fun ad e1 => by simp [marksAfter, stmtParts, placeWidth, e1]) (fun h => by cases h)
-          have hfs := frqAfterSize_sound E M H wf C (bind := bind) (stmt := .vset (.call f args) v) (args := args) (size := 16) (b := true)
-            (by omega) (fun ad e1 => by simp [marksAfter, stmtParts, placeWidth, e1])
-          exact ⟨by simp only [quietStmt, stmtParts, qv, c1, c2, Bool.not_false, Bool.and_true], keep rfl trivial hcs hfs⟩
+          refine ⟨by simp only [quietStmt, stmtParts, qv, c1, c2, Bool.not_false, Bool.and_true], keep rfl trivial ?_ ?_⟩
+          · exact cellsAfterSize_sound E M H wf C (f := f) (v := v) (b := true)
+              (by decide) (fun ad e1 => by simp [marksAfter, stmtParts, placeWidth, e1]) (fun h => by cases h)
+          · exact frqAfterSize_sound E M H wf C (b := true)
+              (by decide) (fun ad e1 => by simp [marksAfter, stmtParts, placeWidth, e1])
         next => cases hm
-      | name _ => simp only at hm; injection hm with hm; subst hm; exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
-      | number _ => simp only at hm; injection hm with hm; subst hm; exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
-      | lane _ _ => simp only at hm; injection hm with hm; subst hm; exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
-    next => cases hm
-  | vset512 place v =>
-    simp only [stmtMarks] at hm
-    split at hm
-    next hqv =>
-      have qv := quietS_sound M.reg v hqv
-      cases place with
-      | call f args =>
-        simp only at hm
-        split at hm
-        next hc =>
-          injection hm with hm; subst hm
-          obtain ⟨c1, c2⟩ := cleanAll_sound M.reg args hc
-          exact ⟨by simp only [quietStmt, stmtParts, qv, c1, c2, Bool.not_false, Bool.and_true], keep rfl trivial CellsOk.nil FrunsOk.nil⟩
-        next => cases hm
-      | name _ => simp only at hm; injection hm with hm; subst hm; exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
-      | number _ => simp only at hm; injection hm with hm; subst hm; exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
-      | lane _ _ => simp only at hm; injection hm with hm; subst hm; exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
+      | name _ | number _ | lane _ _ =>
+        simp only at hm; injection hm with hm; subst hm
+        exact ⟨by simp only [quietStmt, stmtParts, qv, Bool.and_true], keep rfl trivial M.frame M.fruns⟩
     next => cases hm
   | set place v =>
     simp only [stmtMarks] at hm

@@ -65,6 +65,37 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == prefix(src
                     with self.subTest(arch=arch, invalid=expr):
                         self.straight_line(root, text.replace('EXTRA', expr), arch, [1, 1])
 
+    def test_wide_store_preserves_only_separate_saved_addresses(self):
+        # The saved pointer borders a 64-byte store on either side. Change
+        # the displacement by one byte to overwrite part of the pointer.
+        text = '''spec fn twice(s: &[u32; 16]) -> [u32; 32] {
+    [s[i % 16] for i in 0..32]
+}
+extern "C" fn copy(dst: &out [u32; 32], src: &[u32; 16])
+    ensures dst == twice(src)
+    needs(avx512)
+    stack(136)
+{
+    for x86_64 asm {
+        sub rsp, 136
+        mov qword ptr [rsp + 64], rdi
+        vmovdqu32 zmm1, [rsi]
+        vmovdqu32 [rsp + OFF], zmm1
+        mov rax, qword ptr [rsp + 64]
+        vmovdqu32 [rax], zmm1
+        mov rax, qword ptr [rsp + 64]
+        vmovdqu32 [rax + 64], zmm1
+        vzeroupper
+        add rsp, 136
+        ret
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            for off, want in ((0, 0), (72, 0), (1, 1), (71, 1), (64, 1)):
+                with self.subTest(offset=off):
+                    self.straight_line(root, text.replace('OFF', str(off)), 'x86_64', [want, want])
+
     def test_pair_of_bounded_arguments_as_one_counter(self):
         source = '''spec fn fields(s: &[u32; 4], a: nat, b: nat) -> [u32; 4] {
     let t = counter(a + 4294967296 * b)

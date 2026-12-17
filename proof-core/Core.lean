@@ -5282,6 +5282,15 @@ def lowClean (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Expr → Bool
   | .call f [_, w] => f == "setlow8" && markOf ctx bind s s1 w == some false
   | _ => false
 
+/-- A vector store marks its whole width. Keep only frame facts apart from it. -/
+def vecMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (place v : Expr) : Option SMarks :=
+  if quietExprS bind s.q.regq v then
+    match place with
+    | .call _ args => if cleanAll bind s.q.regq args then some { s.q with
+        fq := cellsAfterSize ctx bind s s1 size args true, frq := frqAfterSize ctx bind s s1 size args } else none
+    | _ => some s.q
+  else none
+
 /-- What is known not to be marked after a statement, `s` being the state before it and `s1` the state
 after. No answer: the statement could use something marked in an address. -/
 def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
@@ -5301,18 +5310,8 @@ def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
           | none => none
       | .call f args => if cleanAll bind s.q.regq args then some { s.q with fq := cellsAfter ctx bind s s1 f args m, frq := frqAfter ctx bind s s1 f args } else none
       | _ => none
-  | .vset place v =>
-    if quietExprS bind s.q.regq v then
-      match place with
-      | .call _ args => if cleanAll bind s.q.regq args then some { s.q with fq := cellsAfterSize ctx bind s s1 16 args true, frq := frqAfterSize ctx bind s s1 16 args } else none
-      | _ => some s.q
-    else none
-  | .vset512 place v =>
-    if quietExprS bind s.q.regq v then
-      match place with
-      | .call _ args => if cleanAll bind s.q.regq args then some { s.q with fq := [], frq := [] } else none
-      | _ => some s.q
-    else none
+  | .vset place v => vecMarks ctx bind s s1 16 place v
+  | .vset512 place v => vecMarks ctx bind s s1 64 place v
   | _ => none
 
 /-- What the marks of a statement are worked out from, of the state before it: its registers and what is

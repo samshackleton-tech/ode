@@ -2695,19 +2695,8 @@ theorem stmtMarks_nonflag_q {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stmt}
     · injection hm with h; subst h; exact ⟨rfl, rfl⟩
     · cases hm
   | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ => simp [stmtMarks] at hm
-  | vset place v =>
-    simp only [stmtMarks] at hm
-    split at hm
-    · cases place <;> simp only at hm
-      · injection hm with h; subst h; exact ⟨rfl, rfl⟩
-      · injection hm with h; subst h; exact ⟨rfl, rfl⟩
-      · injection hm with h; subst h; exact ⟨rfl, rfl⟩
-      · split at hm
-        · injection hm with h; subst h; exact ⟨rfl, rfl⟩
-        · cases hm
-    · cases hm
-  | vset512 place v =>
-    simp only [stmtMarks] at hm
+  | vset place v | vset512 place v =>
+    simp only [stmtMarks, vecMarks] at hm
     split at hm
     · cases place <;> simp only at hm
       · injection hm with h; subst h; exact ⟨rfl, rfl⟩
