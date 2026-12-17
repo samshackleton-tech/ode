@@ -8,6 +8,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ode_audit as audit
 import ode_canon as canon
+import odec
 
 
 PROGRAM = '''
@@ -25,6 +26,93 @@ extern "C" fn middle(dst: &out [u32; 4], src: &[u32; 12])
 
 
 class WordViews(unittest.TestCase):
+    def straight_line(self, root, text, arch, answers):
+        # Supply the ordinary empty step sequence so a discovery stop in
+        # one engine cannot hide the other reader's answer.
+        path = Path(root) / 'code.ode'
+        obj = Path(root) / 'code.o'
+        path.write_text(text)
+        wanted = canon.canonicalize_ode(text, target=arch)
+        symbol = wanted['symbol']
+        code = odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf']
+        code = audit.append_elf_section(code, '.ode.ocl', wanted['canonical'].encode())
+        obj.write_bytes(audit.append_elf_section(code, '.ode.proof', f'for {symbol}\n'.encode()))
+        got = audit.audit_binary(str(obj), expect_contract=wanted['contract_id'], verifier='both')
+        self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
+
+    def test_selecting_a_prefix_does_not_require_the_extra_words(self):
+        text = '''spec fn expanded(s: &[u32; 4]) -> [u32; 5] {
+    [s[0], s[1], s[2], s[3], EXTRA]
+}
+spec fn prefix(s: &[u32; 4]) -> [u32; 4] {
+    let w = expanded(s)
+    [w[0], w[1], w[2], w[3]]
+}
+extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == prefix(src) stack(0) {
+    dst.u32x4(0) := src.u32x4(0)
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            for arch in ('x86_64', 'arm64'):
+                for expr in ('s[0] ^ s[1]', 's[0] & s[1]', 's[1] >>> 13', 's[2] >> 4', '(s[0] +% s[1]) ^ s[2]'):
+                    with self.subTest(arch=arch, expr=expr):
+                        src = text.replace('EXTRA', expr)
+                        self.straight_line(root, src, arch, [0, 0])
+                        self.straight_line(root, src.replace('w[3]', 'w[4]'), arch, [1, 1])
+                # Every expression still needs a meaning. Even a dropped
+                # result cannot come from an illegal shift or index.
+                for expr in ('s[0] >> 32', 's[0] >>> 33', 's[4] ^ s[0]'):
+                    with self.subTest(arch=arch, invalid=expr):
+                        self.straight_line(root, text.replace('EXTRA', expr), arch, [1, 1])
+
+    def test_pair_of_bounded_arguments_as_one_counter(self):
+        source = '''spec fn fields(s: &[u32; 4], a: nat, b: nat) -> [u32; 4] {
+    let t = counter(a + 4294967296 * b)
+    [lo(t), hi(t), s[0], s[1]]
+}
+extern "C" fn copy(out: &out [u32; 4], src: &[u32; 4], x: u32, y: u32)
+    ensures out == fields(src, x, y)
+    stack(0)
+{
+    let p = u64_to_vec(x + (y << 32))
+    out.u32x4(0) := unpacklo64(p, src.u32x4(0))
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            path, out = Path(root) / 'fields.ode', Path(root) / 'fields.o'
+            for arch in ('x86_64', 'arm64'):
+                with self.subTest(arch=arch):
+                    # Proving that the machine addition fits needs arithmetic
+                    # evidence. A bare header must still fail in each reader.
+                    self.straight_line(root, source, arch, [1, 1])
+                    path.write_text(source)
+                    got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    self.assertEqual(got['verdict'], 'shown')
+                    self.assertGreater(got['proof_bytes'], 61)
+                    # Keep that evidence, but ask for twice the high word.
+                    shifted = source.replace('4294967296', '8589934592')
+                    self.reject_other_order(root, arch, got, out.read_bytes(), shifted)
+
+    def test_only_defined_word_shifts_can_prove_results(self):
+        text = '''spec fn shifted(s: &[u32; 4]) -> [u32; 4] { [s[i] OP 2 for i in 0..4] }
+extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == shifted(src) stack(0) {
+    dst.u32x4(0) := src.u32x4(0) OP 2
+}
+'''
+        # The machine has both instructions. The contract's word/number
+        # operation defines right shift only. Do not import machine rules.
+        with tempfile.TemporaryDirectory() as root:
+            for arch in ('x86_64', 'arm64'):
+                for op, want in [('>>', [0, 0]), ('<<', [1, 1])]:
+                    with self.subTest(arch=arch, op=op):
+                        self.straight_line(root, text.replace('OP', op), arch, want)
+                for op in ('>>', '<<'):
+                    # An integer expression that survives translation cannot
+                    # borrow the word-shift rule either.
+                    bad = text.replace('OP', '>>').replace('s: &[u32; 4])', 's: &[u32; 4], k: nat)')
+                    bad = bad.replace('shifted(src)', 'shifted(src, 1)').replace('{ [s[i]', '{ let z: nat = 2 ' + op + ' k; [s[i]')
+                    self.straight_line(root, bad, arch, [1, 1])
+
     def test_a_caller_sees_the_word_alignment_and_exclusive_borrow(self):
         with tempfile.TemporaryDirectory() as root:
             path, out = Path(root) / 'middle.ode', Path(root) / 'middle.o'
@@ -144,21 +232,23 @@ spec fn selected(src: &[u8; 48]) -> [u32; 4] { pick(src) }
                         with self.assertRaises(audit.PackProofError):
                             audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
                         self.assertEqual(out.read_bytes(), original)
-                        # Change the expected answer and rebind the ELF symbol
-                        # and proof header. Both readers must stop on the value,
-                        # not on an ID mismatch or on the packing step above.
-                        order = canon.canonicalize_ode(wrong, target=arch)
-                        old, new = result['symbol'], order['symbol']
-                        elf = audit.parse_elf64(audit.rename_elf_symbol(original, old, new))
-                        elf['by_name']['.ode.ocl'][0]['body'] = order['canonical'].encode()
-                        proof = elf['by_name'][audit.PROOF_SECTION][0]
-                        proof['body'] = proof['body'].replace(old.encode(),new.encode())
-                        trial = Path(root)/'wrong.o'
-                        trial.write_bytes(audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections']))
-                        bad = audit.audit_binary(str(trial), expect_contract=order['contract_id'], verifier='both')
-                        self.assertEqual(bad['verdict'], 'refused', bad)
-                        self.assertEqual({k:v['returncode'] for k,v in bad['verifiers'].items()},
-                                         {'odeverify':1,'verify2':1},bad)
+                        self.reject_other_order(root, arch, result, original, wrong)
+
+    def reject_other_order(self, root, arch, result, original, wrong):
+        # Rebind the ELF symbol and proof header. Both readers must stop
+        # on the value, not on an ID mismatch or on the packing step.
+        order = canon.canonicalize_ode(wrong, target=arch)
+        old, new = result['symbol'], order['symbol']
+        elf = audit.parse_elf64(audit.rename_elf_symbol(original, old, new))
+        elf['by_name']['.ode.ocl'][0]['body'] = order['canonical'].encode()
+        proof = elf['by_name'][audit.PROOF_SECTION][0]
+        proof['body'] = proof['body'].replace(old.encode(), new.encode())
+        trial = Path(root) / 'wrong.o'
+        trial.write_bytes(audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections']))
+        bad = audit.audit_binary(str(trial), expect_contract=order['contract_id'], verifier='both')
+        self.assertEqual(bad['verdict'], 'refused', bad)
+        self.assertEqual({k:v['returncode'] for k,v in bad['verifiers'].items()},
+                         {'odeverify':1, 'verify2':1}, bad)
 
 
 if __name__ == '__main__':

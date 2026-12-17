@@ -1543,16 +1543,21 @@ pub fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, j: usize, 
     None
 }
 
+// Keep the position of a defined word, even when no instruction made its
+// term. Other cannot justify any output word, call key or operation.
+fn word_value(term: Option<usize>) -> WVal {
+    match term {
+        Some(i) => WVal::Word(vec![(i, 1)]),
+        None => WVal::Other,
+    }
+}
+
 fn input_words(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
     let j = run_at(reg, &ctx.word_runs)?;
     let mut words = Vec::new();
     words.try_reserve_exact(n / 4).ok()?;
     for k in 0..n / 4 {
-        let value = match w_input_word_id(ctx, tab, st, j, off / 4 + k) {
-            Some(i) => WVal::Word(vec![(i, 1)]),
-            None => WVal::Other,
-        };
-        words.push(value);
+        words.push(word_value(w_input_word_id(ctx, tab, st, j, off / 4 + k)));
     }
     Some(WVal::List(words))
 }
@@ -1658,14 +1663,6 @@ fn w_int_bin(op: &str, a: &Int, b: &Int) -> Option<WVal> {
         "&" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a & b)) } else { None },
         "^" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int(a ^ b)) } else { None },
         "*%" => if !a.is_negative() && !b.is_negative() { Some(WVal::Int((a * b) % pow2(64))) } else { None },
-        "<<" => {
-            let sh = b.to_u32()?;
-            if sh < 64 { Some(WVal::Int(a << sh)) } else { None }
-        }
-        ">>" => {
-            let sh = b.to_u32()?;
-            if sh < 64 { Some(WVal::Int(a >> sh)) } else { None }
-        }
         "==" => Some(WVal::Bool(a == b)),
         "!=" => Some(WVal::Bool(a != b)),
         "<" => Some(WVal::Bool(a < b)),
@@ -1806,38 +1803,25 @@ pub fn weval(
                 (WVal::Int(a), WVal::Int(b)) => w_int_bin(op, a, b),
                 (WVal::Word(xs), WVal::Word(ys)) => match op {
                     "+" => Some(WVal::Word(merge_add(xs, ys))),
-                    "^" => {
-                        let a = w_id_of(tab, xs)?;
-                        let b = w_id_of(tab, ys)?;
-                        let i = tab.find(&WordNode::Xor(a.min(b), a.max(b)))?;
-                        Some(WVal::Word(vec![(i, 1)]))
-                    }
-                    "&" => {
-                        let a = w_id_of(tab, xs)?;
-                        let b = w_id_of(tab, ys)?;
-                        let i = tab.find(&WordNode::Band(a.min(b), a.max(b)))?;
-                        Some(WVal::Word(vec![(i, 1)]))
+                    "^" | "&" => {
+                        let term = w_id_of(tab, xs).zip(w_id_of(tab, ys)).and_then(|(x, y)| {
+                            let (a, b) = (x.min(y), x.max(y));
+                            tab.find(&if op == "^" { WordNode::Xor(a, b) } else { WordNode::Band(a, b) })
+                        });
+                        Some(word_value(term))
                     }
                     _ => None,
                 },
                 (WVal::Word(xs), WVal::Int(n_bi)) => {
                     let n = n_bi.to_u32()?;
-                    let a = w_id_of(tab, xs)?;
-                    match op {
-                        ">>>" if n <= 32 => {
-                            let i = tab.find(&WordNode::Rotr(a, n))?;
-                            Some(WVal::Word(vec![(i, 1)]))
-                        }
-                        ">>" if n < 32 => {
-                            let i = tab.find(&WordNode::Shr(a, n))?;
-                            Some(WVal::Word(vec![(i, 1)]))
-                        }
-                        "<<" if n < 32 => {
-                            let i = tab.find(&WordNode::Shl(a, n))?;
-                            Some(WVal::Word(vec![(i, 1)]))
-                        }
-                        _ => None,
-                    }
+                    // The contract defines these two word/number operations,
+                    // not every shift instruction of the machine.
+                    let node = match op {
+                        ">>>" if n <= 32 => WordNode::Rotr,
+                        ">>" if n < 32 => WordNode::Shr,
+                        _ => return None,
+                    };
+                    Some(word_value(w_id_of(tab, xs).and_then(|a| tab.find(&node(a, n)))))
                 }
                 (WVal::Num(r), WVal::Int(m)) => match op {
                     "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
@@ -1984,7 +1968,8 @@ pub fn weval(
                         }
                     }
                     WVal::Num(r) => {
-                        if !st.facts.plain(r) {
+                        // A packed number is nonnegative if both pieces are.
+                        if !(st.facts.plain(r) || (st.facts.plain(&r_word(r)) && st.facts.plain(&r_high(r)))) {
                             return None;
                         }
                         if fn_nm == "word" {

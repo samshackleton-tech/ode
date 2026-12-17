@@ -18,10 +18,7 @@ theorem highHalf_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
   split at h
   next hk =>
     injection h with h; subst h
-    have ⟨h0, h1⟩ := isWord32Row_sound H hk
-    have e := ev_high ρ x
-    unfold W32i at h1 e ⊢
-    omega
+    exact highRow_sound H hk
   next => exact highOf_sound H h
 
 /-- A word of the frame read from a cell is the four bytes there: the atom of the row is that word. -/

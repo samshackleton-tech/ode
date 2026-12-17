@@ -4260,7 +4260,7 @@ def orSmall (s : Sym) (x : Row) (k : Int) : Option Row :=
 /-- The quotient by 2^32, where it is known without a new unknown (as the halves of a register are found). -/
 def highOf (s : Sym) (r : Row) : Option Row :=
   if Lin.high r == Lin.const 0 && (Lin.isConst r).isNone then (divided s r W32i).map Lin.var
-  else if (Lin.isConst (Lin.word r)).isSome then some (Lin.high r)
+  else if isWord32Row s (Lin.word r) then some (Lin.high r)
   else (divided s r W32i).map Lin.var
 
 /-- Seen at once, a fact being taken more than once: a number not below zero; or so many times a fact (no
@@ -4335,6 +4335,12 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
     else (knownXor r (Lin.const m) s.known).map fun v => .num (Lin.var v)
   else none
 
+/-- A defined word may have no term in the code. Keep its position, but
+    never use it to justify an operation, a call argument or an output. -/
+def wordValue : Option Nat → WVal
+  | some i => .word [(i, 1)]
+  | none => .other
+
 def wbin (look : Node → Option Nat) (s : Sym) (op : String) : WVal → WVal → Option WVal
   | .int a, .int b =>
     match binop op (.int a) (.int b) with
@@ -4343,24 +4349,20 @@ def wbin (look : Node → Option Nat) (s : Sym) (op : String) : WVal → WVal �
     | _ => none
   | .word xs, .word ys =>
     if op == "+" then some (.word (mergeAdd xs ys))
-    else if op == "^" then
-      match idOf look xs, idOf look ys with
-      | some a, some b => (look (.xor (min a b) (max a b))).map fun i => .word [(i, 1)]
-      | _, _ => none
-    else if op == "&" then
-      match idOf look xs, idOf look ys with
-      | some a, some b => (look (.band (min a b) (max a b))).map fun i => .word [(i, 1)]
-      | _, _ => none
+    else if op == "^" then some (wordValue (do
+      let a ← idOf look xs
+      let b ← idOf look ys
+      look (.xor (min a b) (max a b))))
+    else if op == "&" then some (wordValue (do
+      let a ← idOf look xs
+      let b ← idOf look ys
+      look (.band (min a b) (max a b))))
     else none
   | .word xs, .int n =>
     if op == ">>>" ∧ 0 ≤ n ∧ n ≤ 32 then
-      match idOf look xs with
-      | some a => (look (.rotr a n.toNat)).map fun i => .word [(i, 1)]
-      | none => none
+      some (wordValue ((idOf look xs).bind fun a => look (.rotr a n.toNat)))
     else if op == ">>" ∧ 0 ≤ n ∧ n < 32 then
-      match idOf look xs with
-      | some a => (look (.shr a n.toNat)).map fun i => .word [(i, 1)]
-      | none => none
+      some (wordValue ((idOf look xs).bind fun a => look (.shr a n.toNat)))
     else none
   | .num r, .int m =>
     if op == "*" ∧ 0 ≤ m then some (.num (Lin.scale m r))
@@ -4438,10 +4440,7 @@ def inputWordId (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j k : Nat) :
 /-- Keep the positions of all words. A word that the code did not load
     can be passed over, but supplies no term to an operation or output. -/
 def inputWords (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j count k : Nat) : List WVal :=
-  (List.range' k count).map fun pos =>
-    match inputWordId ctx look s j pos with
-    | some i => .word [(i, 1)]
-    | none => .other
+  (List.range' k count).map fun pos => wordValue (inputWordId ctx look s j pos)
 
 /-- Whether a list of `WVal` is the consecutive bytes `off, off+1, ...` of run `r`. -/
 def pbytesSpan (r off : Nat) : List WVal → Bool
@@ -4456,7 +4455,7 @@ def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List 
     else if f == "counter" then (if 0 ≤ n then some (.counter (Lin.const n)) else none)
     else none
   | [.num r] =>
-    if !plain s.facts r then none
+    if !(plain s.facts r || (plain s.facts (Lin.word r) && plain s.facts (Lin.high r))) then none
     else if f == "word" then (atomId look s r).map fun i => .word [(i, 1)]
     else if f == "counter" then some (.counter r)
     else none
