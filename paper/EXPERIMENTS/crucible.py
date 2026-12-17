@@ -205,7 +205,7 @@ def triage_run(
                     "strict_pass": bool(c.get("strict_pass")),
                     "cost_usd": round(float(c.get("total_cost_usd") or 0.0), 4),
                     "rounds": int(c.get("rounds_used") or 0),
-                    "loads": 0,
+                    "loads": c.get("note_requests",0),
                     "api_s": round(float(c.get("total_api_s") or 0.0), 1),
                     "tool_s": round(float(c.get("total_tool_s") or 0.0), 1),
                 })
@@ -224,37 +224,18 @@ def triage_run(
                 "results_native_passes": rj.get("native_passes"),
             }
 
-    for jp in sorted(run_dir.glob("*.json")):
-        if jp.name.startswith("results-"):
-            continue
-        with jp.open("r", encoding="utf-8") as f:
-            j = json.load(f)
-        if not isinstance(j, dict) or "rounds" not in j:
-            continue
-        cid = j.get("cell_id") or jp.stem
-        rounds = j.get("rounds") or []
-        loads = j.get("experience_loads") or []
-        cells_meta.append({
-            "cell": cid,
-            "strict_pass": bool(j.get("strict_pass")),
-            "cost_usd": round(float(j.get("total_cost_usd") or j.get("cost_usd") or 0.0), 4),
-            "rounds": len(rounds),
-            "loads": len(loads),
-            "api_s": round(float(j.get("total_api_s") or sum(float(r.get("api_s") or 0.0) for r in rounds)), 1),
-            "tool_s": round(float(j.get("total_tool_s") or sum(float(r.get("tool_s") or 0.0) for r in rounds)), 1),
-        })
-        if j.get("strict_pass") and j.get("verify2_pass") is False:
-            parity_mismatches.append((cid, "cell", True, False))
-        for r in rounds:
-            fk = r.get("category") or r.get("failure_kind") or ("pass" if r.get("strict_pass") else "unknown")
-            if fk not in ('pass', 'passed') and r.get('stage') != 'passed':
-                fail_kinds[fk] += 1
-            v1_ok = r.get("odeverify_ok")
-            if v1_ok is None and r.get("audit_rc") is not None:
-                v1_ok = (r.get("audit_rc") == 0)
-            v2_ok = r.get("verify2_ok") if r.get("verify2_ok") is not None else r.get("verify2_pass")
-            if v1_ok is not None and v2_ok is not None and bool(v1_ok) != bool(v2_ok):
-                parity_mismatches.append((cid, r.get("round"), v1_ok, v2_ok))
+    # Read the same events once for the short report and the full review.
+    # Local disagreements matter even if no library was ever submitted.
+    dossier = crucible_postmortem.extract_postmortem_dossier(
+        run_dir, results_json=results_json, baseline_json=baseline_json,
+    )
+    for c in dossier['cells']:
+        cells_meta.append(dict(cell=c['cell_id'],strict_pass=c['strict_pass'],cost_usd=c['cost_usd'],
+                               rounds=c['rounds'],loads=c['loads'],api_s=c['api_s'],tool_s=c['tool_s']))
+    for cl in dossier['failure_clusters']:
+        fail_kinds[cl['category']] += cl['count']
+    parity_mismatches = [(m['cell_id'],m['round'],m['odeverify_ok'],m['verify2_ok'])
+                         for m in dossier['parity_mismatches']]
 
     # Count each submitted file once, not its winning copy, last draft or
     # the Workshop snapshots taken between submissions.
@@ -271,9 +252,6 @@ def triage_run(
             if pat.search(txt):
                 smell_hits[sname].append(dp.name)
 
-    dossier = crucible_postmortem.extract_postmortem_dossier(
-        run_dir, results_json=results_json, baseline_json=baseline_json,
-    )
     summary = {
         "run_dir": str(run_dir),
         "cells": cells_meta,
@@ -284,6 +262,7 @@ def triage_run(
         "baseline_delta": dossier["baseline_delta"],
         "selfload_audit": dossier["selfload_audit"],
         "failure_clusters": dossier["failure_clusters"],
+        "local_clusters": dossier["local_clusters"],
         "meta_profile": dossier["meta_profile"],
         "native_anomalies": dossier["native_anomalies"],
         "passing_anomalies": dossier["passing_anomalies"],
@@ -319,6 +298,8 @@ def format_triage_markdown(summary: dict) -> str:
         lines += ["", crucible_postmortem.format_baseline_delta_markdown(summary["baseline_delta"]).rstrip()]
     if summary.get("selfload_audit"):
         lines += ["", crucible_postmortem.format_selfload_audit_markdown(summary["selfload_audit"]).rstrip()]
+    if 'meta_profile' in summary:
+        lines += crucible_postmortem.local_summary(summary,20)
     lines += ["", "## 2. Verifier Parity (Step 6)"]
     if summary["parity_mismatches"]:
         for m in summary["parity_mismatches"]:

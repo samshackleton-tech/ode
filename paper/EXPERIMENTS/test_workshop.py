@@ -134,8 +134,36 @@ class WorkshopTests(unittest.TestCase):
             self.assertEqual(cell['wait_ns'], 720*workshop.NS)
             self.assertEqual(cell['rounds'][0]['provider_error'], 'policy')
             self.assertEqual(cell['rounds'][0]['api_s'], 7)
+            self.assertEqual(cell['rounds'][0]['after_action'],0)
             self.assertNotIn('prompt_tokens',cell['rounds'][0])
             self.assertNotIn('tool_s',cell['rounds'][0])
+
+    def test_reports_count_submissions_separately_from_service_stops(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=Path(td)
+            cell, _, _, _ = self.exercise(folder, ['not an action',RuntimeError('provider stopped')])
+            self.assertEqual(cell['rounds'][0]['after_action'],1)
+            batch=self.exercise(folder, ['```ode\n'+ENTRY+'\n```'],flow='batch')[0]
+            batch['final_metrics'].update(code_bytes=72,proof_bytes=45)
+            with patch.object(suite,'EXP_DIR',folder):
+                js,md=suite.write_results('demo','rev',[{'id':'demo'}],['m'],['arm64'],[batch,cell],None)
+            score=json.loads(js.read_text())
+            self.assertEqual((score['total_rounds'],score['submissions'],score['service_stops']),(2,1,1))
+            self.assertEqual([row['submissions'] for row in score['cells']],[1,0])
+            text=md.read_text()
+            self.assertNotIn('`cyc/B`',text)
+            self.assertIn('72 B | 45 B',text)
+            self.assertIn('MISS (api_error) | 0 |',text)
+
+    def test_rejected_edit_has_a_report_and_no_new_source(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=Path(td)
+            cell, prompts, _, _ = self.exercise(folder,['not an action','STOP'])
+            tag=cell['cell_id']+'.w1'
+            report=(folder/(tag+'.diag.txt')).read_text()
+            self.assertIn('No changes.',report)
+            self.assertIn(report,prompts[1][-1])
+            self.assertFalse((folder/(tag+'.ode')).exists())
 
     def test_progress_and_delivery(self):
         with tempfile.TemporaryDirectory() as td:

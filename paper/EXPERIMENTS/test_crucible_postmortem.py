@@ -199,6 +199,21 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertEqual(dossier['stop_causes'], {'search_limit': 1})
             self.assertIn('`search_limit`: 1', pm.format_dossier_markdown(dossier))
 
+    def test_completed_score_requires_all_records_of_the_same_sessions(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=pathlib.Path(td)
+            results=_make_sample_run(folder)
+            score=json.loads(results.read_text())
+            score.update(status='complete',total_cells=4,completed_cells=4)
+            results.write_text(json.dumps(score))
+            self.assertEqual(pm.extract_postmortem_dossier(folder)['n_cells'],4)
+            sample=next(folder.glob('t1__*.json'))
+            cell=json.loads(sample.read_text())
+            for other in (dict(cell,target='different'),dict(cell,rounds=[]),{}):
+                sample.write_text(json.dumps(other))
+                with self.assertRaisesRegex(ValueError,'score'):
+                    pm.extract_postmortem_dossier(folder)
+
     def test_01_dossier_clustering_meta_anomalies_and_required_dispositions(self):
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
@@ -247,6 +262,27 @@ class TestCruciblePostmortem(unittest.TestCase):
                 self.assertIn('Native / Relay Anomalies', packet)
                 self.assertIn('18*v0 <= 2^64 - 1', packet)
             self.assertEqual(pm.format_dossier_markdown(d),md)
+
+    def test_review_search_skips_build_trees_before_listing_files(self):
+        from unittest.mock import patch
+        import os
+        with tempfile.TemporaryDirectory() as td:
+            root=pathlib.Path(td)
+            for folder in ('lib','target','lib/.lake'):
+                path=root/folder
+                path.mkdir()
+                (path/'note.md').write_text('test phrase')
+            tools=pm.PostmortemToolset(root,root,allow_repro=False)
+            seen=[]
+            scan=os.scandir
+            def trace(path):
+                seen.append(pathlib.Path(path).name)
+                return scan(path)
+            with patch.object(os,'scandir',side_effect=trace):
+                self.assertEqual(tools.dispatch('list_files',dict(glob_pattern='*.md')),'lib/note.md')
+                self.assertEqual(tools.dispatch('grep_files',dict(pattern='phrase')),'lib/note.md:1: test phrase')
+            self.assertNotIn('.lake',seen)
+            self.assertNotIn('target',seen)
 
     def test_02_toolset_readonly_sandbox_and_credential_refusal(self):
         with tempfile.TemporaryDirectory() as td:
@@ -635,11 +671,99 @@ class TestCruciblePostmortem(unittest.TestCase):
             self.assertIn('parity:workshop_w1', {x['id'] for x in d['required_dispositions']})
             self.assertEqual(d['parity_mismatches'][0]['round'],'w1')
             self.assertIn('provider: policy',d['failure_clusters'][0]['signature'])
+            triage=crucible.triage_run(folder)
+            self.assertIn(('workshop','w1',True,False),triage['parity_mismatches'])
+            self.assertIn('MISMATCH',crucible.format_triage_markdown(triage))
             self.assertEqual(d['meta_profile']['by_model_task'][0]['api_samples'],0)
             self.assertEqual(d['meta_profile']['by_model_task'][0]['tool_samples'],0)
             for headline in ('Search limit reached.', 'no proof found. Search limit reached.'):
                 signature=pm.normalize_diag_signature('arith_need_compare',headline+'\nneed compare\ncomparison at this step: x versus y')
                 self.assertIn('search limit',signature)
+
+    def test_local_stops_and_late_calls_survive_without_a_submission(self):
+        # Only two of the four model turns below reach a local tool. A
+        # rejected edit, an API overrun and a submission are different events.
+        with tempfile.TemporaryDirectory() as td:
+            folder = pathlib.Path(td)
+            for flow in ('batch','workshop'):
+                cell = dict(cell_id=flow,task='t',model='m',target='arm64',arm=flow+'_selfload',
+                    trial=dict(workflow=flow,experience='exp_selfload',window_s=360),strict_pass=False,
+                    native_status='not_run',expected_contract_id='a'*52,late_pass=False,wait_ns=360*10**9,
+                    experience_mode='self-load',actions=[],rounds=[])
+                if flow=='workshop':
+                    cell['actions']=[dict(op='PROVE',result='stopped',rc=1,stop_cause='proof_stop',tool_s=4),
+                                     dict(op='ASM',result='stopped',rc=2,tool_s=1),
+                                     dict(op='INVALID',result='rejected',reason='missing fence')]
+                    cell['late_reply']=dict(request_ns=300*10**9,elapsed_ns=407*10**9,
+                        finish_reason='length',api_s=107,completion_tokens=32768)
+                    (folder/'workshop.w1.diag.txt').write_text('refused: no proof rule for this AND mask')
+                    (folder/'workshop.w2.diag.txt').write_text('ode: /data/ode_work_a/entry.ode: no function scan')
+                (folder/(flow+'.json')).write_text(json.dumps(cell))
+            d=pm.extract_postmortem_dossier(folder)
+            self.assertEqual((d['n_rounds'],d['n_failing_rounds'],d['n_clusters']),(0,0,0))
+            stops={c['category']:c for c in d['local_clusters']}
+            self.assertEqual(set(stops),{'mask_shape','entry_missing','invalid_action'})
+            self.assertEqual(stops['mask_shape']['examples'][0]['diag_file'],'workshop.w1.diag.txt')
+            self.assertNotIn('ode_work_',stops['entry_missing']['signature'])
+            self.assertEqual(d['meta_profile']['length_truncations'][0]['round'],'late_reply')
+            text=pm.format_dossier_markdown(d)
+            for message in ('workshop.w1','workshop.w2','missing fence','47.000','late_reply'):
+                self.assertIn(message,text)
+            self.assertNotIn('workshop.rw',text)
+            summary=crucible.triage_run(folder)
+            self.assertEqual(summary['local_clusters'],d['local_clusters'])
+            brief=crucible.format_triage_markdown(summary)
+            self.assertIn('workshop.w2',brief)
+            self.assertIn('47.000',brief)
+            self.assertNotIn('workshop.rw',brief)
+
+    def test_aggregate_local_stops_across_workspaces_not_search_causes(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=pathlib.Path(td)
+            for flow in ('batch','workshop'):
+                cell=dict(cell_id=flow,task='t',model='m',target='x86_64',arm=flow+'_selfload',
+                    trial=dict(workflow=flow,experience='exp_selfload',window_s=360),strict_pass=False,
+                    native_status='not_run',expected_contract_id='a'*52,late_pass=False,wait_ns=360*10**9,
+                    experience_mode='self-load',actions=[],rounds=[])
+                if flow=='workshop':
+                    cell['actions']=[dict(op='ASM',rc=2,result='stopped') for _ in range(2)]
+                    for n in (1,2):
+                        (folder/f'workshop.w{n}.diag.txt').write_text(
+                            f'ode: /data/ode_work_{n}/entry.ode: line {n}: unknown vector intrinsic `example`')
+                    cell['actions'] += [dict(op='PROVE',result='stopped',stop_cause='search_limit',rc=1,
+                        selected={'request':'need below'}), dict(op='PROVE',result='repeat',repeat_of='W3')]
+                    (folder/'workshop.w3.diag.txt').write_text('need below')
+                    cell['actions'].append(dict(op='SUBMIT',round=1,result='arith_need_below'))
+                    cell['rounds']=[dict(round=1,category='arith_need_below',stop_cause='search_limit',
+                        selected={'request':'need below'},diagnostic_head='need below')]
+                (folder/(flow+'.json')).write_text(json.dumps(cell))
+            d=pm.extract_postmortem_dossier(folder)
+            self.assertEqual(d['n_failing_rounds'],1)
+            self.assertEqual(d['failure_clusters'][0]['category'],'arith_need_below')
+            self.assertEqual(sum(c['count'] for c in d['local_clusters']),3)
+            merged,limit=d['local_clusters']
+            self.assertEqual(merged['count'],2)
+            self.assertEqual(limit['category'],'arith_need_below')
+            item,=[x for x in d['required_dispositions'] if x['id']=='local:'+merged['cluster_id']]
+            self.assertEqual(item['examples'],['workshop.w1','workshop.w2'])
+            self.assertIn('sampled need below',pm.format_dossier_markdown(d))
+            self.assertIn('cluster:'+d['failure_clusters'][0]['cluster_id'],
+                          [x['id'] for x in d['required_dispositions']])
+
+    def test_timed_note_audit_distinguishes_target_and_denial(self):
+        cells=[]
+        for flow in ('batch','workshop'):
+            cell=dict(cell_id=flow,task='t',model='m',target='arm64',arm=flow+'_selfload',
+                trial=dict(workflow=flow,experience='exp_selfload',window_s=360),strict_pass=False,
+                native_status='not_run',expected_contract_id='a'*52,late_pass=False,wait_ns=360*10**9,
+                experience_mode='self-load',actions=[],rounds=[])
+            cell['experience_loads']=[dict(loaded=['note.md'],missing=['examples/x__x86_64.ode'])]
+            if flow=='workshop':
+                cell['experience_loads']=[dict(loaded=['examples/y__x86_64_2.ode'],missing=[])]
+            cells.append((pathlib.Path(flow+'.json'),cell))
+        audit=pm.extract_selfload_audit(cells)
+        self.assertEqual([x['cell_id'] for x in audit['wrong_target_loads']],['workshop'])
+        self.assertIn('examples/y__x86_64_2.ode',pm.format_selfload_audit_markdown(audit))
 
     def test_account_for_local_limits_and_resource_failures(self):
         storage = "OSError: [Errno 28] No space left on device: 'tmp.head'"

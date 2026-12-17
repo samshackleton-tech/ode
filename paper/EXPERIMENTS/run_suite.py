@@ -809,6 +809,8 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
         return "concrete_counterexample"
     if "fast-fail prover stopped" in low:
         return "prover_fast_fail"
+    if 'no proof rule for this and mask' in low:
+        return 'mask_shape'
     # Classify the request separately from the reason the search stopped.
     # Archived reports can lack the structured record.
     recorded = (selected or {}).get('request')
@@ -923,7 +925,7 @@ def classify_failure(stage: str, out: str, rc: int, selected=None) -> str:
             or "a list written out where a number" in low
             or "a called function's `ensures` that is not the list" in low):
         return "unsupported_spec_or_hl"
-    if re.search(r"\bfunction\s+\S+\s+not found\b", low):
+    if re.search(r"\bfunction\s+\S+\s+not found\b|\bno function [a-z_]\w*\b", low):
         return "entry_missing"
     if "takes another number of things" in low:
         return "compile_or_parse_error"
@@ -1767,17 +1769,19 @@ def run_cell(task: dict, model: str, target: str, args, api_key: str,
 
 def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, prover_sem, env, last_stop=None):
     """A tool action can edit one file but cannot set the cell's verdict."""
+    reasoning, cached = _extract_usage_details(usage)
     event = dict(op='INVALID', api_s=round(api_s, 3), cost_usd=cost, tool_s=0,
                  cumulative_usd=cell['total_cost_usd'], finish_reason=usage.get('finish_reason'),
                  prompt_tokens=usage.get('prompt_tokens'), completion_tokens=usage.get('completion_tokens'),
-                 first_content_s=usage.get('first_content_s'), cached_tokens=_extract_usage_details(usage)[1])
+                 first_content_s=usage.get('first_content_s'), reasoning_tokens=reasoning, cached_tokens=cached)
     cell['actions'].append(event)
     prefix = folder / f"{cell['cell_id']}.w{len(cell['actions'])}"
     Path(str(prefix) + '.reply.txt').write_text(reply, encoding='utf-8')
     source = cand.read_text(encoding='utf-8') if cand.exists() else ''
     try:
         if usage.get('finish_reason') == 'length':
-            raise ValueError('reply hit the token limit; no edits applied')
+            raise ValueError('Reply hit the token limit. The previous file is intact. '
+                             'Send a small edit, or SUBMIT the saved file if ready.')
         flow = task.get('trial', {}).get('workflow')
         text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'],
                                                      helpers=flow != 'editor', workflow=flow)
@@ -1796,7 +1800,9 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
             event.update(pending=gaps, bodies=bodies, is_entry=name == task['entry_fn'])
     except ValueError as exc:
         event.update(result='rejected', reason=str(exc))
-        return source, f'No changes. {exc}'
+        report = f'No changes. {exc}'
+        Path(str(prefix) + '.diag.txt').write_text(report, encoding='utf-8')
+        return source, report
     if flow in workshop.ENTRY_PROOF:
         entry = None if bodies is None else task['entry_fn'] in bodies
     else:
@@ -2038,7 +2044,8 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         ended = clock.elapsed()
                         duration = (ended - request_ns) / workshop.NS
                         cell['total_api_s'] += duration
-                        failure.update(request_ns=request_ns, elapsed_ns=ended, api_s=duration)
+                        failure.update(request_ns=request_ns, elapsed_ns=ended, api_s=duration,
+                                       after_action=len(cell['actions']), after_load=len(cell['experience_loads']))
                         cell['stopped_reason'] = 'window_closed' if ended >= clock.limit else 'api_error'
                     cell['rounds'].append(failure)
                     _log(f"[err]   {cell_id} R{rnum}: API error: {exc}")
@@ -2061,7 +2068,7 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
                         api_s=api_s, cost_usd=cost, request_ns=request_ns, elapsed_ns=reply_ns,
                         finish_reason=usage.get('finish_reason'), prompt_tokens=usage.get('prompt_tokens'),
                         completion_tokens=usage.get('completion_tokens'), first_content_s=usage.get('first_content_s'),
-                        cached_tokens=_extract_usage_details(usage)[1])
+                        reasoning_tokens=_extract_usage_details(usage)[0], cached_tokens=_extract_usage_details(usage)[1])
                     cell['stopped_reason'] = 'window_closed' if late else 'voluntary_stop'
                     api_failed = True
                     break
@@ -2762,8 +2769,15 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         ],
     }
 
-    if not in_progress and any('trial' in c for c in cells_sorted):
-        summary['paired_outcomes'] = workshop.measure(cells_sorted)
+    timed = any('trial' in c for c in cells_sorted)
+    if timed:
+        # A provider stop gets a round number for the log. It submits no file.
+        for row in summary['cells']:
+            row['submissions'] = row['rounds_used'] - row['round_categories'].count('api_error')
+        summary['submissions'] = sum(row['submissions'] for row in summary['cells'])
+        summary['service_stops'] = total_rounds - summary['submissions']
+        if not in_progress:
+            summary['paired_outcomes'] = workshop.measure(cells_sorted)
     json_path = EXP_DIR / f"results-{run_id}.json"
     tmp_json = EXP_DIR / f".results-{run_id}.json.tmp"
     with tmp_json.open("w", encoding="utf-8") as f:
@@ -2783,6 +2797,9 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
         f"- **Total rounds / API spend:** {total_rounds} rounds, **${total_cost:.2f}** USD",
         "",
     ]
+    if timed:
+        md_lines += [f"The {total_rounds} round records cover {summary['submissions']} submissions and "
+                     f"{summary['service_stops']} service stops. Local previews are separate.", '']
     if 'paired_outcomes' in summary:
         md_lines += [workshop.format_score(summary['paired_outcomes']), '']
     distinct_arms = sorted({c.get("arm") for c in summary["cells"] if c.get("arm")})
@@ -2820,16 +2837,13 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
             )
         md_lines.append("")
 
-    md_lines += [
-        "## Cell-by-Cell Outcomes",
-        "",
-        "Each row reports one cold-room cell: verdict, rounds used, API cost, compiled code size, `ode-verify2` status, and real-silicon test result.",
-        "",
-    ]
+    md_lines += ["## Cell-by-Cell Outcomes", "",
+                 "Each row shows what one session delivered, its API cost and the results of the second verifier and native test.", ""]
     if has_arms:
+        metrics = "Submissions | Code | Proof" if timed else "Rounds | Initial -> Best `cyc/B` | Unroll (B/it)"
         md_lines += [
-            "| Task | Model | Target | Arm | Verdict | Rounds | Initial -> Best `cyc/B` | Unroll (B/it) | Cost (USD) | `ode-verify2` | Native CPU |",
-            "| --- | --- | --- | --- | --- | ---: | --- | ---: | ---: | --- | --- |",
+            f"| Task | Model | Target | Arm | Verdict | {metrics} | Cost (USD) | `ode-verify2` | Native CPU |",
+            "| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |",
         ]
         for c in summary["cells"]:
             verdict = f"PASS (R{c['rounds_to_pass']}, best R{c['best_round']})" if c["strict_pass"] else f"FAIL ({c['round_categories'][-1] if c['round_categories'] else 'none'})"
@@ -2838,16 +2852,20 @@ def write_results(run_id: str, prereg_commit: str, tasks: list[dict], models: li
                     verdict = ('PASS' if c['strict_pass'] else 'LATE') + f" ({c['delivery_ns']/workshop.NS:.3f} s)"
                 else:
                     verdict = f"MISS ({c['stopped_reason']})"
-            ip = (c.get("initial_perf") or {}).get("cyc_per_b")
-            bp = (c.get("best_perf") or {}).get("cyc_per_b")
-            lb = (c.get("best_perf") or {}).get("load_bytes")
-            perf_s = f"{ip:.2f} -> **{bp:.2f}**" if (ip is not None and bp is not None) else "—"
-            lb_s = f"{lb} B" if lb else "—"
+                fm = c['final_metrics'] or {}
+                sizes = [f'{fm[k]} B' if k in fm else '—' for k in ('code_bytes','proof_bytes')]
+                measures = f"{c['submissions']} | {sizes[0]} | {sizes[1]}"
+            else:
+                ip = (c.get("initial_perf") or {}).get("cyc_per_b")
+                bp = (c.get("best_perf") or {}).get("cyc_per_b")
+                lb = (c.get("best_perf") or {}).get("load_bytes")
+                perf_s = f"{ip:.2f} -> **{bp:.2f}**" if (ip is not None and bp is not None) else "—"
+                measures = f"{c['rounds_used']} | {perf_s} | " + (f"{lb} B" if lb else "—")
             v2_s = "shown" if c["verify2_pass"] is True else ("refused" if c["verify2_pass"] is False else "—")
             nat_s = c["native_detail"] if c["native_status"] == "pass" else c["native_status"]
             md_lines.append(
-                f"| `{c['task']}` | `{c['model']}` | `{c['target']}` | `{c.get('arm') or ''}` | {verdict} | {c['rounds_used']} | "
-                f"{perf_s} | {lb_s} | ${c['total_cost_usd']:.2f} | {v2_s} | {nat_s} |"
+                f"| `{c['task']}` | `{c['model']}` | `{c['target']}` | `{c.get('arm') or ''}` | {verdict} | "
+                f"{measures} | ${c['total_cost_usd']:.2f} | {v2_s} | {nat_s} |"
             )
     else:
         md_lines += [

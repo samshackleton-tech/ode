@@ -93,6 +93,7 @@ def normalize_diag_signature(category: str, diag_text: str, selected=None, stop_
                  [(selected.get('spec') or {}).get('goal') or (selected.get('calls') or {}).get('needed')])
         sig = [request, phase, *goals]
         if stop_cause == 'search_limit' or selected.get('search_limited'):
+            sig[0] = 'sampled ' + sig[0]
             sig.insert(0, 'search limit')
         return _normalize_signature(' | '.join(filter(None, sig)))
     primary = run_suite.extract_primary_diagnostic(diag_text or "")
@@ -151,6 +152,8 @@ def normalize_diag_signature(category: str, diag_text: str, selected=None, stop_
 
 
 def _normalize_signature(sig):
+    # A new workspace for each session must not split one diagnosis by author.
+    sig = re.sub(r"(?:/[^\s:/]+)*/ode_(?:work|cell)_[^\s:/]+/", "", sig)
     sig = re.sub(r"/tmp/[^\s:)]+", "<tmp>", sig)
     sig = re.sub(r"the contract of [A-Za-z0-9_]+", "the contract of <fn>", sig)
     sig = re.sub(r"in fn `[A-Za-z0-9_]+`", "in fn `<fn>`", sig)
@@ -332,12 +335,25 @@ def _repair_audit(cell_files):
     return {'repair_pairs': dict(totals), 'repair_arms': list(arms), 'parents': parent_counts}
 
 
+def _other_target(target, files):
+    other = {'x86_64':'arm64', 'arm64':'x86_64'}.get(target)
+    return [f for f in files if other and re.search(rf"__{other}(?:_\d+)?\.",f)]
+
+
 def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
     """Distinguish assigned access to notes from the files each session read."""
     if any('trial' in c for _, c in cell_files):
         cells = [c for _, c in cell_files]
-        notes = collections.Counter(c['trial']['workflow'] for c in cells if _extract_loaded_files(c))
-        return {'timed': run_suite.workshop.measure(cells), 'readers': dict(notes)}
+        notes = collections.Counter()
+        wrong = []
+        for c in cells:
+            files = _extract_loaded_files(c)
+            if files:
+                notes[c['trial']['workflow']] += 1
+                bad = _other_target(c['target'],files)
+                if bad:
+                    wrong.append(dict(cell_id=c['cell_id'],target=c['target'],loaded=bad))
+        return {'timed': run_suite.workshop.measure(cells), 'readers': dict(notes), 'wrong_target_loads':wrong}
     if any('repair' in c or (c.get('parent_task') and any(c.get('arm') in arms for arms in run_suite.REPAIR_ARMS))
            for _, c in cell_files):
         return _repair_audit(cell_files)
@@ -365,15 +381,13 @@ def extract_selfload_audit(cell_files: list[tuple[pathlib.Path, dict]]) -> dict:
 
     for c in sl_cells:
         loaded = c["loaded"]
-        other_tgt = "x86_64" if c["target"] == "arm64" else ("arm64" if c["target"] == "x86_64" else "")
         if not loaded:
             zero_load.append(c["cell_id"])
         if "field_notes.md" not in loaded:
             skipped_notes.append(c["cell_id"])
-        if other_tgt:
-            bad = [f for f in loaded if re.search(rf"__{re.escape(other_tgt)}(?:_\d+)?\.", f)]
-            if bad:
-                wrong_target.append({"cell_id": c["cell_id"], "target": c["target"], "loaded": bad})
+        bad = _other_target(c['target'],loaded)
+        if bad:
+            wrong_target.append({"cell_id": c["cell_id"], "target": c["target"], "loaded": bad})
         sl_passes += 1 if c["strict_pass"] else 0
         # Match against exp_prompt twin by full model ID (avoid short-name collisions across providers)
         twin = by_arm_key.get((c["task"], c["model_full"], c["target"], "exp_prompt"))
@@ -414,7 +428,9 @@ def extract_postmortem_dossier(
     """Deterministically build 100%-coverage failure clusters, Step 5 meta/latency
     profiles, Step 9 passing-code anomalies, and required disposition items."""
     cell_files = _load_cell_files(run_dir)
-    clusters_map: dict[tuple[str, str], dict] = {}
+    clusters_map, workshop_stops = {}, {}
+    late_calls = []
+    local_tools = []
     mt_buckets: dict[tuple[str, str], dict] = {}
     all_cells_meta: list[dict] = []
     all_round_rows: list[dict] = []
@@ -449,9 +465,45 @@ def extract_postmortem_dossier(
         total_cost = float(j.get("total_cost_usd") or j.get("cost_usd") or sum(float(r.get("cost_usd") or 0.0) for r in rounds))
         loads = list(j.get("experience_loads") or [])
         local = [a for a in j.get('actions', []) if a['op'] != 'SUBMIT']
+
+        def collect(table, event, category, pos, tag, diagnostic, final=False):
+            sig = normalize_diag_signature(category, diagnostic, event.get('selected'), event.get('stop_cause'))
+            key = category, sig
+            if key not in table:
+                table[key] = dict(cluster_id=_cluster_id(category, sig), category=category, signature=sig,
+                    count=0, final_round_count=0, tasks=collections.Counter(), models=collections.Counter(),
+                    targets=collections.Counter(), search_limits=0, examples=[])
+            group = table[key]
+            group['count'] += 1
+            group['search_limits'] += int(event.get('stop_cause')=='search_limit')
+            group['final_round_count'] += int(final)
+            group['tasks'][task] += 1
+            group['models'][_short_model(model)] += 1
+            group['targets'][target] += 1
+            if len(group['examples']) >= 3 and (not final or any(x['is_final'] for x in group['examples'])):
+                return
+            example = dict(cell_id=cid, round=pos, is_final=final, head=diagnostic.strip()[:360])
+            for field, suffix in [('ode_file', 'ode'), ('diag_file', 'diag.txt')]:
+                path = run_dir / f'{jp.stem}.{tag}.{suffix}'
+                example[field] = path.name if path.is_file() else ''
+            if len(group['examples']) < 3:
+                group['examples'].append(example)
+            else:
+                group['examples'][-1] = example
+
         # A SUBMIT already has a round. Its API charge belongs there once.
         if 'trial' in j:
             flow = j['trial']['workflow']
+            late = j.get('late_reply')
+            if late:
+                window = j['trial']['window_s'] * run_suite.workshop.NS
+                end = late['elapsed_ns']
+                late_calls.append(dict(cell_id=cid,api_s=late.get('api_s'),
+                    over_ns=max(0,end-window),finish=late.get('finish_reason')))
+                if late.get('finish_reason') == 'length':
+                    length_truncations.append(dict(cell_id=cid,round='late_reply',category='late_token_limit',
+                        prompt_tokens=late.get('prompt_tokens'),completion_tokens=late.get('completion_tokens'),
+                        api_s=late.get('api_s')))
             # A helper disagreement is still a reader mismatch even if no
             # whole program was ever submitted. Keep its Workshop action ID.
             for i, action in enumerate(j.get('actions', []), 1):
@@ -461,9 +513,22 @@ def extract_postmortem_dossier(
                         length_truncations.append(dict(cell_id=cid, round=step, category='local_token_limit',
                             prompt_tokens=action.get('prompt_tokens'), completion_tokens=action.get('completion_tokens'),
                             api_s=action.get('api_s')))
-                    if (action.get('stop_cause') == 'workspace_storage' or (action.get('rc') and
-                            run_suite.storage_failure(_read_text_limited(run_dir / f'{jp.stem}.{step}.diag.txt', 16384)))):
-                        storage_stops.append((cid,step))
+                    if action.get('tool_s'):
+                        local_tools.append(dict(cell_id=cid,step=step,op=action['op'],
+                            tool_s=action['tool_s'], queue_s=action.get('queue_s'),
+                            forecast_s=action.get('forecast_s')))
+                    # A repeat is a reference to an earlier report, not another stop.
+                    status = action.get('result')
+                    if status in ('stopped','rejected','needs bodies'):
+                        diag = (_read_text_limited(run_dir / f'{jp.stem}.{step}.diag.txt',16384)
+                                or action.get('reason') or status)
+                        if action.get('stop_cause')=='workspace_storage' or run_suite.storage_failure(diag):
+                            storage_stops.append((cid,step))
+                        if status=='stopped':
+                            category = run_suite.classify_failure('pack', diag, action.get('rc'), action.get('selected'))
+                        else:
+                            category = 'invalid_action' if status=='rejected' else 'needs_bodies'
+                        collect(workshop_stops,action,category,step,step,diag)
                 readers = action.get('verifiers', {})
                 if action.get('stop_cause') == 'verifier_disagreement':
                     parity_mismatches.append(dict(cell_id=cid, round=f'w{i}',
@@ -590,7 +655,6 @@ def extract_postmortem_dossier(
             if is_pass_round:
                 continue
             diag_file = run_dir / f"{jp.stem}.r{rnum}.diag.txt"
-            ode_file = run_dir / f"{jp.stem}.r{rnum}.ode"
             # Prefer full saved `.diag.txt` over 600-char truncated JSON `diagnostic_head` so signatures never clip mid-line.
             diag_txt = _read_text_limited(diag_file, 4000) or str(r.get("diagnostic_head") or "")
             if r.get('stop_cause') == 'workspace_storage' or run_suite.storage_failure(diag_txt):
@@ -598,41 +662,11 @@ def extract_postmortem_dossier(
             if cat == 'api_error' and not diag_txt:
                 kind = r.get('provider_error') or run_suite.provider_error_kind(r.get('error') or '')
                 diag_txt = f'provider: {kind}'
-            sig = normalize_diag_signature(cat, diag_txt, r.get('selected'), r.get('stop_cause'))
-            ckey = (cat, sig)
-            cl = clusters_map.get(ckey)
-            if cl is None:
-                cl = {
-                    "cluster_id": _cluster_id(cat, sig), "category": cat, "signature": sig,
-                    "count": 0, "final_round_count": 0,
-                    "tasks": collections.Counter(), "models": collections.Counter(),
-                    "targets": collections.Counter(), "examples": [],
-                }
-                clusters_map[ckey] = cl
-            cl["count"] += 1
-            is_final = (idx == len(rounds) - 1) and not strict_pass
-            if is_final:
-                cl["final_round_count"] += 1
-            cl["tasks"][task] += 1
-            cl["models"][_short_model(model)] += 1
-            cl["targets"][target] += 1
-            if len(cl["examples"]) < 3 or (is_final and len(cl["examples"]) < 4):
-                cl["examples"].append({
-                    "cell_id": cid, "round": rnum, "is_final": is_final,
-                    "ode_file": ode_file.name if ode_file.is_file() else "",
-                    "diag_file": diag_file.name if diag_file.is_file() else "",
-                    "head": diag_txt.strip()[:360],
-                })
+            collect(clusters_map,r,cat,rnum,f'r{rnum}',diag_txt,idx==len(rounds)-1 and not strict_pass)
 
-    clusters = []
-    for cl in clusters_map.values():
-        clusters.append({
-            "cluster_id": cl["cluster_id"], "category": cl["category"], "signature": cl["signature"],
-            "count": cl["count"], "final_round_count": cl["final_round_count"],
-            "tasks": dict(cl["tasks"].most_common()), "models": dict(cl["models"].most_common()),
-            "targets": dict(cl["targets"].most_common()), "examples": cl["examples"][:3],
-        })
-    clusters.sort(key=lambda c: (-c["final_round_count"], -c["count"], c["cluster_id"]))
+    def ranked(table):
+        return sorted(table.values(),key=lambda c: (-c['final_round_count'], -c['count'], c['cluster_id']))
+    clusters, local_clusters = ranked(clusters_map), ranked(workshop_stops)
 
     by_mt = []
     for (_m, _t), bk in sorted(mt_buckets.items()):
@@ -663,18 +697,19 @@ def extract_postmortem_dossier(
     median_cell_s = statistics.median([c["total_s"] for c in all_cells_meta]) if all_cells_meta else 0.0
 
     required_dispositions = []
-    for cl in clusters:
+    for cl in clusters + local_clusters:
+        local_stop = isinstance(cl['examples'][0]['round'],str)
         if cl["count"] >= 2 or cl["final_round_count"] >= 1 or cl["category"] in (
             "other", "output_token_limit", "output_token_limit_partial"
-        ):
+        ) or cl['search_limits']:
             required_dispositions.append({
-                "id": f"cluster:{cl['cluster_id']}",
-                "kind": "failure_cluster",
+                "id": ('local:' if local_stop else 'cluster:') + cl['cluster_id'],
+                "kind": "local_stop" if local_stop else "failure_cluster",
                 "category": cl["category"],
                 "count": cl["count"],
                 "final_round_count": cl["final_round_count"],
                 "summary": cl["signature"],
-                "examples": [f"{e['cell_id']}.r{e['round']}" for e in cl["examples"]],
+                "examples": [f"{e['cell_id']}.{'' if local_stop else 'r'}{e['round']}" for e in cl["examples"]],
                 "status": "open", "note": "", "commit": "", "proposal_path": "",
             })
     for cid,step in storage_stops:
@@ -716,6 +751,18 @@ def extract_postmortem_dossier(
     if res_p is None:
         cands = sorted(run_dir.glob("results-*.json"))
         res_p = cands[0] if cands else None
+    if res_p and res_p.is_file():
+        with res_p.open(encoding='utf-8') as f:
+            score = json.load(f)
+        if score.get('status') == 'complete':
+            # A missing or mislabeled record must not make a failure disappear.
+            def identity(cell, rounds):
+                return (cell['task'], cell['model'], cell['target'], cell.get('arm') or '',
+                        bool(cell.get('strict_pass')), cell[rounds])
+            saved = collections.Counter(identity(c,'rounds') for c in all_cells_meta)
+            scored = collections.Counter(identity(c,'rounds_used') for c in score['cells'])
+            if saved != scored or sum(saved.values()) != score['total_cells']:
+                raise ValueError('session records do not match the complete score')
     baseline_delta = (
         compute_baseline_delta(res_p, baseline_json)
         if (baseline_json is not None and res_p is not None and baseline_json.is_file() and res_p.is_file())
@@ -741,6 +788,7 @@ def extract_postmortem_dossier(
     return {
         "run_dir": str(run_dir),
         "n_cells": len(all_cells_meta),
+        "cells": all_cells_meta,
         "n_rounds": len(all_round_rows),
         "n_failing_rounds": sum(cl["count"] for cl in clusters),
         "n_clusters": len(clusters),
@@ -749,7 +797,10 @@ def extract_postmortem_dossier(
         "baseline_delta": baseline_delta,
         "selfload_audit": selfload_audit,
         "failure_clusters": clusters,
+        "local_clusters": local_clusters,
         "meta_profile": {
+            'late_calls': late_calls,
+            'slowest_local_tools': sorted(local_tools,key=lambda a:-a['tool_s'])[:8],
             'turns': [dict(flow=flow, kind=kind, **values) for (flow, kind), values in sorted(turns.items())],
             "by_model_task": by_mt,
             "stragglers_cells": stragglers_cells,
@@ -807,8 +858,10 @@ def format_selfload_audit_markdown(sa: dict) -> str:
         readers = collections.Counter(sa['readers'])
         groups = run_suite.workshop.workflows(sa['timed'])
         text = ', '.join(f"{'Workshop' if k == 'workshop' else k} {readers[k]}" for k in groups)
+        wrong = ''.join(f"{item['cell_id']} read opposite-ISA files: {', '.join(item['loaded'])}.\n"
+                        for item in sa.get('wrong_target_loads',[]))
         return (run_suite.workshop.format_score(sa['timed']) + '\n\n'
-                f"Sessions reading notes from the index: {text}. Note access was matched; reads were choices.\n")
+                f"Sessions reading notes from the index: {text}. Note access was matched; reads were choices.\n"+wrong)
     if 'repair_pairs' in sa:
         t = collections.Counter(sa['repair_pairs'])
         a, b = sa.get('repair_arms', ('old', 'new'))
@@ -843,6 +896,33 @@ def format_selfload_audit_markdown(sa: dict) -> str:
             + ", ".join(f"`{w['cell_id']}` loaded {w['loaded']}" for w in sa["wrong_target_loads"][:6])
         )
     return "\n".join(lines) + "\n"
+
+
+def local_summary(dossier, max_clusters):
+    """Keep the Workshop evidence identical in triage and the review packets."""
+    lines = []
+    if dossier['meta_profile'].get('slowest_local_tools'):
+        lines += ['', '### Longest local tools (forecast, if any, is included in tool time)']
+        for a in dossier['meta_profile']['slowest_local_tools']:
+            lines.append(f"- {a['cell_id']}.{a['step']} {a['op']}: tool {a['tool_s']} s, "
+                         f"queue {a['queue_s']}, forecast {a['forecast_s']}")
+    if dossier['meta_profile'].get('late_calls'):
+        lines += ['', '### Replies after the window (never applied)']
+        for call in dossier['meta_profile']['late_calls']:
+            lines.append(f"- {call['cell_id']}: API {call['api_s']} s, "
+                         f"{call['over_ns']/run_suite.workshop.NS:.3f} s past the window, {call['finish']}")
+    local = dossier.get('local_clusters') or []
+    if local:
+        n = sum(cl['count'] for cl in local)
+        lines += ['', f'### Workshop: {n} local stops in {len(local)} clusters, separate from submissions',
+                  'Use .wN.ode and .wN.diag.txt for local tools; rejected edits have no saved source. '
+                  'At a search limit the question is a sample, not a missing premise.']
+        for i,cl in enumerate(local):
+            if i >= max_clusters and cl['category'] != 'other':
+                continue
+            first = cl['examples'][0]
+            lines.append(f"- {cl['count']} {cl['cluster_id']} {first['cell_id']}.{first['round']}: {cl['signature']}")
+    return lines
 
 
 def format_dossier_markdown(dossier: dict, max_clusters: int = 40, *, view='all') -> str:
@@ -926,6 +1006,7 @@ def format_dossier_markdown(dossier: dict, max_clusters: int = 40, *, view='all'
                 lines.append(f"- `{r['cell_id']}.r{r['round']}`: {r['path_s']} (API {r['api_s']}, pack {r['tool_s']}, "
                              f"wait {r['pack_queue_s']}, audits {r['audit_phase_s']}, queues {r['lean_queue_s']}/"
                              f"{r['rust_queue_s']}, native {r['native_s']})")
+    lines += local_summary(dossier, max_clusters)
     if dossier['meta_profile'].get('storage_stops'):
         lines += ['', '### Working storage failures', *['- `'+s+'`' for s in dossier['meta_profile']['storage_stops']]]
     if dossier["meta_profile"]["length_truncations"]:
@@ -1084,15 +1165,29 @@ class PostmortemToolset:
         except Exception as exc:
             return f"ERROR: {exc}"
 
+    @staticmethod
+    def _files(root):
+        """Omit build trees before descending. Stop walking as soon as the caller has enough."""
+        if any(part in SKIP_DIRS for part in root.parts):
+            return
+        if root.is_file():
+            yield root
+            return
+        for path, dirs, files in os.walk(root):
+            dirs[:] = sorted(set(dirs) - SKIP_DIRS)
+            for name in sorted(files):
+                p = pathlib.Path(path)/name
+                if not CREDENTIAL_NAME_RE.search(name) and not p.is_symlink() and p.is_file():
+                    yield p
+
     def _list_files(self, root_name: str, pattern: str, limit: int) -> str:
         base = self.roots[root_name]
         limit = max(1, min(limit, 120))
         hits = []
-        for p in sorted(base.rglob(pattern)):
-            if any(part in SKIP_DIRS for part in p.parts) or CREDENTIAL_NAME_RE.search(p.name):
-                continue
-            if p.is_file():
-                hits.append(str(p.relative_to(base)))
+        for p in self._files(base):
+            rel = p.relative_to(base)
+            if rel.match(pattern):
+                hits.append(str(rel))
                 if len(hits) >= limit:
                     break
         return "\n".join(hits) if hits else "(no matching files)"
@@ -1126,10 +1221,7 @@ class PostmortemToolset:
             return f"ERROR: invalid regex `{pattern}`: {exc}"
         max_hits = max(1, min(max_hits, 100))
         hits = []
-        candidates = [target_dir] if target_dir.is_file() else sorted(target_dir.rglob("*"))
-        for p in candidates:
-            if not p.is_file() or any(part in SKIP_DIRS for part in p.parts) or CREDENTIAL_NAME_RE.search(p.name):
-                continue
+        for p in self._files(target_dir):
             if p.suffix.lower() in (".o", ".proof", ".pdf", ".png", ".jpg", ".gz", ".tar", ".bin"):
                 continue
             if p.stat().st_size > 2_000_000:
@@ -1366,6 +1458,9 @@ def build_postmortem_jobs(dossier: dict, *, model_override: str | None = None, a
                        'Access to notes is paired; reading them is a later choice.\n')
     replay = ('Use `run_ode_repro` to test whether the failures still occur.' if allow_repro else
               'There is no execution tool. Separate source inspection from evidence in the recorded run.')
+    if dossier.get('local_clusters'):
+        md_dossier += ('Read the local stop clusters too. A Workshop .wN attempt can expose a real '
+                       'defect without ever appearing as a .rN submission. Count the two separately.\n')
     common_rules = (
         "You have read-only tools over `repo` (current Ode HEAD) and `run_dir` (all saved Crucible "
         "cell JSONs, `.rN.ode`, `.rN.diag.txt`, and `run.log`). Always verify claims by reading the "
