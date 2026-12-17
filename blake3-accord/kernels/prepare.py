@@ -39,6 +39,8 @@ PACKED = {
     'reqg2qebs55qi6ktbj2nwcuktamzbhakcnt5igd4chxkhgb5w74a': 'nodes16x2',
     'c3dixb7rpgmrgmawgykiziapvimiymtnligb5xybqgf67glnkwra': 'packed32x2',
     '6slclyjmkz37uxdphxxsrowvnqke2vj342f7w3ki7ypf37x6g7ia': 'nodes32x2',
+    'dxy5oarvz7ljfqmrg4mkntzdagyp7fe6j6ps2am5htpbgtxy56ia': 'packed64x2',
+    '44thmh3pwoe3olqns3eurwlqivzzneikcsnuye7tkgkto42uyr6a': 'nodes64x2',
 }
 
 
@@ -55,6 +57,8 @@ def bindings_for(arch):
             'b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga': ('digest16', digest),
             'heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa': ('domain16', domain),
             '4zp57tzstzxsqaqs3h4g6hrpa6pir65jyjvoillvexuva5rbumva': ('derive16', derive),
+            '3566wernaazozkppmncm6uaye3ltttvipostemtp5urtngpzg7ha':
+                ('chunks32', 'dst: *mut u8, key: *const u8, data: *const u8, mode: u64'),
             'gw5gsievoxk5m4giy2czmea5bafjsogddcaelxch6dz5trpkozja': ('fast', block),
             'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
                 ('parallel', 'dst: *mut u32, cv: *const u32, msg: *const u32, meta: *const u32'),
@@ -78,6 +82,7 @@ def receive(out, arch):
                     'block': 'block', 'digest': 'digest', 'digest16': 'digest',
                     'domain': 'domain', 'domain16': 'domain', 'derive': 'derive', 'derive16': 'derive',
                     'nodes16x2': 'chains', 'packed32x2': 'pairs', 'nodes32x2': 'pairs',
+                    'packed64x2': 'blocks', 'nodes64x2': 'blocks', 'chunks32': 'rows',
                 }.get(name, 'packed' if cid in PACKED else 'wide')
                 source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
@@ -106,11 +111,12 @@ def receive(out, arch):
         if duties['alignments'] != expected:
             raise ValueError(f'{name}: kernel alignment differs from the Rust buffers')
         family = name.removesuffix('16')
-        if family in ('digest', 'domain', 'derive'):
-            features = [] if arch == 'arm64' else ['avx512' if name.endswith('16') else 'avx']
-            stack = '18688' if family == 'derive' else '18432'
-            trace = {'digest': 'a1.len', 'domain': 'a2.len', 'derive': 'a1.len, a2.len'}[family]
-            requires = ['a3 <= 64'] if family == 'domain' else []
+        if family in ('digest', 'domain', 'derive', 'chunks32'):
+            wide = name.endswith('16') or family == 'chunks32'
+            features = [] if arch == 'arm64' else ['avx512' if wide else 'avx']
+            stack, trace = {'digest': ('18432', 'a1.len'), 'domain': ('18432', 'a2.len'),
+                            'derive': ('18688', 'a1.len, a2.len'), 'chunks32': ('3584', 'nothing')}[family]
+            requires = ['a3 <= 64'] if family in ('domain', 'chunks32') else []
             requires.append('disjoint(a0, a1, 1)')
             if family != 'digest':
                 requires.append('disjoint(a0, a2, 1)')
@@ -127,7 +133,8 @@ def layouts(images):
     A supplier with different bytes needs a separate placement, not a new proof.
     """
     groups = {name: [name] for name in images}
-    for inner, outer in [('domain', 'derive'), ('domain16', 'derive16'), ('packed32x2', 'nodes32x2')]:
+    for inner, outer in [('domain', 'derive'), ('domain16', 'derive16'),
+                         ('packed32x2', 'nodes32x2'), ('packed64x2', 'nodes64x2')]:
         if inner in images and outer in images and images[outer][0].startswith(images[inner][0]):
             groups[outer].extend(groups.pop(inner))
     return groups

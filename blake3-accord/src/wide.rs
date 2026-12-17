@@ -8,6 +8,7 @@ use core::mem::MaybeUninit;
 
 const LANES: usize = 16;
 const PAIR: usize = 2 * LANES;
+const CHUNK_GROUP: usize = PAIR * CHUNK_LEN;
 const TILE: usize = LANES * BLOCK_LEN;
 const STRIPE: usize = (LANES - 1) * CHUNK_LEN + BLOCK_LEN;
 const LEAVES: usize = LANES * LANES;
@@ -168,6 +169,8 @@ impl Wide {
             (PAIR, 512, 16) => native::nodes16x2,
             (PAIR, 1024, 32) => native::packed32x2,
             (PAIR, 1024, 16) => native::nodes32x2,
+            (PAIR, 2048, 32) => native::packed64x2,
+            (PAIR, 2048, 16) => native::nodes64x2,
             _ => panic!("invalid BLAKE3 block group"),
         };
         // SAFETY: the token covers the ISA. The match above establishes
@@ -185,6 +188,23 @@ impl Wide {
         }
     }
 
+    /// Each chunk is a separate message. The native entry supplies the
+    /// zero counters and all sixteen blocks' boundary and root flags.
+    #[inline]
+    fn roots(self, domain: &Domain, src: &[u8; CHUNK_GROUP], dst: &mut [Value; PAIR]) {
+        assert!(domain.flags <= 64);
+        // SAFETY: the token covers AVX-512. The array types supply all
+        // 32 inputs and outputs. The output cannot alias either input.
+        unsafe {
+            native::chunks32(
+                dst.as_mut_ptr().cast(),
+                domain.key.as_ptr(),
+                src.as_ptr(),
+                u64::from(domain.flags),
+            );
+        }
+    }
+
     /// Vary both halves of the counter and compare every result with
     /// the baseline. A step of 32 chains has only the 16-byte output.
     fn check_packed<const WIDTH: usize>(self, src: &[u8], len: usize) {
@@ -194,7 +214,7 @@ impl Wide {
         let inputs = &src[..WIDTH * len];
         let mut full = [[0; 32]; WIDTH];
         let mut short = [[0; 16]; WIDTH];
-        let has_full = WIDTH == LANES || len == 32;
+        let has_full = WIDTH == LANES || len != 16;
         if has_full {
             self.packed(&Domain::PLAIN, inputs, &counters, &mut full);
         }
@@ -215,7 +235,7 @@ impl Wide {
     /// to the baseline on different blocks and counters in every lane.
     #[cold]
     pub(super) fn check(self) {
-        let mut src = [0; STRIPE];
+        let mut src = [0; CHUNK_GROUP];
         for (i, byte) in src.iter_mut().enumerate() {
             *byte = (i % 251) as u8;
         }
@@ -229,15 +249,22 @@ impl Wide {
         let count = |i: usize| ((i as u64) << 32) | (23 + i as u64);
         for len in [16, 32, 64] {
             self.check_packed::<LANES>(&src, len);
-        }
-        for len in [16, 32] {
             self.check_packed::<PAIR>(&src, len);
+        }
+        let mut roots = [[0; 32]; PAIR];
+        self.roots(&Domain::PLAIN, &src, &mut roots);
+        for (input, got) in src.as_chunks::<CHUNK_LEN>().0.iter().zip(&roots) {
+            // SAFETY: detect() checked the baseline ISA.
+            if unsafe { crate::digest::<false>(input) } != *got {
+                crate::__private::fail_stop("BLAKE3 chunk batch startup test failed");
+            }
         }
         let key = Key::repeated(&crate::IV);
         let meta = Control::new(64, START, count);
         let mut data = Slot::uninit();
         let mut output = Slot::uninit();
-        let mixed = self.compress(&key.0, self.stripes(&src, &mut data), &meta, &mut output);
+        let stripes = self.stripes(src.first_chunk().unwrap(), &mut data);
+        let mixed = self.compress(&key.0, stripes, &meta, &mut output);
         let rows = self.transpose(mixed.bytes(), &mut data);
         for (i, answer) in rows.bytes().as_chunks::<BLOCK_LEN>().0.iter().enumerate() {
             let block = src[i * CHUNK_LEN..].first_chunk().unwrap();
@@ -391,7 +418,7 @@ impl Wide {
         out: &mut [Value],
     ) -> usize {
         if len == stride && len <= BLOCK_LEN {
-            let done = if len == 32 {
+            let done = if len == 32 || len == BLOCK_LEN {
                 self.packed_many::<PAIR>(domain, bytes, len, out)
             } else {
                 0
@@ -399,13 +426,25 @@ impl Wide {
             return done
                 + self.packed_many::<LANES>(domain, &bytes[done * len..], len, &mut out[done..]);
         }
-        let groups = out.as_chunks_mut::<LANES>().0;
-        let slots = bytes.chunks_exact(LANES * stride);
+        let done = if len == CHUNK_LEN && stride == CHUNK_LEN {
+            let groups = out.as_chunks_mut::<PAIR>().0;
+            for (dst, rows) in groups.iter_mut().zip(bytes.as_chunks::<CHUNK_GROUP>().0) {
+                self.roots(domain, rows, dst);
+            }
+            groups.len() * PAIR
+        } else {
+            0
+        };
+        let groups = out[done..].as_chunks_mut::<LANES>().0;
+        if groups.is_empty() {
+            return done;
+        }
+        let slots = bytes[done * stride..].chunks_exact(LANES * stride);
         let key = Key::repeated(&domain.key);
         for (dst, items) in groups.iter_mut().zip(slots) {
             self.chunks(domain, &key, items, stride, len, None, dst);
         }
-        groups.len() * LANES
+        done + groups.len() * LANES
     }
 
     /// One root, consecutive output blocks. The counter API wraps; the XOF
@@ -430,8 +469,8 @@ impl Wide {
         groups.len() * LANES
     }
 
-    /// For 16- and 32-byte inputs, take two groups at a time before
-    /// the single group. Only a 16-byte result can feed the next step.
+    /// Take two groups at a time before the single group. Only a
+    /// 16-byte input can take more than one step.
     pub(super) fn truncated<const N: usize>(
         self,
         domain: &Domain,
@@ -441,11 +480,7 @@ impl Wide {
         out: &mut [[u8; 16]],
     ) -> usize {
         assert!(steps == 1 || (N == 16 && steps != 0));
-        let done = if N == 16 || N == 32 {
-            self.steps::<N, PAIR>(domain, initial, counter, steps, out)
-        } else {
-            0
-        };
+        let done = self.steps::<N, PAIR>(domain, initial, counter, steps, out);
         done + self.steps::<N, LANES>(
             domain,
             &initial[done..],

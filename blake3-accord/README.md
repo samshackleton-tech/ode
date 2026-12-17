@@ -68,7 +68,7 @@ domain(out, key, input, byte_count, mode)
 derive(out, context, context_bytes, material, material_bytes)
 ```
 
-Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. Inputs may overlap each other. The stack bounds are 18,432 bytes for a digest or domain call and 18,688 for derivation. The domain contract covers mode arguments from 0 through 64. Only some values denote BLAKE3 modes.
+Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. Inputs may overlap each other. The caller provides 18,432 bytes of stack for a digest or domain call and 18,688 for derivation. The domain contract covers mode arguments from 0 through 64. BLAKE3 uses 0 for plain hashing, 16 for keyed hashing and 32 and 64 for key derivation.
 
 ### Which key and mode?
 
@@ -78,13 +78,15 @@ For `DeriveKeyWith` the caller supplies a prepared context key, so only the seco
 
 ### Parallel groups
 
-The `16` in the AVX-512 entry names refers to the sixteen 32-bit lanes in a vector. Each entry can process groups of 4, 8, 16 or 32 chunks. For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. A [separate Lean proof](checks/Schedule.lean) compares the plain hash schedules under explicit assumptions about the smaller equations.
+Different chunks can advance independently. The `16` in `digest16` is the number of 32-bit lanes in a vector. The AVX-512 entries group 4, 8, 16 or 32 chunks at a time. For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. A [separate Lean proof](checks/Schedule.lean) compares the plain hash schedules under explicit assumptions about the smaller equations.
 
 ### Batches, chains and compression
 
-**Short batches.** The [packed functions](kernels/packed.ode) take sixteen messages at a time. Each message occupies 16, 32 or 64 bytes. The equations pad each message to 64 bytes. The instructions skip additions of padding zeros.
+**Short batches.** When `hash_many` has several messages of the same length, the [packed functions](kernels/packed.ode) can take sixteen messages at a time. Each message occupies 16, 32 or 64 bytes. The equations pad each message to 64 bytes. The instructions skip additions of padding zeros.
 
-For 32-byte messages, the [paired functions](kernels/pairs.ode) take two groups of sixteen together. The [full result](kernels/orders/x86_64/c3dixb7rpgmrgmawgykiziapvimiymtnligb5xybqgf67glnkwra.ocl) gives 32 bytes per message. The [short result](kernels/orders/x86_64/6slclyjmkz37uxdphxxsrowvnqke2vj342f7w3ki7ypf37x6g7ia.ocl) keeps the first 16 bytes per message. Its proof covers the call to the full computation and the selection of bytes.
+For [32-byte messages](kernels/pairs.ode) and [64-byte messages](kernels/blocks.ode), paired functions take two groups of sixteen together. Each [full result](kernels/orders/x86_64/c3dixb7rpgmrgmawgykiziapvimiymtnligb5xybqgf67glnkwra.ocl) has 32 bytes. The [short result](kernels/orders/x86_64/6slclyjmkz37uxdphxxsrowvnqke2vj342f7w3ki7ypf37x6g7ia.ocl) keeps the first 16 bytes per message. Its proof covers the call to the full computation and the selection of bytes.
+
+**One chunk per message.** The [batch function](kernels/rows.ode) hashes 32 separate 1 KiB messages in parallel. Every chunk has counter zero, every last block has the root flag and there are no parents. The [contract](kernels/orders/x86_64/3566wernaazozkppmncm6uaye3ltttvipostemtp5urtngpzg7ha.ocl) specifies all 32 digests in input order.
 
 **Chains.** Each 16-byte result becomes the next input, with the counter advanced by one. The [chain step](kernels/chains.ode) processes 32 such chains together. Its [contract](kernels/orders/x86_64/reqg2qebs55qi6ktbj2nwcuktamzbhakcnt5igd4chxkhgb5w74a.ocl) applies the same equation to two groups of sixteen. Each batch or step proof covers compression with the supplied key, counters and flags, and output in message order. Rust groups the inputs, advances the counters, passes results to the next step and handles the tail.
 
@@ -174,7 +176,7 @@ print(order['contract_id'])
 
 `read(cid)` supplies the bytes of the [chosen contract](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl). `compose` checks the digest and canonical form. The local name `hash` refers to its `spec fn f0`. The new contract includes that function and all the definitions it uses. It does not require an Arm implementation or inherit the original caller’s obligations.
 
-This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct fifteen contracts and compare every byte. The derivation orders each use one reference to a hash equation and apply it twice:
+This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct eighteen contracts and compare every byte. The derivation orders each use one reference to a hash equation and apply it twice:
 
 ```sh
 python3 -B checks/equations.py
@@ -193,7 +195,7 @@ BLAKE3_ACCORD_ARCHIVE="$PWD/kernels.a" cargo build --release --locked
 
 The Rust archive keeps the original ELF objects together in one data section. The build resolves local calls and places the code in executable sections. The two derivation stages share code with the keyed hash. The short batch result shares code with the full result. In each case the entire called image must match the start of the caller’s image, and each entry keeps its own proof. A supplier whose images differ gets separate placements. The receipt compares every byte of each image, including helpers before the entry. The Rust tests also compare the instructions in memory.
 
-On x86-64 Linux the executable retains the objects in `.ode.objects` outside its load segments. To check both files, add `--linked FILE` to the archive receipt command. Both checks of a linked program require all entries and their symbols. On Apple Silicon the receipt checks the Mach-O object inside the Rust archive.
+On x86-64 Linux the executable retains the objects in `.ode.objects` outside its load segments. To check both files, add `--linked FILE` to the archive receipt command. Keep all native entries and their symbols in the program so that the verifier can locate the code. On Apple Silicon the receipt checks the Mach-O object inside the Rust archive.
 
 </details>
 
@@ -212,7 +214,7 @@ python3 -B checks/api.py
 
 The tests use the official vectors in all three modes. They check 131 bytes of extended output per vector, spanning three 64-byte blocks. They also compare streaming, seeking, batches, subtree coordinates, counters, chains and Merkle paths against the release.
 
-The [controls](checks/controls.py) take one snapshot of the named archive and check each kernel in turn. Changing the intermediate key address, a mode flag, a counter load or a lane selector must stop the build. So must a missing proof or a repeated or missing object. Reordering the archive members must work.
+The [controls](checks/controls.py) take one snapshot of the named archive and check each kernel in turn. Changing the intermediate key address, a mode or root flag, a counter load or a lane selector must stop the build. So must a missing proof or a repeated or missing object. Reordering the archive members must work.
 
 The [API comparison](checks/api.py) uses Rust nightly `2026-09-24` for its rustdoc JSON schema. It compares signatures, trait implementations, constants and constructors, including the interfaces used by the multithreaded `blake3-servil` crate. It tests that changing a return width and removing a method each produce a difference. Matching interfaces does not establish equal behavior, speed or platform coverage.
 

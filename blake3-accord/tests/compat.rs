@@ -478,6 +478,31 @@ fn packed_offsets_and_counter_halves() {
     // Two pairs, a single group and one final row. The single group
     // must resume at counter index 64, not at index zero.
     check_slots::<32, 81>();
+    check_slots::<64, 81>();
+}
+
+#[test]
+fn independent_chunk_roots_and_padded_neighbors() {
+    start();
+    use t::{Batch, Block, Prepared};
+    const COUNT: usize = 81;
+    let bytes = data((COUNT + 2) * 1025);
+    for n in [63usize, 64, 65, 960, 961, 1023, 1024, 1025] {
+        let mut slots = vec![Block::ZERO; (COUNT + 2) * n.div_ceil(64)];
+        let input = |i: usize| &bytes[1025 * i..][..n];
+        let batch = Batch::from_blocks_with(&mut slots, n, |i, row| row.copy_from_slice(input(i)));
+        // Skip a whole row before calling. Each row still starts at
+        // counter zero, and a short last block still has its own length.
+        let middle = batch.part(1..COUNT + 1);
+        for (mode, reference) in MODES {
+            let mut out = [[0x3d; 32]; COUNT + 2];
+            t::TreeHasher::new(mode).hash_many(&middle, &mut out[1..=COUNT]);
+            assert_eq!((out[0], out[COUNT + 1]), ([0x3d; 32], [0x3d; 32]));
+            for (i, hash) in out[1..=COUNT].iter().enumerate() {
+                assert_eq!(hash, old::hash_with(reference, input(i + 1)).as_bytes());
+            }
+        }
+    }
 }
 
 #[test]
