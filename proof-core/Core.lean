@@ -5591,147 +5591,106 @@ def preLineRow (c : Contract) (val : Nat → Row) (k : Int) (ts : List (String �
     | some r => Lin.add acc (Lin.scale a (val r))
     | none => acc) (Lin.const k)
 
-/-- Does the callee's stack budget `c.stackAt` plus `extra` (`c.slot` for a normal call, `0` for a tail call)
-fit below `sp` inside the caller's stack budget `ctx.contract.stackAt`? Checked by pure linear arithmetic on
-`s.facts`, using the exact `Nat` identities:
-`(a - sub) / div < 2^d ↔ a < sub + div * 2^d` and `2^d ≤ (a - sub) / div ↔ sub + div * 2^d ≤ a`. -/
-def stackFitsAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) : Bool :=
-  decide (sp ≤ 0) &&
-  match c.stackBits with
-  | none => decide (-(ctx.contract.stack : Int) ≤ sp - extra - c.stack)
-  | some cb =>
-    match c.regOf cb.arg with
-    | none => decide (-(ctx.contract.stack : Int) ≤ sp - extra - c.stack)
-    | some rcal =>
-      let acal := s.reg rcal
-      if cb.linear then
-        (decide (0 < cb.div) &&
-         let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
-         decide (0 ≤ rem) &&
-         (cb.step == 0 ||
-          let d := rem.toNat / cb.step
-          plain s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * (d + 1) : Nat) : Int) - 1)) acal))) ||
-        match ctx.contract.stackBits with
-        | none => false
-        | some pb =>
-          pb.linear &&
-          match ctx.contract.regOf pb.arg with
-          | none => false
-          | some rpar =>
-            decide (cb.step ≤ pb.step) && decide (cb.div = pb.div) && decide (0 < cb.div) &&
-            ((decide (pb.sub ≤ cb.sub) &&
-              decide (-(ctx.contract.stack : Int) ≤ sp - extra - c.stack) &&
-              plain s.facts (Lin.sub (Lin.var rpar) acal)) ||
-             (decide (pb.sub = cb.sub) &&
-              decide (-(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack) &&
-              plain s.facts (Lin.sub (Lin.sub (Lin.var rpar) (Lin.const cb.div)) acal) &&
-              plain s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))))
-      else
-        ((List.range 64).any fun d =>
-          decide (0 < cb.div) &&
-          decide (-(ctx.contract.stack : Int) ≤ sp - extra - (c.stack + cb.step * d : Nat)) &&
-          plain s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * 2 ^ d : Nat) : Int) - 1)) acal)) ||
-        match ctx.contract.stackBits with
-        | none => false
-        | some pb =>
-          !pb.linear &&
-          match ctx.contract.regOf pb.arg with
-          | none => false
-          | some rpar =>
-            decide (cb.step ≤ pb.step) &&
-            ((decide (cb.div = pb.div) && decide (pb.sub ≤ cb.sub) &&
-              decide (-(ctx.contract.stack : Int) ≤ sp - extra - c.stack) &&
-              plain s.facts (Lin.sub (Lin.var rpar) acal)) ||
-             (decide (0 < cb.div) && decide (0 < pb.div) &&
-              decide (-(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack) &&
-              (List.range 64).any fun d =>
-                plain s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * 2 ^ d : Nat) : Int) - 1)) acal) &&
-                plain s.facts (Lin.sub (Lin.var rpar) (Lin.const ((pb.sub + pb.div * 2 ^ d : Nat) : Int)))) ||
-             (decide (cb.div = pb.div) && decide (cb.sub = pb.sub) && decide (0 < cb.div) &&
-              decide (-(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack) &&
-              plain s.facts (Lin.sub (Lin.add (Lin.var rpar) (Lin.const cb.sub)) (Lin.scale 2 acal)) &&
-              plain s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))))
-
 abbrev noStack : V Unit := refuse "a call needs more stack than this function's contract allows"
 
-/-- Monadic stack-budget check for a callee with a linear stack term `stack C + D * arg`. -/
-def stackFitsMLin (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) (cb : StackBits) (acal : Row) : V Unit :=
-  match ctx.contract.stackBits with
-  | none =>
-    let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
-    if 0 ≤ rem then
-      if cb.step == 0 then pure ()
-      else entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * (rem.toNat / cb.step + 1) : Nat) : Int) - 1)) acal)
-    else noStack
-  | some pb =>
-    if !pb.linear then noStack
-    else match ctx.contract.regOf pb.arg with
-    | none => noStack
-    | some rpar =>
-      if !(cb.step ≤ pb.step && cb.div == pb.div) then noStack
-      else if pb.sub ≤ cb.sub && -(ctx.contract.stack : Int) ≤ sp - extra - c.stack then
-        entail s.facts (Lin.sub (Lin.var rpar) acal)
-      else if pb.sub == cb.sub && -(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack then do
-        entail s.facts (Lin.sub (Lin.sub (Lin.var rpar) (Lin.const cb.div)) acal)
-        entail s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))
-      else noStack
+/-- The least entry argument which pays for d+1 steps. -/
+def StackBits.edge (b : StackBits) (d : Nat) : Nat :=
+  b.sub + b.div * (if b.linear then d + 1 else 2 ^ d)
 
-/-- Monadic stack-budget check for a callee with a logarithmic stack term `stack C + D * bits(...)`. -/
-def stackFitsMBits (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) (cb : StackBits) (acal : Row) : V Unit :=
-  match ctx.contract.stackBits with
-  | none =>
-    let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
-    if 0 ≤ rem then
-      let d := if cb.step == 0 then 63 else min 63 (rem.toNat / cb.step)
-      entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * 2 ^ d : Nat) : Int) - 1)) acal)
-    else noStack
-  | some pb =>
-    if pb.linear then noStack
-    else match ctx.contract.regOf pb.arg with
-    | none => noStack
-    | some rpar =>
-      if !(cb.step ≤ pb.step && 0 < pb.div) then noStack
-      else if cb.div == pb.div && pb.sub ≤ cb.sub && -(ctx.contract.stack : Int) ≤ sp - extra - c.stack then
-        entail s.facts (Lin.sub (Lin.var rpar) acal)
-      else if -(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack then
-        match Lin.isConst acal with
-        | some k =>
-          if 0 ≤ k then
-            let d := bitsNat ((k.toNat - cb.sub) / cb.div)
-            if d < 64 then entail s.facts (Lin.sub (Lin.var rpar) (Lin.const ((pb.sub + pb.div * 2 ^ d : Nat) : Int)))
-            else noStack
-          else noStack
-        | none =>
-          match Lin.isConst (Lin.sub (Lin.var rpar) acal) with
-          | some diff =>
-            if 0 < diff && diff.toNat / cb.div > 0 then
-              let d := Nat.log2 (diff.toNat / cb.div)
-              if d < 64 then do
-                entail s.facts (Lin.sub (Lin.const (((cb.sub + cb.div * 2 ^ d : Nat) : Int) - 1)) acal)
-                entail s.facts (Lin.sub (Lin.var rpar) (Lin.const ((pb.sub + pb.div * 2 ^ d : Nat) : Int)))
-              else noStack
-            else noStack
-          | none =>
-            if cb.div == pb.div && cb.sub == pb.sub then do
-              entail s.facts (Lin.sub (Lin.add (Lin.var rpar) (Lin.const cb.sub)) (Lin.scale 2 acal))
-              entail s.facts (Lin.sub (Lin.var rpar) (Lin.const (cb.sub + cb.div : Nat)))
-            else noStack
-      else noStack
+def StackBits.below (b : StackBits) (arg : Row) (d : Nat) : Row :=
+  Lin.sub (Lin.const ((b.edge d : Int) - 1)) arg
 
-/-- Monadic stack-budget check at a call or tail call: first tries the zero-item `stackFitsAt` fast path,
-then uses `entail` for symbolic arithmetic (fixed-caller cap, monotone, step-down, power-of-two split, or halving). -/
-def stackFitsMAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) : V Unit :=
-  if stackFitsAt ctx s sp extra c then pure ()
-  else if !(sp ≤ 0) then noStack
-  else match c.stackBits with
+def StackBits.above (b : StackBits) (arg : Row) (d : Nat) : Row :=
+  Lin.sub arg (Lin.const (b.edge d))
+
+/-- Compare two variable terms by monotonicity, a decrease by one
+unit, or a boundary between the two arguments. -/
+inductive StackOrder where
+  | mono | drop | split (d : Nat)
+
+def StackBits.dropGoal (b : StackBits) (parent child : Row) : Row :=
+  if b.linear then Lin.sub (Lin.sub parent (Lin.const b.div)) child
+  else Lin.sub (Lin.add parent (Lin.const b.sub)) (Lin.scale 2 child)
+
+/-- Choose which comparison to check. A row already in the facts costs
+no proof items. For a bit boundary, try the child's known upper bound
+before the gap between the arguments. All choices need a proof below. -/
+def stackOrder (s : Sym) (room : Int) (p c : StackBits) (a b : Row) : StackOrder := Id.run do
+  let same := c.div == p.div && c.sub == p.sub
+  let mono := c.div == p.div && p.sub ≤ c.sub && 0 ≤ room
+  if mono && plain s.facts (Lin.sub a b) then return .mono
+  if same && plain s.facts (c.dropGoal a b) && plain s.facts (p.above a 0) then return .drop
+  if !c.linear then
+    if let some k := (Lin.isConst b).or (boundOf s.facts b) then
+      let d := c.units k.toNat
+      if d < 64 && plain s.facts (c.below b d) && plain s.facts (p.above a d) then return .split d
+  if mono then return .mono
+  if !c.linear then
+    if let some k := Lin.isConst b then return .split (c.units k.toNat)
+    if let some k := Lin.isConst (Lin.sub a b) then
+      if k.toNat / c.div > 0 then return .split (Nat.log2 (k.toNat / c.div))
+  return .drop
+
+/-- Use the two entry arguments only when the caller's base does not
+already cover the call. A strict comparison frees one caller step. -/
+def stackCompare (s : Sym) (room : Int) (p c : StackBits) (a b : Row) : V Unit :=
+  if c.step ≤ p.step ∧ 0 < p.div ∧ 0 < c.div ∧ p.linear = c.linear then
+    match stackOrder s room p c a b with
+    | .mono =>
+      if 0 ≤ room ∧ c.div = p.div ∧ p.sub ≤ c.sub then entail s.facts (Lin.sub a b)
+      else noStack
+    | .drop =>
+      if 0 ≤ room + p.step ∧ c.div = p.div ∧ c.sub = p.sub then do
+        entail s.facts (c.dropGoal a b)
+        entail s.facts (p.above a 0)
+      else noStack
+    | .split d =>
+      if 0 ≤ room + p.step ∧ d < 64 then do
+        entail s.facts (c.below b d)
+        entail s.facts (p.above a d)
+      else noStack
+  else noStack
+
+/-- When a fixed callee needs more than the base, invert the caller's
+formula. An entry register cannot supply more than 64 bits. -/
+def stackFixed (ctx : Ctx) (s : Sym) (room : Int) : V Unit :=
+  if 0 ≤ room then pure ()
+  else match ctx.contract.stackBits with
   | none => noStack
+  | some p =>
+    match ctx.contract.regOf p.arg with
+    | none => noStack
+    | some r =>
+      let d := (-room - 1).toNat / p.step
+      if 0 < p.step ∧ 0 < p.div ∧ (p.linear = true ∨ d < 64) then
+        entail s.facts (p.above (Lin.var r) d)
+      else noStack
+
+/-- At an ordinary call, extra pays for the return slot. At a tail
+call it is zero. The caller's argument is its entry value, the child's
+argument is the value at the call. -/
+def stackFitsMAt (ctx : Ctx) (s : Sym) (sp : Int) (extra : Nat) (c : Contract) : V Unit :=
+  let room := (ctx.contract.stack : Int) + sp - extra - c.stack
+  if !(sp ≤ 0) then noStack
+  else match c.stackBits with
+  | none => stackFixed ctx s room
   | some cb =>
     match c.regOf cb.arg with
     | none => noStack
-    | some rcal =>
-      if !(0 < cb.div) then noStack
-      else if cb.linear then stackFitsMLin ctx s sp extra c cb (s.reg rcal)
-      else stackFitsMBits ctx s sp extra c cb (s.reg rcal)
+    | some r =>
+      if cb.step == 0 then stackFixed ctx s room
+      else if cb.div == 0 then noStack
+      else
+        let b := s.reg r
+        let n := room.toNat / cb.step
+        let goal := cb.below b (if cb.linear then n else min 64 n)
+        if 0 ≤ room ∧ (ctx.contract.stackBits.isNone ∨ plain s.facts goal) then entail s.facts goal
+        else match ctx.contract.stackBits with
+        | none => noStack
+        | some pb =>
+          match ctx.contract.regOf pb.arg with
+          | none => noStack
+          | some a => stackCompare s room pb cb (Lin.var a) b
 
 def stackFitsM (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
   stackFitsMAt ctx s sp c.slot c

@@ -737,6 +737,69 @@ stack 0
         self.assertNotEqual(rc_l, 0, f"odeverify accepted stack budget overflow on call: {out_l}")
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 accepted stack budget overflow on call: {out_v}")
 
+    def test_call_stack_scales(self):
+        # The fixed part alone can cover the call. In that case the
+        # caller and callee need not use the same kind of growth.
+        for scale, other in (('stackbits', 'stacklin'), ('stacklin', 'stackbits')):
+            stmt = (
+                'fn small\narg x number\ni 0 1 .ret\nstack 8\n'
+                f'{scale} 16 x 0 1\n'
+                'fn caller\narg n number\ni 0 5 .mov 64 (.reg .rdi) (.imm 1)\n'
+                'i 5 10 .call small\ni 10 11 .ret\nstack 32\n'
+            )
+            proof = 'for small\nfor caller\n'
+            for term in ('', f'{other} 7 n 0 1\n'):
+                with self.subTest(scale=scale, term=term):
+                    for code, why in _run_both(X86_TAB, stmt + term, proof):
+                        self.assertEqual(code, 0, why)
+                    for code, why in _run_both(X86_TAB, stmt.replace('stack 32', 'stack 31') + term, proof):
+                        self.assertNotEqual(code, 0, why)
+
+    def test_stack_bits_cover_the_full_register(self):
+        proof = 'for deep\nfor caller\n'
+        # From the largest input, bits(n) can be 64. Ordinary calls
+        # push the return address as well as using the child's budget.
+        child = 'fn deep\narg x number\ni 0 1 .ret\nstack 0\nstackbits 1 x 0 1\n'
+        caller = 'fn caller\narg n number\ni 0 5 .call deep\ni 5 6 .ret\n'
+        for amount in (71, 72):
+            for code, why in _run_both(X86_TAB, child + caller + f'stack {amount}\n', proof):
+                self.assertEqual(code == 0, amount == 72, why)
+        # Invert the bound too. One byte over 64 steps can never fit.
+        # The large request must stop before forming an enormous power.
+        for amount in (56, 57, 9223372036854775807):
+            stmt = (f'fn deep\ni 0 1 .ret\nstack {amount}\n' + caller +
+                    'atleast n 9223372036854775808\nstack 0\nstackbits 1 n 0 1\n')
+            for code, why in _run_both(X86_TAB, stmt, proof):
+                self.assertEqual(code == 0, amount == 56, why)
+
+    def test_one_bit_between_the_two_stack_terms(self):
+        # An argument below 8 needs at most three bits. At n = 43,
+        # (n - 3) / 5 first has four bits. The difference buys the call.
+        for low, high, fits in ((43, 8, True), (42, 8, False), (43, 9, False)):
+            with self.subTest(low=low, high=high):
+                stmt = ('fn small\narg x number\ni 0 1 .ret\nstack 8\nstackbits 8 x 0 1\n'
+                        'fn caller\narg n number\narg m number\n'
+                        f'atleast n {low}\nbelow m {high}\n'
+                        'i 0 3 .mov 64 (.reg .rdi) (.reg .rsi)\n'
+                        'i 3 8 .call small\ni 8 9 .ret\nstack 8\nstackbits 8 n 3 5\n')
+                for code, why in _run_both(X86_TAB, stmt, 'for small\nfor caller\n'):
+                    self.assertEqual(code == 0, fits, why)
+
+    def test_one_stack_expression(self):
+        # A second entry must not replace the first or let the two
+        # readers take different terms from the same statement.
+        prefix = 'fn f\narg n number\ni 0 1 .ret\nstack 0\n'
+        for a, b in (('stackbits', 'stacklin'), ('stacklin', 'stackbits'),
+                     ('stackbits', 'stackbits'), ('stacklin', 'stacklin')):
+            with self.subTest(a=a, b=b):
+                stmt = prefix + f'{a} 16 n 0 1\n{b} 32 n 0 1\n'
+                for code, why in _run_both(X86_TAB, stmt, 'for f\n'):
+                    self.assertNotEqual(code, 0, why)
+        for more in ('stack 8\n', 'fndecreases n\nfndecreases n\n'):
+            with self.subTest(more=more):
+                for code, why in _run_both(X86_TAB, prefix + more, 'for f\n'):
+                    self.assertNotEqual(code, 0, why)
+
     def test_25_zero_length_out_mem8_store_refused(self):
         """A byte store into a zero-length `out 0` buffer MUST refuse (no `0usize - 1` underflow)."""
         st_z = (

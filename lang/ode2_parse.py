@@ -1015,10 +1015,13 @@ class Parser:
                 break
         return out
 
-    def parse_contract_clauses(self, *, in_signature=False):
-        clauses = []
+    def parse_contract_clauses(self, clauses=None, *, in_signature=False):
+        if clauses is None:
+            clauses = []
         while self.cur().kind == "KW" and self.cur().val in ("requires", "ensures", "decreases", "reveal", "stack", "needs"):
             t = self.cur()
+            if t.val in ('stack', 'decreases') and any(c.kind == t.val for c in clauses):
+                self.err(f"a contract has one `{t.val}` clause")
             self.i += 1
             if t.val in ("requires", "ensures", "reveal"):
                 items = self.parse_expr_list(in_signature=in_signature)
@@ -1087,9 +1090,11 @@ class Parser:
         calling = None
         while not self.at("}", "OP"):
             if self.at("calling", "KW"):
+                if calling is not None:
+                    self.err("a contract has one `calling` clause")
                 calling = self.parse_calling_clause()
             elif self.cur().kind == "KW" and self.cur().val in ("requires", "ensures", "decreases", "reveal", "stack", "needs"):
-                clauses.extend(self.parse_contract_clauses())
+                self.parse_contract_clauses(clauses)
             else:
                 self.err(f"unexpected token {self.cur().val!r} in `contract` body")
             self.maybe(";", "OP")
@@ -1110,6 +1115,8 @@ class Parser:
             if self.maybe("requires", "KW"):
                 reqs.extend(self.parse_expr_list())
             elif self.maybe("decreases", "KW"):
+                if dec is not None:
+                    self.err("a specification function has one `decreases` measure", self.peek(-1))
                 dec = self.parse_expr()
         body = self.parse_block(allow_tail=True)
         return SpecFnDecl(name=name, idx_params=idx_params, params=params, ret_ty=ret_ty, requires=reqs, decreases=dec, body=body, line=t.line)
@@ -1319,16 +1326,23 @@ class Parser:
                         t_needs.extend(self.parse_ident_list())
                         self.eat(")", "OP")
                     elif self.maybe("stack", "KW"):
+                        if t_stack is not None:
+                            self.err("a target has one `stack` clause", self.peek(-1))
                         self.eat("(", "OP")
                         t_stack = self.parse_expr()
                         self.eat(")", "OP")
                     elif self.at("calling", "KW"):
+                        if t_calling is not None:
+                            self.err("a target has one `calling` clause")
                         t_calling = self.parse_calling_clause()
                     else:
                         break
                 if self.maybe("asm", "KW"):
                     raw_lines, fln = self._capture_raw_asm_block()
                     return AsmBlockStmt(arch=arch, raw_lines=raw_lines, first_line=fln, calling=t_calling, stack_expr=t_stack, needs=t_needs, line=t.line)
+                if t_stack is not None or t_calling is not None:
+                    self.err("target `stack` and `calling` clauses require an `asm` block; "
+                             "put a high-level function's `stack` on its signature", t)
                 blk = self.parse_block(allow_tail=False)
                 return TargetBlockStmt(arch=arch, body=blk, needs=t_needs, line=t.line)
             self.eat("for", "KW")

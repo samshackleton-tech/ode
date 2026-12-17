@@ -1924,14 +1924,9 @@ fn verify_fn_pass(
             return Err("`decreases` argument must be a parameter listed in `trace depends on`".to_string());
         }
     }
-    if let Some(ref sl) = fn_decl.stacklin {
-        if sl.div <= 0 || !arg_names.contains(&sl.arg.as_str()) || hidden.contains(&sl.arg) {
-            return Err("stacklin argument must be a parameter listed in `trace depends on` with positive divisor".to_string());
-        }
-    }
-    if let Some(ref sb) = fn_decl.stackbits {
-        if sb.div <= 0 || !arg_names.contains(&sb.arg.as_str()) || hidden.contains(&sb.arg) {
-            return Err("stackbits argument must be a parameter listed in `trace depends on` with positive divisor".to_string());
+    if let Some(ref scale) = fn_decl.scale {
+        if !arg_names.contains(&scale.arg.as_str()) || hidden.contains(&scale.arg) {
+            return Err("stack size must depend on a parameter listed in `trace depends on`".to_string());
         }
     }
     if fn_decl.stack > 0 {

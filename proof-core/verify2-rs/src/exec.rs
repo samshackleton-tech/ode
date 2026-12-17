@@ -1496,8 +1496,7 @@ fn step_call(
         && c.reg_bounds.is_empty()
         && c.linpre.is_empty()
         && c.atleast.is_empty()
-        && c.stackbits.is_none()
-        && c.stacklin.is_none()
+        && c.scale.is_none()
         && !has_inouts
         && distinct_args
         && bounds_on_nums
@@ -2704,7 +2703,7 @@ pub fn verify_exec_files(
         if &f.name != name || name.len() != 56 || !name.starts_with("ode_")
             || !name.bytes().skip(4).all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
             || !f.instrs.is_empty() || f.piece.is_some() || f.decreases.is_some()
-            || f.stacklin.is_some() || f.stackbits.is_some() || f.argregs.is_some()
+            || f.scale.is_some() || f.argregs.is_some()
             || f.retreg.is_some() || f.keeps.is_some() || f.keeps_vec.is_some() {
             return Err(format!("expected a C declaration for {name}"));
         }

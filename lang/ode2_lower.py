@@ -1706,6 +1706,10 @@ class DirectLowerer:
         asm_blocks = [st for st in fn.body.stmts if isinstance(st, AsmBlockStmt)]
         tgt_blocks = [st for st in fn.body.stmts if isinstance(st, TargetBlockStmt)]
         impls = {}
+        cc = fn.calling
+        if cc and (asm_blocks or cc.args or cc.ret or cc.preserves or cc.preserves_vec):
+            raise Ode2LowerErr(f"{self.src}: line {cc.line}: put a register `calling` clause on "
+                               "`for TARGET ... asm`; a high-level signature accepts `calling { preserves_all }`")
         if asm_blocks and len(asm_blocks) == len(fn.body.stmts):
             for ab in asm_blocks:
                 if ab.arch in impls:
@@ -1713,7 +1717,12 @@ class DirectLowerer:
                 ex_cl = []
                 if ab.needs:
                     ex_cl.append(f"needs({', '.join(ab.needs)})")
+                capacity = None
                 if ab.stack_expr is not None:
+                    if any(cl.kind == 'stack' for cl in fn.contracts):
+                        raise Ode2LowerErr(f"{self.src}: line {ab.line}: give `stack` on `fn {fn.name}` "
+                                           "or on each target, not both")
+                    capacity = eval_const_int(ab.stack_expr, self.tm.consts, self.src)
                     ex_cl.append(f"stack({format_expr(self._rw_spec_expr(ab.stack_expr, env_types, slice_len_map))})")
                 ct = None
                 if ab.calling is not None:
@@ -1734,16 +1743,16 @@ class DirectLowerer:
                 impls[ab.arch] = {
                     "arch": ab.arch, "hl": False, "lines": list(ab.raw_lines), "first_line": ab.first_line,
                     "extra_clauses": ex_cl, "calling_text": ct, "portable": False,
+                    "needs": ab.needs, "stack_budget": capacity,
                 }
         elif tgt_blocks and len(tgt_blocks) == len(fn.body.stmts):
             for tb in tgt_blocks:
                 if tb.arch in impls:
                     raise Ode2LowerErr(f"{self.src}: line {tb.line}: duplicate `for {tb.arch}` block in `fn {fn.name}`")
                 stmts_ir = self._lower_block_ir(tb.body, ctx, tb.arch)
-                ex_cl = [f"needs({', '.join(tb.needs)})"] if tb.needs else []
                 impls[tb.arch] = {
                     "arch": tb.arch, "hl": True, "stmts": stmts_ir, "lines": [], "first_line": tb.line,
-                    "extra_clauses": ex_cl, "calling_text": None, "portable": False,
+                    "extra_clauses": [], "needs": tb.needs, "calling_text": None, "portable": False,
                 }
         else:
             for arch in ("x86_64", "arm64"):

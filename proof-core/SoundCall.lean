@@ -1090,441 +1090,199 @@ private theorem div_succ_le_of_sub {a b sub div : Nat} (hd : 0 < div) (h1 : a + 
   have : (a - sub) / div + 1 = (a - sub + div) / div := by rw [Nat.add_div_right _ hd]
   rw [this]; exact Nat.div_le_div_right hle
 
-theorem stackFitsAt_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {sp : Int} {extra : Nat} {c : Contract}
-    (harm : c.arm64 = ctx.contract.arm64) (H : Holds ctx s0 ρ s st)
-    (hg : stackFitsAt ctx s sp extra c = true) :
-    sp ≤ 0 ∧ -(ctx.contract.stackAt s0 : Int) ≤ sp - extra - (c.stackAt st : Int) := by
-  have hregs : c.regs = ctx.nreg := by unfold Ctx.nreg Contract.regs; rw [harm]
-  unfold stackFitsAt at hg
-  obtain ⟨hsp0, hrest⟩ := Bool.and_eq_true_iff.mp hg
-  have hsp0' : sp ≤ 0 := by simpa using hsp0
-  refine ⟨hsp0', ?_⟩
-  have hle0 := Contract.stack_le_stackAt ctx.contract s0
-  cases hcb : c.stackBits with
-  | none =>
-    simp only [hcb] at hrest
-    have hlow : -(ctx.contract.stack : Int) ≤ sp - extra - c.stack := by simpa using hrest
-    simp only [Contract.stackAt, hcb, Nat.add_zero]; omega
-  | some cb =>
-    simp only [hcb] at hrest
-    cases hrcal : c.regOf cb.arg with
-    | none =>
-      simp only [hrcal] at hrest
-      have hlow : -(ctx.contract.stack : Int) ≤ sp - extra - c.stack := by simpa using hrest
-      simp only [Contract.stackAt, hcb, hrcal, Nat.add_zero]; omega
-    | some rcal =>
-      simp only [hrcal] at hrest
-      have rcal_arg : rcal ∈ c.argRegs := regOfIn_mem cb.arg c.args c.argRegs rcal hrcal
-      have hrcal_val : (st.reg rcal : Int) = ev ρ (s.reg rcal) := H.reg rcal (hregs ▸ (argRegs_spec rcal_arg).1)
-      cases hlin : cb.linear with
-      | true =>
-        simp only [hlin, ↓reduceIte, Bool.or_eq_true] at hrest
-        rcases hrest with hconst | hpar
-        · simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at hconst
-          obtain ⟨hdiv, hrem, hcap⟩ := hconst
-          simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hlin, ↓reduceIte]
-          rcases hcap with hstep0 | hpl
-          · rw [hstep0]; omega
-          · have hok := plain_sound hpl ρ H.facts
-            simp only [ev_sub, ev_const, ← hrcal_val] at hok
-            let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
-            let d := rem.toNat / cb.step
-            have hq : (st.reg rcal - cb.sub) / cb.div ≤ d := div_le_of_lt_succ hdiv (by dsimp only [d, rem]; omega)
-            have hmul : cb.step * ((st.reg rcal - cb.sub) / cb.div) ≤ rem.toNat :=
-              Nat.le_trans (Nat.mul_le_mul_left cb.step hq) (Nat.mul_div_le _ _)
-            omega
-        · cases hpb : ctx.contract.stackBits with
-          | none => simp [hpb] at hpar
-          | some pb =>
-            simp only [hpb, Bool.and_eq_true] at hpar
-            obtain ⟨hpblin, hpar⟩ := hpar
-            cases hrpar : ctx.contract.regOf pb.arg with
-            | none => simp [hrpar] at hpar
-            | some rpar =>
-              simp only [hrpar, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hpar
-              obtain ⟨⟨⟨hstep, hdiv_eq⟩, hdivc⟩, hcases⟩ := hpar
-              have rpar_arg : rpar ∈ ctx.contract.argRegs := regOfIn_mem pb.arg ctx.contract.args ctx.contract.argRegs rpar hrpar
-              have hrpar_lt : rpar < ctx.nreg := (argRegs_spec rpar_arg).1
-              have hrpar_val : ρ rpar = (s0.reg rpar : Int) := H.entry rpar hrpar_lt
-              simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hpb, hrpar, hlin, hpblin, ↓reduceIte]
-              rcases hcases with ⟨⟨hsub_le, hlow⟩, hpl⟩ | ⟨⟨⟨hsub_eq, hlow⟩, hpl1⟩, hpl2⟩
-              · have hok := plain_sound hpl ρ H.facts
-                simp only [ev_sub, ev_var, hrpar_val, ← hrcal_val] at hok
-                have hdiv_le : (st.reg rcal - cb.sub) / cb.div ≤ (s0.reg rpar - pb.sub) / pb.div := by
-                  rw [hdiv_eq]; exact Nat.div_le_div_right (by omega)
-                have hmul : cb.step * ((st.reg rcal - cb.sub) / cb.div) ≤
-                    pb.step * ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul hstep hdiv_le
-                omega
-              · have hok1 := plain_sound hpl1 ρ H.facts
-                have hok2 := plain_sound hpl2 ρ H.facts
-                simp only [ev_sub, ev_var, ev_const, hrpar_val, ← hrcal_val] at hok1 hok2
-                have hsucc : (st.reg rcal - cb.sub) / cb.div + 1 ≤ (s0.reg rpar - pb.sub) / pb.div := by
-                  rw [← hdiv_eq, hsub_eq]; exact div_succ_le_of_sub hdivc (by omega) (by omega)
-                have hmul1 : cb.step * ((st.reg rcal - cb.sub) / cb.div) ≤
-                    pb.step * ((st.reg rcal - cb.sub) / cb.div) := Nat.mul_le_mul_right _ hstep
-                have hmul2 : pb.step * ((st.reg rcal - cb.sub) / cb.div + 1) ≤
-                    pb.step * ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul_left pb.step hsucc
-                have hmul3 : pb.step * ((st.reg rcal - cb.sub) / cb.div + 1) =
-                    pb.step * ((st.reg rcal - cb.sub) / cb.div) + pb.step := Nat.mul_succ _ _
-                omega
-      | false =>
-        simp only [hlin, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true] at hrest
-        rcases hrest with hconst | hpar
-        · obtain ⟨d, _, hd⟩ := List.any_eq_true.mp hconst
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
-          obtain ⟨⟨hdiv, hlow⟩, hpl⟩ := hd
-          have hok := plain_sound hpl ρ H.facts
-          simp only [ev_sub, ev_const, ← hrcal_val] at hok
-          have hpow : 0 < 2 ^ d := Nat.two_pow_pos d
-          have hlt : st.reg rcal < cb.sub + cb.div * 2 ^ d := by omega
-          have hbits : bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ d :=
-            bitsNat_le_of_lt_pow (div_lt_of_sub_lt hdiv hpow hlt)
-          have hmul : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ cb.step * d :=
-            Nat.mul_le_mul_left cb.step hbits
-          simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hlin, Bool.false_eq_true, ↓reduceIte]; omega
-        · cases hpb : ctx.contract.stackBits with
-          | none => simp [hpb] at hpar
-          | some pb =>
-            simp only [hpb, Bool.and_eq_true, Bool.not_eq_true'] at hpar
-            obtain ⟨hpblin, hpar⟩ := hpar
-            cases hrpar : ctx.contract.regOf pb.arg with
-            | none => simp [hrpar] at hpar
-            | some rpar =>
-              simp only [hrpar, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hpar
-              obtain ⟨hstep, hcases⟩ := hpar
-              have rpar_arg : rpar ∈ ctx.contract.argRegs := regOfIn_mem pb.arg ctx.contract.args ctx.contract.argRegs rpar hrpar
-              have hrpar_lt : rpar < ctx.nreg := (argRegs_spec rpar_arg).1
-              have hrpar_val : ρ rpar = (s0.reg rpar : Int) := H.entry rpar hrpar_lt
-              simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hpb, hrpar, hlin, hpblin, Bool.false_eq_true, ↓reduceIte]
-              rcases hcases with (⟨⟨⟨hdiv_eq, hsub_le⟩, hlow⟩, hpl⟩ | ⟨⟨⟨hdivc, hdivp⟩, hlow⟩, hex⟩) | ⟨⟨⟨⟨⟨hdiv_eq, hsub_eq⟩, hdivc⟩, hlow⟩, hpl1⟩, hpl2⟩
-              · have hok := plain_sound hpl ρ H.facts
-                simp only [ev_sub, ev_var, hrpar_val, ← hrcal_val] at hok
-                have hdiv_le : (st.reg rcal - cb.sub) / cb.div ≤ (s0.reg rpar - pb.sub) / pb.div := by
-                  rw [hdiv_eq]; exact Nat.div_le_div_right (by omega)
-                have hbits := bitsNat_mono hdiv_le
-                have hmul : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤
-                    pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                  Nat.mul_le_mul hstep hbits
-                omega
-              · obtain ⟨d, _, hd⟩ := List.any_eq_true.mp hex
-                simp only [Bool.and_eq_true] at hd
-                obtain ⟨hpl1, hpl2⟩ := hd
-                have hok1 := plain_sound hpl1 ρ H.facts
-                have hok2 := plain_sound hpl2 ρ H.facts
-                simp only [ev_sub, ev_const, ← hrcal_val] at hok1
-                simp only [ev_sub, ev_var, ev_const, hrpar_val] at hok2
-                have hpow : 0 < 2 ^ d := Nat.two_pow_pos d
-                have hlt : st.reg rcal < cb.sub + cb.div * 2 ^ d := by omega
-                have hge : pb.sub + pb.div * 2 ^ d ≤ s0.reg rpar := by omega
-                have hb1 : bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ d :=
-                  bitsNat_le_of_lt_pow (div_lt_of_sub_lt hdivc hpow hlt)
-                have hb2 : d + 1 ≤ bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                  le_bitsNat_of_pow_le (le_div_of_le_sub hdivp hge)
-                have hmul1 : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ pb.step * d :=
-                  Nat.mul_le_mul hstep hb1
-                have hmul2 : pb.step * (d + 1) ≤ pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                  Nat.mul_le_mul_left pb.step hb2
-                have hmul3 : pb.step * (d + 1) = pb.step * d + pb.step := Nat.mul_succ pb.step d
-                omega
-              · have hok1 := plain_sound hpl1 ρ H.facts
-                have hok2 := plain_sound hpl2 ρ H.facts
-                simp only [ev_sub, ev_add, ev_var, ev_const, ev_scale, hrpar_val, ← hrcal_val] at hok1 hok2
-                have hq_pos : 0 < (s0.reg rpar - pb.sub) / pb.div := by
-                  rw [← hdiv_eq, ← hsub_eq]
-                  exact (Nat.le_div_iff_mul_le hdivc).mpr (by omega)
-                have hq_dbl : 2 * ((st.reg rcal - cb.sub) / cb.div) ≤ (s0.reg rpar - pb.sub) / pb.div := by
-                  rw [← hdiv_eq, ← hsub_eq, Nat.le_div_iff_mul_le hdivc]
-                  have hdm : cb.div * ((st.reg rcal - cb.sub) / cb.div) ≤ st.reg rcal - cb.sub :=
-                    Nat.mul_div_le (st.reg rcal - cb.sub) cb.div
-                  have hmul_comm : 2 * ((st.reg rcal - cb.sub) / cb.div) * cb.div =
-                      2 * (cb.div * ((st.reg rcal - cb.sub) / cb.div)) := by
-                    rw [Nat.mul_assoc, Nat.mul_comm _ cb.div]
-                  omega
-                have hbits := bitsNat_succ_le_of_double hq_pos hq_dbl
-                have hmul1 : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤
-                    pb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) := Nat.mul_le_mul_right _ hstep
-                have hmul2 : pb.step * (bitsNat ((st.reg rcal - cb.sub) / cb.div) + 1) ≤
-                    pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul_left pb.step hbits
-                have hmul3 : pb.step * (bitsNat ((st.reg rcal - cb.sub) / cb.div) + 1) =
-                    pb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) + pb.step := Nat.mul_succ _ _
-                omega
+private theorem stack_below {b : StackBits} {d x : Nat} {a : Row} {ρ : Nat → Int}
+    (hd : 0 < b.div) (ha : ev ρ a = (x : Int)) (h : 0 ≤ ev ρ (b.below a d)) : b.units x ≤ d := by
+  simp only [StackBits.below, ev_sub, ev_const, ha] at h
+  have hx : x < b.edge d := by omega
+  unfold StackBits.units
+  unfold StackBits.edge at hx
+  split
+  next hl =>
+    rw [ite_eq_left hl] at hx
+    exact div_le_of_lt_succ hd hx
+  next hl =>
+    rw [ite_eq_right hl] at hx
+    exact bitsNat_le_of_lt_pow (div_lt_of_sub_lt hd (Nat.two_pow_pos _) hx)
 
-def stackFits (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Bool :=
-  stackFitsAt ctx s sp c.slot c
+private theorem stack_above {b : StackBits} {d x : Nat} {a : Row} {ρ : Nat → Int}
+    (hd : 0 < b.div) (ha : ev ρ a = (x : Int)) (h : 0 ≤ ev ρ (b.above a d)) : d + 1 ≤ b.units x := by
+  simp only [StackBits.above, ev_sub, ev_const, ha] at h
+  have hx : b.edge d ≤ x := by omega
+  unfold StackBits.units
+  unfold StackBits.edge at hx
+  split
+  next hl =>
+    rw [ite_eq_left hl] at hx
+    exact le_div_of_le_sub hd hx
+  next hl =>
+    rw [ite_eq_right hl] at hx
+    exact le_bitsNat_of_pow_le (le_div_of_le_sub hd hx)
 
-theorem stackFits_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {sp : Int} {c : Contract}
-    {i : Instr} (F : Fits ctx st i c) (p q : Program) (H : Holds ctx s0 ρ s st)
-    (hg : stackFits ctx s sp c = true) :
-    sp ≤ 0 ∧ -(ctx.contract.stackAt s0 : Int) ≤ sp - c.slot - (c.stackAt (afterCall p q i st) : Int) := by
-  rw [stackAt_afterCall F p q]
-  exact stackFitsAt_sound F.machine H hg
+private theorem stack_drop {p c : StackBits} {x y : Nat} {a b : Row} {ρ : Nat → Int}
+    (hd : 0 < c.div) (hl : p.linear = c.linear) (hv : c.div = p.div) (hs : c.sub = p.sub)
+    (ha : ev ρ a = (x : Int)) (hb : ev ρ b = (y : Int))
+    (h1 : 0 ≤ ev ρ (c.dropGoal a b)) (h2 : 0 ≤ ev ρ (p.above a 0)) : c.units y + 1 ≤ p.units x := by
+  simp only [StackBits.units, hl, ← hv, ← hs]
+  simp only [StackBits.above, StackBits.edge, ev_sub, ev_const, ha, hl, ← hv, ← hs] at h2
+  unfold StackBits.dropGoal at h1
+  split
+  next lin =>
+    simp [lin, ev_sub, ev_const, ha, hb] at h1 h2
+    exact div_succ_le_of_sub hd (by omega) (by omega)
+  next bits =>
+    simp [bits, ev_sub, ev_const, ev_add, ev_scale, ha, hb] at h1 h2
+    have pos : 0 < (x - c.sub) / c.div := (Nat.le_div_iff_mul_le hd).mpr (by omega)
+    apply bitsNat_succ_le_of_double pos
+    rw [Nat.le_div_iff_mul_le hd, Nat.mul_assoc, Nat.mul_comm _ c.div]
+    have := Nat.mul_div_le (y - c.sub) c.div
+    omega
 
-private theorem stackFitsMLin_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    {sp : Int} {extra : Nat} {c : Contract} {cb : StackBits} {rcal : Nat}
-    (H : Holds ctx s0 ρ s st) (hcb : c.stackBits = some cb) (hrcal : c.regOf cb.arg = some rcal)
-    (hdivc' : 0 < cb.div) (hlin : cb.linear = true)
-    (hrcal_val : (st.reg rcal : Int) = ev ρ (s.reg rcal)) {items rest : Items}
-    (h : stackFitsMLin ctx s sp extra c cb (s.reg rcal) items = .ok ((), rest)) :
-    -(ctx.contract.stackAt s0 : Int) ≤ sp - extra - (c.stackAt st : Int) := by
-  have hle0 := Contract.stack_le_stackAt ctx.contract s0
-  unfold stackFitsMLin at h
-  cases hpb : ctx.contract.stackBits with
-  | none =>
-    simp only [hpb] at h
-    split at h
-    next hrem =>
-      simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hpb, hlin, ↓reduceIte]
-      split at h
-      next hstep0 =>
-        have hs0 : cb.step = 0 := by simpa using hstep0
-        rw [hs0]; omega
-      next =>
-        let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
-        let d := rem.toNat / cb.step
-        have hok := entail_sound h ρ H.facts
-        simp only [ev_sub, ev_const, ← hrcal_val] at hok
-        have hq : (st.reg rcal - cb.sub) / cb.div ≤ d := div_le_of_lt_succ hdivc' (by dsimp only [d, rem]; omega)
-        have hmul : cb.step * ((st.reg rcal - cb.sub) / cb.div) ≤ rem.toNat :=
-          Nat.le_trans (Nat.mul_le_mul_left cb.step hq) (Nat.mul_div_le _ _)
+/-- The choice of comparison needs no hypothesis. Check the arithmetic
+for the chosen case against the two actual entry values. -/
+private theorem stackCompare_sound {s : Sym} {room : Int} {p c : StackBits} {a b : Row} {ρ : Nat → Int}
+    {x y : Nat} {items rest : Items} (hf : ∀ f ∈ s.facts, f.holds ρ)
+    (ha : ev ρ a = (x : Int)) (hb : ev ρ b = (y : Int))
+    (h : stackCompare s room p c a b items = .ok ((), rest)) :
+    ((c.step * c.units y : Nat) : Int) ≤ room + (p.step * p.units x : Nat) := by
+  unfold stackCompare at h
+  split at h
+  next hsc =>
+      obtain ⟨hstep, hp, hc, hl⟩ := hsc
+      have strict (hr : 0 ≤ room + p.step) (hu : c.units y + 1 ≤ p.units x) :
+          ((c.step * c.units y : Nat) : Int) ≤ room + (p.step * p.units x : Nat) := by
+        have h1 := Nat.mul_le_mul_right (c.units y) hstep
+        have h2 := Nat.mul_le_mul_left p.step hu
+        rw [Nat.mul_succ] at h2
         omega
-    next => exact (refuse_ok h).elim
-  | some pb =>
-    simp only [hpb] at h
-    cases hpblin : pb.linear with
-    | false => simp [hpblin] at h; exact (refuse_ok h).elim
-    | true =>
-      simp only [hpblin, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-      cases hrpar : ctx.contract.regOf pb.arg with
-      | none => simp [hrpar] at h; exact (refuse_ok h).elim
-      | some rpar =>
-        simp only [hrpar] at h
-        have rpar_arg : rpar ∈ ctx.contract.argRegs := regOfIn_mem pb.arg ctx.contract.args ctx.contract.argRegs rpar hrpar
-        have hrpar_lt : rpar < ctx.nreg := (argRegs_spec rpar_arg).1
-        have hrpar_val : ρ rpar = (s0.reg rpar : Int) := H.entry rpar hrpar_lt
-        simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hpb, hrpar, hlin, hpblin, ↓reduceIte]
+      cases ho : stackOrder s room p c a b with
+      | mono =>
+        simp only [ho] at h
         split at h
-        · exact (refuse_ok h).elim
-        next hspb =>
-          have hspb' : cb.step ≤ pb.step ∧ cb.div = pb.div := by simp at hspb; exact hspb
-          obtain ⟨hstep, hdiv_eq⟩ := hspb'
-          split at h
-          next hmono =>
-            have hmono' : pb.sub ≤ cb.sub ∧ -(ctx.contract.stack : Int) ≤ sp - extra - c.stack := by
-              simpa using hmono
-            have hok := entail_sound h ρ H.facts
-            simp only [ev_sub, ev_var, hrpar_val, ← hrcal_val] at hok
-            have hdiv_le : (st.reg rcal - cb.sub) / cb.div ≤ (s0.reg rpar - pb.sub) / pb.div := by
-              rw [hdiv_eq]; exact Nat.div_le_div_right (by omega)
-            have hmul : cb.step * ((st.reg rcal - cb.sub) / cb.div) ≤
-                pb.step * ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul hstep hdiv_le
-            omega
-          next =>
-            split at h
-            next hdec =>
-              have hdec' : pb.sub = cb.sub ∧ -(ctx.contract.stack : Int) - (pb.step : Int) ≤ sp - extra - c.stack := by
-                simpa using hdec
-              obtain ⟨_, r1, e1, e2⟩ := V.bind_ok h
-              have hok1 := entail_sound e1 ρ H.facts
-              have hok2 := entail_sound e2 ρ H.facts
-              simp only [ev_sub, ev_var, ev_const, hrpar_val, ← hrcal_val] at hok1 hok2
-              have hsucc : (st.reg rcal - cb.sub) / cb.div + 1 ≤ (s0.reg rpar - pb.sub) / pb.div := by
-                rw [← hdiv_eq, hdec'.1]; exact div_succ_le_of_sub hdivc' (by omega) (by omega)
-              have hmul1 : cb.step * ((st.reg rcal - cb.sub) / cb.div) ≤
-                  pb.step * ((st.reg rcal - cb.sub) / cb.div) := Nat.mul_le_mul_right _ hstep
-              have hmul2 : pb.step * ((st.reg rcal - cb.sub) / cb.div + 1) ≤
-                  pb.step * ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul_left pb.step hsucc
-              have hmul3 : pb.step * ((st.reg rcal - cb.sub) / cb.div + 1) =
-                  pb.step * ((st.reg rcal - cb.sub) / cb.div) + pb.step := Nat.mul_succ _ _
-              omega
-            next => exact (refuse_ok h).elim
+        next hmono =>
+          obtain ⟨hr, hv, hs⟩ := hmono
+          have e := entail_sound h ρ hf
+          simp only [ev_sub, ha, hb] at e
+          have hq : (y - c.sub) / c.div ≤ (x - p.sub) / p.div := by
+            rw [hv]; exact Nat.div_le_div_right (by omega)
+          have hu : c.units y ≤ p.units x := by
+            simp only [StackBits.units, hl]
+            split
+            · exact hq
+            · exact bitsNat_mono hq
+          have := Nat.mul_le_mul hstep hu
+          omega
+        next => exact (refuse_ok h).elim
+      | drop =>
+        simp only [ho] at h
+        split at h
+        next hdrop =>
+          obtain ⟨hr, hv, hs⟩ := hdrop
+          obtain ⟨_, _, e1, e2⟩ := V.bind_ok h
+          exact strict hr (stack_drop hc hl hv hs ha hb (entail_sound e1 ρ hf) (entail_sound e2 ρ hf))
+        next => exact (refuse_ok h).elim
+      | split d =>
+        simp only [ho] at h
+        split at h
+        next hcut =>
+          obtain ⟨_, _, e1, e2⟩ := V.bind_ok h
+          have lo := stack_below hc hb (entail_sound e1 ρ hf)
+          have hi := stack_above hp ha (entail_sound e2 ρ hf)
+          exact strict hcut.1 (by omega)
+        next => exact (refuse_ok h).elim
+  · exact (refuse_ok h).elim
 
-private theorem stackFitsMBits_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
-    {sp : Int} {extra : Nat} {c : Contract} {cb : StackBits} {rcal : Nat}
-    (H : Holds ctx s0 ρ s st) (hcb : c.stackBits = some cb) (hrcal : c.regOf cb.arg = some rcal)
-    (hdivc' : 0 < cb.div) (hlin : cb.linear = false)
-    (hrcal_val : (st.reg rcal : Int) = ev ρ (s.reg rcal)) {items rest : Items}
-    (h : stackFitsMBits ctx s sp extra c cb (s.reg rcal) items = .ok ((), rest)) :
-    -(ctx.contract.stackAt s0 : Int) ≤ sp - extra - (c.stackAt st : Int) := by
-  have hle0 := Contract.stack_le_stackAt ctx.contract s0
-  unfold stackFitsMBits at h
-  cases hpb : ctx.contract.stackBits with
-  | none =>
-    simp only [hpb] at h
-    split at h
-    next hrem =>
-      let rem := (ctx.contract.stack : Int) + sp - extra - c.stack
-      let d := if cb.step == 0 then 63 else min 63 (rem.toNat / cb.step)
-      have hok := entail_sound h ρ H.facts
-      simp only [ev_sub, ev_const, ← hrcal_val] at hok
-      have hpow : 0 < 2 ^ d := Nat.two_pow_pos d
-      have hlt : st.reg rcal < cb.sub + cb.div * 2 ^ d := by dsimp only [d, rem]; omega
-      have hbits : bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ d :=
-        bitsNat_le_of_lt_pow (div_lt_of_sub_lt hdivc' hpow hlt)
-      have hstep_d : cb.step * d ≤ rem.toNat := by
-        show cb.step * (if cb.step == 0 then 63 else min 63 (rem.toNat / cb.step)) ≤ rem.toNat
-        cases hst0 : cb.step with
-        | zero => simp
-        | succ k =>
-          simp only [Nat.succ_ne_zero, beq_iff_eq, ↓reduceIte]
-          exact Nat.le_trans (Nat.mul_le_mul_left (k + 1) (Nat.min_le_right 63 _)) (Nat.mul_div_le _ _)
-      have hmul : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ rem.toNat :=
-        Nat.le_trans (Nat.mul_le_mul_left cb.step hbits) hstep_d
-      simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hpb, hlin, Bool.false_eq_true, ↓reduceIte]; omega
-    next => exact (refuse_ok h).elim
-  | some pb =>
-    simp only [hpb] at h
-    cases hpblin : pb.linear with
-    | true => simp [hpblin] at h; exact (refuse_ok h).elim
-    | false =>
-      simp only [hpblin, Bool.false_eq_true, ↓reduceIte] at h
-      cases hrpar : ctx.contract.regOf pb.arg with
-      | none => simp [hrpar] at h; exact (refuse_ok h).elim
-      | some rpar =>
-        simp only [hrpar] at h
-        have rpar_arg : rpar ∈ ctx.contract.argRegs := regOfIn_mem pb.arg ctx.contract.args ctx.contract.argRegs rpar hrpar
-        have hrpar_lt : rpar < ctx.nreg := (argRegs_spec rpar_arg).1
-        have hrpar_val : ρ rpar = (s0.reg rpar : Int) := H.entry rpar hrpar_lt
-        simp only [Contract.stackAt, StackBits.units, hcb, hrcal, hpb, hrpar, hlin, hpblin, Bool.false_eq_true, ↓reduceIte]
-        split at h
-        · exact (refuse_ok h).elim
-        next hspb =>
-          have hspb' : cb.step ≤ pb.step ∧ 0 < pb.div := by simp at hspb; omega
-          obtain ⟨hstep, hdivp⟩ := hspb'
-          split at h
-          next hmono =>
-            have hmono' : cb.div = pb.div ∧ pb.sub ≤ cb.sub ∧ -(ctx.contract.stack : Int) ≤ sp - extra - c.stack := by
-              simp at hmono; exact ⟨hmono.1.1, hmono.1.2, hmono.2⟩
-            have hok := entail_sound h ρ H.facts
-            simp only [ev_sub, ev_var, hrpar_val, ← hrcal_val] at hok
-            have hdiv_le : (st.reg rcal - cb.sub) / cb.div ≤ (s0.reg rpar - pb.sub) / pb.div := by
-              rw [hmono'.1]; exact Nat.div_le_div_right (by omega)
-            have hbits := bitsNat_mono hdiv_le
-            have hmul : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤
-                pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul hstep hbits
-            omega
-          next =>
-            split at h
-            next hlow =>
-              cases hkc : Lin.isConst (s.reg rcal) with
-              | some k =>
-                simp only [hkc] at h
-                split at h
-                next hk0 =>
-                  split at h
-                  next hd64 =>
-                    have ek := ev_isConst (ρ := ρ) hkc
-                    have hok := entail_sound h ρ H.facts
-                    simp only [ev_sub, ev_var, ev_const, hrpar_val] at hok
-                    let d := bitsNat ((k.toNat - cb.sub) / cb.div)
-                    have hge : pb.sub + pb.div * 2 ^ d ≤ s0.reg rpar := by dsimp only [d]; omega
-                    have hb2 : d + 1 ≤ bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                      le_bitsNat_of_pow_le (le_div_of_le_sub hdivp hge)
-                    have hkeq : st.reg rcal = k.toNat := by omega
-                    have hmul1 : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ pb.step * d := by
-                      rw [hkeq]; exact Nat.mul_le_mul_right d hstep
-                    have hmul2 : pb.step * (d + 1) ≤ pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                      Nat.mul_le_mul_left pb.step hb2
-                    have hmul3 : pb.step * (d + 1) = pb.step * d + pb.step := Nat.mul_succ pb.step d
-                    omega
-                  next => exact (refuse_ok h).elim
-                next => exact (refuse_ok h).elim
-              | none =>
-                simp only [hkc] at h
-                cases hdiff : Lin.isConst (Lin.sub (Lin.var rpar) (s.reg rcal)) with
-                | some diff =>
-                  simp only [hdiff] at h
-                  split at h
-                  next hdpos =>
-                    split at h
-                    next hd64 =>
-                      obtain ⟨_, r1, e1, e2⟩ := V.bind_ok h
-                      have hok1 := entail_sound e1 ρ H.facts
-                      have hok2 := entail_sound e2 ρ H.facts
-                      simp only [ev_sub, ev_const, ← hrcal_val] at hok1
-                      simp only [ev_sub, ev_var, ev_const, hrpar_val] at hok2
-                      let d := Nat.log2 (diff.toNat / cb.div)
-                      have hpow : 0 < 2 ^ d := Nat.two_pow_pos d
-                      have hlt : st.reg rcal < cb.sub + cb.div * 2 ^ d := by dsimp only [d]; omega
-                      have hge : pb.sub + pb.div * 2 ^ d ≤ s0.reg rpar := by dsimp only [d]; omega
-                      have hb1 : bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ d :=
-                        bitsNat_le_of_lt_pow (div_lt_of_sub_lt hdivc' hpow hlt)
-                      have hb2 : d + 1 ≤ bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                        le_bitsNat_of_pow_le (le_div_of_le_sub hdivp hge)
-                      have hmul1 : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤ pb.step * d :=
-                        Nat.mul_le_mul hstep hb1
-                      have hmul2 : pb.step * (d + 1) ≤ pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) :=
-                        Nat.mul_le_mul_left pb.step hb2
-                      have hmul3 : pb.step * (d + 1) = pb.step * d + pb.step := Nat.mul_succ pb.step d
-                      omega
-                    next => exact (refuse_ok h).elim
-                  next => exact (refuse_ok h).elim
-                | none =>
-                  simp only [hdiff] at h
-                  split at h
-                  next hds =>
-                    have hds' : cb.div = pb.div ∧ cb.sub = pb.sub := by simpa using hds
-                    obtain ⟨hdiv_eq, hsub_eq⟩ := hds'
-                    obtain ⟨_, r1, e1, e2⟩ := V.bind_ok h
-                    have hok1 := entail_sound e1 ρ H.facts
-                    have hok2 := entail_sound e2 ρ H.facts
-                    simp only [ev_sub, ev_add, ev_var, ev_const, ev_scale, hrpar_val, ← hrcal_val] at hok1 hok2
-                    have hq_pos : 0 < (s0.reg rpar - pb.sub) / pb.div := by
-                      rw [← hdiv_eq, ← hsub_eq]
-                      exact (Nat.le_div_iff_mul_le hdivc').mpr (by omega)
-                    have hq_dbl : 2 * ((st.reg rcal - cb.sub) / cb.div) ≤ (s0.reg rpar - pb.sub) / pb.div := by
-                      rw [← hdiv_eq, ← hsub_eq, Nat.le_div_iff_mul_le hdivc']
-                      have hdm : cb.div * ((st.reg rcal - cb.sub) / cb.div) ≤ st.reg rcal - cb.sub :=
-                        Nat.mul_div_le (st.reg rcal - cb.sub) cb.div
-                      have hmul_comm : 2 * ((st.reg rcal - cb.sub) / cb.div) * cb.div =
-                          2 * (cb.div * ((st.reg rcal - cb.sub) / cb.div)) := by
-                        rw [Nat.mul_assoc, Nat.mul_comm _ cb.div]
-                      omega
-                    have hbits := bitsNat_succ_le_of_double hq_pos hq_dbl
-                    have hmul1 : cb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) ≤
-                        pb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) := Nat.mul_le_mul_right _ hstep
-                    have hmul2 : pb.step * (bitsNat ((st.reg rcal - cb.sub) / cb.div) + 1) ≤
-                        pb.step * bitsNat ((s0.reg rpar - pb.sub) / pb.div) := Nat.mul_le_mul_left pb.step hbits
-                    have hmul3 : pb.step * (bitsNat ((st.reg rcal - cb.sub) / cb.div) + 1) =
-                        pb.step * bitsNat ((st.reg rcal - cb.sub) / cb.div) + pb.step := Nat.mul_succ _ _
-                    omega
-                  next => exact (refuse_ok h).elim
-            next => exact (refuse_ok h).elim
+private theorem stackFixed_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
+    {room : Int} {items rest : Items} (H : Holds ctx s0 ρ s st)
+    (h : stackFixed ctx s room items = .ok ((), rest)) :
+    (ctx.contract.stack : Int) ≤ room + ctx.contract.stackAt s0 := by
+  unfold stackFixed at h
+  split at h
+  · have := Contract.stack_le_stackAt ctx.contract s0
+    omega
+  cases hp : ctx.contract.stackBits with
+  | none => simp [hp] at h; exact (refuse_ok h).elim
+  | some p =>
+    simp only [hp] at h
+    cases hr : ctx.contract.regOf p.arg with
+    | none => simp [hr] at h; exact (refuse_ok h).elim
+    | some r =>
+      simp only [hr] at h
+      split at h
+      next hpos =>
+        have arg := regOfIn_mem p.arg ctx.contract.args ctx.contract.argRegs r hr
+        have entry : ev ρ (Lin.var r) = (s0.reg r : Int) := by rw [ev_var, H.entry r (argRegs_spec arg).1]
+        have hu := stack_above hpos.2.1 entry (entail_sound h ρ H.facts)
+        have hmore : (-room - 1).toNat < p.step * p.units (s0.reg r) := by
+          rw [Nat.mul_comm, ← Nat.div_lt_iff_lt_mul hpos.1]
+          exact hu
+        simp only [Contract.stackAt, hp, hr]
+        omega
+      next => exact (refuse_ok h).elim
 
 theorem stackFitsMAt_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {sp : Int} {extra : Nat} {c : Contract}
     (harm : c.arm64 = ctx.contract.arm64) (H : Holds ctx s0 ρ s st) {items rest : Items}
     (h : stackFitsMAt ctx s sp extra c items = .ok ((), rest)) :
     sp ≤ 0 ∧ -(ctx.contract.stackAt s0 : Int) ≤ sp - extra - (c.stackAt st : Int) := by
   have hregs : c.regs = ctx.nreg := by unfold Ctx.nreg Contract.regs; rw [harm]
-  by_cases hfast : stackFitsAt ctx s sp extra c = true
-  · exact stackFitsAt_sound harm H hfast
-  · unfold stackFitsMAt at h
-    rw [if_neg hfast] at h
-    split at h
-    · exact (refuse_ok h).elim
-    next hsp0 =>
-      have hsp0' : sp ≤ 0 := by simpa using hsp0
-      refine ⟨hsp0', ?_⟩
-      cases hcb : c.stackBits with
-      | none => simp [hcb] at h; exact (refuse_ok h).elim
-      | some cb =>
-        simp only [hcb] at h
-        cases hrcal : c.regOf cb.arg with
-        | none => simp [hrcal] at h; exact (refuse_ok h).elim
-        | some rcal =>
-          simp only [hrcal] at h
+  let room := (ctx.contract.stack : Int) + sp - extra - c.stack
+  unfold stackFitsMAt at h
+  split at h
+  · exact (refuse_ok h).elim
+  next hsp =>
+    refine ⟨by simpa using hsp, ?_⟩
+    cases hc : c.stackBits with
+    | none =>
+      simp only [hc] at h
+      have := stackFixed_sound H h
+      simp only [Contract.stackAt, hc] at this ⊢
+      omega
+    | some cb =>
+      simp only [hc] at h
+      cases hr : c.regOf cb.arg with
+      | none => simp [hr] at h; exact (refuse_ok h).elim
+      | some r =>
+        simp only [hr] at h
+        have child := regOfIn_mem cb.arg c.args c.argRegs r hr
+        have hb := (H.reg r (hregs ▸ (argRegs_spec child).1)).symm
+        split at h
+        next hz =>
+          have := stackFixed_sound H h
+          simp only [Contract.stackAt, hc, hr, beq_iff_eq.mp hz, Nat.zero_mul] at this ⊢
+          omega
+        next =>
           split at h
           · exact (refuse_ok h).elim
-          next hdivc =>
-            have hdivc' : 0 < cb.div := by simp at hdivc; omega
-            have rcal_arg : rcal ∈ c.argRegs := regOfIn_mem cb.arg c.args c.argRegs rcal hrcal
-            have hrcal_val : (st.reg rcal : Int) = ev ρ (s.reg rcal) := H.reg rcal (hregs ▸ (argRegs_spec rcal_arg).1)
-            cases hlin : cb.linear with
-            | true =>
-              simp only [hlin, ↓reduceIte] at h
-              exact stackFitsMLin_sound H hcb hrcal hdivc' hlin hrcal_val h
-            | false =>
-              simp only [hlin, Bool.false_eq_true, ↓reduceIte] at h
-              exact stackFitsMBits_sound H hcb hrcal hdivc' hlin hrcal_val h
+          next hdiv =>
+            have hd : 0 < cb.div := by simp at hdiv; omega
+            let n := room.toNat / cb.step
+            let goal := cb.below (s.reg r) (if cb.linear then n else min 64 n)
+            by_cases hcap : 0 ≤ room ∧ (ctx.contract.stackBits.isNone ∨ plain s.facts goal)
+            · rw [ite_eq_left hcap] at h
+              have hu := stack_below hd hb (entail_sound h ρ H.facts)
+              have hle : cb.units (st.reg r) ≤ room.toNat / cb.step := by
+                split at hu
+                · exact hu
+                · exact Nat.le_trans hu (Nat.min_le_right _ _)
+              have hmul := Nat.le_trans (Nat.mul_le_mul_left cb.step hle) (Nat.mul_div_le _ _)
+              have hpos : 0 ≤ room := hcap.1
+              have := Contract.stack_le_stackAt ctx.contract s0
+              simp only [Contract.stackAt, hc, hr] at this ⊢
+              dsimp only [room] at hmul hpos
+              omega
+            · rw [ite_eq_right hcap] at h
+              cases hp : ctx.contract.stackBits with
+              | none => simp [hp] at h; exact (refuse_ok h).elim
+              | some pb =>
+                simp only [hp] at h
+                cases hpr : ctx.contract.regOf pb.arg with
+                | none => simp [hpr] at h; exact (refuse_ok h).elim
+                | some pr =>
+                  simp only [hpr] at h
+                  have parent := regOfIn_mem pb.arg ctx.contract.args ctx.contract.argRegs pr hpr
+                  have ha : ev ρ (Lin.var pr) = (s0.reg pr : Int) := by rw [ev_var, H.entry pr (argRegs_spec parent).1]
+                  have := stackCompare_sound H.facts ha hb h
+                  simp only [Contract.stackAt, hc, hr, hp, hpr]
+                  omega
 
 theorem stackFitsM_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {sp : Int} {c : Contract}
     {i : Instr} (F : Fits ctx st i c) (p q : Program) (H : Holds ctx s0 ρ s st) {items rest : Items}

@@ -50,6 +50,7 @@ pub struct FnArg {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackScale {
+    pub linear: bool,
     pub step: i64,
     pub arg: String,
     pub sub: i64,
@@ -88,8 +89,7 @@ pub struct FnDecl {
     pub needs: Vec<String>,
     pub needsif: Vec<(String, String, i64)>,
     pub stack: i64,
-    pub stacklin: Option<StackScale>,
-    pub stackbits: Option<StackScale>,
+    pub scale: Option<StackScale>,
     pub decreases: Option<String>,
     pub hidden: HashSet<String>,
     pub trace_exprs: Vec<SExpr>,
@@ -420,8 +420,7 @@ enum StmtRecord {
     Returns(SExpr),
     ResultName(String),
     Stack(i64),
-    StackLin(StackScale),
-    StackBits(StackScale),
+    Scale(StackScale),
     FnDecreases(String),
     Hidden(Vec<String>),
     TraceExpr(SExpr),
@@ -724,23 +723,21 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             Ok(StmtRecord::Stack(s))
         });
 
-    let scale_args = s1
-        .clone()
-        .ignore_then(i64p.clone())
+    let scale_rec = choice((kw("stacklin").to(true), kw("stackbits").to(false)))
+        .then_ignore(s1.clone())
+        .then(i64p.clone())
         .then_ignore(s1.clone())
         .then(w.clone())
         .then_ignore(s1.clone())
         .then(i64p.clone())
         .then_ignore(s1.clone())
         .then(i64p.clone())
-        .try_map(|(((step, arg), sub), div), span| {
+        .try_map(|((((linear, step), arg), sub), div), span| {
             if step < 0 || sub < 0 || div <= 0 {
                 return Err(Rich::custom(span, "stack scale step/sub must be non-negative and divisor positive"));
             }
-            Ok(StackScale { step, arg, sub, div })
+            Ok(StmtRecord::Scale(StackScale { linear, step, arg, sub, div }))
         });
-    let stacklin_rec = kw("stacklin").ignore_then(scale_args.clone()).map(StmtRecord::StackLin);
-    let stackbits_rec = kw("stackbits").ignore_then(scale_args).map(StmtRecord::StackBits);
 
     let fndec_rec = kw("fndecreases")
         .ignore_then(s1.clone())
@@ -791,8 +788,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         returns_rec.boxed(),
         result_rec.boxed(),
         stack_rec.boxed(),
-        stacklin_rec.boxed(),
-        stackbits_rec.boxed(),
+        scale_rec.boxed(),
         fndec_rec.boxed(),
         hidden_rec.boxed(),
         traceexpr_rec.boxed(),
@@ -809,6 +805,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
 pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
     let line_parser = stmt_line_parser();
     let mut fns: Vec<FnDecl> = Vec::new();
+    let mut has_stack = false;
     let mut defs: HashMap<String, DefDecl> = HashMap::new();
     let mut pieces: Vec<(u64, Vec<u8>)> = Vec::new();
 
@@ -823,6 +820,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
             .map_err(|errs| format_errs(&format!("statement line {}", line_no + 1), line, errs))?;
         match rec {
             StmtRecord::Fn(name) => {
+                has_stack = false;
                 fns.push(FnDecl {
                     name,
                     machine: "x86-64".to_string(),
@@ -898,10 +896,23 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     }
                     StmtRecord::Returns(e) => cur.returns = Some(e),
                     StmtRecord::ResultName(n) => cur.result = Some(n),
-                    StmtRecord::Stack(s) => cur.stack = s,
-                    StmtRecord::StackLin(ss) => cur.stacklin = Some(ss),
-                    StmtRecord::StackBits(ss) => cur.stackbits = Some(ss),
-                    StmtRecord::FnDecreases(d) => cur.decreases = Some(d),
+                    StmtRecord::Stack(s) => {
+                        if has_stack {
+                            return Err(format!("duplicate stack base: {line}"));
+                        }
+                        cur.stack = s;
+                        has_stack = true;
+                    }
+                    StmtRecord::Scale(ss) => {
+                        if cur.scale.replace(ss).is_some() {
+                            return Err(format!("duplicate stack term: {line}"));
+                        }
+                    }
+                    StmtRecord::FnDecreases(d) => {
+                        if cur.decreases.replace(d).is_some() {
+                            return Err(format!("duplicate measure: {line}"));
+                        }
+                    }
                     StmtRecord::Hidden(hs) => {
                         for h in hs {
                             cur.hidden.insert(h);

@@ -410,10 +410,19 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                 callee_stack[arch][fn_rec['name']] = fn_rec['stack_budget']
                 continue
             im = fn_rec["impls"].get(arch)
-            if im is None or not im.get("hl"):
+            if im is None:
                 continue
-            impl_needs = set(fn_rec.get("base_needs") or ())
-            for dnm in deps.get(fn_rec["name"], ()):
+            impl_needs = set(fn_rec["base_needs"]).union(im.get('needs', ()))
+            if not im.get("hl"):
+                # A caller needs the written contract even when the
+                # callee schedules its own instructions and frame.
+                cap = fn_rec['stack_budget'] if fn_rec['explicit_stack'] else im['stack_budget']
+                if cap is not None:
+                    callee_stack[arch][fn_rec['name']] = cap
+                callee_needs[arch][fn_rec['name']] = impl_needs
+                continue
+            calls = _calls_in_stmts(im['stmts'], fn_names) - {fn_rec['name']}
+            for dnm in calls:
                 impl_needs |= callee_needs[arch].get(dnm, set())
             try:
                 res = ode_hl.lower_hl_stmts(
@@ -472,7 +481,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
             if minimal_inf:
                 extra_cl.append(f"needs({', '.join(minimal_inf)})")
             # Total stack = local frame + max direct callee stack (hl_alloc already includes the x86-64 8 B call slot)
-            dep_pairs = [(callee_stack[arch].get(dnm, 0), dnm) for dnm in deps.get(fn_rec["name"], ())]
+            dep_pairs = [(callee_stack[arch].get(dnm, 0), dnm) for dnm in calls]
             sub_max, sub_nm = max(dep_pairs, default=(0, None))
             local_stk = int(res["total_stack"])
             eff_stack = local_stk + sub_max

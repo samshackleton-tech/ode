@@ -109,6 +109,22 @@ contract f(a: u64) -> u64 {
             with self.subTest(target=target), self.assertRaisesRegex(kcheck_ode.Err, 'use.*standalone'):
                 kcheck_ode.Spec(text)
 
+    def test_single_stack_and_measure_before_canonicalization(self):
+        # Neither a semicolon nor a second batch of clauses makes a new
+        # contract. A repeated term must not silently replace the first.
+        for name, clauses in [('stack', 'stack(0) stack(8)'),
+                              ('stack', 'stack(8 + 8 * n); stack(0)'),
+                              ('decreases', 'decreases n; stack(0) decreases n')]:
+            src = 'contract (n: trace u64) -> u64 { ensures result == n ' + clauses + ' }'
+            with self.subTest(clauses=clauses), self.assertRaisesRegex(ValueError, name):
+                ode_canon.canonicalize(src)
+            with self.subTest(clauses=clauses), self.assertRaisesRegex(kcheck_ode.Err, name):
+                kcheck_ode.Spec(src)
+        recursive = '''spec fn f(n: nat) -> nat decreases n decreases 0 { n }
+contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
+        with self.assertRaisesRegex(ValueError, 'decreases'):
+            ode_canon.canonicalize(recursive)
+
     def test_04_pre_2_0_ocl_rejected(self):
         for bad in (
             "def f(x) { x + 1 }\ncontract c(a: number) { returns f(a)\n stack 0 }",

@@ -26,7 +26,7 @@ fn draft(args: &[String]) -> Result<(), String> {
             return Err(format!("{name} is not a header"));
         }
         if f.argregs.is_some() || f.retreg.is_some() || f.keeps.is_some() || f.keeps_vec.is_some()
-            || f.decreases.is_some() || f.stacklin.is_some() || f.stackbits.is_some()
+            || f.decreases.is_some() || f.scale.is_some()
             || !f.needs.is_empty() || !f.needsif.is_empty() {
             return Err(format!("{name}: expected a fixed C boundary"));
         }

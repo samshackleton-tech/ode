@@ -59,143 +59,108 @@ pub fn check_call_stack(
     }
     let p_stack: i128 = ctx.fn_decl.stack as i128;
     let room: i128 = p_stack + (sp_off_val as i128) - (extra as i128) - (c.stack as i128);
-    let c_sl = &c.stacklin;
-    let c_sb = &c.stackbits;
-    let p_sl = &ctx.fn_decl.stacklin;
-    let p_sb = &ctx.fn_decl.stackbits;
-
-    if c_sl.is_none() && c_sb.is_none() {
+    let parent = ctx.fn_decl.scale.as_ref();
+    let no_room = || format!("cannot show that `{}` fits in the caller's stack", c.name);
+    let Some(child) = c.scale.as_ref().filter(|v| v.step != 0) else {
         if room >= 0 {
             return Ok(());
         }
-        return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
-    }
-    if let Some(csl) = c_sl {
-        let Some(acal) = cenv.get(&csl.arg) else {
-            return Err(format!("stacklin argument `{}` missing in call to `{}`", csl.arg, c.name));
+        // A fixed child needs ceil(-room / step) units. Invert the
+        // caller's formula using its entry argument, not a live register.
+        let p = parent.filter(|p| p.step > 0).ok_or_else(no_room)?;
+        let Some(SpecVal::Row(arg)) = ctx.env.get(&p.arg) else {
+            return Err(no_room());
         };
-        if p_sl.is_none() && p_sb.is_none() {
-            if room < 0 {
-                return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
-            }
-            if csl.step == 0 {
-                return Ok(());
-            }
-            let d = room / (csl.step as i128);
-            let bound = Int::from(csl.sub) + Int::from(csl.div) * (Int::from(d) + Int::one()) - Int::one();
-            return entail(cur_facts, &r_sub(&r_const(bound), acal), stream);
-        }
-        let Some(psl) = p_sl else {
-            return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+        let d = (-room - 1) / i128::from(p.step);
+        let q = if p.linear {
+            Int::from(d + 1)
+        } else if d < 64 {
+            Int::one() << (d as u32)
+        } else {
+            return Err(no_room());
         };
-        let Some(SpecVal::Row(apar)) = ctx.env.get(&psl.arg) else {
-            return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+        let min_arg = Int::from(p.sub) + Int::from(p.div) * q;
+        return entail(cur_facts, &r_sub(arg, &r_const(min_arg)), stream);
+    };
+    let b = cenv.get(&child.arg).ok_or_else(no_room)?;
+    // Compare against the fixed part alone before using a variable
+    // allowance. A register can hold up to 64 significant bits.
+    if room >= 0 {
+        let n = room / i128::from(child.step);
+        let bound = if child.linear {
+            Int::from(child.sub) + Int::from(child.div) * Int::from(n + 1) - Int::one()
+        } else {
+            bits_bound(child.sub, child.div, n.min(64) as u32)
         };
-        if !(csl.step <= psl.step && csl.div == psl.div) {
-            return Err(format!("call to `{}` exceeds linear stack budget", c.name));
+        let goal = r_sub(&r_const(bound), b);
+        if parent.is_none() || cur_facts.plain(&goal) {
+            return entail(cur_facts, &goal, stream);
         }
-        if psl.sub <= csl.sub && room >= 0 {
-            return entail(cur_facts, &r_sub(apar, acal), stream);
-        }
-        if psl.sub == csl.sub && room + (psl.step as i128) >= 0 {
-            entail(cur_facts, &r_sub(&r_sub(apar, &r_const_i64(csl.div)), acal), stream)?;
-            let sub_plus_div = Int::from(csl.sub) + Int::from(csl.div);
-            return entail(cur_facts, &r_sub(apar, &r_const(sub_plus_div)), stream);
-        }
-        return Err(format!("call to `{}` exceeds linear stack budget", c.name));
     }
-
-    // Logarithmic stack budget (`stackbits`)
-    let csb = c_sb.as_ref().unwrap();
-    let Some(acal) = cenv.get(&csb.arg) else {
-        return Err(format!("stackbits argument `{}` missing in call to `{}`", csb.arg, c.name));
+    let p = parent.filter(|p| p.linear == child.linear && p.step >= child.step).ok_or_else(no_room)?;
+    let Some(SpecVal::Row(a)) = ctx.env.get(&p.arg) else {
+        return Err(no_room());
     };
-    if csb.div <= 0 {
-        return Err(format!("stackbits argument `{}` invalid divisor in `{}`", csb.arg, c.name));
-    }
-    if p_sl.is_none() && p_sb.is_none() {
-        if room < 0 {
-            return Err(format!("call to `{}` exceeds stack budget {p_stack}", c.name));
-        }
-        let d: u32 = if csb.step == 0 { 63 } else { (room / (csb.step as i128)).min(63) as u32 };
-        return entail(cur_facts, &r_sub(&r_const(bits_bound(csb.sub, csb.div, d)), acal), stream);
-    }
-    let Some(psb) = p_sb else {
-        return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
-    };
-    let Some(SpecVal::Row(apar)) = ctx.env.get(&psb.arg) else {
-        return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
-    };
-    if !(csb.step <= psb.step && psb.div > 0) {
-        return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
-    }
-    // Zero-item fast path (`Core.lean:stackFitsAt`)
-    for d_c in 0u32..64 {
-        if room >= (csb.step as i128) * (d_c as i128)
-            && cur_facts.plain(&r_sub(&r_const(bits_bound(csb.sub, csb.div, d_c)), acal))
-        {
-            return Ok(());
-        }
-    }
-    if csb.div == psb.div && psb.sub <= csb.sub && room >= 0 && cur_facts.plain(&r_sub(apar, acal)) {
+    let same = child.div == p.div && p.sub == child.sub;
+    let monotone = room >= 0 && child.div == p.div && p.sub <= child.sub;
+    let diff = r_sub(a, b);
+    if monotone && cur_facts.plain(&diff) {
         return Ok(());
     }
-    if room + (psb.step as i128) >= 0 {
-        for d_c in 0u32..64 {
-            let b1 = bits_bound(csb.sub, csb.div, d_c);
-            let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d_c);
-            if cur_facts.plain(&r_sub(&r_const(b1), acal)) && cur_facts.plain(&r_sub(apar, &r_const(b2))) {
+    if room + i128::from(p.step) < 0 {
+        return Err(no_room());
+    }
+    // A full step is available if the caller advances by one divisor
+    // (linear) or the callee uses at most half the quotient (bits).
+    let drop = if child.linear {
+        r_sub(&diff, &r_const_i64(p.div))
+    } else {
+        r_sub(&r_add(a, &r_const_i64(p.sub)), &r_scale_i64(2, b))
+    };
+    let positive = r_sub(a, &r_const(Int::from(p.sub) + Int::from(p.div)));
+    if same && cur_facts.plain(&drop) && cur_facts.plain(&positive) {
+        return Ok(());
+    }
+    let bit_count = |v: &Int| {
+        let n = (v - Int::from(child.sub)).max(Int::zero());
+        bits_nat(&div_floor_pos(&n, &Int::from(child.div)))
+    };
+    let below = |d| r_sub(&r_const(bits_bound(child.sub, child.div, d)), b);
+    let above = |d: u32| r_sub(a, &r_const(Int::from(p.sub) + (Int::from(p.div) << d)));
+    if !child.linear {
+        let bound = if b.v.is_empty() { Some(b.c.clone()) } else { cur_facts.bound_of(b) };
+        if let Some(d) = bound.as_ref().map(bit_count) {
+            if d < 64 && cur_facts.plain(&below(d)) && cur_facts.plain(&above(d)) {
                 return Ok(());
             }
         }
-        if csb.div == psb.div && csb.sub == psb.sub {
-            let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
-            let n2 = r_sub(apar, &r_const(Int::from(csb.sub) + Int::from(csb.div)));
-            if cur_facts.plain(&n1) && cur_facts.plain(&n2) {
-                return Ok(());
+    }
+    // None followed directly from the facts. Read the arithmetic evidence.
+    if monotone {
+        return entail(cur_facts, &diff, stream);
+    }
+    if !child.linear {
+        let boundary = if b.v.is_empty() {
+            Some(bit_count(&b.c))
+        } else if diff.v.is_empty() {
+            let q = div_floor_pos(&diff.c, &Int::from(child.div));
+            q.is_positive().then(|| bits_nat(&q) - 1)
+        } else {
+            None
+        };
+        if let Some(d) = boundary {
+            if d >= 64 {
+                return Err(no_room());
             }
+            entail(cur_facts, &below(d), stream)?;
+            return entail(cur_facts, &above(d), stream);
         }
     }
-    // Monadic fallback (`Core.lean:stackFitsMBits`)
-    if csb.div == psb.div && psb.sub <= csb.sub && room >= 0 {
-        return entail(cur_facts, &r_sub(apar, acal), stream);
+    if !same {
+        return Err(no_room());
     }
-    if room + (psb.step as i128) >= 0 {
-        if acal.v.is_empty() {
-            let k = &acal.c;
-            if !k.is_negative() {
-                let num = (k - Int::from(csb.sub)).max(Int::zero());
-                let d = bits_nat(&div_floor_pos(&num, &Int::from(csb.div)));
-                if d < 64 {
-                    let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d);
-                    return entail(cur_facts, &r_sub(apar, &r_const(b2)), stream);
-                }
-            }
-            return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
-        }
-        let diff_r = r_sub(apar, acal);
-        if diff_r.v.is_empty() {
-            let diff = &diff_r.c;
-            let q = div_floor_pos(diff, &Int::from(csb.div));
-            if diff.is_positive() && q.is_positive() {
-                let d = bits_nat(&q) - 1;
-                if d < 64 {
-                    let b1 = bits_bound(csb.sub, csb.div, d);
-                    let b2 = Int::from(psb.sub) + (Int::from(psb.div) << d);
-                    entail(cur_facts, &r_sub(&r_const(b1), acal), stream)?;
-                    return entail(cur_facts, &r_sub(apar, &r_const(b2)), stream);
-                }
-            }
-            return Err(format!("call to `{}` exceeds logarithmic stack budget", c.name));
-        }
-        if csb.div == psb.div && csb.sub == psb.sub {
-            let n1 = r_sub(&r_add(apar, &r_const_i64(csb.sub)), &r_scale_i64(2, acal));
-            let n2 = r_sub(apar, &r_const(Int::from(csb.sub) + Int::from(csb.div)));
-            entail(cur_facts, &n1, stream)?;
-            return entail(cur_facts, &n2, stream);
-        }
-    }
-    Err(format!("call to `{}` exceeds logarithmic stack budget", c.name))
+    entail(cur_facts, &drop, stream)?;
+    entail(cur_facts, &positive, stream)
 }
 
 // ---------------------------------------------------------------------------

@@ -54,6 +54,7 @@ structure Job where
   startRows : List Row := []
   steps : List Step := []
   codePcs : Std.HashSet Nat := {}
+  hasStack : Bool := false          -- base for the current function, including an explicit zero
 
 /-- After `String.lines` has consumed LF or CRLF, no control or space
 other than ASCII space may occur, even within a name or expression. -/
@@ -195,7 +196,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | [] => pure t
   | ["fn", name] =>
     if t.fns.any (fun g => g.name == name) then throw s!"refused: two functions are named {name}"
-    else pure { t with fns := t.fns ++ [{ name := name, features := table.features }], codePcs := {} }
+    else pure { t with fns := t.fns ++ [{ name := name, features := table.features }], codePcs := {}, hasStack := false }
   | ["machine", name] =>
     -- the machine the function is for: before its instructions and the lines of its contract
     match t.fns.reverse with
@@ -350,20 +351,20 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
         onLast fun g => { g with contract := { g.contract with ensures := g.contract.ensures ++ [⟨run, lo, hi, value⟩] } }
       | _, _, _ => throw s!"cannot read {line}"
     | _ => throw s!"cannot read {line}"
-  | ["stack", n] => match n.toNat? with
-    | some n => onLast fun g => { g with contract := { g.contract with stack := n } }
-    | none => throw s!"cannot read {line}"
-  | ["stackbits", step, arg, sub, div] => match step.toNat?, sub.toNat?, div.toNat? with
-    | some step, some sub, some div =>
-      if div == 0 then throw s!"cannot read {line}"
-      else onLast fun g => { g with contract := { g.contract with stackBits := some ⟨step, arg, sub, div, false⟩ } }
-    | _, _, _ => throw s!"cannot read {line}"
-  | ["stacklin", step, arg, sub, div] => match step.toNat?, sub.toNat?, div.toNat? with
-    | some step, some sub, some div =>
-      if div == 0 then throw s!"cannot read {line}"
-      else onLast fun g => { g with contract := { g.contract with stackBits := some ⟨step, arg, sub, div, true⟩ } }
-    | _, _, _ => throw s!"cannot read {line}"
-  | ["fndecreases", name] => onLast fun g => { g with contract := { g.contract with decreases := some name } }
+  | ["stack", n] => do
+    if t.hasStack then throw s!"refused: duplicate stack base: {line}"
+    let some n := n.toNat? | throw s!"cannot read {line}"
+    let t' ← onLast fun g => { g with contract := { g.contract with stack := n } }
+    pure { t' with hasStack := true }
+  | ["stackbits", step, arg, sub, div] | ["stacklin", step, arg, sub, div] => onLastE fun g => do
+    if g.contract.stackBits.isSome then throw s!"refused: duplicate stack term: {line}"
+    let (some a, some b, some d) := (step.toNat?, sub.toNat?, div.toNat?) | throw s!"cannot read {line}"
+    if d == 0 then throw s!"cannot read {line}"
+    let term : StackBits := ⟨a, arg, b, d, fields.head? == some "stacklin"⟩
+    pure { g with contract := { g.contract with stackBits := some term } }
+  | ["fndecreases", name] => onLastE fun g => do
+    if g.contract.decreases.isSome then throw s!"refused: duplicate measure: {line}"
+    pure { g with contract := { g.contract with decreases := some name } }
   | "linpre" :: c :: more => match readInt c, readLinPairs more with
     | some ci, some ps => onLast fun g => { g with contract := { g.contract with preLines := g.contract.preLines ++ [(ci, ps)] } }
     | _, _ => throw s!"cannot read {line}"

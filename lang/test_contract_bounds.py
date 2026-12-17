@@ -158,6 +158,99 @@ extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
                 blob = self.obj.read_bytes().replace(r['canonical_ocl'].encode(), new.encode())
                 self.both_refuse(blob.replace(r['symbol'].encode(), ('ode_'+cid).encode()), cid, 'ode_'+cid)
 
+    def test_stack_must_reach_the_selected_implementation(self):
+        head = 'extern "C" fn count(n: trace u64) -> u64 ensures result == n '
+        for where, body in (
+                ('stack', 'stack(0) stack(8) { return n }'),
+                ('decreases', 'decreases n decreases n stack(0) { return n }'),
+                ('stack', '{ for x86_64 stack(16) { return n } }'),
+                ('calling', '{ for x86_64 calling { args(n = rax) } { return n } }'),
+                ('calling', 'calling { args(n = rax) } { return n }'),
+                ('stack', 'stack(8) { for x86_64 stack(0) asm {\nmov rax, rdi\nret\n} }'),
+                ('stack', '{ for x86_64 stack(8) stack(0) asm {\nmov rax, rdi\nret\n} }')):
+            with self.subTest(body=body), self.assertRaisesRegex(ode_unified.UnifiedErr, where):
+                self.pack(head + body, 'x86_64')
+
+    def test_target_stack_and_features_reach_the_caller(self):
+        # No vector instruction in the caller or helper. Only the chosen
+        # target's declared duties can account for the feature and size.
+        src = '''fn seven(n: trace u64) -> trace u64 ensures result == 7 {
+    for x86_64 needs(avx) stack(64) asm {
+        mov rax, 7
+        ret
+    }
+    for arm64 needs(sha2) stack(96) asm {
+        mov x0, 7
+        ret
+    }
+}
+extern "C" fn count(n: trace u64) -> trace u64 ensures result == 8 {
+    let x = seven(n)
+    return x + 1
+}
+'''
+        for arch, cap, feature in (('x86_64', '80', 'avx'), ('arm64', '112', 'sha2')):
+            with self.subTest(arch=arch):
+                receipt = self.pack(src, arch)
+                self.assertEqual(receipt['verdict'], 'shown')
+                self.assertEqual(receipt['obligations']['stack'], cap)
+                self.assertEqual(receipt['obligations']['needs'], [feature])
+        # The other target's call must not add an obligation here.
+        per_target = '''fn pick(n: u64) -> u64 ensures result == n {
+    for x86_64 needs(avx512) { return n }
+    for arm64 needs(sha2) { return n }
+}
+extern "C" fn count(n: u64) -> u64 ensures result == n {
+    for x86_64 { return pick(n) }
+    for arm64 { return n }
+}
+'''
+        for arch, needs in (('x86_64', ['avx512']), ('arm64', [])):
+            with self.subTest(arch=arch, selective=True):
+                receipt = self.pack(per_target, arch)
+                self.assertEqual(receipt['verdict'], 'shown')
+                self.assertEqual(receipt['obligations']['needs'], needs)
+                self.assertEqual(receipt['coverage']['functions'], 2 if needs else 1)
+
+    def test_fixed_helper_in_a_growing_frame(self):
+        # The argument to the helper is zero. The size of the caller's
+        # stack comes from its own entry argument, even after a move.
+        for arch in TARGETS:
+            for tail, call, slots in ((True, 'return seven(0)', 3),
+                                      (False, 'let x = seven(0)\n    return x + 1', 4)):
+                for linear in (False, True):
+                    q = '((n - 3) / 5)'
+                    units = q if linear else 'bits' + q
+                    threshold = 3 + 5 * (slots if linear else 2**(slots-1))
+                    source = f'''fn seven(x: trace usize) -> trace u64
+    ensures result == 7 stack(64) {{ return 7 }}
+extern "C" fn count(n: trace usize) -> trace u64
+    requires n >= {threshold}
+    ensures result == {7 if tail else 8}
+    stack(16 + 16 * {units})
+{{
+    {call}
+}}
+'''
+                    with self.subTest(arch=arch, tail=tail, linear=linear):
+                        r = self.pack(source, arch)
+                        self.assertEqual(r['verdict'], 'shown')
+                        stmt = '\n'.join(self.rows(r))
+                        op = ('.b' if tail else '.bl') if arch == 'arm64' else ('.jmp' if tail else '.call')
+                        self.assertIn(op + ' h0', stmt)
+                        self.assertIn(('stacklin' if linear else 'stackbits') + ' 16 a0 3 5', stmt)
+                        data = self.obj.read_bytes()
+                        proof = ode_audit.read_proof(self.obj)
+                        self.assertEqual(proof.count(b'stack(64)'), 1)
+                        # With the same caller, a callee allowed even one
+                        # more byte no longer fits at the lower endpoint.
+                        more = proof.replace(b'stack(64)', b'stack(65)')
+                        self.both_refuse(changed(data, body=more), r['contract_b32'], r['symbol'])
+                        for short in (source.replace(f'>= {threshold}', f'>= {threshold-1}'),
+                                      source.replace('16 * ', '0 * ')):
+                            with self.assertRaises(ode_audit.PackProofError):
+                                self.pack(short, arch)
+
     def test_interval_at_a_join_and_a_loop(self):
         source = '''spec fn pos(s: &[u8]) -> nat requires s.len == 1 { if s[0] == 0 { 345 } else { 500 } }
 fn pick(s: &[trace u8]) -> trace u64<345..=500>
