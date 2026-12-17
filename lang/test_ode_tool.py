@@ -95,6 +95,45 @@ class TestOdeToolCLI(unittest.TestCase):
                     self.assertEqual(complete['verdict'], 'shown')
                     self.assertEqual(complete['coverage']['functions'], 2)
 
+    def test_stops_about_a_called_result_say_where_they_come_from(self):
+        # Reduced from the tar header task: the end of a field that starts at byte 345.
+        spec = ('spec fn terminator(s: &[u8], p: nat, end: nat) -> nat\n'
+                '    requires p <= end, end <= s.len\n    decreases end - p\n'
+                '{ if p == end || s[p] == 0 { p } else { terminator(s,p+1,end) } }\n')
+        scan = ('    for j in 345..500\n        invariant terminator(s,345,500) == terminator(s,j,500)\n'
+                '    {\n        if s[j] == 0 { return %s }\n    }\n    return %s\n}\n')
+        entry = ('extern "C" fn plen(s: &[trace u8]) -> trace u64<0..156>\n    requires s.len == 512\n'
+                 '    ensures result == %s\n{\n%s}\n')
+        helper = 'fn prelen(s: &[trace u8]) -> trace u64<0..%s>\n    requires s.len == 512\n    ensures result == %s\n{\n'
+        offset = 'terminator(s,345,500)-345'
+        named = 'spec fn offset(s: &[u8]) -> nat\n    requires s.len == 512\n{ terminator(s,345,500)-345 }\n'
+        cases = {
+            # The callee states the offset with arithmetic around the call: the caller must open it.
+            'inside': (spec + helper % ('156', offset) + scan % ('j-345', '155')
+                       + entry % (offset, '    return prelen(s)\n'), "evaluating `prelen`'s `ensures` for this call"),
+            # The callee returns the position and the caller subtracts: the result has no floor.
+            'floor': (spec + helper % ('501', 'terminator(s,345,500)') + scan % ('j', '500')
+                      + entry % (offset, '    let e = prelen(s)\n    return e - 345\n'),
+                      'held from a call as `terminator(s, 345, 500)`'),
+            # The same offset behind a name is taken by name.
+            'named': (spec + named + helper % ('156', 'offset(s)') + scan % ('j-345', '155')
+                      + entry % ('offset(s)', '    return prelen(s)\n'), None),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            for arch in ('x86_64', 'arm64'):
+                for name, (text, expected) in cases.items():
+                    with self.subTest(arch=arch, case=name):
+                        src = Path(td) / f'{name}.ode'
+                        src.write_text(text)
+                        pack = _run('pack', str(src), '--target', arch, '--fn', 'plen', '--c-abi', '--verifier', 'both',
+                                    '--out', str(src.with_suffix('.o')))
+                        report = pack.stdout + pack.stderr
+                        if expected is None:
+                            self.assertEqual(pack.returncode, 0, report)
+                        else:
+                            self.assertNotEqual(pack.returncode, 0)
+                            self.assertIn(expected, report)
+
     def test_no_detached_proof_option(self):
         for cmd in (('audit', 'example.o'), ('advise', 'example.o'),
                     ('pack', 'example.ode', '--out', 'example.o')):

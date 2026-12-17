@@ -1305,10 +1305,20 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             )
         if row and re.match(r"^\s*sub\b", asm_s):
             if is_hl:
-                return (
+                hint = (
                     "hint: exact `-` requires operand >= subtrahend (no underflow); guard before subtracting, "
                     "add the lower bound to `invariant`, or use wrapping `-%` if mod-2^64 wraparound was intended"
                 )
+                # A guard cannot help when the operand is what a called function returned: its contract
+                # holds an upper bound and an equation, and the equation's value has no floor here.
+                goals = " ".join(str(g) for g in (arith or {}).get("goals") or [])
+                held = next((m.group(2) for m in (re.match(r"\s*(\w+)\b[^=]*=\s*([A-Za-z_][\w.]*\(.*\))\s*$", str(o))
+                                                  for o in (arith or {}).get("var_origins") or [])
+                             if m and re.search(r"\b%s\b" % re.escape(m.group(1)), goals)), None)
+                if held:
+                    hint += (f"\n  the operand is held from a call as `{held}`: a function's result comes with "
+                             "an upper bound and no lower bound")
+                return hint
             return (
                 "hint: unsigned `sub` requires operand >= subtrahend (no underflow); guard before subtracting or, "
                 "in branchless `cmov*`/`csel` code, shift intermediate values up by a positive constant +K and subtract K at the end"
@@ -1864,6 +1874,15 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         fsz = _local_frame_bytes(info)
         notes.append(
             f"  obligation site: call to `{called}` (caller local frame: {fsz} B; check callee `requires` and remaining `stack` budget)"
+        )
+        return notes
+    # A question about cases or definitions at a call cannot come from `requires`, which holds linear
+    # comparisons only. It comes from evaluating the callee's `ensures` with this call's arguments.
+    called = called or _called(asm_s, tail=True)
+    if called and ((arith or {}).get("kind") in ("compare", "below") or reason.lstrip().startswith("need spec")):
+        notes.append(
+            f"  obligation site: call to `{called}` — the question comes from evaluating `{called}`'s `ensures` for this call. "
+            "A `spec fn` call that is the whole right side of `==` is taken by name; a call inside arithmetic is opened here."
         )
         return notes
 
