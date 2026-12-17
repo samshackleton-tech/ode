@@ -49,11 +49,11 @@ Choose the contract for your processor and the number of chunks processed togeth
 
 For example, 16 KiB gives sixteen 1 KiB chunks. `digest16` compresses the first block of each chunk in parallel, then the second, and so on. It combines adjacent results in pairs: 16 → 8 → 4 → 2 → 1.
 
-For [32 chunks](kernels/twins.ode), one group holds the even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy the same position in their respective groups, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. The contract specifies this arrangement. The proofs establish each algorithm against its own equations, not that the equations are equivalent.
+For [32 chunks](kernels/twins.ode), one group holds the even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy the same position in their respective groups, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. Each machine proof establishes its own equations. A [separate Lean proof](checks/Schedule.lean) compares the tree schedules under explicit assumptions about the smaller equations.
 
 **Short batches.** The six [packed functions](kernels/packed.ode) each read sixteen messages side by side. For each input length (16, 32 or 64 bytes), one function returns 32 bytes per message and the other returns the first 16. Each proof covers padding, compression with the supplied key, counters and flags, and output in message order. Rust chooses those arguments, divides larger batches into groups and handles the tail.
 
-**Other operations.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust still schedules keyed hashing, key derivation, streaming and extended output. The component proofs do not cover those Rust decisions.
+**Other operations.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust schedules keyed hashing, key derivation, streaming and extended output. The component proofs do not cover those Rust decisions.
 
 **What the trace reveals.** Keep the input length and buffer addresses fixed. Changing any input bytes leaves the sequence of instruction and memory addresses the same for the whole digest. This is a property of the machine model, not a hardware timing measurement.
 
@@ -92,6 +92,23 @@ ar p target/release/libblake3_accord.rlib digest16.o > digest16.o
 ```
 
 The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.proof`. The proof includes the local functions’ contracts. The audit covers every instruction and each call target. The digest uses the same [compression equations](kernels/block.ode) as the one-block entry; the canonical text includes the definitions it needs.
+
+</details>
+
+<details>
+<summary>Why can the parallel hash combine chunks in that order?</summary>
+
+For a five-chunk message, BLAKE3 first builds the tree for chunks 0 through 3. It combines that result with chunk 4. Pairing chunk 3 with chunk 4 instead would make a different tree. You cannot assume that combining hash values is associative.
+
+[Schedule.lean](checks/Schedule.lean) proves that the four ways of arranging chunks in vectors build the same trees as the serial split rule. That rule puts the largest power of two of chunks strictly below the chunk count on the left. The proof allows arbitrary block and parent operations. It matches the decoded entry equation `f0` and recursive equation `f1`, then applies the verifier’s soundness theorem to the decoded instructions and proof.
+
+**What the agreement proof assumes.** `Parts` states what the smaller equations must compute for a short message, a chunk, a parent and each parallel group. Given a common interpretation satisfying those assumptions, the theorem `agreement` shows that the serial and parallel results match in all 32 bytes for every legal input. The theorem does not establish those assumptions from an independent BLAKE3 specification.
+
+After building, run the comparison from `blake3-accord/`. Use `--target arm64` for an Arm archive. The [driver](checks/schedule.py) first audits the archive with both verifiers. It then repeats the Lean calculation and tests that changing a split, the cutoff, the stack bound or the evidence stops the comparison.
+
+```sh
+python3 -B checks/schedule.py target/release/libblake3_accord.rlib --target x86_64
+```
 
 </details>
 
