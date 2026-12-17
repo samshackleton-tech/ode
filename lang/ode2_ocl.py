@@ -246,7 +246,8 @@ def block_to_body_stmts(blk, env_types=None, consts=None, slice_len_map=None, wi
     for st in blk.stmts:
         if isinstance(st, LetStmt):
             ew = _type_width_bits(st.ty) if st.ty else width_bits
-            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, slice_len_map, ew, word_mode, **kw)))
+            as_words = word_mode and (st.ty is None or _is_word_param_type(st.ty))
+            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, slice_len_map, ew, as_words, **kw)))
             if st.ty:
                 cur_env[st.name] = st.ty
         elif isinstance(st, ExprStmt) and blk.tail_expr is None:

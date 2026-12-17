@@ -77,6 +77,32 @@ contract (o: &out [u32; 4], s: {arg}) {{
                     self.assertEqual(mismatch['verdict'], 'refused')
                     self.assertIn('contract hash mismatch', str(mismatch['errors']))
 
+    def test_numeric_index_does_not_become_a_word(self):
+        # The enclosing result contains words. The start of the selection
+        # is an ordinary number, including the literal in its initializer.
+        text = '''spec fn pick(s: &[u8; 48], start: nat) -> [u32; 4] {
+    let offset: nat = start + 1
+    let w = words(s)
+    [w[offset + j] for j in 0..4]
+}
+extern "C" fn copy(dst: &out [u8; 16], src: &[u8; 48])
+    ensures dst == bytes_of(pick(src, 3))
+    stack(0)
+{
+    dst.u32x4(0) := src.u32x4(16)
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            src, out = Path(root) / 'copy.ode', Path(root) / 'copy.o'
+            for arch in ('arm64', 'x86_64'):
+                with self.subTest(arch=arch):
+                    src.write_text(text)
+                    got = audit.pack_verified(str(src), str(out), target=arch, c_abi=True, verifier='both')
+                    self.assertEqual(got['verdict'], 'shown')
+                    src.write_text(text.replace('start + 1', 'start + 2'))
+                    with self.assertRaises(audit.PackProofError):
+                        audit.pack_verified(str(src), str(out), target=arch, c_abi=True, verifier='both')
+
     def test_words_of_bytes_use_the_same_output_order(self):
         # No word-typed parameters: the call to words supplies the word view.
         # A second definition selects from it before the result is serialized.

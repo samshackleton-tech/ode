@@ -433,7 +433,13 @@ def allocate_vars(self):
             def _reg_safe_for_param(idx, reg):
                 pn = self.params[idx][0]
                 for c in self.var_crossed_calls.get(pn, ()):
-                    if c.name != self.fn_name and reg in self.callee_clobbers.get(c.name, default_clob):
+                    if c.name == self.fn_name:
+                        # This choice moves the recursive destination too.
+                        # Argument idx must pass through in its own slot.
+                        if idx >= len(c.args) or not isinstance(c.args[idx], Var) or c.args[idx].name != pn:
+                            return False
+                        continue
+                    if reg in self.callee_clobbers.get(c.name, default_clob):
                         return False
                     c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
                     for k in range(min(len(c.args), len(c_regs))):
@@ -466,8 +472,10 @@ def allocate_vars(self):
                     donor_idxs.remove(j)
             self.fn_arg_regs = chosen
             arg_regs = chosen
-            if self.fn_name in self.callee_arg_regs:
-                self.callee_arg_regs[self.fn_name] = list(chosen)
+    # The outer caller receives this list after lowering. A recursive
+    # caller needs the same convention now, even if no slots moved.
+    if self.self_call_line is not None:
+        self.callee_arg_regs[self.fn_name] = self.fn_arg_regs
 
     # Gather all call nodes once (used for private self-recursive pass-through detection & extra marshal saves).
     all_call_nodes = []

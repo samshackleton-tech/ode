@@ -114,6 +114,37 @@ extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
                 with self.subTest(target=target, code=code):
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
 
+    def test_recursive_call_uses_its_own_argument_registers(self):
+        # Positions eight and nine are not C argument registers on x86-64;
+        # the ninth is not one on AArch64 either.
+        text = '''spec fn answer(x: nat, n: nat) -> nat decreases n {
+    if n == 0 { x } else { answer(x + 1, n - 1) }
+}
+fn count(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, x: trace u64, n: trace u64) -> trace u64
+    requires x + n <= 255
+    ensures result == answer(x, n)
+    decreases n
+    stack(32 + 32 * n)
+{
+    if n == 0 { return x }
+    return count(a, b, c, d, e, f, g, x + 1, n - 1)
+}
+extern "C" fn apply(x: trace u64, n: trace u64) -> trace u64
+    requires x + n <= 255
+    ensures result == answer(x, n)
+    stack(8256)
+{ return count(1, 2, 3, 4, 5, 6, 7, x, n) }
+'''
+        for target in ('x86_64', 'arm64'):
+            with self.subTest(target=target):
+                self.entry.write_text(text)
+                got = self.pack(target)
+                self.assertEqual(got['verdict'], 'shown', got)
+                self.assertEqual(got['coverage']['functions'], 2)
+                self.entry.write_text(text.replace('g, x + 1, n - 1', 'g, x, n - 1'))
+                with self.assertRaises(ode_audit.PackProofError):
+                    self.pack(target)
+
     def test_inline_parameter_can_call_a_named_function(self):
         self.math.write_text('''fn inc(v: u8) -> u64 ensures result == v + 1 stack(0) { return v + 1 }
 ''')
