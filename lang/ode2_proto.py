@@ -490,16 +490,20 @@ class _Expansion:
         self.serial += 1
         return f"{prefix}_{self.serial}_{name}"
 
+    def reserve(self, count, line, src):
+        # Empty templates can double at each level without emitting a
+        # single statement. Bound copies before constructing their bodies.
+        self.copies += count
+        if self.copies > MAX_EXPANDED_STMTS:
+            raise Ode2ProtoErr(f"{src}: line {line}: expansion exceeds {MAX_EXPANDED_STMTS} copies; "
+                               "use a runtime loop or a callable function")
+
     def repeat(self, st, consts, src):
         lo = eval_const_int(st.lo, consts, src)
         hi = eval_const_int(st.hi, consts, src)
         if lo is None or hi is None:
             raise Ode2ProtoErr(f"{src}: line {st.line}: `unroll` requires constant bounds")
-        # Count the copies before making them, including empty nested
-        # blocks. Lowering checks the resulting instruction statements too.
-        self.copies += max(0, hi - lo)
-        if self.copies > MAX_EXPANDED_STMTS:
-            raise Ode2ProtoErr(f"{src}: line {st.line}: `unroll` exceeds {MAX_EXPANDED_STMTS} copies; use a runtime loop")
+        self.reserve(max(0, hi - lo), st.line, src)
         for i in range(lo, hi):
             env = {st.var: IntLit(value=i, line=st.line)}
             yield _subst_block(st.body, env, {}, self, src)
@@ -568,6 +572,7 @@ def _inline_lambda_expr(lam, args, counter, src):
         raise Ode2ProtoErr(f"{src}: line {lam.line}: multi-statement lambda must be bound directly in a statement")
     if lam.body.tail_expr is None:
         raise Ode2ProtoErr(f"{src}: line {lam.line}: lambda used as value has no return expression")
+    counter.reserve(1, lam.line, src)
     sub_env = {p.name: a for p, a in zip(lam.params, args)}
     return _subst_expr(lam.body.tail_expr, sub_env, {}, counter, src)
 
@@ -705,6 +710,7 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
         raise Ode2ProtoErr(f"{src}: line {inl.line}: `inline fn {inl.name}` expansion exceeded depth 32 (possible recursion)")
     if len(args) != len(inl.params):
         raise Ode2ProtoErr(f"{src}: line {inl.line}: `inline fn {inl.name}` expects {len(inl.params)} args, got {len(args)}")
+    counter.reserve(1, line, src)
     consts = consts or {}
     val_env = {}
     lam_env = {}
@@ -826,7 +832,11 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
                 out.append(_expand_block(body, inlines, counter, src, depth, consts, target, fn_needs))
         elif isinstance(st, TargetBlockStmt):
             sub_needs = set(fn_needs) | set(st.needs)
-            out.append(TargetBlockStmt(arch=st.arch, body=_expand_block(st.body, inlines, counter, src, depth, consts, st.arch, sub_needs), needs=list(st.needs), line=st.line))
+            # Explicit arms have the same independent scopes and limits
+            # as arms supplied by target-specific templates.
+            scope = counter if depth else _Expansion()
+            body = _expand_block(st.body, inlines, scope, src, depth, consts, st.arch, sub_needs)
+            out.append(replace(st, body=body))
         elif isinstance(st, Block):
             out.append(_expand_block(st, inlines, counter, src, depth, consts, target, fn_needs))
         else:

@@ -33,7 +33,7 @@ from hl_ast import (
 from hl_place import *  # noqa: F401,F403
 from hl_place import (
     _negate_cond, _extract_conjuncts, _pure_to_spec, _linear_to_spec, _cmp_to_fact,
-    HLInvariantError, verify_lowered_invariants,
+    HLInvariantError, verify_lowered_invariants, _vec_alias_key,
 )
 from hl_alloc import (
     _analyze_calls_and_vars, compute_interference, allocate_vars,
@@ -202,12 +202,15 @@ class HLLower:
             else:
                 raise
 
-        # Both vector widths share their low registers. Once either view
-        # has a name, neither is available as scratch in this function.
-        named = {r[3:] for kind, r in self.var_loc.values() if kind == 'reg' and r.startswith(('xmm', 'zmm'))}
-        self._vec_scratch16 = tuple(r for r in ('zmm0', 'zmm31') if r[3:] not in named)
-        self._vec_scratch4 = (('v31', 'v30') if arch == 'arm64' else
-                              tuple(r for r in ('xmm0', 'xmm15') if r[3:] not in named))
+        # Prefer temporaries that have no name anywhere. A named register
+        # can also serve when both its vector views are free at this step.
+        named = {_vec_alias_key(r) for kind, r in self.var_loc.values() if kind == 'reg'}
+        def order(*regs):
+            return tuple(sorted(regs, key=lambda r: _vec_alias_key(r) in named))
+        self._vec_scratch16 = order('zmm0', 'zmm31')
+        self._vec_scratch4 = ('v31', 'v30') if arch == 'arm64' else order('xmm0', 'xmm15')
+        self._vec_temps = set()
+        self._vec_site = None
         self.out_lines = []      # [(src_line, text)]
         self._last_place = None  # active place at current instruction offset (dict or None)
         self.lbl_seq = 0
@@ -1604,11 +1607,17 @@ class HLLower:
 
     def _vec_scratch(self, ty, line, avoid=()):
         pool = self._vec_scratch_pool(ty)
+        busy = {_vec_alias_key(r) for r in (*self._vec_scratch_held, *avoid)}
+        if self.vector_inputs:
+            for name in self.vector_inputs[self._vec_site]:
+                kind, reg = self.var_loc[name]
+                if kind == 'reg':
+                    busy.add(_vec_alias_key(reg))
         for r in pool:
-            if r not in self._vec_scratch_held and r not in avoid:
+            if _vec_alias_key(r) not in busy:
+                self._vec_temps.add((self._vec_site, r))
                 return r
-        why = f"already using {', '.join(pool)}" if pool else 'all allocated to locals'
-        raise HLErr(f"{self.src}: line {line}: no {ty} scratch register ({why}); "
+        raise HLErr(f"{self.src}: line {line}: no {ty} scratch register (already using {', '.join(pool)}); "
                     "use a named result or shorten the live ranges of vector locals")
 
     @contextlib.contextmanager
@@ -2449,7 +2458,9 @@ class HLLower:
 
     def lower_stmts(self, stmts):
         enclosing = self.active_place
+        outer = self._vec_site
         for idx, st in enumerate(stmts):
+            self._vec_site = id(st)
             if isinstance(st, JoinStmt) and idx and _stmts_always_exit([stmts[idx-1]]):
                 raise HLErr(f"{self.src}: line {st.line}: no path to this join after a statement that always exits")
             self._lower_stmt(st)
@@ -2459,6 +2470,7 @@ class HLLower:
                 self.active_place = enclosing
             assert not self._live_temps, f"scratch-register leak after statement on line {getattr(st, 'line', 0)}: {self._live_temps}"
         self.active_place = enclosing
+        self._vec_site = outer
 
     def _lower_stmt(self, st):
         if isinstance(st, BufStmt):

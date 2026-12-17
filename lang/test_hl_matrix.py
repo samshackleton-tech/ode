@@ -213,6 +213,19 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
                 self.assertEqual(len(set(re.findall(r'zmm\d+', ' '.join(code)))), n)
                 _pack_and_verify(program, 'copy', 'x86_64')
 
+        # A temporary before the first load or after the last use does
+        # not compete with the 32 registers needed in the middle.
+        for width, size in [('u32x4', 2064), ('u32x16', 2112)]:
+            base = columns(32).replace('[u8; 2048]', f'[u8; {size}]')
+            use = f'    dst.{width}(2048) := src.{width}(2048)\n'
+            for before in (True, False):
+                where = '    let a0' if before else '}\n'
+                program = base.replace(where, use + where)
+                with self.subTest(width=width, before=before):
+                    code = instructions(program)
+                    self.assertEqual(len(code), 68)
+                    _pack_and_verify(program, 'copy', 'x86_64')
+
         # A scratch write to xmm15 would also overwrite a live zmm15.
         # Exercise both widths with just one scratch register left.
         for width in ('u32x4', 'u32x16'):

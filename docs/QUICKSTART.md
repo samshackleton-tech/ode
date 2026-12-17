@@ -295,7 +295,7 @@ Use one body for portable code. For different instructions, put `for x86_64 need
 | Shuffles & align | `ext4`, `ext8`, `ext12`, `unpacklo32`, `unpackhi32`, `unpacklo64`, `unpackhi64`, `uzp1_32`, `uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`, `zip2`, `uzp1`, `uzp2` |
 | SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)` auto-added) | One instruction each (`x` must be the first argument; copy `abcd` before `sha256h` for `sha256h2`) |
 
-`u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers if no expression needs a temporary vector register. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`. The x86-64 SHA instructions use `asm` and `needs(sha)`.
+`u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers. A temporary needs a free register only at its own statement. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`. The x86-64 SHA instructions use `asm` and `needs(sha)`.
 
 ### `inline fn` Templates and the `std/` Library
 

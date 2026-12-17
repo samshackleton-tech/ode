@@ -39,6 +39,7 @@ def _backward_liveness(
     self_name=None,
     on_def=None,
     on_calls=None,
+    vector_inputs=None,
 ):
     """Single shared reverse-CFG fixed-point liveness engine for both call-crossing analysis
     (`on_calls` callback) and register-interference graph construction (`on_def` callback)."""
@@ -165,6 +166,14 @@ def _backward_liveness(
                     if cs:
                         on_calls(after_lo | _used_vars_expr(st.lo) | _used_vars_expr(st.hi), cs)
                 live = after_lo | filt(_used_vars_expr(st.lo)) | hi_v
+            if vector_inputs is not None:
+                # Loop revisits replace earlier approximations. Keep both
+                # live inputs and the destination of this statement.
+                busy = live & vec_vars
+                dest = st.name if isinstance(st, LetStmt) else st.target if isinstance(st, AssignStmt) else None
+                if dest in vec_vars:
+                    busy.add(dest)
+                vector_inputs[id(st)] = busy
         return live
 
     walk_back(stmts, set())
@@ -331,12 +340,14 @@ def compute_interference(self):
                 interf[v].add(u)
                 interf[u].add(v)
 
+    self.vector_inputs = {}
     _backward_liveness(
         self.stmts,
         spec_tracked=spec_tracked,
         tracked_set=tracked_set,
         vec_vars=vec_vars,
         on_def=add_interf,
+        vector_inputs=self.vector_inputs if self.arch == 'x86_64' and vec_vars else None,
     )
     return interf
 

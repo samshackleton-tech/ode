@@ -271,6 +271,24 @@ extern "C" fn apply(x: trace u8) -> trace u64
             with self.subTest(bound=bound), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
                 self.pack('arm64')
 
+    def test_copy_limit_is_shared_by_calls_and_repetition_per_target(self):
+        import ode2_parse, ode2_proto
+        def stage(body, templates=''):
+            text = (templates + '\nextern "C" fn apply() -> u64 ensures result == 0 stack(0) {\n'
+                    + body + '\n}')
+            ode2_proto.stage_file(ode2_parse.parse_ode2(text))
+
+        arm = 'unroll i in 0..4097 {} return 0'
+        with self.subTest(case='two targets'):
+            stage('for arm64 { ' + arm + ' } for x86_64 { ' + arm + ' }')
+        with self.subTest(case='both forms'), self.assertRaisesRegex(ode2_proto.Ode2ProtoErr, '8192'):
+            stage('unroll i in 0..4097 { empty() } return 0', 'inline fn empty() {}')
+        # No repetition or emitted instructions, yet 16383 template copies.
+        tree = 'inline fn f0() {}\n' + ''.join(
+            f'inline fn f{i}() {{ f{i-1}() f{i-1}() }}\n' for i in range(1, 14))
+        with self.assertRaisesRegex(ode2_proto.Ode2ProtoErr, '8192'):
+            stage('f13() return 0', tree)
+
     def test_void_template_branches_end_in_calls(self):
         # The call at the end of each arm is a statement. A compile-time
         # choice must emit just the same code as the selected arm alone.

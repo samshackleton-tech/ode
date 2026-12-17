@@ -330,7 +330,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 ]
 
 #v(3pt)
-`u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers if no expression needs a temporary vector register. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`.
+`u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers. A temporary needs a free register only at its own statement. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`.
 
 #v(3pt)
 Modules in `std/` are ordinary Ode source. See `docs/QUICKSTART.md` for their digests. To send a binary, use `ode pack`. The recipient checks the contract (`.ode.ocl`) and proof (`.ode.proof`) in that same object.

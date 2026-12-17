@@ -146,7 +146,7 @@ def _vec_alias_key(reg):
 def verify_lowered_invariants(lowerer, asm_lines):
     """Verify structural compiler invariants on every lowered function before emitting to `odec`:
       1. Zero leaked scalar or vector scratch registers.
-      2. Every allocated named register belongs to the target's non-scratch allocatable pool.
+      2. Every named register is allocatable and distinct from concurrent temporaries.
       3. Zero register or `xmmK`/`zmmK` aliasing between interfering live variables.
       4. Zero `first.frame` stack-slot overlap between pre-loop and in-loop `stack var`s.
       5. Zero adjacent duplicate `place { ... }` blocks at the exact same PC.
@@ -162,8 +162,13 @@ def verify_lowered_invariants(lowerer, asm_lines):
 
     # 2. Valid architectural named registers (never active scratch/sp/x30/callee-saved NEON/wrong ISA)
     valid_pool = _ARM_VALID_NAMED_REGS if lowerer.arch == "arm64" else _X86_VALID_NAMED_REGS
-    scratch = (*lowerer._scratch_pool(), *lowerer._vec_scratch4, *lowerer._vec_scratch16)
-    active_scratch = {_vec_alias_key(r) for r in scratch}
+    active_scratch = {_vec_alias_key(r) for r in lowerer._scratch_pool()}
+    # Vector temporaries compete with live names at their own statement.
+    for site, reg in lowerer._vec_temps:
+        for name in lowerer.vector_inputs.get(site, ()):
+            kind, loc = lowerer.var_loc[name]
+            if kind == 'reg' and _vec_alias_key(reg) == _vec_alias_key(loc):
+                raise HLInvariantError(f"{fn_tag}: temporary `{reg}` overlaps live `{name}` in `{loc}`")
     for vnm, (kind, loc) in lowerer.var_loc.items():
         if kind == "reg" and (loc not in valid_pool or _vec_alias_key(loc) in active_scratch):
             raise HLInvariantError(
