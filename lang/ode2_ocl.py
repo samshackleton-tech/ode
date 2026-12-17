@@ -15,7 +15,7 @@ from ode2_parse import (
 )
 from ode2_proto import eval_const_int
 from ode2_type import (
-    INT_BITS, INT_BYTES, _is_trace_type, _base_struct_name, Ode2TypeErr, contract_upper, check_element_type,
+    INT_BITS, INT_BYTES, _is_trace_type, _base_struct_name, Ode2TypeErr, contract_interval, check_element_type,
 )
 
 
@@ -338,7 +338,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     spoils = []
     conditions = []
     returns = None
-    ret_below = contract_upper(cd.ret.ty, consts, 'contract result') if cd.ret else None
+    ret_from, ret_below = contract_interval(cd.ret.ty, consts, 'contract result') if cd.ret else (0, None)
     stack = None
     needs = []
     decreases = None
@@ -573,7 +573,8 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
     return dict(
         args=args, ref_modes=dict(ref_params), asks=asks, given=[], leaves=leaves, spoils=spoils,
-        returns=returns, ret_below=ret_below, out_bounds=out_bounds, reg_bounds=reg_bounds, stack=stack, calls=[],
+        returns=returns, ret_from=ret_from, ret_below=ret_below,
+        out_bounds=out_bounds, reg_bounds=reg_bounds, stack=stack, calls=[],
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=None,
         conditions=conditions, calling=calling,

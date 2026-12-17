@@ -15,7 +15,7 @@ use crate::expr::{
     is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
     returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
-use crate::parser::{ArgKind, FnDecl, ProofStream, SExpr};
+use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
     fn_trace_clean, sexpr_all_clean, FlatKey, FnCtx, FrameRun, RangeState, RecField, SpecVal,
     SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
@@ -1999,6 +1999,50 @@ fn intern_fixed_inputs(
     Ok(())
 }
 
+impl ResultRange {
+    /// In certificate order, both for the producer of the result and its consumers.
+    pub fn rows(self, value: &Row) -> impl Iterator<Item = Row> {
+        let upper = self.hi.map(|hi| r_sub(&r_const_u64(hi - 1), value));
+        let lower = (self.lo != 0).then(|| r_sub(value, &r_const_u64(self.lo)));
+        upper.into_iter().chain(lower)
+    }
+}
+
+/// Bind the equation in the entry environment to the register *after* the call.
+fn assume_result(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    cenv: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    clean_ret: bool,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if c.returns.is_none() && c.result.is_none() {
+        return Ok(());
+    }
+    let reg = callee_ret_reg(ctx.is_arm, c);
+    let rv = st.regs[&reg].clone();
+    st.facts.extend_rows(c.ret_range.rows(&rv));
+    if let Some(expr) = &c.returns {
+        let val = eval_sexpr_assume(ctx, expr, cenv, st, Some(stream))?;
+        let equal = match val {
+            SpecVal::Row(row) => Some(row),
+            other => {
+                let known = held_values(st).into_iter().find(|(call, _)| *call == other);
+                st.defined_nat.insert(0, (other.clone(), c.ret_range.hi.map(Int::from)));
+                st.eqs.insert(0, (other, SpecVal::Row(rv.clone())));
+                known.map(|(_, row)| row)
+            }
+        };
+        if let Some(row) = equal {
+            st.facts.push(r_sub(&rv, &row));
+            st.facts.push(r_sub(&row, &rv));
+        }
+    }
+    st.marks.insert(reg, !clean_ret);
+    Ok(())
+}
+
 pub fn do_sym_call(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
@@ -2011,7 +2055,6 @@ pub fn do_sym_call(
 ) -> Result<(), String> {
     let c_arg_regs = callee_arg_regs(ctx.is_arm, c);
     let c_keeps = callee_keeps_set(ctx.is_arm, c);
-    let c_ret_reg = callee_ret_reg(ctx.is_arm, c);
     let cruns = c_runs(c, &c_arg_regs)?;
     if st.marks[ctx.sp_reg] {
         return Err("call with stack pointer depending on values kept out of the trace".to_string());
@@ -2315,35 +2358,7 @@ pub fn do_sym_call(
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);
-        if let Some(ref rb) = c.ret_below {
-            let ret_r = st.regs[&c_ret_reg].clone();
-            st.facts.push(r_sub(&r_const(rb - Int::one()), &ret_r));
-        }
-        if let Some(ref ret_e) = c.returns {
-            let ret_val = eval_sexpr_assume(ctx, ret_e, &cenv, st, Some(stream))?;
-            let rv = st.regs[&c_ret_reg].clone();
-            match ret_val {
-                SpecVal::Row(r) => {
-                    st.facts.push(r_sub(&rv, &r));
-                    st.facts.push(r_sub(&r, &rv));
-                }
-                other => {
-                    for (c0, r0) in held_values(st) {
-                        if c0 == other {
-                            st.facts.push(r_sub(&rv, &r0));
-                            st.facts.push(r_sub(&r0, &rv));
-                            break;
-                        }
-                    }
-                    st.defined_nat.insert(0, (other.clone(), c.ret_below.clone()));
-                    st.eqs.insert(0, (other, SpecVal::Row(rv)));
-                }
-            }
-            st.marks.insert(c_ret_reg, !clean_ret);
-        } else if c.result.is_some() {
-            st.marks.insert(c_ret_reg, !clean_ret);
-        }
-        return Ok(());
+        return assume_result(ctx, c, &cenv, st, clean_ret, stream);
     }
 
     // Case 3: `symCallB` (byte-level ensures writing into caller out run or stack frame, optionally also returning a scalar)
@@ -2457,8 +2472,8 @@ pub fn do_sym_call(
             return Err("byte-output callee ensures keys invalid".to_string());
         }
         entail_below(c, &cenv_num, st, stream)?;
-        let cenv_ret: Option<HashMap<String, SpecVal>> = if c.returns.is_some() {
-            let mut m: HashMap<String, SpecVal> = HashMap::new();
+        let mut cenv_ret = HashMap::new();
+        if c.returns.is_some() {
             for (i, a) in c.args.iter().enumerate() {
                 let rn = &c_arg_regs[i];
                 match &a.kind {
@@ -2470,20 +2485,17 @@ pub fn do_sym_call(
                         let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) else {
                             return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
                         };
-                        m.insert(a.name.clone(), sv);
+                        cenv_ret.insert(a.name.clone(), sv);
                     }
                     ArgKind::Number => {
-                        m.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
+                        cenv_ret.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
                     }
                     _ => {
                         return Err(format!("callee `{callee_nm}` return env arg `{}` unsupported", a.name));
                     }
                 }
             }
-            Some(m)
-        } else {
-            None
-        };
+        }
         let out_rg = if is_run {
             out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks, &c.out_bounds, run_o)
         } else {
@@ -2499,34 +2511,7 @@ pub fn do_sym_call(
         if is_run {
             st.range = out_rg;
         }
-        if let Some(ref rb) = c.ret_below {
-            let ret_r = st.regs[&c_ret_reg].clone();
-            st.facts.push(r_sub(&r_const(rb - Int::one()), &ret_r));
-        }
-        if let Some(ref ret_e) = c.returns {
-            let cenv = cenv_ret.as_ref().unwrap();
-            let ret_val = eval_sexpr_assume(ctx, ret_e, cenv, st, Some(stream))?;
-            let rv = st.regs[&c_ret_reg].clone();
-            match ret_val {
-                SpecVal::Row(r) => {
-                    st.facts.push(r_sub(&rv, &r));
-                    st.facts.push(r_sub(&r, &rv));
-                }
-                other => {
-                    for (c0, r0) in held_values(st) {
-                        if c0 == other {
-                            st.facts.push(r_sub(&rv, &r0));
-                            st.facts.push(r_sub(&r0, &rv));
-                            break;
-                        }
-                    }
-                    st.defined_nat.insert(0, (other.clone(), c.ret_below.clone()));
-                    st.eqs.insert(0, (other, SpecVal::Row(rv)));
-                }
-            }
-            st.marks.insert(c_ret_reg, !clean_ret);
-        }
-        return Ok(());
+        return assume_result(ctx, c, &cenv_ret, st, clean_ret, stream);
     }
 
     // Case 4 & 5: `symCallF` (writes into caller stack frame) or `symCallW` (writes into caller out/inout run)

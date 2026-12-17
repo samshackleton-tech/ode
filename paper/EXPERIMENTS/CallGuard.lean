@@ -135,8 +135,8 @@ theorem invoke (a : Input ctx s arm 0) (b : Input ctx s arm n) (large : 1 < n)
     split at step
     · exact refuse_ok step
     obtain ⟨_, _, _, retOk⟩ := V.bind_ok step
-    have wide : c.retBelow = none := rfl
-    simp only [assumeCallRet, ret, env, retBoundFacts, wide, List.nil_append] at retOk
+    have wide (r) : c.retRange.rows r = [] := rfl
+    simp only [assumeCallRet, ret, env, wide, List.nil_append] at retOk
     obtain ⟨_, _, evOk, _⟩ := V.bind_ok retOk
     with_reducible
       apply expression (yes := yes) (no := no) (a.after c sp) (b.after c sp) large evOk

@@ -650,13 +650,12 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     by_cases hr : r = RSP
     · subst hr; rw [hsp1, hrsp]; exact habove
     · rw [hreg r hr]; exact H.small r
-  · intro n hn
-    simp only [symRetBelow, hn] at hrb
-    have hgb := entail_sound hrb ρE cE.holds.facts
-    have hreg_r := cE.holds.reg ctx.contract.retReg lt0
-    simp only [ev_sub, ev_const] at hgb
-    rw [hrax']
-    omega
+  · rw [hrax']
+    apply (ctx.contract.retRange.rows_spec (cE.holds.reg ctx.contract.retReg lt0).symm).mp
+    unfold symRetRange at hrb
+    intro row member
+    obtain ⟨_, _, proof⟩ := each_mem hrb row member
+    exact entail_sound proof ρE cE.holds.facts
   · intro x off sz bd hm r n hout hle
     rw [hmem]
     exact symOutBounds_sound hob cE.holds x off sz bd hm r n hout hle

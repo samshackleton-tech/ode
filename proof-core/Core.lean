@@ -5027,10 +5027,13 @@ def keptRegRefusal (c : Contract) (s : Sym) : String :=
   | some r => s!"at the return a register a callee keeps ({c.regName r}) does not hold what it held at entry"
   | none => "at the return a register a callee keeps does not hold what it held at entry"
 
-def symRetBelow (ctx : Ctx) (s : Sym) : V Unit :=
-  match ctx.contract.retBelow with
-  | none => pure ()
-  | some n => entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) (s.reg ctx.contract.retReg))
+/-- The same rows are goals at every exit and facts about the result after a call. -/
+def ResultRange.rows (b : ResultRange) (v : Row) : List Row :=
+  (b.hi.toList.map fun (n : Nat) => Lin.sub (Lin.const ((n : Int) - 1)) v) ++
+  (if b.lo = 0 then [] else [Lin.sub v (Lin.const b.lo)])
+
+def symRetRange (ctx : Ctx) (s : Sym) : V Unit :=
+  each (entail s.facts) (ctx.contract.retRange.rows (s.reg ctx.contract.retReg))
 
 /-- Reconstruct a `k`-byte little-endian linear value from known written bytes `s.wrote` at `(w, off)`. -/
 def wroteLeSum (facts : List Row) (wrote : List (Nat × Row × Row)) (w : Nat) (off : Int) : Nat → Option Row
@@ -5070,7 +5073,7 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   each (symEnsureKnown ctx s) ctx.contract.ensuresW
   let env := symEnvAfter ctx.contract s
   let s ← fold (fun s e => if symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s ctx.contract.ensures
-  symRetBelow ctx s
+  symRetRange ctx s
   symOutBounds ctx s
   match ctx.contract.returns with
   | none => pure ()
@@ -5738,16 +5741,11 @@ abbrev callBoundsOk (s : Sym) (c : Contract) : V Unit :=
     | some rb => entail s.facts (Lin.sub (Lin.const ((xb.2 : Int) - 1)) (s.reg rb))
     | none => pure ()) c.bounds
 
-def retBoundFacts (c : Contract) (v : Nat) : List Row :=
-  match c.retBelow with
-  | none => []
-  | some n => [Lin.sub (Lin.const ((n : Int) - 1)) (Lin.var v)]
-
-/-- Record the scalar return bound (`retBelow`) and return postcondition (`returns`) of a called function `c`,
+/-- Record the result interval and equation (`returns`) of a called function `c`,
 evaluating `c.returns` in the pre-call environment `calleeEnv ctx c s0` and binding `s0.nvars + c.retReg`. -/
 def assumeCallRet (ctx : Ctx) (c : Contract) (s0 s1 : Sym) : V Sym :=
   let rv := s0.nvars + c.retReg
-  let s1 := { s1 with facts := retBoundFacts c rv ++ s1.facts }
+  let s1 := { s1 with facts := c.retRange.rows (Lin.var rv) ++ s1.facts }
   match c.returns with
   | none => pure s1
   | some e =>
@@ -5761,7 +5759,7 @@ def assumeCallRet (ctx : Ctx) (c : Contract) (s0 s1 : Sym) : V Sym :=
         let eqs := match knownValue s2.spec call with
           | some v => [Lin.sub v (Lin.var rv), Lin.sub (Lin.var rv) v]
           | none => []
-        pure { s2 with spec := .value call (Lin.var rv) :: .definedNat call c.retBelow :: s2.spec, facts := eqs ++ s2.facts }
+        pure { s2 with spec := .value call (Lin.var rv) :: .definedNat call c.retRange.hi :: s2.spec, facts := eqs ++ s2.facts }
       | _ => refuse "a function returns a number"
 
 def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=

@@ -64,7 +64,7 @@ theorem final (pre : (wait arm).pre p s) (post : Gives p q arm dep s r)
     change t.vec j = s.vec j
     rw [e.vec, post.2.2.2.2.2.2.2.1 j keep, entry, afterCall_vec]
     rfl
-  · simp [show (wait arm).retBelow = none from rfl]
+  · exact ResultRange.full _
   · simp [show (wait arm).outBounds = [] from rfl]
 
 /-- The trace after the supplier appends only these events. -/

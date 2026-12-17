@@ -44,7 +44,7 @@ private theorem actualReply {n : String} {xs : List Nat} (names : List String) (
   change (n, (argRegs arm n).map u.reg, v.reg 0) = (n, xs, r) at obs
   cases obs
   rw [← layout]
-  exact ⟨post.2.2.2.2.2.2.2.2.1 _ rfl,post.2.2.2.2.1 _ rfl⟩
+  exact ⟨post.2.2.2.2.2.2.2.2.1.2 _ rfl,post.2.2.2.2.1 _ rfl⟩
 
 private theorem update {s : B}
     (seen : Served w (ctx d arm f) (argRegs arm) ("feed",[s.toNat,b.toNat],r)) :

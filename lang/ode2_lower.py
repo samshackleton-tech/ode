@@ -17,7 +17,7 @@ from ode2_parse import (
     FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
-from ode2_type import INT_BITS, INT_BYTES, contract_upper, type_byte_size, _base_struct_name, _is_trace_type
+from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type
 from ode2_ocl import format_type, format_expr, format_block_inline
 
 
@@ -1373,7 +1373,7 @@ class DirectLowerer:
                 ocl_clauses.append(f"needs({', '.join(cl.items)})")
             elif cl.kind == "ensures":
                 for e in cl.items:
-                    # Fold `ensures result < K` / `ensures result <= K` into return refinement bound `u64<0..B>`
+                    # Intersect a constant ceiling on the result with its declared interval.
                     if fn.ret is not None and isinstance(e, BinExpr) and e.op in ("<", "<=") and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var:
                         kv = eval_const_int(e.rhs, self.tm.consts, self.src)
                         if kv is not None and kv >= 0:
@@ -1553,7 +1553,9 @@ class DirectLowerer:
                         if not (isinstance(fb, (IntType, PredType)) or isinstance(fb, PrimType) and fb.name == 'bool'):
                             continue
                         site = f'{self.src}: line {p.line}: field `{p.name}.{fl.name}`'
-                        eff_bd = contract_upper(fl.ty, env_c, site)
+                        lo, eff_bd = contract_interval(fl.ty, env_c, site)
+                        if lo:
+                            raise Ode2LowerErr(f'{site}: a field can specify only an upper bound; its range must start at zero')
                         if eff_bd is not None and 0 < eff_bd < (1 << (fl.elem_bytes * 8)):
                             cl_s = _fmt_buf_bound(kw, p.name, fl.offset, fl.elem_bytes, eff_bd)
                             if cl_s not in ocl_clauses:
@@ -1649,6 +1651,7 @@ class DirectLowerer:
             ocl_clauses.append(f"ensures {snm} == {dname}({', '.join(free_vs)})")
 
         ocl_ret = ""
+        ret_interval = (0, None)
         if fn.ret is not None:
             rw_rty = self._rw_spec_type(fn.ret.ty)
             if ret_below_from_ensures is not None and isinstance(rw_rty.base, IntType):
@@ -1659,6 +1662,8 @@ class DirectLowerer:
                     base=IntType(name=rw_rty.base.name, lo=lo_e, hi=IntLit(eff_hi, fn.ret.ty.line), inclusive=False, line=rw_rty.base.line),
                     trace=rw_rty.trace, align=rw_rty.align, line=rw_rty.line,
                 )
+            if isinstance(rw_rty.base, IntType) and (rw_rty.base.lo is not None or rw_rty.base.hi is not None):
+                ret_interval = contract_interval(rw_rty, self.tm.consts, f'{self.src}: line {fn.line}: result of `{fn.name}`')
             rty = format_type(rw_rty)
             ocl_ret = f" -> ({fn.ret.name}: {rty})" if fn.ret.name else f" -> {rty}"
 
@@ -1684,6 +1689,7 @@ class DirectLowerer:
             "params_text": ", ".join(f"{n}: {k}" for n, k in hl_params),
             "ocl_params_text": ", ".join(ocl_params),
             "ocl_ret": ocl_ret,
+            "ret_interval": ret_interval,
             "ocl_clauses": ocl_clauses,
             "explicit_stack": explicit_stack,
             "stack_budget": stack_budget,

@@ -37,17 +37,17 @@ theorem hasResult {world perm p Q s} (h : RunsPlain world perm p Q s) : ∃ t, Q
 /-- Machine evidence gives mathematical evidence at a represented entry.
     To quantify over all mathematical inputs, supply such an entry for each. -/
 theorem project {world pieces c defs p e b s}
-    (m : Meets world pieces c defs p) (he : c.returns = some e) (hb : c.retBelow = some b)
+    (m : Meets world pieces c defs p) (he : c.returns = some e) (hb : c.retRange.hi = some b)
     (loaded : Loaded pieces s) (clear : c.clear world pieces s) (pre : c.pre p s) :
     Scalar defs (c.env s) e b := by
   obtain ⟨t, _, _, _, _, val, _, _, _, bound, _⟩ := hasResult (m s loaded clear pre)
-  exact ⟨t.reg c.retReg, val e he, bound b hb⟩
+  exact ⟨t.reg c.retReg, val e he, bound.2 b hb⟩
 
 /-- A counterexample to dropping the entry requirement. No x86-64 stack
     can leave the required return slot above this frame. This is a model
     counterexample, not a claim that a verifier accepts any given object. -/
 def vacuous : Contract :=
-  { args := [], returns := some (.num 1), retBelow := some 1, stack := M64 - 8 }
+  { args := [], returns := some (.num 1), retRange := { hi := some 1 }, stack := M64 - 8 }
 
 theorem vacuity (p : Program) :
     Meets [] [] vacuous [] p ∧ ¬ Scalar [] [] (.num 1) 1 := by
@@ -66,7 +66,7 @@ theorem vacuity (p : Program) :
 /-- A real scalar fact with an admissible entry neither supplies code nor
     establishes that memory outside the frame is preserved. -/
 def zero : Contract :=
-  { args := [], returns := some (.num 0), retBelow := some 1, stack := 0 }
+  { args := [], returns := some (.num 0), retRange := { hi := some 1 }, stack := 0 }
 
 def start : State :=
   { rip := 0, reg := fun _ => 0, mem := fun _ => 0, zf := false, cf := false,

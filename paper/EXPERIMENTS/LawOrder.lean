@@ -13,11 +13,11 @@ def feedLaw := SExpr.bin "==" (answer (absorb (.name "s") (.name "b")))
   (.bin "^" (answer (.name "s")) (.name "b"))
 
 def start (arm : Bool) (n : Nat) : Contract :=
-  { scalar arm 0 ["x"] (initial (.name "x")) with retBelow := some n }
+  { scalar arm 0 ["x"] (initial (.name "x")) with retRange := { hi := some n } }
 
 def feed (arm : Bool) (n : Nat) : Contract :=
   { scalar arm 0 ["s","b"] (absorb (.name "s") (.name "b")) with
-    bounds := [("s",n),("b",256)], retBelow := some n }
+    bounds := [("s",n),("b",256)], retRange := { hi := some n } }
 
 def readout (arm : Bool) (n : Nat) : Contract :=
   { scalar arm 0 ["s"] (answer (.name "s")) with bounds := [("s",n)] }

@@ -2370,15 +2370,17 @@ class HLLower:
 
     # -- Statement Lowering --
     def _call_ret_facts(self, dst_name, expr):
-        """Extract sound `(fact_str, vars_used)` pairs from a pure local `fn` call's `returns`/`below` contract."""
+        """Keep a callee's result interval and equation at proof places."""
         if not isinstance(expr, Call) or expr.name not in self.callee_ret_specs:
             return []
-        c_params, ret_expr, ret_below = self.callee_ret_specs[expr.name]
+        c_params, ret_expr, (lo, hi) = self.callee_ret_specs[expr.name]
         if len(expr.args) != len(c_params):
             return []
         out = []
-        if ret_below is not None:
-            out.append((f"{dst_name} < {ret_below}", {dst_name}))
+        if hi is not None:
+            out.append((f"{dst_name} < {hi}", {dst_name}))
+        if lo:
+            out.append((f"{dst_name} >= {lo}", {dst_name}))
         if ret_expr is None:
             return out
         sub_map = {}

@@ -114,7 +114,7 @@ def Gives (w : List Program) (name : String) (c : Contract) (args : List (String
 return meets the bound and gives the mathematical value; conversely
 that value occurs, by existence and uniqueness of evaluation. -/
 theorem result {e : SExpr} (site : Admits w c args) (service : Selected.Entry w [] ds name c)
-    (expr : c.returns = some e) (bound : c.retBelow = some n) (reg : c.retReg = 0) :
+    (expr : c.returns = some e) (bound : c.retRange.hi = some n) (reg : c.retReg = 0) :
     (∃ y : Fin n, Value ds args e (.int y.val)) ∧
     ∀ y, Gives w name c args y ↔ y < n ∧ Value ds args e (.int y) := by
   obtain ⟨p,found,fit,_,meet,_⟩ := service
@@ -126,7 +126,7 @@ theorem result {e : SExpr} (site : Admits w c args) (service : Selected.Entry w 
     rw [found] at hit; cases hit
     obtain ⟨u,post,rfl⟩ := runsPlain_endsP (meet s l cl pre) exec
     rw [← env,← reg]
-    exact ⟨post.2.2.2.2.2.2.2.2.1 n bound,post.2.2.2.2.1 e expr⟩
+    exact ⟨post.2.2.2.2.2.2.2.2.1.2 n bound,post.2.2.2.2.1 e expr⟩
   obtain ⟨small,v⟩ := all _ first
   refine ⟨⟨⟨_,small⟩,v⟩,fun y => ⟨all y,?_⟩⟩
   rintro ⟨_,val⟩

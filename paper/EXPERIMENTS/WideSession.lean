@@ -16,7 +16,7 @@ variable {p : Program} {s t : State} {a b c : B} {log : List (Turn Nat)}
 
 private theorem visit {label : String} {k : Contract} {ns : List String} {xs : List Nat} {r n : Nat}
     (turn : Served w (context arm d f) (argRegs arm) (label,xs,r))
-    (shape : (roles arm width).lookup label = some k) (bound : k.retBelow = some n)
+    (shape : (roles arm width).lookup label = some k) (bound : k.retRange.hi = some n)
     (reg : k.retReg = 0)
     (args : ∀ u : State, k.env u = ns.zip (((argRegs arm label).map u.reg).map (fun x : Nat => Val.int x))) :
     r < n ∧ Gives w label k (ns.zip (xs.map (fun x : Nat => Val.int x))) r := by
@@ -25,7 +25,7 @@ private theorem visit {label : String} {k : Contract} {ns : List String} {xs : L
   subst j
   change (label,(argRegs arm label).map u.reg,v.reg 0) = (label,xs,r) at note
   cases note
-  have small := post.2.2.2.2.2.2.2.2.1 _ bound
+  have small := post.2.2.2.2.2.2.2.2.1.2 _ bound
   rw [reg] at small
   exact ⟨small,q,u,v.plain,hit,⟨loaded,space,legal,args u⟩,ran,rfl⟩
 

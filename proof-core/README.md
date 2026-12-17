@@ -4,7 +4,7 @@ Bob, an auditor, has a proof-carrying library and a contract he chose independen
 
 ## Replay a proof
 
-From the repository root, build both verifiers and check the Lean proofs. The last command should report `OK` with both tests run.
+From the repository root, build both verifiers and check the Lean proofs. The last command should report `OK` with all three tests run.
 
 ```sh
 (cd proof-core && lake build)
@@ -54,6 +54,19 @@ The following Unicode code points (in hex) are excluded within a record, even in
 ```
 
 During proof discovery, the prover can ask about successive batches of items. `odeprove` takes declarations in its initial file. Each `lines N` command must supply exactly `N` more records. A batch may end between items, but not between an `r` and its `q`. EOF does not supply a missing record.
+
+## Follow a result from a helper to its caller
+
+Suppose a helper returns the end of a field that starts at byte 345. Its result type `u64<345..501>` lets the caller subtract 345. The decoded statement gives the equation on a `returns` line, then the exclusive upper bound and the inclusive lower bound:
+
+```text
+retbelow 501
+retfrom 345
+```
+
+Each endpoint is optional. Omit the word limits (2⁶⁴ and zero). Write each other endpoint once in positive decimal, upper before lower. These lines belong to the statement, never to the proof. The identifier covers the canonical contract text, not these translated lines.
+
+For a result `v`, both `500 - v` and `v - 345` must be nonnegative. The verifier checks these two inequalities at each exit. After a call it adds the same inequalities about the actual result to the caller’s facts. A tail jump still has to establish the caller’s promises. See `ResultRange.rows` in [Core.lean](Core.lean) and `ResultRange.rows_spec` in [SoundCall.lean](SoundCall.lean).
 
 ## Check why acceptance suffices
 

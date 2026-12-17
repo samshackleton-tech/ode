@@ -91,7 +91,15 @@ class Rehearsal(unittest.TestCase):
                     self.assertIn(why, result['diagnostic'])
                 self.assertNotEqual(self.check(SOURCE, arch, 'PROBE')[0], 0)
                 self.assertEqual(self.check(SOURCE, arch, 'ASM')[0], 0)
-                self.assertNotEqual(self.check(SOURCE.replace('-> u64', '-> u64<1..9>',1), arch)[0], 0)
+                # A well-formed premise can be impossible to supply. For x=8,
+                # x+1 does not fit in 1..9. Only the conditional proof may pass.
+                narrow = SOURCE.replace('-> u64', '-> u64<1..9>', 1)
+                rc, conditional = self.check(narrow, arch)
+                self.assertEqual(rc, 0, conditional)
+                self.assertIsNone(conditional['verdict'])
+                self.assertNotEqual(conditional['draft']['required'], self.check(SOURCE, arch)[1]['draft']['required'])
+                self.assertIsNone(self.pack(narrow.replace(GAP, '{ return x + 1 }'), arch, self.cache)[0])
+                self.assertNotEqual(self.check(narrow.replace('1..9', '9..9'), arch)[0], 0)
                 other = SOURCE + 'fn aux(x:u8) -> u64 ensures result == x stack(0) { return x }\n'
                 self.assertEqual(self.check(other, arch, 'PROVE', 'aux')[1]['verdict'], 'shown')
                 self.assertEqual(self.check(other, arch, 'PROBE', 'aux')[0], 0)

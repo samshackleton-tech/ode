@@ -177,6 +177,36 @@ class Records:
         self.assertEqual(prove.parse_reply(tagged).at_pc, pc)
         self.assertEqual(tagged.replace(f'at {pc}\n', '', 1), plain)
 
+    def test_result_interval_records(self):
+        x = self.x
+        # The original 2*x proof ends after checking the upper bound.
+        # A positive floor is false at x=0. It must be a new obligation,
+        # in the same place in verification and in diagnostic replay.
+        upper = b'retbelow 15'
+        both = upper + b'\nretfrom 1'
+        self.assertIn(upper, x.st)
+        stronger = files(x, self.d, x.st.replace(upper, both), x.proof)
+        for rc, out in stronger:
+            self.assertEqual(rc, 1, out)
+        for _, out in stronger[2:4]:
+            self.assertIn(b'obligation returns floor', out)
+        # A malformed record cannot instead be an ignored or overwritten
+        # constraint. Check the parser, not just refusal of the proof.
+        for records in (b'retfrom 0', b'retfrom 01', b'retfrom -1', b'retfrom 0x1',
+                        b'retfrom 18446744073709551616', b'retbelow 015',
+                        both + b'\nretfrom 2', upper + b'\n' + upper,
+                        b'retfrom 1\n' + upper, upper + b'\nretfrom 15',
+                        upper + b'\nretfrom 16', upper + b'\nreturns (num 1)',
+                        upper + b'\nresult v'):
+            with self.subTest(records=records):
+                lean, rust, *_ = files(x, self.d, x.st.replace(upper, records), x.proof)
+                self.assertEqual(lean[0], 2, lean)
+                self.assertTrue(rust[0] and b'proof ended' not in rust[1], rust)
+        for st, pf in ((x.st.replace(b'returns ', b'retfrom 1\nreturns '), x.proof),
+                       (x.st, x.head + b'retfrom 1\n' + x.body)):
+            for rc, out in files(x, self.d, st, pf):
+                self.assertNotEqual(rc, 0, out)
+
     def test_return_question_site(self):
         x = self.x
         arm = x.arch == 'arm64'

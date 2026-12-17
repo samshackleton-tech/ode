@@ -178,21 +178,22 @@ def _scalar_bounds(ty, consts, src):
     return None
 
 
-def contract_upper(ty, consts, site):
-    """The statement has one constant, exclusive upper bound per result or field."""
+def contract_interval(ty, consts, site):
+    """Normalize both endpoints before omitting the implicit word ceiling."""
     b = ty.base
     if isinstance(b, PrimType) and b.name == 'bool':
-        return 2
+        return 0, 2
     if not isinstance(b, IntType) or b.name not in INT_BITS:
         raise Ode2TypeErr(f'{site}: the statement needs a scalar integer or bool, not a predicate or aggregate')
-    if b.lo is not None and eval_const_int(b.lo, consts) != 0:
-        raise Ode2TypeErr(f'{site}: the statement records an upper bound only; a range must start at zero')
-    if b.hi is not None:
-        v = eval_const_int(b.hi, consts)
-        if v is None or v + int(b.inclusive) <= 0:
-            raise Ode2TypeErr(f'{site}: expected a positive constant exclusive upper bound')
-    _, hi = _scalar_bounds(ty, consts, site)
-    return hi if hi < 1 << 64 else None
+    for endpoint in (b.lo, b.hi):
+        if endpoint is not None:
+            n = eval_const_int(endpoint, consts, site)
+            if n is None or n < 0:
+                raise Ode2TypeErr(f'{site}: a range endpoint must be a nonnegative integer constant')
+    lo, hi = _scalar_bounds(ty, consts, site)
+    if lo >= hi:
+        raise Ode2TypeErr(f'{site}: empty {b.name} interval: need {lo} <= value < {hi}')
+    return lo, hi if hi < 1 << 64 else None
 
 
 def check_element_type(ref, site):
@@ -878,7 +879,7 @@ def check_module(file_ast, mod_maps=None):
                             )
             if it.ret is not None:
                 it.ret.ty = resolve_type_alias(it.ret.ty, type_aliases, consts, src)
-                contract_upper(it.ret.ty, consts, f'{src}: line {it.line}: result of `{it.name}`')
+                contract_interval(it.ret.ty, consts, f'{src}: line {it.line}: result of `{it.name}`')
             fns[it.name] = it
             fn_order.append(it)
 

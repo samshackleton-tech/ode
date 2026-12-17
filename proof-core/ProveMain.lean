@@ -535,7 +535,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             .next { st with next := it'.next, stack := .retEnsures env s' more pc :: tail }
     | .afterRetEnsures s _ =>
       let fin : V Unit := do
-        symRetBelow ctx s
+        symRetRange ctx s
         symOutBounds ctx s
         match ctx.contract.returns with
         | none => pure ()
@@ -672,8 +672,12 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
 /-- For a return diagnostic, replay the existing bound checks separately.
 Only the first failure consumes our attention; never infer it from a nearby call. -/
 private def returnSite (ctx : Ctx) (s : Sym) (it : Items) : String := Id.run do
-  let .ok (_, rest) := symRetBelow ctx s it | return "returns ceiling"
-  let mut cursor := rest
+  let bounds := ctx.contract.retRange
+  let mut cursor := it
+  for (goal, i) in (bounds.rows (s.reg ctx.contract.retReg)).zipIdx do
+    let .ok (_, more) := entail s.facts goal cursor
+      | return if i == 0 && bounds.hi.isSome then "returns ceiling" else "returns floor"
+    cursor := more
   for bound in ctx.contract.outBounds do
     let c := { ctx.contract with outBounds := [bound] }
     match symOutBounds { ctx with contract := c } s cursor with

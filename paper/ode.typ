@@ -321,7 +321,7 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
   size: 7.9pt,
   ([Type], [Values], [Operations], [Machine code and proof]),
   [`nat` / `bool` (spec)], [Natural numbers; truth values represented by 0 and 1], [Exact `+` and `*`; `-` requires a nonnegative result; `/` and `%` require a positive divisor.], [The proof must show that exact results fit their machine type. In code a `bool` occupies a register.],
-  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64<lo..hi>` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` wrap at $2^w$. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. In specifications `>>>` rotates `u32` right by 0 to 32 bits.], [A parameter may give both bounds, as in `u64<1..9>`. Results and integer fields may give only a constant upper bound, as in `u64<0..9>`.],
+  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64<lo..hi>` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` wrap at $2^w$. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. In specifications `>>>` rotates `u32` right by 0 to 32 bits.], [Parameters and results can give both bounds. A result `u64<1..9>` promises 1 through 8. Result bounds must be constants. Integer fields allow only a constant upper bound.],
   [Capabilities], [Shared `&T`, exclusive `&out T` or `&mut T`], [Length `a.len`, element `a[i]`, slice `a[lo..hi]` and field `s.field`.], [The verifier checks permissions and disjointness (§3). Arrays of structures use strided byte runs.],
   [`u32x4`, `u32x16` (code)], [4 or 16 lanes of 32 bits each], [Per-lane modular arithmetic, bitwise operations, shifts, shuffles and selected cryptographic instructions.], [Four lanes use `xmm` or `v` registers. Sixteen lanes require x86-64 `zmm` registers.],
   [`select(cmp, t, f)` (code)], [Scalar selection], [Both arms evaluate. Both must meet their obligations. Bind calls before the selection.], [`cmp` and `cmov*` on x86-64 or `csel` on AArch64; no branch on the comparison.],
@@ -532,7 +532,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 - *System V AMD64 (Linux x86-64).* Use `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` in order; return in `rax`. Preserve `rbx`, `rbp` and `r12..r15`. At entry `rsp % 16 == 8` and the return address occupies `[rsp..rsp+8)`.
 - *AAPCS64 (AArch64).* Use `x0..x7`; return in `x0`. Preserve `x19..x29`, the low 64 bits of `v8..v15` and the platform register `x18`. At entry `sp % 16 == 0` and `x30` holds the return link.
 
-*Signatures.* A `fn` accepts scalars (including `bool` and refined integers), slices, fixed arrays and structure references. A slice takes a pointer and a length. The function returns a scalar or nothing. Keep SIMD vectors in locals or `inline fn` parameters. For vector features in `needs` the operating system must also enable the required register state.
+*Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and structure references. It returns a scalar or nothing. If a helper returns `u64<345..501>`, it must prove both bounds on every exit. Its caller can then subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
 
 *Private calls.* `ode pack` exports `ode_<52>`. Use `--c-abi` when the export is also called internally. Neither a custom `calling` clause nor a proof may change the export convention. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
 ]
@@ -573,7 +573,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `tzbret3gjqh324q3hqi7yiyk5evykld446usfbirl4a7dffla2ia`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `fe3rhornkake6erww3jubyxhurffx45heyjo5vl5m5hkzhhp7iiq`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.

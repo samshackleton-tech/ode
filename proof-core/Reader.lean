@@ -127,7 +127,7 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "outbelow", "rbelow", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
+def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
 
 /-- An instruction of a function that takes addresses in its file's read-only data says which file's
 (`pieceOf` reads it). (It stands after what the row's placeholders are, which are looked up far more often.) -/
@@ -266,10 +266,15 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["below", name, n] => match n.toNat? with
     | some n => onLast fun g => { g with contract := { g.contract with bounds := g.contract.bounds ++ [(name, n)] } }
     | none => throw s!"cannot read {line}"
-  | ["retbelow", n] => match n.toNat? with
-    | some n => if n > 0 then onLast fun g => { g with contract := { g.contract with retBelow := some n } }
-                else throw s!"cannot read {line}"
-    | none => throw s!"cannot read {line}"
+  | ["retbelow", value] | ["retfrom", value] => onLastE fun g => do
+    let some n := value.toNat? | throw s!"cannot read {line}"
+    let b := g.contract.retRange
+    let upper := fields.head? == some "retbelow"
+    if !g.contract.givesNumber || n == 0 || n ≥ M64 || value != toString n || b.lo != 0 ||
+        (if upper then b.hi.isSome else n ≥ b.hi.getD M64) then
+      throw s!"refused: invalid result interval: {line}"
+    let bounds := if upper then { b with hi := some n } else { b with lo := n }
+    pure { g with contract := { g.contract with retRange := bounds } }
   | ["outbelow", name, off, sz, n] => match off.toNat?, sz.toNat?, n.toNat? with
     | some off, some sz, some n =>
       if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
@@ -331,8 +336,12 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | none => throw s!"cannot read {line}"
   | "returns" :: _ => do
     let e ← readSExpr (rest line 1)
-    onLast fun g => { g with contract := { g.contract with returns := some e } }
-  | ["result", name] => onLast fun g => { g with contract := { g.contract with result := some name } }
+    onLastE fun g => do
+      if g.contract.givesNumber then throw s!"refused: duplicate result: {line}"
+      pure { g with contract := { g.contract with returns := some e } }
+  | ["result", name] => onLastE fun g => do
+    if g.contract.givesNumber then throw s!"refused: duplicate result: {line}"
+    pure { g with contract := { g.contract with result := some name } }
   | "ensures" :: run :: _ =>
     match parseSexp (rest line 2) with
     | some [lo, hi, value] =>

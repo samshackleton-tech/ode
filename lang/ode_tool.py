@@ -780,47 +780,6 @@ def _input_detail(line, row, contracts):
     return f"{label}: {m[2]}"
 
 
-def _below_int(rb):
-    if isinstance(rb, int):
-        return rb
-    if isinstance(rb, tuple) and len(rb) == 2 and rb[0] == "num" and isinstance(rb[1], int):
-        return rb[1]
-    return None
-
-
-def _returns_below_mismatch_hint(row, contract, arith, contracts, info=None):
-    """If `need entail` fails at `ret` or a tail-call against this function's own `returns ... below K`."""
-    if not row or not isinstance(contract, dict) or not arith or arith.get("kind") != "entail":
-        return None
-    asm_s = (row.get("asm") or "").strip()
-    tail_fn = _called(asm_s, tail=True) if not _called(asm_s, tail=False) else None
-    if asm_s != "ret" and not tail_fn:
-        return None
-    my_below = _below_int(contract.get("ret_below"))
-    if my_below is None or my_below <= 0:
-        return None
-    want = f"<= {my_below - 1}"
-    if not any(g.rstrip().endswith(want) for g in (arith.get("goals") or ())):
-        return None
-    hm = info.get("hl_meta") if isinstance(info, dict) else None
-    inferred = isinstance(hm, dict) and hm.get("inferred_ret_below") == my_below
-    src_tag = f"from inferred `returns ... below {my_below}`" if inferred else f"from `returns ... below {my_below}`"
-    cal_below = None
-    if tail_fn and contracts and isinstance(contracts.get(tail_fn), dict):
-        cal_below = _below_int(contracts[tail_fn].get("ret_below"))
-    if cal_below is not None and cal_below > my_below:
-        return (
-            f"hint: required here: result <= {my_below - 1} ({src_tag}), "
-            f"while `{tail_fn}` only guarantees `below {cal_below}`; tighten the bound established on "
-            f"this return path or in `{tail_fn}` (only widen `below` if this is an editable helper contract)"
-        )
-    return (
-        f"hint: required here: result <= {my_below - 1} ({src_tag}); "
-        f"tighten the bound established on this return path or loop/callee "
-        f"(only widen `below` if this is an editable helper contract, never a fixed entry contract)"
-    )
-
-
 def _trace_hint(reason, info, contract, row, contracts):
     """Explain the permission at a call, or the promise within a helper.
 
@@ -1179,8 +1138,12 @@ def _return_notes(ob, contract):
         if 'recorded' in ob:
             lines.append(f"  bound in the current output range: `{value} < {ob['recorded']}`")
         return lines
-    if ob['kind'] == 'ceiling':
-        return ['  obligation site: upper bound on the return value']
+    if ob['kind'] in ('floor', 'ceiling'):
+        lower = ob['kind'] == 'floor'
+        bound = _cget(contract, 'ret_from' if lower else 'ret_below')
+        label, op = ('lower', '>=') if lower else ('upper', '<')
+        detail = f' (`result {op} {bound}`)' if bound is not None else ''
+        return [f'  obligation site: {label} bound on the return value{detail}']
     return ['  obligation site: function return (`ensures result == ...`)']
 
 
@@ -1269,9 +1232,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if "need entail" in reason:
         asm_s = (row.get("asm", "") if row else "").strip()
-        bh = _returns_below_mismatch_hint(row, contract, arith, contracts, info=info)
-        if bh:
-            return bh
+        if obligation and obligation.get('phase') == 'returns' and obligation.get('kind') in ('floor', 'ceiling'):
+            return None  # The exact bound comes from diagnostic replay, not the shape of a row.
+        tail = _called(asm_s, tail=True) if not _called(asm_s) else None
+        if tail and _cget(contract, 'returns') is not None and _cget((contracts or {}).get(tail), 'returns') is not None:
+            def interval(c):
+                return f"{_cget(c, 'ret_from', 0)}..{_cget(c, 'ret_below') or 2**64}"
+            return (f"Tail call to `{tail}`: its result range is `{interval(contracts[tail])}`. "
+                    f"The caller must establish `{interval(contract)}` from the result and other facts.")
         if re.match(r"^sub\s+(?:sp|rsp)\b", asm_s):
             return (
                 f"hint: function prologue `{asm_s}` exceeds the contract's `stack` budget; "
@@ -1309,15 +1277,14 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                     "hint: exact `-` requires operand >= subtrahend (no underflow); guard before subtracting, "
                     "add the lower bound to `invariant`, or use wrapping `-%` if mod-2^64 wraparound was intended"
                 )
-                # A guard cannot help when the operand is what a called function returned: its contract
-                # holds an upper bound and an equation, and the equation's value has no floor here.
+                # The recorded range may already have a positive lower bound.
                 goals = " ".join(str(g) for g in (arith or {}).get("goals") or [])
                 held = next((m.group(2) for m in (re.match(r"\s*(\w+)\b[^=]*=\s*([A-Za-z_][\w.]*\(.*\))\s*$", str(o))
                                                   for o in (arith or {}).get("var_origins") or [])
                              if m and re.search(r"\b%s\b" % re.escape(m.group(1)), goals)), None)
                 if held:
-                    hint += (f"\n  the operand is held from a call as `{held}`: a function's result comes with "
-                             "an upper bound and no lower bound")
+                    return (f"Here the operand is held from a call as `{held}`. Exact subtraction needs the lower bound "
+                            "above. The result type `u64<lo..hi>` promises `lo <= result < hi`.")
                 return hint
             return (
                 "hint: unsigned `sub` requires operand >= subtrahend (no underflow); guard before subtracting or, "

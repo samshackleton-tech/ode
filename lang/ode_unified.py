@@ -384,10 +384,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
     for f in fns:
         cparams = [p[0] for p in f["hl_params"]]
         ret_e = None
-        ret_b = None
-        m_rb = re.search(r"<\s*\d+\s*\.\.\s*(\d+)\s*>", f.get("ocl_ret") or "")
-        if m_rb:
-            ret_b = int(m_rb.group(1))
+        lo, hi = f['ret_interval']
         for cl in f.get("ocl_clauses") or ():
             m_re = re.match(r"^ensures\s+result\s*==\s*(.+)$", cl.strip())
             if m_re:
@@ -397,8 +394,8 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                         e_s = re.sub(rf"\b{re.escape(pn)}\.len\b", pk[:-6], e_s)
                 ret_e = e_s
                 break
-        if ret_e is not None or ret_b is not None:
-            callee_ret_specs[f["name"]] = (cparams, ret_e, ret_b)
+        if ret_e is not None or lo or hi is not None:
+            callee_ret_specs[f["name"]] = (cparams, ret_e, (lo, hi))
     callee_needs = {a: {} for a in TARGETS}
     callee_stack = {a: {} for a in TARGETS}
 

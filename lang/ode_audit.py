@@ -600,7 +600,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
 # ---------------------------------------------------------------------------
 
 def _extract_ocl_obligations(canonical_ocl):
-    """Extract caller obligations (`requires`, `needs`, `stack`) and callee `trace` policy from canonical Ode 2.0 `.ocl`."""
+    """Read caller obligations, result type and trace policy from the chosen contract."""
     import ode2_parse as o2p
     import ode2_ocl as o2o
     from ode2_type import _is_trace_type
@@ -660,6 +660,7 @@ def _extract_ocl_obligations(canonical_ocl):
     return {
         "requires": reqs,
         "requires_count": len(reqs),
+        "result_type": o2o.format_type(cd.ret.ty) if cd.ret else None,
         "needs": needs,
         "stack": stack if stack is not None else "0",
         "trace": ", ".join(trace_dedup) if trace_dedup else "nothing",
@@ -1168,6 +1169,8 @@ def format_audit_report(res, show_contract=False, glossary=None):
         lines.append(
             f"  OBLIGATIONS:       requires={req_s}, needs={needs_s}, stack={obs.get('stack', '0')}"
         )
+        if obs.get('result_type'):
+            lines.append(f"  RESULT TYPE:       {obs['result_type']}")
         lines.append(
             f"  TRACE POLICY:      {obs.get('trace', 'nothing')}"
         )

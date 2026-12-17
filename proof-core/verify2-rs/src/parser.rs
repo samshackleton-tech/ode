@@ -56,6 +56,13 @@ pub struct StackScale {
     pub div: i64,
 }
 
+/// Half-open range on the entire result register. No `hi` means 2^64.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResultRange {
+    pub lo: u64,
+    pub hi: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FnDecl {
     pub name: String,
@@ -72,7 +79,7 @@ pub struct FnDecl {
     pub disjoint: Vec<(String, String, Int)>,
     pub linpre: Vec<(Int, Vec<(String, Int)>)>,
     pub returns: Option<SExpr>,
-    pub ret_below: Option<Int>,
+    pub ret_range: ResultRange,
     pub out_bounds: Vec<(String, usize, usize, Int)>,
     pub result: Option<String>,
     pub ensures: Vec<(String, SExpr, SExpr, SExpr)>,
@@ -400,7 +407,8 @@ enum StmtRecord {
     NeedsIf(String, String, i64),
     Requires(SExpr),
     Below(String, Int),
-    RetBelow(Int),
+    RetBelow(u64),
+    RetFrom(u64),
     OutBelow(String, usize, usize, Int),
     RBelow(String, usize, usize, Int),
     MBelow(String, i64, Int),
@@ -587,15 +595,17 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
             Ok(StmtRecord::Below(a, b))
         });
 
-    let retbelow_rec = kw("retbelow")
-        .ignore_then(s1.clone())
-        .ignore_then(bi.clone())
-        .try_map(|rb, span| {
-            if !rb.is_positive() {
-                return Err(Rich::custom(span, "retbelow bound must be positive"));
-            }
-            Ok(StmtRecord::RetBelow(rb))
-        });
+    let endpoint = s1.clone().ignore_then(w.clone()).try_map(|word, span| {
+        let n = word.parse::<u64>().map_err(|_| Rich::custom(span, "invalid result bound"))?;
+        if n == 0 || n.to_string() != word {
+            return Err(Rich::custom(span, "expected a positive decimal result bound"));
+        }
+        Ok(n)
+    });
+    let result_bound = choice((
+        kw("retbelow").ignore_then(endpoint.clone()).map(StmtRecord::RetBelow),
+        kw("retfrom").ignore_then(endpoint).map(StmtRecord::RetFrom),
+    ));
 
     let outbelow_rec = kw("outbelow")
         .ignore_then(s1.clone())
@@ -769,7 +779,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         needsif_rec.boxed(),
         requires_rec.boxed(),
         below_rec.boxed(),
-        retbelow_rec.boxed(),
+        result_bound.boxed(),
         outbelow_rec.boxed(),
         rbelow_rec.boxed(),
         mbelow_rec.boxed(),
@@ -863,7 +873,18 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::NeedsIf(a, b, v) => cur.needsif.push((a, b, v)),
                     StmtRecord::Requires(e) => cur.requires.push(e),
                     StmtRecord::Below(a, b) => cur.below.push((a, b)),
-                    StmtRecord::RetBelow(rb) => cur.ret_below = Some(rb),
+                    StmtRecord::RetBelow(hi) => {
+                        if (cur.returns.is_none() && cur.result.is_none()) || cur.ret_range.hi.is_some() || cur.ret_range.lo != 0 {
+                            return Err(format!("invalid result interval: {line}"));
+                        }
+                        cur.ret_range.hi = Some(hi);
+                    }
+                    StmtRecord::RetFrom(lo) => {
+                        if (cur.returns.is_none() && cur.result.is_none()) || cur.ret_range.lo != 0 || cur.ret_range.hi.is_some_and(|hi| lo >= hi) {
+                            return Err(format!("invalid result interval: {line}"));
+                        }
+                        cur.ret_range.lo = lo;
+                    }
                     StmtRecord::OutBelow(nm, off, sz, bnd) => cur.out_bounds.push((nm, off, sz, bnd)),
                     StmtRecord::RBelow(nm, off, sz, bnd) => cur.reg_bounds.push((nm, off, sz, bnd)),
                     StmtRecord::MBelow(nm, off, bnd) => cur.mbounds.push((nm, off, bnd)),
@@ -872,6 +893,9 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::Align(a, b) => cur.aligns.push((a, b)),
                     StmtRecord::Disjoint(a, b, ln) => cur.disjoint.push((a, b, ln)),
                     StmtRecord::LinPre(k, terms) => cur.linpre.push((k, terms)),
+                    StmtRecord::Returns(_) | StmtRecord::ResultName(_) if cur.returns.is_some() || cur.result.is_some() => {
+                        return Err(format!("duplicate result: {line}"));
+                    }
                     StmtRecord::Returns(e) => cur.returns = Some(e),
                     StmtRecord::ResultName(n) => cur.result = Some(n),
                     StmtRecord::Stack(s) => cur.stack = s,

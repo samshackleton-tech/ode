@@ -351,10 +351,23 @@ def StackBits.units (sb : StackBits) (v : Nat) : Nat :=
   let q := (v - sb.sub) / sb.div
   if sb.linear then q else bitsNat q
 
+/-- A half-open interval on the whole result register. The machine already bounds
+all registers by 2^64, so the full word needs no further upper bound. -/
+structure ResultRange where
+  lo : Nat := 0
+  hi : Option Nat := none
+  deriving Repr, Inhabited, DecidableEq
+
+def ResultRange.contains (b : ResultRange) (v : Nat) : Prop :=
+  b.lo ≤ v ∧ ∀ n, b.hi = some n → v < n
+
+@[simp] theorem ResultRange.full (v : Nat) : ({} : ResultRange).contains v := by
+  simp [ResultRange.contains]
+
 structure Contract where
   args : List (String × Kind)
   returns : Option SExpr
-  retBelow : Option Nat := none           -- optional strict upper bound `s'.reg c.retReg < n` on returned value (`-> u32`/`-> u8`/`returns E below N`)
+  retRange : ResultRange := {}
   outBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): at return, load s'.mem (s.reg r + off) sz < n
   stack : Nat
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
@@ -794,7 +807,7 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ r, s'.reg r < M64) ∧
   (c.preVals defs s → (∀ e ∈ c.ensures, e.holds c defs s s') ∧ ∀ e ∈ c.ensuresW, e.holds c defs s s') ∧
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
-  (∀ n, c.retBelow = some n → s'.reg c.retReg < n) ∧
+  c.retRange.contains (s'.reg c.retReg) ∧
   (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →
     ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b)
 

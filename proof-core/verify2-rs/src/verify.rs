@@ -861,9 +861,8 @@ fn check_return_body(
             filled_bytes(ctx, run_nm, params, &vs, x_var, body, &start, eb, use_spec, hi_n, st_r, stream)?;
         }
     }
-    if let Some(ref rb) = ctx.fn_decl.ret_below {
-        let ret_r = st_r.regs[&ctx.ret_reg].clone();
-        entail(&st_r.facts, &r_sub(&r_const(rb - Int::one()), &ret_r), stream)?;
+    for goal in ctx.fn_decl.ret_range.rows(&st_r.regs[&ctx.ret_reg]) {
+        entail(&st_r.facts, &goal, stream)?;
     }
     for (ob_run, ob_off, ob_sz, ob_bd) in &ctx.fn_decl.out_bounds {
         let mut matched = false;
@@ -1533,7 +1532,7 @@ fn explore(
                     };
                     // Tail call (`jmp callee` / `b callee`): mirrors `Core.lean:tailFits` + `symTail`
                     // by delegating to `do_sym_call(..., is_tail=true)` followed by `check_return_split`,
-                    // so every caller postcondition (`ensuresw`, `ensures`, `ret_below`, `returns`,
+                    // so every caller postcondition (`ensuresw`, `ensures`, `ret_range`, `returns`,
                     // `split`, and `result_follows_trace`) is checked through the single return path.
                     let tail_callee: Option<&FnDecl> =
                         if cond.is_none() && tval_str != ctx.fn_decl.name && parse_int(&tval_str).is_err() {

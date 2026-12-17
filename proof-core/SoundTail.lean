@@ -386,100 +386,18 @@ theorem assumeCallRet_tail {ctx : Ctx} {p q : Program} {s0 st s2 : State} (E : S
     (ag : Agree s.nvars ρ ρ1) (hnv : s.nvars + c.regs ≤ s1.nvars)
     (hretv : ρ1 (s.nvars + c.retReg) = s2.reg c.retReg)
     (pret : ∀ e, c.returns = some e → Value ctx.defs (c.env (afterTail q st)) e (.int (s2.reg c.retReg)))
-    (pretb : ∀ n, c.retBelow = some n → s2.reg c.retReg < n) :
+    (pretb : c.retRange.contains (s2.reg c.retReg)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' (setReg s2 RSP (s0.reg RSP)) := by
-  unfold assumeCallRet at h
-  have pos0 : c.retReg < c.regs := (retReg_spec c).1
-  have hlt_rv : s.nvars + c.retReg < s1.nvars := by omega
-  have hle_nv : s.nvars ≤ s1.nvars := by omega
-  have Hafter1 : Holds ctx s0 ρ1 { s1 with facts := retBoundFacts c (s.nvars + c.retReg) ++ s1.facts } (setReg s2 RSP (s0.reg RSP)) := by
-    cases hrb : c.retBelow with
-    | none => simpa [retBoundFacts, hrb] using H1
-    | some n =>
-      have hlt := pretb n hrb
-      simpa [retBoundFacts, hrb] using H1.more [Lin.sub (Lin.const ((n : Int) - 1)) (Lin.var (s.nvars + c.retReg))] (by
-        intro r hr; simp only [List.mem_singleton] at hr; subst hr
-        rw [holds_iff, ev_sub, ev_const, ev_var, hretv]; omega)
-  have wafter1 : WF ctx { s1 with facts := retBoundFacts c (s.nvars + c.retReg) ++ s1.facts } := by
-    cases hrb : c.retBelow with
-    | none => simpa [retBoundFacts, hrb] using wf1
-    | some n =>
-      simpa [retBoundFacts, hrb] using wf1.more [Lin.sub (Lin.const ((n : Int) - 1)) (Lin.var (s.nvars + c.retReg))] (by
-        intro r hr; simp only [List.mem_singleton] at hr; subst hr
-        exact bounded_sub (bounded_const _ _) (bounded_var hlt_rv))
-  cases hret' : c.returns with
-  | none =>
-    simp only [hret'] at h
-    cases V.pure_ok h
-    exact ⟨ρ1, ag, hle_nv, Hafter1, wafter1⟩
-  | some e =>
-    simp only [hret'] at h
-    cases henv : calleeEnv ctx c s c.args c.argRegs with
-    | none => simp only [henv] at h; exact (refuse_ok h).elim
-    | some env =>
-      simp only [henv] at h
-      obtain ⟨⟨res, s3⟩, r1, e1, h⟩ := V.bind_ok h
-      have envb : EnvB s.nvars env := calleeEnv_bounded wf harg c.args c.argRegs (fun r m => m) henv
-      have envv : EnvV ctx s0 ρ1 env := (calleeEnv_valid H c.args c.argRegs henv).agree envb ag
-      have henv1 : semEnv ctx s0 ρ1 env = c.env (afterTail q st) := by
-        rw [← semEnv_agree envb ag]
-        exact semEnv_calleeEnv (s1 := afterTail q st) H.entry H.facts (fun r m => H.reg r (harg r m))
-          (fun b0 l0 hm k hk => by
-            obtain ⟨fit, apart⟩ := E.regionAt hm
-            exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
-              (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
-          H.frameRuns
-          (fun _ _ _ _ _ _ _ _ _ => rfl)
-          c.args c.argRegs (fun r m => m) henv
-      have val := pret e hret'
-      obtain ⟨ρ3, c3, sem, bd, rv⟩ := sevalAssume_sound_v E env e e1 Hafter1 wafter1
-        (envb.mono hle_nv) envv
-        (by rw [henv1]; exact Contract.env_nonneg c (afterTail q st))
-        (by rw [henv1]; exact ⟨.int (s2.reg c.retReg), val, trivial⟩)
-      have ag3 : Agree s.nvars ρ ρ3 := Agree.trans hle_nv ag c3.agree
-      have henv3 : semEnv ctx s0 ρ3 env = c.env (afterTail q st) := by
-        rw [← semEnv_agree (envb.mono hle_nv) c3.agree, henv1]
-      rw [henv3] at sem
-      have hnew : ev ρ3 (Lin.var (s.nvars + c.retReg)) = s2.reg c.retReg := by
-        rw [ev_var, ← c3.agree (s.nvars + c.retReg) hlt_rv, hretv]
-      have bvar : bounded s3.nvars (Lin.var (s.nvars + c.retReg)) :=
-        bounded_var (Nat.lt_of_lt_of_le hlt_rv c3.mono)
-      cases res with
-      | list _ | bit _ => exact (refuse_ok h).elim
-      | tail call _ =>
-        simp only at h; cases V.pure_ok h
-        have hv : SFact.holds ctx s0 ρ3 (.value call (Lin.var (s.nvars + c.retReg))) := by
-          refine ⟨rv, ?_⟩
-          show CallValue ctx s0 ρ3 call (.int (ev ρ3 (Lin.var (s.nvars + c.retReg))))
-          rw [hnew]; exact (sem.1 _).mp val
-        have hdn : SFact.holds ctx s0 ρ3 (.definedNat call c.retBelow) :=
-          ⟨rv, s2.reg c.retReg, pretb, (sem.1 _).mp val⟩
-        cases hk : knownValue s3.spec call with
-        | none =>
-          simp only [hk, List.nil_append]
-          exact ⟨ρ3, ag3, Nat.le_trans hle_nv c3.mono,
-            (c3.holds.withSpec (.definedNat call c.retBelow) hdn).withSpec _ hv,
-            (c3.wf.withSpec (.definedNat call c.retBelow) bd).withSpec _ ⟨bd, bvar⟩⟩
-        | some v0 =>
-          simp only [hk]
-          have hm := knownValue_mem hk
-          have hv0 : CallValue ctx s0 ρ3 call (.int (ev ρ3 v0)) := (c3.holds.spec _ hm).2
-          have bv0 : bounded s3.nvars v0 := (c3.wf.spec _ hm).2
-          have heq := CallValue.unique hv0 hv.2
-          injection heq with heq
-          exact ⟨ρ3, ag3, Nat.le_trans hle_nv c3.mono,
-            ((c3.holds.more _ (all_two (by rw [holds_iff, ev_sub]; omega) (by rw [holds_iff, ev_sub]; omega))).withSpec (.definedNat call c.retBelow) hdn).withSpec _ hv,
-            ((c3.wf.more _ (all_two (bounded_sub bv0 bvar) (bounded_sub bvar bv0))).withSpec (.definedNat call c.retBelow) bd).withSpec _ ⟨bd, bvar⟩⟩
-      | val v =>
-        cases v with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
-        | lin v =>
-          simp only at h; cases V.pure_ok h
-          have same := Value.unique sem val
-          simp only [semv] at same; injection same with same
-          exact ⟨ρ3, ag3, Nat.le_trans hle_nv c3.mono,
-            c3.holds.more _ (all_two (by rw [holds_iff, ev_sub, hnew]; omega) (by rw [holds_iff, ev_sub, hnew]; omega)),
-            c3.wf.more _ (all_two (bounded_sub bd bvar) (bounded_sub bvar bd))⟩
+  refine assumeCallRet_of_env (entry := afterTail q st) E h H wf harg H1 wf1 ag hnv hretv pret pretb ?_
+  intro env henv
+  exact semEnv_calleeEnv (s1 := afterTail q st) H.entry H.facts (fun r m => H.reg r (harg r m))
+    (fun b0 l0 hm k hk => by
+      obtain ⟨fit, apart⟩ := E.regionAt hm
+      exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
+        (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
+    H.frameRuns
+    (fun _ _ _ _ _ _ _ _ _ => rfl)
+    c.args c.argRegs (fun r m => m) henv
 
 /-- Core functional soundness of `symCall'` at a tail call (`sp = 0`, `extra = 0`, no lanes, no valArrays,
 no frame operands). For any state `s2` returned by `q` satisfying `c.post ctx.defs (afterTail q st) s2`,

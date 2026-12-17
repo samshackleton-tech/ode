@@ -675,12 +675,13 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                     "reason": f"return value in {ret_reg} disagrees with contract",
                     "expected": str(want), "actual": str(got),
                 }
-            rb = contract.get("ret_below")
-            if rb is not None and got >= rb:
+            lo, hi = contract.get("ret_from", 0), contract.get("ret_below")
+            if got < lo or (hi is not None and got >= hi):
+                bound = f">= {lo}" if got < lo else f"< {hi}"
                 return {
                     "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
-                    "reason": f"return value in {ret_reg} violates contract bound `below {rb}`",
-                    "expected": f"< {rb}", "actual": str(got),
+                    "reason": f"return value in {ret_reg} violates contract bound `result {bound}`",
+                    "expected": bound, "actual": str(got),
                 }
 
         # 4. Check output buffers (`ensures OUT = EXPR`)

@@ -700,6 +700,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     if result is not None: out.append(f"result {result}")
     elif r is not None: out.append("returns " + sexp(r, seqs, scope))
     if c.get("ret_below") is not None: out.append(f"retbelow {c['ret_below']}")
+    if c.get("ret_from"): out.append(f"retfrom {c['ret_from']}")
     for ob_run, ob_off, ob_sz, ob_bd in c.get("out_bounds", ()):
         out.append(f"outbelow {ob_run} {ob_off} {ob_sz} {ob_bd}")
     for rb_run, rb_off, rb_sz, rb_bd in c.get("reg_bounds", ()):

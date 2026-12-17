@@ -7,23 +7,97 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ode2_ocl
 import ode_audit
+import ode_canon
 import ode_unified
+import statement
+from elf_fixture import changed
 
 
 TARGETS = ('x86_64', 'arm64')
 
 
 class ContractBounds(unittest.TestCase):
-    def pack(self, source, arch):
-        with tempfile.TemporaryDirectory() as td:
-            path = Path(td)/'count.ode'
-            path.write_text(source)
-            return ode_audit.pack_verified(str(path), str(path.with_suffix('.o')), fn_name='count',
-                                           target=arch, c_abi=True, verifier='both')
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.src = Path(folder.name)/'test.ode'
+        self.obj = self.src.with_suffix('.o')
+
+    def pack(self, source, arch, name='count'):
+        self.src.write_text(source)
+        return ode_audit.pack_verified(str(self.src), str(self.obj), fn_name=name,
+                                       target=arch, c_abi=True, verifier='both')
+
+    def both_refuse(self, blob, cid, where):
+        # The name and order must match. Require both engines to reach the
+        # function in question; stopping at the ELF or hash gate does not count.
+        self.obj.write_bytes(blob)
+        report = ode_audit.audit_binary(self.obj, expect_contract=cid, verifier='both')
+        self.assertEqual(report['verdict'], 'refused')
+        self.assertEqual(set(report['verifiers']), {'odeverify', 'verify2'}, report['errors'])
+        for verdict in report['verifiers'].values():
+            self.assertEqual(verdict['returncode'], 1, verdict)
+            self.assertIn(where, verdict['output'])
+
+    def rows(self, receipt):
+        order, helpers, _ = ode_audit.split_proof_bundle(ode_audit.read_proof(self.obj))
+        name = receipt['symbol']
+        spec = ode_canon.bind_symbol(receipt['canonical_ocl'], name) + '\n' + helpers
+        return statement.statement(spec, [(str(self.obj), k) for k in order or [name]])
+
+    def test_position_and_length(self):
+        # Exercise the example verbatim, including the helper boundary and
+        # the caller's subtraction under the original specification.
+        proposal = Path(__file__).resolve().parents[1]/'paper/PROPOSALS/result-intervals.md'
+        example = proposal.read_text().split('```ode\n', 1)[1].split('```', 1)[0]
+        # Chosen before the change, for the caller that subtracts 345.
+        cid = 'viuncmw5envcq2huibambqqdckw7i5lder27uz5kfdtjslx4iwgq'
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                receipt = self.pack(example, arch, 'plen')
+                self.assertEqual(receipt['verdict'], 'shown')
+                self.assertEqual(receipt['contract_b32'], cid)
+                self.assertEqual(receipt['coverage']['functions'], 2)
+                self.assertEqual({k for k, v in receipt['verifiers'].items() if v['ok']},
+                                 {'odeverify', 'verify2'})
+                data = self.obj.read_bytes()
+                proof = ode_audit.read_proof(self.obj)
+                self.assertEqual(proof.count(b'345..501'), 1)
+                # Remove the promise: the caller stops. Strengthen it by
+                # one: the provider itself stops. No other byte of evidence changes.
+                for lo, where in ((0, receipt['symbol']), (344, receipt['symbol']), (346, 'h0')):
+                    modified = proof.replace(b'345..501', f'{lo}..501'.encode())
+                    self.both_refuse(changed(data, body=modified), cid, where)
+                for false in (example.replace('return i }', 'return 344 }'),
+                              example.replace('return e - 345', 'return e - 346')):
+                    with self.assertRaises(ode_audit.PackProofError):
+                        self.pack(false, arch, 'plen')
 
     def test_result_bound_cannot_vanish_at_either_boundary(self):
-        # The old translator turned 1..3 into just < 3, for both readers.
-        for ty in ('u64<1..3>', 'u64<1..>', 'u64<0..n>', '{ y: u64 | y > 0 }'):
+        # A true equation and a false range. Exercise the producer's
+        # counterexample and both receipt engines separately.
+        for ty in ('u64<1..3>', 'u64<1..>'):
+            order = 'contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }'
+            _, _, decls = ode2_ocl.parse_ocl_file(order)
+            self.assertEqual(next(iter(decls.values()))['ret_from'], 1)
+            expected = ode_canon.canonicalize(order)
+            source = 'extern "C" fn count(n:u64) -> '+ty+' ensures result == 0 stack(0) { return 0 }'
+            for arch in TARGETS:
+                with self.subTest(ty=ty, arch=arch):
+                    with self.assertRaisesRegex(ode_audit.PackProofError, 'result >= 1'):
+                        self.pack(source, arch)
+                    weak = self.pack(source.replace('<1..', '<0..'), arch)
+                    self.assertEqual(weak['verdict'], 'shown')
+                    self.assertNotEqual(weak['symbol'], expected['symbol'])
+                    # Keep the code and arithmetic evidence. Change the
+                    # order, its symbol and the matching proof section name.
+                    blob = self.obj.read_bytes().replace(weak['canonical_ocl'].encode(), expected['canonical'].encode())
+                    self.both_refuse(blob.replace(weak['symbol'].encode(), expected['symbol'].encode()),
+                                     expected['contract_id'], expected['symbol'])
+
+    def test_bad_ranges_stop_at_either_boundary(self):
+        for ty in ('u64<0..n>', 'u64<n..>', 'u64<-1..2>', 'u64<3..3>', 'u64<4..=2>',
+                   'u8<256..300>', 'u64<18446744073709551616..>', '{ y: u64 | y > 0 }'):
             with self.subTest(ty=ty, step='receipt'):
                 with self.assertRaisesRegex(ode2_ocl.OclErr, 'result'):
                     ode2_ocl.parse_ocl_file('contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }')
@@ -31,6 +105,119 @@ class ContractBounds(unittest.TestCase):
                 source = 'extern "C" fn count(n:u64) -> '+ty+' ensures result == 0 stack(0) { return 0 }'
                 with self.subTest(ty=ty, arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'result'):
                     self.pack(source,arch)
+
+    def test_interval_endpoints(self):
+        def translation(ty):
+            contract = f'contract f() -> {ty} {{ ensures result == 1 stack(0) }}'
+            c = ode2_ocl.parse_ocl_file(contract)[2]['f']
+            return statement.contract_lines(c, 'f')
+        self.assertEqual(translation('u64<..4>'), translation('u64<0..4>'))
+        self.assertEqual(translation('u64'), translation('u64<0..>'))
+        self.assertEqual(translation('u8<1..=1>'), translation('u8<1..2>'))
+        for bits in (8, 16, 32, 64):
+            limit = 1 << bits
+            bounds = translation(f'u{bits}<{limit-1}..= {limit-1}>')
+            self.assertIn(f'retfrom {limit-1}', bounds)
+            self.assertEqual(f'retbelow {limit}' in bounds, bits < 64)
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                r = self.pack('''const HIGH: u64 = 18446744073709551615
+extern "C" fn count(x:u64<HIGH..>) -> (r:u64<HIGH..=HIGH>)
+    ensures r == x stack(0) { return x }''', arch)
+                self.assertEqual(r['verdict'], 'shown')
+                self.assertIn('retfrom 18446744073709551615', self.rows(r))
+                self.assertFalse(any(s.startswith('retbelow ') for s in self.rows(r)))
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'empty'):
+                    self.pack('extern "C" fn count() -> u8<5..9> ensures result == 5, result < 5 { return 5 }', arch)
+
+    def test_tail_transfer_checks_the_caller_not_just_the_callee(self):
+        def source(arg, echo, caller):
+            return f'''fn echo(x:trace u64<{arg}..501>) -> trace u64<{echo}..501>
+    ensures result == x stack(0) {{ return x }}
+extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
+    ensures result == x stack(64) {{ return echo(x) }}
+'''
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                # The caller's bound can follow from the equation and its own
+                # input, even when echo's result type admits zero.
+                for lo, wanted in ((0, 345), (345, 0)):
+                    r = self.pack(source(345, lo, wanted), arch)
+                    self.assertEqual(r['verdict'], 'shown')
+                    jump = 'i 0 4 .b h0' if arch == 'arm64' else 'i 0 5 .jmp h0'
+                    self.assertIn(jump, self.rows(r))
+                    self.assertIn(f'RESULT TYPE:       trace u64<{wanted}..501>', ode_audit.format_audit_report(r))
+                with self.assertRaises(ode_audit.PackProofError):
+                    self.pack(source(344, 0, 345), arch)
+                # Now let both sides return 344, prove that, and strengthen
+                # only the caller. This reaches the readers' tail-exit path.
+                r = self.pack(source(344, 0, 344), arch)
+                new = r['canonical_ocl'].replace('-> trace u64<344..501>', '-> trace u64<345..501>')
+                cid = ode_canon.blake3_b32(new.encode())
+                self.assertNotEqual(cid, r['contract_b32'])
+                blob = self.obj.read_bytes().replace(r['canonical_ocl'].encode(), new.encode())
+                self.both_refuse(blob.replace(r['symbol'].encode(), ('ode_'+cid).encode()), cid, 'ode_'+cid)
+
+    def test_interval_at_a_join_and_a_loop(self):
+        source = '''spec fn pos(s: &[u8]) -> nat requires s.len == 1 { if s[0] == 0 { 345 } else { 500 } }
+fn pick(s: &[trace u8]) -> trace u64<345..=500>
+    requires s.len == 1 ensures result == pos(s)
+{
+    if s[0] == 0 { return 345 }
+    return 500
+}
+extern "C" fn count(s: &[trace u8], x: trace u8) -> trace u64<0..156>
+    requires s.len == 1 ensures result == pos(s)-345 stack(64)
+{
+    let p = pick(s)
+    %s
+    return p - 345
+}
+'''
+        for place in ('var t: u64 := 0\n    if x > 0 { t := 1 }\n    join invariant t <= 1',
+                      'for i in 0..1 invariant s.len == 1 { }'):
+            for arch in TARGETS:
+                with self.subTest(arch=arch, place=place):
+                    r = self.pack(source % place, arch)
+                    self.assertEqual(r['verdict'], 'shown')
+                    self.assertIn('retbelow 501\nretfrom 345', '\n'.join(self.rows(r)))
+                    with self.assertRaises(ode_audit.PackProofError):
+                        self.pack((source % place).replace('345..=500', '344..=500'), arch)
+
+    def test_ordinary_call_with_output_and_direct_recursion(self):
+        fill = '''spec fn ys(x:nat) -> [u8;8] { [x for i in 0..8] }
+spec fn pos(x:nat) -> nat { x+345 }
+fn fill(o: &out [u8;8], x: trace u8) -> trace u64<345..601>
+    ensures o == ys(x), result == pos(x)
+{
+    for i in 0..8 invariant o[0..i] == ys(x)[0..i] { o[i] := x }
+    return x+345
+}
+extern "C" fn count(o: &out [u8;8], x: trace u8) -> trace u64<0..256>
+    ensures o == ys(x), result == pos(x) - 345 stack(128)
+{
+    let v = fill(o,x)
+    return v - 345
+}
+'''
+        recursive = '''extern "C" fn count(n: trace u64<0..9>) -> trace u64<345..346>
+    decreases n ensures result == 345 stack(64 + 64 * n)
+{
+    if n == 0 { return 345 }
+    return count(n - 1)
+}
+'''
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                r = self.pack(fill, arch)
+                self.assertEqual(r['verdict'], 'shown')
+                data = self.obj.read_bytes()
+                weaker = ode_audit.read_proof(self.obj).replace(b'345..601', b'0..601')
+                self.both_refuse(changed(data, body=weaker), r['contract_b32'], r['symbol'])
+                r = self.pack(recursive, arch)
+                self.assertEqual(r['verdict'], 'shown')
+                call = '.bl ' if arch == 'arm64' else '.call '
+                self.assertTrue(any(call + r['symbol'] in s for s in self.rows(r)))
 
     def test_fields_and_elements_do_not_lose_promises(self):
         for source in (

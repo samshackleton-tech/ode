@@ -28,7 +28,7 @@ def composed := answer (absorb (absorb (initial (.name "a")) (.name "b")) (.name
 
 def scalar (arm : Bool) (room : Nat) (names : List String) (expr : SExpr) : Contract :=
   { arm64 := arm, args := names.map (fun name => (name,.number)), hidden := names,
-    bounds := names.map (fun name => (name,256)), retBelow := some 256,
+    bounds := names.map (fun name => (name,256)), retRange := { hi := some 256 },
     returns := some expr, stack := room }
 
 /-- The verifier prepends each completed contract. -/
