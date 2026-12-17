@@ -56,7 +56,7 @@ Execution cost belongs to the designs, not to the workflow. In quiet timing of 1
 
 ### A fault in the harness
 
-Two sessions failed to create a small file in the proof workspace: the scratch volume had run out of file slots while 226 GiB of space stayed free. One of them passed nine submissions later; the other did not deliver. No session was rerun. Workshop files now live on the run's own volume, a storage stop is counted as an incident and not shown to the cOder as a source error, and the postmortem lists such stops.
+Two sessions failed to create a small file in the proof workspace. The error was "no space left on device" while 226 GiB stayed free; checked afterwards, the scratch volume had 993 of its 1,048,576 file slots left. One of them passed nine submissions later; the other did not deliver. No session was rerun. Workshop files now live on the run's own volume, a storage stop is counted as an incident and not shown to the cOder as a source error, and the postmortem lists such stops.
 
 ## 2. Ode Toolchain: what the run exposed and what was repaired
 
