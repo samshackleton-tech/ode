@@ -1,0 +1,16 @@
+[package]
+name = "blake3-accord"
+version = "0.1.0-dev"
+edition = "2024"
+license = "MIT OR Apache-2.0 OR TGPPL-1.0"
+description = "Single-threaded BLAKE3 with proof-carrying Ode compression kernels"
+publish = false
+links = "blake3_accord"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[dev-dependencies]
+baseline = { package = "blake3-servil-core", version = "=0.20.0" }
+blake3 = { version = "=1.8.7", default-features = false }

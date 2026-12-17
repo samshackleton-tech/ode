@@ -1,0 +1,239 @@
+//! Single-threaded BLAKE3. Every compression, including extended output,
+//! runs a native Ode kernel checked against a caller-selected contract.
+//! The Rust interfaces, tree scheduling and FFI are outside that proof.
+//!
+//! ```
+//! use blake3_accord::{initialize, convenience::{Hasher, hash}, Mode};
+//! initialize();
+//! let mut h = Hasher::new(Mode::Plain, None);
+//! h.update(b"a").update(b"bc");
+//! assert_eq!(h.finalize(), hash(b"abc"));
+//! let mut bytes = [0; 100];
+//! h.finalize_xof().fill(&mut bytes);
+//! assert_eq!(h.finalize(), bytes[..32]);
+//! ```
+#![no_std]
+
+#[doc(hidden)]
+pub mod __private;
+mod batch;
+pub mod convenience;
+mod digest;
+pub mod throughput;
+mod tree;
+
+use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
+pub use digest::{Hash, HexError, HexHash};
+use tree::Node;
+
+/// The version of this implementation, not the version of a dependency.
+pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const OUT_LEN: usize = 32;
+pub const KEY_LEN: usize = 32;
+pub const BLOCK_LEN: usize = 64;
+pub const CHUNK_LEN: usize = 1024;
+
+type Value = [u8; OUT_LEN];
+type Message = [u8; BLOCK_LEN];
+
+// Words in little-endian byte order, as at the kernel boundary.
+const IV: Value = [
+    0x67, 0xe6, 0x09, 0x6a, 0x85, 0xae, 0x67, 0xbb, 0x72, 0xf3, 0x6e, 0x3c, 0x3a, 0xf5, 0x4f, 0xa5,
+    0x7f, 0x52, 0x0e, 0x51, 0x8c, 0x68, 0x05, 0x9b, 0xab, 0xd9, 0x83, 0x1f, 0x19, 0xcd, 0xe0, 0x5b,
+];
+const START: u32 = 1;
+const END: u32 = 2;
+const PARENT: u32 = 4;
+const ROOT: u32 = 8;
+const KEYED: u32 = 16;
+const CONTEXT: u32 = 32;
+const MATERIAL: u32 = 64;
+
+mod native {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
+
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// Run a known-answer test before allowing any hash operation. Concurrent
+/// callers may test independently: no thread waits on another initializer.
+/// The test compares both halves of the first output block for empty input.
+pub fn initialize() {
+    if READY.load(Ordering::Acquire) {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{__cpuid, _xgetbv};
+        let features = __cpuid(1).ecx;
+        // SAFETY: XGETBV is available when CPUID reports OSXSAVE.
+        let avx = features & (3 << 27) == 3 << 27 && unsafe { _xgetbv(0) } & 6 == 6;
+        assert!(
+            avx,
+            "BLAKE3 Accord requires AVX and OS support for AVX state"
+        );
+    }
+    const EMPTY: &str = concat!(
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "e00f03e7b69af26b7faaf09fcd333050338ddfe085b8cc869ca98b206c08243a"
+    );
+    // SAFETY: CPU feature checks precede this call. The wrapper supplies
+    // fixed-size, disjoint regions, as it does for subsequent calls.
+    let test = unsafe { invoke(&IV, &[0; 64], 0, 0, START | END | ROOT) };
+    for (bytes, digits) in test.chunks_exact(32).zip(EMPTY.as_bytes().chunks_exact(64)) {
+        if Hash::from_hex(digits).expect("known answer") != *bytes {
+            __private::fail_stop("BLAKE3 startup test failed");
+        }
+    }
+    READY.store(true, Ordering::Release);
+}
+
+#[inline]
+fn ready() {
+    assert!(
+        READY.load(Ordering::Acquire),
+        "call initialize() before hashing"
+    );
+}
+
+/// The caller must have established CPU support. Neither input can
+/// overlap the fresh output. All five arguments use the platform C ABI.
+#[inline]
+unsafe fn invoke(cv: &Value, msg: &Message, counter: u64, len: u32, flags: u32) -> Message {
+    let mut out = core::mem::MaybeUninit::<Message>::uninit();
+    let control = u64::from(len) | (u64::from(flags) << 32);
+    // SAFETY: the Ode object consumes 32 and 64 readable bytes respectively,
+    // writes every byte of the 64-byte result, and retains no pointers.
+    unsafe {
+        native::block(
+            out.as_mut_ptr().cast(),
+            cv.as_ptr(),
+            msg.as_ptr(),
+            counter,
+            control,
+        );
+        out.assume_init()
+    }
+}
+
+/// A context prepared by [`throughput::context_key`].
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ContextKey([u8; KEY_LEN]);
+
+impl ContextKey {
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ContextKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ContextKey([..])")
+    }
+}
+
+/// `DeriveKeyWith` takes a context already hashed with the context flag.
+#[derive(Clone, Copy)]
+pub enum Mode<'a> {
+    Plain,
+    Keyed(&'a [u8; KEY_LEN]),
+    DeriveKey(&'a str),
+    DeriveKeyWith(&'a ContextKey),
+}
+
+#[derive(Clone, Copy)]
+struct Domain {
+    key: Value,
+    flags: u32,
+}
+
+impl Domain {
+    const PLAIN: Self = Self { key: IV, flags: 0 };
+
+    #[inline]
+    fn new(mode: Mode<'_>) -> Self {
+        match mode {
+            Mode::Plain => Self::PLAIN,
+            Mode::Keyed(key) => Self {
+                key: *key,
+                flags: KEYED,
+            },
+            Mode::DeriveKey(context) => Self {
+                key: throughput::context_key(context).0,
+                flags: MATERIAL,
+            },
+            Mode::DeriveKeyWith(context) => Self {
+                key: context.0,
+                flags: MATERIAL,
+            },
+        }
+    }
+}
+
+/// A seekable stream of BLAKE3 root bytes. Cloning copies the position.
+#[derive(Clone)]
+pub struct OutputReader {
+    root: Node,
+    offset: u64,
+    cached: Message,
+    cached_index: u64,
+}
+
+impl OutputReader {
+    fn new(root: Node) -> Self {
+        Self {
+            root,
+            offset: 0,
+            cached: [0; BLOCK_LEN],
+            cached_index: u64::MAX,
+        }
+    }
+
+    /// Fill every byte or panic before writing if the request exceeds
+    /// the 2^64 − 1 byte output limit.
+    pub fn fill(&mut self, mut buf: &mut [u8]) {
+        let end = self
+            .offset
+            .checked_add(buf.len() as u64)
+            .expect("BLAKE3's output ends at 2^64 - 1 bytes");
+        let mut pos = self.offset;
+        while !buf.is_empty() {
+            let index = pos / 64;
+            let skip = (pos % 64) as usize;
+            if skip == 0 && buf.len() >= BLOCK_LEN {
+                let (dst, rest) = buf.split_at_mut(BLOCK_LEN);
+                dst.copy_from_slice(&self.root.root_block(index));
+                buf = rest;
+                pos += 64;
+            } else {
+                if self.cached_index != index {
+                    self.cached = self.root.root_block(index);
+                    self.cached_index = index;
+                }
+                let n = (BLOCK_LEN - skip).min(buf.len());
+                let (dst, rest) = buf.split_at_mut(n);
+                dst.copy_from_slice(&self.cached[skip..skip + n]);
+                buf = rest;
+                pos += n as u64;
+            }
+        }
+        self.offset = end;
+    }
+
+    pub fn position(&self) -> u64 {
+        self.offset
+    }
+    pub fn set_position(&mut self, position: u64) {
+        self.offset = position;
+    }
+}
+
+impl fmt::Debug for OutputReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutputReader")
+            .field("position", &self.offset)
+            .finish()
+    }
+}

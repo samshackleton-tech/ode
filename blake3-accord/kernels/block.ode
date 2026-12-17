@@ -1,0 +1,145 @@
+// The first eight words are a chaining value. Extended output uses all
+// sixteen. No data-dependent branch or address is required for either.
+use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+
+spec fn g(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+    let a1 = q[0] +% q[1] +% x
+    let d1 = (q[3] ^ a1) >>> 16
+    let c1 = q[2] +% d1
+    let b1 = (q[1] ^ c1) >>> 12
+    let a2 = a1 +% b1 +% y
+    let d2 = (d1 ^ a2) >>> 8
+    let c2 = c1 +% d2
+    let b2 = (b1 ^ c2) >>> 7
+    [a2, b2, c2, d2]
+}
+
+spec fn round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+    let c0 = g([v[0], v[4], v[8],  v[12]], m[0],  m[1])
+    let c1 = g([v[1], v[5], v[9],  v[13]], m[2],  m[3])
+    let c2 = g([v[2], v[6], v[10], v[14]], m[4],  m[5])
+    let c3 = g([v[3], v[7], v[11], v[15]], m[6],  m[7])
+    let d0 = g([c0[0], c1[1], c2[2], c3[3]], m[8],  m[9])
+    let d1 = g([c1[0], c2[1], c3[2], c0[3]], m[10], m[11])
+    let d2 = g([c2[0], c3[1], c0[2], c1[3]], m[12], m[13])
+    let d3 = g([c3[0], c0[1], c1[2], c2[3]], m[14], m[15])
+    [
+        d0[0], d1[0], d2[0], d3[0],
+        d3[1], d0[1], d1[1], d2[1],
+        d2[2], d3[2], d0[2], d1[2],
+        d1[3], d2[3], d3[3], d0[3],
+    ]
+}
+
+spec fn permute(m: &[u32; 16]) -> [u32; 16] {
+    [
+        m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
+    ]
+}
+
+// The last two words are the length in bytes and the BLAKE3 flags.
+spec fn compress16(h: &[u32; 8], m: &[u32; 16], t: u64, control: u64) -> [u32; 16] {
+    let s0 = [
+        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        lo(t), hi(t), lo(control), hi(control),
+    ]
+    let s1 = round(s0, m)
+    let m1 = permute(m)
+    let s2 = round(s1, m1)
+    let m2 = permute(m1)
+    let s3 = round(s2, m2)
+    let m3 = permute(m2)
+    let s4 = round(s3, m3)
+    let m4 = permute(m3)
+    let s5 = round(s4, m4)
+    let m5 = permute(m4)
+    let s6 = round(s5, m5)
+    let m6 = permute(m5)
+    let s7 = round(s6, m6)
+    [
+        s7[0] ^ s7[8],  s7[1] ^ s7[9],  s7[2] ^ s7[10], s7[3] ^ s7[11],
+        s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15],
+        s7[8] ^ h[0],   s7[9] ^ h[1],   s7[10] ^ h[2],  s7[11] ^ h[3],
+        s7[12] ^ h[4],  s7[13] ^ h[5],  s7[14] ^ h[6],  s7[15] ^ h[7],
+    ]
+}
+
+inline fn g_half(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx: u32x4, my: u32x4) {
+    a := a +% mx
+    a := a +% b
+    d := vec.rotr32(d ^ a, 16)
+    c := c +% d
+    b := vec.rotr32(b ^ c, 12)
+    a := a +% my
+    a := a +% b
+    d := vec.rotr32(d ^ a, 8)
+    c := c +% d
+    b := vec.rotr32(b ^ c, 7)
+}
+
+inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u32x4) {
+    var t0: u32x4 := uzp2_32(m1, m0)
+    var t1: u32x4 := unpacklo64(m0, t0)
+    var t2: u32x4 := ext8(m0, m0)
+    var t3: u32x4 := ext4(m2, m0)
+    let t4: u32x4 = uzp2_32(m0, t3)
+    let t5: u32x4 = ext12(m3, m0)
+    m0 := ext4(t1, t2)
+    t0 := uzp1_32(m3, m1)
+    t1 := ext12(m2, m3)
+    t2 := unpackhi32(m1, m3)
+    t3 := unpacklo64(m2, t2)
+    t2 := ext4(m1, m2)
+    m1 := ext4(t4, t5)
+    m2 := uzp1_32(t0, t1)
+    m3 := uzp2_32(t3, t2)
+}
+
+extern "C" fn block(
+    out: &out [u32; 16],
+    h: &[u32; 8],
+    m: &[u32; 16],
+    t: u64,
+    control: u64,
+)
+    ensures out == compress16(h, m, t, control)
+    stack(0)
+{
+    var v0: u32x4 := h.u32x4(0)
+    var v1: u32x4 := h.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(t, control)
+
+    let b0: u32x4 = m.u32x4(0)
+    let b1: u32x4 = m.u32x4(16)
+    let b2: u32x4 = m.u32x4(32)
+    let b3_v: u32x4 = m.u32x4(48)
+
+    var m0: u32x4 := uzp1_32(b0, b1)
+    var m1: u32x4 := uzp2_32(b0, b1)
+    let p2: u32x4 = uzp1_32(b2, b3_v)
+    var m2: u32x4 := ext12(p2, p2)
+    let p3: u32x4 = uzp2_32(b2, b3_v)
+    var m3: u32x4 := ext12(p3, p3)
+
+    unroll r in 0..7 {
+        g_half(v0, v1, v2, v3, m0, m1)
+        v0 := vec.rot_lanes(v0, 3)
+        v3 := vec.rot_lanes(v3, 2)
+        v2 := vec.rot_lanes(v2, 1)
+        g_half(v0, v1, v2, v3, m2, m3)
+        v0 := vec.rot_lanes(v0, 1)
+        v3 := vec.rot_lanes(v3, 2)
+        v2 := vec.rot_lanes(v2, 3)
+        if r < 6 {
+            permute_msg(m0, m1, m2, m3)
+        }
+    }
+
+    out.u32x4(0) := v0 ^ v2
+    out.u32x4(16) := v1 ^ v3
+    out.u32x4(32) := v2 ^ h.u32x4(0)
+    out.u32x4(48) := v3 ^ h.u32x4(16)
+}
