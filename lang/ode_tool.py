@@ -2293,9 +2293,26 @@ def _contracts_map(spec_text):
         return {}
 
 
+def _source_costs(top, progs, lmaps, target, spec_text, *, arch, all_archs, do_trace, align, arg_overrides, budgets):
+    """One report for the selected source entry, whether or not the author asked for a proof."""
+    import estimate
+    sym = top['symbol']
+    static = estimate.static_analyze(progs[sym], target, arch, lmaps[sym], top['frame'], all_archs=all_archs)
+    memory = None
+    if do_trace or arg_overrides:
+        regs, mem = default_args_from_spec(spec_text, sym, target, align=align)
+        regs.update(arg_overrides or {})
+        trace = estimate.trace_call(progs, sym, target, arch, init_regs=regs, init_mem=mem, line_maps=lmaps)
+        memory = estimate.analyze_memory(trace, target, arch, top['frame'])
+    limits = {**(top.get('budget') or {}), **(budgets or {})}
+    return dict(static=static, memory=memory, budgets=limits,
+                budget_errors=estimate.check_budgets(static, memory, limits),
+                advice_text=estimate.format_report(sym, static, memory))
+
+
 def run_check(src_path, fn_names=None, arch=None,
               do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=(),
-              *, verifier='odeverify', as_helper=False, search=None):
+              *, verifier='odeverify', as_helper=False, search=None, all_archs=False):
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
     Returns a structured dict with verdict (`shown`, `no proof found` or `refused with a proof`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
@@ -2404,22 +2421,6 @@ def run_check(src_path, fn_names=None, arch=None,
             return dict(failure, stop_cause='evidence_rejected', pc=pc, fn=fn_sym,
                         arithmetic=arith, refutation=ref, diagnostic=diag)
 
-        # Collect static + optional memory advice for the top/last compiled function
-        top = compiled[-1]
-        top_sym = top["symbol"]
-        static_rep = estimate.static_analyze(progs[top_sym], target, arch, lmaps[top_sym], top["frame"])
-        mem_rep = None
-        if do_trace or arg_overrides:
-            init_r, init_m = default_args_from_spec(spec_text, top_sym, target, align=align)
-            if arg_overrides:
-                init_r.update(arg_overrides)
-            tr = estimate.trace_call(progs, top_sym, target, arch, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
-            mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
-        eff_budgets = dict(top.get("budget") or {})
-        if budgets:
-            eff_budgets.update(budgets)
-        budget_errs = estimate.check_budgets(static_rep, mem_rep, eff_budgets)
-
         return {
             "verdict": "shown",
             "target": target,
@@ -2431,12 +2432,9 @@ def run_check(src_path, fn_names=None, arch=None,
             "compile_s": round(t_compile, 3),
             "prove_s": round(t_prove, 3),
             "verify_s": round(t_verify, 3),
-            "top_symbol": top_sym,
-            "static": static_rep,
-            "memory": mem_rep,
-            "budgets": eff_budgets,
-            "budget_errors": budget_errs,
-            "advice_text": estimate.format_report(top_sym, static_rep, mem_rep),
+            "top_symbol": compiled[-1]['symbol'],
+            **_source_costs(compiled[-1], progs, lmaps, target, spec_text, arch=arch, all_archs=all_archs,
+                            do_trace=do_trace, align=align, arg_overrides=arg_overrides, budgets=budgets),
         }
 
 
@@ -2494,16 +2492,8 @@ def _source_advice(src_path, fn_name=None, arch=None, do_trace=False, align=0,
             _, dec = estimate.decode_object(op, sym, target)
             progs[sym] = dec
             lmaps[sym] = info["line_map"]
-        static_rep = estimate.static_analyze(
-            progs[top_sym], target, arch, lmaps[top_sym], top["frame"], all_archs=all_archs
-        )
-        mem_rep = None
-        if do_trace or arg_overrides:
-            init_r, init_m = default_args_from_spec(spec_text, top_sym, target, align=align) if spec_text else ({}, {})
-            if arg_overrides:
-                init_r.update(arg_overrides)
-            tr = estimate.trace_call(progs, top_sym, target, arch, init_regs=init_r, init_mem=init_m, line_maps=lmaps)
-            mem_rep = estimate.analyze_memory(tr, target, arch, top["frame"])
+        report = _source_costs(top, progs, lmaps, target, spec_text, arch=arch, all_archs=all_archs,
+                               do_trace=do_trace, align=align, arg_overrides=arg_overrides, budgets=budgets)
         lanes_text = None
         if show_lanes and spec_text:
             ref_res = refute_conc.refute_function(progs, top_sym, spec_text, target, line_maps=lmaps)
@@ -2511,26 +2501,8 @@ def _source_advice(src_path, fn_name=None, arch=None, do_trace=False, align=0,
             if trace == []:
                 trace = [f"SIMD lane trace ({top_sym}, {target}): no instruction leaves a word of an argument in a vector register"]
             lanes_text = "\n".join((trace or []) + [refute_conc.format_refutation(ref_res, top_sym)])
-        eff_budgets = dict(top.get("budget") or {})
-        if budgets:
-            eff_budgets.update(budgets)
-        budget_errs = estimate.check_budgets(static_rep, mem_rep, eff_budgets)
-        advice = estimate.format_report(top_sym, static_rep, mem_rep)
-        if asm_text:
-            advice = asm_text + "\n\n" + advice
-        if lanes_text:
-            advice = advice + "\n\n" + lanes_text
-        return {
-            "target": target,
-            "symbol": top_sym,
-            "static": static_rep,
-            "memory": mem_rep,
-            "budgets": eff_budgets,
-            "budget_errors": budget_errs,
-            "asm_text": asm_text,
-            "lanes_text": lanes_text,
-            "advice_text": advice,
-        }
+        report['advice_text'] = '\n\n'.join(s for s in (asm_text, report['advice_text'], lanes_text) if s)
+        return dict(report, target=target, symbol=top_sym, asm_text=asm_text, lanes_text=lanes_text)
 
 
 def run_refute(src_path, fn_names=None, cases=16, seed=1, target=None, stores=(), *, as_helper=False):
@@ -2573,7 +2545,7 @@ def _add_common_flags(p):
     p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     p.add_argument("--arch", type=_profile, default=None, help="microarchitecture profile")
     p.add_argument("--all-archs", action="store_true", help="print static pipeline estimates across all calibrated CPUs for this target")
-    p.add_argument("--trace", action="store_true", help="run concrete memory-access trace via core/conc.py")
+    p.add_argument("--trace", action="store_true", help="trace one sample input and estimate the call including helpers")
     p.add_argument("--align", type=int, default=0, help="byte misalignment added to default buffer addresses")
     p.add_argument("--arg", action="append", default=[], help="initial register value REG=VAL (repeatable)")
     p.add_argument("--max-bytes", type=int, default=None)
@@ -2604,23 +2576,21 @@ def handle_request(req):
     try:
         if "proof" in req:
             raise ValueError("a proof must come from the library's .ode.proof section")
+        if cmd in ('check', 'advise'):
+            options = dict(target=req.get('target'), arch=req.get('arch'), all_archs=bool(req.get('all_archs')),
+                           do_trace=bool(req.get('trace')), align=int(req.get('align', 0)),
+                           arg_overrides=req.get('args') or None, budgets=req.get('budgets') or None,
+                           stores=req.get('store') or (), as_helper=bool(req.get('as_helper')))
         if cmd == "check":
             if req.get("out") is not None:
                 raise ValueError("check does not write objects; use pack")
-            res = run_check(req["source"], fn_names=req.get("fn"),
-                            arch=req.get("arch"), do_trace=bool(req.get("trace", False)),
-                            align=int(req.get("align", 0)), arg_overrides=req.get("args") or None,
-                            budgets=req.get("budgets") or None, target=req.get("target"),
-                            stores=req.get("store") or (), as_helper=bool(req.get('as_helper')),
+            res = run_check(req["source"], fn_names=req.get("fn"), **options,
                             verifier=req.get('verifier', 'odeverify'))
             return {"ok": res["verdict"] == "shown" and not res.get("budget_errors"), "result": _json_safe(res)}
         if cmd == "advise":
-            res = run_advise(req["source"], fn_name=req.get("fn"), target=req.get("target"),
+            res = run_advise(req["source"], fn_name=req.get("fn"), **options,
                              line=req.get("line"), expect_contract=req.get("expect_contract"),
-                             show_asm=bool(req.get("asm")), show_lanes=bool(req.get("lanes")),
-                             arch=req.get("arch"), do_trace=bool(req.get("trace")),
-                             align=int(req.get("align", 0)), arg_overrides=req.get("args"),
-                             budgets=req.get("budgets"), stores=req.get("store") or (), as_helper=bool(req.get('as_helper')))
+                             show_asm=bool(req.get("asm")), show_lanes=bool(req.get("lanes")))
             ok = res["verdict"] == "shown" if "verdict" in res else not res["budget_errors"]
             return {"ok": ok, "result": _json_safe(res)}
         if cmd == "refute":
@@ -2769,7 +2739,7 @@ def main(argv=None):
     p_chk.add_argument("--target", default=None, help="target architecture (e.g. x86_64, arm64) for multi-target .ode")
     _add_common_flags(p_chk)
 
-    p_adv = sub.add_parser("advise", help="inspect code from source or a proof from a binary")
+    p_adv = sub.add_parser("advise", help="estimate costs from source or inspect a proof from a binary")
     p_adv.add_argument("source", help="Ode 2.0 source or a proof-carrying library")
     p_adv.add_argument("--expect-contract", help="contract ID to require for a library")
     p_adv.add_argument("--line", type=int, help="explain the proof group containing this line (from 1)")
@@ -2878,11 +2848,12 @@ def main(argv=None):
             sys.stdout.flush()
         return 0
 
-    overrides = parse_arg_overrides(getattr(args, "arg", None)) if args.cmd in ("check", "advise", "compare") else {}
-    budgets = parse_budgets(args) if args.cmd in ("check", "advise", "compare") else {}
-
     if hasattr(args, "target") and args.target is not None and args.cmd in ("check", "advise", "compare", "refute", "canon", "pack"):
         args.target = _norm_target(args.target, style="pack")
+    if args.cmd in ('check', 'advise', 'compare'):
+        options = dict(target=args.target, arch=args.arch, all_archs=args.all_archs,
+                       do_trace=args.trace, align=args.align, arg_overrides=parse_arg_overrides(args.arg),
+                       budgets=parse_budgets(args), stores=args.store)
 
     if args.cmd in ('build-exec', 'build-runner'):
         return _run_build_exec(args)
@@ -2906,9 +2877,7 @@ def main(argv=None):
         import prove
         search = prove.SearchCounts() if args.search_summary else ({} if getattr(args, 'show_search', False) else None)
     if args.cmd == "check":
-        res = run_check(args.source, fn_names=args.fn, arch=args.arch,
-                        do_trace=args.trace, align=args.align, arg_overrides=overrides,
-                        budgets=budgets, target=args.target, stores=args.store,
+        res = run_check(args.source, fn_names=args.fn, **options,
                         as_helper=args.as_helper, verifier=args.verifier, search=search)
         if args.json:
             if search is not None:
@@ -2932,9 +2901,7 @@ def main(argv=None):
         return 0
 
     if args.cmd == "advise":
-        res = run_advise(args.source, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                         align=args.align, arg_overrides=overrides, budgets=budgets, target=args.target,
-                         all_archs=args.all_archs, show_asm=args.asm, show_lanes=args.lanes, stores=args.store,
+        res = run_advise(args.source, fn_name=args.fn, **options, show_asm=args.asm, show_lanes=args.lanes,
                          as_helper=args.as_helper, line=args.line, expect_contract=args.expect_contract)
         if "verdict" in res:
             import ode_proof_view
@@ -2952,32 +2919,29 @@ def main(argv=None):
 
     if args.cmd == "compare":
         import estimate
-        if args.verify:
-            ra = run_check(args.source_a, fn_names=[args.fn] if args.fn else None, arch=args.arch,
-                           do_trace=args.trace, align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
-            rb = run_check(args.source_b, fn_names=[args.fn] if args.fn else None, arch=args.arch,
-                           do_trace=args.trace, align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
-            if args.json:
-                print(json.dumps(_json_safe({"a": ra, "b": rb})))
-                return 0 if (ra["verdict"] == "shown" and rb["verdict"] == "shown") else 1
-            print(f"verdicts: A={ra['verdict']}, B={rb['verdict']}")
-            if ra["verdict"] != "shown": print("A:\n" + ra["diagnostic"])
-            if rb["verdict"] != "shown": print("B:\n" + rb["diagnostic"])
-            if ra["verdict"] != "shown" or rb["verdict"] != "shown":
-                return 1
-            print(estimate.compare_reports(os.path.basename(args.source_a), ra["static"], ra["memory"],
-                                           os.path.basename(args.source_b), rb["static"], rb["memory"]))
-            return 0
-        ra = _source_advice(args.source_a, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                            align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
-        rb = _source_advice(args.source_b, fn_name=args.fn, arch=args.arch, do_trace=args.trace,
-                            align=args.align, arg_overrides=overrides, target=args.target, stores=args.store)
+        def variant(source):
+            if args.verify:
+                return run_check(source, fn_names=[args.fn] if args.fn else None, **options)
+            return _source_advice(source, fn_name=args.fn, **options)
+
+        ra, rb = variant(args.source_a), variant(args.source_b)
+        sides = (('A', ra), ('B', rb))
         if args.json:
-            print(json.dumps(_json_safe({"a": ra, "b": rb})))
-            return 0
-        print(estimate.compare_reports(os.path.basename(args.source_a), ra["static"], ra["memory"],
-                                       os.path.basename(args.source_b), rb["static"], rb["memory"]))
-        return 0
+            print(json.dumps(_json_safe({'a': ra, 'b': rb})))
+        elif args.verify:
+            print(f"verdicts: A={ra['verdict']}, B={rb['verdict']}")
+            for label, result in sides:
+                if result['verdict'] != 'shown':
+                    print(label + ':\n' + result['diagnostic'])
+        if args.verify and any(result['verdict'] != 'shown' for _, result in sides):
+            return 1
+        errors = [f'{label}: {error}' for label, result in sides for error in result['budget_errors']]
+        if not args.json:
+            print(estimate.compare_reports(os.path.basename(args.source_a), ra['static'], ra['memory'],
+                                           os.path.basename(args.source_b), rb['static'], rb['memory']))
+            for error in errors:
+                print('FAIL:', error)
+        return 2 if errors else 0
 
     if args.cmd == "refute":
         import refute_conc

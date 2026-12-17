@@ -1,6 +1,8 @@
-# Performance and memory advice
+# Optional performance and memory advice
 
-Does a loop read the whole buffer? `ode advise` shows which instructions run on one input and estimates their cost. Measure the program on hardware to find out how fast it runs.
+Does a loop read the whole buffer? Is the cost in the loop or in a helper it calls? Use `./ode advise` on an `.ode` source file to investigate without running a prover. You choose the instructions. The simulator estimates their cost; it does not change them.
+
+`ode check` also prints static advice after a successful proof. Neither that advice nor a simulation enters the certificate. Recipients use `ode audit` without the simulator. On an `.o` file, `ode advise` [explains the proof](../proof-core/README.md) rather than predicting execution time.
 
 ## One loop, two inputs
 
@@ -16,7 +18,7 @@ The function contains 13 instructions in 52 bytes. Only five execute on the firs
 
 ```text
 memory (5 dynamic steps, returned=True): 0 loads (0 B), 0 stores (0 B)
-memory (9 dynamic steps, returned=True): 1 loads (1 B), 0 stores (0 B)
+memory (9 dynamic steps, returned=True): 1 load (1 B), 0 stores (0 B)
 ```
 
 The empty slice needs no load. The branch at the loop test jumps straight to the end: `conditional branches taken: 1 of 1`. In the second run the adviser supplies sample bytes starting with 1. Neither the loop test nor the test for a zero byte jumps (`0 of 2`), so the function returns false after one load. The counts describe the path, not how well the processor predicts it.
@@ -27,13 +29,34 @@ A cheap loop can be expensive if its body calls a helper many times. With `--tra
 
 * **Code.** [estimate.py](estimate.py) counts bytes and instructions and locates loops in the decoded function. Add `--asm` to inspect the instructions.
 * **Memory.** With `--trace` the [interpreter](../core/conc.py) reports the addresses and widths of data accesses. On x86-64 the adviser also counts the stack write for each call to a helper and the read for each return, including the final return. On AArch64 the return address goes in a register. Try `--align 7` to offset the sample buffers by seven bytes. Line and page crossings depend on the profile.
-* **Estimates.** The [scheduler](uica_sim.py) follows dependencies through registers and overlapping bytes in memory. It assumes hot data and correct branch prediction. It does not model instruction fetch alignment or overlap between successive calls from the caller. The memory report estimates cache misses separately. Use these estimates to choose variants to measure on hardware.
+* **Estimates.** The [scheduler](uica_sim.py) follows dependencies through registers and overlapping bytes in memory. It assumes hot data and correct branch prediction. It does not model instruction fetch alignment or overlap between successive calls from the caller. The memory report estimates cache misses separately.
 
-Choose the instruction set with `--target` and the processor model with `--arch`. [arch.json](arch.json) lists the models and their cache line and page sizes. Use `--all-archs` to compare the models for one target.
+Choose the instruction set with `--target` and the processor model with `--arch`. [arch.json](arch.json) lists the models and their cache line and page sizes. `--all-archs` adds static estimates for the target’s models. It does not repeat a trace on each model.
+
+## Two implementations, one question
+
+Does executing one fewer instruction save a cycle? Compare the [explicit loop](../paper/examples/all_zero.ode) with the [high-level loop](../paper/examples/all_zero_hl.ode). Here `rsi` holds the length on x86-64:
+
+```sh
+./ode compare paper/examples/all_zero.ode paper/examples/all_zero_hl.ode \
+  --target x86_64 --arch zen5 --trace --arg rsi=64 --all-archs
+```
+
+The first program is A and the second is B. These two rows show the estimated cost of the call on Zen 5 and the number of instructions executed for the sample:
+
+```text
+metric                                A          B      B - A
+path incl. callees (cyc)           10.0       10.0       +0.0
+dynamic steps                        10          9         -1
+```
+
+B executes one fewer instruction, yet the model estimates **ten cycles for either call**. The cache estimates use a separate compute bound plus memory penalties. The static tables describe each loop body in isolation. A prediction per iteration answers a different question from the cost of the early exit above.
+
+Use estimates to choose what to measure on hardware. In a [study of six tasks](../paper/EXPERIMENTS/comparison-crucible33-ode2-forecast.md), the simulator picked the quicker program in 12 of 14 clear comparisons on Zen 5. It did no better than counting instructions on Ice Lake or the Arm guest. The study found no clear speed gain from showing authors forecasts.
 
 ## Limits and tests
 
-A build can report when a routine grows. Add `--max-bytes 51` to either command above. The 52-byte routine exceeds the budget, so the command exits with status 2. To see all the limits and run the adviser tests:
+Add `--max-bytes 51` to either AArch64 example. The 52-byte routine exceeds the limit, so the command exits with status 2. `compare` applies the same limit to both inputs and names the side that exceeded it. An author’s limit can stop a build without changing a proof verdict. To see all the limits and run the adviser tests:
 
 ```sh
 python3 lang/ode_tool.py advise --help

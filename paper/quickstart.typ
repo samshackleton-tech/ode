@@ -338,9 +338,9 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 #v(3pt)
 Modules in `std/` are ordinary Ode source. See `docs/QUICKSTART.md` for their digests. To send a binary, use `ode pack`. The recipient checks the contract (`.ode.ocl`) and proof (`.ode.proof`) in that same object.
 
-= Static Performance Analysis (`ode advise`) and Release Checklist
+= Optional Performance Advice and Release Checklist
 
-Before choosing an instruction sequence, compare its code size, register use and estimated throughput. Run `ode advise SRC --asm --target T --all-archs` for pipeline estimates; `--lanes` shows SIMD word flow. A routine can meet its contract and still cost too much. When it exceeds `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles`, `ode advise` and `ode check` exit with status 2.
+Which variant should you measure? `ode advise SRC --asm --target T --all-archs` shows registers, instructions and static estimates. Use `--arch NAME --trace` to simulate one call including helpers. `ode compare A B` compares sources. Exceeding `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles` gives exit 2 for `advise`, `check` or `compare`. Estimates affect neither the code nor `ode audit`.
 
 #block(width: 6.80in, breakable: false, fill: ivory, stroke: (left: 1.6pt + charcoal), inset: (left: 10pt, right: 10pt, top: 5.5pt, bottom: 5.5pt), above: 0.50em, below: 0.50em)[
   #text(font: "Palatino", size: 8.0pt, fill: charcoal, weight: "bold", tracking: 0.08em)[RELEASE AND AUDIT CHECKLIST]

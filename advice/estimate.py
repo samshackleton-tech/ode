@@ -1325,6 +1325,27 @@ def check_budgets(static_rep, mem_rep, budgets):
     return errs
 
 
+def _profile_lines(report, label=''):
+    """Label each region locally: loop 0 in A need not correspond to loop 0 in B."""
+    whole = report.get('whole_all_archs')
+    if whole:
+        yield f"  {label}call: all-archs pipeline estimate (static, excludes callees):"
+        for row in whole:
+            yield f"    {row['arch']:8s}: ~{row['cycles_per_iter']:6.1f} cyc/call [{row['bottleneck']}]"
+    for idx, loop in enumerate(report['loops']):
+        profiles = loop.get('all_archs')
+        if not profiles:
+            continue
+        yield f"  {label}loop {idx}: cross-CPU static estimate (excludes callees):"
+        size = loop['load_bytes'] if not loop['call_count'] else 0
+        for row in profiles:
+            cycles = row['cycles_per_iter']
+            cpb = f", {cycles / size:4.2f} cyc/B" if size else ""
+            hints = f", {row['lint_count']} hint(s)" if row['lint_count'] else ""
+            yield (f"    {row['arch']:8s}: ~{cycles:5.2f} cyc/iter{cpb} [{row['bottleneck']:12s}] "
+                   f"({row['fused_pairs']} fused, {row['eliminated_moves']} elim{hints})")
+
+
 def format_report(symbol, static_rep, mem_rep=None):
     """Format a plain-English performance and memory advice report."""
     lines = []
@@ -1362,11 +1383,6 @@ def format_report(symbol, static_rep, mem_rep=None):
             f"(bottleneck: {wsim['bottleneck']}, {wsim['fe_uops']} fe uops, "
             f"{wsim['eliminated_moves']} elim{w_call_note}{pu_note})"
         )
-        waa = static_rep.get("whole_all_archs")
-        if waa:
-            lines.append("  all-archs pipeline estimate (no execution):")
-            for row in waa:
-                lines.append(f"    {row['arch']:8s}: ~{row['cycles_per_iter']:6.1f} cyc/call [{row['bottleneck']}]")
     for ht in static_rep.get("hints") or []:
         lines.append(f"  hint [{ht['kind']}]: {ht['message']}")
     if ps and not ps.get('truncated') and ps["count"] > 1:
@@ -1432,17 +1448,7 @@ def format_report(symbol, static_rep, mem_rep=None):
             lines.append(f"    crit path ({cc['total_cycles']:.1f} cyc, {len(steps)} ops): {chain_s}")
         for lt in lp.get("lints") or []:
             lines.append(f"    hint [{lt['kind']}]: {lt['message']}")
-        aa = lp.get("all_archs")
-        if aa:
-            lines.append("    cross-CPU static estimate (no execution):")
-            for row in aa:
-                cpb = f", {row['cycles_per_iter'] / lb_bytes:4.2f} cyc/B" if (lb_bytes > 0 and not has_calls) else ""
-                lines.append(
-                    f"      {row['arch']:8s}: ~{row['cycles_per_iter']:5.2f} cyc/iter{cpb} "
-                    f"[{row['bottleneck']:12s}] ({row['fused_pairs']} fused, {row['eliminated_moves']} elim"
-                    + (f", {row['lint_count']} hint(s)" if row["lint_count"] else "")
-                    + ")"
-                )
+    lines.extend(_profile_lines(static_rep))
     if mem_rep is not None:
         schedule = mem_rep.get('schedule')
         if schedule:
@@ -1454,9 +1460,11 @@ def format_report(symbol, static_rep, mem_rep=None):
                 lines.append(f"    {name}: {count} instructions in {schedule['calls'][name]} invocation(s)")
         elif mem_rep.get('fault'):
             lines.append(f"  incomplete trace: {mem_rep['fault']}; counts cover only the executed prefix")
+        loads, stores = mem_rep['reads'], mem_rep['writes']
         lines.append(
             f"  memory ({mem_rep['steps']} dynamic steps, returned={mem_rep['returned']}): "
-            f"{mem_rep['reads']} loads ({mem_rep['bytes_read']} B), {mem_rep['writes']} stores ({mem_rep['bytes_written']} B)"
+            f"{loads} {'load' if loads == 1 else 'loads'} ({mem_rep['bytes_read']} B), "
+            f"{stores} {'store' if stores == 1 else 'stores'} ({mem_rep['bytes_written']} B)"
         )
         lines.append(
             f"    working set: {mem_rep['unique_lines_total']} cache line(s) "
@@ -1507,6 +1515,8 @@ def compare_reports(label_a, static_a, mem_a, label_b, static_b, mem_b):
             ("critical path (cyc)", static_a["whole"]["critical_path"], static_b["whole"]["critical_path"]),
         ]
     if mem_a and mem_b and mem_a['returned'] and mem_b['returned']:
+        if mem_a.get('schedule') and mem_b.get('schedule'):
+            rows.append(('path incl. callees (cyc)', mem_a['schedule']['cycles'], mem_b['schedule']['cycles']))
         rows += [
             ("dynamic steps", mem_a["steps"], mem_b["steps"]),
             ("dyn compute bound (cyc)", mem_a["dyn_compute_cycles"], mem_b["dyn_compute_cycles"]),
@@ -1528,4 +1538,6 @@ def compare_reports(label_a, static_a, mem_a, label_b, static_b, mem_b):
             out.append(f"  {name:<28s} {va:10.1f} {vb:10.1f} {diff:+10.1f}")
         else:
             out.append(f"  {name:<28s} {va:10d} {vb:10d} {diff:+10d}")
+    out.extend(_profile_lines(static_a, 'A '))
+    out.extend(_profile_lines(static_b, 'B '))
     return "\n".join(out)

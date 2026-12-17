@@ -375,6 +375,23 @@ class PaperTests(unittest.TestCase):
                 if extra:
                     self.assertIn('budget exceeded', r.stdout + r.stderr)
 
+    def test_compare_guide_keeps_path_and_loop_estimates_separate(self):
+        text = read('advice', 'README.md').replace('\\\n', ' ')
+        command, = re.findall(r'^\./ode compare .*$', text, re.M)
+        args = command.split()
+        self.assertEqual(args[:4], ['./ode', 'compare', 'paper/examples/all_zero.ode',
+                                    'paper/examples/all_zero_hl.ode'])
+        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [' '.join(s.split()) for s in r.stdout.splitlines()]
+        excerpt = text.split('```text\n')[2].split('```', 1)[0].splitlines()
+        expected = [' '.join(line.split()) for line in excerpt]
+        self.assertIn('dynamic steps 10 9 -1', expected)
+        self.assertIn('path incl. callees (cyc) 10.0 10.0 +0.0', expected)
+        for line in expected:
+            self.assertIn(line, rows)
+        self.assertEqual(sum(s.startswith('icelake ') for s in rows), 2)
+
     def test_quickstart_std_modules_exist(self):
         self.assertIn("calling { preserves_all }", read("std", "xxh64.ode"))
         self.assertIn("inline fn rotr32(", read("std", "vec.ode"))

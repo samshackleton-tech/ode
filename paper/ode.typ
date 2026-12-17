@@ -642,7 +642,7 @@ Check the verdict as well as the exit status. A counterexample and a failed sear
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[shown]], [`audit`, `pack`: `0`\ `check`: `0` (`2` if over budget)], [All selected verifiers accepted the decoded program and its proof.], [That the contract expresses the desired result, the linker preserves it, or timing is independent of the input.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[refused with a proof]], [`check`, `pack`, `refute`: `1`], [A counterexample: a concrete execution on admissible input violates the contract under the table semantics.], [Whether a repaired implementation meets the contract.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[no proof found] / `refused`], [`check`, `pack`, `audit` or verifier refusal: `1`], [Search stopped, or the tool rejected the object, proof or ID. At a search limit the question is a sample.], [That the machine code is wrong.],
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[budget FAIL] / input error], [`check`, `advise` or parser: `2`], [An author limit failed or an input was invalid.], [A performance measurement or a change in what the proof shows.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[budget FAIL] / input error], [`check`, `advise`, `compare` or parser: `2`], [An author limit failed or an input was invalid.], [A performance measurement or a change in what the proof shows.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[run]], [`spec-test` or `refute` with no hit: `0`], [The tool evaluated selected inputs.], [A result for inputs outside the test.],
 )
 
@@ -670,9 +670,9 @@ The experiment used the default 32-byte single-threaded hash. The x86-64 bundle 
   img_width: 6.55in,
 )
 
-== Static Advice and Author-Side Budgets (`ode advise`)
+== Optional Performance Advice (`ode advise`)
 
-Will a loop fit in one instruction-cache line? Does an access cross a page? Use `ode advise` with `--target` and `--arch` to inspect a proposed layout. `--asm` shows the instructions, `--lanes` follows SIMD lanes and `--trace` records accesses on a sample input. Treat cycle estimates as advice. Author limits (`budget` or `--max-*`) can stop a build with exit status `2`, even after `ode check` reports `shown`.
+Will a loop fit in one cache line? Use `ode advise` on source with `--asm` to inspect the instructions. `--all-archs` compares static estimates for the target. `--arch NAME --trace` simulates one sample call including helpers. Measure speed on hardware. Author limits (`budget` or `--max-*`) can stop a build with exit `2` even after `shown`. The verifier uses no cycle estimates.
 
 // ============================================================================
 // 8. What Bob Relies On
@@ -770,14 +770,17 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   Checks both archives, binds calls by contract ID and audits the complete Linux executable against B without proof search.],
   [`build-exec --out BIN [--preset P] [--impl primary|alt] [--target T] [--contract FILE] [--verifier V] [--json]`\
   Builds both parts and links in one command. Presets: `b3stdin-stream` (default) and `b3stdin-1k` (one chunk).],
-  [`check SRC [--fn NAME]... [--target T] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N ...] [--json]`\
-  Development loop: compiles, proves, verifies via `odeverify`, reports counterexamples when found (exit `1`), and evaluates `budget`/limit flags (exit `2` on syntax/CLI error or `budget FAIL` even after `shown`).],
-  [`advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N] [--json]`\
-  No-Lean static analysis: register map + lowered assembly (`--asm`), SIMD lane flow (`--lanes`), pipeline simulation, and `budget` check (exit `0` ok, `2` on budget or syntax error).],
+  [`check SRC [--fn NAME]... [--target T] [--verifier V] [--arch NAME] [--all-archs] [--trace]`\
+  #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
+  Compile, prove and check with `odeverify` (default) or `both`. Report costs after `shown`. See Table 8 for exits.],
+  [`advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace]`\
+  #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
+  Inspect instructions and registers (`--asm`), SIMD lanes (`--lanes`) or a sample call (`--trace`). No proof search.],
   [`advise OBJ [--expect-contract ID] [--line N] [--fn SYMBOL] [--target T] [--asm] [--json]`\
   Checks the embedded certificate with both verifiers, then displays proof items. `--line` selects the group containing line `N` of `.ode.proof` (count from 1).],
-  [`compare A B [--fn NAME] [--target T] [--verify] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--json]`\
-  Side-by-side static advice (and verification when `--verify` is supplied) for two `.ode` variants.],
+  [`compare A B [--fn NAME] [--target T] [--verify] [--arch NAME] [--all-archs] [--trace]`\
+  #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
+  Compare two sources. Apply limits to both. `--verify` also asks `odeverify` to check each proof.],
   [`refute SRC [--fn NAME]... [--target T] [--cases N] [--seed S] [--store DIR]... [--json]`\
   Concrete fuzzing without Lean; exits `1` with counterexample (`refused with a proof`) if violated, `0` if no counterexample appeared in sampled cases (not a proof).],
   [`serve`\

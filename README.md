@@ -68,6 +68,19 @@ To see how the prover **found** the argument, add `--show-search` to `pack` abov
 
 The [proof view](paper/EXPERIMENTS/results-proof-view.md) checks the supplied certificate with both verifiers. It reports certificate structure, not the prover's search history. Pass `--expect-contract ID` to compare with a contract you chose independently. Use the line numbers from your own listing if you build a different proof.
 
+## Optional: simulate a call
+
+How much of a 64-byte slice does `all_zero` read? Ask the [performance adviser](advice/README.md) about a sample input:
+
+```sh
+./ode advise paper/examples/all_zero_hl.ode --target arm64 --arch ampere1 \
+  --asm --trace --arg x1=64
+```
+
+The sample starts with a nonzero byte, so the function reads one byte and returns. `--asm` shows the instructions and registers. `--trace` follows one call, including helpers, and estimates its cost on the selected processor model. Use `./ode compare A.ode B.ode` to inspect two alternatives. Measure them on hardware to decide which is faster.
+
+This use of `advise` takes **source** and needs no prover. On an **object** the same command explains the embedded proof. `ode audit` needs no simulator, and a cycle estimate cannot justify a verdict.
+
 <details>
 <summary>Repository layout</summary>
 

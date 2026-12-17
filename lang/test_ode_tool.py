@@ -148,6 +148,70 @@ class TestOdeToolCLI(unittest.TestCase):
         self.assertIn('not-a-processor', r.stderr)
         self.assertIn('choose from', r.stderr)
 
+    def test_source_commands_keep_the_requested_processor_models(self):
+        src = str(Path(ROOT) / 'paper/examples/all_zero_hl.ode')
+        with tempfile.TemporaryDirectory() as td:
+            leaf = Path(td) / 'leaf.ode'
+            leaf.write_text('extern "C" fn echo(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
+            for target, models in [('arm64', ['apple_m', 'ampere1']),
+                                   ('x86_64', ['zen5', 'zen4', 'zen3', 'icelake'])]:
+                flags = ['--target', target, '--all-archs', '--trace']
+                for cmd in [('advise', src), ('check', src, '--verifier', 'both'),
+                            ('compare', src, str(leaf)), ('compare', src, str(leaf), '--verify')]:
+                    with self.subTest(target=target, command=cmd, form='json'):
+                        result = _run(*cmd, *flags, '--json')
+                        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                        rep = json.loads(result.stdout)
+                        loop = (rep['a'] if cmd[0] == 'compare' else rep)['static']['loops'][0]
+                        self.assertEqual([p['arch'] for p in loop['all_archs'] or []], models)
+                        if cmd[0] == 'compare':
+                            whole = rep['b']['static']['whole_all_archs']
+                            self.assertEqual([p['arch'] for p in whole or []], models)
+                    with self.subTest(target=target, command=cmd, form='text'):
+                        result = _run(*cmd, *flags)
+                        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                        for model in models:
+                            self.assertIn(model, result.stdout)
+                        if cmd[0] == 'compare':
+                            self.assertIn('A loop 0', result.stdout)
+                            self.assertIn('B call', result.stdout)
+                            self.assertIn('path incl. callees', result.stdout)
+                with self.subTest(target=target, form='default'):
+                    result = _run('compare', src, str(leaf), '--target', target, '--json')
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    rep = json.loads(result.stdout)
+                    self.assertIsNone(rep['a']['static']['loops'][0]['all_archs'])
+                    self.assertIsNone(rep['a']['memory'])
+                    self.assertIsNone(rep['b']['static']['whole_all_archs'])
+
+    def test_compare_reports_limits_separately_from_proof(self):
+        src = str(Path(ROOT) / 'paper/examples/all_zero_hl.ode')
+        with tempfile.TemporaryDirectory() as td:
+            leaf = Path(td) / 'leaf.ode'
+            leaf.write_text('extern "C" fn echo(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
+            for target in ('arm64', 'x86_64'):
+                for extra in ([], ['--verify']):
+                    with self.subTest(target=target, verify=bool(extra)):
+                        flags = ['--target', target, '--max-bytes', '16', *extra]
+                        result = _run('compare', str(leaf), src, *flags, '--json')
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        rep = json.loads(result.stdout)
+                        self.assertEqual(rep['a']['budget_errors'], [])
+                        self.assertIn('max_bytes=16', rep['b']['budget_errors'][0])
+                        if extra:
+                            self.assertEqual([rep[k]['verdict'] for k in ('a', 'b')], ['shown', 'shown'])
+                        result = _run('compare', src, str(leaf), *flags)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn('A: budget exceeded', result.stdout)
+                        self.assertNotIn('B: budget exceeded', result.stdout)
+                        self.assertEqual(_run('compare', str(leaf), str(leaf), *flags).returncode, 0)
+                with self.subTest(target=target, proof='failed'):
+                    wrong = Path(td) / 'wrong.ode'
+                    wrong.write_text(BUGGY_SRC)
+                    result = _run('compare', src, str(wrong), '--target', target, '--verify', '--max-bytes', '1', '--json')
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotEqual(json.loads(result.stdout)['b']['verdict'], 'shown')
+
     def _audit_trace_permission(self, path, site):
         # Vary only the permission in the embedded helper contract.
         cid = 'vgybx6kxkovtbdhxg43cuayqs2t5ds4lkbbkrmccinc7oqabhvwa'
@@ -350,6 +414,10 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                     return json.loads(run.stdout)
                 report = view('--expect-contract', cid)
                 self.assertEqual(report['expect_contract'], cid)
+                for flag in ('--all-archs', '--trace'):
+                    bad = _run(*cmd, flag)
+                    self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+                    self.assertIn('a library takes no source or simulation options', bad.stderr)
                 index, = report['functions']
                 self.assertEqual(index['steps'], original.count('\ns '))
                 self.assertEqual(index['items'], sum(original.count('\n' + k) for k in ('t ', 'k ', 'q')))
@@ -542,6 +610,17 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
             self.assertEqual(rsrv.returncode, 0, rsrv.stderr)
             resp = json.loads(rsrv.stdout.strip())
             self.assertTrue(resp["ok"], resp)
+            self.assertIsNone(resp['result']['static']['loops'][0]['all_archs'])
+            queries = [dict(cmd='advise', source=str(src_p), target='arm64', all_archs=True),
+                       dict(cmd='check', source=str(src_p), target='arm64', all_archs=True, verifier='both')]
+            worker = _run('serve', stdin_text=''.join(json.dumps(q) + '\n' for q in queries))
+            self.assertEqual(worker.returncode, 0, worker.stderr)
+            replies = [json.loads(line) for line in worker.stdout.splitlines()]
+            self.assertEqual(len(replies), len(queries))
+            for reply in replies:
+                self.assertTrue(reply['ok'], reply)
+                models = reply['result']['static']['loops'][0]['all_archs']
+                self.assertEqual([entry['arch'] for entry in models], ['apple_m', 'ampere1'])
 
 
 if __name__ == "__main__":

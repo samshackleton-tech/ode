@@ -56,7 +56,7 @@ The author checks a function and packs the proof with the code. The recipient au
 # Development: type-check, compile, prove, and verify one target
 python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 
-# Instant variable-to-register map, lowered assembly, and static pipeline advice (no Lean)
+# Optional: inspect registers, instructions and static estimates without Lean
 python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
 # Release: one ELF64 library with .ode.ocl and .ode.proof inside
@@ -119,7 +119,7 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 | **`refused with a proof`** | `check`, `pack`, `refute` (`1`) | On an admissible input, execution under the instruction tables contradicts the contract. | Inspect the input and the violated clause. |
 | **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters. The question is a sample. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
-| **Budget or source error** | `check`, `advise`, parser (`2`) | Syntax, type, register, command or `--max-*` error. | Check the diagnostic. Changing `stack` changes the contract ID. |
+| **Budget or source error** | `check`, `advise`, `compare`, parser (`2`) | Syntax, type, register, command or `--max-*` error. | Check the diagnostic. Changing `stack` changes the contract ID. |
 | **`run`** | `spec-test` (`0`), `refute` (`0` without mismatch) | A test, not a proof. Zero cases give no result. | Use `ode pack` and `ode audit` for delivery. |
 
 ---
@@ -322,9 +322,9 @@ The default store contains these ordinary modules. Each digest identifies a file
 
 ---
 
-## 7. Static Advice (`ode advise`) and Budgets
+## 7. Optional performance advice
 
-`ode advise SRC --asm --target T --all-archs` (no Lean) prints registers/stack slots, lowered assembly, and pipeline estimates (`cyc/iter`, `cyc/B`, hazards); `--lanes` traces SIMD flow. When code exceeds `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles`, `advise` and `check` exit with status `2`. The limits affect neither the code nor `ode audit`. Once `shown`, keep hot state in caller-saved registers, avoid stack traffic, and interleave 2–4 chains.
+Which variant should you measure? `ode advise SRC --asm --target T --all-archs` shows registers, instructions and static estimates. `--lanes` traces SIMD words. Use [`--arch NAME --trace`](../advice/README.md) to simulate one call including helpers. `ode compare A B` compares sources. Exceeding `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles` gives exit `2` for `advise`, `check` or `compare`. Estimates affect neither the code nor `ode audit`.
 
 ---
 
