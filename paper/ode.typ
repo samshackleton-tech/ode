@@ -680,17 +680,17 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 #block(width: 6.80in)[
 Will the code in the ELF file meet the contract Bob chose? When `ode audit` reports `shown`, a verifier has accepted a proof about the decoded instructions. Bob must also establish that he will run those instructions (§6).
 
-Every mode uses the same translation from the file to the statement. What else does Bob rely on?
-- *Lean* (`--verifier odeverify`). The Lean kernel checks the soundness theorem using three axioms: `propext`, `Classical.choice` and `Quot.sound`. Bob relies on the kernel and these axioms for that theorem, and on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
-- *Rust* (`--verifier verify2`). Bob relies on a second implementation, `ode-verify2`, and its compilation by `rustc` with overflow checks. The Lean theorem covers only the Lean verifier.
-- *Both* (`--verifier both`). Each verifier must report `shown` for the same statement and proof bytes. A disagreement stops the audit. An error in the shared translation or in the contract can affect both.
+Two implementations can catch mistakes in each other. Bob can run either verifier or require both.
+- *Lean* (`--verifier odeverify`). For the soundness theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and answer.
+- *Rust* (`--verifier verify2`). For this verdict Bob relies on `ode-verify2` and its compilation by `rustc` with overflow checks. The Lean theorem covers only the Lean verifier.
+- *Both* (`--verifier both`). Both must report `shown` for the same statement and proof bytes. A disagreement stops the audit. An error in the shared translation or in the contract can affect both.
 
 Table 9 shows where Bob needs assumptions, what the proofs and tests cover and what he must check separately.
 ]
 
 #booktable(
   9, "Evidence for the verdict and its limits",
-  columns: (1.08in, 1.57in, 4.15in),
+  columns: (0.97in, 1.42in, 4.41in),
   size: 8pt,
   x_inset: 6pt,
   y_inset: 5pt,
@@ -698,7 +698,7 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   ([Evidence], [Component], [What Bob needs or can conclude]),
   [*Assumptions*], [Contract identity], [The audit compares the hash of the canonical text and the ID in the entry symbol with Bob’s `EXPECTED_ID` (§2.2). Bob relies on BLAKE3’s collision resistance to identify that text.],
   [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and translate the contracts and instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result.],
-  [], [Instruction tables], [The tables must describe how the processor decodes instructions, changes registers and memory, and computes addresses. Agreement with a second model alone cannot establish this.],
+  [], [Instruction tables], [Each row describes an instruction form. On both machines, decoding, register and memory effects, and address calculations must match the processor. Agreement with another model alone cannot establish this.],
   table.hline(stroke: 0.55pt + slate),
   [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its decoded contract (`verify_all_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2 (`SoundTop.lean`).],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
@@ -706,10 +706,10 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The other #(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) and #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) rows respectively require a control transfer, a system call or a data address from a file.],
   table.hline(stroke: 0.55pt + slate),
   [*Other duties*], [Meaning of the contract], [The decoded statement omits the declared types of `spec fn` arguments and results. Check each definition on its full domain (§2.1) and check that the contract states every required property.],
-  [], [Execution environment], [Bob assesses OS behavior beyond the modeled Linux reads, writes and exit. He also assesses concurrency, allocation, speculation, power, variable latency and changes after linking.],
+  [], [Execution environment], [The Linux model covers reads, writes and exit. Bob assesses other OS behavior, concurrency, allocation, speculation, power, variable latency and changes after linking.],
 )
 
-#block(width: 6.80in)[How much code is involved? Table 10 counts instruction rows and lines in whole files, including comments and blank lines. It excludes the Lean kernel, compilers and system libraries.]
+#block(width: 6.80in)[How much code is there to review? Table 10 separates the audit from the proof of soundness. It counts whole files, including comments and blank lines, and omits the Lean kernel, compilers and system libraries.]
 #booktable(
   10, "Code for an audit and for the proof of soundness",
   columns: (2.10in, 1.16in, 3.54in),

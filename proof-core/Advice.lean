@@ -522,6 +522,7 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
       arr := arr.push acc
     pure arr
   let run (c : Ctx) : Option String :=
+    if let some why := passIssue c then some why else
     let s0 := entrySym c
     let act : V Unit := do
       let _ ← exploreAt c codeMap livePrefix PATH true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) s0 0
@@ -531,13 +532,6 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
     | .error why => some why
   match run ctx with
   | some why => some why
-  | none =>
-    match ctx.contract.resultHidden with
-    | none => none
-    | some rh =>
-      if !rh.all ctx.contract.hidden.contains then
-        some "at +0\nrefused: result depends on: arguments kept out of the result must be a subset of those kept out of the trace"
-      else
-        run { ctx with contract := ctx.contract.forResult rh, resultPass := true }
+  | none => checkResult ctx run
 
 end Ode

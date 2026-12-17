@@ -18,7 +18,7 @@ use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of_strided,
     entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
     filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown,
-    refute_dead, resolve_each_call, suppose_lanes_cells, suppose_range, sym_know, sym_reveal_reg,
+    refute_dead, resolve_each_call, suppose_lanes_cells, suppose_range, sym_reveal_reg,
     wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
@@ -269,7 +269,6 @@ fn check_arrival(
         check_fact(ctx, fct, &penv, arr_st, stream)?;
     }
     if !pl.lanes.is_empty() || !pl.cells.is_empty() {
-        sym_know(arr_st, stream, 200)?;
         lanes_shown(ctx, pl, arr_st)?;
         cells_shown(ctx, pl, arr_st)?;
     }
@@ -280,7 +279,7 @@ fn check_arrival(
 fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
     match sv {
         SpecVal::Row(r) => r.max_var() <= nvars,
-        SpecVal::Buf(_) | SpecVal::Out(_) => true,
+        SpecVal::Buf(_) => true,
         SpecVal::Slice(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
         SpecVal::Seq(_, _, args, _) => args
             .iter()
@@ -1075,7 +1074,7 @@ fn onward(
             let mut gj = generalize_state(ctx, pl, &first_j);
             let penv2 = build_place_env(ctx, pl, &gj, "join place")?;
             for fct in &pl.facts {
-                assume_fact(ctx, fct, &penv2, &mut gj, Some(stream))?;
+                assume_fact(ctx, fct, &penv2, &mut gj, stream)?;
             }
             suppose_lanes_cells(ctx, pl, &mut gj)?;
             suppose_range(ctx, pl, &penv2, &mut gj, stream)?;
@@ -1096,7 +1095,6 @@ fn onward(
             check_fact(ctx, fct, &penv, &mut st, stream)?;
         }
         if !pl.lanes.is_empty() || !pl.cells.is_empty() {
-            sym_know(&mut st, stream, 200)?;
             lanes_shown(ctx, pl, &st)?;
             cells_shown(ctx, pl, &st)?;
         }
@@ -1125,7 +1123,7 @@ fn onward(
         let mut pst = generalize_state(ctx, pl, &first_snap);
         let penv2 = build_place_env(ctx, pl, &pst, "place")?;
         for fct in &pl.facts {
-            assume_fact(ctx, fct, &penv2, &mut pst, Some(stream))?;
+            assume_fact(ctx, fct, &penv2, &mut pst, stream)?;
         }
         suppose_lanes_cells(ctx, pl, &mut pst)?;
         suppose_range(ctx, pl, &penv2, &mut pst, stream)?;
@@ -1797,6 +1795,11 @@ fn verify_fn_pass(
         })
         .collect::<Result<_, String>>()?;
 
+    if arg_reg_idx_by_name.len() != fn_decl.args.len() {
+        return Err("duplicate argument name".to_string());
+    }
+    // Only numbers and byte inputs bind scalar names (Core.symEnvIn).
+    // Word inputs belong to w_env; entry conditions use registers.
     let mut env: HashMap<String, SpecVal> = HashMap::new();
     let mut buf_base: HashMap<String, Row> = HashMap::new();
     let mut buf_len: HashMap<String, Row> = HashMap::new();
@@ -1830,7 +1833,6 @@ fn verify_fn_pass(
             }
             ArgKind::Out(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad out len: {e}"))?;
-                env.insert(a.name.clone(), SpecVal::Out(a.name.clone()));
                 out_base.insert(a.name.clone(), regs[areg].clone());
                 out_len.insert(a.name.clone(), cnt);
                 outs_list.push((a.name.clone(), ridx, cnt));
@@ -1838,7 +1840,6 @@ fn verify_fn_pass(
             }
             ArgKind::Inout(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
-                env.insert(a.name.clone(), SpecVal::Row(regs[areg].clone()));
                 out_base.insert(a.name.clone(), regs[areg].clone());
                 out_len.insert(a.name.clone(), cnt);
                 outs_list.push((a.name.clone(), ridx, cnt));
@@ -1847,15 +1848,14 @@ fn verify_fn_pass(
             }
             ArgKind::Fixed(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                env.insert(a.name.clone(), SpecVal::Row(regs[areg].clone()));
                 fixeds_list.push((a.name.clone(), ridx, cnt));
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
             }
             ArgKind::ValArray { len_name, chunk, elem } => {
-                env.insert(a.name.clone(), SpecVal::Row(regs[areg].clone()));
-                if let Some(&lidx) = arg_reg_idx_by_name.get(len_name) {
-                    val_arrays_list.push((a.name.clone(), ridx, lidx, *chunk as usize, *elem as usize));
-                }
+                let Some(&lidx) = arg_reg_idx_by_name.get(len_name) else {
+                    return Err(format!("array `{}` names no such length `{len_name}`", a.name));
+                };
+                val_arrays_list.push((a.name.clone(), ridx, lidx, *chunk as usize, *elem as usize));
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
             }
             ArgKind::Number => {
@@ -1890,7 +1890,7 @@ fn verify_fn_pass(
     callee_saved_vec.sort_unstable();
 
     let m64_plus_1 = pow2(64);
-    for a in &fn_decl.args {
+    for (a, reg) in fn_decl.args.iter().zip(&arg_regs) {
         match &a.kind {
             ArgKind::Bytes(alen) => {
                 let Some(SpecVal::Row(len_row)) = env.get(alen) else {
@@ -1905,14 +1905,12 @@ fn verify_fn_pass(
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&buf_base[&a.name], &len_row)));
                 buf_len.insert(a.name.clone(), len_row);
             }
-            ArgKind::Out(cnt_s) => {
+            ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
                 let cnt = parse_int(cnt_s)?;
-                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&out_base[&a.name], &r_const(cnt))));
+                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&regs[reg], &r_const(cnt))));
             }
-            ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
-                let cnt = parse_int(cnt_s)?;
-                let Some(SpecVal::Row(base_r)) = env.get(&a.name) else { unreachable!() };
-                facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(base_r, &r_const(cnt))));
+            ArgKind::ValArray { len_name, .. } if !matches!(env.get(len_name), Some(SpecVal::Row(_))) => {
+                return Err(format!("array `{}` length `{len_name}` is not a number argument", a.name));
             }
             _ => {}
         }
@@ -1933,17 +1931,6 @@ fn verify_fn_pass(
         facts.push(r_sub(&regs[sp_reg], &r_const_i64(fn_decl.stack)));
     }
 
-    for (aname, bound) in &fn_decl.below {
-        if let Some(SpecVal::Row(v)) = env.get(aname) {
-            facts.push(r_sub(&r_const(bound - Int::one()), v));
-        }
-    }
-    for (aname, bound) in &fn_decl.atleast {
-        if let Some(SpecVal::Row(v)) = env.get(aname) {
-            facts.push(r_sub(v, &r_const(bound.clone())));
-        }
-    }
-
     let mut align_vars: HashMap<usize, Vec<Int>> = HashMap::new();
     for (aname, al) in &fn_decl.aligns {
         if let Some(&ridx) = arg_reg_idx_by_name.get(aname) {
@@ -1953,10 +1940,6 @@ fn verify_fn_pass(
     {
         let sp_idx = reg_to_idx[sp_reg];
         align_vars.entry(sp_idx).or_default().push(Int::from(if is_arm { 16 } else { 8 }));
-    }
-
-    for (k, terms) in &fn_decl.linpre {
-        facts.push(linpre_row(k, terms, |nm| env.get(nm).and_then(|v| v.as_row()))?);
     }
 
     let mut state = SymState {
@@ -2007,21 +1990,6 @@ fn verify_fn_pass(
         stack_at: None,
     };
 
-    for &(_, vr, vl, vch, vel) in &val_arrays_list {
-        let (q_va, _) = quot_rem(&r_var(vl), &Int::from(vch), &mut state, true);
-        state.facts.push(r_sub(
-            &r_const_u64(M64_U64),
-            &r_add(&r_var(vr), &r_scale_i64(vel as i64, &q_va)),
-        ));
-    }
-    let slot_sz = if is_arm { 0 } else { 8 };
-    let max_64_sub_64 = pow2(64) - Int::from(64);
-    for &(_, cnt8, l_idx) in tables_by_j.values() {
-        if cnt8 > 0 && fn_decl.stack + slot_sz > 0 {
-            state.facts.push(r_sub(&r_const(max_64_sub_64.clone()), &r_scale_i64(64, &r_var(l_idx))));
-        }
-    }
-
     let ctx = FnCtx {
         table,
         defs,
@@ -2059,8 +2027,32 @@ fn verify_fn_pass(
         has_select,
     };
 
-    for req in &fn_decl.requires {
-        assume_fact(&ctx, req, &ctx.env, &mut state, None)?;
+    for (aname, bound) in &fn_decl.below {
+        if let Some(v) = ctx.entry_arg(aname) {
+            state.facts.push(r_sub(&r_const(bound - Int::one()), v));
+        }
+    }
+    for (aname, bound) in &fn_decl.atleast {
+        if let Some(v) = ctx.entry_arg(aname) {
+            state.facts.push(r_sub(v, &r_const(bound.clone())));
+        }
+    }
+    for (k, terms) in &fn_decl.linpre {
+        state.facts.push(linpre_row(k, terms, |nm| ctx.entry_arg(nm))?);
+    }
+    for &(_, vr, vl, vch, vel) in &ctx.val_arrays_list {
+        let (q_va, _) = quot_rem(&r_var(vl), &Int::from(vch), &mut state, true);
+        state.facts.push(r_sub(
+            &r_const_u64(M64_U64),
+            &r_add(&r_var(vr), &r_scale_i64(vel as i64, &q_va)),
+        ));
+    }
+    let slot_sz = if is_arm { 0 } else { 8 };
+    let max_64_sub_64 = pow2(64) - Int::from(64);
+    for &(_, cnt8, l_idx) in ctx.tables_by_j.values() {
+        if cnt8 > 0 && fn_decl.stack + slot_sz > 0 {
+            state.facts.push(r_sub(&r_const(max_64_sub_64.clone()), &r_scale_i64(64, &r_var(l_idx))));
+        }
     }
 
     let mut stream = ProofStream::new(&proof.items);

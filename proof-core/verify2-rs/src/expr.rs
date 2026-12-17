@@ -771,18 +771,10 @@ fn eval_sexpr_mode(
                         _ => {}
                     }
                 }
-                if items.len() == 3 {
-                    if let Some(a_list) = items[2].as_list() {
-                        if a_list.len() == 2 && a_list[0].as_atom() == Some("name") {
-                            if let Some(nm) = a_list[1].as_atom() {
-                                if let Some(bl) = ctx.buf_len.get(nm) {
-                                    return Ok((SpecVal::Row(bl.clone()), None));
-                                }
-                            }
-                        }
-                    }
-                }
                 return Err(format!("cannot take `len` of {:?}", items.get(2)));
+            }
+            if is_wown(fn_nm) {
+                return Err(format!("`{fn_nm}` is not a scalar definition"));
             }
             let def = ctx.defs.get(fn_nm).ok_or_else(|| format!("no definition {fn_nm}"))?;
             if def.params.len() != args.len() {
@@ -888,21 +880,8 @@ fn eval_sexpr_mode(
                     return Ok((SpecVal::Row(get_byte(buf, &total, st, stream)?), None));
                 }
             }
-            let buf = match &bv {
-                SpecVal::Buf(b) => b.as_str(),
-                _ => {
-                    let mut found = None;
-                    if let Some(a_list) = items[1].as_list() {
-                        if a_list.len() == 2 && a_list[0].as_atom() == Some("name") {
-                            if let Some(nm) = a_list[1].as_atom() {
-                                if ctx.buf_base.contains_key(nm) {
-                                    found = Some(nm);
-                                }
-                            }
-                        }
-                    }
-                    found.ok_or_else(|| format!("index on non-buffer {:?}", items[1]))?
-                }
+            let SpecVal::Buf(buf) = &bv else {
+                return Err(format!("index on non-buffer {:?}", items[1]));
             };
             if let Some(ref mut strm) = stream {
                 entail(&st.facts, &idx, strm)?;
@@ -1299,20 +1278,47 @@ pub fn expand_eq(
             if let Some(hi_dn) = eff_dn {
                 st.defined_nat.insert(0, (val.clone(), hi_dn));
             }
+        } else {
+            return Err(format!("definition `{fn_nm}` does not yield a number"));
         }
         st.eqs.insert(0, (c, val));
     }
     Err("spec equality exceeded open limit".to_string())
 }
 
-fn cmp_rows(op: &str, lr: &Row, rr: &Row) -> Option<Vec<Row>> {
-    match op {
-        "<=" => Some(vec![r_sub(rr, lr)]),
-        "<" => Some(vec![r_sub(&r_sub(rr, lr), &r_const_i64(1))]),
-        ">=" => Some(vec![r_sub(lr, rr)]),
-        ">" => Some(vec![r_sub(&r_sub(lr, rr), &r_const_i64(1))]),
-        "==" => Some(vec![r_sub(lr, rr), r_sub(rr, lr)]),
-        _ => None,
+enum Assertion {
+    Rows(Vec<Row>),
+    Equation(SpecVal, SpecVal),
+}
+
+// A place must mean the same thing on arrival and in its general state.
+// Classify the values, not the syntax: e.g. len(s) produces a row.
+fn assertion(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Assertion, String> {
+    let Some([bin, op, a, b]) = fact.as_list() else { return Err("expected a comparison".into()) };
+    if bin.as_atom() != Some("bin") {
+        return Err(format!("unsupported fact {fact:?}"));
+    }
+    let op = op.as_atom().ok_or("malformed fact op")?;
+    let x = eval_sexpr(ctx, a, env, st, Some(stream))?;
+    let y = eval_sexpr(ctx, b, env, st, Some(stream))?;
+    match (&x, &y) {
+        (SpecVal::Row(l), SpecVal::Row(r)) => Ok(Assertion::Rows(match op {
+            "<=" => vec![r_sub(r, l)],
+            "<" => vec![r_sub(&r_sub(r, l), &r_const_i64(1))],
+            ">=" => vec![r_sub(l, r)],
+            ">" => vec![r_sub(&r_sub(l, r), &r_const_i64(1))],
+            "==" => vec![r_sub(l, r), r_sub(r, l)],
+            _ => return Err(format!("unsupported fact op `{op}`")),
+        })),
+        (SpecVal::Call(..), SpecVal::Call(..) | SpecVal::Row(_))
+        | (SpecVal::Row(_), SpecVal::Call(..)) if op == "==" => Ok(Assertion::Equation(x, y)),
+        _ => Err(format!("expected a numerical comparison or a call equality: {fact:?}")),
     }
 }
 
@@ -1323,23 +1329,10 @@ pub fn check_fact(
     st: &mut SymState,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let items = fact.as_list().ok_or_else(|| format!("unsupported fact {fact:?}"))?;
-    if items.len() != 4 || items[0].as_atom() != Some("bin") {
-        return Err(format!("unsupported fact {fact:?}"));
+    match assertion(ctx, fact, env, st, stream)? {
+        Assertion::Rows(rows) => rows.iter().try_for_each(|r| entail(&st.facts, r, stream)),
+        Assertion::Equation(x, y) => expand_eq(ctx, &x, &y, st, stream),
     }
-    let op = items[1].as_atom().ok_or("malformed fact op")?;
-    let lv = eval_sexpr(ctx, &items[2], env, st, Some(stream))?;
-    let rv = eval_sexpr(ctx, &items[3], env, st, Some(stream))?;
-    if op == "==" {
-        return expand_eq(ctx, &lv, &rv, st, stream);
-    }
-    let lr = lv.as_row().ok_or_else(|| format!("non-numeric lhs in fact {fact:?}"))?;
-    let rr = rv.as_row().ok_or_else(|| format!("non-numeric rhs in fact {fact:?}"))?;
-    let rows = cmp_rows(op, lr, rr).ok_or_else(|| format!("unsupported fact op `{op}`"))?;
-    for r in &rows {
-        entail(&st.facts, r, stream)?;
-    }
-    Ok(())
 }
 
 pub fn assume_fact(
@@ -1347,34 +1340,11 @@ pub fn assume_fact(
     fact: &SExpr,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
-    mut stream: Option<&mut ProofStream<'_>>,
+    stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let items = fact.as_list().ok_or_else(|| format!("unsupported assumed fact {fact:?}"))?;
-    if items.len() != 4 || items[0].as_atom() != Some("bin") {
-        return Err(format!("unsupported assumed fact {fact:?}"));
-    }
-    let op = items[1].as_atom().ok_or("malformed assumed fact op")?;
-    let l_is_call = items[2]
-        .as_list()
-        .and_then(|v| v.first())
-        .and_then(|x| x.as_atom())
-        == Some("call");
-    let r_is_call = items[3]
-        .as_list()
-        .and_then(|v| v.first())
-        .and_then(|x| x.as_atom())
-        == Some("call");
-    let lv = eval_sexpr(ctx, &items[2], env, st, stream.as_deref_mut())?;
-    let rv = eval_sexpr(ctx, &items[3], env, st, stream)?;
-    if op == "==" && (l_is_call || r_is_call) {
-        st.eqs.insert(0, (lv, rv));
-        return Ok(());
-    }
-    let lr = lv.as_row().ok_or_else(|| format!("non-numeric lhs in assumed fact {fact:?}"))?;
-    let rr = rv.as_row().ok_or_else(|| format!("non-numeric rhs in assumed fact {fact:?}"))?;
-    let rows = cmp_rows(op, lr, rr).ok_or_else(|| format!("unsupported assumed fact op `{op}`"))?;
-    for r in rows {
-        st.facts.push(r);
+    match assertion(ctx, fact, env, st, stream)? {
+        Assertion::Rows(rows) => st.facts.extend_rows(rows),
+        Assertion::Equation(x, y) => st.eqs.insert(0, (x, y)),
     }
     Ok(())
 }

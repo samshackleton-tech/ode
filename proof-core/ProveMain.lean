@@ -837,17 +837,8 @@ partial def locateStep (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Arra
 /-- After `name` passes `verify`, check optional `result depends on` and any subsequent functions. -/
 def finishRest (ctx : Ctx) (items : Array Item) (afterFns : List Fn) (doneAfter : List (String × Contract))
     (onlyTarget : Bool) : String :=
-  let resWhy : Option String :=
-    match ctx.contract.resultHidden with
-    | none => none
-    | some rh =>
-      if !rh.all ctx.contract.hidden.contains then
-        some "result depends on: arguments kept out of the result must be a subset of those kept out of the trace"
-      else
-        match verdictOne { ctx with contract := ctx.contract.forResult rh, resultPass := true } items.toList with
-        | none => none
-        | some why => some s!"for `result depends on`: {why}"
-  match resWhy with
+  -- Convert a long proof to a list only when the contract needs a second pass.
+  match (if ctx.contract.resultHidden.isSome then resultVerdict ctx items.toList else none) with
   | some why => s!"{why}\nin {ctx.selfName.getD ""}"
   | none =>
     if onlyTarget then "shown"
@@ -978,8 +969,11 @@ def main (args : List String) : IO UInt32 := do
         if let ["--outline", _, focus, _, _, _] := args then
           if focus != "-" && focus.toNat?.isNone then
             IO.println "outline expects an item number or -"; return 2
+          if let some why := passIssue ctx then IO.println why; return 1
           match proofOutline ctx f.proof.toArray focus.toNat? with
-          | .ok records => IO.println (String.intercalate "\n" records.toList); return 0
+          | .ok records =>
+            if let some why := resultVerdict ctx f.proof then IO.println why; return 1
+            IO.println (String.intercalate "\n" records.toList); return 0
           | .error msg => IO.println s!"outline replay: {msg}"; return 1
         match locateRefusal ctx f.proof with
         | some why =>
@@ -1060,14 +1054,8 @@ def main (args : List String) : IO UInt32 := do
         let ctx : Ctx := { code := f.code, contract := f.contract, defs := job.defs, places := f.places, checks := f.checks, callees := callees,
                            selfName := selfName, pieces := job.pieces, piece := f.piece, features := f.features }
         if f.name == name then
-          if !ctx.contract.callingOk then
-            say s!"refused: invalid custom calling convention (register out of range, duplicate, RSP/LINK, or return register preserved)\nin {name}\n.end\n"; return 0
-          if !ctx.contract.stackBitsOk then
-            say s!"refused: stack bits argument must be a parameter listed in `trace depends on` with a positive divisor\nin {name}\n.end\n"; return 0
-          if !ctx.contract.decreasesOk then
-            say s!"refused: `decreases` argument must be a parameter listed in `trace depends on`\nin {name}\n.end\n"; return 0
-          if hasSelect ctx.code && !ctx.contract.traceExprs.isEmpty then
-            say s!"refused: conditional select cannot be combined with computed `trace depends on` values\nin {name}\n.end\n"; return 0
+          if let some why := passIssue ctx then
+            say s!"{why}\nin {name}\n.end\n"; return 0
           targetCtx := some { ctx with advice := adviceFor ctx }
           targetFn := some f
           foundTarget := true

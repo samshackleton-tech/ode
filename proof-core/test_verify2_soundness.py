@@ -578,6 +578,29 @@ stack 8
         _, (rc_v, out_v) = _run_both(X86_TAB, stmt_txt, proof_txt)
         self.assertNotEqual(rc_v, 0, f"SOUNDNESS BUG: ode-verify2 skipped `requires` on non-plain callee: {out_v}")
 
+        # Exercise the call itself, not just refusal to parse a raw source
+        # precondition or a vector instruction with no feature attached.
+        call = (stmt_txt.replace('requires (bin == (name mode) (num 0))', 'linpre 0 mode -1')
+                .replace(' .xloadu', ' needs=avx .xloadu').replace(' .xstoreu', ' needs=avx .xstoreu')
+                .replace('hidden s', 'needs avx\nhidden s'))
+        for mode in (0, 1):
+            for rc, msg in _run_both(X86_TAB, call.replace('(.imm 1)', f'(.imm {mode})'), proof_txt):
+                self.assertEqual(rc, mode, msg)
+
+    def test_feature_condition_uses_integer_neighbors(self):
+        # The argument can equal the upper limit of a signed machine word.
+        # A larger neighbor must stay larger when checking the call.
+        for k in (2**63 - 1, 2**63, 2**64 - 1):
+            need = f'needsif avx x {k}\n'
+            job = ('fn f\ni 0 1 .ret\narg x number\nstack 0\n'+need+
+                   'fn g\ni 0 5 .call f\ni 5 6 .ret\narg x number\nstack 8\n')
+            for decl in ('', need):
+                with self.subTest(k=k, caller=decl):
+                    for rc, msg in _run_both(X86_TAB, job+decl, 'for f\nfor g\n'):
+                        self.assertEqual(rc, 0 if decl else 1, msg[:200])
+                        if not decl:
+                            self.assertIn('feature', msg)
+
     def test_16_calling_conv_validation_rsp_dup_retreg_keepsvec(self):
         """C7/#5/#20: Malformed `argregs rsp`, duplicate `argregs`, `retreg` in `keeps`, bad `keepsvec` MUST refuse."""
         cases = [

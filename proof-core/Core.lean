@@ -7262,7 +7262,7 @@ def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
         | some r0 => sameRow s.facts (s.reg r) (Lin.var r0)
         | none => false
   if c.needs.all covers && c.needsIf.all ifOk then pure ()
-  else refuse "a called function needs of the processor what this function's contract does not say it needs"
+  else refuse "a called function needs a processor feature the caller's contract does not cover"
 
 /-- Is `(r, l)` a clean whole region, a clean sub-slice of a clean caller read-only region,
 or a fixed-size slice inside an unmarked frame byte interval above the live stack pointer? -/
@@ -8245,8 +8245,8 @@ def Contract.decreasesOk (c : Contract) : Bool :=
     | some r => c.cleanAtEntry.contains r
     | none => false
 
-/-- One verification pass. `none`: yes. -/
-def verdictOne (ctx : Ctx) (proof : List Item) : Option String :=
+/-- Entry conditions on the context, before any instruction is followed. -/
+def passIssue (ctx : Ctx) : Option String :=
   if !ctx.contract.callingOk then
     some "refused: invalid custom calling convention (register out of range, duplicate, RSP/LINK, or return register preserved)"
   else if !ctx.contract.stackBitsOk then
@@ -8255,28 +8255,39 @@ def verdictOne (ctx : Ctx) (proof : List Item) : Option String :=
     some "refused: `decreases` argument must be a parameter listed in `trace depends on`"
   else if hasSelect ctx.code && !ctx.contract.traceExprs.isEmpty then
     some "refused: conditional select cannot be combined with computed `trace depends on` values"
-  else match verify ctx (Items.ofList proof) with
-  | .ok _ => none
-  | .error why => some why
+  else none
 
-/-- Does the function meet its contract, by this proof? `none`: yes.
-Where the contract has `result depends on` (`resultHidden = some rh`), runs a second pass against
-`c.forResult rh` to verify the returned number depends only on `trace depends on` and `result depends on`. -/
+/-- One verification pass. `none`: yes. -/
+def verdictOne (ctx : Ctx) (proof : List Item) : Option String :=
+  match passIssue ctx with
+  | some why => some why
+  | none => match verify ctx (Items.ofList proof) with
+    | .ok _ => none
+    | .error why => some why
+
+/-- Where the contract has `result depends on`, require the second pass
+on precisely the contract that limits what the result may depend on. -/
+def checkResult (ctx : Ctx) (run : Ctx → Option String) : Option String :=
+  match ctx.contract.resultHidden with
+  | none => none
+  | some rh =>
+    if !rh.all ctx.contract.hidden.contains then
+      some "result depends on: arguments kept out of the result must be a subset of those kept out of the trace"
+    else if !ctx.contract.result.isSome then
+      some "result depends on requires a named return value"
+    else run { ctx with contract := ctx.contract.forResult rh, resultPass := true }
+
+def resultVerdict (ctx : Ctx) (proof : List Item) : Option String :=
+  checkResult ctx fun c =>
+    match verdictOne c proof with
+    | none => none
+    | some why => some s!"for `result depends on`: {why}"
+
+/-- Does the function meet its contract, by this proof? `none`: yes. -/
 def verdict (ctx : Ctx) (proof : List Item) : Option String :=
   match verdictOne ctx proof with
   | some why => some why
-  | none =>
-    match ctx.contract.resultHidden with
-    | none => none
-    | some rh =>
-      if !rh.all ctx.contract.hidden.contains then
-        some "result depends on: arguments kept out of the result must be a subset of those kept out of the trace"
-      else if !ctx.contract.result.isSome then
-        some "result depends on requires a named return value"
-      else
-        match verdictOne { ctx with contract := ctx.contract.forResult rh, resultPass := true } proof with
-        | none => none
-        | some why => some s!"for `result depends on`: {why}"
+  | none => resultVerdict ctx proof
 
 /-- A function of a statement: its name, its instructions and its contract; the object file it is of, by
 number, where it takes an address in that file's read-only data; and, the maker's, its places and its proof. -/

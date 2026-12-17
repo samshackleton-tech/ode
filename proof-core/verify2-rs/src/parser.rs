@@ -70,7 +70,6 @@ pub struct FnDecl {
     pub machine: String,
     pub instrs: HashMap<u64, (u64, Option<String>, String)>,
     pub args: Vec<FnArg>,
-    pub requires: Vec<SExpr>,
     pub below: Vec<(String, Int)>,
     pub mbounds: Vec<(String, i64, Int)>,
     pub reg_bounds: Vec<(String, usize, usize, Int)>,
@@ -87,7 +86,7 @@ pub struct FnDecl {
     pub ensuresw: Vec<(String, Option<(usize, usize)>, SExpr)>,
     pub valspecs: Vec<(String, String, SExpr)>,
     pub needs: Vec<String>,
-    pub needsif: Vec<(String, String, i64)>,
+    pub needsif: Vec<(String, String, Int)>,
     pub stack: i64,
     pub scale: Option<StackScale>,
     pub decreases: Option<String>,
@@ -400,8 +399,7 @@ enum StmtRecord {
     Ensures(String, SExpr, SExpr, SExpr),
     EnsuresW(String, Option<(usize, usize)>, SExpr),
     Needs(String),
-    NeedsIf(String, String, i64),
-    Requires(SExpr),
+    NeedsIf(String, String, Int),
     Below(String, Int),
     RetBelow(u64),
     RetFrom(u64),
@@ -418,7 +416,7 @@ enum StmtRecord {
     Stack(i64),
     Scale(StackScale),
     FnDecreases(String),
-    Hidden(Vec<String>),
+    Hidden(String),
     TraceExpr(SExpr),
     ResultDep(Vec<String>),
     ArgRegs(Vec<String>),
@@ -570,13 +568,8 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(w.clone())
         .then_ignore(s1.clone())
-        .then(i64p.clone())
+        .then(uint_tok::<Int>())
         .map(|((a, b), v)| StmtRecord::NeedsIf(a, b, v));
-
-    let requires_rec = kw("requires")
-        .ignore_then(s1.clone())
-        .ignore_then(sx.clone())
-        .map(StmtRecord::Requires);
 
     let below_rec = kw("below")
         .ignore_then(s1.clone())
@@ -741,7 +734,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .map(StmtRecord::FnDecreases);
 
     let opt_words = s1.clone().ignore_then(w.clone()).repeated().collect::<Vec<_>>();
-    let hidden_rec = kw("hidden").ignore_then(opt_words.clone()).map(StmtRecord::Hidden);
+    let hidden_rec = kw("hidden").ignore_then(s1.clone()).ignore_then(w.clone()).map(StmtRecord::Hidden);
     let traceexpr_rec = kw("traceexpr")
         .ignore_then(s1.clone())
         .ignore_then(sx)
@@ -753,7 +746,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(s1)
         .ignore_then(w)
         .map(StmtRecord::RetReg);
-    let keepsvec_rec = choice((kw("keeps_vec"), kw("keepsvec")))
+    let keepsvec_rec = kw("keepsvec")
         .ignore_then(opt_words)
         .map(StmtRecord::KeepsVec);
 
@@ -770,7 +763,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         ensuresw_rec.boxed(),
         needs_rec.boxed(),
         needsif_rec.boxed(),
-        requires_rec.boxed(),
         below_rec.boxed(),
         result_bound.boxed(),
         outbelow_rec.boxed(),
@@ -865,7 +857,6 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::EnsuresW(r, part, e) => cur.ensuresw.push((r, part, e)),
                     StmtRecord::Needs(n) => cur.needs.push(n),
                     StmtRecord::NeedsIf(a, b, v) => cur.needsif.push((a, b, v)),
-                    StmtRecord::Requires(e) => cur.requires.push(e),
                     StmtRecord::Below(a, b) => cur.below.push((a, b)),
                     StmtRecord::RetBelow(hi) => {
                         if (cur.returns.is_none() && cur.result.is_none()) || cur.ret_range.hi.is_some() || cur.ret_range.lo != 0 {
@@ -909,11 +900,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                             return Err(format!("duplicate measure: {line}"));
                         }
                     }
-                    StmtRecord::Hidden(hs) => {
-                        for h in hs {
-                            cur.hidden.insert(h);
-                        }
-                    }
+                    StmtRecord::Hidden(h) => { cur.hidden.insert(h); }
                     StmtRecord::TraceExpr(e) => cur.trace_exprs.push(e),
                     StmtRecord::ResultDep(ds) => cur.result_dep = Some(ds),
                     StmtRecord::ArgRegs(rs) => cur.argregs = Some(rs),
@@ -1062,7 +1049,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
 
     let cell_rec = kw("cell")
         .ignore_then(s1.clone())
-        .ignore_then(i64p)
+        .ignore_then(uint_tok::<i64>())
         .then_ignore(s1.clone())
         .then(w.clone())
         .then_ignore(s1.clone())
@@ -1441,10 +1428,13 @@ ensuresw buf 0 4 (call add1 x)
 ensuresw buf (call add1 x)
 linpre 10 x -1 y 2
 keeps
-hidden x y
+hidden x
+hidden y
 returns (+ x 1)
 ";
+        assert!(parse_statement_str(&src.replace("hidden x\nhidden y", "hidden x y")).is_err());
         let st = parse_statement_str(src).unwrap();
+        assert_eq!(st.fns[0].hidden.len(), 2);
         assert_eq!(st.pieces.len(), 2);
         assert_eq!(st.pieces[0], (16, vec![0x01, 0x02, 0xff]));
         assert_eq!(st.pieces[1], (8, vec![0]));

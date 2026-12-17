@@ -216,6 +216,120 @@ class Records:
             for rc, out in files(x, self.d, st, pf):
                 self.assertNotEqual(rc, 0, out)
 
+    def replay(self, statement_text, proof_body, expected):
+        x = self.x
+        st = ('fn '+x.name+'\n'+('machine arm64\n' if x.arch == 'arm64' else '')+statement_text).encode()
+        for i, (rc, out) in enumerate(files(x, self.d, st, x.head+proof_body.encode())):
+            with self.subTest(reader=i):
+                self.assertNotIn(b'panicked', out)
+                self.assertIn(rc, (0,) if expected else (1, 2), out[:200])
+
+    def test_place_equation_uses_values_not_spelling(self):
+        # Keep the result only by the clause, not by saving its register.
+        # Both calls on the right evaluate to a number in this state.
+        arm = self.arch == 'arm64'
+        regs = prove.REGISTERS_ARM if arm else prove.REGISTERS
+        code, pc = (('i 0 4 .movi .x0 4\ni 4 8 .ret\n', 4) if arm else
+                    ('i 0 7 .mov 64 (.reg .rax) (.imm 4)\ni 7 8 .ret\n', 7))
+        st = code+'arg s bytes 4\nreturns (num 4)\nstack 0\ndef four = (num 4)\n'
+        for kind in ('join', 'place'):
+            head = f'{kind} {pc}\nkeep '+' '.join(regs[1:])+f'\nname n {regs[0]}\n'
+            for val in ('(num 4)', '(call len (name s))', '(call four)'):
+                with self.subTest(kind=kind, value=val):
+                    body = head+f'fact (bin == (name n) {val})\n'
+                    self.replay(st, body, True)
+                    self.replay(st.replace('returns (num 4)', 'returns (num 5)'), body, False)
+                    self.replay(st, body.replace('==', '<'), False)
+
+    def test_place_facts_compare_numbers_in_the_local_scope(self):
+        arm = self.arch == 'arm64'
+        code = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
+        head = 'check 0\n'
+        shadow = head+'name s '+('x0' if arm else 'rax')+'\n'
+        st = code+'arg s bytes 4\nstack 0\n'
+        for clause in ('== (call len (name s)) (num 4)', '< (index (name s) (num 0)) (num 256)'):
+            with self.subTest(clause=clause):
+                fact = f'fact (bin {clause})\n'
+                self.replay(st, head+fact, True)
+                self.replay(st, shadow+fact, False)
+        for arg in ('bytes 4', 'fixed 4', 'out 4', 'inout 4', 'valarray n 1 4\narg n number'):
+            with self.subTest(arg=arg):
+                job = st.replace('bytes 4', arg)
+                fact = 'fact (bin == (name s) (name s))\n'
+                self.replay(job, shadow+fact, True)
+                self.replay(job, head+fact, False)
+        self.replay(st+'def word = (num 4)\n', head+'fact (bin == (call word) (num 4))\n', False)
+
+    def test_statement_names_its_entry_assumptions(self):
+        code = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
+        st = code+'arg x number\nstack 0\n'
+        self.replay(st+'linpre 0 x 1\n', '', True)
+        self.replay(st+'linpre 0 absent 1\n', '', False)
+        # Source requires clauses travel as bounds and linear rows.
+        self.replay(st+'requires (bin >= (name x) (num 0))\n', '', False)
+
+    def test_argument_and_register_names(self):
+        arm = self.arch == 'arm64'
+        st = ('i 0 4 .ret\n' if arm else 'i 0 1 .ret\n')+'stack 0\n'
+        v, reg = ('v31', 'x0') if arm else ('zmm31', 'rax')
+        self.replay(st+'arg s fixed 4\nlinpre 0 s 1\n', '', True)
+        mov = 'i 0 4 .movi .x0 4\ni 4 8 .ret\n' if arm else 'i 0 7 .mov 64 (.reg .rax) (.imm 4)\ni 7 8 .ret\n'
+        self.replay(mov+'result y\nstack 0\n', '', True)
+        self.replay(mov+f'result y\nretreg {reg}\nstack 0\n', '', False)
+        for extra, ok in [(f'keepsvec {v}', True), (f'keeps_vec {v}', False),
+                          ('arg s bytes n\narg n number', True),
+                          ('arg s bytes n', False), ('arg s bytes n\narg n fixed 4', False),
+                          ('arg s valarray n 1 4', False), ('arg s number\narg s number', False),
+                          ('arg x number\narg y number\nhidden x\nhidden y', True),
+                          ('arg x number\narg y number\nhidden x y', False),
+                          ('\n'.join(f'arg n{i} number' for i in range(9)), False)]:
+            with self.subTest(extra=extra):
+                self.replay(st+extra+'\n', '', ok)
+        feature = 'sha2' if arm else 'avx'
+        for k, ok in [(-1, False), (0, True), (1 << 63, True)]:
+            with self.subTest(k=k):
+                self.replay(st+f'arg x number\nneedsif {feature} x {k}\n', '', ok)
+
+    def test_driver_checks_entry_and_result_before_reporting_success(self):
+        mov = ('i 0 4 .mov .x0 .x1\ni 4 8 .ret\n' if self.arch == 'arm64' else
+               'i 0 3 .mov 64 (.reg .rax) (.reg .rsi)\ni 3 4 .ret\n')
+        args = 'arg a number\narg b number\nhidden a\nstack 0\n'
+        for extra, ok in [('result r\nresultdep a', True), ('result r\nresultdep b', False),
+                          ('resultdep a', False), ('fndecreases a', False), ('stackbits 4 a 0 1', False)]:
+            with self.subTest(extra=extra):
+                st = mov+args+extra+'\n'
+                self.replay(st, '', ok)
+                x = self.x
+                cmd = [session.EXE, '--only', x.table, str(self.d/'job.statement'),
+                       str(self.d/'job.proof'), x.name]
+                rc, answer = run(cmd)
+                self.assertEqual(rc, 0, answer)
+                self.assertEqual(answer.startswith(b'shown\n'), ok, answer)
+        source = ('.x1', '.x0') if self.arch == 'arm64' else ('.rsi', '.rdi')
+        self.replay(mov.replace(*source)+args+'result r\nresultdep a\n', '', False)
+
+    def test_vector_place_consumes_no_arithmetic(self):
+        arm = self.arch == 'arm64'
+        regs = prove.REGISTERS_ARM if arm else prove.REGISTERS
+        code = (('i 0 4 .movi .x0 4\ni 4 8 .ret\n' if arm else
+                 'i 0 6 needs=avx512 .zpxord 0 0 0\ni 6 7 .ret\nneeds avx512\n')+
+                'stack 0\ndef empty i = (list)\ndef zero i = (list (call word (num 0)))\n')
+        if not arm:
+            with_change = code.replace('.zpxord 0', '.zpxord 31')
+            self.replay(with_change, '', True)
+            self.replay(with_change+'keepsvec zmm31\n', '', False)
+        self.replay(code, 'join 1\ncell -1 i (call word (num 0))\n', False)
+        for kind in ('join', 'place'):
+            with self.subTest(kind=kind):
+                head = f'{kind} {4 if arm else 6}\nkeep '+' '.join(regs)+'\n'
+                self.replay(code, head, True)
+                self.replay(code, head+'lane j = (call empty (name j))\n', False)
+                if not arm:  # The sixteen-lane clause needs a ZMM register.
+                    lane = head+'lane j zmm0 = (call zero (name j))\n'
+                    self.replay(code, lane, True)
+                    self.replay(code, lane+'k 0\n', False)
+                    self.replay(code, lane+'t next\n', False)
+
     def test_return_question_site(self):
         x = self.x
         arm = x.arch == 'arm64'

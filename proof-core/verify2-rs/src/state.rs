@@ -30,19 +30,9 @@ pub const ARM_CALLEE_SAVED: &[&str] = &[
 pub enum SpecVal {
     Row(Row),
     Buf(String),
-    Out(String),
     Slice(String, Row, Row),
     Seq(usize, String, Vec<Option<SpecVal>>, usize),
     Call(String, Vec<SpecVal>),
-}
-
-impl SpecVal {
-    pub fn as_row(&self) -> Option<&Row> {
-        match self {
-            SpecVal::Row(r) => Some(r),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +317,12 @@ pub struct FnCtx<'a> {
 }
 
 impl<'a> FnCtx<'a> {
+    /// A condition on an argument register uses its entry value, even
+    /// when its name denotes a buffer in a specification expression.
+    pub fn entry_arg(&self, name: &str) -> Option<&Row> {
+        self.entry_regs.get(self.reg_names[*self.arg_reg_idx_by_name.get(name)?])
+    }
+
     pub fn cur_sp_off(&self, st: &SymState) -> Option<i64> {
         let d = r_sub(&st.regs[self.sp_reg], &self.entry_regs[self.sp_reg]);
         if d.v.is_empty() {

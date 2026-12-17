@@ -117,7 +117,7 @@ def slotOnce (what line name : String) (o : Int) (names : List (String × Nat)) 
   else if slots.any (fun x => x.2 == o) then throw s!"refused: a {what} gives stack slot {o} two names: {line}"
   else pure (slots ++ [(name, o)])
 
-/-- A vector register by its name: `zmm0`..`zmm31`, `v0`..`v31`, `xmm0`..`xmm15`, or `ymm0`..`ymm15`. -/
+/-- A vector register by its name: `zmm`, `v`, `xmm` or `ymm` followed by a number below 32. -/
 def vecOrFail (name : String) : Except String Nat :=
   let parsed :=
     if name.startsWith "zmm" then (name.drop 3).toNat?
@@ -449,6 +449,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "lane" :: x :: more => do
     -- lane X REG … = (call F THING …): in each lane X, the words of the vector registers are what F gives
     let regs := more.takeWhile (· ≠ "=")
+    if x == "=" || regs.isEmpty then throw s!"refused: a lane needs a name and at least one vector register: {line}"
     let rs ← regs.mapM vecOrFail
     match ← readSExpr (rest line (3 + regs.length)) with
     | .call f args => inPlace fun p => { p with lanes := p.lanes ++ [⟨rs, x, f, args⟩] }
@@ -511,6 +512,22 @@ def Job.checkEnd (t : Job) : Except String Unit := do
 
 def Job.finishChecked (t : Job) : Except String Job := do
   t.checkEnd
+  -- Resolve names after all arguments are in scope. Each must denote
+  -- one register; a missing name must not drop a length or a term.
+  for f in t.fns do
+    let c := f.contract
+    if c.args.length > c.argRegs.length then throw s!"refused: too many arguments in `{f.name}`"
+    if ¬ (c.args.map Prod.fst).Nodup then throw s!"refused: duplicate argument in `{f.name}`"
+    for (_, kind) in c.args do
+      match kind with
+      | .bytes len | .valArray len _ _ =>
+        if !(c.args.any fun | (n, .number) => n == len | _ => false) then
+          throw s!"refused: length `{len}` is not a number argument in `{f.name}`"
+      | _ => pure ()
+    for (_, terms) in c.preLines do
+      for (name, _) in terms do
+        if (c.regOf name).isNone then
+          throw s!"refused: a linear entry condition names no such argument `{name}` in `{f.name}`"
   pure t.finish
 
 /-- Files and counted records use the same physical line convention.

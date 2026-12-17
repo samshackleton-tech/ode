@@ -2277,28 +2277,23 @@ theorem verdictOne_ok {ctx : Ctx} {proof : List Item} (h : verdictOne ctx proof 
     ctx.contract.stackBitsOk = true ∧ ctx.contract.decreasesOk = true ∧
     (hasSelect ctx.code = true → ctx.contract.traceExprs.isEmpty = true) ∧
     ∃ r, verify ctx (Items.ofList proof) = .ok r := by
-  unfold verdictOne at h
-  split at h
-  · cases h
-  next =>
-    split at h
-    · cases h
+  have ready : passIssue ctx = none := by
+    cases e : passIssue ctx with
+    | none => rfl
+    | some why => simp [verdictOne, e] at h
+  simp only [verdictOne, ready] at h
+  cases hv : verify ctx (Items.ofList proof) with
+  | error why => simp [hv] at h
+  | ok r =>
+    unfold passIssue at ready
+    split at ready <;> try contradiction
+    split at ready <;> try contradiction
     next hsb =>
-      split at h
-      · cases h
+      split at ready <;> try contradiction
       next hd =>
-        split at h
-        · cases h
+        split at ready <;> try contradiction
         next hsel =>
-          cases hv : verify ctx (Items.ofList proof) with
-          | error why => simp [hv] at h
-          | ok r =>
-            have hsel' : hasSelect ctx.code = true → ctx.contract.traceExprs.isEmpty = true := by
-              intro hs
-              cases h0 : ctx.contract.traceExprs.isEmpty with
-              | true => rfl
-              | false => exact absurd (by simp [hs, h0]) hsel
-            exact ⟨by simpa using hsb, by simpa using hd, hsel', r, rfl⟩
+          exact ⟨by simpa using hsb, by simpa using hd, fun hs => by simpa [hs] using hsel, r, rfl⟩
 
 theorem verifyOne_sound_at (world : List Program) (ctx : Ctx) (p : Program) (proof : List Item) (hcode : p.code = ctx.code)
     (h : verdictOne ctx proof = none) (s0 : State) (W : CalleesMeetAt world ctx s0)
@@ -5498,7 +5493,7 @@ theorem verdictFrom_trace_sound (world : List Program) (pieces : List Piece) (de
           unfold verdict at hv
           rw [hpass1] at hv
           have hrh' : ctx.contract.resultHidden = some rh := hrh
-          simp only [hrh'] at hv
+          simp only [resultVerdict, checkResult, hrh'] at hv
           split at hv
           · cases hv
           · split at hv

@@ -11,7 +11,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    check_fact, each_of_strided, entail, eval_sexpr_assume, eval_slist, flat_key, flat_keys, held_values, is_word32_row,
+    each_of_strided, entail, eval_sexpr_assume, eval_slist, flat_key, flat_keys, held_values, is_word32_row,
     is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
     returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
@@ -68,9 +68,7 @@ pub fn check_call_stack(
         // A fixed child needs ceil(-room / step) units. Invert the
         // caller's formula using its entry argument, not a live register.
         let p = parent.filter(|p| p.step > 0).ok_or_else(no_room)?;
-        let Some(SpecVal::Row(arg)) = ctx.env.get(&p.arg) else {
-            return Err(no_room());
-        };
+        let arg = ctx.entry_arg(&p.arg).ok_or_else(no_room)?;
         let d = (-room - 1) / i128::from(p.step);
         let q = if p.linear {
             Int::from(d + 1)
@@ -98,9 +96,7 @@ pub fn check_call_stack(
         }
     }
     let p = parent.filter(|p| p.linear == child.linear && p.step >= child.step).ok_or_else(no_room)?;
-    let Some(SpecVal::Row(a)) = ctx.env.get(&p.arg) else {
-        return Err(no_room());
-    };
+    let a = ctx.entry_arg(&p.arg).ok_or_else(no_room)?;
     let same = child.div == p.div && p.sub == child.sub;
     let monotone = room >= 0 && child.div == p.div && p.sub <= child.sub;
     let diff = r_sub(a, b);
@@ -786,8 +782,8 @@ pub fn need_covered(ctx: &FnCtx<'_>, st: &SymState, what: &str) -> bool {
     }
     for (w0, a0, k0) in &ctx.fn_decl.needsif {
         if ctx.table.covers(w0, what) {
-            if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
-                if r_same_row(&st.facts, v0, &r_const_i64(*k0)) {
+            if let Some(v0) = ctx.entry_arg(a0) {
+                if r_same_row(&st.facts, v0, &r_const(k0.clone())) {
                     return true;
                 }
             }
@@ -826,13 +822,13 @@ pub fn needs_of(
             return Err(format!("callee `{}` conditional feature `{w}` not covered by caller", c.name));
         };
         let rv = &st.regs[rn];
-        if st.facts.plain(&r_sub(&r_const_i64(*k - 1), rv)) || st.facts.plain(&r_sub(rv, &r_const_i64(*k + 1))) {
+        if st.facts.plain(&r_sub(&r_const(k - 1), rv)) || st.facts.plain(&r_sub(rv, &r_const(k + 1))) {
             continue;
         }
         let mut ok_if = false;
         for (w0, a0, k0) in &ctx.fn_decl.needsif {
             if ctx.table.covers(w0, w) && k0 == k {
-                if let Some(SpecVal::Row(v0)) = ctx.env.get(a0) {
+                if let Some(v0) = ctx.entry_arg(a0) {
                     if r_same_row(&st.facts, rv, v0) {
                         ok_if = true;
                         break;
@@ -1199,6 +1195,9 @@ pub fn validate_calling_conv(fn_decl: &FnDecl) -> Result<(), String> {
     let reg_names = if is_arm { ARM_REGS } else { X86_REGS };
     let sp_reg = if is_arm { "sp" } else { "rsp" };
     let ret_reg = callee_ret_reg(is_arm, fn_decl);
+    if fn_decl.result.is_some() && fn_decl.retreg.is_some() {
+        return Err("a named result cannot override its return register".to_string());
+    }
     if !reg_names.contains(&ret_reg.as_str()) {
         return Err(format!("invalid custom calling convention: unknown return register `{ret_reg}`"));
     }
@@ -1243,10 +1242,6 @@ pub fn validate_calling_conv(fn_decl: &FnDecl) -> Result<(), String> {
             let Some(idx) = vec_reg_index(v) else {
                 return Err(format!("invalid custom calling convention: unknown vector register `{v}` in `keepsvec`"));
             };
-            let max_v = if is_arm { 32 } else { 16 };
-            if idx >= max_v {
-                return Err(format!("invalid custom calling convention: vector register `{v}` out of range"));
-            }
             if !seen.insert(idx) {
                 return Err(format!("invalid custom calling convention: duplicate vector register `{v}` in `keepsvec`"));
             }
@@ -2057,22 +2052,6 @@ pub fn do_sym_call(
         .enumerate()
         .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
         .collect();
-    if !c.requires.is_empty() {
-        let mut req_env: HashMap<String, SpecVal> = HashMap::new();
-        for (i, a) in c.args.iter().enumerate() {
-            let rn = &c_arg_regs[i];
-            if matches!(a.kind, ArgKind::Bytes(_) | ArgKind::BytesConst(_)) {
-                if let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) {
-                    req_env.insert(a.name.clone(), sv);
-                    continue;
-                }
-            }
-            req_env.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
-        }
-        for req in &c.requires {
-            check_fact(ctx, req, &req_env, st, stream)?;
-        }
-    }
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
     call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, st, stream)?;
     call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, st, stream)?;
@@ -2090,8 +2069,8 @@ pub fn do_sym_call(
         let Some(ref dnm) = ctx.fn_decl.decreases else {
             return Err("recursive call without `decreases`".to_string());
         };
-        let Some(SpecVal::Row(orig_d)) = ctx.env.get(dnm) else {
-            return Err("recursive call `decreases` arg is not a number".to_string());
+        let Some(orig_d) = ctx.entry_arg(dnm) else {
+            return Err("recursive call `decreases` names no argument".to_string());
         };
         entail(&st.facts, &r_sub(&r_sub(orig_d, &cenv_num[dnm]), &r_const_i64(1)), stream)?;
     }
