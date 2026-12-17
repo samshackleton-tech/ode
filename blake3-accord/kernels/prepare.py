@@ -15,8 +15,8 @@ import ode_link
 # These are the caller's contracts. Neither the producer nor an archive
 # chooses the function or ABI of a Rust call.
 BLOCK = {
-    'x86_64': 'pktajxcbeah6xgynbj5wpsoni3n5umgbllzhbpq3ppphm3k6r6zq',
-    'arm64': 'j37hyz6psdubpbutd5gho3o7l5srjbva25ug7gxidm5vcpc56dsa',
+    'x86_64': 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a',
+    'arm64': 'uupg6t5g2mm3elt5v4no4dnxnk6fs3kkowr7i2ul7tv5bswo376a',
 }
 
 
@@ -26,11 +26,11 @@ def bindings_for(arch):
     entries = {BLOCK[arch]: ('block', block)}
     if arch == 'x86_64':
         entries.update({
-            'mymbuikvph5wxb73j764ib3no3rr5jdifncd76q5prj627oub73a': ('fast', block),
+            'gw5gsievoxk5m4giy2czmea5bafjsogddcaelxch6dz5trpkozja': ('fast', block),
             'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
-                ('parallel', 'dst: *mut u8, cv: *const u8, msg: *const u8, meta: *const u8'),
-            'pm5psluiypoynf2pky2bn2rhx7ynbori45grozyipv6hrignfega': ('transpose', matrix),
-            '5hme7pcyvfduwrw3vk2qg56ne552pwn6zwr6uwvxf3rfdzr5w5va': ('stripes', matrix),
+                ('parallel', 'dst: *mut u32, cv: *const u32, msg: *const u32, meta: *const u32'),
+            'tqehesxors3iryyv5uvu5r7ox36o7zqmktthngeq4dlnfh7qdzla': ('transpose', matrix),
+            '34hb3zlizz7biurnjxlyv6q7442miiwqhk43sag374qqtiy7r3ja': ('stripes', matrix),
         })
     return entries
 
@@ -55,10 +55,18 @@ def receive(out, arch):
     if result['verdict'] != 'shown' or result['target'] != arch.replace('_', '-'):
         raise ValueError(f"kernel receipt for {arch} failed: {result['errors']}")
     units = {}
+    bindings = bindings_for(arch)
     for row, raw in zip(result['members'], ode_link.members(data), strict=True):
         if row['binary_b32'] != ode_canon.blake3_b32(raw):
             raise ValueError('kernel differs from its receipt')
-        units[row['contract_b32']] = raw
+        cid = row['contract_b32']
+        name, _ = bindings[cid]
+        # Only the column buffers are Rust word arrays. Byte slices can
+        # start anywhere, including the output of an XOF fill after a seek.
+        expected = {f'a{i}':4 for i in range(4)} if name == 'parallel' else {}
+        if row['obligations']['alignments'] != expected:
+            raise ValueError(f'{name}: kernel alignment differs from the Rust buffers')
+        units[cid] = raw
     (out/'kernels.a').write_bytes(data)
     return units
 

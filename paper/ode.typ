@@ -369,7 +369,7 @@ The contract ID is the BLAKE3-256 digest of the canonical `.ocl` text (O’Conno
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `za4oznjgdtur5ar6pmuuto3jiojaed3obfirdmrdo6jjptwjfwfa`
+  BLAKE3 `zkid75frkm7qul5s5txmpmfxzyaflygyd2eztvr67hm5jldpzg5a`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
@@ -414,7 +414,7 @@ In `quad` (§5), the x86-64 caller needs no local frame and its helper needs no 
   ([Resource], [Rules for the caller and callee]),
   [*Permissions*], [A shared `&T` reads `[p, p + len)` and may alias other shared references. An exclusive `&out T` writes only. Its `ensures` clause describes the final bytes; the function may also return a scalar. An exclusive `&mut T` may read entry words until overwritten and then the words recorded as written. `&mut T ~> U` specifies a change of type. A loan preserves bytes outside the lent region (Figure 3).],
   [*Separation*], [Regions end at or below $2^64$ and miss the stack frame and return slot. An exclusive region must be disjoint from the other arguments’ regions, code and read-only data. `requires disjoint(a, b, G)` also separates whole blocks of `G` bytes ($G > 0$): `(a + i) / G != (b + j) / G` for all valid `i, j`.],
-  [*Access widths & byte order*], [All multibyte loads/stores (`u16`, `u32`, `u64`, `u32x4`, `u32x16`) are *little-endian*; uniform strided runs `(off, len, elemBytes)` with `elemBytes in {1, 2, 4, 8}` model `[u8; N]`, `[u16; N]`, `[u32; N]`, `[u64; N]`, and SoA `[Struct; N]` directly via `le_bytes(elemBytes, list)`. *Hardware:* `vmovntdq` requires verified 16 B/64 B alignment; `vmovdqu`/`ldr q` are unaligned.],
+  [*Width, byte order and alignment*], [Multibyte accesses are *little-endian*. `le_bytes(w, xs)` writes each element in `w` bytes (`w` is 1, 2, 4 or 8). A run of `u32` words requires four-byte alignment. For arbitrary byte addresses use byte buffers with `words` and `bytes_of`. `ode audit` lists the entry’s alignment and separation requirements. `vmovdqu` and `ldr q` allow arbitrary byte addresses; `vmovntdq` requires 16 or 64 bytes of alignment.],
   [*Stack capacity* (`stack(E)`)], [Measure capacity below the entry stack pointer. An ordinary outgoing call costs `R = 8` bytes for its return address on x86-64 and `R = 0` on AArch64. With `L` bytes in the local frame, check each path:\
   • *Leaf:* `L <= E`\
   • *Ordinary call:* `L + R + callee_stack <= E`\
@@ -573,7 +573,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `fe3rhornkake6erww3jubyxhurffx45heyjo5vl5m5hkzhhp7iiq`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `b2hebwvmf3hlzwygq7ympauz6s4fakh7bw3whynewkbkqw7yizua`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.

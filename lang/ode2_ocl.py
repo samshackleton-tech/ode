@@ -6,7 +6,7 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 from ode2_parse import (
-    parse_ode2, parse_ode2_expr, Ode2ParseErr, call_targets,
+    parse_ocl, parse_ode2_expr, Ode2ParseErr, call_targets,
     ConstDecl, SpecFnDecl, ContractDecl, StructDecl, Param, RetSpec, ContractClause, CallingClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -378,6 +378,9 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
         b = p.ty.base
         if isinstance(b, RefType):
             check_element_type(b, f'contract parameter `{p.name}`')
+            al = max(p.ty.align, b.inner.align)
+            if al >= 2:
+                aligns.append((p.name, al))
             ib = b.inner.base
             if isinstance(ib, SliceType):
                 eb = _array_elem_bytes(b.inner)
@@ -409,9 +412,6 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
                         ro_bytes_caps.add(p.name)
                     elif b.mode == "out":
                         out_bytes_caps.add(p.name)
-                    al = max(p.ty.align, b.inner.align)
-                    if al >= 2:
-                        aligns.append((p.name, al))
                 if b.mode != "out" and _is_trace_type(p.ty):
                     trace.append(p.name)
                 ref_params.append((p.name, b.mode))
@@ -587,7 +587,7 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
     Refuses all pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`,
     `returns`, `trace depends on`, single-`=` `ensures`)."""
     try:
-        ast = parse_ode2(text, src=src)
+        ast = parse_ocl(text, src=src)
     except Ode2ParseErr as exc:
         raise OclErr(str(exc)) from exc
 

@@ -610,7 +610,7 @@ def _extract_ocl_obligations(canonical_ocl):
     stack = None
     trace_items = []
     try:
-        ast = o2p.parse_ode2(canonical_ocl or "", src="<ocl>")
+        ast = o2p.parse_ocl(canonical_ocl or "", src="<ocl>")
     except Exception as exc:
         raise ValueError(f"cannot extract obligations from malformed canonical `.ocl`: {exc}") from exc
     cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
@@ -634,9 +634,6 @@ def _extract_ocl_obligations(canonical_ocl):
                 trace_items.append(p.name)
         elif isinstance(b, o2p.RefType):
             ib = b.inner.base
-            al = max(p.ty.align, b.inner.align)
-            if al >= 2:
-                reqs.append(f"aligned({p.name}, {al})")
             if isinstance(ib, o2p.SliceType):
                 if b.mode != "out" and _is_trace_type(p.ty):
                     trace_items.append(p.name)
@@ -665,6 +662,26 @@ def _extract_ocl_obligations(canonical_ocl):
         "stack": stack if stack is not None else "0",
         "trace": ", ".join(trace_dedup) if trace_dedup else "nothing",
     }
+
+
+def _memory_promises(obs, rows, symbol):
+    """Show the entry's actual layout requirements, including the ones
+    implicit in word arrays and exclusive borrows. Helpers have their own."""
+    reqs = obs['requires']
+    alignments = {}
+    active = False
+    for row in rows:
+        if row.startswith('fn '):
+            active = row == 'fn ' + symbol
+        elif active and row.startswith('align '):
+            _, name, n = row.split()
+            alignments[name] = max(int(n), alignments.get(name, 1))
+        elif active and row.startswith('disjoint '):
+            _, a, b, n = row.split()
+            reqs.append(f'disjoint({a}, {b}, {n})')
+    reqs.extend(f'aligned({a}, {n})' for a, n in alignments.items())
+    reqs = list(dict.fromkeys(reqs))
+    obs.update(requires=reqs, requires_count=len(reqs), alignments=alignments)
 
 
 def audit_binary(
@@ -858,7 +875,6 @@ def audit_binary(
 
     res["contract_b32"] = contract_b32
     res["canonical_ocl"] = canonical_ocl
-    res["obligations"] = _extract_ocl_obligations(canonical_ocl)
 
     # 5. Compare against --expect-contract if supplied.
     if expect_contract is not None and not hmac.compare_digest(expect_contract, contract_b32):
@@ -1093,6 +1109,8 @@ def audit_binary(
         stmt_path = os.path.join(tmp, "audit.statement")
         try:
             stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
+            res['obligations'] = _extract_ocl_obligations(canonical_ocl)
+            _memory_promises(res['obligations'], stmt_lines, exp_sym)
             statement.write_records(stmt_path, stmt_lines)
         except BaseException as exc:
             errors.append(f"statement build failed: {exc}")
@@ -1157,18 +1175,17 @@ def format_audit_report(res, show_contract=False, glossary=None):
     if obs:
         reqs = obs.get("requires") or []
         req_n = obs.get("requires_count", len(reqs))
-        if req_n == 0:
-            req_s = "0"
-        else:
-            joined_reqs = "; ".join(reqs)
-            if reqs and len(reqs) <= 3 and len(joined_reqs) <= 80:
-                req_s = f"{req_n} ({joined_reqs})"
-            else:
-                req_s = f"{req_n} (inspect via --show-contract)"
+        joined_reqs = "; ".join(reqs)
+        long_list = len(reqs) > 3 or len(joined_reqs) > 80
+        req_s = str(req_n)
+        if reqs:
+            req_s += ' (listed below)' if long_list else f' ({joined_reqs})'
         needs_s = ", ".join(obs["needs"]) if obs.get("needs") else "none"
         lines.append(
             f"  OBLIGATIONS:       requires={req_s}, needs={needs_s}, stack={obs.get('stack', '0')}"
         )
+        if long_list:
+            lines.extend(f"                     {req}" for req in reqs)
         if obs.get('result_type'):
             lines.append(f"  RESULT TYPE:       {obs['result_type']}")
         lines.append(

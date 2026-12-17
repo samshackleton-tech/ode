@@ -267,3 +267,48 @@ impl fmt::Debug for OutputReader {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[test]
+fn every_byte_alignment_at_the_kernel_boundary() {
+    initialize();
+    let key = [92; 35];
+    let msg = core::array::from_fn::<_, 67, _>(|i| (i * 3) as u8);
+    for i in 0..4 {
+        let cv = key[i..].first_chunk::<32>().unwrap();
+        for j in 0..4 {
+            let input = msg[j..].first_chunk::<64>().unwrap();
+            let mut expected = [0; 64];
+            blake3::Hasher::new_keyed(cv)
+                .update(input)
+                .finalize_xof()
+                .fill(&mut expected);
+            for k in 0..4 {
+                let mut out = [83; 67];
+                let mut check =
+                    |kernel: unsafe extern "C" fn(*mut u8, *const u8, *const u8, u64, u64)| {
+                        out.fill(83);
+                        let flags = KEYED | START | END | ROOT;
+                        // SAFETY: initialization checked the ISA. The regions
+                        // have full length and the byte orders permit any offset.
+                        unsafe {
+                            kernel(
+                                out[k..].as_mut_ptr(),
+                                cv.as_ptr(),
+                                input.as_ptr(),
+                                0,
+                                64 | (u64::from(flags) << 32),
+                            );
+                        }
+                        assert_eq!(out[k..k + 64], expected);
+                        assert!(out[..k].iter().chain(&out[k + 64..]).all(|&x| x == 83));
+                    };
+                check(native::block);
+                #[cfg(target_arch = "x86_64")]
+                if lanes() == 16 {
+                    check(native::fast);
+                }
+            }
+        }
+    }
+}

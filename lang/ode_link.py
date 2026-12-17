@@ -240,7 +240,7 @@ def _check(data, needs, order, verifier):
                 if r['verdict'] != 'shown':
                     report['verifiers'] = r.get('verifiers', {})
                     raise ValueError(f"member {i}: " + '; '.join(r['errors']))
-                report['members'].append({k:r[k] for k in ('binary_b32','contract_b32','coverage','verifiers')})
+                report['members'].append({k:r[k] for k in ('binary_b32','contract_b32','coverage','verifiers','obligations')})
                 paths[name] = path
                 units[name] = raw
             if is_runner:

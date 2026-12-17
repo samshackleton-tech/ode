@@ -15,7 +15,7 @@ import re
 import struct
 
 from ode2_parse import (
-    parse_ode2, tokenize, Ode2ParseErr,
+    parse_ocl, tokenize, Ode2ParseErr,
     ConstDecl, SpecFnDecl, ContractDecl, Param, RetSpec, ContractClause, CallingClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -193,7 +193,7 @@ def bind_symbol(ocl_text, symbol):
 
 def _parse_ocl_ast(text, src="<ocl>"):
     try:
-        ast = parse_ode2(text, src=src)
+        ast = parse_ocl(text, src=src)
     except Ode2ParseErr as exc:
         raise ValueError(f"invalid Ode 2.0 `.ocl` contract: {exc}") from exc
     consts, spec_fns, contracts = {}, {}, {}

@@ -218,6 +218,26 @@ fn wide_boundaries_and_partial_groups() {
         let src = &bytes[n..n + 16384];
         assert_eq!(c::hash(src), *blake3::hash(src).as_bytes());
     }
+    // The caller chooses the address at which each output slice starts.
+    let mut xof = c::hash_xof(Mode::Plain, &bytes);
+    let mut expected = [0; 2048];
+    blake3::Hasher::new()
+        .update(&bytes)
+        .finalize_xof()
+        .fill(&mut expected);
+    let mut target = [0; 2052];
+    for offset in 0..4 {
+        target.fill(79);
+        xof.set_position(0);
+        xof.fill(&mut target[offset..offset + 2048]);
+        assert_eq!(target[offset..offset + 2048], expected);
+        assert!(
+            target[..offset]
+                .iter()
+                .chain(&target[offset + 2048..])
+                .all(|&x| x == 79)
+        );
+    }
     let tree = t::TreeHasher::new(Mode::Keyed(KEY));
     let base = (1 << 44) + 64;
     let children: Vec<_> = (0..66)

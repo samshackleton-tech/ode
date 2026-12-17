@@ -1,9 +1,9 @@
 // Sixteen independent BLAKE3 compressions, one per lane. The one-block
 // entry uses the same source as the AVX and NEON implementations.
-use base = "htw5drwx4kemvesguzdmeckcf2jdx6zvhjnkedpmfoqltttolhlq"
+use base = "pstuhpk3v6tmcvprtkvwegfiw3qzrzoikqovd3uxeaogfuq3bslq"
 
-extern "C" fn fast(out: &out [u32; 16], h: &[u32; 8], m: &[u32; 16], t: u64, control: u64)
-    ensures out == base.compress16(h, m, t, control)
+extern "C" fn fast(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u64)
+    ensures out == bytes_of(base.compress16(words(h), words(m), counter(t), counter(control)))
     needs(avx512)
     stack(0)
 {
@@ -210,7 +210,7 @@ inline fn quarters(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x1
     a := shufi32x4(lo, a, 0x88)
 }
 
-inline fn flip(out: &out [u32; 256], src: &[u8], comptime stride: u64) {
+inline fn flip(out: &out [u8; 1024], src: &[u8], comptime stride: u64) {
     var r0: u32x16 := src.u32x16(0 * stride)
     var r1: u32x16 := src.u32x16(1 * stride)
     var r2: u32x16 := src.u32x16(2 * stride)
@@ -262,8 +262,8 @@ spec fn adjacent(src: &[u8; 1024]) -> [u32; 256] {
     [w[16 * (k % 16) + k / 16] for k in 0..256]
 }
 
-extern "C" fn transpose(out: &out [u32; 256], src: &[u8; 1024])
-    ensures out == adjacent(src)
+extern "C" fn transpose(out: &out [u8; 1024], src: &[u8; 1024])
+    ensures out == bytes_of(adjacent(src))
     needs(avx512)
     stack(0)
 {
@@ -275,8 +275,8 @@ spec fn spread(src: &[u8; 15424]) -> [u32; 256] {
     [w[256 * (k % 16) + k / 16] for k in 0..256]
 }
 
-extern "C" fn stripes(out: &out [u32; 256], src: &[u8; 15424])
-    ensures out == spread(src)
+extern "C" fn stripes(out: &out [u8; 1024], src: &[u8; 15424])
+    ensures out == bytes_of(spread(src))
     needs(avx512)
     stack(0)
 {

@@ -114,7 +114,7 @@ inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u
     }
 }
 
-inline fn mix(out: &out [u32; 16], h: &[u32; 8], m: &[u32; 16], t: u64, control: u64) {
+inline fn mix(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u64) {
     var v0: u32x4 := h.u32x4(0)
     var v1: u32x4 := h.u32x4(16)
     var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
@@ -152,8 +152,8 @@ inline fn mix(out: &out [u32; 16], h: &[u32; 8], m: &[u32; 16], t: u64, control:
     out.u32x4(48) := v3 ^ h.u32x4(16)
 }
 
-extern "C" fn block(out: &out [u32; 16], h: &[u32; 8], m: &[u32; 16], t: u64, control: u64)
-    ensures out == compress16(h, m, t, control)
+extern "C" fn block(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u64)
+    ensures out == bytes_of(compress16(words(h), words(m), counter(t), counter(control)))
     stack(0)
 {
     mix(out, h, m, t, control)

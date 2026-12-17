@@ -4,8 +4,8 @@ spec fn f0(a0: &[u8; 15424]) -> [u32; 256]
     [v0[256 * (v1 % 16) + v1 / 16] for v1 in 0..256]
 }
 
-contract (a0: &out [u32; 256], a1: &[u8; 15424]) {
-    ensures a0 == f0(a1)
+contract (a0: &out [u8; 1024], a1: &[u8; 15424]) {
+    ensures a0 == bytes_of(f0(a1))
     needs(avx512)
     stack(0)
 }

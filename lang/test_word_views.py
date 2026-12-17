@@ -25,6 +25,58 @@ extern "C" fn middle(dst: &out [u32; 4], src: &[u32; 12])
 
 
 class WordViews(unittest.TestCase):
+    def test_a_caller_sees_the_word_alignment_and_exclusive_borrow(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, out = Path(root) / 'middle.ode', Path(root) / 'middle.o'
+            for arch in ('x86_64', 'arm64'):
+                with self.subTest(arch=arch):
+                    path.write_text(PROGRAM)
+                    got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    for condition in ('aligned(a0, 4)', 'aligned(a1, 4)', 'disjoint(a0, a1, 1)'):
+                        self.assertIn(condition, got['obligations']['requires'])
+                        self.assertIn(condition, audit.format_audit_report(got))
+
+    def test_explicit_alignment_reaches_the_verifiers(self):
+        for arg, detail in (('&align(16) [u32; 12]', 'align a1 16'), ('&align(32) [u8]', 'align a1 32')):
+            with self.subTest(arg=arg):
+                src = f'''spec fn read(a: &[u32; 12]) -> [u32; 4] {{ [a[i] for i in 0..4] }}
+contract (o: &out [u32; 4], s: {arg}) {{
+    ensures o == read(s)
+    stack(0)
+}}
+'''
+                if 'u8' in arg:
+                    src = src.replace('    ensures o == read(s)', '    requires s.len >= 48\n    ensures o == read(words(s[0..48]))')
+                spec = audit.ode.Spec(canon.canonicalize(src)['canonical'])
+                name, c = next(iter(spec.contracts.items()))
+                self.assertIn(detail, audit.statement.contract_lines(c, name))
+
+    def test_byte_and_word_contracts_cover_the_same_instructions(self):
+        # A caller with arbitrary byte addresses must demand the byte order.
+        # Keep the same word equation, and convert at the interface.
+        byte = PROGRAM.replace('dst: &out [u32; 4], src: &[u32; 12]', 'dst: &out [u8; 16], src: &[u8; 48]')
+        byte = byte.replace('ensures dst == pick(src)', 'ensures dst == bytes_of(pick(words(src)))')
+        with tempfile.TemporaryDirectory() as root:
+            path, out = Path(root) / 'middle.ode', Path(root) / 'middle.o'
+            for arch in ('x86_64', 'arm64'):
+                with self.subTest(arch=arch):
+                    def build(source):
+                        path.write_text(source)
+                        got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                        self.assertEqual(got['verdict'], 'shown', got)
+                        code = audit.parse_elf64(out.read_bytes())['by_name']['.text'][0]['body']
+                        return got, code
+                    old, before = build(PROGRAM)
+                    new, after = build(byte)
+                    self.assertNotEqual(old['contract_b32'], new['contract_b32'])
+                    self.assertEqual(before, after)
+                    self.assertEqual(new['obligations']['requires'], ['disjoint(a0, a1, 1)'])
+                    with self.assertRaises(audit.PackProofError):
+                        build(byte.replace('src[4]', 'src[3]'))
+                    mismatch = audit.audit_binary(str(out), expect_contract=old['contract_b32'], verifier='both')
+                    self.assertEqual(mismatch['verdict'], 'refused')
+                    self.assertIn('contract hash mismatch', str(mismatch['errors']))
+
     def test_words_of_bytes_use_the_same_output_order(self):
         # No word-typed parameters: the call to words supplies the word view.
         # A second definition selects from it before the result is serialized.

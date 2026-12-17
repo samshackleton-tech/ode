@@ -28,7 +28,8 @@ For an object with an embedded contract, this command:
 3. Requires coverage of the whole `.text` section, including validated padding, and rejects
    extra executable sections, extra exports and startup hooks.
 4. Prints the full **52-character lowercase base-32 BLAKE3 hashes** (RFC 4648 base-32 without
-   padding: letters `a–z` and digits `2–7`) of both the binary and its canonical contract:
+   padding: letters `a–z` and digits `2–7`) of both the binary and its canonical contract.
+   The coverage line wraps here to fit:
 
 ```text
 BINARY:   all_zero.o
@@ -40,7 +41,8 @@ BINARY:   all_zero.o
   SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
-  COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
+  COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B;
+                     1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
   PROOF:             1467 B in .ode.proof
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown), verify2 (shown)
@@ -57,6 +59,13 @@ The example selects both independent verifiers: Lean’s `odeverify` and Rust’
 Use `--verifier verify2` to run the Rust verifier without Lean. Both receive the same decoded
 statement from the Python front end. Compare `TARGET` with the processor you will run on
 and `ABI` with the calling convention your caller uses. The contract ID alone selects neither.
+
+Check `OBLIGATIONS` against the actual addresses at each call. A word run has a
+four-byte alignment requirement even if the instruction can load from any address.
+`aligned(a0, 4)` means the address of `a0` must be a multiple of four.
+`disjoint(a0, a1, 1)` means the buffers must share no byte. The audit reports these
+requirements from the entry statement sent to the verifiers. To accept byte slices
+at any address, ask for byte parameters and use `words` and `bytes_of` in the equation.
 
 The front end takes the code, contract and proof from one snapshot. It reads helper source at the
 start and gives each verifier the exact bytes that follow. Without a helper block, that
@@ -76,6 +85,11 @@ pass it to `--expect-contract` so the tool checks it:
 ode audit path/to/binary \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
+
+Two contracts can describe the same instructions. Changing a caller duty, such as
+allowing a larger stack frame, changes the ID. The match is exact: a proof for one
+ID does not count as a proof for the other. The `use` declarations in `.ode` select
+source modules, not contracts. Each standalone `.ocl` includes its own definitions.
 
 Standalone `.ocl` files produced by `ode canon --out-dir` are named by their 52-character hash
 (`<52-character-hash>.ocl`). Whenever `ode audit --contract` or `ode spec-test` reads a
@@ -160,8 +174,9 @@ To evaluate any `spec fn` inside a `.ocl` contract on RFC vectors, boundary inpu
 cases:
 
 ```sh
-ode spec-test yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl --call f0 --arg "[0, 0]"   # -> 1 (true)
-ode spec-test yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl --call f0 --arg "[0, 7]"   # -> 0 (false)
+order=yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl
+ode spec-test "$order" --call f0 --arg "[0, 0]"   # -> 1 (true)
+ode spec-test "$order" --call f0 --arg "[0, 7]"   # -> 0 (false)
 ```
 
 ---

@@ -733,8 +733,15 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             if leaf["part"] is not None: raise SystemExit(f"statement: the contract of {name} has an `ensures` of a part of a run of words, which the verifier in Lean does not read yet")
             out.append(f"ensuresw {leaf['name']} " + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), seqs, scope))
             continue
+        arg_kind = arg_kind_map.get(leaf["name"])
+        if (leaf['part'] is None and leaf['expr'][:2] == ('call', 'bytes_of')
+                and re.fullmatch(r'\d+ bytes', arg_kind or '')):
+            # Explicit serialization of a word result uses the same word
+            # rule as [u32; N], without changing a byte buffer's alignment.
+            expr = by_kind(leaf['expr'], kinds, name) if kinds else leaf['expr']
+            out.append(f"ensuresw {leaf['name']} " + sexp(expr, seqs, scope))
+            continue
         if kinds: raise SystemExit(f"statement: the contract of {name} has an `ensures` of bytes beside arguments of the kinds {', '.join(said)}: not read yet")
-        arg_kind = dict(c["args"]).get(leaf["name"])
         if arg_kind is None:
             raise SystemExit(
                 f"statement: the contract of {name} has `ensures {leaf['name']} = ...`, "

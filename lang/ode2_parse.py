@@ -1609,6 +1609,15 @@ def parse_ode2(text, src="<ode>"):
     return Parser(text, src=src).parse_file()
 
 
+def parse_ocl(text, src="<ocl>"):
+    """An object must carry every definition of its claim, not a source import."""
+    ast = parse_ode2(text, src)
+    if ast.uses:
+        raise Ode2ParseErr(f"{src}: line {ast.uses[0].line}: `use` imports source modules, not "
+                           "standalone .ocl contracts; this contract needs its definitions here")
+    return ast
+
+
 def parse_ode2_expr(text, src="<expr>"):
     """Parse a single Ode 2.0 expression (refusing trailing tokens)."""
     p = Parser(text, src=src)

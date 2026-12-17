@@ -129,6 +129,10 @@ def main():
     for row in result['members']:
         cov = row['coverage']
         print(row['contract_b32'], cov['instructions'], 'instructions,', cov['text_bytes'], 'bytes')
+        duties = row['obligations']
+        print('  needs:', ', '.join(duties['needs']) or 'none', ' stack:', duties['stack'])
+        for req in duties['requires']:
+            print('  requires:', req)
     print('Ode kernels only: shown by both verifiers. Rust code is outside this proof.')
     if args.out:
         with args.out.open('xb') as f:

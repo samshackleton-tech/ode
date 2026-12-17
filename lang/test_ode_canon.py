@@ -99,6 +99,16 @@ contract f(a: u64) -> u64 {
         self.assertNotIn("calling", c["canonical"])
         self.assertNotIn("rdi", c["canonical"])
 
+    def test_standalone_contract_never_drops_an_import(self):
+        plain = 'contract (x: u64) -> u64 { ensures result == x stack(0) }'
+        digest = ode_canon.canonicalize(plain)['contract_id']
+        for target in (digest, 'elsewhere.ode'):
+            text = f'use other = "{target}"\n' + plain
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'use.*standalone'):
+                ode_canon.canonicalize(text)
+            with self.subTest(target=target), self.assertRaisesRegex(kcheck_ode.Err, 'use.*standalone'):
+                kcheck_ode.Spec(text)
+
     def test_04_pre_2_0_ocl_rejected(self):
         for bad in (
             "def f(x) { x + 1 }\ncontract c(a: number) { returns f(a)\n stack 0 }",
