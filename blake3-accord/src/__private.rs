@@ -44,8 +44,9 @@ pub struct Sme2Turn {
 }
 impl Sme2Turn {
     pub fn acquire() -> Self {
-        crate::ready();
-        Self { lanes: 1 }
+        Self {
+            lanes: crate::lanes(),
+        }
     }
     pub fn is_sme2(&self) -> bool {
         false
@@ -76,7 +77,10 @@ pub fn tree_subtree_cv_under(
     tree.subtree_cv(level, index, input)
 }
 
-pub fn tree_subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &[u8]) -> [Cv; 2] {
+type Subtree = [u8];
+type Children = [Cv; 2];
+
+pub fn tree_subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &Subtree) -> Children {
     let _ = Cv::at(level, index, [0; OUT_LEN]);
     assert!(
         level > 0 && input.len() as u64 == (CHUNK_LEN as u64) << level,
@@ -93,7 +97,7 @@ pub fn hasher_update_with<'h>(
     hasher: &'h mut Hasher,
     input: &[u8],
     min_len: usize,
-    halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2],
+    halves: &dyn Fn(&TreeHasher, u32, u64, &Subtree) -> Children,
 ) -> &'h mut Hasher {
     hasher.feed(input, Some((min_len, halves)))
 }
@@ -146,7 +150,7 @@ pub fn fail_stop(why: &str) -> ! {
     type Count = u32;
     unsafe extern "C" {
         fn poll(set: *mut Descriptor, count: Count, wait: i32) -> i32;
-        fn write(fd: i32, bytes: *const u8, len: usize) -> isize;
+        fn write(fd: i32, bytes: *const core::ffi::c_void, len: usize) -> isize;
         fn abort() -> !;
     }
     const WRITABLE: i16 = 4;
@@ -161,7 +165,7 @@ pub fn fail_stop(why: &str) -> ! {
     // race it. Report neither a full pipe nor a hangup as writable.
     unsafe {
         if poll(&mut stderr, 1, 0) == 1 && stderr.ready == WRITABLE {
-            let _ = write(2, why.as_ptr(), why.len().min(512));
+            let _ = write(2, why.as_ptr().cast(), why.len().min(512));
         }
         abort()
     }

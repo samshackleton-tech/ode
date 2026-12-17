@@ -254,7 +254,24 @@ impl TreeHasher {
                 "expected consecutive subtrees"
             );
         }
-        for (dst, pair) in out.iter_mut().zip(children.chunks_exact(2)) {
+        #[cfg(target_arch = "x86_64")]
+        let (out, children) = if out.len() >= 16
+            && let Some(wide) = crate::wide::Wide::get()
+        {
+            let groups = out.len() / 16;
+            wide.parents(
+                &self.domain,
+                |i| children[i].bytes,
+                groups,
+                |i, value| {
+                    out[i] = Cv::at(level + 1, base / 2 + i as u64, value);
+                },
+            );
+            (&mut out[groups * 16..], &children[groups * 32..])
+        } else {
+            (out, children)
+        };
+        for (dst, pair) in out.iter_mut().zip(children.as_chunks::<2>().0) {
             *dst = self.parent_cv(&pair[0], &pair[1]);
         }
     }
@@ -291,12 +308,8 @@ impl TreeHasher {
         const {
             assert!(N == 16 || N == 32 || N == 64);
         }
-        crate::ready();
-        assert_eq!(inputs.len(), out.len());
         assert_eq!(counters.len(), out.len());
-        for ((msg, &ctr), dst) in inputs.iter().zip(counters).zip(out) {
-            *dst = truncate(self.domain.single(msg, ctr));
-        }
+        self.truncated(inputs, |i| counters[i], 1, out);
     }
 
     /// Use consecutive wrapping counters, starting with `start_counter`.
@@ -306,14 +319,7 @@ impl TreeHasher {
         start_counter: u64,
         out: &mut [[u8; 16]],
     ) {
-        crate::ready();
-        assert_eq!(inputs.len(), out.len());
-        for (i, (msg, dst)) in inputs.iter().zip(out).enumerate() {
-            *dst = truncate(
-                self.domain
-                    .single(msg, start_counter.wrapping_add(i as u64)),
-            );
-        }
+        self.truncated(inputs, |i| start_counter.wrapping_add(i as u64), 1, out);
     }
 
     /// One message of at most 64 bytes, at consecutive wrapping counters.
@@ -325,26 +331,58 @@ impl TreeHasher {
     ) {
         crate::ready();
         assert!(input.len() <= BLOCK_LEN);
-        for (i, dst) in out.iter_mut().enumerate() {
+        #[cfg(target_arch = "x86_64")]
+        let done = if out.len() >= 16
+            && let Some(wide) = crate::wide::Wide::get()
+        {
+            wide.output(
+                &self.domain.key,
+                &crate::tree::padded(input),
+                input.len() as u32,
+                self.domain.flags | crate::START | crate::END | crate::ROOT,
+                start_counter,
+                out,
+            )
+        } else {
+            0
+        };
+        #[cfg(target_arch = "aarch64")]
+        let done = 0;
+        for (i, dst) in out.iter_mut().enumerate().skip(done) {
             *dst = self
                 .domain
                 .single(input, start_counter.wrapping_add(i as u64));
         }
     }
 
-    fn chains(
+    fn truncated<const N: usize>(
         &self,
-        init: &[[u8; 16]],
+        init: &[[u8; N]],
         counter: impl Fn(usize) -> u64,
         steps: u32,
         out: &mut [[u8; 16]],
     ) {
         crate::ready();
         assert_eq!(init.len(), out.len());
-        for (i, (&initial, dst)) in init.iter().zip(out).enumerate() {
-            let mut node = initial;
+        if steps == 0 {
+            assert_eq!(N, 16);
+            out.as_flattened_mut().copy_from_slice(init.as_flattened());
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        let done = if out.len() >= 16
+            && let Some(wide) = crate::wide::Wide::get()
+        {
+            wide.truncated(&self.domain, init, &counter, steps, out)
+        } else {
+            0
+        };
+        #[cfg(target_arch = "aarch64")]
+        let done = 0;
+        for (i, (initial, dst)) in init.iter().zip(out).enumerate().skip(done) {
             let base = counter(i);
-            for step in 0..steps {
+            let mut node = truncate(self.domain.single(initial, base));
+            for step in 1..steps {
                 node = truncate(
                     self.domain
                         .single(&node, base.wrapping_add(u64::from(step))),
@@ -363,7 +401,7 @@ impl TreeHasher {
         out: &mut [[u8; 16]],
     ) {
         assert_eq!(init.len(), base_counters.len());
-        self.chains(init, |i| base_counters[i], steps, out)
+        self.truncated(init, |i| base_counters[i], steps, out)
     }
     /// The initial counter of lane `i` is `start_counter + i * lane_stride`, modulo 2^64.
     pub fn compress_chains_16_strided_trunc16(
@@ -374,7 +412,7 @@ impl TreeHasher {
         steps: u32,
         out: &mut [[u8; 16]],
     ) {
-        self.chains(
+        self.truncated(
             init,
             |i| start_counter.wrapping_add((i as u64).wrapping_mul(u64::from(lane_stride))),
             steps,
@@ -444,7 +482,26 @@ impl TreeHasher {
             end.is_some_and(|end| end <= records.len()),
             "incomplete path records"
         );
-        for (i, dst) in out.iter_mut().enumerate() {
+        #[cfg(target_arch = "x86_64")]
+        let done = if n >= 16
+            && let Some(wide) = crate::wide::Wide::get()
+        {
+            wide.paths(
+                &self.domain,
+                |i, j| records[record_stride * i + j],
+                height,
+                indices,
+                leaf_counters,
+                node_base_counters,
+                level_stride,
+                out,
+            )
+        } else {
+            0
+        };
+        #[cfg(target_arch = "aarch64")]
+        let done = 0;
+        for (i, dst) in out.iter_mut().enumerate().skip(done) {
             let p = record_stride * i;
             let mut leaf = records[p];
             if let Some(cs) = leaf_counters {

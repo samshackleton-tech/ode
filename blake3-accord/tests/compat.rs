@@ -143,6 +143,75 @@ fn incremental_clone_output_and_seek() {
 }
 
 #[test]
+fn wide_boundaries_and_partial_groups() {
+    start();
+    #[cfg(target_arch = "x86_64")]
+    {
+        let wide = std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512vl");
+        assert_eq!(
+            a::__private::Sme2Turn::acquire().simd_degree(),
+            if wide { 16 } else { 1 }
+        );
+    }
+    let mut state = 0x84a3_d756_e19b_203fu64;
+    let bytes: Vec<_> = (0..(1 << 20) + 66)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    for power in 12..=20 {
+        let size = 1 << power;
+        for n in [size - 1, size, size + 1] {
+            let offset = (power * 7 + n) % 64;
+            let src = &bytes[offset..offset + n];
+            let expected = blake3::keyed_hash(KEY, src);
+            assert_eq!(c::hash_with(Mode::Keyed(KEY), src), *expected.as_bytes());
+            let mut stream = c::Hasher::new(Mode::Keyed(KEY), None);
+            for chunk in src.chunks(16 * 1024) {
+                stream.update(chunk);
+            }
+            assert_eq!(stream.finalize(), *expected.as_bytes());
+        }
+    }
+    for n in 0..=64 {
+        let src = &bytes[n..n + 16384];
+        assert_eq!(c::hash(src), *blake3::hash(src).as_bytes());
+    }
+    let tree = t::TreeHasher::new(Mode::Keyed(KEY));
+    let base = (1 << 44) + 64;
+    let children: Vec<_> = (0..66)
+        .map(|i| tree.subtree_cv(0, base + i, &bytes[i as usize..][..1024]))
+        .collect();
+    let mut got = [t::Cv::unset(); 33];
+    tree.parent_cvs(&children, &mut got);
+    for (i, value) in got.iter().enumerate() {
+        assert_eq!(
+            *value,
+            tree.parent_cv(&children[2 * i], &children[2 * i + 1])
+        );
+    }
+    for n in [0usize, 5, 64, 65, 129, 576, 960, 961, 1001, 1024] {
+        let mut slots = vec![t::Block([61; 64]); 33 * n.div_ceil(64).max(1)];
+        let batch = t::Batch::from_blocks_with(&mut slots, n, |i, msg| {
+            msg.copy_from_slice(&bytes[i * 1027..][..n]);
+        });
+        let mut out = [[0; 32]; 33];
+        tree.hash_many(&batch, &mut out);
+        for (i, hash) in out.iter().enumerate() {
+            assert_eq!(
+                hash,
+                blake3::keyed_hash(KEY, &bytes[i * 1027..][..n]).as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
 fn digest_and_hex_contracts() {
     start();
     for k in 0u8..=255 {
@@ -410,7 +479,9 @@ fn subtrees_parents_and_coordinates() {
             }
         }
         let children: Vec<_> = bytes
-            .chunks_exact(1024)
+            .as_chunks::<1024>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, x)| a.subtree_cv(0, i as u64, x))
             .collect();

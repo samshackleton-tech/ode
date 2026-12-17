@@ -21,9 +21,11 @@ pub mod convenience;
 mod digest;
 pub mod throughput;
 mod tree;
+#[cfg(target_arch = "x86_64")]
+mod wide;
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 pub use digest::{Hash, HexError, HexHash};
 use tree::Node;
 
@@ -54,59 +56,77 @@ mod native {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
-static READY: AtomicBool = AtomicBool::new(false);
+// Zero until the CPU, operating system and known answers have been checked.
+static LANES: AtomicU8 = AtomicU8::new(0);
 
 /// Run a known-answer test before allowing any hash operation. Concurrent
 /// callers may test independently: no thread waits on another initializer.
 /// The test compares both halves of the first output block for empty input.
 pub fn initialize() {
-    if READY.load(Ordering::Acquire) {
+    if LANES.load(Ordering::Acquire) != 0 {
         return;
     }
     #[cfg(target_arch = "x86_64")]
-    {
-        use core::arch::x86_64::{__cpuid, _xgetbv};
-        let features = __cpuid(1).ecx;
-        // SAFETY: XGETBV is available when CPUID reports OSXSAVE.
-        let avx = features & (3 << 27) == 3 << 27 && unsafe { _xgetbv(0) } & 6 == 6;
-        assert!(
-            avx,
-            "BLAKE3 Accord requires AVX and OS support for AVX state"
-        );
-    }
+    let parallel = wide::Wide::detect();
     const EMPTY: &str = concat!(
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
         "e00f03e7b69af26b7faaf09fcd333050338ddfe085b8cc869ca98b206c08243a"
     );
     // SAFETY: CPU feature checks precede this call. The wrapper supplies
     // fixed-size, disjoint regions, as it does for subsequent calls.
-    let test = unsafe { invoke(&IV, &[0; 64], 0, 0, START | END | ROOT) };
-    for (bytes, digits) in test.chunks_exact(32).zip(EMPTY.as_bytes().chunks_exact(64)) {
+    let test = unsafe { invoke::<false>(&IV, &[0; 64], 0, 0, START | END | ROOT) };
+    const { assert!(EMPTY.len() == 128) };
+    for (bytes, digits) in test
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(EMPTY.as_bytes().as_chunks::<64>().0)
+    {
         if Hash::from_hex(digits).expect("known answer") != *bytes {
             __private::fail_stop("BLAKE3 startup test failed");
         }
     }
-    READY.store(true, Ordering::Release);
+    #[cfg(target_arch = "x86_64")]
+    if let Some(wide) = parallel {
+        wide.check();
+        LANES.store(16, Ordering::Release);
+        return;
+    }
+    LANES.store(1, Ordering::Release);
+}
+
+#[inline]
+fn lanes() -> usize {
+    let n = LANES.load(Ordering::Acquire);
+    assert!(n != 0, "call initialize() before hashing");
+    n as usize
 }
 
 #[inline]
 fn ready() {
-    assert!(
-        READY.load(Ordering::Acquire),
-        "call initialize() before hashing"
-    );
+    lanes();
 }
 
 /// The caller must have established CPU support. Neither input can
 /// overlap the fresh output. All five arguments use the platform C ABI.
 #[inline]
-unsafe fn invoke(cv: &Value, msg: &Message, counter: u64, len: u32, flags: u32) -> Message {
+unsafe fn invoke<const FAST: bool>(
+    cv: &Value,
+    msg: &Message,
+    counter: u64,
+    len: u32,
+    flags: u32,
+) -> Message {
     let mut out = core::mem::MaybeUninit::<Message>::uninit();
+    #[cfg(target_arch = "x86_64")]
+    let block = if FAST { native::fast } else { native::block };
+    #[cfg(target_arch = "aarch64")]
+    let block = native::block;
     let control = u64::from(len) | (u64::from(flags) << 32);
     // SAFETY: the Ode object consumes 32 and 64 readable bytes respectively,
     // writes every byte of the 64-byte result, and retains no pointers.
     unsafe {
-        native::block(
+        block(
             out.as_mut_ptr().cast(),
             cv.as_ptr(),
             msg.as_ptr(),
@@ -202,6 +222,16 @@ impl OutputReader {
         while !buf.is_empty() {
             let index = pos / 64;
             let skip = (pos % 64) as usize;
+            #[cfg(target_arch = "x86_64")]
+            if skip == 0
+                && buf.len() >= 16 * BLOCK_LEN
+                && let Some(wide) = wide::Wide::get()
+            {
+                let n = self.root.output_groups(wide, index, buf);
+                buf = &mut buf[n..];
+                pos += n as u64;
+                continue;
+            }
             if skip == 0 && buf.len() >= BLOCK_LEN {
                 let (dst, rest) = buf.split_at_mut(BLOCK_LEN);
                 dst.copy_from_slice(&self.root.root_block(index));

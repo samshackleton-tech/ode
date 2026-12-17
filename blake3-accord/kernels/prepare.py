@@ -20,18 +20,37 @@ BLOCK = {
 }
 
 
+def bindings_for(arch):
+    block = 'dst: *mut u8, cv: *const u8, msg: *const u8, ctr: u64, control: u64'
+    matrix = 'dst: *mut u8, src: *const u8'
+    entries = {BLOCK[arch]: ('block', block)}
+    if arch == 'x86_64':
+        entries.update({
+            'mymbuikvph5wxb73j764ib3no3rr5jdifncd76q5prj627oub73a': ('fast', block),
+            'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
+                ('parallel', 'dst: *mut u8, cv: *const u8, msg: *const u8, meta: *const u8'),
+            'pm5psluiypoynf2pky2bn2rhx7ynbori45grozyipv6hrignfega': ('transpose', matrix),
+            '5hme7pcyvfduwrw3vk2qg56ne552pwn6zwr6uwvxf3rfdzr5w5va': ('stripes', matrix),
+        })
+    return entries
+
+
 def receive(out, arch):
-    directory = HERE/'orders'/arch
-    needs = ode_link.orders(directory)
+    needs = ode_link.orders(HERE/'orders'/arch)
     if 'BLAKE3_ACCORD_ARCHIVE' in os.environ:
         data = Path(os.environ['BLAKE3_ACCORD_ARCHIVE']).read_bytes()
     else:
+        objects = []
         with TemporaryDirectory(dir=out) as tmp:
-            product = Path(tmp)/'kernels.a'
-            subprocess.run([sys.executable, '-B', '-I', ROOT/'lang/ode_tool.py', 'pack', HERE/'block.ode',
-                            '--target', arch, '--store', ROOT/'std', '--contract', directory,
-                            '--out', product, '--verifier', 'both'], check=True)
-            data = product.read_bytes()
+            for cid, (name, _) in bindings_for(arch).items():
+                source = HERE / ('block.ode' if name == 'block' else 'wide.ode')
+                product = Path(tmp) / (name + '.o')
+                r = ode_audit.pack_verified(str(source), str(product), fn_name=name, target=arch,
+                                            c_abi=True, stores=[str(ROOT/'std'), str(HERE)], verifier='both')
+                if r['verdict'] != 'shown' or r['contract_b32'] != cid:
+                    raise ValueError(f'{name}: expected {cid}, got {r["contract_b32"]}: {r["errors"]}')
+                objects.append(product.read_bytes())
+        data = ode_link.archive(objects)
     result = ode_link.audit(data, needs, verifier='both')
     if result['verdict'] != 'shown' or result['target'] != arch.replace('_', '-'):
         raise ValueError(f"kernel receipt for {arch} failed: {result['errors']}")
@@ -45,7 +64,7 @@ def receive(out, arch):
 
 
 def install(out, arch, system, units):
-    expected = {BLOCK[arch]: ('block', 'dst: *mut u8, cv: *const u8, msg: *const u8, ctr: u64, control: u64')}
+    expected = bindings_for(arch)
     if expected.keys() != units.keys():
         raise ValueError('the Rust bindings and kernel contracts differ')
     bindings, objects = [], []

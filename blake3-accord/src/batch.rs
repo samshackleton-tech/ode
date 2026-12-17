@@ -201,6 +201,16 @@ impl Domain {
         crate::ready();
         let (bytes, n, stride) = (batch.bytes(), batch.message_len(), batch.slot());
         crate::__private::assert_slots(bytes, n, stride, out.len());
+        #[cfg(target_arch = "x86_64")]
+        let (bytes, out) = if out.len() >= 16
+            && n <= crate::CHUNK_LEN
+            && let Some(wide) = crate::wide::Wide::get()
+        {
+            let done = wide.many(self, bytes, n, stride, out);
+            (&bytes[done * stride..], &mut out[done..])
+        } else {
+            (bytes, out)
+        };
         for (dst, slot) in out.iter_mut().zip(bytes.chunks_exact(stride)) {
             *dst = self.hash(&slot[..n]).into();
         }

@@ -108,7 +108,7 @@ impl Hash {
             b'0' + n + 39 * u8::from(n >= 10)
         }
         let mut text = [0; 2 * OUT_LEN];
-        for (pair, &n) in text.chunks_exact_mut(2).zip(&self.0) {
+        for (pair, &n) in text.as_chunks_mut::<2>().0.iter_mut().zip(&self.0) {
             pair[0] = digit(n >> 4);
             pair[1] = digit(n & 15);
         }
@@ -133,7 +133,7 @@ impl Hash {
         }
         let mut ok = true;
         let mut value = [0; OUT_LEN];
-        for (dst, pair) in value.iter_mut().zip(text.chunks_exact(2)) {
+        for (dst, pair) in value.iter_mut().zip(text.as_chunks::<2>().0) {
             let (hi, h) = nibble(pair[0]);
             let (lo, l) = nibble(pair[1]);
             ok &= h & l;

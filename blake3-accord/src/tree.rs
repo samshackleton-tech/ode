@@ -13,9 +13,13 @@ pub(crate) struct Node {
 
 #[inline(always)]
 fn compress(cv: &Value, block: &Message, i: u64, len: u32, flags: u32) -> Message {
-    crate::ready();
-    // SAFETY: initialization establishes CPU support before publishing READY.
-    unsafe { crate::invoke(cv, block, i, len, flags) }
+    // SAFETY: lanes() checks initialization. Sixteen lanes also authorize
+    // the four-lane rotate instruction used for a single message.
+    match crate::lanes() {
+        #[cfg(target_arch = "x86_64")]
+        16 => unsafe { crate::invoke::<true>(cv, block, i, len, flags) },
+        _ => unsafe { crate::invoke::<false>(cv, block, i, len, flags) },
+    }
 }
 
 #[inline(always)]
@@ -24,7 +28,7 @@ fn first(output: Message) -> Value {
 }
 
 #[inline]
-fn padded(bytes: &[u8]) -> Message {
+pub(super) fn padded(bytes: &[u8]) -> Message {
     let mut block = [0; BLOCK_LEN];
     block[..bytes.len()].copy_from_slice(bytes);
     block
@@ -45,6 +49,23 @@ impl Node {
     #[inline]
     pub(crate) fn root_block(&self, index: u64) -> Message {
         compress(&self.cv, &self.block, index, self.len, self.flags | ROOT)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn output_groups(
+        &self,
+        wide: crate::wide::Wide,
+        first: u64,
+        dst: &mut [u8],
+    ) -> usize {
+        wide.output(
+            &self.cv,
+            &self.block,
+            self.len,
+            self.flags | ROOT,
+            first,
+            dst.as_chunks_mut::<BLOCK_LEN>().0,
+        ) * BLOCK_LEN
     }
 
     #[inline]
@@ -125,6 +146,13 @@ impl Domain {
     pub(crate) fn node(&self, bytes: &[u8], first: u64) -> Node {
         if bytes.len() <= CHUNK_LEN {
             return self.chunk(bytes, first);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if bytes.len().is_power_of_two()
+            && (4 * CHUNK_LEN..=crate::wide::GROUP_BYTES).contains(&bytes.len())
+            && let Some(wide) = crate::wide::Wide::get()
+        {
+            return wide.subtree(self, bytes, first);
         }
         let mid = crate::throughput::left_len(bytes.len() as u64) as usize;
         let (left, right) = bytes.split_at(mid);

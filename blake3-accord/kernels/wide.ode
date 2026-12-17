@@ -1,0 +1,284 @@
+// Sixteen independent BLAKE3 compressions, one per lane. The one-block
+// entry uses the same source as the AVX and NEON implementations.
+use base = "htw5drwx4kemvesguzdmeckcf2jdx6zvhjnkedpmfoqltttolhlq"
+
+extern "C" fn fast(out: &out [u32; 16], h: &[u32; 8], m: &[u32; 16], t: u64, control: u64)
+    ensures out == base.compress16(h, m, t, control)
+    needs(avx512)
+    stack(0)
+{
+    base.mix(out, h, m, t, control)
+}
+
+// Words with the same position in different messages form a column.
+// The last four columns of the initial state hold the low and high
+// halves of the counter, the block length in bytes and the flags.
+spec fn lane(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64], i: nat) -> [u32; 16]
+    requires i < 16
+{
+    let s0 = [
+        cv[i], cv[i+16], cv[i+32], cv[i+48], cv[i+64], cv[i+80], cv[i+96], cv[i+112],
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        meta[i], meta[i+16], meta[i+32], meta[i+48],
+    ]
+    let m0 = [msg[16*j+i] for j in 0..16]
+    let s1 = base.round(s0, m0)
+    let m1 = base.permute(m0)
+    let s2 = base.round(s1, m1)
+    let m2 = base.permute(m1)
+    let s3 = base.round(s2, m2)
+    let m3 = base.permute(m2)
+    let s4 = base.round(s3, m3)
+    let m4 = base.permute(m3)
+    let s5 = base.round(s4, m4)
+    let m5 = base.permute(m4)
+    let s6 = base.round(s5, m5)
+    let m6 = base.permute(m5)
+    let s7 = base.round(s6, m6)
+    [
+        s7[0] ^ s7[8],  s7[1] ^ s7[9],  s7[2] ^ s7[10],  s7[3] ^ s7[11],
+        s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14],  s7[7] ^ s7[15],
+        s7[8] ^ s0[0],  s7[9] ^ s0[1],  s7[10] ^ s0[2],  s7[11] ^ s0[3],
+        s7[12] ^ s0[4], s7[13] ^ s0[5], s7[14] ^ s0[6],  s7[15] ^ s0[7],
+    ]
+}
+
+spec fn group(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64]) -> [u32; 256] {
+    let hashes = [lane(cv, msg, meta, i) for i in 0..16]
+    [hashes[k % 16][k / 16] for k in 0..256]
+}
+
+inline fn g(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16, x: u32x16, y: u32x16) {
+    a := a +% x
+    a := a +% b
+    d := vprord(d ^ a, 16)
+    c := c +% d
+    b := vprord(b ^ c, 12)
+    a := a +% y
+    a := a +% b
+    d := vprord(d ^ a, 8)
+    c := c +% d
+    b := vprord(b ^ c, 7)
+}
+
+extern "C" fn parallel(out: &out [u32; 256], cv: &[u32; 128], message: &[u32; 256], meta: &[u32; 64])
+    ensures out == group(cv, message, meta)
+    needs(avx512)
+    stack(0)
+{
+    var v0: u32x16 := cv.u32x16(0)
+    var v1: u32x16 := cv.u32x16(64)
+    var v2: u32x16 := cv.u32x16(128)
+    var v3: u32x16 := cv.u32x16(192)
+    var v4: u32x16 := cv.u32x16(256)
+    var v5: u32x16 := cv.u32x16(320)
+    var v6: u32x16 := cv.u32x16(384)
+    var v7: u32x16 := cv.u32x16(448)
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667)
+    var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372)
+    var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := meta.u32x16(0)
+    var v13: u32x16 := meta.u32x16(64)
+    var v14: u32x16 := meta.u32x16(128)
+    var v15: u32x16 := meta.u32x16(192)
+
+    // Keep twelve message columns in registers. No G takes two of
+    // columns 6, 11, 13 and 14, so one more register holds either load.
+    let m0 = message.u32x16(0)
+    let m1 = message.u32x16(64)
+    let m2 = message.u32x16(128)
+    let m3 = message.u32x16(192)
+    let m4 = message.u32x16(256)
+    let m5 = message.u32x16(320)
+    let m7 = message.u32x16(448)
+    let m8 = message.u32x16(512)
+    let m9 = message.u32x16(576)
+    let m10 = message.u32x16(640)
+    let m12 = message.u32x16(768)
+    let m15 = message.u32x16(960)
+
+    // Round 1
+    g(v0, v4, v8, v12, m0, m1)
+    g(v1, v5, v9, v13, m2, m3)
+    g(v2, v6, v10, v14, m4, m5)
+    g(v3, v7, v11, v15, message.u32x16(384), m7)
+    g(v0, v5, v10, v15, m8, m9)
+    g(v1, v6, v11, v12, m10, message.u32x16(704))
+    g(v2, v7, v8, v13, m12, message.u32x16(832))
+    g(v3, v4, v9, v14, message.u32x16(896), m15)
+
+    // Round 2
+    g(v0, v4, v8, v12, m2, message.u32x16(384))
+    g(v1, v5, v9, v13, m3, m10)
+    g(v2, v6, v10, v14, m7, m0)
+    g(v3, v7, v11, v15, m4, message.u32x16(832))
+    g(v0, v5, v10, v15, m1, message.u32x16(704))
+    g(v1, v6, v11, v12, m12, m5)
+    g(v2, v7, v8, v13, m9, message.u32x16(896))
+    g(v3, v4, v9, v14, m15, m8)
+
+    // Round 3
+    g(v0, v4, v8, v12, m3, m4)
+    g(v1, v5, v9, v13, m10, m12)
+    g(v2, v6, v10, v14, message.u32x16(832), m2)
+    g(v3, v7, v11, v15, m7, message.u32x16(896))
+    g(v0, v5, v10, v15, message.u32x16(384), m5)
+    g(v1, v6, v11, v12, m9, m0)
+    g(v2, v7, v8, v13, message.u32x16(704), m15)
+    g(v3, v4, v9, v14, m8, m1)
+
+    // Round 4
+    g(v0, v4, v8, v12, m10, m7)
+    g(v1, v5, v9, v13, m12, m9)
+    g(v2, v6, v10, v14, message.u32x16(896), m3)
+    g(v3, v7, v11, v15, message.u32x16(832), m15)
+    g(v0, v5, v10, v15, m4, m0)
+    g(v1, v6, v11, v12, message.u32x16(704), m2)
+    g(v2, v7, v8, v13, m5, m8)
+    g(v3, v4, v9, v14, m1, message.u32x16(384))
+
+    // Round 5
+    g(v0, v4, v8, v12, m12, message.u32x16(832))
+    g(v1, v5, v9, v13, m9, message.u32x16(704))
+    g(v2, v6, v10, v14, m15, m10)
+    g(v3, v7, v11, v15, message.u32x16(896), m8)
+    g(v0, v5, v10, v15, m7, m2)
+    g(v1, v6, v11, v12, m5, m3)
+    g(v2, v7, v8, v13, m0, m1)
+    g(v3, v4, v9, v14, message.u32x16(384), m4)
+
+    // Round 6
+    g(v0, v4, v8, v12, m9, message.u32x16(896))
+    g(v1, v5, v9, v13, message.u32x16(704), m5)
+    g(v2, v6, v10, v14, m8, m12)
+    g(v3, v7, v11, v15, m15, m1)
+    g(v0, v5, v10, v15, message.u32x16(832), m3)
+    g(v1, v6, v11, v12, m0, m10)
+    g(v2, v7, v8, v13, m2, message.u32x16(384))
+    g(v3, v4, v9, v14, m4, m7)
+
+    // Round 7
+    g(v0, v4, v8, v12, message.u32x16(704), m15)
+    g(v1, v5, v9, v13, m5, m0)
+    g(v2, v6, v10, v14, m1, m9)
+    g(v3, v7, v11, v15, m8, message.u32x16(384))
+    g(v0, v5, v10, v15, message.u32x16(896), m10)
+    g(v1, v6, v11, v12, m2, m12)
+    g(v2, v7, v8, v13, m3, m4)
+    g(v3, v4, v9, v14, m7, message.u32x16(832))
+
+    out.u32x16(0) := v0 ^ v8
+    out.u32x16(64) := v1 ^ v9
+    out.u32x16(128) := v2 ^ v10
+    out.u32x16(192) := v3 ^ v11
+    out.u32x16(256) := v4 ^ v12
+    out.u32x16(320) := v5 ^ v13
+    out.u32x16(384) := v6 ^ v14
+    out.u32x16(448) := v7 ^ v15
+    out.u32x16(512) := v8 ^ cv.u32x16(0)
+    out.u32x16(576) := v9 ^ cv.u32x16(64)
+    out.u32x16(640) := v10 ^ cv.u32x16(128)
+    out.u32x16(704) := v11 ^ cv.u32x16(192)
+    out.u32x16(768) := v12 ^ cv.u32x16(256)
+    out.u32x16(832) := v13 ^ cv.u32x16(320)
+    out.u32x16(896) := v14 ^ cv.u32x16(384)
+    out.u32x16(960) := v15 ^ cv.u32x16(448)
+}
+
+// Four independent transposes of 4 by 4 words inside the registers.
+inline fn words4(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16) {
+    let lo = unpacklo32(a, b)
+    b := unpackhi32(a, b)
+    a := unpacklo32(c, d)
+    let hi = unpackhi32(c, d)
+    c := unpacklo64(b, hi)
+    d := unpackhi64(b, hi)
+    b := unpackhi64(lo, a)
+    a := unpacklo64(lo, a)
+}
+
+// The same operation on whole 128-bit quarters.
+inline fn quarters(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16) {
+    let lo = shufi32x4(a, b, 0x44)
+    b := shufi32x4(a, b, 0xee)
+    a := shufi32x4(c, d, 0x44)
+    let hi = shufi32x4(c, d, 0xee)
+    c := shufi32x4(b, hi, 0x88)
+    d := shufi32x4(b, hi, 0xdd)
+    b := shufi32x4(lo, a, 0xdd)
+    a := shufi32x4(lo, a, 0x88)
+}
+
+inline fn flip(out: &out [u32; 256], src: &[u8], comptime stride: u64) {
+    var r0: u32x16 := src.u32x16(0 * stride)
+    var r1: u32x16 := src.u32x16(1 * stride)
+    var r2: u32x16 := src.u32x16(2 * stride)
+    var r3: u32x16 := src.u32x16(3 * stride)
+    var r4: u32x16 := src.u32x16(4 * stride)
+    var r5: u32x16 := src.u32x16(5 * stride)
+    var r6: u32x16 := src.u32x16(6 * stride)
+    var r7: u32x16 := src.u32x16(7 * stride)
+    var r8: u32x16 := src.u32x16(8 * stride)
+    var r9: u32x16 := src.u32x16(9 * stride)
+    var r10: u32x16 := src.u32x16(10 * stride)
+    var r11: u32x16 := src.u32x16(11 * stride)
+    var r12: u32x16 := src.u32x16(12 * stride)
+    var r13: u32x16 := src.u32x16(13 * stride)
+    var r14: u32x16 := src.u32x16(14 * stride)
+    var r15: u32x16 := src.u32x16(15 * stride)
+
+    words4(r0, r1, r2, r3)
+    words4(r4, r5, r6, r7)
+    words4(r8, r9, r10, r11)
+    words4(r12, r13, r14, r15)
+    quarters(r0, r4, r8, r12)
+    quarters(r1, r5, r9, r13)
+    quarters(r2, r6, r10, r14)
+    quarters(r3, r7, r11, r15)
+
+    out.u32x16(0) := r0
+    out.u32x16(64) := r1
+    out.u32x16(128) := r2
+    out.u32x16(192) := r3
+    out.u32x16(256) := r4
+    out.u32x16(320) := r5
+    out.u32x16(384) := r6
+    out.u32x16(448) := r7
+    out.u32x16(512) := r8
+    out.u32x16(576) := r9
+    out.u32x16(640) := r10
+    out.u32x16(704) := r11
+    out.u32x16(768) := r12
+    out.u32x16(832) := r13
+    out.u32x16(896) := r14
+    out.u32x16(960) := r15
+}
+
+// Transpose is its own inverse: it also restores message order after
+// compression. Stripes selects one block at the same offset in each chunk.
+spec fn adjacent(src: &[u8; 1024]) -> [u32; 256] {
+    let w = words(src)
+    [w[16 * (k % 16) + k / 16] for k in 0..256]
+}
+
+extern "C" fn transpose(out: &out [u32; 256], src: &[u8; 1024])
+    ensures out == adjacent(src)
+    needs(avx512)
+    stack(0)
+{
+    flip(out, src, 64)
+}
+
+spec fn spread(src: &[u8; 15424]) -> [u32; 256] {
+    let w = words(src)
+    [w[256 * (k % 16) + k / 16] for k in 0..256]
+}
+
+extern "C" fn stripes(out: &out [u32; 256], src: &[u8; 15424])
+    ensures out == spread(src)
+    needs(avx512)
+    stack(0)
+{
+    flip(out, src, 1024)
+}
