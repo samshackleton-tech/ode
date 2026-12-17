@@ -171,6 +171,56 @@ class TestOdeToolCLI(unittest.TestCase):
             if rc:
                 self.assertIn(f'at a {site},', engines['odeverify']['output'])
 
+    def test_shift_hint_gives_a_valid_numeric_equation(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'shift.ode'
+            for target in ('x86_64', 'arm64'):
+                for op, expr in [('<<', 'x * 2'), ('>>', 'x / 2')]:
+                    with self.subTest(target=target, op=op):
+                        source = (f'extern "C" fn shift(x: u64, k: u64) -> u64 requires k == 1, x <= 127\n'
+                                  f'    ensures result == x {op} k stack(0) {{ return x {op} 1 }}\n')
+                        path.write_text(source)
+                        out = path.with_suffix('.o')
+                        r = _run('pack', str(path), '--target', target, '--fn', 'shift', '--c-abi',
+                                 '--verifier', 'both', '--out', str(out))
+                        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                        self.assertIn(f'`{expr}`', r.stdout + r.stderr)
+                        path.write_text(source.replace(f'x {op} k', expr))
+                        got = audit.pack_verified(str(path), str(out), target=target, c_abi=True, verifier='both')
+                        self.assertEqual(got['verdict'], 'shown')
+
+    def test_secondary_probe_limit_is_not_a_refusal(self):
+        from unittest.mock import patch
+        # All functions return x. Only keep passes x to a function that
+        # may show it in the trace. The caller gets a shorter probe.
+        source = '''fn echo(x: trace u64) -> u64 ensures result == x stack(0) { return x }
+fn keep(x: u64) -> u64 ensures result == x stack(32) {
+    return echo(x)
+}
+extern "C" fn entry(x: u64) -> u64 ensures result == x stack(128) {
+    let y = keep(x)
+    return y
+}
+'''
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
+                file = Path(td) / 'keep.ode'
+                def run(text):
+                    file.write_text(text)
+                    return audit.pack_verified(str(file), str(file.with_suffix('.o')), fn_name='entry',
+                                               c_abi=True, target=arch, verifier='both')
+                with patch.dict(os.environ, ODE_PROOF_CACHE='0', ODE_PROVE_EXTRA_MAX_FACTS='1'):
+                    with self.assertRaises(audit.PackProofError) as stopped:
+                        run(source)
+                    self.assertEqual(stopped.exception.fn_sym, 'keep')
+                    self.assertEqual(stopped.exception.also_failures, [])
+                    self.assertEqual(run(source.replace('x: trace u64', 'x: u64'))['verdict'], 'shown')
+                # An actual refusal in the caller must still be reported.
+                both = source.replace('return y', 'return echo(y)')
+                with self.assertRaises(audit.PackProofError) as stopped:
+                    run(both)
+                self.assertEqual([r['fn_sym'] for r in stopped.exception.also_failures], ['entry'])
+
     def test_call_trace_hint(self):
         # Only the second argument conflicts, even though both allow
         # a trace dependence in the helper. Its body uses no branch.

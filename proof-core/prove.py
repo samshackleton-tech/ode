@@ -2999,15 +2999,12 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
                     return None
                 except SystemExit as ex_stop:
                     ex_msg = str(ex_stop)
-                    # Secondary probing runs under tiny ask/work/solver/fact caps; never misreport
-                    # a secondary budget or fast-fail stop on a valid function as a proof refusal.
-                    if (
-                        "search budget exceeded" in ex_msg
-                        or "fast-fail:" in ex_msg
-                        or "stopped early" in ex_msg
-                        or "prover resource limit reached" in ex_msg
-                        or "symbolic state grew past" in ex_msg
-                    ) and not re.search(r"(?m)^refused:", ex_msg):
+                    # The short diagnostic has a smaller budget. The fact
+                    # cap itself says 'refused:' but concerns only this probe.
+                    if is_fact_cap_msg(ex_msg):
+                        return None
+                    if ("search budget exceeded" in ex_msg or "fast-fail:" in ex_msg or
+                            "stopped early" in ex_msg) and not re.search(r"(?m)^refused:", ex_msg):
                         return None
                     ex_pc, _ex_fn, ex_reason = locate_failure(statement_out, tmp_pf, ex_msg, sym_k)
                     return {"can_sym": sym_k, "pc": ex_pc, "reason": ex_reason, "msg": ex_msg}

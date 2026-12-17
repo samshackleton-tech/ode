@@ -1566,11 +1566,11 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "hint: byte-index syntax `X[i]` expects a byte slice/array, not a list-valued `spec fn` call like `f(...)[i]` — "
             "call a scalar element `spec fn` directly in `invariant`/`ensures`, or pass the whole-list `spec fn` in `invariant out[.. i] == f(...)`"
         )
-    if "no rule for >>" in reason or "no rule for <<" in reason:
+    if re.search(r"no rule for (?:>>|<<)(?:\s|$)", reason):
         return (
-            "hint: in specification expressions (`spec fn`, `requires`, `invariant`, `ensures`), bit shifts `>>`/`<<` apply only to "
-            "word values (not exact `nat`/`int` — use power-of-two `/ 2^k` and `* 2^k` on `nat`); "
-            "in runtime code, `>>`/`<<` require a constant shift count in `0..63`"
+            "hint: in a numeric contract expression use a constant shift count. For example, "
+            "`x >> 1` means `x / 2` and `x << 1` means `x * 2`. A word in a specification "
+            "has right shift `>>` and right rotation `>>>`, but no left shift."
         )
     if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
         return (
