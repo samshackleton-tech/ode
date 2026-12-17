@@ -74,6 +74,153 @@ class StaticTests(unittest.TestCase):
                 del programs['child']
                 self.assertIsNone(trace(1)['schedule'])
 
+    def test_path_distinguishes_taken_conditionals_from_calls_and_returns(self):
+        for target, cmp, branch, reg in [
+            ('x86_64', '.cmp 64 (.reg .rdi) (.imm 0)', '.je 12', 'rdi'),
+            ('arm64', '.cmpi .x0 0', '.beq 12', 'x0'),
+        ]:
+            code = [(0, 4, cmp), (4, 8, branch), (8, 12, '.nop'), (12, 16, '.ret')]
+            for n in (0, 1):
+                with self.subTest(target=target, input=n):
+                    tr = estimate.trace_call({'main': code}, 'main', target, init_regs={reg: n})
+                    self.assertEqual(tr['schedule']['conditional'], 1)
+                    self.assertEqual(tr['schedule']['taken'], 1-n)
+                    report = estimate.format_report('main', estimate.static_analyze(code, target),
+                                                    estimate.analyze_memory(tr, target))
+                    self.assertIn(f'conditional branches taken: {1-n} of 1', report)
+
+    def test_memory_compare_is_one_operand_even_when_fused(self):
+        # CMP sets two flags from the same eight bytes. Neither the two
+        # equations nor front-end fusion change the number of loads.
+        cmp = '.cmp 64 (.reg .rax) (.mem .rsi 0)'
+        code = [(0, 4, cmp), (4, 8, '.jne 0'), (8, 12, '.ret')]
+        static = estimate.static_analyze(code, 'x86_64')
+        self.assertEqual(static['memory_footprint']['read_bytes'], 8)
+        self.assertEqual(static['loops'][0]['load_bytes'], 8)
+        tr = estimate.trace_memory({'main': code}, 'main', 'x86_64', init_regs={'rsi': 61})
+        self.assertEqual([(a['addr'], a['size']) for a in tr['accesses'] if a['pc'] == 0], [(61,8)])
+        self.assertEqual(estimate.analyze_memory(tr, 'x86_64')['line_splits'], 1)
+
+    def test_intel_ports_above_nine_have_their_own_slots(self):
+        sim = estimate.uica_sim
+        pipe = sim.PIPELINES['emr']
+        groups, *_ = sim._uop_spec_for_row('cmp64_rm', 'alu_mem', pipe)
+        self.assertEqual([ps for ps,_ in groups],
+                         [['p0','p1','p5','p6','p11'], ['p2','p3','p10']])
+        self.assertEqual(groups[0][0], pipe['alu_ports'])
+        self.assertEqual(groups[1][0], pipe['load_ports'])
+        self.assertEqual(sim.parse_ports('2*FP0123'), [(2, ['FP0','FP1','FP2','FP3'])])
+        with self.assertRaises(ValueError):
+            sim.parse_ports('1*p23+bad')
+
+    def test_port_data_has_one_source(self):
+        import extract_uops
+        table = estimate.uica_sim._UOPS_DB
+        self.assertEqual(set(table), set(extract_uops.ROW_TO_UOPS))
+        for row, costs in table.items():
+            for cost in costs.values():
+                self.assertIn(cost['uops_name'], extract_uops.ROW_TO_UOPS[row])
+        self.assertEqual(estimate.classify_row('lea_idx', 'x86_64'), 'lea')
+        for name in ('fmov_d', 'xar_2d'):
+            self.assertEqual(estimate.classify_row(name,'arm64'), 'vec_alu')
+
+    def test_register_and_memory_paths_have_different_latencies(self):
+        sim = estimate.uica_sim
+        for arch in ('zen5', 'icelake'):
+            pipe = sim.PIPELINES[arch]
+            table = sim._UOPS_DB['cmp64_rm'][pipe['uops_arch']]
+            cmp = {'pc': 0, 'row': 'cmp64_rm', 'class': 'alu_mem', 'reads': {'rax', 'rsi'},
+                   'mem_ops': [{'dir': 'load', 'base': 'rsi', 'index': None}], 'writes': {'zf','cf'}}
+            branch = {'pc': 4, 'row': 'jne', 'class': 'branch', 'reads': {'zf'}, 'writes': set()}
+            for src in ('rax','rsi'):
+                with self.subTest(arch=arch, src=src):
+                    load = {'pc': 8, 'row': 'mov64_rm', 'class': 'load', 'reads': {'rcx'}, 'writes': {src}}
+                    latency = sim._UOPS_DB['mov64_rm'][pipe['uops_arch']]['lat']
+                    expected = max(table['mem_lat'], latency + table['lat' if src == 'rax' else 'mem_lat'])
+                    result = sim.simulate_loop([load, cmp, branch], arch, iterations=1)
+                    self.assertEqual(result['fused_pairs'], 1)
+                    self.assertEqual(result['cycles_per_iter'], expected)
+                    work = sum(result['port_utilization'].get(p,0) for p in pipe['load_ports'])
+                    self.assertAlmostEqual(work * expected, 2, delta=.02)
+                    self.assertEqual(sim.critical_path_chain([load, cmp], arch)['total_cycles'], expected)
+
+    def test_return_slots_are_read_once(self):
+        # The simulated caller pushes a return slot before entry. CALL
+        # pushes a second one, and each RET consumes its own slot.
+        main = [(0, 5, '.call leaf'), (5, 6, '.ret')]
+        tr = estimate.trace_call({'main': main, 'leaf': [(0,1,'.ret')]}, 'main', 'x86_64')
+        top = tr['sp_entry']
+        self.assertEqual([(a['kind'], a['addr']-top, a['size']) for a in tr['accesses']],
+                         [('W',-16,8), ('R',-16,8), ('R',-8,8)])
+        self.assertEqual(tr['final_regs']['rsp'], top)
+        self.assertEqual(tr['schedule']['conditional'], 0)
+        self.assertEqual(tr['schedule']['taken'], 0)
+        leaf = estimate.trace_call({'f': [(0,4,'.ret')]}, 'f', 'arm64')
+        self.assertEqual(leaf['accesses'], [])
+
+    def test_implicit_return_slot_is_above_the_frame(self):
+        # A 16-byte caller alignment puts the second element across a line.
+        code = [(0,4,'.sub 64 (.reg .rsp) (.imm 24)'), (4,8,'.xloadu 1 .rsp 8'),
+                (8,12,'.add 64 (.reg .rsp) (.imm 24)'), (12,13,'.ret')]
+        frame = dict(size=24, fields=[dict(name='data', offset=0, elem=8, bytes=24)])
+        tr = estimate.trace_memory({'f': code},'f','x86_64',init_regs={'rsp':0x100010})
+        m = estimate.analyze_memory(tr,'x86_64',frame=frame)
+        split, = m['details']['line_splits']
+        self.assertEqual(split['field'], 'data[1] (sp+8)')
+
+    def test_return_address_is_not_an_input_buffer(self):
+        import refute_conc
+        for setup, allowed in [([], True), (['.mov 64 (.reg .rax) (.mem .rsp 0)'], False),
+                               (['.mov 64 (.mem .rsp 0) (.reg .rax)'], False)]:
+            with self.subTest(setup=setup):
+                code = [(4*i,4*i+4,row) for i,row in enumerate(setup+['.ret'])]
+                tr = estimate.trace_memory({'f':code},'f','x86_64')
+                self.assertEqual(refute_conc._outside(tr, {}, 'x86_64', {}) is None, allowed)
+
+    def test_static_load_widths_and_pair_store_offsets_come_from_effects(self):
+        code = [(0, 4, '.zload false 1 .rdi 0'), (4, 8, '.zpadddm 3 1 .rsi .rcx 64'),
+                (8, 12, '.zbroadcast 4 (.mem .rsi 0)'), (12, 16, '.jne 0')]
+        loop, = estimate.static_analyze(code, 'x86_64')['loops']
+        self.assertEqual((loop['load_count'],loop['load_bytes']), (3,132))
+        for op, size in [('.stnp64 .x1 .x2 .x0 32', 8), ('.stnp128 1 2 .x0 32', 16)]:
+            # These two writes share a base register but not an address.
+            with self.subTest(op=op):
+                _, heads = estimate.load_table('arm64')
+                row, bind = estimate._lookup_row_cached('arm64', heads, op)
+                stores = estimate._extract_mem_ops(row,bind)
+                self.assertEqual([(s['offset'],s['width']) for s in stores], [(32,size),(32+size,size)])
+
+    def test_critical_chain_follows_the_flag_after_a_decrement(self):
+        loop, = estimate.static_analyze([(0,4,'.mov 64 (.reg .rcx) (.mem .rdi 0)'),
+                                         (4,8,'.dec64 .rcx'), (8,12,'.jne 0')], 'x86_64')['loops']
+        self.assertEqual([s['row'] for s in loop['critical_chain']['steps']],
+                         ['mov64_rm', 'dec64', 'jne'])
+
+    def test_wide_memory_add_keeps_the_load_latency_and_port(self):
+        for arch in ('zen5', 'icelake'):
+            with self.subTest(arch=arch):
+                sim = estimate.uica_sim
+                pipe = sim.PIPELINES[arch]
+                expected = sim._UOPS_DB['paddd512m'][pipe['uops_arch']]['mem_lat']
+                code = [(0,6,'.zpadddm 3 1 .rsi .rcx 64')]
+                cost = estimate.static_analyze(code,'x86_64',arch)['whole_sim']
+                self.assertEqual(cost['cycles_per_iter'], expected)
+                self.assertTrue(set(pipe['load_ports']) & set(cost['port_utilization']))
+
+    def test_an_early_load_still_costs_time_after_its_register_is_reused(self):
+        for target, load, overwrite in [
+            ('x86_64', '.mov 64 (.reg .rax) (.mem .rdi 0)', '.mov 64 (.reg .rax) (.imm 7)'),
+            ('arm64', '.ldr64 .x0 .x1 0', '.movi .x0 7'),
+        ]:
+            with self.subTest(target=target):
+                code = [(0, 4, load), (4, 8, overwrite), (8, 12, '.ret')]
+                arch = estimate.ARCHS[estimate.DEFAULT_ARCH[target]]
+                latency = arch['classes']['load']['lat']
+                static = estimate.static_analyze(code, target)
+                self.assertGreaterEqual(static['whole']['critical_path'], latency)
+                tr = estimate.trace_memory({'main': code}, 'main', target)
+                self.assertGreaterEqual(estimate.analyze_memory(tr,target)['dyn_compute_cycles'], latency)
+
     def test_jump_over_code_costs_bytes_not_cycles(self):
         for target, jmp, op in [('x86_64', '.jmp', '.add 64 (.reg .rax) (.reg .rbx)'),
                                 ('arm64', '.b', '.add .x0 .x0 .x1')]:
@@ -308,6 +455,20 @@ class HazardTests(unittest.TestCase):
         mz_ok = estimate.analyze_memory(tr_ok, target, "zen5")
         self.assertEqual(mz_ok["alias_4k"], 0)
         self.assertEqual(mz_ok["hazard_cycles"], 0)
+
+    def test_low_twelve_bit_overlap_wraps_at_a_page_edge(self):
+        for target, store, load, base, src in [
+            ('x86_64', '.mov 64 (.mem .rdi 0) (.reg .rax)', '.mov 64 (.reg .rax) (.mem .rsi 0)', 'rdi', 'rsi'),
+            ('arm64', '.str64 .x2 .x0 0', '.ldr64 .x2 .x1 0', 'x0', 'x1'),
+        ]:
+            arch = 'zen5' if target == 'x86_64' else 'ampere1'
+            prog = {'f': [(0,4,store), (4,8,load), (8,12,'.ret')]}
+            for a,b in [(4093,4),(4,4093),(4093,5),(5,4093)]:
+                with self.subTest(target=target, a=a, b=b):
+                    tr = estimate.trace_memory(prog, 'f', target, init_regs={base: 0x100000+a, src: 0x200000+b})
+                    rep = estimate.analyze_memory(tr,target,arch)
+                    matches = [x for x in rep['details']['alias_4k'] if x['load_pc']==4]
+                    self.assertEqual(len(matches), int(min(a,b) == 4))
 
     def test_l1d_set_conflict_detection(self):
         # Zen 5 L1D: 48 KiB, 12 ways, 64 B lines -> 64 sets -> stride 4096 B maps every access to set 0!

@@ -59,7 +59,7 @@ def classify_row(row_name, target):
         if row_name in ("st1_4s", "str128", "str128_sp", "stnp128"): return "vec_store"
         if row_name.startswith("ldr"): return "load"
         if row_name.startswith("str") or row_name == "stnp64": return "store"
-        if row_name in ("eor_v", "orr_v", "and_v", "add_4s"): return "vec_alu"
+        if row_name in ("eor_v", "orr_v", "and_v", "add_4s", "xar_2d", "fmov_d"): return "vec_alu"
         if row_name in ("ushr_4s", "shl_4s"): return "vec_shift"
         if row_name in ("rev32_8h", "uzp1_4s", "uzp2_4s", "zip1_4s", "zip2_4s", "zip1_2d", "zip2_2d", "ext_4", "ext_8", "ext_12"): return "vec_shuf"
         if row_name in ("sha256h", "sha256h2", "sha256su0", "sha256su1"): return "vec_crypto"
@@ -69,7 +69,7 @@ def classify_row(row_name, target):
     if row_name in ("prefetcht0", "prefetcht0i", "prefetchnta"): return "prefetch"
     if row_name in ("xor64_same", "xor32_same", "pxord512_same"): return "zero"
     if row_name in ("mov64_rr", "mov32_rr", "movzx8_rr"): return "mov_rr"
-    if row_name in ("lea", "lea_data"): return "lea"
+    if row_name in ("lea", "lea_idx", "lea_data"): return "lea"
     if row_name in ("jmp", "je", "jne", "jae", "jb", "ja", "jbe"): return "branch"
     if row_name == "call": return "call"
     if row_name == "ret": return "ret"
@@ -271,16 +271,16 @@ def _extract_mem_from_expr(e, bind, direction, out):
         base, off, idx = None, 0, None
         if len(args) >= 1:
             base = _resolve_reg_expr(args[0], bind)
-        if len(args) >= 2:
-            c = _resolve_int_expr(args[1], bind)
+        for arg in args[1:]:
+            c = _resolve_int_expr(arg, bind)
             if c is not None:
-                off = c
+                off += c  # the second half of a paired store adds a displacement
             else:
-                idx = _resolve_reg_expr(args[1], bind)
-                off = None
-        if len(args) >= 3:
-            idx = _resolve_reg_expr(args[2], bind)
-        out.append({"dir": direction, "base": base, "offset": off, "index": idx, "width": width})
+                idx = _resolve_reg_expr(arg, bind)
+        op = {"dir": direction, "base": base, "offset": off, "index": idx, "width": width}
+        # The equations for two flags can refer to the same operand.
+        if op not in out:
+            out.append(op)
         return
     for a in e[2]:
         _extract_mem_from_expr(a, bind, direction, out)
@@ -541,63 +541,8 @@ def _is_frame_load(it, sp_reg):
 
 
 def _insn_load_bytes(it):
-    """Exact byte width read by a single decoded memory-load instruction, or 0."""
-    r = it["row"]
-    t = it["text"]
-    if r == "ldp" or r == "ldp_sp":
-        return 16
-    if r.startswith("vmov") and "_rm" in r:
-        return 64 if "zmm" in t else (32 if "ymm" in t else 16)
-    if r in ("movdqu_rm", "movdqa_rm", "ldr_q", "ldr_q_sp", "ldr128", "ldr128_sp", "ld1_4s"):
-        return 16
-    if r in ("mov64_rm", "mov_rm", "ldr64", "ldr64_sp", "ldr_x", "ldr_sp", "ldr", "pop") or (r.startswith("ldr") and ("x" in t or "sp" in t) and "q" not in r and "128" not in r and "32" not in r and "b" not in r and "h" not in r and "w" not in r):
-        return 8
-    if r in ("mov32_rm", "ldr32", "ldr32_sp", "ldr_w", "ldr_w_sp"):
-        return 4
-    if r in ("movzx16_rm", "ldrh"):
-        return 2
-    if r in ("movzx8_rm", "ldrb"):
-        return 1
-    if "byte ptr" in t and not t.startswith("mov byte ptr"):
-        return 1
-    if "dword ptr" in t and not t.startswith("mov dword ptr"):
-        return 4
-    if "qword ptr" in t and not t.startswith("mov qword ptr"):
-        return 8
-    if it["class"] in ("load", "vec_load"):
-        return 16 if it["class"] == "vec_load" else 8
-    return 0
-
-
-def _insn_store_bytes(it):
-    """Exact byte width written by a single decoded memory-store instruction, or 0."""
-    r = it["row"]
-    t = it["text"]
-    if r == "stp" or r == "stp_sp":
-        return 16
-    if r.startswith("vmov") and "_mr" in r:
-        return 64 if "zmm" in t else (32 if "ymm" in t else 16)
-    if r in ("movdqu_mr", "movdqa_mr", "str_q", "str_q_sp", "str128", "str128_sp", "st1_4s"):
-        return 16
-    if r in ("mov64_mr", "mov_mr", "str64", "str64_sp", "str_x", "str_sp", "push"):
-        return 8
-    if r in ("mov32_mr", "str32", "str32_sp", "str_w", "str_w_sp"):
-        return 4
-    if r in ("mov8_mr", "strb"):
-        return 1
-    if "byte ptr" in t and t.startswith("mov byte ptr"):
-        return 1
-    if "dword ptr" in t and t.startswith("mov dword ptr"):
-        return 4
-    if "qword ptr" in t and t.startswith("mov qword ptr"):
-        return 8
-    if it.get("row") == "stnp64":
-        return 16
-    if it.get("row") == "stnp128":
-        return 32
-    if it["class"] in ("store", "vec_store", "wide_store"):
-        return 64 if it["class"] == "wide_store" else (16 if it["class"] == "vec_store" else 8)
-    return 0
+    """Count the decoded load operands, including inputs to arithmetic."""
+    return sum(op['width'] for op in it['mem_ops'] if op['dir'] == 'load')
 
 
 def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, all_archs=False):
@@ -708,12 +653,17 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
         unit_rtp = collections.defaultdict(float)
         live_g, live_v = set(), set()
         peak_g, peak_v = 0, 0
+        crit = 0.0
         for it in seq:
             c = it["cost"]
             uops += c["uops"]
             unit_rtp[c["unit"]] += c["rtp"]
             start = max((ready[r] for r in it["reads"]), default=0.0)
             finish = start + c["lat"]
+            # Longest data dependency. Control transfers also use issue
+            # and branch capacity, but need not produce a data result.
+            if it['writes'] or it['mem_ops']:
+                crit = max(crit, finish)  # including results later overwritten
             for w in it["writes"]:
                 ready[w] = finish
             for reg in it["reads"] | it["writes"]:
@@ -722,7 +672,6 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
                     live_g.add(reg)
             peak_g = max(peak_g, len(live_g))
             peak_v = max(peak_v, len(live_v))
-        crit = max(ready.values(), default=0.0)
         fe = uops / arch["issue_width"]
         bounds = {"critical_path": crit, "frontend_issue": fe}
         for u, v in unit_rtp.items():
@@ -943,8 +892,10 @@ def _lookup_row_cached(target, heads, text):
 def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_steps=200000, line_maps=None, on_step=None):
     """Execute compiled function(s) concretely using core/conc.py and record every memory read/write.
     `programs`: {symbol: [(pc, end_pc, row_text), ...]}
-    `init_regs`: {reg_name: int} (defaults: sp/rsp at 0x70000000 aligned to 64 B, arg pointers at distinct
-                 4 KiB-separated 64 B-aligned buffers unless specified).
+    `init_regs`: {reg_name: int}. By default the caller's stack pointer is 0x70000000 and other
+    registers are zero. On x86 each call, including entry, puts a return address on the stack.
+    Count the accesses within the path, not the caller's initial push. Follow matched returns;
+    instruction addresses are local to each function, not a model of the linker.
     `on_step(symbol, pc, row, state)`, where given, is called after each instruction has run (`row` is its table row).
     Returns {"steps", "returned", "fault", "accesses", "final_regs", "sp_entry"}; each of `accesses` says
     what was read ("R"), written ("W") or prefetched ("P"), where, and where the stack pointer was."""
@@ -979,7 +930,13 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
         by_pc = {}
         for pc_i, end_pc_i, text_i in decoded:
             row_i, bind_i = _lookup_row_cached(target, heads, text_i)
-            by_pc[pc_i] = (end_pc_i, row_i, bind_i, text_i)
+            reads, writes, _, _ = row_rw(row_i, bind_i, target)
+            # Use actual byte addresses instead of static frame labels below.
+            op = dict(pc=pc_i, row=row_i.name, mem_ops=_extract_mem_ops(row_i, bind_i),
+                      reads={r for r in reads if not r.startswith('frame:')},
+                      writes={r for r in writes if not r.startswith('frame:')})
+            op['class'] = classify_row(row_i.name, target)
+            by_pc[pc_i] = (end_pc_i, row_i, bind_i, text_i, op)
         parsed_prog[sym] = by_pc
         return by_pc
 
@@ -1006,7 +963,7 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
             pc_s = f"{cur_sym}+{pc:#x}" if isinstance(pc, int) else f"{cur_sym}:{pc}"
             fault = f"no instruction at {pc_s}"
             break
-        end_pc, row, bind, text = by_pc[pc]
+        end_pc, row, bind, text, op = by_pc[pc]
         st.to, st.called, st.returned = None, None, False
         local_trace = []
         sp_was = st.g[sp_name]
@@ -1017,10 +974,18 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
             break
         if on_step is not None:
             on_step(cur_sym, pc, row, st)
-        reads_s, writes_s, _, _ = row_rw(row, bind, target)
-        dyn_ops.append((row.name, reads_s, writes_s))
+        dyn_ops.append((op, st.to is not None or st.called is not None or st.returned))
+        if target == 'x86_64':
+            if st.returned:
+                local_trace.append(('R', sp_was, 8))
+            elif st.called is not None:
+                st.g['rsp'] = (sp_was - 8) & table.M64
+                for j in range(8):
+                    st.mem[st.g['rsp'] + j] = (end_pc >> (8*j)) & 255
+                local_trace.append(('W', st.g['rsp'], 8))
         src_row = _source_lookup((line_maps or {}).get(cur_sym), pc)
-        for kind, addr, size in local_trace:
+        # CMP uses its one memory operand in both flag equations.
+        for kind, addr, size in dict.fromkeys(local_trace):
             accesses.append({
                 "step": steps,
                 "fn": cur_sym,
@@ -1028,7 +993,8 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
                 "kind": kind,
                 "addr": addr,
                 "size": size,
-                "sp": min(sp_was, st.g[sp_name]),  # the lowest the stack pointer was while the instruction ran
+                "sp": min(sp_was, st.g[sp_name]),  # lowest stack pointer during the instruction
+                "return_slot": st.returned and not call_stack,
                 "file": src_row["file"] if src_row else None,
                 "line": src_row["line"] if src_row else None,
                 "typed": src_row["typed"] if src_row else text,
@@ -1050,16 +1016,6 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
             call_stack.append((cur_sym, end_pc))
             if target == "arm64":
                 st.g["x30"] = end_pc
-            else:
-                # x86 call pushes an eight-byte return address.
-                st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
-                accesses.append({
-                    "step": steps - 1, "fn": cur_sym, "pc": pc, "kind": "W",
-                    "addr": st.g["rsp"], "size": 8, "sp": st.g["rsp"],
-                    "file": src_row["file"] if src_row else None,
-                    "line": src_row["line"] if src_row else None,
-                    "typed": src_row["typed"] if src_row else text,
-                })
             cur_sym, pc = callee, 0
             continue
         if st.to is not None:
@@ -1084,6 +1040,25 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
     }
 
 
+def _path(trace):
+    """One dependency graph for the schedule and the memory report.
+
+    A static instruction may run many times at different addresses. Give
+    each occurrence its own byte dependencies, even for partial overlaps.
+    """
+    accesses = iter(trace['accesses'])
+    access = next(accesses, None)
+    for step, (op, taken) in enumerate(trace.get('dyn_ops', ())):
+        item = dict(op, taken=taken)
+        while access is not None and access['step'] == step:
+            if access['kind'] in ('R', 'W'):
+                key = 'reads' if access['kind'] == 'R' else 'writes'
+                addr = access['addr']
+                item[key] = item[key].union(range(addr, addr + access['size']))
+            access = next(accesses, None)
+        yield item
+
+
 def trace_call(programs, entry, target, arch_name=None, **inputs):
     """Schedule one concrete execution, including calls, not a sum of loop estimates.
 
@@ -1097,7 +1072,6 @@ def trace_call(programs, entry, target, arch_name=None, **inputs):
         raise ValueError(f'{arch} does not describe {target}')
     calls = collections.Counter({entry: 1})
     counts = collections.Counter()
-    sites = []
 
     def visit(name, pc, row, state):
         counts[name] += 1
@@ -1105,25 +1079,16 @@ def trace_call(programs, entry, target, arch_name=None, **inputs):
             calls[state.called] += 1
         elif not state.returned and isinstance(state.to, str):
             calls[state.to] += 1  # tail call
-        sites.append((pc, state.to is not None or state.called is not None or state.returned))
 
     tr = trace_memory(programs, entry, target, on_step=visit, **inputs)
     tr['schedule'] = None
     if not tr['returned']:
         return tr
-    seq = []
-    for (row, reads, writes), (pc, taken) in zip(tr['dyn_ops'], sites, strict=True):
-        # Replace static frame labels with the addresses seen in this call.
-        seq.append({'pc': pc, 'row': row, 'class': classify_row(row, target), 'taken': taken,
-                    'reads': {r for r in reads if not r.startswith('frame:')},
-                    'writes': {r for r in writes if not r.startswith('frame:')}})
-    for access in tr['accesses']:
-        if access['kind'] in ('R', 'W'):
-            op = seq[access['step']]
-            deps = op['reads' if access['kind'] == 'R' else 'writes']
-            deps.update(range(access['addr'], access['addr'] + access['size']))
+    seq = list(_path(tr))
+    conditionals = [op['taken'] for op in seq if op['class'] == 'branch' and op['row'] not in ('b', 'jmp')]
     sim = uica_sim.simulate_loop(seq, arch, iterations=1)
     tr['schedule'] = {'arch': arch, 'cycles': sim['cycles_per_iter'], 'bottleneck': sim['bottleneck'],
+                      'conditional': len(conditionals), 'taken': sum(conditionals),
                       'instructions': dict(counts), 'calls': dict(calls), 'fused_pairs': sim['fused_pairs']}
     return tr
 
@@ -1183,6 +1148,8 @@ def analyze_memory(trace_result, target, arch_name=None, frame=None, store_windo
     hz = arch["hazards"]
     accesses = trace_result["accesses"]
     sp_entry = trace_result["sp_entry"]
+    if target == 'x86_64' and sp_entry is not None:
+        sp_entry -= 8  # frame offsets start below the caller's return address
 
     reads = writes = bytes_read = bytes_written = 0
     lines_read, lines_written, pages = set(), set(), set()
@@ -1244,14 +1211,13 @@ def analyze_memory(trace_result, target, arch_name=None, frame=None, store_windo
                             })
                 elif hz["alias_4k"] > 0 and not matched_alias:
                     # 4K aliasing: different 4 KiB pages (non-overlapping), overlapping low 12 bits
-                    sl12, sh12 = st["addr"] & 0xFFF, (st["addr"] & 0xFFF) + st["size"]
-                    ll12, lh12 = addr & 0xFFF, (addr & 0xFFF) + size
-                    if max(sl12, ll12) < min(sh12, lh12):
+                    # Either start lies within the other interval, modulo 4096.
+                    if (addr - s_lo) % 4096 < st['size'] or (s_lo - addr) % 4096 < size:
                         matched_alias = True
                         alias_4k.append({
                             "load_fn": a["fn"], "load_pc": a["pc"], "load_line": a["line"], "load_typed": a["typed"],
                             "store_fn": st["fn"], "store_pc": st["pc"], "store_line": st["line"], "store_typed": st["typed"],
-                            "low12": ll12, "load_addr": addr, "store_addr": st["addr"],
+                            "low12": addr % 4096, "load_addr": addr, "store_addr": st["addr"],
                         })
         elif kind == "W":
             recent_stores.append(a)
@@ -1266,37 +1232,20 @@ def analyze_memory(trace_result, target, arch_name=None, frame=None, store_windo
     )
     # Dynamic compute lower bound across the actual executed trace (including loops, callees,
     # and concrete memory store-to-load dependency chains on matching byte addresses).
-    acc_by_step = collections.defaultdict(list)
-    for a in accesses:
-        acc_by_step[a["step"]].append(a)
     classes = arch["classes"]
     d_ready = collections.defaultdict(float)
-    mem_ready = {}
-    d_uops = 0.0
+    d_uops = d_crit = 0.0
     d_unit = collections.defaultdict(float)
-    for step_idx, (rname, rset, wset) in enumerate(trace_result.get("dyn_ops", ())):
-        c = classes[classify_row(rname, target)]
+    for op in _path(trace_result):
+        c = classes[op['class']]
         d_uops += c["uops"]
         d_unit[c["unit"]] += c["rtp"]
-        start = max((d_ready[r] for r in rset if not r.startswith("frame:")), default=0.0)
-        step_accs = acc_by_step.get(step_idx)
-        if step_accs:
-            for a in step_accs:
-                if a["kind"] == "R":
-                    for b in range(a["addr"], a["addr"] + a["size"]):
-                        t_w = mem_ready.get(b)
-                        if t_w is not None and t_w > start:
-                            start = t_w
+        start = max((d_ready[r] for r in op['reads']), default=0.0)
         fin = start + c["lat"]
-        for w in wset:
-            if not w.startswith("frame:"):
-                d_ready[w] = fin
-        if step_accs:
-            for a in step_accs:
-                if a["kind"] == "W":
-                    for b in range(a["addr"], a["addr"] + a["size"]):
-                        mem_ready[b] = fin
-    d_crit = max(d_ready.values(), default=0.0)
+        if op['writes']:
+            d_crit = max(d_crit, fin)
+        for w in op['writes']:
+            d_ready[w] = fin
     d_fe = d_uops / arch["issue_width"]
     d_bounds = {"critical_path": d_crit, "frontend_issue": d_fe}
     for u, v in d_unit.items():
@@ -1499,6 +1448,8 @@ def format_report(symbol, static_rep, mem_rep=None):
         if schedule:
             lines.append(f"  path:   ~{schedule['cycles']:.1f} cycles including callees "
                          f"({schedule['arch']}, hot data, correct branch prediction)")
+            if schedule['conditional']:
+                lines.append(f"    conditional branches taken: {schedule['taken']} of {schedule['conditional']}")
             for name, count in sorted(schedule['instructions'].items(), key=lambda p: -p[1]):
                 lines.append(f"    {name}: {count} instructions in {schedule['calls'][name]} invocation(s)")
         elif mem_rep.get('fault'):

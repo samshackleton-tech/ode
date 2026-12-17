@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """advice/extract_uops.py: extract per-instruction port masks, uops, latencies, and measured
-throughputs from uops.info's `instructions.xml` for every row of `core/x86.tab`.
+throughputs from uops.info's `instructions.xml` for the x86 rows with a mapping below.
 
 Produces `advice/uops_ports.json` for modern x86-64 microarchitectures (ZEN5, ZEN4, ZEN3, ICL,
 EMR, ADL-P). Strictly advisory — never read by `proof-core/odeverify` or `lang/odec.py`.
@@ -8,13 +8,14 @@ EMR, ADL-P). Strictly advisory — never read by `proof-core/odeverify` or `lang
 Usage:
     python3 advice/extract_uops.py /path/to/instructions.xml
 """
-import json, os, re, sys
+import json, os, sys
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCHS = ("ZEN5", "ZEN4", "ZEN3", "ICL", "EMR", "ADL-P")
 
-# Map every `core/x86.tab` row name -> ordered candidate `uops.info` instruction strings.
+# Table row -> ordered candidate instruction strings. Without a matching
+# measurement the simulator uses a class estimate.
 ROW_TO_UOPS = {
     "add64_rr":      ["ADD_01 (R64, R64)"],
     "add64_ri":      ["ADD (R64, I8)", "ADD (R64, I32)"],
@@ -40,6 +41,12 @@ ROW_TO_UOPS = {
     "mov64_ri":      ["MOV (R64, I32)", "MOV (R64, I64)"],
     "mov64_rm":      ["MOV (R64, M64)"],
     "mov64_mr":      ["MOV (M64, R64)"],
+    "cmove64_rr":    ["CMOVZ (R64, R64)", "CMOVE (R64, R64)", "CMOVcc (R64, R64)"],
+    "cmovne64_rr":   ["CMOVNZ (R64, R64)", "CMOVNE (R64, R64)", "CMOVcc (R64, R64)"],
+    "cmovb64_rr":    ["CMOVB (R64, R64)", "CMOVcc (R64, R64)"],
+    "cmovae64_rr":   ["CMOVNB (R64, R64)", "CMOVAE (R64, R64)", "CMOVcc (R64, R64)"],
+    "cmova64_rr":    ["CMOVNBE (R64, R64)", "CMOVA (R64, R64)", "CMOVA/BE (R64, R64)"],
+    "cmovbe64_rr":   ["CMOVBE (R64, R64)", "CMOVA/BE (R64, R64)"],
     "lea":           ["LEA_B_D8 (R64)", "LEA_B (R64)"],
     "lea_idx":       ["LEA_B_I (R64)", "LEA_B_IS (R64)"],
     "lea_data":      ["LEA_B_D32 (R64)", "LEA_B (R64)"],
@@ -81,6 +88,13 @@ ROW_TO_UOPS = {
     "pslld128":      ["VPSLLD (XMM, XMM, I8)", "PSLLD (XMM, I8)"],
     "psrld128":      ["VPSRLD (XMM, XMM, I8)", "PSRLD (XMM, I8)"],
     "por128":        ["VPOR (XMM, XMM, XMM)", "POR (XMM, XMM)"],
+    "pand128":       ["VPAND (XMM, XMM, XMM)", "PAND (XMM, XMM)"],
+    "palignr4":      ["VPALIGNR (XMM, XMM, XMM, I8)"],
+    "palignr8":      ["VPALIGNR (XMM, XMM, XMM, I8)"],
+    "palignr12":     ["VPALIGNR (XMM, XMM, XMM, I8)"],
+    "sha256msg1":    ["SHA256MSG1 (XMM, XMM)"],
+    "sha256msg2":    ["SHA256MSG2 (XMM, XMM)"],
+    "sha256rnds2":   ["SHA256RNDS2 (XMM, XMM, XMM0)"],
     "pshufb128":     ["PSHUFB (XMM, XMM)", "VPSHUFB (XMM, XMM, XMM)"],
     "pshufd128":     ["PSHUFD (XMM, XMM, I8)", "VPSHUFD (XMM, XMM, I8)"],
     "shufps128":     ["VSHUFPS (XMM, XMM, XMM, I8)", "SHUFPS (XMM, XMM, I8)"],
@@ -115,47 +129,6 @@ ROW_TO_UOPS = {
 }
 
 ZERO_IDIOM_ROWS = {"xor64_same", "xor32_same", "pxord512_same"}
-
-
-def parse_ports(port_str):
-    """Parse uops.info port string like '1*FP0123' or '1*p23+1*p0156' into [(count, [port_names])]."""
-    if not port_str:
-        return []
-    out = []
-    for chunk in port_str.split("+"):
-        chunk = chunk.strip()
-        m = re.match(r"^(\d+)\*(.+)$", chunk)
-        if not m:
-            continue
-        cnt = int(m.group(1))
-        spec = m.group(2)
-        if spec.startswith("FP"):
-            ports = [f"FP{c}" for c in spec[2:] if c.isdigit()]
-        elif spec.startswith("p"):
-            # Intel style: p0156, p23, p06, p0123, p23A, etc.
-            body = spec[1:]
-            ports = []
-            i = 0
-            while i < len(body):
-                if body[i].isdigit():
-                    tok = "p" + body[i]
-                    if i + 1 < len(body) and body[i + 1].isalpha():
-                        tok += body[i + 1]
-                        i += 2
-                    else:
-                        i += 1
-                    ports.append(tok)
-                else:
-                    i += 1
-        elif spec.startswith("ALU"):
-            ports = [f"ALU{c}" for c in spec[3:] if c.isdigit()]
-        elif spec.startswith("AGU"):
-            ports = [f"AGU{c}" for c in spec[3:] if c.isdigit()]
-        else:
-            ports = [spec]
-        if ports:
-            out.append([cnt, ports])
-    return out
 
 
 def main():
@@ -203,19 +176,18 @@ def main():
                 rec = {
                     "uops": int(m.get("uops")) if m.get("uops") else 1,
                     "ports_raw": m.get("ports") or "",
-                    "ports": parse_ports(m.get("ports") or ""),
                     "tp": float(tp_s) if tp_s else None,
                     "lat": max(reg_lats) if reg_lats else (max(mem_lats) if mem_lats else 1.0),
                     "mem_lat": max(mem_lats) if mem_lats else None,
                 }
                 # Do not overwrite an earlier entry that has port details with one lacking ports
                 prev = by_arch.get(an)
-                if prev is None or (not prev["ports"] and rec["ports"]) or (not is_zero and prev.get("_zero")):
+                if prev is None or (not prev["ports_raw"] and rec["ports_raw"]) or (not is_zero and prev.get("_zero")):
                     rec["_zero"] = is_zero
                     by_arch[an] = rec
         elem.clear()
 
-    # Build clean per-row table for all 96 x86.tab rows
+    # Keep only the original port masks. The scheduler decodes them once.
     table_out = {}
     missing = []
     for row_name, cands in ROW_TO_UOPS.items():
@@ -249,7 +221,7 @@ def main():
     print(f"Wrote {out_path}: {len(table_out)} rows ({len(missing)} missing: {missing})")
     for an in ARCHS:
         have = sum(1 for v in table_out.values() if an in v)
-        with_ports = sum(1 for v in table_out.values() if an in v and v[an]["ports"])
+        with_ports = sum(1 for v in table_out.values() if an in v and v[an]["ports_raw"])
         print(f"  {an:6s}: {have}/{len(table_out)} rows matched ({with_ports} with explicit port masks)")
 
 

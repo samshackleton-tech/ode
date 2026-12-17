@@ -562,6 +562,7 @@ def extract_loop_seq(obj_path, symbol):
         parsed.append({
             "pc": pc, "end": end_pc, "len": end_pc - pc, "row": row.name,
             "class": cls, "reads": reads, "writes": writes, "jump": jtgt,
+            "mem_ops": estimate._extract_mem_ops(row, bind),
         })
     # Pick the largest backward-edge loop
     best = None

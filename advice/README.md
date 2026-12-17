@@ -1,10 +1,10 @@
 # Performance and memory advice
 
-Does a loop read the whole buffer? Which loads cross a cache line? Use `ode advise` to examine one input. The adviser reports what the interpreter did and estimates what the instructions might cost. A hardware measurement answers a different question.
+Does a loop read the whole buffer? `ode advise` shows which instructions run on one input and estimates their cost. Measure the program on hardware to find out how fast it runs.
 
 ## One loop, two inputs
 
-Run [all_zero](../paper/examples/all_zero_hl.ode) on the AmpereOne model (`--arch ampere1`). In this AArch64 example, `--arg x1=N` sets the input length. From the repository root:
+[all_zero](../paper/examples/all_zero_hl.ode) returns true if every byte is zero. Try an empty slice and a slice of 64 bytes on the AmpereOne model. The AArch64 caller passes the length in register `x1`. Run these commands from the repository root:
 
 ```sh
 src=paper/examples/all_zero_hl.ode
@@ -12,28 +12,33 @@ python3 lang/ode_tool.py advise "$src" --target arm64 --arch ampere1 --trace --a
 python3 lang/ode_tool.py advise "$src" --target arm64 --arch ampere1 --trace --arg x1=64
 ```
 
-Both commands report 13 instructions in 52 bytes. Look for these two memory lines, first for length zero, then for length 64:
+The function contains 13 instructions in 52 bytes. Only five execute on the first input and nine on the second. The two memory lines show how much each run reads:
 
 ```text
 memory (5 dynamic steps, returned=True): 0 loads (0 B), 0 stores (0 B)
 memory (9 dynamic steps, returned=True): 1 loads (1 B), 0 stores (0 B)
 ```
 
-The empty slice needs no load. The 64-byte slice needs **one**: the first sample byte is 1, so `all_zero` returns false immediately. A trace of one run is different from the verifier’s claim about all admissible inputs.
+The empty slice needs no load. The branch at the loop test jumps straight to the end: `conditional branches taken: 1 of 1`. In the second run the adviser supplies sample bytes starting with 1. Neither the loop test nor the test for a zero byte jumps (`0 of 2`), so the function returns false after one load. The counts describe the path, not how well the processor predicts it.
 
-A cheap loop can be expensive if its body calls a helper many times. With `--trace`, the `path` line estimates the cost of a single call from entry to return, including the helpers it actually visits. The following lines count calls and instructions by function. The simulator follows register dependencies and overlapping bytes in memory. It assumes hot data and correct branch prediction. A missing helper or exhausted step budget gives only a prefix, not a prediction for the whole call.
+A cheap loop can be expensive if its body calls a helper many times. With `--trace`, the `path` line estimates the cost of a single call from entry to return, including the helpers it visits. The report counts calls and instructions by function. A missing helper or a step limit stops the trace. The counts then cover only the path so far.
 
 ## Reading the report
 
 * **Code.** [estimate.py](estimate.py) counts bytes and instructions and locates loops in the decoded function. Add `--asm` to inspect the instructions.
-* **Memory.** With `--trace` the [interpreter](../core/conc.py) records addresses and widths. Look for `returned=True` to confirm that execution reached a return. Try `--align 7` to offset the sample buffers by seven bytes. Line and page crossings depend on the profile. Overlapping accesses, address aliases and cache-set pressure can indicate possible stalls.
-* **Estimates.** The model considers dependencies and execution resources. [uica_sim.py](uica_sim.py) simulates instruction scheduling. The memory model estimates cache misses. Use the estimates to select variants to measure on hardware.
+* **Memory.** With `--trace` the [interpreter](../core/conc.py) reports the addresses and widths of data accesses. On x86-64 the adviser also counts the stack write for each call to a helper and the read for each return, including the final return. On AArch64 the return address goes in a register. Try `--align 7` to offset the sample buffers by seven bytes. Line and page crossings depend on the profile.
+* **Estimates.** The [scheduler](uica_sim.py) follows dependencies through registers and overlapping bytes in memory. It assumes hot data and correct branch prediction. It does not model instruction fetch alignment or overlap between successive calls from the caller. The memory report estimates cache misses separately. Use these estimates to choose variants to measure on hardware.
 
-Choose the instruction set with `--target` and the processor profile with `--arch`. [arch.json](arch.json) lists `zen3`, `zen4`, `zen5` and `icelake` for `x86_64`, and `apple_m` and `ampere1` for `arm64`. Use `--all-archs` to compare the profiles for one target.
+Choose the instruction set with `--target` and the processor model with `--arch`. [arch.json](arch.json) lists the models and their cache line and page sizes. Use `--all-archs` to compare the models for one target.
 
 ## Limits and tests
 
-For example, adding `--max-bytes 51` to either command above makes the 52-byte routine exceed its budget. The command exits with status 2. Other limits cover instruction-cache lines, frame size and loop cycles. With a memory trace you can also limit line splits, page crossings, partial store-to-load forwards and 4 KiB aliasing. See `python3 lang/ode_tool.py advise --help` for the flags and `python3 advice/test_estimate.py` for tests.
+A build can report when a routine grows. Add `--max-bytes 51` to either command above. The 52-byte routine exceeds the budget, so the command exits with status 2. To see all the limits and run the adviser tests:
+
+```sh
+python3 lang/ode_tool.py advise --help
+python3 advice/test_estimate.py
+```
 
 ## Recorded measurements
 

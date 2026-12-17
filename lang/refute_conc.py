@@ -442,6 +442,10 @@ def _outside(tr, buf_info, target, line_maps):
     top = tr["sp_entry"] - (8 if target == "x86_64" else 0)
     for a in tr["accesses"]:
         lo, hi, size = a["addr"], a["addr"] + a["size"], a["size"]
+        # The caller supplies the return address. Only RET itself may
+        # consume that slot; a load at the same address is still a fault.
+        if target == 'x86_64' and a.get('return_slot') and (a['kind'], lo, size) == ('R', top, 8):
+            continue
         if a["kind"] == "P" or a["sp"] <= lo and hi <= top or any(at <= lo and hi <= at + n for at, n, _ in buf_info.values()):
             continue
         near = [(name, at, n) for name, (at, n, _) in buf_info.items() if at - APART // 2 <= lo < at + n + APART // 2]

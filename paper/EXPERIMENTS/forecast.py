@@ -161,6 +161,10 @@ def feedback(report, helper_map=None):
         msg.append(f'  {label}: {calls[name]}, {count}')
     reads, writes = (sum(r[k] for r in rows) for k in ('read','written'))
     msg.append(f'Total traffic in the trace: {reads} B read, {writes} B written.')
+    branches = sum(r['conditional'] for r in rows)
+    if branches:
+        taken = sum(r['taken'] for r in rows)
+        msg.append(f'Total conditional branches taken: {taken} of {branches}. No branch misses modeled.')
     msg.append('Modeled limit by case: '+', '.join(r['bottleneck'] for r in rows))
     return '\n'.join(msg)
 

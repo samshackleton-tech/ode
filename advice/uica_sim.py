@@ -1,28 +1,43 @@
 #!/usr/bin/env python3
-"""advice/uica_sim.py: uiCA-style cycle-accurate out-of-order pipeline simulator for Ode.
+"""advice/uica_sim.py: uiCA-style out-of-order scheduling estimates for Ode.
 
 Unlike coarse static lower bounds or LLVM scheduling-table throughput sums, this simulator models:
-  1. Front-end fetch / op-cache windows (64 B cache-line boundaries) and decode/issue width;
+  1. Dispatch width and, on some processors, a dispatch boundary at a taken branch;
+     no prediction of fetch alignment or branch misses;
   2. Macro-op fusion (`cmp`/`test`/`add`/`sub`/`dec` + conditional branch -> 1 fused uop);
   3. Zero-latency rename-stage move and zero-idiom elimination (`xor r,r`, `mov r,r`, `vmovdqa`);
   4. Finite ROB, dispatch width, and split (Zen / Apple M) vs. unified (Intel) scheduler queues;
   5. Real per-instruction `uops.info` port bitmasks (`advice/uops_ports.json`) with dynamic
-     earliest-free / least-loaded port selection and measured fractional port occupancy;
+     earliest-free / least-loaded port selection and occupancy rounded to cycles;
   6. Multi-iteration steady-state loop simulation capturing inter-iteration overlap and
      loop-carried dependency chains.
 
 Strictly advisory — never imported or relied on by `proof-core/odeverify` or `lang/odec.py`.
 """
-import collections, heapq, json, math, os, sys
+import collections, heapq, json, math, os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-for d in (os.path.join(ROOT, "core"), os.path.join(ROOT, "arm64"), os.path.join(ROOT, "kcheck")):
-    if d not in sys.path:
-        sys.path.insert(0, d)
+
+
+def parse_ports(mask):
+    """The alternatives after p are individual hexadecimal port numbers.
+    For example, 1*p23A means one operation on port 2, 3 or 10.
+    """
+    groups = []
+    for term in mask.split('+') if mask else ():
+        match = re.fullmatch(r'([1-9][0-9]*)\*(p|FP|ALU|AGU)([0-9A-F]+)', term.strip())
+        if not match:
+            raise ValueError(f'bad port mask: {mask}')
+        count, prefix, digits = match.groups()
+        groups.append((int(count), [prefix + str(int(d,16)) for d in digits]))
+    return groups
+
 
 with open(os.path.join(HERE, "uops_ports.json"), "r", encoding="utf-8") as _f:
     _UOPS_DB = json.load(_f)["rows"]
+for _row in _UOPS_DB.values():
+    for _cost in _row.values():
+        _cost['ports'] = parse_ports(_cost['ports_raw'])
 
 # Microarchitecture pipeline parameters (calibrated from published specs + bare-metal PMU counters).
 PIPELINES = {
@@ -30,7 +45,6 @@ PIPELINES = {
         "uops_arch": "ZEN5",
         "target": "x86_64",
         "fe_width": 8,              # 8-wide dispatch/rename (dual 4-wide decode / op-cache)
-        "opcache_line_uops": 12,    # max uops delivered per 64B op-cache window per cycle
         "rob_size": 448,
         "retire_width": 8,
         "int_dispatch_width": 6,    # Zen 5 integer execution dispatch width (calibrated via PMU: 14 ALU -> 3.01 cyc, 14 mov -> 2.01 cyc)
@@ -42,7 +56,6 @@ PIPELINES = {
         "branch_ports": ["ALU0", "ALU1", "ALU2"],
         "load_ports": ["AGU0", "AGU1", "AGU2", "AGU3"],  # Zen 5 has 4 L1D load AGUs (PMU: 8 loads = 2.20 cyc)
         "store_ports": ["AGU0", "AGU1", "AGU2", "AGU3"],
-        "store_data_ports": ["FP4", "FP5"],
         "fp_ports": ["FP0", "FP1", "FP2", "FP3"],
         "macro_fusion": True,
         "fuse_alu_jcc": True,       # AMD Zen fuses cmp/test/add/sub/and/or/dec + jcc
@@ -64,7 +77,6 @@ PIPELINES = {
         "uops_arch": "ZEN4",
         "target": "x86_64",
         "fe_width": 6,
-        "opcache_line_uops": 9,
         "rob_size": 320,
         "retire_width": 8,
         "int_dispatch_width": 6,
@@ -76,7 +88,6 @@ PIPELINES = {
         "branch_ports": ["ALU0", "ALU1"],
         "load_ports": ["AGU0", "AGU1", "AGU2"],
         "store_ports": ["AGU0", "AGU1", "AGU2"],
-        "store_data_ports": ["FP4", "FP5"],
         "fp_ports": ["FP0", "FP1", "FP2", "FP3"],
         "macro_fusion": True,
         "fuse_alu_jcc": True,
@@ -95,7 +106,6 @@ PIPELINES = {
         "uops_arch": "ZEN3",
         "target": "x86_64",
         "fe_width": 6,
-        "opcache_line_uops": 8,
         "rob_size": 256,
         "retire_width": 8,
         "int_dispatch_width": 6,
@@ -107,7 +117,6 @@ PIPELINES = {
         "branch_ports": ["ALU0", "ALU1"],
         "load_ports": ["AGU0", "AGU1", "AGU2"],
         "store_ports": ["AGU0", "AGU1"],
-        "store_data_ports": ["FP4", "FP5"],
         "fp_ports": ["FP0", "FP1", "FP2", "FP3"],
         "macro_fusion": True,
         "fuse_alu_jcc": True,
@@ -126,7 +135,6 @@ PIPELINES = {
         "uops_arch": "ICL",
         "target": "x86_64",
         "fe_width": 5,
-        "opcache_line_uops": 6,
         "rob_size": 352,
         "retire_width": 5,
         "int_dispatch_width": 5,
@@ -137,7 +145,6 @@ PIPELINES = {
         "branch_ports": ["p0", "p6"],
         "load_ports": ["p2", "p3"],
         "store_ports": ["p4", "p9"],
-        "store_data_ports": ["p7", "p8"],
         "fp_ports": ["p0", "p1", "p5"],
         "macro_fusion": True,
         "fuse_alu_jcc": True,
@@ -156,18 +163,16 @@ PIPELINES = {
         "uops_arch": "EMR",
         "target": "x86_64",
         "fe_width": 6,
-        "opcache_line_uops": 8,
         "rob_size": 512,
         "retire_width": 8,
         "int_dispatch_width": 6,
         "fp_dispatch_width": 6,
         "fp_sched_size": 192,
         "int_sched_size": 192,
-        "alu_ports": ["p0", "p1", "p5", "p6", "p10"],
+        "alu_ports": ["p0", "p1", "p5", "p6", "p11"],
         "branch_ports": ["p0", "p6"],
         "load_ports": ["p2", "p3", "p10"],
         "store_ports": ["p4", "p9"],
-        "store_data_ports": ["p7", "p8"],
         "fp_ports": ["p0", "p1", "p5"],
         "macro_fusion": True,
         "fuse_alu_jcc": True,
@@ -186,7 +191,6 @@ PIPELINES = {
         "uops_arch": None,
         "target": "arm64",
         "fe_width": 8,              # PMU: Apple M6 steady-state dispatch (probe_mov_elim=1.72, rand_08_mixed=3.35)
-        "opcache_line_uops": 8,
         "rob_size": 630,
         "retire_width": 8,
         "int_dispatch_width": 8,
@@ -197,7 +201,6 @@ PIPELINES = {
         "branch_ports": ["I4", "I5"],
         "load_ports": ["L0", "L1", "L2"],      # PMU: 3 load pipes shared by GPR & NEON loads (ld_x_12=3.96, ld_q_12=3.99)
         "store_ports": ["S0", "S1"],
-        "store_data_ports": ["S0", "S1"],
         "fp_ports": ["V0", "V1", "V2", "V3"],  # PMU: 4 symmetric NEON pipes (all lat=2.000 cyc, 4.00/cyc at 16 chains)
         "macro_fusion": True,
         "fuse_alu_jcc": False,
@@ -216,7 +219,6 @@ PIPELINES = {
         "uops_arch": None,
         "target": "arm64",
         "fe_width": 4,
-        "opcache_line_uops": 4,
         "rob_size": 256,
         "retire_width": 4,
         "int_dispatch_width": 4,
@@ -227,7 +229,6 @@ PIPELINES = {
         "branch_ports": ["I2", "I3"],
         "load_ports": ["L0", "L1"],
         "store_ports": ["S0", "S1"],
-        "store_data_ports": ["S0", "S1"],
         "fp_ports": ["V0", "V1"],
         "macro_fusion": True,       # PMU: AmpereOne macro-fuses cmp+b.lo (3.52, 4.54, 5.03, 6.52 cyc)
         "fuse_alu_jcc": False,
@@ -354,6 +355,25 @@ def _uop_spec_for_row(row_name, cls, pipe):
     return [(pipe["alu_ports"], 1.0)], 1.0, False, False, 1
 
 
+def _load_part(item, pipe, latency):
+    """For a memory arithmetic operation, separate the load from the ALU.
+
+    The tabulated memory latency includes the arithmetic. The load can
+    start before the other register operand arrives. A store to any byte
+    of the operand, or a change to the address, delays the load itself.
+    """
+    if item['class'] not in ('alu_mem', 'wide_alu'):
+        return None
+    rec = _UOPS_DB.get(item['row'], {}).get(pipe['uops_arch'])
+    if not rec or rec['mem_lat'] is None:
+        return None
+    inputs = {r for r in item['reads'] if isinstance(r,int) or r.startswith('frame:')}
+    for op in item.get('mem_ops', ()):
+        if op['dir'] == 'load':
+            inputs.update(r for r in (op['base'], op['index']) if r is not None)
+    return inputs, max(0.0, rec['mem_lat'] - latency)
+
+
 def _can_fuse(prev_item, cur_item, pipe):
     """Return True if `prev_item` + `cur_item` macro-op fuse into a single uop in the front end."""
     if not pipe["macro_fusion"]:
@@ -375,12 +395,11 @@ def _can_fuse(prev_item, cur_item, pipe):
 
 
 def simulate_loop(seq, arch_name, iterations=12, overrides=None):
-    """Run a uiCA-style cycle-accurate out-of-order simulation over `iterations` steady-state
-    iterations of decoded instruction list `seq` (each item has `pc`, `end`, `len`, `row`,
-    `class`, `reads`, `writes`).
+    """Estimate a path once or a loop over several iterations. Each decoded
+    instruction names its row, class, reads, writes and memory operands.
 
     Returns a dictionary with:
-      - `cycles_per_iter`: steady-state measured cycles per iteration
+      - `cycles_per_iter`: modeled cycles per iteration
       - `iter_deltas`: last 4 per-iteration cycle deltas (for convergence inspection)
       - `bottleneck`: primary limiting stage (`frontend`, `fp_dispatch`, `rob`, `ports:<p>`, `dependency`)
       - `fused_pairs`: number of macro-op fused pairs per iteration
@@ -394,7 +413,7 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
     if overrides:
         pipe.update(overrides)
 
-    # Step 1: Preprocess one iteration — apply macro-op fusion & annotate uops/ports/64B fetch windows.
+    # Apply macro-op fusion and identify execution resources.
     micro_seq = []
     fused_pairs = 0
     elim_count = 0
@@ -409,8 +428,7 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
             # Only the internal flag read disappears. A later operation
             # can still depend on the flags produced by the comparison.
             micro_seq.append({
-                "pc": it["pc"],
-                "line64": it["pc"] // 64,
+                "load": _load_part(it, pipe, lat),
                 "row": f"{it['row']}+{nxt['row']}",
                 "taken": nxt.get("taken", False),
                 "reads": it["reads"] | (nxt["reads"] - it["writes"]),
@@ -442,8 +460,7 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
         if is_elim:
             elim_count += 1
         micro_seq.append({
-            "pc": it["pc"],
-            "line64": it["pc"] // 64,
+            "load": _load_part(it, pipe, lat),
             "row": it["row"],
             "taken": it.get("taken", False),
             "reads": set(it["reads"]),
@@ -454,13 +471,20 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
             "is_mem": it["class"] in ("load", "store", "vec_load", "vec_store", "wide_load", "wide_store", "wide_bcast", "prefetch"),
             "is_elim": is_elim,
             "fe_uops": fe_uops,
-            "is_branch": it["class"] == "branch",
         })
         i += 1
 
+    # A fused memory compare still uses a load port. Some masks name
+    # the load explicitly; others list only the arithmetic ports.
+    for op in micro_seq:
+        if op['load'] is not None:
+            ports = pipe['load_ports']
+            rest = [g for g in op['groups'] if not set(g[0]).issubset(ports)]
+            op['groups'] = [(ports, 1.0)] + rest
+
     fe_uops_iter = sum(m["fe_uops"] for m in micro_seq)
 
-    # Step 2: Out-of-order cycle-accurate dispatch + dynamic least-loaded port scheduling.
+    # Out-of-order issue on the earliest available, least loaded port.
     # Register readiness (rename handles WAR/WAW automatically; only true RAW dependencies tracked!).
     reg_ready = collections.defaultdict(float)
     # Track last producer class & pipe per register (for cross-pipe FP bypass delay on Zen 5 / Apple M)
@@ -484,7 +508,6 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
     fe_width = pipe["fe_width"]
     int_disp_width = pipe.get("int_dispatch_width", fe_width)
     fp_disp_width = pipe["fp_dispatch_width"]
-    opcache_win = pipe["opcache_line_uops"]
     rob_size = pipe["rob_size"]
     retire_width = pipe["retire_width"]
     fp_sched = pipe["fp_sched_size"]
@@ -603,17 +626,20 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
             # Dynamic least-loaded earliest-free port selection (true out-of-order uiCA scheduler)
             chosen_fp_port = None
             if not op["groups"]:
-                exec_start = earliest
                 exec_done = earliest + op["lat"]
             else:
                 exec_done = earliest
-                exec_start = earliest
-                for ps, occ in op["groups"]:
+                for index, (ps, occ) in enumerate(op["groups"]):
                     occ_i = max(1, int(round(occ)))
                     # Compute per-port ready time (accounting for cross-pipe NEON bypass on Apple M)
+                    loading = index == 0 and op['load'] is not None
+                    ready = earliest
+                    if loading:
+                        inputs, lag = op['load']
+                        ready = max(float(disp_cyc), max((reg_ready[r] for r in inputs), default=0.0))
                     best_p, best_st, best_key = None, 0, None
                     for p in ps:
-                        p_ready = earliest
+                        p_ready = ready
                         if fp_cross_pipe_lat > 0.0 and p in fp_port_set:
                             for r in op["reads"]:
                                 rp = reg_pipe.get(r)
@@ -632,16 +658,18 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
                     for j in range(occ_i):
                         b.add(st + j)
                     port_work[chosen] += occ_i
-                    if st > exec_start:
-                        exec_start = float(st)
-                    if st + op["lat"] > exec_done:
-                        exec_done = st + op["lat"]
+                    if loading:
+                        earliest = max(earliest, st + lag)
+                    else:
+                        exec_done = max(exec_done, st + op["lat"])
                     heapq.heappush(q_inflight, float(st + 1))
 
             for w in op["writes"]:
                 reg_ready[w] = exec_done
                 if cur_fp_kind is not None:
                     reg_fp_kind[w] = cur_fp_kind
+                else:
+                    reg_fp_kind.pop(w, None)
                 if chosen_fp_port is not None:
                     reg_pipe[w] = chosen_fp_port
                 elif w in reg_pipe:
@@ -753,12 +781,17 @@ def critical_path_chain(seq, arch_name, line_map=None):
         for r in reads:
             if r in reg_best and reg_best[r][0] > start:
                 start, pred = reg_best[r]
+        load = _load_part(it, pipe, lat)
+        if load is not None:
+            inputs, lag = load
+            when, src = max((reg_best.get(r, (0.0, -1)) for r in inputs), default=(0.0, -1))
+            if when + lag > start:
+                start, pred, lat = when, src, lat + lag
         done = start + lat
         node_pred[idx] = pred
         node_info[idx] = {"pc": it["pc"], "line": _line_for_pc(line_map, it["pc"]), "row": it["row"], "lat": round(lat, 2)}
         for w in it["writes"]:
-            if w not in ("zf", "cf") or len(it["writes"]) <= 2:
-                reg_best[w] = (done, idx)
+            reg_best[w] = (done, idx)
         if done > best_end[0]:
             best_end = (done, idx)
     chain = []
