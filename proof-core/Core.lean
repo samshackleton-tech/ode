@@ -4435,13 +4435,13 @@ def inputWordId (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j k : Nat) :
       | none => none
     | none => none
 
-/-- The words of a run, from word `k` on, `count` of them: each must be in the table. -/
-def inputWords (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j : Nat) : Nat → Nat → Option (List WVal)
-  | 0, _ => some []
-  | count + 1, k =>
-    match inputWordId ctx look s j k, inputWords ctx look s j count (k + 1) with
-    | some i, some rest => some (.word [(i, 1)] :: rest)
-    | _, _ => none
+/-- Keep the positions of all words. A word that the code did not load
+    can be passed over, but supplies no term to an operation or output. -/
+def inputWords (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j count k : Nat) : List WVal :=
+  (List.range' k count).map fun pos =>
+    match inputWordId ctx look s j pos with
+    | some i => .word [(i, 1)]
+    | none => .other
 
 /-- Whether a list of `WVal` is the consecutive bytes `off, off+1, ...` of run `r`. -/
 def pbytesSpan (r off : Nat) : List WVal → Bool
@@ -4471,13 +4471,13 @@ def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List 
     else none
   | [.run r n] =>
     if f == "words" ∧ n % 4 = 0 then
-      (runAt r ctx.contract.wordRuns 0).bind fun j => (inputWords ctx look s j (n / 4) 0).map .list
+      (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) 0)
     else none
   | [.part r off n] =>
     -- a part of a run that begins and ends at whole words: those words; eight bytes of a run only read: the
     -- unknown the state knows as that number
     if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 then
-      (runAt r ctx.contract.wordRuns 0).bind fun j => (inputWords ctx look s j (n / 4) (off / 4)).map .list
+      (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
     else if f == "number.le" ∧ n = 8 then
       (runAt r ctx.contract.fixeds 0).bind fun j => (knownLoad j off s.known).map fun v => .num (Lin.var v)
     else none
@@ -4497,7 +4497,7 @@ def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List 
   | [.list (.pbyte r off :: more)] =>
     let n := more.length + 1
     if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off (.pbyte r off :: more) = true then
-      (runAt r ctx.contract.wordRuns 0).bind fun j => (inputWords ctx look s j (n / 4) (off / 4)).map .list
+      (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
     else none
   | _ => none
 

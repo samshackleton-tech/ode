@@ -1581,23 +1581,18 @@ theorem inputWordId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {j k i : Na
                 rw [Int.natCast_add, Int.natCast_mul]; omega
           · cases h
 
-/-- The words of the table that are a run's words: they are what the account's `words` makes of the run's
-bytes, four bytes a word, the lowest first. -/
-theorem toWords_fn (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {j : Nat} : ∀ (count k : Nat) (g : Nat → Nat) (wvs : List WVal),
-    inputWords ctx look s j count k = some wvs → (∀ i, i < 4 * count → g i < 256) →
+/-- Every position denotes its four bytes, including positions that the
+    computation of the result does not inspect. -/
+theorem toWords_fn (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {j : Nat} : ∀ (count k : Nat) (g : Nat → Nat),
+    (∀ i, i < 4 * count → g i < 256) →
     (∀ q a, a = 4 * q → q < count →
       inpOf ctx s0 j (k + q) = g a + 256 * g (a + 1) + 65536 * g (a + 2) + 16777216 * g (a + 3)) →
-    ∃ ws, toWords ((List.range (4 * count)).map fun i => Val.int (g i)) = some ws ∧ WDen ctx s0 ρ s.terms (.list wvs) (.list ws)
-  | 0, k, g, wvs, h, _, _ => by
-    simp only [inputWords, Option.some.injEq] at h; subst h
-    exact ⟨[], by simp [toWords], WDen.nil⟩
-  | count + 1, k, g, wvs, h, hb, hwd => by
-    simp only [inputWords] at h
-    cases hf : inputWordId ctx look s j k <;> cases hr : inputWords ctx look s j count (k + 1) <;>
-      simp only [hf, hr, reduceCtorEq, Option.some.injEq] at h
-    rename_i i rest
-    subst h
-    obtain ⟨ws, hw, hd⟩ := toWords_fn H wf count (k + 1) (fun i => g (i + 4)) rest hr (fun i hi => hb (i + 4) (by omega))
+    ∃ ws, toWords ((List.range (4 * count)).map fun i => Val.int (g i)) = some ws ∧
+      WDen ctx s0 ρ s.terms (.list (inputWords ctx look s j count k)) (.list ws)
+  | 0, _, _, _, _ => by
+    exact ⟨[], by simp [toWords], by simp [inputWords]; exact WDen.nil⟩
+  | count + 1, k, g, hb, hwd => by
+    obtain ⟨ws, hw, hd⟩ := toWords_fn H wf (j := j) count (k + 1) (fun i => g (i + 4)) (fun i hi => hb (i + 4) (by omega))
       (fun q a ha hq => by
         have := hwd (q + 1) (a + 4) (by omega) (by omega)
         have e : k + 1 + q = k + (q + 1) := by omega
@@ -1608,8 +1603,14 @@ theorem toWords_fn (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {j : Nat} : ∀ (c
     have b3 := hb 3 (by omega)
     have h0 := hwd 0 0 rfl (by omega)
     simp only [Nat.zero_add, Nat.add_zero] at h0
-    have di : den (inpOf ctx s0) ρ s.terms i = inpOf ctx s0 j k := inputWordId_sound H wf hf
-    refine ⟨.word (inpOf ctx s0 j k) :: ws, ?_, WDen.cons (by rw [← di]; exact WDen.one wf i) hd⟩
+    rw [inputWords, List.range'_succ, List.map_cons]
+    refine ⟨.word (inpOf ctx s0 j k) :: ws, ?_, WDen.cons ?head hd⟩
+    case head =>
+      cases hf : inputWordId ctx look s j k with
+      | none => exact WDen.other _
+      | some i =>
+        rw [← inputWordId_sound H wf hf]
+        exact WDen.one wf i
     rw [show 4 * (count + 1) = 4 * count + 4 from rfl, map_range_add4]
     simp only [toWords]
     rw [if_pos ⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩, hw]
@@ -1808,30 +1809,26 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
             cases hra : runAt r ctx.contract.wordRuns 0 with
             | none => simp [hra] at h
             | some j =>
-              simp only [hra, Option.bind_some] at h
-              cases hin : inputWords ctx look s j (n / 4) 0 with
-              | none => simp [hin] at h
-              | some wvs =>
-                simp only [hin, Option.map_some, Option.some.injEq] at h; subst h
-                obtain ⟨_, x', n', hj⟩ := runAt_spec hra
-                have hj' : ctx.contract.wordRuns[j]? = some (x', r, n') := by simpa using hj
-                obtain ⟨ws, hw, hd⟩ := toWords_fn (ctx := ctx) (s0 := s0) (ρ := ρ) H wf (n / 4) 0 (fun i => (s0.mem (s0.reg r + i)).val) wvs hin
-                  (fun i hi => hb i (by omega))
-                  (fun q a ha hq => by
-                    subst ha
-                    have b0 := hb (4 * q) (by omega)
-                    have b1 := hb (4 * q + 1) (by omega)
-                    have b2 := hb (4 * q + 2) (by omega)
-                    have b3 := hb (4 * q + 3) (by omega)
-                    have e0 : inpOf ctx s0 j (0 + q) = load s0.mem (s0.reg r + 4 * q) 4 := by simp only [inpOf, hj', Nat.zero_add]
-                    have e1 : s0.reg r + 4 * q + 1 = s0.reg r + (4 * q + 1) := by omega
-                    have e2 : s0.reg r + 4 * q + 1 + 1 = s0.reg r + (4 * q + 2) := by omega
-                    have e3 : s0.reg r + 4 * q + 1 + 1 + 1 = s0.reg r + (4 * q + 3) := by omega
-                    rw [e0, load4, e3, e2, e1]
-                    omega)
-                have en : 4 * (n / 4) = n := by omega
-                rw [en] at hw
-                exact ⟨.list ws, by simp [builtin, hw], hd⟩
+              simp only [hra, Option.map_some, Option.some.injEq] at h; subst h
+              obtain ⟨_, x', n', hj⟩ := runAt_spec hra
+              have hj' : ctx.contract.wordRuns[j]? = some (x', r, n') := by simpa using hj
+              obtain ⟨ws, hw, hd⟩ := toWords_fn (look := look) (j := j) H wf (n / 4) 0 (fun i => (s0.mem (s0.reg r + i)).val)
+                (fun i hi => hb i (by omega))
+                (fun q a ha hq => by
+                  subst ha
+                  have b0 := hb (4 * q) (by omega)
+                  have b1 := hb (4 * q + 1) (by omega)
+                  have b2 := hb (4 * q + 2) (by omega)
+                  have b3 := hb (4 * q + 3) (by omega)
+                  have e0 : inpOf ctx s0 j (0 + q) = load s0.mem (s0.reg r + 4 * q) 4 := by simp only [inpOf, hj', Nat.zero_add]
+                  have e1 : s0.reg r + 4 * q + 1 = s0.reg r + (4 * q + 1) := by omega
+                  have e2 : s0.reg r + 4 * q + 1 + 1 = s0.reg r + (4 * q + 2) := by omega
+                  have e3 : s0.reg r + 4 * q + 1 + 1 + 1 = s0.reg r + (4 * q + 3) := by omega
+                  rw [e0, load4, e3, e2, e1]
+                  omega)
+              have en : 4 * (n / 4) = n := by omega
+              rw [en] at hw
+              exact ⟨.list ws, by simp [builtin, hw], hd⟩
           next => simp at h
       | part r off n =>
         cases hx with
@@ -1845,31 +1842,27 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
             cases hra : runAt r ctx.contract.wordRuns 0 with
             | none => simp [hra] at h
             | some j =>
-              simp only [hra, Option.bind_some] at h
-              cases hin : inputWords ctx look s j (n / 4) (off / 4) with
-              | none => simp [hin] at h
-              | some wvs =>
-                simp only [hin, Option.map_some, Option.some.injEq] at h; subst h
-                obtain ⟨_, x', n', hj⟩ := runAt_spec hra
-                have hj' : ctx.contract.wordRuns[j]? = some (x', r, n') := by simpa using hj
-                obtain ⟨ws, hw, hd⟩ := toWords_fn (ctx := ctx) (s0 := s0) (ρ := ρ) H wf (n / 4) (off / 4) (fun i => (s0.mem (s0.reg r + off + i)).val) wvs hin
-                  (fun i hi => hb i (by omega))
-                  (fun q a ha hq => by
-                    subst ha
-                    have b0 := hb (4 * q) (by omega)
-                    have b1 := hb (4 * q + 1) (by omega)
-                    have b2 := hb (4 * q + 2) (by omega)
-                    have b3 := hb (4 * q + 3) (by omega)
-                    have ea : s0.reg r + 4 * (off / 4 + q) = s0.reg r + off + 4 * q := by omega
-                    have e0 : inpOf ctx s0 j (off / 4 + q) = load s0.mem (s0.reg r + off + 4 * q) 4 := by simp only [inpOf, hj', ea]
-                    have e1 : s0.reg r + off + 4 * q + 1 = s0.reg r + off + (4 * q + 1) := by omega
-                    have e2 : s0.reg r + off + 4 * q + 1 + 1 = s0.reg r + off + (4 * q + 2) := by omega
-                    have e3 : s0.reg r + off + 4 * q + 1 + 1 + 1 = s0.reg r + off + (4 * q + 3) := by omega
-                    rw [e0, load4, e3, e2, e1]
-                    omega)
-                have en : 4 * (n / 4) = n := by omega
-                rw [en] at hw
-                exact ⟨.list ws, by simp [builtin, hw], hd⟩
+              simp only [hra, Option.map_some, Option.some.injEq] at h; subst h
+              obtain ⟨_, x', n', hj⟩ := runAt_spec hra
+              have hj' : ctx.contract.wordRuns[j]? = some (x', r, n') := by simpa using hj
+              obtain ⟨ws, hw, hd⟩ := toWords_fn (look := look) (j := j) H wf (n / 4) (off / 4) (fun i => (s0.mem (s0.reg r + off + i)).val)
+                (fun i hi => hb i (by omega))
+                (fun q a ha hq => by
+                  subst ha
+                  have b0 := hb (4 * q) (by omega)
+                  have b1 := hb (4 * q + 1) (by omega)
+                  have b2 := hb (4 * q + 2) (by omega)
+                  have b3 := hb (4 * q + 3) (by omega)
+                  have ea : s0.reg r + 4 * (off / 4 + q) = s0.reg r + off + 4 * q := by omega
+                  have e0 : inpOf ctx s0 j (off / 4 + q) = load s0.mem (s0.reg r + off + 4 * q) 4 := by simp only [inpOf, hj', ea]
+                  have e1 : s0.reg r + off + 4 * q + 1 = s0.reg r + off + (4 * q + 1) := by omega
+                  have e2 : s0.reg r + off + 4 * q + 1 + 1 = s0.reg r + off + (4 * q + 2) := by omega
+                  have e3 : s0.reg r + off + 4 * q + 1 + 1 + 1 = s0.reg r + off + (4 * q + 3) := by omega
+                  rw [e0, load4, e3, e2, e1]
+                  omega)
+              have en : 4 * (n / 4) = n := by omega
+              rw [en] at hw
+              exact ⟨.list ws, by simp [builtin, hw], hd⟩
           next =>
             split at h
             next hc =>
@@ -1985,35 +1978,31 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
               cases hra : runAt r ctx.contract.wordRuns 0 with
               | none => simp [hra] at h
               | some j =>
-                simp only [hra, Option.bind_some] at h
-                cases hin : inputWords ctx look s j ((more.length + 1) / 4) (off / 4) with
-                | none => simp [hin] at h
-                | some wvs =>
-                  simp only [hin, Option.map_some, Option.some.injEq] at h; subst h
-                  obtain ⟨_, x', n', hj⟩ := runAt_spec hra
-                  have hj' : ctx.contract.wordRuns[j]? = some (x', r, n') := by simpa using hj
-                  obtain ⟨has', hb⟩ := pbytesSpan_sound r off (.pbyte r off :: more) as' hx hps
-                  simp only [List.length_cons] at has' hb
-                  obtain ⟨ws, hw, hd⟩ := toWords_fn (ctx := ctx) (s0 := s0) (ρ := ρ) H wf ((more.length + 1) / 4) (off / 4)
-                    (fun i => (s0.mem (s0.reg r + off + i)).val) wvs hin
-                    (fun i hi => hb i (by omega))
-                    (fun q a ha hq => by
-                      subst ha
-                      have b0 := hb (4 * q) (by omega)
-                      have b1 := hb (4 * q + 1) (by omega)
-                      have b2 := hb (4 * q + 2) (by omega)
-                      have b3 := hb (4 * q + 3) (by omega)
-                      have ea : s0.reg r + 4 * (off / 4 + q) = s0.reg r + off + 4 * q := by omega
-                      have e0 : inpOf ctx s0 j (off / 4 + q) = load s0.mem (s0.reg r + off + 4 * q) 4 := by simp only [inpOf, hj', ea]
-                      have e1 : s0.reg r + off + 4 * q + 1 = s0.reg r + off + (4 * q + 1) := by omega
-                      have e2 : s0.reg r + off + 4 * q + 1 + 1 = s0.reg r + off + (4 * q + 2) := by omega
-                      have e3 : s0.reg r + off + 4 * q + 1 + 1 + 1 = s0.reg r + off + (4 * q + 3) := by omega
-                      rw [e0, load4, e3, e2, e1]
-                      omega)
-                  have en : 4 * ((more.length + 1) / 4) = more.length + 1 := by omega
-                  rw [en] at hw
-                  rw [has']
-                  exact ⟨.list ws, by simp [builtin, hw], hd⟩
+                simp only [hra, Option.map_some, Option.some.injEq] at h; subst h
+                obtain ⟨_, x', n', hj⟩ := runAt_spec hra
+                have hj' : ctx.contract.wordRuns[j]? = some (x', r, n') := by simpa using hj
+                obtain ⟨has', hb⟩ := pbytesSpan_sound r off (.pbyte r off :: more) as' hx hps
+                simp only [List.length_cons] at has' hb
+                obtain ⟨ws, hw, hd⟩ := toWords_fn (look := look) (j := j) H wf ((more.length + 1) / 4) (off / 4)
+                  (fun i => (s0.mem (s0.reg r + off + i)).val)
+                  (fun i hi => hb i (by omega))
+                  (fun q a ha hq => by
+                    subst ha
+                    have b0 := hb (4 * q) (by omega)
+                    have b1 := hb (4 * q + 1) (by omega)
+                    have b2 := hb (4 * q + 2) (by omega)
+                    have b3 := hb (4 * q + 3) (by omega)
+                    have ea : s0.reg r + 4 * (off / 4 + q) = s0.reg r + off + 4 * q := by omega
+                    have e0 : inpOf ctx s0 j (off / 4 + q) = load s0.mem (s0.reg r + off + 4 * q) 4 := by simp only [inpOf, hj', ea]
+                    have e1 : s0.reg r + off + 4 * q + 1 = s0.reg r + off + (4 * q + 1) := by omega
+                    have e2 : s0.reg r + off + 4 * q + 1 + 1 = s0.reg r + off + (4 * q + 2) := by omega
+                    have e3 : s0.reg r + off + 4 * q + 1 + 1 + 1 = s0.reg r + off + (4 * q + 3) := by omega
+                    rw [e0, load4, e3, e2, e1]
+                    omega)
+                have en : 4 * ((more.length + 1) / 4) = more.length + 1 := by omega
+                rw [en] at hw
+                rw [has']
+                exact ⟨.list ws, by simp [builtin, hw], hd⟩
             next => simp at h
           | _ => simp [wown] at h
       | _ => simp [wown] at h

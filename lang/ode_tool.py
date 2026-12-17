@@ -1467,8 +1467,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 f"the word verifier recognizes `|` (OR) or `vec.rotl32`/`vec.rotr32` from `std/vec.ode`, NOT `^` (XOR); replace `^` with `|`"
             )
         return (
-            "hint: a 32-bit word required by `bytes_of(...)` was not found in the verifier's word table "
-            "(check that every input word is extracted from `u32x4`/`u64`/`word`/`counter` inputs and combined in the same order as the specification)"
+            "hint: compare the words used by `bytes_of(...)` with the loads and operations in the code. "
+            "The verifier needs terms for the words the result uses, not for every word of the input."
         )
     if reason.lstrip().startswith("need held"):
         return (

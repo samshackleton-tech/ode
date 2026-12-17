@@ -77,6 +77,8 @@ pub enum WVal {
     Lane(usize, usize, usize),
     WBytes(Vec<usize>),
     Use(usize),
+    // Occupies a position in a list but establishes no fact about it.
+    Other,
     Record(Vec<(String, WVal)>),
 }
 

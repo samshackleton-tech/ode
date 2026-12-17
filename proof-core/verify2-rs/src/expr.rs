@@ -1543,6 +1543,20 @@ pub fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, j: usize, 
     None
 }
 
+fn input_words(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, reg: usize, off: usize, n: usize) -> Option<WVal> {
+    let j = run_at(reg, &ctx.word_runs)?;
+    let mut words = Vec::new();
+    words.try_reserve_exact(n / 4).ok()?;
+    for k in 0..n / 4 {
+        let value = match w_input_word_id(ctx, tab, st, j, off / 4 + k) {
+            Some(i) => WVal::Word(vec![(i, 1)]),
+            None => WVal::Other,
+        };
+        words.push(value);
+    }
+    Some(WVal::List(words))
+}
+
 pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
     use crate::parser::ArgKind;
     let mut we = HashMap::new();
@@ -2001,23 +2015,11 @@ pub fn weval(
                         _ => None,
                     },
                     WVal::Run(r_idx, n) if fn_nm == "words" && (n % 4) == 0 => {
-                        let j = run_at(*r_idx, &ctx.word_runs)?;
-                        let mut ws = Vec::with_capacity(n / 4);
-                        for k in 0..(n / 4) {
-                            let i = w_input_word_id(ctx, tab, st, j, k)?;
-                            ws.push(WVal::Word(vec![(i, 1)]));
-                        }
-                        Some(WVal::List(ws))
+                        input_words(ctx, tab, st, *r_idx, 0, *n)
                     }
                     WVal::Part(r_idx, off, n) => {
                         if fn_nm == "words" && (off % 4) == 0 && (n % 4) == 0 {
-                            let j = run_at(*r_idx, &ctx.word_runs)?;
-                            let mut ws = Vec::with_capacity(n / 4);
-                            for k in 0..(n / 4) {
-                                let i = w_input_word_id(ctx, tab, st, j, off / 4 + k)?;
-                                ws.push(WVal::Word(vec![(i, 1)]));
-                            }
-                            return Some(WVal::List(ws));
+                            return input_words(ctx, tab, st, *r_idx, *off, *n);
                         }
                         if fn_nm == "number.le" && *n == 8 {
                             if let Some(fj) = run_at(*r_idx, &ctx.fixeds_list) {
@@ -2056,13 +2058,7 @@ pub fn weval(
                                 .enumerate()
                                 .all(|(idx_b, b)| *b == WVal::PByte(r0, off0 + idx_b))
                         {
-                            let j = run_at(r0, &ctx.word_runs)?;
-                            let mut ws = Vec::with_capacity(n / 4);
-                            for k in 0..(n / 4) {
-                                let i = w_input_word_id(ctx, tab, st, j, off0 / 4 + k)?;
-                                ws.push(WVal::Word(vec![(i, 1)]));
-                            }
-                            return Some(WVal::List(ws));
+                            return input_words(ctx, tab, st, r0, off0, n);
                         }
                         None
                     }
@@ -2346,7 +2342,7 @@ pub fn same_keys(facts: &FactList, ks1: &[FlatKey], ks2: &[FlatKey]) -> bool {
 
 pub fn wval_ok(v: &WVal, nvars: usize, ntab: usize) -> bool {
     match v {
-        WVal::Int(_) | WVal::Bool(_) | WVal::Run(_, _) | WVal::Part(_, _, _) | WVal::PByte(_, _) => true,
+        WVal::Int(_) | WVal::Bool(_) | WVal::Run(_, _) | WVal::Part(_, _, _) | WVal::PByte(_, _) | WVal::Other => true,
         WVal::Num(r) | WVal::Counter(r) => r.max_var() <= nvars,
         WVal::Word(ps) => ps.iter().all(|(i, _)| *i < ntab),
         WVal::List(xs) => xs.iter().all(|x| wval_ok(x, nvars, ntab)),
