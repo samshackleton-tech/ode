@@ -3238,13 +3238,13 @@ theorem symAndFields_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s'
 termination_by m
 decreasing_by all_goals first | omega | exact Nat.div_lt_self (by omega) (by omega)
 
-private theorem orOverlap_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {r x : Row} {m : Int}
+private theorem maskOverlap_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {r x : Row} {w m : Int}
     {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : orOverlap s r x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (a b : Nat) (hx : EV.sem ρ s.nvars a (.lin x)) (hb : b < M64) (hm : (b : Int) = m)
-    (hr : EV.sem ρ s.nvars (a ||| b) (.lin r)) :
-    ∃ σ, Carried ctx s0 ρ s σ s' st ∧ EV.sem σ s'.nvars (a ||| b) v := by
-  unfold orOverlap at h
+    (h : maskOverlap w s r x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (a b z : Nat) (hx : EV.sem ρ s.nvars a (.lin x)) (hb : b < M64) (hm : (b : Int) = m)
+    (hr : EV.sem ρ s.nvars z (.lin r)) (sum : (z : Int) + w * ↑(a &&& b) = ↑a + ↑b) :
+    ∃ σ, Carried ctx s0 ρ s σ s' st ∧ EV.sem σ s'.nvars z v := by
+  unfold maskOverlap at h
   rw [← hm, Int.toNat_natCast, Nat.mod_eq_of_lt hb] at h
   obtain ⟨⟨both,t⟩, _, fields, done⟩ := V.bind_ok h
   have hp := V.pure_ok done
@@ -3253,14 +3253,13 @@ private theorem orOverlap_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {r x : Row
     fields H wf _ hx
   have left := EV.sem_agree hr c.agree c.mono
   have right := EV.sem_agree hx c.agree c.mono
-  let d := Lin.sub (Lin.add r both) (Lin.add x (Lin.const b))
-  have bd : bounded t.nvars d := bounded_sub (bounded_add left.2.2 over.2.2)
+  let d := Lin.sub (Lin.add r (Lin.scale w both)) (Lin.add x (Lin.const b))
+  have bd : bounded t.nvars d := bounded_sub (bounded_add left.2.2 (bounded_scale w over.2.2))
     (bounded_add right.2.2 (bounded_const _ _))
   have zero : ev σ d = 0 := by
     unfold d
-    rw [ev_sub, ev_add, ev_add, ev_const, ← left.2.1, ← over.2.1, ← right.2.1,
-        Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hx.1), ← Int.natCast_add, or_and_sum]
-    omega
+    rw [ev_sub, ev_add, ev_scale, ev_add, ev_const, ← left.2.1, ← over.2.1, ← right.2.1,
+        Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hx.1), sum, Int.sub_self]
   let rows := [d, Lin.scale (-1) d]
   refine ⟨σ, ⟨c.agree, c.mono, c.holds.more rows ?_, c.wf.more rows ?_⟩, left⟩
   · intro f mem
@@ -3272,39 +3271,48 @@ private theorem orOverlap_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {r x : Row
     · exact bd
     · exact bounded_scale _ bd
 
+private theorem withOverlap_sound {ctx : Ctx} {s0 : State} {s t s' : Sym} {x y : Row} {w : Int}
+    {u v : EV} {items rest : Items} {ρ σ : Nat → Int} {st : State}
+    (h : withOverlap w s.nvars x y u t items = .ok ((v,s'),rest)) (c : Carried ctx s0 ρ s σ t st)
+    (a b z : Nat) (hx : EV.sem ρ s.nvars a (.lin x)) (hy : EV.sem ρ s.nvars b (.lin y))
+    (hz : EV.sem σ t.nvars z u) (sum : (z : Int) + w * ↑(a &&& b) = ↑a + ↑b) :
+    ∃ ν, Carried ctx s0 ρ s ν s' st ∧ EV.sem ν s'.nvars z v := by
+  have keep (h : (pure (u,t) : V (EV × Sym)) items = .ok ((v,s'),rest)) :
+      ∃ ν, Carried ctx s0 ρ s ν s' st ∧ EV.sem ν s'.nvars z v := by
+    have h := V.pure_ok h; injection h with hp _; cases hp; exact ⟨σ,c,hz⟩
+  unfold withOverlap at h
+  split at h
+  · exact keep h
+  · cases u with
+    | lin r =>
+      cases ey : Lin.isConst y with
+      | some m =>
+        simp only [ey] at h
+        have hm := hy.2.1.trans (ev_isConst (ρ := ρ) ey)
+        obtain ⟨ν,c',v'⟩ := maskOverlap_sound h c.holds c.wf a b z
+          (EV.sem_agree hx c.agree c.mono) hy.1 hm hz sum
+        exact ⟨ν,c.then c',v'⟩
+      | none =>
+        cases ex : Lin.isConst x with
+        | some m =>
+          simp only [ex,ey] at h
+          have hm := hx.2.1.trans (ev_isConst (ρ := ρ) ex)
+          obtain ⟨ν,c',v'⟩ := maskOverlap_sound h c.holds c.wf b a z
+            (EV.sem_agree hy c.agree c.mono) hx.1 hm hz (by rw [Nat.and_comm, sum, Int.add_comm])
+          exact ⟨ν,c.then c',v'⟩
+        | none => simp only [ex,ey] at h; exact keep h
+    | _ => exact keep h
+
 theorem symOr_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symOr s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ xa ||| xb < M64 ∧ EV.sem ρ' s'.nvars (xa ||| xb) v := by
   unfold symOr at h
-  obtain ⟨⟨u,t⟩, mid, hu, tail⟩ := V.bind_ok h
+  obtain ⟨⟨u,t⟩, _, hu, tail⟩ := V.bind_ok h
   obtain ⟨σ,c,lt,res⟩ := orValue_sound hu H wf xa xb hx hy
-  have keep (h : (pure (u,t) : V (EV × Sym)) mid = .ok ((v,s'),rest)) :
-      ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ xa ||| xb < M64 ∧ EV.sem ρ' s'.nvars (xa ||| xb) v := by
-    have h := V.pure_ok h; injection h with hp _; cases hp; exact ⟨σ,c,lt,res⟩
-  dsimp only at tail
-  split at tail
-  · exact keep tail
-  · cases u with
-    | lin r =>
-      cases ey : Lin.isConst y with
-      | some m =>
-        simp only [ey] at tail
-        have hm := hy.2.1.trans (ev_isConst (ρ := ρ) ey)
-        obtain ⟨ν,c',v'⟩ := orOverlap_sound tail c.holds c.wf xa xb
-          (EV.sem_agree hx c.agree c.mono) hy.1 hm res
-        exact ⟨ν,c.then c',lt,v'⟩
-      | none =>
-        cases ex : Lin.isConst x with
-        | some m =>
-          simp only [ex,ey] at tail
-          have hm := hx.2.1.trans (ev_isConst (ρ := ρ) ex)
-          rw [Nat.or_comm] at res ⊢
-          obtain ⟨ν,c',v'⟩ := orOverlap_sound tail c.holds c.wf xb xa
-            (EV.sem_agree hy c.agree c.mono) hx.1 hm res
-          exact ⟨ν,c.then c',res.1,v'⟩
-        | none => simp only [ex,ey] at tail; exact keep tail
-    | _ => exact keep tail
+  have sum := or_and_sum xa xb
+  obtain ⟨ν,c',v'⟩ := withOverlap_sound tail c xa xb _ hx hy res (by omega)
+  exact ⟨ν,c',lt,v'⟩
 
 theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -3637,22 +3645,20 @@ theorem knownXorParts_mem {r a b : Row} {known : List Known}
       | _ => simp at he
   · simp only [hc0, ite_false] at h; cases h
 
-private theorem nat_xor_le_add (a b : Nat) : a ^^^ b ≤ a + b := by
+private theorem xor_and_sum (a b : Nat) : (a ^^^ b) + 2 * (a &&& b) = a + b := by
   by_cases ha : a = 0
-  · subst ha; simp
-  · by_cases hb : b = 0
-    · subst hb; simp
-    · have h1 := nat_xor_le_add (a / 2) (b / 2)
-      have hdiv : (a ^^^ b) / 2 = a / 2 ^^^ b / 2 := Nat.xor_div_two
-      have hmod : (a ^^^ b) % 2 ≤ a % 2 + b % 2 := by
-        have hxor1 := Nat.xor_mod_two_eq_one (a := a) (b := b)
-        have ha2 : a % 2 < 2 := Nat.mod_lt a (by decide)
-        have hb2 : b % 2 < 2 := Nat.mod_lt b (by decide)
-        have hx2 : (a ^^^ b) % 2 < 2 := Nat.mod_lt _ (by decide)
-        omega
-      omega
+  · simp [ha]
+  have ih := xor_and_sum (a / 2) (b / 2)
+  rw [← Nat.xor_div_two, ← Nat.and_div_two] at ih
+  have hxor := Nat.xor_mod_two_eq_one (a := a) (b := b)
+  have hand := Nat.and_mod_two_eq_one (a := a) (b := b)
+  omega
 termination_by a
 decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero ha) (by decide)
+
+private theorem nat_xor_le_add (a b : Nat) : a ^^^ b ≤ a + b := by
+  have := xor_and_sum a b
+  omega
 
 theorem symXorBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -4202,6 +4208,17 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
                   · show ((xa ^^^ xb : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
                     rw [ev_var, new]
 
+theorem xorValue_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
+    {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : xorValue s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ xa ^^^ xb < M64 ∧ EV.sem ρ' s'.nvars (xa ^^^ xb) v := by
+  obtain ⟨σ,c,lt,res⟩ := symXorKnown_sound H wf xa xb hx hy
+  have sum := xor_and_sum xa xb
+  unfold xorValue at h
+  obtain ⟨ν,c',v'⟩ := withOverlap_sound h c xa xb _ hx hy res (by omega)
+  exact ⟨ν,c',lt,v'⟩
+
 theorem symXor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symXor s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -4210,11 +4227,7 @@ theorem symXor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
   unfold symXor at h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  have := V.pure_ok h
-  injection this with hp _
-  injection hp with hv hs
-  subst hv hs
-  exact symXorKnown_sound H wf xa xb hx hy
+  exact xorValue_sound h H wf xa xb hx hy
 
 theorem knownMul64Eq_mem {facts : List Row} {x y : Row} :
     ∀ {l : List Known} {v : Nat}, knownMul64Eq facts x y l = some v →

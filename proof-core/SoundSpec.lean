@@ -1004,17 +1004,19 @@ theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
       binop "^" (.int (ev ρ x)) (.int (ev ρ y)) = some (semv ctx s0 ρ' v) := by
   unfold sxor at h
   obtain ⟨_, _, hc, h⟩ := V.bind_ok h
+  obtain ⟨⟨v, s1⟩, _, hv, h⟩ := V.bind_ok h
   obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
-  obtain ⟨ρ', c, _, _, erv, brv⟩ := symXorKnown_sound H wf (ev ρ x).toNat (ev ρ y).toNat hxa hyb
-  cases hxk : symXorKnown s x y with
-  | mk rv s1 =>
-    simp only [hxk] at h c erv brv
+  obtain ⟨ρ', c, _, hsem⟩ := xorValue_sound hv H wf _ _ hxa hyb
+  cases v with
+  | lin r =>
     have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-    refine ⟨ρ', c, _, rfl, brv, ?_⟩
+    obtain ⟨_, er, br⟩ := hsem
+    refine ⟨ρ', c, _, rfl, br, ?_⟩
     simp only [binop, semv, String.reduceBEq, Bool.false_eq_true, ite_false, ite_true]
-    rw [if_pos ⟨gx0, gy0⟩, erv]
+    rw [ite_eq_left ⟨gx0, gy0⟩, er]
+  | equal _ _ | below _ _ => exact (refuse_ok h).elim
 
 theorem smul64_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : smul64 s x y items = .ok ((res, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)

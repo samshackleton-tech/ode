@@ -3262,13 +3262,33 @@ theorem symXorKnown_flags (s : Sym) (x y : Row) :
               · exact ⟨rfl, rfl⟩
               · split <;> exact ⟨rfl, rfl⟩
 
+private theorem withOverlap_lin {s t : Sym} {w : Int} {n : Nat} {x y r : Row} {val : EV} {items rest : Items}
+    (h : withOverlap w n x y (.lin r) s items = .ok ((val,t),rest)) :
+    (∃ a, val = .lin a) ∧ t.zf = s.zf ∧ t.cf = s.cf := by
+  have keep (h : (pure (EV.lin r,s) : V (EV × Sym)) items = .ok ((val,t),rest)) :
+      (∃ a, val = .lin a) ∧ t.zf = s.zf ∧ t.cf = s.cf := by
+    have h := V.pure_ok h; injection h with hp _; cases hp; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+  unfold withOverlap at h
+  split at h
+  · exact keep h
+  · cases ey : Lin.isConst y <;> cases ex : Lin.isConst x <;> simp only [ex,ey] at h
+    all_goals try exact keep h
+    all_goals
+      unfold maskOverlap at h
+      obtain ⟨⟨a,u⟩, _, fields, done⟩ := V.bind_ok h
+      have hp := V.pure_ok done
+      injection hp with hp _; injection hp with evv es; subst evv es
+      exact ⟨⟨_, rfl⟩, symAndFields_flags (s1 := u) fields⟩
+
 theorem symXor_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symXor s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symXor at h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-  exact ⟨⟨_, rfl⟩, symXorKnown_flags s x y⟩
+  unfold xorValue at h
+  obtain ⟨v,z,c⟩ := withOverlap_lin h
+  have f := symXorKnown_flags s x y
+  exact ⟨v,z.trans f.1,c.trans f.2⟩
 
 theorem symMul64Known_flags (s : Sym) (x y : Row) :
     (symMul64Known s x y).2.zf = s.zf ∧ (symMul64Known s x y).2.cf = s.cf := by
@@ -3311,23 +3331,10 @@ private theorem orValue_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : It
 theorem symOr_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symOr s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symOr at h
-  obtain ⟨⟨v,t⟩, mid, first, tail⟩ := V.bind_ok h
+  obtain ⟨⟨v,t⟩, _, first, tail⟩ := V.bind_ok h
   obtain ⟨⟨r,rfl⟩,zf,cf⟩ := orValue_lin first
-  have keep (h : (pure (EV.lin r,t) : V (EV × Sym)) mid = .ok ((val,s1),rest)) :
-      (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-    have h := V.pure_ok h; injection h with hp _; cases hp; exact ⟨⟨_, rfl⟩, zf, cf⟩
-  dsimp only at tail
-  split at tail
-  · exact keep tail
-  · cases ey : Lin.isConst y <;> cases ex : Lin.isConst x <;> simp only [ex,ey] at tail
-    all_goals try exact keep tail
-    all_goals
-      unfold orOverlap at tail
-      obtain ⟨⟨a,u⟩, _, fields, done⟩ := V.bind_ok tail
-      have hp := V.pure_ok done
-      injection hp with hp _; injection hp with evv es; subst evv es
-      have f := symAndFields_flags fields
-      exact ⟨⟨_, rfl⟩,f.1.trans zf,f.2.trans cf⟩
+  obtain ⟨e,z,c⟩ := withOverlap_lin tail
+  exact ⟨e,z.trans zf,c.trans cf⟩
 
 theorem symPrim_flags {f : String} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symPrim f s x y items = .ok ((val, s1), rest)) :

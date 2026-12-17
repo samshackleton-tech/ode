@@ -1804,13 +1804,6 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
                   facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
                     Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
 
-/-- Symbolic 64-bit bitwise XOR (`xor64(x, y)`). -/
-def symXor (s : Sym) (x y : Row) : V (EV × Sym) := do
-  entail s.facts x
-  entail s.facts y
-  let (rv, s') := symXorKnown s x y
-  pure (.lin rv, s')
-
 def knownMul64Eq (facts : List Row) (x y : Row) : List Known → Option Nat
   | [] => none
   | .mul64 v x' y' :: more =>
@@ -2050,21 +2043,33 @@ decreasing_by
     have h : 0 < m % 2^maskEnd m ∧ m % 2^maskEnd m < m := by assumption
     first | omega | exact Nat.div_lt_self (by omega) (Nat.lt_of_le_of_lt h.1 (Nat.mod_lt _ (Nat.two_pow_pos _)))
 
-/-- An OR with a constant sets exactly the bits it adds, except for
-those already set. Keep the term for later word proofs and record
-`x OR m + x AND m = x + m` for arithmetic proofs. -/
-def orOverlap (s : Sym) (r x : Row) (m : Int) : V (EV × Sym) := do
+/-- The sum counts each common bit twice, OR once and XOR not at all.
+Keep the term for word proofs. With a literal operand we can also give
+arithmetic proofs the exact difference from the sum. -/
+def maskOverlap (w : Int) (s : Sym) (r x : Row) (m : Int) : V (EV × Sym) := do
   let (both, t) ← symAndFields none s x (m.toNat % M64)
-  let diff := Lin.sub (Lin.add r both) (Lin.add x (Lin.const m))
+  let diff := Lin.sub (Lin.add r (Lin.scale w both)) (Lin.add x (Lin.const m))
   pure (.lin r, { t with facts := diff :: Lin.scale (-1) diff :: t.facts })
+
+def withOverlap (w : Int) (before : Nat) (x y : Row) (v : EV) (t : Sym) : V (EV × Sym) :=
+  if t.nvars = before then pure (v, t)
+  else match v, Lin.isConst y, Lin.isConst x with
+    | .lin r, some m, _ => maskOverlap w t r x m
+    | .lin r, _, some m => maskOverlap w t r y m
+    | _, _, _ => pure (v, t)
 
 def symOr (s : Sym) (x y : Row) : V (EV × Sym) := do
   let (v, t) ← orValue s x y
-  if t.nvars = s.nvars then pure (v, t)
-  else match v, Lin.isConst y, Lin.isConst x with
-    | .lin r, some m, _ => orOverlap t r x m
-    | .lin r, _, some m => orOverlap t r y m
-    | _, _, _ => pure (v, t)
+  withOverlap 1 s.nvars x y v t
+
+def xorValue (s : Sym) (x y : Row) : V (EV × Sym) :=
+  let (r, t) := symXorKnown s x y
+  withOverlap 2 s.nvars x y (.lin r) t
+
+def symXor (s : Sym) (x y : Row) : V (EV × Sym) := do
+  entail s.facts x
+  entail s.facts y
+  xorValue s x y
 
 def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
   if m < 0 ∨ m ≥ 2^64 then refuse "expected a 64-bit mask"
@@ -3288,8 +3293,10 @@ abbrev checkU64Pair (facts : List Row) (x y : Row) : V Unit := do
 /-- Scalar integer bitwise XOR in specification expressions (`x ^ y` on `[0, 2^64)`). -/
 def sxor (s : Sym) (x y : Row) : V (SRes × Sym) := do
   checkU64Pair s.facts x y
-  let (rv, s') := symXorKnown s x y
-  pure (.val (.lin rv), s')
+  let (v, t) ← xorValue s x y
+  match v with
+  | .lin r => pure (.val (.lin r), t)
+  | _ => refuse "bitwise XOR produced no number"
 
 /-- Scalar wrapping 64-bit product in specification expressions (`x *% y` on `[0, 2^64)`). -/
 def smul64 (s : Sym) (x y : Row) : V (SRes × Sym) := do

@@ -1748,8 +1748,8 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
         self.assertIn("survives automatically", str(ctx2.exception))
 
     def test_constant_products_and_overlapping_bits(self):
-        # The product may lose its high bits. For OR, subtract the overlap
-        # once from the sum. Check the mathematical rows in both readers.
+        # The product may lose its high bits. Subtract the overlap once
+        # for OR and twice for XOR. Exercise the instruction and the order.
         from elf_fixture import rebound
         for args, expr, answer in [
             ('x: u32, d: u64<0..10>', '(x *% 10) + d', 'x * 10 + d'),
@@ -1758,6 +1758,10 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
             ('x: u8', 'x | 32', 'x + 32 - 32 * ((x / 32) % 2)'),
             ('x: u8', '32 | x', 'x + 32 - 32 * ((x / 32) % 2)'),
             ('x: u64', 'x | 9223372036854775809', 'x + 9223372036854775809 - (x & 9223372036854775809)'),
+            ('x: u8', 'x ^ 48', 'x + 48 - 32 * ((x / 16) % 4)'),
+            ('x: u8', '48 ^ x', 'x + 48 - 2 * (x & 48)'),
+            ('x: u8', 'x + 48 - ((x & 48) << 1)', 'x ^ 48'),
+            ('x: u64', 'x ^ 9223372036854775809', 'x + 9223372036854775809 - 2 * (x & 9223372036854775809)'),
         ]:
             for arch in ARCHES:
                 with self.subTest(arch=arch,expr=expr),tempfile.TemporaryDirectory() as td:
@@ -1796,8 +1800,15 @@ extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
     return 16
 }
 '''
-        for r in _pack_both(source,'nibble').values():
-            self.assertTrue(r['verifiers']['verify2']['ok'])
+        # Toggling bits 4 and 5 maps exactly the ASCII digits to 0..9.
+        # Toggling bits 5 and 6 of a folded letter maps a..f to 1..6.
+        toggled = source.replace('c -% 48', 'c ^ 48')
+        both = toggled.replace('(c | 32) -% 97', '(c | 32) ^ 96').replace(
+            'a < 6 { return a + 10 }', 'a >= 1 && a <= 6 { return a + 9 }')
+        for program in (source, toggled, both):
+            with self.subTest(uses_xor=program != source, letters=program == both):
+                for r in _pack_both(program, 'nibble').values():
+                    self.assertTrue(r['verifiers']['verify2']['ok'])
 
     def test_masked_union_excludes_a_byte_at_each_loop_step(self):
         # A set bit in each position of the mask excludes LF from the

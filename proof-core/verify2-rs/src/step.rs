@@ -1577,6 +1577,10 @@ fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
 }
 
 pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
+    with_overlap(st, x, y, 2, xor_value)
+}
+
+fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if plain_eq(st, x, y) {
         return r_const_i64(0);
     }
@@ -1788,13 +1792,21 @@ fn extract_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w:
 }
 
 pub fn sym_or_scalar(st: &mut SymState, a: &Row, b: &Row) -> Row {
+    with_overlap(st, a, b, 1, or_value)
+}
+
+// Subtract the common bits once from the sum for OR, twice for XOR.
+fn with_overlap(
+    st: &mut SymState, a: &Row, b: &Row, weight: i64,
+    op: fn(&mut SymState, &Row, &Row) -> Row,
+) -> Row {
     let before = st.nvars;
-    let value = or_value(st, a, b);
+    let value = op(st, a, b);
     if st.nvars != before && (a.v.is_empty() || b.v.is_empty()) {
         let (x, mask) = if b.v.is_empty() { (a, b) } else { (b, a) };
         let bits = if mask.c.is_negative() { 0 } else { rem_floor_pos(&mask.c, &pow2(64)).to_u64().unwrap() };
         let overlap = sym_and_fields(None, st, x.clone(), bits);
-        let diff = r_sub(&r_add(&value, &overlap), &r_add(x, mask));
+        let diff = r_sub(&r_add(&value, &r_scale_i64(weight, &overlap)), &r_add(x, mask));
         st.facts.push(r_scale_i64(-1, &diff));
         st.facts.push(diff);
     }
