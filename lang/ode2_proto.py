@@ -712,6 +712,12 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
     blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
     blk2 = _expand_block(blk, inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
     result = _template_exit(blk2, inl.name, counter, src) or blk2
+    if inl.ret is not None and result.tail_expr is None:
+        raise Ode2ProtoErr(f"{src}: line {line}: `inline fn {inl.name}` declares a result; "
+                           "supply it with `return EXPR` or a final expression")
+    if inl.ret is None and result.tail_expr is not None:
+        raise Ode2ProtoErr(f"{src}: line {line}: `inline fn {inl.name}` declares no result; "
+                           "use a bare `return` or declare the result type")
     return preamble + result.stmts, result.tail_expr
 
 
@@ -746,44 +752,49 @@ def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted, consts=None,
 
 def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None, fn_needs=()):
     out = []
+
+    def expand(e, *, statement=False, repeated=False):
+        # A loop test runs again on each visit. Do not lift any work
+        # from the test into the block that precedes the loop.
+        prefix = [] if repeated else out
+        value = _expand_expr_hoist(e, inlines, counter, src, depth, prefix, consts, target, fn_needs,
+                                   statement=statement)
+        if repeated and prefix:
+            raise Ode2ProtoErr(f"{src}: line {e.line}: a repeated loop test cannot expand to statements; "
+                               "use an expression here and write the repeated work inside the loop")
+        return value
+
+    def block(b):
+        return _expand_block(b, inlines, counter, src, depth, consts, target, fn_needs)
+
     for st in blk.stmts:
-        hoisted = []
-        if isinstance(st, LetStmt):
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
-            out.extend(hoisted)
-            out.append(LetStmt(name=st.name, ty=st.ty, expr=e2, storage=st.storage, line=st.line))
+        if isinstance(st, (LetStmt, ReturnStmt)):
+            out.append(replace(st, expr=expand(st.expr)))
         elif isinstance(st, VarStmt):
-            i2 = _expand_expr_hoist(st.init, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
-            out.extend(hoisted)
-            out.append(VarStmt(name=st.name, ty=st.ty, init=i2, storage=st.storage, line=st.line))
+            out.append(replace(st, init=expand(st.init)))
         elif isinstance(st, AssignStmt):
-            t2 = _expand_expr_hoist(st.target, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
-            out.extend(hoisted)
-            out.append(AssignStmt(target=t2, expr=e2, line=st.line))
+            out.append(replace(st, target=expand(st.target), expr=expand(st.expr)))
         elif isinstance(st, ExprStmt):
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, out, consts, target, fn_needs, statement=True)
-            if e2 is not None:
-                out.append(ExprStmt(expr=e2, line=st.line))
-        elif isinstance(st, ReturnStmt):
-            e2 = _expand_expr_hoist(st.expr, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
-            out.extend(hoisted)
-            out.append(ReturnStmt(expr=e2, line=st.line))
+            value = expand(st.expr, statement=True)
+            if value is not None:
+                out.append(replace(st, expr=value))
         elif isinstance(st, IfStmt):
-            c2 = _expand_expr_hoist(st.cond, inlines, counter, src, depth, hoisted, consts, target, fn_needs)
-            out.extend(hoisted)
-            eb = _expand_block(Block(stmts=[st.else_blk], line=st.else_blk.line), inlines, counter, src, depth, consts, target, fn_needs).stmts[0] if isinstance(st.else_blk, IfStmt) else (_expand_block(st.else_blk, inlines, counter, src, depth, consts, target, fn_needs) if isinstance(st.else_blk, Block) else None)
-            out.append(IfStmt(cond=c2, then_blk=_expand_block(st.then_blk, inlines, counter, src, depth, consts, target, fn_needs), else_blk=eb, line=st.line))
+            # An else-if test can expand to local bindings AND an if.
+            other = st.else_blk
+            if isinstance(other, IfStmt):
+                other = Block([other], line=other.line)
+            out.append(replace(st, cond=expand(st.cond), then_blk=block(st.then_blk),
+                               else_blk=block(other) if other is not None else None))
         elif isinstance(st, ForStmt):
-            out.append(ForStmt(var=st.var, lo=st.lo, hi=st.hi, step=st.step, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
+            out.append(replace(st, lo=expand(st.lo), hi=expand(st.hi, repeated=True), body=block(st.body)))
         elif isinstance(st, WhileStmt):
-            out.append(WhileStmt(cond=st.cond, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
+            out.append(replace(st, cond=expand(st.cond, repeated=True), body=block(st.body)))
         elif isinstance(st, UnrollStmt):
             # A copy has its own lexical scope. Bind the index before
             # template calls, local sizes and type bounds are resolved.
             for body in counter.repeat(st, consts, src):
                 body.stmts = _fold_const_stmts(body.stmts, consts)
-                out.append(_expand_block(body, inlines, counter, src, depth, consts, target, fn_needs))
+                out.append(block(body))
         elif isinstance(st, TargetBlockStmt):
             if depth:
                 # A target block among portable template statements has
@@ -794,17 +805,17 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
                     raise Ode2ProtoErr(f"{src}: line {st.line}: `for {target}` inside a template "
                                        "requires features not declared by the caller")
                 arm = replace(st.body, stmts=_fold_const_stmts(st.body.stmts, consts))
-                out.append(_expand_block(arm, inlines, counter, src, depth, consts, target, fn_needs))
+                out.append(block(arm))
             else:
                 sub_needs = set(fn_needs) | set(st.needs)
                 body = _expand_block(st.body, inlines, _Expansion(), src, depth, consts, st.arch, sub_needs)
                 out.append(replace(st, body=body))
         elif isinstance(st, Block):
-            out.append(_expand_block(st, inlines, counter, src, depth, consts, target, fn_needs))
+            out.append(block(st))
         else:
             out.append(st)
-    tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, out, consts, target, fn_needs)
-    return Block(stmts=out, tail_expr=tail2, line=blk.line)
+    tail = expand(blk.tail_expr)
+    return replace(blk, stmts=out, tail_expr=tail)
 
 
 def stage_file(file_ast, target=None):

@@ -45,9 +45,10 @@ from hl_alloc import (
 # Deterministic Lowering Engine (`HLLower`)
 # ---------------------------------------------------------------------------
 
-def _check_no_nested_calls(stmts, fn_names, src):
-    """Refuse nested function calls inside compound expressions (Ode 2.0 §4: no silent multi-call
-    hoisting — bind each call result explicitly with `let t = f(...)`)."""
+def _check_calls_and_returns(stmts, fn):
+    """Check each call in its source context, before choosing registers or tail jumps."""
+    src, fn_names = fn.src, fn.fn_names
+
     def _chk_arg(e, ctx):
         calls = _collect_real_calls_expr(e, fn_names)
         if calls:
@@ -57,31 +58,44 @@ def _check_no_nested_calls(stmts, fn_names, src):
                 f"bind each call result sequentially, starting with `let t = {calls[0].name}(...)`"
             )
 
-    def _chk_rhs(e):
+    def _chk_rhs(st, e):
         if e is None:
+            if isinstance(st, ReturnStmt) and fn.has_return:
+                raise HLErr(f"{src}: line {st.line}: `fn {fn.fn_name}` declares a scalar result; "
+                            "use `return EXPR` instead of a bare `return`")
             return
         if isinstance(e, Call) and _calls_a_fn(e.name, fn_names):
             for a in e.args:
                 _chk_arg(a, f"argument of `{e.name}(...)`")
-            return
-        _chk_arg(e, "compound expression")
+            if fn._own_fn(e.name) and e.name not in fn.callee_ret_specs:
+                # A writer can finish by handing its work to another writer.
+                if isinstance(st, ExprStmt) or (isinstance(st, ReturnStmt) and not fn.has_return):
+                    return
+                raise HLErr(f"{src}: line {st.line}: `fn {e.name}` has no scalar result; "
+                            "call it as a statement, not as a value")
+        else:
+            _chk_arg(e, "compound expression")
+        if isinstance(st, ReturnStmt) and not fn.has_return:
+            raise HLErr(f"{src}: line {st.line}: `fn {fn.fn_name}` declares no scalar result; "
+                        "use a bare `return` or declare the result and its equation")
 
     for st in stmts:
         if isinstance(st, (LetStmt, AssignStmt, ExprStmt, ReturnStmt)):
-            _chk_rhs(st.expr)
+            _chk_rhs(st, st.expr)
         elif isinstance(st, StoreStmt):
             _chk_arg(st.idx, "store index")
             _chk_arg(st.expr, "store value")
         elif isinstance(st, IfStmt):
             _chk_arg(st.cond, "`if` condition")
-            _check_no_nested_calls(st.then_body, fn_names, src)
-            _check_no_nested_calls(st.else_body, fn_names, src)
-        elif isinstance(st, (WhileStmt, ForStmt)):
+            _check_calls_and_returns(st.then_body, fn)
+            _check_calls_and_returns(st.else_body, fn)
+        elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
             if isinstance(st, WhileStmt):
                 _chk_arg(st.cond, "`while` condition")
-            _check_no_nested_calls(st.body, fn_names, src)
-        elif isinstance(st, BlockStmt):
-            _check_no_nested_calls(st.body, fn_names, src)
+            elif isinstance(st, ForStmt):
+                _chk_rhs(st, st.lo)
+                _chk_rhs(st, st.hi)
+            _check_calls_and_returns(st.body, fn)
 
 
 def _fmt_write_clause(w):
@@ -119,7 +133,7 @@ class HLLower:
         self.hl_inlines = dict(hl_inlines) if hl_inlines else {}
 
         stmts = fold_branches(stmts, src)
-        _check_no_nested_calls(stmts, self.fn_names, src)
+        _check_calls_and_returns(stmts, self)
         self.stmts = _alpha_rename_blocks(stmts, self.param_names)
         init_consts = (
             {k: v for k, v in file_consts.items() if k not in self.param_set}
@@ -2947,12 +2961,12 @@ class HLLower:
         first_ln = self.stmts[0].line if self.stmts else 1
         self._emit_prologue(first_ln)
         self.lower_stmts(self.stmts)
-        # Void functions without trailing `return`
         if not _stmts_always_exit(self.stmts):
-            if not self.out_lines or (self.out_lines[-1][1] not in ("ret",) and not self.out_lines[-1][1].startswith(("jmp ", "b "))):
-                last_ln = self.stmts[-1].line if self.stmts else first_ln
-                self._emit_epilogue(last_ln)
-                self.emit(last_ln, "ret")
+            line = self.stmts[-1].line if self.stmts else self.fn_line
+            if self.has_return:
+                raise HLErr(f"{self.src}: line {line}: a path reaches the end of `fn {self.fn_name}` "
+                            "without its scalar result; finish that path with `return EXPR`")
+            self._lower_stmt(ReturnStmt(None, line))
         lines_out = [txt for _, txt in self.out_lines]
         verify_lowered_invariants(self, lines_out)
         clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers, self_name=self.fn_name, self_preserved=self.self_passthrough_regs, has_return=self.has_return)

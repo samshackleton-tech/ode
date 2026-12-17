@@ -176,9 +176,10 @@ def _calls_in_stmts(stmts, fn_names):
                 walk_e(st.idx); walk_e(st.expr)
             elif isinstance(st, H.IfStmt):
                 walk_e(st.cond); walk_s(st.then_body); walk_s(st.else_body)
-            elif isinstance(st, (H.WhileStmt, H.ForStmt)):
-                if isinstance(st, H.WhileStmt): walk_e(st.cond)
-                walk_s(st.body)
+            elif isinstance(st, H.WhileStmt):
+                walk_e(st.cond); walk_s(st.body)
+            elif isinstance(st, H.ForStmt):
+                walk_e(st.lo); walk_e(st.hi); walk_s(st.body)
             elif isinstance(st, H.BlockStmt):
                 walk_s(st.body)
     walk_s(stmts)
@@ -227,8 +228,12 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
     callee_clobbers = {a: {} for a in TARGETS}
     callee_arg_regs = {a: {} for a in TARGETS}
     callee_param_names = {f["name"]: [p[0] for p in f["hl_params"]] for f in fns}
+    # The signature says whether a call supplies a scalar. A named result
+    # need not have an equation spelled `ensures result == ...` below.
     callee_ret_specs = {}
     for f in fns:
+        if not f['has_return']:
+            continue
         cparams = [p[0] for p in f["hl_params"]]
         ret_e = None
         lo, hi = f['ret_interval']
@@ -241,8 +246,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                         e_s = re.sub(rf"\b{re.escape(pn)}\.len\b", pk[:-6], e_s)
                 ret_e = e_s
                 break
-        if ret_e is not None or lo or hi is not None:
-            callee_ret_specs[f["name"]] = (cparams, ret_e, (lo, hi))
+        callee_ret_specs[f["name"]] = (cparams, ret_e, (lo, hi))
     callee_needs = {a: {} for a in TARGETS}
     callee_stack = {a: {} for a in TARGETS}
 

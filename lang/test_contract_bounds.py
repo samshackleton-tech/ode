@@ -183,6 +183,126 @@ extern "C" fn count(dst: &out [u32; 4], x: &[u32; 4], n: u64)
                 self.assertEqual(r['verdict'], 'shown')
                 self.assertIn(f'below n {limit + 1}', self.rows(r))
 
+    def test_scalar_result_never_comes_from_an_incidental_register(self):
+        import odec
+        # x already occupies the result register on AArch64. A call can
+        # also leave a value there on either target. Neither is a return.
+        head = 'extern "C" fn count(x: trace u64) -> trace u64 ensures result == x stack(32) { '
+        echo = 'fn echo(x: trace u64) -> (y: trace u64) ensures y == x stack(0) { return x }\n'
+        for arch, other in (('x86_64', 'arm64'), ('arm64', 'x86_64')):
+            for body in ('', 'return', 'if x == 0 { return 0 }', 'if x == 0 { return } return x',
+                         'for p in 0..x { return x }', 'echo(x)',
+                         f'for {arch} {{ if x == 0 {{ return 0 }} }} for {other} {{ return x }}'):
+                src = echo + head + body + ' }'
+                self.src.write_text(src)
+                for act in (lambda: odec.compile_info(str(self.src), 'count', target=arch),
+                            lambda: self.pack(src, arch)):
+                    with self.subTest(arch=arch, body=body), self.assertRaisesRegex(
+                            ode_unified.UnifiedErr, r'line 2: .*count.*return EXPR'):
+                        act()
+            for body in ('if x == 0 { return 0 } else { return x }', 'return echo(x)',
+                         'if 1 == 1 { return x }', f'for {arch} {{ return x }} for {other} {{ }}'):
+                with self.subTest(arch=arch, complete=body):
+                    self.assertEqual(self.pack(echo + head + body + ' }', arch)['verdict'], 'shown')
+
+    def test_call_result_matches_its_use_even_on_a_tail_jump(self):
+        import odec
+        helper = 'fn emit(out: &out [u8; 1], x: u8) ensures out == [x] stack(0) { out[0] := x }\n'
+        head = helper + 'extern "C" fn count(out: &out [u8; 1], x: u8) '
+        end = 'ensures out == [x] stack(32) { '
+        scalar = head + '-> u64 ensures result == x ' + end
+        writer = head + end
+        call = 'emit(&out out, x)'
+        for arch in TARGETS:
+            for prefix, body, why in ((scalar, 'return '+call, 'emit.*no scalar result'),
+                                      (scalar, 'let n = '+call+' return n', 'emit.*no scalar result'),
+                                      (writer, 'out[0] := x return x', 'count.*no scalar result')):
+                with self.subTest(arch=arch, body=body), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
+                    self.src.write_text(prefix + body + ' }')
+                    odec.compile_info(str(self.src), 'count', target=arch)
+            for prefix, body in ((scalar, call+' return x'), (writer, call), (writer, call+' return'),
+                                 (writer, 'return '+call)):
+                with self.subTest(arch=arch, valid=body):
+                    self.assertEqual(self.pack(prefix + body + ' }', arch)['verdict'], 'shown')
+
+    def test_template_result_agrees_with_its_declaration(self):
+        head = 'extern "C" fn count(x: u64) -> u64 ensures result == x stack(0) { '
+        for arch in TARGETS:
+            for decl, call, why in [('-> u64 { }', 'return pick(x)', 'pick.*return EXPR'),
+                                    ('-> u64 { return }', 'pick(x) return x', 'pick.*return EXPR'),
+                                    ('{ return x }', 'return pick(x)', 'pick.*no result')]:
+                with self.subTest(arch=arch, decl=decl), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
+                    self.pack('inline fn pick(x: u64) '+decl+'\n'+head+call+' }', arch)
+            src = 'inline fn pick(x: u64) -> u64 { x }\n'+head+'return pick(x) }'
+            self.assertEqual(self.pack(src, arch)['verdict'], 'shown')
+
+    def test_else_if_keeps_the_entire_template_expansion_in_its_arm(self):
+        src = '''spec fn pick(x: nat) -> nat { if x == 2 { 99 } else { x } }
+inline fn read(x: trace u64) -> trace u64 { let a = x let b = a return b }
+extern "C" fn count(n: trace u64) -> trace u64 ensures result == pick(n) stack(0) {
+    if n == 1 { return 1 }
+    else if read(n) == 2 { return 99 }
+    return n
+}'''
+        explicit = src.replace('else if read(n) == 2 { return 99 }',
+                               'else { let a = n let b = a if b == 2 { return 99 } }')
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                self.assertEqual(self.pack(explicit, arch)['verdict'], 'shown')
+                expected = self.obj.read_bytes()
+                self.assertEqual(self.pack(src, arch)['verdict'], 'shown')
+                self.assertEqual(self.obj.read_bytes(), expected)
+                with self.assertRaises(ode_audit.PackProofError):
+                    self.pack(src.replace('result == pick(n)', 'result == n'), arch)
+
+    def test_loop_initial_call_contributes_frame_and_features(self):
+        src = '''fn first(n: trace u64<0..3>) -> trace u64<0..3> ensures result == n stack(64) {
+    for x86_64 needs(avx) { return n }
+    for arm64 needs(sha2) { return n }
+}
+extern "C" fn count(n: trace u64<0..3>) -> trace u64 ensures result == n {
+    for i in first(n)..2 { }
+    return n
+}'''
+        for arch, feature in [('x86_64','avx'), ('arm64','sha2')]:
+            with self.subTest(arch=arch):
+                written = self.pack(src.replace('for i in first(n)', 'let lo = first(n) for i in lo'), arch)
+                direct = self.pack(src, arch)
+                self.assertEqual(direct['verdict'], 'shown')
+                self.assertEqual(direct['obligations']['needs'], [feature])
+                self.assertEqual(direct['obligations']['stack'], '80')
+                self.assertEqual(direct['contract_b32'], written['contract_b32'])
+            with self.subTest(arch=arch, void=True), self.assertRaisesRegex(ode_unified.UnifiedErr, 'emit.*no scalar result'):
+                self.pack('''fn emit(x: trace u8, out: &out [u8;1]) ensures out == [x] { out[0] := x }
+extern "C" fn count(x: trace u8, out: &out [u8;1]) ensures out == [x] {
+    for i in emit(x, &out out)..2 { }
+}''', arch)
+
+    def test_repeated_tests_cannot_move_template_statements_before_the_loop(self):
+        import odec
+        src = '''inline fn start(x: trace u64) -> trace u64 { let y = x return y }
+inline fn end(x: trace u64) -> trace u64 { return x }
+extern "C" fn count(n: trace u64<0..3>) -> trace u64 ensures result == n {
+    for i in start(0)..end(n) { }
+    var p: u64 := 0
+    while p < end(n) invariant p <= n decreases n - p { p := p + 1 }
+    return n
+}'''
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                # The bound establishes nonnegativity of the while measure.
+                # The template expansion must give exactly the written tests
+                # with or without that proof clause.
+                for program in (src, src.replace('invariant p <= n ', '')):
+                    self.src.write_text(program.replace('start(0)', '0').replace('end(n)', 'n'))
+                    explicit = odec.assembly(str(self.src), 'count', target=arch)
+                    self.src.write_text(program)
+                    self.assertEqual(odec.assembly(str(self.src), 'count', target=arch), explicit)
+                self.assertEqual(self.pack(src, arch)['verdict'], 'shown')
+            for site in ('..', '< '):
+                with self.subTest(arch=arch, site=site), self.assertRaisesRegex(ode_unified.UnifiedErr, 'repeated.*statements'):
+                    self.pack(src.replace(site+'end(n)', site+'start(n)'), arch)
+
     def test_tail_transfer_checks_the_caller_not_just_the_callee(self):
         def source(arg, echo, caller):
             return f'''fn echo(x:trace u64<{arg}..501>) -> trace u64<{echo}..501>

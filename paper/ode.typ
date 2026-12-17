@@ -467,11 +467,14 @@ To keep a specification and its implementations together, put them in one `.ode`
 
 To test for an all-zero buffer, you can write the loop once or select each processor’s instructions yourself. The portable loop in `all_zero_hl.ode` takes 13 instructions on each processor (48 bytes on x86-64, 52 on AArch64). The assembly blocks in Figure 4 take 14 on x86-64 and 13 on AArch64.
 
+#block(width: 6.80in)[
+#set par(justify: false)
 - *Registers and stack.* Bind `let x = e` or declare `var i: u64 := 0`. Use `frame` for stack storage, `frame(x86_64)` on just that target and `var tmp: [T; N]` for an array. The allocator stops when it runs out of registers. It has 12 scalar and 14 four-lane registers on x86-64; AArch64 has 22 of each.
 - *Vector operands.* All 32 AVX-512 registers can hold variables. A temporary needs a free register only at its own statement. For example, `vpaddd(a, m.u32x16(i + k))` adds from memory with index register `i` and constant byte offset `k`.
-- *Loops.* The verifier uses an `invariant` to check progress and a decreasing measure to prove termination. For `for i in lo..hi [step k]` the compiler supplies `lo <= i <= hi` and `decreases hi - i`. For `while`, supply the measure. Use `join invariant` to merge branches.
-- *Templates.* At compile time `unroll` copies a block and `inline fn` expands a template. Each copy has its own scope. Its index and `comptime` arguments can determine array sizes. Runtime branches may assign a template’s result; return it after the branch.
+- *Loops.* A decreasing measure proves termination. In `for i in lo..hi step k`, the loop evaluates `lo` once and `k` defaults to 1. A fixed linear bound `hi` gives the measure `hi + k - 1 - i`. For `while p < n`, write `invariant p <= n decreases n - p` and prove both clauses. Use `join invariant` to merge paths.
+- *Templates.* At compile time `unroll` copies a block and `inline fn` expands a template. Each copy has its own scope. Its index and `comptime` arguments can determine array sizes. Runtime branches may assign a template’s result; return it after the branch. A repeated loop test must expand to an expression alone.
 - *Proof search.* When a path exceeds the linear fact limit (`ODE_PROVE_MAX_FACTS`, default `1600`; `0` removes the limit), the prover stops and reports the source line. A helper contract or join can reduce the facts needed there.
+]
 
 #block(breakable: false)[
   Write one instruction per line in `for x86_64 asm` or `for arm64 asm`. At `@loop` the invariant says that searching from `idx` gives the same answer as searching from the beginning.
@@ -528,35 +531,36 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 
 #pagebreak(weak: true)
 #block(width: 6.80in)[
-*External calls.* An export uses the platform C calling convention. Declare scalar arguments and results as `uint64_t` in C or `u64` in Rust `extern "C"`. For an Ode `u8`, the value of the entire 64-bit register must lie between 0 and 255. A narrow foreign prototype may leave the upper bits arbitrary. Pass regions by pointer, respecting the declared alignment and permissions. For example, use `const uint32_t *` for read-only four-byte words aligned to four bytes.
+#set par(spacing: 0.58em)
+*External calls.* An export uses the platform C calling convention. Declare scalar arguments and results as `uint64_t` in C or `u64` in Rust `extern "C"`. For an Ode `u8` argument, the caller must put a value from 0 to 255 in the full register. Pass regions by pointer with the declared alignment and permissions. For example, use `const uint32_t *` for read-only words aligned to four bytes.
 
 - *System V AMD64 (Linux x86-64).* Use `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` in order; return in `rax`. Preserve `rbx`, `rbp` and `r12..r15`. At entry `rsp % 16 == 8` and the return address occupies `[rsp..rsp+8)`.
-- *AAPCS64 (AArch64).* Use `x0..x7`; return in `x0`. Preserve `x19..x29`, the low 64 bits of `v8..v15` and the platform register `x18`. At entry `sp % 16 == 0` and `x30` holds the return link.
+- *AAPCS64 (AArch64).* Use `x0..x7`; return in `x0`. A callee preserves `x19..x29` and the low 64 bits of `v8..v15`. An Ode export must preserve all bits of those eight vectors. The platform governs `x18`; the verifier’s default list omits it. At entry `sp % 16 == 0` and `x30` holds the return link.
 
-*Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and structure references. It returns a scalar or nothing. If a helper returns `u64<345..501>`, it must prove both bounds on every exit. Its caller can then subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
+*Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and structure references. If it declares a scalar result, end every high-level path with `return EXPR`. For example, `return x` can take just `ret` when `x` is in the result register. A helper returning `u64<345..501>` must prove both bounds on every exit, so its caller can subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
 
-*Private calls.* `ode pack` exports `ode_<52>`. Use `--c-abi` when the export is also called internally. Neither a custom `calling` clause nor a proof may change the export convention. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
+*Private calls.* `ode pack` exports `ode_<52>`. Use `--c-abi` when the export is also called internally. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
+
+*At a call.* Check argument registers, preconditions, permissions, output disjointness and processor features. The callee’s trace and result policies must respect the caller’s. Figure 5 shows three calls. Table 6 gives the stack requirements: `L` is the local frame size, `R` the return slot (8 bytes on x86-64, 0 on AArch64), `S` the caller’s stack bound and `T` the callee’s.
 ]
 
-*At a call.* Check arguments in the right registers, preconditions, permissions, output disjointness and processor features. The callee's trace and result policies must respect the caller's. Capacity does not imply alignment. Table 6 uses `L` and `R` from Table 4, `S` for the caller's stack bound and `T` for the callee's.
-
 #booktable(
-  6, "Call-edge stack capacity and mod-16 alignment rules",
+  6, "Stack capacity and alignment at a call",
   columns: (1.12in, 1.88in, 1.92in, 1.88in),
   size: 7.75pt,
   breakable: false,
   ([Call edge], [Machine & frame state], [Capacity & mod-16 alignment], [Postcondition & return]),
-  [*C-ABI call* (`call` or `bl`)], [Caller saves live caller-saved registers. Callee restores the registers the ABI requires.], [`L + R + T <= S`\ x86-64: `rsp % 16 == 0` before `call`; the callee enters at 8. AArch64: `sp % 16 == 0` at `bl` and each stack access via `sp`.], [Use the callee’s result and output guarantees. Memory outside the writable regions and frame stays intact.],
-  [*Private Ode call* (`call` or `bl`)], [Registers outside `preserves` may change. Save `x30` in the frame or in a register the helper preserves.], [`L + R + T <= S`\ Meet the callee’s frame and call alignment requirements. AArch64 accesses via `sp` still require 16-byte alignment.], [Use the earlier helper’s result and output guarantees and its declared register preservation.],
-  [*Tail jump* (`jmp` or `b`)], [Restore entry stack pointer, link and promised registers. The callee must preserve those registers too.], [`L == 0` and `T <= S`\ Deliver the entry alignment directly (C ABI: residue 8 on x86-64, 0 on AArch64).], [The callee’s writable footprint fits in the caller’s, and its postconditions imply the caller’s.],
-  [*Direct self-recursion*], [Save registers and link as at an ordinary call. Prove `0 <= d_next < d` for the `trace`-typed measure.], [`L + R + T <= S`\ Here `S = stack(d)` and `T = stack(d_next)`. Match the recursive entry alignment.], [Use the result and output guarantees for the smaller argument.],
+  [*C ABI*\ `call` or `bl`], [The caller saves live values the callee may overwrite. The callee preserves the registers the ABI requires.], [`L + R + T <= S`\ x86-64: `rsp % 16 == 0` before `call`, 8 at callee entry. AArch64: `sp % 16 == 0` at `bl` and each access via `sp`.], [Use the callee’s result and output guarantees. Memory outside the writable regions and frame stays intact.],
+  [*Private call*\ `call` or `bl`], [Registers outside `preserves` may change. Save `x30` in the frame or in a register the helper preserves.], [`L + R + T <= S`\ Meet the callee’s frame and call alignment requirements. AArch64 accesses via `sp` still require 16-byte alignment.], [Use the helper’s result, output and register guarantees.],
+  [*Tail jump*\ `jmp` or `b`], [Restore entry stack pointer, link and promised registers. The callee must preserve those registers too.], [`L == 0` and `T <= S`\ Match the callee’s entry alignment without pushing a return address.], [The callee’s writable footprint fits in the caller’s, and its postconditions imply the caller’s.],
+  [*Direct*\ *recursion*], [Save registers and link as at an ordinary call. Prove `0 <= d_next < d` for the `trace`-typed measure.], [`L + R + T <= S`\ Here `S = stack(d)` and `T = stack(d_next)`. Match the recursive entry alignment.], [Use the result and output guarantees for the smaller argument.],
 )
 
 #fig(
   5,
   "figures/fig4-calling.svg",
   "Three ways to pass control",
-  [Left: platform C ABI at external boundaries. Middle: private Ode calling preserving `x15` for `x30` on AArch64 (`stack 0`). Right: verified tail call (`jmp`/`b`) reusing the caller's return frame.],
+  [Left: the C ABI. Middle: an AArch64 caller saves `x30` in `x15` by private agreement with the helper. Right: a tail jump reuses the caller’s return frame.],
 )
 
 // ============================================================================
@@ -680,7 +684,7 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 #block(width: 6.80in)[
 Will the code in the ELF file meet the contract Bob chose? When `ode audit` reports `shown`, a verifier has accepted a proof about the decoded instructions. Bob must also establish that he will run those instructions (§6).
 
-Two implementations can catch mistakes in each other. Bob can run either verifier or require both.
+Two implementations share a Python front end. Bob can run either verifier or require both.
 - *Lean* (`--verifier odeverify`). For the soundness theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and answer.
 - *Rust* (`--verifier verify2`). For this verdict Bob relies on `ode-verify2` and its compilation by `rustc` with overflow checks. The Lean theorem covers only the Lean verifier.
 - *Both* (`--verifier both`). Both must report `shown` for the same statement and proof bytes. A disagreement stops the audit. An error in the shared translation or in the contract can affect both.
@@ -703,7 +707,7 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its decoded contract (`verify_all_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2 (`SoundTop.lean`).],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
   table.hline(stroke: 0.55pt + slate),
-  [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The other #(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) and #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) rows respectively require a control transfer, a system call or a data address from a file.],
+  [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The remaining rows (#(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64, #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64) require a control transfer, a system call or a data address from a file.],
   table.hline(stroke: 0.55pt + slate),
   [*Other duties*], [Meaning of the contract], [The decoded statement omits the declared types of `spec fn` arguments and results. Check each definition on its full domain (§2.1) and check that the contract states every required property.],
   [], [Execution environment], [The Linux model covers reads, writes and exit. Bob assesses other OS behavior, concurrency, allocation, speculation, power, variable latency and changes after linking.],
@@ -721,7 +725,7 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   ([Component], [Size], [Scope]),
   [Shared Python front end], [#commas(F.frontend.lines) lines], [#F.frontend.files files including the command line, contract reader, ELF reader and instruction decoders.],
   [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the executable reader, Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
-  [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`. Both verifiers use the same front end.],
+  [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`.],
   [Instruction tables], [#(F.tables.x86_rows + F.tables.arm64_rows) rows], [#F.tables.x86_rows in `core/x86.tab` and #F.tables.arm64_rows in `arm64/arm64.tab`.],
   table.hline(stroke: 0.55pt + slate),
   [Lean soundness proofs], [#commas(F.lean.sound_lines) lines], [The Lean kernel checks these #F.lean.sound_files files (`Sound*.lean`) ahead of time, separately from each audit.],
