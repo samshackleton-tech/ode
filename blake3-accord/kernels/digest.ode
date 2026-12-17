@@ -2,7 +2,7 @@
 // digest works one chunk at a time. digest16 also groups full subtrees
 // of 4, 8 or 16 chunks. Both expose only the input length to the trace.
 use base = "nqtfkzimguewxkkixs3uzbxcr3bt64cn3s6styy4tisbrcipla4a"
-use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
+use v = "zu7rzsytvrpc6fdmcasujcsx4u64zzomoobo6loc5y4auyvh4cia"
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
 
 // In either a chaining value or a 32-byte digest we need the first
