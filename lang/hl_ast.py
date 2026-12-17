@@ -630,7 +630,8 @@ def fold_branches(stmts, src):
             if isinstance(st, IfStmt):
                 take = _const_eval_cond(st.cond)
                 if take is not None:
-                    out.extend(block(st.then_body if take else st.else_body))
+                    # Alpha-renaming still needs the arm's lexical boundary.
+                    out.append(BlockStmt(block(st.then_body if take else st.else_body), st.line))
                     continue
             count += 1
             if count > MAX_EXPANDED_STMTS:

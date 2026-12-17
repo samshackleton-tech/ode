@@ -33,6 +33,113 @@ def _compile_and_decode(src_text, fn_names):
 
 
 class StaticTests(unittest.TestCase):
+    def test_call_trace_requires_the_body(self):
+        for target, call in [('x86_64', '.call helper'), ('arm64', '.bl helper')]:
+            program = {'main': [(0, 4, call), (4, 8, '.ret')]}
+            with self.subTest(target=target):
+                trace = estimate.trace_memory(program, 'main', target)
+                self.assertFalse(trace['returned'])
+                self.assertIn('helper', trace['fault'])
+                self.assertEqual(trace['steps'], 1)
+                partial = estimate.analyze_memory(trace, target)
+                static = estimate.static_analyze(program['main'], target)
+                self.assertTrue(estimate.check_budgets(static, partial, {'max_line_splits': 1}))
+                self.assertNotIn('total (cyc)', estimate.compare_reports('a', static, partial, 'b', static, partial))
+                program['helper'] = [(0, 4, '.ret')]
+                trace = estimate.trace_memory(program, 'main', target)
+                self.assertTrue(trace['returned'], trace['fault'])
+                self.assertEqual(trace['steps'], 3)
+
+    def test_jump_over_code_costs_bytes_not_cycles(self):
+        for target, jmp, op in [('x86_64', '.jmp', '.add 64 (.reg .rax) (.reg .rbx)'),
+                                ('arm64', '.b', '.add .x0 .x0 .x1')]:
+            def skip(n):
+                seq = [f'{jmp} {4 * (n+1)}'] + [op]*n + ['.ret']
+                return estimate.static_analyze([(i*4, i*4+4, s) for i, s in enumerate(seq)],
+                                               target, all_archs=True)
+            with self.subTest(target=target):
+                a, b = skip(1), skip(21)
+                self.assertEqual(a['code_bytes'] + 80, b['code_bytes'])
+                self.assertEqual(a['whole']['uops'], b['whole']['uops'])
+                self.assertEqual(a['whole_sim']['fe_uops'], b['whole_sim']['fe_uops'])
+                self.assertEqual(a['whole_sim']['cycles_per_iter'], b['whole_sim']['cycles_per_iter'])
+
+    def test_fused_branch_leaves_flags_for_a_later_select(self):
+        for arch, lines, hi in [('zen5', ['.cmp 64 (.reg .rax) (.reg .rbx)', '.jne 0', '.cmove .rax .rcx'], '.ja 0'),
+                                ('apple_m', ['.cmp .x0 .x1', '.bne 0', '.csel_eq .x0 .x2 .x3'], '.bhi 0')]:
+            target = estimate.ARCHS[arch]['target']
+            def item(pc, line):
+                row, bind = estimate._lookup_row_cached(target, estimate.load_table(target)[1], line)
+                reads, writes, _, _ = estimate.row_rw(row, bind, target)
+                return dict(pc=pc, end=pc+4, len=4, row=row.name, reads=reads, writes=writes,
+                            **{'class': estimate.classify_row(row.name, target)})
+            with self.subTest(target=target, property='dependency'):
+                seq = [item(4*i, s) for i, s in enumerate(lines)]
+                full = estimate.uica_sim.simulate_loop(seq, arch)
+                independent = estimate.uica_sim.simulate_loop(seq[:-1] + [dict(seq[-1], writes={'other'})], arch)
+                self.assertEqual(full['fused_pairs'], 1)
+                self.assertGreater(full['cycles_per_iter'], independent['cycles_per_iter'])
+            with self.subTest(target=target, property='above'):
+                self.assertEqual(item(0, hi)['reads'], {'zf', 'cf'})
+
+    def test_one_call_and_many_paths(self):
+        for arch, branch, move, add in (
+            ('x86_64', '.je', '.mov 64 (.reg .rax) (.imm 5)', '.add 64 (.reg .rax) (.reg .rbx)'),
+            ('arm64', '.beq', '.movi .x0 5', '.add .x0 .x0 .x1'),
+        ):
+            def report(rows):
+                seq = [(4*i, 4*i+4, row) for i, row in enumerate(rows)]
+                return estimate.static_analyze(seq, arch, all_archs=True)
+            with self.subTest(arch=arch, property='one invocation'):
+                result = report([move] + [add]*20 + ['.ret'])
+                self.assertGreaterEqual(result['whole_sim']['cycles_per_iter'], 20)
+                for entry in result['whole_all_archs']:
+                    self.assertGreaterEqual(entry['cycles_per_iter'], 20)
+            with self.subTest(arch=arch, property='path limit'):
+                diamonds = [[f'{branch} {8*(i+1)}', '.nop'] for i in range(10)]
+                for n, limited in [(9, False), (10, True)]:
+                    r = report(sum(diamonds[:n], []) + ['.ret'])
+                    self.assertEqual(r['paths']['count'], 512)
+                    self.assertEqual(r['paths']['truncated'], limited)
+                    self.assertEqual('worst_lower_bound' in r['paths'], not limited)
+                    self.assertEqual('path limit' in estimate.format_report('diamonds', r), limited)
+                    self.assertEqual(r['whole']['compute_lower_bound'] is None, limited)
+                    comparison = estimate.compare_reports('a', r, None, 'b', r, None)
+                    self.assertEqual('critical path (cyc)' in comparison, not limited)
+
+    def test_frame_hints_describe_local_static_accesses(self):
+        for target, store, load, split, call in (
+            ('x86_64', '.mov 64 (.mem .rsp 0) (.reg .rax)', '.xloadu 0 .rsp 0', '.je 8', '.call f'),
+            ('arm64', '.str64_sp .x0 0', '.ldr128_sp 0 0', '.beq 8', '.bl f'),
+        ):
+            def hints(rows):
+                seq = [(i*4, i*4+4, s) for i,s in enumerate(rows)]
+                r = estimate.static_analyze(seq, target)
+                return {h['kind']: h for h in r['hints']}
+            with self.subTest(target=target):
+                self.assertIn('stlf-width', hints([store, load]))
+                for gap in ([call], ['.nop']*200):
+                    self.assertNotIn('stlf-width', hints([store, *gap, load]))
+                self.assertNotIn('stlf-width', hints([split, store, load]))
+                self.assertNotIn('stlf-width', hints([split[:-1] + '12', store, '.ret', load]))
+        hint = estimate.static_analyze([
+            (0, 4, '.sub 64 (.reg .rsp) (.imm 24)'), (4, 8, '.xloadu 0 .rsp 8'), (8, 12, '.ret')
+        ], 'x86_64')['hints']
+        message = next(h['message'] for h in hint if h['kind'] == 'stack-align')
+        self.assertIn('static', message)
+        self.assertNotIn('rsp % 16 == 8', message)
+
+    def test_prefetch_is_not_a_store(self):
+        for target, touch, load in [('x86_64', '.prefetcht0 .rdi 0', '.xloadu 0 .rdi 0'),
+                                    ('arm64', '.prfm_l1 .x0 0', '.ldr128 0 .x0 0')]:
+            with self.subTest(target=target):
+                program = {'f': [(0, 4, touch), (4, 8, load), (8, 12, '.ret')]}
+                trace = estimate.trace_memory(program, 'f', target)
+                result = estimate.analyze_memory(trace, target)
+                self.assertTrue(result['returned'])
+                self.assertEqual(result['writes'], 0)
+                self.assertEqual(result['stlf_partial'], 0)
+
     def test_arm_mix_apple_vs_ampere_icache_lines(self):
         import calibrate
         t, progs, lmaps, frames = _compile_and_decode(calibrate.ARM_MIX_ALIGN_ODE, ["arm_mix16_6"])

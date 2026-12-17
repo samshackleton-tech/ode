@@ -405,16 +405,16 @@ def simulate_loop(seq, arch_name, iterations=12, overrides=None):
         if i + 1 < n and _can_fuse(it, seq[i + 1], pipe):
             nxt = seq[i + 1]
             # Fused cmp/alu + jcc: 1 front-end uop, executes on branch/alu port with alu latency
-            groups, lat, is_fp, is_elim, _ = _uop_spec_for_row(it["row"], it["class"], pipe)
-            # Restrict fused op to ports that support branches if Intel/AMD branch port subset
-            fused_groups = [(pipe["branch_ports"], 1.0)] if groups else [(pipe["branch_ports"], 1.0)]
+            _, lat, _, _, _ = _uop_spec_for_row(it["row"], it["class"], pipe)
+            # Only the internal flag read disappears. A later operation
+            # can still depend on the flags produced by the comparison.
             micro_seq.append({
                 "pc": it["pc"],
                 "line64": it["pc"] // 64,
                 "row": f"{it['row']}+{nxt['row']}",
-                "reads": (it["reads"] | nxt["reads"]) - {"zf", "cf"},
-                "writes": it["writes"] - {"zf", "cf"},
-                "groups": fused_groups,
+                "reads": it["reads"] | (nxt["reads"] - it["writes"]),
+                "writes": it["writes"] | nxt["writes"],
+                "groups": [(pipe["branch_ports"], 1.0)],
                 "lat": max(1.0, lat),
                 "is_fp": False,
                 "is_elim": False,

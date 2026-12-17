@@ -177,7 +177,7 @@ def row_rw(row, bind, target):
             continue
         if st[0] == "jump":
             if st[2] is not None:
-                reads.add(st[2][0])
+                _expr_reads(('name', st[2][0]), bind, reads)
             t = st[1]
             if t[0] == "name" and t[1] in table.NUMBERS and isinstance(bind.get(t[1]), int):
                 jump_target = bind[t[1]]
@@ -611,12 +611,9 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
     classes = arch["classes"]
 
     parsed = []
-    # Track static x86-64 stack pointer alignment relative to System V ABI entry (rsp % 16 == 8).
-    # A prologue `sub rsp, N` with N % 16 == 0 leaves rsp % 16 == 8, causing 16B/64B stack ops
-    # to straddle 64B cache lines and hit ~16-20 cyc split-line STLF replay stalls on Zen 4/5.
-    rsp_mod16 = 8 if target == "x86_64" else 0
-    rsp_known = (target == "x86_64")
-    first_sub_rsp = None
+    # System V x86-64 entry has rsp % 16 == 8. The slot offset matters too.
+    rsp_mod16 = 8
+    rsp_known = target == "x86_64"
     misaligned_vec_stack = 0
     for pc, end_pc, text in decoded:
         row, raw_bind = table.find(heads, table.parse_row(text))
@@ -630,8 +627,6 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
         if target == "x86_64" and rsp_known:
             if row.name == "sub64_ri" and bind.get("D") == "rsp" and isinstance(bind.get("I"), int):
                 rsp_mod16 = (rsp_mod16 - bind["I"]) % 16
-                if first_sub_rsp is None:
-                    first_sub_rsp = bind["I"]
             elif row.name == "add64_ri" and bind.get("D") == "rsp" and isinstance(bind.get("I"), int):
                 rsp_mod16 = (rsp_mod16 + bind["I"]) % 16
             elif row.name == "push":
@@ -660,66 +655,47 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
         })
     whole_hints = []
     if target == "x86_64" and misaligned_vec_stack > 0:
-        fix_ex = f" (e.g. `sub rsp, {first_sub_rsp + 8}` instead of `{first_sub_rsp}`)" if (first_sub_rsp is not None and first_sub_rsp % 16 == 0) else ""
         whole_hints.append({
             "kind": "stack-align",
             "count": misaligned_vec_stack,
             "message": (
-                f"{misaligned_vec_stack} 16B/64B stack load/store(s) execute with rsp % 16 == 8 "
-                f"(x86-64 System V entry pushes an 8B return address). 1-in-4 stack slots will split "
-                f"a 64B cache line, triggering ~16-20 cyc split-line STLF replay stalls on Zen 4/5 "
-                f"(measured up to 1.8x slower). Align rsp to 16B before vector spills{fix_ex}."
+                f"{misaligned_vec_stack} static vector stack access(es) may start off a 16-byte boundary. "
+                "Check the slot offset and stack adjustments; use --trace to see actual line splits."
             ),
         })
-    # Static store-to-load forwarding width hazard detection on stack slots:
-    # writing narrower slots (e.g. 4B/8B) and reading an overlapping wider slot (8B/16B/64B)
-    # triggers a ~12-20 cyc STLF replay stall on both x86-64 and Apple Silicon.
+    # Only compare nearby instructions in the same basic block. The
+    # static overlap is a possible forwarding hazard, not a measured stall.
     sp_reg = "sp" if target == "arm64" else "rsp"
-    last_frame_store = {}  # byte_off -> (store_start, store_size)
-    stlf_width_hits = []
-    for it in parsed:
-        if sp_reg in it["writes"] and not it["ret"]:
-            last_frame_store.clear()
+    targets = {it["jump"] for it in parsed if it["jump"] is not None}
+    last_store = {}
+    hits = []
+    for index, it in enumerate(parsed):
+        if it["pc"] in targets:
+            last_store.clear()
+        if it["call"] or it["ret"] or it["cond"] or it["uncond"] or sp_reg in it["writes"]:
+            last_store.clear()
             continue
-        if it["class"] in ("store", "vec_store", "wide_store"):
-            for op in it["writes"]:
-                if op.startswith("frame:"):
-                    parts = op.split(":")
-                    try:
-                        off = int(parts[1])
-                        ssz = int(parts[2]) if len(parts) >= 3 else _insn_store_bytes(it)
-                    except (ValueError, IndexError):
-                        continue
-                    if ssz > 0:
-                        for b in range(off, off + ssz):
-                            last_frame_store[b] = (off, ssz)
-        elif it["class"] in ("load", "vec_load", "wide_load"):
-            for op in it["reads"]:
-                if op.startswith("frame:"):
-                    parts = op.split(":")
-                    try:
-                        off = int(parts[1])
-                        lsz = int(parts[2]) if len(parts) >= 3 else _insn_load_bytes(it)
-                    except (ValueError, IndexError):
-                        continue
-                    if lsz > 0:
-                        narrower = {
-                            last_frame_store[b]
-                            for b in range(off, off + lsz)
-                            if b in last_frame_store and last_frame_store[b][1] < lsz
-                        }
-                        if narrower:
-                            stlf_width_hits.append((it["pc"], off, lsz, sorted(narrower)[0]))
-    if stlf_width_hits:
-        pc0, loff0, lsz0, (soff0, ssz0) = stlf_width_hits[0]
+        for op in it["mem_ops"]:
+            if op["base"] != sp_reg or op["index"] is not None or op["offset"] is None:
+                continue
+            off, width = op["offset"], op["width"]
+            for byte in range(off, off + width):
+                if op["dir"] == "store":
+                    last_store[byte] = index, off, width
+                elif byte in last_store:
+                    at, start, size = last_store[byte]
+                    if size < width and index - at <= 32:
+                        hits.append((it["pc"], off, width, start, size))
+                        break
+    if hits:
+        pc, off, width, start, size = hits[0]
         whole_hints.append({
             "kind": "stlf-width",
-            "count": len(stlf_width_hits),
+            "count": len(hits),
             "message": (
-                f"{len(stlf_width_hits)} stack load(s) read a wider slot than an overlapping earlier store "
-                f"(first at +0x{pc0:x}: {ssz0}B store at [sp+{soff0}] -> {lsz0}B load at [sp+{loff0}]). "
-                f"Narrow-store to wide-load forwarding misses trigger ~12-20 cyc STLF stalls; "
-                f"pack in registers (e.g. `vec.pack_u64x2`) or keep store/load widths aligned."
+                f"{len(hits)} static stack load(s) overlap a narrower store in the preceding 32 instructions "
+                f"of the same block (first at +0x{pc:x}: {size}B at [sp+{start}] -> {width}B at [sp+{off}]). "
+                "Matching the widths can help store-to-load forwarding."
             ),
         })
 
@@ -865,48 +841,54 @@ def static_analyze(decoded, target, arch_name=None, line_map=None, frame=None, a
             elif bi + 1 < len(blocks):
                 succs[bi].append(bi + 1)
         dag_paths = []
-        def _walk_dag(bi, acc, prob):
-            if len(dag_paths) >= 512:
-                return
-            acc2 = acc + blocks[bi]
-            if not succs[bi]:
-                dag_paths.append((prob, acc2))
-                return
-            p2 = prob / len(succs[bi])
-            for nb in succs[bi]:
-                _walk_dag(nb, acc2, p2)
-        _walk_dag(0, [], 1.0)
+        pending = [(0, [], 1.0)]
+        while pending and len(dag_paths) < 512:
+            bi, acc, prob = pending.pop()
+            seq = acc + blocks[bi]
+            if succs[bi]:
+                p = prob / len(succs[bi])
+                pending.extend((nb, seq, p) for nb in reversed(succs[bi]))
+            else:
+                dag_paths.append((prob, seq))
+        if pending:
+            # DFS order can omit a whole arm. Do not report its prefix
+            # as an expectation, minimum or maximum over the function.
+            paths_summary = {"count": len(dag_paths), "truncated": True}
     else:
         dag_paths = []
 
-    flat = analyze_seq(parsed)
-    if len(dag_paths) > 1:
+    # One path may jump over code. Count every encoded byte but use
+    # the path from the entry for execution and memory estimates.
+    path = dag_paths[0][1] if len(dag_paths) == 1 else parsed
+    whole = analyze_seq(path)
+    whole.update(instructions=len(parsed), bytes=code_bytes)
+    if paths_summary is not None:
+        for field in ('uops', 'critical_path', 'frontend_issue', 'unit_throughput', 'compute_lower_bound', 'limiting'):
+            whole[field] = None
+    elif len(dag_paths) > 1:
         tot_p = sum(p for p, _ in dag_paths)
         path_reps = [(p / tot_p, analyze_seq(seq)) for p, seq in dag_paths]
         worst = max((r for _, r in path_reps), key=lambda r: (r["compute_lower_bound"], r["critical_path"], r["uops"]))
         exp_lb = sum(w * r["compute_lower_bound"] for w, r in path_reps)
         mean_lb = sum(r["compute_lower_bound"] for _, r in path_reps) / len(path_reps)
         min_lb = min(r["compute_lower_bound"] for _, r in path_reps)
-        whole = dict(flat)
         for k in ("uops", "critical_path", "frontend_issue", "unit_throughput", "compute_lower_bound", "limiting"):
             whole[k] = worst[k]
         paths_summary = {
-            "count": len(path_reps),
+            "count": len(path_reps), "truncated": False,
             "min_lower_bound": round(min_lb, 2),
             "expected_lower_bound": round(exp_lb, 2),
             "mean_lower_bound": round(mean_lb, 2),
             "worst_lower_bound": worst["compute_lower_bound"],
         }
-    else:
-        whole = flat
     whole_sim = None
     whole_all_archs = None
-    whole_call_count = sum(1 for x in parsed if x["row"].startswith("call") or x["row"] == "bl")
-    if not loops and len(dag_paths) <= 1 and parsed and arch_key in uica_sim.PIPELINES:
-        whole_sim = uica_sim.simulate_loop(parsed, arch_key, iterations=3)
+    whole_call_count = sum(x['call'] for x in path)
+    if not loops and len(dag_paths) == 1 and arch_key in uica_sim.PIPELINES:
+        whole_sim = uica_sim.simulate_loop(path, arch_key, iterations=1)
         if all_archs:
-            whole_all_archs = uica_sim.compare_all_archs(parsed, target, line_map=line_map, iterations=3)
-    whole_locality, whole_loc_hints = _analyze_locality(parsed, target, arch_key, line_bytes, arch["page_bytes"])
+            whole_all_archs = uica_sim.compare_all_archs(path, target, line_map=line_map, iterations=1)
+    whole_locality, whole_loc_hints = _analyze_locality(path, target, arch_key, line_bytes, arch["page_bytes"])
     if not loops:
         for h in whole_loc_hints:
             if h["kind"] == "line-split":
@@ -1062,34 +1044,24 @@ def trace_memory(programs, entry, target, init_regs=None, init_mem=None, max_ste
             continue
         if st.called is not None:
             callee = st.called
+            if callee not in programs:
+                fault = f"{cur_sym}+{pc:#x}: missing callee {callee}"
+                break
+            call_stack.append((cur_sym, end_pc))
             if target == "arm64":
-                # Link register holds return address; emulate call into callee if present
-                if callee in programs:
-                    call_stack.append((cur_sym, end_pc))
-                    st.g["x30"] = end_pc
-                    cur_sym, pc = callee, 0
-                    continue
-                else:
-                    # Unknown external callee: skip over it
-                    pc = end_pc
-                    continue
+                st.g["x30"] = end_pc
             else:
-                if callee in programs:
-                    # x86 call pushes 8-byte return address
-                    st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
-                    accesses.append({
-                        "step": steps - 1, "fn": cur_sym, "pc": pc, "kind": "W",
-                        "addr": st.g["rsp"], "size": 8, "sp": st.g["rsp"],
-                        "file": src_row["file"] if src_row else None,
-                        "line": src_row["line"] if src_row else None,
-                        "typed": src_row["typed"] if src_row else text,
-                    })
-                    call_stack.append((cur_sym, end_pc))
-                    cur_sym, pc = callee, 0
-                    continue
-                else:
-                    pc = end_pc
-                    continue
+                # x86 call pushes an eight-byte return address.
+                st.g["rsp"] = (st.g["rsp"] - 8) & table.M64
+                accesses.append({
+                    "step": steps - 1, "fn": cur_sym, "pc": pc, "kind": "W",
+                    "addr": st.g["rsp"], "size": 8, "sp": st.g["rsp"],
+                    "file": src_row["file"] if src_row else None,
+                    "line": src_row["line"] if src_row else None,
+                    "typed": src_row["typed"] if src_row else text,
+                })
+            cur_sym, pc = callee, 0
+            continue
         if st.to is not None:
             if isinstance(st.to, str) and st.to in programs:
                 cur_sym, pc = st.to, 0
@@ -1189,7 +1161,7 @@ def analyze_memory(trace_result, target, arch_name=None, frame=None, store_windo
             bytes_read += size
             for l in range(lo_line, hi_line + 1):
                 lines_read.add(l)
-        else:
+        elif kind == "W":
             writes += 1
             bytes_written += size
             for l in range(lo_line, hi_line + 1):
@@ -1237,7 +1209,7 @@ def analyze_memory(trace_result, target, arch_name=None, frame=None, store_windo
                             "store_fn": st["fn"], "store_pc": st["pc"], "store_line": st["line"], "store_typed": st["typed"],
                             "low12": ll12, "load_addr": addr, "store_addr": st["addr"],
                         })
-        else:
+        elif kind == "W":
             recent_stores.append(a)
 
     warm_misses, max_set_depth, num_sets = _sim_l1d(accesses, arch["l1d"], warm=True)
@@ -1344,13 +1316,14 @@ def check_budgets(static_rep, mem_rep, budgets):
             default=0.0,
         )
         checks.append(("max_loop_cycles", max_sim, "static loop pipeline cycles/iter"))
-    if mem_rep is not None:
-        checks += [
-            ("max_line_splits", mem_rep["line_splits"], "cache-line splits"),
-            ("max_page_crossings", mem_rep["page_crossings"], "page crossings"),
-            ("max_stlf_partial", mem_rep["stlf_partial"], "partial store-to-load stalls"),
-            ("max_alias_4k", mem_rep["alias_4k"], "4K aliasing hazards"),
-        ]
+    for key, label in (("line_splits", "cache-line splits"), ("page_crossings", "page crossings"),
+                       ("stlf_partial", "partial store-to-load stalls"), ("alias_4k", "4K aliasing hazards")):
+        limit = 'max_' + key
+        if budgets.get(limit) is not None:
+            if not mem_rep or not mem_rep['returned']:
+                errs.append(f"budget {limit} needs a complete memory trace")
+            else:
+                checks.append((limit, mem_rep[key], label))
     for key, actual, label in checks:
         limit = budgets.get(key)
         if limit is not None and actual > limit:
@@ -1374,11 +1347,15 @@ def format_report(symbol, static_rep, mem_rep=None):
         f"  code:   {w['instructions']} instructions, {static_rep['code_bytes']} bytes, "
         f"{static_rep['icache_lines']} i-cache line(s) ({static_rep['line_bytes']} B/line){frame_note}"
     )
-    lines.append(
-        f"  static: compute lower bound >= {w['compute_lower_bound']:.1f} cyc "
-        f"(limiting: {w['limiting']}; crit={w['critical_path']:.1f}, fe={w['frontend_issue']:.1f}, "
-        f"uops={w['uops']:.1f}, gpr={w['distinct_gpr']}, vec={w['distinct_vec']})"
-    )
+    ps = static_rep.get("paths")
+    if ps and ps.get('truncated'):
+        lines.append(f"  paths:  path limit ({ps['count']}); no whole-function bound")
+    else:
+        lines.append(
+            f"  static: compute lower bound >= {w['compute_lower_bound']:.1f} cyc "
+            f"(limiting: {w['limiting']}; crit={w['critical_path']:.1f}, fe={w['frontend_issue']:.1f}, "
+            f"uops={w['uops']:.1f}, gpr={w['distinct_gpr']}, vec={w['distinct_vec']})"
+        )
     wsim = static_rep.get("whole_sim")
     if wsim is not None:
         pu = sorted((wsim.get("port_utilization") or {}).items(), key=lambda kv: -kv[1])[:4]
@@ -1398,8 +1375,7 @@ def format_report(symbol, static_rep, mem_rep=None):
                 lines.append(f"    {row['arch']:8s}: ~{row['cycles_per_iter']:6.1f} cyc/call [{row['bottleneck']}]")
     for ht in static_rep.get("hints") or []:
         lines.append(f"  hint [{ht['kind']}]: {ht['message']}")
-    ps = static_rep.get("paths")
-    if ps and ps["count"] > 1:
+    if ps and not ps.get('truncated') and ps["count"] > 1:
         lines.append(
             f"  paths:  {ps['count']} acyclic entry-to-exit path(s) — "
             f"min {ps['min_lower_bound']:.1f}, expected {ps['expected_lower_bound']:.2f}, "
@@ -1520,10 +1496,13 @@ def compare_reports(label_a, static_a, mem_a, label_b, static_b, mem_b):
         ("instructions", static_a["whole"]["instructions"], static_b["whole"]["instructions"]),
         ("code bytes", static_a["code_bytes"], static_b["code_bytes"]),
         ("i-cache lines", static_a["icache_lines"], static_b["icache_lines"]),
-        ("compute lower bound (cyc)", static_a["whole"]["compute_lower_bound"], static_b["whole"]["compute_lower_bound"]),
-        ("critical path (cyc)", static_a["whole"]["critical_path"], static_b["whole"]["critical_path"]),
     ]
-    if mem_a is not None and mem_b is not None:
+    if all(r['whole']['compute_lower_bound'] is not None for r in (static_a, static_b)):
+        rows += [
+            ("compute lower bound (cyc)", static_a["whole"]["compute_lower_bound"], static_b["whole"]["compute_lower_bound"]),
+            ("critical path (cyc)", static_a["whole"]["critical_path"], static_b["whole"]["critical_path"]),
+        ]
+    if mem_a and mem_b and mem_a['returned'] and mem_b['returned']:
         rows += [
             ("dynamic steps", mem_a["steps"], mem_b["steps"]),
             ("dyn compute bound (cyc)", mem_a["dyn_compute_cycles"], mem_b["dyn_compute_cycles"]),

@@ -36,6 +36,18 @@ class Bindings(unittest.TestCase):
         return ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='apply',
                                        target=target, c_abi=True, verifier='both')
 
+    def test_constant_branch_keeps_its_lexical_scope(self):
+        for target in ('arm64', 'x86_64'):
+            for block in ('{ let x = 7 }', 'if 1 == 1 { let x = 7 }',
+                          'if 1 == 0 { let x = 3 } else { let x = 7 }'):
+                with self.subTest(target=target, block=block):
+                    src = 'extern "C" fn apply(x: u64) -> u64 ensures result == x stack(0) { ' + block + ' return x }'
+                    self.entry.write_text(src)
+                    self.assertEqual(self.pack(target)['verdict'], 'shown')
+                    self.entry.write_text(src.replace('result == x', 'result == 7'))
+                    with self.assertRaisesRegex(ode_audit.PackProofError, 'return value'):
+                        self.pack(target)
+
     def test_duplicate_module_alias_does_not_select_the_second(self):
         self.math.write_text(MATH.replace('x + 1', 'x + 2'))
         self.math.with_name('second.ode').write_text(MATH)

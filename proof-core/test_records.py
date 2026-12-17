@@ -105,6 +105,15 @@ class Records:
         bad = files(x, self.d, x.st, x.proof.replace(b'r 7 ', b'r 6 ', 1))
         self.assertTrue(all(rc == 1 and b'arithmetic' in out for rc, out in bad), bad)
 
+    def test_piece_needs_pairs_of_hex_digits(self):
+        x = self.x
+        for raw, ok in ((b'0aFf', True), (b'00', True), (b'', False), (b'0', False),
+                        (b'+1', False), (b'00+A', False), (b'0g', False)):
+            with self.subTest(field=raw):
+                st = b'piece 16 ' + raw + b'\n' + x.st
+                replies = files(x, self.d, st, x.proof)
+                self.assertEqual([rc == 0 for rc, _ in replies], [ok] * len(replies), replies)
+
     def test_record_characters(self):
         x = self.x
 

@@ -372,20 +372,16 @@ pub fn parse_sexpr(text: &str) -> Result<SExpr, String> {
 }
 
 fn parse_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
-    if !hex.is_ascii() {
-        return Err(format!("non-ASCII character in hex data: `{hex}`"));
-    }
     if hex.len() % 2 != 0 {
         return Err(format!("odd-length hex data: `{hex}`"));
     }
-    let mut out = Vec::with_capacity(hex.len() / 2);
-    let bs = hex.as_bytes();
-    for pair in bs.chunks_exact(2) {
-        let s = std::str::from_utf8(pair).map_err(|_| format!("invalid hex data: `{hex}`"))?;
-        let v = u8::from_str_radix(s, 16).map_err(|e| format!("bad hex byte `{s}`: {e}"))?;
-        out.push(v);
-    }
-    Ok(out)
+    let digit = |b: u8| {
+        char::from(b).to_digit(16).map(|d| d as u8)
+            .ok_or_else(|| format!("expected two hex digits per byte: `{hex}`"))
+    };
+    hex.as_bytes().chunks_exact(2)
+        .map(|pair| Ok(16 * digit(pair[0])? + digit(pair[1])?))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -448,8 +444,8 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
     let piece_rec = kw("piece")
         .ignore_then(s1.clone())
         .ignore_then(u64p.clone())
-        .then(s1.clone().ignore_then(hex_bytes_tok()).or_not())
-        .map(|(al, bs)| StmtRecord::Piece(al, bs.unwrap_or_default()));
+        .then(s1.clone().ignore_then(hex_bytes_tok()))
+        .map(|(al, bs)| StmtRecord::Piece(al, bs));
 
     let non_eq_word = w.clone().filter(|s| s != "=");
     let def_rec = kw("def")
@@ -1416,6 +1412,9 @@ mod tests {
         assert!(parse_statement_str("fn f extra\n").is_err());
         assert!(parse_statement_str("piece 16 éé\n").is_err());
         assert!(parse_statement_str("piece 16 abc\n").is_err());
+        for bad in ["+A", "ff+1", "8x", ""] {
+            assert!(parse_statement_str(&format!("piece 8 {bad}\n")).is_err(), "{bad}");
+        }
         assert!(parse_statement_str("fn f\nmachine\n").is_err());
         assert!(parse_statement_str("fn f\narg x number extra\n").is_err());
         assert!(parse_statement_str("fn f\nstack\n").is_err());
@@ -1429,7 +1428,7 @@ mod tests {
     fn statement_parses_records_cleanly() {
         let src = "\
 piece 16 0102ff
-piece 8
+piece 8 00
 def add1 x = (+ x 1)
 fn f
 machine arm64
@@ -1448,7 +1447,7 @@ returns (+ x 1)
         let st = parse_statement_str(src).unwrap();
         assert_eq!(st.pieces.len(), 2);
         assert_eq!(st.pieces[0], (16, vec![0x01, 0x02, 0xff]));
-        assert_eq!(st.pieces[1], (8, vec![]));
+        assert_eq!(st.pieces[1], (8, vec![0]));
         assert_eq!(st.defs["add1"].params, vec!["x".to_string()]);
         assert_eq!(st.fns.len(), 1);
         assert_eq!(st.fns[0].ensures.len(), 1);
