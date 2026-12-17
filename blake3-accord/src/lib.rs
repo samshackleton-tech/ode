@@ -1,7 +1,8 @@
-//! Single-threaded BLAKE3. A plain or keyed [one-shot hash](convenience::hash_with)
-//! runs one native Ode function whose proof covers the entire tree.
-//! Key derivation uses two such calls. The Rust choice of arguments,
-//! FFI, streaming state and extended output are outside those proofs.
+//! Single-threaded BLAKE3. A [one-shot hash](convenience::hash_with) runs one
+//! native Ode function whose proof covers the whole tree. For a fresh
+//! derivation context it covers both trees and the key passed between them.
+//! The Rust choice of arguments, foreign calls, streaming state and extended
+//! output are outside those proofs.
 //!
 //! ```
 //! use blake3_accord::{initialize, convenience::{Hasher, hash}, Mode};
@@ -103,11 +104,23 @@ pub fn initialize() {
     if unsafe { domain::<false>(&keyed, &[]) } != *expected.as_bytes() {
         __private::fail_stop("BLAKE3 keyed startup test failed");
     }
+    let context = b"BLAKE3 2019-12-27 16:29:52 test vectors context";
+    let derived =
+        Hash::from_hex("2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d")
+            .expect("known derivation answer");
+    // SAFETY: the baseline CPU check covers both derivation phases.
+    if unsafe { derive::<false>(context, &[]) } != *derived.as_bytes() {
+        __private::fail_stop("BLAKE3 derivation startup test failed");
+    }
     #[cfg(target_arch = "x86_64")]
     if let Some(wide) = parallel {
         // SAFETY: detect() checked AVX-512 and operating system support.
         if unsafe { domain::<true>(&keyed, &[]) } != *expected.as_bytes() {
             __private::fail_stop("BLAKE3 parallel keyed startup test failed");
+        }
+        // SAFETY: the same features suffice for the combined entry.
+        if unsafe { derive::<true>(context, &[]) } != *derived.as_bytes() {
+            __private::fail_stop("BLAKE3 parallel derivation startup test failed");
         }
         wide.check();
         LANES.store(16, Ordering::Release);
@@ -174,6 +187,33 @@ unsafe fn domain<const FAST: bool>(params: &Domain, input: &[u8]) -> Value {
             input.as_ptr(),
             input.len(),
             u64::from(params.flags),
+        );
+        out.assume_init()
+    }
+}
+
+/// Hash the context and material in one native call. The caller establishes
+/// CPU support. The intermediate key stays in the callee's own frame.
+#[inline]
+unsafe fn derive<const FAST: bool>(context: &[u8], material: &[u8]) -> Value {
+    let mut out = core::mem::MaybeUninit::<Value>::uninit();
+    #[cfg(target_arch = "x86_64")]
+    let hash = if FAST {
+        native::derive16
+    } else {
+        native::derive
+    };
+    #[cfg(target_arch = "aarch64")]
+    let hash = native::derive;
+    // SAFETY: the two read-only slices may overlap. Both are disjoint
+    // from the fresh output. The entry initializes all 32 bytes.
+    unsafe {
+        hash(
+            out.as_mut_ptr().cast(),
+            context.as_ptr(),
+            context.len(),
+            material.as_ptr(),
+            material.len(),
         );
         out.assume_init()
     }

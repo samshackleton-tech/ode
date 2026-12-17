@@ -1,0 +1,48 @@
+use k = "orwys2aq5332arwyxplhqqrunk4ihmwhxarxqe5zsd2wphrprfza"
+use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+
+// Hash the context under the BLAKE3 initial value with flag 32.
+// The complete 32-byte result keys the hash of the material with flag 64.
+// Both inputs are read-only and may overlap.
+spec fn answer(context: &[u8], material: &[u8]) -> [u32; 8] {
+    let iv = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+              0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+    let key = k.hash(bytes_of(iv), context, 32)
+    k.hash(bytes_of(key), material, 64)
+}
+
+spec fn wide_answer(context: &[u8], material: &[u8]) -> [u32; 8] {
+    let iv = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+              0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+    let key = k.wide_hash(bytes_of(iv), context, 32)
+    k.wide_hash(bytes_of(key), material, 64)
+}
+
+inline fn derive_key(out: &out [u8; 32], context: &[u8], material: &[u8], comptime parallel: u32) {
+    var iv: align(8) [u8; 32]
+    var key: align(8) [u8; 32]
+    iv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    iv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+    if parallel == 0 {
+        k.domain(&out key, &iv, context, 32)
+        k.domain(out, &key, material, 64)
+    } else {
+        k.domain16(&out key, &iv, context, 32)
+        k.domain16(out, &key, material, 64)
+    }
+}
+
+extern "C" fn derive(out: &out [u8; 32], context: &[u8], material: &[u8])
+    ensures out == bytes_of(answer(context, material))
+    stack(18688)
+{
+    derive_key(out, context, material, 0)
+}
+
+extern "C" fn derive16(out: &out [u8; 32], context: &[u8], material: &[u8])
+    ensures out == bytes_of(wide_answer(context, material))
+    needs(avx512)
+    stack(18688)
+{
+    derive_key(out, context, material, 1)
+}

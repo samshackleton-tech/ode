@@ -1,27 +1,31 @@
 # BLAKE3 Accord
 
-**For a plain or keyed hash in one call, you can check the machine code from input bytes to the 32-byte digest.** Choose a [contract](kernels/orders/) first: equations specifying the result you want. The native object file (`.o`) carries a proof that its instructions meet that contract. Two verifiers, one in Lean and one in Rust, check the proof without relying on the compiler to have produced the right instructions.
+**You can check the machine code for a plain hash, a keyed hash or both stages of key derivation.** Start with a [contract](kernels/orders/): equations for the result you want. Each native object carries a proof that its instructions meet that contract. Two verifiers, one in Lean and one in Rust, check the proof without relying on the compiler to have produced the right instructions.
 
-This single-threaded crate uses `no_std` and needs neither an allocator nor runtime crate dependencies. The proof covers the native computation. The Rust state of a streaming `Hasher` is outside it.
-
-Here is the same message in two pieces and in one call:
+For example, the [sample client](examples/derive.rs) calls:
 
 ```rust
-use blake3_accord::{convenience::{hash, Hasher}, initialize, Mode};
-
 initialize();
-let mut h = Hasher::new(Mode::Plain, None);
-h.update(b"a").update(b"bc");
-assert_eq!(h.finalize(), hash(b"abc"));
+let hash = hash_with(Mode::DeriveKey(context), b"");
 ```
 
-After [building the crate](#build-and-inspect), you can inspect it without running it. For example, on x86-64 Linux, run this from `blake3-accord/`:
+On x86-64 Linux the linked program can carry the proofs. After [building the crate](#build-and-inspect), run these commands from `blake3-accord/`:
+
+```sh
+rustc --edition 2024 examples/derive.rs -o derive \
+    --extern blake3_accord=target/release/libblake3_accord.rlib
+python3 -B checks/receipt.py derive --target x86_64
+```
+
+The second command reads the program and your chosen contracts. It replays the proofs and compares the code at the linked addresses. It needs neither the Rust archive nor the Ode sources. It does not run the program or prove the Rust caller.
+
+To inspect a library instead, give the same command a Rust archive. Use `--target arm64` for AArch64. Expect the contract IDs, instruction counts, caller duties and `shown by both verifiers`.
 
 ```sh
 python3 -B checks/receipt.py target/release/libblake3_accord.rlib --target x86_64
 ```
 
-The command reports each contract ID, instruction count and caller duties. Expect `shown by both verifiers`. The `--target` selects the contracts for the machine that will run the code. Use `arm64` for AArch64.
+The single-threaded crate uses `no_std`. It needs neither an allocator nor runtime crate dependencies.
 
 <details>
 <summary>Use the same imports as BLAKE3-Servil</summary>
@@ -43,24 +47,27 @@ The [plain entry](kernels/digest.ode) supplies the BLAKE3 initial value. The [ke
 
 Each link in the table opens the caller’s contract (`.ocl`) for one native entry. The corresponding object carries the local functions and a proof of their composition.
 
-| Target | Chunks processed together | Plain | Key and mode supplied |
-|---|---|---|---|
-| x86-64 with AVX | 1 | [`digest`](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) | [`domain`](kernels/orders/x86_64/e3aj3ydfj5edvyaobphtk2bzppxmgcnq5dau3eirsy4m6qck6pdq.ocl) |
-| AArch64 with NEON | 1 | [`digest`](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) | [`domain`](kernels/orders/arm64/e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma.ocl) |
-| x86-64 with AVX-512 | 4, 8, 16 or 32 | [`digest16`](kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl) | [`domain16`](kernels/orders/x86_64/heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa.ocl) |
+| Target | Chunks processed together | Plain | Key and mode | Derivation |
+|---|---|---|---|---|
+| x86-64 with AVX | 1 | [`digest`](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) | [`domain`](kernels/orders/x86_64/e3aj3ydfj5edvyaobphtk2bzppxmgcnq5dau3eirsy4m6qck6pdq.ocl) | [`derive`](kernels/orders/x86_64/mox4epydv43qudwyxbpz4be7sxiel2j4ousu62wtqz5embbf47gq.ocl) |
+| AArch64 with NEON | 1 | [`digest`](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) | [`domain`](kernels/orders/arm64/e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma.ocl) | [`derive`](kernels/orders/arm64/fyirdeayqyx6y6kkjaxy57sg26bfniuphbkiljwocal4gcsigtha.ocl) |
+| x86-64 with AVX-512 | 4, 8, 16 or 32 | [`digest16`](kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl) | [`domain16`](kernels/orders/x86_64/heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa.ocl) | [`derive16`](kernels/orders/x86_64/4zp57tzstzxsqaqs3h4g6hrpa6pir65jyjvoillvexuva5rbumva.ocl) |
 
-The two columns of entries have these argument orders, respectively:
+The three families take these arguments in order:
 
 ```text
 digest(out, input, byte_count)
 domain(out, key, input, byte_count, mode)
+derive(out, context, context_bytes, material, material_bytes)
 ```
 
-For all six entries the caller supplies 18,432 bytes of stack. Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. The input message and key may overlap. The mode argument must be at most 64.
+Buffers can start at any byte address. The 32-byte destination must be disjoint from each input. Inputs may overlap each other. The caller supplies 18,432 bytes of stack for a digest or domain call and 18,688 for derivation. The mode argument must be at most 64.
 
-**Which key and mode?** For `Mode::Keyed` Rust supplies the caller's key and the BLAKE3 flag 16. Key derivation takes two calls. First hash a context string with the BLAKE3 initial value and flag 32. Then use the resulting key and flag 64 to hash the key material. `DeriveKeyWith` takes a prepared context key and needs only the second call. The proof covers each native call. Rust chooses the arguments and passes the first result to the second call.
+**Which key and mode?** For `Mode::Keyed` Rust supplies the caller's key and flag 16. For `Mode::DeriveKey` the [combined entry](kernels/derive.ode) hashes the context string with the BLAKE3 initial value and flag 32. It then uses all 32 bytes of that result as the key to hash the material with flag 64. The proof covers both trees and the handoff between them.
 
-**Parallel groups.** For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. A [separate Lean proof](checks/Schedule.lean) compares the plain hash schedules under explicit assumptions about the smaller equations.
+This combined entry serves `convenience::hash_with`. For `DeriveKeyWith` the caller supplies a prepared context key, so only the second hash is needed. A streaming or batch caller can also prepare the key once. The proofs of separate calls do not cover how Rust connects them.
+
+**Parallel groups.** The AVX-512 entries can handle groups of 4, 8, 16 or 32 chunks. For 16 KiB, `digest16` compresses the first block of each 1 KiB chunk in parallel, then the second, and so on. It combines neighbors in pairs: 16 → 8 → 4 → 2 → 1. For [32 chunks](kernels/twins.ode), one group holds even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy corresponding positions, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. A [separate Lean proof](checks/Schedule.lean) compares the plain hash schedules under explicit assumptions about the smaller equations.
 
 ### Other operations and limits
 
@@ -70,7 +77,7 @@ For all six entries the caller supplies 18,432 bytes of stack. Buffers can start
 
 **Compression.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust schedules streaming and extended output. The component proofs do not cover those Rust decisions.
 
-**What the trace reveals.** Keep the input length and buffer addresses fixed. For each whole-hash entry, changing any input or key bytes leaves the sequence of instruction and memory addresses the same. This is a property of the machine model, not a hardware timing measurement.
+**What the trace reveals.** Keep the input lengths and buffer addresses fixed. For each whole-hash entry, changing any input or key bytes leaves the sequence of instruction and memory addresses the same. This is a property of the machine model, not a hardware timing measurement.
 
 **Where the proof ends.** The verdict concerns the native code and the chosen equations. The caller still checks that those equations describe the desired hash. Rust dispatch, the foreign call, compiler, linker, loader and processor remain outside the proof. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and shared front end. The [Linux stdin program](../examples/b3stdin/) is a separate example with modeled I/O.
 
@@ -93,20 +100,22 @@ You can now run the receipt command above. The build includes these implementati
 | AArch64 macOS | NEON | — | Yes |
 | AArch64 Linux | NEON | — | No |
 
-Call `initialize()` before hashing. It checks the plain and keyed digests of the empty message and the first 64 bytes of plain output. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares `digest16` with `digest` on four chunks and checks all six packed functions and the parallel compressor against single-block results. A mismatch aborts the process. These tests are separate from the proofs.
+Call `initialize()` before hashing. It checks the plain, keyed and derived answers for the empty message and the first 64 bytes of plain output. On x86-64 it checks processor and operating system support before choosing instructions. For AVX-512 it also compares the parallel functions with the baseline. A mismatch aborts the process. These tests are separate from the proofs.
 
 <details>
-<summary>Read the contract and verify a whole hash directly</summary>
+<summary>Extract the object for one contract and verify it directly</summary>
 
-Here is the AVX-512 case on Linux. Choose the contract independently so the sender cannot substitute a weaker promise. The last command reads the object, not the Ode source.
+Here is the AVX-512 derivation in the sample client above. Choose the contract ID yourself. Member numbers depend on the sender's order in the archive. The last command reads the object, not the Ode source.
 
 ```sh
-order=kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl
-ar p target/release/libblake3_accord.rlib digest16.o > digest16.o
-../ode audit digest16.o --contract "$order" --verifier both --show-contract
+id=4zp57tzstzxsqaqs3h4g6hrpa6pir65jyjvoillvexuva5rbumva
+python3 -B checks/receipt.py derive --target x86_64 \
+    --object "$id" --out derive16.o
+../ode audit derive16.o --contract "kernels/orders/x86_64/$id.ocl" \
+    --verifier both --show-contract
 ```
 
-The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.proof`. The proof includes the local functions’ contracts. The audit covers every instruction and each call target. The digest uses the same [compression equations](kernels/block.ode) as the one-block entry; the canonical text includes the definitions it needs.
+The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.proof`. The proof includes the local functions’ contracts. The audit covers every instruction and each call target. The derivation uses the same [compression equations](kernels/block.ode) as the one-block entry. The canonical text includes all the definitions it needs.
 
 </details>
 
@@ -150,7 +159,7 @@ print(order['contract_id'])
 
 `read(cid)` supplies the bytes of the [chosen contract](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl). `compose` checks the digest and canonical form. The local name `hash` refers to its `spec fn f0`. The new contract includes that function and all the definitions it uses. It does not require an Arm implementation or inherit the original caller’s obligations.
 
-This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct ten of this library’s contracts from three others and compare every byte. The last example uses the hash of an order reconstructed earlier in the same run:
+This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct thirteen contracts and compare every byte. The derivation orders each use one reference to a hash equation and apply it twice:
 
 ```sh
 python3 -B checks/equations.py
@@ -167,9 +176,9 @@ Add `--out kernels.a` to the receipt command to save the objects with their proo
 BLAKE3_ACCORD_ARCHIVE="$PWD/kernels.a" cargo build --release --locked
 ```
 
-On Linux the original ELF objects go into the Rust archive. On Apple Silicon the build resolves calls within each object, places the code in a Mach-O object and keeps the original archive inside it. The receipt compares the entire placed section, including helpers before the entry, with the resolved bytes. Rust tests also compare the linked instructions in memory.
+The Rust archive keeps the original ELF objects together in one data section. The build resolves local calls and places the code in executable sections. If the whole keyed image is an exact prefix of the derivation image, both entries share that code. Each keeps its own proof. A supplier whose images differ gets separate placements. The receipt compares every byte of each image, including helpers before the entry. The Rust tests also compare the instructions in memory.
 
-On x86-64 Linux you can add `--linked FILE` to the receipt command for an executable that includes every kernel and retains the symbols. It compares each complete code section at its linked address. This checks placement, not the rest of the executable.
+On x86-64 Linux the executable retains the objects in `.ode.objects` outside its load segments. To check both files, add `--linked FILE` to the archive receipt command. Both checks of a linked program require all entries and their symbols. On Apple Silicon the receipt checks the Mach-O object inside the Rust archive.
 
 </details>
 
@@ -188,7 +197,7 @@ python3 -B checks/api.py
 
 The tests use the official vectors in all three modes. They check 131 bytes of extended output per vector, spanning three 64-byte blocks. They also compare streaming, seeking, batches, subtree coordinates, counters, chains and Merkle paths against the release.
 
-The [controls](checks/controls.py) take one snapshot of the named archive and check each kernel in turn. Changing a constant, a counter load or a lane selector, removing a proof, repeating an object or omitting it must stop the build. Reordering the archive members must work.
+The [controls](checks/controls.py) take one snapshot of the named archive and check each kernel in turn. Changing the intermediate key address, a mode flag, a counter load or a lane selector must stop the build. So must a missing proof or a repeated or missing object. Reordering the archive members must work.
 
 The [API comparison](checks/api.py) uses Rust nightly `2026-09-24` for its rustdoc JSON schema. It compares signatures, trait implementations, constants and constructors, including the interfaces used by the multithreaded `blake3-servil` crate. It tests that changing a return width and removing a method each produce a difference. Matching interfaces does not establish equal behavior, speed or platform coverage.
 

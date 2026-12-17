@@ -98,6 +98,20 @@ fn derivation_across_two_tree_boundaries() {
 }
 
 #[test]
+fn shared_input_for_both_derivation_phases() {
+    start();
+    let text = "abcdefghijklmnopqrstuvwxyz".repeat(2700);
+    for n in [0, 63, 64, 65, 1024, 1025, 16384, 32768, 65537] {
+        for i in 0..64 {
+            let context = &text[i..][..n];
+            let material = &text.as_bytes()[63 - i..][..65538 - n];
+            let expected = blake3::derive_key(context, material);
+            assert_eq!(c::hash_with(Mode::DeriveKey(context), material), expected);
+        }
+    }
+}
+
+#[test]
 fn incremental_clone_output_and_seek() {
     start();
     let bytes = data(1_048_583);

@@ -1,7 +1,6 @@
 """Build or receive a sealed archive. Only checked, complete objects reach Rust."""
 import os
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
@@ -26,6 +25,10 @@ DOMAIN = {
     'x86_64': 'e3aj3ydfj5edvyaobphtk2bzppxmgcnq5dau3eirsy4m6qck6pdq',
     'arm64': 'e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma',
 }
+DERIVE = {
+    'x86_64': 'mox4epydv43qudwyxbpz4be7sxiel2j4ousu62wtqz5embbf47gq',
+    'arm64': 'fyirdeayqyx6y6kkjaxy57sg26bfniuphbkiljwocal4gcsigtha',
+}
 PACKED = {
     'bs5ctfhs2sp22oim7h7ahm4jayczgac35slnl6j6bqhkapjsx2sq': 'packed16',
     'xrewo4opliyvgnccjix3rrjgnff7yvlbrn5pup2atqpt2nc5gggq': 'packed32',
@@ -42,12 +45,14 @@ def bindings_for(arch):
     matrix = 'dst: *mut u8, src: *const u8'
     digest = 'dst: *mut u8, src: *const u8, size: usize'
     domain = 'dst: *mut u8, key: *const u8, src: *const u8, size: usize, mode: u64'
+    derive = 'dst: *mut u8, context: *const u8, n: usize, material: *const u8, size: usize'
     entries = {BLOCK[arch]: ('block', block), DIGEST[arch]: ('digest', digest),
-               DOMAIN[arch]: ('domain', domain)}
+               DOMAIN[arch]: ('domain', domain), DERIVE[arch]: ('derive', derive)}
     if arch == 'x86_64':
         entries.update({
             'b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga': ('digest16', digest),
             'heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa': ('domain16', domain),
+            '4zp57tzstzxsqaqs3h4g6hrpa6pir65jyjvoillvexuva5rbumva': ('derive16', derive),
             'gw5gsievoxk5m4giy2czmea5bafjsogddcaelxch6dz5trpkozja': ('fast', block),
             'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
                 ('parallel', 'dst: *mut u32, cv: *const u32, msg: *const u32, meta: *const u32'),
@@ -69,7 +74,8 @@ def receive(out, arch):
             for cid, (name, _) in bindings_for(arch).items():
                 module = {
                     'block': 'block', 'digest': 'digest', 'digest16': 'digest',
-                    'domain': 'domain', 'domain16': 'domain', 'nodes16x2': 'chains',
+                    'domain': 'domain', 'domain16': 'domain', 'derive': 'derive', 'derive16': 'derive',
+                    'nodes16x2': 'chains',
                 }.get(name, 'packed' if cid in PACKED else 'wide')
                 source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
@@ -97,15 +103,16 @@ def receive(out, arch):
         duties = row['obligations']
         if duties['alignments'] != expected:
             raise ValueError(f'{name}: kernel alignment differs from the Rust buffers')
-        if name in ('digest', 'digest16', 'domain', 'domain16'):
+        family = name.removesuffix('16')
+        if family in ('digest', 'domain', 'derive'):
             features = [] if arch == 'arm64' else ['avx512' if name.endswith('16') else 'avx']
-            if name in ('domain', 'domain16'):
-                trace = 'a2.len'
-                requires = ['a3 <= 64', 'disjoint(a0, a1, 1)', 'disjoint(a0, a2, 1)']
-            else:
-                trace = 'a1.len'
-                requires = ['disjoint(a0, a1, 1)']
-            if (duties['stack'] != '18432' or duties['needs'] != features or duties['trace'] != trace
+            stack = '18688' if family == 'derive' else '18432'
+            trace = {'digest': 'a1.len', 'domain': 'a2.len', 'derive': 'a1.len, a2.len'}[family]
+            requires = ['a3 <= 64'] if family == 'domain' else []
+            requires.append('disjoint(a0, a1, 1)')
+            if family != 'digest':
+                requires.append('disjoint(a0, a2, 1)')
+            if (duties['stack'] != stack or duties['needs'] != features or duties['trace'] != trace
                     or duties['requires'] != requires):
                 raise ValueError(f'{name}: digest contract differs from the Rust call')
         units[cid] = raw
@@ -113,20 +120,63 @@ def receive(out, arch):
     return units
 
 
+def layouts(images):
+    """The domain entry can occupy its existing position in the derivation image.
+    A supplier with different bytes needs a separate placement, not a new proof.
+    """
+    groups = {name: [name] for name in images}
+    for inner, outer in [('domain', 'derive'), ('domain16', 'derive16')]:
+        if inner in images and outer in images and images[outer][0].startswith(images[inner][0]):
+            groups[outer].extend(groups.pop(inner))
+    return groups
+
+
+def placement(out, system, images):
+    apple = system == 'macos'
+    if any(c in str(out) for c in ('"', '\\', '\r', '\n')):
+        raise ValueError('expected a plain path for the native library')
+    # The evidence archive is part of the Rust object, not executable code.
+    lines = ['.section __DATA_CONST,__ode' if apple else '.pushsection .ode.objects,"",%progbits',
+             f'.incbin "{out}/kernels.a"', '.text' if apple else '.popsection']
+    for name, members in layouts(images).items():
+        data, _, primary = images[name]
+        if not apple:
+            lines.append(f'.pushsection .text.{primary},"ax",%progbits')
+        lines.append('.p2align 6')
+        if apple:
+            lines.append(f'_image_{primary}:')
+        cursor = 0
+        for member in sorted(members, key=lambda key: images[key][1]):
+            code, pos, symbol = images[member]
+            if pos != cursor:
+                lines.append(f'.incbin "{out}/{name}.text", {cursor}, {pos-cursor}')
+                cursor = pos
+            if apple:
+                lines += [f'.globl _{symbol}', f'.private_extern _{symbol}']
+                if pos:
+                    lines.append(f'.alt_entry _{symbol}')
+                lines.append(f'_{symbol}:')
+            else:
+                lines += [f'.globl {symbol}', f'.hidden {symbol}', f'.type {symbol},%function',
+                          f'.size {symbol},{len(code)-pos}', f'{symbol}:']
+        lines.append(f'.incbin "{out}/{name}.text", {cursor}, {len(data)-cursor}')
+        if not apple:
+            lines.append('.popsection')
+    return 'core::arch::global_asm!(r#"\n'+'\n'.join(lines)+'\n"#, options(raw));'
+
+
 def install(out, arch, system, units):
     expected = bindings_for(arch)
     if expected.keys() != units.keys():
         raise ValueError('the Rust bindings and kernel contracts differ')
-    bindings, objects = [], []
+    bindings, images = [], {}
     for cid, (name, signature) in expected.items():
         symbol = ode_canon.ode_symbol(cid)
         raw = units[cid]
         text, start = ode_link.local_text(raw, symbol)
         image = out/(name+'.text')
         image.write_bytes(text)
-        obj = out/(name+'.o')
-        obj.write_bytes(raw)
-        objects.append(obj)
+        images[name] = (text, start, symbol)
         bindings.append(f'unsafe extern "C" {{ #[link_name="{symbol}"] pub(super) fn {name}({signature}); }}')
         bindings.append(f'''
 #[cfg(test)]
@@ -140,40 +190,7 @@ fn linked_{name}() {{
     assert_eq!(actual, expected);
 }}
 ''')
-        if system == 'macos':
-            # The Apple linker takes Mach-O. Keep the resolved section
-            # together as one unit, with the export at its original offset.
-            # The same archive also carries the proof-bearing ELF inputs.
-            if arch != 'arm64' or any(c in str(obj) for c in ('"', '\\', '\r', '\n')):
-                raise ValueError('expected a plain path for the Apple Silicon object')
-            if len(objects) == 1:
-                bindings.append(f'''core::arch::global_asm!(r#"
-.section __DATA_CONST,__ode
-.incbin "{out/'kernels.a'}"
-.text
-"#, options(raw));''')
-            prefix = f'_image_{cid}:\n.incbin "{image}", 0, {start}\n.alt_entry _{symbol}' if start else ''
-            bindings.append(f'''core::arch::global_asm!(r#"
-.text
-.p2align 6
-.globl _{symbol}
-.private_extern _{symbol}
-{prefix}
-_{symbol}:
-.incbin "{image}", {start}, {len(text)-start}
-"#, options(raw));''')
-    if system == 'linux':
-        # Index a fresh archive for the system linker. The member bytes
-        # including both Ode sections must survive exactly.
-        with TemporaryDirectory(dir=out) as tmp:
-            lib = Path(tmp)/'libaccord.a'
-            subprocess.run(['ar', 'crsD', lib, *objects], check=True)
-            for obj in objects:
-                if subprocess.check_output(['ar', 'p', lib, obj.name]) != obj.read_bytes():
-                    raise ValueError('archive member changed')
-            lib.replace(out/lib.name)
-        print('cargo:rustc-link-search=native='+str(out))
-        print('cargo:rustc-link-lib=static=accord')
+    bindings.append(placement(out, system, images))
     (out/'bindings.rs').write_text('\n'.join(bindings)+'\n')
 
 

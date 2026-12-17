@@ -13,6 +13,14 @@ pub fn hash(input: &[u8]) -> Hash {
 /// Hash in the chosen domain, including keyed and key derivation modes.
 #[inline]
 pub fn hash_with(mode: Mode<'_>, input: &[u8]) -> Hash {
+    if let Mode::DeriveKey(context) = mode {
+        // SAFETY: lanes() requires initialization and selects the checked CPU path.
+        return Hash::from_bytes(match crate::lanes() {
+            #[cfg(target_arch = "x86_64")]
+            16 => unsafe { crate::derive::<true>(context.as_bytes(), input) },
+            _ => unsafe { crate::derive::<false>(context.as_bytes(), input) },
+        });
+    }
     Domain::new(mode).hash(input)
 }
 

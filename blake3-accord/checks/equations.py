@@ -13,6 +13,7 @@ BLOCK = 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a'
 GROUP = 'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa'
 DIGEST = 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa'
 NODES = '2slptvkkldlusvkvj7mz4j62kpujlyi5k42ot4poyzqkbra2niqa'
+ARM_DOMAIN = 'e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma'
 
 
 def orders(read):
@@ -75,11 +76,30 @@ contract (out:&out [u8;512], k:&[u8;32], data:&[u8;512], ct:&[u32;64], f:u32) {
 }'''
     yield 'x86_64', compose(both, {'nodes': (NODES, 'f0')}, read)
 
+    # One reference, used twice. The first result must supply the second
+    # key. No knowledge of the supplier's stack layout enters the order.
+    for target, feature, domain in (
+        ('arm64', '', ARM_DOMAIN),
+        ('x86_64', 'needs(avx)', 'e3aj3ydfj5edvyaobphtk2bzppxmgcnq5dau3eirsy4m6qck6pdq'),
+        ('x86_64', 'needs(avx512)', 'heyzky4uy7tfwni52di4weofeekvg5uya56hg2v6hvjdzr6gddwa'),
+    ):
+        claim = f'''spec fn derive(s:&[u8], m:&[u8]) -> [u32;8] {{
+    let v = [1779033703, 3144134277, 1013904242, 2773480762,
+             1359893119, 2600822924, 528734635, 1541459225]
+    let k = hash(bytes_of(v), s, 32)
+    hash(bytes_of(k), m, 64)
+}}
+contract (out:&out [u8;32], s:&[u8], m:&[u8]) {{
+    ensures out == bytes_of(derive(s, m))
+    {feature} stack(18688)
+}}'''
+        yield target, compose(claim, {'hash': (domain, 'f0')}, read)
+
 
 def check():
     root = CRATE/'kernels'/'orders'
     def read(cid):
-        target = 'arm64' if cid == DIGEST else 'x86_64'
+        target = 'arm64' if cid in (DIGEST, ARM_DOMAIN) else 'x86_64'
         return (root/target/(cid+'.ocl')).read_bytes()
     found = set()
     for arch, order in orders(read):
@@ -88,9 +108,9 @@ def check():
             raise ValueError(f'contract bytes differ: {cid}')
         found.add(cid)
         print(arch, cid)
-    if len(found) != 10:
-        raise ValueError('expected ten distinct orders')
-    print('Ten contracts match byte for byte.')
+    if len(found) != 13:
+        raise ValueError('expected thirteen distinct orders')
+    print('Thirteen contracts match byte for byte.')
 
 
 if __name__ == '__main__':

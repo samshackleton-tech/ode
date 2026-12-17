@@ -28,7 +28,7 @@ def altered_code(obj, name):
     if ARCH == 'arm64':
         sites = [i for i in range(0, len(code), 4)
                  if int.from_bytes(code[i:i+4], 'little') & 0xffffffe0 == 0xd2800000 | (0xe667 << 5)]
-        if name in ('digest', 'domain'):
+        if name in ('digest', 'domain', 'derive'):
             # Initialization constants occur in both a helper and the entry.
             site = sites[0]
             if not site < entry['value'] <= sites[-1]:
@@ -48,7 +48,7 @@ def altered_code(obj, name):
         site = re.search(b'\x62...\x43.\x44', code, re.S).end() - 1
     else:
         site = code.index(bytes.fromhex('67 e6 09 6a'))
-    if name in ('digest', 'digest16', 'domain', 'domain16') and site >= entry['value']:
+    if name.removesuffix('16') in ('digest', 'domain', 'derive') and site >= entry['value']:
         raise AssertionError('the digest control must change a local function')
     altered = bytearray(obj)
     altered[section['offset'] + site] ^= bit
@@ -95,6 +95,10 @@ class Controls(unittest.TestCase):
             objects = []
             for i, raw in enumerate(ode_link.members(data)):
                 path = root / f'{i}.o'
+                # A link with separate images is valid too. Preserve the
+                # original delivery inside this layout fixture.
+                if i == 0:
+                    raw = ode_audit.append_elf_section(raw, '.ode.objects', data)
                 path.write_bytes(raw)
                 objects.append(path)
             image = root/'link'
@@ -103,6 +107,13 @@ class Controls(unittest.TestCase):
             binary = image.read_bytes()
             addresses = receipt.linked_x86(binary, result)
             self.assertEqual(len(addresses), len(objects))
+            embedded, _, replayed = receipt.linked_delivery(binary)
+            self.assertEqual(embedded, data)
+            self.assertEqual(replayed, addresses)
+            wrong = bytearray(binary)
+            wrong[binary.index(data)+len(data)-1] ^= 1
+            with self.assertRaisesRegex(ValueError, 'linked evidence differs'):
+                receipt.linked_x86(bytes(wrong), result)
             digest, = [m for m in result['members'] if m['contract_b32'] == prepare.DIGEST[ARCH]]
             self.assertGreater(digest['image']['offset'], 0)
             # Keep the entry intact. A comparison of just its bytes would
@@ -116,6 +127,33 @@ class Controls(unittest.TestCase):
             different[binary.index(code) + site] ^= bit
             with self.assertRaisesRegex(ValueError, 'linked text differs'):
                 receipt.linked_x86(bytes(different), result)
+
+    def test_select_by_contract_in_either_member_order(self):
+        cid = prepare.DERIVE[ARCH]
+        wanted = receipt.selected(self.archive, self.receipt, cid)
+        reverse = ode_link.archive(reversed(ode_link.members(self.archive)))
+        other = receipt.delivery(reverse, ARCH)
+        self.assertEqual(receipt.selected(reverse, other, cid), wanted)
+        self.assertNotEqual(receipt.selected(reverse, other, prepare.DOMAIN[ARCH]), wanted)
+        with self.assertRaisesRegex(ValueError, 'no member'):
+            receipt.selected(reverse, other, cid[:-1])
+
+    def test_sharing_requires_an_exact_prefix(self):
+        bindings = prepare.bindings_for(ARCH)
+        images = {}
+        for row, unit in zip(self.receipt['members'], ode_link.members(self.archive), strict=True):
+            cid = row['contract_b32']
+            images[bindings[cid][0]] = ode_link.local_text(unit, 'ode_'+cid)
+        for inner, outer in [('domain', 'derive'), ('domain16', 'derive16')]:
+            if inner not in images:
+                continue
+            prefix, start = images[inner]
+            self.assertTrue(images[outer][0].startswith(prefix))
+            self.assertEqual(prepare.layouts(images)[outer], [outer, inner])
+            other = images.copy()
+            other[inner] = (prefix[:-1]+bytes([prefix[-1] ^ 1]), start)
+            self.assertEqual(prepare.layouts(other)[outer], [outer])
+            self.assertEqual(prepare.layouts(other)[inner], [inner])
 
     def test_bad_archive(self):
         raw = self.snapshot
@@ -139,7 +177,23 @@ class Controls(unittest.TestCase):
                     altered, site, bit = altered_code(good, name)
                     cases = [('code', [altered]), ('proof', [changed(good, body=b'')]),
                              ('duplicate', [good, good]), ('missing', [])]
-                    if name in ('digest16', 'domain16'):
+                    if name in ('derive', 'derive16'):
+                        # Both changes use valid instructions. In one the
+                        # second key straddles the IV and the context key;
+                        # in the other the material gets the context flag.
+                        elf = ode_audit.parse_elf64(good)
+                        text, = elf['by_name']['.text']
+                        export, = [s for s in elf['symbols'] if s['bind'] == ode_audit.STB_GLOBAL]
+                        first = text['offset'] + export['value']
+                        body = good[first:first+export['size']]
+                        edits = [('key', 'e1030191', 'e1c30091'), ('flag', '040880d2', '040480d2')] if ARCH == 'arm64' else [
+                            ('key', '488d742420', '488d742410'), ('flag', '49c7c040000000', '49c7c020000000')]
+                        for label, old, new in edits:
+                            old, new = bytes.fromhex(old), bytes.fromhex(new)
+                            self.assertEqual(body.count(old), 1)
+                            start = first + body.index(old)
+                            cases.append((label, [good[:start]+new+good[start+len(old):]]))
+                    if name in ('digest16', 'domain16', 'derive16'):
                         # Remove the odd chunks' 1024-byte offset. Every
                         # read still fits, but the code now reads the even
                         # chunks twice. A long zero displacement fails to
@@ -170,37 +224,39 @@ class Controls(unittest.TestCase):
                             self.assertEqual(r['verdict'], 'refused')
                             if why == 'long zero':
                                 self.assertIn('instruction decode failed', r['errors'][0])
-                            if why in ('code', 'odd chunks'):
+                            if why in ('code', 'odd chunks', 'key', 'flag'):
                                 self.assertEqual({k:t['returncode'] for k,t in r['verifiers'].items()},
                                                  {'odeverify':1, 'verify2':1})
+                            if why in ('key', 'flag'):
+                                for v in r['verifiers'].values():
+                                    self.assertIn('word', v['output'])
                             if why == 'odd chunks' or (name == 'nodes16x2' and why == 'code'):
                                 for v in r['verifiers'].values():
                                     self.assertIn('specification\'s words', v['output'])
                             with self.assertRaisesRegex(ValueError, 'kernel receipt'):
                                 prepare.receive(d, ARCH)
                             self.assertEqual((d/'kernels.a').read_bytes(), data)
-                    # Alter the actual placed code, keeping the original proof.
-                    if sys.platform == 'darwin':
-                        symbol = 'ode_' + member['contract_b32']
-                        code, entry = ode_link.local_text(good, symbol)
-                        start = raw.index(code)
-                        self.assertEqual(raw.count(code), 1 if entry else 2)
-                        self.assertLessEqual(start+len(code), raw.index(data))
-                        trials = [('constant', site, bit)]
-                        if entry:
-                            _, call = next(ode_audit._call_relocations(good))
-                            trials.extend([('call', call, 1), ('entry', entry, 1)])
-                        for what, pos, mask in trials:
-                            with self.subTest(kernel=name, placed=what):
-                                other = bytearray(raw)
-                                other[start+pos] ^= mask
-                                self.assertIn(data, other)
-                                with self.assertRaisesRegex(ValueError, 'Mach-O bytes'):
-                                    receipt.inspect(bytes(other), ARCH)
-                    else:
-                        self.assertEqual(raw.count(good), 1)
-                        with self.assertRaisesRegex(ValueError, 'kernel evidence'):
-                            receipt.inspect(raw.replace(good, altered), ARCH)
+                    # Locate the placed bytes outside the embedded archive.
+                    # A shared prefix appears once there, even with two orders.
+                    symbol = 'ode_' + member['contract_b32']
+                    code, entry = ode_link.local_text(good, symbol)
+                    packet = raw.index(data)
+                    start, = [m.start() for m in re.finditer(re.escape(code), raw)
+                              if m.end() <= packet or m.start() >= packet+len(data)]
+                    trials = [('constant', site, bit)]
+                    if entry:
+                        _, call = next(ode_audit._call_relocations(good))
+                        trials.extend([('call', call, 1), ('entry', entry, 1)])
+                    for what, pos, mask in trials:
+                        with self.subTest(kernel=name, placed=what):
+                            other = bytearray(raw)
+                            other[start+pos] ^= mask
+                            self.assertIn(data, other)
+                            with self.assertRaisesRegex(ValueError, 'placed bytes'):
+                                receipt.inspect(bytes(other), ARCH)
+                    self.assertEqual(raw.count(good), 1)
+                    with self.assertRaisesRegex(ValueError, 'kernel evidence'):
+                        receipt.inspect(raw.replace(good, altered), ARCH)
 
 
 if __name__ == '__main__':
