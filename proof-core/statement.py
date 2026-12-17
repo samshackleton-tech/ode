@@ -458,7 +458,9 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             raise SystemExit(
                 f"statement: {name}: give the contents of `&{mode}` parameter `{arg}` in `ensures {arg} == ...`"
             )
-    num_args = {arg for arg, kind in c["args"] if kind == "number"}
+    # The word equations view a u64 as a counter. Its entry value is
+    # still a number in one register, including in linear bounds.
+    num_args = {arg for arg, kind in c['args'] if kind == 'number' or (arg in sizes and sizes[arg] is None)}
     given_map = {}
     for g in c["given"]:
         gn, gi, geach = g["name"], g["index"], g["each"]
@@ -475,7 +477,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         given_map[gn] = (geach[1][2][1], geach[1][3][1], g)
     for arg, kind in c["args"]:
         m = re.fullmatch(r"(\w+) bytes", kind)
-        if kind == "number" and arg not in written: out.append(f"arg {arg} number")
+        if arg in num_args and arg not in written: out.append(f"arg {arg} number")
         elif m and not m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {m.group(1)}")
         elif m and not m.group(1).isdigit() and arg in written:
             raise SystemExit(
@@ -509,24 +511,22 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 raise SystemExit(f"statement: the contract of {name} has `cvs` argument {arg} without `requires {arg}[i] == ...`")
             len_arg, ch, _ = given_map[arg]
             out.append(f"arg {arg} valarray {len_arg} {ch} 32")
-        elif arg in packed and arg not in written: out.append(f"arg {arg} number")
         # a run of words: read and written where an `ensures` speaks of it, only read where none does
         elif kind in KINDS and KINDS[kind][0] is not None: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {KINDS[kind][0]}")
         # a record in memory: read and written where an `ensures` speaks of it, only read where none does
         elif arg in laid: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {laid[arg][0]}")
-        elif (kind in KINDS or kind == "any") and arg not in written: out.append(f"arg {arg} number")
+        elif kind == "any" and arg not in written: out.append(f"arg {arg} number")
         else: raise SystemExit(f"statement: {name}: an argument of a kind the verifier in Lean does not read yet: {arg}: {kind}")
     for arg, kind in c["args"]:
         if kind in BOUNDS: out.append(f"below {arg} {BOUNDS[kind]}")
         # (what a layout asks of the numbers in a record is asked at entry of a record that is only read; of
         # one that is written it is part of what `ensures` says: `record_words`)
         if arg in laid and arg not in written: out += laid[arg][2]
-    in_register = lambda arg: arg in sizes and sizes[arg] is None or dict(c["args"])[arg] == "number"
     for what, more in c["needs"]:
         if not re.fullmatch(r"[a-z0-9]+", what): raise SystemExit(f"statement: the contract of {name} has a `needs` line the verifier in Lean does not read yet")
         if more is None: out.append(f"needs {what}")
         # `needs avx512 if plat == 5`: on the condition that an argument in a register is a number
-        elif (more[0] == "bin" and more[1] == "==" and more[2][0] == "name" and more[2][1] in names and in_register(more[2][1])
+        elif (more[0] == "bin" and more[1] == "==" and more[2][0] == "name" and more[2][1] in num_args
               and more[3][0] == "num" and 0 <= more[3][1] < 2 ** 64): out.append(f"needsif {what} {more[2][1]} {more[3][1]}")
         else: raise SystemExit(f"statement: the contract of {name} has a `needs` line with a condition the verifier in Lean does not read yet")
     def _fmt_req_expr(ex):
@@ -563,14 +563,14 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     for e in c["asks"]:
         # `requires NAME >= K`, `requires NAME < K`: what the caller sees to, of a number in a register
         # (`NAME <= K` is `NAME < K + 1`)
-        if (e[0] == "bin" and e[1] in (">=", "<") and e[2][0] == "name" and dict(c["args"]).get(e[2][1]) == "number"
+        if (e[0] == "bin" and e[1] in (">=", "<") and e[2][0] == "name" and e[2][1] in num_args
                 and e[3][0] == "num" and 0 <= e[3][1] < 2 ** 64): out.append(f"{'atleast' if e[1] == '>=' else 'below'} {e[2][1]} {e[3][1]}")
-        elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "name" and dict(c["args"]).get(e[2][1]) == "number"
+        elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "name" and e[2][1] in num_args
                 and e[3][0] == "num" and 0 <= e[3][1] < 2 ** 64 - 1): out.append(f"below {e[2][1]} {e[3][1] + 1}")
         elif (e[0] == "bin" and e[1] == "<=" and e[2][0] == "bin" and e[2][1] == "+"
                 and e[2][2][0] == "bin" and e[2][2][1] == "*"
                 and e[2][2][2][0] == "num" and e[2][2][2][1] > 0
-                and e[2][2][3][0] == "name" and dict(c["args"]).get(e[2][2][3][1]) == "number"
+                and e[2][2][3][0] == "name" and e[2][2][3][1] in num_args
                 and e[2][3][0] == "num" and e[3][0] == "num"
                 and 0 <= e[2][3][1] <= e[3][1] and (e[3][1] - e[2][3][1]) // e[2][2][2][1] < 2 ** 64 - 1):
             out.append(f"below {e[2][2][3][1]} {(e[3][1] - e[2][3][1]) // e[2][2][2][1] + 1}")
@@ -617,7 +617,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # What is written is taken to overlap nothing else given (the account in Lean asks it of the caller), so the
     # contract must ask it of the caller too via `requires disjoint(..., G)` (for any power-of-two granule G >= 1).
     all_params = [arg for arg, _ in c["args"]]
-    addresses = [arg for arg, kind in c["args"] if not in_register(arg)]
+    addresses = [arg for arg in names if arg not in num_args]
     dj_clauses = c.get("disjoint") or []
     dj_pairs = ode.disjoint_pairs(c)
     if written and len(addresses) > 1:
@@ -663,8 +663,8 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # asked: what is read of it is taken as marked.)
     for arg in c["trace"]:
         if arg not in names: raise SystemExit(f"statement: the contract of {name}: `trace depends on {arg}`, and {arg} is no argument")
-    out += [f"hidden {arg}" for arg, kind in c["args"] if not in_register(arg) and arg not in c["trace"] and arg not in written and arg not in tables]
-    out += [f"hidden {arg}" for arg, kind in c["args"] if in_register(arg) and arg not in c["trace"]]
+    out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in written and arg not in tables]
+    out += [f"hidden {arg}" for arg in names if arg in num_args and arg not in c["trace"]]
     if [arg for arg in written if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
     def _free_names(e, bound=frozenset()):
         if not isinstance(e, tuple) or not e:
@@ -704,8 +704,8 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             if arg not in names:
                 raise SystemExit(f"statement: the contract of {name}: `result depends on {arg}`, and {arg} is no argument")
         res_allow = set(c["trace"]) | set(c["result_dep"])
-        res_hidden = [arg for arg, _ in c["args"] if not in_register(arg) and arg not in res_allow and arg not in written and arg not in tables]
-        res_hidden += [arg for arg, _ in c["args"] if in_register(arg) and arg not in res_allow]
+        res_hidden = [arg for arg in addresses if arg not in res_allow and arg not in written and arg not in tables]
+        res_hidden += [arg for arg in names if arg in num_args and arg not in res_allow]
         out.append("resultdep" + (" " + " ".join(res_hidden) if res_hidden else ""))
     if result is not None: out.append(f"result {result}")
     elif r is not None: out.append("returns " + sexp(r, seqs, scope))

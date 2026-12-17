@@ -10,7 +10,7 @@ import ode_audit
 import ode_canon
 import ode_unified
 import statement
-from elf_fixture import changed
+from elf_fixture import changed, rebound
 
 
 TARGETS = ('x86_64', 'arm64')
@@ -129,6 +129,59 @@ extern "C" fn count(x:u64<HIGH..>) -> (r:u64<HIGH..=HIGH>)
                 self.assertFalse(any(s.startswith('retbelow ') for s in self.rows(r)))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'empty'):
                     self.pack('extern "C" fn count() -> u8<5..9> ensures result == 5, result < 5 { return 5 }', arch)
+
+    def test_word_counter_is_a_number_at_the_call_boundary(self):
+        # The helper consumes a pair of 32-bit words, but the caller
+        # must establish a bound on the whole 64-bit argument.
+        limit = 2**64 - 32
+        example = '''spec fn plus(x: &[u32; 4], n: u64) -> [u32; 4] {
+    let t = counter(n)
+    [x[0] +% lo(t), x[1] +% hi(t), x[2], x[3]]
+}
+fn put(dst: &out [u32; 4], x: &[u32; 4], n: u64)
+    requires n <= 18446744073709551584
+    ensures dst == plus(x, n)
+    stack(0)
+{
+    let v = x.u32x4(0)
+    dst.u32x4(0) := v +% u64_to_vec(n)
+}
+extern "C" fn count(dst: &out [u32; 4], x: &[u32; 4], n: u64)
+    requires n + 31 <= 18446744073709551615
+    ensures dst == plus(x, n)
+    stack(64)
+{
+    put(dst, x, n)
+}
+'''
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                r = self.pack(example, arch)
+                self.assertEqual(r['verdict'], 'shown')
+                rows = self.rows(r)
+                self.assertIn(f'below n {limit + 1}', rows)
+                self.assertIn(f'linpre {limit} a2 -1', rows)
+                self.assertTrue(any('(call counter (name a2))' in line for line in rows))
+                self.assertIn('hidden a2', rows)
+                # Admit exactly one extra value at the caller, with the
+                # helper, code and arithmetic evidence held fixed.
+                weaker = example.replace('n + 31', 'n + 30')
+                order = ode_canon.canonicalize_ode(weaker, fn_name='count', target=arch)
+                blob = rebound(self.obj.read_bytes(), r['symbol'], order)
+                self.both_refuse(blob, order['contract_id'], order['symbol'])
+                with self.assertRaises(ode_audit.PackProofError):
+                    self.pack(weaker, arch)
+                # A byte writer that calls a word helper uses the same
+                # numeric bound and spells out the counter at the call.
+                head, caller = example.split('extern "C"')
+                byte_caller = caller.replace('[u32; 4]', '[u8; 16]', 1).replace(
+                    '== plus(x, n)', '== bytes_of(plus(x, counter(n)))')
+                with self.assertRaisesRegex(ode_audit.PackProofError, '4-byte aligned'):
+                    self.pack(head + 'extern "C"' + byte_caller, arch)
+                aligned = byte_caller.replace('requires n', 'requires aligned(dst, 4), n')
+                r = self.pack(head + 'extern "C"' + aligned, arch)
+                self.assertEqual(r['verdict'], 'shown')
+                self.assertIn(f'below n {limit + 1}', self.rows(r))
 
     def test_tail_transfer_checks_the_caller_not_just_the_callee(self):
         def source(arg, echo, caller):
