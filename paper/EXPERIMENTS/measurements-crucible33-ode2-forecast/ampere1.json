@@ -1,0 +1,1729 @@
+{
+  "effect": {
+    "extreme": 250,
+    "orders": 4096,
+    "p": 0.06103515625,
+    "ratio": 1.0939651846367366
+  },
+  "new": {
+    "images": 40,
+    "measured": 0,
+    "median": null,
+    "within10": 0,
+    "within25": 0
+  },
+  "profile": "ampere1",
+  "rank": {
+    "all": 17,
+    "compared": 11,
+    "sim_fraction": 0.5,
+    "sim_right": 5,
+    "sim_tie": 1,
+    "sim_wrong": 5,
+    "small": 6,
+    "steps_fraction": 0.5454545454545454,
+    "steps_right": 6,
+    "steps_wrong": 5
+  },
+  "results": [
+    {
+      "costs": {
+        "forecast": {
+          "code": 1556,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "9f3e5f0001ee6cd3557ecc9db04a66329b07059aa4475c13836a2db9cee23ca2",
+            0
+          ],
+          "ns": 7.659581029303214,
+          "predict": 16.625,
+          "proof": 205408,
+          "steps": 66.5
+        },
+        "listing": {
+          "code": 536,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "5486d3ddd94cb41a6bdfedd5e56e1a7489a23f8ca064cf0fc193a73b35270c75",
+            0
+          ],
+          "ns": 7.685861524068534,
+          "predict": 19.125,
+          "proof": 156591,
+          "steps": 70.625
+        },
+        "start": {
+          "code": 152,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "816704049d93bd5fa93be44cd656576311ee66fde0d38f089c561df60e36359f",
+            0
+          ],
+          "ns": 12.063428605651495,
+          "predict": 27.5,
+          "proof": 3873,
+          "steps": 115.875
+        }
+      },
+      "forecast": "decimal_word__gpt-6.2-astra__arm64__forecast_w1",
+      "key": "p00",
+      "listing": "decimal_word__gpt-6.2-astra__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 0.994
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "decimal_word__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.633
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.637
+      },
+      "target": "arm64",
+      "task": "decimal_word",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 532,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "27f609edae20d0022315dac8d0aa54d7dac0671ac85b4d891bcbf23577c3f1f9",
+            0
+          ],
+          "ns": 34.401807865358336,
+          "predict": 69.75,
+          "proof": 19233,
+          "steps": 346.25
+        },
+        "listing": {
+          "code": 52,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "36b1a864932401cf1c64551c9bec3fcdefd1a39a174bf8840189459badaa642e",
+            0
+          ],
+          "ns": 69.79608074302774,
+          "predict": 113.625,
+          "proof": 1389,
+          "steps": 582.0
+        },
+        "start": {
+          "code": 52,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "36b1a864932401cf1c64551c9bec3fcdefd1a39a174bf8840189459badaa642e",
+            0
+          ],
+          "ns": 69.93459502867958,
+          "predict": 113.625,
+          "proof": 1389,
+          "steps": 582.0
+        }
+      },
+      "forecast": "line_end__gpt-6.2-sol__arm64__forecast_w1",
+      "key": "p02",
+      "listing": "line_end__arm64",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.493
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "line_end__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.492
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 0.998
+      },
+      "target": "arm64",
+      "task": "line_end",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "5c4e373a40d4b5454fd1c830b16f63e88cfcdebe3df24683bb0c5bbe13939c97",
+            0
+          ],
+          "ns": 135.23812750067952,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        },
+        "listing": {
+          "code": 1748,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "821d4bd9dea32cb92f5b633aca26d9984475a00d11374deafe22b3ee37434fc6",
+            0
+          ],
+          "ns": 137.21877434607882,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 437.0
+        },
+        "start": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "5c4e373a40d4b5454fd1c830b16f63e88cfcdebe3df24683bb0c5bbe13939c97",
+            0
+          ],
+          "ns": 135.80890214922692,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        }
+      },
+      "forecast": "blake3_block__arm64",
+      "key": "p05",
+      "listing": "blake3_block__gpt-6.2-sol__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 0.986
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "blake3_block__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 0.996
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.01
+      },
+      "target": "arm64",
+      "task": "blake3_block",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 264,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "aaaf3a785832761e8c4fb55758fba76542b468068dd23345beef9deb366d7378",
+            0
+          ],
+          "ns": 36.395311593449705,
+          "predict": 70.0,
+          "proof": 10717,
+          "steps": 347.375
+        },
+        "listing": {
+          "code": 264,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "aaaf3a785832761e8c4fb55758fba76542b468068dd23345beef9deb366d7378",
+            0
+          ],
+          "ns": 36.37834394814779,
+          "predict": 70.0,
+          "proof": 10717,
+          "steps": 347.375
+        },
+        "start": {
+          "code": 52,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "36b1a864932401cf1c64551c9bec3fcdefd1a39a174bf8840189459badaa642e",
+            0
+          ],
+          "ns": 69.98925540123906,
+          "predict": 113.625,
+          "proof": 1389,
+          "steps": 582.0
+        }
+      },
+      "forecast": "line_end__gpt-6.2-astra__arm64__forecast_w1",
+      "key": "p06",
+      "listing": "line_end__gpt-6.2-astra__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 1.0
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "line_end__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.52
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.52
+      },
+      "target": "arm64",
+      "task": "line_end",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 2716,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "55e0fb5f1b3e7a2e19ffbc82b6dd6423b218e9a7ff6ebfe176f2ab390181002e",
+            0
+          ],
+          "ns": 34.15956531128048,
+          "predict": 67.75,
+          "proof": 145526,
+          "steps": 327.125
+        },
+        "listing": {
+          "code": 2716,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "55e0fb5f1b3e7a2e19ffbc82b6dd6423b218e9a7ff6ebfe176f2ab390181002e",
+            0
+          ],
+          "ns": 34.65343226625548,
+          "predict": 67.75,
+          "proof": 145526,
+          "steps": 327.125
+        },
+        "start": {
+          "code": 148,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "ae41e171da6bae2d0f7cfd8ac3f7a2e2811a27147c70dd4817a8efdc7a713f8e",
+            0
+          ],
+          "ns": 77.17208522141053,
+          "predict": 105.625,
+          "proof": 7342,
+          "steps": 483.375
+        }
+      },
+      "forecast": "contract_spelling__gpt-6.2-astra__arm64__forecast_w1",
+      "key": "p09",
+      "listing": "contract_spelling__gpt-6.2-astra__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 0.986
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "contract_spelling__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.443
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.449
+      },
+      "target": "arm64",
+      "task": "contract_spelling",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 1252,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "8ed257c5e76a9c0df42c5efc03807c7c0cc07b8dce65ad6969a2c1650fc252e4",
+            688
+          ],
+          "ns": 16.50079583932401,
+          "predict": 36.625,
+          "proof": 43754,
+          "steps": 156.375
+        },
+        "listing": {
+          "code": 1008,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "ba95a31711b5abb655c57ea01e30f6d9f17b341659be545a17eb794e0f85da0d",
+            0
+          ],
+          "ns": 13.342369496617566,
+          "predict": 36.25,
+          "proof": 49653,
+          "steps": 154.75
+        },
+        "start": {
+          "code": 128,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "b3ee8b656dac5d6d27485a190cc706f6007da24b3bd21b636c956b65f2790257",
+            0
+          ],
+          "ns": 31.874251720031047,
+          "predict": 58.125,
+          "proof": 3655,
+          "steps": 273.125
+        }
+      },
+      "forecast": "cancel_pair__gpt-6.2-astra__arm64__forecast_w1",
+      "key": "p11",
+      "listing": "cancel_pair__gpt-6.2-astra__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.236
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "cancel_pair__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.517
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.419
+      },
+      "target": "arm64",
+      "task": "cancel_pair",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 152,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "816704049d93bd5fa93be44cd656576311ee66fde0d38f089c561df60e36359f",
+            0
+          ],
+          "ns": 12.04476925463262,
+          "predict": 27.5,
+          "proof": 3873,
+          "steps": 115.875
+        },
+        "listing": {
+          "code": 964,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "72eb93985f5b0fa018eade2a2d11c1e5046f7f84426a2eee2612583615480d49",
+            0
+          ],
+          "ns": 7.778048660562323,
+          "predict": 18.375,
+          "proof": 58244,
+          "steps": 66.25
+        },
+        "start": {
+          "code": 152,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "816704049d93bd5fa93be44cd656576311ee66fde0d38f089c561df60e36359f",
+            0
+          ],
+          "ns": 12.01399522365712,
+          "predict": 27.5,
+          "proof": 3873,
+          "steps": 115.875
+        }
+      },
+      "forecast": "decimal_word__arm64",
+      "key": "p12",
+      "listing": "decimal_word__gpt-6.2-sol__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.55
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "decimal_word__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 1.003
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.647
+      },
+      "target": "arm64",
+      "task": "decimal_word",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 660,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "6f604ae18647196477ed24e02248a22e44426bd9b95677e884798f3c386e0c29",
+            80
+          ],
+          "ns": 15.786499829997256,
+          "predict": 21.25,
+          "proof": 66606,
+          "steps": 87.375
+        },
+        "listing": {
+          "code": 656,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "2018f3ca190752dd1fc8afdd28b4a1961cbcca24a46d2acacdc8fbf477c7e182",
+            80
+          ],
+          "ns": 16.77161192399511,
+          "predict": 21.125,
+          "proof": 64347,
+          "steps": 86.5
+        },
+        "start": {
+          "code": 780,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "6f6810ff4fc6fecc0ae8359a37d2043cb7d267a77012992e669164f8b23b56de",
+            80
+          ],
+          "ns": 18.369400825560817,
+          "predict": 23.125,
+          "proof": 47719,
+          "steps": 101.0
+        }
+      },
+      "forecast": "hex_chunk__gpt-6.2-sol__arm64__forecast_w1",
+      "key": "p13",
+      "listing": "hex_chunk__gpt-6.2-sol__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.943
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "hex_chunk__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.859
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.911
+      },
+      "target": "arm64",
+      "task": "hex_chunk",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "6a5f6df65df2caadd9a6ae90a2a5c361ad394b0270f87969298f268b15620b71",
+            0
+          ],
+          "ns": 139.28758580040017,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        },
+        "listing": {
+          "code": 1764,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "6a6b423e63f40e589c7313b32cbe3bf566cd5fd96d2096f81139af4a0bdaf1b1",
+            0
+          ],
+          "ns": 138.91711738929706,
+          "predict": 431.0,
+          "proof": 61,
+          "steps": 441.0
+        },
+        "start": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "5c4e373a40d4b5454fd1c830b16f63e88cfcdebe3df24683bb0c5bbe13939c97",
+            0
+          ],
+          "ns": 135.23622446819277,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        }
+      },
+      "forecast": "blake3_block__gpt-6.2-astra__arm64__forecast_w1",
+      "key": "p15",
+      "listing": "blake3_block__gpt-6.2-astra__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.003
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "blake3_block__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.03
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.027
+      },
+      "target": "arm64",
+      "task": "blake3_block",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 284,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "ecdefcacb164e22c23dbf757da72a26f10b338b0c94c8425b95bd3483c08f01f",
+            0
+          ],
+          "ns": 44.95057799716021,
+          "predict": 70.0,
+          "proof": 51991,
+          "steps": 311.75
+        },
+        "listing": {
+          "code": 540,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "a09504a60672b68197e0be48e421d25bbd10f67be0042141e8e7d1ab7c1ee78c",
+            0
+          ],
+          "ns": 39.335930867777805,
+          "predict": 55.375,
+          "proof": 45144,
+          "steps": 273.125
+        },
+        "start": {
+          "code": 148,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "ae41e171da6bae2d0f7cfd8ac3f7a2e2811a27147c70dd4817a8efdc7a713f8e",
+            0
+          ],
+          "ns": 76.94873630259009,
+          "predict": 105.625,
+          "proof": 7342,
+          "steps": 483.375
+        }
+      },
+      "forecast": "contract_spelling__gpt-6.2-sol__arm64__forecast_w1",
+      "key": "p20",
+      "listing": "contract_spelling__gpt-6.2-sol__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.143
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "contract_spelling__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.584
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.511
+      },
+      "target": "arm64",
+      "task": "contract_spelling",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 828,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "d8e11c37bffa409c2cfc333a54578d65deb50bd187526ce7f34b3ec3039a8346",
+            0
+          ],
+          "ns": 14.819541068315235,
+          "predict": 43.875,
+          "proof": 27562,
+          "steps": 186.375
+        },
+        "listing": {
+          "code": 416,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "0a9364fee710ce863daf4d0a9b33223e35d3246d572ad204fa5695e3e47e65f7",
+            0
+          ],
+          "ns": 16.2412302046595,
+          "predict": 45.375,
+          "proof": 20900,
+          "steps": 190.375
+        },
+        "start": {
+          "code": 128,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "b3ee8b656dac5d6d27485a190cc706f6007da24b3bd21b636c956b65f2790257",
+            0
+          ],
+          "ns": 32.53905575018927,
+          "predict": 58.125,
+          "proof": 3655,
+          "steps": 273.125
+        }
+      },
+      "forecast": "cancel_pair__gpt-6.2-sol__arm64__forecast_w1",
+      "key": "p21",
+      "listing": "cancel_pair__gpt-6.2-sol__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.913
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "cancel_pair__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.456
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.499
+      },
+      "target": "arm64",
+      "task": "cancel_pair",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 716,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "71045d81137a0f261b3dcbdeff4e1eb49614004ae58d11f22ea628b7ae41c795",
+            112
+          ],
+          "ns": 21.220861776523222,
+          "predict": 22.125,
+          "proof": 51806,
+          "steps": 94.75
+        },
+        "listing": {
+          "code": 668,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "28d0efb8868bdd8452e0a169693350c48e6b53ad4be116e12510bb2b74d98c08",
+            64
+          ],
+          "ns": 10.580182575622047,
+          "predict": 32.25,
+          "proof": 69255,
+          "steps": 123.0
+        },
+        "start": {
+          "code": 780,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "6f6810ff4fc6fecc0ae8359a37d2043cb7d267a77012992e669164f8b23b56de",
+            80
+          ],
+          "ns": 18.311953571329795,
+          "predict": 23.125,
+          "proof": 47719,
+          "steps": 101.0
+        }
+      },
+      "forecast": "hex_chunk__gpt-6.2-astra__arm64__forecast_w1",
+      "key": "p22",
+      "listing": "hex_chunk__gpt-6.2-astra__arm64__listing_w1",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 2.005
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "hex_chunk__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.159
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.578
+      },
+      "target": "arm64",
+      "task": "hex_chunk",
+      "wave": 1
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 2388,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "a1bcc12220c260168963e731c0101779213769686bd32a52681fcdee64bae85e",
+            0
+          ],
+          "ns": 7.6223554044788,
+          "predict": 18.25,
+          "proof": 251169,
+          "steps": 69.5
+        },
+        "listing": {
+          "code": 984,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "2672f55ed0d69aa3bd938ce356d60f54a981298ebd1f2ab74bd866e5f8d12682",
+            160
+          ],
+          "ns": 6.151161047204539,
+          "predict": 18.25,
+          "proof": 472313,
+          "steps": 61.25
+        },
+        "start": {
+          "code": 152,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "816704049d93bd5fa93be44cd656576311ee66fde0d38f089c561df60e36359f",
+            0
+          ],
+          "ns": 12.017694345396652,
+          "predict": 27.5,
+          "proof": 3873,
+          "steps": 115.875
+        }
+      },
+      "forecast": "decimal_word__gpt-6.2-astra__arm64__forecast_w2",
+      "key": "p24",
+      "listing": "decimal_word__gpt-6.2-astra__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.239
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "decimal_word__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.634
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.512
+      },
+      "target": "arm64",
+      "task": "decimal_word",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 756,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "b31343d4e3d4534a0c359b00f51abb84f52984bf5ce4e00a501b7e6cb51e7184",
+            0
+          ],
+          "ns": 15.673326246065619,
+          "predict": 44.75,
+          "proof": 32649,
+          "steps": 187.5
+        },
+        "listing": {
+          "code": 388,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "7db2dc31a46bef889b9a8700f62f08659aea0bf04815eaa194bcccc4add5e0e5",
+            0
+          ],
+          "ns": 17.044078033400226,
+          "predict": 44.5,
+          "proof": 19948,
+          "steps": 188.25
+        },
+        "start": {
+          "code": 128,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "b3ee8b656dac5d6d27485a190cc706f6007da24b3bd21b636c956b65f2790257",
+            0
+          ],
+          "ns": 31.84320117052218,
+          "predict": 58.125,
+          "proof": 3655,
+          "steps": 273.125
+        }
+      },
+      "forecast": "cancel_pair__gpt-6.2-sol__arm64__forecast_w2",
+      "key": "p27",
+      "listing": "cancel_pair__gpt-6.2-sol__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.92
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "cancel_pair__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.492
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.535
+      },
+      "target": "arm64",
+      "task": "cancel_pair",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 572,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "5ca0e55582e780235324ed20c50cbb549355b702a00d326c7fad614730b50528",
+            0
+          ],
+          "ns": 35.35274397458191,
+          "predict": 65.25,
+          "proof": 46707,
+          "steps": 324.5
+        },
+        "listing": {
+          "code": 724,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "840e852ef0c32ab34f97ea2f5e188a823aa0f11eadb33421c96ab24a44840da4",
+            0
+          ],
+          "ns": 30.805043548335238,
+          "predict": 65.5,
+          "proof": 52880,
+          "steps": 331.625
+        },
+        "start": {
+          "code": 52,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "36b1a864932401cf1c64551c9bec3fcdefd1a39a174bf8840189459badaa642e",
+            0
+          ],
+          "ns": 69.94912300490046,
+          "predict": 113.625,
+          "proof": 1389,
+          "steps": 582.0
+        }
+      },
+      "forecast": "line_end__gpt-6.2-astra__arm64__forecast_w2",
+      "key": "p31",
+      "listing": "line_end__gpt-6.2-astra__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.147
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "line_end__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.505
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.44
+      },
+      "target": "arm64",
+      "task": "line_end",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 1792,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "8aca4955b31a5bde72b8b5e16d0fbd09d756606e2867d856616794db9e01c28d",
+            0
+          ],
+          "ns": 137.55489632767657,
+          "predict": 432.0,
+          "proof": 61,
+          "steps": 448.0
+        },
+        "listing": {
+          "code": 1772,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "b0246c5b1223f6b85dd91965d2545f473b144d1c2078f01123763b1a7ee48664",
+            0
+          ],
+          "ns": 138.93843742977432,
+          "predict": 443.0,
+          "proof": 61,
+          "steps": 443.0
+        },
+        "start": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "5c4e373a40d4b5454fd1c830b16f63e88cfcdebe3df24683bb0c5bbe13939c97",
+            0
+          ],
+          "ns": 135.66736955123588,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        }
+      },
+      "forecast": "blake3_block__gpt-6.2-astra__arm64__forecast_w2",
+      "key": "p32",
+      "listing": "blake3_block__gpt-6.2-astra__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 0.99
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "blake3_block__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.014
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.024
+      },
+      "target": "arm64",
+      "task": "blake3_block",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 3328,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "61c189364b572816a98c390baaf34a36139e42e202d2dd296b5d5767d6f3fdc5",
+            0
+          ],
+          "ns": 37.59547915207834,
+          "predict": 57.25,
+          "proof": 126332,
+          "steps": 226.875
+        },
+        "listing": {
+          "code": 2716,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "55e0fb5f1b3e7a2e19ffbc82b6dd6423b218e9a7ff6ebfe176f2ab390181002e",
+            0
+          ],
+          "ns": 34.324013091627435,
+          "predict": 67.75,
+          "proof": 145526,
+          "steps": 327.125
+        },
+        "start": {
+          "code": 148,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "ae41e171da6bae2d0f7cfd8ac3f7a2e2811a27147c70dd4817a8efdc7a713f8e",
+            0
+          ],
+          "ns": 76.97106260042061,
+          "predict": 105.625,
+          "proof": 7342,
+          "steps": 483.375
+        }
+      },
+      "forecast": "contract_spelling__gpt-6.2-astra__arm64__forecast_w2",
+      "key": "p34",
+      "listing": "contract_spelling__gpt-6.2-astra__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.095
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "contract_spelling__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.488
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.446
+      },
+      "target": "arm64",
+      "task": "contract_spelling",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 660,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "de010279ca167bd4fc2c0ece8cf548496c352b60d15b05a0f62072dbb318c0b8",
+            80
+          ],
+          "ns": 17.686549412415793,
+          "predict": 22.0,
+          "proof": 46326,
+          "steps": 94.5
+        },
+        "listing": {
+          "code": 992,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "72c1f2b51758dde67313222465c41858b7f664b95bd3c66f8d0f0b078f901daf",
+            0
+          ],
+          "ns": 11.297451321000711,
+          "predict": 18.75,
+          "proof": 45041,
+          "steps": 88.375
+        },
+        "start": {
+          "code": 780,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "6f6810ff4fc6fecc0ae8359a37d2043cb7d267a77012992e669164f8b23b56de",
+            80
+          ],
+          "ns": 18.278174626494597,
+          "predict": 23.125,
+          "proof": 47719,
+          "steps": 101.0
+        }
+      },
+      "forecast": "hex_chunk__gpt-6.2-sol__arm64__forecast_w2",
+      "key": "p35",
+      "listing": "hex_chunk__gpt-6.2-sol__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.567
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "hex_chunk__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 0.968
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.617
+      },
+      "target": "arm64",
+      "task": "hex_chunk",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 780,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "6f6810ff4fc6fecc0ae8359a37d2043cb7d267a77012992e669164f8b23b56de",
+            80
+          ],
+          "ns": 18.379699092572885,
+          "predict": 23.125,
+          "proof": 47719,
+          "steps": 101.0
+        },
+        "listing": {
+          "code": 1072,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "e881a4a03bebcfe066ce26778370afb8bcab4643af15551882b747e468ee6322",
+            0
+          ],
+          "ns": 12.726941616588412,
+          "predict": 37.375,
+          "proof": 143249,
+          "steps": 142.375
+        },
+        "start": {
+          "code": 780,
+          "cycles": null,
+          "identity": [
+            "hex_chunk",
+            "6f6810ff4fc6fecc0ae8359a37d2043cb7d267a77012992e669164f8b23b56de",
+            80
+          ],
+          "ns": 18.430562353057947,
+          "predict": 23.125,
+          "proof": 47719,
+          "steps": 101.0
+        }
+      },
+      "forecast": "hex_chunk__arm64",
+      "key": "p37",
+      "listing": "hex_chunk__gpt-6.2-astra__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.443
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "hex_chunk__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 0.997
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.691
+      },
+      "target": "arm64",
+      "task": "hex_chunk",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 776,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "cc23dffa034673b1f9e13f56e9a029d4e460f20b2f9b0e17e7b9e0a9d47ee96a",
+            0
+          ],
+          "ns": 14.6478071377186,
+          "predict": 36.5,
+          "proof": 69239,
+          "steps": 157.75
+        },
+        "listing": {
+          "code": 956,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "6572f35fbc178c81f8db012faa9382d21209ffde3eb4d0518ff8d1c62ac607cf",
+            0
+          ],
+          "ns": 15.036145597446586,
+          "predict": 37.25,
+          "proof": 45424,
+          "steps": 159.375
+        },
+        "start": {
+          "code": 128,
+          "cycles": null,
+          "identity": [
+            "cancel_pair",
+            "b3ee8b656dac5d6d27485a190cc706f6007da24b3bd21b636c956b65f2790257",
+            0
+          ],
+          "ns": 31.709527122908877,
+          "predict": 58.125,
+          "proof": 3655,
+          "steps": 273.125
+        }
+      },
+      "forecast": "cancel_pair__gpt-6.2-astra__arm64__forecast_w2",
+      "key": "p38",
+      "listing": "cancel_pair__gpt-6.2-astra__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 0.973
+      },
+      "model": "openai/gpt-6.2-astra",
+      "start": "cancel_pair__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.461
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.474
+      },
+      "target": "arm64",
+      "task": "cancel_pair",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 52,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "36b1a864932401cf1c64551c9bec3fcdefd1a39a174bf8840189459badaa642e",
+            0
+          ],
+          "ns": 69.670276492298,
+          "predict": 113.625,
+          "proof": 1389,
+          "steps": 582.0
+        },
+        "listing": {
+          "code": 468,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "1f1658f2a3c1adc1ba3525e4a5134993b312ddae3fff6e3907c60a6f2f8f6ff4",
+            0
+          ],
+          "ns": 42.70667248719036,
+          "predict": 68.0,
+          "proof": 29158,
+          "steps": 339.375
+        },
+        "start": {
+          "code": 52,
+          "cycles": null,
+          "identity": [
+            "line_end",
+            "36b1a864932401cf1c64551c9bec3fcdefd1a39a174bf8840189459badaa642e",
+            0
+          ],
+          "ns": 69.6796125725748,
+          "predict": 113.625,
+          "proof": 1389,
+          "steps": 582.0
+        }
+      },
+      "forecast": "line_end__arm64",
+      "key": "p39",
+      "listing": "line_end__gpt-6.2-sol__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Slower",
+        "wall_ratio": 1.631
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "line_end__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": true,
+        "verdict": "Level",
+        "wall_ratio": 1.0
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.613
+      },
+      "target": "arm64",
+      "task": "line_end",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 272,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "37ef02135d5e1855a183ee10783681d0f4a2969bbbb8f084784600f38770e9c4",
+            0
+          ],
+          "ns": 46.73286405141456,
+          "predict": 59.25,
+          "proof": 56652,
+          "steps": 294.5
+        },
+        "listing": {
+          "code": 3324,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "c840bca06e8511052a56ef305dc45831bf58d805bfbdcbcc003e49accc4a6c9d",
+            0
+          ],
+          "ns": 47.92473957417126,
+          "predict": 46.125,
+          "proof": 126332,
+          "steps": 202.875
+        },
+        "start": {
+          "code": 148,
+          "cycles": null,
+          "identity": [
+            "contract_spelling",
+            "ae41e171da6bae2d0f7cfd8ac3f7a2e2811a27147c70dd4817a8efdc7a713f8e",
+            0
+          ],
+          "ns": 76.75419621469929,
+          "predict": 105.625,
+          "proof": 7342,
+          "steps": 483.375
+        }
+      },
+      "forecast": "contract_spelling__gpt-6.2-sol__arm64__forecast_w2",
+      "key": "p40",
+      "listing": "contract_spelling__gpt-6.2-sol__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 0.975
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "contract_spelling__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.609
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.624
+      },
+      "target": "arm64",
+      "task": "contract_spelling",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 1288,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "56ffafbf840ec0b4bf61bcffc16190b548c1725da32936bf46a0ba343597d9f8",
+            0
+          ],
+          "ns": 8.198571495409187,
+          "predict": 18.375,
+          "proof": 231177,
+          "steps": 73.375
+        },
+        "listing": {
+          "code": 964,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "490435f42700d958e1dfa51a6a9d62bee8a4eaefc7e8678482708aa492f804bf",
+            0
+          ],
+          "ns": 8.788206263694606,
+          "predict": 19.25,
+          "proof": 179742,
+          "steps": 67.875
+        },
+        "start": {
+          "code": 152,
+          "cycles": null,
+          "identity": [
+            "decimal_word",
+            "816704049d93bd5fa93be44cd656576311ee66fde0d38f089c561df60e36359f",
+            0
+          ],
+          "ns": 12.128921263315902,
+          "predict": 27.5,
+          "proof": 3873,
+          "steps": 115.875
+        }
+      },
+      "forecast": "decimal_word__gpt-6.2-sol__arm64__forecast_w2",
+      "key": "p42",
+      "listing": "decimal_word__gpt-6.2-sol__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.933
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "decimal_word__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.676
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Faster",
+        "wall_ratio": 0.724
+      },
+      "target": "arm64",
+      "task": "decimal_word",
+      "wave": 2
+    },
+    {
+      "costs": {
+        "forecast": {
+          "code": 1820,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "9a6d1f4efe236b842a85a12b75c3577c58953fa4a2389180997c618536ed49b3",
+            0
+          ],
+          "ns": 139.82818326397557,
+          "predict": 449.0,
+          "proof": 61,
+          "steps": 455.0
+        },
+        "listing": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "7243bcb51ea886b78a4edc7c7ca5e9517128e4a2f0b61d80735e825c198f2ef1",
+            0
+          ],
+          "ns": 137.30205601150035,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        },
+        "start": {
+          "code": 1796,
+          "cycles": null,
+          "identity": [
+            "blake3_block",
+            "5c4e373a40d4b5454fd1c830b16f63e88cfcdebe3df24683bb0c5bbe13939c97",
+            0
+          ],
+          "ns": 135.59538818770488,
+          "predict": 436.0,
+          "proof": 61,
+          "steps": 449.0
+        }
+      },
+      "forecast": "blake3_block__gpt-6.2-sol__arm64__forecast_w2",
+      "key": "p47",
+      "listing": "blake3_block__gpt-6.2-sol__arm64__listing_w2",
+      "listing-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.018
+      },
+      "model": "openai/gpt-6.2-sol",
+      "start": "blake3_block__arm64",
+      "start-forecast": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.031
+      },
+      "start-listing": {
+        "cycle_ratio": null,
+        "same": false,
+        "verdict": "Level",
+        "wall_ratio": 1.013
+      },
+      "target": "arm64",
+      "task": "blake3_block",
+      "wave": 2
+    }
+  ],
+  "retries": 0,
+  "start": {
+    "images": 6,
+    "measured": 0,
+    "median": null,
+    "within10": 0,
+    "within25": 0
+  },
+  "tasks": {
+    "blake3_block": 0.9990947198179505,
+    "cancel_pair": 1.0023516433175164,
+    "contract_spelling": 1.0511271355639429,
+    "decimal_word": 1.1553942654082574,
+    "hex_chunk": 1.438019894446738,
+    "line_end": 0.9800401872180882
+  },
+  "votes": {
+    "listing-forecast": {
+      "Faster": 5,
+      "Level": 9,
+      "Slower": 10
+    },
+    "start-forecast": {
+      "Faster": 15,
+      "Level": 8,
+      "Slower": 1
+    },
+    "start-listing": {
+      "Faster": 19,
+      "Level": 5
+    }
+  },
+  "vs_start": {
+    "all": 43,
+    "compared": 35,
+    "sim_fraction": 0.9142857142857143,
+    "sim_right": 32,
+    "sim_wrong": 3,
+    "small": 8,
+    "steps_fraction": 0.9142857142857143,
+    "steps_right": 32,
+    "steps_wrong": 3
+  }
+}
