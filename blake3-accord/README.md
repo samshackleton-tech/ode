@@ -1,6 +1,6 @@
 # BLAKE3 Accord
 
-**Did the machine code pass the right key from one hash to the next?** You can check both stages of key derivation, or a plain or keyed hash. Choose a [contract](kernels/orders/): an `.ocl` file with equations for the result you want. [Ode](../README.md) packages the instructions and a proof that they meet that contract in one object file. Two verifiers, one in Lean and one in Rust, check the proof independently of the compiler.
+**BLAKE3 Accord is a single-threaded Rust hash library. Its native object files carry their own proofs.** Choose a [contract](kernels/orders/): an `.ocl` file with equations for the result you want. [Ode](../README.md) packages the instructions and a proof that they meet that contract in one object file. Two verifiers, one in Lean and one in Rust, check the proof independently of the compiler.
 
 The [sample client](examples/derive.rs) derives a key from a context string and an empty message:
 
@@ -9,7 +9,7 @@ initialize();
 let hash = hash_with(Mode::DeriveKey(context), b"");
 ```
 
-These two lines of the [AVX-512 contract](kernels/orders/x86_64/4zp57tzstzxsqaqs3h4g6hrpa6pir65jyjvoillvexuva5rbumva.ocl) say how the hashes fit together. The first hashes the context `a0` with the initial value `v0`. The second uses the resulting key `v1` to hash the message `a1`. Flag 32 marks the context and flag 64 marks the key material.
+Did the machine code pass the right key from one hash to the next? In the [AVX-512 contract](kernels/orders/x86_64/4zp57tzstzxsqaqs3h4g6hrpa6pir65jyjvoillvexuva5rbumva.ocl), `f1` computes a hash. The first call hashes the context `a0` with initial value `v0` and flag 32. The second uses all 32 bytes of the resulting key `v1` to hash the material `a1` with flag 64.
 
 ```text
 let v1 = f1(bytes_of(v0), a0, 32)
@@ -32,7 +32,7 @@ To inspect a library, give the same command a Rust archive. Use `--target arm64`
 python3 -B checks/receipt.py target/release/libblake3_accord.rlib --target x86_64
 ```
 
-The single-threaded crate uses `no_std`. It needs neither an allocator nor runtime crate dependencies.
+The crate uses `no_std`. It needs neither an allocator nor runtime crate dependencies.
 
 <details>
 <summary>Use the same imports as BLAKE3-Servil</summary>
@@ -52,7 +52,16 @@ blake3-servil-core = { package = "blake3-accord", path = "../ode/blake3-accord" 
 
 The [plain entry](kernels/digest.ode) supplies the BLAKE3 initial value. The [keyed entry](kernels/domain.ode) uses the caller's 32-byte key at the start of each chunk and each parent. Both number chunks, pad the last block, set the flags and combine the results. Both include the empty message.
 
-Each link in the table opens the caller’s contract (`.ocl`) for one native entry. The corresponding object carries the local functions and a proof of their composition.
+**Do the equations describe BLAKE3?** For the serial `digest` entries on x86-64 with AVX and AArch64 with NEON, you can check all 32 output bytes against a separate [mathematical definition](checks/AccordBlake.lean). The proof applies to every legal input length through 2⁶⁴ − 1 bytes in the machine model. It includes the seven rounds, padding, counters, tree shape and byte order.
+
+```sh
+python3 -B checks/schedule.py target/release/libblake3_accord.rlib \
+    --target x86_64 --vectors
+```
+
+Use `--target arm64` for an Arm archive. On x86-64 Linux you can supply a linked program with symbols in place of the archive. Look for `plain hash matches` beside the serial path.
+
+Each link in the table opens one entry’s contract. All entries have proofs against their own contracts. The additional mathematical result is conditional for `digest16`. It does not cover the keyed or derivation entries.
 
 | Target | Chunks in a group | Plain | Key and mode | Derivation |
 |---|---|---|---|---|
@@ -96,7 +105,7 @@ For [32-byte messages](kernels/pairs.ode) and [64-byte messages](kernels/blocks.
 
 Keep the input lengths and buffer addresses fixed. For each whole-hash entry, changing any input or key bytes leaves the sequence of instruction and memory addresses the same. This is a property of the machine model, not a hardware timing measurement.
 
-The verdict concerns the native code and the chosen equations. The caller still checks that those equations describe the desired hash. Rust dispatch, the foreign call, compiler, linker, loader and processor remain outside the proof. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and shared front end. The [Linux stdin program](../examples/b3stdin/) is a separate example with modeled I/O.
+The caller chooses which equations describe the desired hash. The proofs concern the decoded native code. Rust dispatch, the foreign call, compiler, linker, loader and processor remain outside the proof. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and shared front end. The [Linux stdin program](../examples/b3stdin/) is a separate example with modeled I/O.
 
 ## Build and inspect
 
@@ -137,19 +146,15 @@ The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.
 </details>
 
 <details>
-<summary>Why can the parallel plain hash combine chunks in that order?</summary>
+<summary>Check the plain hash against the mathematical definition</summary>
 
-For a five-chunk message, BLAKE3 first builds the tree for chunks 0 through 3. It combines that result with chunk 4. Pairing chunk 3 with chunk 4 instead would make a different tree. You cannot assume that combining hash values is associative.
+For example, a five-chunk message must split after the fourth chunk. Changing the split changes the tree. An equally important choice comes at 64 bytes: the last block gets an end flag even when it is full.
 
-[Schedule.lean](checks/Schedule.lean) proves that the four ways of arranging chunks in vectors build the same trees as the serial split rule. That rule puts the largest power of two of chunks strictly below the chunk count on the left. The proof allows arbitrary block and parent operations. It matches the decoded entry equation `f0` and recursive equation `f1`, then applies the verifier’s soundness theorem to the decoded instructions and proof.
+The [driver](checks/schedule.py) in [A whole hash](#a-whole-hash) first checks the delivery with both verifiers. Then [Lean](checks/Replay.lean) reads the same decoded definitions, instructions and proof. It applies the verifier’s soundness theorem and checks the connection to the mathematical definition. As controls, the driver changes one item at a time, such as a rotation, a counter word or the tree split. Each change must stop the comparison.
 
-**What the agreement proof assumes.** `Parts` states what the smaller equations must compute for a short message, a chunk, a parent and each parallel group. Given a common interpretation satisfying those assumptions, the theorem `agreement` shows that the serial and parallel results match in all 32 bytes for every legal input. The theorem does not establish those assumptions from an independent BLAKE3 specification.
+**Serial entries.** [AccordCompression.lean](checks/AccordCompression.lean) proves what the compression equations compute. [AccordSerial.lean](checks/AccordSerial.lean) proves the remaining equations for a chunk and a short message. For every legal call, the bytes written by `digest` match `AccordBlake.digest`. See the theorem `computes`. The optional `--vectors` runs the mathematical definition on the official plain hash vectors. Those tests are separate from the proof.
 
-After building, run the comparison from `blake3-accord/`. Use `--target arm64` for an Arm archive. The [driver](checks/schedule.py) first audits the archive with both verifiers. It then repeats the Lean calculation and tests that changing a split, the cutoff, the stack bound or the evidence stops the comparison.
-
-```sh
-python3 -B checks/schedule.py target/release/libblake3_accord.rlib --target x86_64
-```
+**Parallel entry.** [Schedule.lean](checks/Schedule.lean) proves that grouping chunks in vectors preserves the serial tree, even for an operation that is not associative. The result for `digest16` still assumes `Parts`: what the smaller equations compute for a short message, a chunk, a parent and each parallel group. Given those assumptions the theorem `agreement` compares all 32 output bytes.
 
 </details>
 

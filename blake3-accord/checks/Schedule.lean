@@ -1,3 +1,4 @@
+import AccordBlake
 import Reader
 import SoundTop
 
@@ -7,30 +8,12 @@ Keep the block and parent operations arbitrary. In particular there is no
 assumption that a parent is associative or commutative. Compare the block
 positions, lengths, counters, flags and tree shape. Below, identify the
 actual decoded entry and recursive equations. The interpretation of the
-block, chunk and group calculations remains an explicit hypothesis.
+block, chunk and group calculations is a hypothesis here. AccordSerial
+proves these hypotheses for the serial orders.
 -/
 namespace AccordTree
 
-structure Ops (A : Type) where
-  iv : A
-  block : A → Nat → Nat → Nat → Nat → A  -- value, byte offset, length, counter, flags
-  merge : A → A → Nat → A                  -- left, right, flags
-
 variable {A : Type} (s : Ops A)
-
-def rootFlag (r : Bool) : Nat := if r then 8 else 0
-
-def Ops.parent (left right : A) (root : Bool) := s.merge left right (rootFlag root + 4)
-
-/-- The full blocks strictly before the last block of this chunk. -/
-def prior (pos : Nat) : Nat → A
-  | 0 => s.iv
-  | j+1 => s.block (prior pos j) (pos + 64*j) 64 (pos/1024) (if j = 0 then 1 else 0)
-
-def Ops.leaf (pos n : Nat) (root : Bool) : A :=
-  let j := (n-1)/64
-  s.block (prior s pos j) (pos + 64*j) (n - 64*j) (pos/1024)
-    ((if j = 0 then 1 else 0) + rootFlag root + 2)
 
 theorem oneBlock (n : Nat) (small : n ≤ 64) :
     s.leaf 0 n true = s.block s.iv 0 n 0 11 := by
@@ -70,23 +53,6 @@ theorem laneValue (pos i : Nat) :
     lane s (pos + 1024*i) (pos/1024+i) = s.leaf (pos + 1024*i) 1024 false := by
   rw [← counter]
   rfl
-
-/-- The last byte has chunk number (n-1)/1024. The left child covers
-as many whole chunks as the highest set bit in this number. -/
-def cut (n : Nat) := 1024 * 2 ^ ((n-1)/1024).log2
-
-private theorem smaller (n : Nat) (big : ¬n ≤ 1024) : 0 < cut n ∧ cut n < n := by
-  have high := Nat.log2_self_le (show (n-1)/1024 ≠ 0 by omega)
-  have low := Nat.two_pow_pos ((n-1)/1024).log2
-  unfold cut; omega
-
-def serial (pos n : Nat) (root : Bool) : A :=
-  if _small : n ≤ 1024 then s.leaf pos n root
-  else s.parent (serial pos (cut n) false) (serial (pos + cut n) (n - cut n) false) root
-termination_by n
-decreasing_by
-  · exact (smaller n _small).2
-  · have := (smaller n _small).1; omega
 
 /-- Bytes covered by a complete tree of height h above its chunks. -/
 def cap (h : Nat) := 1024 * 2 ^ h
@@ -246,30 +212,30 @@ structure Parts (ds : List Def) (wide : Bool) (data : List Nat) (op : Ops A) (en
 section
 variable {ds : List Def} {env : List (String × Val)} {b c d : SExpr} {i j : Nat} {v z : Val}
 
-private abbrev Num (ds : List Def) (env : List (String × Val)) (t : SExpr) (n : Nat) :=
+abbrev Num (ds : List Def) (env : List (String × Val)) (t : SExpr) (n : Nat) :=
   Value ds env t (.int n)
 
-private theorem literal (n : Nat) : Num ds env (lit n) n := Value.num (by omega)
+theorem literal (n : Nat) : Num ds env (lit n) n := Value.num (by omega)
 
-private theorem add (l : Num ds env b i) (r : Num ds env c j) : Num ds env (.bin "+" b c) (i+j) :=
+theorem add (l : Num ds env b i) (r : Num ds env c j) : Num ds env (.bin "+" b c) (i+j) :=
   Value.bin l r (by simp [binop])
 
-private theorem sub (l : Num ds env b i) (r : Num ds env c j) (ok : j ≤ i) :
+theorem sub (l : Num ds env b i) (r : Num ds env c j) (ok : j ≤ i) :
     Num ds env (.bin "-" b c) (i-j) := Value.bin l r (by simp [binop, ok, Int.ofNat_sub])
 
-private theorem divide (l : Num ds env b i) (r : Num ds env c j) (ok : 0 < j) :
+theorem divide (l : Num ds env b i) (r : Num ds env c j) (ok : 0 < j) :
     Num ds env (.bin "/" b c) (i/j) := Value.bin l r (by simp [binop, ok, Int.natCast_ediv])
 
 private theorem le (l : Num ds env b i) (r : Num ds env c j) :
     Value ds env (.bin "<=" b c) (.bool (decide (i ≤ j))) := Value.bin l r (by simp [binop])
 
-private theorem eq (l : Num ds env b i) (r : Num ds env c j) :
+theorem eq (l : Num ds env b i) (r : Num ds env c j) :
     Value ds env (.bin "==" b c) (.bool (decide (i = j))) := by
   apply Value.bin l r
   have same : ((i : Int) == (j : Int)) = decide (i = j) := Bool.eq_iff_iff.mpr (by simp; exact Int.ofNat_inj)
   simp [binop, same]
 
-private theorem choose {P : Prop} [Decidable P] (test : Value ds env b (.bool (decide P)))
+theorem choose {P : Prop} [Decidable P] (test : Value ds env b (.bool (decide P)))
     (yes : P → Value ds env c v) (no : ¬P → Value ds env d v) :
     Value ds env (.ifx b c d) v := by
   apply (Value.ifx test _).mpr
@@ -277,7 +243,7 @@ private theorem choose {P : Prop} [Decidable P] (test : Value ds env b (.bool (d
   next h => exact yes (of_decide_eq_true h)
   next h => exact no (by simpa using h)
 
-private theorem bindVal {x : String} (item : Value ds env b v)
+theorem bindVal {x : String} (item : Value ds env b v)
     (rest : Value ds ((x,v) :: env) c z) : Value ds env (.letx x b c) z := by
   obtain ⟨f,hf⟩ := item
   obtain ⟨g,hg⟩ := rest
@@ -499,7 +465,7 @@ theorem certify {job : Job} {f : Fn} {name : String} (shape : Matches job.defs w
   exact runsPlain_mono (fun _ post => ⟨post, fun _ _ _ law => observed shape pre post law⟩)
     (meets initial loaded clear pre)
 
-private def number : Val → Nat
+def number : Val → Nat
   | .word w => w
   | .int n => n.toNat
   | _ => 0
@@ -537,34 +503,9 @@ deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 deriving instance DecidableEq for Ode.Def
 
-/-- Match the buyer's tree and entry before replaying the complete job. -/
-def check (job : Job) (name : String) (arm wide : Bool) : Except String (PLift (Scheduled job name arm wide)) := do
-  job.checkSections none
-  match last : job.fns.getLast? with
-  | none => throw "no entry"
-  | some f =>
-    if shape : Matches job.defs wide then
-      if interface : f.name = name ∧ f.contract = order arm wide then
-        if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨certify shape last interface.1 interface.2 proof⟩
-        else throw "proof"
-      else throw "entry"
-    else throw "schedule"
-
 end AccordTree
 
 #print axioms AccordTree.layout
 #print axioms AccordTree.digestValue
 #print axioms AccordTree.certify
 #print axioms AccordTree.agreement
-
-/-- The test driver supplies decoded inputs from the same audited object.
-These are private to the test, not a second delivery format. -/
-def main (args : List String) : IO UInt32 := do
-  let [table, isa, name, statement, proof] := args | return 2
-  unless ["avx", "avx512", "arm64"].contains isa do return 2
-  let tab ← IO.ofExcept (Ode.readTable (← IO.FS.readFile table))
-  let job ← IO.ofExcept (← Job.readPair tab statement proof)
-  match AccordTree.check job name (isa == "arm64") (isa == "avx512") with
-  | .ok _ => IO.println s!"schedule {isa}: matches under Parts"; return 0
-  | .error why => IO.println s!"different {why}"; return 1
