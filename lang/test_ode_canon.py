@@ -109,6 +109,24 @@ contract f(a: u64) -> u64 {
             with self.subTest(target=target), self.assertRaisesRegex(kcheck_ode.Err, 'use.*standalone'):
                 kcheck_ode.Spec(text)
 
+    def test_duplicate_definitions_never_change_the_order(self):
+        # The canonicalizer must not allow the second definition to take
+        # the place of the first before either contract reader sees it.
+        constant = 'contract (n: u64) -> u64 { ensures result == K stack(0) }'
+        function = 'contract (n: u64) -> u64 { ensures result == f(n) stack(0) }'
+        answer = 'contract (n: u64) -> u64 { ensures result == n stack(0) }'
+        for source in (
+            'const K:u64 = 0\nconst K:u64 = 1\n' + constant,
+            'spec fn f(x:nat) -> nat { 0 }\nspec fn f(x:nat) -> nat { x }\n' + function,
+            answer + '\n' + answer.replace('== n', '== 0'),
+            answer + '\n' + answer.replace('contract (', 'contract __ode_nameless__('),
+            answer.replace('n: u64', 'n: u64, n: u64'),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'duplicate'):
+                ode_canon.canonicalize(source)
+            with self.subTest(source=source), self.assertRaisesRegex(kcheck_ode.Err, 'duplicate'):
+                kcheck_ode.Spec(source)
+
     def test_single_stack_and_measure_before_canonicalization(self):
         # Neither a semicolon nor a second batch of clauses makes a new
         # contract. A repeated term must not silently replace the first.

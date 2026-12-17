@@ -96,6 +96,37 @@ The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.
 </details>
 
 <details>
+<summary>Reuse another contract’s equations by content hash</summary>
+
+Suppose you have chosen the Arm contract for the plain hash. You want exactly its mathematics on x86-64, with an AVX requirement. Here is a complete example using [compose](../lang/ode_compose.py). Run this Python code from `lang/` in the Ode checkout:
+
+```python
+from pathlib import Path
+from ode_compose import compose
+
+def read(cid):
+    return (Path('../blake3-accord/kernels/orders/arm64') / (cid + '.ocl')).read_bytes()
+
+cid = 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa'
+claim = '''contract (out: &out [u8;32], msg: &[u8]) {
+    ensures out == bytes_of(hash(msg))
+    needs(avx) stack(18432)
+}'''
+order = compose(claim, {'hash': (cid, 'f0')}, read)
+print(order['contract_id'])
+```
+
+`read(cid)` supplies the bytes of the [chosen contract](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl). `compose` checks the digest and canonical form. The local name `hash` refers to its `spec fn f0`. The new contract includes that function and all the definitions it uses. It does not require an Arm implementation or inherit the original caller’s obligations.
+
+This reference is for writing contracts. The resulting `.ocl` and the copy in the object remain self-contained. Verification needs no lookup. Run [the full set of examples](checks/equations.py) from `blake3-accord/` to reconstruct nine of this library’s contracts from three others and compare every byte:
+
+```sh
+python3 -B checks/equations.py
+```
+
+</details>
+
+<details>
 <summary>Use a supplied archive instead of generating proofs</summary>
 
 Add `--out kernels.a` to the receipt command to save the objects with their proofs. A build for the same target can use that archive. Both verifiers check every object again without searching for new proofs.

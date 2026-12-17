@@ -6,6 +6,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and t
 
 ## Where to Start
 
+- **[BLAKE3 Accord](blake3-accord/).** Check a native plain hash from the input bytes to the 32-byte result inside a Rust library. Build new contracts using equations from others by content hash.
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
 - **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
 - **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).

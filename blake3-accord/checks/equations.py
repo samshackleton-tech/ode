@@ -1,0 +1,81 @@
+"""Reconstruct nine buyer contracts from three others. No code or proof inputs."""
+from pathlib import Path
+import sys
+
+CRATE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CRATE.parent/'lang'))
+from ode_compose import compose
+
+
+# Each ID selects a closed set of equations. A reference to f0 selects
+# one mathematical function within that set, not the exported machine code.
+BLOCK = 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a'
+GROUP = 'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa'
+DIGEST = 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa'
+
+
+def orders(read):
+    # Same arithmetic, different processor promises. Keep the byte ABI.
+    for target, feature in [('x86_64', 'needs(avx512)'), ('arm64', '')]:
+        block = f'''contract (out: &out [u8;64], cv: &[u8;32], data: &[u8;64], t: u64, ctl: u64) {{
+    ensures out == bytes_of(compress(words(cv), words(data), counter(t), counter(ctl)))
+    {feature} stack(0)
+}}'''
+        yield target, compose(block, {'compress': (BLOCK, 'f0')}, read)
+
+    # This reference brings the recursive tree, its leaves and its
+    # compression equations, but no requirement for an Arm library.
+    digest = '''contract (out: &out [u8;32], msg: &[u8]) {
+    ensures out == bytes_of(hash(msg))
+    needs(avx) stack(18432)
+}'''
+    yield 'x86_64', compose(digest, {'hash': (DIGEST, 'f0')}, read)
+
+    # The chosen GROUP equation consumes word columns. Specify the
+    # layout, padding, counters and truncation of the six byte interfaces.
+    pack = '''spec fn blocks(key: &[u8;32], data: &[u8], ct: &[u32;32], flags:nat, n:nat) -> [u32;256]
+    requires data.len == 64*n, n <= 16
+{
+    let h = words(key)
+    let x = words(data)
+    let init = [h[i/16] for i in 0..128]
+    let m = [if k/16 < n { x[n*(k%16) + k/16] } else { 0 } for k in 0..256]
+    let control = [if k < 32 { ct[k] } else if k < 48 { u32(n*4) } else { u32(flags) } for k in 0..64]
+    group(init, m, control)
+}
+'''
+    for width in (16, 32):
+        answer = f'''spec fn result_words(key:&[u8;32], data:&[u8], ct:&[u32;32], flags:nat, n:nat) -> [u32;{4*width}]
+    requires data.len == 64*n, n <= 16
+{{
+    let all = blocks(key, data, ct, flags, n)
+    [all[16 * (k % {width//4}) + k/{width//4}] for k in 0..{4*width}]
+}}
+'''
+        for size in (16, 32, 64):
+            claim = f'''contract (out:&out [u8;{16*width}], key:&[u8;32], data:&[u8;{16*size}], ct:&[u32;32], f:u32) {{
+    ensures out == bytes_of(result_words(key, data, ct, f, {size//4}))
+    needs(avx512) stack({320 if size == 64 else 0})
+}}'''
+            yield 'x86_64', compose(pack + answer + claim, {'group': (GROUP, 'f0')}, read)
+
+
+def check():
+    root = CRATE/'kernels'/'orders'
+    def read(cid):
+        target = 'arm64' if cid == DIGEST else 'x86_64'
+        return (root/target/(cid+'.ocl')).read_bytes()
+    found = set()
+    for arch, order in orders(read):
+        cid = order['contract_id']
+        if order['canonical'].encode() != (root/arch/(cid+'.ocl')).read_bytes():
+            raise ValueError(f'contract bytes differ: {cid}')
+        found.add(cid)
+        print(arch, cid)
+    if len(found) != 9:
+        raise ValueError('expected nine distinct orders')
+    print('Nine contracts match byte for byte.')
+
+
+if __name__ == '__main__':
+    check()

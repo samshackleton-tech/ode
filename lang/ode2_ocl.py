@@ -6,7 +6,7 @@ Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
 from ode2_parse import (
-    parse_ocl, parse_ode2_expr, Ode2ParseErr, call_targets,
+    parse_ocl, parse_ode2_expr, Ode2ParseErr, call_targets, NAMELESS,
     ConstDecl, SpecFnDecl, ContractDecl, StructDecl, Param, RetSpec, ContractClause, CallingClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -585,7 +585,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     )
 
 
-def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
+def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
     """Parse pure Ode 2.0 `.ocl` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`.
 
     Refuses all pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`,
@@ -647,8 +647,6 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
 
     fns = {}
     for sf in spec_decls:
-        if sf.name in fns:
-            raise OclErr(f"{src}: line {sf.line}: duplicate `spec fn {sf.name}` in `.ocl` contract")
         env_types = {p.name: p.ty for p in sf.params}
         wmode = sf.name in word_mode_fns
         eb = _array_elem_bytes(sf.ret_ty)

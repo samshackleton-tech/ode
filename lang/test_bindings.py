@@ -35,6 +35,13 @@ class Bindings(unittest.TestCase):
         return ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='apply',
                                        target=target, c_abi=True, verifier='both')
 
+    def test_duplicate_module_alias_does_not_select_the_second(self):
+        self.math.write_text(MATH.replace('x + 1', 'x + 2'))
+        self.math.with_name('second.ode').write_text(MATH)
+        self.entry.write_text(CLIENT.replace('spec fn plus', 'use math = "second.ode"\nspec fn plus'))
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, 'duplicate.*math'):
+            self.pack('arm64')
+
     def test_client_cannot_change_an_imported_equation(self):
         # Choose the agreement without the importing file or either body.
         wanted = ode_canon.canonicalize(MATH + 'contract (b: u8) -> u64 {\n'

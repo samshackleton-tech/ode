@@ -15,7 +15,7 @@ import re
 import struct
 
 from ode2_parse import (
-    parse_ocl, tokenize, Ode2ParseErr,
+    parse_ocl, tokenize, Ode2ParseErr, NAMELESS as _SENTINEL,
     ConstDecl, SpecFnDecl, ContractDecl, Param, RetSpec, ContractClause, CallingClause,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
@@ -176,9 +176,6 @@ def ode_symbol(contract_id):
     return f"ode_{contract_id}"
 
 
-_SENTINEL = "__ode_nameless__"
-
-
 def bind_symbol(ocl_text, symbol):
     """Bind a nameless canonical Ode 2.0 `.ocl` contract (`contract (`) to a concrete symbol."""
     m = re.search(r"(?m)^contract\s*\(", ocl_text)
@@ -332,6 +329,9 @@ class _Canon2:
             if isinstance(e.callee, IdentExpr):
                 nm = e.callee.name
                 if nm in self.spec_fns:
+                    count = len(self.spec_fns[nm].params)
+                    if len(e.args) != count:
+                        raise ValueError(f'line {e.line}: spec fn `{nm}` expects {count} argument(s), got {len(e.args)}')
                     cn = self.use_fn(nm)
                 elif nm in BUILTINS:
                     cn = nm

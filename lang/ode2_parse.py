@@ -16,6 +16,10 @@ from dataclasses import dataclass, field, fields, is_dataclass
 import re
 
 
+# Internal key shared by the two readers of a contract declaration.
+NAMELESS = "__ode_nameless__"
+
+
 class Ode2ParseErr(Exception):
     """Syntax error raised by the Ode 2.0 parser with source file and line number."""
 
@@ -763,13 +767,26 @@ class Parser:
     # --- File & Top-Level ---
 
     def parse_file(self):
-        uses = []
-        items = []
+        uses, items, seen = [], [], set()
         while self.cur().kind != "EOF":
+            start = self.cur()
             if self.at("use", "KW"):
-                uses.append(self.parse_use())
+                decl = self.parse_use()
+                uses.append(decl)
+                name = decl.alias
             else:
-                items.append(self.parse_top_item())
+                decl = self.parse_top_item()
+                items.append(decl)
+                if not isinstance(decl, (ConstDecl, SpecFnDecl, ContractDecl)):
+                    continue
+                name = decl.name or NAMELESS
+            # Check before either reader builds a dictionary. In particular
+            # two nameless orders must not look like a single contract.
+            key = (type(decl), name)
+            if key in seen:
+                what = f'`{start.val} {name}`' if name != NAMELESS else 'nameless contract'
+                self.err(f'duplicate {what}', start)
+            seen.add(key)
         return FileAst(uses=uses, items=items, src=self.src)
 
     def parse_use(self):
@@ -976,7 +993,7 @@ class Parser:
 
     def parse_params(self, allow_comptime=False, allow_fn_ty=False):
         self.eat("(", "OP")
-        params = []
+        params, seen = [], set()
         while not self.at(")", "OP"):
             st_qual = None
             if self.at("frame", "KW"):
@@ -985,6 +1002,9 @@ class Parser:
                 self.err("use `frame` or `frame(x86_64)` / `frame(arm64)` (not `stack`) to place a parameter on the stack")
             is_ct = allow_comptime and self.maybe("comptime", "KW")
             pt = self.eat_ident(allow_kw=("out", "args", "ret", "step", "align", "stack", "in", "on"))
+            if pt.val in seen:
+                self.err(f'duplicate parameter `{pt.val}`', pt)
+            seen.add(pt.val)
             self.eat(":", "OP")
             ty = self.parse_type()
             params.append(Param(name=pt.val, ty=ty, comptime=is_ct, storage=st_qual, line=pt.line))
