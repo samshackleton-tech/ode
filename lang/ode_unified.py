@@ -68,7 +68,7 @@ def _select_impl(fn_rec, target_key, src="<ode>"):
         im = impls[target_key]
     elif target_key and ":" in target_key and target_key.split(":", 1)[0] in impls:
         im = impls[target_key.split(":", 1)[0]]
-    elif len(impls) == 1:
+    elif not target_key and len(impls) == 1:
         im = next(iter(impls.values()))
     else:
         have = ", ".join(sorted(impls)) or "(none)"
@@ -667,7 +667,8 @@ def target_source_view(parsed, target_key, src="<ode>", fn_names=None):
     fns_out = []
     for fn_rec in selected:
         if arch not in fn_rec['impls'] and target_key not in fn_rec['impls']:
-            raise UnifiedErr(f"{src}: fn `{fn_rec['name']}` has no implementation for `{arch}`")
+            name = parsed['pretty_names'].get(fn_rec['name'], fn_rec['name'])
+            raise UnifiedErr(f"{src}: fn `{name}` has no implementation for `{arch}`")
         im = _select_impl(fn_rec, target_key or arch, src)
         fns_out.append((fn_rec["name"], fn_rec["symbol"], im["lines"], im["first_line"]))
     return arch, [], [], fns_out

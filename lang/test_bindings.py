@@ -114,6 +114,52 @@ extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
                 with self.subTest(target=target, code=code):
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
 
+    def test_pack_selects_code_for_the_entry_and_the_calls_it_makes(self):
+        body = '''use lib = "math.ode"
+extern "C" fn apply(x: u64) -> u64 ensures result == x stack(32) {
+    return lib.portable(x)
+}
+'''
+        for arch, other in [('x86_64', 'arm64'), ('arm64', 'x86_64')]:
+            part = f'''fn only(x: u64) -> u64 ensures result == x stack(0) {{
+    for {other} {{ return x }}
+}}
+'''
+            self.math.write_text(part + 'fn portable(x: u64) -> u64 ensures result == x stack(0) { return x }\n')
+            with self.subTest(target=arch, choice='portable'):
+                self.entry.write_text(body)
+                expected = ode_canon.canonicalize_file(str(self.entry), 'apply', target=arch)
+                result = self.pack(arch)
+                self.assertEqual(result['verdict'], 'shown')
+                self.assertEqual(result['contract_b32'], expected['contract_id'])
+                self.assertEqual(result['coverage']['functions'], 2)
+            with self.subTest(target=arch, choice='other'):
+                self.entry.write_text(body.replace('lib.portable', 'lib.only'))
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'no implementation'):
+                    self.pack(arch)
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'no implementation'):
+                    ode_canon.canonicalize_file(str(self.math), 'only', target=arch)
+                self.assertEqual(self.pack(other)['verdict'], 'shown')
+
+    def test_wide_neighbor_does_not_force_a_vector_isa_on_the_entry(self):
+        self.entry.write_text('''fn columns(dst: &out [u32; 16], src: &[u32; 16])
+    ensures dst == src
+    needs(avx512)
+    stack(0)
+{
+    dst.u32x16(0) := src.u32x16(0)
+}
+extern "C" fn apply(x: u64) -> u64 ensures result == x stack(0) { return x }
+''')
+        for target in ('x86_64', 'arm64'):
+            with self.subTest(target=target):
+                result = self.pack(target)
+                self.assertEqual(result['coverage']['functions'], 1)
+                self.assertFalse(result['obligations']['needs'])
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, 'u32x16'):
+            ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='columns',
+                                    target='arm64', c_abi=True, verifier='both')
+
     def test_recursive_call_uses_its_own_argument_registers(self):
         # Positions eight and nine are not C argument registers on x86-64;
         # the ninth is not one on AArch64 either.

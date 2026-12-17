@@ -573,7 +573,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `b2hebwvmf3hlzwygq7ympauz6s4fakh7bw3whynewkbkqw7yizua`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `kzqrnk733jgnrjgdboclxmjmgt7n3gcexranruxfl4jvhyesfixa`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
@@ -677,50 +677,52 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 = What Bob Relies On
 
 #block(width: 6.80in)[
-For the conclusion that the object meets the contract he chose, Bob relies on the Python ELF64-to-statement front end (`ode audit`), the instruction tables (`x86.tab`/`arm64.tab`), the BLAKE3 contract-ID computation and his own source of `EXPECTED_ID`. His remaining reliance depends on the verifier mode:
-- *Lean (`--verifier odeverify`).* Bob relies on the Lean kernel and three axioms (`propext`, `Classical.choice`, `Quot.sound`) for the soundness theorem. To apply it to a file, he also needs `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
-- *Rust (`--verifier verify2`).* Bob relies on `rustc` (`overflow-checks = true`) and the independent Rust verifier, `ode-verify2`. The Lean theorem does not cover this implementation.
-- *Both (`--verifier both`).* Both must answer `shown` for the same statement and proof bytes. Agreement cannot detect an error in the shared translation or in the specification itself.
+What does Bob know when `ode audit` reports `shown`? A verifier checks a statement, not an ELF file. To conclude that the file meets his contract, Bob must also connect the file to that statement. No choice of verifier removes this step (§6).
 
-Table 9 separates proof obligations from assumptions and tests. Table 10 reports the measured sizes.
+Bob chooses how to check the proof:
+- *Lean (`--verifier odeverify`).* Bob relies on the Lean kernel and three axioms (`propext`, `Classical.choice`, `Quot.sound`) for the soundness theorem. He also relies on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
+- *Rust (`--verifier verify2`).* Bob relies on the independent Rust verifier, `ode-verify2`, and its compilation by `rustc` with overflow checks. The Lean soundness proof does not cover the Rust code.
+- *Both (`--verifier both`).* Each verifier must report `shown` for the same statement and proof bytes. A disagreement stops the audit. Agreement cannot rule out an error in the shared translation or the contract itself.
+
+Table 9 separates the assumptions common to all three choices from the proofs and tests.
 ]
 
 #booktable(
-  9, "Assurance split: reliance set, machine-checked proofs, cross-checks, and boundaries",
-  columns: (1.20in, 1.48in, 4.12in),
-  size: 7.45pt,
-  y_inset: 3.1pt,
+  9, "From the chosen contract to a verdict about the code",
+  columns: (1.12in, 1.58in, 4.10in),
+  size: 7.9pt,
+  y_inset: 4pt,
   breakable: false,
-  ([Assurance class], [Component], [Exact claim, dependency, and boundary]),
-  [*Relied on*], [Shared Python front end (`ode audit`)], [Checks the accepted ELF64 subset and `.text` coverage, resolves canonical contract `C` (checking `BLAKE3(C)` against expectations in match mode and `ode_<52>` when embedded), translates contracts to `.statement`, binds spans and call edges, and decodes object bytes for both verifiers. Tested on negative controls; not Lean-proved.],
-  [*Relied on*], [Instruction tables (`x86.tab`, `arm64.tab`)], [Define instruction encodings, register/memory transitions, and trace addresses (#F.tables.x86_rows x86-64 rows, #F.tables.arm64_rows AArch64 rows).],
-  [*Relied on*], [Verifier build & runtime (`odeverify` / `ode-verify2`)], [For `odeverify`: Lean 4 kernel + three standard axioms, CLI/parser glue, and native build via `lake`. For `ode-verify2`: `rustc` (`overflow-checks = true`) and standalone Rust verifier without a Lean proof.],
-  [*Proved relative to*], [Lean soundness (`Sound*.lean`)], [Given `Linked` and acceptance by `verdictAll`, `verify_all_sound` establishes `Meets`, including termination. `verify_all_trace` compares traces under `traceAgree`, and `verify_all_result` gives result agreement under the stated result policies. See `SoundTop.lean`.],
-  [*Proved relative to*], [AArch64 table agreement], [#F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 table rows machine-checked in Lean 4 against Google DeepMind's `arm64-semantics`.],
-  [*Cross-checked & sampled*], [Independent Rust `ode-verify2`], [Standalone Rust verifier (zero Lean or prover code shared) checking the same statement and extracted records. Detects verifier disagreements, not shared front-end decoding errors.],
-  [*Cross-checked & sampled*], [CPU sampling], [Tests on hardware cover #F.tables.x86_rows_run_on_a_processor/#F.tables.x86_rows x86-64 and #F.tables.arm64_rows_run_on_a_processor/#F.tables.arm64_rows AArch64 rows. The samples omit control transfers and data-address loads.],
-  [*Not covered*], [Contract interpretation], [The decoded statement omits the declared types of `spec fn` parameters and results. Check that each definition has the intended meaning on its full domain (§2.1).],
-  [*Not covered*], [Outside the models], [OS behavior beyond the modeled Linux reads, writes and exit; concurrency, allocation, speculation, power, variable latency, contract omissions and post-link edits.],
+  ([Evidence], [Component], [What Bob needs or can conclude]),
+  [*Assumptions*], [Contract identity], [Bob chooses `EXPECTED_ID` independently (§2.2). He relies on BLAKE3 to identify the canonical text and on the audit to match the ID and entry symbol.],
+  [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and translate the contracts and instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result.],
+  [], [Instruction tables], [The two tables must describe how each processor decodes instructions, changes registers and memory, and computes the addresses in the trace.],
+  [*Proofs*], [Lean verifier], [If the loaded programs match the decoded instructions (`Linked`), `verify_all_sound` proves that accepted programs terminate and meet the decoded contracts. `verify_all_trace` and `verify_all_result` establish agreement of traces and results under their respective policies (§3.2, `SoundTop.lean`).],
+  [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
+  [*Tests*], [Processor samples], [Tests execute #F.tables.x86_rows_run_on_a_processor/#F.tables.x86_rows x86-64 and #F.tables.arm64_rows_run_on_a_processor/#F.tables.arm64_rows AArch64 rows on hardware. They omit control transfers and data-address loads.],
+  [*Other duties*], [Meaning of the contract], [The decoded statement omits the declared types of `spec fn` arguments and results. Check each definition on its full domain (§2.1) and check that the contract states every required property.],
+  [], [Execution environment], [Account separately for OS behavior beyond the modeled Linux reads, writes and exit; concurrency, allocation, speculation, power, variable latency and changes after linking.],
 )
 
-#v(0.5em)
+#block(width: 6.80in)[Table 10 counts all lines of the listed files, including comments and blank lines. It excludes the Lean kernel, compilers and system libraries.]
 #booktable(
-  10, "Measured sizes of shared front end, independent verifiers, soundness proofs, and tables",
+  10, "Source used to verify a delivery or establish soundness",
   columns: (2.15in, 1.35in, 3.30in),
   align: (left, right, left),
-  size: 7.75pt,
-  y_inset: 2.8pt,
+  size: 7.9pt,
+  y_inset: 3.5pt,
   breakable: false,
-  ([Component], [Size], [Role in reliance set]),
-  [Shared Python audit front end], [#commas(F.frontend.lines) lines], [#F.frontend.files whole files for the `audit` command, including the CLI, contract reader, ELF and instruction decoders.],
-  [Lean verifier & machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the executable reader, Linux model and #commas(F.lean.core_lines) lines in `Core.lean`. The Lean kernel is separate.],
-  [Independent Rust verifier (`ode-verify2`)], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`; independent alternative or cross-check to `odeverify`.],
-  [Lean soundness proofs (`Sound*.lean`)], [#commas(F.lean.sound_lines) lines], [#F.lean.sound_files files checked by Lean's kernel; Bob does not need to read or execute them.],
-  [Instruction tables], [#F.tables.x86_rows and #F.tables.arm64_rows rows], [`core/x86.tab` defines x86-64 instructions. `arm64/arm64.tab` defines AArch64 instructions.],
+  ([Component], [Size], [Scope]),
+  [Shared Python front end], [#commas(F.frontend.lines) lines], [#F.frontend.files files including the command line, contract reader, ELF reader and instruction decoders.],
+  [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the executable reader, Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
+  [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`. With `--verifier both` it cross-checks the Lean verdict.],
+  [Lean soundness proofs], [#commas(F.lean.sound_lines) lines], [#F.lean.sound_files files (`Sound*.lean`) checked by Lean’s kernel. They do not run during an audit.],
+  [Instruction tables], [#(F.tables.x86_rows + F.tables.arm64_rows) rows], [#F.tables.x86_rows in `core/x86.tab` and #F.tables.arm64_rows in `arm64/arm64.tab`.],
 )
 
 #block(width: 6.80in)[
-*Checking this report.* `paper/test_paper.py` checks the generated counts, identifier examples, reader and serializer digests, CLI names, grammar closure and `all_zero` examples. `proof-core/test_sound.py` checks the Lean statements and axiom dependencies. Performance measurements require separate runs.
+#set text(size: 8.1pt)
+*Reproduce the checks.* `paper/test_paper.py` checks the counts, hashes, commands, grammar and examples. `proof-core/test_sound.py` checks the Lean theorem statements and their axiom dependencies.
 ]
 
 // ============================================================================
@@ -750,7 +752,7 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
   [`pack SRC --out OBJ [--fn NAME] [--target T] [--c-abi] [--verifier V]`\
   `    [--store DIR]... [--glossary-out G] [--show-search] [--json]`\
-  Proves and audits one entry (last `fn` by default). `pack SRC --target T --contract A --out LIB` instead packs all C exports against A. Every archive member carries its contract and proof.],
+  Proves and audits the entry (last local `fn` by default) and its callees. `pack SRC --target T --contract A --out LIB` instead packs all C exports against A. Each member carries its contract and proof.],
   [`build-runner --contract B --requires A --out RUNNER [--preset P] [--target T] [--verifier V]`\
   Builds a runner archive and checks its conditional proof before the library arrives.],
   [`link-exec --runner RUNNER --library LIB --requires A --contract B --out BIN [--verifier V]`\
