@@ -7,17 +7,16 @@ The two readers check machine statements. For the meaning of an Ode contract the
 also relies on its translation to a statement, including the bounds on function results.
 """
 from dataclasses import dataclass, field
-import copy
 from ode2_parse import (
     FileAst, UseDecl, ConstDecl, TypeDecl, StructDecl, FieldDecl, SpecFnDecl, FnDecl,
     ContractClause, Param, RetSpec, call_targets,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
+    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, StrLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
     FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
 )
-from ode2_proto import eval_const_int
+from ode2_proto import eval_const_int, subst_type
 
 
 class Ode2TypeErr(Exception):
@@ -66,38 +65,6 @@ class TypedModule:
     mod_maps: dict = field(default_factory=dict)
 
 
-def _subst_idx_expr(expr, idx_env):
-    if expr is None or not idx_env:
-        return expr
-    if isinstance(expr, IdentExpr) and expr.name in idx_env:
-        return copy.deepcopy(idx_env[expr.name])
-    if isinstance(expr, BinExpr):
-        return BinExpr(op=expr.op, lhs=_subst_idx_expr(expr.lhs, idx_env), rhs=_subst_idx_expr(expr.rhs, idx_env), line=expr.line)
-    if isinstance(expr, UnaryExpr):
-        return UnaryExpr(op=expr.op, expr=_subst_idx_expr(expr.expr, idx_env), line=expr.line)
-    return expr
-
-
-def _subst_idx_type(ty, idx_env):
-    if ty is None or not idx_env:
-        return ty
-    if isinstance(ty, TypeRef):
-        return TypeRef(base=_subst_idx_type(ty.base, idx_env), trace=ty.trace, align=ty.align, line=ty.line)
-    if isinstance(ty, IntType):
-        return IntType(name=ty.name, lo=_subst_idx_expr(ty.lo, idx_env), hi=_subst_idx_expr(ty.hi, idx_env), inclusive=ty.inclusive, line=ty.line)
-    if isinstance(ty, ArrayType):
-        return ArrayType(elem=_subst_idx_type(ty.elem, idx_env), length=_subst_idx_expr(ty.length, idx_env), line=ty.line)
-    if isinstance(ty, SliceType):
-        return SliceType(elem=_subst_idx_type(ty.elem, idx_env), line=ty.line)
-    if isinstance(ty, RefType):
-        return RefType(mode=ty.mode, inner=_subst_idx_type(ty.inner, idx_env), exit_type=_subst_idx_type(ty.exit_type, idx_env), line=ty.line)
-    if isinstance(ty, NamedType):
-        return NamedType(name=ty.name, idx_args=[_subst_idx_expr(a, idx_env) for a in ty.idx_args], line=ty.line)
-    if isinstance(ty, PredType):
-        return PredType(var=ty.var, base=_subst_idx_type(ty.base, idx_env), pred=_subst_idx_expr(ty.pred, idx_env), line=ty.line)
-    return ty
-
-
 def resolve_type_alias(ty, aliases, consts, src, depth=0):
     if depth > 16:
         raise Ode2TypeErr(f"{src}: line {ty.line}: cyclic `type` alias expansion")
@@ -107,7 +74,7 @@ def resolve_type_alias(ty, aliases, consts, src, depth=0):
             if len(ty.base.idx_args) != len(td.idx_params):
                 raise Ode2TypeErr(f"{src}: line {ty.line}: type `{td.name}` expects {len(td.idx_params)} index args, got {len(ty.base.idx_args)}")
             idx_env = {p.name: a for p, a in zip(td.idx_params, ty.base.idx_args)}
-            expanded = _subst_idx_type(td.ty, idx_env)
+            expanded = subst_type(td.ty, idx_env, src)
             merged = TypeRef(base=expanded.base, trace=(ty.trace or expanded.trace), align=(ty.align or expanded.align), line=ty.line)
             return resolve_type_alias(merged, aliases, consts, src, depth + 1)
         b = ty.base
@@ -752,12 +719,6 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                         )
                     out_cl = walk_block(st.body, cur_env, cur_b, cur_cl)
                     cur_cl = cur_cl & out_cl
-            elif isinstance(st, UnrollStmt):
-                u_env = dict(cur_env)
-                u_env[st.var] = TypeRef(base=IntType(name="u64", line=st.line), trace=True, line=st.line)
-                local_types[id(st)] = u_env[st.var]
-                out_cl = walk_block(st.body, u_env, cur_b, set(cur_cl) | {st.var})
-                cur_cl = cur_cl & out_cl
             elif isinstance(st, ReturnStmt):
                 if st.expr is not None:
                     _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)

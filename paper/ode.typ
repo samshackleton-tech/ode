@@ -465,15 +465,16 @@ To keep a specification and its implementations together, put them in one `.ode`
 
 == High-Level Ode 2.0 and Raw Assembly Target Blocks
 
-A portable body can serve two processors. Use assembly blocks when you need to select individual instructions:
+To test for an all-zero buffer, you can write the loop once or select each processor’s instructions yourself. The portable loop in `all_zero_hl.ode` takes 13 instructions on each processor (48 bytes on x86-64, 52 on AArch64). The assembly blocks in Figure 4 take 14 on x86-64 and 13 on AArch64.
 
-- *Registers and stack.* Use `let x = e` for a binding and `var i: u64 := 0` for a variable. Blocks give temporaries a lexical lifetime. Use `frame` for typed stack storage, `frame(x86_64)` for stack storage on just that target, and `var tmp: [T; N]` for a local array. The compiler reserves registers for the machine convention. The allocator has 12 scalar and 14 four-lane registers on x86-64; on AArch64 it has 22 of each.
-- *Run time and compile time.* A counted `for i in lo..hi [step k]` tracks `lo <= i <= hi` and `decreases hi - i`. A `while` loop needs a measure. State what the computation has achieved in an `invariant`; a `join invariant` merges branches. At compile time `unroll` replicates a block, `proto`/`mixin`/`fix` resolve references to `self` and `super`, and `inline fn` expands a template into its caller.
-- *Proof size during search.* The prover reports the source line when a straight path passes its linear fact limit (`ODE_PROVE_MAX_FACTS`, default `1600`; `0` removes the limit). A helper contract or a join can give a smaller statement of what is needed at that point.
-- *Explicit raw assembly escape (`for <arch> asm`):* When a kernel requires hand-scheduled instructions from `core/x86.tab` or `arm64/arm64.tab`, mark the target block explicitly with `for x86_64 asm { ... }` or `for arm64 asm { ... }`. Raw blocks are newline-terminated and support `reg idx = rcx`, `frame { ... }`, `unroll`, `loop`/`if` on flags, `@label:`, and explicit `place { ... }` annotations (`name`, `slot`, `fact`, `decreases`, `wrote`, `keep`, `keep_slot`, `keep_vec`).
+- *Registers and stack.* Bind `let x = e` or declare `var i: u64 := 0`. Use `frame` for stack storage, `frame(x86_64)` on just that target and `var tmp: [T; N]` for an array. The allocator stops when it runs out of registers. It has 12 scalar and 14 four-lane registers on x86-64; AArch64 has 22 of each.
+- *Vector operands.* To use all 32 AVX-512 registers for variables, write each step without a temporary vector. For example, `vpaddd(a, m.u32x16(i + k))` adds from memory with index register `i` and constant byte offset `k`.
+- *Loops.* The verifier uses an `invariant` to check progress and a decreasing measure to prove termination. For `for i in lo..hi [step k]` the compiler supplies `lo <= i <= hi` and `decreases hi - i`. For `while`, supply the measure. Use `join invariant` to merge branches.
+- *Templates.* At compile time `unroll` copies a block and `inline fn` expands a template. Each copy has its own scope. Its index and `comptime` arguments can determine array sizes. Runtime branches may assign a template’s result; return it after the branch.
+- *Proof search.* When a path exceeds the linear fact limit (`ODE_PROVE_MAX_FACTS`, default `1600`; `0` removes the limit), the prover stops and reports the source line. A helper contract or join can reduce the facts needed there.
 
 #block(breakable: false)[
-  Figure 4 counts the instructions in the two assembly blocks of `all_zero.ode`. At `@loop` the invariant says that searching from `idx` gives the same answer as searching from the beginning. The portable version in `all_zero_hl.ode` instead gives 13 instructions on each processor (48 bytes on x86-64, 52 on AArch64).
+  Write one instruction per line in `for x86_64 asm` or `for arm64 asm`. At `@loop` the invariant says that searching from `idx` gives the same answer as searching from the beginning.
   #figs.step()
   #fullwidth[
     #grid(
@@ -483,7 +484,7 @@ A portable body can serve two processors. Use assembly blocks when you need to s
       [#listing(label: "Raw asm — AArch64 (" + str(M.all_zero.arm64.instructions) + " insns, " + str(M.all_zero.arm64.bytes) + " B)", size: 6.75pt)[#raw(az_arm, block: true)]],
     )
     #v(2pt)
-    #caption("Figure", 4, "One canonical contract, two processors", [Target blocks of `paper/examples/all_zero.ode` (counts exclude `place` annotations). Both verify `shown` against #raw(F.all_zero.id).])
+    #caption("Figure", 4, "One canonical contract, two processors", [Counts for `paper/examples/all_zero.ode` include the initialization of `idx` and exclude `place` annotations. Both blocks meet contract #raw(F.all_zero.id).])
   ]
 ]
 
@@ -677,7 +678,7 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 = What Bob Relies On
 
 #block(width: 6.80in)[
-What does Bob know when `ode audit` reports `shown`? A verifier checks a statement, not an ELF file. To conclude that the file meets his contract, Bob must also connect the file to that statement. No choice of verifier removes this step (§6).
+What does Bob, the recipient, know when `ode audit` reports `shown`? A verifier checks a statement. To conclude that the ELF file meets his contract, Bob must also connect the file to that statement (§6).
 
 Bob chooses how to check the proof:
 - *Lean (`--verifier odeverify`).* Bob relies on the Lean kernel and three axioms (`propext`, `Classical.choice`, `Quot.sound`) for the soundness theorem. He also relies on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
@@ -694,7 +695,7 @@ Table 9 separates the assumptions common to all three choices from the proofs an
   y_inset: 4pt,
   breakable: false,
   ([Evidence], [Component], [What Bob needs or can conclude]),
-  [*Assumptions*], [Contract identity], [Bob chooses `EXPECTED_ID` independently (§2.2). He relies on BLAKE3 to identify the canonical text and on the audit to match the ID and entry symbol.],
+  [*Assumptions*], [Contract identity], [Bob chooses `EXPECTED_ID` independently (§2.2). He relies on BLAKE3’s collision resistance to identify the canonical text and on the audit to match the ID and entry symbol.],
   [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and translate the contracts and instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result.],
   [], [Instruction tables], [The two tables must describe how each processor decodes instructions, changes registers and memory, and computes the addresses in the trace.],
   [*Proofs*], [Lean verifier], [If the loaded programs match the decoded instructions (`Linked`), `verify_all_sound` proves that accepted programs terminate and meet the decoded contracts. `verify_all_trace` and `verify_all_result` establish agreement of traces and results under their respective policies (§3.2, `SoundTop.lean`).],
@@ -784,8 +785,8 @@ Table 9 separates the assumptions common to all three choices from the proofs an
 #block(width: 6.80in)[Use this appendix to read source files, raw instruction blocks and canonical contracts. The source and contract grammars share the front end in `lang/ode2_parse.py`. For the exact byte spelling of canonical text, see §2.2 and `lang/ode_canon.py`.]
 
 #listing(label: "Lexical rules and top-level declarations in an .ode file", width: 6.80in, size: 6.60pt)[
-  #raw(block: true, "// Lexical tokens (comments `//` to end of line; whitespace separates tokens outside raw `asm`;
-// reserved keywords are defined by lang/ode2_parse.py)
+  #raw(block: true, "// Lexical tokens. A comment starts with // and ends at the next newline.
+// Newlines separate instructions in raw assembly. See lang/ode2_parse.py for keywords.
 IDENT        ::= [A-Za-z_][A-Za-z0-9_]*
 LABEL        ::= '@' [A-Za-z_][A-Za-z0-9_]*
 NL           ::= '\\n'
@@ -813,31 +814,34 @@ const_decl   ::= 'const' IDENT ':' type '=' expr
 type_decl    ::= 'type' IDENT idx_params? '=' type
 struct_decl  ::= 'struct' IDENT idx_params? '{' (field_decl | fn_decl)* '}'
 field_decl   ::= IDENT ':' type ','?
-idx_params   ::= '<' id_list '>'
+idx_params   ::= '[' (IDENT ':' type (',' IDENT ':' type)* ','?)? ']'
 
 spec_fn      ::= 'spec' 'fn' IDENT idx_params? '(' param_list? ')' '->' type
                  clause* '{' stmt* expr? '}'
-inline_fn    ::= 'inline' 'fn' IDENT idx_params? '(' param_list? ')' ('->' ret_spec)?
-                 clause* '{' stmt* '}'
+inline_fn    ::= 'inline' 'fn' IDENT ('<' generic (',' generic)* '>')? '(' param_list? ')'
+                 ('->' ret_spec)? clause* '{' stmt* '}'
+generic      ::= IDENT | 'const' IDENT ':' type
 fn_decl      ::= ('extern' STRING)? 'override'? 'fn' IDENT idx_params? '(' param_list? ')'
                  ('->' ret_spec)? clause* calling_blk? '{' stmt* '}'
 proto_decl   ::= 'proto' IDENT needs_cl? '{' (spec_fn | fn_decl)* '}'
 mixin_decl   ::= 'mixin' IDENT 'on' IDENT needs_cl? '{' (spec_fn | fn_decl)* '}'
 module_decl  ::= 'module' IDENT '=' 'fix' '(' IDENT ('mix' IDENT)* ')'
 
+// Parameters and types
 param        ::= 'comptime'? IDENT ':' type
 ret_spec     ::= type | '(' IDENT ':' type ')'
-type         ::= 'trace'? base_type ('align' '(' INT ')')?
+type         ::= ('trace' | 'align' '(' INT ')')* base_type ('align' '(' INT ')')?
 base_type    ::= int_type ('<' expr? ('..' | '..=') expr? '>')?
                | 'bool' | 'nat' | 'u32x4' | 'u32x16' | IDENT idx_args?
                | '[' type ';' expr ']' | '[' type ']'
                | '&' ('out' | 'mut')? type ('~>' type)?
                | 'inline' 'fn' '(' type_list? ')' ('->' type)?
 int_type     ::= 'u8' | 'u16' | 'u32' | 'u64'
-idx_args     ::= '<' expr_list '>'
+idx_args     ::= '[' expr_list? ']'
 type_list    ::= type (',' type)*
 arch         ::= 'x86_64' | 'arm64'
 
+// Contract clauses and register bindings
 clause       ::= 'requires' expr_list | 'ensures' expr_list | 'reveal' expr_list
                | 'decreases' expr | 'stack' '(' expr ')' | needs_cl
 needs_cl     ::= 'needs' '(' id_list ')'

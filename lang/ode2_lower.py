@@ -11,7 +11,7 @@ import hl_ast as H
 from ode2_parse import (
     ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec, call_targets,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
+    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
     FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
@@ -470,7 +470,7 @@ class DirectLowerer:
                     walk_e(st.cond); walk_b(st.then_blk)
                     if isinstance(st.else_blk, IfStmt): walk_b(Block([st.else_blk]))
                     elif isinstance(st.else_blk, Block): walk_b(st.else_blk)
-                elif isinstance(st, (ForStmt, UnrollStmt)):
+                elif isinstance(st, ForStmt):
                     walk_e(st.lo); walk_e(st.hi); walk_b(st.body, st.var)
                 elif isinstance(st, WhileStmt): walk_e(st.cond); walk_b(st.body)
                 elif isinstance(st, TargetBlockStmt): walk_b(st.body)
@@ -1093,15 +1093,14 @@ class DirectLowerer:
                       if isinstance(st.else_blk, IfStmt)
                       else (self._lower_block_ir(st.else_blk, ctx, arch) if isinstance(st.else_blk, Block) else []))
                 out.append(H.IfStmt(self._lower_cond_ir(st.cond, ctx), self._lower_block_ir(st.then_blk, ctx, arch), eb, ln))
-            elif isinstance(st, (ForStmt, UnrollStmt)):
+            elif isinstance(st, ForStmt):
                 inner = self._scope(ctx)
                 self._bind(inner, st, st.var)
-                expand = isinstance(st, UnrollStmt)
-                m_l, w_l = ([], []) if expand else self._lower_loop_clauses_ir(st.invariants, inner)
-                dec_s = None if expand or st.decreases is None else format_expr(self._rw_spec_expr(
+                m_l, w_l = self._lower_loop_clauses_ir(st.invariants, inner)
+                dec_s = None if st.decreases is None else format_expr(self._rw_spec_expr(
                     st.decreases, inner['env_types'], inner['slice_len_map'], fold_consts=True, flat_structs=inner['flat_structs']))
                 out.append(H.ForStmt(st.var, self._lower_expr_ir(st.lo, ctx), self._lower_expr_ir(st.hi, ctx),
-                                     1 if expand else st.step, expand, m_l, w_l, dec_s, self._lower_block_ir(st.body, inner, arch), ln))
+                                     st.step, m_l, w_l, dec_s, self._lower_block_ir(st.body, inner, arch), ln))
             elif isinstance(st, WhileStmt):
                 m_l, w_l = self._lower_loop_clauses_ir(st.invariants, ctx)
                 dec_s = format_expr(self._rw_spec_expr(st.decreases, ctx["env_types"], ctx["slice_len_map"], fold_consts=True, flat_structs=ctx["flat_structs"])) if st.decreases is not None else None

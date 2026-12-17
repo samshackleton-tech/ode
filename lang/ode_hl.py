@@ -2,7 +2,7 @@
 """High-Level Ode: Minimal Wirth-Style Structured Language and Deterministic 1-to-1 Lowering.
 
 Organized into five small phase modules (re-exported here for backwards compatibility):
-  - `hl_ast.py`    : lexer, AST, parser, unrolling, constant folding, target tables
+  - `hl_ast.py`    : AST, constant folding, target tables
   - `ode2_proto.py` : compile-time `inline fn`, `proto`/`mixin`/`fix`, and `unroll` expansion
   - `hl_place.py`  : spec-fact extraction, `place` helpers, post-lowering invariant verifier
   - `hl_alloc.py`  : liveness, interference, deterministic graph-coloring allocator, calling conv
@@ -118,9 +118,9 @@ class HLLower:
         self.needs = set(needs) if needs else set()
         self.hl_inlines = dict(hl_inlines) if hl_inlines else {}
 
-        expanded = expand_unrolls(stmts, src)
-        _check_no_nested_calls(expanded, self.fn_names, src)
-        self.stmts = _alpha_rename_blocks(expanded, self.param_names)
+        stmts = fold_branches(stmts, src)
+        _check_no_nested_calls(stmts, self.fn_names, src)
+        self.stmts = _alpha_rename_blocks(stmts, self.param_names)
         init_consts = (
             {k: v for k, v in file_consts.items() if k not in self.param_set}
             if file_consts else None

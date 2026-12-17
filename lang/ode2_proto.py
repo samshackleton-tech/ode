@@ -11,6 +11,7 @@ nodes (0 vtables, 0 indirect jumps, 0 `Core.lean` lines):
   3. Compile-time constant integer evaluation (`const` declarations, `1 << 51`, etc.).
 """
 import copy
+from dataclasses import dataclass, replace
 from ode2_parse import (
     FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes,
     ProtoDecl, MixinDecl, ModuleDecl, ContractClause, Param, RetSpec,
@@ -477,6 +478,33 @@ def _rewrite_mod_refs_item(item, mod_maps):
 
 # --- Definite Staging of `inline fn` & Higher-Order Lambdas ---
 
+MAX_EXPANDED_STMTS = 8192
+
+
+@dataclass
+class _Expansion:
+    serial: int = 0
+    copies: int = 0
+
+    def fresh(self, name, prefix='__inl'):
+        self.serial += 1
+        return f"{prefix}_{self.serial}_{name}"
+
+    def repeat(self, st, consts, src):
+        lo = eval_const_int(st.lo, consts, src)
+        hi = eval_const_int(st.hi, consts, src)
+        if lo is None or hi is None:
+            raise Ode2ProtoErr(f"{src}: line {st.line}: `unroll` requires constant bounds")
+        # Count the copies before making them, including empty nested
+        # blocks. Lowering checks the resulting instruction statements too.
+        self.copies += max(0, hi - lo)
+        if self.copies > MAX_EXPANDED_STMTS:
+            raise Ode2ProtoErr(f"{src}: line {st.line}: `unroll` exceeds {MAX_EXPANDED_STMTS} copies; use a runtime loop")
+        for i in range(lo, hi):
+            env = {st.var: IntLit(value=i, line=st.line)}
+            yield _subst_block(st.body, env, {}, self, src)
+
+
 def _subst_expr(expr, env, lam_env, counter, src):
     if expr is None:
         return None
@@ -544,23 +572,35 @@ def _inline_lambda_expr(lam, args, counter, src):
     return _subst_expr(lam.body.tail_expr, sub_env, {}, counter, src)
 
 
-def _subst_stmt(st, env, lam_env, counter, src, out_rename=None):
+def subst_type(ty, env, src):
+    """The same index substitution for an alias, a template or a repeated block."""
+    if ty is None or not env:
+        return ty
+    def inner(t): return subst_type(t, env, src)
+    def value(e): return _subst_expr(e, env, {}, _Expansion(), src)
+    if isinstance(ty, TypeRef):
+        return replace(ty, base=inner(ty.base))
+    if isinstance(ty, IntType):
+        return replace(ty, lo=value(ty.lo), hi=value(ty.hi))
+    if isinstance(ty, ArrayType):
+        return replace(ty, elem=inner(ty.elem), length=value(ty.length))
+    if isinstance(ty, SliceType):
+        return replace(ty, elem=inner(ty.elem))
+    if isinstance(ty, RefType):
+        return replace(ty, inner=inner(ty.inner), exit_type=inner(ty.exit_type))
+    if isinstance(ty, NamedType):
+        return replace(ty, idx_args=[value(a) for a in ty.idx_args])
+    if isinstance(ty, PredType):
+        outer = {k: v for k, v in env.items() if k != ty.var}
+        return replace(ty, base=inner(ty.base), pred=_subst_expr(ty.pred, outer, {}, _Expansion(), src))
+    return ty
+
+
+def _subst_stmt(st, env, lam_env, counter, src):
     if isinstance(st, LetStmt):
-        e2 = _subst_expr(st.expr, env, lam_env, counter, src)
-        nm = st.name
-        if out_rename is not None:
-            counter[0] += 1
-            nm = f"__inl_{counter[0]}_{st.name}"
-            out_rename[st.name] = IdentExpr(name=nm, line=st.line)
-        return LetStmt(name=nm, ty=st.ty, expr=e2, storage=st.storage, line=st.line)
+        return replace(st, ty=subst_type(st.ty, env, src), expr=_subst_expr(st.expr, env, lam_env, counter, src))
     if isinstance(st, VarStmt):
-        i2 = _subst_expr(st.init, env, lam_env, counter, src)
-        nm = st.name
-        if out_rename is not None:
-            counter[0] += 1
-            nm = f"__inl_{counter[0]}_{st.name}"
-            out_rename[st.name] = IdentExpr(name=nm, line=st.line)
-        return VarStmt(name=nm, ty=st.ty, init=i2, storage=st.storage, line=st.line)
+        return replace(st, ty=subst_type(st.ty, env, src), init=_subst_expr(st.init, env, lam_env, counter, src))
     if isinstance(st, AssignStmt):
         return AssignStmt(target=_subst_expr(st.target, env, lam_env, counter, src), expr=_subst_expr(st.expr, env, lam_env, counter, src), line=st.line)
     if isinstance(st, ExprStmt):
@@ -591,37 +631,31 @@ def _subst_block(blk, env, lam_env, counter, src, hygienic=False):
     cur_env = dict(env)
     out_stmts = []
     for st in blk.stmts:
-        ren = {} if hygienic else None
-        st2 = _subst_stmt(st, cur_env, lam_env, counter, src, out_rename=ren)
-        if ren:
-            cur_env.update(ren)
+        st2 = _subst_stmt(st, cur_env, lam_env, counter, src)
+        # Both the type and the initializer see the preceding bindings.
+        if isinstance(st, (LetStmt, VarStmt)):
+            if hygienic:
+                st2.name = counter.fresh(st.name)
+                cur_env[st.name] = IdentExpr(name=st2.name, line=st.line)
+            else:
+                cur_env.pop(st.name, None)
         out_stmts.append(st2)
     tail2 = _subst_expr(blk.tail_expr, cur_env, lam_env, counter, src)
     return Block(stmts=out_stmts, tail_expr=tail2, line=blk.line)
 
 
 def _fold_const_stmts(stmts, consts):
-    """Fold compile-time constant `if` and `unroll` statements (e.g. inside `inline fn`)."""
+    """Select constant branches before expanding their template calls."""
     out = []
     for st in stmts:
         if isinstance(st, IfStmt):
             cv = eval_const_int(st.cond, consts)
             if cv is not None:
-                if cv:
-                    out.extend(_fold_const_stmts(st.then_blk.stmts, consts))
-                elif isinstance(st.else_blk, IfStmt):
-                    out.extend(_fold_const_stmts([st.else_blk], consts))
-                elif isinstance(st.else_blk, Block):
-                    out.extend(_fold_const_stmts(st.else_blk.stmts, consts))
-                continue
-        elif isinstance(st, UnrollStmt):
-            lo = eval_const_int(st.lo, consts)
-            hi = eval_const_int(st.hi, consts)
-            if lo is not None and hi is not None and 0 <= hi - lo <= 256:
-                for iv in range(lo, hi):
-                    env = {st.var: IntLit(value=iv, line=st.line)}
-                    sub_blk = _subst_block(st.body, env, {}, [0], "<unroll>", hygienic=False)
-                    out.extend(_fold_const_stmts(sub_blk.stmts, consts))
+                arm = st.then_blk if cv else st.else_blk
+                if isinstance(arm, IfStmt):
+                    out.extend(_fold_const_stmts([arm], consts))
+                elif isinstance(arm, Block):
+                    out.append(replace(arm, stmts=_fold_const_stmts(arm.stmts, consts)))
                 continue
         out.append(st)
     return out
@@ -647,6 +681,23 @@ def _select_inline_target_block(stmts, target, fn_needs):
     if best is not None:
         return list(best.body.stmts)
     return stmts
+
+
+def _template_exit(blk, name, counter, src):
+    """A selected return supplies the template result, never a caller exit."""
+    for i, st in enumerate(blk.stmts):
+        if isinstance(st, ReturnStmt):
+            return Block(blk.stmts[:i], st.expr, blk.line)
+        if isinstance(st, Block):
+            prefix = _template_exit(st, name, counter, src)
+            if prefix is not None:
+                # Its result may refer to a local of this particular copy.
+                lifted = _subst_block(prefix, {}, {}, counter, src, hygienic=True)
+                return Block(blk.stmts[:i] + lifted.stmts, lifted.tail_expr, blk.line)
+        elif isinstance(st, IfStmt) and any(isinstance(node, ReturnStmt) for node in syntax_nodes(st)):
+            raise Ode2ProtoErr(f"{src}: line {st.line}: `inline fn {name}` cannot return from a runtime branch; "
+                               "assign the result in the branch and return once after it")
+    return None
 
 
 def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=None, target=None, fn_needs=()):
@@ -683,10 +734,11 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
         elif isinstance(a, (IntLit, BoolLit, IdentExpr, RefExpr)):
             val_env[p.name] = a
         else:
-            counter[0] += 1
-            tmp = f"__inl_arg_{counter[0]}_{p.name}"
+            tmp = counter.fresh(p.name, '__inl_arg')
             preamble.append(LetStmt(name=tmp, ty=p.ty, expr=a, line=a.line))
             val_env[p.name] = IdentExpr(name=tmp, line=a.line)
+    for arg in preamble:
+        arg.ty = subst_type(arg.ty, val_env, src)
     body = inl.body
     if getattr(inl, '_src', src) != src:
         # An imported template expands into the caller's instruction map.
@@ -699,15 +751,8 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
     blk = _subst_block(Block(stmts=sel_stmts, tail_expr=body.tail_expr, line=body.line), val_env, lam_env, counter, src, hygienic=True)
     blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
     blk2 = _expand_block(blk, inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
-    stmts = preamble + list(blk2.stmts)
-    ret_expr = blk2.tail_expr
-    if ret_expr is None:
-        for idx, s in enumerate(stmts):
-            if isinstance(s, ReturnStmt):
-                ret_expr = s.expr
-                stmts = stmts[:idx]
-                break
-    return stmts, ret_expr
+    result = _template_exit(blk2, inl.name, counter, src) or blk2
+    return preamble + result.stmts, result.tail_expr
 
 
 def _expand_expr_hoist(expr, inlines, counter, src, depth, hoisted, consts=None, target=None, fn_needs=(), *, statement=False):
@@ -774,7 +819,11 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
         elif isinstance(st, WhileStmt):
             out.append(WhileStmt(cond=st.cond, invariants=st.invariants, decreases=st.decreases, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
         elif isinstance(st, UnrollStmt):
-            out.append(UnrollStmt(var=st.var, lo=st.lo, hi=st.hi, body=_expand_block(st.body, inlines, counter, src, depth, consts, target, fn_needs), line=st.line))
+            # A copy has its own lexical scope. Bind the index before
+            # template calls, local sizes and type bounds are resolved.
+            for body in counter.repeat(st, consts, src):
+                body.stmts = _fold_const_stmts(body.stmts, consts)
+                out.append(_expand_block(body, inlines, counter, src, depth, consts, target, fn_needs))
         elif isinstance(st, TargetBlockStmt):
             sub_needs = set(fn_needs) | set(st.needs)
             out.append(TargetBlockStmt(arch=st.arch, body=_expand_block(st.body, inlines, counter, src, depth, consts, st.arch, sub_needs), needs=list(st.needs), line=st.line))
@@ -817,25 +866,26 @@ def stage_file(file_ast, target=None):
         else:
             items_no_inlines.append(it)
 
-    counter = [0]
     has_tgt_inlines = _inline_has_target_blocks(inlines)
-    if inlines:
-        for it in items_no_inlines:
-            if isinstance(it, FnDecl):
-                fn_needs = _fn_needs(it)
-                fn_src = getattr(it, '_src', src)
-                has_explicit_tb = any(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
-                if has_tgt_inlines and not has_explicit_tb and target is None:
-                    arms = []
-                    for arch in ("x86_64", "arm64"):
-                        b_arch = _expand_block(copy.deepcopy(it.body), inlines, counter, fn_src, 0, consts=consts, target=arch, fn_needs=fn_needs)
-                        arms.append(TargetBlockStmt(arch=arch, body=b_arch, line=it.line))
-                    it.body = Block(stmts=arms, line=it.line)
-                else:
-                    it.body = _expand_block(it.body, inlines, counter, fn_src, 0, consts=consts, target=target, fn_needs=fn_needs)
-            elif isinstance(it, StructDecl):
-                for m in it.methods:
-                    if isinstance(m, FnDecl):
-                        m.body = _expand_block(m.body, inlines, counter, src, 0, consts=consts, target=target, fn_needs=_fn_needs(m))
+    for it in items_no_inlines:
+        if isinstance(it, FnDecl):
+            fn_needs = _fn_needs(it)
+            fn_src = getattr(it, '_src', src)
+            has_explicit_tb = any(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
+            if has_tgt_inlines and not has_explicit_tb and target is None:
+                arms = []
+                for arch in ("x86_64", "arm64"):
+                    body = _expand_block(copy.deepcopy(it.body), inlines, _Expansion(), fn_src,
+                                         consts=consts, target=arch, fn_needs=fn_needs)
+                    arms.append(TargetBlockStmt(arch=arch, body=body, line=it.line))
+                it.body = Block(stmts=arms, line=it.line)
+            else:
+                it.body = _expand_block(it.body, inlines, _Expansion(), fn_src,
+                                        consts=consts, target=target, fn_needs=fn_needs)
+        elif isinstance(it, StructDecl):
+            for m in it.methods:
+                if isinstance(m, FnDecl):
+                    m.body = _expand_block(m.body, inlines, _Expansion(), src,
+                                           consts=consts, target=target, fn_needs=_fn_needs(m))
 
     return FileAst(uses=flat_ast.uses, items=items_no_inlines, src=src), mod_maps

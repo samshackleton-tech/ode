@@ -979,6 +979,8 @@ class Parser:
             return FnType(params=params, ret=ret, contracts=contracts, line=t.line)
         if t.kind == "IDENT":
             self.i += 1
+            if self.at('.', 'OP'):
+                self.err(f"expected a type name, not `{t.val}.…`; type names are local to their file")
             idx_args = []
             if self.maybe("[", "OP"):
                 while not self.at("]", "OP"):

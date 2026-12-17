@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""High-Level Ode Phase 1: Lexer, AST, Parser, Unrolling, Constant Folding & Target Tables."""
+"""High-Level Ode: AST, constant folding and target tables."""
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from ode2_proto import MAX_EXPANDED_STMTS
 
 
 class HLErr(ValueError):
@@ -329,7 +331,6 @@ class ForStmt:
     lo: object
     hi: object
     step: int
-    unroll: bool
     maintains: list
     writes: list
     decreases: str
@@ -444,7 +445,7 @@ def iter_real_asm(lines):
         yield s
 
 
-def _fold_expr(e, env, *, require_u64=False):
+def _subst_consts_expr(e, env):
     """Substitute variable constants from `env` and fold compile-time arithmetic and `select`s."""
     if not env:
         return e
@@ -453,7 +454,7 @@ def _fold_expr(e, env, *, require_u64=False):
             return Num(env[n.name], n.line)
         if isinstance(n, BinOp) and isinstance(n.left, Num) and isinstance(n.right, Num):
             val = _const_eval_binop(n.op, n.left.val, n.right.val)
-            if val is not None and (not require_u64 or 0 <= val < (1 << 64)):
+            if val is not None and 0 <= val < (1 << 64):
                 return Num(val, n.line)
         if isinstance(n, Select):
             cv = _const_eval_cond(n.cond)
@@ -461,10 +462,6 @@ def _fold_expr(e, env, *, require_u64=False):
                 return n.then_e if cv else n.else_e
         return n
     return map_expr(e, rw)
-
-
-def _subst_expr(e, vname, kval):
-    return _fold_expr(e, {vname: kval}, require_u64=False)
 
 
 def _const_eval_cond(c):
@@ -526,83 +523,6 @@ def _subst_spec_var(text, vname, kval):
     if text is None:
         return None
     return _SPEC_VAR.sub(lambda m: str(kval) if m[0] == vname else m[0], text)
-
-
-def _subst_writes_var(writes, vname, kval):
-    return [
-        (b, md, _subst_spec_var(ix, vname, kval), _subst_spec_var(rh, vname, kval))
-        for b, md, ix, rh in writes
-    ]
-
-
-def _subst_stmts(stmts, vname, kval):
-    out = []
-    shadowed = False
-    for st in stmts:
-        if shadowed:
-            out.append(st)
-            continue
-        if isinstance(st, LetStmt):
-            out.append(LetStmt(st.name, st.ty, _subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.mutable, st.line, on_stack=st.on_stack))
-            if st.name == vname:
-                shadowed = True
-        elif isinstance(st, BufStmt):
-            out.append(st)
-            if st.name == vname:
-                shadowed = True
-        elif isinstance(st, AssignStmt):
-            out.append(AssignStmt(st.target, st.op, _subst_expr(st.expr, vname, kval), st.line))
-        elif isinstance(st, StoreStmt):
-            out.append(StoreStmt(st.buf, _subst_expr(st.idx, vname, kval), st.width, _subst_expr(st.expr, vname, kval), st.line))
-        elif isinstance(st, IfStmt):
-            c = _subst_expr(st.cond, vname, kval)
-            cv = _const_eval_cond(c)
-            if cv is True:
-                out.extend(_subst_stmts(st.then_body, vname, kval))
-            elif cv is False:
-                out.extend(_subst_stmts(st.else_body, vname, kval))
-            else:
-                out.append(IfStmt(c, _subst_stmts(st.then_body, vname, kval), _subst_stmts(st.else_body, vname, kval), st.line))
-        elif isinstance(st, WhileStmt):
-            out.append(WhileStmt(
-                _subst_expr(st.cond, vname, kval),
-                [_subst_spec_var(m, vname, kval) for m in st.maintains],
-                _subst_writes_var(st.writes, vname, kval),
-                _subst_spec_var(st.decreases, vname, kval),
-                _subst_stmts(st.body, vname, kval),
-                st.line,
-            ))
-        elif isinstance(st, ForStmt):
-            lo2 = _subst_expr(st.lo, vname, kval)
-            hi2 = _subst_expr(st.hi, vname, kval)
-            if st.var == vname:
-                out.append(ForStmt(st.var, lo2, hi2, st.step, st.unroll, st.maintains, st.writes, st.decreases, st.body, st.line, on_stack=st.on_stack))
-            else:
-                out.append(ForStmt(
-                    st.var, lo2, hi2, st.step, st.unroll,
-                    [_subst_spec_var(m, vname, kval) for m in st.maintains],
-                    _subst_writes_var(st.writes, vname, kval),
-                    _subst_spec_var(st.decreases, vname, kval),
-                    _subst_stmts(st.body, vname, kval),
-                    st.line,
-                    on_stack=st.on_stack,
-                ))
-        elif isinstance(st, ReturnStmt):
-            out.append(ReturnStmt(_subst_expr(st.expr, vname, kval) if st.expr is not None else None, st.line))
-        elif isinstance(st, JoinStmt):
-            out.append(JoinStmt([_subst_spec_var(f, vname, kval) for f in st.facts],
-                                _subst_writes_var(st.writes, vname, kval), st.line))
-        elif isinstance(st, CheckStmt):
-            out.append(CheckStmt([_subst_spec_var(f, vname, kval) for f in st.facts], st.line))
-        elif isinstance(st, ExprStmt):
-            out.append(ExprStmt(_subst_expr(st.expr, vname, kval), st.line))
-        elif isinstance(st, BlockStmt):
-            out.append(BlockStmt(_subst_stmts(st.body, vname, kval), st.line))
-        elif isinstance(st, (BreakStmt, ContinueStmt, StackDeclStmt)):
-            out.append(st)
-        else:
-            raise HLErr(f"internal: unhandled statement {type(st).__name__} in _subst_stmts")
-    return out
 
 
 def _alpha_rename_blocks(stmts, param_names):
@@ -669,7 +589,7 @@ def _alpha_rename_blocks(stmts, param_names):
                 v2 = fresh(st.var)
                 fenv[st.var] = v2
                 out.append(ForStmt(
-                    v2, lo2, hi2, st.step, st.unroll,
+                    v2, lo2, hi2, st.step,
                     [ren_spec(m, fenv) for m in st.maintains],
                     [(fenv.get(b, b), md, ren_spec(ix, fenv), ren_spec(rh, fenv)) for b, md, ix, rh in st.writes],
                     ren_spec(st.decreases, fenv),
@@ -699,71 +619,31 @@ def _alpha_rename_blocks(stmts, param_names):
     return ren_block(stmts, {p: p for p in param_names})
 
 
-MAX_EXPANDED_STMTS = 8192
+def fold_branches(stmts, src):
+    """Keep the selected arms and count all remaining statements before allocation."""
+    count = 0
 
-
-def expand_unrolls(stmts, src, _budget=None, _owner=None):
-    """Expand `for i in lo..hi unroll { ... }` and fold compile-time constant `if`s,
-    enforcing a deterministic `MAX_EXPANDED_STMTS` cap against combinatorial blowup."""
-    if _budget is None:
-        _budget = [0]
-    out = []
-    for st in stmts:
-        if isinstance(st, ForStmt) and st.unroll:
-            if not (isinstance(st.lo, Num) and isinstance(st.hi, Num)):
-                raise HLErr(f"{src}: line {st.line}: `unroll` requires constant bounds")
-            for k in range(st.lo.val, st.hi.val, st.step):
-                _budget[0] += 1
-                if _budget[0] > MAX_EXPANDED_STMTS:
-                    raise _expansion_cap_err(src, st.line, _owner)
-                out.extend(expand_unrolls(_subst_stmts(st.body, st.var, k), src, _budget=_budget, _owner=_owner))
-        elif isinstance(st, IfStmt):
-            cv = _const_eval_cond(st.cond)
-            if cv is True:
-                out.extend(expand_unrolls(st.then_body, src, _budget=_budget, _owner=_owner))
-            elif cv is False:
-                out.extend(expand_unrolls(st.else_body, src, _budget=_budget, _owner=_owner))
-            else:
-                _budget[0] += 1
-                if _budget[0] > MAX_EXPANDED_STMTS:
-                    raise _expansion_cap_err(src, st.line, _owner)
-                out.append(IfStmt(st.cond, expand_unrolls(st.then_body, src, _budget=_budget, _owner=_owner), expand_unrolls(st.else_body, src, _budget=_budget, _owner=_owner), st.line))
-        elif isinstance(st, WhileStmt):
-            _budget[0] += 1
-            if _budget[0] > MAX_EXPANDED_STMTS:
-                raise _expansion_cap_err(src, st.line, _owner)
-            out.append(WhileStmt(st.cond, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line))
-        elif isinstance(st, ForStmt):
-            _budget[0] += 1
-            if _budget[0] > MAX_EXPANDED_STMTS:
-                raise _expansion_cap_err(src, st.line, _owner)
-            out.append(ForStmt(st.var, st.lo, st.hi, st.step, False, st.maintains, st.writes, st.decreases, expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line, on_stack=st.on_stack))
-        elif isinstance(st, BlockStmt):
-            _budget[0] += 1
-            if _budget[0] > MAX_EXPANDED_STMTS:
-                raise _expansion_cap_err(src, st.line, _owner)
-            out.append(BlockStmt(expand_unrolls(st.body, src, _budget=_budget, _owner=_owner), st.line))
-        elif isinstance(st, (LetStmt, BufStmt, AssignStmt, StoreStmt, ReturnStmt, BreakStmt, ContinueStmt, JoinStmt, CheckStmt, ExprStmt, StackDeclStmt)):
-            _budget[0] += 1
-            if _budget[0] > MAX_EXPANDED_STMTS:
-                raise _expansion_cap_err(src, getattr(st, "line", 0), _owner)
+    def block(body):
+        nonlocal count
+        out = []
+        for st in body:
+            if isinstance(st, IfStmt):
+                take = _const_eval_cond(st.cond)
+                if take is not None:
+                    out.extend(block(st.then_body if take else st.else_body))
+                    continue
+            count += 1
+            if count > MAX_EXPANDED_STMTS:
+                raise HLErr(f"{src}: line {st.line}: expansion exceeded {MAX_EXPANDED_STMTS} statements; "
+                            "use a runtime loop or factor repeated work into a contracted function")
+            if isinstance(st, IfStmt):
+                st = replace(st, then_body=block(st.then_body), else_body=block(st.else_body))
+            elif isinstance(st, (WhileStmt, ForStmt, BlockStmt)):
+                st = replace(st, body=block(st.body))
             out.append(st)
-        else:
-            raise HLErr(f"internal: unhandled statement {type(st).__name__} in expand_unrolls")
-    return out
+        return out
 
-
-def _expansion_cap_err(src, line, owner):
-    if owner:
-        return HLErr(
-            f"{src}: line {line}: inline expansion of `{owner}` exceeded {MAX_EXPANDED_STMTS} statements "
-            f"(combinatorial `inline fn` / `unroll` expansion); make large or heavily-reused helpers "
-            f"(`{owner}`) plain `fn`s with contracts instead of `inline fn`s"
-        )
-    return HLErr(
-        f"{src}: line {line}: `unroll` expansion exceeded {MAX_EXPANDED_STMTS} statements; "
-        f"use a runtime `for`/`while` loop or factor repeated work into a contracted plain `fn`"
-    )
+    return block(stmts)
 
 
 _INTRINSICS = frozenset({
@@ -1005,10 +885,6 @@ def _const_eval_expr(e, env):
     return None
 
 
-def _subst_consts_expr(e, env):
-    return _fold_expr(e, env, require_u64=True)
-
-
 def _fold_const_lets(stmts, arch=None, init_consts=None):
     """Fold pure immutable scalar constant `let m := <const>` bindings (and eligible file-level
     `const NAME = INT` declarations via `init_consts`) directly into `Num(k)` so constant
@@ -1059,7 +935,7 @@ def _fold_const_lets(stmts, arch=None, init_consts=None):
             elif isinstance(st, ForStmt):
                 body_env = dict(cur)
                 body_env.pop(st.var, None)
-                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.unroll, st.maintains, st.writes, st.decreases, walk(st.body, body_env), st.line, on_stack=st.on_stack))
+                out.append(ForStmt(st.var, _subst_consts_expr(st.lo, cur), _subst_consts_expr(st.hi, cur), st.step, st.maintains, st.writes, st.decreases, walk(st.body, body_env), st.line, on_stack=st.on_stack))
             elif isinstance(st, ReturnStmt):
                 out.append(ReturnStmt(_subst_consts_expr(st.expr, cur) if st.expr is not None else None, st.line))
             elif isinstance(st, ExprStmt):

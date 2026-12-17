@@ -1853,6 +1853,8 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             f"  obligation site: call to `{called}` — the question comes from evaluating `{called}`'s `ensures` for this call. "
             "A `spec fn` call that is the whole right side of `==` is taken by name; a call inside arithmetic is opened here."
         )
+        if (arith or {}).get('kind') in ('compare', 'below'):
+            notes.append("  A case split at return cannot decide an earlier comparison at a call.")
         return notes
 
     return notes

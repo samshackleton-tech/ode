@@ -122,6 +122,143 @@ extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
                 with self.subTest(target=target, code=code):
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
 
+    def test_template_and_loop_indices_reach_local_types(self):
+        self.math.write_text('''type Row[k: nat] = [u8; k * 8]
+inline fn size(comptime n: u64) -> u64 {
+    var tmp: Row[n]
+    return tmp.len
+}
+inline fn sizes(dst: &out [u8; 2], comptime n: u64) {
+    unroll j in 0..2 {
+        var tmp: [u8; n * (1 + j)]
+        dst[j] := tmp.len
+    }
+}
+''')
+        # A type name belongs to the file where the template is defined.
+        # A qualified call is legal. A field expression is not a type.
+        direct = '''use lib = "math.ode"
+type Row[n: nat] = [u8; n * 4]
+extern "C" fn apply() -> u64 ensures result == 40 stack(48) {
+    var left: Row[4]
+    var right: [u8; 24]
+    return left.len + right.len
+}
+'''
+        self.entry.write_text(direct.replace('Row[4]', 'lib.Row[2]'))
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, 'type.*lib.*local'):
+            self.pack('x86_64')
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch, expansion='indexed alias'):
+                self.entry.write_text(direct)
+                expected = self.pack(arch)['binary_b32']
+                self.entry.write_text(direct.replace('Row[4]', '[u8; 2 * 8]'))
+                self.assertEqual(self.pack(arch)['binary_b32'], expected)
+                self.entry.write_text(direct.split('    var left:', 1)[0] + '''    let a = lib.size(2)
+    let b = lib.size(1 + 2)
+    return a + b
+}
+''')
+                self.assertEqual(self.pack(arch)['binary_b32'], expected)
+                self.entry.write_text(self.entry.read_text().replace('lib.size(2)', 'lib.size(0)'))
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'positive compile-time constant'):
+                    self.pack(arch)
+            with self.subTest(arch=arch, expansion='loop'):
+                self.entry.write_text('''use lib = "math.ode"
+extern "C" fn apply(dst: &out [u8; 2]) ensures dst == [8, 16] stack(32) {
+    lib.sizes(dst, 8)
+}
+''')
+                expected = self.pack(arch)['binary_b32']
+                # The same index in a function body used to reach the
+                # allocator too late to determine the buffer length.
+                self.entry.write_text('''extern "C" fn apply(dst: &out [u8; 2]) ensures dst == [8, 16] stack(32) {
+    unroll j in 0..2 {
+        var tmp: [u8; 8 * (1 + j)]
+        dst[j] := tmp.len
+    }
+}
+''')
+                self.assertEqual(self.pack(arch)['binary_b32'], expected)
+
+    def test_repeated_blocks_keep_their_scope_and_template_result(self):
+        # Only a return in the selected copy supplies the template
+        # result. It does not return from the function using it.
+        self.entry.write_text('''inline fn choose(comptime n: u64) -> u64 {
+    unroll i in 0..3 {
+        let twice = 2 * i
+        if i == n { return twice }
+    }
+    return 0
+}
+extern "C" fn apply(x: u8) -> u64 ensures result == x + 5 stack(0) {
+    let twice = choose(2)
+    unroll i in 0..2 { let twice = i + 10 }
+    return twice + x + 1
+}
+''')
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.assertEqual(self.pack(arch)['verdict'], 'shown')
+
+    def test_runtime_branch_in_a_template_cannot_return_from_the_caller(self):
+        # The template returns 7 or 3, so the caller should add one to
+        # either. A return that survives expansion could skip the add.
+        text = '''inline fn choose(x: trace u8) -> trace u64 {
+    if x == 1 { return 7 }
+    return 3
+}
+extern "C" fn apply(x: trace u8) -> trace u64
+    ensures result == if x == 1 { 8 } else { 4 }
+    stack(64)
+{
+    let n = choose(x)
+    return n + 1
+}
+'''
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.entry.write_text(text)
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'choose.*return.*runtime'):
+                    self.pack(arch)
+                # A template with a single exit preserves the addition.
+                one_exit = text.replace('if x == 1 { return 7 }\n    return 3',
+                                        'var r: u64 := 3\n    if x == 1 { r := 7 }\n    return r')
+                self.entry.write_text(one_exit)
+                answer = self.pack(arch)
+                self.assertEqual(answer['verdict'], 'shown')
+
+                # Separate proof boundary: a callable helper verifies on
+                # its own. Reading its conditional equation at an ordinary
+                # call still asks for a comparison before the return split.
+                helper = text.replace('inline fn', 'fn').replace('-> trace u64 {',
+                    '-> trace u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
+                self.entry.write_text(helper)
+                self.assertEqual(ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='choose',
+                                                        target=arch, c_abi=True, verifier='both')['verdict'], 'shown')
+                requested = ode_canon.canonicalize_ode(helper, fn_name='apply', target=arch)
+                self.assertEqual(requested['contract_id'], answer['contract_b32'])
+                with self.assertRaisesRegex(ode_audit.PackProofError, 'need compare') as stopped:
+                    self.pack(arch)
+                import ode_tool
+                note = stopped.exception
+                self.assertEqual(note.fn_sym, 'apply')
+                message, _ = ode_tool.format_source_diagnostic({'apply': note.info}, note.pc, 'apply', note.reason,
+                                                                arch, note.contract, note.spec_text)
+                self.assertIn('call to `choose`', message)
+                self.assertIn('case split at return', message)
+
+    def test_expansion_is_bounded_and_runtime_counts_stay_in_loops(self):
+        src = '''extern "C" fn apply(n: trace u64) -> u64 ensures result == 0 {
+    unroll i in 0..LIMIT { unroll j in 0..100 { let n = i + j } }
+    return 0
+}
+'''
+        for bound, why in [('n', 'constant bounds'), ('100', '8192')]:
+            self.entry.write_text(src.replace('LIMIT', bound))
+            with self.subTest(bound=bound), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
+                self.pack('arm64')
+
     def test_void_template_branches_end_in_calls(self):
         # The call at the end of each arm is a statement. A compile-time
         # choice must emit just the same code as the selected arm alone.
