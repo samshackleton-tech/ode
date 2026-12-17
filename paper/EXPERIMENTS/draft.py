@@ -108,10 +108,18 @@ def replay(statement, proof, required):
 
 
 def inspect(path, target, op, name, entry, record):
-    import ode_unified as u, ode_audit, ode_canon, ode_tool, odec, ode_hl
+    import ode_unified as u, ode_audit, ode_canon, ode_tool, odec
     source, pending = separate(path.read_text(encoding='utf-8'))
     if not pending:
-        raise ValueError('a draft needs a saved header')
+        if op != 'ASM':
+            raise ValueError('a draft needs a saved header')
+        # Use the ordinary compiler boundary. Neither seat needs the
+        # static simulation, memory report or a second decode for ASM.
+        _, bodies = snapshot(source)
+        private = name != entry and not (bodies or {}).get(name)
+        parsed = ode_tool._source_module(str(path), [name], target, [str(ROOT/'std')], private)
+        _, compiled = ode_tool.compile_source(str(path), [name], target=target, parsed=parsed)
+        return 'run', ode_tool.assembly_listing(str(path),target,parsed,compiled[-1])
     if name in pending:
         raise ValueError(f'`{name}` has a header but no body')
     parsed = u.parse_unified(source, str(path), stores=[str(ROOT/'std')], target=target,
@@ -159,10 +167,7 @@ def inspect(path, target, op, name, entry, record):
                           f'called from {"; ".join(sites)}) · {ids[key]}')
     info = bodies[name]
     if op == 'ASM':
-        meta = u._select_impl(parsed['fns_by_name'][name], target, str(path)).get('hl_meta')
-        msg = (ode_hl.format_asm_report(name, meta, info['line_map']) if meta else
-               '\n'.join(f"+{x['pc']}: {x['asm']}" for x in info['line_map']))
-        return 'run', msg
+        return 'run', ode_tool.assembly_listing(str(path),target,parsed,info)
     if op == 'PROBE' and needs:
         raise ValueError('a concrete probe needs bodies for: ' + ', '.join(needs))
     with tempfile.TemporaryDirectory(dir=path.parent) as d:

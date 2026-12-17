@@ -1778,13 +1778,45 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
     prefix = folder / f"{cell['cell_id']}.w{len(cell['actions'])}"
     Path(str(prefix) + '.reply.txt').write_text(reply, encoding='utf-8')
     source = cand.read_text(encoding='utf-8') if cand.exists() else ''
+    flow = task.get('trial', {}).get('workflow')
+    history = cell['actions'][:-1]
+
+    def saved(index, suffix):
+        return (folder / f"{cell['cell_id']}.w{index}.{suffix}").read_text(encoding='utf-8')
+
+    def local_report(report):
+        Path(str(prefix) + '.diag.txt').write_text(report, encoding='utf-8')
+        return report
+
+    def reject(exc):
+        event.update(result='rejected', reason=str(exc))
+        return source, local_report(f'No changes. {exc}')
+
     try:
         if usage.get('finish_reason') == 'length':
             raise ValueError('Reply hit the token limit. The previous file is intact. '
                              'Send a small edit, or SUBMIT the saved file if ready.')
-        flow = task.get('trial', {}).get('workflow')
-        text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'],
-                                                     helpers=flow != 'editor', workflow=flow)
+        earlier = workshop.earlier(reply,history) if flow in workshop.FORECAST else None
+        if earlier:
+            i, number = earlier
+            if number is not None:
+                report = saved(i,'diag.txt').replace(str(cand.parent)+os.sep,'')
+                output = workshop.page(report,i,number)
+                event.update(op='SHOW',result='page',saved_report=f'W{i}',page=number)
+                return source, output
+        else:
+            text, op, name, edits = workshop.apply_action(source, reply, task['entry_fn'],
+                                                         helpers=flow != 'editor', workflow=flow)
+    except ValueError as exc:
+        return reject(exc)
+    # A broken saved file is an archive failure, not an author's syntax error.
+    if earlier:
+        text, op, name, edits = saved(i,'ode'), 'SUBMIT', None, []
+        event['chosen'] = f'W{i}'
+    digest = blake3_bytes_hex(text.encode())
+    if earlier and digest != history[i-1]['source_b3']:
+        raise ValueError('saved snapshot differs from the selected preview')
+    try:
         gaps, bodies = [], None
         if flow in workshop.FORECAST:
             import forecast
@@ -1799,16 +1831,13 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
                 raise ValueError('only complete declarations are available')
             event.update(pending=gaps, bodies=bodies, is_entry=name == task['entry_fn'])
     except ValueError as exc:
-        event.update(result='rejected', reason=str(exc))
-        report = f'No changes. {exc}'
-        Path(str(prefix) + '.diag.txt').write_text(report, encoding='utf-8')
-        return source, report
+        return reject(exc)
     if flow in workshop.ENTRY_PROOF:
         entry = None if bodies is None else task['entry_fn'] in bodies
     else:
         code = re.sub(r'//[^\n]*', '', text)
         entry = bool(re.search(rf"\bfn\s+{re.escape(task['entry_fn'])}\b", code))
-    event.update(op=op, fn=name, edits=edits, entry_present=entry, source_b3=blake3_bytes_hex(text.encode()))
+    event.update(op=op, fn=name, edits=edits, entry_present=entry, source_b3=digest)
     cand.write_text(text, encoding='utf-8')
     Path(str(prefix) + '.ode').write_text(text, encoding='utf-8')
     if op == 'SUBMIT' and gaps:
@@ -1822,25 +1851,31 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         return text, 'Saved.'
     external = (bodies or {}).get(name, False)
     preview = flow in workshop.FORECAST and op == 'PROVE' and name == task['entry_fn']
+    listing = flow in workshop.FORECAST and op == 'ASM'
+    if preview or listing:
+        step = workshop.previous_report(history,event)
+        if step:
+            if saved(step,'ode') != text:
+                raise ValueError('snapshot differs from the earlier tool input')
+            event.update(result='repeat',saved_report=f'W{step}',repeat_of=f'W{step}')
+            return text, local_report(f'Same source and operation as W{step}. Saved report; no new check.\n'
+                                      + saved(step,'diag.txt'))
     if preview:
         image = cand.with_suffix('.preview.o')
         cmd = [ODE_PYTHON, str(ODE_TOOL), 'pack', str(cand), '--target', target, '--fn', name,
                '--store', str(ROOT/'std'), '--verifier', 'both', '--c-abi', '--json', '--search-summary',
                '--out', str(image)]
-    elif gaps:
+    elif gaps or listing:
         cmd = [ODE_PYTHON, str(EXP_DIR/'draft.py'), str(cand), target, op, name, task['entry_fn']]
     else:
         cmd = workshop.tool_command(ODE_PYTHON, str(ODE_TOOL), ROOT/'std', cand, target, op, name,
                                     entry=task['entry_fn'] if flow in workshop.ENTRY_PROOF else None,
                                     external=external)
-        if flow in workshop.FORECAST and op == 'ASM':
-            cmd.append('--json')
     prior = last_stop.recall(cmd, text) if last_stop else None
     if prior:
         step, _, report = prior
         event.update(result='repeat', repeat_of=step)
-        Path(str(prefix) + '.diag.txt').write_text(report, encoding='utf-8')
-        return text, report
+        return text, local_report(report)
     if op == 'PROVE' and 'trial' in task:
         env = workshop.cache_env(cand.parent, task['trial'], op)
         event['cache'] = Path(env['ODE_PROOF_CACHE']).name
@@ -1850,11 +1885,8 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         rc, output, seconds = run_tool(cmd, cand.parent, extra_env=env)
     cell['total_tool_s'] += seconds
     event.update(rc=rc, tool_s=round(seconds, 3))
-    if flow in workshop.FORECAST and op == 'ASM' and rc == 0:
-        # The normal textual report also contains the static cost model.
-        output = json.loads(output)['asm_text']
     result = 'run'
-    if op == 'PROVE' or gaps or (rc and storage_failure(output)):
+    if op == 'PROVE' or gaps or listing or (rc and storage_failure(output)):
         if rc == 0 and op == 'PROVE':
             proof = json.loads(output)
             required = proof['draft']['required'] if gaps else {}
@@ -1886,8 +1918,7 @@ def _workshop_turn(reply, usage, api_s, cost, task, target, cand, folder, cell, 
         if rc and last_stop:
             last_stop.remember(cmd, text, f"W{len(cell['actions'])}", rc, output, event.get('stop_cause'))
     event['result'] = result if rc == 0 else 'stopped'
-    Path(str(prefix) + '.diag.txt').write_text(output, encoding='utf-8')
-    return text, output
+    return text, local_report(output)
 
 
 def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
@@ -1981,7 +2012,10 @@ def _run_cell_inner(task: dict, model: str, target: str, args, api_key: str,
 
         def desk_messages(source, feedback):
             feedback = feedback.replace(str(work) + os.sep, '')
-            if len(feedback) > 6000:
+            if (trial['workflow'] in workshop.FORECAST and
+                    cell['actions'][-1]['op'] in ('ASM','PROBE','PROVE')):
+                feedback = workshop.excerpt(feedback,len(cell['actions']))
+            elif len(feedback) > 6000:
                 feedback = feedback[:4200] + '\n... [truncated] ...\n' + feedback[-1500:]
             return _append_repair_turn(messages, base_prefix_len, [], 'latest',
                 cell['actions'][-1]['op'], workshop.status(source, cell, feedback), retained_loads)

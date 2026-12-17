@@ -117,6 +117,88 @@ class ForecastTests(unittest.TestCase):
                     self.assertIn('High-Level',diag)
                     self.assertEqual(cand.read_text(),src)
 
+    def test_command_shows_a_listing_not_an_estimate(self):
+        import draft, estimate, ode_tool
+        source=suite.ROOT/self.tasks[0]['reference_solution']
+        for arch in ('x86_64','arm64'):
+            normal=ode_tool.run_advise(str(source),'line_end',target=arch,show_asm=True)
+            with patch.object(estimate,'static_analyze',side_effect=AssertionError('unused simulation')):
+                verdict,text=draft.inspect(source,arch,'ASM','line_end','line_end',{})
+                self.assertEqual((verdict,text),('run',normal['asm_text']))
+
+    def test_revisit_report_and_pages_without_authorizing_a_delivery(self):
+        # An intervening edit cannot change an earlier report. Returning to
+        # exactly the same source and question needs no new local invocation.
+        src=suite.ROOT/self.tasks[0]['reference_solution']
+        entry='line_end'
+        with tempfile.TemporaryDirectory() as td:
+            d=Path(td)
+            (d/'records.ode').write_bytes((src.parent/'records.ode').read_bytes())
+            file=d/'a.ode';data=src.read_text();file.write_text(data)
+            task=dict(self.tasks[0],trial=dict(workflow='forecast'))
+            cell=dict(actions=[],rounds=[],cell_id='sample',total_tool_s=0,total_cost_usd=0)
+            def act(text):
+                return suite._workshop_turn(text,{},0,0,task,'arm64',file,d,cell,threading.BoundedSemaphore(),{})[1]
+            with patch.object(suite,'run_tool',wraps=suite.run_tool) as invoked:
+                listing=act('ASM line_end')
+                proof=act('PROVE line_end')
+                changed='APPEND\n```ode\n// revision\n```\nASM line_end'
+                self.assertEqual(act(changed),listing)
+                self.assertEqual(invoked.call_count,3)
+                self.assertIn('No changes',act('SUBMIT W1'))
+                self.assertIn('No changes',act('SUBMIT W99'))
+                self.assertIn('No changes',act('SUBMIT W2\nSHOW'))
+                self.assertIn('No changes',act('SHOW W1 0'))
+                report=act('WRITE\n```ode\n'+data+'```\nPROVE line_end')
+                self.assertEqual(invoked.call_count,3)
+                self.assertIn('W2',report);self.assertIn(proof,report)
+                self.assertEqual(cell['actions'][-1]['result'],'repeat')
+                self.assertNotIn('forecast',cell['actions'][-1])
+                self.assertIn(listing,act('ASM line_end'))
+                self.assertEqual(invoked.call_count,3)
+                self.assertEqual(cell['rounds'],[])
+            s='left'+'a'*5800+'middle'+'b'*5800+'right'
+            with patch.object(suite,'run_tool',return_value=(0,json.dumps({'diagnostic':s}),.1)):
+                act('APPEND\n```ode\n// test\n```\nASM line_end')
+            k=len(cell['actions'])
+            self.assertIn(f'SHOW W{k} 2',workshop.excerpt(s,k))
+            self.assertIn('middle',act(f'SHOW W{k} 2'))
+            saved=file.read_text()
+            self.assertIn('No changes',act(f'SHOW W{k} 99'))
+            self.assertEqual(file.read_text(),saved)
+            self.assertIn('No changes',act('SUBMIT W1'))
+            (d/'sample.w2.ode').write_text('changed')
+            with self.assertRaisesRegex(ValueError,'snapshot'):
+                act('SUBMIT W2')
+
+    def test_earlier_choice_still_requires_submission_and_native_receipt(self):
+        arch = {('Linux','x86_64'):'x86_64', ('Darwin','arm64'):'arm64'}.get(
+            (suite.platform.system(),suite.platform.machine()))
+        if not arch:
+            self.skipTest('needs matching native execution')
+        t=self.tasks[0]
+        t['practice']={arch:'seed'}
+        args=SimpleNamespace(**self.config,run_id=self.config['name'],cell_timeout=0,temperature=.2,x86_exec_script='')
+        seed=(suite.ROOT/t['reference_solution']).read_bytes()
+        for task,model,target,arm in workshop.jobs([t],['fake'],[arch],self.config['workshop'])[:2]:
+            turns=iter(['PROVE line_end','WRITE\n```ode\nfn bad\n```\nSHOW','SUBMIT W1'])
+            prompts=[]
+            def chat(model,messages,*args,**kwargs):
+                prompts.append(messages[-1]['content'])
+                return next(turns),{'finish_reason':'stop','cost':0},0
+            with tempfile.TemporaryDirectory() as td, patch.object(suite,'call_openrouter_hedged',chat), \
+                    patch.object(suite,'run_tool',wraps=suite.run_tool) as calls:
+                root=Path(td)
+                cell=suite.run_cell(task,model,target,args,'',suite.BudgetGuard(1),root,
+                    threading.BoundedSemaphore(2),arm=arm)
+                self.assertIn('SUBMIT W1',prompts[-1])
+                self.assertTrue(cell['strict_pass'])
+                self.assertEqual(cell['native_status'],'pass')
+                self.assertTrue(cell['verify2_pass'])
+                self.assertEqual((root/(cell['cell_id']+'.ode')).read_bytes(),seed)
+                self.assertEqual(sum('pack' in c.args[0] for c in calls.call_args_list),2)
+                self.assertEqual(cell['actions'][-1]['chosen'],'W1')
+
     def test_seed_edit_proof_and_native_delivery(self):
         # Only the model replies are scripted. No live credit.
         arch = {('Linux','x86_64'):'x86_64', ('Darwin','arm64'):'arm64'}.get(

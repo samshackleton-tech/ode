@@ -2399,26 +2399,28 @@ def run_advise(src_path, fn_name=None, *, target=None, show_asm=False, line=None
     return _source_advice(src_path, fn_name, target=target, show_asm=show_asm, **source_options)
 
 
+def assembly_listing(src_path, target, parsed, top):
+    """The compiler's listing alone; neither a pipeline estimate nor a proof."""
+    import ode_hl, ode_unified
+    fn = parsed['fns_by_name'][top['name']]
+    impl = ode_unified._select_impl(fn, target, src_path)
+    if impl and impl.get('hl_meta') is not None:
+        return ode_hl.format_asm_report(top['name'], impl['hl_meta'], top.get('line_map'))
+    rows = [f"    +0x{r['pc']:03x} ({r['len']:2d}B)  {r['asm']}" for r in top.get('line_map', [])]
+    return f"emitted assembly ({top['name']}, {target}):\n" + "\n".join(rows)
+
+
 def _source_advice(src_path, fn_name=None, arch=None, do_trace=False, align=0,
                    arg_overrides=None, budgets=None, target=None, all_archs=False,
                    show_asm=False, show_lanes=False, stores=(), as_helper=False):
     """Compile and run static + optional memory/SIMD-lane advice without invoking Lean."""
-    import estimate, ode_hl, ode_unified, refute_conc
+    import estimate, ode_unified, refute_conc
     names = [fn_name] if fn_name else None
     parsed_u = _source_module(src_path, names, target, stores, as_helper)
     target, compiled = compile_source(src_path, names, target=target, stores=stores, parsed=parsed_u)
     top = compiled[-1]
     top_sym = top['symbol']
-    asm_text = None
-    if show_asm:
-        fn_rec = parsed_u["fns_by_name"].get(top["name"])
-        if fn_rec is not None:
-            im = ode_unified._select_impl(fn_rec, target, src_path)
-            if im is not None and im.get("hl_meta") is not None:
-                asm_text = ode_hl.format_asm_report(top["name"], im["hl_meta"], top.get("line_map"))
-        if asm_text is None:
-            rows = [f"    +0x{r['pc']:03x} ({r['len']:2d}B)  {r['asm']}" for r in top.get("line_map", [])]
-            asm_text = f"emitted assembly ({top['name']}, {target}):\n" + "\n".join(rows)
+    asm_text = assembly_listing(src_path, target, parsed_u, top) if show_asm else None
     spec_text = None
     if show_lanes or do_trace or arg_overrides:
         spec_text, _ = ode_unified.extract_spec(parsed_u, target_key=target, include_calling=True,

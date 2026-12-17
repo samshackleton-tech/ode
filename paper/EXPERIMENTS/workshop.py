@@ -176,6 +176,12 @@ PROVE on the entry as often as useful while comparing designs. SUBMIT the file
 YOU choose. The first successful SUBMIT is final. The starting file is eligible
 but keeping its machine code earns no speed improvement.
 
+Actions have numbers, W1, W2, ... Two requests work on earlier files, without
+edits. SHOW W3 2 reads page 2 of the tool report from W3. SUBMIT W3 chooses the
+exact file from W3 if PROVE checked that entry against the required order. All
+delivery checks still run. Leave time for your reply as well as those checks.
+Prefer a small edit to rewriting a file near the end of the window.
+
 ''' + instructions.replace('Start with an empty file.', 'Start with the supplied numbered file.')
         else:
             system = system[:a] + system[b:c] + instructions
@@ -304,9 +310,59 @@ class LastStop:
             self.last = (command, source, step, rc, report)
 
 
+# Leave room around a page for the action reference in a Workshop report.
+PAGE = 5600
+
+
+def excerpt(report, step):
+    """Give the whole report or the first page, with a way to read every page."""
+    return report if len(report) <= PAGE else page(report, step, 1)
+
+
+def page(report, step, number):
+    count = max(1, (len(report)+PAGE-1)//PAGE)
+    if number < 1 or number > count:
+        raise ValueError(f'W{step} report pages: 1..{count}')
+    more = f'; SHOW W{step} {number+1} for the next page' if number < count else ''
+    return f'Report W{step}, page {number}/{count}{more}:\n' + report[PAGE*(number-1):PAGE*number]
+
+
+def earlier(reply, history):
+    """Only the author can select a matching entry preview for submission."""
+    match = re.fullmatch(r'(SHOW|SUBMIT) W([1-9][0-9]*)(?: ([0-9]+))?',reply.strip())
+    if not match:
+        return None
+    op, ref, number = match.groups()
+    i = int(ref)
+    if i > len(history):
+        raise ValueError('choose an earlier action number')
+    step = history[i-1]
+    if op=='SUBMIT':
+        if number or 'forecast' not in step:
+            raise ValueError('SUBMIT Wn needs an entry PROVE that met the chosen order')
+        return i, None
+    if step['op'] not in ('ASM','PROVE','PROBE'):
+        raise ValueError('choose a tool report: SHOW Wn PAGE')
+    return i, int(number or '1')
+
+
+def previous_report(history, event):
+    """A saved answer to the same local question in this session. Never a delivery."""
+    op = event['op']
+    if op not in ('ASM','PROVE'):
+        return None
+    for i in range(len(history),0,-1):
+        prev = history[i-1]
+        if (prev['op']==op and prev.get('fn')==event['fn'] and prev.get('source_b3')==event['source_b3']
+                and (prev['result']=='run' or 'forecast' in prev)):
+            return i
+    return None
+
+
 def status(source, cell, feedback):
     """Show the actual saved file, not the model's proposed edit."""
     history = cell['actions']
+    offers = cell['trial']['workflow'] in FORECAST
     log = []
     older = len(history[:-8])
     if older:
@@ -314,7 +370,14 @@ def status(source, cell, feedback):
         log.append('Earlier actions: ' + ', '.join(f'{n} {op}' for op, n in counts.items()))
     for i, a in enumerate(history[older:], older+1):
         line = f"{i}: {a['op']} {a.get('fn') or ''} {a.get('result', '')}"
-        log.append(line.strip())
+        log.append(('W' if offers else '') + line.strip())
+    if offers:
+        for i in range(len(history),0,-1):
+            event = history[i-1]
+            if 'forecast' in event:
+                log.append(f'Most recent entry to meet the order: W{i}. SUBMIT W{i} to deliver that file, '
+                           'or SUBMIT for the current file. Allow time for both audits and the native test.')
+                break
     numbered = '\n'.join(f'{n}: {s}' for n, s in enumerate(source.splitlines(), 1))
     return ('\n'.join(log) + '\nCurrent file:\n' + (numbered or '(empty)')
             + '\nLast report:\n' + feedback + '\nReply with optional edits and one action, or LOAD if offered.')
@@ -477,6 +540,8 @@ def summary(cell):
     if cell['trial']['workflow'] in FORECAST:
         design['forecasts'] = sum('forecast' in a for a in actions)
         design['asm_queries'] = counts['ASM']
+        design['saved_reports'] = sum('saved_report' in a for a in actions)
+        design['earlier_submissions'] = sum('chosen' in a for a in actions)
     if cell['trial']['workflow'] in CONTRACT_FIRST:
         if __package__:
             from .workshop_pairs import history
