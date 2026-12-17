@@ -2,7 +2,7 @@
 
 **No clear difference, and nobody took the offer up.** Half the cOders were offered a new step: declare a helper's contract with no body, and prove the caller against it before writing the helper. In 48 sessions it was used zero times. Verified deliveries inside twelve minutes were 34 of 48 without the offer and 33 of 48 with it. The run cannot say whether working contract-first helps, because nobody worked that way.
 
-What the run did show is where the time goes. One task produced half of all proof stops, and they trace to one missing promise in the language: a function cannot say that its result is at least some constant. That is now a reviewed proposal.
+The tar task accounted for 1,260 of 2,516 failed actions. A recurring problem was stating the lowest position a helper could return. That is one cause we could isolate, not an explanation of all 1,260 failures. Section 3 separates the observations from the later repair.
 
 ![Cumulative deliveries and mean waits for the six tasks](delivery-crucible32-ode2-contract-first-c653.svg)
 
@@ -12,20 +12,22 @@ What the run did show is where the time goes. One task produced half of all proo
 
 ### How much sooner does verified working software arrive?
 
-A miss counts as 720 seconds.
+Each column counts deliveries out of 48 by that deadline. The mean uses the actual wait for each delivery and 720 seconds for each miss.
 
 | Workflow | Mean wait | By 2 min | By 5 min | By 10 min | By 12 min |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Current | 342.7 s | 19 | 26 | 31 | 34 |
 | With the offer | 329.3 s | 19 | 27 | 32 | 33 |
 
-The offer's sessions waited 13.4 seconds less on average, 3.9%. Each workflow was the earlier one in 18 pairs, with 12 ties. Flipping the labels within matched blocks gives a difference this large 63% of the time, so the 13 seconds are noise. There were no late passes. Half of the current workflow's assignments had delivered by 271 seconds and half of the offer's by 200 seconds; 70% was reached only by the current workflow, at 657 seconds.
+The offer's sessions waited 13.45 seconds less on average, 3.9%. Each workflow was earlier in 18 pairs, with 12 ties. Under the hypothesis that the offer changes no outcome, 10,640,128 of 16,777,216 possible label flips across the 24 two-wave blocks give at least this large a difference in either direction (63.4%). The data give little reason to distinguish the workflows on this measure. They do not establish equal performance. Shared service load could also affect the comparison.
+
+The times to 25% and 50% of assignments were 37.96 and 271.14 seconds without the offer, 38.67 and 200.27 seconds with it. Only the current workflow reached 70%, at 657.33 seconds. Neither reached 90%. There were no late passes, service losses or spending interventions.
 
 Two sessions of the current workflow lost a turn each to a storage fault in the harness (below). Dropping the two affected pairs leaves 33 against 32 of 46, and mean waits of 331.5 and 314.7 seconds: the same picture.
 
 ### What can now be built that failed before?
 
-Nothing that the offer explains. 31 pairs delivered both ways, 3 only without the offer, 2 only with it, and 12 neither way.
+In 31 pairs both delivered, in 3 only the current workflow delivered, in 2 only the offer did, and in 12 neither did. The next table breaks down outcomes and mean waits by task.
 
 | Task | Current, of 8 | With the offer, of 8 | Mean wait, current | Mean wait, offer |
 | --- | ---: | ---: | ---: | ---: |
@@ -36,23 +38,48 @@ Nothing that the offer explains. 31 pairs delivered both ways, 3 only without th
 | X25519 | 3 | 3 | 611.8 s | 554.4 s |
 | Zstd Huffman | 1 | 0 | 708.6 s | 720.0 s |
 
-The hard end is where the room is. X25519 passed in 6 of 8 Astra sessions and in none of 8 Sol sessions. Huffman passed once in 16. The tar header passed 13 times in 16 but took ten times as long as the two easy tasks, for the reason section 3 gives.
+X25519 passed in 6 of 8 Astra sessions and in none of 8 Sol sessions. Huffman passed once in 16. The tar reader passed 13 times in 16 but took much longer than the other new tasks.
+
+<details>
+<summary>Where the time difference came from</summary>
+
+Positive numbers mean fewer seconds with the offer. Shared successes saved 929.48 seconds in total, successes only with the offer saved 810.76, successes only without it cost 1,094.78, and pairs with no delivery contributed zero. The table gives averages per pair within each group.
+
+| Group | Pairs | Current delivered | Offer delivered | Seconds saved |
+| --- | ---: | ---: | ---: | ---: |
+| New tasks | 24 | 22 | 23 | +27.72 |
+| Returning anchor: frame | 8 | 8 | 7 | −48.54 |
+| Returning frontier: X25519 and Huffman | 16 | 4 | 3 | +23.02 |
+| Astra | 24 | 19 | 18 | +23.32 |
+| Sol | 24 | 15 | 15 | +3.58 |
+| x86-64 | 24 | 17 | 16 | +29.29 |
+| ARM64 | 24 | 17 | 17 | −2.40 |
+| First wave | 24 | 16 | 18 | +42.14 |
+| Second wave | 24 | 18 | 15 | −15.25 |
+
+Leaving one task out at a time gives a mean saving of −2.02 seconds without tar, +4.65 without X25519, +16.49 without zlib, +17.31 without Radix-64, +18.41 without Huffman and +25.84 without the frame. The 48 pairs represent six problems.
+
+</details>
 
 ### Did the workflow improve design decisions?
 
-It cannot be judged: `HEADER` was never used and never mentioned in a reply, in 1,834 local proof requests across the study. The sessions with the offer did behave differently. They checked their entry function before any submission 49 times against 2, made 1,171 local actions against 805, and submitted whole programs 394 times against 753. The offer's first prompt was 251 tokens longer and described the entry-first idea, so these differences may come from the text. They are observations after assignment, not an effect of a tool nobody ran.
+There were 1,834 local proof requests, but no reply used or even mentioned `HEADER`. There was no proof against a missing body and no such interface revision to compare. Authors checked a helper before writing the entry in 21 sessions without the offer and 23 with it. The other 27 and 25 sessions met neither definition in the registration.
+
+With the offer, authors checked their entry before any submission 49 times in 13 sessions, against 2 times in 2 sessions without it. They took 1,171 local actions against 805 and submitted whole programs 394 times against 753. The first prompt was 251 tokens longer and described the entry-first idea. The observations do not isolate the effect of the text, let alone the effect of using a tool nobody ran.
 
 ### Progress toward Accord
 
-None from this run. Every session was one author writing both sides of each helper contract, so nothing here shows Bob proving a caller before Alice delivers. The evidence for that remains the earlier controlled work on a Base64 decoder, where a caller's proof was frozen before the suppliers' helpers existed and then replayed against each of them.
+Every session had one author writing both sides of each helper contract. The earlier controlled Base64 example and the later [tar demonstration](results-tar-delivery.md) test separate builds. Neither is evidence of independent authors in this study.
 
-What the run does add is a check of the finished deliveries. All 67 were audited again from their object files alone by both readers against the customer's contract, rebuilt cold to identical bytes, and refused when given the wrong contract or no proof. All 67 passed the native tests on physical x86-64 and Apple ARM64 hardware.
+Both readers audited all 67 deliveries again from the object alone against the customer's chosen contract. Fresh builds reproduced all 67 byte for byte. All stopped on the wrong contract or a missing proof. Native tests passed on the matching hardware: 33 on x86-64 and 34 on Apple ARM64. Lean covers the decoded program; the customer relies on the shared Python front end for the connection to the object and the contract.
 
 ### Costs and tradeoffs
 
-The run cost $167.94 and took 3,520 seconds. Per delivery on time that is $2.47 without the offer and $2.55 with it. By model, Astra delivered 37 of 48 at $2.47 a session and Sol 30 of 48 at $1.03. A session spent on average about 175 seconds waiting for the model and 165 seconds in Ode's tools.
+The run cost $167.94 and took 3,520 seconds. Including misses, costs were $1.75 per session in both groups and $2.47 per timely delivery without the offer versus $2.55 with it. Astra delivered 37 of 48 at $2.47 a session and Sol 30 of 48 at $1.03. Mean API waits were 177.68 and 171.08 seconds for current and offer respectively. Mean tool times were 166.21 and 162.28 seconds and native test times 1.78 and 0.87. These are recorded subtotals, not the scored waits. API time includes service delays.
 
-Execution cost belongs to the designs, not to the workflow. In quiet timing of 15 matched x86-64 pairs under the bench lock, the offer's library was faster in 6, slower in 4 and level in 5. The spread inside one task is far larger than any workflow difference. One delivered X25519 runs 32 ladders and 16 inversions to do its work, 28.2 billion modeled instructions and 1.19 seconds; another runs 8 ladders and one inversion, 1.43 billion instructions and 58 milliseconds. On ARM64 the order of the two workflows was the reverse. The single Huffman delivery executes 710 million instructions to produce 15 bytes. Both verifiers accept all of these: the contract fixes the result, not the work.
+In the 31 pairs where both delivered, current and offer programs contained 90,224 and 88,209 code bytes in total, and 4,291,250 and 3,858,826 proof bytes. These sums exclude pairs with a miss.
+
+In quiet timing of 15 matched x86-64 pairs under the bench lock, the offer's library was faster in 6, slower in 4 and level in 5. The programs differed markedly. One X25519 multiplication ran 32 ladders and 16 inversions without the offer (28.2 billion modeled instructions; 1.19 s and 5.13 billion cycles measured), versus 8 ladders and one inversion with it (1.43 billion instructions; 58 ms and 250 million cycles). In an ARM64 pair the modeled counts went the other way, 5.93 versus 22.66 billion instructions. We did not time ARM64. The Huffman delivery took 710 million modeled instructions to produce 15 bytes. The contracts fixed the results, not the work. None of these differences can be attributed to using `HEADER`.
 
 ### A fault in the harness
 
@@ -62,6 +89,8 @@ Two sessions failed to create a small file in the proof workspace. The error was
 
 ### Where the tools' time went
 
+These are counts and tool seconds for four outcomes of local checks and submissions. A single action may involve many searches.
+
 | Outcome of a tool run | Count | Total | Mean |
 | --- | ---: | ---: | ---: |
 | Proof search ended at its limit | 245 | 6,345 s | 25.9 s |
@@ -69,50 +98,52 @@ Two sessions failed to create a small file in the proof workspace. The error was
 | Proof shown | 484 | 1,695 s | 3.5 s |
 | Compile or contract error | 219 | 162 s | 0.7 s |
 
-A search that ends at its limit takes seven times as long as any other answer, up to 160 seconds, and such searches took two fifths of all tool time and a fifth of all session time. The eight slowest sessions, all Sol on X25519 or Huffman, spent most of their clock this way. No limit was changed for this run or after it. Letting the cOder choose how much work a search may do is a candidate for a later experiment.
+The 245 actions that hit a search limit took 40% of tool time and 19% of elapsed session time. The longest took 135.27 seconds. The 160.56-second action ended at a named proof need, not at the limit. All eight longest sessions (Sol on X25519 or Huffman) spent most of their time in tools. Only three spent most of it in actions ending at a search limit. No limit was tuned for this run. A work budget chosen by the cOder is a candidate for a later experiment.
 
 ### Repairs
 
+The table describes the effect at each revision. The result-range rule changed again after the study, as described in section 3.
+
 | Commit | Repair | Evidence |
 | --- | --- | --- |
-| `c55158f` (before the run) | A result range such as `u64<1..3>` lost its lower end in translation, and both readers then accepted a function returning zero. Such a range is now refused at translation and at the receipt. | Both original objects refused under the true contract |
+| `c55158f` (before the run) | Translation had dropped the lower end of a result range such as `u64<1..3>`. Both readers had then accepted a function returning zero. This revision stopped such ranges at translation and receipt. | Both original objects refused under the true contract |
 | `de73c1e` | Workshop files on the run volume; storage stops counted; postmortem packets cut from 186,690 to 106,539 characters with the same facts | Red to green; 472 passed |
 | `02665d9` | Both verifiers kept a width bound for AND, XOR and OR only at 1, 8, 16 and 32 bits, so a 24-bit CRC step kept the bound 2^32-1. They now take the common width from the operands, with soundness proofs in Lean. | 32 errors in 36 cases before; green at 7 to 47 bits; all 67 receipts and 12 references replay to identical bytes |
 | `8a08917` | Two stops about a called function's result now say where they come from | Four of six cases failed before; 474 passed |
 
 The two fresh-context code reviews before the run cost $0.29, the four language reviews $0.53, the four postmortem reviewers $2.60 and the four proposal reviews $0.54. No disagreement between the Lean and Rust readers was recorded on any delivery.
 
-## 3. Ode Language: one missing promise, and the boundaries met
+## 3. Ode Language: what the tar reader needed
 
-### Half the stops came from one rule
+### Where the tar attempts stopped
 
-A result type such as `u64<0..156>` promises a ceiling. It cannot promise a floor: `u64<345..501>` is refused. The tar header keeps a path prefix in bytes 345 to 499, and the customer's contract speaks of the end of that field minus 345.
+At the study revision, a result type such as `u64<0..156>` promised a ceiling. It could not promise a positive floor. The tar header keeps a path prefix in bytes 345 to 499, and the customer asks for the end position minus 345. The task accounted for half of the study's failed actions, which comprised 1,415 local proof checks, 1,080 submissions and 21 malformed actions. We grouped the tar messages by wording:
 
-- In 15 of the 16 tar sessions the cOder wrote a floor on a result and was refused, 113 times.
-- All 16 then met one of two stops, 1,081 times: the caller cannot show that a returned position is at least 345, or the caller opens the definition of the field's end and asks whether byte 345 is zero.
-- The task produced 1,260 of the study's 2,516 failed actions (1,415 local proof requests, 1,080 submissions and 21 malformed actions). Thirteen sessions delivered, after 2 to 109 submissions. One delivered program carries a helper that returns 0 whatever it reads, called on a branch that can never run, only to carry the bound into the caller's proof.
+- In 15 of 16 tar sessions authors tried to specify a positive floor. The tools refused such ranges 113 times.
+- There were 422 messages about the lower bound or subtraction and 659 about a comparison with zero. Of the latter, 657 mention byte 345. Both families appeared in all 16 sessions.
+- Another 18 concern the ceiling of 155. The remaining 48 include syntax and other errors. Thirteen sessions delivered after 2 to 109 submissions.
 
-Five reduced spellings of the same small program reproduce each outcome on both targets: two stop as recorded, one is refused by the rule, and the two that pass are the ones that hide the customer's expression behind a name or give up the helper.
+Five small programs isolate two distinct stops on both targets. With only a ceiling, the caller cannot justify subtracting 345. With the subtraction inside the helper's equation, the proof instead opens the definition of the field's end and asks about byte 345. A named equation or a scan in the caller worked. The fifth version, with the positive floor, stopped at translation.
 
-The proposal, [`paper/PROPOSALS/result-intervals.md`](../PROPOSALS/result-intervals.md), is to let the range of a scalar result start above zero. Four independent reviews all chose it over keeping the rule and over general comparisons in `ensures`, on two conditions: build it as one interval, not a second mechanism beside the ceiling; and treat the printed example as the first test, since none of them would accept from reading the code that it passes. **Nothing in the verifiers or the contract format has been changed. The decision is open.**
+**After the study.** The [reviewed proposal](../PROPOSALS/result-intervals.md) led to one interval for scalar results in `2bc8607`. The fifth version now passes on both targets. That change does not solve the separate problem of opening an equation inside arithmetic. No original outcome or score changed.
 
 ### Other boundaries the run met
 
 These are recorded with their evidence and left for separate proposals:
 
-- **Cases the proof cannot split.** The X25519 ladder needs each value of a scalar bit inside one obligation (150 stops in 18 sessions).
-- **Small words in local buffers.** Frame memory is tracked in 8-byte cells, so ten 4-byte limbs in a local buffer cannot be passed to a helper (70 stops in 14 sessions).
+- **Bit comparisons.** Of 150 messages in 18 sessions, 141 were on X25519, 5 on the frame and 4 on Huffman. In 37 cases the message was a sample at the search limit, not an established cause.
+- **Small words in local buffers.** Of 70 reports about a missing run of bytes in 14 sessions, 69 arose on X25519 and one on Huffman. The ten 4-byte limbs in a 40-byte local buffer illustrate the difficulty of tracking frame memory in 8-byte cells.
 - **Ranges of a local buffer across joins** (4 stops) and **computed arguments in an output equation** (29 stops).
 
 The remaining 53 groups are properties of particular designs: a comparison no branch had decided, an input length not yet checked, a syntax slip that the message named.
 
 ### Decision
 
-Keep the current workflow as the default. `HEADER` stays experimental and is not promoted: offered, it was not used. The question it was meant to answer, whether settling contracts first finds better designs sooner, needs an experiment in which the contracts are already in the workspace. That design is drafted and waits for a decision, as does the proposal above.
+Keep the current workflow as the default. `HEADER` stays experimental. A study of contracts already in the workspace would ask a different question from this offer.
 
 ### Evidence and reproduction
 
-- Registration: commit `400187e`, [`prereg-crucible32-ode2-contract-first-c653.md`](prereg-crucible32-ode2-contract-first-c653.md) and the suite file beside it.
+- Registration: commit `400187e`, [design](prereg-crucible32-ode2-contract-first-c653.md) and [suite](suites/crucible32-ode2-contract-first-c653.json).
 - Scores: [`results-crucible32-ode2-contract-first-c653.json`](results-crucible32-ode2-contract-first-c653.json), SHA-256 `2f4d4ce480419984a3fb5b33a462cef8580699058e725a50d9ef6f22dd6e1a88`, fetched once and published as fetched.
 - Timing: pinned run `ode-c32-libraries-20261216T163513-e859f230`, 8 layouts, 16 quiet windows, x86-64 only.
 - Modeled instruction counts: an emulator run of all 67 deliveries, which matched the proof-side trace exactly on the 60 deliveries both could finish.
@@ -351,13 +382,13 @@ The postmortem grouped the failed submissions by signature. Of its 94 required i
 | `cluster:place_error_151b200c` | `place_error` | 2 (0) | `model_limit` | A local buffer was named in an `invariant`. The message says which names are visible there and how to carry the fields. |
 | `cluster:spec_need_open_235f30a3` | `spec_need_open` | 2 (0) | `model_limit` | The search opened a recursive definition at a loop edge or a join and reached its limit. The need shown is a sample from that search, not a root cause. |
 | `cluster:other_46e4f8f2` | `other` | 1 (0) | `proposal` | `paper/PROPOSALS/result-intervals.md` — A self call was written on the same impossible branch. The refusal is right; the branch exists only because the floor could not be stated. |
-| `straggler:x25519__gpt-6.2-sol__x86_64__headers_w2` | `meta_speedup` | 4 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:x25519__gpt-6.2-sol__arm64__current_w2` | `meta_speedup` | 6 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:zstd_huffman_literals__gpt-6.2-sol__arm64__headers_w1` | `meta_speedup` | 2 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:x25519__gpt-6.2-sol__arm64__headers_w1` | `meta_speedup` | 2 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:x25519__gpt-6.2-sol__x86_64__current_w1` | `meta_speedup` | 7 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:x25519__gpt-6.2-sol__x86_64__current_w2` | `meta_speedup` | 9 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:x25519__gpt-6.2-sol__arm64__headers_w2` | `meta_speedup` | 3 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
-| `straggler:zstd_huffman_literals__gpt-6.2-sol__arm64__current_w1` | `meta_speedup` | 16 (0) | `deferred` | Tool time, not model time, filled these sessions. Across the study 245 searches ended at the limit after 26 s on average and up to 160 s, 6,345 s in all, a fifth of all session time. No budget was tuned for the run. A work budget chosen by the cOder is a candidate for a later experiment. |
+| `straggler:x25519__gpt-6.2-sol__x86_64__headers_w2` | `meta_speedup` | 4 (0) | `deferred` | Of 855.0 s elapsed, tools took 516.4 s. The 3 actions ending at a search limit accounted for 158.9 s. Test a work budget chosen by the cOder separately. |
+| `straggler:x25519__gpt-6.2-sol__arm64__current_w2` | `meta_speedup` | 6 (0) | `deferred` | Of 766.5 s elapsed, tools took 537.1 s. The 9 actions ending at a search limit accounted for 495.0 s. Test a work budget chosen by the cOder separately. |
+| `straggler:zstd_huffman_literals__gpt-6.2-sol__arm64__headers_w1` | `meta_speedup` | 2 (0) | `deferred` | Of 765.2 s elapsed, tools took 473.9 s. The 10 actions ending at a search limit accounted for 280.6 s. Test a work budget chosen by the cOder separately. |
+| `straggler:x25519__gpt-6.2-sol__arm64__headers_w1` | `meta_speedup` | 2 (0) | `deferred` | Of 741.1 s elapsed, tools took 582.2 s. The 9 actions ending at a search limit accounted for 506.8 s. Test a work budget chosen by the cOder separately. |
+| `straggler:x25519__gpt-6.2-sol__x86_64__current_w1` | `meta_speedup` | 7 (0) | `deferred` | Of 739.6 s elapsed, tools took 397.9 s. The 18 actions ending at a search limit accounted for 356.0 s. Test a work budget chosen by the cOder separately. |
+| `straggler:x25519__gpt-6.2-sol__x86_64__current_w2` | `meta_speedup` | 9 (0) | `deferred` | Of 738.6 s elapsed, tools took 502.3 s. The 9 actions ending at a search limit accounted for 344.1 s. Test a work budget chosen by the cOder separately. |
+| `straggler:x25519__gpt-6.2-sol__arm64__headers_w2` | `meta_speedup` | 3 (0) | `deferred` | Of 735.4 s elapsed, tools took 612.5 s. The 8 actions ending at a search limit accounted for 575.1 s. Test a work budget chosen by the cOder separately. |
+| `straggler:zstd_huffman_literals__gpt-6.2-sol__arm64__current_w1` | `meta_speedup` | 16 (0) | `deferred` | Of 733.8 s elapsed, tools took 435.6 s. The 15 actions ending at a search limit accounted for 276.2 s. Test a work budget chosen by the cOder separately. |
 
 </details>
