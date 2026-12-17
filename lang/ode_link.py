@@ -95,6 +95,46 @@ def _contract(elf):
     return sections[0]['body']
 
 
+def local_text(data, entry):
+    """Text and entry offset for a library member with only local calls.
+    Use the very bytes accepted by audit; placement is not verification.
+    No other section contributes to the image.
+    """
+    elf = obj.parse_elf64(data)
+    if entry != canon.ode_symbol(canon.blake3_b32(_contract(elf))):
+        raise ValueError('entry differs from the contract symbol')
+    section, = elf['by_name']['.text']
+    if (section['type'], section['flags']) != (obj.SHT_PROGBITS, obj.SHF_ALLOC | obj.SHF_EXECINSTR):
+        raise ValueError('expected executable text without other flags')
+    code = bytearray(section['body'])
+    symbols = elf['symbols']
+    exports = [s for s in symbols if s['bind'] != obj.STB_LOCAL]
+    if (len(exports) != 1 or exports[0]['name'] != entry or exports[0]['bind'] != obj.STB_GLOBAL
+            or exports[0]['type'] != obj.STT_FUNC or exports[0]['shndx'] != section['idx']
+            or not exports[0]['size'] or exports[0]['value'] + exports[0]['size'] > len(code)):
+        raise ValueError('expected one global entry in text')
+    fields = set()
+    for s in elf['sections']:
+        if s['flags'] & obj.SHF_ALLOC and s['idx'] != section['idx']:
+            raise ValueError('only text can contribute to a local image')
+        if s['type'] not in (obj.SHT_REL, obj.SHT_RELA):
+            continue
+        if (s['type'] != obj.SHT_RELA or s['info'] != section['idx'] or s['link'] != elf['symtab_idx']
+                or s['entsize'] != 24 or s['size'] % 24):
+            raise ValueError('expected only explicit call relocations in text')
+        for off, info, addend in struct.iter_unpack('<QQq', s['body']):
+            index, kind = divmod(info, 1 << 32)
+            if not 0 < index < len(symbols) or not fields.isdisjoint(range(off, off+4)):
+                raise ValueError('expected a distinct call site and a function symbol')
+            fields.update(range(off, off+4))
+            fn = symbols[index]
+            if (fn['shndx'] != section['idx'] or fn['bind'] != obj.STB_LOCAL
+                    or fn['type'] != obj.STT_FUNC or not fn['size'] or fn['value'] + fn['size'] > len(code)):
+                raise ValueError('expected a local call to a function in text')
+            exe.place_call(code, elf['target'], off, kind, addend, fn['value'])
+    return bytes(code), exports[0]['value']
+
+
 def entry_code(path, target):
     """Decode a relocatable entry spanning the entire text section, including
     both exit paths. A Linux entry does not end at a return instruction.

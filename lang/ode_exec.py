@@ -343,6 +343,32 @@ def _emit_static_elf64(machine, text_bytes, rodata_bytes, sym_entries, entry_vad
     return bytes(blob), ro_vaddr, text_vaddr
 
 
+def place_call(text, target, offset, kind, addend, destination):
+    """Resolve a direct call or tail branch in one text image. Both
+    coordinates are relative to the beginning of that image.
+    """
+    if not (0 <= offset <= len(text)-4 and 0 <= destination < len(text)):
+        raise ValueError('call site or destination outside text')
+    if target == 'x86-64' and kind in (ode_audit.R_X86_64_PLT32, ode_audit.R_X86_64_PC32):
+        if not offset or text[offset-1] not in (0xe8, 0xe9) or addend != -4:
+            raise ValueError('expected a direct x86-64 call or jump to a function entry')
+        delta = destination - (offset + 4)
+        if not -(1 << 31) <= delta < (1 << 31):
+            raise ValueError('x86-64 call or jump out of range')
+        struct.pack_into('<i', text, offset, delta)
+        return
+    opcodes = {ode_audit.R_AARCH64_CALL26: 0x94000000, ode_audit.R_AARCH64_JUMP26: 0x14000000}
+    if target != 'arm64' or kind not in opcodes:
+        raise ValueError(f'expected a call relocation for {target}, got {kind}')
+    delta = destination - offset
+    if offset % 4 or delta % 4 or not -(1 << 27) <= delta < (1 << 27):
+        raise ValueError('AArch64 call or jump out of range or misaligned')
+    word, = struct.unpack_from('<I', text, offset)
+    if word != opcodes[kind] or addend != 0:
+        raise ValueError('expected a direct AArch64 call or jump to a function entry')
+    struct.pack_into('<I', text, offset, word | ((delta >> 2) & 0x03ffffff))
+
+
 def link_executable(
     lib_objs,
     start_obj_bytes,
@@ -505,19 +531,7 @@ def link_executable(
             struct.pack_into("<i", merged_text, r_off, disp)
         else:
             _, r_off, r_type, tgt_nm, r_add = rec
-            tgt_va = text_vaddr + defined_funcs[tgt_nm][0]
-            if r_type in (ode_audit.R_X86_64_PLT32, ode_audit.R_X86_64_PC32):
-                disp = (tgt_va + r_add) - (text_vaddr + r_off)
-                struct.pack_into("<i", merged_text, r_off, disp)
-            elif r_type in (ode_audit.R_AARCH64_CALL26, ode_audit.R_AARCH64_JUMP26):
-                delta = (tgt_va + r_add) - (text_vaddr + r_off)
-                if delta % 4 != 0 or not (-(1 << 27) <= delta < (1 << 27)):
-                    raise ValueError(f"AArch64 call/jump target `{tgt_nm}` out of range ({delta})")
-                imm26 = (delta >> 2) & 0x03FFFFFF
-                old_w, = struct.unpack_from("<I", merged_text, r_off)
-                struct.pack_into("<I", merged_text, r_off, (old_w & 0xFC000000) | imm26)
-            else:
-                raise ValueError(f"relocation type {r_type} not handled")
+            place_call(merged_text, target, r_off, r_type, r_add, defined_funcs[tgt_nm][0])
 
     helper_spec_bundle = "\n\n".join(pure_spec_chunks).strip()
     # Private declarations may extend the vocabulary, not edit an import.

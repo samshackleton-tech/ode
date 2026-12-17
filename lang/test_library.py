@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import ode_audit as audit
 import ode_lib
+import ode_link
 import ode_proof_view
 import prove
 from elf_fixture import changed
@@ -188,15 +190,45 @@ class Library(unittest.TestCase):
         self.assertIn('ode_tool.py pack', r.stderr)
         self.assertEqual(list(self.dir.iterdir()), [])
 
+    def test_local_placement_uses_the_chosen_export(self):
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch):
+                obj, cid = self.pack(arch)
+                raw = read(obj)
+                elf = audit.parse_elf64(raw)
+                entry, = [s for s in elf['symbols'] if s['name'] == 'ode_'+cid]
+                self.assertGreater(entry['value'], 0)
+                with patch.object(prove, 'prove', side_effect=AssertionError('proof search')):
+                    code, start = ode_link.local_text(raw, 'ode_'+cid)
+                self.assertEqual(start, entry['value'])
+                self.assertEqual(len(code), elf['by_name']['.text'][0]['size'])
+                self.assertNotEqual(code, elf['by_name']['.text'][0]['body'])
+                with self.assertRaisesRegex(ValueError, 'entry'):
+                    ode_link.local_text(raw, 'h0')
+                # No site may be applied twice. An addend must take the
+                # branch to the entry itself, never into its body.
+                calls, = elf['by_name']['.rela.text']
+                records = calls['body']
+                off, info, add = struct.unpack_from('<QQq', records)
+                for invalid in (records[:24] + records,
+                                struct.pack('<QQq', off, info, add + 4) + records[24:]):
+                    calls['body'] = invalid
+                    trial = audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections'])
+                    with self.assertRaisesRegex(ValueError, 'distinct call site|function entry'):
+                        ode_link.local_text(trial, 'ode_'+cid)
+
     def check_link(self, arch, linker, objcopy):
         obj, cid = self.pack(arch)
         exe = self.dir/'image'
-        # Check metadata retention only. Never execute this linker fixture.
+        # Compare both the linker output and the embedded evidence. The
+        # whole text includes helper bodies before the exported entry.
         subprocess.run([linker, '--gc-sections', '-e', 'ode_'+cid, '-o', exe, obj], check=True)
-        for section in ('.ode.ocl', '.ode.proof'):
+        code, _ = ode_link.local_text(read(obj), 'ode_'+cid)
+        for section in ('.text', '.ode.ocl', '.ode.proof'):
             copy = self.dir/section
             subprocess.run([objcopy, '--dump-section', f'{section}={copy}', exe, self.dir/'copy'], check=True)
-            self.assertEqual(read(copy), audit.parse_elf64(read(obj))['by_name'][section][0]['body'])
+            expected = code if section == '.text' else audit.parse_elf64(read(obj))['by_name'][section][0]['body']
+            self.assertEqual(read(copy), expected)
         # A final image is not a relocatable object. Do not extend the verdict to it.
         result = audit.audit_binary(str(exe), verifier='both')
         self.assertIn('ET_REL', str(result['errors']))
