@@ -53,6 +53,19 @@ class Rehearsal(unittest.TestCase):
         self.assertIsNotNone(data)
         return data, json.loads(body)
 
+    def test_two_suppliers_and_an_independent_reading_of_the_order(self):
+        target = self.root/'tar'
+        run = subprocess.run([sys.executable, '-B', HERE/'tar_delivery.py', target],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        for arch in TARGETS:
+            self.assertIn(f'STOP {arch}-other meaning', run.stdout)
+            for tag in ('scan', 'empty'):
+                self.assertIn(f'CLOSED {arch}-{tag}', run.stdout)
+                self.assertTrue((target/f'{tag}-{arch}.o').is_file())
+        self.assertEqual(len(list(target.glob('*.ocl'))), 1)
+        self.assertEqual(len(list(target.iterdir())), 5)
+
     def test_tail_call_retains_even_a_section_with_no_extra_records(self):
         for arch in TARGETS:
             with self.subTest(arch=arch):

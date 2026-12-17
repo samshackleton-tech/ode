@@ -6,6 +6,9 @@ Start with the [worked examples](paper/examples/) and the [Quickstart](docs/QUIC
 The [release audit](docs/ODE-FOR-AUDITORS.md) concerns one object, proof, contract ID,
 target and calling convention. A result for a different set of artifacts does not transfer.
 
+- The [ustar regular-file header reader](paper/EXPERIMENTS/results-tar-delivery.md)
+  returns the size and writes all 256 pathname bytes. Two suppliers on each target
+  use the same caller proof. This covers one header profile, not file extraction.
 - The [reference tasks](paper/EXPERIMENTS/tasks/) include Zstandard frame decoding,
   Huffman literals and X25519. For X25519, distinguish the [original task and the corrected
   experimental contract](paper/EXPERIMENTS/results-swap-carrier.md). The [complete ladder

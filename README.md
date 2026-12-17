@@ -1,36 +1,29 @@
 # Ode
 
-*Object-code Direct Evidence* — native machine code whose actual bytes carry a machine-checked proof against a readable contract.
+Choose a contract before you receive a library. Ode (*Object-code Direct Evidence*) lets you check the library against that contract without reading its source, running a compiler or relying on the prover that found the proof.
 
-Ode is built for **Bob**, the skeptical auditor. Bob reads a short declarative contract and checks a proof-carrying library against that contract. He need not read the implementation, run the compiler or rely on the prover. The audit covers the instructions in the object; it stops before linking.
-
-**Distribute source or proof-carrying code.** For a binary release, send one ELF64 object (`.o`). It contains the machine code, the contract in `.ode.ocl` and the complete certificate in `.ode.proof`. `ode audit` reads only that section for evidence. It never runs the prover.
-
----
+The library is one ELF64 object (`.o`). It contains the machine code, the contract in `.ode.ocl` and the complete proof in `.ode.proof`. `ode audit` reads only that section for evidence. A library audit covers the instructions in the object; it stops before linking.
 
 ## Where to Start
 
-- **[Accord: Design Principles](paper/ACCORD.pdf).** What can a caller prove before the supplier writes the code? Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md). This is a design study, not a change to the file formats.
-- **The Language Book:** [`paper/ODE.pdf`](paper/ODE.pdf) — the complete Ode 2.0 design report (contracts, nameless BLAKE3 contract identities, linked local namespaces, machine models, proof format, reliance sets, and measured results).
-- **The Quickstart:** [`paper/quickstart.pdf`](paper/quickstart.pdf) / [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — a hands-on guide to writing, checking, packing, and auditing two-target Ode 2.0 `.ode` programs.
-- **For Auditors:** [`docs/ODE-FOR-AUDITORS.md`](docs/ODE-FOR-AUDITORS.md) — how to audit a compiled binary with `ode audit` and cross-check it with the independent Rust second verifier `proof-core/verify2-rs` (`ode-verify2`).
-- **Verified Catalog:** [`CATALOG.md`](CATALOG.md) — target libraries and status across x86-64 and AArch64.
-
----
+- **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
+- **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).
+- **[Quickstart](docs/QUICKSTART.md)** ([PDF](paper/quickstart.pdf)). Write, check and pack a library for two processors.
+- **[Auditor's guide](docs/ODE-FOR-AUDITORS.md).** Check a binary with both verifiers.
+- **[Ode 2.0 Language Report](paper/ODE.pdf).** Contracts, machine models, proof format, what each result depends on and measured costs.
+- **[Catalog](CATALOG.md).** Libraries and status on x86-64 and AArch64.
 
 ## How Verification Works
 
 1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces.
-2. **Nameless, content-defined contracts.** Canonicalizing a contract strips all chosen names and hashes the resulting `.ocl` text with BLAKE3-256 to a 52-character lowercase base-32 identifier (`ode_<52>`). The same contract produces the exact same identifier on x86-64 and AArch64.
+2. **Contract identity.** Ode removes chosen names and hashes the resulting `.ocl` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `ode_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
 4. **Two independent verifiers.**
-   - **`proof-core/odeverify`** (Lean 4) — proved sound in Lean 4 against formal x86-64 and AArch64 machine semantics (`SoundTop.lean`, zero `sorry`, standard axioms only).
-   - **`proof-core/verify2-rs`** (Rust, binary `ode-verify2`) — an independent second verifier sharing zero verification code with Lean, checking the same decoded statement and embedded proof records via `--verifier both` or `--verifier verify2`.
-5. **Four exact verdicts:** `shown`, `refused with a proof`, `no proof found`, and `run`.
+   - **`odeverify`** (Lean 4) — proved sound against formal x86-64 and AArch64 machine semantics ([`SoundTop.lean`](proof-core/SoundTop.lean), standard axioms only).
+   - **`ode-verify2`** ([Rust](proof-core/verify2-rs)) — a separate implementation that checks the same decoded statement and embedded proof records.
+5. **Read the result.** Distinguish `shown` from `refused with a proof` and `no proof found`. A test is a `run`, not a proof.
 
-The verifiers share a Python front end that decodes the object and translates the contract. The decoded statement omits the argument and result types of `spec fn` definitions. Bob must review those interfaces and the definitions' domains and termination separately. A machine proof does not settle those questions.
-
----
+Both verifiers use the same Python front end to decode library objects and translate their contracts. The decoded statement omits the argument and result types of `spec fn` definitions. Review those interfaces and the definitions' domains and termination separately.
 
 ## Quick Commands
 
@@ -72,23 +65,24 @@ To see how the prover **found** the argument, add `--show-search` to `pack` abov
 
 The [proof view](paper/EXPERIMENTS/results-proof-view.md) checks the supplied certificate with both verifiers. It reports certificate structure, not the prover's search history. Pass `--expect-contract ID` to compare with a contract you chose independently. Use the line numbers from your own listing if you build a different proof.
 
----
+<details>
+<summary>Repository layout</summary>
 
-## Repository Layout
+Use this map to find the documents, tools and proofs for each part of Ode.
 
 | Directory | Purpose |
 |---|---|
 | `paper/` | The Ode Language Report (`ODE.pdf`, `ode.typ`), the Quickstart (`quickstart.pdf`, `quickstart.typ`), tested Ode 2.0 examples, and cold-room editorial tooling |
 | `docs/` | Quickstart (`QUICKSTART.md`) and Auditor's Guide (`ODE-FOR-AUDITORS.md`) |
-| `lang/` | Pure Ode 2.0 parser (`ode2_parse.py`), `.ocl` bridge (`ode2_ocl.py`), stage expander (`ode2_proto.py`), capability type pass (`ode2_type.py`), lowerer (`ode2_lower.py`), linked local namespaces (`ode_unified.py`), canonicalizer (`ode_canon.py`), compiler (`odec.py`), packer/auditor (`ode_audit.py`), and CLI (`ode_tool.py`) |
+| `lang/` | Parser, type system, compiler, linker, auditor and command line (`ode_tool.py`) |
 | `std/` | Ordinary, content-addressed Ode 2.0 modules (`vec.ode`, `bytes.ode`, `int.ode`, `xxh64.ode`) imported by BLAKE3-256 digest via `--store std` |
-| `proof-core/` | Lean 4 verifier (`Core.lean`, `Arithmetic.lean`, `Contract.lean`, `Machine.lean`, `Reader.lean`, `Trace.lean`), Lean soundness proofs (`Sound*.lean`), prover (`prove.py`), and independent Rust second verifier (`verify2-rs/`) |
+| `proof-core/` | Lean verifier, soundness proofs (`Sound*.lean`), prover (`prove.py`) and Rust verifier (`verify2-rs/`) |
 | `core/` | x86-64 instruction table (`x86.tab`), table parser (`table.py`), encoder (`asm.py`), and decoder (`decoder.py`) |
 | `arm64/` | Standalone AArch64 instruction table (`arm64.tab`), encoder/decoder, hardware cross-checks, and Lean agreement proofs against Google's `arm64-semantics` (`arm64/agree/`) |
 | `kcheck/` | Pure Ode 2.0 contract evaluator (`ode.py`), x86-64 decoder (`kdecode.py`), and linear arithmetic prover (`klin.py`, `kprove.py`, `varith.py`) |
 | `advice/` | Microarchitectural cost advice and cache-line analysis |
 
----
+</details>
 
 ## Licensing
 
