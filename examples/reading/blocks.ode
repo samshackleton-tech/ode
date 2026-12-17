@@ -1,0 +1,207 @@
+// Read several bytes between loop tests. Each invariant relates the
+// remaining input to the original question, including the first error.
+use spec = "unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq"
+
+extern "C" fn line_end(s: &[trace u8]) -> trace u64<0..65536>
+    requires s.len <= 65535
+    ensures result == spec.end_from(s,0)
+    stack(256)
+{
+    var i: u64 := 0
+    while i + 16 <= s.len
+        invariant i <= s.len, spec.end_from(s,0) == spec.end_from(s,i)
+        decreases s.len - i
+    {
+        unroll k in 0..16 {
+            if s[i+k] == 10 { return i+k }
+        }
+        i := i + 16
+    }
+    while i + 4 <= s.len
+        invariant i <= s.len, spec.end_from(s,0) == spec.end_from(s,i)
+        decreases s.len - i
+    {
+        unroll k in 0..4 {
+            if s[i+k] == 10 { return i+k }
+        }
+        i := i + 4
+    }
+    for p in i..s.len
+        invariant spec.end_from(s,0) == spec.end_from(s,p)
+    {
+        if s[p] == 10 { return p }
+    }
+    return s.len
+}
+
+// Nine decimal digits always fit. Ten digits need one final bound
+// test. Longer inputs can have leading zeros, so read those in a loop.
+extern "C" fn decimal_word(s: &[trace u8]) -> trace u64<0..4294967297>
+    requires s.len <= 65535
+    ensures result == spec.number(s)
+    stack(256)
+{
+    if s.len == 0 { return 4294967296 }
+    if s.len <= 10 {
+        let c: u64 = s[0]
+        if c < 48 { return 4294967296 }
+        if c > 57 { return 4294967296 }
+        var v: u64 := c - 48
+        unroll j in 1..10 {
+            if j == s.len { return v }
+            let c: u64 = s[j]
+            if c < 48 { return 4294967296 }
+            if c > 57 { return 4294967296 }
+            let d = c - 48
+            v := (v << 3) + (v << 1) + d
+        }
+        if v >= 4294967296 { return 4294967296 }
+        return v
+    }
+    var x: u64 := 0
+    for p in 0..s.len
+        invariant x < 4294967296
+        invariant spec.number(s) == spec.decimal(s,p,x)
+    {
+        let c = s[p]
+        if c < 48 { return 4294967296 }
+        if c > 57 { return 4294967296 }
+        let n = (x << 3) + (x << 1) + c - 48
+        if n >= 4294967296 { return 4294967296 }
+        x := n
+    }
+    return x
+}
+
+// Classify a whole byte before admitting its four bits to the value.
+fn digit(c: trace u64<0..256>) -> trace u64<0..17>
+    ensures result == spec.nibble(c)
+{
+    for x86_64 {
+        let folded = select(c >= 97, c, c + 32)
+        let letter = folded -% 97
+        let a = select(letter < 6, folded -% 87, 16)
+        let number = c -% 48
+        return select(number < 10, number, a)
+    }
+    for arm64 {
+        let folded = select(c >= 97, c -% 32, c)
+        let a = folded -% 65
+        let d = c -% 48
+        let letter = select(a < 6, folded -% 55, 16)
+        return select(d < 10, d, letter)
+    }
+}
+
+extern "C" fn hex_chunk(s: &[trace u8]) -> trace u64<0..4294967297>
+    requires s.len <= 65535
+    ensures result == spec.octets(s)
+    stack(256)
+{
+    if s.len == 0 { return 4294967296 }
+    if s.len > 8 { return 4294967296 }
+    if (s.len & 1) != 0 { return 4294967296 }
+    var x: u64 := 0
+    unroll pair in 0..4 {
+        let h = digit(s[pair*2])
+        if h == 16 { return 4294967296 }
+        let l = digit(s[pair*2+1])
+        if l == 16 { return 4294967296 }
+        for x86_64 {
+            x := (x << 8) + ((h << 4) + l)
+            if s.len == pair*2+2 { return x }
+        }
+        for arm64 {
+            x := (((x << 4) + h) << 4) + l
+            if s.len <= pair*2+2 { return x }
+        }
+    }
+    return x
+}
+
+// The first 51 characters carry five bits apiece. The last carries one.
+extern "C" fn contract_spelling(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len <= 65535
+    ensures result == spec.spelling(s)
+    stack(256)
+{
+    if s.len != 52 { return 0 }
+    for i in 0..51 step 3
+        invariant spec.spelling(s) == spec.letters(s,i)
+    {
+        unroll k in 0..3 {
+            let c = u64(s[i+k])
+            for x86_64 {
+                if c -% 97 >= 26 {
+                    if c -% 50 >= 6 { return 0 }
+                }
+            }
+            for arm64 {
+                if c >= 97 {
+                    if c > 122 { return 0 }
+                } else {
+                    if c < 50 { return 0 }
+                    if c > 55 { return 0 }
+                }
+            }
+            join invariant spec.spelling(s) == spec.letters(s,i+k+1)
+        }
+    }
+    let last = s[51]
+    if last == 97 { return 1 }
+    for x86_64 { return select(last == 113, 1, 0) }
+    for arm64 {
+        if last == 113 { return 1 }
+        return 0
+    }
+}
+
+// One pair of constants, then four pairs of coefficients at a time.
+// A single trailing byte is a missing coefficient, not a zero.
+extern "C" fn cancel_pair(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len <= 65535
+    ensures result == spec.contradiction(s)
+    stack(256)
+{
+    if s.len < 2 { return 0 }
+    if s[0] + s[1] >= 256 { return 0 }
+    var p: u64 := 2
+    while p + 8 <= s.len
+        invariant 2 <= p, p <= s.len
+        invariant spec.contradiction(s) == spec.opposed(s,p)
+        decreases s.len - p
+    {
+        unroll i in 0..4 {
+            for x86_64 {
+                if s[p+(2*i)] + s[p+(2*i)+1] != 256 { return 0 }
+            }
+            for arm64 {
+                let j = p + 2*i
+                if s[j] + s[j+1] != 256 { return 0 }
+            }
+        }
+        p := p + 8
+    }
+    if p + 4 <= s.len {
+        unroll i in 0..2 {
+            for x86_64 {
+                if s[p+(2*i)] + s[p+(2*i)+1] != 256 { return 0 }
+            }
+            for arm64 {
+                if s[p+(2*i)] + s[p+(2*i+1)] != 256 { return 0 }
+            }
+        }
+        p := p + 4
+    }
+    join invariant p <= s.len, s.len < p+4, spec.contradiction(s) == spec.opposed(s,p)
+    if p + 2 <= s.len {
+        if s[p] + s[p+1] != 256 { return 0 }
+        p := p + 2
+    }
+    join invariant p <= s.len, s.len < p+2, spec.contradiction(s) == spec.opposed(s,p)
+    for x86_64 {
+        if p != s.len { return 0 }
+        return 1
+    }
+    for arm64 { return select(p == s.len, 1, 0) }
+}

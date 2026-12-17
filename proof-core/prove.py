@@ -1595,10 +1595,17 @@ class Prover:
             item, nvars = question.at_return
             if any(int(v[1:]) >= nvars for row in rows for v, _ in row.c):
                 return None
-            if self.merged_weighted:
-                raise NeedSign
             ends = [0, *_item_ends(proof)]
             cut = ends[item]
+            # This return may already have reached the current unfolding
+            # limit. Deepen that proof before splitting on a comparison
+            # from a different opening. The case pass may still try it.
+            pending = self.spec_fuel_proof
+            if not allow_split and len(pending) > cut and pending[:cut] == proof[:cut]:
+                self.saw_undecided_split = True
+                return None
+            if self.merged_weighted:
+                raise NeedSign
             if question.case_span:
                 lo, hi = question.case_span
                 copy = _repeat_case(proof[ends[lo]:ends[hi]], cases, proof[cut:])

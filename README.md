@@ -6,6 +6,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and t
 
 ## Where to Start
 
+- **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations of the same order. See how six native functions can read their own proof records and how Lean relates their answers to the mathematics of the verifier.
 - **[BLAKE3 Accord](blake3-accord/).** Check the native code for a plain hash, keyed hash or two-stage key derivation in a Rust library or a linked Linux program. For plain hashing, check all 32 output bytes against a separate [mathematical definition](blake3-accord/checks/AccordBlake.lean) on both processors.
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
 - **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
