@@ -680,6 +680,9 @@ def tokenize(text, src="<ode>"):
                     i = j
                     line = ln_j
             continue
+        if text.startswith("**", i):
+            raise Ode2ParseErr(f"{src}: line {line}: Ode has no `**` power operator. "
+                               "Write the product explicitly or give its constant value.")
         if text.startswith("<<<", i):
             raise Ode2ParseErr(
                 f"{src}: line {line}: Ode has no `<<<` operator "
@@ -1625,6 +1628,8 @@ class Parser:
             if self.maybe("]", "OP"):
                 return ListExpr(elems=[], line=t.line)
             first = self.parse_expr()
+            if self.at('if', 'KW'):
+                self.err('a conditional value starts with `if`: `if condition { value } else { other }`')
             if self.maybe("for", "KW"):
                 vt = self.eat_ident()
                 self.eat("in", "KW")

@@ -488,8 +488,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         "spec_defs": bundle["ocl_decls"],
         "source_lines": source_lines,
         "data": [],
-        "inlines": [],
-        "hl_inlines": [],
+        "template_lines": {it.name: it.line for it in root_rec['ast'].items if isinstance(it, P.InlineFnDecl)},
         "fns": ordered_fns,
         "fns_by_name": fns_by_name,
         "root_fns": root_fns,
@@ -497,12 +496,25 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
     }
 
 
+def named_fn(parsed, name, src):
+    """A template contributes instructions only at a call, never on its own."""
+    fn = parsed['fns_by_name'].get(name)
+    if fn is not None:
+        return fn
+    line = parsed.get('template_lines', {}).get(name)
+    if line is not None:
+        raise UnifiedErr(f'{src}: line {line}: `inline fn {name}` is a template. '
+                         'Select its caller to inspect or prove the expansion.')
+    have = ', '.join(f['name'] for f in parsed['root_fns']) or '(none)'
+    raise UnifiedErr(f'{src}: no function {name}. Callable functions in this file: {have}')
+
+
 def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, src="<ode>", fn_names=None):
     """Build pure Ode 2.0 `.ocl` specification text from a parsed Ode 2.0 module."""
     blocks = list(parsed["spec_defs"])
-    target_fns = [parsed["fns_by_name"][fn_name]] if fn_name is not None else (
-        [parsed["fns_by_name"][n] for n in fn_names] if fn_names is not None else parsed["fns"]
-    )
+    if fn_name is not None:
+        fn_names = [fn_name]
+    target_fns = parsed['fns'] if fn_names is None else [named_fn(parsed, n, src) for n in fn_names]
     last_sym = None
     for fn_rec in target_fns:
         sym = fn_rec["symbol"]
@@ -525,12 +537,7 @@ def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, s
 
 def target_source_view(parsed, target_key, src="<ode>", fn_names=None):
     """Select implementations from the intact module for `odec.py` assembly emission."""
-    selected = parsed['fns']
-    if fn_names is not None:
-        for name in fn_names:
-            if name not in parsed['fns_by_name']:
-                raise UnifiedErr(f'{src}: no function {name}')
-        selected = [parsed['fns_by_name'][name] for name in fn_names]
+    selected = parsed['fns'] if fn_names is None else [named_fn(parsed, n, src) for n in fn_names]
     if target_key:
         arch = target_key.split(":", 1)[0]
     else:

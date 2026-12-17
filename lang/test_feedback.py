@@ -82,6 +82,35 @@ class StopReports(unittest.TestCase):
                 self.assertIn('actual:', text)
                 self.assertNotIn('no proof found', text)
 
+    def test_selection_distinguishes_a_template_from_a_missing_definition(self):
+        import ode_audit, odec
+        self.src.write_text('inline fn first(c: u64) -> u64 { return c }\n'+DIGIT)
+        for target in TARGETS:
+            for fn, expected in [('first', 'inline fn first.*template.*caller'),
+                                 ('fir', 'no function fir.*classify')]:
+                for act in (lambda: tool.compile_source(str(self.src), [fn], target=target),
+                            lambda: odec.compile_info(str(self.src), fn, target=target),
+                            lambda: ode_audit.pack_verified(str(self.src), str(self.src.with_suffix('.o')),
+                                                           fn_name=fn, target=target, c_abi=True, verifier='both')):
+                    with self.subTest(arch=target, fn=fn), self.assertRaisesRegex(ValueError, expected):
+                        act()
+
+    def test_report_the_construct_in_the_source(self):
+        part = '''extern "C" fn end(s: &[trace u8]) -> trace u64
+    ensures result == s.len
+    stack(0)
+{ let part = s[1..s.len] return s.len }
+'''
+        for text, why in [(part, r's\[1\.\.s\.len\].*offset'),
+                          ('const T: [u8; 8] = [i for i in 0..8]\n'+DIGIT, 'const T.*table'),
+                          ('const T: [u8; 8] = [1 if i == 0 else 0 for i in 0..8]\n'+DIGIT,
+                           'conditional value starts with `if`'),
+                          (DIGIT.replace('return n', 'return 10 ** n'), r'\*\*.*power'),
+                          (DIGIT.replace('trace u64<0..2>', 'void'), 'void.*omit')]:
+            for target in TARGETS:
+                with self.subTest(arch=target, why=why), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
+                    ode_unified.parse_unified(text, str(self.src), target=target)
+
     def test_lexical_context_does_not_swamp_a_return_or_hide_the_clause(self):
         facts = [('inherited', f'm1__read(a,{i}) == old{i}') for i in range(51)]
         facts.append(('maintains', 'n == m1__read(a,51)'))

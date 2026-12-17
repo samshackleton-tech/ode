@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Ode 2.0 static type, refinement, capability, and contract-boundary `trace` pass (Layers 0-1).
 
-Provides 1 ms static feedback and produces a `TypedModule` with resolved struct layouts, SoA
-metadata, contract obligations, and trace-clean parameter sets for `ode2_lower.py`.
+Produces a `TypedModule` with resolved struct layouts, SoA metadata, contract obligations
+and trace-clean parameter sets for `ode2_lower.py`.
 The two readers check machine statements. For the meaning of an Ode contract the recipient
 also relies on its translation to a statement, including the bounds on function results.
 """
@@ -321,7 +321,7 @@ def _oblivious_names(expr, clean_vars, structs, fn_trace_ret):
 
 
 def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret):
-    """Conservative local trace-cleanliness check for immediate 1 ms boundary diagnostics."""
+    """Conservative local trace check for boundary diagnostics."""
     if expr is None or isinstance(expr, (IntLit, BoolLit)):
         return True
     if isinstance(expr, IdentExpr):
@@ -755,6 +755,9 @@ def check_module(file_ast, mod_maps=None):
         if isinstance(it, ConstDecl):
             v = eval_const_int(it.expr, consts, src)
             if v is None:
+                if isinstance(it.expr, (CompExpr, ListExpr)):
+                    raise Ode2TypeErr(f"{src}: line {it.line}: `const {it.name}` binds an integer, not a table. "
+                                      "Describe the mapping in a `spec fn`. A table read at run time needs explicit storage.")
                 raise Ode2TypeErr(f"{src}: line {it.line}: `const {it.name}` value is not a compile-time integer constant")
             consts[it.name] = v
         elif isinstance(it, TypeDecl):
@@ -840,6 +843,9 @@ def check_module(file_ast, mod_maps=None):
                             )
             if it.ret is not None:
                 it.ret.ty = resolve_type_alias(it.ret.ty, type_aliases, consts, src)
+                if isinstance(it.ret.ty.base, NamedType) and it.ret.ty.base.name == 'void':
+                    raise Ode2TypeErr(f'{src}: line {it.line}: `fn {it.name}`: instead of `-> void`, '
+                                      'omit the arrow and type for a function with no scalar result.')
                 contract_interval(it.ret.ty, consts, f'{src}: line {it.line}: result of `{it.name}`')
             fns[it.name] = it
             fn_order.append(it)

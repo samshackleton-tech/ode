@@ -1278,7 +1278,7 @@ class PackProofError(SystemExit):
 
 
 def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None, *, folder=None):
-    """Fast (~50 ms) concrete counterexample pre-filter across entry and all reachable helpers
+    """Look for concrete counterexamples at the entry and all reachable helpers
     before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
     then every reachable helper in `orig_order`, reporting all concretely failing functions."""
     if os.environ.get("ODE_PREFILTER", "1") == "0":
@@ -1653,13 +1653,11 @@ def pack_verified(
     # Type the module as a whole, but select a machine implementation
     # only for the entry and the functions its instructions actually call.
     roots = parsed['root_fns']
+    selected = ode_unified.named_fn(parsed, fn_name, source_path) if fn_name else None
     if not roots:
         raise ValueError(f"{source_path}: no `fn` found for target {target!r}")
-    chosen_fn = fn_name or roots[-1]['name']
-    fn_rec = parsed["fns_by_name"].get(chosen_fn)
-    if fn_rec is None:
-        have = ", ".join(f["name"] for f in parsed["fns"])
-        raise ValueError(f"{source_path}: function `{chosen_fn}` not found (have: {have})")
+    fn_rec = selected or roots[-1]
+    chosen_fn = fn_rec['name']
     use_target = target or ode_unified.target_source_view(parsed, None, source_path, [chosen_fn])[0]
     impl = ode_unified._select_impl(fn_rec, use_target, source_path)
     if impl is not None and impl["calling_text"] is not None:

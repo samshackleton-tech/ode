@@ -70,9 +70,6 @@ def compile_source(src_path, fn_names=None, target=None, stores=(), parsed=None)
     use_target = target or ode_unified.target_source_view(parsed, None, src_path, want)[0]
     compiled = []
     for name in want:
-        rec = parsed['fns_by_name'].get(name)
-        if rec is None:
-            raise ValueError(f'{src_path}: no function {name}')
         inf = odec.compile_info(src_path, name, target=use_target, stores=stores, parsed=parsed)
         compiled.append(inf)
         if fn_names:

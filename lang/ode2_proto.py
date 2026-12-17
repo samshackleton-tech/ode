@@ -630,26 +630,16 @@ def _fold_const_stmts(stmts, consts):
     return out
 
 
-def _select_inline_target_block(stmts, target, fn_needs):
-    """If an `inline fn` body consists of `for <arch> [needs(...)] { ... }` blocks, select the matching one."""
-    if not stmts or not all(isinstance(s, TargetBlockStmt) for s in stmts):
-        return stmts
-    if target is None:
-        return stmts
-    best = None
-    best_score = -1
-    for s in stmts:
-        if s.arch != target:
-            continue
-        if s.needs and not set(s.needs).issubset(fn_needs):
-            continue
-        score = len(s.needs)
-        if score > best_score:
-            best_score = score
-            best = s
-    if best is not None:
-        return list(best.body.stmts)
-    return stmts
+def _template_body(body, name, target, fn_needs, src):
+    """A set of complete target alternatives supplies one template body."""
+    if not body.stmts or not all(isinstance(s, TargetBlockStmt) for s in body.stmts):
+        return body
+    arms = (s for s in body.stmts if s.arch == target and set(s.needs).issubset(fn_needs))
+    best = max(arms, key=lambda s: len(s.needs), default=None)
+    if best is None:
+        raise Ode2ProtoErr(f"{src}: line {body.line}: no `for {target}` body of `inline fn {name}` "
+                           "matches the caller's declared processor features")
+    return replace(body, stmts=best.body.stmts)
 
 
 def _template_exit(blk, name, counter, src):
@@ -717,8 +707,8 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
         for node in syntax_nodes(body):
             if hasattr(node, 'line'):
                 node.line = line
-    sel_stmts = _select_inline_target_block(body.stmts, target, set(fn_needs))
-    blk = _subst_block(Block(stmts=sel_stmts, tail_expr=body.tail_expr, line=body.line), val_env, lam_env, counter, src, hygienic=True)
+    chosen = _template_body(body, inl.name, target, fn_needs, src)
+    blk = _subst_block(chosen, val_env, lam_env, counter, src, hygienic=True)
     blk = Block(stmts=_fold_const_stmts(blk.stmts, consts), tail_expr=blk.tail_expr, line=blk.line)
     blk2 = _expand_block(blk, inlines, counter, src, depth + 1, consts=consts, target=target, fn_needs=fn_needs)
     result = _template_exit(blk2, inl.name, counter, src) or blk2
@@ -795,25 +785,26 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
                 body.stmts = _fold_const_stmts(body.stmts, consts)
                 out.append(_expand_block(body, inlines, counter, src, depth, consts, target, fn_needs))
         elif isinstance(st, TargetBlockStmt):
-            sub_needs = set(fn_needs) | set(st.needs)
-            # Explicit arms have the same independent scopes and limits
-            # as arms supplied by target-specific templates.
-            scope = counter if depth else _Expansion()
-            body = _expand_block(st.body, inlines, scope, src, depth, consts, st.arch, sub_needs)
-            out.append(replace(st, body=body))
+            if depth:
+                # A target block among portable template statements has
+                # lexical scope. Its return belongs to this expansion.
+                if st.arch != target:
+                    continue
+                if not set(st.needs).issubset(fn_needs):
+                    raise Ode2ProtoErr(f"{src}: line {st.line}: `for {target}` inside a template "
+                                       "requires features not declared by the caller")
+                arm = replace(st.body, stmts=_fold_const_stmts(st.body.stmts, consts))
+                out.append(_expand_block(arm, inlines, counter, src, depth, consts, target, fn_needs))
+            else:
+                sub_needs = set(fn_needs) | set(st.needs)
+                body = _expand_block(st.body, inlines, _Expansion(), src, depth, consts, st.arch, sub_needs)
+                out.append(replace(st, body=body))
         elif isinstance(st, Block):
             out.append(_expand_block(st, inlines, counter, src, depth, consts, target, fn_needs))
         else:
             out.append(st)
     tail2 = _expand_expr_hoist(blk.tail_expr, inlines, counter, src, depth, out, consts, target, fn_needs)
     return Block(stmts=out, tail_expr=tail2, line=blk.line)
-
-
-def _inline_has_target_blocks(inlines):
-    for inl in inlines.values():
-        if any(isinstance(s, TargetBlockStmt) for s in inl.body.stmts):
-            return True
-    return False
 
 
 def stage_file(file_ast, target=None):
@@ -840,13 +831,14 @@ def stage_file(file_ast, target=None):
         else:
             items_no_inlines.append(it)
 
-    has_tgt_inlines = _inline_has_target_blocks(inlines)
+    needs_targets = target is None and any(isinstance(s, TargetBlockStmt)
+                                          for t in inlines.values() for s in syntax_nodes(t.body))
     for it in items_no_inlines:
         if isinstance(it, FnDecl):
             fn_needs = _fn_needs(it)
             fn_src = getattr(it, '_src', src)
-            has_explicit_tb = any(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
-            if has_tgt_inlines and not has_explicit_tb and target is None:
+            explicit = all(isinstance(s, (TargetBlockStmt, AsmBlockStmt)) for s in it.body.stmts)
+            if needs_targets and not explicit:
                 arms = []
                 for arch in ("x86_64", "arm64"):
                     body = _expand_block(copy.deepcopy(it.body), inlines, _Expansion(), fn_src,

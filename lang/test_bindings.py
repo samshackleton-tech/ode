@@ -213,6 +213,62 @@ extern "C" fn apply(x: u8) -> u64 ensures result == x + 5 stack(0) {
             with self.subTest(arch=arch):
                 self.assertEqual(self.pack(arch)['verdict'], 'shown')
 
+    def test_target_arm_can_return_a_template_value_only_to_its_caller(self):
+        import odec
+        # A target block followed by portable code is not the whole body.
+        # Its local result supplies n. Only the caller returns from apply.
+        text = '''inline fn choose(x: trace u8, comptime k: u64) -> trace u64 {
+    for TARGET {
+        if k == 1 { let v = x + 1 return v }
+    }
+    return x
+}
+extern "C" fn apply(x: trace u8) -> trace u64
+    ensures result == x + DELTA
+    stack(0)
+{
+    let v = 2
+    let n = choose(x, 1)
+    return n + v
+}
+'''
+        for arch, other in [('x86_64', 'arm64'), ('arm64', 'x86_64')]:
+            for target, delta in [(arch, 3), (other, 2)]:
+                with self.subTest(arch=arch, target=target):
+                    code = text.replace('TARGET', target).replace('DELTA', str(delta))
+                    self.entry.write_text(code)
+                    received = self.pack(arch)
+                    self.assertEqual(received['verdict'], 'shown')
+                    self.assertEqual(odec.assembly(str(self.entry), 'apply', target=arch).count('    ret\n'), 1)
+                    expected = ode_audit.parse_elf64(self.obj.read_bytes())['by_name']['.text'][0]['body']
+                    both = ode_unified.parse_unified(code, str(self.entry))
+                    elf = odec.compile_info(str(self.entry), 'apply', target=arch, parsed=both)['elf']
+                    self.assertEqual(ode_audit.parse_elf64(elf)['by_name']['.text'][0]['body'], expected)
+            for arm in ('if x == 1 { return 7 }', '{ if x == 1 { return 7 } }'):
+                with self.subTest(arch=arch, arm=arm):
+                    code = text.replace('TARGET', arch).replace('DELTA', '2')
+                    code = code.replace('if k == 1 { let v = x + 1 return v }', arm)
+                    with self.assertRaisesRegex(ode_unified.UnifiedErr, 'choose.*return.*runtime'):
+                        ode_unified.parse_unified(code, str(self.entry), target=arch)
+
+    def test_template_feature_alternatives_stay_with_their_target(self):
+        for arch, feature in [('x86_64', 'avx'), ('arm64', 'sha2')]:
+            arm = f'for {arch} needs({feature}) {{ return 7 }}'
+            caller = 'extern "C" fn apply() -> u64 ensures result == 8 stack(0) { return choose() + 1 }'
+            for suffix in ('', 'return 2'):
+                with self.subTest(arch=arch, portable=suffix):
+                    template = 'inline fn choose() -> u64 { '+arm+' '+suffix+' }\n'
+                    self.entry.write_text(template+caller)
+                    with self.assertRaisesRegex(ode_unified.UnifiedErr, 'features'):
+                        self.pack(arch)
+                    self.entry.write_text(template+caller.replace('stack(0)', f'needs({feature}) stack(0)'))
+                    receipt = self.pack(arch)
+                    self.assertEqual(receipt['verdict'], 'shown')
+                    self.assertEqual(receipt['obligations']['needs'], [feature])
+            alternate = 'inline fn choose() -> u64 { '+arm+f' for {arch} {{ return 2 }} }}\n'
+            self.entry.write_text(alternate+caller.replace('== 8', '== 3'))
+            self.assertEqual(self.pack(arch)['verdict'], 'shown')
+
     def test_runtime_branch_in_a_template_cannot_return_from_the_caller(self):
         # The template returns 7 or 3, so the caller should add one to
         # either. A return that survives expansion could skip the add.

@@ -667,7 +667,10 @@ class DirectLowerer:
                 f"{self.src}: line {ln}: conditional `if ... {{ ... }} else {{ ... }}` cannot be used as a runtime value expression; "
                 f"use a statement `if`/`else` (when the condition is `trace`-authorized) or branchless `select(cond, a, b)` (when both arms are safe to evaluate)"
             )
-        raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported runtime expression `{type(expr).__name__}`")
+        if isinstance(expr, SliceExpr):
+            raise Ode2LowerErr(f"{self.src}: line {ln}: `{format_expr(expr)}` is a slice expression for a specification. "
+                               "In the code, keep the offset and index the original buffer.")
+        raise Ode2LowerErr(f"{self.src}: line {ln}: expected a scalar or vector expression in the code")
 
     def _lower_call_args(self, args, ctx, callee_name=None):
         callee_fn = self.tm.fns.get(callee_name) if callee_name else None

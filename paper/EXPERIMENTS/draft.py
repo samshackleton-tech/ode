@@ -129,8 +129,6 @@ def inspect(path, target, op, name, entry, record):
     queue = [name]
     edges = {}
     for f in queue:
-        if f not in parsed['fns_by_name']:
-            raise ValueError(f'no function `{f}`')
         info = odec.compile_info(str(path), f, target=target, parsed=parsed)
         bodies[f] = info
         sites = {}
