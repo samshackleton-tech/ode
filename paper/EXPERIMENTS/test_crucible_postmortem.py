@@ -154,6 +154,21 @@ class TestCruciblePostmortem(unittest.TestCase):
         self.assertIn(r'Call 2 \| Call 3', text)
         self.assertTrue(text.splitlines()[-1].endswith('paired control. |'))
 
+    def test_concrete_counterexample_is_not_a_sampled_comparison(self):
+        selected = dict(request='need below', search_limited=True, arithmetic={'goals':['x < 97']})
+        diag = ('refused with a proof: counterexample (f, probe #1):\n'
+                '  why:      return value disagrees with contract\n  input:    x=123\n'
+                'Search limit reached.\n  sampled comparison at this step: x < 97')
+        category = pm.run_suite.classify_failure('pack',diag,1,selected)
+        self.assertEqual(category,'concrete_counterexample')
+        also = diag + '\n  prover resource limit reached'
+        self.assertEqual(pm.run_suite.classify_failure('pack',also,1,selected),category)
+        sig = pm.normalize_diag_signature(category,diag,selected,'counterexample')
+        self.assertIn('return value disagrees',sig)
+        self.assertNotIn('x=123',sig)
+        self.assertNotIn('search limit',sig)
+        self.assertNotIn('below',sig)
+
     def test_same_huffman_question_at_two_proof_boundaries(self):
         question = dict(request='need below', arithmetic={'goals': ['x4(nw) > 0 or x4(nw) <= 0?']})
         def sig(phase, kind, text, cause='proof_stop'):

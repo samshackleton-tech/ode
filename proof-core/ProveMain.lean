@@ -648,14 +648,14 @@ private def questionPc (direct : Option Nat) : List StepTask → Option Nat
 `next` strictly advances or 32 straight-line steps elapse while staying strictly below `arr.size`
 (so every `items.line` read hit a present item and never observed end-of-proof).
 If `maxFacts > 0` and a single straight-line path exceeds `maxFacts` linear facts, stop deterministically
-(no wall-clock timeout) so huge unrolled functions with calls fail fast with an actionable hint. -/
+and report both the observed count and the limit. -/
 partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array Item) (ckpts : Array DriverState)
     (withPc : Bool := false) (maxFacts : Nat := 1600) : Except String Unit × Array DriverState :=
   let rec go (cur : DriverState) (cs : Array DriverState) (since : Nat) : Except String Unit × Array DriverState :=
     let (nf, mpc) := curFactsPc cur
     if maxFacts > 0 && nf > maxFacts then
       let pcPref := match mpc with | some pc => s!"at +{pc}\n" | none => ""
-      (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one straight-line point; set ODE_PROVE_MAX_FACTS=0 for no cap, or replace a large unroll containing calls or bit-ops with a `for` loop with an `invariant` or a `join invariant`)", cs)
+      (.error s!"{pcPref}refused: prover resource limit reached ({nf} > {maxFacts} linear facts at one program point)", cs)
     else
       match stepOnce ctx codeMap cur arr with
       | .done => (.ok (), cs)

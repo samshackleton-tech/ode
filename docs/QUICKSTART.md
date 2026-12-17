@@ -116,10 +116,10 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 | Outcome | Tool(s) & exit | Meaning | Next action |
 |---|---|---|---|
 | **`shown`** | `audit`, `pack` (`0`); `check` (`0`, or `2` if budget exceeded) | Every selected verifier accepted every path of `.statement` under the contract and table semantics. | For delivery, pack the entry and audit the object against your chosen ID. |
-| **`refused with a proof`** | `check`, `refute` (`1`) | Concrete table-semantics execution on an admissible input disagrees with the contract. | Fix code or contract using the printed failing input. |
-| **`no proof found`** | `check`, `pack` (`1`) | At a search limit the step is a sample. | For a large `unroll`, try a `for` loop with an invariant. Otherwise inspect the obligation: `entail` asks for a fact, `below` and `compare` for a case. |
+| **`refused with a proof`** | `check`, `pack`, `refute` (`1`) | On an admissible input, execution under the instruction tables contradicts the contract. | Inspect the input and the violated clause. |
+| **`no proof found`** | `check`, `pack` (`1`) | The prover stopped. The code may be correct. | At a search limit read the counters. The question is a sample. For large expansions try a loop with an invariant. Otherwise inspect the named obligation. |
 | Rejected evidence | `audit`, verifiers (`1`) | Audit does not search. | Check the contract ID, binary and embedded proof. |
-| **Budget / CLI or syntax error** | `check`, `advise`, parser (`2`) | Syntax/type/register/CLI error, or author `--max-*` exceeded. Never alters `ode audit`. | Fix syntax/flags or adjust limits (raising contract `stack` changes `.ode.ocl` ID). |
+| **Budget or source error** | `check`, `advise`, parser (`2`) | Syntax, type, register, command or `--max-*` error. | Check the diagnostic. Changing `stack` changes the contract ID. |
 | **`run`** | `spec-test` (`0`), `refute` (`0` without mismatch) | A test, not a proof. Zero cases give no result. | Use `ode pack` and `ode audit` for delivery. |
 
 ---

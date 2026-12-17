@@ -819,8 +819,8 @@ class Parser:
             return self.parse_module()
         if t.kind == "KW" and t.val == "contract":
             return self.parse_contract_decl()
-        if t.val in ('for', 'while', 'if'):
-            self.err(f"`{t.val}` outside a function body; expected a declaration here")
+        if t.val in ('for', 'while', 'if', 'unroll', 'join', 'return'):
+            self.err(f"`{t.val}` outside a function body; expected a declaration here. Check the preceding braces.")
         if t.val == '}':
             self.err("closing `}` has no matching block here")
         self.err(f"unexpected top-level token {t.val!r}")
@@ -1294,6 +1294,8 @@ class Parser:
 
     def parse_stmt(self, allow_tail=False):
         t = self.cur()
+        if self.at('const', 'KW'):
+            self.err('declare `const K: u64 = ...` at file scope. Inside a function bind a local with `let k = ...`.', t)
         if t.kind == "KW" and t.val == "stack":
             self.err("use `frame` or `frame(x86_64)` / `frame(arm64)` (not `stack`) to place a local variable on the stack")
         if t.kind == "KW" and t.val in ("frame", "let", "var"):
@@ -1430,6 +1432,9 @@ class Parser:
         if self.at("=", "OP"):
             self.err("use `:=` (not `=`) to mutate a variable or buffer element")
         if not allow_tail and not isinstance(lhs, CallExpr):
+            if t.val in ('assert', 'check'):
+                self.err(f'`{t.val}` is not a High-Level Ode statement. State a loop fact in `invariant` '
+                         'or a fact at a merge in `join invariant`. Every arriving path must prove it.', t)
             self.err(f"expected assignment (`:=`) or function call statement, got `{t.val}`", t)
         self.maybe(";", "OP")
         return ExprStmt(expr=lhs, line=t.line)

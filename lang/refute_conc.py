@@ -5,7 +5,7 @@ for Ode functions on BOTH x86-64 and AArch64, running through core/conc.py on an
 Relied on for nothing by the verifier (`odeverify`). When a proof fails, this tool quickly tests
 edge-case and random concrete inputs against the specification to separate:
   - FALSE (concrete counterexample found: code or contract is wrong), from
-  - not refuted (all probe inputs matched: likely a missing loop place, trace clause, or proof step).
+  - not refuted (report how many admissible inputs ran, possibly none).
 """
 import copy, os, random, re, struct, sys
 
@@ -120,34 +120,43 @@ _B64_ALPHA = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 
 def _extract_num_bounds(contract):
-    """Extract simple constant lower/upper bounds `[lo, hi]` on number parameters from `requires` clauses."""
-    lo, hi = {}, {}
+    """Collect constant bounds and spans of the form offset + width <= length."""
+    lo, hi, spans = {}, {}, []
+
+    def bound(a, b, gap):
+        # a + gap <= b. For integer arguments a < b has gap one.
+        if a[0] == 'name' and b[0] == 'num':
+            v = int(b[1]) - gap
+            hi[a[1]] = min(hi.get(a[1], v), v)
+        elif a[0] == 'num' and b[0] == 'name':
+            v = int(a[1]) + gap
+            lo[b[1]] = max(lo.get(b[1], v), v)
+        elif b[0] == 'name':
+            if a[:2] == ('bin', '+'):
+                a, width = a[2:]
+                if a[0] == 'num':
+                    a, width = width, a
+                if width[0] != 'num':
+                    return
+                gap += int(width[1])
+            if a[0] == 'name':
+                spans.append((a[1], gap, b[1]))
 
     def walk(cond):
-        if not isinstance(cond, tuple) or not cond:
+        if not isinstance(cond, tuple) or len(cond) != 4 or cond[0] != 'bin':
             return
-        if cond[0] == "bin" and cond[1] == "&&":
-            walk(cond[2]); walk(cond[3]); return
-        if cond[0] == "bin" and len(cond) == 4:
-            op, a, b = cond[1], cond[2], cond[3]
-            if isinstance(a, tuple) and a[0] == "name" and isinstance(b, tuple) and b[0] == "num":
-                nm, val = a[1], int(b[1])
-                if op == ">=": lo[nm] = max(lo.get(nm, val), val)
-                elif op == ">": lo[nm] = max(lo.get(nm, val + 1), val + 1)
-                elif op == "<=": hi[nm] = min(hi.get(nm, val), val)
-                elif op == "<": hi[nm] = min(hi.get(nm, val - 1), val - 1)
-                elif op == "==": lo[nm] = max(lo.get(nm, val), val); hi[nm] = min(hi.get(nm, val), val)
-            elif isinstance(a, tuple) and a[0] == "num" and isinstance(b, tuple) and b[0] == "name":
-                val, nm = int(a[1]), b[1]
-                if op == "<=": lo[nm] = max(lo.get(nm, val), val)
-                elif op == "<": lo[nm] = max(lo.get(nm, val + 1), val + 1)
-                elif op == ">=": hi[nm] = min(hi.get(nm, val), val)
-                elif op == ">": hi[nm] = min(hi.get(nm, val - 1), val - 1)
-                elif op == "==": lo[nm] = max(lo.get(nm, val), val); hi[nm] = min(hi.get(nm, val), val)
+        _, op, a, b = cond
+        if op == '&&':
+            walk(a)
+            walk(b)
+        if op in ('<=', '<', '=='):
+            bound(a, b, int(op == '<'))
+        if op in ('>=', '>', '=='):
+            bound(b, a, int(op == '>'))
 
-    for cond in contract.get("asks", ()) or ():
+    for cond in contract.get('asks') or ():
         walk(cond)
-    return lo, hi
+    return lo, hi, spans
 
 
 def _spec_byte_constants_from_spec(spec, spec_text=""):
@@ -214,7 +223,7 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
         or _expr_mentions(contract.get("returns"), lv["name"])
     }
     len_vars = {k[1] for _, k in kinds if k[0] == "bytes" and isinstance(k[1], str)}
-    lo_b, hi_b = _extract_num_bounds(contract)
+    lo_b, hi_b, spans = _extract_num_bounds(contract)
     num_align = {}
     for aname, al in (contract.get("aligns") or ()):
         if al > num_align.get(aname, 1):
@@ -238,10 +247,9 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
     n_num = len(num_idx)
     cases = []
 
-    for ci in range(max(n_cases * 3, 32)):
-        if len(cases) >= n_cases:
-            break
+    for ci in range(n_cases):
         env = {}
+        caps = {}
         pat_pre = patterns[ci] if ci < len(patterns) else "rand"
         is_spec_trio = pat_pre.startswith("spec_trio:")
         # 1. Assign numbers, 32-bit words, and 64-bit counters (respecting `requires` bounds and alignments)
@@ -259,6 +267,7 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                     cap_h = (cap_h // al) * al
                     if cap_h < l:
                         cap_h = l
+                caps[name] = l, cap_h, al
                 if l == h or l == cap_h:
                     env[name] = l
                 elif al > 1:
@@ -312,8 +321,21 @@ def _make_cases(contract, n_cases=16, seed=1, byte_consts=()):
                 cv = c_cands[ci] if ci < len(c_cands) else rng.getrandbits(64)
                 env[name] = ode.Counter(ode.Word(cv & 0xFFFFFFFF), ode.Word((cv >> 32) & 0xFFFFFFFF))
 
+        # Sample a position and its slice together, within the same size
+        # range. The interpreter still tests every requires clause.
+        for start, width, length in spans:
+            if length not in len_vars or start not in caps or start in len_vars:
+                continue
+            low, _, stride = caps[start]
+            _, high, unit = caps[length]
+            length_min = (low + width + unit-1) // unit * unit
+            if length_min <= high:
+                env[length] = max(env[length], length_min)
+                last = (env[length] - width) // stride * stride
+                env[start] = min(env[start], last)
+
         # 2. Assign byte slices and word blocks
-        pat = patterns[ci] if ci < len(patterns) else "rand"
+        pat = pat_pre
         prev_bytes = None
         prev_words = None
         for name, k in kinds:
@@ -869,7 +891,7 @@ def lane_trace(programs, symbol, spec_text, target, line_maps, numbers=None, max
     regs = _param_regs(contract, kinds, target)
     if regs is None or any(k[0] == "unsupported" for _, k in kinds):
         return None
-    lo_b, _ = _extract_num_bounds(contract)
+    lo_b, _, _ = _extract_num_bounds(contract)
 
     def number(name):
         return (numbers or {}).get(name, lo_b.get(name, 64))
@@ -943,7 +965,7 @@ def _lane_events_output(events, symbol, target, max_events=48):
 
 def format_refutation(res, symbol):
     if res["status"] == "FALSE":
-        base = (f"counterexample ({symbol}, FALSE on probe #{res['cases_run']}):\n"
+        base = (f"refused with a proof: counterexample ({symbol}, probe #{res['cases_run']}):\n"
                 f"  why:      {res['reason']}\n"
                 f"  input:    {res['input']}\n"
                 f"  expected: {res['expected']}\n"
@@ -952,10 +974,11 @@ def format_refutation(res, symbol):
             return base + "\n" + res["detail"]
         return base
     if res["status"] == "inconclusive":
-        return (f"counterexample ({symbol}): inconclusive on probe #{res['cases_run']}: {res.get('reason', '')}")
+        return f"{symbol}: inconclusive on probe #{res['cases_run']}: {res.get('reason', '')}"
     if res["status"] == "not refuted":
-        return (f"counterexample ({symbol}): none found on {res['cases_run']} concrete probe input(s) "
-                f"(code matched contract functionally; check loop place, trace clause, or proof)")
-    return f"counterexample ({symbol}): skipped ({res.get('reason', '')})"
-
-# Ode stands for Oops-Detecting Engine.
+        n = res['cases_run']
+        if not n:
+            return f"{symbol}: No admissible concrete cases ran; no test result."
+        unit = 'case' if n == 1 else 'cases'
+        return f"{symbol}: No mismatch in {n} concrete {unit}; not a proof."
+    return f"{symbol}: skipped ({res.get('reason', '')})"

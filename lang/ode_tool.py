@@ -584,22 +584,42 @@ def _held_calls(reason, target, info, contract):
     return {'needed': needed, 'held': held}
 
 
-def _place_context(info, row):
-    """The nearest lexical proof boundary, not facts inferred from nearby text."""
-    meta = (info or {}).get('hl_meta') or {}
-    site = meta.get('place_at', {}).get((row or {}).get('lowered_index'))
-    if not site:
+def _boundary(info, row, group, pc=None):
+    """Look up a specific copy of a proof place, even in a repeated block."""
+    if pc is not None and pc != (row or {}).get('pc'):
+        row = next((r for r in info.get('line_map', ()) if r['pc'] == pc), None)
+    i = (row or {}).get('lowered_index')
+    if i is None:
         return None
-    group, idx = site
-    rec = meta[group][idx]
+    records = (info.get('hl_meta') or {}).get(group, ())
+    return next((rec for rec in records if rec.get('instruction') == i), None)
+
+
+def _place_context(info, row, obligation=None):
+    """The named boundary, or the lexical context of an instruction."""
+    meta = (info or {}).get('hl_meta') or {}
+    phase = (obligation or {}).get('phase', '')
+    if info and phase.startswith(('join-', 'loop-')):
+        group = 'joins' if phase.startswith('join-') else 'loops'
+        rec = _boundary(info, row, group, obligation.get('pc'))
+        if not rec:
+            return None
+    else:
+        site = meta.get('place_at', {}).get((row or {}).get('lowered_index'))
+        if not site:
+            return None
+        group, idx = site
+        rec = meta[group][idx]
     return dict(kind=rec.get('kind', 'join'), line=rec['line'],
-                facts=rec['place_facts'], writes=rec['writes'], decreases=rec.get('decreases'))
+                facts=[(kind, _demangle_module_names(text, info)) for kind, text in rec['place_facts']],
+                writes=[_demangle_module_names(w, info) for w in rec.get('writes', ())],
+                decreases=_demangle_module_names(rec.get('decreases'), info))
 
 
 def _place_lines(place):
     if not place:
         return []
-    lines = [f"  lowered clauses at {place['kind']} line {place['line']}:"]
+    lines = [f"  lexical context: lowered clauses at {place['kind']} line {place['line']}:"]
     grouped = {}
     for origin, clause in place['facts']:
         label = {'maintains': 'invariant', 'type_bound': 'type', 'for_bound': 'loop bound'}.get(origin, origin)
@@ -609,7 +629,11 @@ def _place_lines(place):
     if place['decreases']:
         grouped['decreases'] = [place['decreases']]
     for label, clauses in grouped.items():
-        lines.append(f"    {label}: {', '.join(clauses)}")
+        preview = ', '.join(clauses[:3])
+        if len(preview) > 200:
+            preview = preview[:197] + '...'
+        extra = f' (+{len(clauses)-3} more)' if len(clauses) > 3 else ''
+        lines.append(f'    {label}: {preview}{extra}')
     return lines if grouped else lines + ['    no explicit facts or output prefix']
 
 
@@ -1119,7 +1143,7 @@ def _frame_read_notes(info, row, ob, labels):
                 site = source.get('line')
                 callee = _called(source.get('asm')) if kind in ('cells', 'indirect', 'element') else None
                 if kind in ('scope', 'join'):
-                    site = next((j['line'] for j in meta.get('joins', ()) if j.get('inst_line') == site), None)
+                    site = (_boundary(info, source, 'joins') or {}).get('line')
                 where = (f'`{callee}`, ' if callee else '') + (f'line {site}, ' if site is not None else '')
                 lines.append(f"  {change} ({where}pc +0x{pc:x})")
         else:
@@ -1325,6 +1349,12 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "or inline a small helper (`inline fn`) if callers need its internal bounds"
             )
         return "hint: check off-by-one bounds, guard before memory access/shift, or strengthen the loop `invariant`"
+    if reason.startswith(('need below', 'need compare')) and obligation:
+        phase = obligation['phase']
+        if phase.startswith(('join-', 'loop-')):
+            site = 'a join' if phase.startswith('join-') else 'a loop boundary'
+            return (f'hint: the proof can split cases at the return, not at {site}. '
+                    'Check what each arriving path proves. A helper can state the result in its contract.')
     if "need below" in reason:
         return ("hint: if both cases are possible, assuming one excludes valid inputs. "
                 "A proof case split is not a machine branch.")
@@ -1568,11 +1598,8 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             "has right shift `>>` and right rotation `>>>`, but no left shift."
         )
     if "prover resource limit reached" in reason or "symbolic state grew past" in reason:
-        return (
-            "hint: straight-line unrolling or chained branches exceeded the linear-fact cap (`ODE_PROVE_MAX_FACTS`, default 1600) — "
-            "factor repeated steps into a checked helper `fn`, replace large `unroll` blocks with a runtime `for` loop + `invariant`, "
-            "or insert `join invariant ...` merge points (set `ODE_PROVE_MAX_FACTS=0` only when large straight-line unrolling genuinely needs more facts)"
-        )
+        return ('hint: the prover reached its limit on linear facts. Give repeated work a helper contract '
+                'or use a loop with an `invariant` for the facts the next iteration needs.')
     return None
 
 
@@ -1666,7 +1693,6 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
             return [f"  obligation site: ensures-return (run `{rnm}`{pos})"]
         return []
     loops = info["hl_meta"].get("loops") or []
-    joins = info["hl_meta"].get("joins") or []
     asm_s = (row.get("asm") or "").strip() if row else ""
     notes = []
 
@@ -1716,7 +1742,9 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         okind = obligation.get("kind")
         ob_ln = _line_for_pc(obligation.get("pc"))
         if ph in ("loop-entry", "loop-back-edge"):
-            lp = next((x for x in loops if x.get("line") == ob_ln), None)
+            lp = _boundary(info, row, 'loops', obligation.get('pc'))
+            if lp is None:
+                lp = next((x for x in loops if x.get("line") == ob_ln), None)
             if lp is None and row is not None:
                 lp = next((x for x in loops if x.get("line") == row.get("line")), None)
             if lp is None and asm_s:
@@ -1767,7 +1795,7 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
                     notes.append(f"  loop clauses (line {lp['line']}): {cl}")
             return notes
         if ph in ("join-entry", "join-merge"):
-            jn = next((x for x in joins if x.get("line") == ob_ln or x.get("inst_line") == ob_ln), None)
+            jn = _boundary(info, row, 'joins', obligation.get('pc'))
             jn_desc = f"`join` at line {jn['line']}" if jn else (f"`join` at line {ob_ln}" if ob_ln else "`join`")
             ph_txt = "first arrival at" if ph == "join-entry" else "branch merge into"
             cl_s = _fmt_place_fact(jn, obligation.get("idx")) if jn and okind in ("maintains", "assume") else None
@@ -1893,8 +1921,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
             # it, not the statement whose invariant is being read.
             join = None
             if obligation and obligation["phase"] in ("join-entry", "join-merge"):
-                joins = (info.get("hl_meta") or {}).get("joins") or ()
-                join = next((j for j in joins if j.get("inst_line") == row["line"]), None)
+                join = _boundary(info, row, 'joins', obligation.get('pc'))
             line = join["line"] if join else row["line"]
             near = 'nearest mapped line ' if row['pc'] != pc else ''
             out.append(f"refused in {fn_sym} ({near}{rel}:{line}, pc +0x{pc:x}):")
@@ -1923,20 +1950,19 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         out[0] = out[0].replace('refused', 'sampled step', 1)
         out.insert(0, 'no proof found. Search limit reached. This step is not evidence that a fact is missing.')
     arith = parse_arithmetic_need(reason, target, info, contract)
-    site_notes = _obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation)
+    place = _place_context(info, row, obligation)
     if search_limited and obligation:
         site = f"  sampled site: {obligation['phase']} {obligation.get('kind', '')}".rstrip()
         for field in ('idx', 'run', 'offset'):
             if field in obligation:
                 site += f" {field}={obligation[field]}"
         out.append(site)
-        place = _place_context(info, row)
         idx = obligation.get('idx')
         if (place and obligation.get('kind') in ('maintains', 'assume') and idx is not None
                 and idx < len(place['facts'])):
             out.append('  sampled clause: ' + place['facts'][idx][1])
     elif not search_limited:
-        out.extend(site_notes)
+        out.extend(_obligation_site_notes(reason, target, info, row, arith, contract=contract, obligation=obligation))
     if obligation and obligation.get('boundary'):
         boundary = _fmt_lin_expr(obligation['boundary'], _var_labels(target, contract))
         side = 'start at or after' if obligation['kind'] == 'prefix' else 'end at or before'
@@ -1952,27 +1978,29 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     if arith is not None:
         kind = arith['kind']
         if kind == 'compare':
-            out.append('  need compare' if search_limited else
-                       f"  need compare (the prover did not settle the comparison from {arith['total_facts']} inequalities in context)")
+            if not search_limited:
+                out.append(f"  need compare (the prover did not settle the comparison from {arith['total_facts']} inequalities in context)")
             for comparison in arith['comparisons']:
                 a, b = comparison['left'], comparison['right']
                 if search_limited:
-                    out.append(f"  comparison at this step: {a} versus {b}")
+                    out.append(f"  sampled comparison at this step: {a} versus {b}")
                 else:
                     out.append('  cannot decide: ' + _comparison_text(comparison))
         elif kind == 'below':
-            out.append('  need below')
-            label = 'comparison at this step' if search_limited else 'which case'
+            if not search_limited:
+                out.append('  need below')
+            label = 'sampled comparison at this step' if search_limited else 'which case'
             out.extend(f'  {label}: {g}' for g in arith['goals'])
         elif kind in _PROOF_CHOICES:
-            out.append(f'  need {kind} ({_PROOF_CHOICES[kind]})')
+            label = 'sampled choice' if search_limited else 'need'
+            out.append(f'  {label} {kind} ({_PROOF_CHOICES[kind]})')
             out.extend(f'    {g}' for g in arith['goals'])
         else:
-            out.append(f"  need {kind}" if search_limited else
-                       f"  need {kind} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
+            if not search_limited:
+                out.append(f"  need {kind} (arithmetic fact not shown from {arith['total_facts']} inequalities in context)")
             for g in arith['goals']:
-                out.append(f"  goal at this step: {g}" if search_limited else f"  cannot show: {g}")
-        if kind in ('compare', 'below'):
+                out.append(f"  sampled goal at this step: {g}" if search_limited else f"  cannot show: {g}")
+        if not search_limited and kind in ('compare', 'below'):
             # Use actual input names, not words scraped from a printed comparison.
             regs = REG_NAMES_ARM if target == 'arm64' else REG_NAMES_X86
             names = _entry_names(target, contract)
@@ -2000,7 +2028,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     else:
         spec_need = parse_spec_need(reason, target, info, contract)
         if spec_need is not None:
-            out.append(f"  {spec_need['header']}")
+            if not search_limited:
+                out.append(f"  {spec_need['header']}")
             if spec_need["goal"]:
                 label = 'sampled specification goal' if search_limited else 'specification goal to show'
                 out.append(f"  {label}: {spec_need['goal']}")
@@ -2017,13 +2046,16 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         elif raw_lines and raw_lines[0].strip() == "need held":
             n_held = next((l.split()[1] for l in raw_lines[1:] if l.startswith("c ") and len(l.split()) >= 2), "?")
             calls = _held_calls(reason, target, info, contract)
+            label = 'sampled call' if search_limited else 'need held'
             if calls:
-                out.append(f"  need held: {calls['needed']}")
+                out.append(f"  {label}: {calls['needed']}")
                 out.extend(f"    held {i}: {call}" for i, call in enumerate(calls['held']))
                 if not calls['held']:
                     out.append("    no call values held")
             else:
-                out.append(f"  need held: no match found among {n_held} held value(s)")
+                out.append(f"  {label}: no match found among {n_held} held value(s)")
+        elif search_limited and raw_lines and raw_lines[0].startswith('need '):
+            out.append('  sampled request: ' + raw_lines[0])
         else:
             for line in raw_lines:
                 line = line.replace('a read of the frame where nothing was written',
@@ -2034,8 +2066,37 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                                 contracts=contracts, obligation=obligation)
         if hint:
             out.append(f"  {hint}")
-    out.extend(_place_lines(_place_context(info, row)))
+    phase = (obligation or {}).get('phase')
+    returning = phase in ('returns', 'ensures-return') or (not phase and (row or {}).get('asm') == 'ret')
+    if not (search_limited and returning):
+        out.extend(_place_lines(place))
     return _demangle_module_names("\n".join(out), info), arith
+
+
+def _source_stop(message, by_sym, pc, fn, reason, target, contract, spec_text):
+    """Keep the counter that stopped the search separate from its example question."""
+    limited = 'search budget exceeded' in message
+    text, arith = format_source_diagnostic(by_sym, pc, fn, reason, target, contract, spec_text,
+                                           search_limited=limited)
+    info = by_sym.get(fn)
+    reason, site = _parse_obligation_meta(reason)
+    selected = dict(function=fn, pc=pc, site=site, search_limited=limited,
+                    request=reason.partition('\n')[0], arithmetic=arith,
+                    spec=parse_spec_need(reason, target, info, contract))
+    if limited:
+        count = re.search(r'search budget exceeded after ([^;)\n]+)', message)
+        if count:
+            selected['limit'] = count[1]
+            title, _, sample = text.partition('\n')
+            text = f'{title}\n  search budget exceeded after {count[1]}\n{sample}'
+    calls = _held_calls(reason, target, info, contract)
+    if calls:
+        selected['calls'] = calls
+    row = next((r for r in (info or {}).get('line_map', ()) if r['pc'] == pc), None)
+    place = _place_context(info, row, site)
+    if place:
+        selected['place'] = place
+    return text, selected
 
 
 def _comparison_text(comparison):
@@ -2235,7 +2296,7 @@ def run_check(src_path, fn_names=None, arch=None,
               do_trace=False, align=0, arg_overrides=None, budgets=None, target=None, stores=(),
               *, verifier='odeverify', as_helper=False, search=None):
     """Compile -> prove -> verify via `odeverify` -> optional performance & memory advice.
-    Returns a structured dict with verdict (`shown`, `refused`, `no proof found`, or `FALSE`),
+    Returns a structured dict with verdict (`shown`, `no proof found` or `refused with a proof`),
     timings, diagnostics mapped to source lines, decoded arithmetic goals, and advice."""
     import built, estimate, ode_unified, prove, refute_conc, statement
     if verifier not in ('odeverify', 'both'):
@@ -2279,27 +2340,29 @@ def run_check(src_path, fn_names=None, arch=None,
         except SystemExit as exc:
             t_prove = time.time() - t1
             pc, fn_sym, raw = prove.locate_failure(st_path, pf_path, str(exc))
-            diag, arith = format_source_diagnostic(
-                by_sym, pc, fn_sym, raw, target=target, contract=contracts.get(fn_sym), spec_text=spec_text,
-                search_limited='search budget exceeded' in str(exc),
-            )
+            diag, selected = _source_stop(str(exc), by_sym, pc, fn_sym, raw, target, contracts.get(fn_sym), spec_text)
             ref = None
             probe_sym = fn_sym if fn_sym in progs else compiled[-1]["symbol"]
             if probe_sym in progs:
                 ref = refute_conc.refute_function(progs, probe_sym, spec_text, target, line_maps=lmaps)
-                diag = diag + "\n" + refute_conc.format_refutation(ref, probe_sym)
-            verdict = "FALSE" if (ref and ref["status"] == "FALSE") else "no proof found"
+                probe = refute_conc.format_refutation(ref, probe_sym)
+                if ref['status'] == 'FALSE':
+                    diag = probe + '\n' + diag.removeprefix('no proof found. ')
+                else:
+                    diag += '\n' + probe
+            counterexample = ref and ref['status'] == 'FALSE'
             return {
-                "verdict": verdict,
-                "stop_cause": ('search_limit' if 'search budget exceeded' in str(exc) else
-                               'counterexample' if ref and ref['status'] == 'FALSE' else 'proof_stop'),
+                "verdict": 'refused with a proof' if counterexample else 'no proof found',
+                "stop_cause": ('counterexample' if counterexample else
+                               'search_limit' if selected['search_limited'] else 'proof_stop'),
+                "selected": selected,
                 "target": target,
                 "compile_s": round(t_compile, 3),
                 "prove_s": round(t_prove, 3),
                 "verify_s": 0.0,
                 "pc": pc,
                 "fn": fn_sym,
-                "arithmetic": arith,
+                "arithmetic": selected['arithmetic'],
                 "refutation": ref,
                 "diagnostic": diag,
                 "raw": str(exc),
@@ -2336,7 +2399,7 @@ def run_check(src_path, fn_names=None, arch=None,
             if ref is not None:
                 diag = diag + "\n" + refute_conc.format_refutation(ref, probe_sym)
             if ref and ref['status'] == 'FALSE':
-                failure['verdict'] = 'FALSE'
+                failure['verdict'] = 'refused with a proof'
             return dict(failure, stop_cause='evidence_rejected', pc=pc, fn=fn_sym,
                         arithmetic=arith, refutation=ref, diagnostic=diag)
 
@@ -2964,33 +3027,18 @@ def main(argv=None):
             )
         except ode_audit.PackProofError as exc:
             by_sym = {exc.fn_sym: exc.info} if (exc.fn_sym and exc.info) else {}
-            search_limited = 'search budget exceeded' in str(exc)
-            diag, arith = format_source_diagnostic(
-                by_sym, exc.pc, exc.fn_sym, exc.reason,
-                target=exc.target, contract=exc.contract, spec_text=exc.spec_text,
-                search_limited=search_limited,
-            )
+            diag, selected = _source_stop(str(exc), by_sym, exc.pc, exc.fn_sym, exc.reason,
+                                          exc.target, exc.contract, exc.spec_text)
             also_txt = format_also_proof_failures(
                 exc.also_failures, target=exc.target, spec_text=exc.spec_text,
             )
             report = '\n'.join(s for s in (diag, exc.extra_note, also_txt) if s)
             counterexample = exc.reason.startswith('refused with a proof:')
             if args.json:
-                reason, site = _parse_obligation_meta(exc.reason)
-                selected = dict(function=exc.fn_sym, pc=exc.pc, site=site, search_limited=search_limited,
-                                request=reason.partition('\n')[0], arithmetic=arith,
-                                spec=parse_spec_need(reason, exc.target, exc.info, exc.contract))
-                calls = _held_calls(reason, exc.target, exc.info, exc.contract)
-                if calls:
-                    selected['calls'] = calls
-                row = next((r for r in (exc.info or {}).get('line_map', ()) if r['pc'] == exc.pc), None)
-                place = _place_context(exc.info, row)
-                if place:
-                    selected['place'] = place
                 result = {} if search is None else dict(search=search)
                 result.update(diagnostic=report, selected=selected,
-                              stop_cause=('search_limit' if search_limited else
-                                          'counterexample' if counterexample else 'proof_stop'),
+                              stop_cause=('counterexample' if counterexample else
+                                          'search_limit' if selected['search_limited'] else 'proof_stop'),
                               verdict='refused with a proof' if counterexample else 'no proof found')
                 print(json.dumps(result))
                 return 1

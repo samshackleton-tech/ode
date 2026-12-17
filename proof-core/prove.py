@@ -1270,8 +1270,9 @@ def stopped_text(symbol, last, runs, why):
         rep = parse_reply(last)
         if rep.is_refused and not rep.is_spec_local:
             return f"prove: no proof of {symbol} found. The verifier's last word:\n{last}"
-    return (f"prove: no proof of {symbol} found (search budget exceeded after {runs} verifier queries{why}; "
-            f"set ODE_PROVE_MAX_ASKS/ODE_PROVE_MAX_LIVES to raise). The verifier's last word:\n{last}")
+    unit = 'query' if runs == 1 else 'queries'
+    return (f"prove: no proof of {symbol} found (search budget exceeded after {runs} verifier {unit}{why}). "
+            f"The verifier's last word:\n{last}")
 
 
 def _spec_limit(opened, meta):
@@ -1507,7 +1508,7 @@ class Prover:
         self.until = until                  # the time (time.time()) after which the search gives up
         self.max_lives = max_lives          # deterministic branch-split fuel per function (`t live` count)
         self.fast_fail = fast_fail
-        self.max_churn = max_churn          # deterministic per-goal backtrack cap (resets whenever proof advances)
+        self.max_churn = max_churn          # backtracking across goals since the deepest prefix
         self.max_fact_work = max_fact_work  # deterministic total fact-inspection work cap across all queries
         self.max_solver_work = max_solver_work  # deterministic total arithmetic solver work cap across all queries
         self.max_facts = max_facts          # optional per-session ODE_PROVE_MAX_FACTS override (e.g. secondary diagnostics)
@@ -1726,7 +1727,8 @@ class Prover:
                 self.max_seen_churn = self.goal_churn
             if self.max_churn is not None and self.goal_churn >= self.max_churn:
                 prefix = "fast-fail: " if self.fast_fail else ""
-                self.give_up(f"{prefix}{self.goal_churn} search steps at one goal without advancing")
+                unit = 'step' if self.goal_churn == 1 else 'steps'
+                self.give_up(f"{prefix}{self.goal_churn} search {unit} without a new proof-depth maximum")
         self.runs += 1
         if FROM_THE_START or not os.path.exists(session.EXE):
             # the verifier itself, from the proof's first line each time

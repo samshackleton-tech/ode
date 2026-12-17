@@ -574,7 +574,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `kzqrnk733jgnrjgdboclxmjmgt7n3gcexranruxfl4jvhyesfixa`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `obvh6voglgxg7aamxj2pedwa44d5yrnpchh7ske76mya2toqegwa`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
@@ -636,8 +636,8 @@ Check the verdict as well as the exit status. A counterexample and a failed sear
   size: 7.85pt, breakable: false,
   ([Outcome], [Tool(s) & exit code], [What happened], [What it does not establish]),
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[shown]], [`audit`, `pack`: `0`\ `check`: `0` (`2` if over budget)], [All selected verifiers accepted the decoded program and its proof.], [That the contract expresses the desired result, the linker preserves it, or timing is independent of the input.],
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[refused with a proof]], [`check`, `refute`: `1`], [A counterexample: a concrete execution on admissible input violates the contract under the table semantics.], [Whether a repaired implementation meets the contract.],
-  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[no proof found] / `refused`], [`check`, `pack`, `audit` or verifier refusal: `1`], [Search stopped, or the tool rejected the object, proof or ID.], [That the machine code is wrong.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[refused with a proof]], [`check`, `pack`, `refute`: `1`], [A counterexample: a concrete execution on admissible input violates the contract under the table semantics.], [Whether a repaired implementation meets the contract.],
+  [#text(font: "Menlo", size: 7.5pt, weight: "bold")[no proof found] / `refused`], [`check`, `pack`, `audit` or verifier refusal: `1`], [Search stopped, or the tool rejected the object, proof or ID. At a search limit the question is a sample.], [That the machine code is wrong.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[budget FAIL] / input error], [`check`, `advise` or parser: `2`], [An author limit failed or an input was invalid.], [A performance measurement or a change in what the proof shows.],
   [#text(font: "Menlo", size: 7.5pt, weight: "bold")[run]], [`spec-test` or `refute` with no hit: `0`], [The tool evaluated selected inputs.], [A result for inputs outside the test.],
 )
@@ -680,7 +680,7 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 #block(width: 6.80in)[
 Will the code in the ELF file meet the contract Bob chose? When `ode audit` reports `shown`, a verifier has accepted a proof about the decoded instructions. Bob must also establish that he will run those instructions (§6).
 
-What does Bob rely on for that verdict?
+Every mode uses the same translation from the file to the statement. What else does Bob rely on?
 - *Lean* (`--verifier odeverify`). The Lean kernel checks the soundness theorem using three axioms: `propext`, `Classical.choice` and `Quot.sound`. Bob relies on the kernel and these axioms for that theorem, and on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
 - *Rust* (`--verifier verify2`). Bob relies on a second implementation, `ode-verify2`, and its compilation by `rustc` with overflow checks. The Lean theorem covers only the Lean verifier.
 - *Both* (`--verifier both`). Each verifier must report `shown` for the same statement and proof bytes. A disagreement stops the audit. An error in the shared translation or in the contract can affect both.
@@ -698,12 +698,12 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   ([Evidence], [Component], [What Bob needs or can conclude]),
   [*Assumptions*], [Contract identity], [The audit compares the hash of the canonical text and the ID in the entry symbol with Bob’s `EXPECTED_ID` (§2.2). Bob relies on BLAKE3’s collision resistance to identify that text.],
   [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and translate the contracts and instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result.],
-  [], [Instruction tables], [The two tables must describe how each processor decodes instructions, changes registers and memory, and computes the addresses in the trace.],
+  [], [Instruction tables], [The tables must describe how the processor decodes instructions, changes registers and memory, and computes addresses. Agreement with a second model alone cannot establish this.],
   table.hline(stroke: 0.55pt + slate),
   [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its decoded contract (`verify_all_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2 (`SoundTop.lean`).],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
   table.hline(stroke: 0.55pt + slate),
-  [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The rest require a control transfer, a system call or a data address from a file.],
+  [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The other #(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) and #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) rows respectively require a control transfer, a system call or a data address from a file.],
   table.hline(stroke: 0.55pt + slate),
   [*Other duties*], [Meaning of the contract], [The decoded statement omits the declared types of `spec fn` arguments and results. Check each definition on its full domain (§2.1) and check that the contract states every required property.],
   [], [Execution environment], [Bob assesses OS behavior beyond the modeled Linux reads, writes and exit. He also assesses concurrency, allocation, speculation, power, variable latency and changes after linking.],

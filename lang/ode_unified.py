@@ -451,6 +451,12 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         for orig, full in export_maps[dep["key"]].items():
             pretty_names[full] = f"{alias}.{orig}"
 
+    def source_names(message):
+        location, sep, body = message.partition(': line ')
+        if not sep:
+            location, body = '', message
+        return location + sep + re.sub(r'\bm\d+__\w+\b', lambda m: pretty_names.get(m[0], m[0]), body)
+
     merged_ast = P.FileAst(uses=[], items=merged_items, src=src)
     try:
         staged_all, mod_maps = ode2_proto.stage_file(merged_ast, target=target)
@@ -459,9 +465,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         tm = ode2_type.check_module(staged_all, mod_maps=mod_maps)
         bundle = ode2_lower.DirectLowerer(tm, helper_names=helper_names).lower()
     except (ode2_proto.Ode2ProtoErr, ode2_type.Ode2TypeErr, ode2_lower.Ode2LowerErr) as exc:
-        location, sep, body = str(exc).partition(': line ')
-        body = re.sub(r'\bm\d+__\w+\b', lambda m: pretty_names.get(m[0], m[0]), body)
-        raise UnifiedErr(location + sep + body) from exc
+        raise UnifiedErr(source_names(str(exc))) from exc
 
     spec_def_names = {sf.name: pretty_names.get(sf.name, sf.name) for sf in tm.spec_order}
     ordered_fns = _lower_all_hl(
@@ -471,6 +475,12 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         # Pack never passes this selection. An explicit C entry remains C.
         root_names=root_fn_names.difference(helper_names),
     )
+    # A lowering error belongs to one target and may be reported only
+    # when that target is selected. Preserve the same module spelling.
+    for fn in ordered_fns:
+        for impl in fn['impls'].values():
+            if impl.get('hl_err'):
+                impl['hl_err'] = source_names(impl['hl_err'])
     fns_by_name = {f["name"]: f for f in ordered_fns}
     root_fns = [f for f in ordered_fns if f["name"] in root_fn_names]
 

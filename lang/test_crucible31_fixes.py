@@ -477,10 +477,10 @@ extern "C" fn entry(o: &out Val, x: u64<0..2>) ensures o.hi == val(x), o.hi < 2 
     def test_join_and_loop_at_one_pc_do_not_swap_diagnostics(self):
         # The source join emits no instruction. Its first PC is also the
         # loop's, but its first clause is not the loop's first clause.
-        loop = dict(line=6, kind='for', place_facts=[('maintains', 'n == (r+3)/4')])
-        join = dict(line=5, inst_line=6, place_facts=[('maintains', 'weight(x) >= 1')])
-        info = dict(hl_meta={'joins': [join], 'loops': [loop]}, frame=None,
-                    line_map=[dict(pc=8, line=6, file='input.ode', asm='cmp x1, 0', hl_src='for i in 0..n {')])
+        loop = dict(line=6, instruction=12, kind='for', place_facts=[('maintains', 'n == (r+3)/4')])
+        join = dict(line=5, instruction=12, place_facts=[('maintains', 'weight(x) >= 1')])
+        info = dict(hl_meta={'joins': [join], 'loops': [loop], 'place_at': {12: ('loops', 0)}}, frame=None,
+                    line_map=[dict(pc=8, line=6, lowered_index=12, file='input.ode', asm='cmp x1, 0', hl_src='for i in 0..n {')])
         reason = ('refused: a use of a definition can only be said to be equal to a number\n'
                   'obligation join-entry maintains idx=0 pc=8')
         text, _ = ode_tool.format_source_diagnostic({'f': info}, 8, 'f', reason, target='arm64')

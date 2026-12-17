@@ -1384,13 +1384,9 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
             contract = sp.contracts.get(orig_sym)
         except Exception:
             contract = None
-    # A static count of branches does not explain why the search stopped.
-    extra_note = ""
-    if "search budget exceeded" in msg:
-        limit = re.search(r"search budget exceeded after [^;)]*", msg)
-        extra_note = "NOTE: " + (limit[0] if limit else "search budget exceeded")
-    elif prove.BOTH_SEARCHES in msg:
-        extra_note = "NOTE: the quick search stopped early; the full search found no proof."
+    # The source report for both check and pack reads the counters from msg.
+    extra_note = ("NOTE: the quick search stopped early; the full search found no proof."
+                  if prove.BOTH_SEARCHES in msg else "")
     also_out = []
     sp_all = None
     if full_spec_text and getattr(exc, "also", None):

@@ -197,9 +197,9 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Outcome*], [*Command & exit*], [*Meaning*], [*Next action*]),
     [#text(font: "Menlo", size: 7.4pt)[shown]], [`pack`, `audit`: 0\ `check`: 0 or 2], [All selected verifiers accepted the proof.], [Check the expected ID, target, ABI and full code coverage.],
-    [#text(font: "Menlo", size: 7.4pt)[refused with a proof]], [`check`, `refute`: 1], [A concrete execution contradicts the contract.], [Inspect the input and the violated clause.],
-    [#text(font: "Menlo", size: 7.4pt)[no proof found]], [`check`, `pack`: 1], [The prover stopped. The code may be correct.], [At a limit, the displayed step is only a sample. For long expansions try a loop with an invariant. Otherwise inspect the goal.],
-    [#text(font: "Menlo", size: 7.4pt)[run]], [`spec-test`: 0], [A test on selected inputs.], [Ask for a proof before release.],
+    [#text(font: "Menlo", size: 7.4pt)[refused with a proof]], [`check`, `pack`, `refute`: 1], [A concrete execution contradicts the contract.], [Inspect the input and the violated clause.],
+    [#text(font: "Menlo", size: 7.4pt)[no proof found]], [`check`, `pack`: 1], [The prover stopped. The code may be correct.], [At a limit read the counters. The question is a sample. For long expansions try a loop with an invariant. Otherwise inspect the named obligation.],
+    [#text(font: "Menlo", size: 7.4pt)[run]], [`spec-test`, `refute`: 0], [A test, not a proof. Zero cases give no result.], [Ask for a proof before release.],
   )
 ]
 

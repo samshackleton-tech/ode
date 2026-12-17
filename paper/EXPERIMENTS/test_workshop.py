@@ -57,6 +57,17 @@ class WorkshopTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 apply(bad)
 
+    def test_rejected_transactions_name_the_conflict(self):
+        edit = 'EDIT 1 2\n```ode\nnew\n```\n'
+        append = 'APPEND\n```ode\nlast\n```\n'
+        for reply, message in [('ASM f\nASM g', 'after the final action'),
+                               ('PROVE f\n'+edit+'SUBMIT', 'after the final action'),
+                               ('LOAD notes.md\nPROVE f', 'LOAD by itself'),
+                               (append+edit+'SHOW', 'APPEND must come last'),
+                               (edit+edit+'SHOW', 'overlapping EDIT ranges.*1.*2')]:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                workshop.apply_action('a\nb\nc\n', reply, 'demo', workflow='forecast')
+
     def test_terminal_operation_and_atomic_append(self):
         update = 'EDIT 2 2\n```ode\nnew\n```\nAPPEND\n```ode\nend\n```\nPROVE f'
         row = workshop.apply_action('a\nb\n', update, 'entry')

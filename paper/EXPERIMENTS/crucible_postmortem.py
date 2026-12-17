@@ -84,6 +84,11 @@ def _wall_elapsed_s(cell: dict) -> float | None:
 
 def normalize_diag_signature(category: str, diag_text: str, selected=None, stop_cause=None) -> str:
     """Prefer the recorded question and proof phase. Parse text for older runs."""
+    if category == 'concrete_counterexample' or stop_cause == 'counterexample':
+        # A separate probe can show an error after proof search stops.
+        # Cluster those by the discrepancy, not the sampled search step.
+        why = re.search(r'(?m)^\s*why:[ \t]+(.+)$', run_suite.extract_primary_diagnostic(diag_text))
+        return _normalize_signature(why[1] if why else 'concrete counterexample')
     selected = selected or {}
     request = selected.get('request', '')
     if request.startswith('need '):

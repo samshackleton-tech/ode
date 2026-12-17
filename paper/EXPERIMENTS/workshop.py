@@ -243,7 +243,12 @@ def apply_action(source, reply, entry, *, helpers=True, workflow=None):
     # A note cannot add another operation or supply more source blocks.
     conflict = any('```' in line or re.match(r'\s*(?:WRITE|APPEND|HEADER|EDIT|SHOW|SUBMIT|ASM|PROBE|PROVE|STOP|LOAD)\b', line)
                    for line in commands)
-    if not action or conflict or (not helpers and cmd.startswith('PROVE')):
+    if cmd.split()[:1] == ['LOAD']:
+        raise ValueError('if offered, send LOAD by itself: one LOAD <filename> line per file, no edits or tool actions')
+    if action and conflict:
+        raise ValueError('another command or code block after the final action. '
+                         'Send edits first, then one tool request or SUBMIT.')
+    if not action or (not helpers and cmd.startswith('PROVE')):
         choices = 'SHOW, ASM name, PROBE name' + (', PROVE name' if helpers else '')
         raise ValueError(f'expected one final action: {choices} or SUBMIT')
     op, name = cmd.split()[0], action[2]
@@ -253,12 +258,15 @@ def apply_action(source, reply, entry, *, helpers=True, workflow=None):
     regular = edits[:cut]
     if any(e[3] != 'HEADER' for e in edits[cut:]):
         raise ValueError('put HEADER blocks after the other edits')
-    if len(regular) > 1 and (any(e[3] != 'EDIT' for e in regular[:-1]) or regular[-1][3] == 'WRITE'):
-        raise ValueError('use WRITE alone, or EDITs followed by at most one APPEND')
+    if len(regular) > 1 and any(e[3] == 'WRITE' for e in regular):
+        raise ValueError('WRITE replaces the file; do not combine it with EDIT or APPEND')
+    if any(e[3] == 'APPEND' for e in regular[:-1]):
+        raise ValueError('APPEND must come last among the edits, after all EDIT blocks')
     previous = len(lines) + 1
     for start, end, body, _ in sorted(regular, reverse=True):
         if end > previous or start == end == previous:
-            raise ValueError('overlapping EDIT ranges')
+            raise ValueError(f'overlapping EDIT ranges at {start+1}..{end} and the edit starting at {previous+1}. '
+                             'Use distinct lines in the same numbered file.')
         lines[start:end] = body
         previous = start
     for _, _, body, _ in edits[cut:]:

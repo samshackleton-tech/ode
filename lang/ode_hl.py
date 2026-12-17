@@ -430,7 +430,12 @@ class HLLower:
     def emit(self, line, text):
         s = text.strip()
         if s and not s.startswith("@") and s != "wrap":
-            self._last_place = None
+            # The next instruction can be outside the block that ended
+            # with a join. An expanded line can also have many copies.
+            if self._last_place is not None:
+                sites = self.joins_meta if self._last_place['is_join'] else self.loops_meta
+                sites[-1]['instruction'] = len(self.out_lines)
+                self._last_place = None
             if self.active_place is not None:
                 self.place_at[len(self.out_lines)] = self.active_place
         self.out_lines.append((line, text))
@@ -1957,6 +1962,9 @@ class HLLower:
                 return
             if nm in _IN_PLACE_VEC4:
                 raise HLErr(self._in_place_vec_rule(line, nm))
+            if nm == 'shuffle_bytes':
+                raise HLErr(f"{self.src}: line {line}: unknown vector intrinsic `{nm}`. "
+                            "The x86-64 byte shuffle is `pshufb(data, selectors)` on two `u32x4` vectors.")
             raise HLErr(
                 f"{self.src}: line {line}: unknown vector intrinsic `{nm}` "
                 f"(portable 1-to-1 u32x4 ops: `u64_to_vec(x)`, `v >> k`, `v << k`, "
@@ -2330,12 +2338,25 @@ class HLLower:
             else:
                 prev_kind = "join invariant" if prev["is_join"] else "loop invariant"
                 cur_kind = "join invariant" if is_join else "loop invariant"
-                extra = sorted(prev["user_parts"] - cur_user_set)
-                extra_note = f" (facts only in first place: {', '.join(extra[:3])})" if extra else ""
+                details = []
+                for which, parts in [('first', prev['user_parts'] - cur_user_set),
+                                     ('second', cur_user_set - prev['user_parts'])]:
+                    if parts:
+                        clauses = ', '.join(sorted(parts)[:3])
+                        details.append(f'only in the {which}: {clauses}')
+                if not details:
+                    match = prev['obligations'] == cur_obligations
+                    details.append('same clauses' if match else 'same written facts, different lowered obligations')
+                if prev['line'] == line:
+                    details.append('both from the same source line')
+                if is_join and prev['is_join']:
+                    remedy = 'Use one `join invariant` with the facts every incoming path can prove.'
+                else:
+                    remedy = 'State one loop invariant that holds on entry and on every back edge.'
                 raise HLErr(
                     f"{self.src}: line {line}: two proof places at the same instruction "
-                    f"({prev_kind} on line {prev['line']}, {cur_kind} on line {line}){extra_note}; "
-                    f"fold entry/back-edge facts into one loop invariant or omit the redundant join"
+                    f"({prev_kind} on line {prev['line']}, {cur_kind} on line {line}); "
+                    f"{'; '.join(details)}. {remedy}"
                 )
 
         p_start = len(self.out_lines)
@@ -2904,7 +2925,6 @@ class HLLower:
                 "maintains": list(st.facts),
                 "writes": [_fmt_write_clause(w) for w in active_w],
                 "place_facts": join_pfs,
-                "_out_idx": len(self.out_lines),
             })
             for jp in join_parts:
                 self.active_facts.append((jp, self._spec_fact_vars(jp)))
@@ -2937,25 +2957,6 @@ class HLLower:
         verify_lowered_invariants(self, lines_out)
         clobbered = _compute_clobbered_regs(lines_out, self.arch, self.callee_saved, self.callee_clobbers, self_name=self.fn_name, self_preserved=self.self_passthrough_regs, has_return=self.has_return)
         auto_calling = _build_auto_calling(self.params, self.arch, clobbered, has_return=self.has_return, arg_regs=self.fn_arg_regs)
-        joins_out = []
-        for jn in self.joins_meta:
-            idx0 = jn.get("_out_idx", 0)
-            in_blk = False
-            inst_ln = jn["line"]
-            for ln, txt in self.out_lines[idx0:]:
-                ts = txt.strip()
-                if in_blk:
-                    if ts == "}":
-                        in_blk = False
-                    continue
-                if ts in ("place {", "check {"):
-                    in_blk = True
-                    continue
-                if not ts or ts.endswith(":"):
-                    continue
-                inst_ln = ln
-                break
-            joins_out.append({k: v for k, v in jn.items() if k != "_out_idx"} | {"inst_line": inst_ln})
         return {
             "lines": lines_out,
             "line_nos": [ln for ln, _ in self.out_lines],
@@ -2972,7 +2973,7 @@ class HLLower:
             "local_stack": self.total_stack,
             "stack_breakdown": dict(getattr(self, "stack_breakdown", {})),
             "loops": list(self.loops_meta),
-            "joins": joins_out,
+            "joins": list(self.joins_meta),
             "place_at": self.place_at,
         }
 
@@ -3131,7 +3132,7 @@ def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, exp
 
 
 def format_asm_report(fn_name, hl_meta, line_map=None):
-    """Format the `< 50 ms` `ode advise --asm` register/spill map and side-by-side lowering view."""
+    """Show the register and stack assignments beside the lowered instructions."""
     out = []
     arch = hl_meta["arch"]
     spills = hl_meta["spills"]
