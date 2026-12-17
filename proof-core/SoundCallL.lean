@@ -2546,7 +2546,7 @@ theorem symCallL_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) ∧
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
-  have C := callFrameTouch_carried c (c.fixeds ++ c.inouts) H wf
+  have C := callFrameTouch_carried c H wf
   obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCallL'_sound E h C.holds C.wf q hq i F hret hex hva
   refine ⟨h8, hw, hpre, hread, hwrite, fun s2 p2 d2 => ?_⟩
   obtain ⟨hrip, ρ', C'⟩ := hpost s2 p2 d2

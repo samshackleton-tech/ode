@@ -228,6 +228,15 @@ def by_kind(e, kinds, name):
     if e[0] == "name": return kinds[e[1]](e) if e[1] in kinds else e
     if e[0] == "num": return e
     if e[0] == "bin": return ("bin", e[1], by_kind(e[2], kinds, name), by_kind(e[3], kinds, name))
+    if e[0] == "ifx": return ("ifx", *(by_kind(a, kinds, name) for a in e[1:]))
+    if e[0] in ("each", "let"):
+        # The local name shadows an argument in the body only. Bounds
+        # and the initializer are evaluated in the surrounding scope.
+        var = e[2] if e[0] == "each" else e[1]
+        inner = {a: use for a, use in kinds.items() if a != var}
+        if e[0] == "each":
+            return ("each", by_kind(e[1], inner, name), var, by_kind(e[3], kinds, name), by_kind(e[4], kinds, name))
+        return ("let", var, by_kind(e[2], kinds, name), by_kind(e[3], inner, name))
     if e[0] == "call": return ("call", e[1], [by_kind(a, kinds, name) for a in e[2]])
     if e[0] == "list": return ("list", [by_kind(a, kinds, name) for a in e[1]])
     if e[0] == "index": return ("index", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name))
@@ -245,7 +254,6 @@ def by_kind(e, kinds, name):
             return [x for field, x in inner[1] if field == e[2]][0]
         return ("field", inner, e[2])
     if e[0] == "record": return ("record", [(field, by_kind(x, kinds, name)) for field, x in e[1]])
-    # (a form that gives a name, a `let` or a list made thing by thing, could give an argument's name again)
     raise SystemExit(f"statement: the contract of {name}: beside arguments whose names stand for words, counters or records "
                      f"an expression of this form is not read yet: {e!r}")
 
@@ -664,6 +672,8 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         tag = e[0]
         if tag == "name":
             return set() if e[1] in bound else {e[1]}
+        if tag == "let":
+            return _free_names(e[2], bound) | _free_names(e[3], bound | {e[1]})
         if tag == "each":
             # ("each", body, var, lo, hi)
             return _free_names(e[3], bound) | _free_names(e[4], bound) | _free_names(e[1], bound | {e[2]})

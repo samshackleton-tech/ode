@@ -272,22 +272,36 @@ theorem touchFrameRange_carried {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st 
         have C2 := touchFrameRange_carried c count (k + 1) C1.holds C1.wf
         exact ⟨C2.agree, C2.mono, C2.holds, C2.wf⟩
 
-/-- Before a call, putting the frame's words into the table changes nothing the verifier holds. -/
-theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st : State} (c : Contract) :
-    ∀ (runs : List (String × Nat × Nat)) {s : Sym}, Holds ctx s0 ρ s st → WF ctx s →
-      Carried ctx s0 ρ s ρ (runs.foldl (fun s (x : String × Nat × Nat) =>
-        match frameAt s x.2.1 with
-        | some k => { s with tab := touchFrameRange s k (x.2.2 / 4) 0 }
-        | none => s) s) st
-  | [], s, H, wf => Carried.here H wf
-  | x :: runs, s, H, wf => by
-    simp only [List.foldl_cons]
-    cases hf : frameAt s x.2.1 with
-    | none => exact callFrameTouch_carried c runs H wf
-    | some k =>
-      have C1 := touchFrameRange_carried k (x.2.2 / 4) 0 H wf
-      have C2 := callFrameTouch_carried c runs C1.holds C1.wf
-      exact ⟨C2.agree, C2.mono, C2.holds, C2.wf⟩
+/-- Before a call, putting the frame's words into the table changes neither
+    the registers nor the meaning of any fact the verifier holds. -/
+theorem callFrameTouch_reg (s : Sym) (c : Contract) : (callFrameTouch s c).reg = s.reg := by
+  unfold callFrameTouch
+  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
+  | nil => rfl
+  | cons arg more ih =>
+    obtain ⟨r, n⟩ := arg
+    rw [List.foldl_cons, ih]
+    simp only [touchFrameArg]
+    split
+    · split <;> rfl
+    · rfl
+
+theorem callFrameTouch_carried {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {st : State} {s : Sym}
+    (c : Contract) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    Carried ctx s0 ρ s ρ (callFrameTouch s c) st := by
+  unfold callFrameTouch
+  induction c.frameReads ++ c.inouts.map Prod.snd generalizing s with
+  | nil => exact Carried.here H wf
+  | cons arg more ih =>
+    obtain ⟨r, n⟩ := arg
+    have C : Carried ctx s0 ρ s ρ (touchFrameArg s (r, n)) st := by
+      simp only [touchFrameArg]
+      split
+      · split
+        · exact touchFrameRange_carried _ _ _ H wf
+        · exact Carried.here H wf
+      · exact Carried.here H wf
+    exact C.then (ih C.holds C.wf)
 
 /-- A part of the frame a called function is given: the register points there, the part lies in the frame
 at or above the stack pointer, in whole cells, and each of its words is the term found for it. -/

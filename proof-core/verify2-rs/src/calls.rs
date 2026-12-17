@@ -595,15 +595,17 @@ fn frame_touch_span(st: &mut SymState, c_off: i64, cnt: usize) {
     }
 }
 
-fn call_frame_touch(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    c_fixeds: &[(String, String, usize)],
-    c_inouts: &[(String, String, usize)],
-) {
-    for (_, rn, cnt) in c_fixeds.iter().chain(c_inouts.iter()) {
-        if let Some(c_off) = frame_at_reg(ctx, st, rn) {
-            frame_touch_span(st, c_off, *cnt);
+fn call_frame_touch(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, sp: i64) {
+    let bytes = c.args.iter().zip(regs).filter_map(|(a, r)| match a.kind {
+        ArgKind::BytesConst(n) => Some((r, n)),
+        _ => None,
+    });
+    fn span((_, r, n): &(String, String, usize)) -> (&String, usize) { (r, *n) }
+    for (rn, cnt) in runs.fixeds.iter().map(span).chain(bytes).chain(runs.inouts.iter().map(span)) {
+        if let Some(off) = frame_at_reg(ctx, st, rn) {
+            if sp <= off && off as i128 + cnt as i128 <= 0 && cnt % 8 == 0 {
+                frame_touch_span(st, off, cnt);
+            }
         }
     }
 }
@@ -622,21 +624,6 @@ fn find_frame_run<'a>(
     st.frame_runs
         .iter()
         .find(|fr| fr.off == cw && fr.byte_len() == cnt)
-}
-
-fn call_frame_touch_b(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, c_arg_regs: &[String], sp_c: i64) {
-    for (i, a) in c.args.iter().enumerate() {
-        if let ArgKind::BytesConst(cnt) = &a.kind {
-            let cnt = *cnt;
-            if cnt > 0 && (cnt % 8) == 0 {
-                if let Some(c_off) = frame_at_reg(ctx, st, &c_arg_regs[i]) {
-                    if sp_c <= c_off && (c_off as i128) + (cnt as i128) <= 0 {
-                        frame_touch_span(st, c_off, cnt);
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c_outs: &[(String, String, usize)]) {
@@ -806,6 +793,26 @@ fn region_part(ctx: &FnCtx<'_>, st: &SymState, rname: &str, lrow: &Row) -> Optio
         }
     }
     None
+}
+
+// A callee reads the same input regardless of the form of its output equation.
+fn byte_input(
+    ctx: &FnCtx<'_>, st: &SymState, kind: &ArgKind, rn: &str, runs: &CalleeRuns,
+    sp: i64, output: Option<(i64, usize)>,
+) -> Option<WVal> {
+    let (len, _) = bytes_len_row(kind, &runs.rmap, &st.regs)?;
+    if let Some((br, off, n)) = region_part(ctx, st, rn, &len) {
+        return Some(WVal::Span(br, off, n));
+    }
+    let ArgKind::BytesConst(n) = *kind else { return None };
+    if n == 0 { return None; }
+    let (at, ids) = frame_run(ctx, st, rn, n, sp)?;
+    if let Some((dst, size)) = output {
+        if at as i128 + n as i128 > dst as i128 && dst as i128 + size as i128 > at as i128 {
+            return None;
+        }
+    }
+    Some(WVal::WBytes(ids))
 }
 
 pub fn need_covered(ctx: &FnCtx<'_>, st: &SymState, what: &str) -> bool {
@@ -2135,7 +2142,7 @@ pub fn do_sym_call(
         if !cruns.vas.is_empty() {
             return Err("callee with both lane table and valarray not handled".to_string());
         }
-        call_frame_touch(ctx, st, &cruns.fixeds, &cruns.inouts);
+        call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
         if !(cruns.inouts.is_empty()
             && c.ensures.is_empty()
             && cruns.regions.is_empty()
@@ -2371,7 +2378,7 @@ pub fn do_sym_call(
             return Err("the byte-output call rule does not cover fixed inputs, memory bounds, value arrays or a named result".to_string());
         }
         call_touch(ctx, st, &cruns.outs);
-        call_frame_touch_b(ctx, st, c, &c_arg_regs, sp_c);
+        call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
         if cruns.outs.len() != 1 || c.ensures.len() != 1 {
             return Err("byte-output callee must have one out and one ensures".to_string());
         }
@@ -2409,44 +2416,10 @@ pub fn do_sym_call(
                     wenv_b.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
                 }
                 ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                    let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
-                        return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
-                    };
-                    if let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) {
-                        wenv_b.insert(a.name.clone(), WVal::Span(br, off, lrow));
-                    } else if let ArgKind::BytesConst(cnt) = &a.kind {
-                        let cnt = *cnt;
-                        if cnt == 0 {
-                            return Err(format!(
-                                "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
-                                a.name
-                            ));
-                        }
-                        let Some((cf, fids)) = frame_run(ctx, st, rn, cnt, sp_c) else {
-                            return Err(format!(
-                                "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
-                                a.name
-                            ));
-                        };
-                        let disj = if is_run {
-                            true
-                        } else {
-                            (cf as i128) + (cnt as i128) <= (cw as i128)
-                                || (cw as i128) + (n_o as i128) <= (cf as i128)
-                        };
-                        if !disj {
-                            return Err(format!(
-                                "callee `{callee_nm}` bytes arg `{}` aliases output buffer in caller frame",
-                                a.name
-                            ));
-                        }
-                        wenv_b.insert(a.name.clone(), WVal::WBytes(fids));
-                    } else {
-                        return Err(format!(
-                            "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
-                            a.name
-                        ));
-                    }
+                    let output = (!is_run).then_some((cw, n_o));
+                    let value = byte_input(ctx, st, &a.kind, rn, &cruns, sp_c, output)
+                        .ok_or_else(|| format!("callee `{callee_nm}` bytes arg `{}` needs a separate readable run", a.name))?;
+                    wenv_b.insert(a.name.clone(), value);
                 }
                 _ => {}
             }
@@ -2516,12 +2489,10 @@ pub fn do_sym_call(
 
     // Case 4 & 5: `symCallF` (writes into caller stack frame) or `symCallW` (writes into caller out/inout run)
     let in_frame = cruns.outs.iter().any(|(_, rn, _)| frame_at_reg(ctx, st, rn).is_some());
-    if in_frame {
-        call_frame_touch(ctx, st, &cruns.fixeds, &cruns.inouts);
-    } else {
+    if !in_frame {
         call_touch(ctx, st, &cruns.outs);
-        call_frame_touch(ctx, st, &cruns.fixeds, &cruns.inouts);
     }
+    call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
     if cruns.outs.len() != 1 || c.ensuresw.len() != 1 {
         return Err("word-output callee must have one output run and one ensuresw".to_string());
     }
@@ -2586,16 +2557,9 @@ pub fn do_sym_call(
                 }
             }
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                let Some((lrow, _)) = bytes_len_row(&a.kind, &cruns.rmap, &st.regs) else {
-                    return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
-                };
-                let Some((br, off, lrow)) = region_part(ctx, st, rn, &lrow) else {
-                    return Err(format!(
-                        "callee `{callee_nm}` bytes arg `{}` is not a valid sub-slice of caller buffer",
-                        a.name
-                    ));
-                };
-                wenv_w.insert(a.name.clone(), WVal::Span(br, off, lrow));
+                let value = byte_input(ctx, st, &a.kind, rn, &cruns, sp_c, cw_opt)
+                    .ok_or_else(|| format!("callee `{callee_nm}` bytes arg `{}` needs a separate readable run", a.name))?;
+                wenv_w.insert(a.name.clone(), value);
             }
             ArgKind::Inout(_) => {
                 wenv_w.insert(a.name.clone(), WVal::WBytes(out_ids.clone()));

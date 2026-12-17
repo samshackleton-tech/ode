@@ -4448,6 +4448,15 @@ def pbytesSpan (r off : Nat) : List WVal → Bool
   | .pbyte r' off' :: more => decide (r' = r ∧ off' = off) && pbytesSpan r (off + 1) more
   | _ => false
 
+/-- The terms of a list of words (a sum must be in the table). -/
+def wordIds (look : Node → Option Nat) : List WVal → Option (List Nat)
+  | [] => some []
+  | .word xs :: rest =>
+    match idOf look xs, wordIds look rest with
+    | some i, some is => some (i :: is)
+    | _, _ => none
+  | _ => none
+
 /-- The language's own names (`builtin` of the account), on words. -/
 def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List WVal → Option WVal
   | [.int n] =>
@@ -4493,11 +4502,15 @@ def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List 
         | _, _ => none
       | _ => none
     else none
-  | [.list (.pbyte r off :: more)] =>
-    let n := more.length + 1
-    if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off (.pbyte r off :: more) = true then
-      (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
-    else none
+  | [.list l] =>
+    if f == "bytes_of" then (wordIds look l).map WVal.wbytes
+    else match l with
+      | .pbyte r off :: more =>
+        let n := more.length + 1
+        if f == "words" ∧ off % 4 = 0 ∧ n % 4 = 0 ∧ pbytesSpan r off l = true then
+          (runAt r ctx.contract.wordRuns 0).map fun j => .list (inputWords ctx look s j (n / 4) (off / 4))
+        else none
+      | _ => none
   | _ => none
 
 def wevalList (ev : SExpr → Option WVal) : SExpr → Option (List WVal)
@@ -4529,15 +4542,6 @@ def wputAll : List WVal → List WVal → Option (List WVal)
   | l, [] => some l
   | l, .int i :: x :: rest => if 0 ≤ i ∧ i.toNat < l.length then wputAll (l.set i.toNat x) rest else none
   | _, _ => none
-
-/-- The terms of a list of words (a sum must be in the table). -/
-def wordIds (look : Node → Option Nat) : List WVal → Option (List Nat)
-  | [] => some []
-  | .word xs :: rest =>
-    match idOf look xs, wordIds look rest with
-    | some i, some is => some (i :: is)
-    | _, _ => none
-  | _ => none
 
 /-- A thing a definition is used with, as a key: a number, a counter, or a list of words by their terms.
 (Two things of one key are one value.) -/
@@ -5840,25 +5844,22 @@ def touchFrameRange (s : Sym) (c : Int) : Nat → Nat → Tab
         | none => s.tab
     touchFrameRange { s with tab := t } c count (k + 1)
 
-def callFrameTouch (s : Sym) (c : Contract) : Sym :=
-  (c.fixeds ++ c.inouts).foldl (fun s (x : String × Nat × Nat) =>
-    match frameAt s x.2.1 with
-    | some k => { s with tab := touchFrameRange s k (x.2.2 / 4) 0 }
-    | none => s) s
+/-- Addresses and byte counts of fixed-size read-only arguments, whether
+    the contract presents them as words or bytes. -/
+def Contract.frameReads (c : Contract) : List (Nat × Nat) :=
+  c.fixeds.map Prod.snd ++ c.regions.filterMap fun
+    | (r, .const n) => some (r, n)
+    | _ => none
 
-/-- Intern frame words for read-only fixed-size `bytes` arguments passed from the local stack frame
-to a byte-ensuring callee (`symCallB`). -/
-def callFrameTouchB (s : Sym) (c : Contract) : Sym :=
-  (c.args.zip c.argRegs).foldl (fun s p =>
-    match p.1.2 with
-    | .bytesConst cnt =>
-      match frameAt s p.2, s.sp with
-      | some k, some sp =>
-        if sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 then
-          { s with tab := touchFrameRange s k (cnt / 4) 0 }
-        else s
-      | _, _ => s
-    | _ => s) s
+def touchFrameArg (s : Sym) (arg : Nat × Nat) : Sym :=
+  let (r, n) := arg
+  match frameAt s r, s.sp with
+  | some k, some sp =>
+    if sp ≤ k ∧ k + n ≤ 0 ∧ n % 8 = 0 then { s with tab := touchFrameRange s k (n / 4) 0 } else s
+  | _, _ => s
+
+def callFrameTouch (s : Sym) (c : Contract) : Sym :=
+  (c.frameReads ++ c.inouts.map Prod.snd).foldl touchFrameArg s
 
 /-- The part of the frame a called function is given: the register `r` holds an address at or above the
 stack pointer, `n` bytes from there (whole cells) lie below the address to return to, and every word of
@@ -6025,6 +6026,17 @@ def regionPart (ctx : Ctx) (s : Sym) (r : Nat) (lenRow : Row) : Option (Nat × R
     | none => none
   | _ => none
 
+/-- A fixed byte input is a slice of a caller input or the bytes of
+    known frame words. A frame output must lie apart from that input. -/
+def byteInput (ctx : Ctx) (s : Sym) (r cnt : Nat) (outFrame : Option (Int × Nat)) : Option WVal :=
+  match regionPart ctx s r (Lin.const cnt) with
+  | some (b, off, n) => some (.span b off n)
+  | none => do
+    guard (0 < cnt)
+    let (cf, ids) ← frameRun s r cnt
+    if let some (cw, n) := outFrame then guard (cf + cnt ≤ cw ∨ cw + n ≤ cf)
+    return .wbytes ids
+
 /-- A called function's names on words, where its arguments are numbers, parts of runs of a fixed count
 this function was given (or frame runs, or disjoint already-written `inout` slices), parts of runs of
 bytes with a length, and the run it reads and writes (`ids`, or skipped when write-only `.out`). -/
@@ -6047,8 +6059,9 @@ def calleeW (ctx : Ctx) (c : Contract) (s : Sym) (ids : List Nat) (outSpan : Opt
       | _, _ => none
     | none => none
   | (x, .bytesConst cnt) :: args, r :: regs =>
-    match regionPart ctx s r (Lin.const cnt), calleeW ctx c s ids outSpan args regs with
-    | some (b, off, rlen), some env => some ((x, WVal.span b off rlen) :: env)
+    -- symCallF' checks separation of all frame reads before filling the output.
+    match byteInput ctx s r cnt none, calleeW ctx c s ids outSpan args regs with
+    | some v, some env => some ((x, v) :: env)
     | _, _ => none
   | (x, .inout _) :: args, _ :: regs => (calleeW ctx c s ids outSpan args regs).map fun env => (x, WVal.wbytes ids) :: env
   | (_, .valArray _ _ _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
@@ -6312,9 +6325,9 @@ def symCallF' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
         | some cw =>
           if !(sp ≤ cw ∧ cw + n ≤ 0 ∧ n % 8 = 0) then
             refuse "a called function is given to write what is not whole cells of this function's frame"
-          else if !(c.fixeds.all fun x =>
-                match frameAt s x.2.1 with
-                | some cf => decide (cf + (x.2.2 : Int) ≤ cw) || decide (cw + (n : Int) ≤ cf)
+          else if !(c.frameReads.all fun (ri, ni) =>
+                match frameAt s ri with
+                | some cf => decide (cf + (ni : Int) ≤ cw) || decide (cw + (n : Int) ≤ cf)
                 | none => true) then
             refuse "a called function is given a part of the frame to read that the part it writes overlaps"
           else
@@ -6353,18 +6366,8 @@ def calleeB (ctx : Ctx) (c : Contract) (s : Sym) (outFrame : Option (Int × Nat)
       | _, _ => none
     | none => calleeB ctx c s outFrame args regs
   | (x, .bytesConst cnt) :: args, r :: regs =>
-    match regionPart ctx s r (Lin.const cnt), calleeB ctx c s outFrame args regs with
-    | some (b, off, n), some env => some ((x, WVal.span b off n) :: env)
-    | none, some env =>
-      if 0 < cnt then
-        match frameRun s r cnt with
-        | some (cf, fids) =>
-          let disj := match outFrame with
-            | none => true
-            | some (cwOut, nOut) => decide (cf + (cnt : Int) ≤ cwOut ∨ cwOut + (nOut : Int) ≤ cf)
-          if disj then some ((x, WVal.wbytes fids) :: env) else none
-        | none => none
-      else none
+    match byteInput ctx s r cnt outFrame, calleeB ctx c s outFrame args regs with
+    | some v, some env => some ((x, v) :: env)
     | _, _ => none
   | (_, .out _) :: args, _ :: regs => calleeB ctx c s outFrame args regs
   | (_, .fixed _) :: _, _ :: _ => none
@@ -6536,7 +6539,7 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
 /-- A call of a function that writes a run of bytes: the run of this function that it is given a part of is
 first taken as written with the words it held at entry, where nothing was written to it yet, and any local
 frame words read by fixed-size `bytes` arguments are interned in the term table. -/
-def symCallB (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallB' ctx (callFrameTouchB (callTouch ctx s c) c) c
+def symCallB (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallB' ctx (callFrameTouch (callTouch ctx s c) c) c
 
 /-! ## A call of a function that is given a table of addresses
 

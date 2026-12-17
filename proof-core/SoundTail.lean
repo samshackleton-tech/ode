@@ -550,37 +550,12 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       simp only [Bool.and_eq_true, List.isEmpty_iff] at hbyte
       obtain ⟨hinouts, hensW⟩ := hbyte
       have hct := callTouch_carried E H wf c
-      have hft := callFrameTouchB_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) (c.args.zip c.argRegs) hct.holds hct.wf
-      let s1 := callFrameTouchB (callTouch ctx s c) c
+      have hft := callFrameTouch_carried c hct.holds hct.wf
+      let s1 := callFrameTouch (callTouch ctx s c) c
       have H0 : Holds ctx s0 ρ s1 st := hft.holds
       have wf0 : WF ctx s1 := hft.wf
       have hsp0 : s1.sp = some 0 := by
-        have hreg1 : s1.reg = (callTouch ctx s c).reg := by
-          unfold s1 callFrameTouchB
-          have go : ∀ (l : List ((String × Kind) × Nat)) (stx : Sym),
-              (l.foldl (fun s p => match p.1.2 with
-                | .bytesConst cnt => match frameAt s p.2, s.sp with
-                  | some k, some sp =>
-                    if sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 then
-                      { s with tab := touchFrameRange s k (cnt / 4) 0 }
-                    else s
-                  | _, _ => s
-                | _ => s) stx).reg = stx.reg := by
-            intro l; induction l with
-            | nil => intro _; rfl
-            | cons p rest ih =>
-              intro stx; simp only [List.foldl_cons]; rw [ih]
-              cases p.1.2 with
-              | bytesConst cnt =>
-                cases frameAt stx p.2 with
-                | none => rfl
-                | some k =>
-                  cases stx.sp with
-                  | none => rfl
-                  | some sp =>
-                    by_cases hok : sp ≤ k ∧ k + (cnt : Int) ≤ 0 ∧ 0 < cnt ∧ cnt % 8 = 0 <;> simp [hok]
-              | _ => rfl
-          exact go _ _
+        have hreg1 : s1.reg = (callTouch ctx s c).reg := callFrameTouch_reg _ _
         have hsp_ct : (callTouch ctx s c).sp = some 0 := by
           unfold callTouch; split
           · split
@@ -807,19 +782,13 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         exact ⟨ρ', hct.then (hft.then hcr')⟩
     · -- Branch 3: `symCallW`
       have hct := callTouch_carried E H wf c
-      have hft := callFrameTouch_carried (ctx := ctx) (s0 := s0) (ρ := ρ) (st := st) c (c.fixeds ++ c.inouts) hct.holds hct.wf
+      have hft := callFrameTouch_carried c hct.holds hct.wf
       let s1 := callFrameTouch (callTouch ctx s c) c
       have H0 : Holds ctx s0 ρ s1 st := hft.holds
       have wf0 : WF ctx s1 := hft.wf
       have hs1_meta : s1.sp = some 0 ∧ ∀ x ∈ c.fixeds, frameAt s1 x.2.1 = none := by
         have hreg_eq : s1.reg = s.reg := by
-          have h1 : (callFrameTouch (callTouch ctx s c) c).reg = (callTouch ctx s c).reg := by
-            unfold callFrameTouch
-            have go : ∀ (l : List (String × Nat × Nat)) (stx : Sym),
-                (l.foldl (fun s (x : String × Nat × Nat) => match frameAt s x.2.1 with | some k => { s with tab := touchFrameRange s k (x.2.2 / 4) 0 } | none => s) stx).reg = stx.reg := by
-              intro l; induction l with | nil => intro _; rfl | cons x xs ih =>
-                intro stx; simp only [List.foldl_cons]; rw [ih]; cases frameAt stx x.2.1 <;> rfl
-            exact go _ _
+          have h1 := callFrameTouch_reg (callTouch ctx s c) c
           have h2 : (callTouch ctx s c).reg = s.reg := by
             unfold callTouch; split
             · split
@@ -883,7 +852,13 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             r' ∈ c.argRegs ∧ (∀ lr, l' = .reg lr → lr ∈ c.argRegs) ∧ (b', lb) ∈ ctx.contract.regions ∧ 0 ≤ ev ρ off ∧
             (st.reg r' : Int) = s0.reg b' + ev ρ off ∧ ev ρ off + l'.val st ≤ lb.val s0 := by
           intro r' l' m
-          obtain ⟨b', off, nn, hp⟩ := calleeW_regions c c.args c.argRegs hce r' l' m
+          have sub : ∃ b' off nn, regionPart ctx s1 r' (l'.symRow s1) = some (b', off, nn) := by
+            rcases calleeW_regions c c.args c.argRegs hce r' l' m with hp | ⟨n', cf, ids', _, hpos, hf⟩
+            · exact hp
+            obtain ⟨⟨sp', hsp', hle⟩, hn0, _⟩ := frameRun_sound E H0 wf0 (T.arg_lt (regions_args m).1) hf
+            have := Option.some.inj (hs1_meta.1.symm.trans hsp')
+            omega
+          obtain ⟨b', off, nn, hp⟩ := sub
           obtain ⟨ra, la⟩ := regions_args m
           have hlv : ev ρ (l'.symRow s1) = l'.val st := by
             cases l' with

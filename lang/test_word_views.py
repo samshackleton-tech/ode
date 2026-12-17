@@ -38,6 +38,7 @@ class WordViews(unittest.TestCase):
         code = audit.append_elf_section(code, '.ode.ocl', wanted['canonical'].encode())
         obj.write_bytes(audit.append_elf_section(code, '.ode.proof', f'for {symbol}\n'.encode()))
         got = audit.audit_binary(str(obj), expect_contract=wanted['contract_id'], verifier='both')
+        self.assertTrue('verifiers' in got, got['errors'])
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
 
     def test_selecting_a_prefix_does_not_require_the_extra_words(self):
@@ -64,6 +65,91 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == prefix(src
                 for expr in ('s[0] >> 32', 's[0] >>> 33', 's[4] ^ s[0]'):
                     with self.subTest(arch=arch, invalid=expr):
                         self.straight_line(root, text.replace('EXTRA', expr), arch, [1, 1])
+
+    def test_word_bytes_can_be_the_argument_of_another_definition(self):
+        text = '''spec fn view(s: &[u8; 16]) -> [u32; 4] { words(s) }
+extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
+    ensures dst == view(bytes_of(src))
+    stack(0)
+{
+    dst.u32x4(0) := src.u32x4(0)
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            for arch in ('x86_64', 'arm64'):
+                with self.subTest(arch=arch):
+                    self.straight_line(root, text, arch, [0, 0])
+                    same = text.replace('bytes_of(src)', 'bytes_of([src[i] for i in 0..4])')
+                    self.straight_line(root, same, arch, [0, 0])
+                    wrong = text.replace('bytes_of(src)', 'bytes_of([src[3-i] for i in 0..4])')
+                    self.straight_line(root, wrong, arch, [1, 1])
+
+    def test_only_the_body_sees_the_local_binding(self):
+        st = audit.statement
+        x = ('name', 'x')
+        i = ('index', x, ('num', 0))
+        w = ('index', st.WORDS(x), ('num', 0))
+        # x is a word array outside either binder, a number inside.
+        for expr, result in [(('each', x, 'x', i, i), ('each', x, 'x', w, w)),
+                             (('let', 'x', i, x), ('let', 'x', w, x)),
+                             (('ifx', ('bin', '==', i, i), x, x),
+                              ('ifx', ('bin', '==', w, w), st.WORDS(x), st.WORDS(x)))]:
+            self.assertEqual(st.by_kind(expr, {'x': st.WORDS}, 'copy'), result)
+
+    def test_same_byte_input_for_local_and_external_destinations(self):
+        text = '''spec fn view(s: &[u8; 16]) -> [u32; 4] { words(s) }
+fn get(out: &out [u32; 4], s: &[u8; 16])
+    ensures out == view(s)
+    stack(0)
+{
+    out.u32x4(0) := s.u32x4(0)
+}
+extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
+    ensures dst == view(bytes_of(src))
+    stack(96)
+{
+    var local: align(8) [u8; 16]
+    local.u32x4(0) := src.u32x4(0)
+    BODY
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            path, obj = Path(root) / 'frame.ode', Path(root) / 'frame.o'
+            for arch in ('x86_64', 'arm64'):
+                for target, body in [('caller', 'get(dst, &local)'),
+                                     ('frame', 'var tmp: align(8) [u32; 4]\n    get(&out tmp, &local)\n    dst.u32x4(0) := tmp.u32x4(0)')]:
+                    with self.subTest(arch=arch, output=target):
+                        path.write_text(text.replace('BODY', body))
+                        got = audit.pack_verified(str(path), str(obj), target=arch, fn_name='copy', c_abi=True, verifier='both')
+                        self.assertEqual(got['verdict'], 'shown')
+                        self.assertEqual(got['coverage']['functions'], 2)
+                        if target == 'frame':
+                            self.reject_frame_overlap(obj, arch, got['contract_b32'])
+
+    def reject_frame_overlap(self, obj, arch, cid):
+        # Move the result pointer and its load onto the input. AArch64
+        # scales these load offsets by 16. Also test an eight-byte
+        # overlap at the call, before the result is loaded.
+        elf = audit.parse_elf64(obj.read_bytes())
+        text, = elf['by_name']['.text']
+        variants = {
+            'x86_64': [[('48 8d 7c 24 10', '48 8d 7c 24 08'),   # lea rdi, [rsp+8]
+                        ('c5 fa 6f 44 24 10', 'c5 fa 6f 44 24 08')]],
+            'arm64': [[('e0 83 00 91', 'e0 63 00 91')],          # add x0, sp, 24
+                      [('e0 83 00 91', 'e0 43 00 91'), ('ff 0b c0 3d', 'ff 07 c0 3d')]],
+        }
+        source = text['body']
+        for variant in variants[arch]:
+            text['body'] = source
+            for old, new in variant:
+                self.assertEqual(text['body'].count(bytes.fromhex(old)), 1)
+                text['body'] = text['body'].replace(bytes.fromhex(old), bytes.fromhex(new))
+            obj.write_bytes(audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections']))
+            got = audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
+            self.assertEqual(set(got.get('verifiers', {})), {'odeverify', 'verify2'}, got['errors'])
+            for result in got['verifiers'].values():
+                self.assertEqual(result['returncode'], 1)
+                self.assertRegex(result['output'], 'overlap|disjoint')
 
     def test_wide_store_preserves_only_separate_saved_addresses(self):
         # The saved pointer borders a 64-byte store on either side. Change

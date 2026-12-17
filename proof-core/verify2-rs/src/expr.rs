@@ -2033,6 +2033,7 @@ pub fn weval(
                         }
                         None
                     }
+                    WVal::List(xs) if fn_nm == "bytes_of" => word_ids(tab, xs).map(WVal::WBytes),
                     WVal::List(xs) if fn_nm == "words" && !xs.is_empty() => {
                         let WVal::PByte(r0, off0) = xs[0] else { return None };
                         let n = xs.len();
@@ -2269,19 +2270,19 @@ pub fn weval(
     }
 }
 
+fn word_ids(tab: &WordTab, xs: &[WVal]) -> Option<Vec<usize>> {
+    xs.iter().map(|it| match it {
+        WVal::Word(ws) => w_id_of(tab, ws),
+        _ => None,
+    }).collect()
+}
+
 pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
     match v {
         WVal::Int(n) => Some(FlatKey::Num(r_const(n.clone()))),
         WVal::Num(r) => Some(FlatKey::Num(r.clone())),
         WVal::Counter(r) => Some(FlatKey::Counter(r.clone())),
-        WVal::List(xs) => {
-            let mut ids = Vec::with_capacity(xs.len());
-            for it in xs {
-                let WVal::Word(ws) = it else { return None };
-                ids.push(w_id_of(tab, ws)?);
-            }
-            Some(FlatKey::Words(ids))
-        }
+        WVal::List(xs) => word_ids(tab, xs).map(FlatKey::Words),
         WVal::Lane(a, b, c) => Some(FlatKey::Lane(*a, *b, *c)),
         WVal::Use(h) => Some(FlatKey::Use(*h)),
         WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
