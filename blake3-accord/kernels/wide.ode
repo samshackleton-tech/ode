@@ -48,71 +48,21 @@ spec fn group(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64]) -> [u32; 256]
     [hashes[k % 16][k / 16] for k in 0..256]
 }
 
-// The four columns are independent. Schedule a layer of four additions,
-// XORs or rotations before starting the next dependent layer.
-inline fn layer(
-    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
-    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
-    c0: &mut u32x16, c1: &mut u32x16, c2: &mut u32x16, c3: &mut u32x16,
-    d0: &mut u32x16, d1: &mut u32x16, d2: &mut u32x16, d3: &mut u32x16,
-    x0: &u32x16, x1: &u32x16, x2: &u32x16, x3: &u32x16,
-    comptime p: u64, comptime q: u64
-) {
-    a0 := a0 +% x0
-    a1 := a1 +% x1
-    a2 := a2 +% x2
-    a3 := a3 +% x3
-    a0 := a0 +% b0
-    a1 := a1 +% b1
-    a2 := a2 +% b2
-    a3 := a3 +% b3
-
-    d0 := d0 ^ a0
-    d1 := d1 ^ a1
-    d2 := d2 ^ a2
-    d3 := d3 ^ a3
-    d0 := vprord(d0, p)
-    d1 := vprord(d1, p)
-    d2 := vprord(d2, p)
-    d3 := vprord(d3, p)
-
-    c0 := c0 +% d0
-    c1 := c1 +% d1
-    c2 := c2 +% d2
-    c3 := c3 +% d3
-
-    b0 := b0 ^ c0
-    b1 := b1 ^ c1
-    b2 := b2 ^ c2
-    b3 := b3 ^ c3
-    b0 := vprord(b0, q)
-    b1 := vprord(b1, q)
-    b2 := vprord(b2, q)
-    b3 := vprord(b3, q)
+inline fn g(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16, x: u32x16, y: u32x16) {
+    a := a +% x
+    a := a +% b
+    d := vprord(d ^ a, 16)
+    c := c +% d
+    b := vprord(b ^ c, 12)
+    a := a +% y
+    a := a +% b
+    d := vprord(d ^ a, 8)
+    c := c +% d
+    b := vprord(b ^ c, 7)
 }
 
-inline fn round16(
-    v0: &mut u32x16, v1: &mut u32x16, v2: &mut u32x16, v3: &mut u32x16,
-    v4: &mut u32x16, v5: &mut u32x16, v6: &mut u32x16, v7: &mut u32x16,
-    v8: &mut u32x16, v9: &mut u32x16, v10: &mut u32x16, v11: &mut u32x16,
-    v12: &mut u32x16, v13: &mut u32x16, v14: &mut u32x16, v15: &mut u32x16,
-    m0: &u32x16, m1: &u32x16, m2: &u32x16, m3: &u32x16,
-    m4: &u32x16, m5: &u32x16, m6: &u32x16, m7: &u32x16,
-    m8: &u32x16, m9: &u32x16, m10: &u32x16, m11: &u32x16,
-    m12: &u32x16, m13: &u32x16, m14: &u32x16, m15: &u32x16
-) {
-    layer(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-          &m0, &m2, &m4, &m6, 16, 12)
-    layer(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15,
-          &m1, &m3, &m5, &m7, 8, 7)
-    layer(v0, v1, v2, v3, v5, v6, v7, v4, v10, v11, v8, v9, v15, v12, v13, v14,
-          &m8, &m10, &m12, &m14, 16, 12)
-    layer(v0, v1, v2, v3, v5, v6, v7, v4, v10, v11, v8, v9, v15, v12, v13, v14,
-          &m9, &m11, &m13, &m15, 8, 7)
-}
-
-// Twelve message columns stay in registers. The coder places the
-// other four in memory and names every use through a reference.
+// Retain twelve message columns in registers. The other four are
+// references: one load suffices for each G that needs one of them.
 inline fn rounds(
     v0: &mut u32x16, v1: &mut u32x16, v2: &mut u32x16, v3: &mut u32x16,
     v4: &mut u32x16, v5: &mut u32x16, v6: &mut u32x16, v7: &mut u32x16,
@@ -123,48 +73,75 @@ inline fn rounds(
     m8: u32x16, m9: u32x16, m10: u32x16, m11: &u32x16,
     m12: u32x16, m13: &u32x16, m14: &u32x16, m15: u32x16
 ) {
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m0, &m1, &m2, &m3, &m4, &m5, &m6, &m7,
-        &m8, &m9, &m10, &m11, &m12, &m13, &m14, &m15
-    )
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m2, &m6, &m3, &m10, &m7, &m0, &m4, &m13,
-        &m1, &m11, &m12, &m5, &m9, &m14, &m15, &m8
-    )
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m3, &m4, &m10, &m12, &m13, &m2, &m7, &m14,
-        &m6, &m5, &m9, &m0, &m11, &m15, &m8, &m1
-    )
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m10, &m7, &m12, &m9, &m14, &m3, &m13, &m15,
-        &m4, &m0, &m11, &m2, &m5, &m8, &m1, &m6
-    )
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m12, &m13, &m9, &m11, &m15, &m10, &m14, &m8,
-        &m7, &m2, &m5, &m3, &m0, &m1, &m6, &m4
-    )
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m9, &m14, &m11, &m5, &m8, &m12, &m15, &m1,
-        &m13, &m3, &m0, &m10, &m2, &m6, &m4, &m7
-    )
-    round16(
-        v0, v1, v2, v3, v4, v5, v6, v7,
-        v8, v9, v10, v11, v12, v13, v14, v15,
-        &m11, &m15, &m5, &m0, &m1, &m9, &m8, &m6,
-        &m14, &m10, &m2, &m12, &m3, &m4, &m7, &m13
-    )
+    // Round 1
+    g(v0, v4, v8, v12, m0, m1)
+    g(v1, v5, v9, v13, m2, m3)
+    g(v2, v6, v10, v14, m4, m5)
+    g(v3, v7, v11, v15, m6, m7)
+    g(v0, v5, v10, v15, m8, m9)
+    g(v1, v6, v11, v12, m10, m11)
+    g(v2, v7, v8, v13, m12, m13)
+    g(v3, v4, v9, v14, m14, m15)
+
+    // Round 2
+    g(v0, v4, v8, v12, m2, m6)
+    g(v1, v5, v9, v13, m3, m10)
+    g(v2, v6, v10, v14, m7, m0)
+    g(v3, v7, v11, v15, m4, m13)
+    g(v0, v5, v10, v15, m1, m11)
+    g(v1, v6, v11, v12, m12, m5)
+    g(v2, v7, v8, v13, m9, m14)
+    g(v3, v4, v9, v14, m15, m8)
+
+    // Round 3
+    g(v0, v4, v8, v12, m3, m4)
+    g(v1, v5, v9, v13, m10, m12)
+    g(v2, v6, v10, v14, m13, m2)
+    g(v3, v7, v11, v15, m7, m14)
+    g(v0, v5, v10, v15, m6, m5)
+    g(v1, v6, v11, v12, m9, m0)
+    g(v2, v7, v8, v13, m11, m15)
+    g(v3, v4, v9, v14, m8, m1)
+
+    // Round 4
+    g(v0, v4, v8, v12, m10, m7)
+    g(v1, v5, v9, v13, m12, m9)
+    g(v2, v6, v10, v14, m14, m3)
+    g(v3, v7, v11, v15, m13, m15)
+    g(v0, v5, v10, v15, m4, m0)
+    g(v1, v6, v11, v12, m11, m2)
+    g(v2, v7, v8, v13, m5, m8)
+    g(v3, v4, v9, v14, m1, m6)
+
+    // Round 5
+    g(v0, v4, v8, v12, m12, m13)
+    g(v1, v5, v9, v13, m9, m11)
+    g(v2, v6, v10, v14, m15, m10)
+    g(v3, v7, v11, v15, m14, m8)
+    g(v0, v5, v10, v15, m7, m2)
+    g(v1, v6, v11, v12, m5, m3)
+    g(v2, v7, v8, v13, m0, m1)
+    g(v3, v4, v9, v14, m6, m4)
+
+    // Round 6
+    g(v0, v4, v8, v12, m9, m14)
+    g(v1, v5, v9, v13, m11, m5)
+    g(v2, v6, v10, v14, m8, m12)
+    g(v3, v7, v11, v15, m15, m1)
+    g(v0, v5, v10, v15, m13, m3)
+    g(v1, v6, v11, v12, m0, m10)
+    g(v2, v7, v8, v13, m2, m6)
+    g(v3, v4, v9, v14, m4, m7)
+
+    // Round 7
+    g(v0, v4, v8, v12, m11, m15)
+    g(v1, v5, v9, v13, m5, m0)
+    g(v2, v6, v10, v14, m1, m9)
+    g(v3, v7, v11, v15, m8, m6)
+    g(v0, v5, v10, v15, m14, m10)
+    g(v1, v6, v11, v12, m2, m12)
+    g(v2, v7, v8, v13, m3, m4)
+    g(v3, v4, v9, v14, m7, m13)
 }
 
 extern "C" fn parallel(out: &out [u32; 256], cv: &[u32; 128], message: &[u32; 256], meta: &[u32; 64])
@@ -189,6 +166,8 @@ extern "C" fn parallel(out: &out [u32; 256], cv: &[u32; 128], message: &[u32; 25
     var v14: u32x16 := meta.u32x16(128)
     var v15: u32x16 := meta.u32x16(192)
 
+    // Keep twelve message columns in registers. No G takes two of
+    // columns 6, 11, 13 and 14, so one more register holds either load.
     let m0 = message.u32x16(0)
     let m1 = message.u32x16(64)
     let m2 = message.u32x16(128)

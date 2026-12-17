@@ -22,6 +22,14 @@ DIGEST = {
     'x86_64': 'h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq',
     'arm64': 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa',
 }
+PACKED = {
+    'bs5ctfhs2sp22oim7h7ahm4jayczgac35slnl6j6bqhkapjsx2sq': 'packed16',
+    'xrewo4opliyvgnccjix3rrjgnff7yvlbrn5pup2atqpt2nc5gggq': 'packed32',
+    'g5gs63ht7q6wujcyvfp25jeugr6jzfwiqgierfvi53mkqivtylqa': 'packed64',
+    '2slptvkkldlusvkvj7mz4j62kpujlyi5k42ot4poyzqkbra2niqa': 'nodes16',
+    'juqw6wt4ojffuqgmcd2eqdwth6ti6gzb3udvbro72hxvloyncxsa': 'nodes32',
+    'wiqouh6o7igorqnmqpgdzzmxe2qmyq54btbyeslppykprxjaiaca': 'nodes64',
+}
 
 
 def bindings_for(arch):
@@ -38,6 +46,8 @@ def bindings_for(arch):
             'tqehesxors3iryyv5uvu5r7ox36o7zqmktthngeq4dlnfh7qdzla': ('transpose', matrix),
             '34hb3zlizz7biurnjxlyv6q7442miiwqhk43sag374qqtiy7r3ja': ('stripes', matrix),
         })
+        packed = 'dst: *mut u8, key: *const u8, data: *const u8, ct: *const u32, flags: u64'
+        entries.update((cid, (name, packed)) for cid, name in PACKED.items())
     return entries
 
 
@@ -49,7 +59,9 @@ def receive(out, arch):
         objects = []
         with TemporaryDirectory(dir=out) as tmp:
             for cid, (name, _) in bindings_for(arch).items():
-                module = {'block': 'block', 'digest': 'digest', 'digest16': 'digest'}.get(name, 'wide')
+                module = 'packed' if cid in PACKED else {
+                    'block': 'block', 'digest': 'digest', 'digest16': 'digest',
+                }.get(name, 'wide')
                 source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
                 r = ode_audit.pack_verified(str(source), str(product), fn_name=name, target=arch,
@@ -70,7 +82,9 @@ def receive(out, arch):
         name, _ = bindings[cid]
         # Only the column buffers are Rust word arrays. Byte slices can
         # start anywhere, including the output of an XOF fill after a seek.
-        expected = {f'a{i}':4 for i in range(4)} if name == 'parallel' else {}
+        expected = {f'a{i}': 4 for i in range(4)} if name == 'parallel' else {}
+        if cid in PACKED:
+            expected = {'a3': 4}  # low and high counter columns
         duties = row['obligations']
         if duties['alignments'] != expected:
             raise ValueError(f'{name}: kernel alignment differs from the Rust buffers')

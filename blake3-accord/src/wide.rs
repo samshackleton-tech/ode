@@ -21,6 +21,7 @@ type Matrix = Columns<16>;
 type Slot = MaybeUninit<Matrix>;
 type Key = Columns<8>;
 type Control = Columns<4>;
+type Counters = Columns<2>;
 
 impl<const N: usize> Columns<N> {
     /// Broadcast one little-endian word at a time into a whole column.
@@ -30,6 +31,15 @@ impl<const N: usize> Columns<N> {
         Self(core::array::from_fn(|i| {
             [u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap()); LANES]
         }))
+    }
+
+    #[inline]
+    fn counters(&mut self, counter: impl Fn(usize) -> u64) {
+        for i in 0..LANES {
+            let n = counter(i);
+            self.0[0][i] = n as u32;
+            self.0[1][i] = (n >> 32) as u32;
+        }
     }
 }
 
@@ -48,15 +58,6 @@ impl Control {
         let mut ctl = Self([[0; LANES], [0; LANES], [len; LANES], [flags; LANES]]);
         ctl.counters(counter);
         ctl
-    }
-
-    #[inline]
-    fn counters(&mut self, counter: impl Fn(usize) -> u64) {
-        for i in 0..LANES {
-            let n = counter(i);
-            self.0[0][i] = n as u32;
-            self.0[1][i] = (n >> 32) as u32;
-        }
     }
 }
 
@@ -147,6 +148,40 @@ impl Wide {
         }
     }
 
+    /// Exactly sixteen independent one-block messages. Select by both
+    /// extents: 16-, 32- and 64-byte inputs; 16- and 32-byte results.
+    #[inline]
+    fn packed<const N: usize>(
+        self,
+        domain: &Domain,
+        slots: &[u8],
+        counters: &Counters,
+        dst: &mut [[u8; N]; LANES],
+    ) {
+        let kernel = match (slots.len(), N) {
+            (256, 32) => native::packed16,
+            (512, 32) => native::packed32,
+            (1024, 32) => native::packed64,
+            (256, 16) => native::nodes16,
+            (512, 16) => native::nodes32,
+            (1024, 16) => native::nodes64,
+            _ => panic!("invalid BLAKE3 block group"),
+        };
+        // SAFETY: the token covers the ISA. The match above establishes
+        // both byte counts. The 32-byte key and aligned counter columns
+        // are read-only and separate from the destination. The flags fit
+        // in 32 bits and travel in a full C argument register.
+        unsafe {
+            kernel(
+                dst.as_mut_ptr().cast(),
+                domain.key.as_ptr(),
+                slots.as_ptr(),
+                counters.0.as_ptr().cast(),
+                u64::from(domain.flags | START | END | ROOT),
+            );
+        }
+    }
+
     /// Compare the stripe load, both compressors and the inverse transpose
     /// to the baseline on different blocks and counters in every lane.
     #[cold]
@@ -165,6 +200,31 @@ impl Wide {
             crate::__private::fail_stop("BLAKE3 parallel digest startup test failed");
         }
         let count = |i: usize| ((i as u64) << 32) | (23 + i as u64);
+        let mut counters = Columns([[0; LANES]; 2]);
+        counters.counters(count);
+        for len in [16, 32, 64] {
+            let inputs = &src[..LANES * len];
+            let mut full = [[0; 32]; LANES];
+            let mut short = [[0; 16]; LANES];
+            self.packed(&Domain::PLAIN, inputs, &counters, &mut full);
+            self.packed(&Domain::PLAIN, inputs, &counters, &mut short);
+            for (i, input) in inputs.chunks_exact(len).enumerate() {
+                let block = crate::tree::padded(input);
+                // SAFETY: detect() also established the baseline ISA.
+                let answer = unsafe {
+                    crate::invoke::<false>(
+                        &crate::IV,
+                        &block,
+                        count(i),
+                        len as u32,
+                        START | END | ROOT,
+                    )
+                };
+                if full[i] != answer[..32] || short[i] != answer[..16] {
+                    crate::__private::fail_stop("BLAKE3 packed startup test failed");
+                }
+            }
+        }
         let key = Key::repeated(&crate::IV);
         let meta = Control::new(64, START, count);
         let mut data = Slot::uninit();
@@ -182,8 +242,8 @@ impl Wide {
         }
     }
 
-    /// Equal-size slots with zero padding. A packed short message occupies
-    /// only 16 or 32 bytes. A short group has fewer than sixteen active rows.
+    /// One block at the same offset in each padded slot. A short group
+    /// has fewer than sixteen active rows.
     #[inline]
     fn load<'a>(
         self,
@@ -199,22 +259,8 @@ impl Wide {
             return self.stripes(slots[offset..].first_chunk().unwrap(), out);
         }
         let mut rows = [[0; BLOCK_LEN]; LANES];
-        match stride {
-            16 => {
-                for (row, slot) in rows.iter_mut().zip(slots.as_chunks::<16>().0) {
-                    row[..16].copy_from_slice(slot);
-                }
-            }
-            32 => {
-                for (row, slot) in rows.iter_mut().zip(slots.as_chunks::<32>().0) {
-                    row[..32].copy_from_slice(slot);
-                }
-            }
-            _ => {
-                for (row, slot) in rows.iter_mut().zip(slots.chunks_exact(stride)) {
-                    row.copy_from_slice(&slot[offset..offset + BLOCK_LEN]);
-                }
-            }
+        for (row, slot) in rows.iter_mut().zip(slots.chunks_exact(stride)) {
+            row.copy_from_slice(&slot[offset..offset + BLOCK_LEN]);
         }
         self.transpose(rows.as_flattened().try_into().unwrap(), out)
     }
@@ -319,10 +365,18 @@ impl Wide {
         stride: usize,
         out: &mut [Value],
     ) -> usize {
-        let key = Key::repeated(&domain.key);
         let groups = out.as_chunks_mut::<LANES>().0;
-        for (dst, slots) in groups.iter_mut().zip(bytes.chunks_exact(LANES * stride)) {
-            self.chunks(domain, &key, slots, stride, len, None, dst);
+        let slots = bytes.chunks_exact(LANES * stride);
+        if len == stride && len <= BLOCK_LEN {
+            let zero = Columns([[0; LANES]; 2]);
+            for (dst, items) in groups.iter_mut().zip(slots) {
+                self.packed(domain, items, &zero, dst);
+            }
+        } else {
+            let key = Key::repeated(&domain.key);
+            for (dst, items) in groups.iter_mut().zip(slots) {
+                self.chunks(domain, &key, items, stride, len, None, dst);
+            }
         }
         groups.len() * LANES
     }
@@ -349,8 +403,8 @@ impl Wide {
         groups.len() * LANES
     }
 
-    /// A single step accepts packed messages. Further steps take the first
-    /// four result columns as the next message, without leaving lane order.
+    /// Each step consumes the previous 16-byte nodes. Choose the first
+    /// destination by parity so the last step writes the caller's buffer.
     pub(super) fn truncated<const N: usize>(
         self,
         domain: &Domain,
@@ -360,31 +414,32 @@ impl Wide {
         out: &mut [[u8; 16]],
     ) -> usize {
         assert!(steps == 1 || (N == 16 && steps != 0));
-        let key = Key::repeated(&domain.key);
-        let flags = domain.flags | START | END | ROOT;
         let groups = out.as_chunks_mut::<LANES>().0;
+        let mut ct = Columns([[0; LANES]; 2]);
         for (g, dst) in groups.iter_mut().enumerate() {
             let start = g * LANES;
-            let mut input = Slot::uninit();
-            let mut output = Slot::uninit();
-            let msg = self.load(
-                initial[start..start + LANES].as_flattened(),
-                N,
-                0,
-                &mut input,
-            );
-            let mut ctl = Control::new(N as u32, flags, |i| counter(start + i));
-            let mut result = self.compress(&key.0, msg, &ctl, &mut output);
-            for _ in 1..steps {
-                msg.0[..4].copy_from_slice(&result.0[..4]);
-                for i in 0..LANES {
-                    let (lo, carry) = ctl.0[0][i].overflowing_add(1);
-                    ctl.0[0][i] = lo;
-                    ctl.0[1][i] = ctl.0[1][i].wrapping_add(carry as u32);
-                }
-                result = self.compress(&key.0, msg, &ctl, &mut output);
+            let src = initial[start..start + LANES].as_flattened();
+            ct.counters(|i| counter(start + i));
+            if steps == 1 {
+                self.packed(domain, src, &ct, dst);
+                continue;
             }
-            self.write(result, dst);
+            let mut work = [[0; 16]; LANES];
+            let (mut last, mut next) = if steps & 1 == 0 {
+                (&mut work, dst)
+            } else {
+                (dst, &mut work)
+            };
+            self.packed(domain, src, &ct, last);
+            for _ in 1..steps {
+                for i in 0..LANES {
+                    let (lo, carry) = ct.0[0][i].overflowing_add(1);
+                    ct.0[0][i] = lo;
+                    ct.0[1][i] = ct.0[1][i].wrapping_add(carry as u32);
+                }
+                self.packed(domain, last.as_flattened(), &ct, next);
+                core::mem::swap(&mut last, &mut next);
+            }
         }
         groups.len() * LANES
     }
@@ -403,20 +458,17 @@ impl Wide {
         stride: u64,
         out: &mut [[u8; 16]],
     ) -> usize {
-        let key = Key::repeated(&domain.key);
-        let flags = domain.flags | START | END | ROOT;
         let groups = out.as_chunks_mut::<LANES>().0;
+        let mut ct = Columns([[0; LANES]; 2]);
         for (g, dst) in groups.iter_mut().enumerate() {
             let start = g * LANES;
             let mut index: [u32; LANES] = indices[start..][..LANES].try_into().unwrap();
-            let mut rows = [[0; BLOCK_LEN]; LANES];
+            let mut rows = [[0; 32]; LANES];
             let mut nodes = core::array::from_fn(|i| record(start + i, 0));
-            let mut input = Slot::uninit();
-            let mut output = Slot::uninit();
             if let Some(cs) = leaves {
-                let msg = self.load(nodes.as_flattened(), 16, 0, &mut input);
-                let ctl = Control::new(16, flags, |i| cs[start + i]);
-                self.write(self.compress(&key.0, msg, &ctl, &mut output), &mut nodes);
+                let initial = nodes;
+                ct.counters(|i| cs[start + i]);
+                self.packed(domain, initial.as_flattened(), &ct, &mut nodes);
             }
             let mut level = 0u64;
             for j in 0..height {
@@ -431,13 +483,12 @@ impl Wide {
                     rows[i][16..32].copy_from_slice(&y);
                     index[i] >>= 1;
                 }
-                let ctl = Control::new(32, flags, |i| {
+                ct.counters(|i| {
                     bases[start + i]
                         .wrapping_add(level)
                         .wrapping_add(index[i] as u64)
                 });
-                let msg = self.transpose(rows.as_flattened().try_into().unwrap(), &mut input);
-                self.write(self.compress(&key.0, msg, &ctl, &mut output), &mut nodes);
+                self.packed(domain, rows.as_flattened(), &ct, &mut nodes);
                 level = level.wrapping_add(stride);
             }
             *dst = nodes;

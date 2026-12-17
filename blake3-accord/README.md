@@ -1,6 +1,6 @@
 # BLAKE3 Accord
 
-**For a plain hash in one call, you can check the machine code from input bytes to the 32-byte digest.** The native object file (`.o`) contains a proof that its instructions meet a [contract](kernels/orders/): equations specifying the expected result. You choose the contract. Two verifiers, one in Lean and one in Rust, check the proof.
+**For a plain hash in one call, you can check the machine code from input bytes to the 32-byte digest.** Choose a [contract](kernels/orders/) first: equations specifying the result you want. The native object file (`.o`) carries a proof that its instructions meet that contract. Two verifiers, one in Lean and one in Rust, check the proof without relying on the compiler to have produced the right instructions.
 
 This single-threaded crate uses `no_std` and needs neither an allocator nor runtime crate dependencies. The proof for `convenience::hash` covers the native computation. It does not cover the Rust state of a streaming `Hasher`.
 
@@ -37,11 +37,11 @@ blake3-servil-core = { package = "blake3-accord", path = "../ode/blake3-accord" 
 
 ## What the proofs cover
 
-**A whole plain hash.** The [digest code](kernels/digest.ode) supplies the initial value, numbers chunks, pads the last block, sets the flags and combines the results. It includes the empty case. `digest` and `digest16` take the destination, input pointer and byte count, in that order. Their contracts require separate input and output regions at any byte alignment and reserve 18,432 bytes of stack for the native call.
+**A whole plain hash.** The [digest code](kernels/digest.ode) supplies the initial value, numbers chunks, pads the last block, sets the flags and combines the results. It includes the empty case. `digest` and `digest16` take the destination, input pointer and byte count, in that order. The caller must provide separate input and output regions and 18,432 bytes of stack for the native call. Both buffers can start at any byte address.
 
-Choose a contract for the entry and processor in the first two columns. Each object includes its local functions and a proof of their composition.
+Choose the contract for your processor and the number of chunks processed together. Each object includes its local functions and a proof of their composition.
 
-| Entry | Target | Caller’s contract |
+| Entry | Target | Caller’s contract (`.ocl`) |
 |---|---|---|
 | `digest` | x86-64 with AVX | [AVX, one chunk at a time](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) |
 | `digest` | AArch64 | [NEON, one chunk at a time](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) |
@@ -49,9 +49,11 @@ Choose a contract for the entry and processor in the first two columns. Each obj
 
 For example, 16 KiB gives sixteen 1 KiB chunks. `digest16` compresses the first block of each chunk in parallel, then the second, and so on. It combines adjacent results in pairs: 16 → 8 → 4 → 2 → 1. Its contract specifies how the chunks occupy the sixteen positions in each vector. The two algorithms have distinct equations. The proofs establish each against its own equations, not that the equations are equivalent.
 
-**Other operations.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust still schedules keyed hashing, key derivation, streaming, extended output and batches. Their component proofs do not cover those Rust decisions.
+**Short batches.** The six [packed functions](kernels/packed.ode) each read sixteen messages side by side. For each input length (16, 32 or 64 bytes), one function returns 32 bytes per message and the other returns the first 16. Each proof covers padding, compression with the supplied key, counters and flags, and output in message order. Rust chooses those arguments, divides larger batches into groups and handles the tail.
 
-**What the trace reveals.** For the whole digest, instruction and memory addresses may depend on the input length but not the bytes, at fixed buffer addresses. This is a property of the machine model, not a hardware timing measurement.
+**Other operations.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust still schedules keyed hashing, key derivation, streaming and extended output. The component proofs do not cover those Rust decisions.
+
+**What the trace reveals.** Keep the input length and buffer addresses fixed. Changing any input bytes leaves the sequence of instruction and memory addresses the same for the whole digest. This is a property of the machine model, not a hardware timing measurement.
 
 **Where the proof ends.** The verdict concerns the native code and the chosen equations. The caller still checks that those equations describe the desired hash. Rust dispatch, the foreign call, compiler, linker, loader and processor remain outside the proof. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and shared front end. The [Linux stdin program](../examples/b3stdin/) is a separate example with modeled I/O.
 
@@ -74,7 +76,7 @@ You can now run the receipt command above. The build includes these implementati
 | AArch64 macOS | NEON | — | Yes |
 | AArch64 Linux | NEON | — | No |
 
-Call `initialize()` before hashing. It checks the empty digest and the first 64 output bytes for the empty message. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares `digest16` with `digest` on four chunks and checks compression on sixteen different blocks and counters. A mismatch aborts the process. These tests are separate from the proofs.
+Call `initialize()` before hashing. It checks the empty digest and the first 64 output bytes for the empty message. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares `digest16` with `digest` on four chunks and checks all six packed functions and the parallel compressor against single-block results. A mismatch aborts the process. These tests are separate from the proofs.
 
 <details>
 <summary>Read the contract and verify a whole hash directly</summary>

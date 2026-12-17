@@ -396,6 +396,51 @@ fn assembled_and_packed_batches() {
     });
 }
 
+fn check_slots<const N: usize>()
+where
+    [[u8; N]]: t::Prepared,
+{
+    let bytes = data(33 * N + 64);
+    let counters = std::array::from_fn::<_, 33, _>(|i| {
+        ((i as u64) << 32) | u64::from(0xffff_fff8_u32.wrapping_add(i as u32))
+    });
+    let tree = t::TreeHasher::new(Mode::Keyed(KEY));
+    for offset in 0..64 {
+        let src = bytes[offset..][..33 * N].as_chunks::<N>().0;
+        let mut digests = [91; 33 * 32 + 64];
+        let mut nodes = [91; 33 * 16 + 64];
+        let start = 64 - offset;
+        tree.hash_many(src, digests[start..][..33 * 32].as_chunks_mut::<32>().0);
+        tree.compress_many_at_trunc16(
+            src,
+            &counters,
+            nodes[start..][..33 * 16].as_chunks_mut::<16>().0,
+        );
+        for (i, input) in src.iter().enumerate() {
+            let full = blake3::keyed_hash(KEY, input);
+            assert_eq!(digests[start + 32 * i..][..32], *full.as_bytes());
+            let node = tree.compress_at(input, counters[i]);
+            assert_eq!(nodes[start + 16 * i..][..16], node.as_bytes()[..16]);
+        }
+        for (buf, n) in [(&digests[..], 32), (&nodes[..], 16)] {
+            assert!(
+                buf[..start]
+                    .iter()
+                    .chain(&buf[start + 33 * n..])
+                    .all(|&b| b == 91)
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_offsets_and_counter_halves() {
+    start();
+    check_slots::<16>();
+    check_slots::<32>();
+    check_slots::<64>();
+}
+
 #[test]
 fn counter_tweaks_chains_and_merkle_paths() {
     start();

@@ -111,7 +111,9 @@ class Controls(unittest.TestCase):
                             if why == 'missing' and len(units) == 1:
                                 payload = ode_link.MAGIC
                             else:
-                                payload = ode_link.archive(units[:index] + replacement + units[index+1:])
+                                # Put the case under test first. A late
+                                # failure need not replay every other proof.
+                                payload = ode_link.archive(replacement + units[:index] + units[index+1:])
                             path.write_bytes(payload)
                             r = ode_link.audit(payload, needs)
                             self.assertEqual(r['verdict'], 'refused')
