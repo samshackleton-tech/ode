@@ -410,7 +410,8 @@ class DirectLowerer:
 
     def _hl_type_str(self, ty):
         if ty is None:
-            return "u64"
+            # Let the register allocator infer the class from the initializer.
+            return None
         b = ty.base if isinstance(ty, TypeRef) else ty
         if isinstance(b, PredType):
             b = b.base

@@ -285,15 +285,17 @@ extern "C" fn rec_all_zero(a: &[trace u8], d: trace u64) -> trace bool
 
 Portable functions use one `{ ... }` body. For target SIMD widths or CPU feature gates (`needs(sse41)`/`needs(avx)`/`needs(avx2)`/`needs(avx512)`/`needs(sha)`; `arm64` `needs(sha2)`/`needs(sha3)`), nest target blocks inside the function body: `fn ... { for x86_64 [needs(...)] { ... } for arm64 [needs(...)] { ... } }`. Mark hand-scheduled assembly explicitly as **`for x86_64 [stack(N)] [calling { ... }] asm { ... }`** or **`for arm64 ... asm { ... }`** (refusing HL statements).
 
-| SIMD Operation | Syntax (`u32x4` both arches; `u32x16` `x86_64 needs(avx, avx512)`) | Representative lowering (`x86_64` / `arm64`) |
+`let v = inp.u32x4(0)` keeps the load width. These operations act on vectors.
+
+| Operation | Syntax (`u32x4` both; `u32x16` `x86_64 needs(avx512)`) | Instructions (`x86_64` / `arm64`) |
 |---|---|---|
 | Vector load / store | `inp.u32x4(off)` / `out.u32x4(off) := v` (and `.u32x16`) | `vmovdqu` (128b) / `vmovdqu32` (512b); `ldr qN`/`str qN` (fixed-count reads use const 4-aligned offsets; output stores accept moving offsets) |
 | Scalar/const/broadcast | `u64_to_vec(x)`, `const_u32x4(label)` (`x86_64`), `broadcast_u32x16(w)` (`x86_64`) | `vmovq`/`fmov dN, r`; `vmovaps [rip+#label]`; `vpbroadcastd` |
-| Lane ALU & shifts | `a +% b`, `a ^ b`, `a & b`, `a \| b`, `a >> k`, `a << k`, `vprord(a, k)` (`avx512`), `rev32_16(a)` (`arm64`) | `vpaddd`/`vpxord`/`vpand`/`vpor` (`vpandd`/`vpord` on `zmm`)/`vpsrld`/`vpslld`/`vprord`; `add.4s`/`eor.16b`/`and.16b`/`orr.16b`/`ushr.4s`/`shl.4s`/`rev32.8h` |
+| Lane arithmetic | Both widths: `+%`, `^`, `vprord(a,k)` (`avx512`). Four lanes only: `&`, `\|`, `>>`, `<<`, `rev32_16(a)` (`arm64`) | `vpaddd`/`vpxor`/`vpxord`/`vprord`/`vpand`/`vpor`/`vpsrld`/`vpslld`; `add`/`eor`/`and`/`orr`/`ushr`/`shl`/`rev32` |
 | Shuffles & align | `ext4`/`ext8`/`ext12`, `unpacklo32/hi32/lo64/hi64`, `uzp1_32/uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`/`zip2`, `uzp1`/`uzp2` |
 | SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)` auto-added) | One instruction each (`x` must be the first argument; copy `abcd` before `sha256h` for `sha256h2`) |
 
-On `arm64`, `u32x4` uses 22 caller-saved NEON registers (`v0..v7, v16..v29`; AAPCS64 preserves the low 64 bits of `v8..v15`, which the allocator excludes). On `x86_64`, `u32x4` uses `xmm1..xmm14` and `u32x16` uses `zmm1..zmm30` (emitting `vzeroupper` automatically on exit). `x86_64` `sha256rnds2` (round-key sum in `xmm0`), `sha256msg1`, and `sha256msg2` are raw `asm` (`needs(sha)`).
+On `arm64`, `u32x4` uses 22 NEON registers (`v0..v7`, `v16..v29`). On `x86_64`, `u32x4` uses `xmm1..xmm14`; `u32x16` uses `zmm1..zmm14` and `zmm16..zmm30` (29 registers, `vzeroupper` on exit). The low fourteen overlap. `x86_64` `sha256rnds2` (round-key sum in `xmm0`), `sha256msg1`, and `sha256msg2` are raw `asm` (`needs(sha)`).
 
 ### `inline fn` Templates and the `std/` Library
 
@@ -321,7 +323,7 @@ The default store contains these ordinary modules. Each digest identifies a file
 
 ## 7. Static Advice (`ode advise`) and Budgets
 
-`ode advise SRC --asm --target T --all-archs` (no Lean) prints registers/stack slots, lowered assembly, and pipeline estimates (`cyc/iter`, `cyc/B`, hazards); `--lanes` traces SIMD flow. `--max-bytes`, `--max-insns`, `--max-stack`, and `--max-cyc` exit `2` on `advise` or after `shown` on `check` without altering emitted bytes or `ode audit`. Once `shown`, keep hot state in caller-saved registers, avoid stack traffic, and interleave 2–4 chains.
+`ode advise SRC --asm --target T --all-archs` (no Lean) prints registers/stack slots, lowered assembly, and pipeline estimates (`cyc/iter`, `cyc/B`, hazards); `--lanes` traces SIMD flow. When code exceeds `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles`, `advise` and `check` exit with status `2`. The limits affect neither the code nor `ode audit`. Once `shown`, keep hot state in caller-saved registers, avoid stack traffic, and interleave 2–4 chains.
 
 ---
 

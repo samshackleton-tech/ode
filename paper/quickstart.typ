@@ -306,13 +306,13 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 #pagebreak()
 = Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-#par(justify: false)[Use a portable body when both targets need the same operations. When register widths or instruction sets differ, give each machine its own block: `for x86_64 needs(avx) { ... }` and `for arm64 { ... }`, for example. To schedule individual instructions, use `for x86_64 asm { ... }` or `for arm64 asm { ... }` inside the same source file.]
+#par(justify: false)[To mix four words in parallel, write one operation on `u32x4`. Here `+%` adds each pair of 32-bit words modulo $2^32$, and `comptime` fixes the rotation distance when the template expands. The compiler infers the width of `t` from the two operands.]
 
 #codebox("Typed SIMD inline fn importing std/vec.ode", "use vec = \"iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa\"  // std/vec.ode\n\ninline fn mix_step(a: u32x4, b: u32x4, c: u32x4, comptime r: u64) -> u32x4 {\n    let t = a +% b\n    return vec.rotr32(b ^ t, r) +% c\n}", size: 8.7pt)
 
 #fullwidth[
-  #block(sticky: true, below: 0.30em)[Core typed SIMD operations (`u32x4` on `x86_64` `xmm1..14` and `arm64` `v0..7, v16..29`; `u32x16` on `x86_64 needs(avx, avx512)` `zmm1..30` with automatic `vzeroupper` on exit):]
-  #set text(size: 8.0pt)
+  #block(sticky: true, below: 0.30em)[The table pairs vector operations with machine instructions. When targets need different operations, give each its own block: `for x86_64 needs(avx) { ... }` and `for arm64 { ... }`. To write instructions directly, put `asm` before the opening brace.]
+  #set text(size: 8.5pt)
   #set par(justify: false, leading: 0.42em)
   #show table.cell: set block(breakable: false)
   #table(
@@ -321,20 +321,20 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Operation*], [*Syntax*], [*Representative lowering (`x86_64` / `arm64`)*]),
-    [Load / store], [`inp.u32x4(off)`, `out.u32x4(off) := v` (and `.u32x16`)], [`vmovdqu` (128b) / `vmovdqu32` (512b); `ldr qN`/`str qN` (fixed-count reads use const 4-aligned offsets; output stores accept moving offsets)],
-    [Lane arithmetic and shifts], [`a +% b`, `a ^ b`, `a << k`, `a >> k`], [For example, addition uses `vpaddd` or `add.4s`; left shift uses `vpslld` or `shl`.],
-    [Shuffles and alignment], [`ext4`, `uzp1_32`, `uzp2_32`, `shuf32`], [For example, `ext` or `uzp1` on AArch64; `vpshufd` on x86-64.],
+    [Load / store], [`inp.u32x4(off)`, `out.u32x4(off) := v` (also `.u32x16`)], [`vmovdqu` (128 bits) or `vmovdqu32` (512 bits); `ldr qN` or `str qN` (128 bits). Offsets count bytes.],
+    [Lane arithmetic and shifts], [`a +% b`, `a ^ b`; on `u32x4` also `a << k`, `a >> k`], [For example, addition uses `vpaddd` or `add.4s`; left shift uses `vpslld` or `shl`.],
+    [Shuffles], [`shuf32`, `ext4`, `uzp1_32`, `uzp2_32`], [Examples: `vpshufd` on x86-64; `ext` or `uzp1` on AArch64.],
     [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)`)], [One instruction each (`x` first; copy `abcd` before `sha256h` for `sha256h2`); x86-64 `sha256rnds2` is raw `asm` (`needs(sha)`).],
   )
 ]
 
-Modules in `std/` are ordinary Ode source. The default store includes `vec.ode`, `bytes.ode`, `int.ode` and `xxh64.ode`. See `docs/QUICKSTART.md` for their full digests.
+For `u32x4`, Ode uses registers `xmm1..14` on x86-64 and `v0..7, v16..29` on Arm. For `u32x16` it uses `zmm1..14, zmm16..30` on x86-64 with `needs(avx512)` and `vzeroupper` on exit. Registers `xmm1..14` overlap `zmm1..14`.
 
-Distribute source or send the library from `ode pack`. The `.o` contains the contract in `.ode.ocl` and the proof in `.ode.proof`. The audit never looks elsewhere for a proof.
+Modules in `std/` are ordinary Ode source. See `docs/QUICKSTART.md` for their digests. To send a binary, use `ode pack`. The recipient checks the contract (`.ode.ocl`) and proof (`.ode.proof`) in that same object.
 
 = Static Performance Analysis (`ode advise`) and Release Checklist
 
-Before choosing an instruction sequence, compare its code size, register use and estimated throughput. Run `ode advise SRC --asm --target T --all-archs` for pipeline estimates; `--lanes` shows SIMD word flow. Limits such as `--max-bytes` and `--max-cyc` let a build reject a correct but costly routine. Exceeding a limit gives status 2, even after `shown` on `check`.
+Before choosing an instruction sequence, compare its code size, register use and estimated throughput. Run `ode advise SRC --asm --target T --all-archs` for pipeline estimates; `--lanes` shows SIMD word flow. A routine can meet its contract and still cost too much. When it exceeds `--max-bytes`, `--max-frame-bytes` or `--max-loop-cycles`, `ode advise` and `ode check` exit with status 2.
 
 #block(width: 6.80in, breakable: false, fill: ivory, stroke: (left: 1.6pt + charcoal), inset: (left: 10pt, right: 10pt, top: 5.5pt, bottom: 5.5pt), above: 0.50em, below: 0.50em)[
   #text(font: "Palatino", size: 8.0pt, fill: charcoal, weight: "bold", tracking: 0.08em)[RELEASE AND AUDIT CHECKLIST]
@@ -344,7 +344,8 @@ Before choosing an instruction sequence, compare its code size, register use and
   #set enum(spacing: 5pt)
   + *Contract:* Check the argument and result types, definedness and termination of each reachable `spec fn`. Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`trace`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
   + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
-  + *Audit the release.* Run `ode audit OBJ --verifier both --expect-contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm match mode, target, ABI, caller obligations, trace policy, full coverage and `shown`. Check placement, relocations, entry point and page permissions separately when linking.
+  + *Audit the object:* Run `ode audit OBJ --verifier both --expect-contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm full coverage and `shown` for that contract. Match the target and calling convention to your caller.
+  + *Check the link:* Check placement, relocations, entry point and page permissions separately.
 ]
 
 #block(width: 6.80in, above: 0.45em)[

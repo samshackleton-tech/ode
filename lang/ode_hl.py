@@ -1492,6 +1492,8 @@ class HLLower:
             )
         # Emit a call only if the allocator accounted for it as a call.
         if not _calls_a_fn(call.name, self.fn_names):
+            if call.name in _VEC4_INTRINSICS or call.name in _VEC16_INTRINSICS:
+                raise HLErr(f"{self.src}: line {call.line}: `{call.name}` gives a vector where a scalar is required")
             cands = [nm for nm in self.callee_param_names
                      if nm.endswith(call.name) or call.name.endswith(nm)]
             hint = f" (did you mean `{cands[0]}`?)" if len(cands) == 1 else ""
@@ -1691,6 +1693,9 @@ class HLLower:
             self._load_var(line, e.name, dst)
             return
         if isinstance(e, IndexLoad):
+            if e.width != ty:
+                raise HLErr(f"{self.src}: line {line}: vector width mismatch: the load reads `{e.width}` "
+                            f"where `{ty}` is required (write `buffer.{ty}(byte_offset)` to load that width)")
             if ty == "u32x16" and self.arch != "x86_64":
                 raise HLErr(f"{self.src}: line {line}: `u32x16` (512-bit AVX-512) is only supported on `x86_64`; use `u32x4` on `arm64`")
             with self._emit_addr_held(line, e.buf, e.idx, align_req=(16 if ty == "u32x4" else 1)) as (base, disp):
@@ -1783,14 +1788,13 @@ class HLLower:
             nm, args = e.name, e.args
             if self._own_fn(nm):
                 raise HLErr(f"{self.src}: line {line}: `{nm}` is a function: its call gives a number, and a `{ty}` is needed here")
-            if nm == "load_u32x4":
-                self._eval_vec(IndexLoad(args[0].name, args[1], "u32x4", line), dst, "u32x4", s_idx)
+            if nm in ("load_u32x4", "load_u32x16"):
+                if len(args) != 2 or not isinstance(args[0], Var):
+                    raise HLErr(f"{self.src}: line {line}: `{nm}` takes a buffer name and a byte offset")
+                self._eval_vec(IndexLoad(args[0].name, args[1], nm[5:], line), dst, ty, s_idx)
                 return
-            if nm == "load_u32x16":
-                if self.arch != "x86_64":
-                    raise HLErr(f"{self.src}: line {line}: `load_u32x16` (AVX-512) is only supported on `x86_64`")
-                self._eval_vec(IndexLoad(args[0].name, args[1], "u32x16", line), dst, "u32x16", s_idx)
-                return
+            if nm in _VEC16_INTRINSICS and ty != "u32x16":
+                raise HLErr(f"{self.src}: line {line}: vector width mismatch: `{nm}` gives `u32x16`, not `{ty}`")
             if nm == "zeros_u32x16":
                 if self.arch != "x86_64":
                     raise HLErr(f"{self.src}: line {line}: `zeros_u32x16` (AVX-512) is only supported on `x86_64`")

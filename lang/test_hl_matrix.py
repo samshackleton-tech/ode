@@ -127,6 +127,13 @@ class TestHighLevelMatrix(unittest.TestCase):
                         parsed = ode_unified.parse_unified(src, src=str(p), c_abi_fn="test_intr", target=arch)
                         im = parsed["fns"][0]["impls"][arch]
                         self.assertFalse(im.get("hl_err"), f"{intr} on {arch} raised hl_err: {im.get('hl_err')}")
+                        if kind in ('u32x4', 'u32x16'):
+                            with self.subTest(intr=intr, arch=arch, width=kind):
+                                inferred = src.replace(f': {kind} =', ' =')
+                                view = ode_unified.parse_unified(inferred, src=str(p), c_abi_fn='test_intr', target=arch)
+                                impl = view['fns'][0]['impls'][arch]
+                                self.assertFalse(impl.get('hl_err'), impl.get('hl_err'))
+                                self.assertEqual(impl['lines'], im['lines'])
                         r = subprocess.run(
                             [sys.executable, os.path.join(HERE, "ode_tool.py"), "advise", str(p), "--target", arch, "--asm"],
                             capture_output=True, text=True,
@@ -170,7 +177,9 @@ extern "C" fn vec_ops(out: &out [u32; 4], src: &[u32; 8])
 }
 """
         for arch in ("x86_64", "arm64"):
-            _pack_and_verify(src, "vec_ops", arch, dual=True)
+            typed = _pack_and_verify(src, "vec_ops", arch, dual=True)
+            inferred = _pack_and_verify(src.replace(': u32x4 =', ' ='), "vec_ops", arch, dual=True)
+            self.assertEqual(typed['binary_b32'], inferred['binary_b32'])
 
         src_shuf = """\
 spec fn rot1(ws: &[u32; 4]) -> [u32; 4] { [ws[1], ws[2], ws[3], ws[0]] }
@@ -184,6 +193,28 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
         _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64", dual=True)
         parsed = ode_unified.parse_unified(src_shuf, src="shuf_only_x86.ode", c_abi_fn="shuf_only_x86", target="arm64")
         self.assertTrue(parsed["fns"][0]["impls"]["arm64"].get("hl_err"))
+
+    def test_load_width_is_chosen_at_the_source(self):
+        for arch, width, wrong in [('arm64', 'u32x4', 'u32x16'), ('x86_64', 'u32x4', 'u32x16'),
+                                   ('x86_64', 'u32x16', 'u32x4')]:
+            for expr in (f'src.{wrong}(0)', f'load_{wrong}(src, 0)', 'src.u32(0)', 'src[0]'):
+                with self.subTest(arch=arch, width=width, expr=expr):
+                    src = f'''extern "C" fn f(out: &out [u8; 64], src: &[u8; 64])
+    ensures out == out
+{{
+    let x: {width} = {expr}
+    out.{width}(0) := x
+}}
+'''
+                    with self.assertRaisesRegex((ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), 'width mismatch'):
+                        odec.source(src, '<width>', target=arch)
+        for ty, expr, why in [('u32x4', 'zeros_u32x16()', 'width mismatch'),
+                              ('u64', 'shufps(src, src, 1)', 'vector where a scalar'),
+                              ('u32x4', 'load_u32x4(src)', 'byte offset')]:
+            with self.subTest(ty=ty, expr=expr), self.assertRaisesRegex(
+                    (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), why):
+                odec.source(f'fn f(src: &[u8; 64]) -> u64 ensures result == 0 {{\n'
+                            f'    let x: {ty} = {expr}\n    return 0\n}}', '<width>', target='x86_64')
 
     def test_03_error_hints_never_recommend_nonexistent_intrinsics(self):
         hl_txt = "\n".join(

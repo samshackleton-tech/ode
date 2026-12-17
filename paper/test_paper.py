@@ -115,13 +115,18 @@ class PaperTests(unittest.TestCase):
         appendix = typ[typ.index("Appendix A ·"):typ.index("Appendix B ·")]
         listed = set(re.findall(r"\[`([a-z][a-z-]*)[ `]", appendix))
         self.assertEqual(listed, commands)
-        # Also verify every CLI flag mentioned in Appendix A exists in ode_tool.py (allowing `--max-*` shorthand).
-        all_flags = set(re.findall(r'"(--[a-z0-9-]+)"', tool))
-        doc_flags = set(re.findall(r"(--[a-z][a-z0-9-]*)", appendix))
-        for fl in sorted(doc_flags):
-            if fl == "--max-":
-                continue
-            self.assertIn(fl, all_flags, f"Appendix A flag {fl} not in lang/ode_tool.py")
+        # Check the reader-facing flags, not the Typst build recipe in a comment.
+        import ast
+        all_flags = {arg.value for call in ast.walk(ast.parse(tool))
+                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                     and call.func.attr == 'add_argument' for arg in call.args
+                     if isinstance(arg, ast.Constant) and isinstance(arg.value, str)}
+        for name, doc in [('Appendix A', appendix), ('Markdown', read('docs', 'QUICKSTART.md')),
+                          ('Quickstart', read('paper', 'quickstart.typ'))]:
+            with self.subTest(source=name):
+                doc = re.sub(r'(?m)^//.*$', '', doc)
+                flags = set(re.findall(r'--[a-z][a-z0-9-]*', doc)) - {'--max-'}
+                self.assertEqual(flags - all_flags, set())
 
     def test_quickstart_markdown_and_pdf_synced_and_listings_parse(self):
         sys.path[:0] = [os.path.join(ROOT, "lang")]
