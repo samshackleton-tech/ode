@@ -1,7 +1,6 @@
 import Reader
 import ExecRead
 import ExecVerify
-import SoundExec
 /-!
 # Grade A Executable Verification CLI Reader (`odeverify --exec`)
 
@@ -193,9 +192,19 @@ def splitProofSections (lines : List String) : Except String (List String × Lis
   if !sawStart then throw "refused: missing proof section `for _start`"
   pure (pureRev.reverse, startRev.reverse)
 
-/-- Full Grade A verification of a static Linux ELF64 executable against Carol's raw `.ocl` bytes. -/
-def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statementPath proofPath : System.FilePath) :
-    IO (Except String Unit) := do
+/-- A runner can assume only explicitly selected calls. They precede the
+    real functions, have no body or evidence and use the C convention.
+    An executable has no such premises. -/
+private def declaration (f : Fn) : Bool :=
+  let c := f.contract
+  f.name.startsWith "ode_" && f.name.length == 56 &&
+  (f.name.toList.drop 4).all (fun x => x.isLower || ('2' ≤ x && x ≤ '7')) &&
+  f.code.isEmpty && f.proof.isEmpty && f.checks.isEmpty && f.places.isEmpty && f.piece.isNone &&
+  c.customArgs.isNone && c.customRet.isNone && c.customKeeps.isNone && c.customKeepsVec.isNone &&
+  c.decreases.isNone && c.stackBits.isNone && c.callingOk
+
+def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statementPath proofPath : System.FilePath)
+    (imports : List String) : IO (Except String Unit) := do
   let expectedBytes ← IO.FS.readBinFile expectedOclPath
   let embeddedBytes ← IO.FS.readBinFile embeddedOclPath
   if expectedBytes != embeddedBytes then
@@ -216,10 +225,14 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
     return .error "refused: `_start` architecture does not match instruction table"
   if pureFns.any (fun f => f.contract.arm64 != tableArm) then
     return .error "refused: pure callee architecture does not match instruction table"
+  let assumed := pureFns.take imports.length
+  if assumed.map Fn.name != imports || !assumed.all declaration || !allDistinctStr (job0.fns.map Fn.name) then
+    return .error "refused: expected the selected declarations followed by distinct functions"
+  let bodies := pureFns.drop imports.length
   let (execDefs, execSpec) ← match ExecRead.parseExecOcl tableArm expectedBytes with
     | .ok ds => pure ds
     | .error e => return .error s!"refused: {e}"
-  if !SoundExec.closedDefs execDefs execSpec.outExpr then
+  if !closedDefs execDefs execSpec.outExpr then
     return .error "refused: Carol's `.ocl` definitions are not self-contained"
   let execNames := execDefs.map Def.name
   for d in job0.defs do
@@ -232,7 +245,8 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
   let (pureLines, startLines) ← match splitProofSections proofLines with
     | .ok ps => pure ps
     | .error e => return .error e
-  let pureJob ← match pureLines.foldlM (fun j s => Job.line table true j s) { job0 with fns := pureFns } with
+  -- A proof cannot speak of an assumption, even with an empty section.
+  let pureJob ← match pureLines.foldlM (fun j s => Job.line table true j s) { job0 with fns := bodies } with
     | .error e => return .error e
     | .ok j =>
       match j.finishChecked with
@@ -249,7 +263,7 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
   if !pureJob.fns.isEmpty then
     if let some why := verdictAll pureJob.pieces allDefs pureJob.fns then
       return .error why
-  let callees := pureJob.fns.map fun f => (f.name, f.contract)
+  let callees := pureFns.map fun f => (f.name, f.contract)
   let startProg : Program := { name := "_start", base := 0, code := startFn.code.reverse }
   match verifyExec allDefs table.features execSpec callees startProg ep with
   | .ok () => return .ok ()

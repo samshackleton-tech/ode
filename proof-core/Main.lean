@@ -80,11 +80,18 @@ def main (args : List String) : IO UInt32 := do
       match verdictAll job.pieces job.defs job.fns with
       | none => IO.println "shown"; return 0
       | some why => IO.println why; return 1
-  | ["--exec", tablePath, expectedOclPath, embeddedOclPath, statementPath, proofPath] =>
+  | mode :: tablePath :: expected :: embedded :: statement :: proof :: imports =>
+    unless (mode == "--exec" && imports.isEmpty) || (mode == "--runner" && !imports.isEmpty) do
+      IO.println "Only --runner takes a nonempty list of required symbols."
+      return 2
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
       | .error e => IO.println e; return 2
-    match ← Ode.ExecReader.verifyExecCli table expectedOclPath embeddedOclPath statementPath proofPath with
-    | .ok () => IO.println "shown"; return 0
+    match ← Ode.ExecReader.verifyExecCli table expected embedded statement proof imports with
+    | .ok () =>
+      IO.println (if imports.isEmpty then "shown" else "requires " ++ String.intercalate " " imports)
+      return 0
     | .error why => IO.println why; return 1
-  | _ => IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_OCL EMBEDDED_OCL STATEMENT PROOF"; return 2
+  | _ =>
+    IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_OCL EMBEDDED_OCL STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_OCL EMBEDDED_OCL STATEMENT PROOF SYMBOL ..."
+    return 2

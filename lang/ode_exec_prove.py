@@ -22,13 +22,12 @@ import ode_audit
 import ode_canon
 import ode_exec
 import statement
-import kdecode
+import ode_link
 import klin
 import kprove
 import varith
 import table as isa_table
 import asm as x86_asm
-import obj as arm64_obj
 
 # Import arm64/asm.py explicitly without colliding with core/asm.py.
 import importlib.util as _ilu
@@ -691,15 +690,6 @@ def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
     return out
 
 
-def _parse_callee_contracts(target, lib_objs, carol_ocl_bytes):
-    """Extract normalized callee contract descriptors `{alias: {...}}` directly from `statement.contract_lines`."""
-    pairs = []
-    for alias, o_bytes in lib_objs:
-        elf = ode_audit.parse_elf64(o_bytes)
-        pairs.append((alias, elf["by_name"][".ode.ocl"][0]["body"]))
-    return parse_callee_contracts_from_ocl(target, pairs, carol_ocl_bytes)
-
-
 def prove_start_elf(
     start_obj_bytes,
     target,
@@ -722,19 +712,7 @@ def prove_start_elf(
         p_o = os.path.join(tmp, "start.o")
         with open(p_o, "wb") as f:
             f.write(start_obj_bytes)
-        if arm:
-            rows = arm64_obj.read_with_needs(p_o, "_start")
-        else:
-            elf = ode_audit.parse_elf64(start_obj_bytes)
-            tsec = elf["by_name"][".text"][0]
-            text = tsec["body"]
-            relocs = kdecode.Named(kdecode.Elf(p_o))
-            rows = []
-            at = 0
-            while at < len(text):
-                n, ins, need = kdecode.decode_with_need(text, at, relocs, b"", 0, 0, 0, sym_size=len(text))
-                rows.append((at, at + n, ins, need))
-                at += n
+        rows = ode_link.entry_code(p_o, target)
 
     code = {}
     for pc, nxt, ins, _ in rows:
@@ -1442,33 +1420,6 @@ def build_b3stdin_start(target, b3_sym="blake3_one_chunk", hex_sym="hex64_nl"):
     return o_bytes, places_by_pc
 
 
-def build_b3stdin_executable(
-    alice_o_bytes,
-    bob_hex_o_bytes,
-    carol_ocl_bytes,
-    target,
-    out_path=None,
-    verifier="both",
-    verify_bin=None,
-    verify2_script=None,
-):
-    """End-to-end build: reuse Alice's `alice_blake3.o` + Bob's `bob_hex.o` (without re-proving
-    them!), assemble & prove Bob's `_start`, link into a standalone static Linux ELF64 executable,
-    and audit against Carol's raw `.ocl` bytes using `verifier` (`both` = Lean + Rust)."""
-    lib_objs = [("blake3_one_chunk", alice_o_bytes), ("hex64_nl", bob_hex_o_bytes)]
-    callees = _parse_callee_contracts(target, lib_objs, carol_ocl_bytes)
-    start_o, places_by_pc = build_b3stdin_start(target, "blake3_one_chunk", "hex64_nl")
-    out_sexpr = "(call hex64_nl (call bytes_of (call b3_one_chunk (name stdin))))"
-    start_proof = prove_start_elf(
-        start_o, target, 8192, 1024, out_sexpr, callees, places_by_pc
-    )
-    return ode_exec.link_executable(
-        lib_objs, start_o, start_proof, carol_ocl_bytes, target,
-        out_path=out_path, verifier=verifier,
-        verify_bin=verify_bin, verify2_script=verify2_script,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Bob's Streaming Static Linux `b3stdin` `_start` Builder (<= 2^64 - 1 B = 16 EB)
 # ---------------------------------------------------------------------------
@@ -1732,34 +1683,53 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
     return o_bytes, places_by_pc, directives_by_pc
 
 
-def build_b3stdin_stream_executable(
-    alice_lib_objs,
-    bob_hex_o_bytes,
-    carol_ocl_bytes,
-    target,
-    out_path=None,
-    verifier="both",
-    verify_bin=None,
-    verify2_script=None,
-):
-    """End-to-end streaming build: reuse Alice's 5 streaming BLAKE3 `.o`s + Bob's `bob_hex.o`
-    (zero re-proving!), assemble & prove Bob's streaming `_start`, link into a standalone
-    static Linux ELF64 executable, and dual-verify against Carol's raw streaming `.ocl` bytes."""
-    lib_objs = list(alice_lib_objs) + [("hex64_nl", bob_hex_o_bytes)]
-    ocl_pairs = [
-        (alias, ode_audit.parse_elf64(ob)["by_name"][".ode.ocl"][0]["body"])
-        for alias, ob in lib_objs
-    ]
-    callees = parse_callee_contracts_from_ocl(target, ocl_pairs, carol_ocl_bytes)
-    defs = parse_defs_from_ocl(carol_ocl_bytes, ocl_pairs)
-    start_o, places_by_pc, directives_by_pc = build_b3stdin_stream_start(target)
-    out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
-    start_proof = prove_start_elf(
-        start_o, target, 32768, M64 - 1, out_sexpr, callees, places_by_pc,
-        defs=defs, directives_by_pc=directives_by_pc,
-    )
-    return ode_exec.link_executable(
-        lib_objs, start_o, start_proof, carol_ocl_bytes, target,
-        out_path=out_path, verifier=verifier,
-        verify_bin=verify_bin, verify2_script=verify2_script,
-    )
+# Bob's imports. The preset chooses call targets by contract, not by a
+# supplier's function names, source filenames or order of delivery.
+_ONE = {
+    'x86-64': 'zaehzr7pccrsi772czy4e2ih7tsonqy3kq2yaewbsy5pgb52j6ma',
+    'arm64': 'kurlbbll3omj3hdyp2rayhyc4xhqcb2wdalhqnydxz2uztry4qla',
+}
+_STREAM = {
+    'b3_init': '5zk63emzv474v5notycvyf44f4k2lctbq3ygenweiordz2atkyzq',
+    'b3_copy_st': 'fegq6cyo4vvucptbz5hcnzzo75dsjfj5wtfsrlcjojpqg5tqc7oq',
+    'b3_store_cv': 'xait43hl6mrb7dkex7axqrfqp2evmf25h5tfy6at2h4dolk7xevq',
+}
+_CARRY = {
+    'x86-64': '2gcfjgcdzbt5wbz4inxcrqy4bnc2pjnzh2lmdmb6ztvwqzbwsiba',
+    'arm64': '5s5gmjfukhxay376inxbfn34d3ploginz54xjx7ggqwi6wus4qbq',
+}
+_FINAL = {
+    'x86-64': 'x4aifa4kqehjieietbbrymmypoplvh27ntbawbcvq732gqprt4ja',
+    'arm64': 'h6tbp2st26txh7ow6jzjkccw7xlx64f34kyqyk5rhiump5xpamzq',
+}
+
+
+def runner(target, needs, order, stream, hex_obj):
+    """Produce Bob's half only, using his own hex encoder and the two orders."""
+    digest = 'b3_hash' if stream else 'b3_one_chunk'
+    stack, limit, rhs = ode_exec.parse_exec_contract_params(order)
+    if rhs != f'hex64_nl(bytes_of({digest}(stdin)))':
+        raise ValueError('executable contract incompatible with preset')
+    if stream:
+        roles = dict(_STREAM, b3_compute_carried_cv=_CARRY[target], b3_finalize=_FINAL[target])
+    else:
+        roles = {'blake3_one_chunk': _ONE[target]}
+    calls = {role:ode_canon.ode_symbol(cid) for role,cid in roles.items()}
+    if set(calls.values()) != set(needs):
+        raise ValueError('selected library contracts differ from this runner’s imports')
+    hex_order = ode_link._contract(ode_audit.parse_elf64(hex_obj))
+    formatter = ode_canon.ode_symbol(ode_canon.blake3_b32(hex_order))
+    pairs = [*needs.items(), (formatter, hex_order)]
+    callees = parse_callee_contracts_from_ocl(target, pairs, order)
+    defs = parse_defs_from_ocl(order, pairs)
+    if stream:
+        start, places, directives = build_b3stdin_stream_start(target, calls, formatter)
+    else:
+        start, places = build_b3stdin_start(target, calls['blake3_one_chunk'], formatter)
+        directives = None
+    output = f'(call hex64_nl (call bytes_of (call {digest} (name stdin))))'
+    evidence = prove_start_elf(start, target, stack, limit, output, callees, places,
+                               defs=defs, directives_by_pc=directives)
+    start = ode_audit.append_elf_section(start, '.ode.ocl', order)
+    start = ode_audit.append_elf_section(start, ode_audit.PROOF_SECTION, evidence.encode('utf-8'))
+    return ode_link.archive([start, hex_obj])

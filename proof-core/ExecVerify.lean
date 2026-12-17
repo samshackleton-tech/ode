@@ -1269,26 +1269,26 @@ def peekDirective (pc : Nat) : EV (Option EItem) := fun arr idx =>
 
 mutual
 def exploreList (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
-    (callees : List (String × Contract)) (p : Program) (places : List ExecPlace)
+    (callees : List (String × Contract)) (code : List (Nat × Instr)) (places : List ExecPlace)
     (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (pc : Nat) : List ESym → EV Unit
   | [] => pure ()
   | s :: more => do
-    explore defs features spec callees p places fuel active s pc
-    exploreList defs features spec callees p places fuel active pc more
+    explore defs features spec callees code places fuel active s pc
+    exploreList defs features spec callees code places fuel active pc more
 
 def exploreCases (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
-    (callees : List (String × Contract)) (p : Program) (places : List ExecPlace)
+    (callees : List (String × Contract)) (code : List (Nat × Instr)) (places : List ExecPlace)
     (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (s : ESym) (pc : Nat) : List (List Row) → EV Unit
   | [] => pure ()
   | extra :: more => do
     match ← popItem with
     | .dead starts steps =>
       if refutes (extra ++ s.facts) starts steps then
-        exploreCases defs features spec callees p places fuel active s pc more
+        exploreCases defs features spec callees code places fuel active s pc more
       else evErr s!"exec-verify: dead-branch refutation failed at pc {pc}"
     | .live => do
-      explore defs features spec callees p places fuel active { s with facts := extra ++ s.facts } pc
-      exploreCases defs features spec callees p places fuel active s pc more
+      explore defs features spec callees code places fuel active { s with facts := extra ++ s.facts } pc
+      exploreCases defs features spec callees code places fuel active s pc more
     | _ => evErr s!"exec-verify: expected `live` or `dead` branch item at pc {pc}"
 
 def checkInstrNeed (features : List (String × List String)) (spec : ExecSpec) (pc : Nat) :
@@ -1300,39 +1300,39 @@ def checkInstrNeed (features : List (String × List String)) (spec : ExecSpec) (
     else pure ()
 
 def exploreInstr (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
-    (callees : List (String × Contract)) (p : Program) (places : List ExecPlace)
+    (callees : List (String × Contract)) (code : List (Nat × Instr)) (places : List ExecPlace)
     (fuel : Nat) (active : Option (Nat × ESym × ExecPlace)) (s' : ESym) (pc : Nat) : EV Unit :=
-  match p.code.lookup pc with
+  match code.lookup pc with
   | none => evErr s!"exec-verify: no instruction at offset {pc}"
   | some i => do
     checkInstrNeed features spec pc i.need
     if let [.syscall] := i.effect then do
       let branches ← stepSyscall spec s'
-      exploreList defs features spec callees p places fuel active i.next branches
+      exploreList defs features spec callees code places fuel active i.next branches
     else if let some name := callTarget i then
       match callees.lookup name with
       | none => evErr s!"exec-verify: call to unknown pure function `{name}`"
       | some c => do
         let sNext ← stepCall defs features spec s' i c
-        explore defs features spec callees p places fuel active sNext i.next
+        explore defs features spec callees code places fuel active sNext i.next
     else if let [.jump tgt cond] := i.effect then
       match jumpTarget i.bind tgt with
       | none => evErr s!"exec-verify: unreadable jump target at pc {pc}"
       | some tpc =>
         match cond with
-        | none => explore defs features spec callees p places fuel active s' tpc
+        | none => explore defs features spec callees code places fuel active s' tpc
         | some (flag, want) =>
           match condCases s' flag want with
           | none => evErr s!"exec-verify: jump on unknown flag `{flag}` at pc {pc}"
           | some (tCases, fCases) => do
-            exploreCases defs features spec callees p places fuel active s' tpc tCases
-            exploreCases defs features spec callees p places fuel active s' i.next fCases
+            exploreCases defs features spec callees code places fuel active s' tpc tCases
+            exploreCases defs features spec callees code places fuel active s' i.next fCases
     else do
       let sNext ← stepStmts spec i.bind s' i.effect
-      explore defs features spec callees p places fuel active sNext i.next
+      explore defs features spec callees code places fuel active sNext i.next
 
 def explore (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
-    (callees : List (String × Contract)) (p : Program) (places : List ExecPlace) :
+    (callees : List (String × Contract)) (code : List (Nat × Instr)) (places : List ExecPlace) :
     Nat → Option (Nat × ESym × ExecPlace) → ESym → Nat → EV Unit
   | 0, _, _, _ => evErr "exec-verify: exploration exceeded fuel"
   | fuel + 1, active, s, pc => do
@@ -1340,11 +1340,11 @@ def explore (defs : List Def) (features : List (String × List String)) (spec : 
     | some (.split _ r) =>
       if !rowBounded s.nvars r then evErr "exec-verify: `esplit` row out of range"
       else do
-        explore defs features spec callees p places fuel active (s.addFact r) pc
-        explore defs features spec callees p places fuel active (s.addFact (rowNegStrict r)) pc
+        explore defs features spec callees code places fuel active (s.addFact r) pc
+        explore defs features spec callees code places fuel active (s.addFact (rowNegStrict r)) pc
     | some (.fold _ off defName br peel targetEx letW) => do
       let s' ← applyFold defs s off defName br peel targetEx letW
-      explore defs features spec callees p places fuel active s' pc
+      explore defs features spec callees code places fuel active s' pc
     | _ =>
       match active with
       | some (apc, first, pl) =>
@@ -1352,7 +1352,7 @@ def explore (defs : List Def) (features : List (String × List String)) (spec : 
           checkPlaceArrival spec first pl s (some pl.decreases)
         else
           match findPlace places pc with
-          | none => exploreInstr defs features spec callees p places fuel active s pc
+          | none => exploreInstr defs features spec callees code places fuel active s pc
           | some pl2 =>
             if !placeValid spec pl2 then evErr s!"exec-verify: invalid loop place at pc {pc}"
             else if !(pl2.keep.all fun r => match s.getReg r with | some rv => rowBounded 2 rv | none => false) then
@@ -1360,10 +1360,10 @@ def explore (defs : List Def) (features : List (String × List String)) (spec : 
             else do
               checkPlaceArrival spec s pl2 s none
               let abs := abstractAtPlace spec s pl2
-              exploreInstr defs features spec callees p places fuel (some (pc, s, pl2)) abs pc
+              exploreInstr defs features spec callees code places fuel (some (pc, s, pl2)) abs pc
       | none =>
         match findPlace places pc with
-        | none => exploreInstr defs features spec callees p places fuel none s pc
+        | none => exploreInstr defs features spec callees code places fuel none s pc
         | some pl =>
           if !placeValid spec pl then evErr s!"exec-verify: invalid loop place at pc {pc}"
           else if !(pl.keep.all fun r => match s.getReg r with | some rv => rowBounded 2 rv | none => false) then
@@ -1371,8 +1371,26 @@ def explore (defs : List Def) (features : List (String × List String)) (spec : 
           else do
             checkPlaceArrival spec s pl s none
             let abs := abstractAtPlace spec s pl
-            exploreInstr defs features spec callees p places fuel (some (pc, s, pl)) abs pc
+            exploreInstr defs features spec callees code places fuel (some (pc, s, pl)) abs pc
 end
+
+/-- Does every non-builtin function call in `e` target a name listed in `names`? -/
+def closedSExpr (names : List String) : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b =>
+    closedSExpr names a && closedSExpr names b
+  | .ifx c a b | .each c _ a b | .slice c a b =>
+    closedSExpr names c && closedSExpr names a && closedSExpr names b
+  | .call f args =>
+    (f == "len" || own.contains f || names.contains f) && closedSExpr names args
+  | .list items | .record _ items | .field items _ => closedSExpr names items
+  | .theNumber _ _ a b cond => closedSExpr names a && closedSExpr names b && closedSExpr names cond
+  | .thePower _ _ cond => closedSExpr names cond
+
+/-- Are `defs` and `e` self-contained (every call inside `defs` and `e` targets `defs` or builtins)? -/
+def closedDefs (defs : List Def) (e : SExpr) : Bool :=
+  let names := defs.map Def.name
+  closedSExpr names e && defs.all fun d => closedSExpr names d.body
 
 def verifyExec (defs : List Def) (features : List (String × List String)) (spec : ExecSpec)
     (callees : List (String × Contract)) (p : Program) (ep : ExecProof) : Except String Unit :=
@@ -1380,7 +1398,7 @@ def verifyExec (defs : List Def) (features : List (String × List String)) (spec
   else if !sexprNoSymVars [] spec.outExpr then
     .error "exec-verify: executable `ensures` expression may only reference `stdin`"
   else do
-    let ((), used) ← explore defs features spec callees p ep.places 512 none (entryESym spec) 0 ep.items 0
+    let ((), used) ← explore defs features spec callees p.code ep.places 512 none (entryESym spec) 0 ep.items 0
     if used == ep.items.size then .ok ()
     else .error s!"exec-verify: unused proof items ({used} of {ep.items.size})"
 

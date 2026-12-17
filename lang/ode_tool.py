@@ -8,7 +8,8 @@ Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` f
     check      Compile, prove, and verify an `.ode` file (`--target`, `--fn`, `--store`).
     pack       Compile, prove, and emit a proof-carrying `.o` (`--out`, `--target`, `--c-abi`, `--verifier`).
     build-exec Build and dual-verify a standalone static Linux ELF64 executable (`--preset`, `--target`, `--out`).
-    link-exec  Link pre-proved `_start` and proof-carrying `.o` libraries into a static ELF64 executable without re-proving.
+    build-runner  Prove the entry and its local functions from the two orders.
+    link-exec  Verify and link the runner and library archives without re-proving.
     audit      Independently verify a library `.o` or static ELF64 executable without source (`--contract`, `--verifier`).
     advise     Inspect lowering and performance, or inspect an object and its embedded proof (`--line`).
     compare    Compare pipeline estimates across two `.ode` implementations.
@@ -18,6 +19,7 @@ Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` f
     spec-test  Execute a contract specification on concrete JSON arguments.
 """
 import argparse, errno, json, os, re, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -2588,196 +2590,109 @@ def _norm_target(target, style="pack"):
     raise ValueError(f"unsupported target `{target}` (expected `x86-64` or `arm64`)")
 
 
-def _parse_alias_path(items, flag_name):
-    out = []
-    for item in items or ():
-        if "=" not in item:
-            raise ValueError(f"{flag_name} expects ALIAS=PATH.o, got `{item}`")
-        alias, path = item.split("=", 1)
-        alias, path = alias.strip(), path.strip()
-        if not alias or not path:
-            raise ValueError(f"{flag_name} expects ALIAS=PATH.o, got `{item}`")
-        if not os.path.isfile(path):
-            raise FileNotFoundError(f"library object not found for `{alias}`: {path}")
-        out.append((alias, path))
-    return out
+def _archive(args, data, needs, order=None, *, publish=False):
+    import ode_link
+    receipt = ode_link.audit(data, needs, order, verifier=args.verifier or 'both')
+    ok = receipt['verdict'] == 'shown' if order is None else (
+        receipt['verdict'] is None and bool(receipt.get('requires')))
+    if ok and publish:
+        ode_link.publish(args.out, data)
+    if args.json:
+        print(json.dumps(receipt, indent=2, sort_keys=True))
+    else:
+        print(f"{receipt['kind'].upper()}: {args.out if publish else args.binary}")
+        print(f"  BLAKE3(binary): {receipt['binary_b32']}")
+        if 'target' in receipt:
+            print(f"  TARGET: {receipt['target']}")
+        for member in receipt['members']:
+            print(f"  MEMBER: {member['contract_b32']} ({member['coverage']['instructions']} instructions)")
+        if not ok:
+            print('\n'.join(receipt['errors']), file=sys.stderr)
+        elif order is not None:
+            print(f"  EXECUTABLE CONTRACT: {receipt['contract_b32']}")
+            print(f"  ENTRY: {receipt['entry_instructions']} instructions, {receipt['entry_proof_bytes']} proof bytes")
+            for cid in receipt['requires']:
+                print('  REQUIRES:', cid)
+            print('  CONDITIONAL: runner proof checked; the library is still required. Not an executable.')
+        else:
+            print('  VERDICT: shown')
+    return 0 if ok else 1
+
+
+def _library(source, target, needs, stores, verifier):
+    """Pack each C export with its reachable code. No runner inputs are needed."""
+    import ode_audit, ode_canon, ode_link, ode_unified, odec
+    arch = target.replace('-', '_')
+    view = ode_unified.parse_unified(odec.read_source(source), source, target=arch, stores=stores, verifier=verifier)
+    units = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, f in enumerate(view['root_fns']):
+            if not f['extern_c']:
+                continue
+            path = os.path.join(tmp, f'{i}.o')
+            result = ode_audit.pack_verified(source, path, target=arch, fn_name=f['name'], c_abi=True,
+                                              parsed_override=view, verifier=verifier)
+            if result['verdict'] != 'shown':
+                raise ValueError(f"{f['name']}: " + '; '.join(result['errors']))
+            symbol = ode_canon.ode_symbol(result['contract_b32'])
+            if symbol not in needs or symbol in units:
+                raise ValueError(f"{f['name']}: extra or duplicate contract {symbol}")
+            with open(path, 'rb') as fobj:
+                units[symbol] = fobj.read()
+    if needs.keys() != units.keys():
+        raise ValueError('missing exports: ' + ', '.join(sorted(needs.keys() - units.keys())))
+    return ode_link.archive(units.values())
+
+
+def _pack_archive(args):
+    import ode_link
+    if (not args.target or args.fn or args.c_abi or args.glossary_out or args.show_search or args.search_summary):
+        raise ValueError('pack --contract DIR takes --target and packs all extern "C" functions')
+    needs = ode_link.orders(args.contract)
+    library = _library(args.source, _norm_target(args.target, 'exec'), needs, args.store, args.verifier or 'both')
+    return _archive(args, library, needs, publish=True)
+
+
+def _linked(args, result):
+    import ode_audit
+    print(json.dumps(_json_safe(result), indent=2, sort_keys=True) if args.json else ode_audit.format_audit_report(result))
+    return 0 if result['verdict'] == 'shown' else 1
 
 
 def _run_build_exec(args):
-    import ode_audit, ode_canon, ode_exec, ode_exec_prove
-
-    tgt = _norm_target(args.target or "x86-64", style="exec")
-    arch = _norm_target(tgt, style="pack")
-    if not args.prove_start_only and not args.out:
-        raise ValueError("build-exec requires --out BINARY (or --prove-start-only DIR)")
-    ex_dir = os.path.join(ROOT, "examples", "b3stdin")
-    std_stores = [os.path.join(ROOT, "std")] + list(args.store or ())
-    bob_hex_src = os.path.join(ex_dir, "bob_hex.ode")
-
-    if args.preset == "b3stdin-stream":
-        carol_path = args.contract or os.path.join(
-            ex_dir,
-            "carol_b3stdin_stream_arm64.ocl" if tgt == "arm64" else "carol_b3stdin_stream_x86_64.ocl",
-        )
-        alice_src = os.path.join(
-            ex_dir,
-            "alice_blake3_stream_alt.ode" if args.impl == "alt" else "alice_blake3_stream.ode",
-        )
-        fn_specs = [
-            (fn, (fn + "_v2") if args.impl == "alt" else fn)
-            for fn in ode_exec_prove.STREAM_B3_SYMS
-        ]
-        want_ensures = "hex64_nl(bytes_of(b3_hash(stdin)))"
-        out_sexpr = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
-    elif args.preset == "b3stdin-1k":
-        carol_path = args.contract or os.path.join(
-            ex_dir,
-            "carol_b3stdin_arm64.ocl" if tgt == "arm64" else "carol_b3stdin_x86_64.ocl",
-        )
-        alice_src = os.path.join(
-            ex_dir,
-            "alice_blake3_alt.ode" if args.impl == "alt" else "alice_blake3.ode",
-        )
-        fn_specs = [
-            ("blake3_one_chunk", "blake3_one_chunk_v2" if args.impl == "alt" else "blake3_one_chunk"),
-        ]
-        want_ensures = "hex64_nl(bytes_of(b3_one_chunk(stdin)))"
-        out_sexpr = "(call hex64_nl (call bytes_of (call b3_one_chunk (name stdin))))"
-    else:
-        raise ValueError(f"unsupported preset `{args.preset}`")
-
-    if not os.path.isfile(carol_path):
-        raise FileNotFoundError(f"contract file not found: {carol_path}")
-    with open(carol_path, "rb") as f:
-        carol_bytes = f.read()
-    spec_stack, spec_max_stdin, got_ensures = ode_exec.parse_exec_contract_params(carol_bytes)
-    if got_ensures != want_ensures:
-        raise ValueError(
-            f"contract `{carol_path}` ensures `{got_ensures}`, incompatible with preset `{args.preset}` (`{want_ensures}`)"
-        )
-
-    # Phase 1: Prove `_start` from canonical `.ocl` contracts before packing any library `.o`.
-    ocl_pairs = []
-    for alias, src_fn in fn_specs:
-        cinfo = ode_canon.canonicalize_file(alice_src, contract_name=src_fn, target=arch, stores=std_stores)
-        ocl_pairs.append((alias, cinfo["canonical"]))
-    c_hex = ode_canon.canonicalize_file(bob_hex_src, contract_name="hex64_nl", target=arch, stores=std_stores)
-    ocl_pairs.append(("hex64_nl", c_hex["canonical"]))
-
-    callees = ode_exec_prove.parse_callee_contracts_from_ocl(tgt, ocl_pairs, carol_bytes)
-    defs = ode_exec_prove.parse_defs_from_ocl(carol_bytes, ocl_pairs)
-    if args.preset == "b3stdin-stream":
-        start_o, places, dirs = ode_exec_prove.build_b3stdin_stream_start(tgt)
-    else:
-        start_o, places = ode_exec_prove.build_b3stdin_start(tgt, "blake3_one_chunk", "hex64_nl")
-        dirs = None
-    start_proof = ode_exec_prove.prove_start_elf(
-        start_o, tgt, spec_stack, spec_max_stdin, out_sexpr, callees, places,
-        defs=defs, directives_by_pc=dirs,
-    )
-
-    if args.prove_start_only:
-        os.makedirs(args.prove_start_only, exist_ok=True)
-        so_path = os.path.join(args.prove_start_only, "_start.o")
-        sp_path = os.path.join(args.prove_start_only, "_start.proof")
-        with open(so_path, "wb") as f:
-            f.write(start_o)
-        with open(sp_path, "w", encoding="utf-8") as f:
-            f.write(start_proof)
-        res = {
-            "verdict": "proved_start",
-            "preset": args.preset,
-            "target": tgt,
-            "contract": os.path.abspath(carol_path),
-            "start_object": os.path.abspath(so_path),
-            "start_proof": os.path.abspath(sp_path),
-            "callee_contracts": {
-                alias: ode_canon.blake3_b32(ocl.encode("utf-8"))
-                for alias, ocl in ocl_pairs
-            },
-        }
-        if args.json:
-            print(json.dumps(_json_safe(res), indent=2, sort_keys=True))
-        else:
-            print(f"PROVED _start ({args.preset}, target {tgt}) without library objects:")
-            print(f"  START OBJECT: {res['start_object']}")
-            print(f"  START PROOF:  {res['start_proof']}")
-            print(f"  CONTRACT:     {res['contract']}")
-            for alias, cid in res["callee_contracts"].items():
-                print(f"  CALLEE {alias:22s} {cid}")
-        return 0
-
-    # Phase 2: Pack library `.o` objects (reusing any `--lib-override ALIAS=PATH.o` without re-proving).
-    overrides = dict(_parse_alias_path(args.lib_override, "--lib-override"))
-    lib_objs = []
-    with tempfile.TemporaryDirectory(prefix="ode_build_exec_") as td:
-        out_lib_dir = args.save_libs or td
-        os.makedirs(out_lib_dir, exist_ok=True)
-        for alias, src_fn in fn_specs + [("hex64_nl", "hex64_nl")]:
-            if alias in overrides:
-                with open(overrides[alias], "rb") as f:
-                    ob = f.read()
-                if args.save_libs:
-                    dst = os.path.join(out_lib_dir, f"{alias}.o")
-                    if os.path.abspath(overrides[alias]) != os.path.abspath(dst):
-                        with open(dst, "wb") as df:
-                            df.write(ob)
-            else:
-                src_p = bob_hex_src if alias == "hex64_nl" else alice_src
-                obj_p = os.path.join(out_lib_dir, f"{alias}.o")
-                pr = ode_audit.pack_verified(
-                    src_p, obj_p, fn_name=src_fn, target=arch,
-                    c_abi=True, stores=std_stores, verifier=args.verifier,
-                )
-                if pr["verdict"] != "shown":
-                    raise RuntimeError(f"packing library `{alias}` ({src_fn}) failed: {pr}")
-                with open(obj_p, "rb") as f:
-                    ob = f.read()
-            lib_objs.append((alias, ob))
-
-    _, ares = ode_exec.link_executable(
-        lib_objs, start_o, start_proof, carol_bytes, tgt,
-        out_path=args.out, verifier=args.verifier,
-    )
-    if args.json:
-        print(json.dumps(_json_safe(ares), indent=2, sort_keys=True))
-    else:
-        print(ode_audit.format_audit_report(ares))
-    return 0 if ares["verdict"] == "shown" else 1
+    import ode_audit, ode_exec_prove, ode_link
+    target = _norm_target(args.target, 'exec')
+    arch = _norm_target(target)
+    stream = args.preset == 'b3stdin-stream'
+    suffix = '_stream' if stream else ''
+    examples = Path(ROOT)/'examples'/'b3stdin'
+    stores = [os.path.join(ROOT, 'std'), *args.store]
+    order = Path(args.contract or examples/f'carol_b3stdin{suffix}_{arch}.ocl').read_bytes()
+    folder = args.requires if args.cmd == 'build-runner' else examples/'orders'/('stream' if stream else '1k')/arch
+    needs = ode_link.orders(folder)
+    with tempfile.TemporaryDirectory() as tmp:
+        formatter = Path(tmp)/'hex.o'
+        r = ode_audit.pack_verified(str(examples/'bob_hex.ode'), str(formatter), fn_name='hex64_nl',
+                                    target=arch, c_abi=True, stores=stores, verifier=args.verifier)
+        if r['verdict'] != 'shown':
+            raise ValueError('; '.join(r['errors']))
+        runner = ode_exec_prove.runner(target, needs, order, stream, formatter.read_bytes())
+    if args.cmd == 'build-runner':
+        return _archive(args, runner, needs, order, publish=True)
+    alt = '_alt' if args.impl == 'alt' else ''
+    source = str(examples/f'alice_blake3{suffix}{alt}.ode')
+    library = _library(source, target, needs, stores, args.verifier)
+    _, result = ode_link.link(library, runner, needs, order, args.out, verifier=args.verifier)
+    return _linked(args, result)
 
 
 def _run_link_exec(args):
-    import ode_audit, ode_exec
-
-    if not os.path.isfile(args.start):
-        raise FileNotFoundError(f"`_start` object not found: {args.start}")
-    if not os.path.isfile(args.start_proof):
-        raise FileNotFoundError(f"`_start` proof not found: {args.start_proof}")
-    if not os.path.isfile(args.contract):
-        raise FileNotFoundError(f"contract file not found: {args.contract}")
-    with open(args.start, "rb") as f:
-        start_o = f.read()
-    with open(args.start_proof, "r", encoding="utf-8") as f:
-        start_proof = f.read()
-    with open(args.contract, "rb") as f:
-        carol_bytes = f.read()
-    if args.target:
-        tgt = _norm_target(args.target, style="exec")
-    else:
-        tgt = ode_audit.parse_elf64(start_o)["target"]
-    lib_objs = []
-    for alias, path in _parse_alias_path(args.lib, "--lib"):
-        with open(path, "rb") as f:
-            lib_objs.append((alias, f.read()))
-    _, ares = ode_exec.link_executable(
-        lib_objs, start_o, start_proof, carol_bytes, tgt,
-        out_path=args.out, verifier=args.verifier,
-    )
-    if args.json:
-        print(json.dumps(_json_safe(ares), indent=2, sort_keys=True))
-    else:
-        print(ode_audit.format_audit_report(ares))
-    return 0 if ares["verdict"] == "shown" else 1
+    import ode_link
+    needs = ode_link.orders(args.requires)
+    order = Path(args.contract).read_bytes()
+    _, result = ode_link.link(Path(args.library).read_bytes(), Path(args.runner).read_bytes(),
+                              needs, order, args.out, verifier=args.verifier)
+    return _linked(args, result)
 
 
 def main(argv=None):
@@ -2836,49 +2751,46 @@ def main(argv=None):
 
     p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.ocl and .ode.proof, and audit")
     p_pck.add_argument("source", help="Ode 2.0 .ode source file")
-    p_pck.add_argument("--out", required=True, help="output ELF .o with its contract and proof")
+    p_pck.add_argument("--out", required=True, help="object or archive with embedded proof")
+    p_pck.add_argument("--contract", metavar="DIR", help="pack all C exports into an archive against this set of .ocl files")
     p_pck.add_argument("--fn", default=None, help="function name in source (default: last in source)")
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
     p_pck.add_argument("--c-abi", action="store_true", help="export the packed entry function with the C ABI for C/Rust FFI callers")
     p_pck.add_argument("--glossary-out", default=None, help="write separate author glossary JSON")
-    p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="verifier(s) used to audit the packed binary (default: odeverify; use `both` for dual verification)")
+    p_pck.add_argument("--verifier", choices=("odeverify", "verify2", "both"), help="default: both for archives, odeverify for objects")
     p_pck.add_argument("--show-search", action="store_true", help="report proof discovery and trimming; with --json include every query")
     for p in (p_pck, p_chk):
-        p.add_argument('--search-summary', action='store_true', help='include per-function counts without query transcripts in JSON')
+        p.add_argument("--search-summary", action="store_true", help="include per-function counts without query transcripts in JSON")
     p_pck.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_aud = sub.add_parser("audit", help="check coverage, .ode.ocl, BLAKE3 hashes and .ode.proof (object or static ELF64 executable)")
-    p_aud.add_argument("binary", help="compiled ELF64 object (.o) or static Linux executable to audit")
+    p_aud = sub.add_parser("audit", help="check an object, archive or static Linux executable against a contract")
+    p_aud.add_argument("binary", help="object, archive or static Linux executable to audit")
     p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
-    p_aud.add_argument("--contract", default=None, help="external canonical .ocl contract file (must match embedded .ode.ocl byte-for-byte)")
+    p_aud.add_argument("--contract", help="expected .ocl file or directory of library contracts")
+    p_aud.add_argument("--requires", metavar="DIR", help="check a runner conditionally on these library contracts")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
-    p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="odeverify", help="proof verifier(s) to run: odeverify (Lean 4), verify2 (standalone Rust ode-verify2), or both")
+    p_aud.add_argument("--verifier", choices=("odeverify", "verify2", "both"), help="default: both for archives, odeverify otherwise")
     p_aud.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_bex = sub.add_parser("build-exec", help="build and verify a standalone proof-carrying static Linux ELF64 executable")
-    p_bex.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k"), default="b3stdin-stream", help="executable preset to build (default: b3stdin-stream, arbitrary length up to 2^64-1 B)")
-    p_bex.add_argument("--impl", choices=("primary", "alt"), default="primary", help="Alice library implementation: primary or independent swappable alt")
-    p_bex.add_argument("--target", default="x86-64", help="target Linux architecture: x86-64 or arm64 (default: x86-64)")
-    p_bex.add_argument("--contract", default=None, help="Carol's canonical executable .ocl contract (default: preset contract for target)")
-    p_bex.add_argument("--out", default=None, help="output standalone static Linux ELF64 executable path")
-    p_bex.add_argument("--prove-start-only", metavar="DIR", default=None, help="prove `_start` from `.ocl` contracts alone before Alice delivers `.o` files; write `_start.o` and `_start.proof` to DIR")
-    p_bex.add_argument("--save-libs", metavar="DIR", default=None, help="also write packed proof-carrying library `.o` files into DIR for `link-exec` reuse")
-    p_bex.add_argument("--lib-override", action="append", default=[], metavar="ALIAS=PATH.o", help="swap in a pre-packed library `.o` for ALIAS without re-proving (repeatable)")
-    p_bex.add_argument("--store", "-S", action="append", default=[], help="extra module store directory (repeatable)")
-    p_bex.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both", help="verifier(s) used to audit the executable (default: both)")
-    p_bex.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
-
-    p_lex = sub.add_parser("link-exec", help="link pre-proved `_start` and proof-carrying `.o` libraries into a static Linux ELF64 executable without re-proving")
-    p_lex.add_argument("--start", required=True, help="assembled `_start` ELF64 object (.o)")
-    p_lex.add_argument("--start-proof", required=True, help="Bob's pre-proved `for _start` proof file")
-    p_lex.add_argument("--lib", action="append", default=[], metavar="ALIAS=PATH.o", help="verified proof-carrying library object bound to ALIAS (repeatable)")
-    p_lex.add_argument("--contract", required=True, help="Carol's canonical executable `.ocl` contract file")
-    p_lex.add_argument("--target", default=None, help="target architecture (auto-detected from --start if omitted)")
-    p_lex.add_argument("--out", required=True, help="output standalone static Linux ELF64 executable path")
-    p_lex.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both", help="verifier(s) used to audit the linked executable (default: both)")
-    p_lex.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+    p_bex = sub.add_parser("build-exec", help="build, link and verify a standalone static Linux ELF64 executable")
+    p_bex.add_argument("--impl", choices=("primary", "alt"), default="primary", help="BLAKE3 implementation")
+    p_run = sub.add_parser("build-runner", help="prove the runner against a library order before delivery")
+    p_lex = sub.add_parser("link-exec", help="verify two deliveries, link and verify the closed executable")
+    p_lex.add_argument("--runner", required=True, help="runner archive from build-runner")
+    p_lex.add_argument("--library", required=True, help="library archive from pack --contract")
+    for p in (p_bex, p_run):
+        p.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k"), default="b3stdin-stream")
+        p.add_argument("--target", default="x86-64", help="Linux target: x86-64 or arm64")
+        p.add_argument("--store", "-S", action="append", default=[], help="extra module store directory")
+    for p in (p_run, p_lex):
+        p.add_argument("--requires", required=True, metavar="DIR", help="chosen set of library contracts")
+    for p in (p_run, p_lex, p_bex):
+        p.add_argument("--contract", required=p != p_bex, help="chosen executable .ocl")
+        p.add_argument("--out", required=True, help="runner archive" if p == p_run else "Linux executable")
+        p.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
+        p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
     p_st = sub.add_parser("spec-test", help="evaluate a `spec fn` in an Ode 2.0 .ode or .ocl file on concrete JSON inputs")
     p_st.add_argument("spec", help="Ode 2.0 .ode or .ocl file")
@@ -2909,8 +2821,12 @@ def main(argv=None):
     if hasattr(args, "target") and args.target is not None and args.cmd in ("check", "advise", "compare", "refute", "canon", "pack"):
         args.target = _norm_target(args.target, style="pack")
 
-    if args.cmd == "build-exec":
+    if args.cmd in ('build-exec', 'build-runner'):
         return _run_build_exec(args)
+    if args.cmd == 'pack':
+        if args.contract is not None:
+            return _pack_archive(args)
+        args.verifier = args.verifier or 'odeverify'
 
     if args.cmd == "link-exec":
         return _run_link_exec(args)
@@ -3119,6 +3035,13 @@ def main(argv=None):
         if os.path.isfile(args.binary):
             with open(args.binary, "rb") as _bf:
                 _hdr = _bf.read(18)
+                if _hdr.startswith(b'!<arch>\n'):
+                    import ode_link
+                    if not args.contract or args.expect_contract or args.show_contract:
+                        raise ValueError('an archive needs --contract DIR or --contract FILE --requires DIR')
+                    needs = ode_link.orders(args.requires if args.requires is not None else args.contract)
+                    order = Path(args.contract).read_bytes() if args.requires is not None else None
+                    return _archive(args, _hdr + _bf.read(), needs, order)
             is_et_exec = (
                 len(_hdr) >= 18
                 and _hdr[:4] == b"\x7fELF"
@@ -3126,6 +3049,9 @@ def main(argv=None):
                 and _hdr[5] == 1
                 and struct.unpack_from("<H", _hdr, 16)[0] == 2
             )
+        if args.requires is not None:
+            raise ValueError('--requires is only for a runner archive')
+        args.verifier = args.verifier or 'odeverify'
         if is_et_exec:
             import ode_exec
             res = ode_exec.audit_executable(

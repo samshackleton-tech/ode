@@ -2660,6 +2660,7 @@ pub fn verify_exec_files(
     embedded_ocl_path: &Path,
     statement_path: &Path,
     proof_path: &Path,
+    required: &[String],
 ) -> Result<usize, String> {
     let expected_bytes = fs::read(expected_ocl_path)
         .map_err(|e| format!("cannot read expected `.ocl`: {e}"))?;
@@ -2692,6 +2693,23 @@ pub fn verify_exec_files(
             return Err(format!("pure callee `{}` architecture does not match instruction table", f.name));
         }
     }
+    // Only the runner invocation can supply a nonempty interface. A
+    // required name binds one declaration and no code or evidence.
+    let mut names = HashSet::new();
+    if required.len() > pure_fns_slice.len() || stmt.fns.iter().any(|f| !names.insert(&f.name)) {
+        return Err("expected the selected declarations followed by distinct functions".into());
+    }
+    let (headers, bodies) = pure_fns_slice.split_at(required.len());
+    for (f, name) in headers.iter().zip(required) {
+        if &f.name != name || name.len() != 56 || !name.starts_with("ode_")
+            || !name.bytes().skip(4).all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+            || !f.instrs.is_empty() || f.piece.is_some() || f.decreases.is_some()
+            || f.stacklin.is_some() || f.stackbits.is_some() || f.argregs.is_some()
+            || f.retreg.is_some() || f.keeps.is_some() || f.keeps_vec.is_some() {
+            return Err(format!("expected a C declaration for {name}"));
+        }
+        crate::calls::validate_calling_conv(f)?;
+    }
     let (exec_defs, exec_spec) = parse_exec_ocl(table_arm, &expected_bytes)?;
     if !closed_defs(&exec_defs, &exec_spec.out_expr) {
         return Err("Carol's `.ocl` definitions are not self-contained".to_string());
@@ -2714,9 +2732,9 @@ pub fn verify_exec_files(
     let proof_text = fs::read_to_string(proof_path)
         .map_err(|e| format!("cannot read proof file: {e}"))?;
     let (pure_proof_text, start_lines) = split_proof_sections(&proof_text)?;
-    if !pure_fns_slice.is_empty() {
+    if !bodies.is_empty() {
         let pure_stmt = Statement {
-            fns: pure_fns_slice.to_vec(),
+            fns: bodies.to_vec(),
             defs: all_defs.clone(),
             pieces: stmt.pieces.clone(),
         };
@@ -2753,7 +2771,7 @@ pub fn verify_exec_files(
             ep.items.len()
         ));
     }
-    Ok(pure_fns_slice.len() + 1)
+    Ok(bodies.len() + 1)
 }
 
 #[cfg(test)]

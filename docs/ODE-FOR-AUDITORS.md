@@ -218,6 +218,28 @@ separately. A verdict on one object is not coverage of the final executable.
 Where legacy C or Rust callers expect a fixed legacy name, keep that alias as a one-line wrapper
 outside Ode pointing to `ode_<52-character-hash>`, so the link still fails if the contract changes.
 
+### Checking two deliveries in either order
+
+For a [worked BLAKE3 example](../examples/b3stdin/), choose the directory `A` of hash-named
+`.ocl` contracts and the executable contract `B.ocl`. Keep your own copies. Check the two archives
+in either order:
+
+```sh
+./ode audit library.a --contract A --verifier both
+./ode audit runner.a --requires A --contract B.ocl --verifier both
+```
+
+`CONDITIONAL` means the runner proof holds given exactly the listed contracts. Only the explicit
+`--requires` command accepts this conditional result (exit 0, JSON `verdict` is `null`). It gives
+no verdict on a finished executable. Each real function still needs its own embedded evidence.
+The archives use numbered Unix `ar` members, with the entry object first in the runner. The
+names of the members play no part in binding a call.
+
+After both arrive, `ode link-exec` checks both snapshots, resolves calls by contract ID, checks
+that the entry instructions still make the same calls, then audits all of the executable before
+writing it. The [link theorem](../proof-core/SoundLink.lean) connects the caller and library
+proofs for the decoded program. It does not prove the archive reader, the ELF decoder or the linker.
+
 ### Auditing standalone static Linux ELF64 executables (`ET_EXEC`)
 
 `./ode audit` also audits standalone zero-libc static Linux ELF64 executables (`ET_EXEC`) produced
@@ -240,7 +262,7 @@ outcomes (assuming stack availability, declared CPU features, syscall return pro
 of external signals such as `SIGPIPE`). For the link between ELF bytes, pure-callee statements, and
 the executable verdict, Carol still relies on the shared Python ELF decoder and statement builder.
 Lean's executable soundness theorems (`verifyExec_sound`, `verifyExecBytes_sound`, and
-`verifyExecBytes_sound_closed`) are checked alongside all 11 pure theorems by
+`verifyExecBytes_sound_closed` and `linkRunner`) are checked alongside all 11 pure theorems by
 `proof-core/test_sound.py`.
 
 ---

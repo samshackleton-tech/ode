@@ -19,13 +19,16 @@ for d in ("core", "arm64", "paper", "lang"):
         sys.path.insert(0, str(ROOT / d))
 
 # The Lean files that say what the machine does, what a contract means, and what the verifier accepts.
-MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic", "Core"]
+MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic", "Core",
+         "Exec", "ExecRead", "ExecVerify", "ExecReader", "Main"]
 
 # Count the complete Python files needed for a stand-alone `ode audit`.
 # The report test runs this inventory with just the tables and verifier binaries.
 FRONTEND = [
     "lang/ode_tool.py",
     "lang/ode_audit.py",
+    "lang/ode_exec.py",
+    "lang/ode_link.py",
     "lang/ode_canon.py",
     "lang/ode2_ocl.py",
     "lang/ode2_parse.py",

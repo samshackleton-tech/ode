@@ -2,10 +2,11 @@
 
 Choose a contract before you receive a library. Ode (*Object-code Direct Evidence*) lets you check the library against that contract without reading its source, running a compiler or relying on the prover that found the proof.
 
-The library is one ELF64 object (`.o`). It contains the machine code, the contract in `.ode.ocl` and the complete proof in `.ode.proof`. `ode audit` reads only that section for evidence. A library audit covers the instructions in the object; it stops before linking.
+Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and the complete proof in `.ode.proof`. A library can be a single object or an archive of them. `ode audit` takes evidence only from the objects it checks.
 
 ## Where to Start
 
+- **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
 - **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.
 - **[Accord: Design Principles](paper/ACCORD.pdf).** Two pages on contracts and substitution, with [experiments and scope](paper/PROPOSALS/accord-principles.md).
 - **[Quickstart](docs/QUICKSTART.md)** ([PDF](paper/quickstart.pdf)). Write, check and pack a library for two processors.
@@ -42,9 +43,8 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 ./ode audit /tmp/all_zero.o --verifier both \
     --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 
-# Build and dual-verify a standalone zero-libc static Linux streaming BLAKE3 executable
-# (arbitrary finite stdin up to 2^64 - 1 bytes; use --impl alt to swap implementations,
-#  or --target arm64 to cross-build for AArch64)
+# Build a standalone Linux program that hashes up to 2⁶⁴ − 1 bytes from stdin.
+# Use --impl alt for the second library or --target arm64 for AArch64.
 ./ode build-exec --preset b3stdin-stream --target x86-64 --verifier both --out /tmp/b3stdin
 printf 'hello world' | /tmp/b3stdin
 
@@ -52,9 +52,10 @@ printf 'hello world' | /tmp/b3stdin
 ./ode audit /tmp/b3stdin --verifier both \
     --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
 
-# Decoupled workflow: prove `_start` from `.ocl` contracts before Alice delivers any `.o`,
-# then link with pre-packed library objects without re-proving via `link-exec`
-./ode build-exec --preset b3stdin-stream --target x86-64 --prove-start-only /tmp/bob_start
+# Check the runner alone, conditional on the five library contracts.
+./ode build-runner --target x86-64 --out /tmp/runner.a \
+    --requires examples/b3stdin/orders/stream/x86_64 \
+    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
 
 # Locate a deduction, then inspect its premises, steps and machine instruction.
 ./ode advise /tmp/all_zero.o
@@ -72,7 +73,7 @@ Use this map to find the documents, tools and proofs for each part of Ode.
 
 | Directory | Purpose |
 |---|---|
-| `paper/` | The Ode Language Report (`ODE.pdf`, `ode.typ`), the Quickstart (`quickstart.pdf`, `quickstart.typ`), tested Ode 2.0 examples, and cold-room editorial tooling |
+| `paper/` | The Ode Language Report (`ODE.pdf`, `ode.typ`), the Quickstart (`quickstart.pdf`, `quickstart.typ`), tested examples and tools for reviewing rendered pages |
 | `docs/` | Quickstart (`QUICKSTART.md`) and Auditor's Guide (`ODE-FOR-AUDITORS.md`) |
 | `lang/` | Parser, type system, compiler, linker, auditor and command line (`ode_tool.py`) |
 | `std/` | Ordinary, content-addressed Ode 2.0 modules (`vec.ode`, `bytes.ode`, `int.ode`, `xxh64.ode`) imported by BLAKE3-256 digest via `--store std` |
@@ -86,4 +87,4 @@ Use this map to find the documents, tools and proofs for each part of Ode.
 
 ## Licensing
 
-Dual/quad-licensed under MIT, Apache-2.0, TGPPL-1.0, or BOSL-1.0, at your option.
+Choose any of four licenses: MIT, Apache-2.0, TGPPL-1.0 or BOSL-1.0.

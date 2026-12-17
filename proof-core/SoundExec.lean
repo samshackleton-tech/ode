@@ -5190,10 +5190,10 @@ theorem exploreList_sound {world : List Program} {pieces : List Piece} {features
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore defs features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
+      explore defs features spec callees p.code places fuel active sym pc arr idx0 = .ok ((), idx1) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io) :
     ∀ {bs : List ESym},
-      exploreList defs features spec callees p places fuel active pc bs arr idx = .ok ((), idx') →
+      exploreList defs features spec callees p.code places fuel active pc bs arr idx = .ok ((), idx') →
       ∀ b ∈ bs, ∀ ρ s io,
         s.rip = p.base + pc →
         EHolds spec defs input s0 ρ b s io → EWF b →
@@ -5219,11 +5219,11 @@ theorem exploreCases_sound {world : List Program} {pieces : List Piece} {feature
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore defs features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
+      explore defs features spec callees p.code places fuel active sym pc arr idx0 = .ok ((), idx1) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io) :
     ∀ {cs : List (List Row)},
       (∀ rs ∈ cs, ∀ r ∈ rs, rowBounded sym.nvars r = true) →
-      exploreCases defs features spec callees p places fuel active sym pc cs arr idx = .ok ((), idx') →
+      exploreCases defs features spec callees p.code places fuel active sym pc cs arr idx = .ok ((), idx') →
       (∃ rs ∈ cs, ∀ r ∈ rs, r.holds ρ) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io
   | [], _, _, ⟨_, hm, _⟩ => by cases hm
@@ -5421,9 +5421,9 @@ theorem exploreInstr_sound {world : List Program} {pieces : List Piece} {feature
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore defs features spec callees p places fuel active sym pc arr idx0 = .ok ((), idx1) →
+      explore defs features spec callees p.code places fuel active sym pc arr idx0 = .ok ((), idx1) →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io)
-    (hok : exploreInstr defs features spec callees p places fuel active sym pc arr idx = .ok ((), idx')) :
+    (hok : exploreInstr defs features spec callees p.code places fuel active sym pc arr idx = .ok ((), idx')) :
     RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
   unfold exploreInstr at hok
   cases hlk : p.code.lookup pc with
@@ -5621,7 +5621,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
       s.rip = p.base + pc →
       EHolds spec defs input s0 ρ sym s io → EWF sym →
       ActiveInv world pieces spec defs input s0 p ρ sym active →
-      explore defs features spec callees p places fuel active sym pc arr idx = .ok ((), idx') →
+      explore defs features spec callees p.code places fuel active sym pc arr idx = .ok ((), idx') →
       RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
   intro fuel
   induction fuel with
@@ -5635,7 +5635,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
          else do
            checkPlaceArrival spec sym pl sym none
            let abs := abstractAtPlace spec sym pl
-           exploreInstr defs features spec callees p places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
+           exploreInstr defs features spec callees p.code places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
         RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
       intro idx0 pl hlp
       cases hval : placeValid spec pl
@@ -5669,7 +5669,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
              checkPlaceArrival spec first pl sym (some pl.decreases)
            else
              match findPlace places pc with
-             | none => exploreInstr defs features spec callees p places fuel active sym pc
+             | none => exploreInstr defs features spec callees p.code places fuel active sym pc
              | some pl2 =>
                if !placeValid spec pl2 then evErr s!"exec-verify: invalid loop place at pc {pc}"
                else if !(pl2.keep.all fun r => match sym.getReg r with | some rv => rowBounded 2 rv | none => false) then
@@ -5677,10 +5677,10 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
                else do
                  checkPlaceArrival spec sym pl2 sym none
                  let abs := abstractAtPlace spec sym pl2
-                 exploreInstr defs features spec callees p places fuel (some (pc, sym, pl2)) abs pc
+                 exploreInstr defs features spec callees p.code places fuel (some (pc, sym, pl2)) abs pc
          | none =>
            match findPlace places pc with
-           | none => exploreInstr defs features spec callees p places fuel none sym pc
+           | none => exploreInstr defs features spec callees p.code places fuel none sym pc
            | some pl =>
              if !placeValid spec pl then evErr s!"exec-verify: invalid loop place at pc {pc}"
              else if !(pl.keep.all fun r => match sym.getReg r with | some rv => rowBounded 2 rv | none => false) then
@@ -5688,7 +5688,7 @@ theorem explore_sound {world : List Program} {pieces : List Piece} {features : L
              else do
                checkPlaceArrival spec sym pl sym none
                let abs := abstractAtPlace spec sym pl
-               exploreInstr defs features spec callees p places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
+               exploreInstr defs features spec callees p.code places fuel (some (pc, sym, pl)) abs pc) arr idx0 = .ok ((), idx') →
         RunsExec world pieces spec.arm64 (execPerm spec.stack pieces s0) p (ExecPost spec defs input) s io := by
       intro idx0 hnorm
       cases active with
@@ -5843,7 +5843,7 @@ theorem verifyExec_sound {world : List Program} {pieces : List Piece} {features 
   case false => simp only [hns, Bool.not_false, ↓reduceIte] at hver; cases hver
   case true =>
   simp only [hns, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hver
-  cases hexp : explore defs features spec callees p ep.places 512 none (entryESym spec) 0 ep.items 0 with
+  cases hexp : explore defs features spec callees p.code ep.places 512 none (entryESym spec) 0 ep.items 0 with
   | error e => simp only [hexp] at hver; cases hver
   | ok res =>
     rcases res with ⟨_, used⟩
@@ -5870,24 +5870,6 @@ theorem verifyExecBytes_sound
     (hver : verifyExec defs features spec callees p ep = .ok ()) :
     MeetsExec world pieces spec defs p :=
   verifyExec_sound hcallees hver
-
-/-- Does every non-builtin function call in `e` target a name listed in `names`? -/
-def closedSExpr (names : List String) : SExpr → Bool
-  | .num _ | .name _ | .nil => true
-  | .bin _ a b | .index a b | .cons a b | .letx _ a b | .withx a b =>
-    closedSExpr names a && closedSExpr names b
-  | .ifx c a b | .each c _ a b | .slice c a b =>
-    closedSExpr names c && closedSExpr names a && closedSExpr names b
-  | .call f args =>
-    (f == "len" || own.contains f || names.contains f) && closedSExpr names args
-  | .list items | .record _ items | .field items _ => closedSExpr names items
-  | .theNumber _ _ a b cond => closedSExpr names a && closedSExpr names b && closedSExpr names cond
-  | .thePower _ _ cond => closedSExpr names cond
-
-/-- Are `defs` and `e` self-contained (every call inside `defs` and `e` targets `defs` or builtins)? -/
-def closedDefs (defs : List Def) (e : SExpr) : Bool :=
-  let names := defs.map Def.name
-  closedSExpr names e && defs.all fun d => closedSExpr names d.body
 
 theorem findDef_append_left (defs extra : List Def) (f : String)
     (hm : (defs.map Def.name).contains f = true) :

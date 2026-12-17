@@ -700,7 +700,7 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   [*Cross-checked & sampled*], [Independent Rust `ode-verify2`], [Standalone Rust verifier (zero Lean or prover code shared) checking the same statement and extracted records. Detects verifier disagreements, not shared front-end decoding errors.],
   [*Cross-checked & sampled*], [CPU sampling], [Tests on hardware cover #F.tables.x86_rows_run_on_a_processor/#F.tables.x86_rows x86-64 and #F.tables.arm64_rows_run_on_a_processor/#F.tables.arm64_rows AArch64 rows. The samples omit control transfers and data-address loads.],
   [*Not covered*], [Contract interpretation], [The decoded statement omits the declared types of `spec fn` parameters and results. Check that each definition has the intended meaning on its full domain (§2.1).],
-  [*Not covered*], [Out-of-model hazards], [OS calls, I/O, concurrency, dynamic allocation; microarchitectural side channels (speculation, power, variable latency); omissions in the reviewed contract; post-link edits.],
+  [*Not covered*], [Outside the models], [OS behavior beyond the modeled Linux reads, writes and exit; concurrency, allocation, speculation, power, variable latency, contract omissions and post-link edits.],
 )
 
 #v(0.5em)
@@ -713,7 +713,7 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   breakable: false,
   ([Component], [Size], [Role in reliance set]),
   [Shared Python audit front end], [#commas(F.frontend.lines) lines], [#F.frontend.files whole files for the `audit` command, including the CLI, contract reader, ELF and instruction decoders.],
-  [Lean verifier & machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files Lean files, including #commas(F.lean.core_lines) lines in `Core.lean`. The Lean kernel is separate.],
+  [Lean verifier & machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the executable reader, Linux model and #commas(F.lean.core_lines) lines in `Core.lean`. The Lean kernel is separate.],
   [Independent Rust verifier (`ode-verify2`)], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`; independent alternative or cross-check to `odeverify`.],
   [Lean soundness proofs (`Sound*.lean`)], [#commas(F.lean.sound_lines) lines], [#F.lean.sound_files files checked by Lean's kernel; Bob does not need to read or execute them.],
   [Instruction tables], [#F.tables.x86_rows and #F.tables.arm64_rows rows], [`core/x86.tab` defines x86-64 instructions. `arm64/arm64.tab` defines AArch64 instructions.],
@@ -740,7 +740,8 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   y_inset: 5.4pt,
   ([Command synopsis & behavior (defaults and per-command exit statuses)],),
   [`audit BIN [--expect-contract ID] [--contract FILE] [--verifier V] [--show-contract] [--glossary G] [--json]`\
-  Bob's auditor (section 6), supporting both relocatable ELF64 objects (`.o`) and standalone static Linux ELF64 executables (`ET_EXEC`). `V` is `odeverify` (default), `verify2`, or `both`. `--glossary` requires `--show-contract` (exit `2` otherwise); mismatched expectation always returns `refused` (exit `1`). Prints `AUDIT MODE`, `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY`, `COVERAGE`, `PROOF`, `FRONT END`, `VERIFIERS`, `VERDICT`. Exit `0` iff `shown`.],
+  `audit LIB --contract A` or `audit RUNNER --contract B --requires A`\
+  `V` is `odeverify`, `verify2` or `both` (default for archives; `odeverify` otherwise). A is a directory of canonical `<ID>.ocl` files, B an executable contract. Exit `0` means `shown` except with `--requires`: the runner proof holds only given A.],
   [`spec-test SPEC --call NAME [--arg JSON]... [--store DIR]... [--glossary G]`\
   Evaluates pure `spec fn` `NAME` (canonical `f0` or authored name via `--glossary`) on concrete JSON inputs (`run`). Exit `0` on evaluation.],
   [`canon SPEC [--fn NAME | --contract NAME] [--target T] [--store DIR]... [--out-dir DIR] [--glossary-out G] [--json]`\
@@ -749,13 +750,13 @@ Table 9 separates proof obligations from assumptions and tests. Table 10 reports
   Prints the 52-char lowercase base-32 BLAKE3-256 raw file digest of each `.ode` module (for `use` imports). Exit `0`.],
   [`pack SRC --out OBJ [--fn NAME] [--target T] [--c-abi] [--verifier V]`\
   `    [--store DIR]... [--glossary-out G] [--show-search] [--json]`\
-  Compiles (`--fn` defaults to last `fn` in `SRC`; `--c-abi` forces C ABI on exported entry), proves, embeds the certificate and audits with `V` before writing the library. `--show-search` reports actual search attempts and work. Exit `0` iff `shown`, `1` on refusal, `2` on syntax/CLI error.],
-  [`build-exec [--preset P] [--impl primary|alt] [--target T] [--contract FILE]`\
-  `    [--out BIN | --prove-start-only DIR] [--save-libs DIR] [--lib-override A=O]... [--verifier V] [--json]`\
-  Builds and verifies a standalone zero-libc static Linux ELF64 executable (`--preset b3stdin-stream` default; `b3stdin-1k` single-chunk). With `--prove-start-only DIR`, proves `_start` purely from canonical `.ocl` contracts before any library `.o` exists. Exit `0` iff `shown` (or `_start` proved).],
-  [`link-exec --start S.o --start-proof S.proof --contract FILE --out BIN`\
-  `    [--lib ALIAS=OBJ]... [--target T] [--verifier V] [--json]`\
-  Links a pre-proved `_start` and proof-carrying `.o` libraries into a strict-W^X static Linux ELF64 executable without re-proving any library or `_start`, then audits the finished binary directly against `--contract`. Exit `0` iff `shown`.],
+  Proves and audits one entry (last `fn` by default). `pack SRC --target T --contract A --out LIB` instead packs all C exports against A. Every archive member carries its contract and proof.],
+  [`build-runner --contract B --requires A --out RUNNER [--preset P] [--target T] [--verifier V]`\
+  Builds a runner archive and checks its conditional proof before the library arrives.],
+  [`link-exec --runner RUNNER --library LIB --requires A --contract B --out BIN [--verifier V]`\
+  Checks both archives, binds calls by contract ID and audits the complete Linux executable against B without proof search.],
+  [`build-exec --out BIN [--preset P] [--impl primary|alt] [--target T] [--contract FILE] [--verifier V] [--json]`\
+  Builds both parts and links in one command. Presets: `b3stdin-stream` (default) and `b3stdin-1k` (one chunk).],
   [`check SRC [--fn NAME]... [--target T] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N ...] [--json]`\
   Development loop: compiles, proves, verifies via `odeverify`, reports counterexamples when found (exit `1`), and evaluates `budget`/limit flags (exit `2` on syntax/CLI error or `budget FAIL` even after `shown`).],
   [`advise SRC [--fn NAME] [--target T] [--asm] [--lanes] [--arch NAME] [--all-archs] [--trace] [--store DIR]... [--max-bytes N] [--json]`\

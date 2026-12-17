@@ -1,18 +1,9 @@
-"""Static Linux ELF64 executable linker, `_start` prover, and strict `ET_EXEC` auditor.
+"""Link sealed objects and audit the resulting static Linux ELF64 executable.
 
-Implements `paper/PROPOSALS/proof-carrying-executables.md`:
-  - Pure-Python static ELF64 linker (`link_executable`) producing strict W^X zero-libc Linux
-    executables (`PT_LOAD[0]` PF_R at `0x400000`, `PT_LOAD[1]` PF_R|PF_X `.text` at `0x401000`,
-    `PT_GNU_STACK` PF_R|PF_W, embedded `.ode.ocl` and `.ode.proof`), reusing embedded proofs
-    from proof-carrying library `.o` files without re-proving library code.
-  - Strict static `ET_EXEC` container auditor (`audit_executable`) enforcing all Table 3 invariants
-    and invoking Lean `odeverify --exec` and/or Rust `ode-verify2 --exec` directly on Carol's raw
-    canonical `.ocl` bytes.
-  - Deterministic symbolic prover (`prove_start_elf`) emitting `for _start` proof certificates
-    using `kcheck/kprove.py` Farkas/Gomory derivations.
+Recheck every instruction, call target, proof and obligation after placement.
+The entry prover lives in ode_exec_prove and is not a dependency here.
 """
 
-import math
 import os
 import re
 import struct
@@ -27,17 +18,12 @@ for d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"),
     if d not in sys.path:
         sys.path.insert(0, d)
 
-import ode
 import ode_audit
 import ode_canon
 import ode2_parse
 import statement
 import kdecode
-import klin
-import kprove
-import varith
 import obj as arm64_obj
-import table as isa_table
 
 ET_EXEC = 2
 PT_LOAD = 1
@@ -153,185 +139,37 @@ def parse_elf64_exec(data):
     }
 
 
-def _parse_ocl_spec_fns(ocl_text):
-    """Extract `{name: (params, ret_ty, header_clauses, body)}` from Ode 2.0 `.ocl` text."""
-    out = {}
-    lines = ocl_text.splitlines()
-    i = 0
-    while i < len(lines):
-        m = re.match(r"^\s*spec\s+fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*->\s*([^{]+?)\s*(\{.*)?$", lines[i])
-        if not m:
-            i += 1
-            continue
-        name = m.group(1)
-        params_raw = m.group(2).strip()
-        ret_ty = m.group(3).strip()
-        brace_tail = m.group(4)
-        params = []
-        if params_raw:
-            for part in params_raw.split(","):
-                pn, _, pt = part.partition(":")
-                params.append((pn.strip(), pt.strip()))
-        i += 1
-        clauses = []
-        body_lines = []
-        depth = 0
-        if brace_tail is not None:
-            depth = brace_tail.count("{") - brace_tail.count("}")
-            body_lines.append(brace_tail)
-        else:
-            while i < len(lines) and "{" not in lines[i]:
-                s = lines[i].strip()
-                if s:
-                    clauses.append(s)
-                i += 1
-        while i < len(lines) and (depth > 0 or not body_lines):
-            ln = lines[i]
-            depth += ln.count("{") - ln.count("}")
-            body_lines.append(ln)
-            i += 1
-            if depth == 0:
-                break
-        out[name] = (params, ret_ty, clauses, "\n".join(body_lines))
-    return out
-
-
-def _canon_fn_shape(name, fns_map, memo):
-    """Canonical alpha-invariant structural fingerprint of `spec fn name`."""
-    if name in memo:
-        return memo[name]
-    params, ret_ty, clauses, body = fns_map[name]
-    memo[name] = ("@SELF", tuple(pt for _, pt in params), ret_ty)
-    param_map = {pn: f"@P{idx}" for idx, (pn, _) in enumerate(params)}
-    toks = re.findall(
-        r"[A-Za-z_]\w*|0[xX][0-9a-fA-F]+|\d+|>>>|\+%|-\%|\*%|\.\.|==|!=|<=|>=|->|\S",
-        "\n".join(clauses) + "\n" + body,
-    )
-    # Pre-find comprehension binders `[ ... for VAR in ... ]` keyed by `[` token index.
-    comp_binder = {}
-    for k, tk in enumerate(toks):
-        if tk == "[":
-            bdepth = 0
-            for m in range(k + 1, len(toks)):
-                if toks[m] == "[":
-                    bdepth += 1
-                elif toks[m] == "]":
-                    if bdepth == 0:
-                        break
-                    bdepth -= 1
-                elif bdepth == 0 and toks[m] == "for" and m + 2 < len(toks) and toks[m + 2] == "in":
-                    comp_binder[k] = toks[m + 1]
-                    break
-    local_map = {}
-    comp_stack = []
-    out_toks = []
-    j = 0
-    while j < len(toks):
-        t = toks[j]
-        if t == ";":
-            j += 1
-            continue
-        if t == "," and j + 1 < len(toks) and toks[j + 1] == "]":
-            j += 1
-            continue
-        if t == "[":
-            if j in comp_binder:
-                vn = comp_binder[j]
-                prev = local_map.get(vn)
-                local_map[vn] = f"@C{len(comp_stack)}"
-                comp_stack.append((vn, prev))
-            else:
-                comp_stack.append(None)
-            out_toks.append(t)
-            j += 1
-            continue
-        if t == "]":
-            if comp_stack:
-                ent = comp_stack.pop()
-                if ent is not None:
-                    vn, prev = ent
-                    if prev is None:
-                        local_map.pop(vn, None)
-                    else:
-                        local_map[vn] = prev
-            out_toks.append(t)
-            j += 1
-            continue
-        if t == "let" and j + 1 < len(toks) and re.fullmatch(r"[A-Za-z_]\w*", toks[j + 1]):
-            vn = toks[j + 1]
-            if vn not in local_map:
-                local_map[vn] = f"@L{len(local_map)}"
-            out_toks.extend([t, local_map[vn]])
-            j += 2
-            continue
-        if t == "for" and j + 1 < len(toks) and toks[j + 1] in local_map:
-            out_toks.extend([t, local_map[toks[j + 1]]])
-            j += 2
-            continue
-        if t in local_map:
-            out_toks.append(local_map[t])
-        elif t in param_map:
-            out_toks.append(param_map[t])
-        elif t == name and j + 1 < len(toks) and toks[j + 1] == "(":
-            out_toks.append("@SELF")
-        elif t in fns_map and j + 1 < len(toks) and toks[j + 1] == "(":
-            out_toks.append(("CALL", _canon_fn_shape(t, fns_map, memo)))
-        elif re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", t):
-            out_toks.append(str(int(t, 0)))
-        else:
-            out_toks.append(t)
-        j += 1
-    sig = (tuple(pt for _, pt in params), ret_ty, tuple(out_toks))
-    memo[name] = sig
-    return sig
-
-
 def match_spec_fns_to_carol(lib_ocl_text, carol_ocl_text, private_prefix):
-    """Map every `spec fn` in `lib_ocl_text` to Carol's structurally matching `spec fn` name,
-    or to `f"{private_prefix}_{nm}"` for private library helper definitions."""
-    lib_fns = _parse_ocl_spec_fns(lib_ocl_text)
-    carol_fns = _parse_ocl_spec_fns(carol_ocl_text)
-    carol_memo = {}
-    carol_by_sig = {}
-    for cnm in carol_fns:
-        carol_by_sig[_canon_fn_shape(cnm, carol_fns, carol_memo)] = cnm
-    lib_memo = {}
-    rename = {}
-    private_defs = []
-    for lnm in lib_fns:
-        sig = _canon_fn_shape(lnm, lib_fns, lib_memo)
-        if sig in carol_by_sig:
-            rename[lnm] = carol_by_sig[sig]
+    """Compare closed definitions with the contract canonicalizer, including
+    their domains, constants and lexical bindings. Never resolve by spelling.
+    """
+    def shapes(text):
+        consts, fns, _ = ode_canon._parse_ocl_ast(text)
+        for name in fns:
+            c = ode_canon._Canon2(consts, fns, {})
+            c.use_fn(name)
+            yield name, tuple(c.emitted_consts + c.emitted_fns)
+
+    head, _ = _extract_carol_defs_ode2(carol_ocl_text)
+    by_shape = {}
+    for name, shape in shapes(head):
+        by_shape.setdefault(shape, []).append(name)
+    rename, private = {}, []
+    for name, shape in shapes(lib_ocl_text):
+        choices = by_shape.get(shape, [])
+        if len(choices) > 1:
+            raise ValueError(f"ambiguous definition for {name}: {choices}")
+        if choices:
+            rename[name] = choices[0]
         else:
-            rename[lnm] = f"{private_prefix}_{lnm}"
-            private_defs.append(lnm)
-    return rename, private_defs
-
-
-def _rename_idents(text, mapping):
-    if not mapping:
-        return text
-    pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)) + r")\b")
-    return pat.sub(lambda m: mapping[m.group(1)], text)
-
-
-def _rename_sexpr_calls(text, mapping):
-    if not mapping:
-        return text
-    pat = re.compile(r"\(call\s+(" + "|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)) + r")(?=\s|\))")
-    return pat.sub(lambda m: "(call " + mapping[m.group(1)], text)
+            rename[name] = f"{private_prefix}_{name}"
+            private.append(name)
+    return rename, private
 
 
 def _rewrite_proof_sections(raw_proof_text, sym_map, def_map):
-    out_lines = []
-    for line in raw_proof_text.splitlines():
-        s = line.strip()
-        if s.startswith("for "):
-            fn = s[4:].strip()
-            out_lines.append("for " + sym_map.get(fn, fn))
-        else:
-            out_lines.append(_rename_sexpr_calls(line, def_map))
-    return "\n".join(out_lines)
+    records = statement.records(raw_proof_text.encode('utf-8'))
+    return statement.record_text(ode_canon.remap_proof_lines(records, sym_map, def_map, None, {})).rstrip('\n')
 
 
 def parse_exec_contract_params(ocl_bytes):
@@ -508,16 +346,16 @@ def _emit_static_elf64(machine, text_bytes, rodata_bytes, sym_entries, entry_vad
 def link_executable(
     lib_objs,
     start_obj_bytes,
-    start_proof_text,
     carol_ocl_bytes,
     target,
+    *,
+    entry_rows,
     out_path=None,
     verifier="both",
     verify_bin=None,
     verify2_script=None,
 ):
-    """Link proof-carrying pure library `.o` files (`[(alias, o_bytes), ...]`) + Bob's `_start` `.o`
-    into a standalone static Linux ELF64 executable, reusing library embedded proofs verbatim."""
+    """Place the checked snapshots; re-audit before writing anything runnable."""
     if target == "x86-64":
         machine = ode_audit.EM_X86_64
         nop_unit = b"\x90"
@@ -535,6 +373,7 @@ def link_executable(
     reloc_recs = []
     pure_spec_chunks = []
     pure_proof_chunks = []
+    contracts = {}
 
     for idx, (alias, o_bytes) in enumerate(lib_objs):
         elf = ode_audit.parse_elf64(o_bytes)
@@ -544,6 +383,7 @@ def link_executable(
         if len(ocl_secs) != 1:
             raise ValueError(f"library `{alias}` must carry exactly one `.ode.ocl` section")
         lib_ocl_text = ocl_secs[0]["body"].decode("utf-8")
+        contracts[alias] = lib_ocl_text
         raw_pf = ode_audit.embedded_proof(elf)
         p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
 
@@ -556,6 +396,8 @@ def link_executable(
         if len(glob_syms) != 1:
             raise ValueError(f"library `{alias}` must have exactly 1 global `.text` symbol, got {len(glob_syms)}")
         exp_sym = glob_syms[0]["name"]
+        if alias != exp_sym or alias != ode_canon.ode_symbol(ode_canon.blake3_b32(ocl_secs[0]["body"])):
+            raise ValueError("call bindings must be contract symbols")
         loc_syms = [s for s in elf["symbols"] if s["shndx"] == t_idx and s["bind"] == ode_audit.STB_LOCAL and s["name"] and s["type"] in (0, ode_audit.STT_FUNC)]
 
         sym_map = {exp_sym: alias}
@@ -615,6 +457,10 @@ def link_executable(
         pure_proof_chunks.append(_rewrite_proof_sections(raw_proof.decode("utf-8"), sym_map, full_def_map))
 
     s_elf = ode_audit.parse_elf64(start_obj_bytes)
+    start_proof_text = ode_audit.embedded_proof(s_elf).decode("utf-8")
+    embedded = s_elf["by_name"].get(".ode.ocl", [])
+    if len(embedded) != 1 or embedded[0]["body"] != carol_ocl_bytes:
+        raise ValueError("runner and executable contracts differ")
     if s_elf["target"] != target:
         raise ValueError(f"`_start` target `{s_elf['target']}` != `{target}`")
     stsec = s_elf["by_name"][".text"][0]
@@ -674,10 +520,16 @@ def link_executable(
                 raise ValueError(f"relocation type {r_type} not handled")
 
     helper_spec_bundle = "\n\n".join(pure_spec_chunks).strip()
+    # Private declarations may extend the vocabulary, not edit an import.
+    defs, _ = _extract_carol_defs_ode2(carol_ocl_text)
+    bound = defs + "\n\n" + helper_spec_bundle
+    for symbol, text in contracts.items():
+        if ode_canon.canonicalize(bound, symbol)['canonical'] != text:
+            raise ValueError(f"contract changed at link: {symbol}")
     all_raw_proof = "\n".join(c.strip() for c in pure_proof_chunks if c.strip())
     if all_raw_proof:
         all_raw_proof += "\n"
-    all_raw_proof += start_proof_text.strip() + "\n"
+    all_raw_proof += start_proof_text
     proof_bundle = ode_audit.format_proof_bundle(topo_order, helper_spec_bundle, all_raw_proof).encode("utf-8")
 
     sym_entries = [
@@ -698,23 +550,68 @@ def link_executable(
         with open(exp_ocl, "wb") as f:
             f.write(carol_ocl_bytes)
         ares = audit_executable(
-            cand, expect_ocl_path=exp_ocl, verifier=verifier,
+            cand, expect_ocl_path=exp_ocl, verifier=verifier, expected_entry=entry_rows,
             verify_bin=verify_bin, verify2_script=verify2_script,
         )
         if ares["verdict"] != "shown":
-            raise RuntimeError("linked static executable failed audit:\n" + "\n".join(ares["errors"]))
+            raise ValueError("linked static executable failed audit:\n" + "\n".join(ares["errors"]))
 
     if out_path is not None:
-        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        with open(out_path, "wb") as f:
-            f.write(exec_bytes)
-        os.chmod(out_path, 0o755)
+        parent = os.path.dirname(os.path.abspath(out_path))
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as dest:
+            path = os.path.join(dest, "program")
+            with open(path, "wb") as f:
+                f.write(exec_bytes)
+            os.chmod(path, 0o755)
+            os.replace(path, out_path)
+        ares["binary"] = os.path.abspath(out_path)
     return exec_bytes, ares
 
 
 # ---------------------------------------------------------------------------
 # Strict Static Linux ELF64 Executable Auditor (Table 3 + Grade A `--exec`)
 # ---------------------------------------------------------------------------
+
+def replay_entry(tmp, target, expected, embedded, rows, proof, verifier, *,
+                 imports=(), verify_bin=None, verify2_script=None):
+    """Both readers get the same snapshot. Only an explicit list of
+    declarations selects conditional verification. The success messages
+    for this and a complete executable are intentionally disjoint.
+    """
+    if verifier not in ode_audit.VALID_VERIFIERS:
+        raise ValueError(f"unknown verifier {verifier!r}")
+    stmt = os.path.join(tmp, "exec.statement")
+    statement.write_records(stmt, rows)
+    paths = []
+    for name, data in (("expected.ocl", expected), ("embedded.ocl", embedded), ("records", proof)):
+        path = os.path.join(tmp, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        paths.append(path)
+    args = ["--runner" if imports else "--exec", statement.TABLES[target], *paths[:2], stmt, paths[2], *imports]
+    cmds = {}
+    if verifier in ("odeverify", "both"):
+        cmds["odeverify"] = [ode_audit._find_odeverify(verify_bin)]
+    if verifier in ("verify2", "both"):
+        cmds["verify2"] = ode_audit._find_verify2(verify2_script)
+    results = {}
+    for name, cmd in cmds.items():
+        proc = subprocess.run(cmd + args, capture_output=True, text=True)
+        out = (proc.stdout + proc.stderr).strip()
+        accepted = out == "requires " + " ".join(imports) if imports else out.startswith("shown")
+        results[name] = dict(ok=proc.returncode == 0 and accepted, returncode=proc.returncode, output=out)
+    return results
+
+
+def entry_lines(target, rows):
+    yield "fn _start"
+    if target == "arm64":
+        yield "machine arm64"
+    for a, b, ins, need in rows:
+        nf = f" needs={need}" if need else ""
+        yield f"i {a} {b}{nf} {ins}"
+
 
 def audit_executable(
     bin_path,
@@ -724,6 +621,7 @@ def audit_executable(
     verify_bin=None,
     verify2_script=None,
     review_contract=False,
+    expected_entry=None,
 ):
     """Audit a standalone static Linux ELF64 executable against Carol's raw canonical `.ocl` contract."""
     errors = []
@@ -1020,52 +918,19 @@ def audit_executable(
             ]
         else:
             stmt_lines = []
-        stmt_lines.append("fn _start")
-        if target == "arm64":
-            stmt_lines.append("machine arm64")
-        for a, b, ins, need in start_rows:
-            nf = f" needs={need}" if need else ""
-            stmt_lines.append(f"i {a} {b}{nf} {ins}")
-
-        stmt_path = os.path.join(tmp, "exec.statement")
-        statement.write_records(stmt_path, stmt_lines)
-        proof_path = os.path.join(tmp, "exec.proof")
-        with open(proof_path, "wb") as f:
-            f.write(raw_proof)
-        exp_ocl_file = os.path.join(tmp, "expected.ocl")
-        emb_ocl_file = os.path.join(tmp, "embedded.ocl")
-        with open(exp_ocl_file, "wb") as f:
-            f.write(exp_ocl_bytes)
-        with open(emb_ocl_file, "wb") as f:
-            f.write(emb_ocl_bytes)
-
-        table_path = statement.TABLES[target]
-        run_lean = verifier in ("odeverify", "both")
-        run_v2 = verifier in ("verify2", "both")
-        cmds = []
-        if run_lean:
-            try:
-                lean_bin = ode_audit._find_odeverify(verify_bin)
-            except FileNotFoundError as exc:
-                errors.append(str(exc))
-                return res
-            cmds.append(("odeverify", [lean_bin, "--exec", table_path, exp_ocl_file, emb_ocl_file, stmt_path, proof_path]))
-        if run_v2:
-            try:
-                v2_cmd = ode_audit._find_verify2(verify2_script)
-            except FileNotFoundError as exc:
-                errors.append(str(exc))
-                return res
-            cmds.append(("verify2", v2_cmd + ["--exec", table_path, exp_ocl_file, emb_ocl_file, stmt_path, proof_path]))
-
-        verifiers_out = {}
-        for vname, cmd in cmds:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            out_txt = (proc.stdout + proc.stderr).strip()
-            ok = (proc.returncode == 0) and out_txt.startswith("shown")
-            verifiers_out[vname] = {"ok": ok, "returncode": proc.returncode, "output": out_txt}
-            if not ok:
-                errors.append(f"{vname} refused (rc={proc.returncode}): {out_txt}")
+        if expected_entry is not None and expected_entry != start_rows:
+            errors.append("linked _start differs from the runner's decoded instructions or calls")
+            return res
+        stmt_lines.extend(entry_lines(target, start_rows))
+        try:
+            verifiers_out = replay_entry(tmp, target, exp_ocl_bytes, emb_ocl_bytes, stmt_lines, raw_proof,
+                                         verifier, verify_bin=verify_bin, verify2_script=verify2_script)
+        except (ValueError, FileNotFoundError) as exc:
+            errors.append(str(exc))
+            return res
+        for name, result in verifiers_out.items():
+            if not result["ok"]:
+                errors.append(f"{name} refused (rc={result['returncode']}): {result['output']}")
         res["verifiers"] = verifiers_out
         res["verifier_output"] = " | ".join(f"{k}: {v['output']}" for k, v in verifiers_out.items())
         if errors:

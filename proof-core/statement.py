@@ -834,7 +834,7 @@ def pieces(functions, *, headers=()):
     return out
 
 
-def statement(spec_text, functions, *, headers=()):
+def statement(spec_text, functions, *, headers=(), target=None):
     """The lines that say what is to be shown of the functions [(object, symbol)]: the read-only data of
     the object files, where a function takes an address there; each function's instructions and its
     contract, a function after those it calls; then the definitions."""
@@ -852,11 +852,15 @@ def statement(spec_text, functions, *, headers=()):
     files = pieces(functions, headers=headers)
     number = {os.path.realpath(obj): k for k, (obj, _, _) in enumerate(files)}
     for _, align, rodata in files: out.append(f"piece {align} {rodata.hex().upper()}")
-    # In a producer's draft only, emit explicit contracts with no code.
-    # Delivery always uses the complete function list and no headers.
+    # Before linking, an explicit interface may precede the code. When
+    # only the runner calls these functions, it supplies the target.
+    if target is not None and (target not in TABLES or any(arm64(p) != (target == 'arm64') for p, _ in functions)):
+        raise ValueError('statement: machine differs from the selected target')
+    if headers and not functions and target is None:
+        raise ValueError('statement: declarations need a target')
     for symbol in headers:
         out.append(f'fn {symbol}')
-        arm = arm64(functions[0][0])
+        arm = arm64(functions[0][0]) if functions else target == 'arm64'
         if arm:
             out.append('machine arm64')
         out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=arm)
