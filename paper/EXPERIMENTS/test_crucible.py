@@ -3,9 +3,12 @@
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -125,13 +128,45 @@ class CrucibleCliTests(unittest.TestCase):
 
     def test_05_proposal_dual_wirth_mode_and_code_slices(self):
         """`--mode proposal` builds 2 Delta + 2 Fresh Wirth jobs with proposal + cited code slices, keeping Fresh diff-free."""
+        # A source archive need not have .git. Use two real trees so that
+        # the test can see a difference even in an exported source tree.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = pathlib.Path(temp.name)
         prop = HERE.parent / "PROPOSALS" / "word-stores-to-byte-ensures.md"
-        jobs = crucible._build_audit_jobs(
-            "HEAD..HEAD",
-            mode="proposal",
-            proposal=prop,
-            code_slices=["proof-core/Core.lean:2740-2785"],
-        )
+        core = 'proof-core/Core.lean'
+        for name in (core, 'docs/QUICKSTART.md', 'paper/ode.typ'):
+            (root/name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(crucible.ROOT/name, root/name)
+        use_fixture = patch.object(crucible, 'ROOT', root)
+        use_fixture.start()
+        self.addCleanup(use_fixture.stop)
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+        git('init', '-q')
+        empty = git('write-tree')
+        git('add', '--', core)
+        current = git('write-tree')
+        with (root/'paper/ode.typ').open() as source:
+            report = source.read()
+        with (root/core).open() as source:
+            lines = source.read().splitlines()
+        line, = [i for i,s in enumerate(lines,1) if s.startswith('def storeByteMode ')]
+        excerpt = f'{core}:{line}-{line+45}'
+        marker = 'delta-only fixture'
+        with (root/core).open('a') as out:
+            out.write(f'\n-- {marker}\n')
+        git('add', '--', core)
+        revs = git('write-tree') + '..' + current
+        shutil.copyfile(HERE.parents[1]/core, root/core)
+        jobs = crucible._build_audit_jobs(revs, mode='proposal', proposal=prop, code_slices=[excerpt])
+        # A proposal can name an excerpt, not a prefix cut off mid-proof.
+        with self.assertRaisesRegex(ValueError, 'diff'):
+            crucible._build_audit_jobs(empty+'..'+current, mode='proposal', proposal=prop, code_slices=[excerpt])
+        with self.assertRaisesRegex(ValueError, 'proposal text'):
+            crucible._build_audit_jobs(revs, mode='proposal', proposal=root/'paper/ode.typ', code_slices=[excerpt])
         self.assertEqual(len(jobs), 4)
         tags = {t for t, _, _, _ in jobs}
         self.assertEqual(tags, {
@@ -140,13 +175,20 @@ class CrucibleCliTests(unittest.TestCase):
         })
         for tag, _model, _sys_p, usr_p in jobs:
             self.assertIn(prop.name, usr_p)
-            self.assertIn("proof-core/Core.lean:2740-2785", usr_p)
-            self.assertIn("def storeByteMode", usr_p)
+            self.assertIn(excerpt, usr_p)
+            # The proposal itself quotes an older version of this definition.
+            # Check the numbered source, including the last requested line.
+            expected = '\n'.join(f'{i}: {lines[i-1]}' for i in range(line, line+46))
+            self.assertIn('def storeByteMode', expected)
+            self.assertIn(expected, usr_p.split('## Live Code Excerpts')[1])
             if "delta" in tag:
                 self.assertIn("## Recent Git Diff", usr_p)
+                self.assertIn(marker, usr_p)
             else:
                 self.assertNotIn("## Recent Git Diff", usr_p)
+                self.assertNotIn(marker, usr_p)
                 self.assertIn("## Current `paper/ode.typ`", usr_p)
+                self.assertIn(report, usr_p)
         # Path-escape guard on --code (real file outside ROOT must raise ValueError, not be read!)
         with tempfile.NamedTemporaryFile("w", delete=False) as tf:
             tf.write("outside private line\n")
@@ -159,13 +201,21 @@ class CrucibleCliTests(unittest.TestCase):
             os.unlink(ext_path)
         # Missing proposal rejected cleanly
         with self.assertRaises(ValueError):
-            crucible._build_audit_jobs("HEAD..HEAD", mode="proposal", proposal=None)
+            crucible._build_audit_jobs(revs, mode="proposal", proposal=None)
+        for limits in ('0-1', '3-1', f'1-{len(lines)+1}'):
+            with self.subTest(limits=limits), self.assertRaisesRegex(ValueError, 'range'):
+                crucible._load_code_slices([core+':'+limits])
+        with self.assertRaisesRegex(ValueError, 'code excerpts'):
+            crucible._build_audit_jobs(revs, mode='proposal', proposal=prop,
+                                       code_slices=[f'{core}:1-{len(lines)}'])
         # Existing Step 2 whole-language --mode wirth Arm 2B remains proposal-free
-        w_jobs = crucible._build_audit_jobs("HEAD..HEAD", mode="wirth", proposal=prop)
+        w_jobs = crucible._build_audit_jobs(revs, mode="wirth", proposal=prop)
+        self.assertTrue(all(report in u for _, _, _, u in w_jobs))
         cold_jobs = [u for t, _, _, u in w_jobs if "2b_cold" in t]
         self.assertEqual(len(cold_jobs), 2)
         for u in cold_jobs:
             self.assertNotIn(prop.name, u)
+            self.assertNotIn(marker, u)
 
     def test_prereg_auto_embeds_exact_baseline_counts(self):
         with tempfile.TemporaryDirectory() as td:

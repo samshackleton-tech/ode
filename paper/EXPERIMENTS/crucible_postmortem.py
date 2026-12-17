@@ -1813,14 +1813,18 @@ def format_empirical_brief(
             f"- **Dispositions ({len(items)} total):** "
             + ", ".join(f"`{k}`={v}" for k, v in sorted(counts.items())),
         ]
-        for st, hdr in (("fixed", "Landed fixes"), ("proposal", "Written proposals"), ("deferred", "Deferred items (REVIEW BEFORE MOVING ON)")):
+        for st, hdr in (("fixed", "Items covered by a fix"), ("proposal", "Items covered by a proposal"),
+                        ("model_limit", "Author or service limits"), ("deferred", "Deferred items to review")):
             sub = [it for it in items if it.get("status") == st]
             if sub:
-                lines.append(f"- **{hdr} ({len(sub)}):**")
-                for it in sub[:8]:
+                examples = sub[:8]
+                scope = f"first {len(examples)} of " if len(examples) < len(sub) else ""
+                lines.append(f"- **{hdr} ({scope}{len(sub)}):**")
+                for it in examples:
                     ref = it.get("commit") or it.get("proposal_path") or ""
                     ref_s = f" [`{ref}`]" if ref else ""
-                    lines.append(f"  - `{it['id']}`{ref_s}: {str(it.get('note') or '')[:140]}")
+                    note = ' '.join(str(it.get('note') or '').splitlines())
+                    lines.append(f"  - `{it['id']}`{ref_s}: {note}")
     return "\n".join(lines) + "\n"
 
 

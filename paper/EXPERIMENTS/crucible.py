@@ -329,7 +329,7 @@ def _load_code_slices(code_specs: list[str] | None) -> str:
     for raw in code_specs:
         spec = raw.strip()
         if not spec:
-            continue
+            raise ValueError("--code needs a file or file:LO-HI")
         lo: int | None = None
         hi: int | None = None
         rel = spec
@@ -347,8 +347,10 @@ def _load_code_slices(code_specs: list[str] | None) -> str:
         if not fp.is_file():
             raise FileNotFoundError(f"--code file not found: {rel}")
         lines = fp.read_text(encoding="utf-8").splitlines()
-        start = max(1, lo) if lo is not None else 1
-        end = min(len(lines), hi) if hi is not None else min(len(lines), start + 199)
+        start = lo if lo is not None else 1
+        end = hi if hi is not None else min(len(lines), 200)
+        if not 1 <= start <= end <= len(lines):
+            raise ValueError(f"--code range {raw} must fit in the file ({len(lines)} lines)")
         body = "\n".join(f"{i}: {lines[i - 1]}" for i in range(start, end + 1))
         blocks.append(f"### `{rel}:{start}-{end}`\n```\n{body}\n```")
     return "\n\n".join(blocks)
@@ -379,8 +381,23 @@ def _build_audit_jobs(
 
     qs_text = (ROOT / "docs" / "QUICKSTART.md").read_text(encoding="utf-8")
     ode_typ = (ROOT / "paper" / "ode.typ").read_text(encoding="utf-8")
+    quickstart = f"## Current `docs/QUICKSTART.md`\n\n{qs_text}\n"
+    language = quickstart + f"\n## Current `paper/ode.typ`\n\n{ode_typ}\n"
+    if mode == 'proposal' and (not proposal or not proposal.is_file()):
+        raise ValueError("--mode proposal requires an existing --proposal FILE")
     prop_text = proposal.read_text(encoding="utf-8") if proposal else ""
     code_text = _load_code_slices(code_slices)
+    # The review must include the whole selection. Stop before sending
+    # a partial diff, proposal or proof to either reader.
+    diff_limit = {'proposal': 60000, 'bugs': 120000}.get(mode, 90000)
+    for name, text, limit, remedy in (
+        ('diff', diff_text, diff_limit, 'select fewer paths'),
+        ('proposal text', prop_text, 30000, 'shorten the proposal'),
+        ('code excerpts', code_text, 60000, 'narrow the --code ranges'),
+    ):
+        if len(text) > limit:
+            raise ValueError(f'{name}: {len(text)} characters exceed {limit}; {remedy}')
+    prop_sec = f"## Proposal (`{proposal.name}`)\n\n{prop_text}\n\n" if proposal else ""
 
     bug_sys = (
         "You are an independent, zero-context adversarial security and compiler/formal-methods auditor. "
@@ -404,23 +421,15 @@ def _build_audit_jobs(
     if mode in ("all", "bugs"):
         if not diff_text.strip():
             return []
-        bug_usr = f"## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:120000]}\n```\n"
+        bug_usr = f"## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text}\n```\n"
         jobs.extend([
             ("bugs_gpt62sol", "openai/gpt-6.2-sol", bug_sys, bug_usr),
             ("bugs_sonnet55", "anthropic/claude-sonnet-5.5", bug_sys, bug_usr),
         ])
     if mode in ("all", "wirth"):
-        prop_sec = f"## Proposal (`{proposal.name}`)\n\n{prop_text[:30000]}\n\n" if prop_text else ""
-        delta_usr = (
-            f"{prop_sec}"
-            f"## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:90000]}\n```\n\n"
-            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:30000]}\n\n"
-            f"## Current `paper/ode.typ` (excerpt)\n\n{ode_typ[:40000]}\n"
-        )
-        cold_usr = (
-            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:35000]}\n\n"
-            f"## Current `paper/ode.typ` (excerpt)\n\n{ode_typ[:55000]}\n"
-        )
+        delta_usr = (f"{prop_sec}## Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n"
+                     f"```diff\n{diff_text}\n```\n\n{language}")
+        cold_usr = language
         jobs.extend([
             ("wirth_2a_delta_sonnet55", "anthropic/claude-sonnet-5.5", wirth_2a_sys, delta_usr),
             ("wirth_2a_delta_gpt62sol", "openai/gpt-6.2-sol", wirth_2a_sys, delta_usr),
@@ -428,8 +437,6 @@ def _build_audit_jobs(
             ("wirth_2b_cold_gpt62sol", "openai/gpt-6.2-sol", wirth_2b_sys, cold_usr),
         ])
     if mode == "proposal":
-        if not proposal or not proposal.is_file():
-            raise ValueError("--mode proposal requires an existing --proposal FILE")
         prop_q = (
             f"Evaluate proposal `{proposal.name}` strictly through Niklaus Wirth's principles "
             "(simplicity, orthogonality, TOOWTDI, minimal verifier reliance set / Meter 1 & Meter 2, "
@@ -438,7 +445,7 @@ def _build_audit_jobs(
             "2. Check soundness, completeness, Lean-vs-Rust parity, and hidden interactions in the cited code.\n"
             "3. Give one concrete recommendation with exact Meter 1 / Meter 2 impact and acceptance tests.\n\n"
         )
-        code_sec = f"## Live Code Excerpts\n\n{code_text[:60000]}\n\n" if code_text else ""
+        code_sec = f"## Live Code Excerpts\n\n{code_text}\n\n" if code_text else ""
         prop_delta_sys = (
             "You are an independent, zero-context software and verifier designer applying Niklaus Wirth's "
             "principles in plain technical English. You are the DELTA-AWARE proposal auditor: you see the "
@@ -451,18 +458,10 @@ def _build_audit_jobs(
             "proposal, live code excerpts, Quickstart, and Language Report. Question underlying assumptions, "
             "compare every option vs any cleaner Option 3, and give a decisive recommendation."
         )
-        prop_delta_usr = (
-            f"{prop_q}## Proposal (`{proposal.name}`)\n\n{prop_text[:30000]}\n\n"
-            f"{code_sec}"
-            f"## Recent Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n```diff\n{diff_text[:60000]}\n```\n\n"
-            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:30000]}\n"
-        )
-        prop_fresh_usr = (
-            f"{prop_q}## Proposal (`{proposal.name}`)\n\n{prop_text[:30000]}\n\n"
-            f"{code_sec}"
-            f"## Current `docs/QUICKSTART.md`\n\n{qs_text[:30000]}\n\n"
-            f"## Current `paper/ode.typ` (excerpt)\n\n{ode_typ[:45000]}\n"
-        )
+        selection = prop_q + prop_sec + code_sec
+        prop_delta_usr = (f"{selection}## Recent Git Diff (`{rev_range}`, {len(diff_text)} chars)\n\n"
+                          f"```diff\n{diff_text}\n```\n\n{quickstart}")
+        prop_fresh_usr = selection + language
         jobs.extend([
             ("wirth_prop_delta_sonnet55", "anthropic/claude-sonnet-5.5", prop_delta_sys, prop_delta_usr),
             ("wirth_prop_delta_gpt62sol", "openai/gpt-6.2-sol", prop_delta_sys, prop_delta_usr),
@@ -482,7 +481,11 @@ def cmd_audit(
     dry_run: bool = False,
 ) -> int:
     """Steps 1-2 & Step 9/10 proposal gate: run parallel zero-history bug or Two-Way Wirth audits."""
-    jobs = _build_audit_jobs(rev_range, paths=paths, mode=mode, proposal=proposal, code_slices=code_slices)
+    try:
+        jobs = _build_audit_jobs(rev_range, paths=paths, mode=mode, proposal=proposal, code_slices=code_slices)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"audit inputs: {exc}", file=sys.stderr)
+        return 1
     if not jobs:
         print(f"No diff for `{rev_range}` across audited paths.")
         return 0
@@ -567,19 +570,20 @@ def discover_crucible_results(exp_dir: pathlib.Path | None = None) -> list[tuple
     return [(lbl, fp) for _, lbl, fp in found]
 
 
-def _fmt_cell_2d(cells: list[dict], *, pair_targets: tuple[str, str] | None = None) -> str:
-    """Format one (row, model) cell: success marks plus mean $, API s, and Ode-tool s per task."""
+def _slot(cell: dict) -> tuple[str, str]:
+    return cell.get('target', ''), cell.get('arm', '')
+
+
+def _fmt_cell_2d(cells: list[dict], *, slots: list[tuple[str, str]] | None = None) -> str:
+    """Keep one mark for each attempt in the mean, including every arm on a target."""
     if not cells:
         return "—"
-    if pair_targets is not None:
-        by_t = {c.get("target"): c for c in cells}
-        em = "".join(
-            "⬜" if by_t.get(t) is None else ("🟩" if by_t[t].get("strict_pass") else "🟥")
-            for t in pair_targets
-        )
+    if slots is None:
+        ordered = sorted(cells, key=_slot)
     else:
-        ordered = sorted(cells, key=lambda x: (x.get("target", ""), x.get("arm", "")))
-        em = "".join("🟩" if c.get("strict_pass") else "🟥" for c in ordered)
+        by_slot = {_slot(c): c for c in cells}
+        ordered = [by_slot.get(slot) for slot in slots]
+    em = "".join('⬜' if c is None else '🟩' if c.get('strict_pass') else '🟥' for c in ordered)
     s = _summarize_task_cells(cells)
     return f"{em} (${s['cost_per_task']:.3f} · {s['api_per_task']:.1f}s api · {s['tool_per_task']:.1f}s ode)"
 
@@ -597,7 +601,7 @@ def build_summary_markdown(
         lines += [
             "## 2D Matrix: Crucible × Task × Model (per task attempt, regardless of rounds)",
             "",
-            "Each `(Crucible, Task) × Model` cell shows pass/fail marks (`🟩` = strict dual-verified + native pass, `🟥` = fail, sorted by target & arm) followed by that model's mean `$`, API wait seconds, and Ode tool seconds per task attempt (not per round).",
+            "Each `(Crucible, Task) × Model` cell gives the recorded `strict_pass` marks (🟩 yes, 🟥 no) in alphabetical order by target and arm, then mean dollars, API wait seconds and Ode tool seconds per attempt. A dash means no attempts. Each study keeps its own grading rule.",
             "",
             "| Crucible | Task | " + " | ".join(f"`{_short_model(m)}`" for m in all_models) + " | All models |",
             "| --- | --- | " + " | ".join(":---:" for _ in all_models) + " | ---: |",
@@ -643,7 +647,7 @@ def build_summary_markdown(
                 mc = [c for c in cells if c.get("model") == m]
                 s = _summarize_task_cells(mc)
                 em = "".join("🟩" if c.get("strict_pass") else "🟥"
-                             for c in sorted(mc, key=lambda x: (x.get("target", ""), x.get("arm", ""))))
+                             for c in sorted(mc, key=_slot))
                 lines.append(
                     f"| {label} | `{_short_model(m)}` | {em} | {s['p']}/{s['n']} ({s['pct']:.1f}%) | "
                     f"${s['cost_per_task']:.3f} | {s['api_per_task']:.1f} s | {s['tool_per_task']:.1f} s | "
@@ -696,12 +700,20 @@ def build_summary_markdown(
             key=lambda m: (-_summarize_task_cells([c for c in cells if c.get("model") == m])["pct"], m),
         )
         tasks = sorted({c.get("task", "?") for c in cells})
+        targets = ['x86_64', 'arm64']
+        targets.extend(sorted({t for t, _ in map(_slot, cells)} - set(targets)))
+        arms = sorted({a for _, a in map(_slot, cells)})
+        slots = [(t, a) for t in targets for a in arms]
+        target_order = ' then '.join(f'`{t}`' for t in targets)
+        arm_order = ', '.join(f'`{a}`' if a else 'default' for a in arms)
         if lines:
             lines.append("")
         lines += [
             f"## {label}",
             "",
-            "Each `(Task, Model)` cell shows `x86_64` then `arm64` (`🟩` = strict dual-verified + native pass, `🟥` = fail, `⬜` = not run) plus that model's mean `$`, API wait seconds, and Ode tool seconds per task attempt (regardless of rounds).",
+            f"Each `(Task, Model)` cell gives the recorded `strict_pass` marks for {target_order}. "
+            f"Within each target the order is {arm_order}. 🟩 means yes, 🟥 no, ⬜ not run. "
+            "A dash means no attempts. Dollars, API wait seconds and Ode tool seconds are means over attempts, not rounds.",
             "",
             "| Task | " + " | ".join(f"`{_short_model(m)}`" for m in models) + " | Succeeded | $/task | API s / task | Tool s / task | Total s / task |",
             "| --- | " + " | ".join(":---:" for _ in models) + " | ---: | ---: | ---: | ---: | ---: |",
@@ -715,7 +727,7 @@ def build_summary_markdown(
             tc = [c for c in cells if c.get("task") == t]
             st = _summarize_task_cells(tc)
             em_cols = [
-                _fmt_cell_2d([c for c in tc if c.get("model") == m], pair_targets=("x86_64", "arm64"))
+                _fmt_cell_2d([c for c in tc if c.get("model") == m], slots=slots)
                 for m in models
             ]
             lines.append(
@@ -834,7 +846,7 @@ def main(argv=None) -> int:
     p_aud.add_argument("--out-dir", required=True)
     p_aud.add_argument("--mode", choices=["all", "bugs", "wirth", "proposal"], default="all")
     p_aud.add_argument("--proposal", default=None)
-    p_aud.add_argument("--code", action="append", default=[], help="Repeatable RELPATH or RELPATH:LO-HI code slice for --mode proposal")
+    p_aud.add_argument("--code", action="append", default=[], help="Repeatable RELPATH (first 200 lines) or RELPATH:LO-HI for --mode proposal")
     p_aud.add_argument("--dry-run", action="store_true")
     p_aud.add_argument("paths", nargs="*")
 

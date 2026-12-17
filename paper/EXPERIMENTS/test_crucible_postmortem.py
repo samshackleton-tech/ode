@@ -148,6 +148,21 @@ class TestCruciblePostmortem(unittest.TestCase):
             c['arm'] = label
         self.assertEqual(pm.extract_selfload_audit(pair)['repair_pairs'], dict(both=1, prompt=1))
 
+    def test_brief_counts_observations_not_documents_and_finishes_the_reason(self):
+        note = ('Two arrivals at the same instruction can need different comparisons. '
+                'A split at the final return cannot supply either comparison. '
+                'The decision keeps cases at returns.')
+        items = [dict(id=k, status='proposal', proposal_path='paper/PROPOSALS/decision.md', note=note)
+                 for k in ('a','b')]
+        items.append(dict(id='c', status='model_limit', note='No submission arrived.'))
+        with tempfile.TemporaryDirectory() as td:
+            result = pathlib.Path(td)/'demo.json'
+            result.write_text(json.dumps({'cells':[]}))
+            brief = pm.format_empirical_brief('demo', result, disp_data={'items':items})
+            self.assertIn('Items covered by a proposal (2)', brief)
+            self.assertIn(note, brief)
+            self.assertIn('No submission arrived.', brief)
+
     def test_report_retains_the_reason_for_a_deferral(self):
         note = ('Call 2 | Call 3: ' + 'context ' * 16 + '\nThe next run needs a paired control.')
         text = pm.format_dispositions_markdown({'items': [{'id': 'wait', 'status': 'deferred', 'note': note}]})

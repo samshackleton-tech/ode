@@ -63,6 +63,38 @@ class TestCrucibleSummaryMatrix(unittest.TestCase):
             self.assertIn("🟩⬜ ($1.200 · 150.0s api · 50.0s ode)", md)
             self.assertIn("🟥⬜ ($0.300 · 180.0s api · 15.0s ode)", md)
 
+    def test_suite_marks_each_arm_and_wave_that_contributed_to_the_mean(self):
+        def cell(target, arm, passed, cost):
+            return dict(task='line_end', model='demo', target=target, arm=arm, strict_pass=passed,
+                        total_cost_usd=cost, total_api_s=cost*10, total_tool_s=cost*2)
+        base = [cell('arm64','forecast_w2',True,4), cell('x86_64','listing_w1',True,5),
+                cell('x86_64','forecast_w2',False,2), cell('arm64','forecast_w1',False,3),
+                cell('x86_64','forecast_w1',True,1)]
+        # Replace one slot, not an entire target. Arm has no listing here.
+        replacement = cell('x86_64','listing_w1',False,0)
+        with tempfile.TemporaryDirectory() as td:
+            first, second = (pathlib.Path(td)/p for p in ('base.json','overlay.json'))
+            second.write_text(json.dumps({'cells':[replacement]}))
+            for order in (base, base[::-1]):
+                first.write_text(json.dumps({'cells':order}))
+                md = crucible.build_summary_markdown(suite_specs=[('Waves',[first,second])])
+                self.assertIn('🟩🟥🟥🟥🟩⬜ ($2.000 · 20.0s api · 4.0s ode)', md)
+                self.assertIn('2/5 (40.0%)', md)
+                self.assertIn('`forecast_w1`, `forecast_w2`, `listing_w1`', md)
+
+    def test_legend_reports_the_stored_grade_not_a_new_native_verdict(self):
+        # In older results a native test can fail after a recorded pass.
+        row = dict(task='demo', model='one', target='arm64', arm='a',
+                   strict_pass=True, verify2_pass=True, native_status='fail')
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td)/'older.json'
+            path.write_text(json.dumps({'cells':[row]}))
+            md = crucible.build_summary_markdown(crucible_paths=[('A',path)], suite_specs=[('B',[path])])
+            self.assertIn('**1/1**', md)
+            self.assertIn('⬜🟩', md)
+            self.assertNotIn('strict dual-verified + native pass', md)
+            self.assertGreaterEqual(md.count('`strict_pass`'), 2)
+
     def test_3_discover_crucible_results_natural_order(self):
         with tempfile.TemporaryDirectory(prefix="t_disc_") as td:
             p = pathlib.Path(td)
