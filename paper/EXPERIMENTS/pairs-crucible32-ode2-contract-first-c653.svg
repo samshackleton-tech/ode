@@ -1,0 +1,319 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1518" width="1120" height="1518" role="img" aria-labelledby="title desc">
+<title id="title">All 48 pairs, including misses</title>
+<desc id="desc">Each row fixes task, model, processor and wave. Dots mark timely libraries. Hollow marks in the right margin are misses, not delivery times.</desc>
+<rect x="0.00" y="0.00" width="1120.00" height="1518.00" fill="#fff"/>
+<text x="34.0" y="39.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="26">All 48 pairs, including misses</text>
+<text x="34.0" y="68.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="17">Each row compares two fresh attempts at the same task. Farther left is faster.</text>
+<circle cx="44.00" cy="101.00" r="4.9" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="57.0" y="107.0" fill="#23648d" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Current</text>
+<path d="M160.10,96.10 h9.8 v9.8 h-9.8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="178.0" y="107.0" fill="#b85212" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">With headers</text>
+<text x="333.0" y="107.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Hollow marks in the margin indicate a missed deadline, not a time of delivery.</text>
+<rect x="26.00" y="156.00" width="1066.00" height="219.00" fill="#f5f7f8"/>
+<rect x="26.00" y="594.00" width="1066.00" height="219.00" fill="#f5f7f8"/>
+<rect x="26.00" y="1032.00" width="1066.00" height="219.00" fill="#f5f7f8"/>
+<rect x="931.00" y="156.00" width="161.00" height="1314.00" fill="#eef1f2"/>
+<path d="M234.00,156.00 L234.00,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="234.0" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">0m</text>
+<path d="M345.67,156.00 L345.67,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="345.7" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">2m</text>
+<path d="M457.33,156.00 L457.33,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="457.3" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">4m</text>
+<path d="M569.00,156.00 L569.00,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="569.0" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">6m</text>
+<path d="M680.67,156.00 L680.67,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="680.7" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">8m</text>
+<path d="M792.33,156.00 L792.33,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="792.3" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">10m</text>
+<path d="M904.00,156.00 L904.00,1470.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="904.0" y="143.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">12m</text>
+<text x="1010.0" y="143.0" fill="#536773" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="15">Missed</text>
+<text x="43.0" y="143.0" fill="#536773" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">Model</text>
+<text x="111.0" y="143.0" fill="#536773" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">ISA</text>
+<text x="175.0" y="143.0" fill="#536773" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">Wave</text>
+<rect x="27.00" y="156.00" width="201.00" height="29.00" fill="#e3eaed"/>
+<text x="42.0" y="177.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Zstd frame</text>
+<text x="43.0" y="203.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="203.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="203.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M322.90,196.00 L358.54,202.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="322.90" cy="196.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M354.54,198.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="226.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="226.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="226.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M339.29,219.00 L322.02,225.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="339.29" cy="219.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M318.02,221.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="249.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="249.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="249.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M341.95,242.00 L324.74,248.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="341.95" cy="242.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M320.74,244.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="272.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="272.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="272.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="351.44" cy="265.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M1042.00,267.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="295.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="295.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="295.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M499.92,288.00 L327.29,294.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="499.92" cy="288.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M323.29,290.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="318.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="318.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="318.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M568.18,311.00 L376.55,317.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="568.18" cy="311.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M372.55,313.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="341.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="341.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="341.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M401.25,334.00 L485.42,340.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="401.25" cy="334.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M481.42,336.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="364.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="364.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="364.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M349.10,357.00 L436.80,363.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="349.10" cy="357.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M432.80,359.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<rect x="27.00" y="375.00" width="201.00" height="29.00" fill="#e3eaed"/>
+<text x="42.0" y="396.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Radix-64 + CRC</text>
+<text x="43.0" y="422.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="422.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="422.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M261.13,415.00 L259.70,421.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="261.13" cy="415.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M255.70,417.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="445.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="445.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="445.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M257.21,438.00 L257.29,444.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="257.21" cy="438.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M253.29,440.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="468.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="468.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="468.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M260.20,461.00 L258.41,467.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="260.20" cy="461.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M254.41,463.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="491.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="491.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="491.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M259.97,484.00 L260.13,490.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="259.97" cy="484.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M256.13,486.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="514.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="514.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="514.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M294.96,507.00 L312.27,513.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="294.96" cy="507.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M308.27,509.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="537.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="537.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="537.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M298.02,530.00 L303.75,536.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="298.02" cy="530.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M299.75,532.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="560.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="560.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="560.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M273.81,553.00 L269.99,559.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="273.81" cy="553.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M265.99,555.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="583.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="583.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="583.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M281.97,576.00 L309.39,582.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="281.97" cy="576.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M305.39,578.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<rect x="27.00" y="594.00" width="201.00" height="29.00" fill="#e3eaed"/>
+<text x="42.0" y="615.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Zlib stored</text>
+<text x="43.0" y="641.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="641.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="641.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M252.38,634.00 L254.28,640.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="252.38" cy="634.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M250.28,636.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="664.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="664.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="664.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M249.35,657.00 L250.68,663.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="249.35" cy="657.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M246.68,659.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="687.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="687.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="687.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M255.62,680.00 L255.98,686.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="255.62" cy="680.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M251.98,682.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="710.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="710.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="710.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M257.51,703.00 L257.82,709.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="257.51" cy="703.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M253.82,705.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="733.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="733.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="733.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M267.73,726.00 L266.43,732.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="267.73" cy="726.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M262.43,728.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="756.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="756.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="756.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M269.32,749.00 L259.72,755.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="269.32" cy="749.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M255.72,751.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="779.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="779.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="779.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M254.38,772.00 L276.28,778.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="254.38" cy="772.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M272.28,774.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="802.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="802.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="802.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M258.10,795.00 L256.31,801.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="258.10" cy="795.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M252.31,797.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<rect x="27.00" y="813.00" width="201.00" height="29.00" fill="#e3eaed"/>
+<text x="42.0" y="834.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Ustar header</text>
+<text x="43.0" y="860.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="860.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="860.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="853.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M422.28,855.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="883.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="883.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="883.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M845.68,876.00 L613.02,882.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="845.68" cy="876.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M609.02,878.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="906.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="906.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="906.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M681.30,899.00 L801.32,905.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="681.30" cy="899.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M797.32,901.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="929.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="929.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="929.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M730.27,922.00 L588.03,928.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="730.27" cy="922.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M584.03,924.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="952.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="952.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="952.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M486.32,945.00 L557.88,951.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="486.32" cy="945.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M553.88,947.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="975.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="975.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="975.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="522.43" cy="968.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M1042.00,970.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="998.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="998.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="998.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="991.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M623.26,993.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1021.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1021.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1021.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M467.63,1014.00 L347.87,1020.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="467.63" cy="1014.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M343.87,1016.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<rect x="27.00" y="1032.00" width="201.00" height="29.00" fill="#e3eaed"/>
+<text x="42.0" y="1053.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">X25519</text>
+<text x="43.0" y="1079.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1079.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1079.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M800.77,1072.00 L651.02,1078.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="800.77" cy="1072.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M647.02,1074.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1102.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1102.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1102.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="967.00" cy="1095.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1097.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1125.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1125.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1125.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<path d="M611.96,1118.00 L420.36,1124.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="611.96" cy="1118.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M416.36,1120.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1148.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1148.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1148.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<path d="M493.73,1141.00 L407.66,1147.00" fill="none" stroke="#87969b" stroke-width="1.65"/>
+<circle cx="493.73" cy="1141.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M403.66,1143.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1171.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1171.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1171.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="1164.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1166.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="1055.0" y="1174.0" fill="#536773" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="12">stop</text>
+<text x="43.0" y="1194.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1194.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1194.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="967.00" cy="1187.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1189.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1217.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1217.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1217.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="1210.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1212.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1240.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1240.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1240.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="967.00" cy="1233.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1235.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<rect x="27.00" y="1251.00" width="201.00" height="29.00" fill="#e3eaed"/>
+<text x="42.0" y="1272.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Zstd Huffman</text>
+<text x="43.0" y="1298.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1298.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1298.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="1291.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1293.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1321.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1321.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1321.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="819.38" cy="1314.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<path d="M1042.00,1316.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1344.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1344.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1344.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="1337.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1339.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1367.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Astra</text>
+<text x="111.0" y="1367.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1367.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="967.00" cy="1360.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1362.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1390.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1390.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1390.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="1383.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1385.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1413.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1413.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">x86</text>
+<text x="188.0" y="1413.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="967.00" cy="1406.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1408.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1436.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1436.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1436.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">1</text>
+<circle cx="967.00" cy="1429.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1431.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="43.0" y="1459.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Sol</text>
+<text x="111.0" y="1459.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">Arm</text>
+<text x="188.0" y="1459.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">2</text>
+<circle cx="967.00" cy="1452.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#fff"/>
+<path d="M1042.00,1454.00 h8 v8 h-8 Z" fill="#fff" stroke="#b85212" stroke-width="1.8"/>
+<text x="35.0" y="1499.0" fill="#536773" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">Arm = ARM64.  x86 = x86-64.  Late = passed after 12 min.  Loss = service problem.  Stop = the author ended early.</text>
+</svg>

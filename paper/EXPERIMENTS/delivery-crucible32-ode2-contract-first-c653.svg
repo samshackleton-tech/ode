@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 814" width="1120" height="814" role="img" aria-labelledby="title desc">
+<title id="title">How soon did a verified library arrive?</title>
+<desc id="desc">Cumulative delivery in 48 matched pairs over twelve minutes. Higher and farther left is better. Below, mean waiting time by task with every miss charged twelve minutes.</desc>
+<rect x="0.00" y="0.00" width="1120.00" height="814.00" fill="#fff"/>
+<text x="34.0" y="39.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="26">How soon did a verified library arrive?</text>
+<text x="34.0" y="68.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="18">Each step is one library that passed both verifiers and the native tests. Each workflow had 48 attempts.</text>
+<path d="M100.00,402.00 L730.00,402.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="84.0" y="407.0" fill="#536773" text-anchor="end" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">0%</text>
+<path d="M100.00,329.75 L730.00,329.75" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="84.0" y="334.8" fill="#536773" text-anchor="end" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">25%</text>
+<path d="M100.00,257.50 L730.00,257.50" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="84.0" y="262.5" fill="#536773" text-anchor="end" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">50%</text>
+<path d="M100.00,185.25 L730.00,185.25" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="84.0" y="190.2" fill="#536773" text-anchor="end" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">75%</text>
+<path d="M100.00,113.00 L730.00,113.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="84.0" y="118.0" fill="#536773" text-anchor="end" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">100%</text>
+<text x="100.0" y="428.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">0</text>
+<path d="M100.00,400.00 L100.00,408.00" fill="none" stroke="#536773" stroke-width="1"/>
+<text x="204.7" y="428.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">2</text>
+<path d="M204.67,400.00 L204.67,408.00" fill="none" stroke="#536773" stroke-width="1"/>
+<text x="361.7" y="428.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">5</text>
+<path d="M361.67,400.00 L361.67,408.00" fill="none" stroke="#536773" stroke-width="1"/>
+<path d="M361.67,105.00 L361.67,401.00" fill="none" stroke="#83949a" stroke-width="1.2" stroke-dasharray="3 5"/>
+<text x="518.7" y="428.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">8</text>
+<path d="M518.67,400.00 L518.67,408.00" fill="none" stroke="#536773" stroke-width="1"/>
+<text x="623.3" y="428.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">10</text>
+<path d="M623.33,400.00 L623.33,408.00" fill="none" stroke="#536773" stroke-width="1"/>
+<text x="728.0" y="428.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">12</text>
+<path d="M728.00,400.00 L728.00,408.00" fill="none" stroke="#536773" stroke-width="1"/>
+<text x="416.0" y="454.0" fill="#202f39" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Minutes since the session began</text>
+<rect x="114.39" y="395.98" width="1.24" height="6.02" fill="#dceaf3"/>
+<rect x="117.23" y="389.96" width="1.78" height="6.02" fill="#dceaf3"/>
+<rect x="119.10" y="383.94" width="1.16" height="6.02" fill="#dceaf3"/>
+<rect x="120.26" y="377.92" width="0.34" height="12.04" fill="#dceaf3"/>
+<rect x="120.60" y="377.92" width="0.30" height="6.02" fill="#dceaf3"/>
+<rect x="121.75" y="371.90" width="0.08" height="6.02" fill="#dceaf3"/>
+<rect x="122.03" y="365.88" width="0.30" height="6.02" fill="#dceaf3"/>
+<rect x="122.58" y="359.85" width="0.29" height="6.02" fill="#dceaf3"/>
+<rect x="124.09" y="353.83" width="0.01" height="6.02" fill="#fae7d7"/>
+<rect x="124.11" y="347.81" width="0.24" height="12.04" fill="#fae7d7"/>
+<rect x="124.34" y="347.81" width="0.15" height="6.02" fill="#fae7d7"/>
+<rect x="124.49" y="341.79" width="0.07" height="12.04" fill="#fae7d7"/>
+<rect x="124.56" y="341.79" width="0.87" height="6.02" fill="#fae7d7"/>
+<rect x="130.40" y="335.77" width="1.22" height="6.02" fill="#fae7d7"/>
+<rect x="133.11" y="329.75" width="0.63" height="6.02" fill="#dceaf3"/>
+<rect x="137.31" y="323.73" width="2.31" height="6.02" fill="#dceaf3"/>
+<rect x="144.97" y="317.71" width="12.17" height="6.02" fill="#dceaf3"/>
+<rect x="157.14" y="311.69" width="2.86" height="12.04" fill="#dceaf3"/>
+<rect x="160.00" y="305.67" width="5.37" height="18.06" fill="#dceaf3"/>
+<rect x="165.38" y="305.67" width="5.29" height="12.04" fill="#dceaf3"/>
+<rect x="170.67" y="305.67" width="2.70" height="6.02" fill="#dceaf3"/>
+<rect x="182.50" y="299.65" width="0.82" height="6.02" fill="#fae7d7"/>
+<rect x="185.05" y="293.62" width="2.39" height="6.02" fill="#fae7d7"/>
+<rect x="187.44" y="287.60" width="11.25" height="12.04" fill="#fae7d7"/>
+<rect x="198.69" y="287.60" width="2.49" height="6.02" fill="#fae7d7"/>
+<rect x="206.73" y="281.58" width="1.16" height="6.02" fill="#fae7d7"/>
+<rect x="210.08" y="275.56" width="6.65" height="6.02" fill="#dceaf3"/>
+<rect x="233.61" y="269.54" width="23.15" height="6.02" fill="#fae7d7"/>
+<rect x="262.77" y="263.52" width="11.90" height="6.02" fill="#fae7d7"/>
+<rect x="274.68" y="257.50" width="5.55" height="12.04" fill="#fae7d7"/>
+<rect x="280.23" y="251.48" width="9.86" height="18.06" fill="#fae7d7"/>
+<rect x="290.09" y="245.46" width="28.89" height="24.08" fill="#fae7d7"/>
+<rect x="318.98" y="245.46" width="16.68" height="18.06" fill="#fae7d7"/>
+<rect x="335.66" y="239.44" width="0.84" height="24.08" fill="#fae7d7"/>
+<rect x="336.50" y="239.44" width="6.95" height="18.06" fill="#fae7d7"/>
+<rect x="343.45" y="239.44" width="5.80" height="12.04" fill="#fae7d7"/>
+<rect x="349.25" y="239.44" width="21.10" height="6.02" fill="#fae7d7"/>
+<rect x="403.58" y="233.42" width="9.65" height="6.02" fill="#fae7d7"/>
+<rect x="431.84" y="227.40" width="22.43" height="6.02" fill="#fae7d7"/>
+<rect x="455.26" y="221.38" width="13.35" height="6.02" fill="#fae7d7"/>
+<rect x="468.61" y="215.35" width="22.26" height="12.04" fill="#fae7d7"/>
+<rect x="490.88" y="209.33" width="28.39" height="18.06" fill="#fae7d7"/>
+<rect x="519.26" y="209.33" width="45.90" height="12.04" fill="#fae7d7"/>
+<rect x="565.16" y="209.33" width="66.08" height="6.02" fill="#fae7d7"/>
+<rect x="631.76" y="203.31" width="16.92" height="6.02" fill="#fae7d7"/>
+<rect x="673.34" y="197.29" width="54.66" height="6.02" fill="#dceaf3"/>
+<path d="M100.00,402.00 H115.63 V395.98 H119.01 V389.96 H120.60 V383.94 H120.91 V377.92 H121.83 V371.90 H122.33 V365.88 H122.88 V359.85 H124.09 V353.83 H124.11 V347.81 H124.49 V341.79 H130.40 V335.77 H133.73 V329.75 H139.63 V323.73 H165.38 V317.71 H170.67 V311.69 H173.37 V305.67 H182.50 V299.65 H185.05 V293.62 H187.44 V287.60 H206.73 V281.58 H216.73 V275.56 H233.61 V269.54 H262.77 V263.52 H274.68 V257.50 H280.23 V251.48 H290.09 V245.46 H335.66 V239.44 H403.58 V233.42 H431.84 V227.40 H455.26 V221.38 H468.61 V215.35 H490.88 V209.33 H631.76 V203.31 H728.00" id="curve-headers" stroke="#b85212" stroke-width="2.7" stroke-linejoin="round" fill="none"/>
+<path d="M936.00,113.00 L968.00,113.00" fill="none" stroke="#b85212" stroke-width="2.6"/>
+<text x="975.0" y="119.0" fill="#b85212" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Header option</text>
+<text x="1021.0" y="170.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="15">Header option</text>
+<path d="M100.00,402.00 H114.39 V395.98 H117.23 V389.96 H119.10 V383.94 H120.26 V377.92 H121.75 V371.90 H122.03 V365.88 H122.58 V359.85 H124.34 V353.83 H124.56 V347.81 H125.43 V341.79 H131.62 V335.77 H133.11 V329.75 H137.31 V323.73 H144.97 V317.71 H157.14 V311.69 H160.00 V305.67 H183.33 V299.65 H198.69 V293.62 H201.18 V287.60 H207.89 V281.58 H210.08 V275.56 H256.77 V269.54 H318.98 V263.52 H336.50 V257.50 H343.45 V251.48 H349.25 V245.46 H370.35 V239.44 H413.23 V233.42 H454.27 V227.40 H519.26 V221.38 H565.16 V215.35 H631.24 V209.33 H648.68 V203.31 H673.34 V197.29 H728.00" id="curve-current" stroke="#23648d" stroke-width="2.7" stroke-linejoin="round" fill="none" stroke-dasharray="7 4"/>
+<path d="M787.00,113.00 L819.00,113.00" fill="none" stroke="#23648d" stroke-width="2.6" stroke-dasharray="7 4"/>
+<text x="826.0" y="119.0" fill="#23648d" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Current</text>
+<text x="866.0" y="170.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="15">Current</text>
+<text x="766.0" y="166.0" fill="#536773" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="15">By</text>
+<path d="M766.00,183.00 L1085.00,183.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="766.0" y="204.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">2 min</text>
+<text x="866.0" y="204.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">19 / 48</text>
+<text x="1021.0" y="204.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">19 / 48</text>
+<path d="M766.00,217.00 L1085.00,217.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="766.0" y="238.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">5 min</text>
+<text x="866.0" y="238.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">26 / 48</text>
+<text x="1021.0" y="238.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">27 / 48</text>
+<path d="M766.00,251.00 L1085.00,251.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="766.0" y="272.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">10 min</text>
+<text x="866.0" y="272.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">31 / 48</text>
+<text x="1021.0" y="272.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">32 / 48</text>
+<path d="M766.00,285.00 L1085.00,285.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="766.0" y="306.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">12 min</text>
+<text x="866.0" y="306.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">34 / 48</text>
+<text x="1021.0" y="306.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="17">33 / 48</text>
+<path d="M766.00,320.00 L1085.00,320.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="765.0" y="357.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">Mean wait, including misses</text>
+<text x="866.0" y="394.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="24">342.7 s</text>
+<text x="1021.0" y="394.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="24">329.3 s</text>
+<path d="M34.00,477.00 L1085.00,477.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="34.0" y="512.0" fill="#202f39" text-anchor="start" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="21">Which tasks changed the wait?</text>
+<text x="34.0" y="540.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Eight attempts per task. A miss costs 720 seconds. Farther left is faster.</text>
+<text x="222.0" y="570.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">0 s</text>
+<path d="M222.00,579.00 L222.00,782.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="362.5" y="570.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">180 s</text>
+<path d="M362.50,579.00 L362.50,782.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="503.0" y="570.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">360 s</text>
+<path d="M503.00,579.00 L503.00,782.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="643.5" y="570.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">540 s</text>
+<path d="M643.50,579.00 L643.50,782.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<text x="784.0" y="570.0" fill="#536773" text-anchor="middle" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="14">720 s</text>
+<path d="M784.00,579.00 L784.00,782.00" fill="none" stroke="#d4dce1" stroke-width="1"/>
+<circle cx="857.00" cy="564.00" r="4" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="897.0" y="570.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="15">Current</text>
+<path d="M969.00,560.00 h8 v8 h-8 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1032.0" y="570.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="15">Header option</text>
+<text x="34.0" y="603.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Zstd frame</text>
+<path d="M358.52,595.00 L396.40,601.00" fill="none" stroke="#9aa7ac" stroke-width="2.3"/>
+<circle cx="358.52" cy="595.00" r="4.3" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="895.0" y="604.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">174.9 s</text>
+<path d="M392.10,596.70 h8.6 v8.6 h-8.6 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1030.0" y="604.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">223.4 s</text>
+<text x="34.0" y="637.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Radix-64 + CRC</text>
+<path d="M255.06,629.00 L259.64,635.00" fill="none" stroke="#9aa7ac" stroke-width="2.3"/>
+<circle cx="255.06" cy="629.00" r="4.3" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="895.0" y="638.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">42.4 s</text>
+<path d="M255.34,630.70 h8.6 v8.6 h-8.6 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1030.0" y="638.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">48.2 s</text>
+<text x="34.0" y="671.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Zlib stored</text>
+<path d="M242.17,663.00 L243.55,669.00" fill="none" stroke="#9aa7ac" stroke-width="2.3"/>
+<circle cx="242.17" cy="663.00" r="4.3" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="895.0" y="672.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">25.8 s</text>
+<path d="M239.25,664.70 h8.6 v8.6 h-8.6 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1030.0" y="672.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">27.6 s</text>
+<text x="34.0" y="705.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Ustar header</text>
+<path d="M606.76,697.00 L535.89,703.00" fill="none" stroke="#9aa7ac" stroke-width="2.3"/>
+<circle cx="606.76" cy="697.00" r="4.3" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="895.0" y="706.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">492.9 s</text>
+<path d="M531.59,698.70 h8.6 v8.6 h-8.6 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1030.0" y="706.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">402.1 s</text>
+<text x="34.0" y="739.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">X25519</text>
+<path d="M699.54,731.00 L654.72,737.00" fill="none" stroke="#9aa7ac" stroke-width="2.3"/>
+<circle cx="699.54" cy="731.00" r="4.3" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="895.0" y="740.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">611.8 s</text>
+<path d="M650.42,732.70 h8.6 v8.6 h-8.6 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1030.0" y="740.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">554.4 s</text>
+<text x="34.0" y="773.0" fill="#202f39" text-anchor="start" font-weight="400" font-family="Arial, Helvetica, sans-serif" font-size="16">Zstd Huffman</text>
+<path d="M775.13,765.00 L784.00,771.00" fill="none" stroke="#9aa7ac" stroke-width="2.3"/>
+<circle cx="775.13" cy="765.00" r="4.3" stroke="#23648d" stroke-width="1.8" fill="#23648d"/>
+<text x="895.0" y="774.0" fill="#23648d" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">708.6 s</text>
+<path d="M779.70,766.70 h8.6 v8.6 h-8.6 Z" fill="#b85212" stroke="#b85212" stroke-width="1.8"/>
+<text x="1030.0" y="774.0" fill="#b85212" text-anchor="middle" font-weight="650" font-family="Arial, Helvetica, sans-serif" font-size="16">720.0 s</text>
+</svg>
