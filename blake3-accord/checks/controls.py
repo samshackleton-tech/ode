@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pairs
 import receipt
 sys.path.insert(0, str(receipt.CRATE/'kernels'))
 import prepare
@@ -47,6 +48,28 @@ def altered_code(obj, name):
 
 
 class Controls(unittest.TestCase):
+    def test_comparison_inputs_follow_contents_not_dates(self):
+        meta = pairs.inputs()
+        paths = ['src/lib.rs', 'kernels/block.ode', 'checks/pairs.py',
+                 f'kernels/orders/{ARCH}/{prepare.BLOCK[ARCH]}.ocl']
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in [*meta['sources'], 'Cargo.lock']:
+                (root/name).parent.mkdir(parents=True, exist_ok=True)
+                (root/name).write_bytes((receipt.CRATE/name).read_bytes())
+            with patch.object(pairs, 'CRATE', root):
+                pairs.check_inputs(meta)
+                for name in paths:
+                    with self.subTest(name=name):
+                        path = root/name
+                        original = path.read_bytes()
+                        path.write_bytes(b'\n'+original)
+                        os.utime(path, (1, 1))
+                        with self.assertRaisesRegex(ValueError, 'different comparison sources'):
+                            pairs.check_inputs(meta)
+                        path.write_bytes(original)
+                pairs.check_inputs(meta)
+
     def test_linked_sections_include_the_local_functions(self):
         if ARCH != 'x86_64' or sys.platform != 'linux':
             self.skipTest('Linux x86-64 comparison link')

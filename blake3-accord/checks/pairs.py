@@ -27,10 +27,29 @@ def compiler():
     return subprocess.check_output(['rustc', '-vV'], text=True).strip()
 
 
+def inputs():
+    """The candidate and comparison must come from the same files on both hosts."""
+    paths = ('Cargo.toml', 'build.rs', 'src/**/*.rs', 'kernels/prepare.py',
+             'kernels/**/*.ode', 'kernels/orders/**/*.ocl', 'checks/pairs.py', 'checks/receipt.py')
+    sources = {p.relative_to(CRATE).as_posix(): sha(p) for pattern in paths for p in CRATE.glob(pattern)}
+    return dict(compiler=compiler(), clocks=CLOCKS, sources=sources,
+                caller=sha(HERE/'cost.rs'), lock=sha(CRATE/'Cargo.lock'))
+
+
+def check_inputs(meta):
+    for name, value in inputs().items():
+        if meta[name] != value:
+            raise ValueError('different comparison '+name)
+
+
 def prepare(dest):
     import receipt
     dest.mkdir()
-    command = ['cargo', 'build', '--offline', '--locked', '--release', '--tests', '--message-format=json']
+    manifest = inputs()
+    # A copied edit can predate the last build on this host. Never ask
+    # Cargo to decide whether another build's outputs are still current.
+    command = ['cargo', 'build', '--offline', '--locked', '--release', '--tests', '--message-format=json',
+               '--target-dir', dest.resolve()/'build']
     build = subprocess.run(command, cwd=CRATE, stdout=subprocess.PIPE, text=True)
     artifacts = {}
     for line in build.stdout.splitlines():
@@ -49,8 +68,8 @@ def prepare(dest):
         shutil.copyfile(src, dest/f'lib{tag}.rlib')
         hashes[tag] = sha(src)
     _, results = receipt.inspect((dest/'libaccord.rlib').read_bytes(), 'x86_64')
-    manifest = dict(compiler=compiler(), libraries=hashes, receipt=results, clocks=CLOCKS,
-                    caller=sha(HERE/'cost.rs'), lock=sha(CRATE/'Cargo.lock'))
+    check_inputs(manifest)
+    manifest.update(libraries=hashes, receipt=results)
     with (dest/'inputs.json').open('x') as f: json.dump(manifest,f,sort_keys=True)
     print('prepared', sha(dest/'inputs.json'))
 
@@ -60,9 +79,7 @@ def run(src, clocks, out):
     if 'RUN_DIR' not in os.environ or Path(os.environ['RUN_DIR']).resolve() != out.resolve().parent:
         raise ValueError('use pinned-run with the bench lock')
     with (src/'inputs.json').open() as f: meta=json.load(f)
-    if (meta['compiler'] != compiler() or meta['caller'] != sha(HERE/'cost.rs') or
-        meta['lock'] != sha(CRATE/'Cargo.lock') or meta['clocks'] != CLOCKS):
-        raise ValueError('different compiler, caller, lock file or clocks')
+    check_inputs(meta)
     for name, digest in meta['libraries'].items():
         if sha(src/f'lib{name}.rlib') != digest:
             raise ValueError('different library: '+name)
