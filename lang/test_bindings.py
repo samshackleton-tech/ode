@@ -167,6 +167,28 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(0) { return x }
             ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='columns',
                                     target='arm64', c_abi=True, verifier='both')
 
+    def test_helper_error_precedes_its_missing_argument_registers(self):
+        # Nine arguments fit the private convention on both processors.
+        # The convention cannot be computed until the helper lowers.
+        source = '''fn ninth(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64,x:u64) -> u64
+    ensures result == x / 3 { return x / 3 }
+extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
+    return ninth(1,2,3,4,5,6,7,8,x)
+}'''
+        for target in ('x86_64', 'arm64'):
+            with self.subTest(target=target):
+                self.entry.write_text(source)
+                with self.assertRaises(ode_unified.UnifiedErr) as stop:
+                    self.pack(target)
+                self.assertIn('power of two', str(stop.exception))
+                self.assertNotIn('too many arguments', str(stop.exception))
+                good = source.replace('/ 3', '/ 2')
+                self.entry.write_text(good)
+                self.assertEqual(self.pack(target)['verdict'], 'shown')
+                self.entry.write_text(good.replace('8,x)', 'x)'))
+                with self.assertRaisesRegex(ode_unified.UnifiedErr, 'expects 9'):
+                    self.pack(target)
+
     def test_recursive_call_uses_its_own_argument_registers(self):
         # Positions eight and nine are not C argument registers on x86-64;
         # the ninth is not one on AArch64 either.

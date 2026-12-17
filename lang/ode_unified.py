@@ -372,7 +372,8 @@ def _topo_sort_fns(fns):
 
 def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None, root_names=None):
     ordered, deps = _topo_sort_fns(fns)
-    fn_names = {f["name"] for f in fns}
+    by_name = {f["name"]: f for f in fns}
+    fn_names = set(by_name)
     called_by_other = set()
     for ds in deps.values():
         called_by_other |= ds
@@ -445,6 +446,15 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                     has_return=bool(fn_rec.get("has_return")),
                 )
             except ode_hl.HLErr as exc:
+                # A failed private helper supplies no register list. Its
+                # caller has not thereby exceeded the platform C limit.
+                dep = by_name.get(getattr(exc, 'needs_convention', None))
+                if dep and dep is not fn_rec and dep['impls']:
+                    try:
+                        _select_impl(dep, arch, dep.get('src', src))
+                    except UnifiedErr as cause:
+                        im['hl_err'] = f"{cause}\n  while calling `{dep['name']}` from `{fn_rec['name']}`"
+                        continue
                 im["hl_err"] = str(exc)
                 if 'ABI register arguments' in str(exc):
                     if fn_rec['extern_c']:

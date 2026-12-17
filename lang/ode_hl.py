@@ -1508,10 +1508,12 @@ class HLLower:
                 f"({p_desc}), got {len(call.args)}"
             )
         if len(call.args) > len(arg_regs):
-            raise HLErr(
+            error = HLErr(
                 f"{self.src}: line {call.line}: call `{call.name}` has too many arguments "
                 f"(max {len(arg_regs)}, got {len(call.args)})"
             )
+            error.needs_convention = call.name
+            raise error
         pending = []  # list of [areg, expr, src_regs_set]
         for idx, ae in enumerate(call.args):
             areg = arg_regs[idx]
