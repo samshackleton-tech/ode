@@ -649,8 +649,9 @@ def allocate_vars(self):
     vec4_pool_all = ([f"v{k}" for k in range(0, 8)] + [f"v{k}" for k in range(16, 30)]
                      if self.arch == "arm64"
                      else [f"xmm{k}" for k in range(1, 15)])
-    # Exclude `zmm15` so `u32x4` scratch (`xmm15`) can never clobber a live `u32x16` register.
-    vec16_pool_all = [f"zmm{k}" for k in range(16, 31)] + [f"zmm{k}" for k in range(1, 15)]
+    # Use the three registers that overlap scratch space last. A kernel
+    # with explicit register operands can use all 32 and need no scratch.
+    vec16_pool_all = [f"zmm{k}" for k in (*range(16, 31), *range(1, 16), 31, 0)]
 
     # 1. Assign parameters: pass-through params preserved by their crossed callees stay in-place (zero copy/push!);
     # explicit `stack` parameters are stored to dedicated stack slots in the prologue so their entry registers stay free.
@@ -851,22 +852,26 @@ def allocate_vars(self):
         base = re.sub(r"\$\d+$", "", base)
         return base
 
+    def _x86_frame(size, extra_align=1):
+        # SysV entry rsp is 8 mod 16. Align for an outgoing call or for
+        # a slot that needs alignment, not just for using a ZMM register.
+        align = extra_align >= 16 or any(b[2] >= 16 for b in self.bufs) or any(
+            kind == 'spill' and self.var_ty[v] in ('u32x4', 'u32x16')
+            for v, (kind, _) in self.var_loc.items()
+        )
+        unit = 16 if align else 8
+        size = (size + unit - 1) // unit * unit
+        if (self.has_calls or (size and align)) and (8 * len(self.callee_saved) + size + 8) % 16:
+            size += 8
+        return size
+
     def _est_local_stack(extra_bytes=0, extra_align=1):
         """Estimate local stack usage (callee-saves + bufs + stack vars + alignment/call slot)."""
         cur_off = off
         if extra_bytes > 0:
             cur_off = (cur_off + extra_align - 1) // extra_align * extra_align + extra_bytes
         if self.arch == "x86_64":
-            pbytes = 8 * len(self.callee_saved)
-            has_vec_spill = any(
-                self.var_ty.get(vn) in ("u32x4", "u32x16") and loc[0] == "spill"
-                for vn, loc in self.var_loc.items()
-            )
-            need_a16 = self.uses_zmm or extra_align >= 16 or has_vec_spill or any(b[2] >= 16 for b in self.bufs)
-            rf = (cur_off + 15) // 16 * 16 if (cur_off > 0 and need_a16) else ((cur_off + 7) // 8 * 8 if cur_off > 0 else 0)
-            if (self.has_calls or (rf > 0 and need_a16)) and ((pbytes + rf + 8) % 16 != 0):
-                rf += 8
-            return pbytes + rf + (8 if self.has_calls else 0)
+            return 8 * len(self.callee_saved) + _x86_frame(cur_off, extra_align) + (8 if self.has_calls else 0)
         save_slots = (1 if self.has_calls else 0) + len(self.callee_saved)
         sbytes = save_slots * 8
         spad = (sbytes + 15) // 16 * 16 if (sbytes > 0 and cur_off > 0) else sbytes
@@ -1269,20 +1274,8 @@ def allocate_vars(self):
     stack_var_bytes_total = max(0, off - buf_bytes_total)
     if self.arch == "x86_64":
         push_bytes = 8 * len(self.callee_saved)
-        has_vec_spill = any(
-            self.var_ty.get(vn) in ("u32x4", "u32x16") and loc[0] == "spill"
-            for vn, loc in self.var_loc.items()
-        )
-        need_align16 = self.uses_zmm or has_vec_spill or any(b[2] >= 16 for b in self.bufs)
-        raw_frame = (off + 15) // 16 * 16 if (off > 0 and need_align16) else ((off + 7) // 8 * 8 if off > 0 else 0)
-        # System V entry pushes an 8-byte return address (`rsp % 16 == 8`): pad `raw_frame`
-        # by 8 bytes whenever this function makes calls (so `rsp % 16 == 0` at every `call`)
-        # or allocates 16-byte-aligned stack slots/buffers/SIMD spills.
-        if (self.has_calls or (raw_frame > 0 and need_align16)) and ((push_bytes + raw_frame + 8) % 16 != 0):
-            raw_frame += 8
-        self.frame_bytes = raw_frame
-        call_slot_bytes = 8 if self.has_calls else 0
-        self.total_stack = push_bytes + raw_frame + call_slot_bytes
+        self.frame_bytes = _x86_frame(off)
+        self.total_stack = push_bytes + self.frame_bytes + (8 if self.has_calls else 0)
         self.stack_breakdown = {
             "callee_saved_bytes": push_bytes,
             "buf_bytes": buf_bytes_total,

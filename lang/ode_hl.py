@@ -94,7 +94,7 @@ def _fmt_write_clause(w):
 
 
 class HLLower:
-    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), has_return=True):
+    def __init__(self, fn_name, params, arch, stmts, src, fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), hl_inlines=None, writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, param_storage=None, allow_x86_r11=True, fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), has_return=True):
         self.fn_name = fn_name
         self.fn_line = int(fn_line or 1)
         self.extra_preserves = tuple(extra_preserves or ())
@@ -108,7 +108,6 @@ class HLLower:
         self.allow_x86_r11 = bool(allow_x86_r11)
         self.fn_names = set(fn_names) if fn_names is not None else None
         self.spec_def_names = dict(spec_def_names) if isinstance(spec_def_names, dict) else ({n: n for n in spec_def_names} if spec_def_names else {})
-        self.data_names = set(data_names) if data_names is not None else set()
         self.explicit_stack = explicit_stack
         self.stack_budget = stack_budget
         self.callee_clobbers = dict(callee_clobbers) if callee_clobbers else {}
@@ -203,6 +202,12 @@ class HLLower:
             else:
                 raise
 
+        # Both vector widths share their low registers. Once either view
+        # has a name, neither is available as scratch in this function.
+        named = {r[3:] for kind, r in self.var_loc.values() if kind == 'reg' and r.startswith(('xmm', 'zmm'))}
+        self._vec_scratch16 = tuple(r for r in ('zmm0', 'zmm31') if r[3:] not in named)
+        self._vec_scratch4 = (('v31', 'v30') if arch == 'arm64' else
+                              tuple(r for r in ('xmm0', 'xmm15') if r[3:] not in named))
         self.out_lines = []      # [(src_line, text)]
         self._last_place = None  # active place at current instruction offset (dict or None)
         self.lbl_seq = 0
@@ -1595,12 +1600,16 @@ class HLLower:
 
     # -- Vector Lowering (`u32x4` and `u32x16`) --
     def _vec_scratch_pool(self, ty):
-        if ty == "u32x16":
-            return ("zmm0", "zmm31")
-        return ("v31", "v30") if self.arch == "arm64" else ("xmm0", "xmm15")
+        return self._vec_scratch16 if ty == 'u32x16' else self._vec_scratch4
 
-    def _vec_scratch(self, ty):
-        return self._vec_scratch_pool(ty)[0]
+    def _vec_scratch(self, ty, line, avoid=()):
+        pool = self._vec_scratch_pool(ty)
+        for r in pool:
+            if r not in self._vec_scratch_held and r not in avoid:
+                return r
+        why = f"already using {', '.join(pool)}" if pool else 'all allocated to locals'
+        raise HLErr(f"{self.src}: line {line}: no {ty} scratch register ({why}); "
+                    "use a named result or shorten the live ranges of vector locals")
 
     @contextlib.contextmanager
     def _protect_vec(self, reg):
@@ -1630,13 +1639,7 @@ class HLLower:
                 if reg not in avoid:
                     yield reg
                     return
-        pool = self._vec_scratch_pool(ty)
-        vr = next((r for r in pool if r not in self._vec_scratch_held and r not in avoid), None)
-        if vr is None:
-            raise HLErr(
-                f"{self.src}: line {getattr(e, 'line', line)}: vector expression too deeply nested for 2 scratch "
-                f"registers ({', '.join(pool)}); bind an intermediate subexpression with `let tmp: {ty} := ...`"
-            )
+        vr = self._vec_scratch(ty, getattr(e, 'line', line), avoid)
         self._eval_vec(e, vr, ty)
         with self._protect_vec(vr):
             yield vr
@@ -1682,6 +1685,32 @@ class HLLower:
         if isinstance(e, Var):
             return self.var_loc.get(e.name) == ("reg", reg)
         return any(self._vec_expr_uses_reg(ch, reg) for ch in expr_children(e))
+
+    def _indexed_add(self, line, dst, args):
+        """The operands of x86.tab's paddd512m, with no address or load instructions."""
+        if self.arch != 'x86_64':
+            raise HLErr(f"{self.src}: line {line}: `vpaddd` needs x86-64 AVX-512")
+        if (len(args) != 2 or not isinstance(args[0], Var) or self.var_ty.get(args[0].name) != 'u32x16'
+                or self.var_loc[args[0].name][0] != 'reg' or not isinstance(args[1], IndexLoad)
+                or args[1].width != 'u32x16'):
+            raise HLErr(f"{self.src}: line {line}: `vpaddd(v, buf.u32x16(i + k))` takes a u32x16 register and an indexed load")
+        v, load = args
+        idx, disp = load.idx, 0
+        if isinstance(idx, BinOp) and idx.op in ('+', '-') and isinstance(idx.right, Num):
+            idx, disp = idx.left, idx.right.val if idx.op == '+' else -idx.right.val
+        if (not isinstance(idx, Var) or self.var_ty.get(idx.name) not in SCALAR_LOCAL_TYPES
+                or self.var_loc[idx.name][0] != 'reg'):
+            raise HLErr(f"{self.src}: line {line}: `vpaddd` needs an index register plus a constant byte offset; "
+                        "for index zero use `var i: u64 := 0`")
+        kind, base = self.var_loc.get(load.buf, (None, None))
+        if kind == 'buf':
+            base, disp = 'rsp', base + disp
+        elif kind != 'reg' or self.var_ty[load.buf] != 'bytes':
+            raise HLErr(f"{self.src}: line {line}: `vpaddd` needs a buffer in the frame or a buffer pointer in a register")
+        if not -(1 << 31) <= disp < (1 << 31):
+            raise HLErr(f"{self.src}: line {line}: `vpaddd` displacement {disp} exceeds signed 32 bits")
+        off = f' - {-disp}' if disp < 0 else f' + {disp}'
+        self.emit(line, f'vpaddd {dst}, {self.var_loc[v.name][1]}, [{base} + {self.var_loc[idx.name][1]}{off}]')
 
     def _eval_vec(self, e, dst, ty, s_idx=0):
         line = getattr(e, "line", 0)
@@ -1812,25 +1841,13 @@ class HLLower:
                     with self._emit_addr_held(line, a0.buf, a0.idx) as (base, disp):
                         d_str = f" + {disp}" if disp else ""
                         self.emit(line, f"vpbroadcastd {dst}, dword ptr [{base}{d_str}]")
-                elif isinstance(a0, Var) and a0.name in self.data_names:
-                    self.emit(line, f"vpbroadcastd {dst}, dword ptr [rip + #{a0.name}]")
                 else:
                     with self._hold_expr(a0) as sr:
                         self.emit(line, f"vpbroadcastd {dst}, {X86_REG32[sr]}")
                 return
-            if nm == "const_u32x4":
-                if len(args) == 1 and isinstance(args[0], Var) and args[0].name in self.data_names:
-                    if self.arch == "x86_64":
-                        self.emit(line, f"vmovaps {dst}, xmmword ptr [rip + #{args[0].name}]")
-                        return
-                    raise HLErr(
-                        f"{self.src}: line {line}: `const_u32x4` from `data` is x86-64 only; on `arm64` use "
-                        f"`unpacklo64(u64_to_vec(lo), u64_to_vec(hi))` or `std/vec.ode`'s `vec.const_u32x4`/`vec.pack_u64x2`"
-                    )
-                raise HLErr(
-                    f"{self.src}: line {line}: `const_u32x4` expects a `data` label (x86-64 `vmovaps [rip + #label]`); "
-                    f"for 4 constant 32-bit words use `std/vec.ode`'s `vec.const_u32x4(w0, w1, w2, w3)` or `unpacklo64(u64_to_vec(lo), u64_to_vec(hi))`"
-                )
+            if nm == "vpaddd":
+                self._indexed_add(line, dst, args)
+                return
             if nm == "u64_to_vec":
                 if len(args) != 1:
                     raise HLErr(f"{self.src}: line {line}: `u64_to_vec(x)` takes 1 scalar u64 argument")
@@ -1967,17 +1984,11 @@ class HLLower:
                 return
             if nm in _IN_PLACE_VEC4:
                 raise HLErr(self._in_place_vec_rule(line, nm))
-            if nm == "add_u32x16_data":
-                if self.arch != "x86_64":
-                    raise HLErr(f"{self.src}: line {line}: `add_u32x16_data` (AVX-512) is only supported on `x86_64`")
-                with self._hold_vec_expr(args[0], ty, line) as a:
-                    self.emit(line, f"vpaddd {dst}, {a}, zmmword ptr [rip + #{args[1].name}]")
-                return
             raise HLErr(
                 f"{self.src}: line {line}: unknown vector intrinsic `{nm}` "
                 f"(portable 1-to-1 u32x4 ops: `u64_to_vec(x)`, `v >> k`, `v << k`, "
                 f"`unpacklo32`/`unpackhi32`/`unpacklo64`/`unpackhi64`, `uzp1_32`/`uzp2_32`, `ext4`/`ext8`/`ext12`; "
-                f"x86-64 only: `const_u32x4(data_label)`, `vprord(v,k)`, `shuf32(v,imm)`, `shufps`, `blend32`; "
+                f"x86-64 only: `vpaddd(v, buf.u32x16(i + k))`, `vprord(v,k)`, `shuf32(v,imm)`, `shufps`, `blend32`; "
                 f"arm64 only: `rev32_16(v)`, `x := sha256h(x, y, wk)`, `x := sha256h2(x, y, wk)`, `x := sha256su0(x, y)`, "
                 f"`x := sha256su1(x, y, z)`; for `rotr32`/`rotl32`/`pack_u64x2`/`const_u32x4` import `std/vec.ode` via `--store std`)"
             )
@@ -2480,7 +2491,7 @@ class HLLower:
                 self.defined_vars.add(st.name)
                 return
             if ty in ("u32x4", "u32x16"):
-                dst = loc if kind == "reg" else self._vec_scratch(ty)
+                dst = loc if kind == "reg" else self._vec_scratch(ty, st.line)
                 self._eval_vec(st.expr, dst, ty)
                 if kind == "spill":
                     self._store_var(st.line, st.name, dst)
@@ -2517,7 +2528,7 @@ class HLLower:
             ty = self.var_ty[st.target]
             kind, loc = self.var_loc[st.target]
             if ty in ("u32x4", "u32x16"):
-                dst = loc if kind == "reg" else self._vec_scratch(ty)
+                dst = loc if kind == "reg" else self._vec_scratch(ty, st.line)
                 if st.op == ":=" and isinstance(st.expr, Call) and st.expr.name in _IN_PLACE_VEC4 and not self._own_fn(st.expr.name):
                     self._emit_in_place_vec(st, dst, ty)
                 elif st.op == ":=":
@@ -3087,7 +3098,7 @@ def _or(fix):
             for kind, text in fix]
 
 
-def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, data_names=None, explicit_stack=False, callee_clobbers=None, needs=(), writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), preserves_all=False, has_return=True, source_lines=(), first_line=1, param_storage=None):
+def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, explicit_stack=False, callee_clobbers=None, needs=(), writable_bufs=(), allow_private_args=False, callee_arg_regs=None, callee_param_names=None, callee_ret_specs=None, stack_budget=None, on_stack=(), fn_line=1, file_consts=None, spec_def_names=None, extra_preserves=(), preserves_all=False, has_return=True, source_lines=(), first_line=1, param_storage=None):
     """Deterministically lower pre-typed Ode 2.0 `hl_ast` statements to `odec` assembly + metadata."""
     import copy as _copy
     stmts = _copy.deepcopy(stmts)
@@ -3106,14 +3117,14 @@ def lower_hl_stmts(fn_name, params, stmts, arch, src="<ode>", fn_names=None, dat
             _declared_on_stack(stmts, local_on_stack, arch)
 
     def _run_once(ep, allow_r11=True):
-        lw = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=allow_r11, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
+        lw = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=allow_r11, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
         try:
             return lw, lw.lower()
         except HLErr as exc:
             if arch == "x86_64" and allow_r11 and lw._alloc_scratch_regs and (
                 "needs a temporary register" in str(exc) or "scratch pool" in str(exc)
             ):
-                lw2 = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, data_names=data_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
+                lw2 = HLLower(fn_name, params, arch, stmts, src, fn_names=fn_names, explicit_stack=explicit_stack, callee_clobbers=callee_clobbers, needs=needs, writable_bufs=writable_bufs, allow_private_args=allow_private_args, callee_arg_regs=callee_arg_regs, callee_param_names=callee_param_names, callee_ret_specs=callee_ret_specs, stack_budget=stack_budget, param_storage=pstorage, allow_x86_r11=False, fn_line=fn_line, file_consts=file_consts, spec_def_names=spec_def_names, extra_preserves=ep, has_return=has_return)
                 return lw2, lw2.lower()
             raise
 

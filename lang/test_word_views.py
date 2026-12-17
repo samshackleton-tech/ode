@@ -27,13 +27,13 @@ extern "C" fn middle(dst: &out [u32; 4], src: &[u32; 12])
 
 
 class WordViews(unittest.TestCase):
-    def straight_line(self, root, text, arch, answers):
+    def straight_line(self, root, text, arch, answers, *, order=None):
         # Supply the ordinary empty step sequence so a discovery stop in
         # one engine cannot hide the other reader's answer.
         path = Path(root) / 'code.ode'
         obj = Path(root) / 'code.o'
         path.write_text(text)
-        wanted = canon.canonicalize_ode(text, target=arch)
+        wanted = canon.canonicalize_ode(text, target=arch) if order is None else order
         symbol = wanted['symbol']
         code = odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf']
         code = audit.append_elf_section(code, '.ode.ocl', wanted['canonical'].encode())
@@ -41,6 +41,33 @@ class WordViews(unittest.TestCase):
         got = audit.audit_binary(str(obj), expect_contract=wanted['contract_id'], verifier='both')
         self.assertTrue('verifiers' in got, got['errors'])
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
+
+    def test_indexed_add_reads_the_selected_column(self):
+        text = '''spec fn add(src: &[u32; 48]) -> [u32; 16] {
+    [src[i] +% src[i + 32] for i in 0..16]
+}
+extern "C" fn copy(dst: &out [u32; 16], src: &[u32; 48])
+    ensures dst == add(src) needs(avx512) stack(0)
+{
+    var offset: u64 := 64
+    var a: u32x16 := src.u32x16(0)
+    a := vpaddd(a, src.u32x16(offset + 64))
+    dst.u32x16(0) := a
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            self.straight_line(root, text, 'x86_64', [0, 0])
+            # The first two changes still name a complete input column.
+            for bad in [text.replace('offset + 64', 'offset'), text.replace(':= 64', ':= 0'),
+                        text.replace('offset + 64', 'offset + 68')]:
+                self.straight_line(root, bad, 'x86_64', [1, 1])
+            # Omitting needs in the source infers it from the instructions.
+            # Removing it from the actual order must stop both readers.
+            implicit = text.replace('needs(avx512)', '')
+            order = canon.canonicalize_ode(implicit, target='x86_64')['canonical']
+            self.assertEqual(order, canon.canonicalize_ode(text, target='x86_64')['canonical'])
+            wrong = canon.canonicalize(order.replace('    needs(avx512)\n', ''))
+            self.straight_line(root, implicit, 'x86_64', [1, 1], order=wrong)
 
     def test_zero_in_word_sums(self):
         # Independently choose whether the equation or the code adds

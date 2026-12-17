@@ -989,6 +989,15 @@ class DirectLowerer:
         if layout is not None:
             ctx['soa_arrays'][name] = layout
 
+    def _frame_buffer(self, name, size, natural, requested, line):
+        # Both ABIs fix the frame address only modulo 16. Rounding a
+        # buffer's offset alone cannot give its address a larger alignment.
+        for a in (requested, natural):
+            if a and 16 % a:
+                raise Ode2LowerErr(f"{self.src}: line {line}: frame buffer `{name}` needs alignment {a}; "
+                                   "choose 1, 2, 4, 8 or 16 bytes, or pass an aligned buffer as an argument")
+        return H.BufStmt(name, size, max(natural, requested, 1), line)
+
     def _lower_block_ir(self, blk, ctx, arch):
         ctx = self._scope(ctx)
         out = []
@@ -1013,10 +1022,10 @@ class DirectLowerer:
                     if st.name in ctx["soa_arrays"]:
                         sl, n = ctx["soa_arrays"][st.name]
                         for fl in sl.fields:
-                            out.append(H.BufStmt(f"{st.name}__{fl.name}", n * fl.elem_bytes, max(fl.elem_bytes, rty.align, 1), ln))
+                            out.append(self._frame_buffer(f"{st.name}__{fl.name}", n * fl.elem_bytes, fl.elem_bytes, rty.align, ln))
                     else:
                         nbytes, al, _ = type_byte_size(rty, self.tm.structs, self.tm.consts, self.src)
-                        out.append(H.BufStmt(st.name, nbytes, max(al, rty.align, 1), ln))
+                        out.append(self._frame_buffer(st.name, nbytes, al, rty.align, ln))
                 elif isinstance(b, NamedType) and b.name in self.tm.structs:
                     sl = self.tm.structs[b.name]
                     if id(st) in ctx["addr_taken"] or not sl.all_scalar:
@@ -1025,7 +1034,7 @@ class DirectLowerer:
                                 f"{self.src}: line {ln}: address-taken struct `var {st.name}` cannot take an aggregate initializer; "
                                 f"assign fields explicitly after declaration"
                             )
-                        out.append(H.BufStmt(st.name, sl.total_bytes, max(sl.align, rty.align, 1), ln))
+                        out.append(self._frame_buffer(st.name, sl.total_bytes, sl.align, rty.align, ln))
                         self._bind(ctx, st, st.name)
                     else:
                         init_map = {k: v for k, v in st.init.fields} if isinstance(st.init, StructLitExpr) else {}

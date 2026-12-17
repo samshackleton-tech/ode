@@ -33,22 +33,19 @@ import odec
 import statement
 
 STD_STORES = (os.path.join(ROOT, "std"),)
-VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
 
 
-def _pack_and_verify(src_text, fn_name, target, dual=False):
+def _pack_and_verify(src_text, fn_name, target):
     with tempfile.TemporaryDirectory(prefix="ode_mat_") as td:
         src_p = Path(td) / "test.ode"
         src_p.write_text(src_text, encoding="utf-8")
         out_o = Path(td) / "out.o"
-        vmode = "both" if (dual and os.path.exists(VERIFY2_BIN)) else "odeverify"
         res = ode_audit.pack_verified(
             str(src_p), str(out_o),
-            fn_name=fn_name, target=target, c_abi=True, stores=STD_STORES, verifier=vmode,
+            fn_name=fn_name, target=target, c_abi=True, stores=STD_STORES, verifier="both",
         )
         assert res.get("verdict") == "shown", f"pack_verified failed ({target}): {res}"
-        if vmode == "both":
-            assert res["verifiers"]["odeverify"]["ok"] and res["verifiers"]["verify2"]["ok"], res
+        assert res["verifiers"]["odeverify"]["ok"] and res["verifiers"]["verify2"]["ok"], res
         return res
 
 
@@ -61,7 +58,6 @@ class TestHighLevelMatrix(unittest.TestCase):
             "store_u32x16": ("stmt16", "store_u32x16(out, 0, z0)", ("x86_64",), "needs(avx512)"),
             "broadcast_u32x16": ("u32x16", "broadcast_u32x16(k)", ("x86_64",), "needs(avx512)"),
             "zeros_u32x16": ("u32x16", "zeros_u32x16()", ("x86_64",), "needs(avx512)"),
-            "const_u32x4": ("u32x4", "const_u32x4(0x6A09E667)", (), ""),
             "shl32": ("u32x4", "shl32(a, 3)", ("x86_64", "arm64"), ""),
             "shr32": ("u32x4", "shr32(a, 10)", ("x86_64", "arm64"), ""),
             "u64_to_vec": ("u32x4", "u64_to_vec(k)", ("x86_64", "arm64"), ""),
@@ -80,7 +76,7 @@ class TestHighLevelMatrix(unittest.TestCase):
             "ext4": ("u32x4", "ext4(a, b)", ("x86_64", "arm64"), ""),
             "ext8": ("u32x4", "ext8(a, b)", ("x86_64", "arm64"), ""),
             "ext12": ("u32x4", "ext12(a, b)", ("x86_64", "arm64"), ""),
-            "add_u32x16_data": ("skip_data", "", (), ""),
+            "vpaddd": ("u32x16", "vpaddd(z0, src.u32x16(i))", ("x86_64",), "needs(avx512)"),
             "prefetch_l1": ("stmt", "prefetch_l1(src, 0)", ("x86_64", "arm64"), ""),
             "prefetch_nta": ("stmt", "prefetch_nta(src, 64)", ("x86_64", "arm64"), ""),
             "stream_u32x4": ("stmt", "stream_u32x4(out, 0, a)", ("x86_64",), ""),
@@ -92,12 +88,9 @@ class TestHighLevelMatrix(unittest.TestCase):
             "sha256su0": ("in_place", "a := sha256su0(a, b)", ("arm64",), ""),
             "sha256su1": ("in_place", "a := sha256su1(a, b, b)", ("arm64",), ""),
         }
-        missing = set(ode_hl._INTRINSICS) - set(matrix.keys())
-        self.assertEqual(missing, set(), f"Untested intrinsics in ode_hl._INTRINSICS: {sorted(missing)}")
+        self.assertEqual(set(ode_hl._INTRINSICS), set(matrix))
 
         for intr, (kind, expr, ok_arches, extra_needs) in sorted(matrix.items()):
-            if kind == "skip_data":
-                continue
             for arch in ("x86_64", "arm64"):
                 if kind == "u32x4":
                     body = f"let a: u32x4 = src.u32x4(0)\n    let b: u32x4 = src.u32x4(16)\n    let r: u32x4 = {expr}\n    out.u32x4(0) := r"
@@ -113,6 +106,8 @@ class TestHighLevelMatrix(unittest.TestCase):
                     body = f"let z0: u32x16 = src.u32x16(0)\n    let r: u32x16 = {expr}\n    out.u32x16(0) := r"
                 elif kind == "stmt16":
                     body = f"let z0: u32x16 = src.u32x16(0)\n    {expr}"
+                if intr == 'vpaddd':
+                    body = 'var i: u64 := 0\n    ' + body
                 needs_line = f"    {extra_needs}\n" if (extra_needs and arch == "x86_64") else ""
                 src = (
                     f'extern "C" fn test_intr(out: &out [u8; 64], src: &[u8; 64], k: u64)\n'
@@ -177,8 +172,8 @@ extern "C" fn vec_ops(out: &out [u32; 4], src: &[u32; 8])
 }
 """
         for arch in ("x86_64", "arm64"):
-            typed = _pack_and_verify(src, "vec_ops", arch, dual=True)
-            inferred = _pack_and_verify(src.replace(': u32x4 =', ' ='), "vec_ops", arch, dual=True)
+            typed = _pack_and_verify(src, "vec_ops", arch)
+            inferred = _pack_and_verify(src.replace(': u32x4 =', ' ='), "vec_ops", arch)
             self.assertEqual(typed['binary_b32'], inferred['binary_b32'])
 
         src_shuf = """\
@@ -190,9 +185,111 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
     out.u32x4(0) := shuf32(x, 0x39)
 }
 """
-        _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64", dual=True)
+        _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64")
         parsed = ode_unified.parse_unified(src_shuf, src="shuf_only_x86.ode", c_abi_fn="shuf_only_x86", target="arm64")
         self.assertTrue(parsed["fns"][0]["impls"]["arm64"].get("hl_err"))
+
+    def test_all_zmm_registers_and_scratch(self):
+        def columns(count, middle=''):
+            size = count * 64
+            loads = ''.join(f'    let a{i} = src.u32x16({i * 64})\n' for i in range(count))
+            stores = ''.join(f'    dst.u32x16({i * 64}) := a{i}\n' for i in range(count))
+            return f'''extern "C" fn copy(dst: &out [u8; {size}], src: &[u8; {size}])
+    ensures dst == bytes_of(words(src))
+    needs(avx512)
+    stack(0)
+{{
+{loads}{middle}{stores}}}
+'''
+
+        def instructions(program):
+            return odec.source(program, '<columns>', target='x86_64')[3][0][2]
+
+        for n in (29, 30, 31, 32):
+            with self.subTest(live=n):
+                program = columns(n)
+                code = instructions(program)
+                self.assertEqual([i.split()[0] for i in code], ['vmovdqu32'] * (2*n) + ['vzeroupper', 'ret'])
+                self.assertEqual(len(set(re.findall(r'zmm\d+', ' '.join(code)))), n)
+                _pack_and_verify(program, 'copy', 'x86_64')
+
+        # A scratch write to xmm15 would also overwrite a live zmm15.
+        # Exercise both widths with just one scratch register left.
+        for width in ('u32x4', 'u32x16'):
+            write = f'    dst.{width}(0) := src.{width}(0)\n'
+            code = instructions(columns(31, write))
+            self.assertIn('xmm0' if width == 'u32x4' else 'zmm0', code[31])
+            for n, stmt in [(32, write), (31, write.replace('\n', f' ^ src.{width}(64)\n')),
+                            (32, f'    frame let v: {width} = src.{width}(0)\n')]:
+                with self.subTest(live=n, stmt=stmt), self.assertRaisesRegex(
+                        (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), 'scratch register'):
+                    instructions(columns(n, stmt))
+        with self.assertRaisesRegex((ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), '32 eligible registers'):
+            instructions(columns(33))
+
+    def test_indexed_vector_add_is_one_instruction(self):
+        program = '''spec fn add(src: &[u32; 48]) -> [u32; 16] {
+    [src[i] +% src[i + 32] for i in 0..16]
+}
+extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
+    ensures dst == add(src)
+    needs(avx512)
+    stack(0)
+{
+    var i: u64 := 64
+    let a = src.u32x16(0)
+    let r = vpaddd(a, src.u32x16(i + 64))
+    dst.u32x16(0) := r
+}
+'''
+        def instructions(src):
+            return odec.source(src, '<indexed>', target='x86_64')[3][0][2]
+
+        code = instructions(program)
+        self.assertEqual([x.split()[0] for x in code],
+                         ['mov', 'vmovdqu32', 'vpaddd', 'vmovdqu32', 'vzeroupper', 'ret'])
+        self.assertRegex(code[2], r'\[rsi \+ r\w+ \+ 64\]')
+        _pack_and_verify(program, 'f', 'x86_64')
+        backward = program.replace(':= 64', ':= 192').replace('i + 64', 'i - 64')
+        self.assertIn(' - 64]', instructions(backward)[2])
+        _pack_and_verify(backward, 'f', 'x86_64')
+
+        # The indexed add imposes no extra alignment on its buffer.
+        frame = program.replace('    let r = vpaddd(a, src.u32x16(i + 64))', '''    var t: align(8) [u8; 128]
+    t.u32x16(64) := src.u32x16(128)
+    let r = vpaddd(a, t.u32x16(i))''')
+        for align, size in [(8, 128), (16, 136)]:
+            with self.subTest(align=align):
+                local = frame.replace('stack(0)', f'stack({size})').replace('align(8)', f'align({align})')
+                code = instructions(local)
+                self.assertEqual(code[0], f'sub rsp, {size}')
+                self.assertTrue(any(x.startswith('vpaddd ') and '[rsp + ' in x for x in code))
+                _pack_and_verify(local, 'f', 'x86_64')
+        with self.assertRaisesRegex((ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), 'kept out of the trace'):
+            instructions(program.replace('i + 64', 'a'))
+        for wrong in ['a', 'i, src.u32x16(i)', 'a, a', 'a, src.u32x4(i)', 'a, src.u32x16(zeros_u32x16())',
+                      'a, src.u32x16(64)', 'a, src.u32x16(i + i)', 'a, src.u32x16(i + 2147483648)',
+                      'a, a.u32x16(i)', 'a ^ a, src.u32x16(i)']:
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(
+                    (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), 'vpaddd'):
+                instructions(program.replace('a, src.u32x16(i + 64)', wrong))
+
+    def test_frame_buffer_alignment_has_to_follow_from_the_abi(self):
+        for arch in ('x86_64', 'arm64'):
+            for align in (1, 2, 4, 8, 16, 3, 24, 32, 64):
+                src = f'''fn f() -> u64 ensures result == 0 {{
+    var tmp: [u8; 64] align({align})
+    tmp[0] := 0
+    return 0
+}}
+'''
+                with self.subTest(arch=arch, align=align):
+                    if 16 % align == 0:
+                        odec.source(src, '<buffer>', target=arch)
+                    else:
+                        with self.assertRaisesRegex((ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit),
+                                                    'tmp.*alignment.*16'):
+                            odec.source(src, '<buffer>', target=arch)
 
     def test_load_width_is_chosen_at_the_source(self):
         for arch, width, wrong in [('arm64', 'u32x4', 'u32x16'), ('x86_64', 'u32x4', 'u32x16'),
@@ -366,7 +463,6 @@ extern "C" fn mono(a: trace u64<0..=1000>, b: trace u64<0..=1000>, c: trace u64<
         """Word-mode `&out [u32; N]` emits `out`, `&mut [u32; N]` emits `inout`, missing
         output clauses and byte-mode `&mut` are refused, and an object that reads `&out`
         before overwriting it is refused by both verifiers on both architectures."""
-        vmode = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
         spec_def = "spec fn id4(ws: &[u32; 4]) -> [u32; 4] { [ws[0], ws[1], ws[2], ws[3]] }\n"
         src_clean = spec_def + """\
 extern "C" fn copy4(out: &out [u32; 4], src: &[u32; 4])
@@ -395,7 +491,7 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
 
                 r_clean = ode_audit.pack_verified(
                     str(clean_src), str(clean_o),
-                    fn_name="copy4", target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                    fn_name="copy4", target=arch, c_abi=True, stores=STD_STORES, verifier="both",
                 )
                 self.assertEqual(r_clean["verdict"], "shown", r_clean)
                 out_cid = r_clean["contract_b32"]
@@ -411,7 +507,7 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
 
                 r_sneaky = ode_audit.pack_verified(
                     str(sneaky_src), str(sneaky_o),
-                    fn_name="sneaky4", target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                    fn_name="sneaky4", target=arch, c_abi=True, stores=STD_STORES, verifier="both",
                 )
                 self.assertEqual(r_sneaky["verdict"], "shown", r_sneaky)
                 mut_sym = r_sneaky["symbol"]
@@ -433,13 +529,10 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
                 )
                 forged = ode_audit.append_elf_section(merged, ode_audit.PROOF_SECTION, f"for {out_sym}\n".encode("utf-8"))
                 forged_o.write_bytes(forged)
-                bad = ode_audit.audit_binary(str(forged_o), expect_contract=out_cid, verifier=vmode)
+                bad = ode_audit.audit_binary(str(forged_o), expect_contract=out_cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
                 vmap = bad.get("verifiers") or {}
-                if vmode == "both":
-                    self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
-                else:
-                    self.assertEqual(set(vmap), {"odeverify"}, bad)
+                self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
                 for vname, vres in vmap.items():
                     self.assertFalse(vres["ok"], f"{vname} accepted illegal read of &out on {arch}: {vres}")
                     self.assertIn("only to write", vres["output"], f"{vname} refused for wrong reason on {arch}: {vres}")
@@ -463,7 +556,6 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
         and both pure verifiers refuse any pure function containing a system call."""
         import importlib.util
 
-        vmode = "both" if os.path.exists(VERIFY2_BIN) else "odeverify"
         spec_x = importlib.util.spec_from_file_location("ode_x86_asm", Path(ROOT, "core/asm.py"))
         x86_asm = importlib.util.module_from_spec(spec_x)
         spec_x.loader.exec_module(x86_asm)
@@ -481,7 +573,7 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
                 src_p.write_text(src_zero, encoding="utf-8")
                 r_ok = ode_audit.pack_verified(
                     str(src_p), str(ok_o),
-                    fn_name="zero", target=arch, c_abi=True, stores=STD_STORES, verifier=vmode,
+                    fn_name="zero", target=arch, c_abi=True, stores=STD_STORES, verifier="both",
                 )
                 self.assertEqual(r_ok["verdict"], "shown", r_ok)
                 sym = r_ok["symbol"]
@@ -493,10 +585,10 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
                 forged = ode_audit.append_elf_section(merged, ode_audit.PROOF_SECTION, f"for {sym}\n".encode("utf-8"))
                 bad_o.write_bytes(forged)
 
-                bad = ode_audit.audit_binary(str(bad_o), expect_contract=cid, verifier=vmode)
+                bad = ode_audit.audit_binary(str(bad_o), expect_contract=cid, verifier="both")
                 self.assertEqual(bad["verdict"], "refused", bad)
                 vmap = bad.get("verifiers") or {}
-                self.assertEqual(set(vmap), {"odeverify", "verify2"} if vmode == "both" else {"odeverify"}, bad)
+                self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
                 for vname, vres in vmap.items():
                     self.assertFalse(vres["ok"], f"{vname} accepted syscall in pure function on {arch}: {vres}")
                     self.assertIn("system calls are not allowed", vres["output"], f"{vname} wrong refusal on {arch}: {vres}")

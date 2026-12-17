@@ -236,10 +236,10 @@ Use `check` to try a proof and `advise` to inspect the instructions. The author 
     table.header([*Construct*], [*Example*], [*Effect and proof obligations*]),
     [Bindings & blocks], [`let x = e`, `var i: u64 := 0`, `{ ... }`], [`=` binds once; `:=` stores; `==` tests equality. The initializer of `let x` can refer to an outer `x`. Blocks and `drop x` release registers.],
     [Refinements & capabilities], [`u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)`], [A parameter `u64<1..9>` accepts 1 to 8; a result of that type promises 1 to 8. Result bounds must be constants. Fields allow only a constant upper bound. `&out` writes disjoint memory. `&mut T ~> U` reads a `T` and leaves a `U`.],
-    [Explicit stack frames], [`frame var st: S`, `frame(x86_64) var st: S`, `var tmp: [u8; 64] align(64)`], [You choose stack storage. `frame(x86_64)` puts the value on the stack on x86-64 and in registers on AArch64.],
+    [Explicit stack frames], [`frame var st: S`, `frame(x86_64) var st: S`, `var tmp: [u8; 64] align(16)`], [`frame(x86_64)` selects stack storage only on x86-64. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`.],
     [Exact & wrapping arithmetic], [`+`, `-`, `a * K` (constant `K`); `+%`, `-%`, `*%`], [The proof must show that exact results fit. The three operators ending in `%` wrap modulo $2^w$ at width `w`.],
     [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k`], [Use constant counts `0..=63` for scalar shifts `<<` and `>>`. In specifications `>>>` rotates `u32` right by 0 to 32 bits.],
-    [Branchless select], [`select(cmp, t, f)`], [Both arms evaluate before `cmp` and `cmov*` or `csel`. Bind calls before the selection.],
+    [Branchless select], [`select(cmp, t, f)`], [Both arms run before the comparison. Then `cmov` or `csel` picks one. Bind calls separately.],
     [Scalar & strided memory], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `[Struct; N]`], [Read-only `&[u8]` accepts dynamic `a.len`; writable outputs take fixed `N`. `std/bytes.ode` loads 16-bit values. Arrays of structures use strided byte runs.],
     [Preconditions, prefetch, streams], [`requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`nta`, `stream_u32x4`/`u32x16`], [`requires` accepts linear comparisons, `aligned(x, A)` ($A >= 2$ power of two), and `disjoint(a, b, G)` ($G > 0$). Prefetches are trace-checked; `vmovntdq` needs 16/64 B alignment.],
     [Runtime loops], [`for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E`], [Counted `for` proves `lo <= hi` and `(hi - lo) % k == 0` when nonempty, auto-tracks `lo <= i <= hi` and `decreases hi - i`. Output prefixes use `invariant out[0..i] == [...]`.],
@@ -323,13 +323,16 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
     table.header([*Operation*], [*Syntax*], [*Representative lowering (`x86_64` / `arm64`)*]),
     [Load / store], [`inp.u32x4(off)`, `out.u32x4(off) := v` (also `.u32x16`)], [`vmovdqu` (128 bits) or `vmovdqu32` (512 bits); `ldr qN` or `str qN` (128 bits). Offsets count bytes.],
     [Lane arithmetic and shifts], [`a +% b`, `a ^ b`; on `u32x4` also `a << k`, `a >> k`], [For example, addition uses `vpaddd` or `add.4s`; left shift uses `vpslld` or `shl`.],
+    [Indexed add (`u32x16`)], [`vpaddd(a, inp.u32x16(i + k))`], [One `vpaddd` adds from memory. `a` and `i` occupy registers; `k` is a constant byte offset.],
     [Shuffles], [`shuf32`, `ext4`, `uzp1_32`, `uzp2_32`], [Examples: `vpshufd` on x86-64; `ext` or `uzp1` on AArch64.],
     [SHA-256 (`arm64`)], [`x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)`)], [One instruction each (`x` first; copy `abcd` before `sha256h` for `sha256h2`); x86-64 `sha256rnds2` is raw `asm` (`needs(sha)`).],
   )
 ]
 
-For `u32x4`, Ode uses registers `xmm1..14` on x86-64 and `v0..7, v16..29` on Arm. For `u32x16` it uses `zmm1..14, zmm16..30` on x86-64 with `needs(avx512)` and `vzeroupper` on exit. Registers `xmm1..14` overlap `zmm1..14`.
+#v(3pt)
+`u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers if no expression needs a temporary vector register. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`.
 
+#v(3pt)
 Modules in `std/` are ordinary Ode source. See `docs/QUICKSTART.md` for their digests. To send a binary, use `ode pack`. The recipient checks the contract (`.ode.ocl`) and proof (`.ode.proof`) in that same object.
 
 = Static Performance Analysis (`ode advise`) and Release Checklist

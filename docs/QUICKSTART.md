@@ -48,7 +48,7 @@ Check each `spec fn` against its argument and result types and show that it term
 
 ## 2. Checking, Packing, and Dual Auditing
 
-Run from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
+The author checks a function and packs the proof with the code. The recipient audits that object. Run these commands from the repository root. `--target` selects `x86_64` or `arm64`; `--arch NAME` or `--all-archs` selects pipeline models for advice.
 
 `check` covers every body by default. `ode check SRC --fn NAME --as-helper --verifier both` checks a private helper and its dependencies. Omit `--as-helper` for `extern "C"`. `advise` and `refute` accept the same selection.
 
@@ -64,12 +64,12 @@ python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target ar
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
   --verifier both --out /tmp/all_zero.o
 
-# Audit (mode 1: match independently expected contract ID obtained from your spec/registry, never the .o)
+# Match the ID you chose before receiving the object.
 python3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \
   --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
 ```
 
-Recorded output of `ode audit --verifier both --expect-contract ...`:
+The audit covers all 52 bytes of code. These are selected lines of its report:
 
 ```text
 BINARY:   /tmp/all_zero.o
@@ -81,14 +81,13 @@ BINARY:   /tmp/all_zero.o
   SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
-  COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
   PROOF:             1467 B in .ode.proof
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
 ```
 
-Distribute source or send the `.o` library from `ode pack`. `ode audit` requires its embedded proof and never searches for one. Choose the mode that answers your question:
+`ode audit` reads only the proof embedded in the object. Choose the mode that answers your question:
 
 - **Match:** `--expect-contract ID` or `--contract FILE` checks against your choice.
 - **Review:** `--show-contract` alone prints the embedded contract. Add `--glossary` for local display names.
@@ -127,13 +126,13 @@ Read the verdict separately from the exit status. `ODE_PROVE_MAX_FACTS` (default
 
 ## 3. Structured Language, Types, and Memory Model
 
-The table pairs syntax with its proof obligations. The compiler preserves order and adds no spills. `ode advise SRC --asm` shows registers and stack slots.
+Statements run in source order. You decide what goes on the stack. `ode advise SRC --asm` shows registers and stack slots. The table pairs each example with its obligations.
 
-| Construct | Syntax | Deterministic lowering & proof semantics |
+| Construct | Example | Effect and proof obligations |
 |---|---|---|
 | Bindings & blocks | `const K: u64 = e`, `let x = e`, `var i: u64 := 0`, `var w: u32 := 0`, `{ ... }` | `const` requires a type. The initializer of `let x` can refer to an outer `x`. `var` permits assignment. Blocks and `drop x` release registers. |
 | Refinements & capabilities | `u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)` | `hi` is **exclusive**. A parameter `u64<1..9>` accepts 1 to 8; a result promises 1 to 8. Result bounds must be constants. Integer fields allow only a constant upper bound. Arrays carry no element refinements. `&out` writes disjoint memory; `&mut` reads/writes; `&Struct` reads (1 register). |
-| Explicit stack frames | `frame var st: S`, `frame(x86_64) var x: u64`, `frame(x86_64) p: u64`, `var tmp: [u8; 64] align(64)` | Zero hidden spills (`frame(arch)` works on locals and parameters and is stripped from `.ocl`). Regs: `x86_64` 12 scalar (6 CS), 14 `u32x4`; `arm64` 22 (10), 22. |
+| Stack frames | `frame(x86_64) var x: u64`<br>`var tmp: [u8; 64] align(16)` | `frame(arch)` selects stack storage for that target only, on locals or parameters. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`. |
 | Exact & wrapping arithmetic | Exact: `+`, `-`, `a * K` (`K` const); Wrapping mod `2^w`: `+%`, `-%`, `*%` | Exact ops prove no overflow/underflow. Wrapping ops (`+%`, `-%`, 1-insn `imul`/`mul` `*%`) work identically in `spec fn` and `fn`. |
 | Bitwise & shifts | `a & b`, `a \| b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k` | Scalar `&`, `\|`, `^`, `<<` and `>>` work in code and specs (constant shifts `0..=63`). In specs, `>>>` rotates `u32` right by `0..=32` bits. |
 | Branchless select | `select(cmp, t, f)` | Lowers to `cmp` + `cmov*`/`csel` (one comparison; **eager:** both arms must be safe to evaluate and do not hide addresses/trip counts). |
@@ -283,19 +282,20 @@ extern "C" fn rec_all_zero(a: &[trace u8], d: trace u64) -> trace bool
 
 ## 6. Target Blocks, Raw `asm`, Typed SIMD, and `std/`
 
-Portable functions use one `{ ... }` body. For target SIMD widths or CPU feature gates (`needs(sse41)`/`needs(avx)`/`needs(avx2)`/`needs(avx512)`/`needs(sha)`; `arm64` `needs(sha2)`/`needs(sha3)`), nest target blocks inside the function body: `fn ... { for x86_64 [needs(...)] { ... } for arm64 [needs(...)] { ... } }`. Mark hand-scheduled assembly explicitly as **`for x86_64 [stack(N)] [calling { ... }] asm { ... }`** or **`for arm64 ... asm { ... }`** (refusing HL statements).
+Use one body for portable code. For different instructions, put `for x86_64 needs(avx) { ... }` and `for arm64 { ... }` inside it. For assembly, write `asm` before the opening brace.
 
-`let v = inp.u32x4(0)` keeps the load width. These operations act on vectors.
+`let v = inp.u32x4(0)` keeps the load width. Both targets support `u32x4`. The table pairs vector operations with instructions.
 
-| Operation | Syntax (`u32x4` both; `u32x16` `x86_64 needs(avx512)`) | Instructions (`x86_64` / `arm64`) |
+| Operation | Example | Instructions (x86-64 / Arm) |
 |---|---|---|
-| Vector load / store | `inp.u32x4(off)` / `out.u32x4(off) := v` (and `.u32x16`) | `vmovdqu` (128b) / `vmovdqu32` (512b); `ldr qN`/`str qN` (fixed-count reads use const 4-aligned offsets; output stores accept moving offsets) |
-| Scalar/const/broadcast | `u64_to_vec(x)`, `const_u32x4(label)` (`x86_64`), `broadcast_u32x16(w)` (`x86_64`) | `vmovq`/`fmov dN, r`; `vmovaps [rip+#label]`; `vpbroadcastd` |
+| Load / store | `inp.u32x4(off)`, `out.u32x4(off) := v` (also `.u32x16`) | `vmovdqu` (128 bits) or `vmovdqu32` (512 bits); `ldr qN` or `str qN`. Offsets count bytes. |
+| Scalar / broadcast | `u64_to_vec(x)`, `broadcast_u32x16(w)` (`x86_64`) | `vmovq`/`fmov dN, r`; `vpbroadcastd` |
+| Indexed add (`u32x16`) | `vpaddd(a, inp.u32x16(i + k))` | One `vpaddd` adds from memory. `a` and `i` occupy registers; `k` is a constant byte offset. |
 | Lane arithmetic | Both widths: `+%`, `^`, `vprord(a,k)` (`avx512`). Four lanes only: `&`, `\|`, `>>`, `<<`, `rev32_16(a)` (`arm64`) | `vpaddd`/`vpxor`/`vpxord`/`vprord`/`vpand`/`vpor`/`vpsrld`/`vpslld`; `add`/`eor`/`and`/`orr`/`ushr`/`shl`/`rev32` |
-| Shuffles & align | `ext4`/`ext8`/`ext12`, `unpacklo32/hi32/lo64/hi64`, `uzp1_32/uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`/`zip2`, `uzp1`/`uzp2` |
+| Shuffles & align | `ext4`, `ext8`, `ext12`, `unpacklo32`, `unpackhi32`, `unpacklo64`, `unpackhi64`, `uzp1_32`, `uzp2_32`; `x86_64`: `shuf32`, `shufps`, `blend32`, `shufi32x4` | `vpalignr`, `vpunpck*`, `vpshufd`, `vshufps`, `vpblendd`, `vshufi32x4`; `ext.16b`, `zip1`, `zip2`, `uzp1`, `uzp2` |
 | SHA-256 (`arm64`) | `x := sha256h(x, y, wk)`, `sha256h2`, `sha256su0`, `sha256su1` (`needs(sha2)` auto-added) | One instruction each (`x` must be the first argument; copy `abcd` before `sha256h` for `sha256h2`) |
 
-On `arm64`, `u32x4` uses 22 NEON registers (`v0..v7`, `v16..v29`). On `x86_64`, `u32x4` uses `xmm1..xmm14`; `u32x16` uses `zmm1..zmm14` and `zmm16..zmm30` (29 registers, `vzeroupper` on exit). The low fourteen overlap. `x86_64` `sha256rnds2` (round-key sum in `xmm0`), `sha256msg1`, and `sha256msg2` are raw `asm` (`needs(sha)`).
+`u32x4` uses `v0..7, v16..29` on Arm or `xmm1..14` on x86-64. With `needs(avx512)`, `u32x16` can use all 32 `zmm` registers if no expression needs a temporary vector register. Each `xmm` overlaps the corresponding `zmm`. Ode emits `vzeroupper` on exit from code that uses `zmm`. The x86-64 SHA instructions use `asm` and `needs(sha)`.
 
 ### `inline fn` Templates and the `std/` Library
 

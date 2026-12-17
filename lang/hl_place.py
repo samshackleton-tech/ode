@@ -2,7 +2,7 @@
 """High-Level Ode Phase 3: Spec-Fact Extraction, Loop `place` Helpers & Post-Lowering Invariants."""
 from hl_ast import (
     Num, Var, IndexLoad, BinOp, Cmp, BoolOp, NotOp, _negate_cond, iter_real_asm,
-    X86_CALLER_POOL, X86_CALLEE_SAVED, X86_SCRATCH, ARM_ARGS, ARM_CALLER_POOL, ARM_CALLEE_SAVED, ARM_SCRATCH,
+    X86_CALLER_POOL, X86_CALLEE_SAVED, ARM_ARGS, ARM_CALLER_POOL, ARM_CALLEE_SAVED,
 )
 
 
@@ -127,8 +127,7 @@ class HLInvariantError(AssertionError):
 _X86_VALID_NAMED_REGS = frozenset(
     X86_CALLER_POOL + ["r11", "r10"] + X86_CALLEE_SAVED
     + [f"xmm{k}" for k in range(1, 15)]
-    + [f"zmm{k}" for k in range(1, 15)]
-    + [f"zmm{k}" for k in range(16, 31)]
+    + [f"zmm{k}" for k in range(32)]
 )
 _ARM_VALID_NAMED_REGS = frozenset(
     ARM_ARGS + ARM_CALLER_POOL + ARM_CALLEE_SAVED
@@ -163,13 +162,10 @@ def verify_lowered_invariants(lowerer, asm_lines):
 
     # 2. Valid architectural named registers (never active scratch/sp/x30/callee-saved NEON/wrong ISA)
     valid_pool = _ARM_VALID_NAMED_REGS if lowerer.arch == "arm64" else _X86_VALID_NAMED_REGS
-    if hasattr(lowerer, "_scratch_pool"):
-        active_scratch = set(lowerer._scratch_pool())
-    else:
-        alloc_sc = set(getattr(lowerer, "_alloc_scratch_regs", ()))
-        active_scratch = (set(ARM_SCRATCH) if lowerer.arch == "arm64" else set(X86_SCRATCH)) - alloc_sc
+    scratch = (*lowerer._scratch_pool(), *lowerer._vec_scratch4, *lowerer._vec_scratch16)
+    active_scratch = {_vec_alias_key(r) for r in scratch}
     for vnm, (kind, loc) in lowerer.var_loc.items():
-        if kind == "reg" and (loc not in valid_pool or loc in active_scratch):
+        if kind == "reg" and (loc not in valid_pool or _vec_alias_key(loc) in active_scratch):
             raise HLInvariantError(
                 f"{fn_tag}: variable `{vnm}` assigned invalid/scratch register `{loc}`"
             )
@@ -180,12 +176,12 @@ def verify_lowered_invariants(lowerer, asm_lines):
         la = lowerer.var_loc.get(a)
         if not la or la[0] != "reg":
             continue
-        ka = _vec_alias_key(la[1]) if lowerer.arch == "x86_64" else ("reg", la[1])
+        ka = _vec_alias_key(la[1])
         for b in nbrs:
             lb = lowerer.var_loc.get(b)
             if not lb or lb[0] != "reg":
                 continue
-            kb = _vec_alias_key(lb[1]) if lowerer.arch == "x86_64" else ("reg", lb[1])
+            kb = _vec_alias_key(lb[1])
             if ka == kb:
                 raise HLInvariantError(
                     f"{fn_tag}: interfering variables `{a}` ({la[1]}) and `{b}` ({lb[1]}) alias"
