@@ -11,6 +11,7 @@ nodes (0 vtables, 0 indirect jumps, 0 `Core.lean` lines):
   3. Compile-time constant integer evaluation (`const` declarations, `1 << 51`, etc.).
 """
 import copy
+from collections.abc import Set
 from dataclasses import dataclass, replace
 from ode2_parse import (
     FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes,
@@ -86,130 +87,182 @@ def _fn_needs(item):
     return out
 
 
-def _rewrite_self_super_expr(expr, self_map, super_map):
-    if expr is None:
-        return None
-    if isinstance(expr, FieldExpr):
-        if isinstance(expr.base, IdentExpr):
-            if expr.base.name == "self" and expr.field in self_map:
-                return IdentExpr(name=self_map[expr.field], line=expr.line)
-            if expr.base.name == "super" and expr.field in super_map:
-                return IdentExpr(name=super_map[expr.field], line=expr.line)
-        return FieldExpr(base=_rewrite_self_super_expr(expr.base, self_map, super_map), field=expr.field, line=expr.line)
-    if isinstance(expr, CallExpr):
-        return CallExpr(
-            callee=_rewrite_self_super_expr(expr.callee, self_map, super_map),
-            args=[_rewrite_self_super_expr(a, self_map, super_map) for a in expr.args],
-            line=expr.line,
-        )
-    if isinstance(expr, BinExpr):
-        return BinExpr(op=expr.op, lhs=_rewrite_self_super_expr(expr.lhs, self_map, super_map), rhs=_rewrite_self_super_expr(expr.rhs, self_map, super_map), line=expr.line)
-    if isinstance(expr, UnaryExpr):
-        return UnaryExpr(op=expr.op, expr=_rewrite_self_super_expr(expr.expr, self_map, super_map), line=expr.line)
-    if isinstance(expr, IndexExpr):
-        return IndexExpr(base=_rewrite_self_super_expr(expr.base, self_map, super_map), idx=_rewrite_self_super_expr(expr.idx, self_map, super_map), line=expr.line)
-    if isinstance(expr, SliceExpr):
-        return SliceExpr(base=_rewrite_self_super_expr(expr.base, self_map, super_map), lo=_rewrite_self_super_expr(expr.lo, self_map, super_map), hi=_rewrite_self_super_expr(expr.hi, self_map, super_map), line=expr.line)
-    if isinstance(expr, IfExpr):
-        return IfExpr(
-            cond=_rewrite_self_super_expr(expr.cond, self_map, super_map),
-            then_blk=_rewrite_self_super_block(expr.then_blk, self_map, super_map),
-            else_blk=(_rewrite_self_super_expr(expr.else_blk, self_map, super_map) if isinstance(expr.else_blk, IfExpr) else _rewrite_self_super_block(expr.else_blk, self_map, super_map)),
-            line=expr.line,
-        )
-    if isinstance(expr, CompExpr):
-        return CompExpr(body=_rewrite_self_super_expr(expr.body, self_map, super_map), var=expr.var, lo=_rewrite_self_super_expr(expr.lo, self_map, super_map), hi=_rewrite_self_super_expr(expr.hi, self_map, super_map), line=expr.line)
-    if isinstance(expr, ListExpr):
-        return ListExpr(elems=[_rewrite_self_super_expr(e, self_map, super_map) for e in expr.elems], line=expr.line)
-    if isinstance(expr, StructLitExpr):
-        return StructLitExpr(name=expr.name, fields=[(k, _rewrite_self_super_expr(v, self_map, super_map)) for k, v in expr.fields], line=expr.line)
-    if isinstance(expr, RefExpr):
-        return RefExpr(mode=expr.mode, expr=_rewrite_self_super_expr(expr.expr, self_map, super_map), line=expr.line)
-    if isinstance(expr, OldExpr):
-        return OldExpr(expr=_rewrite_self_super_expr(expr.expr, self_map, super_map), line=expr.line)
-    if isinstance(expr, LambdaExpr):
-        return LambdaExpr(
-            params=expr.params, ret=expr.ret,
-            contracts=[_rewrite_self_super_clause(c, self_map, super_map) for c in expr.contracts],
-            body=_rewrite_self_super_block(expr.body, self_map, super_map), line=expr.line,
-        )
-    return expr
+def _member_needs(item):
+    # Validate all written requirements against the prototype. Each
+    # implementation still receives only the features of its own arm.
+    out = _fn_needs(item)
+    for arm in getattr(item.body, 'stmts', ()):
+        if isinstance(arm, (TargetBlockStmt, AsmBlockStmt)):
+            out.update(arm.needs)
+    return out
 
 
-def _rewrite_self_super_clause(cl, self_map, super_map):
-    if cl.kind in ("requires", "ensures", "decreases", "reveal", "stack"):
-        return ContractClause(kind=cl.kind, items=[_rewrite_self_super_expr(e, self_map, super_map) for e in cl.items], line=cl.line)
-    return cl
+@dataclass(frozen=True)
+class _Scope:
+    """Resolve qualified references without capturing local values."""
+    src: str
+    local: dict
+    aliases: dict
+    linked: frozenset
+    values: Set = frozenset()
+    callbacks: frozenset = frozenset()
+
+    def bind(self, name):
+        return replace(self, values=self.values | {name})
+
+    def resolve(self, name, line, bound=()):
+        if name in bound:
+            return name
+        if name in self.local:
+            return self.local[name]
+        if name in self.linked:
+            raise Ode2ProtoErr(f"{self.src}: line {line}: name `{name}` belongs to another file; "
+                             "use a local declaration or qualify the name through `use`")
+        return name
+
+    def expr(self, e):
+        if isinstance(e, IdentExpr):
+            name = self.resolve(e.name, e.line, self.values)
+            return e if name == e.name else replace(e, name=name)
+        if isinstance(e, FieldExpr):
+            if isinstance(e.base, IdentExpr) and e.base.name not in self.values:
+                exports = self.aliases.get(e.base.name, {})
+                if e.field in exports:
+                    return IdentExpr(name=exports[e.field], line=e.line)
+            return replace(e, base=self.expr(e.base))
+        if isinstance(e, CallExpr):
+            # In f(f) only a function parameter can bind the first f.
+            fn = e.callee
+            if isinstance(fn, IdentExpr):
+                fn = replace(fn, name=self.resolve(fn.name, fn.line, self.callbacks))
+            else:
+                fn = self.expr(fn)
+            return replace(e, callee=fn, args=[self.expr(a) for a in e.args])
+        if isinstance(e, BinExpr):
+            return replace(e, lhs=self.expr(e.lhs), rhs=self.expr(e.rhs))
+        if isinstance(e, (UnaryExpr, OldExpr, RefExpr)):
+            return replace(e, expr=self.expr(e.expr))
+        if isinstance(e, IndexExpr):
+            return replace(e, base=self.expr(e.base), idx=self.expr(e.idx))
+        if isinstance(e, SliceExpr):
+            return replace(e, base=self.expr(e.base), lo=self.expr(e.lo), hi=self.expr(e.hi))
+        if isinstance(e, IfExpr):
+            return replace(e, cond=self.expr(e.cond), then_blk=self.block(e.then_blk), else_blk=self.expr(e.else_blk))
+        if isinstance(e, Block):
+            return self.block(e)
+        if isinstance(e, CompExpr):
+            return replace(e, body=self.bind(e.var).expr(e.body), lo=self.expr(e.lo), hi=self.expr(e.hi))
+        if isinstance(e, ListExpr):
+            return replace(e, elems=[self.expr(x) for x in e.elems])
+        if isinstance(e, StructLitExpr):
+            return replace(e, name=self.resolve(e.name, e.line), fields=[(k, self.expr(v)) for k, v in e.fields])
+        if isinstance(e, TypeRef):
+            return replace(e, base=self.expr(e.base))
+        if isinstance(e, IntType):
+            return replace(e, lo=self.expr(e.lo), hi=self.expr(e.hi))
+        if isinstance(e, ArrayType):
+            return replace(e, elem=self.expr(e.elem), length=self.expr(e.length))
+        if isinstance(e, SliceType):
+            return replace(e, elem=self.expr(e.elem))
+        if isinstance(e, RefType):
+            return replace(e, inner=self.expr(e.inner), exit_type=self.expr(e.exit_type))
+        if isinstance(e, NamedType):
+            return replace(e, name=self.resolve(e.name, e.line), idx_args=[self.expr(a) for a in e.idx_args])
+        if isinstance(e, PredType):
+            return replace(e, base=self.expr(e.base), pred=self.bind(e.var).expr(e.pred))
+        if isinstance(e, (LambdaExpr, FnType)):
+            return self.function(e)
+        return e
+
+    def statement(self, s):
+        if isinstance(s, LetStmt):
+            return replace(s, ty=self.expr(s.ty), expr=self.expr(s.expr))
+        if isinstance(s, VarStmt):
+            return replace(s, ty=self.expr(s.ty), init=self.expr(s.init))
+        if isinstance(s, AssignStmt):
+            return replace(s, target=self.expr(s.target), expr=self.expr(s.expr))
+        if isinstance(s, (ExprStmt, ReturnStmt)):
+            return replace(s, expr=self.expr(s.expr))
+        if isinstance(s, IfStmt):
+            return replace(s, cond=self.expr(s.cond), then_blk=self.block(s.then_blk),
+                           else_blk=self.statement(s.else_blk))
+        if isinstance(s, ForStmt):
+            inner = self.bind(s.var)
+            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=inner.block(s.body),
+                           invariants=[inner.expr(e) for e in s.invariants], decreases=inner.expr(s.decreases))
+        if isinstance(s, WhileStmt):
+            return replace(s, cond=self.expr(s.cond), body=self.block(s.body),
+                           invariants=[self.expr(e) for e in s.invariants], decreases=self.expr(s.decreases))
+        if isinstance(s, UnrollStmt):
+            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=self.bind(s.var).block(s.body))
+        if isinstance(s, JoinStmt):
+            return replace(s, invariants=[self.expr(e) for e in s.invariants])
+        if isinstance(s, TargetBlockStmt):
+            return replace(s, body=self.block(s.body))
+        if isinstance(s, Block):
+            return self.block(s)
+        return s
+
+    def block(self, block):
+        # Copy once per block. An initializer sees the preceding declarations;
+        # the next statement sees its new binding, a sibling block does not.
+        local = set(self.values)
+        scope = replace(self, values=local)
+        statements = []
+        for s in block.stmts:
+            statements.append(scope.statement(s))
+            if isinstance(s, (LetStmt, VarStmt)):
+                local.add(s.name)
+        return replace(block, stmts=statements, tail_expr=scope.expr(block.tail_expr))
+
+    def function(self, fn):
+        scope = replace(self, values=self.values.union(p.name for p in fn.params),
+                        callbacks=self.callbacks.union(p.name for p in fn.params if isinstance(p.ty.base, FnType)))
+        for p in fn.params:
+            p.ty = scope.expr(p.ty)
+        if isinstance(fn, SpecFnDecl):
+            fn.ret_ty = scope.expr(fn.ret_ty)
+            fn.requires = [scope.expr(r) for r in fn.requires]
+            fn.decreases = scope.expr(fn.decreases)
+        else:
+            if fn.ret is not None:
+                fn.ret.ty = scope.expr(fn.ret.ty)
+            post = scope.bind(fn.ret.name or 'result') if fn.ret else scope
+            for cl in fn.contracts:
+                if cl.kind in ('requires', 'ensures', 'reveal', 'decreases', 'stack'):
+                    at = post if cl.kind == 'ensures' else scope
+                    cl.items = [at.expr(e) for e in cl.items]
+        if not isinstance(fn, FnType) and fn.body is not None:
+            fn.body = scope.block(fn.body)
+        return fn
 
 
-def _rewrite_self_super_stmt(st, self_map, super_map):
-    if isinstance(st, LetStmt):
-        return LetStmt(name=st.name, ty=st.ty, expr=_rewrite_self_super_expr(st.expr, self_map, super_map), storage=st.storage, line=st.line)
-    if isinstance(st, VarStmt):
-        return VarStmt(name=st.name, ty=st.ty, init=_rewrite_self_super_expr(st.init, self_map, super_map), storage=st.storage, line=st.line)
-    if isinstance(st, AssignStmt):
-        return AssignStmt(target=_rewrite_self_super_expr(st.target, self_map, super_map), expr=_rewrite_self_super_expr(st.expr, self_map, super_map), line=st.line)
-    if isinstance(st, ExprStmt):
-        return ExprStmt(expr=_rewrite_self_super_expr(st.expr, self_map, super_map), line=st.line)
-    if isinstance(st, IfStmt):
-        eb = None
-        if isinstance(st.else_blk, IfStmt):
-            eb = _rewrite_self_super_stmt(st.else_blk, self_map, super_map)
-        elif isinstance(st.else_blk, Block):
-            eb = _rewrite_self_super_block(st.else_blk, self_map, super_map)
-        return IfStmt(cond=_rewrite_self_super_expr(st.cond, self_map, super_map), then_blk=_rewrite_self_super_block(st.then_blk, self_map, super_map), else_blk=eb, line=st.line)
-    if isinstance(st, ForStmt):
-        return ForStmt(
-            var=st.var, lo=_rewrite_self_super_expr(st.lo, self_map, super_map), hi=_rewrite_self_super_expr(st.hi, self_map, super_map),
-            step=st.step, invariants=[_rewrite_self_super_expr(e, self_map, super_map) for e in st.invariants],
-            decreases=_rewrite_self_super_expr(st.decreases, self_map, super_map),
-            body=_rewrite_self_super_block(st.body, self_map, super_map), line=st.line,
-        )
-    if isinstance(st, WhileStmt):
-        return WhileStmt(
-            cond=_rewrite_self_super_expr(st.cond, self_map, super_map),
-            invariants=[_rewrite_self_super_expr(e, self_map, super_map) for e in st.invariants],
-            decreases=_rewrite_self_super_expr(st.decreases, self_map, super_map),
-            body=_rewrite_self_super_block(st.body, self_map, super_map), line=st.line,
-        )
-    if isinstance(st, UnrollStmt):
-        return UnrollStmt(var=st.var, lo=_rewrite_self_super_expr(st.lo, self_map, super_map), hi=_rewrite_self_super_expr(st.hi, self_map, super_map), body=_rewrite_self_super_block(st.body, self_map, super_map), line=st.line)
-    if isinstance(st, JoinStmt):
-        return JoinStmt(invariants=[_rewrite_self_super_expr(e, self_map, super_map) for e in st.invariants], line=st.line)
-    if isinstance(st, ReturnStmt):
-        return ReturnStmt(expr=_rewrite_self_super_expr(st.expr, self_map, super_map), line=st.line)
-    if isinstance(st, TargetBlockStmt):
-        return TargetBlockStmt(arch=st.arch, body=_rewrite_self_super_block(st.body, self_map, super_map), line=st.line)
-    if isinstance(st, Block):
-        return _rewrite_self_super_block(st, self_map, super_map)
-    return st
-
-
-def _rewrite_self_super_block(blk, self_map, super_map):
-    return Block(
-        stmts=[_rewrite_self_super_stmt(s, self_map, super_map) for s in blk.stmts],
-        tail_expr=_rewrite_self_super_expr(blk.tail_expr, self_map, super_map),
-        line=blk.line,
-    )
+def rewrite_names(it, aliases, local=None, *, linked=frozenset(), src='<ode>'):
+    """Rewrite one declaration in place. The caller owns the copy."""
+    scope = _Scope(src, local or {}, aliases, linked)
+    for p in getattr(it, 'idx_params', ()):
+        scope = scope.bind(p.name)
+    if isinstance(it, ConstDecl):
+        it.ty = scope.expr(it.ty)
+        it.expr = scope.expr(it.expr)
+    elif isinstance(it, TypeDecl):
+        it.ty = scope.expr(it.ty)
+    elif isinstance(it, StructDecl):
+        for fd in it.fields:
+            fd.ty = scope.expr(fd.ty)
+    elif isinstance(it, (SpecFnDecl, FnDecl, InlineFnDecl)):
+        for name, _ in getattr(it, 'gen_params', ()):
+            scope = scope.bind(name)
+        scope.function(it)
+    return it
 
 
 def _rewrite_item(item, new_name, self_map, super_map):
     item = copy.deepcopy(item)
     item.name = new_name
-    if isinstance(item, ConstDecl):
-        item.expr = _rewrite_self_super_expr(item.expr, self_map, super_map)
-    elif isinstance(item, SpecFnDecl):
-        item.requires = [_rewrite_self_super_expr(e, self_map, super_map) for e in item.requires]
-        item.decreases = _rewrite_self_super_expr(item.decreases, self_map, super_map)
-        item.body = _rewrite_self_super_block(item.body, self_map, super_map)
-    elif isinstance(item, InlineFnDecl):
-        item.contracts = [_rewrite_self_super_clause(c, self_map, super_map) for c in item.contracts]
-        item.body = _rewrite_self_super_block(item.body, self_map, super_map)
-    elif isinstance(item, FnDecl):
+    if isinstance(item, FnDecl):
         item.is_override = False
-        item.contracts = [_rewrite_self_super_clause(c, self_map, super_map) for c in item.contracts]
-        item.body = _rewrite_self_super_block(item.body, self_map, super_map)
-    return item
+    return rewrite_names(item, {'self': self_map, 'super': super_map})
 
 
 def _check_no_return_in_loop(blk, in_loop, fn_name, src):
@@ -269,7 +322,7 @@ def resolve_prototypes(file_ast):
             allowed = mx_needs | base_needs
             for it in mx.items:
                 if isinstance(it, FnDecl):
-                    extra = _fn_needs(it) - allowed
+                    extra = _member_needs(it) - allowed
                     if extra:
                         raise Ode2ProtoErr(
                             f"{src}: line {it.line}: `mixin {mx.name}` fn `{it.name}` requires "
@@ -304,7 +357,6 @@ def resolve_prototypes(file_ast):
                     f"{src}: line {mx.line}: `mixin {mx.name} on {mx.base}` cannot apply before `{mx.base}`"
                 )
             applied_names.add(mnm)
-            allowed_needs |= set(mx.needs)
             mx_seq.append(mx)
 
         # Build member table: member_name -> (item, owner_name, super_entries)
@@ -320,7 +372,7 @@ def resolve_prototypes(file_ast):
             if isinstance(it, FnDecl) and it.is_override:
                 raise Ode2ProtoErr(f"{src}: line {it.line}: `proto {base.name}` member `{nm}` cannot be `override`")
             if isinstance(it, FnDecl):
-                extra = _fn_needs(it) - set(base.needs)
+                extra = _member_needs(it) - allowed_needs
                 if extra:
                     raise Ode2ProtoErr(
                         f"{src}: line {it.line}: `proto {base.name}` fn `{nm}` requires "
@@ -333,15 +385,13 @@ def resolve_prototypes(file_ast):
             super_map_per_item[id(it)] = {}
 
         for step_idx, mx in enumerate(mx_seq):
-            mx_allowed = set(base.needs) | set(mx.needs)
-            for prev_mx in mx_seq[:step_idx]:
-                mx_allowed |= set(prev_mx.needs)
+            allowed_needs.update(mx.needs)
             for it in mx.items:
                 nm = _item_name(it)
                 if nm is None:
                     continue
                 if isinstance(it, FnDecl):
-                    extra = _fn_needs(it) - mx_allowed
+                    extra = _member_needs(it) - allowed_needs
                     if extra:
                         raise Ode2ProtoErr(
                             f"{src}: line {it.line}: `mixin {mx.name}` override `{nm}` requires "
@@ -385,95 +435,9 @@ def resolve_prototypes(file_ast):
 
     # Rewrite `Mod.member` references across all items to the flattened target name.
     if mod_member_maps:
-        out_items = [_rewrite_mod_refs_item(it, mod_member_maps) for it in out_items]
+        for it in out_items:
+            rewrite_names(it, mod_member_maps)
     return FileAst(uses=list(file_ast.uses), items=out_items, src=src), mod_member_maps
-
-
-def _rewrite_mod_refs_expr(expr, mod_maps):
-    if expr is None:
-        return None
-    if isinstance(expr, FieldExpr):
-        if isinstance(expr.base, IdentExpr) and expr.base.name in mod_maps:
-            mm = mod_maps[expr.base.name]
-            if expr.field in mm:
-                return IdentExpr(name=mm[expr.field], line=expr.line)
-        return FieldExpr(base=_rewrite_mod_refs_expr(expr.base, mod_maps), field=expr.field, line=expr.line)
-    if isinstance(expr, CallExpr):
-        return CallExpr(callee=_rewrite_mod_refs_expr(expr.callee, mod_maps), args=[_rewrite_mod_refs_expr(a, mod_maps) for a in expr.args], line=expr.line)
-    if isinstance(expr, BinExpr):
-        return BinExpr(op=expr.op, lhs=_rewrite_mod_refs_expr(expr.lhs, mod_maps), rhs=_rewrite_mod_refs_expr(expr.rhs, mod_maps), line=expr.line)
-    if isinstance(expr, UnaryExpr):
-        return UnaryExpr(op=expr.op, expr=_rewrite_mod_refs_expr(expr.expr, mod_maps), line=expr.line)
-    if isinstance(expr, IndexExpr):
-        return IndexExpr(base=_rewrite_mod_refs_expr(expr.base, mod_maps), idx=_rewrite_mod_refs_expr(expr.idx, mod_maps), line=expr.line)
-    if isinstance(expr, SliceExpr):
-        return SliceExpr(base=_rewrite_mod_refs_expr(expr.base, mod_maps), lo=_rewrite_mod_refs_expr(expr.lo, mod_maps), hi=_rewrite_mod_refs_expr(expr.hi, mod_maps), line=expr.line)
-    if isinstance(expr, IfExpr):
-        return IfExpr(
-            cond=_rewrite_mod_refs_expr(expr.cond, mod_maps),
-            then_blk=_rewrite_mod_refs_block(expr.then_blk, mod_maps),
-            else_blk=(_rewrite_mod_refs_expr(expr.else_blk, mod_maps) if isinstance(expr.else_blk, IfExpr) else _rewrite_mod_refs_block(expr.else_blk, mod_maps)),
-            line=expr.line,
-        )
-    if isinstance(expr, CompExpr):
-        return CompExpr(body=_rewrite_mod_refs_expr(expr.body, mod_maps), var=expr.var, lo=_rewrite_mod_refs_expr(expr.lo, mod_maps), hi=_rewrite_mod_refs_expr(expr.hi, mod_maps), line=expr.line)
-    if isinstance(expr, ListExpr):
-        return ListExpr(elems=[_rewrite_mod_refs_expr(e, mod_maps) for e in expr.elems], line=expr.line)
-    if isinstance(expr, StructLitExpr):
-        return StructLitExpr(name=expr.name, fields=[(k, _rewrite_mod_refs_expr(v, mod_maps)) for k, v in expr.fields], line=expr.line)
-    if isinstance(expr, RefExpr):
-        return RefExpr(mode=expr.mode, expr=_rewrite_mod_refs_expr(expr.expr, mod_maps), line=expr.line)
-    if isinstance(expr, OldExpr):
-        return OldExpr(expr=_rewrite_mod_refs_expr(expr.expr, mod_maps), line=expr.line)
-    return expr
-
-
-def _rewrite_mod_refs_stmt(st, mod_maps):
-    if isinstance(st, LetStmt):
-        return LetStmt(name=st.name, ty=st.ty, expr=_rewrite_mod_refs_expr(st.expr, mod_maps), storage=st.storage, line=st.line)
-    if isinstance(st, VarStmt):
-        return VarStmt(name=st.name, ty=st.ty, init=_rewrite_mod_refs_expr(st.init, mod_maps), storage=st.storage, line=st.line)
-    if isinstance(st, AssignStmt):
-        return AssignStmt(target=_rewrite_mod_refs_expr(st.target, mod_maps), expr=_rewrite_mod_refs_expr(st.expr, mod_maps), line=st.line)
-    if isinstance(st, ExprStmt):
-        return ExprStmt(expr=_rewrite_mod_refs_expr(st.expr, mod_maps), line=st.line)
-    if isinstance(st, IfStmt):
-        eb = _rewrite_mod_refs_stmt(st.else_blk, mod_maps) if isinstance(st.else_blk, IfStmt) else (_rewrite_mod_refs_block(st.else_blk, mod_maps) if isinstance(st.else_blk, Block) else None)
-        return IfStmt(cond=_rewrite_mod_refs_expr(st.cond, mod_maps), then_blk=_rewrite_mod_refs_block(st.then_blk, mod_maps), else_blk=eb, line=st.line)
-    if isinstance(st, ForStmt):
-        return ForStmt(var=st.var, lo=_rewrite_mod_refs_expr(st.lo, mod_maps), hi=_rewrite_mod_refs_expr(st.hi, mod_maps), step=st.step, invariants=[_rewrite_mod_refs_expr(e, mod_maps) for e in st.invariants], decreases=_rewrite_mod_refs_expr(st.decreases, mod_maps), body=_rewrite_mod_refs_block(st.body, mod_maps), line=st.line)
-    if isinstance(st, WhileStmt):
-        return WhileStmt(cond=_rewrite_mod_refs_expr(st.cond, mod_maps), invariants=[_rewrite_mod_refs_expr(e, mod_maps) for e in st.invariants], decreases=_rewrite_mod_refs_expr(st.decreases, mod_maps), body=_rewrite_mod_refs_block(st.body, mod_maps), line=st.line)
-    if isinstance(st, UnrollStmt):
-        return UnrollStmt(var=st.var, lo=_rewrite_mod_refs_expr(st.lo, mod_maps), hi=_rewrite_mod_refs_expr(st.hi, mod_maps), body=_rewrite_mod_refs_block(st.body, mod_maps), line=st.line)
-    if isinstance(st, JoinStmt):
-        return JoinStmt(invariants=[_rewrite_mod_refs_expr(e, mod_maps) for e in st.invariants], line=st.line)
-    if isinstance(st, ReturnStmt):
-        return ReturnStmt(expr=_rewrite_mod_refs_expr(st.expr, mod_maps), line=st.line)
-    if isinstance(st, TargetBlockStmt):
-        return TargetBlockStmt(arch=st.arch, body=_rewrite_mod_refs_block(st.body, mod_maps), line=st.line)
-    if isinstance(st, Block):
-        return _rewrite_mod_refs_block(st, mod_maps)
-    return st
-
-
-def _rewrite_mod_refs_block(blk, mod_maps):
-    return Block(stmts=[_rewrite_mod_refs_stmt(s, mod_maps) for s in blk.stmts], tail_expr=_rewrite_mod_refs_expr(blk.tail_expr, mod_maps), line=blk.line)
-
-
-def _rewrite_mod_refs_item(item, mod_maps):
-    if isinstance(item, ConstDecl):
-        item.expr = _rewrite_mod_refs_expr(item.expr, mod_maps)
-    elif isinstance(item, SpecFnDecl):
-        item.requires = [_rewrite_mod_refs_expr(e, mod_maps) for e in item.requires]
-        item.decreases = _rewrite_mod_refs_expr(item.decreases, mod_maps)
-        item.body = _rewrite_mod_refs_block(item.body, mod_maps)
-    elif isinstance(item, FnDecl):
-        for cl in item.contracts:
-            if cl.kind in ("requires", "ensures", "decreases", "reveal", "stack"):
-                cl.items = [_rewrite_mod_refs_expr(e, mod_maps) for e in cl.items]
-        item.body = _rewrite_mod_refs_block(item.body, mod_maps)
-    return item
 
 
 # --- Definite Staging of `inline fn` & Higher-Order Lambdas ---
@@ -626,7 +590,7 @@ def _subst_stmt(st, env, lam_env, counter, src):
     if isinstance(st, ReturnStmt):
         return ReturnStmt(expr=_subst_expr(st.expr, env, lam_env, counter, src), line=st.line)
     if isinstance(st, TargetBlockStmt):
-        return TargetBlockStmt(arch=st.arch, body=_subst_block(st.body, env, lam_env, counter, src), needs=list(st.needs), line=st.line)
+        return replace(st, body=_subst_block(st.body, env, lam_env, counter, src))
     if isinstance(st, Block):
         return _subst_block(st, env, lam_env, counter, src)
     return st

@@ -14,8 +14,6 @@ Every `.ode` source file is parsed strictly as Ode 2.0 via `ode2_parse.parse_ode
 Zero pre-2.0 syntax is accepted or produced anywhere in this file.
 """
 import copy
-from collections.abc import Set
-from dataclasses import dataclass, replace
 import os
 import platform
 import re
@@ -78,166 +76,14 @@ def _select_impl(fn_rec, target_key, src="<ode>"):
     return im
 
 
-@dataclass(frozen=True)
-class _Scope:
-    """Resolve names in their file before linking declarations from different files."""
-    src: str
-    local: dict
-    aliases: dict
-    linked: frozenset
-    values: Set = frozenset()
-    callbacks: frozenset = frozenset()
-
-    def bind(self, name):
-        return replace(self, values=self.values | {name})
-
-    def resolve(self, name, line, bound=()):
-        if name in bound:
-            return name
-        if name in self.local:
-            return self.local[name]
-        if name in self.linked:
-            raise UnifiedErr(f"{self.src}: line {line}: name `{name}` belongs to another file; "
-                             "use a local declaration or qualify the name through `use`")
-        return name
-
-    def expr(self, e):
-        if isinstance(e, P.IdentExpr):
-            name = self.resolve(e.name, e.line, self.values)
-            return e if name == e.name else replace(e, name=name)
-        if isinstance(e, P.FieldExpr):
-            if isinstance(e.base, P.IdentExpr) and e.base.name not in self.values:
-                exports = self.aliases.get(e.base.name, {})
-                if e.field in exports:
-                    return P.IdentExpr(name=exports[e.field], line=e.line)
-            return replace(e, base=self.expr(e.base))
-        if isinstance(e, P.CallExpr):
-            # In f(f) only a function parameter can bind the first f.
-            fn = e.callee
-            if isinstance(fn, P.IdentExpr):
-                fn = replace(fn, name=self.resolve(fn.name, fn.line, self.callbacks))
-            else:
-                fn = self.expr(fn)
-            return replace(e, callee=fn, args=[self.expr(a) for a in e.args])
-        if isinstance(e, P.BinExpr):
-            return replace(e, lhs=self.expr(e.lhs), rhs=self.expr(e.rhs))
-        if isinstance(e, (P.UnaryExpr, P.OldExpr, P.RefExpr)):
-            return replace(e, expr=self.expr(e.expr))
-        if isinstance(e, P.IndexExpr):
-            return replace(e, base=self.expr(e.base), idx=self.expr(e.idx))
-        if isinstance(e, P.SliceExpr):
-            return replace(e, base=self.expr(e.base), lo=self.expr(e.lo), hi=self.expr(e.hi))
-        if isinstance(e, P.IfExpr):
-            return replace(e, cond=self.expr(e.cond), then_blk=self.block(e.then_blk), else_blk=self.expr(e.else_blk))
-        if isinstance(e, P.Block):
-            return self.block(e)
-        if isinstance(e, P.CompExpr):
-            return replace(e, body=self.bind(e.var).expr(e.body), lo=self.expr(e.lo), hi=self.expr(e.hi))
-        if isinstance(e, P.ListExpr):
-            return replace(e, elems=[self.expr(x) for x in e.elems])
-        if isinstance(e, P.StructLitExpr):
-            return replace(e, name=self.resolve(e.name, e.line), fields=[(k, self.expr(v)) for k, v in e.fields])
-        if isinstance(e, P.TypeRef):
-            return replace(e, base=self.expr(e.base))
-        if isinstance(e, P.IntType):
-            return replace(e, lo=self.expr(e.lo), hi=self.expr(e.hi))
-        if isinstance(e, P.ArrayType):
-            return replace(e, elem=self.expr(e.elem), length=self.expr(e.length))
-        if isinstance(e, P.SliceType):
-            return replace(e, elem=self.expr(e.elem))
-        if isinstance(e, P.RefType):
-            return replace(e, inner=self.expr(e.inner), exit_type=self.expr(e.exit_type))
-        if isinstance(e, P.NamedType):
-            return replace(e, name=self.resolve(e.name, e.line), idx_args=[self.expr(a) for a in e.idx_args])
-        if isinstance(e, P.PredType):
-            return replace(e, base=self.expr(e.base), pred=self.bind(e.var).expr(e.pred))
-        if isinstance(e, (P.LambdaExpr, P.FnType)):
-            return self.function(e)
-        return e
-
-    def statement(self, s):
-        if isinstance(s, P.LetStmt):
-            return replace(s, ty=self.expr(s.ty), expr=self.expr(s.expr))
-        if isinstance(s, P.VarStmt):
-            return replace(s, ty=self.expr(s.ty), init=self.expr(s.init))
-        if isinstance(s, P.AssignStmt):
-            return replace(s, target=self.expr(s.target), expr=self.expr(s.expr))
-        if isinstance(s, (P.ExprStmt, P.ReturnStmt)):
-            return replace(s, expr=self.expr(s.expr))
-        if isinstance(s, P.IfStmt):
-            return replace(s, cond=self.expr(s.cond), then_blk=self.block(s.then_blk),
-                           else_blk=self.statement(s.else_blk))
-        if isinstance(s, P.ForStmt):
-            inner = self.bind(s.var)
-            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=inner.block(s.body),
-                           invariants=[inner.expr(e) for e in s.invariants], decreases=inner.expr(s.decreases))
-        if isinstance(s, P.WhileStmt):
-            return replace(s, cond=self.expr(s.cond), body=self.block(s.body),
-                           invariants=[self.expr(e) for e in s.invariants], decreases=self.expr(s.decreases))
-        if isinstance(s, P.UnrollStmt):
-            return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=self.bind(s.var).block(s.body))
-        if isinstance(s, P.JoinStmt):
-            return replace(s, invariants=[self.expr(e) for e in s.invariants])
-        if isinstance(s, P.TargetBlockStmt):
-            return replace(s, body=self.block(s.body))
-        if isinstance(s, P.Block):
-            return self.block(s)
-        return s
-
-    def block(self, block):
-        # Copy once per block. An initializer sees the preceding declarations;
-        # the next statement sees its new binding, a sibling block does not.
-        local = set(self.values)
-        scope = replace(self, values=local)
-        statements = []
-        for s in block.stmts:
-            statements.append(scope.statement(s))
-            if isinstance(s, (P.LetStmt, P.VarStmt)):
-                local.add(s.name)
-        return replace(block, stmts=statements, tail_expr=scope.expr(block.tail_expr))
-
-    def function(self, fn):
-        scope = replace(self, values=self.values.union(p.name for p in fn.params),
-                        callbacks=self.callbacks.union(p.name for p in fn.params if isinstance(p.ty.base, P.FnType)))
-        for p in fn.params:
-            p.ty = scope.expr(p.ty)
-        if isinstance(fn, P.SpecFnDecl):
-            fn.ret_ty = scope.expr(fn.ret_ty)
-            fn.requires = [scope.expr(r) for r in fn.requires]
-            fn.decreases = scope.expr(fn.decreases)
-        else:
-            if fn.ret is not None:
-                fn.ret.ty = scope.expr(fn.ret.ty)
-            post = scope.bind(fn.ret.name or 'result') if fn.ret else scope
-            for cl in fn.contracts:
-                if cl.kind in ('requires', 'ensures', 'reveal', 'decreases', 'stack'):
-                    at = post if cl.kind == 'ensures' else scope
-                    cl.items = [at.expr(e) for e in cl.items]
-        if not isinstance(fn, P.FnType) and fn.body is not None:
-            fn.body = scope.block(fn.body)
-        return fn
-
-
 def _rewrite_item_names(it, pref, alias_maps, self_map, *, linked=frozenset(), src='<ode>'):
     it = copy.deepcopy(it)
     if pref and getattr(it, 'name', None):
         it.name = pref + it.name
-    scope = _Scope(src, self_map, alias_maps, linked)
-    for p in getattr(it, 'idx_params', ()):
-        scope = scope.bind(p.name)
-    if isinstance(it, P.ConstDecl):
-        it.ty = scope.expr(it.ty)
-        it.expr = scope.expr(it.expr)
-    elif isinstance(it, P.TypeDecl):
-        it.ty = scope.expr(it.ty)
-    elif isinstance(it, P.StructDecl):
-        for fd in it.fields:
-            fd.ty = scope.expr(fd.ty)
-    elif isinstance(it, (P.SpecFnDecl, P.FnDecl, P.InlineFnDecl)):
-        for name, _ in getattr(it, 'gen_params', ()):
-            scope = scope.bind(name)
-        scope.function(it)
-    return it
+    try:
+        return ode2_proto.rewrite_names(it, alias_maps, self_map, linked=linked, src=src)
+    except ode2_proto.Ode2ProtoErr as exc:
+        raise UnifiedErr(str(exc)) from exc
 
 
 def _index_dir(d, cache):
