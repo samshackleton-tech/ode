@@ -99,6 +99,21 @@ extern "C" fn apply(lib: &[trace u8]) -> trace u64
             with self.subTest(target=target):
                 self.assertEqual(self.pack(target)['contract_b32'], wanted['contract_id'])
 
+    def test_function_names_also_work_after_a_module_dot(self):
+        for spec, code in (('on', 'mix'), ('mix', 'on')):
+            self.math.write_text(f'''spec fn {spec}(v: nat) -> nat {{ v + 1 }}
+inline fn {code}(v: u8) -> u64 {{ return v + 1 }}
+''')
+            self.entry.write_text(f'''use lib = "math.ode"
+inline fn {code}(v: u8) -> u64 {{ return v + 2 }}
+extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
+    return lib.{code}(x)
+}}
+''')
+            for target in ('arm64', 'x86_64'):
+                with self.subTest(target=target, code=code):
+                    self.assertEqual(self.pack(target)['verdict'], 'shown')
+
     def test_inline_parameter_can_call_a_named_function(self):
         self.math.write_text('''fn inc(v: u8) -> u64 ensures result == v + 1 stack(0) { return v + 1 }
 ''')

@@ -610,11 +610,11 @@ def parse_ocl_file(text, src="<ocl>", default_name="__ode_nameless__"):
             raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.ocl` contract file")
 
     fn_param_types = {sf.name: [p.ty for p in sf.params] for sf in spec_decls}
-    word_mode_fns = set()
+    # The built-in words(bytes) produces word values even with no word parameters.
+    word_mode_fns = {'words'} - fn_param_types.keys()
     for sf in spec_decls:
         if _is_word_array_type(sf.ret_ty) and any(
-            isinstance(p.ty.base, RefType) and _is_word_array_type(p.ty.base.inner)
-            for p in sf.params
+            isinstance(p.ty.base, RefType) and _is_word_array_type(p.ty.base.inner) for p in sf.params
         ):
             word_mode_fns.add(sf.name)
         elif isinstance(sf.ret_ty.base, IntType) and sf.ret_ty.base.name == "u32" and any(

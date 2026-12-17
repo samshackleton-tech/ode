@@ -25,6 +25,28 @@ extern "C" fn middle(dst: &out [u32; 4], src: &[u32; 12])
 
 
 class WordViews(unittest.TestCase):
+    def test_words_of_bytes_use_the_same_output_order(self):
+        # No word-typed parameters: the call to words supplies the word view.
+        # A second definition selects from it before the result is serialized.
+        defs = '''spec fn pick(src: &[u8; 48]) -> [u32; 4] {
+    let w = words(src)
+    [w[i+4] for i in 0..4]
+}
+spec fn selected(src: &[u8; 48]) -> [u32; 4] { pick(src) }
+'''
+        body = PROGRAM[PROGRAM.index('extern'):].replace('u32; 12', 'u8; 48').replace('pick(src)', 'selected(src)')
+        with tempfile.TemporaryDirectory() as root:
+            path, out = Path(root) / 'middle.ode', Path(root) / 'middle.o'
+            for arch in ('x86_64', 'arm64'):
+                with self.subTest(arch=arch):
+                    path.write_text(defs + body)
+                    got = audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+                    self.assertEqual(got['verdict'], 'shown', got)
+                    self.assertEqual(got['coverage']['instructions'], 3)
+                    path.write_text(defs.replace('i+4', 'i+3') + body)
+                    with self.assertRaises(audit.PackProofError):
+                        audit.pack_verified(str(path), str(out), target=arch, c_abi=True, verifier='both')
+
     def test_only_used_words_need_terms(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/'middle.ode'

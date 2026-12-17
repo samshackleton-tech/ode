@@ -1509,7 +1509,7 @@ class Parser:
                         self.eat("]", "OP")
                         e = IndexExpr(base=e, idx=idx, line=t.line)
             elif self.maybe(".", "OP"):
-                ft = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "stack", "len", "u8", "u16", "u32", "u64", "u32x4", "u32x16"))
+                ft = self.eat_ident(allow_kw=_DECL_SOFT_KW + ("len", "u8", "u16", "u32", "u64", "u32x4", "u32x16"))
                 e = FieldExpr(base=e, field=ft.val, line=t.line)
             else:
                 break
@@ -1558,7 +1558,7 @@ class Parser:
             # Explicit width cast: `u8(e)`, `u16(e)`, `u32(e)`, `u64(e)`
             self.i += 1
             return IdentExpr(name=t.val, line=t.line)
-        if t.kind == "KW" and t.val in ("out", "ret", "args", "in", "step", "align", "stack", "spec", "on", "mix"):
+        if t.kind == "KW" and t.val in _DECL_SOFT_KW + ("spec",):
             self.i += 1
             return IdentExpr(name=t.val, line=t.line)
         if t.kind == "IDENT":
