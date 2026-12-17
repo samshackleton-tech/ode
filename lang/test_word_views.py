@@ -282,6 +282,27 @@ contract (o: &out [u32; 4], s: {arg}) {{
                     self.assertEqual(mismatch['verdict'], 'refused')
                     self.assertIn('contract hash mismatch', str(mismatch['errors']))
 
+    def test_byte_destination_does_not_reinterpret_a_word_input(self):
+        # The same middle four words, now serialized into a byte buffer.
+        # An index of 4 still asks for byte offset 16, not byte offset 4.
+        source = PROGRAM.replace('dst: &out [u32; 4]', 'dst: &out [u8; 16]')
+        source = source.replace('ensures dst == pick(src)', 'ensures dst == bytes_of(pick(src))')
+        with tempfile.TemporaryDirectory() as root:
+            path, obj = Path(root) / 'middle.ode', Path(root) / 'middle.o'
+            path.write_text(source)
+            for arch in ('x86_64', 'arm64'):
+                with self.subTest(arch=arch, step='proof'):
+                    actual = audit.pack_verified(str(path), str(obj), target=arch, c_abi=True, verifier='both')
+                    self.assertEqual(actual['obligations']['alignments'], {'a1': 4})
+                    self.reject_other_order(root, arch, actual, obj.read_bytes(), source.replace('src[4]', 'src[3]'))
+                with self.subTest(arch=arch, step='translation'):
+                    spec = audit.ode.Spec(canon.canonicalize_ode(source, target=arch)['canonical'])
+                    name, contract = next(iter(spec.contracts.items()))
+                    self.assertEqual(dict(contract['args'])['a1'], '12 u32')
+                    rows = audit.statement.contract_lines(contract, name)
+                    self.assertIn('arg a1 fixed 48', rows)
+                    self.assertIn('ensuresw a0 (call bytes_of (call f0 (call words (name a1))))', rows)
+
     def test_numeric_index_does_not_become_a_word(self):
         # The enclosing result contains words. The start of the selection
         # is an ordinary number, including the literal in its initializer.

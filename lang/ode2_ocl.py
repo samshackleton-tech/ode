@@ -403,7 +403,10 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
                 if n is None or n <= 0:
                     raise OclErr(f"contract param `{p.name}` array length must be a positive constant")
                 eb = _array_elem_bytes(b.inner)
-                if word_mode and eb == 4 and isinstance(ib.elem.base, IntType) and ib.elem.base.name == "u32":
+                # A read-only word array still supplies words when the
+                # result is serialized to bytes. Only an output may use the
+                # byte writer for the elements of a numeric array.
+                if (b.mode == "ref" or word_mode) and _is_word_array_type(ib):
                     args.append((p.name, f"{n} u32"))
                 else:
                     args.append((p.name, f"{n * eb} bytes"))
