@@ -11,7 +11,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    check_fact, each_of_strided, entail, eval_sexpr_assume, flat_key, flat_keys, held_values, is_word32_row,
+    check_fact, each_of_strided, entail, eval_sexpr_assume, eval_slist, flat_key, flat_keys, held_values, is_word32_row,
     is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
     returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
@@ -1621,6 +1621,17 @@ fn run_clean_bytes(
     false
 }
 
+/// One complete byte promise, evaluated in the entry environment.
+fn byte_output<'a>(c: &'a FnDecl, runs: &'a CalleeRuns) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
+    let [(out, r, n)] = runs.outs.as_slice() else { return None };
+    let [(name, lo, hi, value)] = c.ensures.as_slice() else { return None };
+    let num = |k: usize| SExpr::List(vec![SExpr::Atom("num".into()), SExpr::Atom(k.to_string())]);
+    if c.result.is_some() || name != out || *lo != num(0) || *hi != num(*n) {
+        return None;
+    }
+    Some((out, r, *n, value))
+}
+
 fn call_clean_frame_out(
     ctx: &FnCtx<'_>,
     st: &SymState,
@@ -1628,20 +1639,8 @@ fn call_clean_frame_out(
     cruns: &CalleeRuns,
     sp_c: i64,
 ) -> Option<(i64, usize, usize)> {
-    if !(cruns.vas.is_empty() && c.result.is_none() && cruns.outs.len() == 1 && c.ensures.len() == 1) {
-        return None;
-    }
-    let (ref run_o, ref ro, n_o) = cruns.outs[0];
-    let (ref erun, ref elo, ref ehi, ref eval_e) = c.ensures[0];
-    let zero_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]);
-    let hi_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom(n_o.to_string())]);
-    if !(ro != ctx.sp_reg
-        && erun == run_o
-        && *elo == zero_e
-        && *ehi == hi_e
-        && n_o > 0
-        && fn_trace_clean(c, eval_e))
-    {
+    let (run_o, ro, n_o, eval_e) = byte_output(c, cruns)?;
+    if !cruns.vas.is_empty() || ro == ctx.sp_reg || n_o == 0 || !fn_trace_clean(c, eval_e) {
         return None;
     }
     let cw = frame_at_reg(ctx, st, ro)?;
@@ -1980,6 +1979,23 @@ impl ResultRange {
     }
 }
 
+fn scalar_env(
+    ctx: &FnCtx<'_>, st: &SymState, c: &FnDecl, regs: &[String], runs: &CalleeRuns, sp: i64,
+) -> Result<HashMap<String, SpecVal>, String> {
+    let mut env = HashMap::new();
+    for (a, rn) in c.args.iter().zip(regs) {
+        let val = match &a.kind {
+            ArgKind::Out(_) => continue,
+            ArgKind::Number => SpecVal::Row(st.regs[rn].clone()),
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => bind_bytes_arg_spec(ctx, st, &a.kind, rn, &runs.rmap, sp)
+                .ok_or_else(|| format!("callee `{}` bytes arg `{}` does not match a caller buffer", c.name, a.name))?,
+            _ => return Err(format!("callee `{}` return env arg `{}` unsupported", c.name, a.name)),
+        };
+        env.insert(a.name.clone(), val);
+    }
+    Ok(env)
+}
+
 /// Bind the equation in the entry environment to the register *after* the call.
 fn assume_result(
     ctx: &FnCtx<'_>,
@@ -2296,41 +2312,49 @@ pub fn do_sym_call(
         return Ok(());
     }
 
-    // Case 2: `symCallPlain`
-    if cruns.outs.is_empty()
-        && c.ensures.is_empty()
-        && cruns.fixeds.is_empty()
-        && cruns.inouts.is_empty()
-        && c.ensuresw.is_empty()
+    // A scalar call may also assign an explicit list to a caller output.
+    let explicit = matches!(c.ensures.as_slice(), [(_, _, _, e)]
+        if e.as_list().and_then(|v| v.first()?.as_atom()) == Some("list")) && out_frame_spans.is_empty();
+    if ((cruns.outs.is_empty() && c.ensures.is_empty()) || explicit)
+        && cruns.fixeds.is_empty() && cruns.inouts.is_empty() && c.ensuresw.is_empty()
     {
         if !cruns.vas.is_empty() {
             return Err("plain callee with valarray not handled".to_string());
         }
-        let mut cenv: HashMap<String, SpecVal> = HashMap::new();
-        for (i, a) in c.args.iter().enumerate() {
-            let rn = &c_arg_regs[i];
-            if matches!(a.kind, ArgKind::Bytes(_) | ArgKind::BytesConst(_)) {
-                if bytes_len_row(&a.kind, &cruns.rmap, &st.regs).is_none() {
-                    return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
-                }
-                let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) else {
-                    return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
-                };
-                cenv.insert(a.name.clone(), sv);
-            } else {
-                cenv.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
-            }
-        }
-        for (anm, bnd) in &c.below {
-            if let Some(SpecVal::Row(v)) = cenv.get(anm) {
-                entail(&st.facts, &r_sub(&r_const(bnd - Int::one()), v), stream)?;
-            }
-        }
+        let dst = if explicit {
+            let (_, r, n, e) = byte_output(c, &cruns).ok_or("expected one complete byte list")?;
+            let (w, offset, len) = find_in_runs(&st.regs[r], &ctx.outs_list).ok_or("expected a caller output buffer")?;
+            let first = offset.c.to_usize().filter(|_| offset.v.is_empty()).ok_or("expected a fixed output offset")?;
+            let end = first.checked_add(n).filter(|&end| end <= len).ok_or("byte list outside output buffer")?;
+            Some((w, first, end, e))
+        } else {
+            None
+        };
+        let cenv = scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?;
+        entail_below(c, &cenv_num, st, stream)?;
         st.prune_below_sp(sp_c);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);
-        return assume_result(ctx, c, &cenv, st, clean_ret, stream);
+        assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
+        if let Some((w, first, end, expr)) = dst {
+            let rows = eval_slist(ctx, 100, end - first, &cenv, st, expr, stream)?;
+            if rows.len() != end - first {
+                return Err("byte list length differs from output length".to_string());
+            }
+            let name = &ctx.outs_list[w].0;
+            let mut wrote: Vec<_> = rows.into_iter().enumerate()
+                .map(|(i, x)| (name.clone(), r_const_u64((first + i) as u64), x)).collect();
+            wrote.extend(st.wrote.drain(..).filter(|(run, off, _)| {
+                run != name || (off.v.is_empty() && (off.c < Int::from(first) || off.c >= Int::from(end)))
+            }));
+            st.wrote = wrote;
+            st.intact.remove(&w);
+            st.wrote_w.retain(|&(run, _), _| run != w);
+            st.range = None;
+            st.spill.clear();
+        }
+        return Ok(());
     }
 
     // Case 3: `symCallB` (byte-level ensures writing into caller out run or stack frame, optionally also returning a scalar)
@@ -2344,16 +2368,8 @@ pub fn do_sym_call(
         }
         call_touch(ctx, st, &cruns.outs);
         call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
-        if cruns.outs.len() != 1 || c.ensures.len() != 1 {
-            return Err("byte-output callee must have one out and one ensures".to_string());
-        }
-        let (ref run_o, ref ro, n_o) = cruns.outs[0];
-        let (ref erun, ref elo, ref ehi, ref eval_e) = c.ensures[0];
-        let zero_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom("0".to_string())]);
-        let hi_e = SExpr::List(vec![SExpr::Atom("num".to_string()), SExpr::Atom(n_o.to_string())]);
-        if !(erun == run_o && *elo == zero_e && *ehi == hi_e) {
-            return Err("byte-output callee ensures must cover full out run".to_string());
-        }
+        let (run_o, ro, n_o, eval_e) = byte_output(c, &cruns)
+            .ok_or("byte-output callee ensures must cover one full out run")?;
         let call_b_tgt = if let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) {
             Some((true, w_idx, first_w, 0i64))
         } else if let Some(cw) = frame_at_reg(ctx, st, ro) {
@@ -2410,30 +2426,11 @@ pub fn do_sym_call(
             return Err("byte-output callee ensures keys invalid".to_string());
         }
         entail_below(c, &cenv_num, st, stream)?;
-        let mut cenv_ret = HashMap::new();
-        if c.returns.is_some() {
-            for (i, a) in c.args.iter().enumerate() {
-                let rn = &c_arg_regs[i];
-                match &a.kind {
-                    ArgKind::Out(_) => {}
-                    ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                        if bytes_len_row(&a.kind, &cruns.rmap, &st.regs).is_none() {
-                            return Err(format!("callee `{callee_nm}` bytes arg `{}` length could not be resolved", a.name));
-                        }
-                        let Some(sv) = bind_bytes_arg_spec(ctx, st, &a.kind, rn, &cruns.rmap, sp_c) else {
-                            return Err(format!("callee `{callee_nm}` bytes arg `{}` does not match a caller buffer", a.name));
-                        };
-                        cenv_ret.insert(a.name.clone(), sv);
-                    }
-                    ArgKind::Number => {
-                        cenv_ret.insert(a.name.clone(), SpecVal::Row(st.regs[rn].clone()));
-                    }
-                    _ => {
-                        return Err(format!("callee `{callee_nm}` return env arg `{}` unsupported", a.name));
-                    }
-                }
-            }
-        }
+        let cenv_ret = if c.returns.is_some() {
+            scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?
+        } else {
+            HashMap::new()
+        };
         let out_rg = if is_run {
             out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks, &c.out_bounds, run_o)
         } else {

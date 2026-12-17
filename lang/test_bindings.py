@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ode_audit
 import ode_canon
 import ode_unified
+from elf_fixture import rebound
 
 
 MATH = '''spec fn plus(x: nat) -> nat { x + 1 }
@@ -120,6 +121,120 @@ extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
             for target in ('arm64', 'x86_64'):
                 with self.subTest(target=target, code=code):
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
+
+    def test_void_template_branches_end_in_calls(self):
+        # The call at the end of each arm is a statement. A compile-time
+        # choice must emit just the same code as the selected arm alone.
+        body = '''inline fn put(dst: &out [u8; 1], n: u8) {
+    dst[0] := n
+}
+inline fn choose(dst: &out [u8; 1], n: u8, comptime side: u64) {
+    BRANCH
+}
+extern "C" fn apply(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(96) {
+    choose(dst, n, 0)
+}
+'''
+        arm = 'put(dst, n)'
+        call = body.replace('inline fn put(dst: &out [u8; 1], n: u8) {',
+                            'fn put(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(0) {')
+        for arch in ('x86_64', 'arm64'):
+            for code in (body, call):
+                self.entry.write_text(code.replace('BRANCH', arm))
+                self.assertEqual(self.pack(arch)['verdict'], 'shown')
+                direct = self.obj.read_bytes()
+                for branch in ['if side == 0 { put(dst, n) }',
+                               'if side == 0 { put(dst, n) } else { put(dst, 1) }',
+                               'if side == 1 { put(dst, 1) } else { put(dst, n) }']:
+                    with self.subTest(arch=arch, branch=branch, inline=code == body):
+                        self.entry.write_text(code.replace('BRANCH', branch))
+                        self.assertEqual(self.pack(arch)['verdict'], 'shown')
+                        self.assertEqual(self.obj.read_bytes(), direct)
+
+    def reject_byte_order(self, arch, result, wrong):
+        order = ode_canon.canonicalize_ode(wrong, fn_name='apply', target=arch)
+        trial = self.obj.with_name('wrong.o')
+        trial.write_bytes(rebound(self.obj.read_bytes(), result['symbol'], order))
+        bad = ode_audit.audit_binary(str(trial), expect_contract=order['contract_id'], verifier='both')
+        self.assertEqual({k: v['returncode'] for k, v in bad['verifiers'].items()},
+                         {'odeverify': 1, 'verify2': 1}, bad)
+
+    def test_scalar_bytes_across_a_call(self):
+        body = '''fn put(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(0) {
+    dst[0] := n
+}
+extern "C" fn apply(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(96) {
+    put(dst, n)
+}
+'''
+        for arch in ('x86_64', 'arm64'):
+            for prefix in ('', 'return '):
+                with self.subTest(arch=arch, prefix=prefix):
+                    self.entry.write_text(body.replace('put(dst, n)', prefix + 'put(dst, n)'))
+                    result = self.pack(arch)
+                    self.assertEqual(result['verdict'], 'shown')
+                    self.reject_byte_order(arch, result, body.replace('[n] stack(96)', '[7] stack(96)'))
+                    self.entry.write_text(body.replace('put(dst, n)', prefix + 'put(dst, 7)'))
+                    with self.assertRaises(ode_audit.PackProofError):
+                        self.pack(arch)
+
+    def test_overlapping_output_intervals_replace_only_the_written_bytes(self):
+        body = '''fn three(d: &out [u8; 3], a: u8, b: u8) ensures d == [a, b, 3] stack(0) {
+    d[0] := a
+    d[1] := b
+    d[2] := 3
+}
+extern "C" fn apply(dst: &out [u8; 6], n: u8) ensures dst == [8, n, 2, 5, n, 3] stack(128) {
+    dst[0] := 8
+    three(dst + 1, n, 2)
+    three(dst + 3, 5, n)
+}
+'''
+        for arch in ('x86_64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.entry.write_text(body)
+                result = self.pack(arch)
+                self.assertEqual(result['verdict'], 'shown')
+                self.reject_byte_order(arch, result, body.replace('2, 5, n', '2, 3, n'))
+                # The second call replaces 3 at offset three. Neither the
+                # old value nor an out-of-bounds call can justify a return.
+                for wrong in (body.replace('2, 5, n', '2, 3, n'), body.replace('dst + 3', 'dst + 4')):
+                    self.entry.write_text(wrong)
+                    with self.assertRaises(ode_audit.PackProofError):
+                        self.pack(arch)
+
+    def test_output_words_survive_only_calls_that_leave_them_alone(self):
+        text = '''spec fn copy(src: &[u32; 4]) -> [u32; 4] { [src[i] for i in 0..4] }
+fn keep(x: u8) -> u8 ensures result == x stack(0) { return x }
+extern "C" fn apply(dst: &out [u32; 4], src: &[u32; 4], n: u8) -> u8
+    ensures dst == copy(src)
+    ensures result == n
+    stack(96)
+{
+    dst.u32x4(0) := src.u32x4(0)
+    let x = keep(n)
+    return x
+}
+'''
+        for arch in ('x86_64', 'arm64'):
+            for call in ('let x = keep(n)\n    return x', 'return keep(n)'):
+                with self.subTest(arch=arch, call=call):
+                    code = text.replace('let x = keep(n)\n    return x', call)
+                    self.entry.write_text(code)
+                    self.assertEqual(self.pack(arch)['verdict'], 'shown')
+            overlap = '''spec fn copy(s: &[u32; 4]) -> [u32; 4] { [s[i] for i in 0..4] }
+fn put(d: &out [u8; 1]) ensures d == [0] stack(0) { d[0] := 0 }
+extern "C" fn apply(dst: &out [u8; 16], src: &[u32; 4])
+    ensures dst == bytes_of(copy(src)) stack(96) {
+    dst.u32x4(0) := src.u32x4(0)
+    put(dst + 1)
+}
+'''
+            self.entry.write_text(overlap.replace('    put(dst + 1)', ''))
+            self.assertEqual(self.pack(arch)['verdict'], 'shown')
+            self.entry.write_text(overlap)
+            with self.assertRaises(ode_audit.PackProofError):
+                self.pack(arch)
 
     def test_pack_selects_code_for_the_entry_and_the_calls_it_makes(self):
         body = '''use lib = "math.ode"

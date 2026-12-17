@@ -9,6 +9,7 @@ sys.path.insert(0, str(HERE))
 import ode_audit as audit
 import ode_canon as canon
 import odec
+from elf_fixture import rebound
 
 
 PROGRAM = '''
@@ -415,13 +416,8 @@ spec fn selected(src: &[u8; 48]) -> [u32; 4] { pick(src) }
         # Rebind the ELF symbol and proof header. Both readers must stop
         # on the value, not on an ID mismatch or on the packing step.
         order = canon.canonicalize_ode(wrong, target=arch)
-        old, new = result['symbol'], order['symbol']
-        elf = audit.parse_elf64(audit.rename_elf_symbol(original, old, new))
-        elf['by_name']['.ode.ocl'][0]['body'] = order['canonical'].encode()
-        proof = elf['by_name'][audit.PROOF_SECTION][0]
-        proof['body'] = proof['body'].replace(old.encode(), new.encode())
         trial = Path(root) / 'wrong.o'
-        trial.write_bytes(audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections']))
+        trial.write_bytes(rebound(original, result['symbol'], order))
         bad = audit.audit_binary(str(trial), expect_contract=order['contract_id'], verifier='both')
         self.assertEqual(bad['verdict'], 'refused', bad)
         self.assertEqual({k:v['returncode'] for k,v in bad['verifiers'].items()},

@@ -2572,8 +2572,10 @@ theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
   next hlanes =>
     have hl : c.lanes = [] := by simpa using hlanes
     split at h
-    · split at h
-      next hva => exact symCallPlain_sound E h H wf q hq i F hret hl (List.isEmpty_iff.mp hva) hex
+    next scalar =>
+      simp only [Bool.and_eq_true, List.isEmpty_iff] at scalar
+      split at h
+      next hva => exact symCallPlain_sound E h H wf scalar.2 q hq i F hret hl (List.isEmpty_iff.mp hva) hex
       · exact (refuse_ok h).elim
     · split at h
       · split at h

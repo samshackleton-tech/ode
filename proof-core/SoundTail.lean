@@ -376,6 +376,20 @@ theorem read_pieces_tail {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym
   rw [afterTail_data, H.data.2] at ha
   exact ha
 
+theorem tailArgs {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
+    {s : Sym} {c : Contract} {ρ : Nat → Int} (H : Holds ctx s0 ρ s st)
+    (harg : ∀ r ∈ c.argRegs, r < ctx.nreg) :
+    ∀ env, calleeEnv ctx c s c.args c.argRegs = some env → semEnv ctx s0 ρ env = c.env (afterTail q st) := by
+  intro env henv
+  exact semEnv_calleeEnv (s1 := afterTail q st) H.entry H.facts (fun r m => H.reg r (harg r m))
+    (fun b0 l0 hm k hk => by
+      obtain ⟨fit, apart⟩ := E.regionAt hm
+      exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
+        (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
+    H.frameRuns
+    (fun _ _ _ _ _ _ _ _ _ => rfl)
+    c.args c.argRegs (fun r m => m) henv
+
 /-- Tail-call soundness of `assumeCallRet`: shared by `symCallPlain` and `symCallB` in `SoundTail`. -/
 theorem assumeCallRet_tail {ctx : Ctx} {p q : Program} {s0 st s2 : State} (E : Setting ctx p s0)
     {s s1 s' : Sym} {c : Contract} {items rest : Items} {ρ ρ1 : Nat → Int}
@@ -388,16 +402,8 @@ theorem assumeCallRet_tail {ctx : Ctx} {p q : Program} {s0 st s2 : State} (E : S
     (pret : ∀ e, c.returns = some e → Value ctx.defs (c.env (afterTail q st)) e (.int (s2.reg c.retReg)))
     (pretb : c.retRange.contains (s2.reg c.retReg)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' (setReg s2 RSP (s0.reg RSP)) := by
-  refine assumeCallRet_of_env (entry := afterTail q st) E h H wf harg H1 wf1 ag hnv hretv pret pretb ?_
-  intro env henv
-  exact semEnv_calleeEnv (s1 := afterTail q st) H.entry H.facts (fun r m => H.reg r (harg r m))
-    (fun b0 l0 hm k hk => by
-      obtain ⟨fit, apart⟩ := E.regionAt hm
-      exact H.mem _ (by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)
-        (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
-    H.frameRuns
-    (fun _ _ _ _ _ _ _ _ _ => rfl)
-    c.args c.argRegs (fun r m => m) henv
+  refine assumeCallRet_of_env (entry := afterTail q st) E h H wf harg H1 wf1 ag hnv hretv pret pretb
+    (tailArgs E H harg)
 
 /-- Core functional soundness of `symCall'` at a tail call (`sp = 0`, `extra = 0`, no lanes, no valArrays,
 no frame operands). For any state `s2` returned by `q` satisfying `c.post ctx.defs (afterTail q st) s2`,
@@ -447,17 +453,23 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   unfold symCall' at h
   simp only [hl, hva, hnoFrameOut, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true, ite_false, ite_true] at h
   split at h
-  · -- Branch 1: `symCallPlain` (no outs, no ensures, no fixeds, no inouts, no ensuresW)
+  · -- Scalar result, optionally accompanied by an explicit byte list.
     next hplain =>
     simp only [Bool.and_eq_true, List.isEmpty_iff] at hplain
-    obtain ⟨⟨houts, hens⟩, ⟨hfix, ⟨hinouts, hensW⟩⟩⟩ := hplain
-    unfold symCallPlain at h
-    simp only [T.sp0, houts, hens, hfix, hinouts, hensW, List.isEmpty_nil, Bool.and_self, Bool.not_true, Bool.false_eq_true, ite_false] at h
+    obtain ⟨hfix, hinouts, _⟩ := hplain.2
+    simp only [symCallPlain, T.sp0] at h
+    obtain ⟨dst, hd⟩ : ∃ dst, byteDestination ctx s c = .ok dst := by
+      cases hdst : byteDestination ctx s c with
+      | ok dst => exact ⟨dst, rfl⟩
+      | error _ => simp only [hdst] at h; exact (refuse_ok h).elim
+    simp only [hd] at h
+    have loc := byteDestination_spec (entry := afterTail q st) H (fun r m => H.reg r (T.arg_lt m)) hd
     cases henv : calleeEnv ctx c s c.args c.argRegs with
     | none => simp [henv] at h; exact (refuse_ok h).elim
     | some env =>
       simp only [henv] at h
-      obtain ⟨_, r0, hbounds, h⟩ := V.bind_ok h
+      obtain ⟨_, _, hbounds, hr⟩ := V.bind_ok h
+      obtain ⟨t, _, hret', hbytes⟩ := V.bind_ok hr
       have hregion : ∀ r l, (r, l) ∈ c.regions → ∃ b0 l0, (b0, l0) ∈ ctx.contract.regions ∧
           s0.reg b0 ≤ st.reg r ∧ st.reg r + l.val st ≤ s0.reg b0 + l0.val s0 := by
         intro r l m
@@ -477,11 +489,10 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           exact ⟨b0, l0, hm, by omega, by omega⟩
         · have hsp0 := Option.some.inj (T.sp0.symm.trans hsp')
           omega
-      have hno : ∀ s1 a, c.inOut s1 a = false := fun s1 a => by simp [Contract.inOut, houts]
       have hnf : ∀ s1 a, c.inFixed s1 a = false := fun s1 a => by simp [Contract.inFixed, hfix, hinouts]
       have hpre : c.pre q (afterTail q st) := by
         refine ⟨rfl, H.small, by show c.stackAt st ≤ st.reg RSP; omega, by show st.reg RSP + c.slot < M64; omega, hq,
-          fun r l m => ?_, fun _ _ _ m => (by rw [houts] at m; cases m), (by rw [houts]; exact List.Pairwise.nil),
+          fun r l m => ?_, ?_, loc.covers.2,
           fun _ _ _ m => (by rw [hfix] at m; cases m), fun x bd m r hr => ?_,
           fun _ _ _ _ _ _ m => (by rw [hfix] at m; cases m),
           fun _ _ _ _ _ ht => (by rw [tableAt_none hl] at ht; cases ht),
@@ -492,6 +503,20 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           show st.reg r + l.val (afterTail q st) ≤ M64 ∧
             (st.reg r + l.val (afterTail q st) ≤ st.reg RSP - c.stackAt (afterTail q st) ∨ st.reg RSP + c.slot ≤ st.reg r)
           rw [hlv, stackAt_afterTail, hrsp_eq, hslot]; exact ⟨by omega, by omega⟩
+        · intro x r n m
+          obtain ⟨y, b, count, hm, lo, hi⟩ := loc.covers.1 x r n m
+          obtain ⟨fit, apart⟩ := E.outAt hm
+          refine ⟨by omega, ?_, ?_⟩
+          · rw [stackAt_afterTail, hslot]
+            have eq : (afterTail q st).reg RSP = s0.reg RSP := hrsp_eq
+            rw [eq]; omega
+          · intro rr l mr
+            obtain ⟨base, len, hreg, low, high⟩ := hregion rr l mr
+            have := E.outRegion hm hreg
+            have hlv : l.val (afterTail q st) = l.val st := by cases l <;> rfl
+            rw [hlv]; change s0.reg base ≤ (afterTail q st).reg rr at low
+            change (afterTail q st).reg rr + l.val st ≤ _ at high
+            omega
         · obtain ⟨_, _, he⟩ := each_mem hbounds (x, bd) m
           simp only [hr] at he
           have hge := entail_sound he ρ H.facts
@@ -523,26 +548,41 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
       have hwrite : ∀ a, (c.perm ctx.pieces (afterTail q st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true := by
         intro a ha
-        simp only [Contract.perm, hno, inFrame_afterTail, Bool.or_false] at ha
-        simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq] at ha
-        simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-        left; rw [hrsp_eq] at ha; omega
+        simp only [Contract.perm, inFrame_afterTail, Bool.or_eq_true] at ha
+        simp only [Contract.perm, Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true]
+        rcases ha with fr | out
+        · simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq] at fr
+          left; rw [hrsp_eq] at fr; omega
+        · right; exact loc.write a out
       refine ⟨hpre, hread, hwrite, fun s2 post hdata2 => ?_⟩
       let s2p := setReg s2 RSP (s0.reg RSP)
       obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
       have pmem := post.2.2.2.1
       have pret := post.2.2.2.2.1
       have pretb := post.2.2.2.2.2.2.2.2.1
-      have hmem2 : ∀ a, a + c.stackAt st < st.reg RSP ∨ st.reg RSP ≤ a → s2p.mem a = st.mem a := fun a ha =>
-        pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (hno _ a)
-      have Hafter := afterCall_holds c (c.stackAt st) hregs H wf hrsp (by omega) (by omega) hstack hkeep psmall hmem2 (fun x r n m => (E.outAt m).2) hdata2 hvec2
+      let prior := beforeWrites c (afterTail q st) st s2p
+      have hmem2 : ∀ a, a + c.stackAt st < st.reg RSP ∨ st.reg RSP ≤ a → prior.mem a = st.mem a := by
+        intro a ha
+        simp only [prior, beforeWrites]
+        split
+        · rfl
+        next hn =>
+          exact pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega) (by simpa using hn)
+      have Hafter := afterCall_holds (s2 := prior) c (c.stackAt st) hregs H wf hrsp (by omega) (by omega) hstack hkeep psmall
+        hmem2 (fun x r n m => (E.outAt m).2) hdata2 hvec2
       have wafter := afterCall_wf wf c hregs 0
       have pos0 : c.retReg < c.regs := (retReg_spec c).1
       have hret_ne0 : c.retReg ≠ RSP := (retReg_spec c).2.1
-      have hs2p_ret0 : s2p.reg c.retReg = s2.reg c.retReg := by simp [s2p, setReg, hret_ne0]
-      exact assumeCallRet_tail E h H wf (fun _ m => T.arg_lt m) Hafter wafter
-        (afterRho_agree c.regs s.nvars ρ s2p) (by simp only [Sym.afterCall]; omega)
-        (by rw [afterRho_new c.regs s.nvars ρ s2p pos0, hs2p_ret0]) pret pretb
+      have hs2p_ret0 : prior.reg c.retReg = s2.reg c.retReg := by simp [prior, beforeWrites, s2p, setReg, hret_ne0]
+      have args := tailArgs (q := q) (c := c) E H (fun _ m => T.arg_lt m)
+      obtain ⟨τ, carry⟩ := assumeCallRet_of_env (entry := afterTail q st) (answer := s2.reg c.retReg)
+        E hret' H wf (fun _ m => T.arg_lt m) Hafter wafter
+        (afterRho_agree c.regs s.nvars ρ prior) (by simp only [Sym.afterCall]; omega)
+        (by rw [afterRho_new c.regs s.nvars ρ prior pos0, hs2p_ret0]) pret pretb args
+      have eb := calleeEnv_bounded wf (fun _ m => T.arg_lt m) c.args c.argRegs (fun _ m => m) henv
+      have hv := calleeEnv_valid H c.args c.argRegs henv
+      have hpv : c.preVals ctx.defs (afterTail q st) := fun _ _ _ _ _ m => by rw [hva] at m; cases m
+      exact callBytes_sound (final := s2p) E loc (args env henv) eb hv (post.2.2.2.2.2.2.1 hpv).1 rfl carry hbytes
   · -- Branch 2 or 3: `symCallB` or `symCallW`
     split at h
     · -- Branch 2: `symCallB`

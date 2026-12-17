@@ -5593,7 +5593,7 @@ def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
     frameRuns := s.frameRuns.filter fun fr => decide (sp ≤ fr.off),
     facts := (c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts,
     bytes := s.bytes, spec := s.spec, nvars := s.nvars + c.regs, wrote := s.wrote,
-    tab := s.tab,         -- (and nothing is known of a vector register after a call, nor of the words of a run given to write)
+    tab := s.tab, intact := s.intact, wroteW := s.wroteW, -- output facts until the callee's writes are applied
     vecIntact := s.vecIntact.filter c.keepsVec.contains,
     known := s.known, range := s.range }
 
@@ -5736,18 +5736,66 @@ def assumeCallRet (ctx : Ctx) (c : Contract) (s0 s1 : Sym) : V Sym :=
         pure { s2 with spec := .value call (Lin.var rv) :: .definedNat call c.retRange.hi :: s2.spec, facts := eqs ++ s2.facts }
       | _ => refuse "a function returns a number"
 
+/-- A list of individual bytes can be recorded directly, just as for
+    byte stores. A call need not fill an integral number of words. -/
+structure CallBytes where
+  w : Nat
+  first : Nat
+  count : Nat
+  value : SExpr
+
+def explicitBytes (c : Contract) : Bool :=
+  match c.ensures with
+  | [⟨_, _, _, .list _⟩] => true
+  | _ => false
+
+def byteDestination (ctx : Ctx) (s : Sym) (c : Contract) : Except String (Option CallBytes) :=
+  match c.outs, c.ensures with
+  | [], [] => .ok none
+  | [(run, r, n)], [⟨x, .num a, .num b, e⟩] =>
+    if !(run == x && a == 0 && b == (n : Int) && c.result.isNone) then
+      .error "a called function's byte list must cover its output and depend only on its inputs"
+    else
+      match findOut (s.reg r) ctx.contract.outs 0 with
+      | some (.out w off) =>
+        match Lin.isConst off, ctx.contract.outs[w]? with
+        | some i, some (_, _, size) =>
+          if 0 ≤ i ∧ i + n ≤ size then .ok (some ⟨w, i.toNat, n, e⟩)
+          else .error "a called function's byte list extends outside the caller's output"
+        | _, _ => .error "a called function's byte list needs a fixed output offset"
+      | _ => .error "a called function's byte list needs a caller output buffer"
+  | _, _ => .error "expected a single byte list for a single output buffer"
+
+def CallBytes.keep (p : CallBytes) (entry : Nat × Row × Row) : Bool :=
+  entry.1 != p.w || match Lin.isConst entry.2.1 with
+    | some i => decide (i < p.first ∨ (p.first : Int) + p.count ≤ i)
+    | none => false
+
+def CallBytes.record (p : CallBytes) (s : Sym) (rows : List Row) : Sym :=
+  let fresh := rows.zipIdx.map fun (x, i) => (p.w, Lin.const (p.first + i : Nat), x)
+  { s with wrote := fresh ++ s.wrote.filter p.keep, wroteW := s.wroteW.filter (·.1 != p.w),
+           intact := s.intact.filter (· != p.w), spill := [], range := none }
+
+def callBytes (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : Option CallBytes → V Sym
+  | none => pure s
+  | some p => do
+    let (rows, t) ← slist ctx LIST env s p.value
+    if rows.length == p.count then pure (p.record t rows)
+    else refuse "a called function's byte list differs in length from its output"
+
 def symCallPlain (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   match s.sp with
   | none => refuse "at a call the stack pointer is not known"
   | some sp =>
-    if !(c.outs.isEmpty && c.ensures.isEmpty && (c.fixeds.isEmpty && (c.inouts.isEmpty && c.ensuresW.isEmpty))) then
-      refuse "a called function that writes for its caller: not here yet"
-    else
+    match byteDestination ctx s c with
+    | .error msg => refuse msg
+    | .ok dst =>
       match calleeEnv ctx c s c.args c.argRegs with
       | none => refuse "a called function is given a run of bytes that is not one this function was given, whole"
-      | some _ => do
+      | some env => do
         callBoundsOk s c
-        assumeCallRet ctx c s (s.afterCall c sp)
+        let t ← assumeCallRet ctx c s (s.afterCall c sp)
+        callBytes ctx env t dst
 
 /-! ## A call of a function that writes a run of words for its caller
 
@@ -6087,8 +6135,7 @@ def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (g : String)
     frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 4 ≤ c) || decide (c + 4 * (m : Int) ≤ cell.1)),
     frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 1 ≤ c) || decide (c + 4 * (m : Int) ≤ cell.1)),
     frameRuns := (match fr with | some r => [r] | none => []) ++
-                 s.frameRuns.filter fun r => decide (sp ≤ r.off) && (decide (r.off + (r.byteLen : Int) ≤ c) || decide (c + 4 * (m : Int) ≤ r.off)),
-    intact := s.intact, wroteW := s.wroteW }
+                 s.frameRuns.filter fun r => decide (sp ≤ r.off) && (decide (r.off + (r.byteLen : Int) ≤ c) || decide (c + 4 * (m : Int) ≤ r.off)) }
 
 /-- What a call of a function that writes a run of words is taken by: the part of a run of this function
 that it writes (the run's number among the runs given to write, the part's first word, and how many words
@@ -6785,7 +6832,7 @@ def Sym.afterCallL (c : Contract) (s : Sym) (sp cw : Int) (n : Nat) (rows : List
     frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 4 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
     frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 1 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
     frameRuns := s.frameRuns.filter fun r => decide (sp ≤ r.off) && (decide (r.off + (r.byteLen : Int) ≤ cw) || decide (cw + (n : Int) ≤ r.off)),
-    intact := s.intact, wroteW := s.wroteW, range := none }
+    range := none }
 
 /-- A call of a function that is given a table of addresses and writes one run, where both are parts of
 this function's frame, apart from each other, at or above the stack pointer and below the address to return
@@ -7075,14 +7122,14 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
     | none => refuse "recursive call: function has no `decreases` argument"
   else pure ()
 
-/-- A call: by the rule for a function that is given a table of addresses; by the rule for a function that
-writes nothing for its caller, by the rule for one that writes a run of words it also reads, or by the rule
-for one that writes a run of bytes. -/
+/-- Select the rule for a table of addresses, for numbers and explicit lists,
+    or for a run of bytes or words described by a definition. -/
 def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   if !c.lanes.isEmpty then
     if c.valArrays.isEmpty then symCallL ctx s c else refuse "a called function with both a table of addresses and a value array: not here yet"
-  else if c.outs.isEmpty && c.ensures.isEmpty && (c.fixeds.isEmpty && (c.inouts.isEmpty && c.ensuresW.isEmpty)) then
-    if c.valArrays.isEmpty then symCallPlain ctx s c else refuse "a called function with a value array and no output run: not here yet"
+  else if (c.outs.isEmpty && c.ensures.isEmpty || (explicitBytes c && !c.outs.any (fun x => (frameAt s x.2.1).isSome))) &&
+          (c.fixeds.isEmpty && (c.inouts.isEmpty && c.ensuresW.isEmpty)) then
+    if c.valArrays.isEmpty then symCallPlain ctx s c else refuse "a called function with a value array and scalar clauses: not here yet"
   else if c.inouts.isEmpty && c.ensuresW.isEmpty then
     if c.valArrays.isEmpty then symCallB ctx s c else refuse "a called function with a value array and byte-level ensures: not here yet"
   else if c.outs.any (fun x => (frameAt s x.2.1).isSome) then symCallF ctx s c

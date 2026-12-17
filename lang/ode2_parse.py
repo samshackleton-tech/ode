@@ -1167,7 +1167,7 @@ class Parser:
         params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
         contracts = self.parse_contract_clauses()
-        body = self.parse_block(allow_tail=True)
+        body = self.parse_block(allow_tail=ret is not None)
         return InlineFnDecl(name=name, gen_params=gparams, params=params, ret=ret, contracts=contracts, body=body, line=t.line)
 
     def parse_fn(self):
