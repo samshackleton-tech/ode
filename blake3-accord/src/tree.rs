@@ -94,7 +94,15 @@ impl Domain {
 
     #[inline]
     pub(crate) fn hash(&self, bytes: &[u8]) -> Hash {
-        if bytes.len() <= BLOCK_LEN {
+        if self.flags == 0 {
+            // Only the plain domain has no mode flags. SAFETY: lanes()
+            // requires initialization and selects the checked CPU path.
+            Hash::from_bytes(match crate::lanes() {
+                #[cfg(target_arch = "x86_64")]
+                16 => unsafe { crate::digest::<true>(bytes) },
+                _ => unsafe { crate::digest::<false>(bytes) },
+            })
+        } else if bytes.len() <= BLOCK_LEN {
             Hash::from_bytes(self.single(bytes, 0))
         } else {
             self.node(bytes, 0).hash()

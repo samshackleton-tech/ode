@@ -1,8 +1,8 @@
 # BLAKE3 Accord
 
-Hash on one thread and check the native code that mixes every message block. Each machine-code kernel comes with a proof. Two verifiers, one in Lean and one in Rust, check that proof against a [contract](kernels/orders/) giving the answer for every allowed input.
+**For a plain hash in one call, you can check the machine code from input bytes to the 32-byte digest.** The native object file (`.o`) contains a proof that its instructions meet a [contract](kernels/orders/): equations specifying the expected result. You choose the contract. Two verifiers, one in Lean and one in Rust, check the proof.
 
-**The proofs cover compression and the vector layouts, not the entire Rust library.** The crate uses `no_std` and needs neither an allocator nor runtime crate dependencies.
+This single-threaded crate uses `no_std` and needs neither an allocator nor runtime crate dependencies. The proof for `convenience::hash` covers the native computation. It does not cover the Rust state of a streaming `Hasher`.
 
 Here is the same message in two pieces and in one call:
 
@@ -15,22 +15,45 @@ h.update(b"a").update(b"bc");
 assert_eq!(h.finalize(), hash(b"abc"));
 ```
 
-The development crate targets the Rust API of `blake3-servil-core` 0.20.0. To try it without changing an existing caller's imports, set a Cargo dependency alias. This example puts the caller and an Ode checkout in adjacent directories.
+After [building the crate](#build-and-inspect), you can inspect it without running it. For example, on x86-64 Linux, run this from `blake3-accord/`:
+
+```sh
+python3 -B checks/receipt.py target/release/libblake3_accord.rlib --target x86_64
+```
+
+The command reports each contract ID, instruction count and caller duties. Expect `shown by both verifiers`. The `--target` selects the contracts for the machine that will run the code. Use `arm64` for AArch64.
+
+<details>
+<summary>Use the same imports as BLAKE3-Servil</summary>
+
+The crate targets the Rust API of `blake3-servil-core` 0.20.0. A Cargo dependency alias lets you try it with the same imports. Here the caller and the Ode checkout are in adjacent directories.
 
 ```toml
 [dependencies]
 blake3-servil-core = { package = "blake3-accord", path = "../ode/blake3-accord" }
 ```
 
+</details>
+
 ## What the proofs cover
 
-**One block.** The [single-block function](kernels/block.ode) takes a 32-byte chaining value, a 64-byte block, a 64-bit counter and two 32-bit words for length and flags. It computes all sixteen output words of BLAKE3 compression. A digest uses the first eight words (32 bytes). Extended output uses all sixteen.
+**A whole plain hash.** The [digest code](kernels/digest.ode) supplies the initial value, numbers chunks, pads the last block, sets the flags and combines the results. It includes the empty case. `digest` and `digest16` take the destination, input pointer and byte count, in that order. Their contracts require separate input and output regions at any byte alignment and reserve 18,432 bytes of stack for the native call.
 
-**Sixteen blocks.** To hash 16 KiB, the [AVX-512 code](kernels/wide.ode) takes the first block of each of sixteen chunks, then the second block of each, and so on. `stripes` reads blocks 1,024 bytes apart and groups words at the same position into one vector. `parallel` performs a separate compression in each of the sixteen lanes of that vector. `transpose` restores message order. For a single block, `fast` uses one instruction per rotation.
+Choose a contract for the entry and processor in the first two columns. Each object includes its local functions and a proof of their composition.
 
-**What the trace reveals.** At fixed buffer addresses, the instructions and memory addresses of each kernel are independent of the buffer contents, counters, lengths and flags. This is a property of the machine model, not a measurement of hardware timing.
+| Entry | Target | Caller’s contract |
+|---|---|---|
+| `digest` | x86-64 with AVX | [AVX, one chunk at a time](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) |
+| `digest` | AArch64 | [NEON, one chunk at a time](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) |
+| `digest16` | x86-64 with AVX-512 | [Groups of 4, 8 or 16 chunks](kernels/orders/x86_64/yi67u6uajq2g5k57raj7vbmb46wsbuxwuvhpi3pmmmgjrh6xpxoq.ocl) |
 
-**Where the proof ends.** Rust chooses flags, constructs the tree, schedules buffers and calls the kernels. The kernel proofs do not cover those steps, the Rust compiler, the final link or hardware behavior. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and how both verifiers get their inputs. The [Linux stdin program](../examples/b3stdin/) is a separate example with a proof of the complete modeled computation and I/O.
+For example, 16 KiB gives sixteen 1 KiB chunks. `digest16` compresses the first block of each chunk in parallel, then the second, and so on. It combines adjacent results in pairs: 16 → 8 → 4 → 2 → 1. Its contract specifies how the chunks occupy the sixteen positions in each vector. The two algorithms have distinct equations. The proofs establish each against its own equations, not that the equations are equivalent.
+
+**Other operations.** The [one-block](kernels/block.ode) and [parallel](kernels/wide.ode) functions compute all sixteen words of BLAKE3 compression. The parallel code also comes with proofs for the two functions that rearrange the bytes. Rust still schedules keyed hashing, key derivation, streaming, extended output and batches. Their component proofs do not cover those Rust decisions.
+
+**What the trace reveals.** For the whole digest, instruction and memory addresses may depend on the input length but not the bytes, at fixed buffer addresses. This is a property of the machine model, not a hardware timing measurement.
+
+**Where the proof ends.** The verdict concerns the native code and the chosen equations. The caller still checks that those equations describe the desired hash. Rust dispatch, the foreign call, compiler, linker, loader and processor remain outside the proof. See the [auditor's guide](../docs/ODE-FOR-AUDITORS.md) for the model and shared front end. The [Linux stdin program](../examples/b3stdin/) is a separate example with modeled I/O.
 
 ## Build and inspect
 
@@ -43,13 +66,7 @@ cd blake3-accord
 cargo build --release --locked
 ```
 
-Run the following command from `blake3-accord/` to check the kernels inside the compiled Rust archive without executing it. Substitute `arm64` for `x86_64` for an AArch64 library.
-
-```sh
-python3 -B checks/receipt.py target/release/libblake3_accord.rlib --target x86_64
-```
-
-The build includes these implementations. The last column records where the Rust tests have run.
+You can now run the receipt command above. The build includes these implementations. The last column records where the Rust tests have run on a processor.
 
 | Target | Required | Additional path | Tested on hardware |
 |---|---|---|---|
@@ -57,7 +74,22 @@ The build includes these implementations. The last column records where the Rust
 | AArch64 macOS | NEON | — | Yes |
 | AArch64 Linux | NEON | — | No |
 
-Call `initialize()` before hashing. It checks the first 64 output bytes for the empty message. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares both compressors with the AVX function on sixteen different blocks and counters. A mismatch aborts the process. These tests are separate from the proofs.
+Call `initialize()` before hashing. It checks the empty digest and the first 64 output bytes for the empty message. On x86-64 it checks processor and operating system support before choosing instructions. If it selects AVX-512, it compares `digest16` with `digest` on four chunks and checks compression on sixteen different blocks and counters. A mismatch aborts the process. These tests are separate from the proofs.
+
+<details>
+<summary>Read the contract and verify a whole hash directly</summary>
+
+Here is the AVX-512 case on Linux. Choose the contract independently so the sender cannot substitute a weaker promise. The last command reads the object, not the Ode source.
+
+```sh
+order=kernels/orders/x86_64/yi67u6uajq2g5k57raj7vbmb46wsbuxwuvhpi3pmmmgjrh6xpxoq.ocl
+ar p target/release/libblake3_accord.rlib digest16.o > digest16.o
+../ode audit digest16.o --contract "$order" --verifier both --show-contract
+```
+
+The object contains the canonical contract in `.ode.ocl` and its proof in `.ode.proof`. The proof includes the local functions’ contracts. The audit covers every instruction and each call target. The digest uses the same [compression equations](kernels/block.ode) as the one-block entry; the canonical text includes the definitions it needs.
+
+</details>
 
 <details>
 <summary>Use a supplied archive instead of generating proofs</summary>
@@ -68,14 +100,16 @@ Add `--out kernels.a` to the receipt command to save the objects with their proo
 BLAKE3_ACCORD_ARCHIVE="$PWD/kernels.a" cargo build --release --locked
 ```
 
-On Linux the original ELF objects go into the Rust archive. On Apple Silicon the build places the exact instructions in a Mach-O object and keeps the original archive inside it. The receipt compares the placed instructions with the originals. The Rust tests also compare the linked instructions in memory.
+On Linux the original ELF objects go into the Rust archive. On Apple Silicon the build resolves calls within each object, places the code in a Mach-O object and keeps the original archive inside it. The receipt compares the entire placed section, including helpers before the entry, with the resolved bytes. Rust tests also compare the linked instructions in memory.
+
+On x86-64 Linux you can add `--linked FILE` to the receipt command for an executable that includes every kernel and retains the symbols. It compares each complete code section at its linked address. This checks placement, not the rest of the executable.
 
 </details>
 
 <details>
 <summary>Check compatibility and test the limits of the proofs</summary>
 
-Run the [tests](tests/compat.rs) and compare with the release pinned in `Cargo.lock`. The comparison libraries are test dependencies only.
+Run the [tests](tests/compat.rs) and compare with the BLAKE3-Servil release pinned in `Cargo.lock`. The comparison libraries are test dependencies only.
 
 ```sh
 cargo test --release --locked
@@ -84,7 +118,7 @@ cargo fetch --locked
 python3 -B checks/api.py
 ```
 
-The tests use the official vectors in all three modes. They check 131 bytes per vector to cross two output block boundaries. They also compare streaming, seeking, batches, subtree coordinates, counters, chains and Merkle paths against the release.
+The tests use the official vectors in all three modes. They check 131 bytes of extended output per vector, spanning three 64-byte blocks. They also compare streaming, seeking, batches, subtree coordinates, counters, chains and Merkle paths against the release.
 
 The [controls](checks/controls.py) check each kernel in turn. Changing a constant or lane selector, removing a proof, repeating an object or omitting it must stop the build. Reordering the archive members must work.
 

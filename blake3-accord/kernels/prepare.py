@@ -18,14 +18,20 @@ BLOCK = {
     'x86_64': 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a',
     'arm64': 'uupg6t5g2mm3elt5v4no4dnxnk6fs3kkowr7i2ul7tv5bswo376a',
 }
+DIGEST = {
+    'x86_64': 'h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq',
+    'arm64': 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa',
+}
 
 
 def bindings_for(arch):
     block = 'dst: *mut u8, cv: *const u8, msg: *const u8, ctr: u64, control: u64'
     matrix = 'dst: *mut u8, src: *const u8'
-    entries = {BLOCK[arch]: ('block', block)}
+    digest = 'dst: *mut u8, src: *const u8, size: usize'
+    entries = {BLOCK[arch]: ('block', block), DIGEST[arch]: ('digest', digest)}
     if arch == 'x86_64':
         entries.update({
+            'yi67u6uajq2g5k57raj7vbmb46wsbuxwuvhpi3pmmmgjrh6xpxoq': ('digest16', digest),
             'gw5gsievoxk5m4giy2czmea5bafjsogddcaelxch6dz5trpkozja': ('fast', block),
             'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
                 ('parallel', 'dst: *mut u32, cv: *const u32, msg: *const u32, meta: *const u32'),
@@ -43,7 +49,8 @@ def receive(out, arch):
         objects = []
         with TemporaryDirectory(dir=out) as tmp:
             for cid, (name, _) in bindings_for(arch).items():
-                source = HERE / ('block.ode' if name == 'block' else 'wide.ode')
+                module = {'block': 'block', 'digest': 'digest', 'digest16': 'digest'}.get(name, 'wide')
+                source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
                 r = ode_audit.pack_verified(str(source), str(product), fn_name=name, target=arch,
                                             c_abi=True, stores=[str(ROOT/'std'), str(HERE)], verifier='both')
@@ -64,8 +71,14 @@ def receive(out, arch):
         # Only the column buffers are Rust word arrays. Byte slices can
         # start anywhere, including the output of an XOF fill after a seek.
         expected = {f'a{i}':4 for i in range(4)} if name == 'parallel' else {}
-        if row['obligations']['alignments'] != expected:
+        duties = row['obligations']
+        if duties['alignments'] != expected:
             raise ValueError(f'{name}: kernel alignment differs from the Rust buffers')
+        if name in ('digest', 'digest16'):
+            features = [] if arch == 'arm64' else ['avx' if name == 'digest' else 'avx512']
+            if (duties['stack'] != '18432' or duties['needs'] != features or duties['trace'] != 'a1.len'
+                    or duties['requires'] != ['disjoint(a0, a1, 1)']):
+                raise ValueError(f'{name}: digest contract differs from the Rust call')
         units[cid] = raw
     (out/'kernels.a').write_bytes(data)
     return units
@@ -79,12 +92,9 @@ def install(out, arch, system, units):
     for cid, (name, signature) in expected.items():
         symbol = ode_canon.ode_symbol(cid)
         raw = units[cid]
-        elf = ode_audit.parse_elf64(raw)
-        text, = elf['by_name']['.text']
-        exports = [s for s in elf['symbols'] if s['name'] == symbol]
-        if (len(exports) != 1 or exports[0]['value'] != 0 or exports[0]['size'] != text['size'] or
-                any(s['size'] and s['type'] in (ode_audit.SHT_RELA, ode_audit.SHT_REL) for s in elf['sections'])):
-            raise ValueError('expected one leaf function without relocations')
+        text, start = ode_link.local_text(raw, symbol)
+        image = out/(name+'.text')
+        image.write_bytes(text)
         obj = out/(name+'.o')
         obj.write_bytes(raw)
         objects.append(obj)
@@ -93,18 +103,18 @@ def install(out, arch, system, units):
 #[cfg(test)]
 #[test]
 fn linked_{name}() {{
-    let obj = include_bytes!(concat!(env!("OUT_DIR"), "/{name}.o"));
-    let expected = &obj[{text['offset']}..][..{text['size']}];
-    // SAFETY: the audited symbol spans this whole function. The supported
-    // hosts map ordinary native code in readable executable memory.
-    let actual = unsafe {{ core::slice::from_raw_parts({name} as *const u8, expected.len()) }};
+    let expected = include_bytes!(concat!(env!("OUT_DIR"), "/{name}.text"));
+    let base = ({name} as *const u8).wrapping_sub({start});
+    // SAFETY: the supported hosts map this whole text section in readable
+    // executable memory, including the local functions before the entry.
+    let actual = unsafe {{ core::slice::from_raw_parts(base, expected.len()) }};
     assert_eq!(actual, expected);
 }}
 ''')
         if system == 'macos':
-            # The Apple linker takes Mach-O, not ELF. Place the exact .text
-            # bytes, with no instruction generation or branch patching, and
-            # retain the complete original ELF for inspection in the rlib.
+            # The Apple linker takes Mach-O. Keep the resolved section
+            # together as one unit, with the export at its original offset.
+            # The same archive also carries the proof-bearing ELF inputs.
             if arch != 'arm64' or any(c in str(obj) for c in ('"', '\\', '\r', '\n')):
                 raise ValueError('expected a plain path for the Apple Silicon object')
             if len(objects) == 1:
@@ -113,13 +123,15 @@ fn linked_{name}() {{
 .incbin "{out/'kernels.a'}"
 .text
 "#, options(raw));''')
+            prefix = f'_image_{cid}:\n.incbin "{image}", 0, {start}\n.alt_entry _{symbol}' if start else ''
             bindings.append(f'''core::arch::global_asm!(r#"
 .text
 .p2align 6
 .globl _{symbol}
 .private_extern _{symbol}
+{prefix}
 _{symbol}:
-.incbin "{obj}", {text['offset']}, {text['size']}
+.incbin "{image}", {start}, {len(text)-start}
 "#, options(raw));''')
     if system == 'linux':
         # Index a fresh archive for the system linker. The member bytes

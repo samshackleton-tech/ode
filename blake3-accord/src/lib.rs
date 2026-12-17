@@ -1,6 +1,7 @@
-//! Single-threaded BLAKE3. Every compression, including extended output,
-//! runs a native Ode kernel checked against a caller-selected contract.
-//! The Rust interfaces, tree scheduling and FFI are outside that proof.
+//! Single-threaded BLAKE3. A plain [one-shot hash](convenience::hash)
+//! runs one native Ode function whose proof covers the entire tree.
+//! Other modes, streaming and extended output use checked compression
+//! kernels. Their Rust scheduling, like the FFI, is outside those proofs.
 //!
 //! ```
 //! use blake3_accord::{initialize, convenience::{Hasher, hash}, Mode};
@@ -75,6 +76,11 @@ pub fn initialize() {
     // SAFETY: CPU feature checks precede this call. The wrapper supplies
     // fixed-size, disjoint regions, as it does for subsequent calls.
     let test = unsafe { invoke::<false>(&IV, &[0; 64], 0, 0, START | END | ROOT) };
+    // SAFETY: the same CPU check covers the baseline digest.
+    let empty = unsafe { digest::<false>(&[]) };
+    if empty != test[..OUT_LEN] {
+        __private::fail_stop("BLAKE3 digest startup test failed");
+    }
     const { assert!(EMPTY.len() == 128) };
     for (bytes, digits) in test
         .as_chunks::<32>()
@@ -105,6 +111,28 @@ fn lanes() -> usize {
 #[inline]
 fn ready() {
     lanes();
+}
+
+/// Compute the entire plain digest, including padding, flags and tree
+/// reduction, with no callbacks. The caller establishes the CPU features.
+#[inline]
+unsafe fn digest<const FAST: bool>(input: &[u8]) -> Value {
+    let mut out = core::mem::MaybeUninit::<Value>::uninit();
+    #[cfg(target_arch = "x86_64")]
+    let hash = if FAST {
+        native::digest16
+    } else {
+        native::digest
+    };
+    #[cfg(target_arch = "aarch64")]
+    let hash = native::digest;
+    // SAFETY: the C entry takes a fresh 32-byte destination, then the
+    // slice pointer and its length in bytes. Both contracts accept any
+    // byte alignment, initialize all of out, and retain no pointers.
+    unsafe {
+        hash(out.as_mut_ptr().cast(), input.as_ptr(), input.len());
+        out.assume_init()
+    }
 }
 
 /// The caller must have established CPU support. Neither input can
@@ -265,6 +293,38 @@ impl fmt::Debug for OutputReader {
         f.debug_struct("OutputReader")
             .field("position", &self.offset)
             .finish()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn whole_digest_entries() {
+    initialize();
+    let src: [u8; 65568] = core::array::from_fn(|i| (i % 251) as u8);
+    let edges = [8192, 16384, 32768, 65536];
+    for n in (0..=4097).chain(edges.into_iter().flat_map(|n| n - 2..=n + 2)) {
+        let input = &src[n % 23..][..n];
+        let expected = blake3::hash(input);
+        let check = |kernel: unsafe extern "C" fn(*mut u8, *const u8, usize)| {
+            let mut out = [0x75; 64];
+            let start = n % 31 + 1;
+            // SAFETY: these disjoint byte regions satisfy the kernel's
+            // input and output extents. initialize checked the ISA.
+            unsafe { kernel(out[start..].as_mut_ptr(), input.as_ptr(), n) };
+            assert_eq!(&out[start..start + OUT_LEN], expected.as_bytes(), "{n}");
+            assert!(
+                out[..start]
+                    .iter()
+                    .chain(&out[start + OUT_LEN..])
+                    .all(|&x| x == 0x75)
+            );
+        };
+        check(native::digest);
+        #[cfg(target_arch = "x86_64")]
+        if lanes() == 16 {
+            check(native::digest16);
+        }
+        assert_eq!(convenience::hash(input).as_bytes(), expected.as_bytes());
     }
 }
 

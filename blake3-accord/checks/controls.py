@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,24 +18,67 @@ from elf_fixture import changed
 
 def altered_code(obj, name):
     """Change a constant or a lane selector inside a valid instruction."""
-    section, = ode_audit.parse_elf64(obj)['by_name']['.text']
+    elf = ode_audit.parse_elf64(obj)
+    section, = elf['by_name']['.text']
+    entry, = [s for s in elf['symbols'] if s['bind'] == ode_audit.STB_GLOBAL]
     code = section['body']
     bit = 1
     if ARCH == 'arm64':
-        site, = [i for i in range(0, len(code), 4)
+        sites = [i for i in range(0, len(code), 4)
                  if int.from_bytes(code[i:i+4], 'little') & 0xffffffe0 == 0xd2800000 | (0xe667 << 5)]
+        if name == 'digest':
+            # Initialization constants occur in both a helper and the entry.
+            site = sites[0]
+            if not site < entry['value'] <= sites[-1]:
+                raise AssertionError('expected the digest to initialize both paths')
+        else:
+            site, = sites
         bit = 32
     elif name in ('transpose', 'stripes'):
         # vshufi32x4, immediate 0x44 -> 0x45.
         site = re.search(b'\x62...\x43.\x44', code, re.S).end() - 1
     else:
         site = code.index(bytes.fromhex('67 e6 09 6a'))
+    if name in ('digest', 'digest16') and site >= entry['value']:
+        raise AssertionError('the digest control must change a local function')
     altered = bytearray(obj)
     altered[section['offset'] + site] ^= bit
-    return bytes(altered), code, site, bit
+    return bytes(altered), site, bit
 
 
 class Controls(unittest.TestCase):
+    def test_linked_sections_include_the_local_functions(self):
+        if ARCH != 'x86_64' or sys.platform != 'linux':
+            self.skipTest('Linux x86-64 comparison link')
+        data, result = receipt.inspect(RLIB.read_bytes(), ARCH)
+        entry = 'ode_' + prepare.DIGEST[ARCH]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            objects = []
+            for i, raw in enumerate(ode_link.members(data)):
+                path = root / f'{i}.o'
+                path.write_bytes(raw)
+                objects.append(path)
+            image = root/'link'
+            # Only inspect this layout fixture. It has no startup code.
+            subprocess.run(['ld', '-e', entry, '-o', image, *objects], check=True)
+            binary = image.read_bytes()
+            addresses = receipt.linked_x86(binary, result)
+            self.assertEqual(len(addresses), len(objects))
+            digest, = [m for m in result['members'] if m['contract_b32'] == prepare.DIGEST[ARCH]]
+            self.assertGreater(digest['image']['offset'], 0)
+            # Keep the entry intact. A comparison of just its bytes would
+            # not notice a different initialization constant in a helper.
+            original = ode_link.members(data)[result['members'].index(digest)]
+            code, offset = ode_link.local_text(original, entry)
+            _, site, bit = altered_code(original, 'digest')
+            self.assertLess(site, offset)
+            self.assertEqual(binary.count(code), 1)
+            different = bytearray(binary)
+            different[binary.index(code) + site] ^= bit
+            with self.assertRaisesRegex(ValueError, 'linked text differs'):
+                receipt.linked_x86(bytes(different), result)
+
     def test_bad_archive(self):
         raw = RLIB.read_bytes()
         data, result = receipt.inspect(raw, ARCH)
@@ -54,9 +98,15 @@ class Controls(unittest.TestCase):
                 for index, member in enumerate(result['members']):
                     name, _ = bindings[member['contract_b32']]
                     good = units[index]
-                    altered, code, site, bit = altered_code(good, name)
-                    for why, replacement in [('code', [altered]), ('proof', [changed(good, body=b'')]),
-                                             ('duplicate', [good, good]), ('missing', [])]:
+                    altered, site, bit = altered_code(good, name)
+                    cases = [('code', [altered]), ('proof', [changed(good, body=b'')]),
+                             ('duplicate', [good, good]), ('missing', [])]
+                    if member['coverage']['local_helpers']:
+                        # A header alone can suffice for a straight-line leaf.
+                        # It cannot replace the evidence for the tree.
+                        header = f"for ode_{member['contract_b32']}\n".encode()
+                        cases.append(('entry alone', [changed(good, body=header)]))
+                    for why, replacement in cases:
                         with self.subTest(kernel=name, changed=why):
                             if why == 'missing' and len(units) == 1:
                                 payload = ode_link.MAGIC
@@ -73,14 +123,22 @@ class Controls(unittest.TestCase):
                             self.assertEqual((d/'kernels.a').read_bytes(), data)
                     # Alter the actual placed code, keeping the original proof.
                     if sys.platform == 'darwin':
+                        symbol = 'ode_' + member['contract_b32']
+                        code, entry = ode_link.local_text(good, symbol)
                         start = raw.index(code)
-                        self.assertEqual(raw.count(code), 2)
-                        self.assertLess(start, raw.index(data))
-                        other = bytearray(raw)
-                        other[start+site] ^= bit
-                        self.assertIn(data, other)
-                        with self.assertRaisesRegex(ValueError, 'Mach-O bytes'):
-                            receipt.inspect(bytes(other), ARCH)
+                        self.assertEqual(raw.count(code), 1 if entry else 2)
+                        self.assertLessEqual(start+len(code), raw.index(data))
+                        trials = [('constant', site, bit)]
+                        if entry:
+                            _, call = next(ode_audit._call_relocations(good))
+                            trials.extend([('call', call, 1), ('entry', entry, 1)])
+                        for what, pos, mask in trials:
+                            with self.subTest(kernel=name, placed=what):
+                                other = bytearray(raw)
+                                other[start+pos] ^= mask
+                                self.assertIn(data, other)
+                                with self.assertRaisesRegex(ValueError, 'Mach-O bytes'):
+                                    receipt.inspect(bytes(other), ARCH)
                     else:
                         self.assertEqual(raw.count(good), 1)
                         with self.assertRaisesRegex(ValueError, 'kernel evidence'):

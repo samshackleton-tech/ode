@@ -1,6 +1,6 @@
 //! Sixteen independent compressions in one pass, including both output halves.
 //! Rows belong to messages. Columns hold the same word of sixteen messages.
-//! Compose the four AVX-512 functions only after CPU and OS feature checks.
+//! Enter the AVX-512 functions only after CPU and OS feature checks.
 use crate::tree::Node;
 use crate::{BLOCK_LEN, CHUNK_LEN, Domain, END, Message, PARENT, ROOT, START, Value, native};
 use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
@@ -156,6 +156,13 @@ impl Wide {
             for (j, byte) in row[..BLOCK_LEN].iter_mut().enumerate() {
                 *byte = (i + 3 * j) as u8;
             }
+        }
+        // SAFETY: detect() established both feature sets. Use four full
+        // chunks to exercise a parallel reduction, not just a short block.
+        let message = &src[..4 * CHUNK_LEN];
+        let baseline = unsafe { crate::digest::<false>(message) };
+        if unsafe { crate::digest::<true>(message) } != baseline {
+            crate::__private::fail_stop("BLAKE3 parallel digest startup test failed");
         }
         let count = |i: usize| ((i as u64) << 32) | (23 + i as u64);
         let key = Key::repeated(&crate::IV);

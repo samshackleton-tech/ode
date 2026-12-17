@@ -114,17 +114,8 @@ inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u
     }
 }
 
-inline fn mix(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u64) {
-    var v0: u32x4 := h.u32x4(0)
-    var v1: u32x4 := h.u32x4(16)
-    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
-    var v3: u32x4 := vec.pack_u64x2(t, control)
-
-    let b0: u32x4 = m.u32x4(0)
-    let b1: u32x4 = m.u32x4(16)
-    let b2: u32x4 = m.u32x4(32)
-    let b3_v: u32x4 = m.u32x4(48)
-
+inline fn rounds(v0: &mut u32x4, v1: &mut u32x4, v2: &mut u32x4, v3: &mut u32x4,
+                 b0: u32x4, b1: u32x4, b2: u32x4, b3_v: u32x4) {
     var m0: u32x4 := uzp1_32(b0, b1)
     var m1: u32x4 := uzp2_32(b0, b1)
     let p2: u32x4 = uzp1_32(b2, b3_v)
@@ -145,6 +136,20 @@ inline fn mix(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u
             permute_msg(m0, m1, m2, m3)
         }
     }
+}
+
+inline fn mix(out: &out [u8; 64], h: &[u8; 32], m: &[u8; 64], t: u64, control: u64) {
+    var v0: u32x4 := h.u32x4(0)
+    var v1: u32x4 := h.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(t, control)
+
+    let b0: u32x4 = m.u32x4(0)
+    let b1: u32x4 = m.u32x4(16)
+    let b2: u32x4 = m.u32x4(32)
+    let b3_v: u32x4 = m.u32x4(48)
+
+    rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
 
     out.u32x4(0) := v0 ^ v2
     out.u32x4(16) := v1 ^ v3

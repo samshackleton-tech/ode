@@ -56,6 +56,7 @@ def prepare(dest):
 
 
 def run(src, clocks, out):
+    import receipt
     if 'RUN_DIR' not in os.environ or Path(os.environ['RUN_DIR']).resolve() != out.resolve().parent:
         raise ValueError('use pinned-run with the bench lock')
     with (src/'inputs.json').open() as f: meta=json.load(f)
@@ -70,7 +71,7 @@ def run(src, clocks, out):
     shutil.copyfile(src/'libversion.rlib',src/'libblake3_servil_version.rlib')
     expected = None
     entries = {'reference':set(), 'accord':set()}
-    placements = []
+    placements, linked = [], []
     for i in range(PAIRS):
         programs = {}
         for j, name in enumerate(('reference','accord')):
@@ -80,6 +81,8 @@ def run(src, clocks, out):
                             '-C',f'link-arg=-Wl,--shuffle-sections=.text.*={seed}',
                             '-L',f'dependency={src}','--extern',f'clocks={clocks}',
                             '--extern',f'contender={src}/lib{name}.rlib','-o',path],check=True)
+            if name == 'accord':
+                linked.append(receipt.linked_x86(path.read_bytes(), meta['receipt']))
             verify = subprocess.check_output([path,'answers'],text=True).splitlines()
             answers = [line for line in verify if line.startswith('answer ')]
             if expected is None: expected = answers
@@ -92,6 +95,7 @@ def run(src, clocks, out):
             programs[name] = path
     if any(len(p) < 2 for p in entries.values()): raise ValueError('no placement variation')
     with (out/'placements.json').open('x') as f: json.dump(placements,f)
+    with (out/'linked.json').open('x') as f: json.dump(linked, f, sort_keys=True)
     # Discard both sides together if the common load monitor reports activity.
     # Save the raw readings of every attempt, including those rejected.
     selected = []

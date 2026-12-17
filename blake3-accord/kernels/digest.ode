@@ -1,0 +1,859 @@
+// Whole-message BLAKE3, from a byte slice to the first 32 root bytes.
+// digest works one chunk at a time. digest16 also groups full subtrees
+// of 4, 8 or 16 chunks. Both expose only the input length to the trace.
+use base = "nqtfkzimguewxkkixs3uzbxcr3bt64cn3s6styy4tisbrcipla4a"
+use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
+use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+
+// In either a chaining value or a 32-byte digest we need the first
+// eight words. The upper half of control holds the compression flags:
+// START = 1, END = 2, PARENT = 4, ROOT = 8.
+spec fn chaining_value(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+    let v = base.compress16(h, m, t, counter(length + 4294967296 * flags))
+    [v[i] for i in 0..8]
+}
+
+spec fn block_cv(h: &[u32; 8], msg: &[u8; 64], t: u64, n: nat, fl: nat) -> [u32; 8] {
+    chaining_value(h, words(msg), t, n, fl)
+}
+
+spec fn parent_value(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] {
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    let blk = [
+        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
+        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
+    ]
+    block_cv(iv, bytes_of(blk), counter(0), 64, fl)
+}
+
+spec fn byte_at(src: &[u8], pos: nat, n: nat, j: nat) -> u8 {
+    if j < n { src[pos + j] } else { 0 }
+}
+
+spec fn padded(src: &[u8], pos: nat, n: nat) -> [u8; 64] {
+    [byte_at(src, pos, n, j) for j in 0..64]
+}
+
+// All blocks in a chunk share one counter. Only the first gets START.
+// Only the last gets END and, for a one-chunk message, ROOT.
+spec fn chain(h: &[u32; 8], src: &[u8], pos: nat, n: nat, t: u64, start: nat, root: nat) -> [u32; 8]
+    requires pos + n <= src.len, n <= 1024
+    decreases n
+{
+    if n < 64 {
+        block_cv(h, padded(src, pos, n), t, n, start + root + 2)
+    } else if n == 64 {
+        block_cv(h, src[pos..pos+64], t, 64, start + root + 2)
+    } else {
+        let x = block_cv(h, src[pos..pos+64], t, 64, start)
+        chain(x, src, pos + 64, n - 64, t, 0, root)
+    }
+}
+
+spec fn leaf(src: &[u8], pos: nat, n: nat, root: nat) -> [u32; 8]
+    requires pos + n <= src.len, n <= 1024
+{
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    chain(iv, src, pos, n, counter(pos / 1024), 1, root)
+}
+
+// Reverse four bits so that the first parent step pairs the two halves.
+spec fn reverse(i: nat) -> nat requires i < 16 {
+    (i % 2) * 8 + (i / 2 % 2) * 4 + (i / 4 % 2) * 2 + i / 8
+}
+
+// Each quarter supplies four chunks. Reverse assigns them to lanes.
+// The low two bits of the lane select a quarter, the high two select
+// a chunk in that quarter. A block stays 16 consecutive words.
+spec fn columns(q0: &[u8; 3136], q1: &[u8; 3136], q2: &[u8; 3136], q3: &[u8; 3136]) -> [u32; 256] {
+    let rows = [words(q0), words(q1), words(q2), words(q3)]
+    [rows[reverse(k % 16) / 4][256 * (reverse(k % 16) % 4) + k / 16] for k in 0..256]
+}
+
+spec fn compress_group(cv: &[u32; 128], q0: &[u8; 3136], q1: &[u8; 3136],
+                       q2: &[u8; 3136], q3: &[u8; 3136], ct: &[u32; 32], flag: nat) -> [u32; 128] {
+    let meta = [if i < 32 { ct[i] } else if i < 48 { 64 } else { u32(flag) } for i in 0..64]
+    let result = v.group(cv, columns(q0, q1, q2, q3), meta)
+    [result[i] for i in 0..128]
+}
+
+// Four stripes span 3 * 1024 + 4 * 64 bytes of each quarter. A chunk
+// is four such steps. Each call advances by 64 bytes in every chunk.
+spec fn four_steps(
+    cv: &[u32; 128],
+    q0: &[u8; 3328], q1: &[u8; 3328], q2: &[u8; 3328], q3: &[u8; 3328],
+    ct: &[u32; 32], first: nat, last: nat,
+) -> [u32; 128] {
+    let c1 = compress_group(cv, q0[0..3136], q1[0..3136], q2[0..3136], q3[0..3136], ct, first)
+    let c2 = compress_group(c1, q0[64..3200], q1[64..3200], q2[64..3200], q3[64..3200], ct, 0)
+    let c3 = compress_group(c2, q0[128..3264], q1[128..3264], q2[128..3264], q3[128..3264], ct, 0)
+    compress_group(c3, q0[192..3328], q1[192..3328], q2[192..3328], q3[192..3328], ct, last)
+}
+
+spec fn leaves(
+    q0: &[u8; 4096], q1: &[u8; 4096], q2: &[u8; 4096], q3: &[u8; 4096],
+    t0: nat, t1: nat, t2: nat, t3: nat,
+) -> [u32; 128] {
+    let iv8 = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+               0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+    let c0 = [iv8[k / 16] for k in 0..128]
+    let counts = [t0, t1, t2, t3]
+    let ctrs = [counter(counts[reverse(k) / 4] + reverse(k) % 4) for k in 0..16]
+    let ct = [if k < 16 { lo(ctrs[k]) } else { hi(ctrs[k-16]) } for k in 0..32]
+    let c1 = four_steps(c0, q0[0..3328], q1[0..3328], q2[0..3328], q3[0..3328], ct, 1, 0)
+    let c2 = four_steps(c1, q0[256..3584], q1[256..3584], q2[256..3584], q3[256..3584], ct, 0, 0)
+    let c3 = four_steps(c2, q0[512..3840], q1[512..3840], q2[512..3840], q3[512..3840], ct, 0, 0)
+    let c4 = four_steps(c3, q0[768..4096], q1[768..4096], q2[768..4096], q3[768..4096], ct, 0, 2)
+    c4
+}
+
+// Bit reversal puts siblings eight lanes apart, then four, then two.
+// Only the leading half of the active lanes survives a reduction.
+spec fn parent_lane(h: &[u32; 128], width: nat, i: nat) -> [u32; 8]
+    requires i < 16
+{
+    let l: nat = if width >= 8 { i % 8 } else if width >= 4 { i % 4 } else { (i / 4) * 4 + i % 2 }
+    let r: nat = if width >= 8 { l + 8 } else if width >= 4 { l + 4 } else { l + 2 }
+    parent_value([h[16*j + l] for j in 0..8], [h[16*j + r] for j in 0..8], 4)
+}
+
+spec fn parent_row(cv: &[u32; 128], width: nat) -> [u32; 128] {
+    let hs = [parent_lane(cv, width, i) for i in 0..16]
+    [hs[k % 16][k / 16] for k in 0..128]
+}
+
+spec fn end_pair(h: &[u32; 128], root: nat, gap: nat) -> [u32; 8] {
+    let l = [h[i * 16] for i in 0..8]
+    let r = if gap >= 4 { [h[i * 16 + 4] for i in 0..8] }
+        else if gap >= 2 { [h[i * 16 + 2] for i in 0..8] }
+        else { [h[i * 16 + 1] for i in 0..8] }
+    parent_value(l, r, root + 4)
+}
+
+// Take the largest complete group that fits, up to 16 KiB. Repeat
+// quarters for shorter groups, not the size of the input: every lane
+// still reads a whole chunk and gets that chunk's own counter.
+spec fn group_value(src: &[u8], pos: nat, n: nat, root: nat) -> [u32; 8]
+    requires pos + n <= src.len, n >= 4096
+{
+    let first: nat = pos / 1024
+    let a = src[pos..pos+4096]
+    if n >= 16384 {
+        let b = src[pos+4096..pos+8192]
+        let c = src[pos+8192..pos+12288]
+        let d = src[pos+12288..pos+16384]
+        let x = leaves(a, b, c, d, first, first + 4, first + 8, first + 12)
+        end_pair(parent_row(parent_row(parent_row(x, 8), 4), 2), root, 1)
+    } else if n >= 8192 {
+        let b = src[pos+4096..pos+8192]
+        let x = leaves(a, b, a, b, first, first + 4, first, first + 4)
+        end_pair(parent_row(parent_row(x, 8), 4), root, 2)
+    } else {
+        let x = leaves(a, a, a, a, first, first, first, first)
+        end_pair(parent_row(x, 8), root, 4)
+    }
+}
+
+// limit is one less than a power of two. Halving it until n > cut
+// chooses the largest power of two strictly below n. Recur on both
+// children without ROOT. Pass ROOT only to the final compression.
+spec fn tree(src: &[u8], pos: nat, n: nat, limit: nat, root: nat) -> [u32; 8]
+    requires pos + n <= src.len, n <= limit + 1
+    decreases limit
+{
+    if n <= 1024 {
+        leaf(src, pos, n, root)
+    } else {
+        let half: nat = limit / 2
+        let cut: nat = half + 1
+        if n <= cut {
+            tree(src, pos, n, half, root)
+        } else {
+            let l = tree(src, pos, cut, half, 0)
+            let r = tree(src, pos + cut, n - cut, half, 0)
+            parent_value(l, r, root + 4)
+        }
+    }
+}
+
+// For an exact group the column reduction replaces that whole subtree.
+// At every other node the split and flags are the same as in tree.
+spec fn wide_tree(src: &[u8], pos: nat, n: nat, limit: nat, root: nat) -> [u32; 8]
+    requires pos + n <= src.len, n <= limit + 1
+    decreases limit
+{
+    if n <= 1024 {
+        leaf(src, pos, n, root)
+    } else if n == 16384 {
+        group_value(src, pos, n, root)
+    } else if n == 8192 {
+        group_value(src, pos, n, root)
+    } else if n == 4096 {
+        group_value(src, pos, n, root)
+    } else {
+        let half: nat = limit / 2
+        let cut: nat = half + 1
+        if n <= cut {
+            wide_tree(src, pos, n, half, root)
+        } else {
+            let l = wide_tree(src, pos, cut, half, 0)
+            let r = wide_tree(src, pos + cut, n - cut, half, 0)
+            parent_value(l, r, root + 4)
+        }
+    }
+}
+
+// A single block has an actual byte length and 64 bytes of storage.
+// The zero words on the right do not contribute to the length.
+spec fn small(src: &[u8]) -> [u32; 8]
+    requires src.len <= 64
+{
+    let iv = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+              0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+    let m = if src.len == 64 {
+        words(src[0..64])
+    } else if src.len == 48 {
+        let w = words(src[0..48])
+        [if i < 12 { w[i] } else { 0 } for i in 0..16]
+    } else if src.len == 32 {
+        let w = words(src[0..32])
+        [if i < 8 { w[i] } else { 0 } for i in 0..16]
+    } else if src.len == 16 {
+        let w = words(src[0..16])
+        [if i < 4 { w[i] } else { 0 } for i in 0..16]
+    } else if src.len == 0 {
+        [0 for i in 0..16]
+    } else {
+        words(padded(src, 0, src.len))
+    }
+    chaining_value(iv, m, counter(0), src.len, 11)
+}
+
+// Use the smaller initial bound through 64 KiB to skip empty levels.
+spec fn hash(src: &[u8]) -> [u32; 8] {
+    if src.len <= 64 {
+        small(src)
+    } else if src.len <= 1024 {
+        leaf(src, 0, src.len, 8)
+    } else if src.len <= 65536 {
+        tree(src, 0, src.len, 65535, 8)
+    } else {
+        tree(src, 0, src.len, 18446744073709551615, 8)
+    }
+}
+
+spec fn wide_hash(src: &[u8]) -> [u32; 8] {
+    if src.len <= 64 {
+        small(src)
+    } else if src.len <= 1024 {
+        leaf(src, 0, src.len, 8)
+    } else if src.len <= 65536 {
+        wide_tree(src, 0, src.len, 65535, 8)
+    } else {
+        wide_tree(src, 0, src.len, 18446744073709551615, 8)
+    }
+}
+
+// The block can be a slice of the caller's input or a local block
+// filled by padding the tail or concatenating two chaining values.
+inline fn absorb(
+    h: &mut [u32; 8] ~> [u32; 8],
+    m: &[u8; 64],
+    t: u64,
+    length: u32,
+    flags: trace u32,
+)
+{
+    var v0: u32x4 := h.u32x4(0)
+    var v1: u32x4 := h.u32x4(16)
+    var v2: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v3: u32x4 := vec.pack_u64x2(t, length + (flags << 32))
+
+    let b0: u32x4 = m.u32x4(0)
+    let b1: u32x4 = m.u32x4(16)
+    let b2: u32x4 = m.u32x4(32)
+    let b3_v: u32x4 = m.u32x4(48)
+
+    base.rounds(v0, v1, v2, v3, b0, b1, b2, b3_v)
+    h.u32x4(0) := v0 ^ v2
+    h.u32x4(16) := v1 ^ v3
+}
+
+fn pad(out: &out [u8; 64], src: &[u8], pos: trace usize, n: trace u32)
+    requires pos + n <= src.len, n <= 64
+    ensures out == padded(src, pos, n)
+    stack(0)
+{
+    for i in 0..64
+        invariant out[0..i] == [byte_at(src, pos, n, j) for j in 0..i]
+    {
+        if i < n { out[i] := src[pos + i] } else { out[i] := 0 }
+    }
+}
+
+// Specialize just the rotation instructions. Row and Col share the
+// block interface, padding, chunk traversal and parent computation.
+proto Chunk {
+    fn direct(
+        h: &mut [u32; 8] ~> [u32; 8],
+        m: &[u8; 64],
+        t: u64,
+        length: u32,
+        flags: trace u32,
+    )
+        ensures h == block_cv(old(h), m, t, length, flags)
+        stack(0)
+    {
+        absorb(h, m, t, length, flags)
+    }
+
+    fn parent(
+        cv: &mut [u32; 8] ~> [u32; 8],
+        left: &[u32; 8],
+        fl: trace u32,
+    )
+        requires fl <= 12
+        ensures cv == parent_value(left, old(cv), fl)
+        stack(192)
+    {
+        var pblk: align(8) [u8; 64]
+        var pcv: align(8) [u32; 8]
+        pblk.u32x4(0) := left.u32x4(0)
+        pblk.u32x4(16) := left.u32x4(16)
+        pblk.u32x4(32) := cv.u32x4(0)
+        pblk.u32x4(48) := cv.u32x4(16)
+        pcv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+        pcv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+        self.direct(&mut pcv, &pblk, 0, 64, fl)
+        cv.u32x4(0) := pcv.u32x4(0)
+        cv.u32x4(16) := pcv.u32x4(16)
+    }
+
+    fn blocks(
+        h: &mut [u32; 8] ~> [u32; 8], src: &[u8],
+        frame(x86_64) pos: trace usize, frame(x86_64) n: trace u32, t: trace u64,
+        start: trace u32, root: trace u32,
+    )
+        requires pos + n <= src.len, n <= 1024, start <= 1, root <= 8
+        ensures h == chain(old(h), src, pos, n, t, start, root)
+        decreases n
+        stack(192 + 192 * (n / 64))
+    {
+        var block: align(8) [u8; 64]
+        if n < 64 {
+            pad(&out block, src, pos, n)
+            self.direct(h, &block, t, n, start + root + 2)
+        } else if n == 64 {
+            self.direct(h, src + pos, t, 64, start + root + 2)
+        } else {
+            self.direct(h, src + pos, t, 64, start)
+            self.blocks(h, src, pos + 64, n - 64, t, 0, root)
+        }
+    }
+
+    fn chunk(out: &out [u32; 8], src: &[u8], pos: trace usize, n: trace u32, root: trace u32)
+        requires pos + n <= src.len, n <= 1024, root <= 8
+        ensures out == leaf(src, pos, n, root)
+        stack(3584)
+    {
+        var cv: align(8) [u32; 8]
+        cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+        cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+        self.blocks(&mut cv, src, pos, n, pos >> 10, 1, root)
+        out.u32x4(0) := cv.u32x4(0)
+        out.u32x4(16) := cv.u32x4(16)
+    }
+}
+
+mixin Rotate on Chunk needs(avx512) {
+    override fn direct(
+        h: &mut [u32; 8] ~> [u32; 8],
+        m: &[u8; 64],
+        t: u64,
+        length: u32,
+        flags: trace u32,
+    )
+        ensures h == block_cv(old(h), m, t, length, flags)
+        needs(avx512)
+        stack(0)
+    {
+        absorb(h, m, t, length, flags)
+    }
+}
+
+module Row = fix(Chunk)
+module Col = fix(Rotate mix Chunk)
+
+// Each q points at the current block of the first of four chunks.
+// Load the blocks in bit-reversed order and transpose in registers.
+fn process(
+    cv: &mut [u32; 128] ~> [u32; 128],
+    q0: &[u8; 3136], q1: &[u8; 3136], q2: &[u8; 3136], q3: &[u8; 3136],
+    ct: &[u32; 32], flag: trace u32,
+)
+    ensures cv == compress_group(old(cv), q0, q1, q2, q3, ct, flag)
+    needs(avx512)
+    stack(320)
+{
+    var m0: u32x16 := q0.u32x16(0)
+    var m1: u32x16 := q2.u32x16(0)
+    var m2: u32x16 := q1.u32x16(0)
+    var m3: u32x16 := q3.u32x16(0)
+    var m4: u32x16 := q0.u32x16(2048)
+    var m5: u32x16 := q2.u32x16(2048)
+    var m6: u32x16 := q1.u32x16(2048)
+    var m7: u32x16 := q3.u32x16(2048)
+    var m8: u32x16 := q0.u32x16(1024)
+    var m9: u32x16 := q2.u32x16(1024)
+    var m10: u32x16 := q1.u32x16(1024)
+    var m11: u32x16 := q3.u32x16(1024)
+    var m12: u32x16 := q0.u32x16(3072)
+    var m13: u32x16 := q2.u32x16(3072)
+    var m14: u32x16 := q1.u32x16(3072)
+    var m15: u32x16 := q3.u32x16(3072)
+
+    v.words4(m0, m1, m2, m3)
+    v.words4(m4, m5, m6, m7)
+    v.words4(m8, m9, m10, m11)
+    v.words4(m12, m13, m14, m15)
+    v.quarters(m0, m4, m8, m12)
+    v.quarters(m1, m5, m9, m13)
+    v.quarters(m2, m6, m10, m14)
+    v.quarters(m3, m7, m11, m15)
+
+    frame let b6: u32x16 = m6
+    frame let b11: u32x16 = m11
+    frame let b13: u32x16 = m13
+    frame let b14: u32x16 = m14
+    var v0: u32x16 := cv.u32x16(0)
+    var v1: u32x16 := cv.u32x16(64)
+    var v2: u32x16 := cv.u32x16(128)
+    var v3: u32x16 := cv.u32x16(192)
+    var v4: u32x16 := cv.u32x16(256)
+    var v5: u32x16 := cv.u32x16(320)
+    var v6: u32x16 := cv.u32x16(384)
+    var v7: u32x16 := cv.u32x16(448)
+    var v8: u32x16 := broadcast_u32x16(0x6A09E667)
+    var v9: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v10: u32x16 := broadcast_u32x16(0x3C6EF372)
+    var v11: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v12: u32x16 := ct.u32x16(0)
+    var v13: u32x16 := ct.u32x16(64)
+    var v14: u32x16 := broadcast_u32x16(64)
+    var v15: u32x16 := broadcast_u32x16(flag)
+
+    v.rounds(
+        v0, v1, v2, v3, v4, v5, v6, v7,
+        v8, v9, v10, v11, v12, v13, v14, v15,
+        m0, m1, m2, m3, m4, m5, &b6, m7,
+        m8, m9, m10, &b11, m12, &b13, &b14, m15
+    )
+
+    cv.u32x16(0) := v0 ^ v8
+    cv.u32x16(64) := v1 ^ v9
+    cv.u32x16(128) := v2 ^ v10
+    cv.u32x16(192) := v3 ^ v11
+    cv.u32x16(256) := v4 ^ v12
+    cv.u32x16(320) := v5 ^ v13
+    cv.u32x16(384) := v6 ^ v14
+    cv.u32x16(448) := v7 ^ v15
+}
+
+fn four(
+    cv: &mut [u32; 128] ~> [u32; 128],
+    q0: &[u8; 3328], q1: &[u8; 3328], q2: &[u8; 3328], q3: &[u8; 3328],
+    ct: &[u32; 32], first: trace u32, last: trace u32,
+)
+    ensures cv == four_steps(old(cv), q0, q1, q2, q3, ct, first, last)
+    needs(avx512)
+    stack(384)
+{
+    process(cv, q0, q1, q2, q3, &ct, first)
+    process(cv, q0 + 64, q1 + 64, q2 + 64, q3 + 64, &ct, 0)
+    process(cv, q0 + 128, q1 + 128, q2 + 128, q3 + 128, &ct, 0)
+    process(cv, q0 + 192, q1 + 192, q2 + 192, q3 + 192, &ct, last)
+}
+
+// A quarter starts at t and its last counter is t + 3. The four
+// 128-bit writes per half of ct follow the same reversal as the loads.
+fn sixteen(
+    frame(x86_64) out: &out [u32; 128],
+    q0: &[u8; 4096], q1: &[u8; 4096], q2: &[u8; 4096], q3: &[u8; 4096],
+    t0: trace usize, t1: trace usize, t2: trace usize, t3: trace usize,
+)
+    requires t0 <= 18446744073709551612, t1 <= 18446744073709551612,
+             t2 <= 18446744073709551612, t3 <= 18446744073709551612
+    ensures out == leaves(q0, q1, q2, q3, t0, t1, t2, t3)
+    needs(avx512)
+    stack(1152)
+{
+    var cv: align(8) [u32; 128]
+    var ct: align(8) [u32; 32]
+    cv.u32x16(0) := broadcast_u32x16(0x6A09E667)
+    cv.u32x16(64) := broadcast_u32x16(0xBB67AE85)
+    cv.u32x16(128) := broadcast_u32x16(0x3C6EF372)
+    cv.u32x16(192) := broadcast_u32x16(0xA54FF53A)
+    cv.u32x16(256) := broadcast_u32x16(0x510E527F)
+    cv.u32x16(320) := broadcast_u32x16(0x9B05688C)
+    cv.u32x16(384) := broadcast_u32x16(0x1F83D9AB)
+    cv.u32x16(448) := broadcast_u32x16(0x5BE0CD19)
+    {
+        let z0: u32x4 = vec.pack_u64x2(t0, t2)
+        let z1: u32x4 = vec.pack_u64x2(t1, t3)
+        ct.u32x4(0) := uzp1_32(z0, z1)
+        ct.u32x4(64) := uzp2_32(z0, z1)
+    }
+    {
+        let z0: u32x4 = vec.pack_u64x2(t0 + 2, t2 + 2)
+        let z1: u32x4 = vec.pack_u64x2(t1 + 2, t3 + 2)
+        ct.u32x4(16) := uzp1_32(z0, z1)
+        ct.u32x4(80) := uzp2_32(z0, z1)
+    }
+    {
+        let z0: u32x4 = vec.pack_u64x2(t0 + 1, t2 + 1)
+        let z1: u32x4 = vec.pack_u64x2(t1 + 1, t3 + 1)
+        ct.u32x4(32) := uzp1_32(z0, z1)
+        ct.u32x4(96) := uzp2_32(z0, z1)
+    }
+    {
+        let z0: u32x4 = vec.pack_u64x2(t0 + 3, t2 + 3)
+        let z1: u32x4 = vec.pack_u64x2(t1 + 3, t3 + 3)
+        ct.u32x4(48) := uzp1_32(z0, z1)
+        ct.u32x4(112) := uzp2_32(z0, z1)
+    }
+    four(&mut cv, q0, q1, q2, q3, &ct, 1, 0)
+    four(&mut cv, q0 + 256, q1 + 256, q2 + 256, q3 + 256, &ct, 0, 0)
+    four(&mut cv, q0 + 512, q1 + 512, q2 + 512, q3 + 512, &ct, 0, 0)
+    four(&mut cv, q0 + 768, q1 + 768, q2 + 768, q3 + 768, &ct, 0, 2)
+    unroll i in 0..8 {
+        out.u32x16(64 * i) := cv.u32x16(64 * i)
+    }
+}
+
+// Form the left and right halves of every parent message by shuffling
+// 256-bit halves, 128-bit quarters or 64-bit pairs of words.
+fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
+    ensures cv == parent_row(old(cv), width)
+    needs(avx512)
+    stack(320)
+{
+    var m0: u32x16 := cv.u32x16(0)
+    var m1: u32x16 := cv.u32x16(64)
+    var m2: u32x16 := cv.u32x16(128)
+    var m3: u32x16 := cv.u32x16(192)
+    var m4: u32x16 := cv.u32x16(256)
+    var m5: u32x16 := cv.u32x16(320)
+    var m6: u32x16 := cv.u32x16(384)
+    var m7: u32x16 := cv.u32x16(448)
+    var m8: u32x16 := zeros_u32x16()
+    var m9: u32x16 := zeros_u32x16()
+    var m10: u32x16 := zeros_u32x16()
+    var m11: u32x16 := zeros_u32x16()
+    var m12: u32x16 := zeros_u32x16()
+    var m13: u32x16 := zeros_u32x16()
+    var m14: u32x16 := zeros_u32x16()
+    var m15: u32x16 := zeros_u32x16()
+    if width >= 8 {
+        m8 := shufi32x4(m0, 0xee)
+        m0 := shufi32x4(m0, 0x44)
+        m9 := shufi32x4(m1, 0xee)
+        m1 := shufi32x4(m1, 0x44)
+        m10 := shufi32x4(m2, 0xee)
+        m2 := shufi32x4(m2, 0x44)
+        m11 := shufi32x4(m3, 0xee)
+        m3 := shufi32x4(m3, 0x44)
+        m12 := shufi32x4(m4, 0xee)
+        m4 := shufi32x4(m4, 0x44)
+        m13 := shufi32x4(m5, 0xee)
+        m5 := shufi32x4(m5, 0x44)
+        m14 := shufi32x4(m6, 0xee)
+        m6 := shufi32x4(m6, 0x44)
+        m15 := shufi32x4(m7, 0xee)
+        m7 := shufi32x4(m7, 0x44)
+    } else if width >= 4 {
+        m8 := shufi32x4(m0, 0x55)
+        m0 := shufi32x4(m0, 0)
+        m9 := shufi32x4(m1, 0x55)
+        m1 := shufi32x4(m1, 0)
+        m10 := shufi32x4(m2, 0x55)
+        m2 := shufi32x4(m2, 0)
+        m11 := shufi32x4(m3, 0x55)
+        m3 := shufi32x4(m3, 0)
+        m12 := shufi32x4(m4, 0x55)
+        m4 := shufi32x4(m4, 0)
+        m13 := shufi32x4(m5, 0x55)
+        m5 := shufi32x4(m5, 0)
+        m14 := shufi32x4(m6, 0x55)
+        m6 := shufi32x4(m6, 0)
+        m15 := shufi32x4(m7, 0x55)
+        m7 := shufi32x4(m7, 0)
+    } else {
+        m8 := unpackhi64(m0, m0)
+        m0 := unpacklo64(m0, m0)
+        m9 := unpackhi64(m1, m1)
+        m1 := unpacklo64(m1, m1)
+        m10 := unpackhi64(m2, m2)
+        m2 := unpacklo64(m2, m2)
+        m11 := unpackhi64(m3, m3)
+        m3 := unpacklo64(m3, m3)
+        m12 := unpackhi64(m4, m4)
+        m4 := unpacklo64(m4, m4)
+        m13 := unpackhi64(m5, m5)
+        m5 := unpacklo64(m5, m5)
+        m14 := unpackhi64(m6, m6)
+        m6 := unpacklo64(m6, m6)
+        m15 := unpackhi64(m7, m7)
+        m7 := unpacklo64(m7, m7)
+    }
+    frame let b6: u32x16 = m6
+    frame let b11: u32x16 = m11
+    frame let b13: u32x16 = m13
+    frame let b14: u32x16 = m14
+    var v0: u32x16 := broadcast_u32x16(0x6A09E667)
+    var v1: u32x16 := broadcast_u32x16(0xBB67AE85)
+    var v2: u32x16 := broadcast_u32x16(0x3C6EF372)
+    var v3: u32x16 := broadcast_u32x16(0xA54FF53A)
+    var v4: u32x16 := broadcast_u32x16(0x510E527F)
+    var v5: u32x16 := broadcast_u32x16(0x9B05688C)
+    var v6: u32x16 := broadcast_u32x16(0x1F83D9AB)
+    var v7: u32x16 := broadcast_u32x16(0x5BE0CD19)
+    var v8: u32x16 := v0
+    var v9: u32x16 := v1
+    var v10: u32x16 := v2
+    var v11: u32x16 := v3
+    var v12: u32x16 := zeros_u32x16()
+    var v13: u32x16 := zeros_u32x16()
+    var v14: u32x16 := broadcast_u32x16(64)
+    var v15: u32x16 := broadcast_u32x16(4)
+
+    v.rounds(
+        v0, v1, v2, v3, v4, v5, v6, v7,
+        v8, v9, v10, v11, v12, v13, v14, v15,
+        m0, m1, m2, m3, m4, m5, &b6, m7,
+        m8, m9, m10, &b11, m12, &b13, &b14, m15
+    )
+
+    cv.u32x16(0) := v0 ^ v8
+    cv.u32x16(64) := v1 ^ v9
+    cv.u32x16(128) := v2 ^ v10
+    cv.u32x16(192) := v3 ^ v11
+    cv.u32x16(256) := v4 ^ v12
+    cv.u32x16(320) := v5 ^ v13
+    cv.u32x16(384) := v6 ^ v14
+    cv.u32x16(448) := v7 ^ v15
+}
+
+// Gather exactly two chaining values into the last parent block.
+inline fn collect(pblk: &out [u8; 64], h: &[u32; 128], comptime gap: u64) {
+    unroll k in 0..2 {
+        let a = unpacklo32(h.u32x4(k * 256), h.u32x4(k * 256 + 64))
+        let b = unpacklo32(h.u32x4(k * 256 + 128), h.u32x4(k * 256 + 192))
+        pblk.u32x4(k * 16) := unpacklo64(a, b)
+        if gap == 1 {
+            pblk.u32x4(k * 16 + 32) := unpackhi64(a, b)
+        } else {
+            let x = unpacklo32(h.u32x4(k * 256 + gap * 4), h.u32x4(k * 256 + 64 + gap * 4))
+            let y = unpacklo32(h.u32x4(k * 256 + 128 + gap * 4), h.u32x4(k * 256 + 192 + gap * 4))
+            pblk.u32x4(k * 16 + 32) := unpacklo64(x, y)
+        }
+    }
+}
+
+fn finish16(out: &out [u32; 8], h: &[u32; 128], root: trace u32, gap: trace u32)
+    requires root <= 8
+    ensures out == end_pair(h, root, gap)
+    stack(256)
+{
+    var pblk: align(8) [u8; 64]
+    var pcv: align(8) [u32; 8]
+    if gap >= 4 { collect(&out pblk, h, 4) }
+    else if gap >= 2 { collect(&out pblk, h, 2) }
+    else { collect(&out pblk, h, 1) }
+    pcv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    pcv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+    Col.direct(&mut pcv, &pblk, 0, 64, root + 4)
+    out.u32x4(0) := pcv.u32x4(0)
+    out.u32x4(16) := pcv.u32x4(16)
+}
+
+fn subtree(out: &out [u32; 8], src: &[u8], pos: trace usize, n: trace usize, root: trace u32)
+    requires pos + n <= src.len, n >= 4096, root <= 8
+    ensures out == group_value(src, pos, n, root)
+    needs(avx512)
+    stack(2048)
+{
+    var cv: align(8) [u32; 128]
+    let first = pos >> 10
+    let addr = src + pos
+    if n >= 16384 {
+        sixteen(&out cv, addr, addr + 4096, addr + 8192, addr + 12288,
+                first, first + 4, first + 8, first + 12)
+        pair(&mut cv, 8)
+        pair(&mut cv, 4)
+        pair(&mut cv, 2)
+        finish16(out, &cv, root, 1)
+    } else if n >= 8192 {
+        sixteen(&out cv, addr, addr + 4096, addr, addr + 4096, first, first + 4, first, first + 4)
+        pair(&mut cv, 8)
+        pair(&mut cv, 4)
+        finish16(out, &cv, root, 2)
+    } else {
+        sixteen(&out cv, addr, addr, addr, addr, first, first, first, first)
+        pair(&mut cv, 8)
+        finish16(out, &cv, root, 4)
+    }
+}
+
+fn build(
+    out: &out [u32; 8], src: &[u8],
+    frame(x86_64) pos: trace usize, frame(x86_64) n: trace usize,
+    limit: trace usize, root: trace u32,
+)
+    requires pos + n <= src.len, n <= limit + 1, root <= 8
+    ensures out == tree(src, pos, n, limit, root)
+    decreases limit
+    stack(4096 + 256 * bits(limit / 1024))
+{
+    if n <= 1024 {
+        Row.chunk(out, src, pos, n, root)
+        return
+    }
+    let half = limit >> 1
+    frame(x86_64) let cut: u64 = half + 1
+    if n <= cut {
+        build(out, src, pos, n, half, root)
+        return
+    }
+    var left: align(8) [u32; 8]
+    var right: align(8) [u32; 8]
+    build(&out left, src, pos, cut, half, 0)
+    build(&out right, src, pos + cut, n - cut, half, 0)
+    Row.parent(&mut right, &left, root + 4)
+    out.u32x4(0) := right.u32x4(0)
+    out.u32x4(16) := right.u32x4(16)
+}
+
+fn build_wide(
+    out: &out [u32; 8], src: &[u8],
+    frame(x86_64) pos: trace usize, frame(x86_64) n: trace usize,
+    limit: trace usize, root: trace u32,
+)
+    requires pos + n <= src.len, n <= limit + 1, root <= 8
+    ensures out == wide_tree(src, pos, n, limit, root)
+    decreases limit
+    stack(4096 + 256 * bits(limit / 1024))
+{
+    if n <= 1024 {
+        Col.chunk(out, src, pos, n, root)
+        return
+    }
+    if n == 16384 {
+        subtree(out, src, pos, n, root)
+        return
+    }
+    if n == 8192 {
+        subtree(out, src, pos, n, root)
+        return
+    }
+    if n == 4096 {
+        subtree(out, src, pos, n, root)
+        return
+    }
+    let half = limit >> 1
+    frame(x86_64) let cut: u64 = half + 1
+    if n <= cut {
+        build_wide(out, src, pos, n, half, root)
+        return
+    }
+    var left: align(8) [u32; 8]
+    var right: align(8) [u32; 8]
+    build_wide(&out left, src, pos, cut, half, 0)
+    build_wide(&out right, src, pos + cut, n - cut, half, 0)
+    Col.parent(&mut right, &left, root + 4)
+    out.u32x4(0) := right.u32x4(0)
+    out.u32x4(16) := right.u32x4(16)
+}
+
+inline fn small_hash(out: &out [u8; 32], src: &[u8]) {
+    let zero: u32x4 = u64_to_vec(0)
+    var a: u32x4 := zero
+    var b: u32x4 := zero
+    var c: u32x4 := zero
+    var d: u32x4 := zero
+    if src.len == 64 {
+        a := src.u32x4(0)
+        b := src.u32x4(16)
+        c := src.u32x4(32)
+        d := src.u32x4(48)
+    } else if src.len == 48 {
+        a := src.u32x4(0)
+        b := src.u32x4(16)
+        c := src.u32x4(32)
+    } else if src.len == 32 {
+        a := src.u32x4(0)
+        b := src.u32x4(16)
+    } else if src.len == 16 {
+        a := src.u32x4(0)
+    } else if src.len != 0 {
+        var temp: align(8) [u8; 64]
+        pad(&out temp, src, 0, src.len)
+        a := temp.u32x4(0)
+        b := temp.u32x4(16)
+        c := temp.u32x4(32)
+        d := temp.u32x4(48)
+    }
+    var v0: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v1: u32x4 := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+    var v2: u32x4 := v0
+    var v3: u32x4 := vec.pack_u64x2(0, src.len + (11 << 32))
+    base.rounds(v0, v1, v2, v3, a, b, c, d)
+    out.u32x4(0) := v0 ^ v2
+    out.u32x4(16) := v1 ^ v3
+}
+
+extern "C" fn digest(out: &out [u8; 32], src: &[u8])
+    ensures out == bytes_of(hash(src))
+    stack(18432)
+{
+    if src.len <= 64 {
+        small_hash(out, src)
+        return
+    }
+    var result_cv: align(8) [u32; 8]
+    if src.len <= 1024 {
+        Row.chunk(&out result_cv, src, 0, src.len, 8)
+    } else if src.len <= 65536 {
+        build(&out result_cv, src, 0, src.len, 65535, 8)
+    } else {
+        build(&out result_cv, src, 0, src.len, 18446744073709551615, 8)
+    }
+    out.u32x4(0) := result_cv.u32x4(0)
+    out.u32x4(16) := result_cv.u32x4(16)
+}
+
+extern "C" fn digest16(out: &out [u8; 32], src: &[u8])
+    ensures out == bytes_of(wide_hash(src))
+    needs(avx512)
+    stack(18432)
+{
+    if src.len <= 64 {
+        small_hash(out, src)
+        return
+    }
+    var result_cv: align(8) [u32; 8]
+    if src.len <= 1024 {
+        Col.chunk(&out result_cv, src, 0, src.len, 8)
+    } else if src.len <= 65536 {
+        build_wide(&out result_cv, src, 0, src.len, 65535, 8)
+    } else {
+        build_wide(&out result_cv, src, 0, src.len, 18446744073709551615, 8)
+    }
+    out.u32x4(0) := result_cv.u32x4(0)
+    out.u32x4(16) := result_cv.u32x4(16)
+}
