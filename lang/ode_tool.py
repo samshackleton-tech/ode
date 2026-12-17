@@ -1352,9 +1352,13 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
     if reason.startswith(('need below', 'need compare')) and obligation:
         phase = obligation['phase']
         if phase.startswith(('join-', 'loop-')):
+            if obligation.get('kind') == 'assume':
+                return ('hint: the proof is building the shared continuation. Check that the earlier '
+                        'clauses give the bounds needed to evaluate this one.')
             site = 'a join' if phase.startswith('join-') else 'a loop boundary'
             return (f'hint: the proof can split cases at the return, not at {site}. '
-                    'Check what each arriving path proves. A helper can state the result in its contract.')
+                    'The comparison needs one answer on this path. Explicit comparisons in the code '
+                    'can separate the cases. A helper can state the result and its range.')
     if "need below" in reason:
         return ("hint: if both cases are possible, assuming one excludes valid inputs. "
                 "A proof case split is not a machine branch.")
@@ -1797,11 +1801,11 @@ def _obligation_site_notes(reason, target, info, row, arith, contract=None, obli
         if ph in ("join-entry", "join-merge"):
             jn = _boundary(info, row, 'joins', obligation.get('pc'))
             jn_desc = f"`join` at line {jn['line']}" if jn else (f"`join` at line {ob_ln}" if ob_ln else "`join`")
-            ph_txt = "first arrival at" if ph == "join-entry" else "branch merge into"
+            ph_txt = "first arrival at" if ph == "join-entry" else "later arrival at"
             cl_s = _fmt_place_fact(jn, obligation.get("idx")) if jn and okind in ("maintains", "assume") else None
             if okind == "assume":
                 clause = cl_s or "the invariant"
-                notes.append(f"  obligation site: {jn_desc} — while assuming {clause} after merging paths")
+                notes.append(f"  obligation site: {jn_desc} — while assuming {clause} for the shared continuation")
             elif cl_s:
                 notes.append(f"  obligation site: {ph_txt} {jn_desc} — failed on {cl_s}")
             elif okind in ("writes", "byte"):

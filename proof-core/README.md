@@ -29,7 +29,7 @@ q
 
 These six lines form one proof item. Number the rows from zero within each item.
 
-* Each `r` gives a constant followed here by the coefficients of `x` and `y`. The sum must be at least zero. Omit trailing zero coefficients. Rows 0 and 1 cite the two given facts. Row 2 denies the goal: `-1 - x - y ≥ 0`.
+* An `r` row gives the constant first, then the coefficient of `x`, then that of `y` if present. The row says the sum is at least zero. Rows 0 and 1 cite the two given facts. Row 2 denies the goal: `-1 - x - y ≥ 0`.
 * The five numbers after `s` are a row number and multiplier, another row number and multiplier, and a divisor. The first `s` adds rows 0 and 1 with both multipliers and divisor equal to 1. Row 3 is therefore `x + y ≥ 0`.
 * The second `s` adds rows 2 and 3. Row 4 is `-1 ≥ 0`, a contradiction. The `q` ends the refutation.
 
@@ -47,11 +47,15 @@ The two verifier engines work on a statement and raw proof records. They do not 
 
 Statements and raw proof records use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines contribute no items.
 
-The following Unicode code points (in hex) are excluded within a record, even in expressions and names:
+So that both readers see the same word and line boundaries, a record excludes these Unicode code points (in hex), even in expressions and names:
 
 ```
 0000–001F  007F–00A0  1680  2000–200A  2028  2029  202F  205F  3000
 ```
+
+The [width of a row](../paper/PROPOSALS/row-end.md) tells both readers where the coefficient list ends. Position matters: `k 0 0 1` says `y ≥ 0`, but `k 0 1` says `x ≥ 0`. Write a constant alone, or stop after the last nonzero coefficient. Both readers reject a final zero coefficient before checking the positions in scope. This rule covers `k`, `r` and rows in the `_start` proof. Row integers are decimal or hexadecimal with a `0x` prefix, optionally preceded by `-`. Each field of `s` consists of decimal digits only.
+
+Before a call or a postcondition on a run of words, `k` asks the verifier to establish a row before using it. After `t split`, `k` supplies the condition for two proofs of a return: the sum is at least zero in one case and at most −1 in the other. Both proofs must succeed.
 
 During proof discovery, the prover can ask about successive batches of items. `odeprove` takes declarations in its initial file. Each `lines N` command must supply exactly `N` more records. A batch may end between items, but not between an `r` and its `q`. EOF does not supply a missing record.
 

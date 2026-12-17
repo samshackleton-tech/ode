@@ -49,15 +49,15 @@ statement's kinds in it is refused.
     decreases EXPRESSION
     t NAME [N]                a word that a rule of the verifier reads where it has come to (`live`, `lt`,
                               `open 2`, …): the lines stand in the order in which the verifier comes to them
-    k CONSTANT COEFFICIENT…   a row of whole numbers: it says that CONSTANT, plus each COEFFICIENT times the
-                              unknown of its position, is not below zero. Rows may stand before an `ensures`
-                              of a run of words and before a call. The verifier shows each row from the
-                              facts it holds (by the proof of arithmetic that follows it, where one is
-                              needed), and then holds the row as a fact too. `t next` ends the rows of
-                              such a point, so that a row after it is read at a later point.
-    r … / s … / q             one or more premise rows (constant first, omit trailing zero coefficients),
-                              zero or more steps, then the end. Each premise must occur in the context.
-                              Steps number the rows of this derivation from zero in the order written.
+    k ROW                     before a call or an `ensures` of a run of words, prove the row from the facts
+                              and then keep it too. `t next` ends the rows of that point.
+    t split                   followed by `k ROW`: show the return under the row and under its negation
+    r ROW / s … / q           one or more premise rows, zero or more steps, then the end. Each premise
+                              must occur in the context. Steps use decimal natural numbers and number
+                              the rows of this derivation from zero in the order written.
+
+A ROW gives the constant, then the coefficients through the last nonzero one. The sum of the constant
+and each coefficient times the variable at its position must be at least zero.
 
 An EXPRESSION is written with brackets: (num 1) (name x) (bin + A B) (ifx C A B) (index A I) (call f A…)
 (list A…).

@@ -250,6 +250,48 @@ class TestB3StdinExecutables(unittest.TestCase):
             self.assertIn("VERDICT:           shown", proc.stdout)
             self.assertIn("100% of .text", proc.stdout)
 
+    def test_entry_and_library_use_the_same_row_rules(self):
+        for tgt, (out_bin, _, order) in self.bins.items():
+            replay = ode_exec.replay_entry
+            with patch.object(ode_exec, 'replay_entry', wraps=replay) as observe:
+                self.assertEqual(ode_exec.audit_executable(out_bin, expect_ocl_path=str(order),
+                                                           verifier='both')['verdict'], 'shown')
+            _, arch, expected, embedded, rows, proof, verifier = observe.call_args.args
+            header, entry = proof.split(b'for _start\n')
+            step = b's 0 1 1 1 1\n'
+            self.assertIn(step, entry)
+            def check(body, ok, reason=''):
+                with self.subTest(target=tgt, body=body[:42], ok=ok):
+                    response = replay(self.td, arch, expected, embedded, rows,
+                                      header+b'for _start\n'+body, verifier)
+                    self.assertEqual(set(response), {'odeverify','verify2'})
+                    for name, item in response.items():
+                        with self.subTest(reader=name):
+                            self.assertEqual(item['returncode'], 0 if ok else 1, item['output'][:200])
+                            self.assertEqual(item['ok'], ok)
+                            self.assertIn(reason, item['output'])
+            check(entry.replace(b'\n', b'\r\n'), True)
+            check(entry.rstrip(b'\n'), True)
+            check(entry.rstrip(b'\n')+b'\r', False, 'ASCII space')
+            check(entry.replace(b'\n', b'\r\r\n', 1), False, 'ASCII space')
+            check(entry.replace(b'eplace ', b'eplace +', 1), False)
+            check(entry.replace(b'-1152', b'-0x480'), True)
+            check(entry.replace(b'r -8192 1', b'r -0x2000 1', 1), True)
+            check(entry.replace(b'r -8192 1', b'r -0X2000 1', 1), False)
+            check(entry.replace(b'r -8192 1', b'r -8192 1 -0', 1), False, 'trailing zero')
+            check(entry.replace(step, b's 00 01 01 01 01\n', 1), True)
+            w = str(2**160).encode()
+            check(entry.replace(step, b's 0 '+w+b' 1 '+w+b' '+w+b'\n', 1), True)
+            for i, word in enumerate(step.split()[1:]):
+                for prefix in (b'0x', b'+', b'-', b'0_'):
+                    tokens = step.split()
+                    tokens[i+1] = prefix+word
+                    check(entry.replace(step, b' '.join(tokens)+b'\n', 1), False)
+            for extra in (b'esplit 0 0 0\n', b'efold 0 0 f false false (num 1) | 0 -0\n'):
+                check(entry+extra, False, 'trailing zero')
+            for extra in (b'r 0\n', b'edead\n', step, b'r -1\nelive\nq\n', b'r -1\n'+step+b'r 0\nq\n'):
+                check(entry+extra, False)
+
     def test_02_live_linux_execution_vectors_trickle_and_io_error(self):
         """On Linux x86-64, execute the verified static binary live on all 17 official BLAKE3
         vectors (0..1024 B), a 1-byte trickled pipe (short reads), and closed stdout (I/O error)."""
@@ -785,6 +827,14 @@ class TestB3StdinExecutables(unittest.TestCase):
         # the runner path take a proof or instructions for a declaration.
         elbow = rows.index('fn '+names[1])
         with tempfile.TemporaryDirectory() as tmp:
+            fold = next(line for line in proof.splitlines() if line.startswith(b'efold ') and b'|' in line)
+            marker, pc, offset, tail = fold.split(b' ', 3)
+            for value, ok in [(hex(int(offset)).encode(), True), (b'+0', False)]:
+                replacement = b' '.join([marker, pc, value, tail])
+                records = proof.replace(fold, replacement, 1)
+                checks = replay(tmp, target, expected, embedded, rows, records, 'both', imports=names)
+                for detail in checks.values():
+                    self.assertEqual(detail['returncode'], 0 if ok else 1, detail['output'][:150])
             for required, job, records, contract in [
                 ([], rows, proof, expected),
                 (names[1:], rows, proof, expected),

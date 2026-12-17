@@ -8,13 +8,14 @@ use std::path::Path;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_neg, r_new, r_refutes_rows_in,
+    parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_neg, r_refutes_rows_in,
     r_scale, r_sub, r_var, FactList, Int, RefuteStep, Row,
 };
 use crate::calls::{callee_arg_regs, callee_keeps_set};
 use crate::exec_read::{closed_defs, parse_exec_ocl, ExecSpec, OWN_BUILTINS};
 use crate::parser::{
-    parse_proof_str, parse_sexpr, parse_statement, ArgKind, DefDecl, FnDecl, SExpr, Statement,
+    decimal, offset, parse_proof_str, parse_sexpr, parse_statement, proof_row, proof_step, record,
+    ArgKind, DefDecl, FnDecl, SExpr, Statement,
 };
 use crate::state::{ARM_REGS, X86_REGS};
 use crate::table::{parse_row, BindVal, EffExpr, EffStmt, Table};
@@ -2376,21 +2377,6 @@ fn explore(
     explore_instr(defs, table, spec, callees, code, places, next_fuel, active, s, pc, stream)
 }
 
-fn parse_exec_row_words(ws: &[&str]) -> Result<Row, String> {
-    if ws.is_empty() {
-        return Err("refused: empty exec proof row".to_string());
-    }
-    let c = parse_int(ws[0])?;
-    let mut cs = Vec::with_capacity(ws.len() - 1);
-    for &w in &ws[1..] {
-        cs.push(parse_int(w)?);
-    }
-    if cs.last().map_or(false, |x| x.is_zero()) {
-        return Err("refused: trailing zero coefficient in exec proof row".to_string());
-    }
-    Ok(r_new(c, cs))
-}
-
 fn parse_bool_word(s: &str) -> Result<bool, String> {
     match s {
         "true" | "1" => Ok(true),
@@ -2419,9 +2405,9 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 if !start_rows.is_empty() || pending_dead {
                     return Err("refused: `eplace` inside open arithmetic derivation".to_string());
                 }
-                let pc: u64 = ws[1].parse().map_err(|_| format!("cannot read pc in `{line}`"))?;
-                let nvars: usize = ws[2].parse().map_err(|_| format!("cannot read nvars in `{line}`"))?;
-                let sp_off: i64 = ws[3].parse().map_err(|_| format!("cannot read spOff in `{line}`"))?;
+                let pc: u64 = decimal(ws[1])?;
+                let nvars: usize = decimal(ws[2])?;
+                let sp_off: i64 = offset(ws[3])?;
                 let failed = parse_bool_word(ws[4])?;
                 let stdin_eof = parse_bool_word(ws[5])?;
                 if places.iter().any(|p| p.pc == pc) {
@@ -2457,32 +2443,32 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                     return Err(format!("refused: bad `eloop` `{line}`"));
                 }
                 let r = reg_index_on(arm, ws[1])?;
-                let vid: usize = ws[2].parse().map_err(|_| format!("cannot read vid in `{line}`"))?;
+                let vid: usize = decimal(ws[2])?;
                 places.last_mut().unwrap().loop_vars.push((r, vid));
             }
             "efact" => {
                 if !in_place || places.is_empty() {
                     return Err("refused: `efact` outside `eplace`".to_string());
                 }
-                places.last_mut().unwrap().facts.push(parse_exec_row_words(&ws[1..])?);
+                places.last_mut().unwrap().facts.push(proof_row(&ws[1..])?);
             }
             "einpos" => {
                 if !in_place || places.is_empty() {
                     return Err("refused: `einpos` outside `eplace`".to_string());
                 }
-                places.last_mut().unwrap().stdin_pos = parse_exec_row_words(&ws[1..])?;
+                places.last_mut().unwrap().stdin_pos = proof_row(&ws[1..])?;
             }
             "edec" => {
                 if !in_place || places.is_empty() {
                     return Err("refused: `edec` outside `eplace`".to_string());
                 }
-                places.last_mut().unwrap().decreases = parse_exec_row_words(&ws[1..])?;
+                places.last_mut().unwrap().decreases = proof_row(&ws[1..])?;
             }
             "eout" => {
                 if ws.len() < 3 || !in_place || places.is_empty() {
                     return Err(format!("refused: bad `eout` `{line}`"));
                 }
-                let sz: usize = ws[1].parse().map_err(|_| format!("cannot read size in `{line}`"))?;
+                let sz: usize = decimal(ws[1])?;
                 let rest = ws[2..].join(" ");
                 let parts: Vec<&str> = rest.split('|').map(|p| p.trim()).collect();
                 if parts.len() != 2 {
@@ -2490,14 +2476,14 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 }
                 let ex = parse_sexpr(parts[0])?;
                 let rws: Vec<&str> = parts[1].split(' ').filter(|s| !s.is_empty()).collect();
-                let row = parse_exec_row_words(&rws)?;
+                let row = proof_row(&rws)?;
                 places.last_mut().unwrap().stdout_run = Some((ex, sz, row));
             }
             "espan_in" => {
                 if ws.len() < 3 || !in_place || places.is_empty() {
                     return Err(format!("refused: bad `espan_in` `{line}`"));
                 }
-                let off: i64 = ws[1].parse().map_err(|_| format!("cannot read off in `{line}`"))?;
+                let off: i64 = offset(ws[1])?;
                 let rest = ws[2..].join(" ");
                 let parts: Vec<&str> = rest.split('|').map(|p| p.trim()).collect();
                 if parts.len() != 2 {
@@ -2507,16 +2493,16 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 let w2: Vec<&str> = parts[1].split(' ').filter(|s| !s.is_empty()).collect();
                 places.last_mut().unwrap().spans.push(FrameSpan::StdinSlice {
                     off,
-                    st: parse_exec_row_words(&w1)?,
-                    ln: parse_exec_row_words(&w2)?,
+                    st: proof_row(&w1)?,
+                    ln: proof_row(&w2)?,
                 });
             }
             "espan_sp" => {
                 if ws.len() < 4 || !in_place || places.is_empty() {
                     return Err(format!("refused: bad `espan_sp` `{line}`"));
                 }
-                let off: i64 = ws[1].parse().map_err(|_| format!("cannot read off in `{line}`"))?;
-                let sz: usize = ws[2].parse().map_err(|_| format!("cannot read sz in `{line}`"))?;
+                let off: i64 = offset(ws[1])?;
+                let sz: usize = decimal(ws[2])?;
                 let ex = parse_sexpr(&ws[3..].join(" "))?;
                 places.last_mut().unwrap().spans.push(FrameSpan::SpecBytes { off, sz, ex });
             }
@@ -2538,16 +2524,16 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 if ws.len() < 3 || !start_rows.is_empty() || pending_dead {
                     return Err(format!("refused: bad `esplit` `{line}`"));
                 }
-                let pc: u64 = ws[1].parse().map_err(|_| format!("cannot read pc in `{line}`"))?;
-                items.push(EItem::Split(pc, parse_exec_row_words(&ws[2..])?));
+                let pc: u64 = decimal(ws[1])?;
+                items.push(EItem::Split(pc, proof_row(&ws[2..])?));
                 in_place = false;
             }
             "efold" => {
                 if ws.len() < 7 || !start_rows.is_empty() || pending_dead {
                     return Err(format!("refused: bad `efold` `{line}`"));
                 }
-                let pc: u64 = ws[1].parse().map_err(|_| format!("cannot read pc in `{line}`"))?;
-                let off: i64 = ws[2].parse().map_err(|_| format!("cannot read offset in `{line}`"))?;
+                let pc: u64 = decimal(ws[1])?;
+                let off: i64 = offset(ws[2])?;
                 let def_name = ws[3].to_string();
                 let branch = parse_bool_word(ws[4])?;
                 let peel_bytes_of = parse_bool_word(ws[5])?;
@@ -2557,7 +2543,7 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                     [ex_s] => (parse_sexpr(ex_s)?, None),
                     [ex_s, row_s] => {
                         let rws: Vec<&str> = row_s.split(' ').filter(|s| !s.is_empty()).collect();
-                        (parse_sexpr(ex_s)?, Some(parse_exec_row_words(&rws)?))
+                        (parse_sexpr(ex_s)?, Some(proof_row(&rws)?))
                     }
                     _ => return Err(format!("refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ROW]` in `{line}`")),
                 };
@@ -2576,19 +2562,14 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 if !steps.is_empty() {
                     return Err("refused: premise after arithmetic step in `_start`".to_string());
                 }
-                start_rows.push(parse_exec_row_words(&ws[1..])?);
+                start_rows.push(proof_row(&ws[1..])?);
                 in_place = false;
             }
             "s" => {
-                if start_rows.is_empty() || ws.len() != 6 {
-                    return Err(format!("refused: bad arithmetic step `{line}`"));
+                if start_rows.is_empty() {
+                    return Err("arithmetic step without a premise in _start".into());
                 }
-                let i: usize = ws[1].parse().map_err(|_| format!("bad step `{line}`"))?;
-                let a = parse_int(ws[2])?;
-                let j: usize = ws[3].parse().map_err(|_| format!("bad step `{line}`"))?;
-                let b = parse_int(ws[4])?;
-                let d = parse_int(ws[5])?;
-                steps.push(RefuteStep { i, a, j, b, d });
+                steps.push(proof_step(&ws[1..])?);
             }
             "q" if ws.len() == 1 => {
                 if start_rows.is_empty() {
@@ -2618,8 +2599,8 @@ fn split_proof_sections(text: &str) -> Result<(String, Vec<String>), String> {
     let mut in_start = false;
     let mut saw_start = false;
     let mut saw_any = false;
-    for raw in text.lines() {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
+    for (n, raw) in text.lines().enumerate() {
+        let line = record(raw, "proof", n + 1)?;
         let ws: Vec<&str> = line.split(' ').filter(|s| !s.is_empty()).collect();
         if ws.is_empty() {
             continue;

@@ -17,7 +17,7 @@ pub fn pow2(k: u32) -> Int {
     Int::one() << k
 }
 
-/// Parse a strict signed decimal or `0x`/`0X`-prefixed hexadecimal integer.
+/// Signed decimal or hexadecimal with a `0x` prefix, as in `readInt`.
 pub fn parse_int(s: &str) -> Result<Int, String> {
     if s.is_empty() {
         return Err("empty integer".to_string());
@@ -29,7 +29,7 @@ pub fn parse_int(s: &str) -> Result<Int, String> {
     if rest.is_empty() {
         return Err(format!("invalid integer `{s}`"));
     }
-    let mag = if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+    let mag = if let Some(hex) = rest.strip_prefix("0x") {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("invalid hex integer `{s}`"));
         }
@@ -602,7 +602,9 @@ mod tests {
         assert_eq!(parse_int("0").unwrap(), Int::zero());
         assert_eq!(parse_int("-42").unwrap(), Int::from(-42));
         assert_eq!(parse_int("0xff").unwrap(), Int::from(255));
-        assert_eq!(parse_int("-0X10").unwrap(), Int::from(-16));
+        assert_eq!(parse_int("-0x10").unwrap(), Int::from(-16));
+        assert_eq!(parse_int("0xAF").unwrap(), Int::from(175));
+        assert!(parse_int("-0X10").is_err());
         assert_eq!(
             parse_int("340282366920938463463374607431768211456").unwrap(),
             pow2(128)

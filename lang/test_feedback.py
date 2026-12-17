@@ -200,9 +200,96 @@ extern "C" fn count(n: trace u64<0..10>) -> trace u64
                 result = self.invoke('pack', arch, joined, None)
                 self.assertEqual(result['stop_cause'], 'proof_stop')
                 self.assertEqual(result['selected']['site']['phase'], 'join-merge')
-                self.assertIn('at the return', result['diagnostic'])
-                self.assertIn('not at a join', result['diagnostic'])
-                self.assertNotIn('missing fact', result['diagnostic'])
+                message = result['diagnostic']
+                for part in ('later arrival', 'n == digit(c)', '(c) < 48', 'at the return',
+                             'not at a join', 'one answer', 'helper'):
+                    self.assertIn(part, message)
+                self.assertNotIn('missing fact', message)
+                # The check of the shared continuation on the first visit
+                # can stop before any other path arrives.
+                bare = self.invoke('pack', arch, joined.replace(', n < 2', ''), None)
+                self.assertEqual(bare['selected']['site']['kind'], 'ceiling')
+                self.assertIn('upper bound on the return value', bare['diagnostic'])
+                self.assertNotIn('later arrival', bare['diagnostic'])
+
+    def test_assuming_a_join_is_not_an_arrival(self):
+        place = dict(line=6, instruction=3, place_facts=[('maintains', 'n == digit(c)')])
+        info = dict(frame=None, line_map=[dict(line=7, file='a.ode', pc=12, lowered_index=3,
+                                              hl_src='return n', asm='ret')], hl_meta={'joins': [place]})
+        why = 'need below\ngs -48 7:1\nobligation join-entry assume idx=0 pc=12'
+        text, _ = tool.format_source_diagnostic({'f':info}, 12, 'f', why)
+        self.assertIn('shared continuation', text)
+        self.assertNotIn('arriving path', text)
+
+    def test_join_changes_the_obligation_not_the_order_or_instructions(self):
+        import ode_audit, ode_canon, odec
+        # Put the equation before an addition, not just before a return.
+        addition = DIGIT.split('extern')[0]+'''spec fn count(c: nat, d: nat) -> nat { digit(c) + d }
+extern "C" fn classify(c: trace u64<0..256>, d: trace u64<0..256>) -> trace u64<0..257>
+    ensures result == count(c,d)
+    stack(0)
+{
+    let n = select(c -% 48 < 10, 1, 0)
+    return n + d
+}
+'''
+        equations = (HERE.parent/'examples/reading/records.ode').read_text()
+        hexdigit = equations[equations.index('spec fn nibble'):equations.index('spec fn digits')]+'''extern "C" fn classify(c: trace u64<0..256>) -> trace u64<0..17>
+    ensures result == nibble(c)
+    stack(0)
+{
+    let folded = select(c >= 97, c -% 32, c)
+    let a = folded -% 65
+    let d = c -% 48
+    let letter = select(a < 6, folded -% 55, 16)
+    let n = select(d < 10, d, letter)
+    return n
+}
+'''
+        obj = self.src.with_suffix('.o')
+        for arch in TARGETS:
+            def compile_text(source):
+                self.src.write_text(source)
+                order = ode_canon.canonicalize_ode(source, 'classify', target=arch)
+                meta = odec.compile_info(str(self.src), 'classify', target=arch)
+                code = ode_audit.parse_elf64(meta['elf'])['by_name']['.text'][0]['body']
+                return order['contract_id'], code
+
+            def deliver(cid):
+                r = ode_audit.pack_verified(str(self.src), str(obj), target=arch,
+                                            fn_name='classify', c_abi=True, verifier='both')
+                self.assertEqual(r['contract_b32'], cid)
+                self.assertEqual(r['verdict'], 'shown')
+                for name in ('odeverify', 'verify2'):
+                    self.assertTrue(r['verifiers'][name]['ok'])
+
+            for label, plain in [('digit', DIGIT), ('sum', addition), ('hex', hexdigit)]:
+                with self.subTest(arch=arch, task=label):
+                    cid, code = compile_text(plain)
+                    deliver(cid)
+                    data = obj.read_bytes()
+                    self.assertEqual(data.count(code), 1)
+                    # At c=58 the changed sequence counts a colon as a digit.
+                    again, changed = compile_text(plain.replace(' < 10,', ' < 11,'))
+                    self.assertEqual(again, cid)
+                    self.assertNotEqual(code, changed)
+                    self.assertEqual(len(code), len(changed))
+                    obj.write_bytes(data.replace(code, changed))
+                    bad = ode_audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
+                    for name in ('odeverify', 'verify2'):
+                        self.assertFalse(bad['verifiers'][name]['ok'])
+
+                    clause = 'n == nibble(c), n < 17' if label == 'hex' else 'n == digit(c), n < 2'
+                    joined = plain.replace('return n', f'join invariant {clause}\n    return n')
+                    self.assertEqual(compile_text(joined), (cid, code))
+                    if label == 'hex':
+                        continue
+                    explicit = joined.replace('let n = select(c -% 48 < 10, 1, 0)',
+                                              'let small = select(c <= 57, 1, 0)\n    let n = select(c >= 48, small, 0)')
+                    other, longer = compile_text(explicit)
+                    self.assertEqual(other, cid)
+                    self.assertNotEqual(longer, code)
+                    deliver(cid)
 
     def test_limit_reports_the_counter_it_charged(self):
         # A different question at the same item depth does not reset it.

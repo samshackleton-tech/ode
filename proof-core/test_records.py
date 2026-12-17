@@ -389,7 +389,104 @@ class Records:
                 self.assertEqual(rc, 1)
                 self.assertIn(b'keep must include the stack pointer', out)
 
-    def call_files(self, code, needs='', offers='', *, cross=False):
+    def test_row_width_and_scope(self):
+        # Compare the split and call readers. The last in-scope variable
+        # is the data address. A padded row fails *before* scope checking.
+        x = self.x
+        arm = self.arch == 'arm64'
+        n = len(prove.REGISTERS_ARM if arm else prove.REGISTERS) + 1
+        machine = 'machine arm64\n' if arm else ''
+        ret = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
+        tail = 'i 0 4 .b copy\n' if arm else 'i 0 5 .jmp copy\n'
+        st = 'piece 1 00\nfn copy\n'+machine+ret+'stack 0\nfn '+x.name+'\n'+machine+'data 0\n'
+        for code, tag in [(ret, b't split\n'), (tail, b'')]:
+            job = (st+code+'stack 0\n').encode()
+            prefix = b'for copy\n'+x.head+tag+b'k '
+            def check(row, expected, detail=b''):
+                for i, (rc, msg) in enumerate(files(x, self.d, job, prefix+row.encode()+b'\n')):
+                    with self.subTest(tag=tag, row=row, reader=i):
+                        self.assertEqual(rc, 1 if i == 1 and expected else expected, msg[:160])
+                        self.assertIn(detail, msg, msg[:160])
+            for row in ['0', '-0', '0xA', '0 1', '0 0 1', '0 0 -0 1', str(2**150), '0'+' 0'*(n-1)+' 1']:
+                check(row, 0)
+            for row in ['0 0', '0 1 0', '0 00', '0 -0', '0 0x0', '0 -0x00', '0'+' 0'*(n+1)]:
+                check(row, 2, b'trailing zero')
+            for row in ['0XA', '-0X10', '+1', '1_0']:
+                check(row, 2)
+            check('0'+' 0'*n+' 1', 1, b'unknown')
+
+    def test_scalar_and_decimal_record_fields(self):
+        ret = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
+        st = ret+'arg x number\nstack 0\n'
+        self.replay(st+'linpre -0xF x 1\n', 'join 1\nslot value -0x10\n', True)
+        for token in ('0_1', '+1', '-0', '0x1'):
+            for field in ('atleast x ', 'below x ', 'mbelow x 0 '):
+                with self.subTest(token=token, field=field):
+                    self.replay(st+field+token+'\n', '', False)
+            self.replay(st, 'join '+token+'\n', False)
+        self.replay(st, 'join 1\nslot value -0X10\n', False)
+
+    def test_know_proves_the_row_before_use(self):
+        tail = 'i 0 4 .b copy\n' if self.arch == 'arm64' else 'i 0 5 .jmp copy\n'
+        # x + y >= 0 from two register bounds. The first two k records
+        # need no evidence. The third must consume exactly one derivation.
+        rows = 'k 0\nk 0 1\nk 0 1 1\n'
+        derivation = 'r 0 1\nr 0 0 1\nr -1 -1 -1\ns 0 1 1 1 1\ns 2 1 3 1 1\nq\n'
+        spaced = 'k 0 1 0 1\nr 0 1\nr 0 0 0 1\nr -1 -1 0 -1\ns 0 1 1 1 1\ns 2 1 3 1 1\nq\n'
+        for proof, ok in [(rows+derivation+'t next\n', True), (spaced, True), (rows, False), ('k -1\n', False),
+                          (rows+derivation.replace('r 0 1', 'r -1 1'), False),
+                          ('k 0\nt next\n'+derivation, False)]:
+            with self.subTest(proof=proof):
+                for rc, msg in self.call_files(tail, steps=proof):
+                    self.assertEqual(rc, 0 if ok else 1, msg[:180])
+
+    def test_split_premises_belong_to_one_arm(self):
+        x = self.x
+        head, last = x.proof.rsplit(b'q\n', 2)[:2]
+        zeros = b'' if self.arch == 'arm64' else b' 0'*7
+        cut = b'-4'+zeros+b' 1\n'
+        other = b'3'+zeros+b' -1\n'
+        # Both arms still need the upper-bound proof for 2*x. Also cite
+        # the new premise in each arm; swapping them must fail membership.
+        def arm(row):
+            return last.replace(b's ', b'r '+row+b's ', 1)+b'q\n'
+        prefix = head+b'q\nt split\n'
+        for row, body, ok in [(b'k '+cut, arm(cut)+arm(other), True), (b'', arm(cut)+arm(other), False),
+                              (b'k '+cut, arm(cut), False), (b'k '+cut, arm(other), False),
+                              (b'k '+cut, arm(other)+arm(cut), False)]:
+            for rc, msg in files(x, self.d, x.st, prefix+row+body):
+                self.assertEqual(rc, 0 if ok else 1, msg[:180])
+
+    def test_steps_use_decimal_naturals(self):
+        x = self.x
+        step = next(s for s in x.body.splitlines() if s.startswith(b's '))
+        def replay(fields, expected):
+            changed = x.proof.replace(step, ('s '+' '.join(fields)).encode(), 1)
+            for i, (rc, msg) in enumerate(files(x, self.d, x.st, changed)):
+                with self.subTest(fields=fields, reader=i):
+                    self.assertEqual(rc, 1 if i == 1 and expected else expected, msg[:180])
+        parts = step.decode().split()[1:]
+        replay(['0'+s for s in parts], 0)
+        large = 2**160
+        replay([str(int(s)*large) if i in (1,3,4) else s for i,s in enumerate(parts)], 0)
+        for i, s in enumerate(parts):
+            for token in ('0x'+s, '+'+s, '-'+s, '0_'+s):
+                replay(parts[:i]+[token]+parts[i+1:], 2)
+            replay(parts[:i]+['0' if i in (1,3,4) else str(large)]+parts[i+1:], 1)
+
+    def test_pending_equation_does_not_consume_a_return_case(self):
+        ret = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
+        job = ret+'stack 0\ndef inc x = (bin + (name x) (num 1))\n'
+        clause = 'fact (bin == (call inc (num 0)) (num 1))\n'
+        second = 'fact (bin == (call inc (num 1)) (num 2))\n'
+        # The second copy is held and consumes nothing. The next record
+        # belongs to the other equation; only then is a return split legal.
+        prefix = 'check 0\n'+clause+clause+second+'t open 0\n'
+        self.replay(job, prefix+'t open 1\nt split\nk 0\n', True)
+        for tag in ('split', 'cases'):
+            self.replay(job, prefix+f't {tag}\nk 0\nt open 1\nt open 1\n', False)
+
+    def call_files(self, code, needs='', offers='', *, cross=False, steps=''):
         # The helper just returns. Its contract alone determines which
         # arguments the caller must show are safe for the trace.
         arm = self.arch == 'arm64'
@@ -397,7 +494,8 @@ class Records:
         ret = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
         st = ('fn copy\n' + (machine if arm else '') + ret + needs + 'stack 0\n'
               'fn give\n' + (machine if arm != cross else '') + code + offers + 'stack 32\n')
-        return files(SimpleNamespace(name='give', table=self.x.table), self.d, st.encode(), b'for copy\nfor give\n')
+        return files(SimpleNamespace(name='give', table=self.x.table), self.d, st.encode(),
+                     b'for copy\nfor give\n'+steps.encode())
 
     def ordinary_call(self, offset):
         if self.arch == 'arm64':
@@ -497,10 +595,16 @@ class Records:
             self.assertTrue(rc == 0 and parts.endswith(b'.more\n.back\n'+yes[1]), parts)
             rc, parts = reply(packet(first.split(end)[0]+end, 1, end))
             self.assertTrue(rc == 0 and b'arithmetic proof group left open' in parts)
+        # A failed batch must leave the preceding checkpoint intact.
+        for bad in (b'k 0 0\n', b'r -1\ns 0 0x1 0 1 1\nq\n'):
+            rc, parts = reply(packet(bad, bad.count(b'\n'))+packet(x.body))
+            self.assertEqual(rc, 0)
+            self.assertTrue(parts.endswith(b'.end\n'+yes[1]), parts)
+            self.assertEqual(parts.count(b'shown'), 1)
         for raw in (packet(x.body, n+1), packet(x.body[:-1], n+2), packet(b'', 1)):
             rc, parts = reply(raw)
             self.assertTrue(rc == 2 and b'EOF' in parts and b'shown' not in parts, (rc, parts))
-        for malformed, reason in [(b'lines 2x\n', b'count'), (b'back\r', b'lines N or back'),
+        for malformed, reason in [(b'lines 2x\n', b'count'), (b'lines 0_1\n', b'count'), (b'back\r', b'lines N or back'),
                                   (b'lines\t1\n', b'lines N or back')]:
             rc, parts = reply(malformed)
             self.assertTrue(rc == 2 and reason in parts and parts.endswith(b'.end\n'), (rc, parts))

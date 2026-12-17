@@ -80,6 +80,24 @@ def nextRecord (input : IO.FS.Stream) : IO (Option String) := do
 
 def rest (line : String) (n : Nat) : String := " ".intercalate ((words line).drop n)
 
+/-- Decimal fields in records contain digits only, with no separators. -/
+def recordNat (s : String) : Option Nat :=
+  if s.isEmpty then none else readDigits 10 s.toList 0
+
+/-- A constant alone or a list through the last nonzero coefficient.
+The last position determines which variables the line can name. -/
+def readProofRow : List String → Except String Row
+  | [] => throw "refused: empty proof row"
+  | c :: cs => do
+    let (some k, some xs) := (readInt c, cs.mapM readInt) | throw "refused: expected integers in a proof row"
+    if xs.getLast? == some 0 then throw "refused: trailing zero coefficient in proof row"
+    pure ⟨xs, k⟩
+
+def readProofStep (fields : List String) : Except String Step :=
+  match fields.mapM recordNat with
+  | some [i, a, j, b, d] => pure ⟨i, a, j, b, d⟩
+  | _ => throw "refused: expected five decimal natural numbers in an arithmetic step"
+
 def readLinPairs : List String → Option (List (String × Int))
   | [] => some []
   | x :: a :: rest => do
@@ -120,9 +138,8 @@ def slotOnce (what line name : String) (o : Int) (names : List (String × Nat)) 
 /-- A vector register by its name: `zmm`, `v`, `xmm` or `ymm` followed by a number below 32. -/
 def vecOrFail (name : String) : Except String Nat :=
   let parsed :=
-    if name.startsWith "zmm" then (name.drop 3).toNat?
-    else if name.startsWith "xmm" || name.startsWith "ymm" then (name.drop 3).toNat?
-    else if name.startsWith "v" then (name.drop 1).toNat?
+    if name.startsWith "zmm" || name.startsWith "xmm" || name.startsWith "ymm" then recordNat (name.drop 3).toString
+    else if name.startsWith "v" then recordNat (name.drop 1).toString
     else none
   match parsed with
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
@@ -221,25 +238,25 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if !row.wayNeeds.contains need then
       let fdesc := match need with | some w => s!"`{w}`" | none => "none"
       throw s!"refused: instruction `{insText}` has feature {fdesc}, which no encoding of its row carries"
-    let (some a, some b) := (a.toNat?, b.toNat?) | throw s!"cannot read {line}"
+    let (some a, some b) := (recordNat a, recordNat b) | throw s!"cannot read {line}"
     if t.codePcs.contains a then throw s!"refused: duplicate instruction at pc {a}"
     else do
       let t' ← onLast fun g => { g with code := (a, ⟨row.effect, pieceBind g.piece bind, b, need⟩) :: g.code }
       pure { t' with codePcs := t.codePcs.insert a }
   | ["arg", name, "number"] => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .number)] } }
   | ["arg", name, "bytes", len] =>
-    let k := match len.toNat? with | some n => .bytesConst n | none => .bytes len
+    let k := match recordNat len with | some n => .bytesConst n | none => .bytes len
     onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, k)] } }
-  | ["arg", name, "out", n] => match n.toNat? with
+  | ["arg", name, "out", n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .out n)] } }
     | none => throw s!"cannot read {line}"
-  | ["arg", name, "fixed", n] => match n.toNat? with
+  | ["arg", name, "fixed", n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .fixed n)] } }
     | none => throw s!"cannot read {line}"
-  | ["arg", name, "inout", n] => match n.toNat? with
+  | ["arg", name, "inout", n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .inout n)] } }
     | none => throw s!"cannot read {line}"
-  | ["arg", name, "valarray", len, ch, el] => match ch.toNat?, el.toNat? with
+  | ["arg", name, "valarray", len, ch, el] => match recordNat ch, recordNat el with
     | some ch, some el =>
       if ch == 0 || el == 0 || el % 4 != 0 then throw s!"cannot read {line}"
       else onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .valArray len ch el)] } }
@@ -251,7 +268,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     -- (two numbers before the expression: the part of the run spoken of, its first byte and how many bytes)
     match more with
     | a :: m :: _ =>
-      match a.toNat?, m.toNat? with
+      match recordNat a, recordNat m with
       | some a, some m => do
         let e ← readSExpr (rest line 4)
         onLast fun g => { g with contract := { g.contract with ensuresW := g.contract.ensuresW ++ [⟨name, e, some (a, m)⟩] } }
@@ -264,11 +281,11 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["needs", what] =>
     if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
     else onLast fun g => { g with contract := { g.contract with needs := g.contract.needs ++ [what] } }
-  | ["below", name, n] => match n.toNat? with
+  | ["below", name, n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with bounds := g.contract.bounds ++ [(name, n)] } }
     | none => throw s!"cannot read {line}"
   | ["retbelow", value] | ["retfrom", value] => onLastE fun g => do
-    let some n := value.toNat? | throw s!"cannot read {line}"
+    let some n := recordNat value | throw s!"cannot read {line}"
     let b := g.contract.retRange
     let upper := fields.head? == some "retbelow"
     if !g.contract.givesNumber || n == 0 || n ≥ M64 || value != toString n || b.lo != 0 ||
@@ -276,30 +293,30 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       throw s!"refused: invalid result interval: {line}"
     let bounds := if upper then { b with hi := some n } else { b with lo := n }
     pure { g with contract := { g.contract with retRange := bounds } }
-  | ["outbelow", name, off, sz, n] => match off.toNat?, sz.toNat?, n.toNat? with
+  | ["outbelow", name, off, sz, n] => match recordNat off, recordNat sz, recordNat n with
     | some off, some sz, some n =>
       if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
         onLast fun g => { g with contract := { g.contract with outBounds := g.contract.outBounds ++ [(name, off, sz, n)] } }
       else throw s!"cannot read {line}"
     | _, _, _ => throw s!"cannot read {line}"
-  | ["rbelow", name, off, sz, n] => match off.toNat?, sz.toNat?, n.toNat? with
+  | ["rbelow", name, off, sz, n] => match recordNat off, recordNat sz, recordNat n with
     | some off, some sz, some n =>
       if (sz == 1 || sz == 2 || sz == 4 || sz == 8) && n > 0 then
         onLast fun g => { g with contract := { g.contract with regBounds := g.contract.regBounds ++ [(name, off, sz, n)] } }
       else throw s!"cannot read {line}"
     | _, _, _ => throw s!"cannot read {line}"
-  | ["mbelow", name, off, n] => match off.toNat?, n.toNat? with
+  | ["mbelow", name, off, n] => match recordNat off, recordNat n with
     | some off, some n => onLast fun g => { g with contract := { g.contract with mbounds := g.contract.mbounds ++ [(name, off, n)] } }
     | _, _ => throw s!"cannot read {line}"
   | ["lanes", table, count] => onLast fun g => { g with contract := { g.contract with lanes := g.contract.lanes ++ [(table, count)] } }
-  | ["atleast", name, n] => match n.toNat? with
+  | ["atleast", name, n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with atLeast := g.contract.atLeast ++ [(name, n)] } }
     | none => throw s!"cannot read {line}"
-  | ["align", name, n] => match n.toNat? with
+  | ["align", name, n] => match recordNat n with
     | some n => if n > 0 then onLast fun g => { g with contract := { g.contract with aligns := g.contract.aligns ++ [(name, n)] } }
                 else throw s!"cannot read {line}"
     | none => throw s!"cannot read {line}"
-  | ["disjoint", a, b, n] => match n.toNat? with
+  | ["disjoint", a, b, n] => match recordNat n with
     | some n => if n > 0 then onLast fun g => { g with contract := { g.contract with disjoint := g.contract.disjoint ++ [(a, b, n)] } }
                 else throw s!"cannot read {line}"
     | none => throw s!"cannot read {line}"
@@ -321,10 +338,10 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "keepsvec" :: regs => do
     let rs ← regs.mapM vecOrFail
     onLast fun g => { g with contract := { g.contract with customKeepsVec := some rs } }
-  | ["piece", align, hex] => match align.toNat?, readBytes hex.toList with      -- the read-only data of an object file
+  | ["piece", align, hex] => match recordNat align, readBytes hex.toList with      -- the read-only data of an object file
     | some align, some bytes => pure { t with pieces := t.pieces ++ [{ bytes := bytes, align := align }] }
     | _, _ => throw "cannot read the bytes of a file's read-only data"
-  | ["data", k] => match k.toNat?, t.fns.reverse with       -- the function is of the file whose read-only data has that number
+  | ["data", k] => match recordNat k, t.fns.reverse with       -- the function is of the file whose read-only data has that number
     | some k, last :: before =>
       if !last.code.isEmpty then throw s!"refused: `data` after an instruction of the function: {line}"
       else if t.pieces.length ≤ k then throw s!"refused: no read-only data of that number stands before: {line}"
@@ -332,7 +349,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | _, _ => throw s!"cannot read {line}"
   | ["needsif", what, name, n] =>
     if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
-    else match n.toNat? with
+    else match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with needsIf := g.contract.needsIf ++ [(what, name, n)] } }
     | none => throw s!"cannot read {line}"
   | "returns" :: _ => do
@@ -353,12 +370,12 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | _ => throw s!"cannot read {line}"
   | ["stack", n] => do
     if t.hasStack then throw s!"refused: duplicate stack base: {line}"
-    let some n := n.toNat? | throw s!"cannot read {line}"
+    let some n := recordNat n | throw s!"cannot read {line}"
     let t' ← onLast fun g => { g with contract := { g.contract with stack := n } }
     pure { t' with hasStack := true }
   | ["stackbits", step, arg, sub, div] | ["stacklin", step, arg, sub, div] => onLastE fun g => do
     if g.contract.stackBits.isSome then throw s!"refused: duplicate stack term: {line}"
-    let (some a, some b, some d) := (step.toNat?, sub.toNat?, div.toNat?) | throw s!"cannot read {line}"
+    let (some a, some b, some d) := (recordNat step, recordNat sub, recordNat div) | throw s!"cannot read {line}"
     if d == 0 then throw s!"cannot read {line}"
     let term : StackBits := ⟨a, arg, b, d, fields.head? == some "stacklin"⟩
     pure { g with contract := { g.contract with stackBits := some term } }
@@ -379,21 +396,21 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       throw s!"refused: the proof speaks of {name}, which is no function of the statement"
     pure { t with cur := some name, sections := t.sections.insert name, block := .outside }
   | ["place", pc] => do
-    let t' ← onCur fun g => match pc.toNat? with
+    let t' ← onCur fun g => match recordNat pc with
       | some pc =>
         if g.places.any (fun p => p.pc == pc) then throw s!"refused: two places at {pc}"
         else pure { g with places := g.places ++ [{ pc := pc, names := [], keep := [], facts := [], decreases := .num 0 }] }
       | none => throw s!"cannot read {line}"
     pure { t' with block := .place }
   | ["join", pc] => do
-    let t' ← onCur fun g => match pc.toNat? with
+    let t' ← onCur fun g => match recordNat pc with
       | some pc =>
         if g.places.any (fun p => p.pc == pc) then throw s!"refused: two places at {pc}"
         else pure { g with places := g.places ++ [{ pc := pc, names := [], keep := [], facts := [], decreases := .num 0, isJoin := true }] }
       | none => throw s!"cannot read {line}"
     pure { t' with block := .place }
   | ["check", pc] => do
-    let t' ← onCur fun g => match pc.toNat? with
+    let t' ← onCur fun g => match recordNat pc with
       | some pc =>
         pure { g with checks := g.checks ++ [{ pc := pc, names := [], facts := [] }] }
       | none => throw s!"cannot read {line}"
@@ -456,7 +473,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | _ => throw s!"refused: a place's lanes are said by the use of a definition: {line}"
   | "cell" :: off :: x :: _ => do
     -- cell OFF X E: of the sixty-four bytes OFF above the stack pointer, word X (0 to 15) is the word E
-    match off.toNat? with
+    match recordNat off with
     | some o => do let e ← readSExpr (rest line 3); inPlace fun p => { p with cells := p.cells ++ [⟨o, x, e⟩] }
     | none => throw s!"refused: a place's cell lies a number of bytes above the stack pointer: {line}"
   | "wrote" :: run :: _ => do
@@ -470,26 +487,20 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     | .index (.call f args) hi => inPlace fun p => { p with wrote := some (run, hi, f, args, true) }
     | _ => throw s!"refused: what a place says is written is said by the use of a definition, up to a place: {line}"
   | ["t", name] => onCur fun g => pure { g with proof := .tag name 0 :: g.proof }
-  | ["t", name, n] => match n.toNat? with
+  | ["t", name, n] => match recordNat n with
     | some n => onCur fun g => pure { g with proof := .tag name n :: g.proof }
     | none => throw s!"cannot read {line}"
-  | "k" :: constant :: coefficients => match readInt constant, coefficients.mapM readInt with
-    | some c, some cs => onCur fun g => pure { g with proof := .know ⟨cs, c⟩ :: g.proof }
-    | _, _ => throw s!"cannot read {line}"
-  | "r" :: constant :: coefficients => do
+  | "k" :: ws => do
+    let row ← readProofRow ws
+    onCur fun g => pure { g with proof := .know row :: g.proof }
+  | "r" :: ws => do
     if !t.steps.isEmpty then throw "refused: premise after arithmetic step"
-    match readInt constant, coefficients.mapM readInt with
-    | some c, some cs =>
-      if cs.getLast? == some 0 then throw "refused: trailing zero coefficient in arithmetic premise"
-      else pure { t with startRows := ⟨cs, c⟩ :: t.startRows }
-    | _, _ => throw s!"cannot read {line}"
-  | "s" :: numbers => do
+    pure { t with startRows := (← readProofRow ws) :: t.startRows }
+  | "s" :: ws => do
     if t.startRows.isEmpty then throw "refused: arithmetic step without a premise"
-    match numbers.mapM String.toNat? with
-    | some [i, a, j, b, d] => pure { t with steps := ⟨i, a, j, b, d⟩ :: t.steps }
-    | _ => throw s!"cannot read {line}"
+    pure { t with steps := (← readProofStep ws) :: t.steps }
   | "clear" :: pcStr :: reg :: _ => do
-    let pc ← match pcStr.toNat? with | some n => pure n | none => throw s!"cannot read {line}"
+    let pc ← match recordNat pcStr with | some n => pure n | none => throw s!"cannot read {line}"
     let e ← readSExpr (rest line 3)
     onCur fun g => do
       let r ← regOn g.contract.arm64 reg

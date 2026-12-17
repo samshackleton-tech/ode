@@ -967,10 +967,11 @@ def main (args : List String) : IO UInt32 := do
           specMeta := specMetaAtStop baseCtx, needMeta := varOrigins baseCtx, heldMeta := heldMetaFor baseCtx,
           inputMeta := inputMetaFor baseCtx } }
         if let ["--outline", _, focus, _, _, _] := args then
-          if focus != "-" && focus.toNat?.isNone then
+          let item := recordNat focus
+          if focus != "-" && item.isNone then
             IO.println "outline expects an item number or -"; return 2
           if let some why := passIssue ctx then IO.println why; return 1
-          match proofOutline ctx f.proof.toArray focus.toNat? with
+          match proofOutline ctx f.proof.toArray item with
           | .ok records =>
             if let some why := resultVerdict ctx f.proof then IO.println why; return 1
             IO.println (String.intercalate "\n" records.toList); return 0
@@ -1103,7 +1104,7 @@ def main (args : List String) : IO UInt32 := do
         let some command ← nextRecord stdin | break
         match words command with
         | ["lines", count] =>
-          let some n := count.toNat? | say "refused: expected a decimal record count\n.end\n"; return 2
+          let some n := recordNat count | say "refused: expected a decimal record count\n.end\n"; return 2
           let mut batch := Except.ok (ε := String) baseJob
           for _ in [:n] do
             let some line ← nextRecord stdin | say "refused: EOF inside counted batch\n.end\n"; return 2

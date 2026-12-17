@@ -263,7 +263,7 @@ pub(crate) fn format_errs(context: &str, text: &str, errs: Vec<Rich<'_, char>>) 
 
 // str::lines consumes LF or CRLF, not a CR at EOF. Check the entire
 // record before trimming, including identifiers and nested expressions.
-fn record<'a>(raw: &'a str, kind: &str, n: usize) -> Result<&'a str, String> {
+pub(crate) fn record<'a>(raw: &'a str, kind: &str, n: usize) -> Result<&'a str, String> {
     if raw.chars().any(|c| matches!(c as u32,
         0..=31 | 127..=160 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000
     )) {
@@ -314,18 +314,19 @@ fn sexpr_parser<'src>() -> impl Parser<'src, &'src str, SExpr, ParseErr<'src>> +
     })
 }
 
-fn uint_tok<'src, T>() -> impl Parser<'src, &'src str, T, ParseErr<'src>> + Clone
-where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
-{
-    word().try_map(|s, span| {
-        if !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Rich::custom(span, format!("expected unsigned integer, got `{s}`")));
-        }
-        s.parse::<T>()
-            .map_err(|e| Rich::custom(span, format!("bad integer `{s}`: {e}")))
-    })
+pub(crate) fn decimal<T: std::str::FromStr>(s: &str) -> Result<T, String> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("expected decimal digits, got `{s}`"));
+    }
+    s.parse().map_err(|_| format!("integer `{s}` out of range"))
+}
+
+pub(crate) fn offset(s: &str) -> Result<i64, String> {
+    i64::try_from(parse_int(s)?).map_err(|_| format!("offset `{s}` out of range"))
+}
+
+fn uint_tok<'src, T: std::str::FromStr>() -> impl Parser<'src, &'src str, T, ParseErr<'src>> + Clone {
+    word().try_map(|s, span| decimal(&s).map_err(|e| Rich::custom(span, e)))
 }
 
 fn u64_tok<'src>() -> impl Parser<'src, &'src str, u64, ParseErr<'src>> + Clone {
@@ -334,17 +335,6 @@ fn u64_tok<'src>() -> impl Parser<'src, &'src str, u64, ParseErr<'src>> + Clone 
 
 fn usize_tok<'src>() -> impl Parser<'src, &'src str, usize, ParseErr<'src>> + Clone {
     uint_tok::<usize>()
-}
-
-fn i64_tok<'src>() -> impl Parser<'src, &'src str, i64, ParseErr<'src>> + Clone {
-    word().try_map(|s, span| {
-        let digits = s.strip_prefix('-').unwrap_or(&s);
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Rich::custom(span, format!("expected signed integer, got `{s}`")));
-        }
-        s.parse::<i64>()
-            .map_err(|e| Rich::custom(span, format!("bad i64 `{s}`: {e}")))
-    })
 }
 
 fn bigint_tok<'src>() -> impl Parser<'src, &'src str, Int, ParseErr<'src>> + Clone {
@@ -431,7 +421,8 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
     let sx = sexpr_parser();
     let u64p = u64_tok();
     let usp = usize_tok();
-    let i64p = i64_tok();
+    let size = uint_tok::<i64>();
+    let bound = uint_tok::<Int>();
     let bi = bigint_tok();
 
     let fn_rec = kw("fn")
@@ -498,9 +489,9 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
                     Ok(ArgKind::Bytes(tok))
                 }
             }),
-        kw("out").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Out),
-        kw("fixed").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Fixed),
-        kw("inout").ignore_then(s1.clone()).ignore_then(w.clone()).map(ArgKind::Inout),
+        kw("out").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Out(n.to_string())),
+        kw("fixed").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Fixed(n.to_string())),
+        kw("inout").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Inout(n.to_string())),
         kw("valarray")
             .ignore_then(s1.clone())
             .ignore_then(w.clone())
@@ -568,20 +559,15 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(w.clone())
         .then_ignore(s1.clone())
-        .then(uint_tok::<Int>())
+        .then(bound.clone())
         .map(|((a, b), v)| StmtRecord::NeedsIf(a, b, v));
 
     let below_rec = kw("below")
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
         .then_ignore(s1.clone())
-        .then(bi.clone())
-        .try_map(|(a, b), span| {
-            if b.is_negative() {
-                return Err(Rich::custom(span, "below bound must be non-negative"));
-            }
-            Ok(StmtRecord::Below(a, b))
-        });
+        .then(bound.clone())
+        .map(|(a, b)| StmtRecord::Below(a, b));
 
     let endpoint = s1.clone().ignore_then(w.clone()).try_map(|word, span| {
         let n = word.parse::<u64>().map_err(|_| Rich::custom(span, "invalid result bound"))?;
@@ -595,55 +581,25 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         kw("retfrom").ignore_then(endpoint).map(StmtRecord::RetFrom),
     ));
 
-    let outbelow_rec = kw("outbelow")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(u64p.clone())
-        .then_ignore(s1.clone())
-        .then(u64p.clone())
-        .then_ignore(s1.clone())
-        .then(bi.clone())
-        .try_map(|(((nm, off), sz), bnd), span| {
-            let off_u = usize::try_from(off).map_err(|_| Rich::custom(span, "outbelow offset overflow"))?;
-            let sz_u = usize::try_from(sz).map_err(|_| Rich::custom(span, "outbelow width overflow"))?;
-            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() || off_u.checked_add(sz_u).is_none() {
-                return Err(Rich::custom(span, "invalid outbelow width, offset, or bound"));
+    let field_bound = s1.clone().ignore_then(w.clone())
+        .then_ignore(s1.clone()).then(usp.clone())
+        .then_ignore(s1.clone()).then(usp.clone())
+        .then_ignore(s1.clone()).then(bound.clone())
+        .try_map(|(((nm, off), sz), limit), span| {
+            if !matches!(sz, 1 | 2 | 4 | 8) || !limit.is_positive() || off.checked_add(sz).is_none() {
+                return Err(Rich::custom(span, "invalid field width, offset, or bound"));
             }
-            Ok(StmtRecord::OutBelow(nm, off_u, sz_u, bnd))
+            Ok((nm, off, sz, limit))
         });
-
-    let rbelow_rec = kw("rbelow")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(u64p.clone())
-        .then_ignore(s1.clone())
-        .then(u64p.clone())
-        .then_ignore(s1.clone())
-        .then(bi.clone())
-        .try_map(|(((nm, off), sz), bnd), span| {
-            let off_u = usize::try_from(off).map_err(|_| Rich::custom(span, "rbelow offset overflow"))?;
-            let sz_u = usize::try_from(sz).map_err(|_| Rich::custom(span, "rbelow width overflow"))?;
-            if !matches!(sz_u, 1 | 2 | 4 | 8) || !bnd.is_positive() || off_u.checked_add(sz_u).is_none() {
-                return Err(Rich::custom(span, "invalid rbelow width, offset, or bound"));
-            }
-            Ok(StmtRecord::RBelow(nm, off_u, sz_u, bnd))
-        });
-
+    let outbelow_rec = kw("outbelow").ignore_then(field_bound.clone())
+        .map(|(nm, off, sz, b)| StmtRecord::OutBelow(nm, off, sz, b));
+    let rbelow_rec = kw("rbelow").ignore_then(field_bound)
+        .map(|(nm, off, sz, b)| StmtRecord::RBelow(nm, off, sz, b));
     let mbelow_rec = kw("mbelow")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(i64p.clone())
-        .then_ignore(s1.clone())
-        .then(bi.clone())
-        .try_map(|((nm, off), bnd), span| {
-            if off < 0 || bnd.is_negative() {
-                return Err(Rich::custom(span, "mbelow offset and bound must be non-negative"));
-            }
-            Ok(StmtRecord::MBelow(nm, off, bnd))
-        });
+        .ignore_then(s1.clone()).ignore_then(w.clone())
+        .then_ignore(s1.clone()).then(size.clone())
+        .then_ignore(s1.clone()).then(bound.clone())
+        .map(|((nm, off), bnd)| StmtRecord::MBelow(nm, off, bnd));
 
     let lanes_rec = kw("lanes")
         .ignore_then(s1.clone())
@@ -656,14 +612,14 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
         .then_ignore(s1.clone())
-        .then(bi.clone())
+        .then(bound.clone())
         .map(|(a, b)| StmtRecord::AtLeast(a, b));
 
     let align_rec = kw("align")
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
         .then_ignore(s1.clone())
-        .then(bi.clone())
+        .then(bound.clone())
         .try_map(|(nm, al), span| {
             if !al.is_positive() {
                 return Err(Rich::custom(span, "align must be positive"));
@@ -677,7 +633,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(w.clone())
         .then_ignore(s1.clone())
-        .then(bi.clone())
+        .then(bound.clone())
         .try_map(|((a, b), ln), span| {
             if !ln.is_positive() {
                 return Err(Rich::custom(span, "disjoint length must be positive"));
@@ -702,28 +658,15 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(w.clone())
         .map(StmtRecord::ResultName);
 
-    let stack_rec = kw("stack")
-        .ignore_then(s1.clone())
-        .ignore_then(i64p.clone())
-        .try_map(|s, span| {
-            if s < 0 {
-                return Err(Rich::custom(span, "stack budget must be non-negative"));
-            }
-            Ok(StmtRecord::Stack(s))
-        });
-
+    let stack_rec = kw("stack").ignore_then(s1.clone()).ignore_then(size.clone()).map(StmtRecord::Stack);
     let scale_rec = choice((kw("stacklin").to(true), kw("stackbits").to(false)))
-        .then_ignore(s1.clone())
-        .then(i64p.clone())
-        .then_ignore(s1.clone())
-        .then(w.clone())
-        .then_ignore(s1.clone())
-        .then(i64p.clone())
-        .then_ignore(s1.clone())
-        .then(i64p.clone())
+        .then_ignore(s1.clone()).then(size.clone())
+        .then_ignore(s1.clone()).then(w.clone())
+        .then_ignore(s1.clone()).then(size.clone())
+        .then_ignore(s1.clone()).then(size)
         .try_map(|((((linear, step), arg), sub), div), span| {
-            if step < 0 || sub < 0 || div <= 0 {
-                return Err(Rich::custom(span, "stack scale step/sub must be non-negative and divisor positive"));
+            if div == 0 {
+                return Err(Rich::custom(span, "stack scale divisor must be positive"));
             }
             Ok(StmtRecord::Scale(StackScale { linear, step, arg, sub, div }))
         });
@@ -948,9 +891,25 @@ enum ProofRecord {
     Tag(String, usize),
     Know(Row),
     Clear(u64, String, SExpr),
-    RefuteR(Int, Vec<Int>),
+    RefuteR(Row),
     Step(RefuteStep),
     EndRefute,
+}
+
+// Scope is checked at use. Check the width before making the row sparse.
+pub(crate) fn proof_row(fields: &[&str]) -> Result<Row, String> {
+    let (c, cs) = fields.split_first().ok_or("empty proof row")?;
+    let k = parse_int(c)?;
+    let v = cs.iter().map(|s| parse_int(s)).collect::<Result<Vec<_>, _>>()?;
+    if v.last().is_some_and(Zero::is_zero) {
+        return Err("trailing zero coefficient in proof row".into());
+    }
+    Ok(r_new(k, v))
+}
+
+pub(crate) fn proof_step(fields: &[&str]) -> Result<RefuteStep, String> {
+    let [i, a, j, b, d] = fields else { return Err("expected five fields in an arithmetic step".into()) };
+    Ok(RefuteStep { i: decimal(i)?, a: decimal(a)?, j: decimal(j)?, b: decimal(b)?, d: decimal(d)? })
 }
 
 fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseErr<'src>> {
@@ -959,8 +918,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let sx = sexpr_parser();
     let u64p = u64_tok();
     let usp = usize_tok();
-    let i64p = i64_tok();
-    let bi = bigint_tok();
+    let i64p = word().try_map(|s, span| offset(&s).map_err(|e| Rich::custom(span, e)));
 
     let for_rec = kw("for").ignore_then(s1.clone()).ignore_then(w.clone()).map(ProofRecord::For);
     let place_rec = kw("place")
@@ -1093,34 +1051,16 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let tag_rec = kw("t")
         .ignore_then(s1.clone())
         .ignore_then(w)
-        .then(s1.clone().ignore_then(usp.clone()).or_not())
+        .then(s1.clone().ignore_then(usp).or_not())
         .map(|(tag, arg)| ProofRecord::Tag(tag, arg.unwrap_or(0)));
 
-    let know_rec = kw("k")
-        .ignore_then(s1.clone())
-        .ignore_then(bi.clone())
-        .then(s1.clone().ignore_then(bi.clone()).repeated().collect::<Vec<_>>())
-        .map(|(c, v)| ProofRecord::Know(r_new(c, v)));
-
-    let refute_r_rec = kw("r")
-        .ignore_then(s1.clone())
-        .ignore_then(bi.clone())
-        .then(s1.clone().ignore_then(bi.clone()).repeated().collect::<Vec<_>>())
-        .map(|(c, v)| ProofRecord::RefuteR(c, v));
-
-    let step_rec = kw("s")
-        .ignore_then(s1.clone())
-        .ignore_then(usp.clone())
-        .then_ignore(s1.clone())
-        .then(bi.clone())
-        .then_ignore(s1.clone())
-        .then(usp)
-        .then_ignore(s1.clone())
-        .then(bi.clone())
-        .then_ignore(s1)
-        .then(bi)
-        .map(|((((i, a), j), b), d)| ProofRecord::Step(RefuteStep { i, a, j, b, d }));
-
+    let fields = s1.ignore_then(any().repeated().to_slice())
+        .map(|s: &'src str| s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>());
+    let row = fields.clone().try_map(|ws, span| proof_row(&ws).map_err(|e| Rich::custom(span, e)));
+    let know_rec = kw("k").ignore_then(row.clone()).map(ProofRecord::Know);
+    let refute_r_rec = kw("r").ignore_then(row).map(ProofRecord::RefuteR);
+    let step_rec = kw("s").ignore_then(fields)
+        .try_map(|ws, span| proof_step(&ws).map(ProofRecord::Step).map_err(|e| Rich::custom(span, e)));
     let end_refute_rec = kw("q").map(|_| ProofRecord::EndRefute);
 
     choice(vec![
@@ -1307,15 +1247,12 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Clear(pc, reg, ex));
             }
-            ProofRecord::RefuteR(c, v) => {
+            ProofRecord::RefuteR(row) => {
                 cur_blk = CurProofBlock::None;
                 if !steps.is_empty() {
                     return Err(format!("premise after arithmetic step: {line}"));
                 }
-                if v.last().is_some_and(Zero::is_zero) {
-                    return Err(format!("trailing zero coefficient in arithmetic premise: {line}"));
-                }
-                rows.push(r_new(c, v));
+                rows.push(row);
             }
             ProofRecord::Step(step) => {
                 if rows.is_empty() {
