@@ -39,7 +39,7 @@ def bindings_for(arch):
     entries = {BLOCK[arch]: ('block', block), DIGEST[arch]: ('digest', digest)}
     if arch == 'x86_64':
         entries.update({
-            'yi67u6uajq2g5k57raj7vbmb46wsbuxwuvhpi3pmmmgjrh6xpxoq': ('digest16', digest),
+            'b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga': ('digest16', digest),
             'gw5gsievoxk5m4giy2czmea5bafjsogddcaelxch6dz5trpkozja': ('fast', block),
             'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa':
                 ('parallel', 'dst: *mut u32, cv: *const u32, msg: *const u32, meta: *const u32'),

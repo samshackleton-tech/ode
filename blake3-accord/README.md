@@ -45,9 +45,11 @@ Choose the contract for your processor and the number of chunks processed togeth
 |---|---|---|
 | `digest` | x86-64 with AVX | [AVX, one chunk at a time](kernels/orders/x86_64/h4pjnulk2ahmvfeic2erniurqfgparkuj7ug5mymkhwe7iknnusq.ocl) |
 | `digest` | AArch64 | [NEON, one chunk at a time](kernels/orders/arm64/daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa.ocl) |
-| `digest16` | x86-64 with AVX-512 | [Groups of 4, 8 or 16 chunks](kernels/orders/x86_64/yi67u6uajq2g5k57raj7vbmb46wsbuxwuvhpi3pmmmgjrh6xpxoq.ocl) |
+| `digest16` | x86-64 with AVX-512 | [Groups of 4, 8, 16 or 32 chunks](kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl) |
 
-For example, 16 KiB gives sixteen 1 KiB chunks. `digest16` compresses the first block of each chunk in parallel, then the second, and so on. It combines adjacent results in pairs: 16 → 8 → 4 → 2 → 1. Its contract specifies how the chunks occupy the sixteen positions in each vector. The two algorithms have distinct equations. The proofs establish each against its own equations, not that the equations are equivalent.
+For example, 16 KiB gives sixteen 1 KiB chunks. `digest16` compresses the first block of each chunk in parallel, then the second, and so on. It combines adjacent results in pairs: 16 → 8 → 4 → 2 → 1.
+
+For [32 chunks](kernels/twins.ode), one group holds the even-numbered chunks and another holds the odd ones. Chunks 0 and 1 occupy the same position in their respective groups, as do 2 and 3, and so on. That lets the code form all sixteen parents at once. The contract specifies this arrangement. The proofs establish each algorithm against its own equations, not that the equations are equivalent.
 
 **Short batches.** The six [packed functions](kernels/packed.ode) each read sixteen messages side by side. For each input length (16, 32 or 64 bytes), one function returns 32 bytes per message and the other returns the first 16. Each proof covers padding, compression with the supplied key, counters and flags, and output in message order. Rust chooses those arguments, divides larger batches into groups and handles the tail.
 
@@ -84,7 +86,7 @@ Call `initialize()` before hashing. It checks the empty digest and the first 64 
 Here is the AVX-512 case on Linux. Choose the contract independently so the sender cannot substitute a weaker promise. The last command reads the object, not the Ode source.
 
 ```sh
-order=kernels/orders/x86_64/yi67u6uajq2g5k57raj7vbmb46wsbuxwuvhpi3pmmmgjrh6xpxoq.ocl
+order=kernels/orders/x86_64/b4rqx4zeyi7vn3xwg7yd4rvbgfmzyxglpcjzjpncgqo5ao6khiga.ocl
 ar p target/release/libblake3_accord.rlib digest16.o > digest16.o
 ../ode audit digest16.o --contract "$order" --verifier both --show-contract
 ```

@@ -101,6 +101,19 @@ class Controls(unittest.TestCase):
                     altered, site, bit = altered_code(good, name)
                     cases = [('code', [altered]), ('proof', [changed(good, body=b'')]),
                              ('duplicate', [good, good]), ('missing', [])]
+                    if name == 'digest16':
+                        # Remove the odd chunks' 1024-byte offset. Every
+                        # read still fits, but the code now reads the even
+                        # chunks twice. A long zero displacement fails to
+                        # decode. Use mov r8,rsi; add r8,0 in the same seven
+                        # bytes to reach the two word proofs as well.
+                        text, = ode_audit.parse_elf64(good)['by_name']['.text']
+                        lea = bytes.fromhex('4c 8d 86 00 04 00 00')
+                        self.assertEqual(text['body'].count(lea), 1)
+                        start = text['offset'] + text['body'].index(lea)
+                        for label, code in [('long zero', '4c 8d 86 00 00 00 00'),
+                                            ('odd chunks', '49 89 f0 49 83 c0 00')]:
+                            cases.append((label, [good[:start] + bytes.fromhex(code) + good[start+len(lea):]]))
                     if member['coverage']['local_helpers']:
                         # A header alone can suffice for a straight-line leaf.
                         # It cannot replace the evidence for the tree.
@@ -117,9 +130,14 @@ class Controls(unittest.TestCase):
                             path.write_bytes(payload)
                             r = ode_link.audit(payload, needs)
                             self.assertEqual(r['verdict'], 'refused')
-                            if why == 'code':
+                            if why == 'long zero':
+                                self.assertIn('instruction decode failed', r['errors'][0])
+                            if why in ('code', 'odd chunks'):
                                 self.assertEqual({k:t['returncode'] for k,t in r['verifiers'].items()},
                                                  {'odeverify':1, 'verify2':1})
+                            if why == 'odd chunks':
+                                for v in r['verifiers'].values():
+                                    self.assertIn('specification\'s words', v['output'])
                             with self.assertRaisesRegex(ValueError, 'kernel receipt'):
                                 prepare.receive(d, ARCH)
                             self.assertEqual((d/'kernels.a').read_bytes(), data)

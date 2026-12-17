@@ -205,6 +205,7 @@ fn wide_boundaries_and_partial_groups() {
         for n in [size - 1, size, size + 1] {
             let offset = (power * 7 + n) % 64;
             let src = &bytes[offset..offset + n];
+            assert_eq!(c::hash(src), *blake3::hash(src).as_bytes(), "plain {n}");
             let expected = blake3::keyed_hash(KEY, src);
             assert_eq!(c::hash_with(Mode::Keyed(KEY), src), *expected.as_bytes());
             let mut stream = c::Hasher::new(Mode::Keyed(KEY), None);
@@ -214,9 +215,13 @@ fn wide_boundaries_and_partial_groups() {
             assert_eq!(stream.finalize(), *expected.as_bytes());
         }
     }
-    for n in 0..=64 {
-        let src = &bytes[n..n + 16384];
-        assert_eq!(c::hash(src), *blake3::hash(src).as_bytes());
+    for offset in 0..=64 {
+        // Use a complete group as a root, then inside a larger tree
+        // next to another group and a partial final chunk.
+        for size in [16384, 32768, 32768 + 16384 + 733] {
+            let src = &bytes[offset..][..size];
+            assert_eq!(c::hash(src), *blake3::hash(src).as_bytes());
+        }
     }
     // The caller chooses the address at which each output slice starts.
     let mut xof = c::hash_xof(Mode::Plain, &bytes);

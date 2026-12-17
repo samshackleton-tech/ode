@@ -1,6 +1,7 @@
 // Whole-message BLAKE3, from a byte slice to the first 32 root bytes.
 // digest works one chunk at a time. digest16 also groups full subtrees
-// of 4, 8 or 16 chunks. Both expose only the input length to the trace.
+// of 4, 8, 16 or 32 chunks. Both expose only the input length to the trace.
+use twins = "d67ia25n3mud4cl3rsmovjzcdvrl3pqfdyvnuzc4tmykloexneba"
 use base = "nqtfkzimguewxkkixs3uzbxcr3bt64cn3s6styy4tisbrcipla4a"
 use v = "34wa5z2kjlslrk4cdnmohaig5y6qq54qs3tqahnnzzxfddi6doga"
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
@@ -63,17 +64,12 @@ spec fn leaf(src: &[u8], pos: nat, n: nat, root: nat) -> [u32; 8]
     chain(iv, src, pos, n, counter(pos / 1024), 1, root)
 }
 
-// Reverse four bits so that the first parent step pairs the two halves.
-spec fn reverse(i: nat) -> nat requires i < 16 {
-    (i % 2) * 8 + (i / 2 % 2) * 4 + (i / 4 % 2) * 2 + i / 8
-}
-
-// Each quarter supplies four chunks. Reverse assigns them to lanes.
+// Each quarter supplies four chunks. Bit reversal assigns the lanes.
 // The low two bits of the lane select a quarter, the high two select
 // a chunk in that quarter. A block stays 16 consecutive words.
 spec fn columns(q0: &[u8; 3136], q1: &[u8; 3136], q2: &[u8; 3136], q3: &[u8; 3136]) -> [u32; 256] {
     let rows = [words(q0), words(q1), words(q2), words(q3)]
-    [rows[reverse(k % 16) / 4][256 * (reverse(k % 16) % 4) + k / 16] for k in 0..256]
+    [rows[twins.reverse(k % 16) / 4][256 * (twins.reverse(k % 16) % 4) + k / 16] for k in 0..256]
 }
 
 spec fn compress_group(cv: &[u32; 128], q0: &[u8; 3136], q1: &[u8; 3136],
@@ -104,7 +100,7 @@ spec fn leaves(
                0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let c0 = [iv8[k / 16] for k in 0..128]
     let counts = [t0, t1, t2, t3]
-    let ctrs = [counter(counts[reverse(k) / 4] + reverse(k) % 4) for k in 0..16]
+    let ctrs = [counter(counts[twins.reverse(k) / 4] + twins.reverse(k) % 4) for k in 0..16]
     let ct = [if k < 16 { lo(ctrs[k]) } else { hi(ctrs[k-16]) } for k in 0..32]
     let c1 = four_steps(c0, q0[0..3328], q1[0..3328], q2[0..3328], q3[0..3328], ct, 1, 0)
     let c2 = four_steps(c1, q0[256..3584], q1[256..3584], q2[256..3584], q3[256..3584], ct, 0, 0)
@@ -134,6 +130,13 @@ spec fn end_pair(h: &[u32; 128], root: nat, gap: nat) -> [u32; 8] {
         else if gap >= 2 { [h[i * 16 + 2] for i in 0..8] }
         else { [h[i * 16 + 1] for i in 0..8] }
     parent_value(l, r, root + 4)
+}
+
+// When the input has 32 chunks, combine even and odd chunks in pairs.
+// Reduce the sixteen parents in the same order as sixteen leaves.
+spec fn group32(src: &[u8; 32768], first: nat, root: nat) -> [u32; 8] {
+    let x = twins.pairs(src, first)
+    end_pair(parent_row(parent_row(parent_row(x, 8), 4), 2), root, 1)
 }
 
 // Take the largest complete group that fits, up to 16 KiB. Repeat
@@ -190,6 +193,8 @@ spec fn wide_tree(src: &[u8], pos: nat, n: nat, limit: nat, root: nat) -> [u32; 
 {
     if n <= 1024 {
         leaf(src, pos, n, root)
+    } else if n == 32768 {
+        group32(src[pos..pos+32768], pos / 1024, root)
     } else if n == 16384 {
         group_value(src, pos, n, root)
     } else if n == 8192 {
@@ -682,6 +687,20 @@ fn finish16(out: &out [u32; 8], h: &[u32; 128], root: trace u32, gap: trace u32)
     out.u32x4(16) := pcv.u32x4(16)
 }
 
+fn subtree32(out: &out [u32; 8], src: &[u8; 32768], first: trace usize, root: trace u32)
+    requires first <= 18446744073709551584, root <= 8
+    ensures out == group32(src, first, root)
+    needs(avx512)
+    stack(4160)
+{
+    var cv: align(8) [u32; 128]
+    twins.reduce32(&out cv, src, first)
+    pair(&mut cv, 8)
+    pair(&mut cv, 4)
+    pair(&mut cv, 2)
+    finish16(out, &cv, root, 1)
+}
+
 fn subtree(out: &out [u32; 8], src: &[u8], pos: trace usize, n: trace usize, root: trace u32)
     requires pos + n <= src.len, n >= 4096, root <= 8
     ensures out == group_value(src, pos, n, root)
@@ -751,6 +770,10 @@ fn build_wide(
 {
     if n <= 1024 {
         Col.chunk(out, src, pos, n, root)
+        return
+    }
+    if n == 32768 {
+        subtree32(out, src + pos, pos >> 10, root)
         return
     }
     if n == 16384 {
