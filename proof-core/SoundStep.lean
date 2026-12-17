@@ -2811,55 +2811,17 @@ theorem align64_mask {x : Nat} (hx : x < M64) : x &&& (M64 - 64) = 64 * (x / 64)
     rw [Nat.and_mod_two_pow, show (M64 - 64) % (2 ^ 6) = 0 by decide, Nat.and_zero]
   omega
 
-private theorem findSome_mem_step {α β : Type} {p : α → Option β} {xs : List α} {b : β}
-    (h : xs.findSome? p = some b) : ∃ x ∈ xs, p x = some b := by
-  induction xs with
-  | nil => simp at h
-  | cons a rest ih =>
-    simp only [List.findSome?] at h
-    cases ha : p a with
-    | some v =>
-      rw [ha] at h
-      injection h with hv
-      subst hv
-      exact ⟨a, List.mem_cons_self .., ha⟩
-    | none =>
-      rw [ha] at h
-      obtain ⟨x, hx, hpx⟩ := ih h
-      exact ⟨x, List.mem_cons_of_mem _ hx, hpx⟩
-
 theorem maskSpan_spec {m : Int} {k w : Nat} (h : maskSpan m = some (k, w)) :
     k < 64 ∧ 1 ≤ w ∧ k + w ≤ 64 ∧ m = (((2 ^ w - 1) * 2 ^ k : Nat) : Int) := by
   unfold maskSpan at h
   split at h
-  next => cases h
-  next =>
-    obtain ⟨k', hk'mem, hk'⟩ := findSome_mem_step h
-    have hk'lt : k' < 64 := List.mem_range.mp hk'mem
-    dsimp only at hk'
-    split at hk'
-    next hmod =>
-      obtain ⟨w', hw'mem, hw'⟩ := findSome_mem_step hk'
-      have hw'lt : w' < 65 - k' := List.mem_range.mp hw'mem
-      split at hw'
-      next hcond =>
-        injection hw' with heq
-        injection heq with ek ew
-        subst ek ew
-        simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hcond hmod
-        refine ⟨hk'lt, hcond.1, by omega, ?_⟩
-        have hm1 : m = (m / (2 : Int) ^ k') * (2 : Int) ^ k' := by
-          have := Int.mul_ediv_add_emod m ((2 : Int) ^ k')
-          rw [hmod, Int.add_zero, Int.mul_comm] at this
-          exact this.symm
-        have hpoww : ((2 ^ w' : Nat) : Int) = (2 : Int) ^ w' := by simp
-        have hnat : ((2 ^ w' - 1 : Nat) : Int) = (2 : Int) ^ w' - 1 := by
-          have := Nat.two_pow_pos w'
-          rw [← hpoww]; omega
-        have hpow : ((2 ^ k' : Nat) : Int) = (2 : Int) ^ k' := by simp
-        rw [Int.natCast_mul, hnat, hpow, hm1, ← hcond.2]
-      next => cases hw'
-    next => cases hk'
+  · dsimp only at h
+    split at h
+    · next range =>
+      cases h
+      exact ⟨by omega,range.1,range.2.1,range.2.2⟩
+    · contradiction
+  · contradiction
 
 theorem and_maskSpan (xa k w : Nat) :
     xa &&& ((2 ^ w - 1) * 2 ^ k) = ((xa / 2 ^ k) % 2 ^ w) * 2 ^ k := by
@@ -2941,16 +2903,16 @@ theorem isAligned_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       exact_mod_cast E.alignedSp)
     h
 
-theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : EV}
+theorem symAndField_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : Row}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
     (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
-    (h : symAndConst oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : symAndField oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hxb : (xb : Int) = m) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) v := by
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) (.lin v) := by
   obtain ⟨hx1, hx2, hx3⟩ := hx
   have hx1' : xa < M64 := hx1
-  unfold symAndConst at h
+  unfold symAndField at h
   split at h
   next hm0 =>
     simp only [beq_iff_eq] at hm0
@@ -3017,7 +2979,7 @@ theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' 
             have := V.pure_ok h
             injection this with hp _
             injection hp with h1 h2
-            subst h1 h2
+            subst v s'
             have ⟨c, hoc, hal'⟩ : ∃ c, oc = some c ∧ isAligned c x (2 ^ (k' + 1)) = true := by
               cases oc with
               | none => simp at hal
@@ -3066,6 +3028,90 @@ theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' 
           refine ⟨ρ2, c1.then c2, Nat.mod_lt _ (by decide), ?_, bounded_scale _ br2⟩
           rw [hand, Nat.mod_eq_of_lt hlt, ev_scale, hr2, hq1, ← hx2,
               Int.natCast_mul, Int.natCast_emod, Int.natCast_ediv, castk, castw, Int.mul_comm]
+
+/-- Splitting the mask at any bit splits the answer into two disjoint
+parts. This identity needs no assumption about the choice of the cut. -/
+private theorem and_parts (a m n : Nat) :
+    a &&& m = (a &&& (m % 2^n)) + (a &&& (m - m % 2^n)) := by
+  have low : a &&& (m % 2^n) = (a &&& m) % 2^n := by
+    have below := Nat.and_lt_two_pow a (Nat.mod_lt m (Nat.two_pow_pos n))
+    rw [← Nat.mod_eq_of_lt below, Nat.and_mod_two_pow, Nat.mod_mod, Nat.and_mod_two_pow]
+  have rest : m - m % 2^n = 2^n * (m / 2^n) := by have := Nat.mod_add_div m (2^n); omega
+  have high := Nat.mod_add_div (a &&& (2^n * (m / 2^n))) (2^n)
+  rw [Nat.and_mod_two_pow, Nat.mul_mod_right, Nat.and_zero, Nat.zero_add,
+      Nat.and_div_two_pow, Nat.mul_div_cancel_left _ (Nat.two_pow_pos n)] at high
+  rw [low, rest, ← high, ← Nat.and_div_two_pow, Nat.mod_add_div]
+
+theorem symAndFields_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Nat} {v : Row}
+    {items rest : Items} {ρ : Nat → Int} {st : State}
+    (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
+    (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
+    (h : symAndFields oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (xa : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& m) % M64) (.lin v) := by
+  rw [symAndFields] at h
+  dsimp only at h
+  split at h
+  · have lt := Nat.mod_lt m (Nat.two_pow_pos (maskEnd m))
+    have enough : 1 < 2^maskEnd m := by omega
+    cases cut : symSplit s.facts s.known x ((2^maskEnd m : Nat) : Int) with
+    | some pair =>
+      obtain ⟨q,r⟩ := pair
+      simp only [cut] at h
+      obtain ⟨eq,er,bq,br⟩ := symSplit_sound H.facts H.known hx.2.2 (by omega) cut
+      have qr : EV.sem ρ s.nvars (xa / 2^maskEnd m) (.lin q) :=
+        ⟨Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx.1, by rw [eq, ← hx.2.1, Int.natCast_ediv],bq⟩
+      have rr : EV.sem ρ s.nvars (xa % 2^maskEnd m) (.lin r) :=
+        ⟨Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.1, by rw [er, ← hx.2.1, Int.natCast_emod],br⟩
+      obtain ⟨⟨a,t⟩, _, lo, more⟩ := V.bind_ok h
+      obtain ⟨⟨b,u⟩, _, hi, done⟩ := V.bind_ok more
+      have hp := V.pure_ok done
+      injection hp with hp _; injection hp with evv es; subst evv es
+      obtain ⟨ρ1,c1,first⟩ := symAndField_sound (fun _ eq => by cases eq) (fun _ eq => by cases eq)
+        lo H wf _ _ rr rfl
+      obtain ⟨ρ2,c2,other⟩ := symAndFields_sound (fun _ eq => by cases eq) (fun _ eq => by cases eq)
+        hi c1.holds c1.wf _ (EV.sem_agree qr c1.agree c1.mono)
+      have same := EV.sem_agree first c2.agree c2.mono
+      have fits : (xa &&& m) < M64 := Nat.lt_of_le_of_lt Nat.and_le_left hx.1
+      refine ⟨ρ2,c1.then c2,Nat.mod_lt _ (by decide),?_,bounded_add same.2.2 (bounded_scale _ other.2.2)⟩
+      rw [ev_add, ev_scale, ← same.2.1, ← other.2.1, ← Nat.and_mod_two_pow, ← Nat.and_div_two_pow,
+          Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le _ _) fits),
+          Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) fits),
+          ← Int.natCast_mul, ← Int.natCast_add, Nat.mod_add_div]
+    | none =>
+      simp only [cut] at h
+      obtain ⟨⟨a,t⟩, _, lo, more⟩ := V.bind_ok h
+      obtain ⟨⟨b,u⟩, _, hi, done⟩ := V.bind_ok more
+      have hp := V.pure_ok done
+      injection hp with hp _; injection hp with er es; subst er es
+      obtain ⟨ρ1,c1,first⟩ := symAndField_sound (fun _ eq => by cases eq) (fun _ eq => by cases eq)
+        lo H wf xa _ hx rfl
+      obtain ⟨ρ2,c2,other⟩ := symAndFields_sound (fun _ eq => by cases eq) (fun _ eq => by cases eq)
+        hi c1.holds c1.wf xa (EV.sem_agree hx c1.agree c1.mono)
+      have same := EV.sem_agree first c2.agree c2.mono
+      have fits (v : Nat) : (xa &&& v) % M64 = xa &&& v :=
+        Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hx.1)
+      refine ⟨ρ2,c1.then c2,Nat.mod_lt _ (by decide),?_,bounded_add same.2.2 other.2.2⟩
+      rw [ev_add, ← same.2.1, ← other.2.1, fits, fits, fits, and_parts xa m (maskEnd m), Int.natCast_add]
+  · exact symAndField_sound halign harm h H wf xa m hx rfl
+termination_by m
+decreasing_by all_goals first | omega | exact Nat.div_lt_self (by omega) (by omega)
+
+theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym} {x : Row} {m : Int} {v : EV}
+    {items rest : Items} {ρ : Nat → Int} {st : State}
+    (halign : ∀ c, oc = some c → ∀ x0 a0, (x0, a0) ∈ c.aligns → 0 < a0 → ∀ r, c.regOf x0 = some r → ρ r % (a0 : Int) = 0)
+    (harm : ∀ c, oc = some c → ρ RSP % ((if c.arm64 then 16 else 8 : Nat) : Int) = 0)
+    (h : symAndConst oc s x m items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hxb : (xb : Int) = m) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) v := by
+  unfold symAndConst at h
+  split at h
+  · exact (refuse_ok h).elim
+  · obtain ⟨⟨a,t⟩, _, fields, done⟩ := V.bind_ok h
+    have hp := V.pure_ok done
+    injection hp with hp _; injection hp with er es; subst er es
+    rw [← hxb, Int.toNat_natCast] at fields
+    exact symAndFields_sound halign harm fields H wf xa hx
 
 theorem knownAnd_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownAnd x y l = some v → Known.and v x y ∈ l ∨ Known.and v y x ∈ l
   | [], _, h => by simp [knownAnd] at h

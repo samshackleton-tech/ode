@@ -1745,6 +1745,106 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
         self.assertIn("cannot be named in `invariant`", str(ctx2.exception))
         self.assertIn("survives automatically", str(ctx2.exception))
 
+    def test_scalar_mask_fields(self):
+        # A byte in every other position, two separated bit fields in one
+        # byte, and the highest and lowest bits of a full machine word.
+        cases = [
+            ('s: &[u8; 8]', 's.u64(0)', 0x00ff00ff00ff00ff,
+             's[0] + 65536*s[2] + 4294967296*s[4] + 281474976710656*s[6]'),
+            ('x: u8', 'x', 0xdf, 'x%32 + 64*(x/64)'),
+            ('x: u64', 'x', 0x8000000000000001, 'x%2 + 9223372036854775808*(x/9223372036854775808)'),
+            ('s: &[u8; 8]', 's.u64(0)', 0x8080808080808080,
+             ' + '.join(f'{128 << (8*i)}*(s[{i}]/128)' for i in range(8))),
+            ('x: u64', 'x', 0x5555555555555555,
+             ' + '.join(f'{1 << k}*((x/{1 << k})%2)' for k in range(0,64,2))),
+        ]
+        from elf_fixture import rebound
+        for args,expr,mask,formula in cases:
+            for arch in ARCHES:
+                with self.subTest(arch=arch,mask=hex(mask)),tempfile.TemporaryDirectory() as root:
+                    path, obj = (os.path.join(root,s) for s in ('field.ode','field.o'))
+                    with open(path,'w') as f:
+                        f.write(f'extern "C" fn field({args}) -> u64\n    ensures result == {formula}\n'
+                                f'    stack(0)\n{{ return {expr} & {mask} }}\n')
+                    result=ode_audit.pack_verified(path,obj,fn_name='field',target=arch,verifier='both')
+                    self.assertEqual(result['verdict'],'shown')
+                    # A different equation with matching name, claim and proof
+                    # header must still fail in each proof reader.
+                    bad=ode_canon.canonicalize(f'contract ({args}) -> u64 {{\n    ensures result == 0\n    stack(0)\n}}\n')
+                    with open(obj,'rb') as f:
+                        wrong=rebound(f.read(),result['symbol'],bad)
+                    with open(obj,'wb') as f:
+                        f.write(wrong)
+                    answer=ode_audit.audit_binary(obj,expect_contract=bad['contract_id'],verifier='both')
+                    self.assertNotEqual(answer['verdict'],'shown')
+                    for name in ('odeverify','verify2'):
+                        self.assertFalse(answer['verifiers'][name]['ok'])
+
+    def test_bound_propagation_uses_the_divided_row(self):
+        import prove, klin, kprove, varith
+        # Cancel x. The remaining coefficients have gcd 4, so the new
+        # multiplier of y is 1, not 4. Both z and w must be at least 1.
+        x,y,z,w = [klin.sym(t) for t in 'xyzw']
+        rows = [-x, -y, x+y.scale(4)+z.scale(8)-1, x+y.scale(4)+w.scale(8)-1, 1-z-w]
+        # Two probes of the last row leave only bound propagation, not a
+        # second proof by general elimination.
+        proof = prove.derive_divmod(rows,limit=2)
+        self.assertIsNotNone(proof)
+        self.assertTrue(varith.refutes({varith.key(kprove.row(r)) for r in rows},proof))
+        self.assertIsNone(prove.derive_divmod(rows[:-1]+[2-z-w]))
+
+    def test_a_constant_goal_can_refute_the_path(self):
+        import prove, klin, kprove, varith
+        # From x=113 and x=16*q+r=32*t+u the masked value r+32*t
+        # is 97. Its strict upper branch is impossible. The negated
+        # conclusion 0 >= 0 shares no variable with those facts.
+        x,q,r,t,u = [klin.sym(f'v{i:05d}') for i in range(5)]
+        equations = (x-113, x-q.scale(16)-r, x-t.scale(32)-u)
+        facts = [row for eq in equations for row in (eq, -eq)] + [q,15-q,r,15-r,t,7-t,u,31-u]
+        bad = r + t.scale(32) - 98
+        goal = klin.Lin([], 0)
+        rows = facts + [bad, goal]
+        self.assertEqual(prove.bearing(rows,-1), [goal])
+        self.assertIsNone(prove.derive_divmod([]))
+        proof = prove.refutation(rows)
+        self.assertIsNotNone(proof)
+        self.assertTrue(varith.refutes({varith.key(kprove.row(f)) for f in rows},proof))
+        self.assertIsNone(prove.refutation(facts + [bad+1, goal]))
+
+    def test_packed_equality_retains_each_position(self):
+        # A single machine comparison has to imply all four independent
+        # equalities. With base 256 there could be a carry between pairs.
+        import prove, klin, kprove, varith
+        xs = [klin.sym(f'v{i:05d}') for i in range(8)]
+        pairs = [xs[i] + xs[i+1] - 256 for i in range(0,8,2)]
+        bounds = [b for x in xs for b in (x,255-x)]
+        for base in (65536,256):
+            combined = sum(p.scale(base**i) for i,p in enumerate(pairs))
+            facts = bounds + [combined,-combined]
+            for i,pair in enumerate(pairs):
+                for bad in (pair-1,-pair-1):
+                    system = facts + [bad]
+                    proof = prove.refutation(system)
+                    if base==65536:
+                        self.assertIsNotNone(proof,(i,bad))
+                        self.assertTrue(varith.refutes({varith.key(kprove.row(r)) for r in system}, proof))
+                    elif i==1 and bad==pair-1:
+                        # Lowering pair zero from 256 to 0 permits 257 in pair one.
+                        self.assertIsNone(proof)
+        src='''extern "C" fn pairs(s: &[trace u8; 8]) -> trace u64<0..2>
+    ensures result == if s[0]+s[1] == 256 && s[2]+s[3] == 256 &&
+                         s[4]+s[5] == 256 && s[6]+s[7] == 256 { 1 } else { 0 }
+    stack(0)
+{
+    let w = s.u64(0)
+    let mask: u64 = 0x00ff00ff00ff00ff
+    if (w & mask) + ((w >> 8) & mask) != 0x0100010001000100 { return 0 }
+    return 1
+}
+'''
+        for result in _pack_both(src,'pairs').values():
+            self.assertTrue(result['verifiers']['verify2']['ok'])
+
     def test_18_tighten_row_bitmask_branch(self):
         # Integer GCD tightening (`tightenRow` / `primNeqRow`) turns `8 * bit >= 1` and
         # `-8 * bit >= 0` from `if (x & 8) != 0` directly into `bit >= 1` and `-bit >= 0`,

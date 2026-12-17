@@ -3132,13 +3132,13 @@ theorem symOrSmall_lin {s s1 : Sym} {x : Row} {k : Int} {j : Nat} {val : EV} {it
     | lin ur => have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, hsf⟩
     | equal _ _ | below _ _ => exact (refuse_ok hp).elim
 
-theorem symAndConst_lin {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : EV} {items rest : Items}
-    (h : symAndConst oc s x m items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symAndConst at h
+theorem symAndField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
+    (h : symAndField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symAndField at h
   by_cases hm0 : (m == 0) = true
   · simp only [hm0, ite_true] at h
-    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-  · simp only [hm0, ite_false] at h
+    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
+  · simp only [hm0] at h
     cases hms : maskSpan m with
     | none => simp only [hms] at h; exact (refuse_ok (items := items) h).elim
     | some kw =>
@@ -3148,23 +3148,54 @@ theorem symAndConst_lin {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} 
         simp only [hms] at h
         by_cases hal : oc.any (fun c => isAligned c x (2 ^ w)) = true
         · simp only [hal, ite_true] at h
-          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-        · simp only [hal, ite_false] at h
-          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, symLow_flags s x _⟩
+          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
+        · simp only [hal] at h
+          have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact symLow_flags s x _
       | succ k' =>
         simp only [hms] at h
         by_cases h64 : (k' + 1 + w == 64) = true
         · simp only [h64, ite_true] at h
           by_cases hal : oc.any (fun c => isAligned c x (2 ^ (k' + 1))) = true
           · simp only [hal, ite_true] at h
-            have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-          · simp only [hal, ite_false] at h
-            have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, symQuot_flags s x _⟩
-        · simp only [h64, ite_false] at h
+            have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨rfl, rfl⟩
+          · simp only [hal] at h
+            have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact symQuot_flags s x _
+        · simp only [h64] at h
           have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2
           have f1 := symQuot_flags s x ((2 : Int) ^ (k' + 1))
           have f2 := symLow_flags (symQuot s x ((2 : Int) ^ (k' + 1))).2 (symQuot s x ((2 : Int) ^ (k' + 1))).1 ((2 : Int) ^ w)
-          exact ⟨⟨_, rfl⟩, f2.1.trans f1.1, f2.2.trans f1.2⟩
+          exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
+
+theorem symAndFields_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Nat} {val : Row} {items rest : Items}
+    (h : symAndFields oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  rw [symAndFields] at h
+  dsimp only at h
+  split at h
+  · have lt := Nat.mod_lt m (Nat.two_pow_pos (maskEnd m))
+    have enough : 1 < 2^maskEnd m := by omega
+    rcases cut : symSplit s.facts s.known x ((2^maskEnd m : Nat) : Int) with _ | ⟨q,r⟩
+    all_goals
+      simp only [cut] at h
+      obtain ⟨⟨a,t⟩, _, lo, more⟩ := V.bind_ok h
+      obtain ⟨⟨b,u⟩, _, hi, done⟩ := V.bind_ok more
+      have hp := V.pure_ok done
+      injection hp with hp _; injection hp with er es; subst er es
+      have f := symAndField_flags lo
+      have g := symAndFields_flags hi
+      exact ⟨g.1.trans f.1, g.2.trans f.2⟩
+  · exact symAndField_flags h
+termination_by m
+decreasing_by all_goals first | omega | exact Nat.div_lt_self (by omega) (by omega)
+
+theorem symAndConst_lin {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : EV} {items rest : Items}
+    (h : symAndConst oc s x m items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symAndConst at h
+  split at h
+  · exact (refuse_ok h).elim
+  · obtain ⟨⟨a,t⟩, _, fields, done⟩ := V.bind_ok h
+    have hp := V.pure_ok done
+    injection hp with hp _; injection hp with er es; subst er es
+    exact ⟨⟨_, rfl⟩,symAndFields_flags fields⟩
 
 theorem symAnd_lin {oc : Option Contract} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symAnd oc s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by

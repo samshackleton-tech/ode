@@ -85,6 +85,115 @@ extern "C" fn pick(c: u64<0..2>, a: u64, b: u64) -> u64
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
+    def test_folded_letter_across_an_arithmetic_witness(self):
+        # The last comparison can be only a few decisions from the
+        # return but separated from it by more than a hundred row lines.
+        source = '''spec fn nibble(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { 16 }
+}
+extern "C" fn digit(c: trace u64<0..256>) -> trace u64<0..17>
+    ensures result == nibble(c)
+    stack(0)
+{
+    let digit = c -% 48
+    if digit < 10 { return digit }
+    let letter = (c & 223) -% 65
+    if letter < 6 { return letter + 10 }
+    return 16
+}
+'''
+        self.check_both(source,'digit')
+
+    def test_repeated_exits_require_independent_cases(self):
+        # Letters and digits are disjoint. Every early return must prove
+        # that this character is in neither interval, at its own offset.
+        source = '''use text = "records.ode"
+extern "C" fn spell(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len <= 65535
+    ensures result == text.spelling(s)
+    stack(256)
+{
+    if s.len != 52 { return 0 }
+    unroll i in 0..51 {
+        let b = u64(s[i])
+        if b -% 97 >= 26 {
+            if b -% 50 >= 6 { return 0 }
+        }
+        join invariant text.spelling(s) == text.letters(s,i+1)
+    }
+    if s[51] == 97 { return 1 }
+    return select(s[51] == 113, 1, 0)
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            (folder/'records.ode').write_bytes((ROOT/'examples/reading/records.ode').read_bytes())
+            src, obj = folder/'spell.ode', folder/'spell.o'
+            src.write_text(source)
+            for target in ('x86_64', 'arm64'):
+                with self.subTest(target=target):
+                    result = ode_audit.pack_verified(str(src),str(obj),fn_name='spell',target=target,
+                                                     c_abi=True,verifier='both')
+                    for v in ('odeverify','verify2'):
+                        self.assertTrue(result['verifiers'][v]['ok'])
+                    proof = ode_audit.read_proof(obj)
+                    self.assertGreaterEqual(proof.count(b't split\n'), 51)
+                    # Repeating one case at another suffix is no evidence
+                    # about that suffix. Both readers must notice the swap.
+                    i = proof.index(b't open 25\n', proof.index(b't split\n'))
+                    wrong = proof[:i] + proof[i:].replace(b't open 25\n',b't open 26\n',1)
+                    raw = obj.read_bytes()
+                    self.assertEqual(raw.count(proof),1)
+                    obj.write_bytes(raw.replace(proof,wrong))
+                    answer = ode_audit.audit_binary(str(obj),expect_contract=result['contract_b32'],verifier='both')
+                    for v in ('odeverify','verify2'):
+                        self.assertFalse(answer['verifiers'][v]['ok'])
+
+    def test_two_letters_with_one_bit_cleared(self):
+        self.check_both('''extern "C" fn flag(c: trace u64<0..256>) -> trace u64<0..2>
+    ensures result == if c == 97 || c == 113 { 1 } else { 0 }
+    stack(0)
+{
+    return select((c & 239) == 97, 1, 0)
+}
+''', 'flag')
+
+    def test_recursive_equation_after_a_packed_comparison(self):
+        source = '''spec fn equal_sums(s: &[u8; 8], i: nat) -> nat
+    decreases 8-i
+{
+    if i >= 8 { 1 }
+    else if s[i]+s[i+1] != 256 { 0 }
+    else { equal_sums(s,i+2) }
+}
+extern "C" fn sums(s: &[trace u8; 8]) -> trace u64<0..2>
+    ensures result == equal_sums(s,0)
+    stack(0)
+{
+    let w = s.u64(0)
+    let m: u64 = 0x00ff00ff00ff00ff
+    if (w & m) + ((w >> 8) & m) != 0x0100010001000100 { return 0 }
+    return 1
+}
+'''
+        self.check_both(source,'sums')
+
+    def check_both(self, source, fn):
+        with tempfile.TemporaryDirectory() as td:
+            p, obj = Path(td)/'sample.ode', Path(td)/'sample.o'
+            p.write_text(source)
+            for arch in ('x86_64','arm64'):
+                with self.subTest(arch=arch):
+                    result=ode_audit.pack_verified(str(p),str(obj),fn_name=fn,target=arch,
+                        c_abi=True,verifier='both')
+                    self.assertEqual(result['verdict'],'shown')
+                    self.assertIn(b't split',ode_audit.read_proof(obj))
+                    for v in ('odeverify','verify2'):
+                        self.assertTrue(result['verifiers'][v]['ok'])
+
     def test_03_multi_field_struct_opened0_same_pairs_both_isas(self):
         """Multi-field struct `ensures` whose first field (`o.w0`) leaves a `same_pairs` match
         for a recursive spec call still runs deterministic `opened == 0` wrapper collapse for

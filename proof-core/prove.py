@@ -21,7 +21,7 @@ finds a line, adds it and repeats. How each kind of line is found:
 The finished library carries the records in its .ode.proof section."""
 import contextlib
 from dataclasses import dataclass
-import hashlib, os, re, subprocess, sys, threading, time
+import hashlib, itertools, os, re, subprocess, sys, threading, time
 from math import gcd
 HERE = os.path.dirname(os.path.abspath(__file__))
 KCHECK = os.path.join(HERE, "..", "kcheck")
@@ -308,7 +308,7 @@ def proof_text(proof):
 def bearing(system, seed):
     """The rows that bear on the row at `seed`: those that share an unknown with it, and those that share one
     with these, and so on; in the order given."""
-    names, chosen = set(n for n, _ in system[seed].c), {seed}
+    names, chosen = set(n for n, _ in system[seed].c), {seed % len(system)}
     while True:
         more = [k for k, f in enumerate(system) if k not in chosen and any(n in names for n, _ in f.c)]
         if not more: break
@@ -523,6 +523,10 @@ def derive_divmod(system, limit=4000, stats=None):
     for f in live:
         if not f.c and f.k < 0: return done(f)
     rows = [f for f in live if f.c]
+    if not rows:
+        if stats is not None:
+            stats[0] += real_work
+        return None
     seed_row = system[-1]
     goal_vars = {v for v, _ in seed_row.c}
 
@@ -640,8 +644,11 @@ def derive_divmod(system, limit=4000, stats=None):
             targets = missing if len(missing) == 1 else [v for v, _ in f.c]
             for tv in targets:
                 cur = f
-                for u, c in f.c:
+                for u, _ in f.c:
                     if u == tv: continue
+                    # Dividing out a common factor at the previous step can
+                    # change every multiplier that remains.
+                    c = cur.get(u)
                     b_row = ub[u][1] if c > 0 else lb[u][1]
                     m = c if c > 0 else -c
                     nxt = norm(cur + b_row.scale(m))
@@ -914,7 +921,9 @@ def refutation(system, seed=-1, quick=False):
     key = (tuple(clean), seed_row, quick)
     if key not in FOUND:
         st = [0]
-        seed_i = clean.index(seed_row) if seed_row in clean else -1
+        # A false constant conclusion asks us to refute the path. It
+        # shares no variable with any premise, so use the full system.
+        seed_i = clean.index(seed_row) if seed_row.c and seed_row in clean else -1
         rows = bearing(clean, seed_i) if seed_i >= 0 else clean
         found = kprove.derive(rows, 600, stats=st)
         if not found and len(rows) < len(clean):
@@ -950,9 +959,16 @@ def refutation(system, seed=-1, quick=False):
                         if found: break
                     if found: break
             if not found:
-                multiplied = frozenset(n for f in rows for n, c in f.c if abs(c) > 1)
-                if multiplied:
-                    found = kprove.derive(rows, 3000, last=multiplied, stats=st)
+                # Eliminate low positions before high ones. As the last
+                # coefficient at each position goes, exact division of the
+                # others exposes the next position. No change to the rule.
+                weight = {}
+                for f in rows:
+                    for name, c in f.c:
+                        if abs(c) > 1:
+                            weight[name] = max(weight.get(name,1),abs(c))
+                if weight:
+                    found = kprove.derive(rows, 3000, order=lambda v:(weight.get(v,1),v), stats=st)
             if not found and len(rows) <= 900:
                 have_r = set(rows)
                 div_eqs = sum(1 for f in rows if len(f.c) >= 3 and (-f) in have_r and any(abs(c) >= 4 for _, c in f.c))
@@ -969,6 +985,10 @@ def refutation(system, seed=-1, quick=False):
 
 
 def negation(g): return klin.Lin([(n, -c) for n, c in g.c], -g.k - 1)
+
+
+class NeedSign(Exception):
+    """The trial that merged the two signs needs a case at a return."""
 
 
 class Unkept(Exception): pass
@@ -1126,6 +1146,8 @@ class Reply:
     raw_goals: tuple = ()
     sparse_rows: bool = False
     at_pc: int = -1
+    at_return: tuple = ()
+    case_span: tuple = ()
     count: int = 0
     opened: int = 0
     held: int = 0
@@ -1173,6 +1195,7 @@ def parse_reply(said):
         raw_facts = tuple(l[2:].strip() for l in lines[1:] if l.startswith("f "))
         raw_goals = tuple(l[2:].strip() for l in lines[1:] if l.startswith("g "))
     at_pc = -1
+    at_return = case_span = ()
     count = 0
     opened = 0
     held = 0
@@ -1189,6 +1212,10 @@ def parse_reply(said):
                 at_pc = int(l.split()[1])
             except (IndexError, ValueError):
                 pass
+        elif l.startswith('at-return '):
+            at_return = tuple(map(int, l.split()[1:]))
+        elif l.startswith('case-span '):
+            case_span = tuple(map(int, l.split()[1:]))
         elif l.startswith("c "):
             count = int(l.split()[1])
         elif l.startswith("o "):
@@ -1220,6 +1247,8 @@ def parse_reply(said):
         raw_goals=raw_goals,
         sparse_rows=sparse_rows,
         at_pc=at_pc,
+        at_return=at_return,
+        case_span=case_span,
         count=count,
         opened=opened,
         held=held,
@@ -1353,9 +1382,44 @@ def _spec_open_order(meta, count, include_interior=True, prefer_chain=False):
     return [r[0] for r in (in_goal_sorted + p2 + p3 + p4)]
 
 
+def _comparison(what, facts, d):
+    """Answer from the rows or give the cuts for the remaining cases."""
+    if what == 'below':
+        if refutation(facts + [d]): return 't lt', ()
+        if refutation(facts + [negation(d)]): return 't ge', ()
+        return None, (d,)
+    ge = refutation(facts + [negation(d)])
+    if ge and refutation(facts + [negation(-d)]): return 't eq', ()
+    if refutation(facts + [d]): return 't lt', ()
+    if refutation(facts + [-d]): return 't gt', ()
+    if ge: return None, (d - 1,)
+    if refutation(facts + [negation(-d)]): return None, (-d - 1,)
+    return None, (d, -d)
+
+
+def _item_ends(proof):
+    """An arithmetic derivation ending in q counts as one item."""
+    return (i+1 for i, line in enumerate(proof) if line == 'q' or line.startswith(('t ', 'k ', 'clear ')))
+
+
 def _step_depth(proof):
-    """Count semantic proof decisions (excludes pure arithmetic Farkas witness lines)."""
-    return sum(1 for l in proof if l == "q" or l.startswith(("t ", "k ", "clear ")))
+    return sum(1 for _ in _item_ends(proof))
+
+
+def _repeat_case(last, cases, prefix):
+    """Propose the previous return proof with its single opened call
+    replaced by the one in the current question. Keep every premise and
+    arithmetic step. Only replay can say whether they still apply."""
+    if last[:len(cases)] != cases:
+        return None
+    old = {line for line in last if line.startswith('t open ')}
+    new = {line for line in prefix if line.startswith('t open ')}
+    if len(old) == len(new) == 1:
+        call, = new
+        last = [call if line in old else line for line in last]
+    if last[len(cases):len(cases)+len(prefix)] == prefix:
+        return last
+    return None
 
 
 def _answer_samebyte(facts, goals):
@@ -1479,6 +1543,7 @@ class Prover:
         self.wrap_pcs = set(wrap_pcs)
         self.tried_clears = set()
         self.saw_undecided_split = False
+        self.merged_weighted = False
         self.split_tries = 0
         self.tried_each_cuts = set() if has_range_ensures else None
         self.fast_limit_reasons = set()
@@ -1516,24 +1581,55 @@ class Prover:
                 break
         return None
 
-    def _try_return_split(self, proof, said, split_row, allow_split, split_depth, in_spec):
-        """Pass 2 proof-only case split at `symReturnSplit` (`t split` + `k <row>`).
-        Shared by undecided `need below` and half-bounded `need compare` (e.g. branchless
-        constant-time 0/1 flags and finite-case `select` dispatch) without machine branches."""
+    def _try_return_split(self, proof, question, rows, allow_split, split_depth, in_spec):
+        """Try one pending question at the return. A three-way comparison
+        of d with zero uses d ≥ 0, then -d ≥ 0 in its first arm. That gives
+        the verifier the equal, greater and less cases, in order. Charge both
+        records; do not spend a search choice rediscovering the second row.
+        """
+        cases = [line for r in rows for line in ('t split', 'k ' + row_text(dict(r.c), r.k))]
+        if question.at_return:
+            # Cases on a previous return are siblings, not ancestors. A
+            # local introduced by the specification is not in scope here.
+            split_depth = 0
+            item, nvars = question.at_return
+            if any(int(v[1:]) >= nvars for row in rows for v, _ in row.c):
+                return None
+            if self.merged_weighted:
+                raise NeedSign
+            ends = [0, *_item_ends(proof)]
+            cut = ends[item]
+            if question.case_span:
+                lo, hi = question.case_span
+                copy = _repeat_case(proof[ends[lo]:ends[hi]], cases, proof[cut:])
+                if copy:
+                    trial = proof[:cut] + copy
+                    reply = parse_reply(self.ask(trial))
+                    # The entire copy must close this return, not just
+                    # advance a question inside its first arm.
+                    if reply.is_shown or reply.case_span == (item, item + hi - lo):
+                        return self._solve_from(trial, reply, allow_split, 0, False)
+            # The driver located the obligation. There is no reason to
+            # try opening every other equation before this case.
+            allow_split = True
         self.saw_undecided_split = True
-        if allow_split and split_depth < self.split_depth_cap and self.split_tries < self.split_tries_cap:
-            start_cut = len(proof) if (not proof or proof[-1].startswith("k ")) else len(proof) - 1
-            for cut in range(start_cut, max(-1, len(proof) - 96), -1):
-                if cut < len(proof) and proof[cut].startswith("k "):
-                    continue
-                if cut > 0 and proof[cut - 1].startswith(("r ", "s ")):
-                    continue
-                cand = proof[:cut] + ["t split", "k " + split_row]
+        if allow_split and split_depth < self.split_depth_cap and self.split_tries + len(rows) <= self.split_tries_cap:
+            # The very next record can already be at the return boundary,
+            # including immediately after a branch with no arithmetic proof.
+            # An r...s...q proof occupies one item no matter how many
+            # rows it took. Its interior has no possible insertion point.
+            if question.at_return:
+                positions = [cut]
+            else:
+                positions = (i for i in reversed([0, *_item_ends(proof)])
+                             if i == len(proof) or not proof[i].startswith('k '))
+            for cut in itertools.islice(positions, 96):
+                cand = proof[:cut] + cases
                 ans = parse_reply(self.ask(cand))
                 if ans.is_refused and "split row references an unknown variable" in ans.raw:
                     break
-                if ans.raw != said and (ans.is_shown or ans.is_need()):
-                    self.split_tries += 1
+                if ans.raw != question.raw and (ans.is_shown or ans.is_need()):
+                    self.split_tries += len(rows)
                     with self.speculative() as ok:
                         done = self._solve_from(cand, ans, allow_split=allow_split,
                                                 split_depth=split_depth + 1, in_spec=in_spec)
@@ -1563,17 +1659,23 @@ class Prover:
     def __del__(self): self.close()
 
     @contextlib.contextmanager
-    def speculative(self, restore_diag=False, fallback_last=None, fallback_proof=None):
+    def speculative(self, restore_diag=False, fallback_last=None, fallback_proof=None, merge=False):
         """Scope mutable search state across a speculative backtracking branch.
         Restores `furthest_root` and `hard_refusal` (and optionally diagnostic snapshots)
         unless the caller sets `committed[0] = True` after finding a complete proof."""
         saved_furthest = self.furthest_root
         saved_hard = self.hard_refusal
         saved_last = (self.last, self.last_proof, self.best_last, self.best_last_proof, self.best_last_in_spec)
+        saved_merge = self.merged_weighted
+        self.merged_weighted = saved_merge or merge
         committed = [False]
         try:
             yield committed
+        except NeedSign:
+            if not merge:
+                raise
         finally:
+            self.merged_weighted = saved_merge
             if not committed[0]:
                 self.furthest_root = saved_furthest
                 self.hard_refusal = saved_hard
@@ -1629,7 +1731,7 @@ class Prover:
             if self.session is None:
                 names = [l.split()[1] for l in self.lines if l.split()[:1] == ["for"]]
                 if not names: raise SystemExit("prove: the lines before the proof name no function (`for NAME`)")
-                self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=bool(self.wrap_pcs), max_facts=self.max_facts)
+                self.session = session.Session(self.statement, self.lines, names[-1], only=True, with_pc=True, max_facts=self.max_facts)
             ans = self.session.ask(proof)
         # Prefer actionable `need ` obligations as the deepest failure point; never let a
         # rejected speculative probe (`t split`, `t next`, `t carry`, ...) overwrite a recorded
@@ -1969,19 +2071,24 @@ class Prover:
                 elif not gt_lin.c or not lt_lin.c:
                     proof = proof + ["t neq 0"]
                 else:
-                    with self.speculative() as ok:
-                        done = self.solve(proof + ["t neq 0"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                    # A later comparison with the whole value can use the
+                    # single fact a != b. A proof about individual fields
+                    # needs inequalities instead. Try the merged state, but
+                    # restore the signs before splitting on a field.
+                    weighted = any(abs(c) > 1 for _, c in d_row.c)
+                    with self.speculative(merge=weighted) as ok:
+                        done = self.solve(proof + ['t neq 0'], allow_split=allow_split,
+                                          split_depth=split_depth, in_spec=in_spec)
                         if done is not None:
                             ok[0] = True
                             return done
-                    proof = proof + ["t live"]
-            elif what == "below":                              # is a - b below zero: `lt`, or not: `ge`
-                d = goals[0]
-                if refutation(facts + [d]): proof = proof + ["t lt"]
-                elif refutation(facts + [negation(d)]): proof = proof + ["t ge"]
+                    proof = proof + ['t live']
+            elif what in ('below', 'compare'):
+                answer, cuts = _comparison(what, facts, goals[0])
+                if answer:
+                    proof = proof + [answer]
                 else:
-                    split_row = row_text(dict(d.c), d.k)
-                    done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth, in_spec)
+                    done_split = self._try_return_split(proof, rep, cuts, allow_split, split_depth, in_spec)
                     if done_split is not None:
                         return done_split
                     if not in_spec:
@@ -2011,28 +2118,6 @@ class Prover:
                 proof = proof + [_answer_samebyte(facts, goals)]
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
-            elif what == "compare":
-                d = goals[0]
-                d_ge0 = refutation(facts + [negation(d)])
-                if d_ge0 and refutation(facts + [negation(-d)]): proof = proof + ["t eq"]
-                elif refutation(facts + [d]): proof = proof + ["t lt"]
-                elif refutation(facts + [-d]): proof = proof + ["t gt"]
-                else:
-                    split_row = None
-                    if d_ge0:
-                        split_row = row_text(dict(d.c), d.k - 1)
-                    elif refutation(facts + [negation(-d)]):
-                        nd = -d
-                        split_row = row_text(dict(nd.c), nd.k - 1)
-                    if split_row is not None:
-                        done_split = self._try_return_split(proof, said, split_row, allow_split, split_depth, in_spec)
-                        if done_split is not None:
-                            return done_split
-                    if not in_spec:
-                        done_each = self._try_range_each(proof, said, allow_split, split_depth)
-                        if done_each is not None:
-                            return done_each
-                    self.fail(proof, said, in_spec=in_spec); return None
             elif what == "spec":
                 count, opened, held = rep.count, rep.opened, rep.held
                 start_len = len(proof)
@@ -2301,19 +2386,17 @@ class Prover:
                                             break
                                         ok_step = False; break
                                     p_try = p_try + proof_text(rp)
-                                elif nw == "below":
-                                    if refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
-                                    elif refutation(nf + [negation(ng[0])]): p_try = p_try + ["t ge"]
-                                    else:
+                                elif nw in ('below', 'compare'):
+                                    answer, cuts = _comparison(nw, nf, ng[0])
+                                    if not answer:
                                         self._note_inner_arith_fail(nxt_rep, p_try, first_hold_prefix)
+                                        # A recursive definition may need a case on a later
+                                        # position, just as the first opening can.
+                                        done = self._try_return_split(p_try, nxt_rep, cuts, allow_split,
+                                                                      split_depth, in_spec=True)
+                                        if done is not None: return done
                                         ok_step = False; break
-                                elif nw == "compare":
-                                    if refutation(nf + [negation(ng[0])]) and refutation(nf + [negation(-ng[0])]): p_try = p_try + ["t eq"]
-                                    elif refutation(nf + [ng[0]]): p_try = p_try + ["t lt"]
-                                    elif refutation(nf + [-ng[0]]): p_try = p_try + ["t gt"]
-                                    else:
-                                        self._note_inner_arith_fail(nxt_rep, p_try, first_hold_prefix)
-                                        ok_step = False; break
+                                    p_try = p_try + [answer]
                                 nxt_rep = parse_reply(self.ask(p_try))
                             if not ok_step:
                                 if first_hold_prefix is not None:

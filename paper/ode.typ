@@ -201,7 +201,7 @@
   #caption("Figure", num, title, body)
 ]
 
-#let booktable(num, title, columns: auto, align: left, size: 8.1pt, y_inset: 4.2pt, breakable: true, header, ..rows) = block(width: 6.80in, breakable: breakable, above: 0.95em, below: 0.90em)[
+#let booktable(num, title, columns: auto, align: left, size: 8.1pt, x_inset: 5.5pt, y_inset: 4.2pt, breakable: true, header, ..rows) = block(width: 6.80in, breakable: breakable, above: 0.95em, below: 0.90em)[
   #tabs.step()
   #block(sticky: true, below: 5pt)[#caption("Table", num, title, [])]
   #set text(size: size)
@@ -216,7 +216,7 @@
       left: none,
       right: none,
     ),
-    inset: (x: 5.5pt, y: y_inset),
+    inset: (x: x_inset, y: y_inset),
     table.header(..header.map(h => text(weight: "bold", size: 8.0pt, fill: ink)[#h])),
     ..rows,
   )
@@ -678,47 +678,52 @@ Will a loop fit in one instruction-cache line? Does an access cross a page? Use 
 = What Bob Relies On
 
 #block(width: 6.80in)[
-What does Bob, the recipient, know when `ode audit` reports `shown`? A verifier checks a statement. To conclude that the ELF file meets his contract, Bob must also connect the file to that statement (§6).
+Bob chooses a contract and receives an ELF file. When `ode audit` reports `shown`, the verifier has accepted a proof about the decoded instructions. Bob also needs to know that these are the instructions he will run (§6).
 
-Bob chooses how to check the proof:
+His choice of verifier determines how he can check the verdict:
 - *Lean (`--verifier odeverify`).* Bob relies on the Lean kernel and three axioms (`propext`, `Classical.choice`, `Quot.sound`) for the soundness theorem. He also relies on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and verdict.
 - *Rust (`--verifier verify2`).* Bob relies on the independent Rust verifier, `ode-verify2`, and its compilation by `rustc` with overflow checks. The Lean soundness proof does not cover the Rust code.
-- *Both (`--verifier both`).* Each verifier must report `shown` for the same statement and proof bytes. A disagreement stops the audit. Agreement cannot rule out an error in the shared translation or the contract itself.
+- *Both (`--verifier both`).* Each verifier must report `shown` for the same statement and proof bytes. A disagreement stops the audit. An error in the shared translation or in the contract affects both.
 
-Table 9 separates the assumptions common to all three choices from the proofs and tests.
+Table 9 shows where Bob needs assumptions, what the proofs and tests cover and what he must check separately.
 ]
 
 #booktable(
-  9, "From the chosen contract to a verdict about the code",
-  columns: (1.12in, 1.58in, 4.10in),
-  size: 7.9pt,
-  y_inset: 4pt,
+  9, "Evidence for the verdict and its limits",
+  columns: (1.08in, 1.57in, 4.15in),
+  size: 8pt,
+  y_inset: 5pt,
   breakable: false,
   ([Evidence], [Component], [What Bob needs or can conclude]),
-  [*Assumptions*], [Contract identity], [Bob chooses `EXPECTED_ID` independently (§2.2). He relies on BLAKE3’s collision resistance to identify the canonical text and on the audit to match the ID and entry symbol.],
+  [*Assumptions*], [Contract identity], [The audit compares the hash of the canonical text and the ID in the entry symbol with Bob’s `EXPECTED_ID` (§2.2). Bob relies on BLAKE3’s collision resistance to identify that text.],
   [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and translate the contracts and instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result.],
   [], [Instruction tables], [The two tables must describe how each processor decodes instructions, changes registers and memory, and computes the addresses in the trace.],
-  [*Proofs*], [Lean verifier], [If the loaded programs match the decoded instructions (`Linked`), `verify_all_sound` proves that accepted programs terminate and meet the decoded contracts. `verify_all_trace` and `verify_all_result` establish agreement of traces and results under their respective policies (§3.2, `SoundTop.lean`).],
+  table.hline(stroke: 0.55pt + slate),
+  [*Proofs*], [Lean verifier], [If the loaded programs match the decoded instructions (`Linked`), `verify_all_sound` proves that from a valid entry state each accepted program terminates and meets its decoded contract. `verify_all_trace` and `verify_all_result` establish agreement of traces and results under their respective policies (§3.2, `SoundTop.lean`).],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
-  [*Tests*], [Processor samples], [Tests execute #F.tables.x86_rows_run_on_a_processor/#F.tables.x86_rows x86-64 and #F.tables.arm64_rows_run_on_a_processor/#F.tables.arm64_rows AArch64 rows on hardware. They omit control transfers and data-address loads.],
+  table.hline(stroke: 0.55pt + slate),
+  [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The rest require a control transfer, a system call or a data address from a file.],
+  table.hline(stroke: 0.55pt + slate),
   [*Other duties*], [Meaning of the contract], [The decoded statement omits the declared types of `spec fn` arguments and results. Check each definition on its full domain (§2.1) and check that the contract states every required property.],
   [], [Execution environment], [Account separately for OS behavior beyond the modeled Linux reads, writes and exit; concurrency, allocation, speculation, power, variable latency and changes after linking.],
 )
 
-#block(width: 6.80in)[Table 10 counts all lines of the listed files, including comments and blank lines. It excludes the Lean kernel, compilers and system libraries.]
+#block(width: 6.80in)[How much code would Bob have to inspect? Table 10 counts whole files, including comments and blank lines. The Lean kernel, compilers and system libraries are separate.]
 #booktable(
-  10, "Source used to verify a delivery or establish soundness",
-  columns: (2.15in, 1.35in, 3.30in),
+  10, "Code for an audit and for the proof of soundness",
+  columns: (2.10in, 1.16in, 3.54in),
   align: (left, right, left),
-  size: 7.9pt,
-  y_inset: 3.5pt,
+  size: 8pt,
+  x_inset: 9pt,
+  y_inset: 4.4pt,
   breakable: false,
   ([Component], [Size], [Scope]),
   [Shared Python front end], [#commas(F.frontend.lines) lines], [#F.frontend.files files including the command line, contract reader, ELF reader and instruction decoders.],
   [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the executable reader, Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
-  [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`. With `--verifier both` it cross-checks the Lean verdict.],
-  [Lean soundness proofs], [#commas(F.lean.sound_lines) lines], [#F.lean.sound_files files (`Sound*.lean`) checked by Lean’s kernel. They do not run during an audit.],
+  [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`. Both verifiers use the same front end.],
   [Instruction tables], [#(F.tables.x86_rows + F.tables.arm64_rows) rows], [#F.tables.x86_rows in `core/x86.tab` and #F.tables.arm64_rows in `arm64/arm64.tab`.],
+  table.hline(stroke: 0.55pt + slate),
+  [Lean soundness proofs], [#commas(F.lean.sound_lines) lines], [Lean’s kernel checks these #F.lean.sound_files files (`Sound*.lean`) separately. They do not run during an audit.],
 )
 
 #block(width: 6.80in)[

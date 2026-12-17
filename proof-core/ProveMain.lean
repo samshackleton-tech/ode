@@ -54,6 +54,8 @@ structure DriverState where
   next : Nat
   jdone : List JoinEntry
   stack : List StepTask
+  -- Item interval of the last whole return proved by cases in this prefix.
+  lastSplit : Option (Nat × Nat) := none
 
 instance : Inhabited DriverState := ⟨{ next := 0, jdone := [], stack := [] }⟩
 
@@ -291,7 +293,10 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | [] => []
           | [nx] => [StepTask.onward fuel trunk base' seen jstack nx true]
           | nx :: more => StepTask.onward fuel false base' seen jstack nx false :: mkTasks more
-        .next { st with next := it'.next, stack := mkTasks nexts ++ tail }
+        let lastSplit := match shape i.effect with
+          | .ret | .retLink _ => if isSplitNext then some (st.next, it'.next) else st.lastSplit
+          | _ => st.lastSplit
+        .next { st with next := it'.next, stack := mkTasks nexts ++ tail, lastSplit }
     | .onward fuel trunk base seen jstack next isLast =>
       let trunk' := if isLast && trunk && st.jdone.isEmpty then true else trunk
       let base' := if isLast && trunk && st.jdone.isEmpty then next.1 else base
@@ -660,8 +665,27 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
             match questionPc mpc cur.stack with
             | some pc => s!"{msg}at {pc}\n"
             | none => msg
+          else if withPc && (msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
+            -- A scalar return with no earlier output obligations. The driver
+            -- reaches this task only before any case at this return. Give
+            -- the producer its item boundary and variables in scope there.
+            match cur.stack with
+            | .afterRetEnsures s _ :: _ =>
+              if ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty then
+                s!"{msg}at-return {cur.next} {s.nvars}\n"
+              else msg
+            | _ => msg
           else if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
-        (.error msg', cs)
+        -- Give the producer the exact slice, never a verdict about another
+        -- return. A proposed copy must pass symNext at its new site.
+        let annotated := match cur.lastSplit with
+          | some (lo, hi) =>
+            if withPc && msg.startsWith "need " &&
+                (hi == arr.size || msg.startsWith "need below\n" || msg.startsWith "need compare\n") then
+              s!"{msg'}case-span {lo} {hi}\n"
+            else msg'
+          | none => msg'
+        (.error annotated, cs)
       | .next cur' =>
         if cur'.next < arr.size && (cur'.next > cs.back!.next || since ≥ 32) then
           go cur' (cs.push cur') 0

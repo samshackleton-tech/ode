@@ -1447,11 +1447,6 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         )
     if re.search(r"bytes that are not (a|two|four|sixteen) words? of the run", reason):
         return _fixed_count_hint(contract, None)
-    if "no proof rule for this AND mask" in reason:
-        return (
-            "hint: constant scalar `&` masks must be a contiguous bitmask (such as `0xFF`, `0xFFFF`, `0xFF00`, or `0`); "
-            "for non-contiguous masks on symbolic inputs, pass a parameter or use `u32x4` vector operations"
-        )
     if ("what a place says is written is said by the use of a definition" in reason
             or "a place says what is written by what is no list made thing by thing from 0 on" in reason):
         return (

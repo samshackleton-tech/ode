@@ -1,4 +1,6 @@
 """Compare the discovery report with requests counted at the session boundary."""
+from contextlib import nullcontext, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,22 @@ def cli(folder, body, arch, expected_status, *, search=True):
     return json.loads(res.stdout)
 
 
+def missing_case(folder, source, arch):
+    """Fault injection: withhold case discovery, not either verifier.
+
+    The two-bit comparison now has a proof. Keep the original diagnostic
+    control by making the producer stop at the very same question.
+    """
+    import ode_tool
+    save(folder/'p.ode', source)
+    output = io.StringIO()
+    with patch.object(prove.Prover, '_try_return_split', return_value=None) as withheld, redirect_stdout(output):
+        status = ode_tool.main(['pack', str(folder/'p.ode'), '--target', arch, '--c-abi',
+                                '--verifier', 'both', '--out', str(folder/'probe.o'), '--show-search', '--json'])
+    assert withheld.called and status == 1 and not (folder/'probe.o').exists()
+    return json.loads(output.getvalue())
+
+
 class TestSearchView(unittest.TestCase):
     def test_observation_preserves_attempts_and_artifacts(self):
         ask = session.Session.ask
@@ -45,8 +63,9 @@ class TestSearchView(unittest.TestCase):
             return answer
 
         for arch in ('arm64', 'x86_64'):
-            for fn in ('adjust', 'either', 'changed'):
-                with self.subTest(arch=arch, fn=fn), tempfile.TemporaryDirectory() as td, \
+            for fn, stop in [('adjust', False), ('either', False), ('changed', False), ('changed', True)]:
+                control = patch.object(prove.Prover, '_try_return_split', return_value=None) if stop else nullcontext()
+                with self.subTest(arch=arch, fn=fn, stop=stop), tempfile.TemporaryDirectory() as td, control, \
                      patch.dict(os.environ, ODE_PROOF_CACHE='0'), patch.object(session.Session, 'ask', observe):
                     folder = Path(td)
                     search = {}
@@ -55,10 +74,14 @@ class TestSearchView(unittest.TestCase):
                         before = prove.get_solver_work()
                         try:
                             result = pack(folder, fn, arch, report)
+                            self.assertFalse(stop)
                             self.assertEqual(result['verdict'], 'shown')
                             obj = read(folder/'p.o')
                             artifact = audit.read_proof(folder/'p.o')
+                            if fn == 'changed':
+                                self.assertEqual(artifact.count(b't split\n'), 2)
                         except audit.PackProofError as exc:
+                            self.assertTrue(stop)
                             self.assertEqual(fn, 'changed')
                             self.assertTrue(exc.reason.startswith('need compare'))
                             self.assertFalse((folder/'p.o').exists())
@@ -77,7 +100,7 @@ class TestSearchView(unittest.TestCase):
                     marks = [w for _, _, w in calls] + [prove.get_solver_work()]
                     self.assertEqual([e['units_after'] for e in events], [b-a for a, b in zip(marks, marks[1:])])
                     self.assertEqual(sum(t['solver_units'] for t in part['attempts']), marks[-1]-before)
-                    if fn == 'changed':
+                    if stop:
                         self.assertEqual([t['effort'] for t in part['attempts']], ['quick', 'full'])
                         self.assertFalse(any(e['end'] == 't split' for e in events))
                         view = format_search(search)
@@ -193,13 +216,19 @@ extern "C" fn bound(x: &mut [u32; 4] ~> [u32; 4], a: u32, b: u32)
     def test_failure_json_without_search(self):
         changed = sources()['changed']
         for arch in ('x86_64', 'arm64'):
-            for body in (changed, changed.replace('return (a + b) & 1', 'return 0')):
-                with self.subTest(arch=arch, original=body == changed), tempfile.TemporaryDirectory() as td, \
-                     patch.dict(os.environ, ODE_PROOF_CACHE='0'):
+            false = changed.replace('return (a + b) & 1', 'return 0')
+            # The fourth request asks about the comparison. Stop before
+            # any case, then let the same program complete normally.
+            for body, budget, verdict in [(changed, {'ODE_PROVE_MAX_ASKS':'4'}, 'no proof found'),
+                                           (changed, {}, 'shown'), (false, {}, 'refused with a proof')]:
+                with self.subTest(arch=arch, verdict=verdict), tempfile.TemporaryDirectory() as td, \
+                     patch.dict(os.environ, ODE_PROOF_CACHE='0', **budget):
                     path = Path(td)
-                    report = cli(path, body, arch, 1)
+                    code = int(verdict != 'shown')
+                    report = cli(path, body, arch, code)
+                    self.assertEqual(report['verdict'], verdict)
                     del report['search']
-                    self.assertEqual(cli(path, body, arch, 1, search=False), report)
+                    self.assertEqual(cli(path, body, arch, code, search=False), report)
 
     def test_quick_spec_limit_is_a_question_for_the_full_pass(self):
         from two_roles import TIED
@@ -330,7 +359,7 @@ extern "C" fn bound(x: &mut [u32; 4] ~> [u32; 4], a: u32, b: u32)
     return changed(a, b)
 }
 '''
-            res = cli(path, body, 'arm64', 1)
+            res = missing_case(path, body, 'arm64')
             self.assertEqual(res['verdict'], 'no proof found')
             parts = {f['function']: f for f in res['search'].values()}
             self.assertEqual(parts['changed']['role'], 'primary')
@@ -349,12 +378,14 @@ extern "C" fn bound(x: &mut [u32; 4] ~> [u32; 4], a: u32, b: u32)
             ranged = sources()['changed'].replace('fn changed(a:', 'fn changed(out: &out [u8; 1], a:')
             ranged = ranged.replace('stack(0)', 'ensures out == [0] stack(0)')
             ranged = ranged.replace('return (a + b)', 'out[0] := 0\n    return (a + b)')
-            res = cli(path, ranged, 'arm64', 1)
+            res = missing_case(path, ranged, 'arm64')
             self.assertEqual(res['selected']['request'], 'need compare')
             entry, = res['search'].values()
             events = entry['attempts'][-1]['events']
             self.assertEqual(events[-1]['end'], 't each')
             self.assertNotEqual(events[-1]['reply'], res['selected']['request'])
+            for good in (body, ranged):
+                self.assertEqual(cli(path, good, 'arm64', 0)['verdict'], 'shown')
             false = sources()['changed'].replace('return (a + b) & 1', 'return 0')
             refused = cli(path, false, 'arm64', 1)
             self.assertEqual(refused['verdict'], 'refused with a proof')

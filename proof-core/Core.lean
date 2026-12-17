@@ -1946,19 +1946,18 @@ def symOr (s : Sym) (x y : Row) : V (EV × Sym) :=
       | some (k, j) => symOrSmall s y k j
       | none => symOrKnown s x y
 
-/-- Decompose a contiguous 64-bit bitmask `0 < m < 2^64` into `(k, w)` with `m = (2^w - 1) * 2^k`
-and `k + w ≤ 64` (covering low-bit masks `k = 0`, alignment masks `k + w = 64`, single-bit tests `w = 1`,
-and arbitrary contiguous bitfields such as `0xF0` or `0xFF00`). -/
+/-- Position of the low bit. Adding its value to the mask carries to the
+position just above the first run of ones. Only a proposed split: the
+verifier independently checks each field against the original bits. -/
+def firstBit (m : Nat) := (m - (m &&& (m-1))).log2
+def maskEnd (m : Nat) := firstBit (m + 2 ^ firstBit m)
+
 def maskSpan (m : Int) : Option (Nat × Nat) :=
-  if m ≤ 0 || m ≥ 2 ^ 64 then none
-  else
-    (List.range 64).findSome? fun k =>
-      let powk : Int := (2 : Int) ^ k
-      if m % powk == 0 then
-        let q := m / powk
-        (List.range (65 - k)).findSome? fun w =>
-          if w ≥ 1 && (2 : Int) ^ w - 1 == q then some (k, w) else none
-      else none
+  if 0 < m ∧ m < 2^64 then
+    let k := firstBit m.toNat
+    let w := maskEnd m.toNat - k
+    if 0 < w ∧ k+w ≤ 64 ∧ m = (((2^w-1)*2^k : Nat) : Int) then some (k,w) else none
+  else none
 
 /-- Is `ev ρ addr` provably a multiple of `al` (`al > 0`) from entry alignment preconditions (`c.aligns`)
 and ABI stack alignment (`16` on AArch64, `8` on x86-64)? Every variable `i` with coefficient not divisible
@@ -1972,28 +1971,57 @@ def isAligned (c : Contract) (addr : Row) (al : Nat) : Bool :=
     c.aligns.any (fun (x, a0) => decide (0 < a0) && (a0 % al == 0) && (c.regOf x == some i)) ||
     (i == RSP && (if c.arm64 then 16 else 8) % al == 0)
 
-/-- Bitwise AND of a symbolic 64-bit value `x` with a known constant mask `m`, using `oc` alignment context
-when present to simplify low-bit alignment checks (`x & (2^w - 1) == 0`) and align-down masks (`x & ~(2^k - 1) == x`). -/
-def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
-  if m == 0 then pure (.lin (Lin.const 0), s)
+/-- Select one field. A known entry alignment may settle a low or high mask. -/
+def symAndField (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (Row × Sym) :=
+  if m == 0 then pure (Lin.const 0, s)
   else match maskSpan m with
   | some (0, w) =>
-    if oc.any (fun c => isAligned c x (2 ^ w)) then pure (.lin (Lin.const 0), s)
+    if oc.any (fun c => isAligned c x (2 ^ w)) then pure (Lin.const 0, s)
     else
       let d := symLow s x ((2 : Int) ^ w)
-      pure (.lin d.1, d.2)
+      pure (d.1, d.2)
   | some (k, w) =>
     if k + w == 64 then
-      if oc.any (fun c => isAligned c x (2 ^ k)) then pure (.lin x, s)
+      if oc.any (fun c => isAligned c x (2 ^ k)) then pure (x, s)
       else
         let d := symQuot s x ((2 : Int) ^ k)
-        pure (.lin (Lin.scale ((2 : Int) ^ k) d.1), d.2)
+        pure (Lin.scale ((2 : Int) ^ k) d.1, d.2)
     else
       let d1 := symQuot s x ((2 : Int) ^ k)
       let d2 := symLow d1.2 d1.1 ((2 : Int) ^ w)
-      pure (.lin (Lin.scale ((2 : Int) ^ k) d2.1), d2.2)
+      pure (Lin.scale ((2 : Int) ^ k) d2.1, d2.2)
   | none =>
-    refuse "no proof rule for this AND mask (supported: any contiguous bitmask (2^w - 1) << k, or 0)"
+    refuse "expected one field of a 64-bit mask"
+
+/-- Peel off one field at a time, from low to high. The masked parts add
+without carries. No case split, new proof record or machine instruction. -/
+def symAndFields (oc : Option Contract) (s : Sym) (x : Row) (m : Nat) : V (Row × Sym) :=
+  let d := 2 ^ maskEnd m
+  let lo := m % d
+  if 0 < lo ∧ lo < m then
+    -- Where the input already splits here, use its actual parts. A test
+    -- of each byte's high bit then uses the byte, not the whole load.
+    match symSplit s.facts s.known x d with
+    | some (q,r) => do
+      let (a, s₁) ← symAndField none s r lo
+      let (b, s₂) ← symAndFields none s₁ q (m / d)
+      pure (Lin.add a (Lin.scale d b), s₂)
+    | none => do
+      let (a, s₁) ← symAndField none s x lo
+      let (b, s₂) ← symAndFields none s₁ x (m - lo)
+      pure (Lin.add a b, s₂)
+  else symAndField oc s x m
+termination_by m
+decreasing_by
+  all_goals
+    have h : 0 < m % 2^maskEnd m ∧ m % 2^maskEnd m < m := by assumption
+    first | omega | exact Nat.div_lt_self (by omega) (Nat.lt_of_le_of_lt h.1 (Nat.mod_lt _ (Nat.two_pow_pos _)))
+
+def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
+  if m < 0 ∨ m ≥ 2^64 then refuse "expected a 64-bit mask"
+  else do
+    let (r, next) ← symAndFields oc s x m.toNat
+    pure (.lin r, next)
 
 /-- Non-splitting bitwise AND of two non-negative 64-bit values:
 when both are plainly `0/1` (`isBit`), emits the exact `{0,1}²` convex hull (`v ≤ 1`, `v ≤ x`, `v ≤ y`,

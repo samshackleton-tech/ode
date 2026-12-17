@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
+    div_exact_pos, div_floor_pos, mask_field, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
     r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
 };
@@ -1723,7 +1723,7 @@ pub fn sym_and_scalar(
     b: &Row,
     stream: Option<&mut ProofStream<'_>>,
 ) -> Result<Row, String> {
-    let (val_x, mask_m) = match (st.facts.const_of(a), st.facts.const_of(b)) {
+    let (mut val_x, mask_m) = match (st.facts.const_of(a), st.facts.const_of(b)) {
         (Some(am), Some(bm)) => {
             if !am.is_negative() && !bm.is_negative() {
                 let m64 = pow2(64);
@@ -1737,30 +1737,46 @@ pub fn sym_and_scalar(
         (Some(am), None) => (b.clone(), am),
         (None, None) => return sym_and_var(st, a, b, stream),
     };
-    if mask_m.is_zero() {
-        return Ok(r_const_i64(0));
+    let original = mask_m.to_u64().ok_or("expected a 64-bit mask")?;
+    let mut rest = original;
+    let mut offset = 0;
+    let mut answer = r_const_i64(0);
+    while let Some((k, w, high)) = mask_field(rest) {
+        // A split at a byte boundary can recover individual input bytes.
+        // When there is no exact split, select the field in the whole row.
+        if high != 0 {
+            if let Some((q, r)) = sym_split(&st.facts, &val_x, &pow2(k + w), &st.word32_vars) {
+                let term = sym_and_field(None, st, &r, k, w);
+                answer = r_add(&answer, &r_scale(&pow2(offset), &term));
+                rest = high >> (k + w);
+                val_x = q;
+                offset += k + w;
+                continue;
+            }
+        }
+        let alignment = if rest == original && high == 0 { ctx } else { None };
+        let term = sym_and_field(alignment, st, &val_x, k, w);
+        answer = r_add(&answer, &r_scale(&pow2(offset), &term));
+        rest = high;
     }
-    let Some((k, w)) = mask_span(&mask_m) else {
-        return Err(format!("unsupported and64 mask {mask_m}"));
-    };
+    Ok(answer)
+}
+
+fn sym_and_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w: u32) -> Row {
     if k == 0 {
         let m = pow2(w);
-        if ctx.is_some_and(|c| is_aligned(c, &val_x, &m)) {
-            return Ok(r_const_i64(0));
+        if ctx.is_some_and(|c| is_aligned(c, x, &m)) {
+            return r_const_i64(0);
         }
-        return Ok(sym_low(&val_x, &m, st));
+        return sym_low(x, &m, st);
     }
-    if k + w == 64 {
-        let m = pow2(k);
-        if ctx.is_some_and(|c| is_aligned(c, &val_x, &m)) {
-            return Ok(val_x);
-        }
-        let q = sym_quot(&val_x, &m, st);
-        return Ok(r_scale(&m, &q));
+    let m = pow2(k);
+    if k + w == 64 && ctx.is_some_and(|c| is_aligned(c, x, &m)) {
+        return x.clone();
     }
-    let q1 = sym_quot(&val_x, &pow2(k), st);
-    let rem2 = sym_low(&q1, &pow2(w), st);
-    Ok(r_scale(&pow2(k), &rem2))
+    let q = sym_quot(x, &m, st);
+    let bits = if k + w == 64 { q } else { sym_low(&q, &pow2(w), st) };
+    r_scale(&m, &bits)
 }
 
 pub fn sym_or_scalar(st: &mut SymState, a: &Row, b: &Row) -> Row {

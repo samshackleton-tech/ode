@@ -296,21 +296,21 @@ pub fn r_var_idx(r: &Row) -> Option<usize> {
     }
 }
 
-/// Match `Core.lean:maskSpan`: if `m == ((1 << w) - 1) << k` with `0 <= k < 64`, `1 <= w <= 64 - k`,
-/// return `Some((k, w))`.
-pub fn mask_span(m: &Int) -> Option<(u32, u32)> {
-    let mv = m.to_u64()?;
-    if mv == 0 {
+/// Return the low run of one-bits (start and width) and all higher runs.
+pub fn mask_field(mask: u64) -> Option<(u32, u32, u64)> {
+    if mask == 0 {
         return None;
     }
-    let k = mv.trailing_zeros();
-    let q = mv >> k;
-    let w = q.trailing_ones();
-    if k < 64 && w >= 1 && (k + w) <= 64 && (w == 64 || (q >> w) == 0) {
-        Some((k, w))
-    } else {
-        None
-    }
+    let k = mask.trailing_zeros();
+    let w = (mask >> k).trailing_ones();
+    let field = (u64::MAX >> (64 - w)) << k;
+    Some((k, w, mask - field))
+}
+
+/// A single contiguous field, as in the specification evaluator.
+pub fn mask_span(m: &Int) -> Option<(u32, u32)> {
+    let (k, w, rest) = mask_field(m.to_u64()?)?;
+    (rest == 0).then_some((k, w))
 }
 
 /// Ordered list of linear facts with `O(1)` minimum-constant and exact-membership indices.
@@ -578,6 +578,20 @@ mod tests {
         assert_eq!(mask_span(&Int::from(u64::MAX)), Some((0, 64)));
         assert_eq!(mask_span(&Int::from(1u64 << 63)), Some((63, 1)));
         assert_eq!(mask_span(&Int::from(0x101u64)), None);
+        assert_eq!(mask_field(0x101), Some((0, 1, 0x100)));
+        assert_eq!(mask_field(0x100), Some((8, 1, 0)));
+        assert_eq!(mask_field(0xef), Some((0, 4, 0xe0)));
+        assert_eq!(mask_field(0), None);
+        for k in 0..64 {
+            for w in 1..=64-k {
+                let run = (u64::MAX >> (64-w)) << k;
+                assert_eq!(mask_span(&Int::from(run)), Some((k, w)));
+                if k+w < 63 {
+                    let tail = u64::MAX << (k+w+1);
+                    assert_eq!(mask_field(run | tail), Some((k, w, tail)));
+                }
+            }
+        }
         assert_eq!(mask_span(&Int::zero()), None);
         assert_eq!(mask_span(&Int::from(-1)), None);
         assert_eq!(mask_span(&pow2(64)), None);
