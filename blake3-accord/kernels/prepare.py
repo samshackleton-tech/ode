@@ -37,6 +37,8 @@ PACKED = {
     'juqw6wt4ojffuqgmcd2eqdwth6ti6gzb3udvbro72hxvloyncxsa': 'nodes32',
     'wiqouh6o7igorqnmqpgdzzmxe2qmyq54btbyeslppykprxjaiaca': 'nodes64',
     'reqg2qebs55qi6ktbj2nwcuktamzbhakcnt5igd4chxkhgb5w74a': 'nodes16x2',
+    'c3dixb7rpgmrgmawgykiziapvimiymtnligb5xybqgf67glnkwra': 'packed32x2',
+    '6slclyjmkz37uxdphxxsrowvnqke2vj342f7w3ki7ypf37x6g7ia': 'nodes32x2',
 }
 
 
@@ -75,7 +77,7 @@ def receive(out, arch):
                 module = {
                     'block': 'block', 'digest': 'digest', 'digest16': 'digest',
                     'domain': 'domain', 'domain16': 'domain', 'derive': 'derive', 'derive16': 'derive',
-                    'nodes16x2': 'chains',
+                    'nodes16x2': 'chains', 'packed32x2': 'pairs', 'nodes32x2': 'pairs',
                 }.get(name, 'packed' if cid in PACKED else 'wide')
                 source = HERE / (module + '.ode')
                 product = Path(tmp) / (name + '.o')
@@ -121,11 +123,11 @@ def receive(out, arch):
 
 
 def layouts(images):
-    """The domain entry can occupy its existing position in the derivation image.
+    """Share a complete image when it also starts its caller's image.
     A supplier with different bytes needs a separate placement, not a new proof.
     """
     groups = {name: [name] for name in images}
-    for inner, outer in [('domain', 'derive'), ('domain16', 'derive16')]:
+    for inner, outer in [('domain', 'derive'), ('domain16', 'derive16'), ('packed32x2', 'nodes32x2')]:
         if inner in images and outer in images and images[outer][0].startswith(images[inner][0]):
             groups[outer].extend(groups.pop(inner))
     return groups

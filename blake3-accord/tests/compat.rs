@@ -387,7 +387,7 @@ fn assembled_and_packed_batches() {
     assert_eq!(Block::from_bytes(&Block::bytes(&blocks)[1..65]), None);
     assert_eq!(Block::from_bytes(&[]), Some(&[][..]));
     for (mode, reference) in MODES {
-        for count in [0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 128, 257] {
+        for count in [0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 81, 128, 257] {
             pack::<16>(mode, reference, count);
             pack::<32>(mode, reference, count);
             pack::<64>(mode, reference, count);
@@ -432,25 +432,25 @@ fn assembled_and_packed_batches() {
     });
 }
 
-fn check_slots<const N: usize>()
+fn check_slots<const N: usize, const COUNT: usize>()
 where
     [[u8; N]]: t::Prepared,
 {
-    let bytes = data(33 * N + 64);
-    let counters = std::array::from_fn::<_, 33, _>(|i| {
+    let bytes = data(COUNT * N + 64);
+    let counters = std::array::from_fn::<_, COUNT, _>(|i| {
         ((i as u64) << 32) | u64::from(0xffff_fff8_u32.wrapping_add(i as u32))
     });
     let tree = t::TreeHasher::new(Mode::Keyed(KEY));
     for offset in 0..64 {
-        let src = bytes[offset..][..33 * N].as_chunks::<N>().0;
-        let mut digests = [91; 33 * 32 + 64];
-        let mut nodes = [91; 33 * 16 + 64];
+        let src = bytes[offset..][..COUNT * N].as_chunks::<N>().0;
+        let mut digests = vec![91; COUNT * 32 + 64];
+        let mut nodes = vec![91; COUNT * 16 + 64];
         let start = 64 - offset;
-        tree.hash_many(src, digests[start..][..33 * 32].as_chunks_mut::<32>().0);
+        tree.hash_many(src, digests[start..][..COUNT * 32].as_chunks_mut::<32>().0);
         tree.compress_many_at_trunc16(
             src,
             &counters,
-            nodes[start..][..33 * 16].as_chunks_mut::<16>().0,
+            nodes[start..][..COUNT * 16].as_chunks_mut::<16>().0,
         );
         for (i, input) in src.iter().enumerate() {
             let full = blake3::keyed_hash(KEY, input);
@@ -462,7 +462,7 @@ where
             assert!(
                 buf[..start]
                     .iter()
-                    .chain(&buf[start + 33 * n..])
+                    .chain(&buf[start + COUNT * n..])
                     .all(|&b| b == 91)
             );
         }
@@ -472,9 +472,12 @@ where
 #[test]
 fn packed_offsets_and_counter_halves() {
     start();
-    check_slots::<16>();
-    check_slots::<32>();
-    check_slots::<64>();
+    check_slots::<16, 33>();
+    check_slots::<32, 33>();
+    check_slots::<64, 33>();
+    // Two pairs, a single group and one final row. The single group
+    // must resume at counter index 64, not at index zero.
+    check_slots::<32, 81>();
 }
 
 #[test]
@@ -524,7 +527,7 @@ fn counter_tweaks_chains_and_merkle_paths() {
         fails(|| {
             a.compress_at(&msg, 0);
         });
-        for n in [0, 1, 2, 7, 16, 19, 32, 43, 97] {
+        for n in [0, 1, 2, 7, 16, 19, 32, 43, 81, 97] {
             let init: Vec<[u8; 16]> = (0..n).map(|i| [i as u8; 16]).collect();
             let seq: Vec<[u8; 32]> = (0..n).map(|i| [i as u8; 32]).collect();
             let ids: Vec<_> = (0..n)

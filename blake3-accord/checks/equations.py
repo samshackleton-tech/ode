@@ -13,6 +13,8 @@ BLOCK = 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a'
 GROUP = 'f4c572mluueki6a6ebcvmfm3bg4oi7sqcbqhxsldun2agv4d6jaa'
 DIGEST = 'daiughpi65ohva33fdlnqarfbcxlaklwamnktwj2luhloiuf6usa'
 NODES = '2slptvkkldlusvkvj7mz4j62kpujlyi5k42ot4poyzqkbra2niqa'
+PACKED = 'xrewo4opliyvgnccjix3rrjgnff7yvlbrn5pup2atqpt2nc5gggq'
+PAIR = 'c3dixb7rpgmrgmawgykiziapvimiymtnligb5xybqgf67glnkwra'
 ARM_DOMAIN = 'e3rwcd3g6dpbyd7ijwjthwgqkfcfasgkiqofw5csq2yj72r7snma'
 
 
@@ -61,20 +63,34 @@ def orders(read):
 }}'''
             yield 'x86_64', compose(pack + answer + claim, {'group': (GROUP, 'f0')}, read)
 
-    # Reuse the truncation equation of the 16-node order above. Each
-    # half takes 16 low words followed by the corresponding high words.
-    both = '''spec fn step(k:&[u8;32], data:&[u8;512], ct:&[u32;64], flags:nat) -> [u32;128] {
+    # Each half takes 16 low words followed by the corresponding high
+    # words. Use the 16-message result twice, in the original order.
+    for size, width, source in [(16, 16, NODES), (32, 32, PACKED)]:
+        half = 16 * size
+        words = 16 * width // 4
+        both = f'''spec fn step(k:&[u8;32], data:&[u8;{2*half}], ct:&[u32;64], flags:nat) -> [u32;{2*words}] {{
     let first = [ct[i/16*32 + i%16] for i in 0..32]
     let second = [ct[i/16*32 + i%16 + 16] for i in 0..32]
-    let a = nodes(k, data[0..256], first, flags, 4)
-    let b = nodes(k, data[256..512], second, flags, 4)
-    [if j < 64 { a[j] } else { b[j-64] } for j in 0..128]
-}
-contract (out:&out [u8;512], k:&[u8;32], data:&[u8;512], ct:&[u32;64], f:u32) {
+    let a = group(k, data[0..{half}], first, flags, {size//4})
+    let b = group(k, data[{half}..{2*half}], second, flags, {size//4})
+    [if j < {words} {{ a[j] }} else {{ b[j-{words}] }} for j in 0..{2*words}]
+}}
+contract (out:&out [u8;{32*width}], k:&[u8;32], data:&[u8;{2*half}], ct:&[u32;64], f:u32) {{
     ensures out == bytes_of(step(k, data, ct, f))
-    needs(avx512) stack(512)
+    needs(avx512) stack({2*half})
+}}'''
+        yield 'x86_64', compose(both, {'group': (source, 'f0')}, read)
+
+    # Four words from each eight-word result, not the first half of the batch.
+    cropped = '''spec fn prefixes(k:&[u8;32], data:&[u8;1024], ct:&[u32;64], flags:nat) -> [u32;128] {
+    let all = pair(k, data, ct, flags)
+    [all[8 * (i / 4) + i % 4] for i in 0..128]
+}
+contract (out:&out [u8;512], k:&[u8;32], data:&[u8;1024], ct:&[u32;64], f:u32) {
+    ensures out == bytes_of(prefixes(k, data, ct, f))
+    needs(avx512) stack(2176)
 }'''
-    yield 'x86_64', compose(both, {'nodes': (NODES, 'f0')}, read)
+    yield 'x86_64', compose(cropped, {'pair': (PAIR, 'f0')}, read)
 
     # One reference, used twice. The first result must supply the second
     # key. No knowledge of the supplier's stack layout enters the order.
@@ -108,9 +124,9 @@ def check():
             raise ValueError(f'contract bytes differ: {cid}')
         found.add(cid)
         print(arch, cid)
-    if len(found) != 13:
-        raise ValueError('expected thirteen distinct orders')
-    print('Thirteen contracts match byte for byte.')
+    if len(found) != 15:
+        raise ValueError('expected fifteen distinct orders')
+    print('Fifteen contracts match byte for byte.')
 
 
 if __name__ == '__main__':

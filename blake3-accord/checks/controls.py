@@ -36,7 +36,10 @@ def altered_code(obj, name):
         else:
             site, = sites
         bit = 32
-    elif name == 'nodes16x2':
+    elif name == 'nodes32x2':
+        # In the caller keep bytes 16..31 instead of 0..15 for one result.
+        site = re.search(b'\x62...\x43.\x88', code[entry['value']:], re.S).end() + entry['value'] - 1
+    elif name in ('nodes16x2', 'packed32x2'):
         # Give lanes 16..31 the high counter words of lanes 0..15.
         # The new load is still a valid instruction within the array.
         load = bytes.fromhex('62 61 7e 48 6f 69 03')
@@ -144,7 +147,7 @@ class Controls(unittest.TestCase):
         for row, unit in zip(self.receipt['members'], ode_link.members(self.archive), strict=True):
             cid = row['contract_b32']
             images[bindings[cid][0]] = ode_link.local_text(unit, 'ode_'+cid)
-        for inner, outer in [('domain', 'derive'), ('domain16', 'derive16')]:
+        for inner, outer in [('domain', 'derive'), ('domain16', 'derive16'), ('packed32x2', 'nodes32x2')]:
             if inner not in images:
                 continue
             prefix, start = images[inner]
@@ -230,9 +233,13 @@ class Controls(unittest.TestCase):
                             if why in ('key', 'flag'):
                                 for v in r['verifiers'].values():
                                     self.assertIn('word', v['output'])
-                            if why == 'odd chunks' or (name == 'nodes16x2' and why == 'code'):
+                            if why == 'odd chunks' or (name.endswith('x2') and why == 'code'):
+                                # A wrong counter changes the compression terms.
+                                # A wrong prefix stores a different known word.
+                                text = ('a word of the run is not known to hold what the specification says'
+                                        if name == 'nodes32x2' else "the specification's words are not followed")
                                 for v in r['verifiers'].values():
-                                    self.assertIn('specification\'s words', v['output'])
+                                    self.assertIn(text, v['output'])
                             with self.assertRaisesRegex(ValueError, 'kernel receipt'):
                                 prepare.receive(d, ARCH)
                             self.assertEqual((d/'kernels.a').read_bytes(), data)

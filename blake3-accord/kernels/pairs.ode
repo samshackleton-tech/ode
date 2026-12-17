@@ -1,0 +1,579 @@
+use p = "e2j6uz4quz52gmq6e3oowuvszahkgyzip65wf5vajdsk5xh23b3a"
+
+// Thirty-two 32-byte messages occupy 1024 consecutive bytes. Take
+// the low and high halves of each counter from corresponding positions
+// in the two rows of ct. Each group of sixteen yields eight words per
+// message, in the same order as the inputs.
+spec fn packed32x2_value(key: &[u8; 32], data: &[u8; 1024], ct: &[u32; 64], flags: nat) -> [u32; 256] {
+    let first = [ct[i / 16 * 32 + i % 16] for i in 0..32]
+    let second = [ct[i / 16 * 32 + i % 16 + 16] for i in 0..32]
+    let a = p.full(key, data[0..512], first, flags, 8)
+    let b = p.full(key, data[512..1024], second, flags, 8)
+    [if i < 128 { a[i] } else { b[i - 128] } for i in 0..256]
+}
+
+extern "C" fn packed32x2(out: &out [u8; 1024], key: &[u8; 32], data: &[u8; 1024], ct: &[u32; 64], flags: u32)
+    ensures out == bytes_of(packed32x2_value(key, data, ct, flags))
+    needs(avx512)
+    stack(1024)
+{
+    for x86_64 asm {
+        // Transpose the eight message words into eight columns per
+        // group. The frame holds these while the compression state
+        // occupies all 32 vector registers.
+        sub rsp, 1024
+        lea r9, [rdx + 512]
+        lea r10, [rsp + 512]
+        reg data0 = rdx, data1 = r9, cols0 = rsp, cols1 = r10
+        unroll side in 0..2 {
+            vmovdqu32 zmm16, [data$side + 0]
+            vmovdqu32 zmm17, [data$side + 64]
+            vshufi32x4 zmm0, zmm16, zmm17, 0x88
+            vshufi32x4 zmm4, zmm16, zmm17, 0xdd
+            vmovdqu32 zmm16, [data$side + 128]
+            vmovdqu32 zmm17, [data$side + 192]
+            vshufi32x4 zmm1, zmm16, zmm17, 0x88
+            vshufi32x4 zmm5, zmm16, zmm17, 0xdd
+            vmovdqu32 zmm16, [data$side + 256]
+            vmovdqu32 zmm17, [data$side + 320]
+            vshufi32x4 zmm2, zmm16, zmm17, 0x88
+            vshufi32x4 zmm6, zmm16, zmm17, 0xdd
+            vmovdqu32 zmm16, [data$side + 384]
+            vmovdqu32 zmm17, [data$side + 448]
+            vshufi32x4 zmm3, zmm16, zmm17, 0x88
+            vshufi32x4 zmm7, zmm16, zmm17, 0xdd
+            vshufi32x4 zmm16, zmm0, zmm1, 0x44
+            vshufi32x4 zmm1, zmm0, zmm1, 0xee
+            vshufi32x4 zmm0, zmm2, zmm3, 0x44
+            vshufi32x4 zmm17, zmm2, zmm3, 0xee
+            vshufi32x4 zmm2, zmm1, zmm17, 0x88
+            vshufi32x4 zmm3, zmm1, zmm17, 0xdd
+            vshufi32x4 zmm1, zmm16, zmm0, 0xdd
+            vshufi32x4 zmm0, zmm16, zmm0, 0x88
+            vpunpckldq zmm16, zmm0, zmm1
+            vpunpckhdq zmm1, zmm0, zmm1
+            vpunpckldq zmm0, zmm2, zmm3
+            vpunpckhdq zmm17, zmm2, zmm3
+            vpunpcklqdq zmm2, zmm1, zmm17
+            vpunpckhqdq zmm3, zmm1, zmm17
+            vpunpckhqdq zmm1, zmm16, zmm0
+            vpunpcklqdq zmm0, zmm16, zmm0
+            vshufi32x4 zmm16, zmm4, zmm5, 0x44
+            vshufi32x4 zmm5, zmm4, zmm5, 0xee
+            vshufi32x4 zmm4, zmm6, zmm7, 0x44
+            vshufi32x4 zmm17, zmm6, zmm7, 0xee
+            vshufi32x4 zmm6, zmm5, zmm17, 0x88
+            vshufi32x4 zmm7, zmm5, zmm17, 0xdd
+            vshufi32x4 zmm5, zmm16, zmm4, 0xdd
+            vshufi32x4 zmm4, zmm16, zmm4, 0x88
+            vpunpckldq zmm16, zmm4, zmm5
+            vpunpckhdq zmm5, zmm4, zmm5
+            vpunpckldq zmm4, zmm6, zmm7
+            vpunpckhdq zmm17, zmm6, zmm7
+            vpunpcklqdq zmm6, zmm5, zmm17
+            vpunpckhqdq zmm7, zmm5, zmm17
+            vpunpckhqdq zmm5, zmm16, zmm4
+            vpunpcklqdq zmm4, zmm16, zmm4
+            vmovdqu32 [cols$side + 0], zmm0
+            vmovdqu32 [cols$side + 64], zmm1
+            vmovdqu32 [cols$side + 128], zmm2
+            vmovdqu32 [cols$side + 192], zmm3
+            vmovdqu32 [cols$side + 256], zmm4
+            vmovdqu32 [cols$side + 320], zmm5
+            vmovdqu32 [cols$side + 384], zmm6
+            vmovdqu32 [cols$side + 448], zmm7
+        }
+
+        // A, B, C and D each occupy eight registers, four per group.
+        reg a0 = zmm0, a1 = zmm1, a2 = zmm2, a3 = zmm3
+        reg a4 = zmm4, a5 = zmm5, a6 = zmm6, a7 = zmm7
+        reg b0 = zmm8, b1 = zmm9, b2 = zmm10, b3 = zmm11
+        reg b4 = zmm12, b5 = zmm13, b6 = zmm14, b7 = zmm15
+        reg c0 = zmm16, c1 = zmm17, c2 = zmm18, c3 = zmm19
+        reg c4 = zmm20, c5 = zmm21, c6 = zmm22, c7 = zmm23
+        reg d0 = zmm24, d1 = zmm25, d2 = zmm26, d3 = zmm27
+        reg d4 = zmm28, d5 = zmm29, d6 = zmm30, d7 = zmm31
+        reg qb0 = zmm9, qb1 = zmm10, qb2 = zmm11, qb3 = zmm8
+        reg qb4 = zmm13, qb5 = zmm14, qb6 = zmm15, qb7 = zmm12
+        reg qc0 = zmm18, qc1 = zmm19, qc2 = zmm16, qc3 = zmm17
+        reg qc4 = zmm22, qc5 = zmm23, qc6 = zmm20, qc7 = zmm21
+        reg qd0 = zmm27, qd1 = zmm24, qd2 = zmm25, qd3 = zmm26
+        reg qd4 = zmm31, qd5 = zmm28, qd6 = zmm29, qd7 = zmm30
+        vpbroadcastd a0, dword ptr [rsi + 0]
+        vpbroadcastd a4, dword ptr [rsi + 0]
+        vpbroadcastd a1, dword ptr [rsi + 4]
+        vpbroadcastd a5, dword ptr [rsi + 4]
+        vpbroadcastd a2, dword ptr [rsi + 8]
+        vpbroadcastd a6, dword ptr [rsi + 8]
+        vpbroadcastd a3, dword ptr [rsi + 12]
+        vpbroadcastd a7, dword ptr [rsi + 12]
+        vpbroadcastd b0, dword ptr [rsi + 16]
+        vpbroadcastd b4, dword ptr [rsi + 16]
+        vpbroadcastd b1, dword ptr [rsi + 20]
+        vpbroadcastd b5, dword ptr [rsi + 20]
+        vpbroadcastd b2, dword ptr [rsi + 24]
+        vpbroadcastd b6, dword ptr [rsi + 24]
+        vpbroadcastd b3, dword ptr [rsi + 28]
+        vpbroadcastd b7, dword ptr [rsi + 28]
+        mov eax, 1779033703
+        vpbroadcastd c0, eax
+        vpbroadcastd c4, eax
+        mov eax, 3144134277
+        vpbroadcastd c1, eax
+        vpbroadcastd c5, eax
+        mov eax, 1013904242
+        vpbroadcastd c2, eax
+        vpbroadcastd c6, eax
+        mov eax, 2773480762
+        vpbroadcastd c3, eax
+        vpbroadcastd c7, eax
+        mov eax, 32
+        vmovdqu32 d0, [rcx + 0]
+        vmovdqu32 d1, [rcx + 128]
+        vpbroadcastd d2, eax
+        vpbroadcastd d3, r8d
+        vmovdqu32 d4, [rcx + 64]
+        vmovdqu32 d5, [rcx + 192]
+        vpbroadcastd d6, eax
+        vpbroadcastd d7, r8d
+        mov rax, 0
+
+        // Interleave eight G operations. The s suffix selects the
+        // group; the q names select the diagonals. Only positions
+        // 0 to 7 need a message addition. The other words are zero.
+        reg a0s0 = zmm0, a1s0 = zmm1, a2s0 = zmm2, a3s0 = zmm3
+        reg a0s1 = zmm4, a1s1 = zmm5, a2s1 = zmm6, a3s1 = zmm7
+        // Round 1
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 0]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 128]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 256]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 384]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 64]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 192]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 320]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 448]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        // Round 2
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 128]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 192]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 448]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 256]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 384]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 0]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 64]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 320]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        // Round 3
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 192]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 448]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 256]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 128]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 384]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 320]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 0]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 64]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        // Round 4
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 448]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 192]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 256]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 320]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 64]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 0]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 128]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 384]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        // Round 5
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 448]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 320]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 0]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 384]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 128]
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 192]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 64]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 256]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        // Round 6
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 320]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 64]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll s in 0..2 {
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 0]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 128]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 256]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a0s$s, a0s$s, [cols$s + rax + 192]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 384]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 448]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        // Round 7
+        unroll s in 0..2 {
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 320]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 64]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 16
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 0]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 384]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, b$i
+            vpxord d$i, d$i, a$i
+            vprord d$i, d$i, 8
+            vpaddd c$i, c$i, d$i
+            vpxord b$i, b$i, c$i
+            vprord b$i, b$i, 7
+        }
+        unroll s in 0..2 {
+            vpaddd a1s$s, a1s$s, [cols$s + rax + 128]
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 192]
+            vpaddd a3s$s, a3s$s, [cols$s + rax + 448]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 16
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 12
+        }
+        unroll s in 0..2 {
+            vpaddd a2s$s, a2s$s, [cols$s + rax + 256]
+        }
+        unroll i in 0..8 {
+            vpaddd a$i, a$i, qb$i
+            vpxord qd$i, qd$i, a$i
+            vprord qd$i, qd$i, 8
+            vpaddd qc$i, qc$i, qd$i
+            vpxord qb$i, qb$i, qc$i
+            vprord qb$i, qb$i, 7
+        }
+
+        unroll i in 0..8 {
+            vpxord a$i, a$i, c$i
+            vpxord b$i, b$i, d$i
+        }
+
+        // Return the two groups to row order. The first four words
+        // of every result are in A and the other four are in B.
+        lea r11, [rdi + 512]
+        reg dst0 = rdi, dst1 = r11
+        reg b0s0 = zmm8, b1s0 = zmm9, b2s0 = zmm10, b3s0 = zmm11
+        reg b0s1 = zmm12, b1s1 = zmm13, b2s1 = zmm14, b3s1 = zmm15
+        unroll s in 0..2 {
+            vpunpckldq zmm16, a0s$s, a1s$s
+            vpunpckhdq a1s$s, a0s$s, a1s$s
+            vpunpckldq a0s$s, a2s$s, a3s$s
+            vpunpckhdq zmm17, a2s$s, a3s$s
+            vpunpcklqdq a2s$s, a1s$s, zmm17
+            vpunpckhqdq a3s$s, a1s$s, zmm17
+            vpunpckhqdq a1s$s, zmm16, a0s$s
+            vpunpcklqdq a0s$s, zmm16, a0s$s
+            vshufi32x4 zmm16, a0s$s, a1s$s, 0x44
+            vshufi32x4 a1s$s, a0s$s, a1s$s, 0xee
+            vshufi32x4 a0s$s, a2s$s, a3s$s, 0x44
+            vshufi32x4 zmm17, a2s$s, a3s$s, 0xee
+            vshufi32x4 a2s$s, a1s$s, zmm17, 0x88
+            vshufi32x4 a3s$s, a1s$s, zmm17, 0xdd
+            vshufi32x4 a1s$s, zmm16, a0s$s, 0xdd
+            vshufi32x4 a0s$s, zmm16, a0s$s, 0x88
+            vpunpckldq zmm16, b0s$s, b1s$s
+            vpunpckhdq b1s$s, b0s$s, b1s$s
+            vpunpckldq b0s$s, b2s$s, b3s$s
+            vpunpckhdq zmm17, b2s$s, b3s$s
+            vpunpcklqdq b2s$s, b1s$s, zmm17
+            vpunpckhqdq b3s$s, b1s$s, zmm17
+            vpunpckhqdq b1s$s, zmm16, b0s$s
+            vpunpcklqdq b0s$s, zmm16, b0s$s
+            vshufi32x4 zmm16, b0s$s, b1s$s, 0x44
+            vshufi32x4 b1s$s, b0s$s, b1s$s, 0xee
+            vshufi32x4 b0s$s, b2s$s, b3s$s, 0x44
+            vshufi32x4 zmm17, b2s$s, b3s$s, 0xee
+            vshufi32x4 b2s$s, b1s$s, zmm17, 0x88
+            vshufi32x4 b3s$s, b1s$s, zmm17, 0xdd
+            vshufi32x4 b1s$s, zmm16, b0s$s, 0xdd
+            vshufi32x4 b0s$s, zmm16, b0s$s, 0x88
+            vshufi32x4 zmm16, a0s$s, b0s$s, 0x44
+            vshufi32x4 zmm17, a0s$s, b0s$s, 0xee
+            vshufi32x4 zmm16, zmm16, zmm16, 0xd8
+            vshufi32x4 zmm17, zmm17, zmm17, 0xd8
+            vmovdqu32 [dst$s + 0], zmm16
+            vmovdqu32 [dst$s + 64], zmm17
+            vshufi32x4 zmm16, a1s$s, b1s$s, 0x44
+            vshufi32x4 zmm17, a1s$s, b1s$s, 0xee
+            vshufi32x4 zmm16, zmm16, zmm16, 0xd8
+            vshufi32x4 zmm17, zmm17, zmm17, 0xd8
+            vmovdqu32 [dst$s + 128], zmm16
+            vmovdqu32 [dst$s + 192], zmm17
+            vshufi32x4 zmm16, a2s$s, b2s$s, 0x44
+            vshufi32x4 zmm17, a2s$s, b2s$s, 0xee
+            vshufi32x4 zmm16, zmm16, zmm16, 0xd8
+            vshufi32x4 zmm17, zmm17, zmm17, 0xd8
+            vmovdqu32 [dst$s + 256], zmm16
+            vmovdqu32 [dst$s + 320], zmm17
+            vshufi32x4 zmm16, a3s$s, b3s$s, 0x44
+            vshufi32x4 zmm17, a3s$s, b3s$s, 0xee
+            vshufi32x4 zmm16, zmm16, zmm16, 0xd8
+            vshufi32x4 zmm17, zmm17, zmm17, 0xd8
+            vmovdqu32 [dst$s + 384], zmm16
+            vmovdqu32 [dst$s + 448], zmm17
+        }
+        add rsp, 1024
+        vzeroupper
+        ret
+    }
+}
+
+// For shorter results use the same computation and keep the first
+// four words per message. Each load has two prefixes, in its first
+// and third 16-byte quarters. One shuffle collects four prefixes.
+spec fn crop(key: &[u8; 32], data: &[u8; 1024], ct: &[u32; 64], flags: nat) -> [u32; 128] {
+    let rows = packed32x2_value(key, data, ct, flags)
+    [rows[8 * (i / 4) + i % 4] for i in 0..128]
+}
+
+extern "C" fn nodes32x2(out: &out [u8; 512], key: &[u8; 32], data: &[u8; 1024], ct: &[u32; 64], flags: u32)
+    ensures out == bytes_of(crop(key, data, ct, flags))
+    stack(2176)
+    needs(avx512)
+{
+    var rows: align(8) [u8; 1024]
+    packed32x2(&out rows, key, data, ct, flags)
+    unroll i in 0..8 {
+        let a: u32x16 = rows.u32x16(128 * i)
+        let b: u32x16 = rows.u32x16(128 * i + 64)
+        out.u32x16(64 * i) := shufi32x4(a, b, 0x88)
+    }
+}
