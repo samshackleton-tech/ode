@@ -1639,7 +1639,7 @@ fn call_clean_frame_out(
     cruns: &CalleeRuns,
     sp_c: i64,
 ) -> Option<(i64, usize, usize)> {
-    let (run_o, ro, n_o, eval_e) = byte_output(c, cruns)?;
+    let (_, ro, n_o, eval_e) = byte_output(c, cruns)?;
     if !cruns.vas.is_empty() || ro == ctx.sp_reg || n_o == 0 || !fn_trace_clean(c, eval_e) {
         return None;
     }
