@@ -1817,22 +1817,19 @@ def knownMul64Eq (facts : List Row) (x y : Row) : List Known → Option Nat
     else knownMul64Eq facts x y more
   | _ :: more => knownMul64Eq facts x y more
 
-/-- Pure non-splitting wrapping 64-bit multiply `(x * y) % 2^64` on `[0, 2^64)`, caching via `Known.mul64`. -/
+/-- A known multiplier scales a row. Take its low 64 bits, just as for
+addition. Only a product of two variables needs a separate term. -/
 def symMul64Known (s : Sym) (x y : Row) : Row × Sym :=
-  if constOf s.facts x == some 0 || constOf s.facts y == some 0 then (Lin.const 0, s)
-  else if constOf s.facts x == some 1 then (y, s)
-  else if constOf s.facts y == some 1 then (x, s)
-  else
-    match constOf s.facts x, constOf s.facts y with
-    | some cx, some cy =>
-      if 0 ≤ cx ∧ 0 ≤ cy then (Lin.const (((cx.toNat * cy.toNat) % M64 : Nat) : Int), s)
-      else (Lin.const 0, s)
-    | _, _ =>
-      match knownMul64Eq s.facts x y s.known with
-      | some v => (Lin.var v, s)
-      | none =>
-        let v := s.nvars
-        (Lin.var v, { s with nvars := v + 1, known := .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
+  match constOf s.facts x, constOf s.facts y with
+  | some a, some b => (Lin.const (a * b % (M64 : Int)), s)
+  | some a, none => symLow s (Lin.scale a y) M64
+  | none, some b => symLow s (Lin.scale b x) M64
+  | none, none =>
+    match knownMul64Eq s.facts x y s.known with
+    | some v => (Lin.var v, s)
+    | none =>
+      let v := s.nvars
+      (Lin.var v, { s with nvars := v + 1, known := .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
 
 /-- Symbolic 64-bit wrapping multiply (`mul64(x, y)`). -/
 def symMul64 (s : Sym) (x y : Row) : V (EV × Sym) := do
@@ -1938,7 +1935,7 @@ def disjointOr (facts : List Row) (known : List Known) (x y : Row) : Option Nat 
 where the two bit-fields are disjoint (`disjointOr`), their exact sum; where one is seen at once to lie
 below 2^j (j: 8, 16 or 32) and the other is a number of the table that is 2^j or more, by `symOrSmall`;
 else the unknown that stands for the pair. -/
-def symOr (s : Sym) (x y : Row) : V (EV × Sym) :=
+def orValue (s : Sym) (x y : Row) : V (EV × Sym) :=
   if Lin.isConst y = some 0 then pure (.lin x, s)
   else if Lin.isConst x = some 0 then pure (.lin y, s)
   else if (disjointOr s.facts s.known x y).isSome || (disjointOr s.facts s.known y x).isSome then
@@ -2021,6 +2018,22 @@ decreasing_by
   all_goals
     have h : 0 < m % 2^maskEnd m ∧ m % 2^maskEnd m < m := by assumption
     first | omega | exact Nat.div_lt_self (by omega) (Nat.lt_of_le_of_lt h.1 (Nat.mod_lt _ (Nat.two_pow_pos _)))
+
+/-- An OR with a constant sets exactly the bits it adds, except for
+those already set. Keep the term for later word proofs and record
+`x OR m + x AND m = x + m` for arithmetic proofs. -/
+def orOverlap (s : Sym) (r x : Row) (m : Int) : V (EV × Sym) := do
+  let (both, t) ← symAndFields none s x (m.toNat % M64)
+  let diff := Lin.sub (Lin.add r both) (Lin.add x (Lin.const m))
+  pure (.lin r, { t with facts := diff :: Lin.scale (-1) diff :: t.facts })
+
+def symOr (s : Sym) (x y : Row) : V (EV × Sym) := do
+  let (v, t) ← orValue s x y
+  if t.nvars = s.nvars then pure (v, t)
+  else match v, Lin.isConst y, Lin.isConst x with
+    | .lin r, some m, _ => orOverlap t r x m
+    | .lin r, _, some m => orOverlap t r y m
+    | _, _, _ => pure (v, t)
 
 def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
   if m < 0 ∨ m ≥ 2^64 then refuse "expected a 64-bit mask"

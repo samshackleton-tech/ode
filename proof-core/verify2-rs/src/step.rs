@@ -1642,18 +1642,10 @@ fn known_mul64_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
 
 pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     match (st.facts.const_of(x), st.facts.const_of(y)) {
-        (Some(cx), Some(cy)) => {
-            if !cx.is_negative() && !cy.is_negative() {
-                let prod = (&cx * &cy) % pow2(64);
-                return r_const(prod);
-            }
-            return r_const_i64(0);
-        }
-        (Some(cx), None) if cx.is_zero() => return r_const_i64(0),
-        (None, Some(cy)) if cy.is_zero() => return r_const_i64(0),
-        (Some(cx), None) if cx.is_one() => return y.clone(),
-        (None, Some(cy)) if cy.is_one() => return x.clone(),
-        _ => {}
+        (Some(cx), Some(cy)) => return r_const(rem_floor_pos(&(cx * cy), &pow2(64))),
+        (Some(cx), None) => return sym_low(&r_scale(&cx, y), &pow2(64), st),
+        (None, Some(cy)) => return sym_low(&r_scale(&cy, x), &pow2(64), st),
+        (None, None) => {}
     }
     if let Some(hit) = known_mul64_eq(st, x, y) {
         return hit;
@@ -1723,7 +1715,7 @@ pub fn sym_and_scalar(
     b: &Row,
     stream: Option<&mut ProofStream<'_>>,
 ) -> Result<Row, String> {
-    let (mut val_x, mask_m) = match (st.facts.const_of(a), st.facts.const_of(b)) {
+    let (val_x, mask_m) = match (st.facts.const_of(a), st.facts.const_of(b)) {
         (Some(am), Some(bm)) => {
             if !am.is_negative() && !bm.is_negative() {
                 let m64 = pow2(64);
@@ -1737,7 +1729,11 @@ pub fn sym_and_scalar(
         (Some(am), None) => (b.clone(), am),
         (None, None) => return sym_and_var(st, a, b, stream),
     };
-    let original = mask_m.to_u64().ok_or("expected a 64-bit mask")?;
+    let mask = mask_m.to_u64().ok_or("expected a 64-bit mask")?;
+    Ok(sym_and_fields(ctx, st, val_x, mask))
+}
+
+fn sym_and_fields(ctx: Option<&FnCtx<'_>>, st: &mut SymState, mut val_x: Row, original: u64) -> Row {
     let mut rest = original;
     let mut offset = 0;
     let mut answer = r_const_i64(0);
@@ -1759,7 +1755,7 @@ pub fn sym_and_scalar(
         answer = r_add(&answer, &r_scale(&pow2(offset), &term));
         rest = high;
     }
-    Ok(answer)
+    answer
 }
 
 fn sym_and_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w: u32) -> Row {
@@ -1780,6 +1776,20 @@ fn sym_and_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w:
 }
 
 pub fn sym_or_scalar(st: &mut SymState, a: &Row, b: &Row) -> Row {
+    let before = st.nvars;
+    let value = or_value(st, a, b);
+    if st.nvars != before && (a.v.is_empty() || b.v.is_empty()) {
+        let (x, mask) = if b.v.is_empty() { (a, b) } else { (b, a) };
+        let bits = if mask.c.is_negative() { 0 } else { rem_floor_pos(&mask.c, &pow2(64)).to_u64().unwrap() };
+        let overlap = sym_and_fields(None, st, x.clone(), bits);
+        let diff = r_sub(&r_add(&value, &overlap), &r_add(x, mask));
+        st.facts.push(r_scale_i64(-1, &diff));
+        st.facts.push(diff);
+    }
+    value
+}
+
+fn or_value(st: &mut SymState, a: &Row, b: &Row) -> Row {
     if b.v.is_empty() && b.c.is_zero() {
         return a.clone();
     }

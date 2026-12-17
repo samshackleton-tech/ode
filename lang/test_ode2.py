@@ -20,6 +20,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1744,6 +1745,58 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
             lower_ode2_source(src_bad_inv, src="bad_inv.ode")
         self.assertIn("cannot be named in `invariant`", str(ctx2.exception))
         self.assertIn("survives automatically", str(ctx2.exception))
+
+    def test_constant_products_and_overlapping_bits(self):
+        # The product may lose its high bits. For OR, subtract the overlap
+        # once from the sum. Check the mathematical rows in both readers.
+        from elf_fixture import rebound
+        for args, expr, answer in [
+            ('x: u32, d: u64<0..10>', '(x *% 10) + d', 'x * 10 + d'),
+            ('x: u64', 'x *% 2', '2 * (x % 9223372036854775808)'),
+            ('x: u64, k: u64<3..4>', 'k *% x', '(3 * x) % 18446744073709551616'),
+            ('x: u8', 'x | 32', 'x + 32 - 32 * ((x / 32) % 2)'),
+            ('x: u8', '32 | x', 'x + 32 - 32 * ((x / 32) % 2)'),
+            ('x: u64', 'x | 9223372036854775809', 'x + 9223372036854775809 - (x & 9223372036854775809)'),
+        ]:
+            for arch in ARCHES:
+                with self.subTest(arch=arch,expr=expr),tempfile.TemporaryDirectory() as td:
+                    path, obj = Path(td)/'scale.ode', Path(td)/'scale.o'
+                    source = f'''extern "C" fn scale({args}) -> u64
+    ensures result == {answer}
+    stack(0)
+{{ return {expr} }}
+'''
+                    path.write_text(source)
+                    r = ode_audit.pack_verified(str(path),str(obj),fn_name='scale',target=arch,verifier='both')
+                    self.assertEqual(r['verdict'],'shown')
+                    claim = source.replace('== '+answer,'== x')
+                    wrong = ode_canon.canonicalize_ode(claim,'scale',target=arch)
+                    obj.write_bytes(rebound(obj.read_bytes(),r['symbol'],wrong))
+                    check = ode_audit.audit_binary(str(obj),expect_contract=wrong['contract_id'],verifier='both')
+                    for name in ('odeverify','verify2'):
+                        self.assertTrue(r['verifiers'][name]['ok'])
+                        self.assertFalse(check['verifiers'][name]['ok'])
+
+    def test_letter_case_by_setting_a_bit(self):
+        source = '''spec fn digit(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { 16 }
+}
+extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
+    ensures result == digit(c)
+    stack(0)
+{
+    let d = c -% 48
+    if d < 10 { return d }
+    let a = (c | 32) -% 97
+    if a < 6 { return a + 10 }
+    return 16
+}
+'''
+        for r in _pack_both(source,'nibble').values():
+            self.assertTrue(r['verifiers']['verify2']['ok'])
 
     def test_scalar_mask_fields(self):
         # A byte in every other position, two separated bit fields in one
