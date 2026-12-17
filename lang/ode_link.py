@@ -261,19 +261,26 @@ def _check(data, needs, order, verifier):
         objects = members(data)
         if is_runner:
             entry = objects.pop(0)
+        # Match the entire delivery before replaying any proofs. A missing
+        # or repeated order is a property of the set, not of its last proof.
+        for raw in objects:
+            elf = obj.parse_elf64(raw)
+            _target(report, elf['target'])
+            content = _contract(elf)
+            cid = canon.blake3_b32(content)
+            name = canon.ode_symbol(cid)
+            if name in units:
+                raise ValueError(f'duplicate contract: {cid}')
+            if not is_runner and needs.get(name) != content:
+                raise ValueError(f'library member differs from the chosen contracts: {cid}')
+            units[name] = raw
+        if not is_runner and needs.keys() != units.keys():
+            raise ValueError('missing library contracts: ' + ', '.join(sorted(needs.keys() - units.keys())))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = {}
-            for i, raw in enumerate(objects):
-                elf = obj.parse_elf64(raw)
-                _target(report, elf['target'])
-                content = _contract(elf)
-                cid = canon.blake3_b32(content)
-                name = canon.ode_symbol(cid)
-                if name in units:
-                    raise ValueError(f'duplicate contract: {cid}')
-                if not is_runner and needs.get(name) != content:
-                    raise ValueError(f'library member differs from the chosen contracts: {cid}')
+            for i, (name, raw) in enumerate(units.items()):
+                cid = name.removeprefix('ode_')
                 path = root/f'{i}.o'
                 path.write_bytes(raw)
                 r = obj.audit_binary(str(path), expect_contract=cid, verifier=verifier)
@@ -282,11 +289,8 @@ def _check(data, needs, order, verifier):
                     raise ValueError(f"member {i}: " + '; '.join(r['errors']))
                 report['members'].append({k:r[k] for k in ('binary_b32','contract_b32','coverage','verifiers','obligations')})
                 paths[name] = path
-                units[name] = raw
             if is_runner:
                 rows = _runner(root, entry, order, needs, units, paths, verifier, report)
-            elif needs.keys() != units.keys():
-                raise ValueError('missing library contracts: ' + ', '.join(sorted(needs.keys() - units.keys())))
     except (ValueError, OSError, SystemExit) as exc:
         report['errors'].append(str(exc))
     if not report['errors']:

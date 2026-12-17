@@ -75,6 +75,28 @@ class Library(unittest.TestCase):
                         self.assertEqual(r['proof_bytes'], cert['size'])
                         self.assertEqual(r['binary_b32'], audit.ode_canon.blake3_b32(data))
 
+    def test_match_the_whole_order_before_replaying_any_member(self):
+        one, cid = self.pack('x86_64')
+        raw = read(one)
+        other = self.dir/'echo.o'
+        source = self.dir/'echo.ode'
+        source.write_text('extern "C" fn echo(x:u64) -> u64 ensures result == x stack(0) { return x }')
+        order = audit.pack_verified(str(source), str(other), target='x86_64', c_abi=True, verifier='both')
+        two = read(other)
+        needs = {'ode_'+cid: audit.parse_elf64(raw)['by_name']['.ode.ocl'][0]['body'],
+                 order['symbol']: order['canonical_ocl'].encode()}
+        for items, message in (([raw], 'missing'), ([raw, two, raw], 'duplicate')):
+            with self.subTest(message=message), patch.object(audit, 'audit_binary', wraps=audit.audit_binary) as replay:
+                r = ode_link.audit(ode_link.archive(items), needs)
+                self.assertEqual(r['verdict'], 'refused')
+                self.assertIn(message, r['errors'][0])
+                self.assertEqual(replay.call_count, 0)
+        for last, verdict in ((two, 'shown'), (changed(two, body=b''), 'refused')):
+            with self.subTest(verdict=verdict), patch.object(audit, 'audit_binary', wraps=audit.audit_binary) as replay:
+                r = ode_link.audit(ode_link.archive([raw, last]), needs)
+                self.assertEqual(r['verdict'], verdict)
+                self.assertEqual(replay.call_count, 2)
+
     def test_failed_pack_never_publishes_a_candidate(self):
         source = str(ROOT/'paper/examples/quad.ode')
         for arch in ('x86_64', 'arm64'):
@@ -243,3 +265,7 @@ class Library(unittest.TestCase):
                          'needs the LLVM ELF linker and objcopy')
     def test_arm_link_retains_proof(self):
         self.check_link('arm64', 'ld.lld', 'llvm-objcopy')
+
+
+if __name__ == '__main__':
+    unittest.main()
