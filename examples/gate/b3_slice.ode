@@ -1,0 +1,542 @@
+// Pure scalar (`needs=none`), cross-ISA multi-chunk Merkle-tree BLAKE3-256 over the
+// `.ode.ocl` slice located by `elf_gate`.
+
+use spec = "b3_slice_spec.ode"
+
+fn rd32(b: &[trace u8], off: trace u64) -> trace u64<0..4294967296>
+    requires b.len <= 64, off + 4 <= b.len
+    ensures result == spec.b3_rd_u32(b, off)
+    stack(0)
+{
+    let b0: u64 = b[off]
+    let b1: u64 = b[off + 1]
+    let b2: u64 = b[off + 2]
+    let b3: u64 = b[off + 3]
+    let lo: u64 = b0 + (b1 << 8)
+    let hi: u64 = b2 + (b3 << 8)
+    return lo + (hi << 16)
+}
+
+fn g_word_fn(
+    a: trace u64,
+    b: trace u64,
+    c: trace u64,
+    d: trace u64,
+    mx: trace u64,
+    my: trace u64,
+    which: trace u64,
+) -> trace u64<0..4294967296>
+    requires a < 4294967296, b < 4294967296, c < 4294967296, d < 4294967296, mx < 4294967296, my < 4294967296, which < 4
+    ensures result == spec.b3_g_word(a, b, c, d, mx, my, which)
+    stack(64)
+{
+    let a1: u64 = (((a + b) & 0xFFFFFFFF) + mx) & 0xFFFFFFFF
+    let xa: u64 = d ^ a1
+    let d1: u64 = (xa >> 16) + ((xa & 65535) << 16)
+    let c1: u64 = (c + d1) & 0xFFFFFFFF
+    let xb: u64 = b ^ c1
+    let b1: u64 = (xb >> 12) + ((xb & 4095) << 20)
+    let a2: u64 = (((a1 + b1) & 0xFFFFFFFF) + my) & 0xFFFFFFFF
+    let xc: u64 = d1 ^ a2
+    let d2: u64 = (xc >> 8) + ((xc & 255) << 24)
+    let c2: u64 = (c1 + d2) & 0xFFFFFFFF
+    let xd: u64 = b1 ^ c2
+    let b2: u64 = (xd >> 7) + ((xd & 127) << 25)
+    if which == 0 { return a2 }
+    if which == 1 { return b2 }
+    if which == 2 { return c2 }
+    return d2
+}
+
+fn byte_of_u32_fn(w: trace u64, j: trace u64) -> trace u64<0..256>
+    requires w < 4294967296, j < 4
+    ensures result == spec.b3_byte_of_u32(w, j)
+    stack(0)
+{
+    if j == 0 { return w & 255 }
+    if j == 1 { return (w >> 8) & 255 }
+    if j == 2 { return (w >> 16) & 255 }
+    return (w >> 24) & 255
+}
+
+fn col_byte_fn(st: &[trace u8; 64], msg: &[trace u8; 64], frame(x86_64) j: trace u64) -> trace u64<0..256>
+    requires j < 64
+    ensures result == spec.b3_col_byte(st, msg, j)
+    stack(192)
+{
+    let idx: u64 = j >> 2
+    frame(x86_64) var col: u64 := idx & 3
+    frame(x86_64) var row: u64 := idx >> 2
+    frame(x86_64) var a: u64 := rd32(st, col << 2)
+    frame(x86_64) var b: u64 := rd32(st, (col + 4) << 2)
+    frame(x86_64) var c: u64 := rd32(st, (col + 8) << 2)
+    frame(x86_64) var d: u64 := rd32(st, (col + 12) << 2)
+    frame(x86_64) var mx: u64 := rd32(msg, col << 3)
+    let my: u64 = rd32(msg, (col << 3) + 4)
+    let w: u64 = g_word_fn(a, b, c, d, mx, my, row)
+    return byte_of_u32_fn(w, j & 3)
+}
+
+fn col_fn(out: &out [trace u8; 64], st: &[trace u8; 64], msg: &[trace u8; 64])
+    ensures out == spec.b3_col_bytes(st, msg)
+    stack(256)
+{
+    for j in 0..64
+        invariant out[0..j] == [spec.b3_col_byte(st, msg, k) for k in 0..j]
+    {
+        let b: u64 = col_byte_fn(st, msg, j)
+        out[j] := b
+    }
+}
+
+fn diag_byte_fn(st: &[trace u8; 64], msg: &[trace u8; 64], frame(x86_64) j: trace u64) -> trace u64<0..256>
+    requires j < 64
+    ensures result == spec.b3_diag_byte(st, msg, j)
+    stack(192)
+{
+    let idx: u64 = j >> 2
+    frame(x86_64) var row: u64 := idx >> 2
+    let col: u64 = idx & 3
+    frame(x86_64) var d: u64 := (col + 4 - row) & 3
+    frame(x86_64) var a: u64 := rd32(st, d << 2)
+    frame(x86_64) var b: u64 := rd32(st, (4 + ((d + 1) & 3)) << 2)
+    frame(x86_64) var c: u64 := rd32(st, (8 + ((d + 2) & 3)) << 2)
+    frame(x86_64) var e: u64 := rd32(st, (12 + ((d + 3) & 3)) << 2)
+    frame(x86_64) var mx: u64 := rd32(msg, 32 + (d << 3))
+    let my: u64 = rd32(msg, 36 + (d << 3))
+    let w: u64 = g_word_fn(a, b, c, e, mx, my, row)
+    return byte_of_u32_fn(w, j & 3)
+}
+
+fn diag_fn(out: &out [trace u8; 64], st: &[trace u8; 64], msg: &[trace u8; 64])
+    ensures out == spec.b3_diag_bytes(st, msg)
+    stack(256)
+{
+    for j in 0..64
+        invariant out[0..j] == [spec.b3_diag_byte(st, msg, k) for k in 0..j]
+    {
+        let b: u64 = diag_byte_fn(st, msg, j)
+        out[j] := b
+    }
+}
+
+fn round_fn(out: &out [trace u8; 64], st: &[trace u8; 64], msg: &[trace u8; 64])
+    ensures out == spec.b3_round_bytes(st, msg)
+    stack(384)
+{
+    var tmp: [trace u8; 64]
+    col_fn(&out tmp, st, msg)
+    diag_fn(out, &tmp, msg)
+}
+
+fn perm_idx_fn(k: trace u64) -> trace u64<0..16>
+    requires k < 16
+    ensures result == spec.b3_perm_idx(k)
+    stack(0)
+{
+    if k == 0 { return 2 }
+    if k == 1 { return 6 }
+    if k == 2 { return 3 }
+    if k == 3 { return 10 }
+    if k == 4 { return 7 }
+    if k == 5 { return 0 }
+    if k == 6 { return 4 }
+    if k == 7 { return 13 }
+    if k == 8 { return 1 }
+    if k == 9 { return 11 }
+    if k == 10 { return 12 }
+    if k == 11 { return 5 }
+    if k == 12 { return 9 }
+    if k == 13 { return 14 }
+    if k == 14 { return 15 }
+    return 8
+}
+
+fn perm_fn(out: &out [trace u8; 64], msg: &[trace u8; 64])
+    ensures out == spec.b3_perm_bytes(msg)
+    stack(64)
+{
+    for j in 0..64
+        invariant out[0..j] == [spec.b3_perm_byte(msg, k) for k in 0..j]
+    {
+        let p: u64 = perm_idx_fn(j >> 2)
+        out[j] := msg[(p << 2) + (j & 3)]
+    }
+}
+
+fn iv_word_fn(k: trace u64) -> trace u64<0..4294967296>
+    requires k < 8
+    ensures result == spec.b3_iv_word(k)
+    stack(0)
+{
+    if k == 0 { return 0x6A09E667 }
+    if k == 1 { return 0xBB67AE85 }
+    if k == 2 { return 0x3C6EF372 }
+    if k == 3 { return 0xA54FF53A }
+    if k == 4 { return 0x510E527F }
+    if k == 5 { return 0x9B05688C }
+    if k == 6 { return 0x1F83D9AB }
+    return 0x5BE0CD19
+}
+
+fn init_st_word_fn(cv: &[trace u8; 32], t: trace u64, blen: trace u64, fl: trace u64, k: trace u64) -> trace u64<0..4294967296>
+    requires k < 16
+    ensures result == spec.b3_init_st_word(cv, t, blen, fl, k)
+    stack(64)
+{
+    if k < 8 { return rd32(cv, k << 2) }
+    if k < 12 { return iv_word_fn(k - 8) }
+    if k == 12 { return t & 0xFFFFFFFF }
+    if k == 13 { return (t >> 32) & 0xFFFFFFFF }
+    if k == 14 { return blen & 0xFFFFFFFF }
+    return fl & 0xFFFFFFFF
+}
+
+fn init_st_fn(out: &out [trace u8; 64], cv: &[trace u8; 32], t: trace u64, blen: trace u64, fl: trace u64)
+    ensures out == spec.b3_init_st_bytes(cv, t, blen, fl)
+    stack(128)
+{
+    for j in 0..64
+        invariant out[0..j] == [spec.b3_init_st_byte(cv, t, blen, fl, k) for k in 0..j]
+    {
+        let w: u64 = init_st_word_fn(cv, t, blen, fl, j >> 2)
+        let b: u64 = byte_of_u32_fn(w, j & 3)
+        out[j] := b
+    }
+}
+
+fn xor_out_fn(out: &out [trace u8; 32], st: &[trace u8; 64])
+    ensures out == spec.b3_xor_out_bytes(st)
+    stack(0)
+{
+    for j in 0..32
+        invariant out[0..j] == [spec.b3_xor_out_byte(st, k) for k in 0..j]
+    {
+        let a: u64 = st[j]
+        let b: u64 = st[j + 32]
+        out[j] := a ^ b
+    }
+}
+
+fn compress_fn(out: &out [trace u8; 32], cv: &[trace u8; 32], msg: &[trace u8; 64], t: trace u64, blen: trace u64, fl: trace u64)
+    ensures out == spec.b3_compress_bytes(cv, msg, t, blen, fl)
+    stack(768)
+{
+    var s0: [trace u8; 64]
+    var s1: [trace u8; 64]
+    var m1: [trace u8; 64]
+    var m2: [trace u8; 64]
+    init_st_fn(&out s0, cv, t, blen, fl)
+    round_fn(&out s1, &s0, msg)
+    perm_fn(&out m1, msg)
+    round_fn(&out s0, &s1, &m1)
+    perm_fn(&out m2, &m1)
+    round_fn(&out s1, &s0, &m2)
+    perm_fn(&out m1, &m2)
+    round_fn(&out s0, &s1, &m1)
+    perm_fn(&out m2, &m1)
+    round_fn(&out s1, &s0, &m2)
+    perm_fn(&out m1, &m2)
+    round_fn(&out s0, &s1, &m1)
+    perm_fn(&out m2, &m1)
+    round_fn(&out s1, &s0, &m2)
+    xor_out_fn(out, &s1)
+}
+
+fn iv_fn(out: &out [trace u8; 32])
+    ensures out == spec.b3_iv_bytes()
+    stack(64)
+{
+    for j in 0..32
+        invariant out[0..j] == [spec.b3_iv_byte(k) for k in 0..j]
+    {
+        let w: u64 = iv_word_fn(j >> 2)
+        let b: u64 = byte_of_u32_fn(w, j & 3)
+        out[j] := b
+    }
+}
+
+fn zero32_fn(out: &out [trace u8; 32])
+    ensures out == spec.b3_zero32_bytes()
+    stack(0)
+{
+    for j in 0..32
+        invariant out[0..j] == [spec.b3_zero32_byte(k) for k in 0..j]
+    {
+        out[j] := 0
+    }
+}
+
+fn load_block_fn(blk: &out [trace u8; 64], buf: &[trace u8], off: trace u64, rem: trace u64)
+    requires off <= buf.len, rem <= buf.len - off, buf.len <= 8388608
+    ensures blk == spec.b3_block64(buf, off, rem)
+    stack(0)
+{
+    for i in 0..64
+        invariant blk[0..i] == [spec.b3_slice_byte(buf, off, rem, k) for k in 0..i]
+    {
+        if i < rem {
+            blk[i] := buf[off + i]
+        } else {
+            blk[i] := 0
+        }
+    }
+}
+
+fn cat64_fn(out: &out [trace u8; 64], l: &[trace u8; 32], r: &[trace u8; 32])
+    ensures out == spec.b3_cat64_bytes(l, r)
+    stack(0)
+{
+    for j in 0..64
+        invariant out[0..j] == [spec.b3_cat64_byte(l, r, k) for k in 0..j]
+    {
+        if j < 32 {
+            out[j] := l[j]
+        } else {
+            out[j] := r[j - 32]
+        }
+    }
+}
+
+fn chunk_fn(
+    out: &out [trace u8; 32],
+    cv: &[trace u8; 32],
+    buf: &[trace u8],
+    frame(x86_64) base: trace u64,
+    frame(x86_64) off: trace u64,
+    frame(x86_64) rem: trace u64,
+    frame(x86_64) t: trace u64,
+    frame(x86_64) is_root: trace u64,
+)
+    requires base <= buf.len, off + rem <= buf.len - base, off + rem <= 1024, buf.len <= 8388608, is_root <= 1, t <= 1048576
+    ensures out == spec.b3_chunk_bytes(cv, buf, base, off, rem, t, is_root)
+    decreases rem
+    stack(1024 + 192 * (rem / 64))
+{
+    var blk: [trace u8; 64]
+    load_block_fn(&out blk, buf, base + off, rem)
+    if rem <= 64 {
+        let fl0: u64 = select(off == 0, 1, 0)
+        let fl1: u64 = select(is_root == 1, 8, 0)
+        compress_fn(out, cv, &blk, t, rem, fl0 + 2 + fl1)
+        return
+    }
+    let fl: u64 = select(off == 0, 1, 0)
+    var nxt: [trace u8; 32]
+    compress_fn(&out nxt, cv, &blk, t, 64, fl)
+    chunk_fn(out, &nxt, buf, base, off + 64, rem - 64, t, is_root)
+}
+
+fn tree_node_fn(
+    out: &out [trace u8; 32],
+    buf: &[trace u8],
+    frame(x86_64) off: trace u64,
+    frame(x86_64) n: trace u64,
+    frame(x86_64) td: trace u64,
+)
+    requires off <= buf.len, n <= buf.len - off, n <= 1048576, buf.len <= 8388608, td < 655360
+    ensures out == spec.b3_tree_node(buf, off, n, td)
+    decreases td
+    stack(5120 + 384 * (td / 32768))
+{
+    var left: [trace u8; 32]
+    var right: [trace u8; 32]
+    var pm: [trace u8; 64]
+    var iv: [trace u8; 32]
+    if n <= 1024 {
+        iv_fn(&out iv)
+        chunk_fn(out, &iv, buf, off, 0, n, td & 65535, 0)
+        return
+    }
+    if td < 65536 {
+        zero32_fn(out)
+        return
+    }
+    if n > 524288 {
+        tree_node_fn(&out left, buf, off, 524288, td - 65536)
+        tree_node_fn(&out right, buf, off + 524288, n - 524288, td - 65024)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 262144 {
+        tree_node_fn(&out left, buf, off, 262144, td - 65536)
+        tree_node_fn(&out right, buf, off + 262144, n - 262144, td - 65280)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 131072 {
+        tree_node_fn(&out left, buf, off, 131072, td - 65536)
+        tree_node_fn(&out right, buf, off + 131072, n - 131072, td - 65408)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 65536 {
+        tree_node_fn(&out left, buf, off, 65536, td - 65536)
+        tree_node_fn(&out right, buf, off + 65536, n - 65536, td - 65472)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 32768 {
+        tree_node_fn(&out left, buf, off, 32768, td - 65536)
+        tree_node_fn(&out right, buf, off + 32768, n - 32768, td - 65504)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 16384 {
+        tree_node_fn(&out left, buf, off, 16384, td - 65536)
+        tree_node_fn(&out right, buf, off + 16384, n - 16384, td - 65520)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 8192 {
+        tree_node_fn(&out left, buf, off, 8192, td - 65536)
+        tree_node_fn(&out right, buf, off + 8192, n - 8192, td - 65528)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 4096 {
+        tree_node_fn(&out left, buf, off, 4096, td - 65536)
+        tree_node_fn(&out right, buf, off + 4096, n - 4096, td - 65532)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    if n > 2048 {
+        tree_node_fn(&out left, buf, off, 2048, td - 65536)
+        tree_node_fn(&out right, buf, off + 2048, n - 2048, td - 65534)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 4)
+        return
+    }
+    tree_node_fn(&out left, buf, off, 1024, td - 65536)
+    tree_node_fn(&out right, buf, off + 1024, n - 1024, td - 65535)
+    cat64_fn(&out pm, &left, &right)
+    iv_fn(&out iv)
+    compress_fn(out, &iv, &pm, 0, 64, 4)
+}
+
+fn tree_root_fn(
+    out: &out [trace u8; 32],
+    buf: &[trace u8],
+    frame(x86_64) off: trace u64,
+    frame(x86_64) n: trace u64,
+)
+    requires off <= buf.len, n <= buf.len - off, n <= 1048576, buf.len <= 8388608
+    ensures out == spec.b3_tree_root(buf, off, n)
+    stack(14336)
+{
+    var left: [trace u8; 32]
+    var right: [trace u8; 32]
+    var pm: [trace u8; 64]
+    var iv: [trace u8; 32]
+    if n <= 1024 {
+        iv_fn(&out iv)
+        chunk_fn(out, &iv, buf, off, 0, n, 0, 1)
+        return
+    }
+    if n > 524288 {
+        tree_node_fn(&out left, buf, off, 524288, 589824)
+        tree_node_fn(&out right, buf, off + 524288, n - 524288, 590336)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 262144 {
+        tree_node_fn(&out left, buf, off, 262144, 589824)
+        tree_node_fn(&out right, buf, off + 262144, n - 262144, 590080)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 131072 {
+        tree_node_fn(&out left, buf, off, 131072, 589824)
+        tree_node_fn(&out right, buf, off + 131072, n - 131072, 589952)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 65536 {
+        tree_node_fn(&out left, buf, off, 65536, 589824)
+        tree_node_fn(&out right, buf, off + 65536, n - 65536, 589888)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 32768 {
+        tree_node_fn(&out left, buf, off, 32768, 589824)
+        tree_node_fn(&out right, buf, off + 32768, n - 32768, 589856)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 16384 {
+        tree_node_fn(&out left, buf, off, 16384, 589824)
+        tree_node_fn(&out right, buf, off + 16384, n - 16384, 589840)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 8192 {
+        tree_node_fn(&out left, buf, off, 8192, 589824)
+        tree_node_fn(&out right, buf, off + 8192, n - 8192, 589832)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 4096 {
+        tree_node_fn(&out left, buf, off, 4096, 589824)
+        tree_node_fn(&out right, buf, off + 4096, n - 4096, 589828)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    if n > 2048 {
+        tree_node_fn(&out left, buf, off, 2048, 589824)
+        tree_node_fn(&out right, buf, off + 2048, n - 2048, 589826)
+        cat64_fn(&out pm, &left, &right)
+        iv_fn(&out iv)
+        compress_fn(out, &iv, &pm, 0, 64, 12)
+        return
+    }
+    tree_node_fn(&out left, buf, off, 1024, 589824)
+    tree_node_fn(&out right, buf, off + 1024, n - 1024, 589825)
+    cat64_fn(&out pm, &left, &right)
+    iv_fn(&out iv)
+    compress_fn(out, &iv, &pm, 0, 64, 12)
+}
+
+extern "C" fn b3_slice_256(out: &out [trace u8; 32], buf: &[trace u8], off: trace u64, n: trace u64)
+    requires buf.len <= 8388608
+    ensures out == spec.b3_slice_digest(buf, off, n)
+    stack(15360)
+{
+    if off <= buf.len && n <= buf.len - off && n <= 1048576 {
+        tree_root_fn(out, buf, off, n)
+        return
+    }
+    zero32_fn(out)
+}

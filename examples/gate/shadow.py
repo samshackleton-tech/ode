@@ -1,13 +1,14 @@
 """Differential native shadow runner for Carol's proof-carrying ELF64 delivery gate.
 
-    python3 -I -B examples/gate/shadow.py elf_gate_x86.o b32_verdict_x86.o b3_stream_x86.a [extra.o ...]
+    python3 -I -B examples/gate/shadow.py elf_gate_x86.o b3_slice_x86.o b32_verdict_x86.o [extra.o ...]
 
-Links the three proof-carrying x86-64 machine-code components (ELF64 structural
-gate, 5-member streaming Merkle-tree BLAKE3-256 library, and RFC 4648 base-32
-verdict formatter) into a shared object, runs them on real verified ELF64
-objects and 39 adversarial mutation controls, and checks exact agreement with
-Python's `ode_audit.parse_elf64`, `ode_audit.audit_binary`, and
-`ode_canon.blake3_b32`.
+Links all three `needs=none` proof-carrying x86-64 machine-code components
+(ELF64 structural gate, pure-scalar multi-chunk Merkle-tree BLAKE3-256 slice
+hasher, and RFC 4648 base-32 verdict formatter) into a shared object, checks
+15 BLAKE3-256 slice lengths up to 1 MiB plus 3 out-of-bounds controls, runs
+the composed gate on real verified ELF64 objects and 41 adversarial mutation
+controls, and checks exact agreement with Python's `ode_audit.parse_elf64`
+and `ode_canon.blake3_256` / `ode_canon.blake3_b32`.
 """
 import argparse
 import ctypes
@@ -24,77 +25,44 @@ import ode_audit
 import ode_canon
 
 ELF_GATE_SYM = 'ode_tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq'
+B3_SLICE_SYM = 'ode_4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
 B32_VERDICT_SYM = 'ode_kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
-B3_INIT_SYM = 'ode_5zk63emzv474v5notycvyf44f4k2lctbq3ygenweiordz2atkyzq'
-B3_CARRIED_SYM = 'ode_2gcfjgcdzbt5wbz4inxcrqy4bnc2pjnzh2lmdmb6ztvwqzbwsiba'
-B3_STORE_SYM = 'ode_xait43hl6mrb7dkex7axqrfqp2evmf25h5tfy6at2h4dolk7xevq'
-B3_FINISH_SYM = 'ode_x4aifa4kqehjieietbbrymmypoplvh27ntbawbcvq732gqprt4ja'
 
 EM_X86_64 = 62
 EM_AARCH64 = 183
 
+BLAKE3_LENGTHS = (
+    0, 1, 3, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 3073, 14908, 65536, 1048576
+)
+
 
 class NativeGate:
-    """Thin ctypes wrapper around the linked proof-carrying gate shared object."""
+    """Thin ctypes wrapper around the linked three-component `needs=none` gate."""
 
-    def __init__(self, elf_gate_o, b32_verdict_o, b3_stream_a, tmpdir):
-        members = []
-        ar_path = Path(b3_stream_a).resolve()
-        if ar_path.suffix == '.a':
-            ar_dir = Path(tmpdir) / 'b3_members'
-            ar_dir.mkdir()
-            subprocess.run(['ar', 'x', str(ar_path)], cwd=ar_dir, check=True)
-            members = sorted(str(p) for p in ar_dir.glob('*.o'))
-            if not members:
-                raise ValueError(f'no .o members extracted from {ar_path}')
-        else:
-            members = [str(ar_path)]
-        self.stream_members = members
+    def __init__(self, elf_gate_o, b3_slice_o, b32_verdict_o, tmpdir):
         so = Path(tmpdir) / 'gate.so'
         cmd = ['ld', '-shared', '-z', 'noexecstack', '-o', str(so),
                str(Path(elf_gate_o).resolve()),
-               str(Path(b32_verdict_o).resolve()),
-               *members]
+               str(Path(b3_slice_o).resolve()),
+               str(Path(b32_verdict_o).resolve())]
         subprocess.run(cmd, check=True)
         lib = ctypes.CDLL(str(so))
         self._elf = getattr(lib, ELF_GATE_SYM)
         self._elf.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_char_p]
         self._elf.restype = None
+        self._b3 = getattr(lib, B3_SLICE_SYM)
+        self._b3.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64
+        ]
+        self._b3.restype = None
         self._verdict = getattr(lib, B32_VERDICT_SYM)
         self._verdict.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
         self._verdict.restype = None
-        self._b3_init = getattr(lib, B3_INIT_SYM)
-        self._b3_init.argtypes = [ctypes.c_char_p]
-        self._b3_init.restype = None
-        self._b3_carried = getattr(lib, B3_CARRIED_SYM)
-        self._b3_carried.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
-        self._b3_carried.restype = None
-        self._b3_store = getattr(lib, B3_STORE_SYM)
-        self._b3_store.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
-        self._b3_store.restype = None
-        self._b3_finish = getattr(lib, B3_FINISH_SYM)
-        self._b3_finish.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64]
-        self._b3_finish.restype = None
 
-    def blake3_256(self, data: bytes) -> bytes:
-        st_a = ctypes.create_string_buffer(1728)
-        st_b = ctypes.create_string_buffer(1728)
-        cv = ctypes.create_string_buffer(32)
+    def blake3_slice(self, buf: bytes, off: int, n: int) -> bytes:
         dig = ctypes.create_string_buffer(32)
-        self._b3_init(st_a)
-        pos = 0
-        n_chunks = 0
-        n = len(data)
-        while pos + 1024 < n:
-            chunk = ctypes.create_string_buffer(data[pos:pos + 1024], 1024)
-            self._b3_carried(cv, st_a, chunk, n_chunks)
-            self._b3_store(st_b, st_a, cv, n_chunks)
-            st_a, st_b = st_b, st_a
-            pos += 1024
-            n_chunks += 1
-        tail = data[pos:n]
-        tail_buf = ctypes.create_string_buffer(tail, max(1, len(tail)))
-        self._b3_finish(dig, st_a, tail_buf, len(tail), n_chunks)
+        c_buf = ctypes.create_string_buffer(buf, max(1, len(buf)))
+        self._b3(dig, c_buf, len(buf), off, n)
         return dig.raw
 
     def check(self, elf_bytes: bytes, want_cid: str) -> tuple[bytes, bytes, bytes]:
@@ -105,15 +73,12 @@ class NativeGate:
         elf_buf = ctypes.create_string_buffer(elf_bytes, max(1, len(elf_bytes)))
         self._elf(hdr, elf_buf, len(elf_bytes), want_buf)
         hdr_raw = hdr.raw
-        if hdr_raw[0] == 1:
-            ocl_off, ocl_sz = struct.unpack_from('<QQ', hdr_raw, 8)
-            ocl_slice = elf_bytes[ocl_off:ocl_off + ocl_sz]
-        else:
-            ocl_slice = b''
-        dig = self.blake3_256(ocl_slice)
+        ocl_off, ocl_sz = struct.unpack_from('<QQ', hdr_raw, 8)
+        dig = ctypes.create_string_buffer(32)
+        self._b3(dig, elf_buf, len(elf_bytes), ocl_off, ocl_sz)
         out = ctypes.create_string_buffer(2)
-        self._verdict(out, hdr, ctypes.create_string_buffer(dig, 32), want_buf)
-        return out.raw, hdr_raw, dig
+        self._verdict(out, hdr, dig, want_buf)
+        return out.raw, hdr_raw, dig.raw
 
     def verdict_direct(self, hdr_raw: bytes, dig_raw: bytes, want_cid: str) -> bytes:
         out = ctypes.create_string_buffer(2)
@@ -262,14 +227,30 @@ def build_adversarial_controls(base_elf: bytes, base_cid: str):
     ]
 
 
-def run_shadow(elf_gate_x86, b32_verdict_x86, b3_stream_x86, real_objects):
-    """Run the linked proof-carrying gate on real objects + adversarial controls."""
+def run_shadow(elf_gate_x86, b3_slice_x86, b32_verdict_x86, real_objects):
+    """Run the linked `needs=none` gate on BLAKE3 vectors, real objects, and adversarial controls."""
     with TemporaryDirectory() as tmp:
-        gate = NativeGate(elf_gate_x86, b32_verdict_x86, b3_stream_x86, tmp)
-        all_objs = list(real_objects) + [
-            m for m in gate.stream_members if m not in real_objects
-        ]
-        # Verify real objects agree 100% with Python ode_audit + ode_canon
+        gate = NativeGate(elf_gate_x86, b3_slice_x86, b32_verdict_x86, tmp)
+        # 1. Verify b3_slice_256 across 15 slice lengths (0 B .. 1 MiB) at non-zero offset
+        pad = 37
+        for n in BLAKE3_LENGTHS:
+            payload = b'abc' if n == 3 else bytes((i * 131 + 17) & 255 for i in range(n))
+            buf = b'\xAA' * pad + payload + b'\x55' * 19
+            got = gate.blake3_slice(buf, pad, n)
+            want = ode_canon.blake3_256(payload)
+            if got != want:
+                raise AssertionError(f'b3_slice_256 mismatch at n={n}: got={got.hex()} want={want.hex()}')
+        # 2. Verify 3 out-of-bounds controls return 32 zero bytes
+        small = b'abcdef'
+        for label, buf, off, n in (
+            ('off_gt_len', small, 7, 0),
+            ('off_plus_n_gt_len', small, 3, 4),
+            ('n_gt_1mib', b'\x00' * 1048600, 0, 1048577),
+        ):
+            if gate.blake3_slice(buf, off, n) != b'\x00' * 32:
+                raise AssertionError(f'b3_slice_256 OOB control {label!r} did not return 32 zero bytes')
+        # 3. Verify real objects agree 100% with Python ode_audit + ode_canon
+        all_objs = list(real_objects)
         arm_with_rela = None
         for obj_path in all_objs:
             raw = Path(obj_path).read_bytes()
@@ -284,12 +265,12 @@ def run_shadow(elf_gate_x86, b32_verdict_x86, b3_stream_x86, real_objects):
             if raw[ocl_off:ocl_off + ocl_sz] != claim['body']:
                 raise AssertionError(f'{obj_path}: .ode.ocl slice mismatch')
             if dig != py_dig:
-                raise AssertionError(f'{obj_path}: streaming BLAKE3-256 mismatch')
+                raise AssertionError(f'{obj_path}: b3_slice_256 mismatch')
             if verdict != b'1\n':
                 raise AssertionError(f'{obj_path}: gate_verdict returned {verdict!r}')
             if arm_with_rela is None and struct.unpack_from('<H', raw, 18)[0] == EM_AARCH64 and '.rela.text' in elf['by_name']:
                 arm_with_rela = (raw, py_cid)
-        # Run 39 ELF/BLAKE3/CID controls against elf_gate_x86.o itself (self-gating!)
+        # 4. Run 41 adversarial ELF64 / BLAKE3 / base-32 / arm64-reloc controls
         base_raw = Path(elf_gate_x86).read_bytes()
         base_elf = ode_audit.parse_elf64(base_raw)
         base_cid = ode_canon.blake3_b32(base_elf['by_name']['.ode.ocl'][0]['body'])
@@ -303,25 +284,27 @@ def run_shadow(elf_gate_x86, b32_verdict_x86, b3_stream_x86, real_objects):
             verdict, _, _ = gate.check(bad_bytes, cid)
             if verdict != b'0\n':
                 raise AssertionError(f'control {label!r} was NOT refused: got {verdict!r}')
-        # Direct 1-bit flip in the 32-byte digest with valid elf_hdr[0] == 1
         ok_verdict, ok_hdr, ok_dig = gate.check(base_raw, base_cid)
         assert ok_verdict == b'1\n'
         flipped_dig = bytes([ok_dig[0] ^ 1]) + ok_dig[1:]
         if gate.verdict_direct(ok_hdr, flipped_dig, base_cid) != b'0\n':
             raise AssertionError('control direct_digest_bitflip was NOT refused')
-    return len(all_objs), len(controls) + 1
+    return len(all_objs), len(BLAKE3_LENGTHS), 3, len(controls) + 1
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('elf_gate_x86')
+    p.add_argument('b3_slice_x86')
     p.add_argument('b32_verdict_x86')
-    p.add_argument('b3_stream_x86')
     p.add_argument('extra_objects', nargs='*')
     args = p.parse_args()
-    objs = [args.elf_gate_x86, args.b32_verdict_x86, *args.extra_objects]
-    n_real, n_ctrl = run_shadow(args.elf_gate_x86, args.b32_verdict_x86, args.b3_stream_x86, objs)
-    print(f'run: {n_real} real objects accepted, {n_ctrl}/{n_ctrl} adversarial controls refused')
+    objs = [args.elf_gate_x86, args.b3_slice_x86, args.b32_verdict_x86, *args.extra_objects]
+    n_real, n_b3, n_oob, n_ctrl = run_shadow(
+        args.elf_gate_x86, args.b3_slice_x86, args.b32_verdict_x86, objs
+    )
+    print(f'run: {n_real} real objects accepted, {n_b3} BLAKE3 lengths matched, '
+          f'{n_oob}/{n_oob} OOB controls zeroed, {n_ctrl}/{n_ctrl} adversarial controls refused')
 
 
 if __name__ == '__main__':

@@ -373,6 +373,10 @@ theorem eb_mod (hx : evalBody F env x = some (.int i)) (hy : evalBody F env y = 
     evalBody F env (.bin "%" x y) = some (.int ((i % j : Nat) : Int)) := by
   simp [evalBody, hx, hy, binop, h]
 
+theorem eb_xor (hx : evalBody F env x = some (.int i)) (hy : evalBody F env y = some (.int j)) :
+    evalBody F env (.bin "^" x y) = some (.int (((i ^^^ j : Nat) : Int))) := by
+  simp [evalBody, hx, hy, binop]
+
 private theorem nat_beq_int (i j : Nat) : ((i : Int) == (j : Int)) = decide (i = j) :=
   Bool.eq_iff_iff.mpr (by simp; exact Int.ofNat_inj)
 

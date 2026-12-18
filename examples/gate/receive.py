@@ -1,6 +1,6 @@
 """Verify Carol's ELF64 delivery-gate binaries against their contracts and Lean soundness receipt.
 
-    python3 -I -B examples/gate/receive.py x86_64 elf_gate.o b32_verdict.o [--controls]
+    python3 -I -B examples/gate/receive.py x86_64 elf_gate.o b3_slice.o b32_verdict.o [--controls]
 
 Build both verifiers (`odeverify`, `verify2`) and `SoundTop` first. The
 recipient needs no producer source, proof discovery, or execution of the
@@ -22,6 +22,7 @@ import ode_canon
 import statement
 
 ELF_GATE_CID = 'tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq'
+B3_SLICE_CID = '4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
 B32_VERDICT_CID = 'kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
 
 MODULES = (
@@ -29,6 +30,9 @@ MODULES = (
     'B32Model',
     'B32Defs',
     'B32Bridge',
+    'Blake3Model',
+    'Blake3Defs',
+    'Blake3Bridge',
     'ElfModel',
     'ElfGateDefs',
     'ElfGateBridge1',
@@ -79,8 +83,9 @@ def controls(task, rows, order, evidence):
     """Vary every canonical equation f0..fN, entry stack, disjoint, hidden, and proof records."""
     for i, row in enumerate(rows):
         if row.startswith('def f') and row.split()[1][1:].isdigit():
+            lhs, rhs = row.split(' = ', 1)
             variant = rows.copy()
-            variant[i] = row.split(' = ')[0] + ' = (num 0)'
+            variant[i] = lhs + (' = (num 1)' if rhs.strip() == '(num 0)' else ' = (num 0)')
             yield task, order[-1], variant, evidence, 'different equations'
     last_fn = max(i for i, x in enumerate(rows) if x.startswith('fn '))
     # Stack budget mutation
@@ -122,11 +127,21 @@ def check_dependencies(lines):
         'GateB32.vector_blake3_abc',
         'GateB32.verdictLine_sound',
         'GateB32Bridge.f0_gives',
+        'GateBlake3.vector_blake3_empty',
+        'GateBlake3.vector_blake3_abc',
+        'GateBlake3.vector_blake3_seq65',
+        'GateBlake3.vector_blake3_zeros1025',
+        'GateBlake3.compressBytes_eq_compressW',
+        'GateBlake3.b3SliceDigest_eq_blake3',
+        'GateBlake3Bridge.f0_gives',
         'GateElf.elfGateOut_sound',
         'GateElfBridge.f0_gives',
         'Gate.elf_observed',
         'Gate.elf_certify',
         'Gate.elf_receive',
+        'Gate.b3_observed',
+        'Gate.b3_certify',
+        'Gate.b3_receive',
         'Gate.b32_observed',
         'Gate.b32_certify',
         'Gate.b32_receive',
@@ -136,36 +151,42 @@ def check_dependencies(lines):
         raise ValueError(f'incomplete Lean dependency report: missing={expected - found}')
 
 
-def receive(arch, elf_obj_path, b32_obj_path, folder, *, test=False):
+def receive(arch, elf_obj_path, b3_obj_path, b32_obj_path, folder, *, test=False):
     elf_rows, elf_order, elf_proof, elf_dig = decode(
         Path(elf_obj_path).read_bytes(), ELF_GATE_CID, arch, folder, 'elf_gate')
+    b3_rows, b3_order, b3_proof, b3_dig = decode(
+        Path(b3_obj_path).read_bytes(), B3_SLICE_CID, arch, folder, 'b3_slice')
     b32_rows, b32_order, b32_proof, b32_dig = decode(
         Path(b32_obj_path).read_bytes(), B32_VERDICT_CID, arch, folder, 'b32_verdict')
     table = statement.table_of(elf_rows)
-    if statement.table_of(b32_rows) != table:
-        raise ValueError('ISA table mismatch between elf_gate and b32_verdict')
+    if statement.table_of(b3_rows) != table or statement.table_of(b32_rows) != table:
+        raise ValueError('ISA table mismatch across gate components')
 
     cases = [
         ('elf_gate', elf_order[-1], elf_rows, elf_proof, 'elf_gate matches'),
+        ('b3_slice', b3_order[-1], b3_rows, b3_proof, 'b3_slice matches'),
         ('b32_verdict', b32_order[-1], b32_rows, b32_proof, 'b32_verdict matches'),
     ]
     if test:
         cases.extend(controls('elf_gate', elf_rows, elf_order, elf_proof))
+        cases.extend(controls('b3_slice', b3_rows, b3_order, b3_proof))
         cases.extend(controls('b32_verdict', b32_rows, b32_order, b32_proof))
 
-    elf_base = folder / 'elf_base.records'
-    elf_base.write_bytes(elf_proof)
-    b32_base = folder / 'b32_base.records'
-    b32_base.write_bytes(b32_proof)
+    base_proofs = {
+        'elf_gate': (elf_proof, folder / 'elf_base.records'),
+        'b3_slice': (b3_proof, folder / 'b3_base.records'),
+        'b32_verdict': (b32_proof, folder / 'b32_base.records'),
+    }
+    for raw_proof, path in base_proofs.values():
+        path.write_bytes(raw_proof)
 
     jobs, expected = [], []
     for task, sym, records, evidence, outcome in cases:
         stmt = folder / f'{len(jobs)}.statement'
         statement.write_records(stmt, records)
-        if task == 'elf_gate' and evidence == elf_proof:
-            items = elf_base
-        elif task == 'b32_verdict' and evidence == b32_proof:
-            items = b32_base
+        raw_base, base_path = base_proofs[task]
+        if evidence == raw_base:
+            items = base_path
         else:
             items = folder / f'{len(jobs)}.records'
             items.write_bytes(evidence)
@@ -180,23 +201,25 @@ def receive(arch, elf_obj_path, b32_obj_path, folder, *, test=False):
     if result.returncode != int(test) or lines[-len(expected):] != expected:
         raise ValueError(f'{arch}: expected receipt answers and controls:\n{result.stdout}')
     check_dependencies(lines[:-len(expected)])
-    return (elf_dig, b32_dig), len(expected) - 2
+    return (elf_dig, b3_dig, b32_dig), len(expected) - 3
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('arch', choices=['x86_64', 'arm64'])
     p.add_argument('elf_gate_obj')
+    p.add_argument('b3_slice_obj')
     p.add_argument('b32_verdict_obj')
     p.add_argument('--controls', action='store_true')
     p.add_argument('--rebuild', action='store_true')
     args = p.parse_args()
     build(force=args.rebuild)
     with TemporaryDirectory() as tmp:
-        (elf_dig, b32_dig), n_controls = receive(
-            args.arch, args.elf_gate_obj, args.b32_verdict_obj, Path(tmp), test=args.controls)
+        (elf_dig, b3_dig, b32_dig), n_controls = receive(
+            args.arch, args.elf_gate_obj, args.b3_slice_obj, args.b32_verdict_obj,
+            Path(tmp), test=args.controls)
     extra = f' ({n_controls} controls refused)' if args.controls else ''
-    print(f'shown: elf_gate={elf_dig} b32_verdict={b32_dig} ({args.arch}){extra}')
+    print(f'shown: elf_gate={elf_dig} b3_slice={b3_dig} b32_verdict={b32_dig} ({args.arch}){extra}')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,275 @@
+// Pure scalar (`needs=none`), cross-ISA multi-chunk Merkle-tree BLAKE3-256 specification
+// over the `.ode.ocl` slice located by `elf_gate`.
+
+spec fn b3_rd_u16(b: &[u8], off: nat) -> nat {
+    b[off] + 256 * b[off + 1]
+}
+
+spec fn b3_rd_u32(b: &[u8], off: nat) -> nat {
+    b3_rd_u16(b, off) + 65536 * b3_rd_u16(b, off + 2)
+}
+
+spec fn b3_rd_u64(b: &[u8], off: nat) -> nat {
+    b3_rd_u32(b, off) + 4294967296 * b3_rd_u32(b, off + 4)
+}
+
+spec fn b3_byte_of_u32(w: nat, j: nat) -> u8 {
+    if j == 0 { u8(w % 256) }
+    else if j == 1 { u8(w / 256 % 256) }
+    else if j == 2 { u8(w / 65536 % 256) }
+    else { u8(w / 16777216 % 256) }
+}
+
+spec fn b3_add32(a: nat, b: nat) -> nat {
+    (a + b) % 4294967296
+}
+
+spec fn b3_rotr16(x: nat) -> nat {
+    x / 65536 + (x % 65536) * 65536
+}
+
+spec fn b3_rotr12(x: nat) -> nat {
+    x / 4096 + (x % 4096) * 1048576
+}
+
+spec fn b3_rotr8(x: nat) -> nat {
+    x / 256 + (x % 256) * 16777216
+}
+
+spec fn b3_rotr7(x: nat) -> nat {
+    x / 128 + (x % 128) * 33554432
+}
+
+spec fn b3_g_word(a: nat, b: nat, c: nat, d: nat, mx: nat, my: nat, which: nat) -> nat {
+    let a1 = b3_add32(b3_add32(a, b), mx)
+    let d1 = b3_rotr16(d ^ a1)
+    let c1 = b3_add32(c, d1)
+    let b1 = b3_rotr12(b ^ c1)
+    let a2 = b3_add32(b3_add32(a1, b1), my)
+    let d2 = b3_rotr8(d1 ^ a2)
+    let c2 = b3_add32(c1, d2)
+    let b2 = b3_rotr7(b1 ^ c2)
+    if which == 0 { a2 } else if which == 1 { b2 } else if which == 2 { c2 } else { d2 }
+}
+
+spec fn b3_col_word(st: &[u8; 64], msg: &[u8; 64], col: nat, which: nat) -> nat {
+    b3_g_word(
+        b3_rd_u32(st, 4 * col),
+        b3_rd_u32(st, 4 * (col + 4)),
+        b3_rd_u32(st, 4 * (col + 8)),
+        b3_rd_u32(st, 4 * (col + 12)),
+        b3_rd_u32(msg, 8 * col),
+        b3_rd_u32(msg, 8 * col + 4),
+        which,
+    )
+}
+
+spec fn b3_col_byte(st: &[u8; 64], msg: &[u8; 64], j: nat) -> u8 {
+    b3_byte_of_u32(b3_col_word(st, msg, (j / 4) % 4, (j / 4) / 4), j % 4)
+}
+
+spec fn b3_col_bytes(st: &[u8; 64], msg: &[u8; 64]) -> [u8; 64] {
+    [b3_col_byte(st, msg, j) for j in 0..64]
+}
+
+spec fn b3_diag_word(st: &[u8; 64], msg: &[u8; 64], idx: nat) -> nat {
+    let row = idx / 4
+    let col = idx % 4
+    let d = (col + 4 - row) % 4
+    b3_g_word(
+        b3_rd_u32(st, 4 * d),
+        b3_rd_u32(st, 4 * (4 + (d + 1) % 4)),
+        b3_rd_u32(st, 4 * (8 + (d + 2) % 4)),
+        b3_rd_u32(st, 4 * (12 + (d + 3) % 4)),
+        b3_rd_u32(msg, 32 + 8 * d),
+        b3_rd_u32(msg, 32 + 8 * d + 4),
+        row,
+    )
+}
+
+spec fn b3_diag_byte(st: &[u8; 64], msg: &[u8; 64], j: nat) -> u8 {
+    b3_byte_of_u32(b3_diag_word(st, msg, j / 4), j % 4)
+}
+
+spec fn b3_diag_bytes(st: &[u8; 64], msg: &[u8; 64]) -> [u8; 64] {
+    [b3_diag_byte(st, msg, j) for j in 0..64]
+}
+
+spec fn b3_round_bytes(st: &[u8; 64], msg: &[u8; 64]) -> [u8; 64] {
+    b3_diag_bytes(b3_col_bytes(st, msg), msg)
+}
+
+spec fn b3_perm_idx(k: nat) -> nat {
+    if k == 0 { 2 } else if k == 1 { 6 } else if k == 2 { 3 } else if k == 3 { 10 }
+    else if k == 4 { 7 } else if k == 5 { 0 } else if k == 6 { 4 } else if k == 7 { 13 }
+    else if k == 8 { 1 } else if k == 9 { 11 } else if k == 10 { 12 } else if k == 11 { 5 }
+    else if k == 12 { 9 } else if k == 13 { 14 } else if k == 14 { 15 } else { 8 }
+}
+
+spec fn b3_perm_byte(msg: &[u8; 64], j: nat) -> u8 {
+    msg[4 * b3_perm_idx(j / 4) + j % 4]
+}
+
+spec fn b3_perm_bytes(msg: &[u8; 64]) -> [u8; 64] {
+    [b3_perm_byte(msg, j) for j in 0..64]
+}
+
+spec fn b3_iv_word(k: nat) -> nat {
+    if k == 0 { 0x6A09E667 } else if k == 1 { 0xBB67AE85 }
+    else if k == 2 { 0x3C6EF372 } else if k == 3 { 0xA54FF53A }
+    else if k == 4 { 0x510E527F } else if k == 5 { 0x9B05688C }
+    else if k == 6 { 0x1F83D9AB } else { 0x5BE0CD19 }
+}
+
+spec fn b3_init_st_word(cv: &[u8; 32], t: nat, blen: nat, fl: nat, k: nat) -> nat {
+    if k < 8 { b3_rd_u32(cv, 4 * k) }
+    else if k < 12 { b3_iv_word(k - 8) }
+    else if k == 12 { t % 4294967296 }
+    else if k == 13 { t / 4294967296 % 4294967296 }
+    else if k == 14 { blen % 4294967296 }
+    else { fl % 4294967296 }
+}
+
+spec fn b3_init_st_byte(cv: &[u8; 32], t: nat, blen: nat, fl: nat, j: nat) -> u8 {
+    b3_byte_of_u32(b3_init_st_word(cv, t, blen, fl, j / 4), j % 4)
+}
+
+spec fn b3_init_st_bytes(cv: &[u8; 32], t: nat, blen: nat, fl: nat) -> [u8; 64] {
+    [b3_init_st_byte(cv, t, blen, fl, j) for j in 0..64]
+}
+
+spec fn b3_rounds7(st: &[u8; 64], msg: &[u8; 64]) -> [u8; 64] {
+    let s1 = b3_round_bytes(st, msg)
+    let m1 = b3_perm_bytes(msg)
+    let s2 = b3_round_bytes(s1, m1)
+    let m2 = b3_perm_bytes(m1)
+    let s3 = b3_round_bytes(s2, m2)
+    let m3 = b3_perm_bytes(m2)
+    let s4 = b3_round_bytes(s3, m3)
+    let m4 = b3_perm_bytes(m3)
+    let s5 = b3_round_bytes(s4, m4)
+    let m5 = b3_perm_bytes(m4)
+    let s6 = b3_round_bytes(s5, m5)
+    let m6 = b3_perm_bytes(m5)
+    b3_round_bytes(s6, m6)
+}
+
+spec fn b3_xor_out_byte(st: &[u8; 64], j: nat) -> u8 {
+    u8(st[j] ^ st[j + 32])
+}
+
+spec fn b3_xor_out_bytes(st: &[u8; 64]) -> [u8; 32] {
+    [b3_xor_out_byte(st, j) for j in 0..32]
+}
+
+spec fn b3_compress_bytes(cv: &[u8; 32], msg: &[u8; 64], t: nat, blen: nat, fl: nat) -> [u8; 32] {
+    b3_xor_out_bytes(b3_rounds7(b3_init_st_bytes(cv, t, blen, fl), msg))
+}
+
+spec fn b3_iv_byte(j: nat) -> u8 {
+    b3_byte_of_u32(b3_iv_word(j / 4), j % 4)
+}
+
+spec fn b3_iv_bytes() -> [u8; 32] {
+    [b3_iv_byte(j) for j in 0..32]
+}
+
+spec fn b3_slice_byte(buf: &[u8], off: nat, rem: nat, i: nat) -> u8 {
+    if i < rem { buf[off + i] } else { 0 }
+}
+
+spec fn b3_block64(buf: &[u8], off: nat, rem: nat) -> [u8; 64] {
+    [b3_slice_byte(buf, off, rem, i) for i in 0..64]
+}
+
+spec fn b3_chunk_bytes(
+    cv: &[u8; 32],
+    buf: &[u8],
+    base: nat,
+    off: nat,
+    rem: nat,
+    t: nat,
+    is_root: nat,
+) -> [u8; 32]
+    decreases rem
+{
+    if rem <= 64 {
+        let fl = (if off == 0 { 1 } else { 0 }) + 2 + (if is_root == 1 { 8 } else { 0 })
+        b3_compress_bytes(cv, b3_block64(buf, base + off, rem), t, rem, fl)
+    } else {
+        let fl = if off == 0 { 1 } else { 0 }
+        let nxt = b3_compress_bytes(cv, b3_block64(buf, base + off, rem), t, 64, fl)
+        b3_chunk_bytes(nxt, buf, base, off + 64, rem - 64, t, is_root)
+    }
+}
+
+spec fn b3_split_chunks(n: nat) -> nat {
+    if n > 524288 { 512 }
+    else if n > 262144 { 256 }
+    else if n > 131072 { 128 }
+    else if n > 65536 { 64 }
+    else if n > 32768 { 32 }
+    else if n > 16384 { 16 }
+    else if n > 8192 { 8 }
+    else if n > 4096 { 4 }
+    else if n > 2048 { 2 }
+    else { 1 }
+}
+
+spec fn b3_cat64_byte(l: &[u8; 32], r: &[u8; 32], j: nat) -> u8 {
+    if j < 32 { l[j] } else { r[j - 32] }
+}
+
+spec fn b3_cat64_bytes(l: &[u8; 32], r: &[u8; 32]) -> [u8; 64] {
+    [b3_cat64_byte(l, r, j) for j in 0..64]
+}
+
+spec fn b3_zero32_byte(j: nat) -> u8 {
+    0
+}
+
+spec fn b3_zero32_bytes() -> [u8; 32] {
+    [b3_zero32_byte(j) for j in 0..32]
+}
+
+spec fn b3_tree_node(buf: &[u8], off: nat, n: nat, td: nat) -> [u8; 32]
+    decreases td
+{
+    if n <= 1024 {
+        b3_chunk_bytes(b3_iv_bytes(), buf, off, 0, n, td % 65536, 0)
+    } else if td < 65536 {
+        b3_zero32_bytes()
+    } else {
+        b3_compress_bytes(
+            b3_iv_bytes(),
+            b3_cat64_bytes(
+                b3_tree_node(buf, off, 1024 * b3_split_chunks(n), td - 65536),
+                b3_tree_node(buf, off + 1024 * b3_split_chunks(n), n - 1024 * b3_split_chunks(n), td - 65536 + b3_split_chunks(n)),
+            ),
+            0, 64, 4,
+        )
+    }
+}
+
+spec fn b3_tree_root(buf: &[u8], off: nat, n: nat) -> [u8; 32] {
+    if n <= 1024 {
+        b3_chunk_bytes(b3_iv_bytes(), buf, off, 0, n, 0, 1)
+    } else {
+        b3_compress_bytes(
+            b3_iv_bytes(),
+            b3_cat64_bytes(
+                b3_tree_node(buf, off, 1024 * b3_split_chunks(n), 589824),
+                b3_tree_node(buf, off + 1024 * b3_split_chunks(n), n - 1024 * b3_split_chunks(n), 589824 + b3_split_chunks(n)),
+            ),
+            0, 64, 12,
+        )
+    }
+}
+
+spec fn b3_slice_digest(buf: &[u8], off: nat, n: nat) -> [u8; 32] {
+    if off <= buf.len && n <= buf.len - off && n <= 1048576 {
+        b3_tree_root(buf, off, n)
+    } else {
+        b3_zero32_bytes()
+    }
+}
