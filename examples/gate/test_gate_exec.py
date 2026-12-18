@@ -19,7 +19,7 @@ Exercises:
    and their 10 wrong-CID controls, a chunked 13-byte short-read pipe, oversized stdin (> 1 MiB),
    and all 39 adversarial ELF64 / BLAKE3 / base-32 mutations from `shadow.build_adversarial_controls`.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
 import platform
@@ -93,7 +93,7 @@ class GateExecTests(unittest.TestCase):
                 (f"bob_copy_{tag}", "bob_copy_want.ode", cls.tmp / f"bob_copy_{tag}.o", pack_tgt, BOB_COPY_CID),
                 (f"bob_short_{tag}", "bob_short.ode", cls.tmp / f"bob_short_{tag}.o", pack_tgt, BOB_SHORT_CID),
             ])
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ProcessPoolExecutor(max_workers=4) as pool:
             futs = {
                 key: (cid, pool.submit(_pack_one, src, out_p, tgt, cid))
                 for key, src, out_p, tgt, cid in specs

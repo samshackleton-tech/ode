@@ -1,0 +1,742 @@
+// Pure specification for Carol's ELF64 ET_EXEC static-executable delivery gate (`exec_gate`).
+// Validates little-endian static Linux ELF64 executables (x86-64 or AArch64):
+//   - ELF64 ET_EXEC header, in-bounds program & section header tables, SHT_NULL section 0, valid .shstrtab
+//   - Program headers: ONLY PT_LOAD and PT_GNU_STACK; exactly 1 non-exec PT_GNU_STACK;
+//     exactly 1 PF_R|PF_X PT_LOAD and at most 1 PF_R PT_LOAD; zero PF_W segments;
+//     p_filesz == p_memsz; page alignment p_vaddr % 4096 == p_offset % 4096; non-overlapping page spans
+//   - Sections: zero startup/teardown hooks (type or name/prefix), zero extra SHF_EXECINSTR outside .text,
+//     unique .text matching the exec PT_LOAD byte-for-byte, optional .rodata inside the ro PT_LOAD,
+//     unique non-allocated .ode.ocl (1..1048576 B), unique non-allocated .ode.proof, unique SHT_SYMTAB,
+//     zero SHT_REL/SHT_RELA targeting .text/.rodata/.ode.ocl/.ode.proof
+//   - Symbols: null entry 0, zero SHN_UNDEF external symbols, valid in-bounds .text symbols,
+//     unique `_start` symbol inside .text with st_size > 0 and st_value == e_entry.
+// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .ode.ocl.
+// On refusal, outputs 24 zero bytes.
+
+// --- Little-endian unsigned integer decoding ---
+
+spec fn rd_u16(b: &[u8], off: nat) -> nat {
+    b[off] + 256 * b[off + 1]
+}
+
+spec fn rd_u32(b: &[u8], off: nat) -> nat {
+    rd_u16(b, off) + 65536 * rd_u16(b, off + 2)
+}
+
+spec fn rd_u64(b: &[u8], off: nat) -> nat {
+    rd_u32(b, off) + 4294967296 * rd_u32(b, off + 4)
+}
+
+// --- ELF64 string table & section/symbol name matchers ---
+
+spec fn cstr_end(b: &[u8], pos: nat, lim: nat) -> nat
+    requires pos <= lim
+    decreases lim - pos
+{
+    if pos == lim {
+        lim
+    } else if b[pos] == 0 {
+        pos
+    } else {
+        cstr_end(b, pos + 1, lim)
+    }
+}
+
+spec fn is_text_name(b: &[u8], p: nat, e: nat) -> nat {
+    if e - p == 5 && b[p] == 46 && b[p + 1] == 116 && b[p + 2] == 101 && b[p + 3] == 120 && b[p + 4] == 116 { 1 } else { 0 }
+}
+
+spec fn is_rodata_name(b: &[u8], p: nat, e: nat) -> nat {
+    if e - p == 7 && b[p] == 46 && b[p + 1] == 114 && b[p + 2] == 111 && b[p + 3] == 100 && b[p + 4] == 97 && b[p + 5] == 116 && b[p + 6] == 97 { 1 } else { 0 }
+}
+
+spec fn is_ocl_name(b: &[u8], p: nat, e: nat) -> nat {
+    if e - p == 8 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 111 && b[p + 6] == 99 && b[p + 7] == 108 { 1 } else { 0 }
+}
+
+spec fn is_proof_name(b: &[u8], p: nat, e: nat) -> nat {
+    if e - p == 10 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 112 && b[p + 6] == 114 && b[p + 7] == 111 && b[p + 8] == 111 && b[p + 9] == 102 { 1 } else { 0 }
+}
+
+spec fn is_start_name(b: &[u8], p: nat, e: nat) -> nat {
+    if e - p == 6 && b[p] == 95 && b[p + 1] == 115 && b[p + 2] == 116 && b[p + 3] == 97 && b[p + 4] == 114 && b[p + 5] == 116 { 1 } else { 0 }
+}
+
+spec fn is_hook_short(b: &[u8], p: nat, e: nat) -> nat {
+    let n = e - p
+    if n == 5 && b[p] == 46 && b[p + 1] == 105 && b[p + 2] == 110 && b[p + 3] == 105 && b[p + 4] == 116 {
+        1
+    } else if n == 5 && b[p] == 46 && b[p + 1] == 102 && b[p + 2] == 105 && b[p + 3] == 110 && b[p + 4] == 105 {
+        1
+    } else if n >= 6 && b[p] == 46 && b[p + 1] == 99 && b[p + 2] == 116 && b[p + 3] == 111 && b[p + 4] == 114 && b[p + 5] == 115 {
+        if n == 6 { 1 } else if b[p + 6] == 46 { 1 } else { 0 }
+    } else if n >= 6 && b[p] == 46 && b[p + 1] == 100 && b[p + 2] == 116 && b[p + 3] == 111 && b[p + 4] == 114 && b[p + 5] == 115 {
+        if n == 6 { 1 } else if b[p + 6] == 46 { 1 } else { 0 }
+    } else {
+        0
+    }
+}
+
+spec fn is_array_tail(b: &[u8], p: nat, e: nat) -> nat {
+    let n = e - p
+    if n >= 6 && b[p] == 95 && b[p + 1] == 97 && b[p + 2] == 114 && b[p + 3] == 114 && b[p + 4] == 97 && b[p + 5] == 121 {
+        if n == 6 { 1 } else if b[p + 6] == 46 { 1 } else { 0 }
+    } else {
+        0
+    }
+}
+
+spec fn is_hook_array(b: &[u8], p: nat, e: nat) -> nat {
+    let n = e - p
+    if n >= 11 && b[p] == 46 && b[p + 1] == 105 && b[p + 2] == 110 && b[p + 3] == 105 && b[p + 4] == 116 {
+        is_array_tail(b, p + 5, e)
+    } else if n >= 11 && b[p] == 46 && b[p + 1] == 102 && b[p + 2] == 105 && b[p + 3] == 110 && b[p + 4] == 105 {
+        is_array_tail(b, p + 5, e)
+    } else if n >= 14 && b[p] == 46 && b[p + 1] == 112 && b[p + 2] == 114 && b[p + 3] == 101 && b[p + 4] == 105 && b[p + 5] == 110 && b[p + 6] == 105 && b[p + 7] == 116 {
+        is_array_tail(b, p + 8, e)
+    } else {
+        0
+    }
+}
+
+spec fn is_hook_name(b: &[u8], p: nat, e: nat) -> nat {
+    if is_hook_short(b, p, e) == 1 || is_hook_array(b, p, e) == 1 { 1 } else { 0 }
+}
+
+// --- ELF64 ET_EXEC header & table bounds gate ---
+
+spec fn hdr_check_tbls(
+    elf: &[u8], e_phoff: nat, e_phnum: nat, e_shoff: nat, e_shnum: nat, e_shstr: nat,
+) -> nat {
+    if e_phnum < 2 || e_phnum > 16 || e_phoff < 64 || e_phoff > elf.len || 56 * e_phnum > elf.len - e_phoff {
+        0
+    } else if e_shnum < 2 || e_shnum > 64 || e_shoff < 64 || e_shoff > elf.len || 64 * e_shnum > elf.len - e_shoff {
+        0
+    } else if e_shstr == 0 || e_shstr >= e_shnum {
+        0
+    } else {
+        let s0_ty = rd_u32(elf, e_shoff + 4)
+        let s0_fl = rd_u64(elf, e_shoff + 8)
+        let s0_sz = rd_u64(elf, e_shoff + 32)
+        let st_hdr = e_shoff + 64 * e_shstr
+        let st_ty = rd_u32(elf, st_hdr + 4)
+        let st_off = rd_u64(elf, st_hdr + 24)
+        let st_sz = rd_u64(elf, st_hdr + 32)
+        if s0_ty != 0 || s0_fl != 0 || s0_sz != 0 {
+            0
+        } else if st_ty != 3 || st_sz == 0 || st_off > elf.len || st_sz > elf.len - st_off {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+spec fn hdr_ok(elf: &[u8]) -> nat {
+    if elf.len < 64 {
+        0
+    } else if elf[0] != 127 || elf[1] != 69 || elf[2] != 76 || elf[3] != 70 {
+        0
+    } else if elf[4] != 2 || elf[5] != 1 || elf[6] != 1 {
+        0
+    } else {
+        let e_type = rd_u16(elf, 16)
+        let e_mach = rd_u16(elf, 18)
+        let e_ver = rd_u32(elf, 20)
+        let e_ehsz = rd_u16(elf, 52)
+        let e_phent = rd_u16(elf, 54)
+        let e_shent = rd_u16(elf, 58)
+        if e_type != 2 || (e_mach != 62 && e_mach != 183) || e_ver != 1
+            || e_ehsz != 64 || e_phent != 56 || e_shent != 64
+        {
+            0
+        } else {
+            hdr_check_tbls(
+                elf,
+                rd_u64(elf, 32), rd_u16(elf, 56),
+                rd_u64(elf, 40), rd_u16(elf, 60), rd_u16(elf, 62),
+            )
+        }
+    }
+}
+
+// --- ELF64 program header W^X & segment hygiene ---
+
+spec fn ph_ok_one(elf: &[u8], phoff: nat, i: nat) -> nat {
+    let p = phoff + 56 * i
+    let p_type = rd_u32(elf, p)
+    let p_flags = rd_u32(elf, p + 4)
+    let p_off = rd_u64(elf, p + 8)
+    let p_vaddr = rd_u64(elf, p + 16)
+    let p_fsz = rd_u64(elf, p + 32)
+    let p_msz = rd_u64(elf, p + 40)
+    if p_type == 1685382481 {
+        if p_flags % 2 == 0 { 1 } else { 0 }
+    } else if p_type == 1 {
+        if (p_flags == 5 || p_flags == 4)
+            && p_fsz == p_msz
+            && p_off <= elf.len && p_fsz <= elf.len - p_off
+            && p_vaddr <= 281474976710656
+            && p_vaddr % 4096 == p_off % 4096
+        {
+            1
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+spec fn all_ph_ok(elf: &[u8], phoff: nat, phnum: nat, i: nat) -> nat
+    requires i <= phnum
+    decreases phnum - i
+{
+    if i == phnum {
+        1
+    } else if ph_ok_one(elf, phoff, i) == 1 {
+        all_ph_ok(elf, phoff, phnum, i + 1)
+    } else {
+        0
+    }
+}
+
+// Program header kind selector: 0 = exec PT_LOAD (PF_R|PF_X), 1 = ro PT_LOAD (PF_R), 2 = PT_GNU_STACK.
+spec fn ph_is_kind(elf: &[u8], phoff: nat, i: nat, kind: nat) -> nat {
+    let p = phoff + 56 * i
+    let p_type = rd_u32(elf, p)
+    let p_flags = rd_u32(elf, p + 4)
+    if kind == 0 {
+        if p_type == 1 && p_flags == 5 { 1 } else { 0 }
+    } else if kind == 1 {
+        if p_type == 1 && p_flags == 4 { 1 } else { 0 }
+    } else {
+        if p_type == 1685382481 { 1 } else { 0 }
+    }
+}
+
+spec fn count_ph_kind(elf: &[u8], phoff: nat, phnum: nat, kind: nat, i: nat) -> nat
+    requires i <= phnum
+    decreases phnum - i
+{
+    if i == phnum {
+        0
+    } else {
+        ph_is_kind(elf, phoff, i, kind) + count_ph_kind(elf, phoff, phnum, kind, i + 1)
+    }
+}
+
+spec fn find_ph_kind(elf: &[u8], phoff: nat, phnum: nat, kind: nat, i: nat) -> nat
+    requires i <= phnum
+    decreases phnum - i
+{
+    if i == phnum {
+        phnum
+    } else if ph_is_kind(elf, phoff, i, kind) == 1 {
+        i
+    } else {
+        find_ph_kind(elf, phoff, phnum, kind, i + 1)
+    }
+}
+
+spec fn ph_pair_disjoint(elf: &[u8], phoff: nat, i1: nat, i2: nat) -> nat {
+    let p1 = phoff + 56 * i1
+    let v1 = rd_u64(elf, p1 + 16)
+    let m1 = rd_u64(elf, p1 + 40)
+    let p2 = phoff + 56 * i2
+    let v2 = rd_u64(elf, p2 + 16)
+    let m2 = rd_u64(elf, p2 + 40)
+    if v1 > 281474976710656 || m1 > 8388608 || v2 > 281474976710656 || m2 > 8388608 {
+        0
+    } else {
+        let lo1 = (v1 / 4096) * 4096
+        let hi1 = ((v1 + m1 + 4095) / 4096) * 4096
+        let lo2 = (v2 / 4096) * 4096
+        let hi2 = ((v2 + m2 + 4095) / 4096) * 4096
+        if hi1 <= lo2 || hi2 <= lo1 { 1 } else { 0 }
+    }
+}
+
+// --- ELF64 section table & hook gate ---
+
+spec fn sec_check_body(
+    elf: &[u8], shoff: nat, shnum: nat, h: nat, sh_type: nat, sh_flags: nat, sh_size: nat, np: nat, ne: nat,
+) -> nat {
+    if sh_type == 14 || sh_type == 15 || sh_type == 16 || is_hook_name(elf, np, ne) == 1 {
+        0
+    } else if (sh_flags / 4) % 2 == 1 && is_text_name(elf, np, ne) == 0 {
+        0
+    } else if is_text_name(elf, np, ne) == 1 {
+        if sh_type == 1 && sh_size > 0 && sh_flags == 6 { 1 } else { 0 }
+    } else if is_ocl_name(elf, np, ne) == 1 {
+        if sh_type == 1 && sh_flags == 0 && sh_size > 0 && sh_size <= 1048576 { 1 } else { 0 }
+    } else if is_proof_name(elf, np, ne) == 1 {
+        if sh_type == 1 && sh_flags == 0 && sh_size > 0 { 1 } else { 0 }
+    } else if is_rodata_name(elf, np, ne) == 1 {
+        if sh_type == 1 && sh_flags % 2 == 0 && (sh_flags / 4) % 2 == 0 { 1 } else { 0 }
+    } else if sh_type == 2 {
+        let sh_link = rd_u32(elf, h + 40)
+        let sh_ent = rd_u64(elf, h + 56)
+        if sh_ent == 24 && sh_size >= 24 && sh_size <= elf.len && sh_link > 0 && sh_link < shnum && sh_size % 24 == 0 {
+            let lh = shoff + 64 * sh_link
+            let lty = rd_u32(elf, lh + 4)
+            let loff = rd_u64(elf, lh + 24)
+            let lsz = rd_u64(elf, lh + 32)
+            if lty == 3 && lsz > 0 && loff <= elf.len && lsz <= elf.len - loff { 1 } else { 0 }
+        } else {
+            0
+        }
+    } else {
+        1
+    }
+}
+
+spec fn sec_ok_one(
+    elf: &[u8], shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat,
+) -> nat {
+    let h = shoff + 64 * i
+    let sh_name = rd_u32(elf, h)
+    let sh_type = rd_u32(elf, h + 4)
+    let sh_flags = rd_u64(elf, h + 8)
+    let sh_off = rd_u64(elf, h + 24)
+    let sh_size = rd_u64(elf, h + 32)
+    let body_ok = if sh_type == 8 { 1 } else if sh_off <= elf.len && sh_size <= elf.len - sh_off { 1 } else { 0 }
+    if body_ok == 0 {
+        0
+    } else if sh_name >= shstr_end - shstr_off {
+        0
+    } else {
+        let np = shstr_off + sh_name
+        let ne = cstr_end(elf, np, shstr_end)
+        if ne < np || ne >= shstr_end {
+            0
+        } else {
+            sec_check_body(elf, shoff, shnum, h, sh_type, sh_flags, sh_size, np, ne)
+        }
+    }
+}
+
+spec fn all_secs_ok(
+    elf: &[u8], shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat,
+) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        1
+    } else if sec_ok_one(elf, shoff, shnum, shstr_off, shstr_end, i) == 1 {
+        all_secs_ok(elf, shoff, shnum, shstr_off, shstr_end, i + 1)
+    } else {
+        0
+    }
+}
+
+// Section kind selector: 0 = .text, 1 = .ode.ocl, 2 = .ode.proof, 3 = SHT_SYMTAB, 4 = .rodata.
+spec fn sec_is_kind(
+    elf: &[u8], shoff: nat, shstr_off: nat, shstr_end: nat, i: nat, kind: nat,
+) -> nat {
+    let h = shoff + 64 * i
+    let sh_name = rd_u32(elf, h)
+    let sh_type = rd_u32(elf, h + 4)
+    if kind == 3 {
+        if sh_type == 2 { 1 } else { 0 }
+    } else if sh_name >= shstr_end - shstr_off {
+        0
+    } else {
+        let np = shstr_off + sh_name
+        let ne = cstr_end(elf, np, shstr_end)
+        if ne < np || ne >= shstr_end {
+            0
+        } else if kind == 0 {
+            is_text_name(elf, np, ne)
+        } else if kind == 1 {
+            is_ocl_name(elf, np, ne)
+        } else if kind == 2 {
+            is_proof_name(elf, np, ne)
+        } else {
+            is_rodata_name(elf, np, ne)
+        }
+    }
+}
+
+spec fn count_sec_kind(
+    elf: &[u8], shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, kind: nat, i: nat,
+) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        0
+    } else {
+        sec_is_kind(elf, shoff, shstr_off, shstr_end, i, kind)
+            + count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, kind, i + 1)
+    }
+}
+
+spec fn find_sec_kind(
+    elf: &[u8], shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, kind: nat, i: nat,
+) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        shnum
+    } else if sec_is_kind(elf, shoff, shstr_off, shstr_end, i, kind) == 1 {
+        i
+    } else {
+        find_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, kind, i + 1)
+    }
+}
+
+// --- Static executable relocation absence on protected sections ---
+
+spec fn no_prot_relocs(
+    elf: &[u8], shoff: nat, shnum: nat, text_idx: nat, ro_idx: nat, ocl_idx: nat, proof_idx: nat, i: nat,
+) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        1
+    } else {
+        let h = shoff + 64 * i
+        let sh_type = rd_u32(elf, h + 4)
+        let sh_info = rd_u32(elf, h + 44)
+        if (sh_type == 4 || sh_type == 9)
+            && (sh_info == text_idx || sh_info == ocl_idx || sh_info == proof_idx
+                || (ro_idx < shnum && sh_info == ro_idx))
+        {
+            0
+        } else {
+            no_prot_relocs(elf, shoff, shnum, text_idx, ro_idx, ocl_idx, proof_idx, i + 1)
+        }
+    }
+}
+
+// --- ELF64 static executable symbol table & e_entry == _start gate ---
+
+spec fn sym0_ok(elf: &[u8], sym_off: nat) -> nat {
+    let st_name = rd_u32(elf, sym_off)
+    let st_info = elf[sym_off + 4]
+    let st_shndx = rd_u16(elf, sym_off + 6)
+    let st_val = rd_u64(elf, sym_off + 8)
+    let st_sz = rd_u64(elf, sym_off + 16)
+    if st_name == 0 && st_info == 0 && st_shndx == 0 && st_val == 0 && st_sz == 0 { 1 } else { 0 }
+}
+
+spec fn sym_ok_one(
+    elf: &[u8], sym_off: nat, str_off: nat, str_end: nat,
+    text_idx: nat, text_addr: nat, text_sz: nat, e_entry: nat, k: nat,
+) -> nat {
+    let e = sym_off + 24 * k
+    let st_name = rd_u32(elf, e)
+    let st_info = elf[e + 4]
+    let st_type = st_info % 16
+    let st_shndx = rd_u16(elf, e + 6)
+    let st_val = rd_u64(elf, e + 8)
+    let st_sz = rd_u64(elf, e + 16)
+    if st_shndx == 0 {
+        0
+    } else if st_name >= str_end - str_off {
+        0
+    } else {
+        let np = str_off + st_name
+        let ne = cstr_end(elf, np, str_end)
+        if ne < np || ne >= str_end {
+            0
+        } else if is_start_name(elf, np, ne) == 1 {
+            if st_shndx == text_idx && (st_type == 0 || st_type == 2)
+                && st_sz > 0 && st_val == e_entry
+                && st_val >= text_addr && st_val - text_addr <= text_sz
+                && st_sz <= text_sz - (st_val - text_addr)
+            {
+                1
+            } else {
+                0
+            }
+        } else if st_shndx == text_idx && (st_type == 0 || st_type == 2) {
+            if ne > np && st_val >= text_addr && st_val - text_addr <= text_sz
+                && st_sz <= text_sz - (st_val - text_addr)
+            {
+                1
+            } else {
+                0
+            }
+        } else {
+            1
+        }
+    }
+}
+
+spec fn all_syms_ok(
+    elf: &[u8], sym_off: nat, nsyms: nat, str_off: nat, str_end: nat,
+    text_idx: nat, text_addr: nat, text_sz: nat, e_entry: nat, k: nat,
+) -> nat
+    requires k <= nsyms
+    decreases nsyms - k
+{
+    if k == nsyms {
+        1
+    } else if sym_ok_one(elf, sym_off, str_off, str_end, text_idx, text_addr, text_sz, e_entry, k) == 1 {
+        all_syms_ok(elf, sym_off, nsyms, str_off, str_end, text_idx, text_addr, text_sz, e_entry, k + 1)
+    } else {
+        0
+    }
+}
+
+spec fn count_start_syms(
+    elf: &[u8], sym_off: nat, nsyms: nat, str_off: nat, str_end: nat, k: nat,
+) -> nat
+    requires k <= nsyms
+    decreases nsyms - k
+{
+    if k == nsyms {
+        0
+    } else {
+        let e = sym_off + 24 * k
+        let st_name = rd_u32(elf, e)
+        let add = if st_name < str_end - str_off {
+            let np = str_off + st_name
+            let ne = cstr_end(elf, np, str_end)
+            if ne >= np && ne < str_end { is_start_name(elf, np, ne) } else { 0 }
+        } else {
+            0
+        }
+        add + count_start_syms(elf, sym_off, nsyms, str_off, str_end, k + 1)
+    }
+}
+
+// --- Top-level ET_EXEC stages & 24-byte descriptor ---
+
+spec fn rodata_bind_ok(
+    elf: &[u8], phoff: nat, phnum: nat, shoff: nat, shnum: nat, ro_sec_cnt: nat, ro_sec_idx: nat,
+) -> nat {
+    if ro_sec_cnt == 0 {
+        1
+    } else if ro_sec_cnt > 1 || ro_sec_idx == 0 || ro_sec_idx >= shnum {
+        0
+    } else if count_ph_kind(elf, phoff, phnum, 1, 0) != 1 {
+        0
+    } else {
+        let ro_ph = find_ph_kind(elf, phoff, phnum, 1, 0)
+        if ro_ph >= phnum {
+            0
+        } else {
+            let p = phoff + 56 * ro_ph
+            let ro_off = rd_u64(elf, p + 8)
+            let ro_vaddr = rd_u64(elf, p + 16)
+            let ro_fsz = rd_u64(elf, p + 32)
+            let h = shoff + 64 * ro_sec_idx
+            let rd_addr = rd_u64(elf, h + 16)
+            let rd_off = rd_u64(elf, h + 24)
+            let rd_sz = rd_u64(elf, h + 32)
+            if rd_addr >= ro_vaddr && rd_addr - ro_vaddr <= ro_fsz
+                && rd_sz <= ro_fsz - (rd_addr - ro_vaddr)
+                && rd_off >= ro_off && rd_off - ro_off == rd_addr - ro_vaddr
+            {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+spec fn exec_seg_bind_stage(
+    elf: &[u8], e_phoff: nat, e_phnum: nat, e_shoff: nat, e_shnum: nat,
+    ex_ph: nat, text_idx: nat, ro_sec_cnt: nat, ro_sec_idx: nat,
+) -> nat {
+    if ex_ph >= e_phnum || text_idx == 0 || text_idx >= e_shnum {
+        0
+    } else {
+        let ep = e_phoff + 56 * ex_ph
+        let ex_off = rd_u64(elf, ep + 8)
+        let ex_vaddr = rd_u64(elf, ep + 16)
+        let ex_fsz = rd_u64(elf, ep + 32)
+        let th = e_shoff + 64 * text_idx
+        let text_addr = rd_u64(elf, th + 16)
+        let text_off = rd_u64(elf, th + 24)
+        let text_sz = rd_u64(elf, th + 32)
+        if text_addr != ex_vaddr || text_off != ex_off || text_sz != ex_fsz {
+            0
+        } else {
+            rodata_bind_ok(elf, e_phoff, e_phnum, e_shoff, e_shnum, ro_sec_cnt, ro_sec_idx)
+        }
+    }
+}
+
+spec fn exec_syms_stage(
+    elf: &[u8], e_entry: nat, e_shoff: nat, e_shnum: nat,
+    text_idx: nat, ocl_idx: nat, sym_idx: nat,
+) -> nat {
+    if text_idx == 0 || text_idx >= e_shnum
+        || ocl_idx == 0 || ocl_idx >= e_shnum
+        || sym_idx == 0 || sym_idx >= e_shnum
+    {
+        0
+    } else {
+        let th = e_shoff + 64 * text_idx
+        let text_addr = rd_u64(elf, th + 16)
+        let text_sz = rd_u64(elf, th + 32)
+        let ocl_off = rd_u64(elf, e_shoff + 64 * ocl_idx + 24)
+        let ocl_sz = rd_u64(elf, e_shoff + 64 * ocl_idx + 32)
+        let sym_hdr = e_shoff + 64 * sym_idx
+        let sym_off = rd_u64(elf, sym_hdr + 24)
+        let sym_sz = rd_u64(elf, sym_hdr + 32)
+        let str_idx = rd_u32(elf, sym_hdr + 40)
+        if ocl_off > elf.len || ocl_sz == 0 || ocl_sz > 1048576 || ocl_sz > elf.len - ocl_off {
+            0
+        } else if sym_off > elf.len || sym_sz < 24 || sym_sz > elf.len - sym_off || sym_sz % 24 != 0 {
+            0
+        } else if str_idx == 0 || str_idx >= e_shnum {
+            0
+        } else {
+            let nsyms = sym_sz / 24
+            let str_hdr = e_shoff + 64 * str_idx
+            let str_off = rd_u64(elf, str_hdr + 24)
+            let str_sz = rd_u64(elf, str_hdr + 32)
+            if str_off > elf.len || str_sz == 0 || str_sz > elf.len - str_off {
+                0
+            } else {
+                let str_end = str_off + str_sz
+                if sym0_ok(elf, sym_off) == 0 {
+                    0
+                } else if all_syms_ok(elf, sym_off, nsyms, str_off, str_end, text_idx, text_addr, text_sz, e_entry, 1) == 0 {
+                    0
+                } else if count_start_syms(elf, sym_off, nsyms, str_off, str_end, 1) != 1 {
+                    0
+                } else {
+                    1
+                }
+            }
+        }
+    }
+}
+
+spec fn exec_ph_secs_stage(
+    elf: &[u8], e_entry: nat, e_phoff: nat, e_phnum: nat, e_shoff: nat, e_shnum: nat, shstr_off: nat, shstr_end: nat,
+) -> nat {
+    if all_ph_ok(elf, e_phoff, e_phnum, 0) == 0 {
+        0
+    } else if count_ph_kind(elf, e_phoff, e_phnum, 2, 0) != 1 {
+        0
+    } else if count_ph_kind(elf, e_phoff, e_phnum, 0, 0) != 1 {
+        0
+    } else {
+        let ro_ph_cnt = count_ph_kind(elf, e_phoff, e_phnum, 1, 0)
+        if ro_ph_cnt > 1 {
+            0
+        } else {
+            let ex_ph = find_ph_kind(elf, e_phoff, e_phnum, 0, 0)
+            let ro_ph = find_ph_kind(elf, e_phoff, e_phnum, 1, 0)
+            if ex_ph >= e_phnum {
+                0
+            } else if ro_ph_cnt == 1 && (ro_ph >= e_phnum || ph_pair_disjoint(elf, e_phoff, ex_ph, ro_ph) == 0) {
+                0
+            } else if all_secs_ok(elf, e_shoff, e_shnum, shstr_off, shstr_end, 1) == 0 {
+                0
+            } else if count_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 0, 1) != 1 {
+                0
+            } else if count_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 1, 1) != 1 {
+                0
+            } else if count_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 2, 1) != 1 {
+                0
+            } else if count_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 3, 1) != 1 {
+                0
+            } else {
+                let text_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 0, 1)
+                let ocl_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 1, 1)
+                let proof_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 2, 1)
+                let sym_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 3, 1)
+                let ro_sec_cnt = count_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 4, 1)
+                let ro_sec_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_end, 4, 1)
+                if proof_idx == 0 || proof_idx >= e_shnum {
+                    0
+                } else if exec_seg_bind_stage(elf, e_phoff, e_phnum, e_shoff, e_shnum, ex_ph, text_idx, ro_sec_cnt, ro_sec_idx) == 0 {
+                    0
+                } else if no_prot_relocs(elf, e_shoff, e_shnum, text_idx, ro_sec_idx, ocl_idx, proof_idx, 1) == 0 {
+                    0
+                } else {
+                    exec_syms_stage(elf, e_entry, e_shoff, e_shnum, text_idx, ocl_idx, sym_idx)
+                }
+            }
+        }
+    }
+}
+
+spec fn exec_hdr_stage(
+    elf: &[u8], e_entry: nat, e_phoff: nat, e_phnum: nat, e_shoff: nat, e_shnum: nat, e_shstr: nat,
+) -> nat {
+    if e_phnum < 2 || e_phnum > 16 || e_phoff < 64 || e_phoff > elf.len || 56 * e_phnum > elf.len - e_phoff {
+        0
+    } else if e_shnum < 2 || e_shnum > 64 || e_shoff < 64 || e_shoff > elf.len || 64 * e_shnum > elf.len - e_shoff
+        || e_shstr == 0 || e_shstr >= e_shnum
+    {
+        0
+    } else {
+        let st_hdr = e_shoff + 64 * e_shstr
+        let shstr_off = rd_u64(elf, st_hdr + 24)
+        let shstr_sz = rd_u64(elf, st_hdr + 32)
+        if shstr_off > elf.len || shstr_sz == 0 || shstr_sz > elf.len - shstr_off {
+            0
+        } else {
+            exec_ph_secs_stage(elf, e_entry, e_phoff, e_phnum, e_shoff, e_shnum, shstr_off, shstr_off + shstr_sz)
+        }
+    }
+}
+
+spec fn exec_gate_ok(elf: &[u8]) -> nat {
+    if hdr_ok(elf) == 0 || elf.len < 64 {
+        0
+    } else {
+        exec_hdr_stage(
+            elf,
+            rd_u64(elf, 24),
+            rd_u64(elf, 32), rd_u16(elf, 56),
+            rd_u64(elf, 40), rd_u16(elf, 60), rd_u16(elf, 62),
+        )
+    }
+}
+
+spec fn exec_ocl_hdr_stage(elf: &[u8], e_shoff: nat, e_shnum: nat, e_shstr: nat) -> nat {
+    if e_shnum < 2 || e_shnum > 64 || e_shoff < 64 || e_shoff > elf.len
+        || 64 * e_shnum > elf.len - e_shoff || e_shstr == 0 || e_shstr >= e_shnum
+    {
+        0
+    } else {
+        let st_hdr = e_shoff + 64 * e_shstr
+        let shstr_off = rd_u64(elf, st_hdr + 24)
+        let shstr_sz = rd_u64(elf, st_hdr + 32)
+        if shstr_off > elf.len || shstr_sz == 0 || shstr_sz > elf.len - shstr_off {
+            0
+        } else {
+            let ocl_idx = find_sec_kind(elf, e_shoff, e_shnum, shstr_off, shstr_off + shstr_sz, 1, 1)
+            if ocl_idx == 0 || ocl_idx >= e_shnum { 0 } else { e_shoff + 64 * ocl_idx }
+        }
+    }
+}
+
+spec fn exec_ocl_hdr_off(elf: &[u8]) -> nat {
+    if hdr_ok(elf) == 0 || elf.len < 64 {
+        0
+    } else {
+        exec_ocl_hdr_stage(elf, rd_u64(elf, 40), rd_u16(elf, 60), rd_u16(elf, 62))
+    }
+}
+
+spec fn exec_gate_byte(elf: &[u8], j: nat) -> u8 {
+    let h = exec_ocl_hdr_off(elf)
+    if exec_gate_ok(elf) == 0 || h == 0 || h + 40 > elf.len {
+        0
+    } else if j == 0 {
+        1
+    } else if j < 8 {
+        0
+    } else {
+        elf[h + 16 + j]
+    }
+}
+
+spec fn exec_gate_out(elf: &[u8]) -> [u8; 24] {
+    [exec_gate_byte(elf, j) for j in 0..24]
+}

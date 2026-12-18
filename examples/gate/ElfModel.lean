@@ -612,11 +612,11 @@ structure ValidElf64ETRel (elf want : List Nat) (oclOff oclSz : Nat) : Prop wher
 
 /-! ## Helper lemmas bridging computable scanners to declarative properties -/
 
-private theorem byteRange_len (b : List Nat) (lo hi : Nat) :
+theorem byteRange_len (b : List Nat) (lo hi : Nat) :
     (byteRange b lo hi).length = hi - lo := by
   simp [byteRange]
 
-private theorem isTextName_eq (b : List Nat) (p e : Nat) (h : isTextName b p e = 1) :
+theorem isTextName_eq (b : List Nat) (p e : Nat) (h : isTextName b p e = 1) :
     byteRange b p e = textBytes := by
   unfold isTextName at h
   split at h
@@ -720,7 +720,7 @@ private theorem byteRange_drop (b : List Nat) (p e k : Nat) (_hk : p + k ≤ e) 
     simp only [List.getElem_drop, byteRange, List.getElem_map, List.getElem_range]
     congr 1; omega
 
-private theorem not_hook_of_isHookName_zero (b : List Nat) (p e : Nat) (hle : p ≤ e)
+theorem not_hook_of_isHookName_zero (b : List Nat) (p e : Nat) (hle : p ≤ e)
     (h0 : isHookName b p e = 0) : ¬ IsHookSectionName (byteRange b p e) := by
   have hs0 : isHookShort b p e ≠ 1 := fun hs => by unfold isHookName at h0; simp [hs] at h0
   have ha0 : isHookArray b p e ≠ 1 := fun ha => by unfold isHookName at h0; simp [ha] at h0
