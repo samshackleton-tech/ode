@@ -1,0 +1,476 @@
+// High-Level Ode proof-carrying AArch64 instruction decoder (`arm64_decode_word`).
+// Pure scalar (`needs=none`), covers ALL 77 rows of `arm64/arm64.tab`,
+// identical 52-char canonical contract ID on both x86-64 and AArch64.
+
+use spec = "arm64_decode_spec.ode"
+
+fn decode_fixed_branch(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == spec.dec_fixed_branch(w)
+    stack(0)
+{
+    let hi16: trace u64 = w >> 16
+    let lo16: trace u64 = w - (hi16 << 16)
+    let top6: trace u64 = w >> 26
+    let top8: trace u64 = w >> 24
+    let top9: trace u64 = w >> 23
+    let rd: trace u64 = w & 31
+    if hi16 == 54879 && lo16 == 960 { return 46 }
+    if hi16 == 54272 && lo16 == 1 { return 47 }
+    if hi16 == 54531 && lo16 == 8223 { return 48 }
+    if top6 == 5 { return 38 }
+    if top6 == 37 { return 45 }
+    if top8 == 84 {
+        if ((w >> 4) & 1) == 0 {
+            let cc: trace u64 = w & 15
+            if cc == 0 { return 39 }
+            if cc == 1 { return 40 }
+            if cc == 2 { return 41 }
+            if cc == 3 { return 42 }
+            if cc == 8 { return 43 }
+            if cc == 9 { return 44 }
+        }
+        return 0
+    }
+    if top9 == 485 {
+        if rd < 31 { return 5 }
+        return 0
+    }
+    return 0
+}
+
+fn decode_top10(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == spec.dec_top10(w)
+    stack(0)
+{
+    let top10: trace u64 = w >> 22
+    let rd: trace u64 = w & 31
+    let rn: trace u64 = (w >> 5) & 31
+    if top10 == 580 {
+        if rn < 31 && rd < 31 { return 9 }
+        if rn == 31 && rd == 31 { return 16 }
+        if rn == 31 && rd < 31 { return 18 }
+        return 0
+    }
+    if top10 == 836 {
+        if rn < 31 && rd < 31 { return 10 }
+        if rn == 31 && rd == 31 { return 17 }
+        return 0
+    }
+    if top10 == 845 {
+        if rn < 31 && rd < 31 {
+            let r: trace u64 = (w >> 16) & 63
+            let s: trace u64 = (w >> 10) & 63
+            if s == 63 { return 12 }
+            if r == s + 1 { return 11 }
+        }
+        return 0
+    }
+    if top10 == 964 {
+        if rd == 31 && rn < 31 { return 31 }
+        return 0
+    }
+    if top10 == 997 {
+        if rd < 31 {
+            if rn < 31 { return 19 }
+            return 28
+        }
+        return 0
+    }
+    if top10 == 996 {
+        if rd < 31 {
+            if rn < 31 { return 20 }
+            return 29
+        }
+        return 0
+    }
+    if top10 == 741 {
+        if rd < 31 && rn < 31 { return 21 }
+        return 0
+    }
+    if top10 == 740 {
+        if rd < 31 && rn < 31 { return 22 }
+        return 0
+    }
+    if top10 == 229 {
+        if rd < 31 && rn < 31 { return 23 }
+        return 0
+    }
+    if top10 == 228 {
+        if rd < 31 && rn < 31 { return 24 }
+        return 0
+    }
+    if top10 == 998 {
+        if rn < 31 {
+            if rd == 0 { return 25 }
+            if rd == 1 { return 26 }
+        }
+        return 0
+    }
+    if top10 == 247 {
+        if rn < 31 { return 51 }
+        return 54
+    }
+    if top10 == 246 {
+        if rn < 31 { return 52 }
+        return 55
+    }
+    return 0
+}
+
+fn decode_top11_gpr(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == spec.dec_top11_gpr(w)
+    stack(0)
+{
+    let top11: trace u64 = w >> 21
+    let rd: trace u64 = w & 31
+    let rn: trace u64 = (w >> 5) & 31
+    let rm: trace u64 = (w >> 16) & 31
+    let ra: trace u64 = (w >> 10) & 31
+    let op6: trace u64 = (w >> 10) & 63
+    if top11 == 1684 {
+        if rd < 31 { return 3 }
+        return 0
+    }
+    if top11 == 660 {
+        if rd < 31 { return 4 }
+        return 0
+    }
+    if top11 == 1360 {
+        if op6 == 0 && rd < 31 && rm < 31 {
+            if rn == 31 { return 1 }
+            return 13
+        }
+        return 0
+    }
+    if top11 == 336 {
+        if op6 == 0 && rn == 31 && rd < 31 && rm < 31 { return 2 }
+        return 0
+    }
+    if top11 == 1112 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 6 }
+        return 0
+    }
+    if top11 == 1624 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 7 }
+        return 0
+    }
+    if top11 == 1240 {
+        if op6 == 31 && rd < 31 && rn < 31 && rm < 31 { return 8 }
+        return 0
+    }
+    if top11 == 1104 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 14 }
+        return 0
+    }
+    if top11 == 1616 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 15 }
+        return 0
+    }
+    if top11 == 1344 {
+        if rd < 31 && rn < 31 && ra < 31 { return 27 }
+        return 0
+    }
+    if top11 == 1880 {
+        if op6 == 0 && rd == 31 && rn < 31 && rm < 31 { return 30 }
+        return 0
+    }
+    if top11 == 1236 {
+        if rd < 31 && rn < 31 && rm < 31 && (op6 & 3) == 0 {
+            let cc: trace u64 = op6 >> 2
+            if cc == 0 { return 32 }
+            if cc == 1 { return 33 }
+            if cc == 2 { return 34 }
+            if cc == 3 { return 35 }
+            if cc == 8 { return 36 }
+            if cc == 9 { return 37 }
+        }
+        return 0
+    }
+    return 0
+}
+
+fn decode_top11_vec(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == spec.dec_top11_vec(w)
+    stack(0)
+{
+    let top11: trace u64 = w >> 21
+    let rn: trace u64 = (w >> 5) & 31
+    let rm: trace u64 = (w >> 16) & 31
+    let op6: trace u64 = (w >> 10) & 63
+    if top11 == 610 {
+        if rm == 0 && op6 == 30 && rn < 31 { return 49 }
+        return 0
+    }
+    if top11 == 608 {
+        if rm == 0 && op6 == 30 && rn < 31 { return 50 }
+        return 0
+    }
+    if top11 == 1376 {
+        if rn < 31 { return 53 }
+        return 0
+    }
+    if top11 == 881 {
+        if op6 == 7 { return 56 }
+        return 0
+    }
+    if top11 == 629 {
+        if op6 == 7 { return 57 }
+        if op6 == 33 { return 59 }
+        return 0
+    }
+    if top11 == 625 {
+        if op6 == 7 { return 58 }
+        return 0
+    }
+    if top11 == 883 {
+        if rm == 0 && op6 == 2 { return 60 }
+        return 0
+    }
+    if top11 == 889 {
+        if op6 == 1 { return 61 }
+        return 0
+    }
+    if top11 == 633 {
+        if op6 == 21 { return 62 }
+        return 0
+    }
+    if top11 == 1267 {
+        if rm == 7 && op6 == 0 && rn < 31 { return 63 }
+        return 0
+    }
+    if top11 == 628 {
+        if op6 == 6 { return 64 }
+        if op6 == 22 { return 65 }
+        if op6 == 14 { return 66 }
+        if op6 == 30 { return 67 }
+        return 0
+    }
+    if top11 == 630 {
+        if op6 == 14 { return 68 }
+        if op6 == 30 { return 69 }
+        return 0
+    }
+    if top11 == 880 {
+        if op6 == 8 { return 70 }
+        if op6 == 16 { return 71 }
+        if op6 == 24 { return 72 }
+        return 0
+    }
+    if top11 == 752 {
+        if op6 == 16 { return 73 }
+        if op6 == 20 { return 74 }
+        if op6 == 24 { return 76 }
+        return 0
+    }
+    if top11 == 753 {
+        if rm == 8 && op6 == 10 { return 75 }
+        return 0
+    }
+    if top11 == 1652 { return 77 }
+    return 0
+}
+
+fn decode_opcode(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == spec.dec_opcode(w)
+    stack(128)
+{
+    let a: trace u64 = decode_fixed_branch(w)
+    if a != 0 { return a }
+    let b: trace u64 = decode_top10(w)
+    if b != 0 { return b }
+    let c: trace u64 = decode_top11_gpr(w)
+    if c != 0 { return c }
+    return decode_top11_vec(w)
+}
+
+fn decode_needs(op: trace u64) -> (res: trace u64<0..4>)
+    requires op < 78
+    ensures res == spec.dec_needs(op)
+    stack(0)
+{
+    if op >= 73 && op <= 76 { return 1 }
+    if op == 77 { return 2 }
+    return 0
+}
+
+fn decode_flags(op: trace u64) -> (res: trace u64<0..32>)
+    requires op < 78
+    ensures res == spec.dec_flags(op)
+    stack(0)
+{
+    if op >= 38 && op <= 44 { return 1 }
+    if op == 45 { return 2 }
+    if op == 46 { return 4 }
+    if op == 47 { return 8 }
+    if op == 48 { return 16 }
+    return 0
+}
+
+fn decode_nops(op: trace u64) -> (res: trace u64<0..5>)
+    requires op < 78
+    ensures res == spec.dec_nops(op)
+    stack(0)
+{
+    if op == 0 || (op >= 46 && op <= 48) { return 0 }
+    if op == 16 || op == 17 || (op >= 38 && op <= 45) { return 1 }
+    if op <= 4 || op == 18 || op == 25 || op == 26 || op == 28 || op == 29
+        || op == 30 || op == 31 || op == 49 || op == 50 || op == 54 || op == 55
+        || op == 60 || op == 63 || op == 75
+    {
+        return 2
+    }
+    if op == 27 || op == 53 || op == 77 { return 4 }
+    return 3
+}
+
+fn decode_op0(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+    requires w < 4294967296, op < 78
+    ensures res == spec.dec_op0(w, op)
+    stack(0)
+{
+    if op == 0 || (op >= 46 && op <= 48) { return 0 }
+    if op == 16 || op == 17 { return (w >> 10) & 4095 }
+    if op == 25 || op == 26 || op == 30 || op == 31 { return (w >> 5) & 31 }
+    if op == 38 {
+        let raw: trace u64 = w - ((w >> 26) << 26)
+        let one: trace u64 = 1
+        let half: trace u64 = one << 25
+        if raw >= half {
+            let full26: trace u64 = one << 26
+            let full32: trace u64 = one << 32
+            let mag: trace u64 = full26 - raw
+            return full32 - (mag << 2)
+        }
+        return raw << 2
+    }
+    if op >= 39 && op <= 44 {
+        let sh5: trace u64 = w >> 5
+        let raw: trace u64 = sh5 - ((w >> 24) << 19)
+        let one: trace u64 = 1
+        let half: trace u64 = one << 18
+        if raw >= half {
+            let full19: trace u64 = one << 19
+            let full32: trace u64 = one << 32
+            let mag: trace u64 = full19 - raw
+            return full32 - (mag << 2)
+        }
+        return raw << 2
+    }
+    if op == 45 {
+        return w - ((w >> 26) << 26)
+    }
+    return w & 31
+}
+
+fn decode_op1(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+    requires w < 4294967296, op < 78
+    ensures res == spec.dec_op1(w, op)
+    stack(0)
+{
+    if op == 0 || op == 16 || op == 17 || (op >= 38 && op <= 48) { return 0 }
+    if op == 1 || op == 2 || op == 30 { return (w >> 16) & 31 }
+    if op >= 3 && op <= 5 {
+        let sh5: trace u64 = w >> 5
+        return sh5 - ((w >> 21) << 16)
+    }
+    if op == 18 || op == 31 { return (w >> 10) & 4095 }
+    if op == 25 || op == 26 || op == 28 || op == 29 {
+        let n: trace u64 = (w >> 10) & 4095
+        return n << 3
+    }
+    if op == 27 || op == 53 { return (w >> 10) & 31 }
+    if op == 54 || op == 55 {
+        let n: trace u64 = (w >> 10) & 4095
+        return n << 4
+    }
+    return (w >> 5) & 31
+}
+
+fn decode_op2(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+    requires w < 4294967296, op < 78
+    ensures res == spec.dec_op2(w, op)
+    stack(0)
+{
+    if op == 5 {
+        let k: trace u64 = (w >> 21) & 3
+        return k << 4
+    }
+    if (op >= 6 && op <= 8) || (op >= 13 && op <= 15) || (op >= 32 && op <= 37)
+        || (op >= 56 && op <= 59) || op == 62 || (op >= 64 && op <= 74) || op == 76 || op == 77
+    {
+        return (w >> 16) & 31
+    }
+    if op == 9 || op == 10 || op == 23 || op == 24 { return (w >> 10) & 4095 }
+    if op == 11 {
+        let r: trace u64 = (w >> 16) & 63
+        return 64 - r
+    }
+    if op == 12 { return (w >> 16) & 63 }
+    if op == 19 || op == 20 {
+        let n: trace u64 = (w >> 10) & 4095
+        return n << 3
+    }
+    if op == 21 || op == 22 {
+        let n: trace u64 = (w >> 10) & 4095
+        return n << 2
+    }
+    if op == 27 || op == 53 { return (w >> 5) & 31 }
+    if op == 51 || op == 52 {
+        let n: trace u64 = (w >> 10) & 4095
+        return n << 4
+    }
+    if op == 61 {
+        let i: trace u64 = (w >> 16) & 31
+        return 32 - i
+    }
+    return 0
+}
+
+fn decode_op3(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+    requires w < 4294967296, op < 78
+    ensures res == spec.dec_op3(w, op)
+    stack(0)
+{
+    if op == 27 {
+        let n: trace u64 = (w >> 15) & 63
+        return n << 3
+    }
+    if op == 53 {
+        let n: trace u64 = (w >> 15) & 63
+        return n << 4
+    }
+    if op == 77 { return (w >> 10) & 63 }
+    return 0
+}
+
+extern "C" fn arm64_decode_word(
+    out: &out [trace u8; 32],
+    w: trace u64,
+)
+    requires w < 4294967296
+    ensures out == spec.dec_word_out(w)
+    stack(256)
+{
+    frame let wf: trace u64 = w
+    frame let op: trace u64 = decode_opcode(wf)
+    out[0] := u8(op & 255); out[1] := u8((op >> 8) & 255); out[2] := u8((op >> 16) & 255); out[3] := u8((op >> 24) & 255)
+    let nd: trace u64 = decode_needs(op)
+    out[4] := u8(nd & 255); out[5] := u8((nd >> 8) & 255); out[6] := u8((nd >> 16) & 255); out[7] := u8((nd >> 24) & 255)
+    let fl: trace u64 = decode_flags(op)
+    out[8] := u8(fl & 255); out[9] := u8((fl >> 8) & 255); out[10] := u8((fl >> 16) & 255); out[11] := u8((fl >> 24) & 255)
+    let no: trace u64 = decode_nops(op)
+    out[12] := u8(no & 255); out[13] := u8((no >> 8) & 255); out[14] := u8((no >> 16) & 255); out[15] := u8((no >> 24) & 255)
+    let v0: trace u64 = decode_op0(wf, op)
+    out[16] := u8(v0 & 255); out[17] := u8((v0 >> 8) & 255); out[18] := u8((v0 >> 16) & 255); out[19] := u8((v0 >> 24) & 255)
+    let v1: trace u64 = decode_op1(wf, op)
+    out[20] := u8(v1 & 255); out[21] := u8((v1 >> 8) & 255); out[22] := u8((v1 >> 16) & 255); out[23] := u8((v1 >> 24) & 255)
+    let v2: trace u64 = decode_op2(wf, op)
+    out[24] := u8(v2 & 255); out[25] := u8((v2 >> 8) & 255); out[26] := u8((v2 >> 16) & 255); out[27] := u8((v2 >> 24) & 255)
+    let v3: trace u64 = decode_op3(wf, op)
+    out[28] := u8(v3 & 255); out[29] := u8((v3 >> 8) & 255); out[30] := u8((v3 >> 16) & 255); out[31] := u8((v3 >> 24) & 255)
+}

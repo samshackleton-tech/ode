@@ -1,0 +1,684 @@
+// High-Level Ode proof-carrying AArch64 ELF64 `.text` instruction decoder gate (`arm64_text_gate`).
+// Pure scalar (`needs=none`), validates every 4-byte instruction word in `.text` against all 77 rows
+// of `arm64/arm64.tab`, feature policy `inp[0]` ('0'..'3'), and in-bounds PC-relative branches.
+// Identical 52-char canonical contract ID on both x86-64 and AArch64.
+
+use dec = "arm64_decode_spec.ode"
+use spec = "arm64_text_spec.ode"
+
+// --- Little-endian readers ---
+
+fn read_u16(b: &[trace u8], off: trace usize) -> (res: trace u64<0..65536>)
+    requires b.len <= 1769472, off + 2 <= b.len
+    ensures res == spec.rd_u16(b, off)
+    stack(0)
+{
+    let b0: trace u64 = b[off]
+    let b1: trace u64 = b[off + 1]
+    return b0 + (b1 << 8)
+}
+
+fn read_u32(b: &[trace u8], off: trace usize) -> (res: trace u64<0..4294967296>)
+    requires b.len <= 1769472, off + 4 <= b.len
+    ensures res == spec.rd_u32(b, off)
+    stack(64)
+{
+    let lo: trace u64 = read_u16(b, off)
+    let hi: trace u64 = read_u16(b, off + 2)
+    return lo + (hi << 16)
+}
+
+fn read_u64(b: &[trace u8], off: trace usize) -> (res: trace u64)
+    requires b.len <= 1769472, off + 8 <= b.len
+    ensures res == spec.rd_u64(b, off)
+    stack(128)
+{
+    let lo: trace u64 = read_u32(b, off)
+    let hi: trace u64 = read_u32(b, off + 4)
+    return lo + (hi << 32)
+}
+
+// --- AArch64 77-row instruction decoder ---
+
+fn decode_fixed_branch(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == dec.dec_fixed_branch(w)
+    stack(0)
+{
+    let hi16: trace u64 = w >> 16
+    let lo16: trace u64 = w - (hi16 << 16)
+    let top6: trace u64 = w >> 26
+    let top8: trace u64 = w >> 24
+    let top9: trace u64 = w >> 23
+    let rd: trace u64 = w & 31
+    if hi16 == 54879 && lo16 == 960 { return 46 }
+    if hi16 == 54272 && lo16 == 1 { return 47 }
+    if hi16 == 54531 && lo16 == 8223 { return 48 }
+    if top6 == 5 { return 38 }
+    if top6 == 37 { return 45 }
+    if top8 == 84 {
+        if ((w >> 4) & 1) == 0 {
+            let cc: trace u64 = w & 15
+            if cc == 0 { return 39 }
+            if cc == 1 { return 40 }
+            if cc == 2 { return 41 }
+            if cc == 3 { return 42 }
+            if cc == 8 { return 43 }
+            if cc == 9 { return 44 }
+        }
+        return 0
+    }
+    if top9 == 485 {
+        if rd < 31 { return 5 }
+        return 0
+    }
+    return 0
+}
+
+fn decode_top10(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == dec.dec_top10(w)
+    stack(0)
+{
+    let top10: trace u64 = w >> 22
+    let rd: trace u64 = w & 31
+    let rn: trace u64 = (w >> 5) & 31
+    if top10 == 580 {
+        if rn < 31 && rd < 31 { return 9 }
+        if rn == 31 && rd == 31 { return 16 }
+        if rn == 31 && rd < 31 { return 18 }
+        return 0
+    }
+    if top10 == 836 {
+        if rn < 31 && rd < 31 { return 10 }
+        if rn == 31 && rd == 31 { return 17 }
+        return 0
+    }
+    if top10 == 845 {
+        if rn < 31 && rd < 31 {
+            let r: trace u64 = (w >> 16) & 63
+            let s: trace u64 = (w >> 10) & 63
+            if s == 63 { return 12 }
+            if r == s + 1 { return 11 }
+        }
+        return 0
+    }
+    if top10 == 964 {
+        if rd == 31 && rn < 31 { return 31 }
+        return 0
+    }
+    if top10 == 997 {
+        if rd < 31 {
+            if rn < 31 { return 19 }
+            return 28
+        }
+        return 0
+    }
+    if top10 == 996 {
+        if rd < 31 {
+            if rn < 31 { return 20 }
+            return 29
+        }
+        return 0
+    }
+    if top10 == 741 {
+        if rd < 31 && rn < 31 { return 21 }
+        return 0
+    }
+    if top10 == 740 {
+        if rd < 31 && rn < 31 { return 22 }
+        return 0
+    }
+    if top10 == 229 {
+        if rd < 31 && rn < 31 { return 23 }
+        return 0
+    }
+    if top10 == 228 {
+        if rd < 31 && rn < 31 { return 24 }
+        return 0
+    }
+    if top10 == 998 {
+        if rn < 31 {
+            if rd == 0 { return 25 }
+            if rd == 1 { return 26 }
+        }
+        return 0
+    }
+    if top10 == 247 {
+        if rn < 31 { return 51 }
+        return 54
+    }
+    if top10 == 246 {
+        if rn < 31 { return 52 }
+        return 55
+    }
+    return 0
+}
+
+fn decode_top11_gpr(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == dec.dec_top11_gpr(w)
+    stack(0)
+{
+    let top11: trace u64 = w >> 21
+    let rd: trace u64 = w & 31
+    let rn: trace u64 = (w >> 5) & 31
+    let rm: trace u64 = (w >> 16) & 31
+    let ra: trace u64 = (w >> 10) & 31
+    let op6: trace u64 = (w >> 10) & 63
+    if top11 == 1684 {
+        if rd < 31 { return 3 }
+        return 0
+    }
+    if top11 == 660 {
+        if rd < 31 { return 4 }
+        return 0
+    }
+    if top11 == 1360 {
+        if op6 == 0 && rd < 31 && rm < 31 {
+            if rn == 31 { return 1 }
+            return 13
+        }
+        return 0
+    }
+    if top11 == 336 {
+        if op6 == 0 && rn == 31 && rd < 31 && rm < 31 { return 2 }
+        return 0
+    }
+    if top11 == 1112 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 6 }
+        return 0
+    }
+    if top11 == 1624 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 7 }
+        return 0
+    }
+    if top11 == 1240 {
+        if op6 == 31 && rd < 31 && rn < 31 && rm < 31 { return 8 }
+        return 0
+    }
+    if top11 == 1104 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 14 }
+        return 0
+    }
+    if top11 == 1616 {
+        if op6 == 0 && rd < 31 && rn < 31 && rm < 31 { return 15 }
+        return 0
+    }
+    if top11 == 1344 {
+        if rd < 31 && rn < 31 && ra < 31 { return 27 }
+        return 0
+    }
+    if top11 == 1880 {
+        if op6 == 0 && rd == 31 && rn < 31 && rm < 31 { return 30 }
+        return 0
+    }
+    if top11 == 1236 {
+        if rd < 31 && rn < 31 && rm < 31 && (op6 & 3) == 0 {
+            let cc: trace u64 = op6 >> 2
+            if cc == 0 { return 32 }
+            if cc == 1 { return 33 }
+            if cc == 2 { return 34 }
+            if cc == 3 { return 35 }
+            if cc == 8 { return 36 }
+            if cc == 9 { return 37 }
+        }
+        return 0
+    }
+    return 0
+}
+
+fn decode_top11_vec(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == dec.dec_top11_vec(w)
+    stack(0)
+{
+    let top11: trace u64 = w >> 21
+    let rn: trace u64 = (w >> 5) & 31
+    let rm: trace u64 = (w >> 16) & 31
+    let op6: trace u64 = (w >> 10) & 63
+    if top11 == 610 {
+        if rm == 0 && op6 == 30 && rn < 31 { return 49 }
+        return 0
+    }
+    if top11 == 608 {
+        if rm == 0 && op6 == 30 && rn < 31 { return 50 }
+        return 0
+    }
+    if top11 == 1376 {
+        if rn < 31 { return 53 }
+        return 0
+    }
+    if top11 == 881 {
+        if op6 == 7 { return 56 }
+        return 0
+    }
+    if top11 == 629 {
+        if op6 == 7 { return 57 }
+        if op6 == 33 { return 59 }
+        return 0
+    }
+    if top11 == 625 {
+        if op6 == 7 { return 58 }
+        return 0
+    }
+    if top11 == 883 {
+        if rm == 0 && op6 == 2 { return 60 }
+        return 0
+    }
+    if top11 == 889 {
+        if op6 == 1 { return 61 }
+        return 0
+    }
+    if top11 == 633 {
+        if op6 == 21 { return 62 }
+        return 0
+    }
+    if top11 == 1267 {
+        if rm == 7 && op6 == 0 && rn < 31 { return 63 }
+        return 0
+    }
+    if top11 == 628 {
+        if op6 == 6 { return 64 }
+        if op6 == 22 { return 65 }
+        if op6 == 14 { return 66 }
+        if op6 == 30 { return 67 }
+        return 0
+    }
+    if top11 == 630 {
+        if op6 == 14 { return 68 }
+        if op6 == 30 { return 69 }
+        return 0
+    }
+    if top11 == 880 {
+        if op6 == 8 { return 70 }
+        if op6 == 16 { return 71 }
+        if op6 == 24 { return 72 }
+        return 0
+    }
+    if top11 == 752 {
+        if op6 == 16 { return 73 }
+        if op6 == 20 { return 74 }
+        if op6 == 24 { return 76 }
+        return 0
+    }
+    if top11 == 753 {
+        if rm == 8 && op6 == 10 { return 75 }
+        return 0
+    }
+    if top11 == 1652 { return 77 }
+    return 0
+}
+
+fn decode_opcode(w: trace u64) -> (res: trace u64<0..78>)
+    requires w < 4294967296
+    ensures res == dec.dec_opcode(w)
+    stack(128)
+{
+    let a: trace u64 = decode_fixed_branch(w)
+    if a != 0 { return a }
+    let b: trace u64 = decode_top10(w)
+    if b != 0 { return b }
+    let c: trace u64 = decode_top11_gpr(w)
+    if c != 0 { return c }
+    return decode_top11_vec(w)
+}
+
+fn decode_needs(op: trace u64) -> (res: trace u64<0..4>)
+    requires op < 78
+    ensures res == dec.dec_needs(op)
+    stack(0)
+{
+    if op >= 73 && op <= 76 { return 1 }
+    if op == 77 { return 2 }
+    return 0
+}
+
+// --- ELF64 `.text` locator and full instruction-stream scanner ---
+
+fn scan_cstr_end(b: &[trace u8], pos: trace usize, lim: trace usize) -> (res: trace u64<0..1769473>)
+    requires b.len <= 1769472, pos <= lim, lim <= b.len
+    ensures res == spec.cstr_end(b, pos, lim)
+    stack(0)
+{
+    var p: trace usize := pos
+    while p < lim
+        invariant p >= pos, p <= lim, spec.cstr_end(b, p, lim) == spec.cstr_end(b, pos, lim)
+        decreases lim - p
+    {
+        if b[p] == 0 { return p }
+        p := p + 1
+    }
+    return lim
+}
+
+fn check_text_name(b: &[trace u8], p: trace usize, e: trace usize) -> (res: trace u64<0..2>)
+    requires b.len <= 1769472, p <= e, e <= b.len
+    ensures res == spec.is_text_name(b, p, e)
+    stack(0)
+{
+    if e - p != 5 { return 0 }
+    if b[p] != 46 { return 0 }
+    if b[p + 1] != 116 { return 0 }
+    if b[p + 2] != 101 { return 0 }
+    if b[p + 3] != 120 { return 0 }
+    if b[p + 4] != 116 { return 0 }
+    return 1
+}
+
+fn check_sec_is_text(
+    inp: &[trace u8],
+    frame base: trace usize,
+    frame shoff: trace usize,
+    frame shstr_off: trace usize,
+    frame shstr_end: trace usize,
+    frame i: trace usize,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, base + shoff + 64 * i + 64 <= inp.len,
+             shstr_off <= shstr_end, base + shstr_end <= inp.len
+    ensures res == spec.sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+    stack(256)
+{
+    let h: trace usize = base + shoff + (i << 6)
+    let sh_name: trace u64 = read_u32(inp, h)
+    if sh_name >= shstr_end - shstr_off { return 0 }
+    let np: trace usize = base + shstr_off + sh_name
+    let ne: trace usize = scan_cstr_end(inp, np, base + shstr_end)
+    if ne < np || ne >= base + shstr_end { return 0 }
+    return check_text_name(inp, np, ne)
+}
+
+fn check_sec_exec_one(
+    inp: &[trace u8],
+    frame base: trace usize,
+    frame shoff: trace usize,
+    frame shstr_off: trace usize,
+    frame shstr_end: trace usize,
+    frame i: trace usize,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, base + shoff + 64 * i + 64 <= inp.len,
+             shstr_off <= shstr_end, base + shstr_end <= inp.len
+    ensures res == spec.sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i)
+    stack(384)
+{
+    let h: trace usize = base + shoff + (i << 6)
+    let sh_flags: trace u64 = read_u64(inp, h + 8)
+    if ((sh_flags >> 2) & 1) == 1 {
+        return check_sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+    }
+    return 1
+}
+
+fn check_all_sec_exec(
+    inp: &[trace u8],
+    frame base: trace usize,
+    frame shoff: trace usize,
+    frame shnum: trace usize,
+    frame shstr_off: trace usize,
+    frame shstr_end: trace usize,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
+             shstr_off <= shstr_end, base + shstr_end <= inp.len
+    ensures res == spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+    stack(512)
+{
+    frame var i: trace usize := 1
+    while i < shnum
+        invariant i >= 1, i <= shnum,
+                  spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, i)
+                      == spec.all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+        decreases shnum - i
+    {
+        let ok: trace u64 = check_sec_exec_one(inp, base, shoff, shstr_off, shstr_end, i)
+        if ok == 0 { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+fn count_text(
+    inp: &[trace u8],
+    frame base: trace usize,
+    frame shoff: trace usize,
+    frame shnum: trace usize,
+    frame shstr_off: trace usize,
+    frame shstr_end: trace usize,
+) -> (res: trace u64<0..65>)
+    requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
+             shstr_off <= shstr_end, base + shstr_end <= inp.len
+    ensures res == spec.count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+    stack(384)
+{
+    frame var i: trace usize := shnum
+    frame var acc: trace usize := 0
+    while i > 1
+        invariant i >= 1, i <= shnum, acc <= shnum - i,
+                  acc == spec.count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, i)
+        decreases i
+    {
+        i := i - 1
+        let hit: trace u64 = check_sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+        acc := acc + hit
+    }
+    return acc
+}
+
+fn find_text(
+    inp: &[trace u8],
+    frame base: trace usize,
+    frame shoff: trace usize,
+    frame shnum: trace usize,
+    frame shstr_off: trace usize,
+    frame shstr_end: trace usize,
+) -> (res: trace u64<0..65>)
+    requires inp.len <= 1769472, shnum >= 2, shnum <= 64, base + shoff + 64 * shnum <= inp.len,
+             shstr_off <= shstr_end, base + shstr_end <= inp.len
+    ensures res == spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+    stack(384)
+{
+    frame var i: trace usize := 1
+    while i < shnum
+        invariant i >= 1, i <= shnum,
+                  spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, i)
+                      == spec.find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, 1)
+        decreases shnum - i
+    {
+        let hit: trace u64 = check_sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+        if hit == 1 { return i }
+        i := i + 1
+    }
+    return shnum
+}
+
+fn check_needs_allowed(nd: trace u64, allow: trace u64) -> (res: trace u64<0..2>)
+    requires nd < 4, allow < 4
+    ensures res == spec.needs_allowed(nd, allow)
+    stack(0)
+{
+    if nd == 0 { return 1 }
+    if nd == 1 {
+        if (allow & 1) == 1 { return 1 }
+        return 0
+    }
+    if nd == 2 {
+        if ((allow >> 1) & 1) == 1 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn check_branch_target(w: trace u64, op: trace u64, k: trace usize, n_insns: trace usize) -> (res: trace u64<0..2>)
+    requires w < 4294967296, op < 78, k < n_insns, n_insns <= 442368
+    ensures res == spec.branch_target_ok(w, op, k, n_insns)
+    stack(0)
+{
+    if op == 38 {
+        let raw: trace u64 = w - ((w >> 26) << 26)
+        let one: trace u64 = 1
+        let half: trace u64 = one << 25
+        if raw >= half {
+            let full: trace u64 = one << 26
+            if k >= full - raw { return 1 }
+            return 0
+        }
+        if raw < n_insns - k { return 1 }
+        return 0
+    }
+    if op >= 39 && op <= 44 {
+        let sh5: trace u64 = w >> 5
+        let raw: trace u64 = sh5 - ((w >> 24) << 19)
+        let one: trace u64 = 1
+        let half: trace u64 = one << 18
+        if raw >= half {
+            let full: trace u64 = one << 19
+            if k >= full - raw { return 1 }
+            return 0
+        }
+        if raw < n_insns - k { return 1 }
+        return 0
+    }
+    return 1
+}
+
+fn check_insn_at(
+    inp: &[trace u8],
+    frame text_base: trace usize,
+    frame n_insns: trace usize,
+    frame allow: trace u64,
+    frame k: trace usize,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, k < n_insns, n_insns <= 442368,
+             text_base + 4 * n_insns <= inp.len, allow < 4
+    ensures res == spec.insn_ok_at(inp, text_base, n_insns, allow, k)
+    stack(256)
+{
+    frame let w: trace u64 = read_u32(inp, text_base + (k << 2))
+    frame let op: trace u64 = decode_opcode(w)
+    if op == 0 { return 0 }
+    let nd: trace u64 = decode_needs(op)
+    let nok: trace u64 = check_needs_allowed(nd, allow)
+    if nok == 0 { return 0 }
+    return check_branch_target(w, op, k, n_insns)
+}
+
+fn check_all_insns(
+    inp: &[trace u8],
+    frame text_base: trace usize,
+    frame n_insns: trace usize,
+    frame allow: trace u64,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, n_insns <= 442368,
+             text_base + 4 * n_insns <= inp.len, allow < 4
+    ensures res == spec.all_insns_ok(inp, text_base, n_insns, allow, 0)
+    stack(384)
+{
+    frame var k: trace usize := 0
+    while k < n_insns
+        invariant k <= n_insns,
+                  spec.all_insns_ok(inp, text_base, n_insns, allow, k)
+                      == spec.all_insns_ok(inp, text_base, n_insns, allow, 0)
+        decreases n_insns - k
+    {
+        let ok: trace u64 = check_insn_at(inp, text_base, n_insns, allow, k)
+        if ok == 0 { return 0 }
+        k := k + 1
+    }
+    return 1
+}
+
+fn check_scan_text_stage(
+    inp: &[trace u8],
+    frame elf_len: trace usize,
+    frame allow: trace u64,
+    frame shoff: trace usize,
+    frame shnum: trace usize,
+    frame shstr_off: trace usize,
+    frame shstr_end: trace usize,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, inp.len >= 65, elf_len == inp.len - 1, allow < 4,
+             shnum >= 2, shnum <= 64, shoff >= 64, shoff <= elf_len, 64 * shnum <= elf_len - shoff,
+             shstr_off <= shstr_end, shstr_end <= elf_len
+    ensures res == spec.scan_text_stage(inp, elf_len, allow, shoff, shnum, shstr_off, shstr_end)
+    stack(768)
+{
+    let eok: trace u64 = check_all_sec_exec(inp, 1, shoff, shnum, shstr_off, shstr_end)
+    if eok == 0 { return 0 }
+    let cnt: trace u64 = count_text(inp, 1, shoff, shnum, shstr_off, shstr_end)
+    if cnt != 1 { return 0 }
+    let tidx: trace usize = find_text(inp, 1, shoff, shnum, shstr_off, shstr_end)
+    if tidx == 0 || tidx >= shnum { return 0 }
+    let th: trace usize = 1 + shoff + (tidx << 6)
+    let ty: trace u64 = read_u32(inp, th + 4)
+    let fl: trace u64 = read_u64(inp, th + 8)
+    let toff: trace usize = read_u64(inp, th + 24)
+    let tsz: trace usize = read_u64(inp, th + 32)
+    if ty != 1 || ((fl >> 2) & 1) != 1 || tsz == 0 || (tsz & 3) != 0 { return 0 }
+    if toff > elf_len || tsz > elf_len - toff { return 0 }
+    let n_insns: trace usize = tsz >> 2
+    return check_all_insns(inp, 1 + toff, n_insns, allow)
+}
+
+fn check_hdr_stage(
+    inp: &[trace u8],
+    frame elf_len: trace usize,
+    frame allow: trace u64,
+    frame shoff: trace usize,
+    frame shnum: trace usize,
+    frame shstr: trace usize,
+) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472, inp.len >= 65, elf_len == inp.len - 1, allow < 4
+    ensures res == spec.hdr_stage(inp, elf_len, allow, shoff, shnum, shstr)
+    stack(1024)
+{
+    if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf_len || (shnum << 6) > elf_len - shoff { return 0 }
+    if shstr == 0 || shstr >= shnum { return 0 }
+    let s0_ty: trace u64 = read_u32(inp, 1 + shoff + 4)
+    let s0_fl: trace u64 = read_u64(inp, 1 + shoff + 8)
+    let s0_sz: trace u64 = read_u64(inp, 1 + shoff + 32)
+    if s0_ty != 0 || s0_fl != 0 || s0_sz != 0 { return 0 }
+    let st_h: trace usize = 1 + shoff + (shstr << 6)
+    let st_ty: trace u64 = read_u32(inp, st_h + 4)
+    frame let st_off: trace usize = read_u64(inp, st_h + 24)
+    let st_sz: trace usize = read_u64(inp, st_h + 32)
+    if st_ty != 3 || st_sz == 0 || st_off > elf_len || st_sz > elf_len - st_off { return 0 }
+    return check_scan_text_stage(inp, elf_len, allow, shoff, shnum, st_off, st_off + st_sz)
+}
+
+fn check_arm64_decode_ok(inp: &[trace u8]) -> (res: trace u64<0..2>)
+    requires inp.len <= 1769472
+    ensures res == spec.arm64_decode_ok(inp)
+    stack(1280)
+{
+    if inp.len < 65 { return 0 }
+    let p0: trace u64 = inp[0]
+    if p0 < 48 || p0 > 51 { return 0 }
+    if inp[1] != 127 || inp[2] != 69 || inp[3] != 76 || inp[4] != 70 { return 0 }
+    if inp[5] != 2 || inp[6] != 1 || inp[7] != 1 { return 0 }
+    let e_type: trace u64 = read_u16(inp, 17)
+    let e_mach: trace u64 = read_u16(inp, 19)
+    let e_ver: trace u64 = read_u32(inp, 21)
+    let e_ehsz: trace u64 = read_u16(inp, 53)
+    let e_shent: trace u64 = read_u16(inp, 59)
+    if (e_type != 1 && e_type != 2) || e_mach != 183 || e_ver != 1 || e_ehsz != 64 || e_shent != 64 { return 0 }
+    frame let shoff: trace usize = read_u64(inp, 41)
+    frame let shnum: trace usize = read_u16(inp, 61)
+    let shstr: trace usize = read_u16(inp, 63)
+    return check_hdr_stage(inp, inp.len - 1, p0 - 48, shoff, shnum, shstr)
+}
+
+extern "C" fn arm64_text_gate(
+    out: &out [trace u8; 2],
+    inp: &[trace u8],
+)
+    requires inp.len <= 1769472
+    ensures out == spec.arm64_decode_verdict(inp)
+    stack(1536)
+{
+    let ok: trace u64 = check_arm64_decode_ok(inp)
+    if ok == 1 {
+        out[0] := 49
+    } else {
+        out[0] := 48
+    }
+    out[1] := 10
+}
