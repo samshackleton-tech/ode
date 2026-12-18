@@ -1,0 +1,118 @@
+// Constant-time RFC 4648 lowercase base-32 contract-ID matcher & verdict formatter.
+// Combines the 24-byte `elf_gate` descriptor (`elf_hdr[0] == 1`) with the 32-byte
+// BLAKE3-256 digest of `.ode.ocl` and Carol's expected 52-char contract ID `want`,
+// writing `"1\n"` on full acceptance and `"0\n"` on refusal.
+// Pure scalar (`needs=none`), identical cross-ISA contract ID on x86-64 and AArch64.
+
+spec fn b32_idx(pair: nat, bo: nat) -> nat {
+    if bo == 0 { (pair / 2048) % 32 }
+    else if bo == 1 { (pair / 1024) % 32 }
+    else if bo == 2 { (pair / 512) % 32 }
+    else if bo == 3 { (pair / 256) % 32 }
+    else if bo == 4 { (pair / 128) % 32 }
+    else if bo == 5 { (pair / 64) % 32 }
+    else if bo == 6 { (pair / 32) % 32 }
+    else { (pair / 16) % 32 }
+}
+
+spec fn b32_char(d: &[u8; 32], i: nat) -> u8 {
+    let bp = 5 * i
+    let bi = bp / 8
+    let bo = bp % 8
+    let b0 = d[bi]
+    let b1 = if bi + 1 < 32 { d[bi + 1] } else { 0 }
+    let idx = b32_idx(b0 * 256 + b1, bo)
+    if idx < 26 { u8(97 + idx) } else { u8(24 + idx) }
+}
+
+spec fn b32_char_eq(d: &[u8; 32], want: &[u8; 52], i: nat) -> nat {
+    if b32_char(d, i) == want[i] { 1 } else { 0 }
+}
+
+spec fn b32_chunk4(d: &[u8; 32], want: &[u8; 52], off: nat) -> nat {
+    if b32_char_eq(d, want, off) == 1
+        && b32_char_eq(d, want, off + 1) == 1
+        && b32_char_eq(d, want, off + 2) == 1
+        && b32_char_eq(d, want, off + 3) == 1
+    { 1 } else { 0 }
+}
+
+spec fn b32_chunks_ok(d: &[u8; 32], want: &[u8; 52], k: nat) -> nat
+    requires k <= 13
+    decreases k
+{
+    if k == 0 { 1 }
+    else if b32_chunk4(d, want, 4 * (k - 1)) == 1 { b32_chunks_ok(d, want, k - 1) }
+    else { 0 }
+}
+
+spec fn verdict_byte(elf_hdr: &[u8; 24], d: &[u8; 32], want: &[u8; 52], j: nat) -> u8 {
+    if j == 1 {
+        10
+    } else if elf_hdr[0] == 1 && b32_chunks_ok(d, want, 13) == 1 {
+        49
+    } else {
+        48
+    }
+}
+
+spec fn verdict_line(elf_hdr: &[u8; 24], d: &[u8; 32], want: &[u8; 52]) -> [u8; 2] {
+    [verdict_byte(elf_hdr, d, want, j) for j in 0..2]
+}
+
+fn b32_one_eq(d: &[u8; 32], want: &[trace u8; 52], i: trace usize) -> (res: u64<0..2>)
+    requires i < 52
+    ensures res == b32_char_eq(d, want, i)
+    stack(32)
+{
+    let bp: trace u64 = 5 * i
+    let bi: trace u64 = bp >> 3
+    let bo: trace u64 = bp & 7
+    let b0: u64 = d[bi]
+    var b1: u64 := 0
+    if bi + 1 < 32 {
+        b1 := d[bi + 1]
+    }
+    let pair: u64 = (b0 << 8) + b1
+    var idx: u64 := 0
+    if bo == 0 { idx := (pair >> 11) & 31 }
+    else if bo == 1 { idx := (pair >> 10) & 31 }
+    else if bo == 2 { idx := (pair >> 9) & 31 }
+    else if bo == 3 { idx := (pair >> 8) & 31 }
+    else if bo == 4 { idx := (pair >> 7) & 31 }
+    else if bo == 5 { idx := (pair >> 6) & 31 }
+    else if bo == 6 { idx := (pair >> 5) & 31 }
+    else { idx := (pair >> 4) & 31 }
+    let ch: u64 = select(idx < 26, idx + 97, idx + 24)
+    let wch: trace u64 = want[i]
+    return select(ch == wch, 1, 0)
+}
+
+extern "C" fn gate_verdict(
+    out: &out [u8; 2],
+    frame(x86_64) elf_hdr: &[u8; 24],
+    d: &[u8; 32],
+    want: &[trace u8; 52],
+)
+    ensures out == verdict_line(elf_hdr, d, want)
+    stack(128)
+{
+    var ok: u64 := 1
+    for k in 0..13
+        invariant ok <= 1, ok == b32_chunks_ok(d, want, k)
+    {
+        let off: trace usize = k << 2
+        let e0: u64 = b32_one_eq(d, want, off)
+        ok := select(e0 == 1, ok, 0)
+        let e1: u64 = b32_one_eq(d, want, off + 1)
+        ok := select(e1 == 1, ok, 0)
+        let e2: u64 = b32_one_eq(d, want, off + 2)
+        ok := select(e2 == 1, ok, 0)
+        let e3: u64 = b32_one_eq(d, want, off + 3)
+        ok := select(e3 == 1, ok, 0)
+    }
+    let eh: u64 = elf_hdr[0]
+    let both: u64 = select(eh == 1, ok, 0)
+    out[0] := select(both == 1, 49, 48)
+    out[1] := 10
+}
