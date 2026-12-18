@@ -1,0 +1,21 @@
+// Bob's short-input refusal formatter for the standalone `gate-check` runner.
+//
+// Emits `"0\n"` (`[48, 10]`) when `stdin.len < 52`.
+
+spec fn short_byte(i: nat) -> u8 {
+    if i == 0 { 48 } else { 10 }
+}
+
+spec fn short_verdict() -> [u8; 2] {
+    [short_byte(i) for i in 0..2]
+}
+
+extern "C" fn emit_short(
+    out: &out [trace u8; 2],
+)
+    ensures out == short_verdict()
+    stack(0)
+{
+    out[0] := 48
+    out[1] := 10
+}

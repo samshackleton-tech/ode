@@ -540,4 +540,355 @@ theorem eb_ite_nat_r {c a b : SExpr} {P Q : Prop} [Decidable P] [Decidable Q] {n
 
 end EvalLemmas
 
+/-! ## `le_bytes(4, [e for x in 0..N])` helper -/
+
+def u32BytesLE (w : Nat) : List Nat :=
+  [w % 256, (w / 256) % 256, (w / 65536) % 256, (w / 16777216) % 256]
+
+private theorem bytesLE_4 (w : Nat) :
+    bytesLE 4 w = (u32BytesLE w).map (fun (b : Nat) => Val.int b) := by
+  simp only [bytesLE, u32BytesLE, List.map_cons, List.map_nil, Nat.div_div_eq_div_mul]
+
+private theorem ofIntsLE_4_map : ∀ (ws : List Nat),
+    (∀ w ∈ ws, w < 4294967296) →
+    ofIntsLE 4 (ws.map fun (w : Nat) => Val.int w) =
+      some ((ws.flatMap u32BytesLE).map fun (b : Nat) => Val.int b)
+  | [], _ => rfl
+  | w :: ws, h => by
+    have hw : w < 4294967296 := h w (List.mem_cons_self ..)
+    have hrest := ofIntsLE_4_map ws (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    simp only [List.map_cons, ofIntsLE, Int.natCast_nonneg, true_and, Int.toNat_natCast,
+      show (256 : Nat) ^ 4 = 4294967296 from rfl, hw, ↓reduceIte, hrest, Option.map_some,
+      bytesLE_4, List.flatMap_cons, List.map_append]
+
+theorem value_le_bytes4_each {ds : List Def} {env : List (String × Val)} {e : SExpr} {x : String}
+    (n : Nat) (fn : Nat → Nat)
+    (he : ∀ i, i < n → Value ds ((x, .int i) :: env) e (.int (fn i)))
+    (hb : ∀ i, i < n → fn i < 4294967296) :
+    Value ds env (.call "le_bytes" (.cons (.num 4) (.cons (.each e x (.num 0) (.num n)) .nil)))
+      (Val.bytes (((List.range n).map fn).flatMap u32BytesLE)) := by
+  have heach : Value ds env (.each e x (.num 0) (.num n))
+      (.list (((List.range n).map fn).map fun (w : Nat) => Val.int w)) := by
+    have h1 := value_each_bytes (ds := ds) (env := env) (e := e) (x := x) n fn he
+    unfold Val.bytes at h1
+    simpa [List.map_map] using h1
+  have hof : ofIntsLE 4 (((List.range n).map fn).map fun (w : Nat) => Val.int w) =
+      some ((((List.range n).map fn).flatMap u32BytesLE).map fun (b : Nat) => Val.int b) := by
+    apply ofIntsLE_4_map
+    intro w hw
+    obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hw
+    exact hb i (List.mem_range.mp hi)
+  obtain ⟨f, hf⟩ := heach
+  have hf1 : evalSpec ds (f + 1) env (.each e x (.num 0) (.num n)) =
+      some (.list (((List.range n).map fn).map fun (w : Nat) => Val.int w)) :=
+    evalSpec_mono ds f hf (f + 1) (Nat.le_succ f)
+  have hargs : evalList (evalSpec ds (f + 1) env)
+      (.cons (.num 4) (.cons (.each e x (.num 0) (.num n)) .nil)) =
+      some [.int 4, .list (((List.range n).map fn).map fun (w : Nat) => Val.int w)] := by
+    simp only [evalList, hf1]
+    have h4 : evalSpec ds (f + 1) env (.num 4) = some (.int 4) := by simp [evalSpec]
+    rw [h4]
+  refine ⟨f + 2, ?_⟩
+  show evalSpec ds ((f + 1) + 1) env _ = _
+  unfold evalSpec
+  dsimp only
+  rw [hargs]
+  simp only [show ("le_bytes" == "len") = false from rfl,
+    show own.contains "le_bytes" = true from rfl, Bool.false_eq_true, ↓reduceIte, builtin,
+    show Int.toNat 4 = 4 from rfl, hof, Option.map_some, Val.bytes]
+  rfl
+
+/-! ## Generic `Value` transport under definition renaming -/
+
+def renameExpr (ren : String → String) : SExpr → SExpr
+  | .num n => .num n
+  | .name x => .name x
+  | .bin op a b => .bin op (renameExpr ren a) (renameExpr ren b)
+  | .ifx c a b => .ifx (renameExpr ren c) (renameExpr ren a) (renameExpr ren b)
+  | .index a i => .index (renameExpr ren a) (renameExpr ren i)
+  | .call f args =>
+    let f' := if f == "len" || own.contains f then f else ren f
+    .call f' (renameExpr ren args)
+  | .list items => .list (renameExpr ren items)
+  | .nil => .nil
+  | .cons a rest => .cons (renameExpr ren a) (renameExpr ren rest)
+  | .letx x e rest => .letx x (renameExpr ren e) (renameExpr ren rest)
+  | .each e x a b => .each (renameExpr ren e) x (renameExpr ren a) (renameExpr ren b)
+  | .slice a lo hi => .slice (renameExpr ren a) (renameExpr ren lo) (renameExpr ren hi)
+  | .withx a puts => .withx (renameExpr ren a) (renameExpr ren puts)
+  | .record names items => .record names (renameExpr ren items)
+  | .field e nm => .field (renameExpr ren e) nm
+  | .theNumber g x a b cond =>
+    .theNumber g x (renameExpr ren a) (renameExpr ren b) (renameExpr ren cond)
+  | .thePower g x cond => .thePower g x (renameExpr ren cond)
+
+def renameDef (ren : String → String) (d : Def) : Def :=
+  { d with name := ren d.name, body := renameExpr ren d.body }
+
+private theorem evalList_rename {ev1 ev2 : SExpr → Option Val} {ren : String → String}
+    (h : ∀ e v, ev1 e = some v → ev2 (renameExpr ren e) = some v) :
+    ∀ {args : SExpr} {vs : List Val},
+      evalList ev1 args = some vs → evalList ev2 (renameExpr ren args) = some vs
+  | .nil, _, hs => by simpa [renameExpr, evalList] using hs
+  | .cons a rest, _, hs => by
+    simp only [evalList] at hs
+    cases ha : ev1 a with
+    | none => rw [ha] at hs; contradiction
+    | some va =>
+      rw [ha] at hs
+      cases hr : evalList ev1 rest with
+      | none => rw [hr] at hs; contradiction
+      | some vr =>
+        rw [hr] at hs
+        simp only [renameExpr, evalList, h a va ha, evalList_rename h hr]
+        exact hs
+  | .num _, _, hs | .name _, _, hs | .bin _ _ _, _, hs | .ifx _ _ _, _, hs
+  | .index _ _, _, hs | .call _ _, _, hs | .list _, _, hs | .letx _ _ _, _, hs
+  | .each _ _ _ _, _, hs | .slice _ _ _, _, hs | .withx _ _, _, hs
+  | .record _ _, _, hs | .field _ _, _, hs | .theNumber _ _ _ _ _, _, hs
+  | .thePower _ _ _, _, hs => by simp [evalList] at hs
+
+private theorem evalEach_rename {f1 f2 : Int → Option Val}
+    (h : ∀ i v, f1 i = some v → f2 i = some v) :
+    ∀ (k : Nat) (lo : Int) (vs : List Val),
+      evalEach f1 k lo = some vs → evalEach f2 k lo = some vs
+  | 0, _, _, hs => hs
+  | k + 1, lo, _, hs => by
+    simp only [evalEach] at hs ⊢
+    cases h1 : f1 lo with
+    | none => rw [h1] at hs; contradiction
+    | some v =>
+      rw [h1] at hs
+      cases h2 : evalEach f1 k (lo + 1) with
+      | none => rw [h2] at hs; contradiction
+      | some rest =>
+        rw [h2] at hs
+        rw [h lo v h1, evalEach_rename h k (lo + 1) rest h2]
+        exact hs
+
+private theorem firstWith_rename {f1 f2 : Int → Option Val}
+    (h : ∀ i v, f1 i = some v → f2 i = some v) :
+    ∀ (ns : List Int) (v : Val),
+      firstWith f1 ns = some v → firstWith f2 ns = some v
+  | [], _, hs => by simp [firstWith] at hs
+  | n :: rest, v, hs => by
+    simp only [firstWith] at hs ⊢
+    cases hn : f1 n with
+    | none => rw [hn] at hs; contradiction
+    | some vn =>
+      rw [hn] at hs
+      cases vn with
+      | bool b =>
+        rw [h n (.bool b) hn]
+        cases b
+        · exact firstWith_rename h rest v hs
+        · exact hs
+      | _ => contradiction
+
+private theorem evalSpec_rename {ds ds' : List Def} {ren : String → String}
+    (hsafe : ∀ f, f ≠ "len" → !own.contains f → ren f ≠ "len" ∧ !own.contains (ren f))
+    (hsub : ∀ f d, findDef ds f = some d → f ≠ "len" → !own.contains f →
+      findDef ds' (ren f) = some (renameDef ren d)) :
+    ∀ (fuel : Nat) (env : List (String × Val)) (e : SExpr) (v : Val),
+      evalSpec ds fuel env e = some v → evalSpec ds' fuel env (renameExpr ren e) = some v
+  | 0, _, _, _, hs => by simp [evalSpec] at hs
+  | fuel + 1, env, e, v, hs => by
+    have ih : ∀ env' e' v', evalSpec ds fuel env' e' = some v' →
+        evalSpec ds' fuel env' (renameExpr ren e') = some v' :=
+      evalSpec_rename hsafe hsub fuel
+    cases e with
+    | num n => simpa [renameExpr, evalSpec] using hs
+    | name x => simpa [renameExpr, evalSpec] using hs
+    | bin op a b =>
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hb : evalSpec ds fuel env b with
+        | none => rw [hb] at hs; simp at hs
+        | some vb =>
+          rw [hb] at hs
+          simp only [renameExpr, evalSpec, ih env a va ha, ih env b vb hb]
+          exact hs
+    | ifx c a b =>
+      simp only [evalSpec] at hs
+      cases hc : evalSpec ds fuel env c with
+      | none => rw [hc] at hs; simp at hs
+      | some vc =>
+        rw [hc] at hs
+        cases vc with
+        | bool t =>
+          simp only [renameExpr, evalSpec, ih env c (.bool t) hc]
+          cases t <;> exact ih env _ v hs
+        | _ => simp at hs
+    | index a i =>
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hi : evalSpec ds fuel env i with
+        | none => rw [hi] at hs; simp at hs
+        | some vi =>
+          rw [hi] at hs
+          simp only [renameExpr, evalSpec, ih env a va ha, ih env i vi hi]
+          exact hs
+    | call f args =>
+      simp only [evalSpec] at hs
+      cases hargs : evalList (evalSpec ds fuel env) args with
+      | none => rw [hargs] at hs; simp at hs
+      | some vs =>
+        rw [hargs] at hs
+        have hargs' := evalList_rename (ih env) hargs
+        by_cases hlen : f == "len"
+        · have hfl : f = "len" := eq_of_beq hlen
+          subst hfl
+          simp only [renameExpr, beq_self_eq_true, Bool.true_or, ↓reduceIte, evalSpec, hargs']
+          exact hs
+        · by_cases hown : own.contains f
+          · simp only [hlen, hown, Bool.false_eq_true, ↓reduceIte] at hs
+            simp only [renameExpr, hlen, hown, Bool.or_true, ↓reduceIte, evalSpec, hargs']
+            exact hs
+          · simp only [hlen, hown, Bool.false_eq_true, ↓reduceIte] at hs
+            cases hfd : findDef ds f with
+            | none => rw [hfd] at hs; simp at hs
+            | some d =>
+              rw [hfd] at hs
+              dsimp only at hs
+              have hne : f ≠ "len" := fun h => hlen (beq_iff_eq.mpr h)
+              have hownF : own.contains f = false := Bool.eq_false_iff.mpr hown
+              have hno : (!own.contains f) = true := by rw [hownF]; rfl
+              have ⟨hrne, hrno⟩ := hsafe f hne hno
+              have hfd' := hsub f d hfd hne hno
+              have hrl : (ren f == "len") = false := beq_false_of_ne hrne
+              have hro : own.contains (ren f) = false := by
+                cases h : own.contains (ren f)
+                · rfl
+                · rw [h] at hrno; contradiction
+              simp only [renameExpr, hlen, hown, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+                evalSpec, hargs', hrl, hro, hfd', renameDef]
+              by_cases hlenp : (d.params.length == vs.length) = true
+              · simp only [hlenp, ↓reduceIte] at hs ⊢
+                exact ih (d.params.zip vs) d.body v hs
+              · simp only [hlenp] at hs; contradiction
+    | list items =>
+      simp only [evalSpec] at hs
+      cases hi : evalList (evalSpec ds fuel env) items with
+      | none => rw [hi] at hs; simp at hs
+      | some vs =>
+        rw [hi] at hs
+        simp only [renameExpr, evalSpec, evalList_rename (ih env) hi]
+        exact hs
+    | nil => simp [evalSpec] at hs
+    | cons _ _ => simp [evalSpec] at hs
+    | letx x e1 rest =>
+      simp only [evalSpec] at hs
+      cases he1 : evalSpec ds fuel env e1 with
+      | none => rw [he1] at hs; simp at hs
+      | some v1 =>
+        rw [he1] at hs
+        simp only [renameExpr, evalSpec, ih env e1 v1 he1]
+        exact ih ((x, v1) :: env) rest v hs
+    | each body x a b =>
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hb : evalSpec ds fuel env b with
+        | none => rw [hb] at hs; simp at hs
+        | some vb =>
+          rw [hb] at hs
+          cases va with
+          | int lo =>
+            cases vb with
+            | int hi =>
+              dsimp only at hs
+              simp only [renameExpr, evalSpec, ih env a (.int lo) ha, ih env b (.int hi) hb]
+              cases he : evalEach (fun i => evalSpec ds fuel ((x, .int i) :: env) body) (hi - lo).toNat lo with
+              | none => rw [he] at hs; simp at hs
+              | some vs =>
+                rw [he] at hs
+                rw [evalEach_rename (fun i w hw => ih ((x, .int i) :: env) body w hw) _ _ _ he]
+                exact hs
+            | _ => simp at hs
+          | _ => simp at hs
+    | slice a lo hi =>
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hlo : evalSpec ds fuel env lo with
+        | none => rw [hlo] at hs; simp at hs
+        | some vlo =>
+          rw [hlo] at hs
+          cases hhi : evalSpec ds fuel env hi with
+          | none => rw [hhi] at hs; simp at hs
+          | some vhi =>
+            rw [hhi] at hs
+            simp only [renameExpr, evalSpec, ih env a va ha, ih env lo vlo hlo, ih env hi vhi hhi]
+            exact hs
+    | withx a puts =>
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hp : evalList (evalSpec ds fuel env) puts with
+        | none => rw [hp] at hs; simp at hs
+        | some ps =>
+          rw [hp] at hs
+          simp only [renameExpr, evalSpec, ih env a va ha, evalList_rename (ih env) hp]
+          exact hs
+    | record names items =>
+      simp only [evalSpec] at hs
+      cases hi : evalList (evalSpec ds fuel env) items with
+      | none => rw [hi] at hs; simp at hs
+      | some vs =>
+        rw [hi] at hs
+        simp only [renameExpr, evalSpec, evalList_rename (ih env) hi]
+        exact hs
+    | field e1 nm =>
+      simp only [evalSpec] at hs
+      cases he1 : evalSpec ds fuel env e1 with
+      | none => rw [he1] at hs; simp at hs
+      | some v1 =>
+        rw [he1] at hs
+        simp only [renameExpr, evalSpec, ih env e1 v1 he1]
+        exact hs
+    | theNumber g x a b cond =>
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hb : evalSpec ds fuel env b with
+        | none => rw [hb] at hs; simp at hs
+        | some vb =>
+          rw [hb] at hs
+          cases va with
+          | int lo =>
+            cases vb with
+            | int hi =>
+              simp only [renameExpr, evalSpec, ih env a (.int lo) ha, ih env b (.int hi) hb]
+              exact firstWith_rename (fun n w hw => ih ((x, .int n) :: env) cond w hw) _ v hs
+            | _ => simp at hs
+          | _ => simp at hs
+    | thePower g x cond =>
+      simp only [evalSpec] at hs
+      simp only [renameExpr, evalSpec]
+      exact firstWith_rename (fun n w hw => ih ((x, .int n) :: env) cond w hw) _ v hs
+
+theorem Value_rename {ds ds' : List Def} {ren : String → String}
+    (hsafe : ∀ f, f ≠ "len" → !own.contains f → ren f ≠ "len" ∧ !own.contains (ren f))
+    (hsub : ∀ f d, findDef ds f = some d → f ≠ "len" → !own.contains f →
+      findDef ds' (ren f) = some (renameDef ren d))
+    {env : List (String × Val)} {e : SExpr} {v : Val}
+    (hv : Value ds env e v) :
+    Value ds' env (renameExpr ren e) v := by
+  obtain ⟨fuel, hf⟩ := hv
+  exact ⟨fuel, evalSpec_rename hsafe hsub fuel env e v hf⟩
+
 end GateEval

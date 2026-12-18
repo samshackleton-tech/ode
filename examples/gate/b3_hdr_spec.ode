@@ -1,0 +1,406 @@
+// Pure-scalar (`seval`, `le_bytes(4, ...)`) specification for cross-ISA `needs=none`
+// 1 MiB Merkle-tree BLAKE3-256 hashing of the `.ode.ocl` slice described by a 24-byte
+// `elf_gate` descriptor header `(ok, ocl_off, ocl_sz)`.
+//
+// Uses `rd32_le` (matching `Core.lean:isLeReadDef`) over `le_bytes(4, ...)` 32-byte
+// and 64-byte buffers so every word boundary composes in O(1) without byte splitting,
+// byte reassembly, `weval`, `bytes_of`, or `number.le`.
+
+spec fn add32(a: nat, b: nat) -> nat { (a + b) % 4294967296 }
+spec fn rotr16(x: nat) -> nat { (x / 65536) + (x % 65536) * 65536 }
+spec fn rotr12(x: nat) -> nat { (x / 4096) + (x % 4096) * 1048576 }
+spec fn rotr8(x: nat) -> nat { (x / 256) + (x % 256) * 16777216 }
+spec fn rotr7(x: nat) -> nat { (x / 128) + (x % 128) * 33554432 }
+
+spec fn rd32_le(b: &[u8], o: nat) -> nat {
+    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
+}
+
+spec fn rd64_24(b: &[u8; 24], o: nat) -> nat {
+    rd32_le(b, o) + 4294967296 * rd32_le(b, o + 4)
+}
+
+spec fn iv_w(i: nat) -> nat {
+    if i < 4 {
+        if i < 2 { if i == 0 { 1779033703 } else { 3144134277 } }
+        else { if i == 2 { 1013904242 } else { 2773480762 } }
+    } else {
+        if i < 6 { if i == 4 { 1359893119 } else { 2600822924 } }
+        else { if i == 6 { 528734635 } else { 1541459225 } }
+    }
+}
+
+spec fn iv32_bytes() -> [u8; 32] {
+    le_bytes(4, [iv_w(i) for i in 0..8])
+}
+
+spec fn zero_w(i: nat) -> nat {
+    0
+}
+
+spec fn zero32_bytes() -> [u8; 32] {
+    le_bytes(4, [zero_w(i) for i in 0..8])
+}
+
+spec fn cat_w(l: &[u8; 32], r: &[u8; 32], i: nat) -> nat {
+    if i < 8 { rd32_le(l, 4 * i) } else { rd32_le(r, 4 * (i - 8)) }
+}
+
+spec fn cat64_bytes(l: &[u8; 32], r: &[u8; 32]) -> [u8; 64] {
+    le_bytes(4, [cat_w(l, r, i) for i in 0..16])
+}
+
+spec fn pack4_w(p01: nat, p23: nat, p45: nat, p67: nat, i: nat) -> nat {
+    if i < 4 {
+        if i < 2 { if i == 0 { p01 % 4294967296 } else { p01 / 4294967296 } }
+        else { if i == 2 { p23 % 4294967296 } else { p23 / 4294967296 } }
+    } else {
+        if i < 6 { if i == 4 { p45 % 4294967296 } else { p45 / 4294967296 } }
+        else { if i == 6 { p67 % 4294967296 } else { p67 / 4294967296 } }
+    }
+}
+
+spec fn pack4_bytes(p01: nat, p23: nat, p45: nat, p67: nat) -> [u8; 32] {
+    le_bytes(4, [pack4_w(p01, p23, p45, p67, i) for i in 0..8])
+}
+
+spec fn slice_byte(buf: &[u8], off: nat, rem: nat, k: nat) -> nat {
+    if k < rem { buf[off + k] } else { 0 }
+}
+
+spec fn blk_w(buf: &[u8], off: nat, rem: nat, i: nat) -> nat {
+    slice_byte(buf, off, rem, 4 * i)
+    + 256 * slice_byte(buf, off, rem, 4 * i + 1)
+    + 65536 * slice_byte(buf, off, rem, 4 * i + 2)
+    + 16777216 * slice_byte(buf, off, rem, 4 * i + 3)
+}
+
+spec fn block64_bytes(buf: &[u8], off: nat, rem: nat) -> [u8; 64] {
+    le_bytes(4, [blk_w(buf, off, rem, i) for i in 0..16])
+}
+
+spec fn perm_i(i: nat) -> nat {
+    if i < 8 {
+        if i < 4 {
+            if i < 2 { if i == 0 { 2 } else { 6 } } else { if i == 2 { 3 } else { 10 } }
+        } else {
+            if i < 6 { if i == 4 { 7 } else { 0 } } else { if i == 6 { 4 } else { 13 } }
+        }
+    } else {
+        if i < 12 {
+            if i < 10 { if i == 8 { 1 } else { 11 } } else { if i == 10 { 12 } else { 5 } }
+        } else {
+            if i < 14 { if i == 12 { 9 } else { 14 } } else { if i == 14 { 15 } else { 8 } }
+        }
+    }
+}
+
+spec fn msg_idx(r: nat, i: nat) -> nat
+    decreases r
+{
+    if r == 0 { i } else { msg_idx(r - 1, perm_i(i)) }
+}
+
+spec fn g_word(ab: nat, cd: nat, mxy: nat, k: nat) -> u32 {
+    let a0 = ab % 4294967296
+    let b0 = ab / 4294967296
+    let c0 = cd % 4294967296
+    let d0 = cd / 4294967296
+    let mx = mxy % 4294967296
+    let my = mxy / 4294967296
+    let a1 = add32(add32(a0, b0), mx)
+    let d1 = rotr16(d0 ^ a1)
+    let c1 = add32(c0, d1)
+    let b1 = rotr12(b0 ^ c1)
+    let a2 = add32(add32(a1, b1), my)
+    let d2 = rotr8(d1 ^ a2)
+    let c2 = add32(c1, d2)
+    let b2 = rotr7(b1 ^ c2)
+    if k == 0 { u32(a2) }
+    else if k == 1 { u32(b2) }
+    else if k == 2 { u32(c2) }
+    else { u32(d2) }
+}
+
+spec fn g_words(ab: nat, cd: nat, mxy: nat) -> [u32; 4] {
+    [g_word(ab, cd, mxy, k) for k in 0..4]
+}
+
+spec fn pick4(a0: nat, a1: nat, a2: nat, a3: nat, i: nat) -> nat {
+    if i < 2 { if i == 0 { a0 } else { a1 } } else { if i == 2 { a2 } else { a3 } }
+}
+
+spec fn pick8(c0: nat, c1: nat, c2: nat, c3: nat, c4: nat, c5: nat, c6: nat, c7: nat, i: nat) -> nat {
+    if i < 4 { pick4(c0, c1, c2, c3, i) } else { pick4(c4, c5, c6, c7, i - 4) }
+}
+
+spec fn pick16(
+    m0: nat, m1: nat, m2: nat, m3: nat, m4: nat, m5: nat, m6: nat, m7: nat,
+    m8: nat, m9: nat, m10: nat, m11: nat, m12: nat, m13: nat, m14: nat, m15: nat,
+    i: nat,
+) -> nat {
+    if i < 8 { pick8(m0, m1, m2, m3, m4, m5, m6, m7, i) }
+    else { pick8(m8, m9, m10, m11, m12, m13, m14, m15, i - 8) }
+}
+
+spec fn pick16_buf(b: &[u8; 64], i: nat) -> nat {
+    pick16(
+        rd32_le(b, 0), rd32_le(b, 4), rd32_le(b, 8), rd32_le(b, 12),
+        rd32_le(b, 16), rd32_le(b, 20), rd32_le(b, 24), rd32_le(b, 28),
+        rd32_le(b, 32), rd32_le(b, 36), rd32_le(b, 40), rd32_le(b, 44),
+        rd32_le(b, 48), rd32_le(b, 52), rd32_le(b, 56), rd32_le(b, 60),
+        i,
+    )
+}
+
+spec fn mxy_raw(
+    m0: nat, m1: nat, m2: nat, m3: nat, m4: nat, m5: nat, m6: nat, m7: nat,
+    m8: nat, m9: nat, m10: nat, m11: nat, m12: nat, m13: nat, m14: nat, m15: nat,
+    r: nat, p: nat,
+) -> nat {
+    pick16(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, msg_idx(r, 2 * p))
+    + 4294967296 * pick16(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, msg_idx(r, 2 * p + 1))
+}
+
+spec fn round_raw(
+    c0: nat, c1: nat, c2: nat, c3: nat, c4: nat, c5: nat, c6: nat, c7: nat,
+    m0: nat, m1: nat, m2: nat, m3: nat, m4: nat, m5: nat, m6: nat, m7: nat,
+    m8: nat, m9: nat, m10: nat, m11: nat, m12: nat, m13: nat, m14: nat, m15: nat,
+    t: nat, blen: nat, fl: nat, r: nat, i: nat,
+) -> nat
+    decreases r
+{
+    if r == 0 {
+        if i < 8 {
+            if i < 4 {
+                if i < 2 { if i == 0 { c0 } else { c1 } } else { if i == 2 { c2 } else { c3 } }
+            } else {
+                if i < 6 { if i == 4 { c4 } else { c5 } } else { if i == 6 { c6 } else { c7 } }
+            }
+        } else if i < 12 {
+            if i < 10 { if i == 8 { 1779033703 } else { 3144134277 } }
+            else { if i == 10 { 1013904242 } else { 2773480762 } }
+        } else if i < 14 {
+            if i == 12 { t % 4294967296 } else { t / 4294967296 }
+        } else {
+            if i == 14 { blen } else { fl }
+        }
+    } else {
+        let row = i / 4
+        let col = i % 4
+        let dg = (col + 4 - row) % 4
+        let x0 = dg
+        let x1 = (dg + 1) % 4
+        let x2 = (dg + 2) % 4
+        let x3 = (dg + 3) % 4
+        let a = g_word(
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x0)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x0 + 4),
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x0 + 8)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x0 + 12),
+            mxy_raw(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, r - 1, x0), 0)
+        let b = g_word(
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x1)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x1 + 4),
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x1 + 8)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x1 + 12),
+            mxy_raw(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, r - 1, x1), 1)
+        let c = g_word(
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x2)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x2 + 4),
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x2 + 8)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x2 + 12),
+            mxy_raw(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, r - 1, x2), 2)
+        let d = g_word(
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x3)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x3 + 4),
+            round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x3 + 8)
+            + 4294967296 * round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, r - 1, x3 + 12),
+            mxy_raw(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, r - 1, x3), 3)
+        g_word(a + 4294967296 * b, c + 4294967296 * d, mxy_raw(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, r - 1, 4 + dg), row)
+    }
+}
+
+spec fn comp_raw(
+    c0: nat, c1: nat, c2: nat, c3: nat, c4: nat, c5: nat, c6: nat, c7: nat,
+    m0: nat, m1: nat, m2: nat, m3: nat, m4: nat, m5: nat, m6: nat, m7: nat,
+    m8: nat, m9: nat, m10: nat, m11: nat, m12: nat, m13: nat, m14: nat, m15: nat,
+    t: nat, blen: nat, fl: nat, i: nat,
+) -> nat {
+    round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, 7, i)
+    ^ round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, 7, i + 8)
+}
+
+spec fn comp_buf_w(cv: &[u8; 32], blk: &[u8; 64], t: nat, blen: nat, fl: nat, i: nat) -> nat {
+    comp_raw(
+        rd32_le(cv, 0), rd32_le(cv, 4), rd32_le(cv, 8), rd32_le(cv, 12),
+        rd32_le(cv, 16), rd32_le(cv, 20), rd32_le(cv, 24), rd32_le(cv, 28),
+        rd32_le(blk, 0), rd32_le(blk, 4), rd32_le(blk, 8), rd32_le(blk, 12),
+        rd32_le(blk, 16), rd32_le(blk, 20), rd32_le(blk, 24), rd32_le(blk, 28),
+        rd32_le(blk, 32), rd32_le(blk, 36), rd32_le(blk, 40), rd32_le(blk, 44),
+        rd32_le(blk, 48), rd32_le(blk, 52), rd32_le(blk, 56), rd32_le(blk, 60),
+        t, blen, fl, i,
+    )
+}
+
+spec fn comp_buf_bytes(cv: &[u8; 32], blk: &[u8; 64], t: nat, blen: nat, fl: nat) -> [u8; 32] {
+    le_bytes(4, [comp_buf_w(cv, blk, t, blen, fl, i) for i in 0..8])
+}
+
+spec fn parent_w(l: &[u8; 32], r: &[u8; 32], fl: nat, i: nat) -> nat {
+    comp_raw(
+        iv_w(0), iv_w(1), iv_w(2), iv_w(3),
+        iv_w(4), iv_w(5), iv_w(6), iv_w(7),
+        cat_w(l, r, 0), cat_w(l, r, 1), cat_w(l, r, 2), cat_w(l, r, 3),
+        cat_w(l, r, 4), cat_w(l, r, 5), cat_w(l, r, 6), cat_w(l, r, 7),
+        cat_w(l, r, 8), cat_w(l, r, 9), cat_w(l, r, 10), cat_w(l, r, 11),
+        cat_w(l, r, 12), cat_w(l, r, 13), cat_w(l, r, 14), cat_w(l, r, 15),
+        0, 64, fl, i,
+    )
+}
+
+spec fn parent_bytes(l: &[u8; 32], r: &[u8; 32], fl: nat) -> [u8; 32] {
+    le_bytes(4, [parent_w(l, r, fl, i) for i in 0..8])
+}
+
+spec fn chunk_blen(rem: nat) -> nat {
+    if rem <= 64 { rem } else { 64 }
+}
+
+spec fn chunk_fl(st: nat, rem: nat, is_root: nat) -> nat {
+    (if st == 0 { 1 } else { 0 })
+    + (if rem <= 64 { 2 + (if is_root == 1 { 8 } else { 0 }) } else { 0 })
+}
+
+spec fn chunk_step_w(buf: &[u8], base: nat, n: nat, t: nat, is_root: nat, st: nat, i: nat) -> nat
+    decreases st
+{
+    if st == 0 {
+        iv_w(i)
+    } else {
+        let off = (st - 1) * 64
+        let rem = n - off
+        let p01 = chunk_step_w(buf, base, n, t, is_root, st - 1, 0) + 4294967296 * chunk_step_w(buf, base, n, t, is_root, st - 1, 1)
+        let p23 = chunk_step_w(buf, base, n, t, is_root, st - 1, 2) + 4294967296 * chunk_step_w(buf, base, n, t, is_root, st - 1, 3)
+        let p45 = chunk_step_w(buf, base, n, t, is_root, st - 1, 4) + 4294967296 * chunk_step_w(buf, base, n, t, is_root, st - 1, 5)
+        let p67 = chunk_step_w(buf, base, n, t, is_root, st - 1, 6) + 4294967296 * chunk_step_w(buf, base, n, t, is_root, st - 1, 7)
+        comp_raw(
+            pack4_w(p01, p23, p45, p67, 0), pack4_w(p01, p23, p45, p67, 1),
+            pack4_w(p01, p23, p45, p67, 2), pack4_w(p01, p23, p45, p67, 3),
+            pack4_w(p01, p23, p45, p67, 4), pack4_w(p01, p23, p45, p67, 5),
+            pack4_w(p01, p23, p45, p67, 6), pack4_w(p01, p23, p45, p67, 7),
+            blk_w(buf, base + off, rem, 0), blk_w(buf, base + off, rem, 1),
+            blk_w(buf, base + off, rem, 2), blk_w(buf, base + off, rem, 3),
+            blk_w(buf, base + off, rem, 4), blk_w(buf, base + off, rem, 5),
+            blk_w(buf, base + off, rem, 6), blk_w(buf, base + off, rem, 7),
+            blk_w(buf, base + off, rem, 8), blk_w(buf, base + off, rem, 9),
+            blk_w(buf, base + off, rem, 10), blk_w(buf, base + off, rem, 11),
+            blk_w(buf, base + off, rem, 12), blk_w(buf, base + off, rem, 13),
+            blk_w(buf, base + off, rem, 14), blk_w(buf, base + off, rem, 15),
+            t, chunk_blen(rem), chunk_fl(st - 1, rem, is_root), i,
+        )
+    }
+}
+
+spec fn chunk_nblocks(n: nat) -> nat {
+    if n == 0 { 1 } else { (n + 63) / 64 }
+}
+
+spec fn chunk_final_w(buf: &[u8], base: nat, n: nat, t: nat, is_root: nat, i: nat) -> nat {
+    chunk_step_w(buf, base, n, t, is_root, chunk_nblocks(n), i)
+}
+
+spec fn chunk_tr_w(buf: &[u8], base: nat, n: nat, tr: nat, i: nat) -> nat {
+    chunk_final_w(buf, base, n, tr / 2, tr % 2, i)
+}
+
+spec fn chunk_tr_bytes(buf: &[u8], base: nat, n: nat, tr: nat) -> [u8; 32] {
+    le_bytes(4, [chunk_tr_w(buf, base, n, tr, i) for i in 0..8])
+}
+
+spec fn split_chunks(n: nat) -> nat {
+    if n > 524288 { 512 }
+    else if n > 262144 { 256 }
+    else if n > 131072 { 128 }
+    else if n > 65536 { 64 }
+    else if n > 32768 { 32 }
+    else if n > 16384 { 16 }
+    else if n > 8192 { 8 }
+    else if n > 4096 { 4 }
+    else if n > 2048 { 2 }
+    else { 1 }
+}
+
+spec fn node_w(buf: &[u8], off: nat, n: nat, td: nat, i: nat) -> nat
+    decreases td
+{
+    if n <= 1024 {
+        chunk_final_w(buf, off, n, td % 65536, 0, i)
+    } else if td < 65536 {
+        0
+    } else {
+        let sc = split_chunks(n)
+        let ln = 1024 * sc
+        let rn = n - ln
+        let ltd = td - 65536
+        let rtd = td - 65536 + sc
+        comp_raw(
+            iv_w(0), iv_w(1), iv_w(2), iv_w(3),
+            iv_w(4), iv_w(5), iv_w(6), iv_w(7),
+            node_w(buf, off, ln, ltd, 0), node_w(buf, off, ln, ltd, 1),
+            node_w(buf, off, ln, ltd, 2), node_w(buf, off, ln, ltd, 3),
+            node_w(buf, off, ln, ltd, 4), node_w(buf, off, ln, ltd, 5),
+            node_w(buf, off, ln, ltd, 6), node_w(buf, off, ln, ltd, 7),
+            node_w(buf, off + ln, rn, rtd, 0), node_w(buf, off + ln, rn, rtd, 1),
+            node_w(buf, off + ln, rn, rtd, 2), node_w(buf, off + ln, rn, rtd, 3),
+            node_w(buf, off + ln, rn, rtd, 4), node_w(buf, off + ln, rn, rtd, 5),
+            node_w(buf, off + ln, rn, rtd, 6), node_w(buf, off + ln, rn, rtd, 7),
+            0, 64, 4, i,
+        )
+    }
+}
+
+spec fn node_bytes(buf: &[u8], off: nat, n: nat, td: nat) -> [u8; 32] {
+    le_bytes(4, [node_w(buf, off, n, td, i) for i in 0..8])
+}
+
+spec fn root_w(buf: &[u8], off: nat, n: nat, i: nat) -> nat {
+    if n <= 1024 {
+        chunk_final_w(buf, off, n, 0, 1, i)
+    } else {
+        let sc = split_chunks(n)
+        let ln = 1024 * sc
+        let rn = n - ln
+        comp_raw(
+            iv_w(0), iv_w(1), iv_w(2), iv_w(3),
+            iv_w(4), iv_w(5), iv_w(6), iv_w(7),
+            node_w(buf, off, ln, 589824, 0), node_w(buf, off, ln, 589824, 1),
+            node_w(buf, off, ln, 589824, 2), node_w(buf, off, ln, 589824, 3),
+            node_w(buf, off, ln, 589824, 4), node_w(buf, off, ln, 589824, 5),
+            node_w(buf, off, ln, 589824, 6), node_w(buf, off, ln, 589824, 7),
+            node_w(buf, off + ln, rn, 589824 + sc, 0), node_w(buf, off + ln, rn, 589824 + sc, 1),
+            node_w(buf, off + ln, rn, 589824 + sc, 2), node_w(buf, off + ln, rn, 589824 + sc, 3),
+            node_w(buf, off + ln, rn, 589824 + sc, 4), node_w(buf, off + ln, rn, 589824 + sc, 5),
+            node_w(buf, off + ln, rn, 589824 + sc, 6), node_w(buf, off + ln, rn, 589824 + sc, 7),
+            0, 64, 12, i,
+        )
+    }
+}
+
+spec fn root_bytes(buf: &[u8], off: nat, n: nat) -> [u8; 32] {
+    le_bytes(4, [root_w(buf, off, n, i) for i in 0..8])
+}
+
+spec fn b3_hdr_w(elf: &[u8], hdr: &[u8; 24], i: nat) -> nat {
+    let off = rd64_24(hdr, 8)
+    let n = rd64_24(hdr, 16)
+    if off <= elf.len && n <= elf.len - off && n <= 1048576 {
+        root_w(elf, off, n, i)
+    } else {
+        0
+    }
+}
+
+spec fn b3_hdr_bytes(elf: &[u8], hdr: &[u8; 24]) -> [u8; 32] {
+    le_bytes(4, [b3_hdr_w(elf, hdr, i) for i in 0..8])
+}

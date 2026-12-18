@@ -1,0 +1,637 @@
+// Pure-scalar (`needs=none`, pure `seval` with `le_bytes(4, ...)`) cross-ISA
+// 1 MiB Merkle-tree BLAKE3-256 slice hasher taking the 24-byte `elf_gate`
+// descriptor header `(ok, ocl_off, ocl_sz)` directly.
+//
+// Reads `(off, n) = (rd64_24(hdr, 8), rd64_24(hdr, 16))` and hashes `elf[off .. off + n]`
+// for any `off <= elf.len && n <= elf.len - off && n <= 1048576` (up to 1,024 chunks),
+// writing 32 zero bytes otherwise. Enables Bob's zero-libc `_start` runner to pipe
+// `elf_gate -> b3_hdr -> b32_verdict` directly with identical cross-ISA `.ode.ocl` on
+// both x86-64 and AArch64.
+
+use sp = "b3_hdr_spec.ode"
+
+fn load32_24(b: &[trace u8; 24], o: trace u64) -> trace u64<0..4294967296>
+    requires o + 4 <= 24
+    ensures result == sp.rd32_le(b, o)
+    stack(0)
+{
+    let b0: u64 = b[o]
+    let b1: u64 = b[o + 1]
+    let b2: u64 = b[o + 2]
+    let b3: u64 = b[o + 3]
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn rd64_24_fn(b: &[trace u8; 24], o: trace u64) -> trace u64
+    requires o + 8 <= 24
+    ensures result == sp.rd64_24(b, o)
+    stack(64)
+{
+    let lo = load32_24(b, o)
+    let hi = load32_24(b, o + 4)
+    return lo + (hi << 32)
+}
+
+fn load32_32(b: &[trace u8; 32], o: trace u64) -> trace u64<0..4294967296>
+    requires o + 4 <= 32
+    ensures result == sp.rd32_le(b, o)
+    stack(0)
+{
+    let b0: u64 = b[o]
+    let b1: u64 = b[o + 1]
+    let b2: u64 = b[o + 2]
+    let b3: u64 = b[o + 3]
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn load32_64(b: &[trace u8; 64], o: trace u64) -> trace u64<0..4294967296>
+    requires o + 4 <= 64
+    ensures result == sp.rd32_le(b, o)
+    stack(0)
+{
+    let b0: u64 = b[o]
+    let b1: u64 = b[o + 1]
+    let b2: u64 = b[o + 2]
+    let b3: u64 = b[o + 3]
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn load_pick4(b: &[trace u8; 64], base: trace u64, r: trace u64) -> trace u64<0..4294967296>
+    requires base <= 12, r < 4
+    ensures result == sp.pick4(
+        sp.rd32_le(b, 4 * base), sp.rd32_le(b, 4 * base + 4),
+        sp.rd32_le(b, 4 * base + 8), sp.rd32_le(b, 4 * base + 12), r,
+    )
+    stack(64)
+{
+    let o: trace u64 = base << 2
+    if r < 2 {
+        if r == 0 { return load32_64(b, o) }
+        return load32_64(b, o + 4)
+    }
+    if r == 2 { return load32_64(b, o + 8) }
+    return load32_64(b, o + 12)
+}
+
+fn load_pick16(b: &[trace u8; 64], i: trace u64) -> trace u64<0..4294967296>
+    requires i < 16
+    ensures result == sp.pick16_buf(b, i)
+    stack(128)
+{
+    if i < 8 {
+        if i < 4 { return load_pick4(b, 0, i) }
+        return load_pick4(b, 4, i - 4)
+    }
+    if i < 12 { return load_pick4(b, 8, i - 8) }
+    return load_pick4(b, 12, i - 12)
+}
+
+fn perm_fn(i: trace u64) -> trace u64<0..16>
+    requires i < 16
+    ensures result == sp.perm_i(i)
+    stack(0)
+{
+    if i < 8 {
+        if i < 4 {
+            if i < 2 { if i == 0 { return 2 } return 6 }
+            if i == 2 { return 3 } return 10
+        }
+        if i < 6 { if i == 4 { return 7 } return 0 }
+        if i == 6 { return 4 } return 13
+    }
+    if i < 12 {
+        if i < 10 { if i == 8 { return 1 } return 11 }
+        if i == 10 { return 12 } return 5
+    }
+    if i < 14 { if i == 12 { return 9 } return 14 }
+    if i == 14 { return 15 } return 8
+}
+
+fn msg_idx_fn(r: trace u64, i: trace u64) -> trace u64<0..16>
+    requires r <= 7, i < 16
+    ensures result == sp.msg_idx(r, i)
+    stack(64)
+{
+    var cur: trace u64<0..16> := i
+    for k in 0..r
+        invariant cur < 16, sp.msg_idx(r - k, cur) == sp.msg_idx(r, i)
+    {
+        cur := perm_fn(cur)
+    }
+    return cur
+}
+
+fn load_mxy(blk: &[trace u8; 64], r: trace u64, p: trace u64) -> trace u64
+    requires r < 7, p < 8
+    ensures result == sp.mxy_raw(
+        sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12),
+        sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28),
+        sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44),
+        sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60),
+        r, p,
+    )
+    stack(192)
+{
+    let ix = msg_idx_fn(r, p << 1)
+    let mx = load_pick16(blk, ix)
+    let iy = msg_idx_fn(r, (p << 1) + 1)
+    let my = load_pick16(blk, iy)
+    return mx + (my << 32)
+}
+
+fn g4_core(out: &out [trace u32; 4], ab: trace u64, cd: trace u64, mxy: trace u64)
+    ensures out == sp.g_words(ab, cd, mxy)
+    stack(64)
+{
+    let a0: u64 = ab & 4294967295
+    let b0: u64 = ab >> 32
+    let c0: u64 = cd & 4294967295
+    let d0: u64 = cd >> 32
+    let mx: u64 = mxy & 4294967295
+    let my: u64 = mxy >> 32
+    let a1a: u64 = (a0 + b0) & 4294967295
+    let a1: u64 = (a1a + mx) & 4294967295
+    let dx1: u64 = d0 ^ a1
+    let d1: u64 = (dx1 >> 16) + ((dx1 & 65535) << 16)
+    let c1: u64 = (c0 + d1) & 4294967295
+    let bx1: u64 = b0 ^ c1
+    let b1: u64 = (bx1 >> 12) + ((bx1 & 4095) << 20)
+    let a2a: u64 = (a1 + b1) & 4294967295
+    let a2: u64 = (a2a + my) & 4294967295
+    let dx2: u64 = d1 ^ a2
+    let d2: u64 = (dx2 >> 8) + ((dx2 & 255) << 24)
+    let c2: u64 = (c1 + d2) & 4294967295
+    let bx2: u64 = b1 ^ c2
+    let b2: u64 = (bx2 >> 7) + ((bx2 & 127) << 25)
+    out[0] := u32(a2)
+    out[1] := u32(b2)
+    out[2] := u32(c2)
+    out[3] := u32(d2)
+}
+
+fn compress_fn(
+    out: &out [trace u8; 32],
+    cv: &[trace u8; 32],
+    blk: &[trace u8; 64],
+    t: trace u64,
+    blen: trace u64<0..65>,
+    fl: trace u64<0..256>,
+)
+    ensures out == sp.comp_buf_bytes(cv, blk, t, blen, fl)
+    stack(512)
+{
+    frame var v0: trace u64 := load32_32(cv, 0)
+    frame var v1: trace u64 := load32_32(cv, 4)
+    frame var v2: trace u64 := load32_32(cv, 8)
+    frame var v3: trace u64 := load32_32(cv, 12)
+    frame var v4: trace u64 := load32_32(cv, 16)
+    frame var v5: trace u64 := load32_32(cv, 20)
+    frame var v6: trace u64 := load32_32(cv, 24)
+    frame var v7: trace u64 := load32_32(cv, 28)
+    frame var v8: trace u64 := 1779033703
+    frame var v9: trace u64 := 3144134277
+    frame var v10: trace u64 := 1013904242
+    frame var v11: trace u64 := 2773480762
+    frame var v12: trace u64 := t & 4294967295
+    frame var v13: trace u64 := t >> 32
+    frame var v14: trace u64 := blen
+    frame var v15: trace u64 := fl
+    var g: [trace u32; 4]
+    for r in 0..7
+        invariant
+            v0 < 4294967296, v0 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 0),
+            v1 < 4294967296, v1 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 1),
+            v2 < 4294967296, v2 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 2),
+            v3 < 4294967296, v3 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 3),
+            v4 < 4294967296, v4 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 4),
+            v5 < 4294967296, v5 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 5),
+            v6 < 4294967296, v6 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 6),
+            v7 < 4294967296, v7 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 7),
+            v8 < 4294967296, v8 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 8),
+            v9 < 4294967296, v9 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 9),
+            v10 < 4294967296, v10 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 10),
+            v11 < 4294967296, v11 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 11),
+            v12 < 4294967296, v12 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 12),
+            v13 < 4294967296, v13 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 13),
+            v14 < 4294967296, v14 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 14),
+            v15 < 4294967296, v15 == sp.round_raw(sp.rd32_le(cv, 0), sp.rd32_le(cv, 4), sp.rd32_le(cv, 8), sp.rd32_le(cv, 12), sp.rd32_le(cv, 16), sp.rd32_le(cv, 20), sp.rd32_le(cv, 24), sp.rd32_le(cv, 28), sp.rd32_le(blk, 0), sp.rd32_le(blk, 4), sp.rd32_le(blk, 8), sp.rd32_le(blk, 12), sp.rd32_le(blk, 16), sp.rd32_le(blk, 20), sp.rd32_le(blk, 24), sp.rd32_le(blk, 28), sp.rd32_le(blk, 32), sp.rd32_le(blk, 36), sp.rd32_le(blk, 40), sp.rd32_le(blk, 44), sp.rd32_le(blk, 48), sp.rd32_le(blk, 52), sp.rd32_le(blk, 56), sp.rd32_le(blk, 60), t, blen, fl, r, 15)
+    {
+        let m01 = load_mxy(blk, r, 0)
+        g4_core(&out g, v0 + (v4 << 32), v8 + (v12 << 32), m01)
+        v0 := g[0]; v4 := g[1]; v8 := g[2]; v12 := g[3]
+        let m23 = load_mxy(blk, r, 1)
+        g4_core(&out g, v1 + (v5 << 32), v9 + (v13 << 32), m23)
+        v1 := g[0]; v5 := g[1]; v9 := g[2]; v13 := g[3]
+        let m45 = load_mxy(blk, r, 2)
+        g4_core(&out g, v2 + (v6 << 32), v10 + (v14 << 32), m45)
+        v2 := g[0]; v6 := g[1]; v10 := g[2]; v14 := g[3]
+        let m67 = load_mxy(blk, r, 3)
+        g4_core(&out g, v3 + (v7 << 32), v11 + (v15 << 32), m67)
+        v3 := g[0]; v7 := g[1]; v11 := g[2]; v15 := g[3]
+
+        let m89 = load_mxy(blk, r, 4)
+        g4_core(&out g, v0 + (v5 << 32), v10 + (v15 << 32), m89)
+        v0 := g[0]; v5 := g[1]; v10 := g[2]; v15 := g[3]
+        let mab = load_mxy(blk, r, 5)
+        g4_core(&out g, v1 + (v6 << 32), v11 + (v12 << 32), mab)
+        v1 := g[0]; v6 := g[1]; v11 := g[2]; v12 := g[3]
+        let mcd = load_mxy(blk, r, 6)
+        g4_core(&out g, v2 + (v7 << 32), v8 + (v13 << 32), mcd)
+        v2 := g[0]; v7 := g[1]; v8 := g[2]; v13 := g[3]
+        let mef = load_mxy(blk, r, 7)
+        g4_core(&out g, v3 + (v4 << 32), v9 + (v14 << 32), mef)
+        v3 := g[0]; v4 := g[1]; v9 := g[2]; v14 := g[3]
+    }
+    let w0: trace u64 = v0 ^ v8
+    out[0] := u8(w0 & 255); out[1] := u8((w0 >> 8) & 255); out[2] := u8((w0 >> 16) & 255); out[3] := u8((w0 >> 24) & 255)
+    let w1: trace u64 = v1 ^ v9
+    out[4] := u8(w1 & 255); out[5] := u8((w1 >> 8) & 255); out[6] := u8((w1 >> 16) & 255); out[7] := u8((w1 >> 24) & 255)
+    let w2: trace u64 = v2 ^ v10
+    out[8] := u8(w2 & 255); out[9] := u8((w2 >> 8) & 255); out[10] := u8((w2 >> 16) & 255); out[11] := u8((w2 >> 24) & 255)
+    let w3: trace u64 = v3 ^ v11
+    out[12] := u8(w3 & 255); out[13] := u8((w3 >> 8) & 255); out[14] := u8((w3 >> 16) & 255); out[15] := u8((w3 >> 24) & 255)
+    let w4: trace u64 = v4 ^ v12
+    out[16] := u8(w4 & 255); out[17] := u8((w4 >> 8) & 255); out[18] := u8((w4 >> 16) & 255); out[19] := u8((w4 >> 24) & 255)
+    let w5: trace u64 = v5 ^ v13
+    out[20] := u8(w5 & 255); out[21] := u8((w5 >> 8) & 255); out[22] := u8((w5 >> 16) & 255); out[23] := u8((w5 >> 24) & 255)
+    let w6: trace u64 = v6 ^ v14
+    out[24] := u8(w6 & 255); out[25] := u8((w6 >> 8) & 255); out[26] := u8((w6 >> 16) & 255); out[27] := u8((w6 >> 24) & 255)
+    let w7: trace u64 = v7 ^ v15
+    out[28] := u8(w7 & 255); out[29] := u8((w7 >> 8) & 255); out[30] := u8((w7 >> 16) & 255); out[31] := u8((w7 >> 24) & 255)
+}
+
+fn pack4_u64_32(
+    out: &out [trace u8; 32],
+    p01: trace u64,
+    p23: trace u64,
+    p45: trace u64,
+    p67: trace u64,
+)
+    ensures out == sp.pack4_bytes(p01, p23, p45, p67)
+    stack(32)
+{
+    let w0: u64 = p01 & 4294967295
+    let w1: u64 = p01 >> 32
+    let w2: u64 = p23 & 4294967295
+    let w3: u64 = p23 >> 32
+    let w4: u64 = p45 & 4294967295
+    let w5: u64 = p45 >> 32
+    let w6: u64 = p67 & 4294967295
+    let w7: u64 = p67 >> 32
+    out[0] := u8(w0 & 255); out[1] := u8((w0 >> 8) & 255); out[2] := u8((w0 >> 16) & 255); out[3] := u8((w0 >> 24) & 255)
+    out[4] := u8(w1 & 255); out[5] := u8((w1 >> 8) & 255); out[6] := u8((w1 >> 16) & 255); out[7] := u8((w1 >> 24) & 255)
+    out[8] := u8(w2 & 255); out[9] := u8((w2 >> 8) & 255); out[10] := u8((w2 >> 16) & 255); out[11] := u8((w2 >> 24) & 255)
+    out[12] := u8(w3 & 255); out[13] := u8((w3 >> 8) & 255); out[14] := u8((w3 >> 16) & 255); out[15] := u8((w3 >> 24) & 255)
+    out[16] := u8(w4 & 255); out[17] := u8((w4 >> 8) & 255); out[18] := u8((w4 >> 16) & 255); out[19] := u8((w4 >> 24) & 255)
+    out[20] := u8(w5 & 255); out[21] := u8((w5 >> 8) & 255); out[22] := u8((w5 >> 16) & 255); out[23] := u8((w5 >> 24) & 255)
+    out[24] := u8(w6 & 255); out[25] := u8((w6 >> 8) & 255); out[26] := u8((w6 >> 16) & 255); out[27] := u8((w6 >> 24) & 255)
+    out[28] := u8(w7 & 255); out[29] := u8((w7 >> 8) & 255); out[30] := u8((w7 >> 16) & 255); out[31] := u8((w7 >> 24) & 255)
+}
+
+fn load_blk_w(buf: &[trace u8], off: trace u64, rem: trace u64, i: trace u64) -> trace u64<0..4294967296>
+    requires buf.len <= 8388608, off <= buf.len, rem <= buf.len - off, i < 16
+    ensures result == sp.blk_w(buf, off, rem, i)
+    stack(32)
+{
+    let k0: trace u64 = i << 2
+    var b0: u64 := 0
+    if k0 < rem { b0 := buf[off + k0] }
+    var b1: u64 := 0
+    if k0 + 1 < rem { b1 := buf[off + k0 + 1] }
+    var b2: u64 := 0
+    if k0 + 2 < rem { b2 := buf[off + k0 + 2] }
+    var b3: u64 := 0
+    if k0 + 3 < rem { b3 := buf[off + k0 + 3] }
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn block64_fn(out: &out [trace u8; 64], buf: &[trace u8], off: trace u64, rem: trace u64)
+    requires buf.len <= 8388608, off <= buf.len, rem <= buf.len - off
+    ensures out == sp.block64_bytes(buf, off, rem)
+    stack(96)
+{
+    for i in 0..16
+        invariant out[0..4 * i] == le_bytes(4, [sp.blk_w(buf, off, rem, k) for k in 0..i])
+    {
+        let w = load_blk_w(buf, off, rem, i)
+        let o: trace u64 = i << 2
+        out[o] := u8(w & 255)
+        out[o + 1] := u8((w >> 8) & 255)
+        out[o + 2] := u8((w >> 16) & 255)
+        out[o + 3] := u8((w >> 24) & 255)
+    }
+}
+
+fn cat64_fn(out: &out [trace u8; 64], l: &[trace u8; 32], r: &[trace u8; 32])
+    ensures out == sp.cat64_bytes(l, r)
+    stack(0)
+{
+    out[0] := l[0]; out[1] := l[1]; out[2] := l[2]; out[3] := l[3]
+    out[4] := l[4]; out[5] := l[5]; out[6] := l[6]; out[7] := l[7]
+    out[8] := l[8]; out[9] := l[9]; out[10] := l[10]; out[11] := l[11]
+    out[12] := l[12]; out[13] := l[13]; out[14] := l[14]; out[15] := l[15]
+    out[16] := l[16]; out[17] := l[17]; out[18] := l[18]; out[19] := l[19]
+    out[20] := l[20]; out[21] := l[21]; out[22] := l[22]; out[23] := l[23]
+    out[24] := l[24]; out[25] := l[25]; out[26] := l[26]; out[27] := l[27]
+    out[28] := l[28]; out[29] := l[29]; out[30] := l[30]; out[31] := l[31]
+    out[32] := r[0]; out[33] := r[1]; out[34] := r[2]; out[35] := r[3]
+    out[36] := r[4]; out[37] := r[5]; out[38] := r[6]; out[39] := r[7]
+    out[40] := r[8]; out[41] := r[9]; out[42] := r[10]; out[43] := r[11]
+    out[44] := r[12]; out[45] := r[13]; out[46] := r[14]; out[47] := r[15]
+    out[48] := r[16]; out[49] := r[17]; out[50] := r[18]; out[51] := r[19]
+    out[52] := r[20]; out[53] := r[21]; out[54] := r[22]; out[55] := r[23]
+    out[56] := r[24]; out[57] := r[25]; out[58] := r[26]; out[59] := r[27]
+    out[60] := r[28]; out[61] := r[29]; out[62] := r[30]; out[63] := r[31]
+}
+
+fn iv32_fn(out: &out [trace u8; 32])
+    ensures out == sp.iv32_bytes()
+    stack(0)
+{
+    out[0] := 103; out[1] := 230; out[2] := 9; out[3] := 106
+    out[4] := 133; out[5] := 174; out[6] := 103; out[7] := 187
+    out[8] := 114; out[9] := 243; out[10] := 110; out[11] := 60
+    out[12] := 58; out[13] := 245; out[14] := 79; out[15] := 165
+    out[16] := 127; out[17] := 82; out[18] := 14; out[19] := 81
+    out[20] := 140; out[21] := 104; out[22] := 5; out[23] := 155
+    out[24] := 171; out[25] := 217; out[26] := 131; out[27] := 31
+    out[28] := 25; out[29] := 205; out[30] := 224; out[31] := 91
+}
+
+fn zero32_fn(out: &out [trace u8; 32])
+    ensures out == sp.zero32_bytes()
+    stack(0)
+{
+    for i in 0..8
+        invariant out[0..4 * i] == le_bytes(4, [sp.zero_w(k) for k in 0..i])
+    {
+        let o: trace u64 = i << 2
+        out[o] := 0; out[o + 1] := 0; out[o + 2] := 0; out[o + 3] := 0
+    }
+}
+
+fn parent_fn(out: &out [trace u8; 32], l: &[trace u8; 32], r: &[trace u8; 32], fl: trace u64<0..256>)
+    ensures out == sp.parent_bytes(l, r, fl)
+    stack(768)
+{
+    var iv_buf: [trace u8; 32]
+    var blk: [trace u8; 64]
+    iv32_fn(&out iv_buf)
+    cat64_fn(&out blk, l, r)
+    compress_fn(out, &iv_buf, &blk, 0, 64, fl)
+}
+
+fn chunk_blen_fn(rem: trace u64) -> trace u64<0..65>
+    requires rem <= 1024
+    ensures result == sp.chunk_blen(rem)
+    stack(0)
+{
+    if rem <= 64 { return rem }
+    return 64
+}
+
+fn chunk_fl_fn(st: trace u64, rem: trace u64, is_root: trace u64) -> trace u64<0..256>
+    requires is_root <= 1
+    ensures result == sp.chunk_fl(st, rem, is_root)
+    stack(0)
+{
+    if st == 0 {
+        if rem <= 64 {
+            if is_root == 1 { return 11 }
+            return 3
+        }
+        return 1
+    }
+    if rem <= 64 {
+        if is_root == 1 { return 10 }
+        return 2
+    }
+    return 0
+}
+
+fn chunk_fn(
+    out: &out [trace u8; 32],
+    buf: &[trace u8],
+    base: trace u64,
+    n: trace u64,
+    tr: trace u64,
+)
+    requires buf.len <= 8388608, base <= buf.len, n <= buf.len - base, n <= 1024, tr < 131072
+    ensures out == sp.chunk_tr_bytes(buf, base, n, tr)
+    stack(1024)
+{
+    frame(x86_64) let t: trace u64 = tr >> 1
+    frame(x86_64) let is_root: trace u64 = tr & 1
+    frame var cv0: trace u64 := 1779033703
+    frame var cv1: trace u64 := 3144134277
+    frame var cv2: trace u64 := 1013904242
+    frame var cv3: trace u64 := 2773480762
+    frame var cv4: trace u64 := 1359893119
+    frame var cv5: trace u64 := 2600822924
+    frame var cv6: trace u64 := 528734635
+    frame var cv7: trace u64 := 1541459225
+    var cv_buf: [trace u8; 32]
+    var blk: [trace u8; 64]
+    if n == 0 {
+        let fl0 = chunk_fl_fn(0, 0, is_root)
+        pack4_u64_32(&out cv_buf, cv0 + (cv1 << 32), cv2 + (cv3 << 32), cv4 + (cv5 << 32), cv6 + (cv7 << 32))
+        block64_fn(&out blk, buf, base, 0)
+        compress_fn(out, &cv_buf, &blk, t, 0, fl0)
+        return
+    }
+    frame(x86_64) let nb: trace u64 = (n + 63) >> 6
+    var nxt: [trace u8; 32]
+    for st in 0..nb
+        invariant
+            cv0 < 4294967296, cv0 == sp.chunk_step_w(buf, base, n, t, is_root, st, 0),
+            cv1 < 4294967296, cv1 == sp.chunk_step_w(buf, base, n, t, is_root, st, 1),
+            cv2 < 4294967296, cv2 == sp.chunk_step_w(buf, base, n, t, is_root, st, 2),
+            cv3 < 4294967296, cv3 == sp.chunk_step_w(buf, base, n, t, is_root, st, 3),
+            cv4 < 4294967296, cv4 == sp.chunk_step_w(buf, base, n, t, is_root, st, 4),
+            cv5 < 4294967296, cv5 == sp.chunk_step_w(buf, base, n, t, is_root, st, 5),
+            cv6 < 4294967296, cv6 == sp.chunk_step_w(buf, base, n, t, is_root, st, 6),
+            cv7 < 4294967296, cv7 == sp.chunk_step_w(buf, base, n, t, is_root, st, 7)
+    {
+        frame let off: trace u64 = st << 6
+        frame let rem: trace u64 = n - off
+        frame let blen = chunk_blen_fn(rem)
+        frame let fl = chunk_fl_fn(st, rem, is_root)
+        pack4_u64_32(&out cv_buf, cv0 + (cv1 << 32), cv2 + (cv3 << 32), cv4 + (cv5 << 32), cv6 + (cv7 << 32))
+        block64_fn(&out blk, buf, base + off, rem)
+        compress_fn(&out nxt, &cv_buf, &blk, t, blen, fl)
+        cv0 := load32_32(&nxt, 0); cv1 := load32_32(&nxt, 4)
+        cv2 := load32_32(&nxt, 8); cv3 := load32_32(&nxt, 12)
+        cv4 := load32_32(&nxt, 16); cv5 := load32_32(&nxt, 20)
+        cv6 := load32_32(&nxt, 24); cv7 := load32_32(&nxt, 28)
+    }
+    pack4_u64_32(out, cv0 + (cv1 << 32), cv2 + (cv3 << 32), cv4 + (cv5 << 32), cv6 + (cv7 << 32))
+}
+
+fn tree_node_fn(
+    out: &out [trace u8; 32],
+    buf: &[trace u8],
+    off: trace u64,
+    n: trace u64,
+    td: trace u64,
+)
+    requires buf.len <= 8388608, off <= buf.len, n <= buf.len - off, n <= 1048576, td < 655360
+    ensures out == sp.node_bytes(buf, off, n, td)
+    decreases td
+    stack(1280 + 256 * (td / 32768))
+{
+    if n <= 1024 {
+        chunk_fn(out, buf, off, n, (td & 65535) << 1)
+        return
+    }
+    if td < 65536 {
+        zero32_fn(out)
+        return
+    }
+    var left: [trace u8; 32]
+    var right: [trace u8; 32]
+    if n > 524288 {
+        tree_node_fn(&out left, buf, off, 524288, td - 65536)
+        tree_node_fn(&out right, buf, off + 524288, n - 524288, td - 65536 + 512)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 262144 {
+        tree_node_fn(&out left, buf, off, 262144, td - 65536)
+        tree_node_fn(&out right, buf, off + 262144, n - 262144, td - 65536 + 256)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 131072 {
+        tree_node_fn(&out left, buf, off, 131072, td - 65536)
+        tree_node_fn(&out right, buf, off + 131072, n - 131072, td - 65536 + 128)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 65536 {
+        tree_node_fn(&out left, buf, off, 65536, td - 65536)
+        tree_node_fn(&out right, buf, off + 65536, n - 65536, td - 65536 + 64)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 32768 {
+        tree_node_fn(&out left, buf, off, 32768, td - 65536)
+        tree_node_fn(&out right, buf, off + 32768, n - 32768, td - 65536 + 32)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 16384 {
+        tree_node_fn(&out left, buf, off, 16384, td - 65536)
+        tree_node_fn(&out right, buf, off + 16384, n - 16384, td - 65536 + 16)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 8192 {
+        tree_node_fn(&out left, buf, off, 8192, td - 65536)
+        tree_node_fn(&out right, buf, off + 8192, n - 8192, td - 65536 + 8)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 4096 {
+        tree_node_fn(&out left, buf, off, 4096, td - 65536)
+        tree_node_fn(&out right, buf, off + 4096, n - 4096, td - 65536 + 4)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    if n > 2048 {
+        tree_node_fn(&out left, buf, off, 2048, td - 65536)
+        tree_node_fn(&out right, buf, off + 2048, n - 2048, td - 65536 + 2)
+        parent_fn(out, &left, &right, 4)
+        return
+    }
+    tree_node_fn(&out left, buf, off, 1024, td - 65536)
+    tree_node_fn(&out right, buf, off + 1024, n - 1024, td - 65536 + 1)
+    parent_fn(out, &left, &right, 4)
+}
+
+fn tree_root_fn(out: &out [trace u8; 32], buf: &[trace u8], off: trace u64, n: trace u64)
+    requires buf.len <= 8388608, off <= buf.len, n <= buf.len - off, n <= 1048576
+    ensures out == sp.root_bytes(buf, off, n)
+    stack(7168)
+{
+    if n <= 1024 {
+        chunk_fn(out, buf, off, n, 1)
+        return
+    }
+    var left: [trace u8; 32]
+    var right: [trace u8; 32]
+    if n > 524288 {
+        tree_node_fn(&out left, buf, off, 524288, 589824)
+        tree_node_fn(&out right, buf, off + 524288, n - 524288, 589824 + 512)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 262144 {
+        tree_node_fn(&out left, buf, off, 262144, 589824)
+        tree_node_fn(&out right, buf, off + 262144, n - 262144, 589824 + 256)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 131072 {
+        tree_node_fn(&out left, buf, off, 131072, 589824)
+        tree_node_fn(&out right, buf, off + 131072, n - 131072, 589824 + 128)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 65536 {
+        tree_node_fn(&out left, buf, off, 65536, 589824)
+        tree_node_fn(&out right, buf, off + 65536, n - 65536, 589824 + 64)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 32768 {
+        tree_node_fn(&out left, buf, off, 32768, 589824)
+        tree_node_fn(&out right, buf, off + 32768, n - 32768, 589824 + 32)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 16384 {
+        tree_node_fn(&out left, buf, off, 16384, 589824)
+        tree_node_fn(&out right, buf, off + 16384, n - 16384, 589824 + 16)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 8192 {
+        tree_node_fn(&out left, buf, off, 8192, 589824)
+        tree_node_fn(&out right, buf, off + 8192, n - 8192, 589824 + 8)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 4096 {
+        tree_node_fn(&out left, buf, off, 4096, 589824)
+        tree_node_fn(&out right, buf, off + 4096, n - 4096, 589824 + 4)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    if n > 2048 {
+        tree_node_fn(&out left, buf, off, 2048, 589824)
+        tree_node_fn(&out right, buf, off + 2048, n - 2048, 589824 + 2)
+        parent_fn(out, &left, &right, 12)
+        return
+    }
+    tree_node_fn(&out left, buf, off, 1024, 589824)
+    tree_node_fn(&out right, buf, off + 1024, n - 1024, 589824 + 1)
+    parent_fn(out, &left, &right, 12)
+}
+
+extern "C" fn b3_hdr_256(
+    out: &out [trace u8; 32],
+    elf: &[trace u8],
+    hdr: &[trace u8; 24],
+)
+    requires elf.len <= 8388608
+    ensures out == sp.b3_hdr_bytes(elf, hdr)
+    stack(8192)
+{
+    let off = rd64_24_fn(hdr, 8)
+    let n = rd64_24_fn(hdr, 16)
+    if off <= elf.len && n <= elf.len - off && n <= 1048576 {
+        tree_root_fn(out, elf, off, n)
+        return
+    }
+    zero32_fn(out)
+}
