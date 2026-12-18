@@ -1,0 +1,19 @@
+// Bob's runner-local verdict formatter for the standalone `arith-verify` executable.
+// Turns Alice's 1-byte verdict tag (`[1]` or `[0]`) into `"1\n"` or `"0\n"`.
+
+spec fn verdict_line(tag: &[u8; 1]) -> [u8; 2] {
+    [if tag[0] == 1 { 49 } else { 48 }, 10]
+}
+
+extern "C" fn fmt_verdict(out: &out [trace u8; 2], tag: &[trace u8; 1])
+    ensures out == verdict_line(tag)
+    stack(0)
+{
+    let b: trace u8 = tag[0]
+    if b == 1 {
+        out[0] := 49
+    } else {
+        out[0] := 48
+    }
+    out[1] := 10
+}

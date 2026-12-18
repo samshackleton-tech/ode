@@ -67,7 +67,44 @@ The table below summarizes each source file in this directory and its role.
 | `Refute.lean` | Recipient receipt composing `Ode.verify_all_sound`, `f0_gives`, `refutesBytes_sound`, and `Ode.readInt` agreement |
 | `receive.py` | Audits a delivery with both verifiers, runs `Refute.lean`, checks `#print axioms`, and exercises 48 negative controls |
 | `shadow.py` | Loads only verified `.text` bytes (checking runtime byte identity) and replays real `.o` proof groups in shadow mode |
-| `test_arith_verifier.py` | Full end-to-end pack, receive, negative-control, native adversarial, and shadow test suite |
+| `test_arith_verifier.py` | Full end-to-end pack, receive, negative-control, native adversarial, and shadow test suite for `refute_check` |
+| `stream_spec.ode`, `stream.ode` | Alice's multi-group framed stream verifier (`check_stream`, `<= 32768` B, `---` / `===` framing) |
+| `bob_fmt.ode`, `bob_runner.py` | Bob's independent formatter (`fmt_verdict`) and zero-libc Linux `_start` runner builder (uses only Carol's Orders A and B) |
+| `orders/gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta.ocl` | Carol's cross-ISA Library Order A (`check_stream`, `stack(110592)`, `needs=none`) |
+| `carol_arith_verify.ocl` | Carol's cross-ISA Executable Contract B (`stdin.len <= 32768`, `stdout == verdict_line(f0(stdin))`, `stack(147456)`, `needs=none`) |
+| `ArithStream.lean` | Lean sub-slice shift-invariance proof (`refutesRange_eq_refutesBytes`) and multi-group `verdictLine_sound` |
+| `ArithExecDefs.lean`, `ArithExecBridge1..3.lean` | The 51 canonical `Def` equations of `carol_arith_verify.ocl` (`Shape`) and proof of `verdict_gives` |
+| `ArithExec.lean` | Executable receipt composing `ExecRead.parseExecOcl`, `Ode.verify_all_sound`, `Ode.SoundExec.verifyExecBytes_sound_closed`, `verdict_gives`, and `verdictLine_sound` |
+| `exec_receive.py` | Audits a standalone `arith-verify` binary with both verifiers, runs `ArithExec.lean`, checks `#print axioms`, and exercises 57 negative controls |
+| `test_arith_exec.py` | End-to-end Bob-first / Alice-independent / Carol-link test suite across both ISAs plus live zero-libc Linux execution |
+
+## Standalone zero-libc static Linux executable (`arith-verify`)
+
+To eliminate Python, libc, and `ctypes` from Carol's execution path and exercise
+independent three-party composition (`ode_link.link`), the same 126-bit
+verifier also composes into a standalone static Linux ELF64 executable on both
+`x86-64` and `arm64`:
+
+- **Library Order A** (`orders/gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta.ocl`):
+  identical cross-ISA contract ID `gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta`,
+  `requires a1.len <= 32768`, `needs=none`, `stack(110592)`.
+- **Executable Contract B** (`carol_arith_verify.ocl`):
+  identical cross-ISA contract ID `dh3zcbye4egrkn4curcxkur6qjlpw2snuzyvuh73qggqxvxnoiba`,
+  `requires stdin.len <= 32768`, `ensures stdout == verdict_line(f0(stdin))`,
+  `needs=none`, `stack(147456)`.
+- **Stream grammar on `stdin`**: one or more `(given, proof)` groups separated
+  by exact 3-byte `===` lines, with each group split into `given` and `proof`
+  by an exact 3-byte `---` line (LF or CRLF, never lone CR). Writes `"1\n"` to
+  `stdout` (exit `0`) iff every group in `stdin` is a valid refutation of its
+  own premises within the declared domain, and `"0\n"` (exit `0`) otherwise
+  (nonzero exit on Linux I/O error).
+- **Independent builds**: Bob builds `runner.a` (`_start` + `bob_fmt.o`) using
+  only Orders A and B, with zero access to Alice's `stream.ode` or binary;
+  Carol audits `runner.a` conditionally before Alice delivers anything. Alice
+  builds `library.a` (`stream.o`) against Order A alone. Carol links both with
+  `ode_link.link` (zero compiler, zero prover), audits the final static ELF64
+  executable with both `odeverify --exec` and `ode-verify2 --exec`, and runs
+  `exec_receive.py --controls` (`ArithExec.lean`, 57 negative controls).
 
 ## How to run
 
@@ -96,12 +133,20 @@ holding the proof bytes fixed):
 python3 -I -B examples/arith/shadow.py /tmp/refute_x86.o /tmp/refute_x86.o
 ```
 
-Run the full automated suite (packs both targets, runs Lean receipts with all
-48 controls on both targets, checks mutated-binary refusal, runs 46 adversarial
-native cases, and replays real Ode objects in shadow mode):
+Run the full automated suites (library `refute_check` and standalone executable
+`arith-verify` across both ISAs, Lean receipts, all negative controls, and live
+native execution):
 
 ```sh
 ODE_PROOF_CACHE=0 python3 -B examples/arith/test_arith_verifier.py
+ODE_PROOF_CACHE=0 python3 -B examples/arith/test_arith_exec.py
+```
+
+Run the standalone static Linux executable directly from a shell:
+
+```sh
+printf 'r -1\n---\nr -1\nq\n' | /tmp/arith-verify-x86      # writes 1
+printf 'r 0 1\n---\nr -1\nq\n' | /tmp/arith-verify-x86     # writes 0
 ```
 
 ## Reliance set and explicit limits
@@ -123,7 +168,18 @@ list:
   the Python harness that extracts `given` and `proof` slices from `.ode.proof`
   sections. `shadow.py` links only the audited `.text` bytes and checks byte
   identity at the runtime address before calling the entry point.
+- **Carol's executable receipt (`exec_receive.py` + `ArithExec.lean`)** parses
+  Carol's raw `carol_arith_verify.ocl` directly inside Lean
+  (`ExecRead.parseExecOcl`), checks byte equality with embedded `.ode.ocl`,
+  re-verifies all 44 pure functions (`verdictAll`) and `_start` (`verifyExec`),
+  and relies on the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`),
+  `SoundTop.lean`, `SoundExec.lean`, the ISA table, and the ELF64 instruction
+  decoder. Running the resulting static Linux ELF64 executable directly relies
+  only on the Linux kernel (`read(0)` / `write(1)` / `exit_group`) and the host
+  CPU matching the ISA model, with no Python, libc, or `ctypes` in the decision
+  path.
 - **Not yet covered:** parsing and decoding the surrounding proof file (ELF
   headers, symbolic execution records, and `t` records outside `r ... s ... q`),
   premises with integers of magnitude `>= 2^126`, proofs with more than `256`
-  total rows, or slices larger than `1 MiB`.
+  total rows, single-call slices larger than `1 MiB`, or standalone `stdin`
+  streams larger than `32768` bytes.

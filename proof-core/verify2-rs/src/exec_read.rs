@@ -3,6 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use num_bigint::BigUint;
+use num_traits::{Num, ToPrimitive};
+
 use crate::parser::{DefDecl, SExpr};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,7 +20,7 @@ pub struct ExecSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tok {
     Ident(String),
-    Int(u64),
+    Int(BigUint),
     Sym(String),
     LBrackNl,
     Eof,
@@ -65,17 +68,16 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 if i == start {
                     return Err("exec-read: empty hex literal".to_string());
                 }
-                let v = u64::from_str_radix(&src[start..i], 16)
-                    .map_err(|_| format!("exec-read: hex literal out of range: 0x{}", &src[start..i]))?;
+                let v = BigUint::from_str_radix(&src[start..i], 16)
+                    .map_err(|_| format!("exec-read: malformed hex literal: 0x{}", &src[start..i]))?;
                 out.push(Tok::Int(v));
             } else {
                 let start = i;
                 while i < n && bs[i].is_ascii_digit() {
                     i += 1;
                 }
-                let v = src[start..i]
-                    .parse::<u64>()
-                    .map_err(|_| format!("exec-read: decimal literal out of range: {}", &src[start..i]))?;
+                let v = BigUint::from_str_radix(&src[start..i], 10)
+                    .map_err(|_| format!("exec-read: malformed decimal literal: {}", &src[start..i]))?;
                 out.push(Tok::Int(v));
             }
         } else if i + 2 < n && &src[i..i + 3] == ">>>" {
@@ -157,7 +159,7 @@ struct SpecFnRaw {
 
 #[derive(Clone, Debug)]
 enum Ast {
-    Num(u64),
+    Num(BigUint),
     Bool(bool),
     Var(String),
     Un(String, Box<Ast>),
@@ -232,7 +234,9 @@ impl Parser {
     }
     fn expect_int(&mut self) -> Result<u64, String> {
         match self.bump() {
-            Tok::Int(k) => Ok(k),
+            Tok::Int(k) => k
+                .to_u64()
+                .ok_or_else(|| format!("exec-read: integer exceeds u64: {k}")),
             other => Err(format!("exec-read: expected integer, got {other:?}")),
         }
     }
@@ -335,7 +339,25 @@ impl Parser {
             let cond = self.parse_expr()?;
             return Ok(Ast::ThePow(greatest, x, Box::new(cond)));
         }
-        self.parse_cmp()
+        self.parse_or()
+    }
+
+    fn parse_or(&mut self) -> Result<Ast, String> {
+        let mut lhs = self.parse_and()?;
+        while self.eat_sym("||") {
+            let rhs = self.parse_and()?;
+            lhs = Ast::Bin("||".to_string(), Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self) -> Result<Ast, String> {
+        let mut lhs = self.parse_cmp()?;
+        while self.eat_sym("&&") {
+            let rhs = self.parse_cmp()?;
+            lhs = Ast::Bin("&&".to_string(), Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
     }
 
     fn parse_cmp(&mut self) -> Result<Ast, String> {
@@ -382,7 +404,7 @@ impl Parser {
     fn parse_shift(&mut self) -> Result<Ast, String> {
         let mut lhs = self.parse_add()?;
         while let Tok::Sym(op) = self.peek().clone() {
-            if matches!(op.as_str(), ">>>" | ">>" | "<<") {
+            if matches!(op.as_str(), ">>>" | "<<<" | ">>" | "<<") {
                 self.bump();
                 let rhs = self.parse_add()?;
                 lhs = Ast::Bin(op, Box::new(lhs), Box::new(rhs));
@@ -690,6 +712,9 @@ fn slist(items: Vec<SExpr>) -> SExpr {
 fn s_num(k: u64) -> SExpr {
     slist(vec![atom("num"), atom(&k.to_string())])
 }
+fn s_num_big(k: &BigUint) -> SExpr {
+    slist(vec![atom("num"), atom(&k.to_string())])
+}
 fn s_name(x: &str) -> SExpr {
     slist(vec![atom("name"), atom(x)])
 }
@@ -713,7 +738,7 @@ fn lower_ast(
     e: &Ast,
 ) -> Result<SExpr, String> {
     match e {
-        Ast::Num(k) => Ok(if wm { s_call("word", vec![s_num(*k)]) } else { s_num(*k) }),
+        Ast::Num(k) => Ok(if wm { s_call("word", vec![s_num_big(k)]) } else { s_num_big(k) }),
         Ast::Bool(b) => Ok(s_num(if *b { 1 } else { 0 })),
         Ast::Var(x) => Ok(s_name(x)),
         Ast::Un(op, sub) => {
@@ -765,20 +790,38 @@ fn lower_ast(
                     }
                     ">>" => {
                         if let Ast::Num(k) = b.as_ref() {
-                            if *k < 64 {
-                                return Ok(s_bin("/", la, s_num(1u64 << *k)));
+                            if let Some(ku) = k.to_u32() {
+                                if ku <= 64 {
+                                    let p = BigUint::from(1u32) << ku;
+                                    return Ok(s_bin("/", la, s_num_big(&p)));
+                                }
                             }
                         }
                         Ok(s_bin(">>", la, rb))
                     }
                     "<<" => {
                         if let Ast::Num(k) = b.as_ref() {
-                            if *k < 64 {
-                                return Ok(s_bin("*", la, s_num(1u64 << *k)));
+                            if let Some(ku) = k.to_u32() {
+                                if ku <= 64 {
+                                    let p = BigUint::from(1u32) << ku;
+                                    return Ok(s_bin("*", la, s_num_big(&p)));
+                                }
                             }
                         }
                         Ok(s_bin("<<", la, rb))
                     }
+                    "&&" => Ok(slist(vec![
+                        atom("ifx"),
+                        la,
+                        rb,
+                        s_bin("==", s_num(0), s_num(1)),
+                    ])),
+                    "||" => Ok(slist(vec![
+                        atom("ifx"),
+                        la,
+                        s_bin("==", s_num(0), s_num(0)),
+                        rb,
+                    ])),
                     _ => Ok(s_bin(op, la, rb)),
                 }
             }

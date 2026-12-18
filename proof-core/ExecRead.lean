@@ -552,6 +552,8 @@ def lowerExpr (fnParamTys : List (String × List OType)) (wmFns : List String)
         match b with
         | .num k => if k ≤ 64 then .ok (.bin "*" la (.num (2 ^ k : Nat))) else .ok (.bin "<<" la rb)
         | _ => .ok (.bin "<<" la rb)
+      else if op == "&&" then .ok (.ifx la rb (.bin "==" (.num 0) (.num 1)))
+      else if op == "||" then .ok (.ifx la (.bin "==" (.num 0) (.num 0)) rb)
       else .ok (.bin op la rb)
   | .field (.ident nm) fld =>
     if fld == "len" then

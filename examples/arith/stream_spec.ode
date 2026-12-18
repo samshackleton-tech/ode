@@ -1,0 +1,283 @@
+// Multi-group framed arithmetic refutation stream specification (`stdin` -> 1-byte verdict tag).
+// Reuses all 35 range-bounded arithmetic and line-parsing specs from `spec.ode` via closed import.
+//
+// Stream grammar (bounded to `s.len <= 32768` bytes in the standalone executable):
+//   stream := group ( "===" EOL group )*
+//   group  := given "---" EOL proof
+// where `---` and `===` occupy their own exact 3-byte lines (LF or CRLF, never lone CR),
+// and each `(given, proof)` pair matches `core.refutes_bytes` on its exact sub-slices.
+use core = "spec.ode"
+
+spec fn lf_at_r(s: &[u8], p: nat, end: nat) -> nat
+    decreases end - p
+{
+    if p >= end { end }
+    else if s[p] == 10 { p }
+    else { lf_at_r(s, p + 1, end) }
+}
+
+spec fn line_cend_r(s: &[u8], p: nat, end: nat) -> nat {
+    let lf = lf_at_r(s, p, end)
+    if lf < end && lf > p && s[lf - 1] == 13 { lf - 1 } else { lf }
+}
+
+spec fn line_next_r(s: &[u8], p: nat, end: nat) -> nat {
+    let lf = lf_at_r(s, p, end)
+    if lf < end { lf + 1 } else { end }
+}
+
+spec fn given_valid_r(s: &[u8], p: nat, g_hi: nat) -> nat
+    decreases g_hi - p
+{
+    if p >= g_hi { 1 }
+    else {
+        let cend = line_cend_r(s, p, g_hi)
+        let nxt = line_next_r(s, p, g_hi)
+        if nxt <= p || nxt > g_hi || cend < p || cend > nxt { 0 }
+        else if core.line_ascii_ok(s, p, cend) == 0 { 0 }
+        else {
+            let q = core.skip_sp(s, p, cend)
+            if q >= cend { given_valid_r(s, nxt, g_hi) }
+            else if core.r_line_cols(s, p, cend) == 0 { 0 }
+            else { given_valid_r(s, nxt, g_hi) }
+        }
+    }
+}
+
+spec fn row_in_given_r(s: &[u8], gp: nat, g_hi: nat, rp: nat, re: nat) -> nat
+    decreases g_hi - gp
+{
+    if gp >= g_hi { 0 }
+    else {
+        let cend = line_cend_r(s, gp, g_hi)
+        let nxt = line_next_r(s, gp, g_hi)
+        if nxt <= gp || nxt > g_hi || cend < gp || cend > nxt { 0 }
+        else {
+            let q = core.skip_sp(s, gp, cend)
+            if q < cend && core.r_lines_eq(s, gp, cend, s, rp, re) == 1 { 1 }
+            else { row_in_given_r(s, nxt, g_hi, rp, re) }
+        }
+    }
+}
+
+spec fn proof_scan_r(s: &[u8], g_lo: nat, g_hi: nat, p: nat, p_hi: nat, phase: nat, n_starts: nat, n_steps: nat, max_cols: nat, want: nat) -> nat
+    decreases p_hi - p
+{
+    if p >= p_hi {
+        if phase == 2 && n_starts >= 1 && n_starts + n_steps <= 256 {
+            if want == 0 { 1 }
+            else if want == 1 { n_starts }
+            else if want == 2 { n_steps }
+            else { max_cols }
+        } else { 0 }
+    } else {
+        let cend = line_cend_r(s, p, p_hi)
+        let nxt = line_next_r(s, p, p_hi)
+        if nxt <= p || nxt > p_hi || cend < p || cend > nxt { 0 }
+        else if core.line_ascii_ok(s, p, cend) == 0 { 0 }
+        else {
+            let q = core.skip_sp(s, p, cend)
+            if q < p || q >= cend {
+                proof_scan_r(s, g_lo, g_hi, nxt, p_hi, phase, n_starts, n_steps, max_cols, want)
+            } else if phase == 2 {
+                0
+            } else {
+                let te = core.tok_end(s, q, cend)
+                if te != q + 1 { 0 }
+                else if s[q] == 114 {
+                    if phase != 0 || n_starts + n_steps >= 256 { 0 }
+                    else {
+                        let cols = core.r_line_cols(s, p, cend)
+                        if cols == 0 { 0 }
+                        else if row_in_given_r(s, g_lo, g_hi, p, cend) == 0 { 0 }
+                        else {
+                            let mc = if cols > max_cols { cols } else { max_cols }
+                            proof_scan_r(s, g_lo, g_hi, nxt, p_hi, 0, n_starts + 1, n_steps, mc, want)
+                        }
+                    }
+                } else if s[q] == 115 {
+                    if n_starts == 0 || n_starts + n_steps >= 256 { 0 }
+                    else if core.s_line_valid(s, p, cend, n_starts + n_steps) == 0 { 0 }
+                    else {
+                        proof_scan_r(s, g_lo, g_hi, nxt, p_hi, 1, n_starts, n_steps + 1, max_cols, want)
+                    }
+                } else if s[q] == 113 {
+                    if n_starts == 0 || core.q_line_valid(s, p, cend) == 0 { 0 }
+                    else {
+                        proof_scan_r(s, g_lo, g_hi, nxt, p_hi, 2, n_starts, n_steps, max_cols, want)
+                    }
+                } else { 0 }
+            }
+        }
+    }
+}
+
+spec fn nth_nb_line_r(s: &[u8], p: nat, p_hi: nat, k: nat) -> nat
+    decreases p_hi - p
+{
+    if p >= p_hi { p_hi }
+    else {
+        let cend = line_cend_r(s, p, p_hi)
+        let nxt = line_next_r(s, p, p_hi)
+        if nxt <= p || nxt > p_hi || cend < p || cend > nxt { p_hi }
+        else {
+            let q = core.skip_sp(s, p, cend)
+            if q < p || q >= cend { nth_nb_line_r(s, nxt, p_hi, k) }
+            else if k == 0 { p }
+            else { nth_nb_line_r(s, nxt, p_hi, k - 1) }
+        }
+    }
+}
+
+spec fn eval_col_w_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, col: nat, row: nat, w: nat) -> nat
+    decreases row
+{
+    let lp = nth_nb_line_r(s, p_lo, p_hi, row)
+    if lp >= p_hi { 0 }
+    else {
+        let cend = line_cend_r(s, lp, p_hi)
+        if cend < lp || cend > p_hi { 0 }
+        else if row < n_starts {
+            if w == 0 { core.r_line_col(s, lp, cend, col) / 18446744073709551616 }
+            else { core.r_line_col(s, lp, cend, col) % 18446744073709551616 }
+        } else {
+            let fi = core.s_line_field(s, lp, cend, 0)
+            if fi >= row { 0 }
+            else {
+                let fa = core.s_line_field(s, lp, cend, 1)
+                if fa == 0 { 0 }
+                else {
+                    let fj = core.s_line_field(s, lp, cend, 2)
+                    if fj >= row { 0 }
+                    else {
+                        let fb = core.s_line_field(s, lp, cend, 3)
+                        if fb == 0 { 0 }
+                        else {
+                            let fd = core.s_line_field(s, lp, cend, 4)
+                            if fd == 0 { 0 }
+                            else {
+                                let vi = eval_col_w_r(s, p_lo, p_hi, n_starts, col, fi, 0) * 18446744073709551616 + eval_col_w_r(s, p_lo, p_hi, n_starts, col, fi, 1)
+                                let vj = eval_col_w_r(s, p_lo, p_hi, n_starts, col, fj, 0) * 18446744073709551616 + eval_col_w_r(s, p_lo, p_hi, n_starts, col, fj, 1)
+                                let mi = core.s126_mul_w(fa, vi, 0) * 18446744073709551616 + core.s126_mul_w(fa, vi, 1)
+                                let mj = core.s126_mul_w(fb, vj, 0) * 18446744073709551616 + core.s126_mul_w(fb, vj, 1)
+                                let sm = core.s126_add_w(mi, mj, 0) * 18446744073709551616 + core.s126_add_w(mi, mj, 1)
+                                let fm = if col == 0 { 1 } else { 0 }
+                                core.s126_div_w(sm, fd, fm, w)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn row_used_after_r(s: &[u8], p_lo: nat, p_hi: nat, target: nat, step_row: nat, total_rows: nat) -> nat
+    decreases total_rows - step_row
+{
+    if step_row >= total_rows { 0 }
+    else {
+        let lp = nth_nb_line_r(s, p_lo, p_hi, step_row)
+        if lp >= p_hi { 0 }
+        else {
+            let cend = line_cend_r(s, lp, p_hi)
+            if cend < lp || cend > p_hi { 0 }
+            else {
+                let fi = core.s_line_field(s, lp, cend, 0)
+                let fj = core.s_line_field(s, lp, cend, 2)
+                if fi == target || fj == target { 1 }
+                else { row_used_after_r(s, p_lo, p_hi, target, step_row + 1, total_rows) }
+            }
+        }
+    }
+}
+
+spec fn check_sinks_col_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, col: nat, r: nat, total_rows: nat) -> nat
+    decreases total_rows - r
+{
+    if r + 1 >= total_rows { 1 }
+    else if row_used_after_r(s, p_lo, p_hi, r, r + 1, total_rows) == 1 {
+        check_sinks_col_r(s, p_lo, p_hi, n_starts, col, r + 1, total_rows)
+    } else if eval_col_w_r(s, p_lo, p_hi, n_starts, col, r, 0) == 0 && eval_col_w_r(s, p_lo, p_hi, n_starts, col, r, 1) == 0 {
+        0
+    } else {
+        check_sinks_col_r(s, p_lo, p_hi, n_starts, col, r + 1, total_rows)
+    }
+}
+
+spec fn check_cols_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, total_rows: nat, col: nat, max_cols: nat) -> nat
+    decreases max_cols - col
+{
+    if col >= max_cols { 1 }
+    else if total_rows == 0 { 0 }
+    else if check_sinks_col_r(s, p_lo, p_hi, n_starts, col, n_starts, total_rows) == 0 { 0 }
+    else {
+        let vh = eval_col_w_r(s, p_lo, p_hi, n_starts, col, total_rows - 1, 0)
+        let vl = eval_col_w_r(s, p_lo, p_hi, n_starts, col, total_rows - 1, 1)
+        if col == 0 {
+            if (vh == 0 && vl == 0) || vh >= 4611686018427387904 { 0 }
+            else { check_cols_r(s, p_lo, p_hi, n_starts, total_rows, col + 1, max_cols) }
+        } else {
+            if vh != 4611686018427387904 || vl != 0 { 0 }
+            else { check_cols_r(s, p_lo, p_hi, n_starts, total_rows, col + 1, max_cols) }
+        }
+    }
+}
+
+spec fn refutes_range(s: &[u8], g_lo: nat, g_hi: nat, p_lo: nat, p_hi: nat) -> nat {
+    if given_valid_r(s, g_lo, g_hi) == 0 { 0 }
+    else if proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 0) == 0 { 0 }
+    else {
+        let ns = proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 1)
+        let nt = proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 2)
+        let mc = proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 3)
+        if ns > 256 || nt > 256 || ns + nt > 256 || mc > 1048576 { 0 }
+        else { check_cols_r(s, p_lo, p_hi, ns, ns + nt, 0, mc) }
+    }
+}
+
+spec fn is_sep_line(s: &[u8], p: nat, cend: nat, ch: nat) -> nat {
+    if cend == p + 3 && p + 3 <= s.len && s[p] == ch && s[p + 1] == ch && s[p + 2] == ch { 1 } else { 0 }
+}
+
+spec fn find_sep_r(s: &[u8], p: nat, end: nat, ch: nat) -> nat
+    decreases end - p
+{
+    if p >= end { end }
+    else {
+        let cend = line_cend_r(s, p, end)
+        let nxt = line_next_r(s, p, end)
+        if nxt <= p || nxt > end || cend < p || cend > nxt { end }
+        else if is_sep_line(s, p, cend, ch) == 1 { p }
+        else { find_sep_r(s, nxt, end, ch) }
+    }
+}
+
+spec fn stream_refutes_at(s: &[u8], pos: nat) -> nat
+    decreases s.len - pos
+{
+    if pos >= s.len { 0 }
+    else {
+        let sep = find_sep_r(s, pos, s.len, 45)
+        if sep < pos || sep >= s.len { 0 }
+        else {
+            let p_lo = line_next_r(s, sep, s.len)
+            if p_lo <= sep || p_lo > s.len { 0 }
+            else {
+                let eq = find_sep_r(s, p_lo, s.len, 61)
+                if eq < p_lo || eq > s.len { 0 }
+                else if refutes_range(s, pos, sep, p_lo, eq) == 0 { 0 }
+                else if eq >= s.len { 1 }
+                else {
+                    let nxt = line_next_r(s, eq, s.len)
+                    if nxt <= eq || nxt >= s.len { 0 }
+                    else { stream_refutes_at(s, nxt) }
+                }
+            }
+        }
+    }
+}
+
+spec fn stream_tag(s: &[u8]) -> [u8; 1] {
+    [if stream_refutes_at(s, 0) == 1 { 1 } else { 0 }]
+}
