@@ -1,0 +1,687 @@
+// Exact mathematical specification of a single arithmetic refutation item
+// (`r+ s* q`) against independently supplied caller premises (`r*`).
+//
+// Domain:
+// - `given.len <= 1048576`, `proof.len <= 1048576`.
+// - Every signed integer in `r` rows and every intermediate value fits strictly
+//   within (-2^126, +2^126), encoded as a biased natural number in `1..2^127-1`:
+//     code = value + 2^126   (so 0 is the unique error / overflow sentinel,
+//     and mathematical zero has the unique code 2^126).
+// - Positive step parameters `a, b, d` satisfy `1 <= a, b, d < 2^126`.
+// - Total rows `n_starts + n_steps <= 256` (so row indices lie in `0..255`).
+// - Any syntax violation, trailing zero coefficient, invalid byte, missing
+//   premise, out-of-range index, non-positive factor/divisor, inexact
+//   coefficient division, non-contradictory last row, or value/count exceeding
+//   the domain returns 0 (refused; never wraps silently).
+
+// --- Line and token scanning (matches proof-core/Reader.lean) ---
+
+// Index of the next LF (byte 10) at or after p, or s.len.
+spec fn lf_at(s: &[u8], p: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { s.len }
+    else if s[p] == 10 { p }
+    else { lf_at(s, p + 1) }
+}
+
+// End of line content (strips one CR immediately before LF, matching String.lines).
+spec fn line_cend(s: &[u8], p: nat) -> nat {
+    let lf = lf_at(s, p)
+    if lf < s.len && lf > p && s[lf - 1] == 13 { lf - 1 }
+    else { lf }
+}
+
+// Start of the next line after the line beginning at p.
+spec fn line_next(s: &[u8], p: nat) -> nat {
+    let lf = lf_at(s, p)
+    if lf < s.len { lf + 1 } else { s.len }
+}
+
+// Every byte in s[p..cend) is printable ASCII (32..=126), rejecting lone CR,
+// tabs, control bytes, DEL, and non-ASCII bytes.
+spec fn line_ascii_ok(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    if p >= cend || p >= s.len { 1 }
+    else if s[p] < 32 || s[p] >= 127 { 0 }
+    else { line_ascii_ok(s, p + 1, cend) }
+}
+
+// Skip ASCII spaces (byte 32) inside [p..cend).
+spec fn skip_sp(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    if p >= cend || p >= s.len { cend }
+    else if s[p] == 32 { skip_sp(s, p + 1, cend) }
+    else { p }
+}
+
+// End of a non-space token inside [p..cend).
+spec fn tok_end(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    if p >= cend || p >= s.len { cend }
+    else if s[p] == 32 { p }
+    else { tok_end(s, p + 1, cend) }
+}
+
+// --- Digit & integer decoding (signed/unsigned 126-bit exact) ---
+
+spec fn dec_digit(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 } else { 10 }
+}
+
+spec fn hex_digit(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { 16 }
+}
+
+// Parse non-negative decimal digits in s[p..end) into nat < 2^126, or 2^126 on error/overflow.
+spec fn dec_mag(s: &[u8], p: nat, end: nat, acc: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= s.len { acc }
+    else if dec_digit(s[p]) >= 10 { 85070591730234615865843651857942052864 }
+    else if 10 * acc + dec_digit(s[p]) >= 85070591730234615865843651857942052864 {
+        85070591730234615865843651857942052864
+    } else {
+        dec_mag(s, p + 1, end, 10 * acc + dec_digit(s[p]))
+    }
+}
+
+// Parse non-negative hex digits in s[p..end) into nat < 2^126, or 2^126 on error/overflow.
+spec fn hex_mag(s: &[u8], p: nat, end: nat, acc: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= s.len { acc }
+    else if hex_digit(s[p]) >= 16 { 85070591730234615865843651857942052864 }
+    else if 16 * acc + hex_digit(s[p]) >= 85070591730234615865843651857942052864 {
+        85070591730234615865843651857942052864
+    } else {
+        hex_mag(s, p + 1, end, 16 * acc + hex_digit(s[p]))
+    }
+}
+
+// Unsigned decimal natural (for `s` step fields): < 2^126 if valid, else 2^126.
+spec fn parse_nat126(s: &[u8], p: nat, end: nat) -> nat {
+    if p >= end || end > s.len { 85070591730234615865843651857942052864 }
+    else { dec_mag(s, p, end, 0) }
+}
+
+// Unsigned magnitude in an `r` row integer: decimal or lowercase `0x` + 1+ hex digits.
+spec fn parse_rmag(s: &[u8], p: nat, end: nat) -> nat {
+    if p >= end || end > s.len { 85070591730234615865843651857942052864 }
+    else if p + 2 < end && s[p] == 48 && s[p + 1] == 120 {
+        hex_mag(s, p + 2, end, 0)
+    } else {
+        dec_mag(s, p, end, 0)
+    }
+}
+
+// Biased S126 integer in an `r` row (0 = invalid/overflow, 1..2^127-1 = val + 2^126).
+// Canonicalizes `-0` and `-0x0` to 2^126 (= +0).
+spec fn parse_s126(s: &[u8], p: nat, end: nat) -> nat {
+    if p >= end || end > s.len { 0 }
+    else if s[p] == 45 {
+        let m = parse_rmag(s, p + 1, end)
+        if m >= 85070591730234615865843651857942052864 { 0 }
+        else { 85070591730234615865843651857942052864 - m }
+    } else {
+        let m = parse_rmag(s, p, end)
+        if m >= 85070591730234615865843651857942052864 { 0 }
+        else { 85070591730234615865843651857942052864 + m }
+    }
+}
+
+// --- Exact 126-bit biased signed arithmetic ---
+
+spec fn s126_add(x: nat, y: nat) -> nat {
+    if x == 0 || y == 0 || x >= 170141183460469231731687303715884105728 || y >= 170141183460469231731687303715884105728 { 0 }
+    else if x + y <= 85070591730234615865843651857942052864 { 0 }
+    else if x + y >= 255211775190703847597530955573826158592 { 0 }
+    else { x + y - 85070591730234615865843651857942052864 }
+}
+
+spec fn s126_add_w(x: nat, y: nat, w: nat) -> nat {
+    if w == 0 { s126_add(x, y) / 18446744073709551616 }
+    else { s126_add(x, y) % 18446744073709551616 }
+}
+
+spec fn mul126_loop(a: nat, b: nat, acc: nat, left: nat) -> nat
+    decreases left
+{
+    if left == 0 { acc }
+    else {
+        let bit = b / 42535295865117307932921825928971026432
+        let nb = 2 * (b % 42535295865117307932921825928971026432)
+        if acc >= 42535295865117307932921825928971026432 { 85070591730234615865843651857942052864 }
+        else {
+            let doubled = 2 * acc
+            if bit == 1 {
+                if doubled + a >= 85070591730234615865843651857942052864 {
+                    85070591730234615865843651857942052864
+                } else {
+                    mul126_loop(a, nb, doubled + a, left - 1)
+                }
+            } else {
+                mul126_loop(a, nb, doubled, left - 1)
+            }
+        }
+    }
+}
+
+spec fn mul126_hi(a: nat, b: nat) -> nat { mul126_loop(a, b, 0, 126) / 18446744073709551616 }
+spec fn mul126_lo(a: nat, b: nat) -> nat { mul126_loop(a, b, 0, 126) % 18446744073709551616 }
+
+spec fn s126_mul_w(a: nat, x: nat, w: nat) -> nat {
+    if a == 0 || a >= 85070591730234615865843651857942052864 || x == 0 || x >= 170141183460469231731687303715884105728 { 0 }
+    else if x >= 85070591730234615865843651857942052864 {
+        let mh = mul126_hi(a, x - 85070591730234615865843651857942052864)
+        let ml = mul126_lo(a, x - 85070591730234615865843651857942052864)
+        if mh >= 4611686018427387904 { 0 }
+        else if w == 0 { 4611686018427387904 + mh }
+        else { ml }
+    } else {
+        let mh = mul126_hi(a, 85070591730234615865843651857942052864 - x)
+        let ml = mul126_lo(a, 85070591730234615865843651857942052864 - x)
+        if mh >= 4611686018427387904 { 0 }
+        else if ml == 0 {
+            if w == 0 { 4611686018427387904 - mh } else { 0 }
+        } else {
+            if w == 0 { 4611686018427387903 - mh } else { 18446744073709551616 - ml }
+        }
+    }
+}
+
+spec fn s126_mul(a: nat, x: nat) -> nat {
+    s126_mul_w(a, x, 0) * 18446744073709551616 + s126_mul_w(a, x, 1)
+}
+
+spec fn div126_loop(x: nat, d: nat, q: nat, r: nat, left: nat, want: nat) -> nat
+    decreases left
+{
+    if left == 0 {
+        if want == 0 { q } else { r }
+    } else {
+        let bit = x / 42535295865117307932921825928971026432
+        let nx = 2 * (x % 42535295865117307932921825928971026432)
+        let nr = 2 * r + bit
+        let nq = (2 * q) % 85070591730234615865843651857942052864
+        if nr >= d {
+            div126_loop(nx, d, nq + 1, nr - d, left - 1, want)
+        } else {
+            div126_loop(nx, d, nq, nr, left - 1, want)
+        }
+    }
+}
+
+spec fn div126_q_hi(x: nat, d: nat) -> nat { div126_loop(x, d, 0, 0, 126, 0) / 18446744073709551616 }
+spec fn div126_q_lo(x: nat, d: nat) -> nat { div126_loop(x, d, 0, 0, 126, 0) % 18446744073709551616 }
+spec fn div126_r_hi(x: nat, d: nat) -> nat { div126_loop(x, d, 0, 0, 126, 1) / 18446744073709551616 }
+spec fn div126_r_lo(x: nat, d: nat) -> nat { div126_loop(x, d, 0, 0, 126, 1) % 18446744073709551616 }
+
+spec fn s126_div_neg_w(mag: nat, d: nat, floor_mode: nat, w: nat) -> nat {
+    let qh = div126_q_hi(mag, d)
+    let ql = div126_q_lo(mag, d)
+    let rh = div126_r_hi(mag, d)
+    let rl = div126_r_lo(mag, d)
+    if qh >= 4611686018427387904 { 0 }
+    else if rh == 0 && rl == 0 {
+        if ql == 0 {
+            if w == 0 { 4611686018427387904 - qh } else { 0 }
+        } else {
+            if w == 0 { 4611686018427387903 - qh } else { 18446744073709551616 - ql }
+        }
+    } else if floor_mode == 0 { 0 }
+    else if qh == 4611686018427387903 && ql == 18446744073709551615 { 0 }
+    else {
+        if w == 0 { 4611686018427387903 - qh } else { 18446744073709551615 - ql }
+    }
+}
+
+spec fn s126_div_w(x: nat, d: nat, floor_mode: nat, w: nat) -> nat {
+    if x == 0 || x >= 170141183460469231731687303715884105728 || d == 0 || d >= 85070591730234615865843651857942052864 { 0 }
+    else if x >= 85070591730234615865843651857942052864 {
+        let mag = x - 85070591730234615865843651857942052864
+        let qh = div126_q_hi(mag, d)
+        let ql = div126_q_lo(mag, d)
+        let rh = div126_r_hi(mag, d)
+        let rl = div126_r_lo(mag, d)
+        if qh >= 4611686018427387904 { 0 }
+        else if floor_mode == 0 && (rh != 0 || rl != 0) { 0 }
+        else if w == 0 { 4611686018427387904 + qh }
+        else { ql }
+    } else {
+        s126_div_neg_w(85070591730234615865843651857942052864 - x, d, floor_mode, w)
+    }
+}
+
+spec fn s126_div(x: nat, d: nat, floor_mode: nat) -> nat {
+    s126_div_w(x, d, floor_mode, 0) * 18446744073709551616 + s126_div_w(x, d, floor_mode, 1)
+}
+
+// --- Row parsing, validation, field access, and premise membership ---
+
+// Scan fields of an `r` row after the leading `r` token.
+// Returns the count of fields (>= 1) if every token parses as a valid S126
+// and there is no trailing zero coefficient; returns 0 otherwise.
+// `seen` = count of integer fields seen so far, `last_zero` = 1 iff last field was 0.
+spec fn r_fields_count(s: &[u8], p: nat, cend: nat, seen: nat, last_zero: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len {
+        if seen == 0 { 0 }
+        else if seen >= 2 && last_zero == 1 { 0 }
+        else { seen }
+    } else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { 0 }
+        else {
+            let v = parse_s126(s, q, te)
+            if v == 0 { 0 }
+            else {
+                let is_z = if v == 85070591730234615865843651857942052864 { 1 } else { 0 }
+                r_fields_count(s, te, cend, seen + 1, is_z)
+            }
+        }
+    }
+}
+
+// Validate a non-blank `r` line s[p..cend): returns field count (>= 1), or 0 if invalid.
+spec fn r_line_cols(s: &[u8], p: nat, cend: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 0 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te == q + 1 && s[q] == 114 {
+            r_fields_count(s, te, cend, 0, 0)
+        } else { 0 }
+    }
+}
+
+// Read column `col` (0 = constant, 1 = x0, ...) from a valid `r` line after the `r` token.
+// Past the end of the row, returns 2^126 (mathematical 0).
+spec fn r_field_scan(s: &[u8], p: nat, cend: nat, col: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 85070591730234615865843651857942052864 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { 0 }
+        else if col == 0 { parse_s126(s, q, te) }
+        else { r_field_scan(s, te, cend, col - 1) }
+    }
+}
+
+spec fn r_line_col(s: &[u8], p: nat, cend: nat, col: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 0 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te == q + 1 && s[q] == 114 {
+            r_field_scan(s, te, cend, col)
+        } else { 0 }
+    }
+}
+
+// Compare two integer token streams (starting after their `r` tokens) for exact S126 equality.
+spec fn r_fields_eq(s1: &[u8], p1: nat, e1: nat, s2: &[u8], p2: nat, e2: nat) -> nat
+    decreases e1 - p1
+{
+    let q1 = skip_sp(s1, p1, e1)
+    let q2 = skip_sp(s2, p2, e2)
+    if q1 < p1 || q1 >= e1 || q1 >= s1.len {
+        if q2 < p2 || q2 >= e2 || q2 >= s2.len { 1 } else { 0 }
+    } else if q2 < p2 || q2 >= e2 || q2 >= s2.len { 0 }
+    else {
+        let t1 = tok_end(s1, q1, e1)
+        let t2 = tok_end(s2, q2, e2)
+        if t1 <= q1 || t1 > e1 || t2 <= q2 || t2 > e2 { 0 }
+        else {
+            let v1 = parse_s126(s1, q1, t1)
+            let v2 = parse_s126(s2, q2, t2)
+            if v1 == 0 || v1 != v2 { 0 }
+            else { r_fields_eq(s1, t1, e1, s2, t2, e2) }
+        }
+    }
+}
+
+spec fn r_lines_eq(s1: &[u8], p1: nat, e1: nat, s2: &[u8], p2: nat, e2: nat) -> nat {
+    let q1 = skip_sp(s1, p1, e1)
+    let q2 = skip_sp(s2, p2, e2)
+    if q1 < p1 || q1 >= e1 || q1 >= s1.len || q2 < p2 || q2 >= e2 || q2 >= s2.len { 0 }
+    else {
+        let t1 = tok_end(s1, q1, e1)
+        let t2 = tok_end(s2, q2, e2)
+        if t1 == q1 + 1 && s1[q1] == 114 && t2 == q2 + 1 && s2[q2] == 114 {
+            r_fields_eq(s1, t1, e1, s2, t2, e2)
+        } else { 0 }
+    }
+}
+
+// Validate every line in `given`: ASCII-clean, blank or valid `r` line.
+spec fn given_valid(g: &[u8], p: nat) -> nat
+    decreases g.len - p
+{
+    if p >= g.len { 1 }
+    else {
+        let cend = line_cend(g, p)
+        let nxt = line_next(g, p)
+        if nxt <= p || nxt > g.len || cend < p || cend > nxt { 0 }
+        else if line_ascii_ok(g, p, cend) == 0 { 0 }
+        else {
+            let q = skip_sp(g, p, cend)
+            if q >= cend { given_valid(g, nxt) }
+            else if r_line_cols(g, p, cend) == 0 { 0 }
+            else { given_valid(g, nxt) }
+        }
+    }
+}
+
+// Is the `r` row `proof[rp..re)` among the lines of `given` starting at `gp`?
+spec fn row_in_given(g: &[u8], gp: nat, proof: &[u8], rp: nat, re: nat) -> nat
+    decreases g.len - gp
+{
+    if gp >= g.len { 0 }
+    else {
+        let cend = line_cend(g, gp)
+        let nxt = line_next(g, gp)
+        if nxt <= gp || nxt > g.len || cend < gp || cend > nxt { 0 }
+        else {
+            let q = skip_sp(g, gp, cend)
+            if q < cend && r_lines_eq(g, gp, cend, proof, rp, re) == 1 { 1 }
+            else { row_in_given(g, nxt, proof, rp, re) }
+        }
+    }
+}
+
+// --- Step parsing (`s i a j b d`) ---
+
+// Read the k-th natural field (0..4: i, a, j, b, d) of an `s` line after the `s` token.
+// Returns < 2^126 if present and valid, else 2^126.
+spec fn s_field_scan(s: &[u8], p: nat, cend: nat, k: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 85070591730234615865843651857942052864 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { 85070591730234615865843651857942052864 }
+        else if k == 0 { parse_nat126(s, q, te) }
+        else { s_field_scan(s, te, cend, k - 1) }
+    }
+}
+
+// Count natural tokens after `s`, ensuring all are valid < 2^126; returns count (or 0 on error).
+spec fn s_fields_count(s: &[u8], p: nat, cend: nat, seen: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { seen }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { 0 }
+        else if parse_nat126(s, q, te) >= 85070591730234615865843651857942052864 { 0 }
+        else { s_fields_count(s, te, cend, seen + 1) }
+    }
+}
+
+spec fn s_line_field(s: &[u8], p: nat, cend: nat, k: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 85070591730234615865843651857942052864 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te == q + 1 && s[q] == 115 { s_field_scan(s, te, cend, k) }
+        else { 85070591730234615865843651857942052864 }
+    }
+}
+
+// Validate an `s` line for step index at total row `row_limit` (`i, j < row_limit`, `a, b, d >= 1`).
+spec fn s_line_valid(s: &[u8], p: nat, cend: nat, row_limit: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 0 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te != q + 1 || s[q] != 115 { 0 }
+        else if s_fields_count(s, te, cend, 0) != 5 { 0 }
+        else {
+            let fi = s_field_scan(s, te, cend, 0)
+            if fi >= row_limit { 0 }
+            else {
+                let fa = s_field_scan(s, te, cend, 1)
+                if fa == 0 { 0 }
+                else {
+                    let fj = s_field_scan(s, te, cend, 2)
+                    if fj >= row_limit { 0 }
+                    else {
+                        let fb = s_field_scan(s, te, cend, 3)
+                        if fb == 0 { 0 }
+                        else {
+                            let fd = s_field_scan(s, te, cend, 4)
+                            if fd == 0 { 0 } else { 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn q_line_valid(s: &[u8], p: nat, cend: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 0 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te == q + 1 && s[q] == 113 {
+            let rest = skip_sp(s, te, cend)
+            if rest >= cend { 1 } else { 0 }
+        } else { 0 }
+    }
+}
+
+// --- Proof-item structure scan (`r+ s* q` with optional blank lines) ---
+// State machine:
+//   phase 0: reading `r` rows (n_starts starts at 0)
+//   phase 1: reading `s` steps (n_starts >= 1)
+//   phase 2: saw `q`, only blank lines allowed until EOF
+// `want`: 0 = ok (0/1), 1 = n_starts, 2 = n_steps, 3 = max_cols.
+// Enforces: `n_starts >= 1`, `n_starts + n_steps <= 256`, every `r` row is in `given`,
+// every `s` step has valid `i, j < n_starts + t` and `a, b, d >= 1`, and `q` closes the item.
+spec fn proof_scan(g: &[u8], s: &[u8], p: nat, phase: nat, n_starts: nat, n_steps: nat, max_cols: nat, want: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len {
+        if phase == 2 && n_starts >= 1 && n_starts + n_steps <= 256 {
+            if want == 0 { 1 }
+            else if want == 1 { n_starts }
+            else if want == 2 { n_steps }
+            else { max_cols }
+        } else { 0 }
+    } else {
+        let cend = line_cend(s, p)
+        let nxt = line_next(s, p)
+        if nxt <= p || nxt > s.len || cend < p || cend > nxt { 0 }
+        else if line_ascii_ok(s, p, cend) == 0 { 0 }
+        else {
+            let q = skip_sp(s, p, cend)
+            if q < p || q >= cend {
+                proof_scan(g, s, nxt, phase, n_starts, n_steps, max_cols, want)
+            } else if phase == 2 {
+                0
+            } else {
+                let te = tok_end(s, q, cend)
+                if te != q + 1 { 0 }
+                else if s[q] == 114 {
+                    if phase != 0 || n_starts + n_steps >= 256 { 0 }
+                    else {
+                        let cols = r_line_cols(s, p, cend)
+                        if cols == 0 { 0 }
+                        else if row_in_given(g, 0, s, p, cend) == 0 { 0 }
+                        else {
+                            let mc = if cols > max_cols { cols } else { max_cols }
+                            proof_scan(g, s, nxt, 0, n_starts + 1, n_steps, mc, want)
+                        }
+                    }
+                } else if s[q] == 115 {
+                    if n_starts == 0 || n_starts + n_steps >= 256 { 0 }
+                    else if s_line_valid(s, p, cend, n_starts + n_steps) == 0 { 0 }
+                    else {
+                        proof_scan(g, s, nxt, 1, n_starts, n_steps + 1, max_cols, want)
+                    }
+                } else if s[q] == 113 {
+                    if n_starts == 0 || q_line_valid(s, p, cend) == 0 { 0 }
+                    else {
+                        proof_scan(g, s, nxt, 2, n_starts, n_steps, max_cols, want)
+                    }
+                } else { 0 }
+            }
+        }
+    }
+}
+
+// --- Indexed line lookup & column-by-column refutation evaluation ---
+
+// Byte offset of the `k`-th non-blank line in `s` starting at `p` (or `s.len` if absent).
+spec fn nth_nb_line(s: &[u8], p: nat, k: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { s.len }
+    else {
+        let cend = line_cend(s, p)
+        let nxt = line_next(s, p)
+        if nxt <= p || nxt > s.len || cend < p || cend > nxt { s.len }
+        else {
+            let q = skip_sp(s, p, cend)
+            if q < p || q >= cend { nth_nb_line(s, nxt, k) }
+            else if k == 0 { p }
+            else { nth_nb_line(s, nxt, k - 1) }
+        }
+    }
+}
+
+// Evaluate column `col` (0 = constant, >=1 = variable coeff) at row index `row`
+// (`0 <= row < n_starts + n_steps`), returning biased S126 code (0 on any error/overflow/inexact div).
+spec fn eval_col_w(s: &[u8], n_starts: nat, col: nat, row: nat, w: nat) -> nat
+    decreases row
+{
+    let lp = nth_nb_line(s, 0, row)
+    if lp >= s.len { 0 }
+    else {
+        let cend = line_cend(s, lp)
+        if cend < lp || cend > s.len { 0 }
+        else if row < n_starts {
+            if w == 0 { r_line_col(s, lp, cend, col) / 18446744073709551616 }
+            else { r_line_col(s, lp, cend, col) % 18446744073709551616 }
+        } else {
+            let fi = s_line_field(s, lp, cend, 0)
+            if fi >= row { 0 }
+            else {
+                let fa = s_line_field(s, lp, cend, 1)
+                if fa == 0 { 0 }
+                else {
+                    let fj = s_line_field(s, lp, cend, 2)
+                    if fj >= row { 0 }
+                    else {
+                        let fb = s_line_field(s, lp, cend, 3)
+                        if fb == 0 { 0 }
+                        else {
+                            let fd = s_line_field(s, lp, cend, 4)
+                            if fd == 0 { 0 }
+                            else {
+                                let vi = eval_col_w(s, n_starts, col, fi, 0) * 18446744073709551616 + eval_col_w(s, n_starts, col, fi, 1)
+                                let vj = eval_col_w(s, n_starts, col, fj, 0) * 18446744073709551616 + eval_col_w(s, n_starts, col, fj, 1)
+                                let mi = s126_mul_w(fa, vi, 0) * 18446744073709551616 + s126_mul_w(fa, vi, 1)
+                                let mj = s126_mul_w(fb, vj, 0) * 18446744073709551616 + s126_mul_w(fb, vj, 1)
+                                let sm = s126_add_w(mi, mj, 0) * 18446744073709551616 + s126_add_w(mi, mj, 1)
+                                let fm = if col == 0 { 1 } else { 0 }
+                                s126_div_w(sm, fd, fm, w)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn eval_col(s: &[u8], n_starts: nat, col: nat, row: nat) -> nat {
+    eval_col_w(s, n_starts, col, row, 0) * 18446744073709551616 + eval_col_w(s, n_starts, col, row, 1)
+}
+
+// Is derived row `target` referenced as `i` or `j` by any step in `step_row .. total_rows`?
+spec fn row_used_after(s: &[u8], target: nat, step_row: nat, total_rows: nat) -> nat
+    decreases total_rows - step_row
+{
+    if step_row >= total_rows { 0 }
+    else {
+        let lp = nth_nb_line(s, 0, step_row)
+        if lp >= s.len { 0 }
+        else {
+            let cend = line_cend(s, lp)
+            if cend < lp || cend > s.len { 0 }
+            else {
+                let fi = s_line_field(s, lp, cend, 0)
+                let fj = s_line_field(s, lp, cend, 2)
+                if fi == target || fj == target { 1 }
+                else { row_used_after(s, target, step_row + 1, total_rows) }
+            }
+        }
+    }
+}
+
+// Check all unused (sink) steps `r` in `r .. total_rows - 1` succeed at column `col`.
+// (Any step referenced by a later step is checked recursively by its consumer!)
+spec fn check_sinks_col(s: &[u8], n_starts: nat, col: nat, r: nat, total_rows: nat) -> nat
+    decreases total_rows - r
+{
+    if r + 1 >= total_rows { 1 }
+    else if row_used_after(s, r, r + 1, total_rows) == 1 {
+        check_sinks_col(s, n_starts, col, r + 1, total_rows)
+    } else if eval_col_w(s, n_starts, col, r, 0) == 0 && eval_col_w(s, n_starts, col, r, 1) == 0 { 0 }
+    else { check_sinks_col(s, n_starts, col, r + 1, total_rows) }
+}
+
+// Check columns `col .. max_cols`:
+// - every unused step succeeds at `col`,
+// - final row `total_rows - 1` succeeds at `col`, and:
+//   * for `col == 0`: constant < 0 (code in 1 .. 2^126 - 1),
+//   * for `col >= 1`: coefficient == 0 (code == 2^126).
+spec fn check_cols(s: &[u8], n_starts: nat, total_rows: nat, col: nat, max_cols: nat) -> nat
+    decreases max_cols - col
+{
+    if col >= max_cols { 1 }
+    else if total_rows == 0 { 0 }
+    else if check_sinks_col(s, n_starts, col, n_starts, total_rows) == 0 { 0 }
+    else {
+        let vh = eval_col_w(s, n_starts, col, total_rows - 1, 0)
+        let vl = eval_col_w(s, n_starts, col, total_rows - 1, 1)
+        if col == 0 {
+            if (vh == 0 && vl == 0) || vh >= 4611686018427387904 { 0 }
+            else { check_cols(s, n_starts, total_rows, col + 1, max_cols) }
+        } else {
+            if vh != 4611686018427387904 || vl != 0 { 0 }
+            else { check_cols(s, n_starts, total_rows, col + 1, max_cols) }
+        }
+    }
+}
+
+// Complete arithmetic refutation decision on raw bytes `(given, proof)`:
+// returns 1 iff `given` is valid, `proof` is a valid `r+ s* q` refutation whose
+// starting rows all appear in `given` and whose steps derive a contradiction
+// within the 126-bit / 256-row domain; returns 0 otherwise.
+spec fn refutes_bytes(g: &[u8], s: &[u8]) -> nat {
+    if given_valid(g, 0) == 0 { 0 }
+    else if proof_scan(g, s, 0, 0, 0, 0, 0, 0) == 0 { 0 }
+    else {
+        let ns = proof_scan(g, s, 0, 0, 0, 0, 0, 1)
+        let nt = proof_scan(g, s, 0, 0, 0, 0, 0, 2)
+        let mc = proof_scan(g, s, 0, 0, 0, 0, 0, 3)
+        if ns > 256 || nt > 256 || ns + nt > 256 || mc > 1048576 { 0 }
+        else { check_cols(s, ns, ns + nt, 0, mc) }
+    }
+}
