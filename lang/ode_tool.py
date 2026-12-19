@@ -1638,6 +1638,118 @@ def _compile_error_hint(err):
     return None
 
 
+def _parse_path_meta(reason):
+    """Strip and parse `path-place`, `path-branch`, `path-neq`, and `path-truncated` lines
+    emitted by `odeprove --locate`."""
+    if not reason or "path-" not in reason:
+        return reason, None
+    kept = []
+    origin = None
+    branches = []
+    truncated = 0
+    for ln in reason.splitlines():
+        s = ln.strip()
+        if s.startswith("path-place "):
+            parts = s.split()
+            if len(parts) == 3 and parts[1].isdigit():
+                origin = (int(parts[1]), parts[2])
+            continue
+        if s.startswith("path-truncated "):
+            parts = s.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                truncated = int(parts[1])
+            continue
+        if s.startswith("path-branch ") or s.startswith("path-neq "):
+            kind = "neq" if s.startswith("path-neq ") else "branch"
+            parts = s.split(None, 4)
+            if len(parts) >= 4 and parts[1].isdigit() and parts[2].isdigit():
+                rows = []
+                if len(parts) == 5:
+                    for chunk in parts[4].split(";"):
+                        r = _parse_sparse_row_tokens(chunk.split())
+                        if r is not None:
+                            rows.append(r)
+                branches.append({
+                    "kind": kind,
+                    "from_pc": int(parts[1]),
+                    "to_pc": int(parts[2]),
+                    "dir": parts[3],
+                    "rows": rows,
+                })
+            continue
+        kept.append(ln)
+    if origin is None and not branches and not truncated:
+        return "\n".join(kept), None
+    return "\n".join(kept), {"origin": origin, "branches": branches, "truncated": truncated}
+
+
+def _format_branch_cond(kind, rows, labels):
+    if not rows:
+        return ""
+    if kind == "neq":
+        out = []
+        for r in rows:
+            lhs, _, rhs = _row_parts(r, labels)
+            out.append(f"{lhs} != {rhs}")
+        return ", ".join(out)
+    if len(rows) == 2 and len(rows[0]) == len(rows[1]) and all(a + b == 0 for a, b in zip(rows[0], rows[1])):
+        lhs, _, rhs = _row_parts(rows[0], labels)
+        return f"{lhs} == {rhs}"
+    return ", ".join(format_inequality(r, labels) for r in rows)
+
+
+def _format_path_notes(path_info, target, info, contract):
+    if not path_info:
+        return []
+    origin = path_info.get("origin")
+    branches = path_info.get("branches") or []
+    truncated = path_info.get("truncated") or 0
+    if origin is None and not branches:
+        return []
+    labels = _var_labels(target, contract)
+    lmap = (info.get("line_map") or []) if info else []
+
+    def _row_for_pc(pc_val):
+        hit = next((r for r in lmap if r["pc"] == pc_val), None)
+        if hit is not None:
+            return hit
+        before = [r for r in lmap if r["pc"] <= pc_val]
+        return before[-1] if before else None
+
+    out = ["  path to this obligation:"]
+    if origin is not None:
+        opc, okind = origin
+        label = "join" if okind == "join" else "loop head"
+        orow = _row_for_pc(opc)
+        oline = None
+        if okind == "join" and info is not None and orow is not None:
+            j = _boundary(info, orow, 'joins', opc)
+            if j is not None:
+                oline = j["line"]
+        if oline is None and orow is not None:
+            oline = orow["line"]
+        loc = f"line {oline} (+0x{opc:x})" if oline is not None else f"+0x{opc:x}"
+        out.append(f"    from {label} at {loc}")
+    if truncated:
+        out.append(f"    ... ({truncated} earlier branch{'es' if truncated != 1 else ''} omitted)")
+    for br in branches:
+        brow = _row_for_pc(br["from_pc"])
+        loc = f"line {brow['line']} (+0x{br['from_pc']:x} -> +0x{br['to_pc']:x}, {br['dir']})" if brow is not None else f"+0x{br['from_pc']:x} -> +0x{br['to_pc']:x} ({br['dir']})"
+        cond = _format_branch_cond(br["kind"], br["rows"], labels)
+        src_hint = ""
+        if brow is not None:
+            snippet = (brow.get("hl_src") or brow.get("typed") or "").strip()
+            if snippet:
+                if len(snippet) > 64:
+                    snippet = snippet[:61] + "..."
+                src_hint = f"  `{snippet}`"
+        if cond:
+            out.append(f"    {loc}: {cond}{src_hint}")
+        else:
+            out.append(f"    {loc}{src_hint}")
+    return out
+
+
 def _parse_obligation_meta(reason):
     """Strip and parse an optional `obligation ...` line emitted by `odeprove --locate`."""
     if not reason or "obligation " not in reason:
@@ -1909,6 +2021,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
     decoded arithmetic inequalities, and an actionable hint."""
     out = []
     reason, obligation = _parse_obligation_meta(reason)
+    reason, path_info = _parse_path_meta(reason)
     info = compiled_by_sym.get(fn_sym) if fn_sym else None
     row = None
     if info is not None and pc is not None:
@@ -1974,6 +2087,8 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
                    f"a store to this run must {side} byte offset {boundary}")
     if obligation and obligation.get('definitions'):
         out.append('  Definition path: ' + ' -> '.join(obligation['definitions']))
+    if path_info and not search_limited:
+        out.extend(_format_path_notes(path_info, target, info, contract))
     raw_lines = reason.strip().splitlines()
     contracts = _contracts_map(spec_text) if spec_text else {}
     if arith is not None:

@@ -638,6 +638,132 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 models = reply['result']['static']['loops'][0]['all_archs']
                 self.assertEqual([entry['arch'] for entry in models], ['apple_m', 'ampere1'])
 
+    def test_path_condition_attribution_on_proof_failure(self):
+        match_src = '''\
+spec fn pick_spec(tag: nat, x: nat) -> nat {
+    if tag == 10 { 1 } else if tag == 20 { 2 } else if tag == 30 { if x < 60 { x } else { 0 } } else { 3 }
+}
+extern "C" fn pick(tag: trace u64<0..100>, x: trace u64<0..100>) -> trace u64<0..51>
+    ensures result == pick_spec(tag, x)
+    stack(0)
+{
+    match tag {
+        10 => { return 1 },
+        20 => { return 2 },
+        30 => {
+            if x < 60 { return x }
+            return 0
+        },
+        _ => { return 3 },
+    }
+}
+'''
+        loop_src = '''\
+spec fn want(n: nat) -> nat { n }
+extern "C" fn scan(a: &[trace u8], n: trace u64<0..100>) -> trace u64<0..100>
+    requires n <= a.len
+    ensures result == want(n)
+    stack(0)
+{
+    if n == 0 { return 0 }
+    var i: trace u64 := 0
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        if a[i] == 42 {
+            if i > 5 { return i + 10 }
+        }
+        i := i + 1
+    }
+    return i
+}
+'''
+        join_merge_src = '''\
+spec fn want(tag: nat, x: nat) -> nat { if tag == 0 { 1 } else if tag == 1 { x + 20 } else { 2 } }
+extern "C" fn merge_bad(tag: trace u64<0..10>, x: trace u64<0..50>) -> trace u64<0..51>
+    ensures result == want(tag, x)
+    stack(0)
+{
+    var acc: trace u64 := 0
+    if tag == 0 {
+        acc := 1
+    } else if tag == 1 {
+        acc := x + 20
+    } else {
+        acc := 2
+    }
+    join invariant acc <= 50, acc == want(tag, x)
+    return acc
+}
+'''
+        straight_src = '''\
+spec fn want(x: nat) -> nat { x }
+extern "C" fn flat_bad(x: trace u64<0..100>) -> trace u64<0..51>
+    ensures result == want(x)
+    stack(0)
+{
+    return x
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            for arch in ('x86_64', 'arm64'):
+                reg0 = 'x0(tag)' if arch == 'arm64' else 'rdi(tag)'
+                reg1 = 'x1(x)' if arch == 'arm64' else 'rsi(x)'
+                with self.subTest(arch=arch, case='match_neq_and_branch'):
+                    p = Path(td) / f'match_{arch}.ode'
+                    p.write_text(match_src)
+                    r = _run('check', str(p), '--target', arch)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn('path to this obligation:', r.stdout)
+                    self.assertIn(f'{reg0} >= 11', r.stdout)
+                    self.assertIn(f'{reg0} >= 21', r.stdout)
+                    self.assertIn(f'{reg0} == 30', r.stdout)
+                    self.assertIn(f'{reg1} <= 59', r.stdout)
+                    # Also directly exercise `path-neq` (`t neq 0`) end-to-end from `odeprove --locate`.
+                    import ode_tool, ode_unified, odec, prove, statement
+                    inf = odec.compile_info(str(p), 'pick', target=arch)
+                    st_p = Path(td) / f'neq_{arch}.statement'
+                    pf_p = Path(td) / f'neq_{arch}.proof'
+                    obj_p = Path(td) / f'neq_{arch}.o'
+                    obj_p.write_bytes(inf['elf'])
+                    spec_txt = ode_unified.extract_spec(
+                        ode_tool._source_module(str(p), ['pick'], arch, (), False),
+                        target_key=arch, fn_name='pick', include_calling=True, src=str(p),
+                    )[0]
+                    statement.write_records(st_p, statement.statement(spec_txt, [(str(obj_p), 'pick')]))
+                    statement.write_records(pf_p, ['for pick', 't live', 't neq 0', 't open 0', 't eq'])
+                    _, _, loc_msg = prove.locate(str(st_p), str(pf_p), only_fn='pick')
+                    self.assertIn('path-neq ', loc_msg, loc_msg)
+                    clean, pinfo = ode_tool._parse_path_meta(loc_msg)
+                    self.assertNotIn('path-neq ', clean)
+                    notes = ode_tool._format_path_notes(pinfo, 'arm64' if arch == 'arm64' else 'x86-64', inf, None)
+                    self.assertTrue(any('!= 10' in ln for ln in notes), notes)
+                with self.subTest(arch=arch, case='loop_head_resets_pre_loop_branch'):
+                    p = Path(td) / f'loop_{arch}.ode'
+                    p.write_text(loop_src)
+                    r = _run('check', str(p), '--target', arch)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn('path to this obligation:', r.stdout)
+                    self.assertIn('from loop head at line 9', r.stdout)
+                    self.assertIn('`if a[i] == 42 {`', r.stdout)
+                    self.assertIn('`if i > 5 { return i + 10 }`', r.stdout)
+                    self.assertNotIn('if n == 0', r.stdout)
+                with self.subTest(arch=arch, case='join_merge_arm'):
+                    p = Path(td) / f'join_{arch}.ode'
+                    p.write_text(join_merge_src)
+                    r = _run('check', str(p), '--target', arch)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn('path to this obligation:', r.stdout)
+                    self.assertIn(f'{reg0} == 1', r.stdout)
+                    self.assertIn('join line 14', r.stdout)
+                with self.subTest(arch=arch, case='straight_line_no_path_noise'):
+                    p = Path(td) / f'flat_{arch}.ode'
+                    p.write_text(straight_src)
+                    r = _run('check', str(p), '--target', arch)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertNotIn('path to this obligation:', r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

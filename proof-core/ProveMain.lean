@@ -988,7 +988,10 @@ def main (args : List String) : IO UInt32 := do
                  || (why.splitOn "what is written does not reach").length > 1
                  || (w2.splitOn "(while unfolding ").length > 1 then
                 let pcHdr := match (why.splitOn "\n") with | h :: _ => if h.startsWith "at +" then h ++ "\n" else "" | _ => ""
-                if w2.startsWith "at +" then w2 else pcHdr ++ w2
+                let pathLines := (why.splitOn "\n").filter fun (l : String) =>
+                  l.startsWith "path-place " || l.startsWith "path-branch " || l.startsWith "path-neq " || l.startsWith "path-truncated "
+                let base := if w2.startsWith "at +" then w2 else pcHdr ++ w2
+                if pathLines.isEmpty then base else base ++ "\n" ++ String.intercalate "\n" pathLines
               else why
             | none => why
           let obLine := match stepRes with

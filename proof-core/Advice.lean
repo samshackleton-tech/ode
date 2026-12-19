@@ -424,30 +424,74 @@ def varOrigins (ctx : Ctx) (s : Sym) (msg : String) : String := Id.run do
         | none => pure ()
   return String.join lines
 
-private def tagPc (pc : Nat) (m : V α) : V α := fun st =>
+/-- A control-flow step recorded along the active symbolic path by `odeprove --locate`
+(never used by `odeverify` or `verify2`). -/
+inductive PathStep where
+  | place (pc : Nat) (isJoin : Bool)
+  | branch (fromPc toPc : Nat) (taken isSelect : Bool) (facts : List Row) (neqs : List Row)
+
+private def isBranchShape (i : Instr) : Option Bool :=
+  match shape i.effect with
+  | .jump _ (some _) => some false
+  | .select .. => some true
+  | _ => none
+
+private def formatPathStep : PathStep → String
+  | .place pc isJoin => s!"path-place {pc} {if isJoin then "join" else "loop"}\n"
+  | .branch fromPc toPc taken isSelect facts neqs =>
+    let dir := if isSelect then (if taken then "sel-t" else "sel-f") else (if taken then "taken" else "fall")
+    let fPart := if facts.isEmpty then "" else " ; ".intercalate (facts.map showRowSparse)
+    let nPart := if neqs.isEmpty then "" else " ; ".intercalate (neqs.map showRowSparse)
+    if !facts.isEmpty then s!"path-branch {fromPc} {toPc} {dir} {fPart}\n"
+    else if !neqs.isEmpty then s!"path-neq {fromPc} {toPc} {dir} {nPart}\n"
+    else s!"path-branch {fromPc} {toPc} {dir}\n"
+
+/-- Format the active branch trail since the most recent generalized `place` (or function entry),
+chronologically, capped at the last 16 branch steps so huge unrolled functions stay compact. -/
+private def formatPath (trail : List PathStep) : String :=
+  if trail.isEmpty then ""
+  else
+    let chrono := trail.reverse
+    let (origin, branches) := match chrono with
+      | .place pc isJoin :: rest => (some (PathStep.place pc isJoin), rest)
+      | rest => (none, rest)
+    let maxSteps := 16
+    let (truncLine, kept) :=
+      if branches.length > maxSteps then
+        (s!"path-truncated {branches.length - maxSteps}\n", branches.drop (branches.length - maxSteps))
+      else ("", branches)
+    let hdr := match origin with | some p => formatPathStep p | none => ""
+    hdr ++ truncLine ++ String.join (kept.map formatPathStep)
+
+private def appendPath (body : String) (trail : List PathStep) : String :=
+  let p := formatPath trail
+  if p.isEmpty then body
+  else if body.endsWith "\n" then body ++ p else body ++ "\n" ++ p
+
+private def tagPc (pc : Nat) (trail : List PathStep) (m : V α) : V α := fun st =>
   match m st with
   | .ok v => .ok v
   | .error why =>
     if why.startsWith "at +" then .error why
-    else .error s!"at +{pc}\n{why}"
+    else .error s!"at +{pc}\n{appendPath why trail}"
 
-private def tagPcSym (ctx : Ctx) (pc : Nat) (s : Sym) (m : V α) : V α := fun st =>
+private def tagPcSym (ctx : Ctx) (pc : Nat) (s : Sym) (trail : List PathStep) (m : V α) : V α := fun st =>
   match m st with
   | .ok v => .ok v
   | .error why =>
     if why.startsWith "at +" then .error why
     else
       let extra := varOrigins ctx s why
-      let body := if extra.isEmpty then why else why ++ extra
-      .error s!"at +{pc}\n{body}"
+      let body := if extra.isEmpty then why else (if why.endsWith "\n" then why ++ extra else why ++ "\n" ++ extra)
+      .error s!"at +{pc}\n{appendPath body trail}"
 
 /-- Mirror of `Core.onward` that records the exact `pc` of any refusal and reports a loop with no `place`
 as soon as a path returns to an instruction it already visited without passing a `place`.
 `visited` maps each `pc` on the current active path to `(visitCount, firstLiveCount)` in O(1) so
 completed sibling branches never count toward a later loop's budget. -/
 def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat)
-    (visited : Std.HashMap Nat (Nat × Nat))
-    (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → Sym → Nat → V (List JoinEntry))
+    (visited : Std.HashMap Nat (Nat × Nat)) (trail : List PathStep)
+    (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry))
     (jdone : List JoinEntry) (next : Sym × Next) : V (List JoinEntry) :=
   match next.2 with
   | .returned => pure jdone
@@ -458,57 +502,76 @@ def onwardAt (ctx : Ctx) (livePrefix : Array Nat) (trunk : Bool) (base : Sym) (s
       let (vc, firstLives) := visited.getD pc' (0, curLives)
       let loopLives := curLives - firstLives
       if vc ≥ 65 ∨ (vc ≥ 4 ∧ loopLives ≥ 150) then
-        .error s!"at +{pc'}\nrefused: path returned to +{pc'} with no place"
-      else go trunk base seen jstack jdone (visited.insert pc' (vc + 1, firstLives)) next.1 pc' st
+        .error s!"at +{pc'}\n{appendPath s!"refused: path returned to +{pc'} with no place" trail}"
+      else go trunk base seen jstack jdone (visited.insert pc' (vc + 1, firstLives)) trail next.1 pc' st
     | some p =>
       if p.isJoin then
         if jstack.contains pc' then
-          tagPc pc' (refuse s!"at the join place {pc'} a path returns to it (add `decreases` for a loop)")
+          tagPc pc' trail (refuse s!"at the join place {pc'} a path returns to it (add `decreases` for a loop)")
         else
           match jdone.find? (fun e => e.place.pc == pc') with
-          | some e => do tagPc pc' (arriveJoin ctx e.place e.first next.1); pure jdone
+          | some e => do tagPc pc' trail (arriveJoin ctx e.place e.first next.1); pure jdone
           | none =>
             match joinFirst ctx base next.1 p with
-            | none => tagPc pc' (refuse (p.joinRefusal ctx.nreg base.nvars next.1))
+            | none => tagPc pc' trail (refuse (p.joinRefusal ctx.nreg base.nvars next.1))
             | some first => do
-              tagPc pc' (arriveJoin ctx p first next.1)
-              let g ← tagPc pc' (generalizeJoin ctx p first)
-              let jdone' ← go false base seen (pc' :: jstack) jdone (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
+              tagPc pc' trail (arriveJoin ctx p first next.1)
+              let g ← tagPc pc' trail (generalizeJoin ctx p first)
+              let jdone' ← go false base seen (pc' :: jstack) jdone (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' true] { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
               pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
-        | some e => do tagPc pc' (arrive ctx e.place e.first e.d next.1); pure jdone
+        | some e => do tagPc pc' trail (arrive ctx e.place e.first e.d next.1); pure jdone
         | none => do
-          let (g, d, first) ← tagPc pc' (generalize ctx p next.1)
+          let (g, d, first) ← tagPc pc' trail (generalize ctx p next.1)
           let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
           let g' := { g with q := q0 }
           let _ ← go true g' (⟨p, d, { first with q := q0 }⟩ :: seen)
-                       [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) g' pc'
+                       [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert pc' (1, 0)) [.place pc' false] g' pc'
           pure jdone
 
 def exploreNextsAt (ctx : Ctx) (livePrefix : Array Nat)
-    (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → Sym → Nat → V (List JoinEntry))
-    (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (visited : Std.HashMap Nat (Nat × Nat)) :
+    (go : Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry))
+    (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (visited : Std.HashMap Nat (Nat × Nat))
+    (trail : List PathStep) (fromPc fallPc : Nat) (sBefore : Sym) (branchKind : Option Bool) :
     List JoinEntry → List (Sym × Next) → V (List JoinEntry)
   | jdone, [] => pure jdone
   | jdone, [nx] =>
-    if trunk && jdone.isEmpty then onwardAt ctx livePrefix true nx.1 seen jstack visited go [] nx
-    else onwardAt ctx livePrefix trunk base seen jstack visited go jdone nx
+    let trail' := match branchKind with
+      | none => trail
+      | some isSel =>
+        let addedFacts := nx.1.facts.take (nx.1.facts.length - sBefore.facts.length)
+        let addedNeqs := (nx.1.spec.take (nx.1.spec.length - sBefore.spec.length)).filterMap fun
+          | .neq r => some r | _ => none
+        let toPc := match nx.2 with | .at p => p | .returned => fromPc
+        let taken := !isSel && toPc != fallPc
+        .branch fromPc toPc taken isSel addedFacts addedNeqs :: trail
+    if trunk && jdone.isEmpty then onwardAt ctx livePrefix true nx.1 seen jstack visited trail' go [] nx
+    else onwardAt ctx livePrefix trunk base seen jstack visited trail' go jdone nx
   | jdone, nx :: more => do
-    let jdone1 ← onwardAt ctx livePrefix false base seen jstack visited go jdone nx
-    exploreNextsAt ctx livePrefix go trunk base seen jstack visited jdone1 more
+    let trail' := match branchKind with
+      | none => trail
+      | some isSel =>
+        let addedFacts := nx.1.facts.take (nx.1.facts.length - sBefore.facts.length)
+        let addedNeqs := (nx.1.spec.take (nx.1.spec.length - sBefore.spec.length)).filterMap fun
+          | .neq r => some r | _ => none
+        let toPc := match nx.2 with | .at p => p | .returned => fromPc
+        let taken := if isSel then true else toPc != fallPc
+        .branch fromPc toPc taken isSel addedFacts addedNeqs :: trail
+    let jdone1 ← onwardAt ctx livePrefix false base seen jstack visited trail' go jdone nx
+    exploreNextsAt ctx livePrefix go trunk base seen jstack visited trail fromPc fallPc sBefore branchKind jdone1 more
 
-def exploreAt (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (livePrefix : Array Nat) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → Sym → Nat → V (List JoinEntry)
-  | 0, _, _, _, _, _, _, _, pc => fun _ => .error s!"at +{pc}\nrefused: a path longer than the verifier goes"
-  | fuel + 1, trunk, base, seen, jstack, jdone, visited, s, pc =>
+def exploreAt (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (livePrefix : Array Nat) : Nat → Bool → Sym → List Seen → List Nat → List JoinEntry → Std.HashMap Nat (Nat × Nat) → List PathStep → Sym → Nat → V (List JoinEntry)
+  | 0, _, _, _, _, _, _, trail, _, pc => fun _ => .error s!"at +{pc}\n{appendPath "refused: a path longer than the verifier goes" trail}"
+  | fuel + 1, trunk, base, seen, jstack, jdone, visited, trail, s, pc =>
     match codeMap.get? pc with
-    | none => fun _ => .error s!"at +{pc}\nrefused: no instruction at {pc}"
+    | none => fun _ => .error s!"at +{pc}\n{appendPath s!"refused: no instruction at {pc}" trail}"
     | some i => do
-      let s ← tagPcSym ctx pc s (symClears ctx pc CLEARS s)
-      tagPcSym ctx pc s (runChecks ctx pc s)
+      let s ← tagPcSym ctx pc s trail (symClears ctx pc CLEARS s)
+      tagPcSym ctx pc s trail (runChecks ctx pc s)
       let base' := if trunk && jdone.isEmpty then s else base
-      let nexts ← tagPcSym ctx pc s (symNext ctx s i)
-      exploreNextsAt ctx livePrefix (exploreAt ctx codeMap livePrefix fuel) trunk base' seen jstack visited jdone nexts
+      let nexts ← tagPcSym ctx pc s trail (symNext ctx s i)
+      exploreNextsAt ctx livePrefix (exploreAt ctx codeMap livePrefix fuel) trunk base' seen jstack visited trail pc i.next s (isBranchShape i) jdone nexts
 
 /-- Diagnostic run of `verify` on one function: `none` if shown, else `at +PC\nWHY`. -/
 def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
@@ -525,7 +588,7 @@ def locateRefusal (ctx : Ctx) (proof : List Item) : Option String :=
     if let some why := passIssue c then some why else
     let s0 := entrySym c
     let act : V Unit := do
-      let _ ← exploreAt c codeMap livePrefix PATH true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) s0 0
+      let _ ← exploreAt c codeMap livePrefix PATH true s0 [] [] [] (({} : Std.HashMap Nat (Nat × Nat)).insert 0 (1, 0)) [] s0 0
       if ← finished then pure () else refuse "the proof says more than is asked of it"
     match act (Items.ofList proof) with
     | .ok _ => none
