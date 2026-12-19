@@ -3694,7 +3694,16 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
     match vs with
     | .list vs => pure (.list (v :: vs), s)
     | _ => refuse "what a definition is used with is no list of things"
-  | _, .letx _ _ _ => refuse "a `let`: not here yet"
+  | s, .letx x e rest => do
+    let (v, s) ← sevalWith ctx deeper false env s e
+    match v with
+    | .val (.bool _) => refuse "a boolean value cannot be bound by `let`"
+    | _ => do
+      let (v, s) ← argumentV ctx deeper s v
+      let (r, s) ← sevalWith ctx deeper holdOk ((x, v) :: env) s rest
+      match r with
+      | .list _ => refuse "a list of things where a value is expected"
+      | _ => pure (r, s)
   | _, .each _ _ _ _ => refuse "a list made thing by thing: not here yet"
   | s, .slice a lo hi => do
     let (a, s) ← sevalWith ctx deeper false env s a

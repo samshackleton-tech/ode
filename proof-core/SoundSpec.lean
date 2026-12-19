@@ -73,6 +73,30 @@ theorem Value.ifx {c a b : SExpr} {t : Bool} (hc : Value defs env c (.bool t)) (
     | true => exact evalSpec_mono defs g hg _ (Nat.le_max_right _ _)
     | false => exact evalSpec_mono defs g hg _ (Nat.le_max_right _ _)
 
+/-- A `let` has the values of its body with the bound name holding the value of the right-hand side, and no others. -/
+theorem Value.letx_iff {x : String} {e rest : SExpr} {v : Val}
+    (he : Value defs env e v) (z : Val) :
+    Value defs env (.letx x e rest) z ↔ Value defs ((x, v) :: env) rest z := by
+  constructor
+  · rintro ⟨f, hf⟩
+    cases f with
+    | zero => simp [evalSpec] at hf
+    | succ f =>
+      simp only [evalSpec] at hf
+      cases he' : evalSpec defs f env e with
+      | none => simp [he'] at hf
+      | some v' =>
+        simp only [he'] at hf
+        have hvv : v' = v := Value.unique ⟨f, he'⟩ he
+        subst hvv
+        exact ⟨f, hf⟩
+  · rintro ⟨f2, hf2⟩
+    obtain ⟨f1, hf1⟩ := he
+    refine ⟨max f1 f2 + 1, ?_⟩
+    simp only [evalSpec]
+    rw [evalSpec_mono defs f1 hf1 _ (Nat.le_max_left _ _)]
+    exact evalSpec_mono defs f2 hf2 _ (Nat.le_max_right _ _)
+
 theorem Value.len {args : SExpr} {l : List Nat} (h : Values defs env args [.bytes l]) :
     Value defs env (.call "len" args) (.int l.length) := by
   obtain ⟨f, hf⟩ := h
@@ -2433,9 +2457,9 @@ private theorem symByteLane_sound {ctx : Ctx} {s0 : State} :
     have hq_nat : (ev ρ1 (symDivide s v 256).1).toNat = (ev ρ v).toNat / 256 := by rw [hq]; omega
     rw [hq_nat, Nat.div_div_eq_div_mul, ← Nat.pow_succ']
 
-theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Option Nat)}
-    (D : DeeperSound ctx s0 deeper) (env : List (String × SVal)) :
-    ∀ (e : SExpr) {holdOk : Bool} {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
+private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (D : DeeperSound ctx s0 deeper) :
+    ∀ (e : SExpr) {env : List (String × SVal)} {holdOk : Bool} {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
     sevalWith ctx deeper holdOk env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
     EnvB s.nvars env → EnvV ctx s0 ρ env →
     (holdOk = true → EnvNonneg (semEnv ctx s0 ρ env) ∧ ∃ v, Value ctx.defs (semEnv ctx s0 ρ env) e v ∧ v.isScalar) →
@@ -2444,13 +2468,75 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   intro e
   induction e with
   | list _ _ =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     exact (refuse_ok h).elim
-  | letx _ _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | each _ _ _ _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | letx x e rest ihe ihrest =>
+    intro env holdOk s s' res items restI ρ st h H wf hb hv hdef
+    simp only [sevalWith] at h
+    obtain ⟨⟨rv, s1⟩, r1, e1, h⟩ := V.bind_ok h
+    obtain ⟨ρ1, c1, se, be, ve⟩ := ihe e1 H wf hb hv (fun hf => by cases hf)
+    have hb1 := hb.mono c1.mono
+    have hv1 := hv.agree hb c1.agree
+    have hstep : (do
+        let (v, s) ← argumentV ctx deeper s1 rv
+        let (r, s) ← sevalWith ctx deeper holdOk ((x, v) :: env) s rest
+        match r with
+        | .list _ => refuse "a list of things where a value is expected"
+        | _ => pure (r, s)) r1 = .ok ((res, s'), restI) := by
+      cases rv with
+      | val vw =>
+        cases vw with
+        | bool _ => exact (refuse_ok h).elim
+        | lin _ | region _ | slice _ _ _ | seq _ _ _ => exact h
+      | tail _ _ | list _ | bit _ => exact h
+    obtain ⟨⟨v, s2⟩, r2, e2, hstep⟩ := V.bind_ok hstep
+    obtain ⟨⟨r, s3⟩, r3, e3, hstep⟩ := V.bind_ok hstep
+    obtain ⟨ρ2, c2, hve, bv, vv⟩ := argumentV_sound D c1.holds c1.wf e2 se be ve
+    have hb2 := hb1.mono c2.mono
+    have hv2 := hv1.agree hb1 c2.agree
+    have hve2 : Value ctx.defs (semEnv ctx s0 ρ2 env) e (semv ctx s0 ρ2 v) := by
+      rw [← semEnv_agree hb1 c2.agree]
+      exact hve
+    have hb2' : EnvB s2.nvars ((x, v) :: env) := fun nv mem => by
+      cases mem with
+      | head => exact bv
+      | tail _ m => exact hb2 nv m
+    have hv2' : EnvV ctx s0 ρ2 ((x, v) :: env) := fun nv mem => by
+      cases mem with
+      | head => exact vv
+      | tail _ m => exact hv2 nv m
+    have hdef_rest : holdOk = true → EnvNonneg (semEnv ctx s0 ρ2 ((x, v) :: env)) ∧
+        ∃ z, Value ctx.defs (semEnv ctx s0 ρ2 ((x, v) :: env)) rest z ∧ z.isScalar := by
+      intro hh
+      obtain ⟨hnn, z, hz, hsc⟩ := hdef hh
+      have hagr : semEnv ctx s0 ρ env = semEnv ctx s0 ρ2 env :=
+        semEnv_agree hb (c1.then c2).agree
+      rw [hagr] at hnn hz
+      have hnn_v : (semv ctx s0 ρ2 v).nonneg := by
+        obtain ⟨fe, hfe⟩ := hve2
+        exact evalSpec_nonneg ctx.defs fe hnn hfe
+      have hnn' : EnvNonneg (semEnv ctx s0 ρ2 ((x, v) :: env)) := fun nv mem => by
+        simp only [semEnv, List.map_cons] at mem
+        cases mem with
+        | head => exact hnn_v
+        | tail _ m => exact hnn nv m
+      exact ⟨hnn', z, (Value.letx_iff hve2 z).mp hz, hsc⟩
+    obtain ⟨ρ3, c3, sr, br, vr⟩ := ihrest e3 c2.holds c2.wf hb2' hv2' hdef_rest
+    have hve3 : Value ctx.defs (semEnv ctx s0 ρ3 env) e (semv ctx s0 ρ3 v) := by
+      rw [← semEnv_agree hb2 c3.agree, ← semv_agree bv c3.agree]
+      exact hve2
+    obtain ⟨hres, hs, nl⟩ := ifx_finish hstep
+    subst hres hs
+    refine ⟨ρ3, (c1.then c2).then c3, ?_, br, vr⟩
+    cases r with
+    | list vs => exact (nl vs rfl).elim
+    | val w => exact (Value.letx_iff hve3 _).mpr sr
+    | tail c' hi => exact ⟨fun z => (Value.letx_iff hve3 z).trans (sr.1 z), sr.2⟩
+    | bit r' => exact ⟨sr.1, sr.2.1, (Value.letx_iff hve3 _).mpr sr.2.2⟩
+  | each _ _ _ _ _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | slice a lo hi iha ihlo ihhi =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     obtain ⟨⟨va, s1⟩, _, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨vlo, s2⟩, _, e2, h⟩ := V.bind_ok h
@@ -2545,13 +2631,13 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             rw [ev_add]; omega
           rw [haddNat, ← ev_sub] at hval
           exact ⟨ρ5, c15, hval, ⟨bounded_add ba5.1 blo5, bounded_sub bhi5 blo5⟩, trivial⟩
-  | withx _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | record _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | field _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | theNumber _ _ _ _ _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | thePower _ _ _ _ => intro holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | withx _ _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | record _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | field _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | theNumber _ _ _ _ _ _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
+  | thePower _ _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | num n =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     split at h
     next => exact (refuse_ok h).elim
@@ -2562,7 +2648,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst e1 e2
       exact ⟨ρ, Carried.here H wf, by simpa [SRes.sem, semv] using Value.num (Int.not_lt.mp hn), bounded_const _ _, trivial⟩
   | name x =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     cases hl : env.lookup x with
     | none => simp only [hl] at h; exact (refuse_ok h).elim
@@ -2574,7 +2660,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst e1 e2
       exact ⟨ρ, Carried.here H wf, Value.name (by rw [lookup_semEnv, hl]; rfl), hb _ (lookup_mem hl), hv _ (lookup_mem hl)⟩
   | nil =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     have := V.pure_ok h
     injection this with hp _
@@ -2582,7 +2668,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     subst e1 e2
     exact ⟨ρ, Carried.here H wf, Values.nil, (fun _ m => by cases m), (fun _ m => by cases m)⟩
   | cons a more iha ihm =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     obtain ⟨⟨v, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨vs, s2⟩, r2, e2, h⟩ := V.bind_ok h
@@ -2617,7 +2703,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         | head => exact vav
         | tail _ m => exact vm3 w m
   | bin op a b iha ihb =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv hdef
+    intro env holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
     obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
@@ -2723,7 +2809,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 · exact ⟨ρ4, ((c1.then c2).then c3).then c4, Value.bin vx4 vy4 hz, bres, evalBin_sval_valid hz⟩
                 · exact ⟨ρ4, ((c1.then c2).then c3).then c4, ⟨hr0, hr1, Value.bin vx4 vy4 hz⟩, bres, trivial⟩
   | index a i iha ihi =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv hdef
+    intro env holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
     obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨⟨y, s2⟩, r2, e2, h⟩ := V.bind_ok h
@@ -2995,7 +3081,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         rw [hidx, ← Nat.add_assoc]
         exact Value.index sa3 vo3 p_o0 (sliceBytes_get s0.mem (s0.reg base) (ev ρ3 off).toNat (ev ρ3 slen).toNat (ev ρ3 o).toNat (by omega))
   | call f args iha =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv _
+    intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
     obtain ⟨⟨vs, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨ρ1, c1, sa, ba, va_v⟩ := iha e1 H wf hb hv (fun hf => by cases hf)
@@ -3008,7 +3094,7 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst hs
       exact ⟨ρ1, c1, sem, bd, rv⟩
   | ifx c a b ihc iha ihb =>
-    intro holdOk s s' res items rest ρ st h H wf hb hv hdef
+    intro env holdOk s s' res items rest ρ st h H wf hb hv hdef
     simp only [sevalWith] at h
     obtain ⟨⟨cv, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨ρ1, c1, sc, bc, _⟩ := ihc e1 H wf hb hv (fun hh => by
@@ -3466,6 +3552,16 @@ theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           | val v => exact (Value.ifx sc2 _).mpr sr
           | tail c' isByte => exact ⟨fun x => (Value.ifx sc2 x).trans (sr.1 x), sr.2⟩
           | bit r' => exact ⟨sr.1, sr.2.1, (Value.ifx sc2 _).mpr sr.2.2⟩
+
+theorem sevalWith_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (D : DeeperSound ctx s0 deeper) (env : List (String × SVal)) :
+    ∀ (e : SExpr) {holdOk : Bool} {s s' : Sym} {res : SRes} {items rest : Items} {ρ : Nat → Int} {st : State},
+    sevalWith ctx deeper holdOk env s e items = .ok ((res, s'), rest) → Holds ctx s0 ρ s st → WF ctx s →
+    EnvB s.nvars env → EnvV ctx s0 ρ env →
+    (holdOk = true → EnvNonneg (semEnv ctx s0 ρ env) ∧ ∃ v, Value ctx.defs (semEnv ctx s0 ρ env) e v ∧ v.isScalar) →
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ res.sem ctx s0 ρ' (semEnv ctx s0 ρ' env) e ∧
+      res.bounded s'.nvars ∧ res.valid ctx s0 ρ' :=
+  fun e => sevalWith_sound_aux E D e
 
 /-! ## Uses of definitions: opening one, and which are the same -/
 

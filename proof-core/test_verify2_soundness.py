@@ -1006,6 +1006,193 @@ stack 0
                             self.assertNotEqual(rc, 0, msg)
                             self.assertIn(reason, msg)
 
+    def test_34_strict_scalar_let_lean_and_rust_parity(self):
+        """Strict lexical `let` in `sevalWith` & `verify2-rs`: positive parity + strict refusal controls."""
+        import prove
+
+        def _prove_and_both(stmt_txt, fns=("f",)):
+            with tempfile.TemporaryDirectory(prefix="v2_let_") as td:
+                sp = os.path.join(td, "t.stmt")
+                pp = os.path.join(td, "t.proof")
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(stmt_txt)
+                done = []
+                for idx, sym in enumerate(fns):
+                    later = [f"for {other}" for other in fns[idx + 1 :]]
+                    done_lines, _, _ = prove._prove_one_function(
+                        sym, "", sp, pp, done, later, [True, False], prove.ode.Spec(""), {}, {}, prove.REGISTERS
+                    )
+                    done = done_lines
+                proof_txt = "\n".join(done) + "\n"
+            (lrc, lmsg), (rrc, rmsg) = _run_both(X86_TAB, stmt_txt, proof_txt)
+            self.assertEqual(lrc, 0, f"Lean refused: {lmsg}\nstmt:\n{stmt_txt}\nproof:\n{proof_txt}")
+            self.assertEqual(rrc, 0, f"Rust refused: {rmsg}\nstmt:\n{stmt_txt}\nproof:\n{proof_txt}")
+            self.assertEqual(lmsg, "shown")
+            self.assertTrue(rmsg.startswith("shown"), rmsg)
+
+        def _must_refuse_both(stmt_txt, proof_txt="for f\n"):
+            (lrc, lmsg), (rrc, rmsg) = _run_both(X86_TAB, stmt_txt, proof_txt)
+            self.assertNotEqual(lrc, 0, f"Lean unexpectedly accepted:\n{stmt_txt}")
+            self.assertNotEqual(rrc, 0, f"Rust unexpectedly accepted:\n{stmt_txt}")
+
+        # 1. Basic scalar let & multi-use: 2 * (a0 + a1)
+        _prove_and_both(
+            "fn f\n"
+            "i 0 3 .add 64 (.reg .rdi) (.reg .rsi)\n"
+            "i 3 6 .add 64 (.reg .rdi) (.reg .rdi)\n"
+            "i 6 9 .mov 64 (.reg .rax) (.reg .rdi)\n"
+            "i 9 10 .ret\n"
+            "arg a0 number\narg a1 number\n"
+            "below a0 1000\nbelow a1 1000\nstack 0\n"
+            "returns (let v (bin + (name a0) (name a1)) (bin + (name v) (name v)))\n"
+        )
+
+        # 2. Lexical shadowing: `let a0 = a0 + 1; a0` reads outer a0 on RHS, inner a0 in body
+        _prove_and_both(
+            "fn f\n"
+            "i 0 4 .add 64 (.reg .rdi) (.imm 1)\n"
+            "i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n"
+            "i 7 8 .ret\n"
+            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "returns (let a0 (bin + (name a0) (num 1)) (name a0))\n"
+        )
+
+        # 3. Non-escaping inner scope: `(let a0 = 5; a0) + a0 == 5 + outer a0`
+        _prove_and_both(
+            "fn f\n"
+            "i 0 4 .add 64 (.reg .rdi) (.imm 5)\n"
+            "i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n"
+            "i 7 8 .ret\n"
+            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "returns (bin + (let a0 (num 5) (name a0)) (name a0))\n"
+        )
+
+        # 4. Shared div/mod via nested let: `(a0 / 8) * 8 + (a0 % 8) == a0`
+        _prove_and_both(
+            "fn f\n"
+            "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+            "i 3 4 .ret\n"
+            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "returns (let q (bin / (name a0) (num 8)) "
+            "(let r (bin % (name a0) (num 8)) "
+            "(bin + (bin * (num 8) (name q)) (name r))))\n"
+        )
+
+        # 5. Let binding a helper SCall (forces `argumentV` / `as_num_with` proof-stream parity)
+        _prove_and_both(
+            "def dbl x = (bin + (name x) (name x))\n"
+            "fn f\n"
+            "i 0 3 .add 64 (.reg .rdi) (.reg .rdi)\n"
+            "i 3 7 .add 64 (.reg .rdi) (.imm 1)\n"
+            "i 7 10 .mov 64 (.reg .rax) (.reg .rdi)\n"
+            "i 10 11 .ret\n"
+            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "returns (let d (call dbl (name a0)) (bin + (name d) (num 1)))\n"
+        )
+
+        # 6. Let binding a region and a slice (`SVal.region` & `SVal.slice`)
+        _prove_and_both(
+            "fn f\n"
+            "i 0 4 .movzx8 .rax (.mem .rdi 1)\n"
+            "i 4 8 .add 64 (.reg .rax) (.imm 2)\n"
+            "i 8 9 .ret\n"
+            "arg buf bytes n\narg n number\natleast n 4\nbelow n 1000\nstack 0\n"
+            "returns (let r (name buf) (let s (slice (name r) (num 1) (num 3)) "
+            "(bin + (index (name s) (num 0)) (call len (name s)))))\n"
+        )
+
+        # 7. Let inside an `ifx` condition (`eval_cond_val_mode` parity)
+        _prove_and_both(
+            "fn f\n"
+            "i 0 4 .cmp 64 (.reg .rdi) (.imm 0)\n"
+            "i 4 6 .je 12\n"
+            "i 6 11 .mov 32 (.reg .rax) (.imm 9)\n"
+            "i 11 12 .ret\n"
+            "i 12 17 .mov 32 (.reg .rax) (.imm 7)\n"
+            "i 17 18 .ret\n"
+            "arg a0 number\nbelow a0 10\nstack 0\n"
+            "returns (ifx (let v (bin + (name a0) (num 1)) (bin == (name v) (num 1))) (num 7) (num 9))\n"
+        )
+
+        # 8. Let before a tail call with `holdOk = true` (verifies `evalSpec_nonneg` propagation)
+        _prove_and_both(
+            "def tail_val x = (bin + (name x) (num 3))\n"
+            "def wrap x = (let y (bin + (name x) (num 1)) (call tail_val (name y)))\n"
+            "fn callee\n"
+            "i 0 4 .add 64 (.reg .rdi) (.imm 4)\n"
+            "i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n"
+            "i 7 8 .ret\n"
+            "arg a0 number\nbelow a0 100\nstack 0\n"
+            "returns (call wrap (name a0))\n"
+            "fn caller\n"
+            "i 0 5 .call callee\n"
+            "i 5 6 .ret\n"
+            "arg a0 number\nbelow a0 100\nstack 16\n"
+            "returns (call tail_val (bin + (name a0) (num 1)))\n",
+            fns=("callee", "caller"),
+        )
+
+        # 9. Strict refusal A: unused out-of-bounds index on RHS (`let bad = buf[100]; 0`)
+        _must_refuse_both(
+            "fn f\n"
+            "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+            "i 5 6 .ret\n"
+            "arg buf bytes n\narg n number\nbelow n 10\nstack 0\n"
+            "returns (let bad (index (name buf) (num 100)) (num 0))\n"
+        )
+
+        # 10. Strict refusal B: unused underflowing subtraction on RHS (`let bad = a0 - 10; 0`)
+        _must_refuse_both(
+            "fn f\n"
+            "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+            "i 5 6 .ret\n"
+            "arg a0 number\nbelow a0 20\nstack 0\n"
+            "returns (let bad (bin - (name a0) (num 10)) (num 0))\n"
+        )
+
+        # 11. Strict refusal C: boolean binding on RHS (both decidable `0 == 0` and symbolic `a0 == 0`)
+        for cmp_expr in ("(bin == (num 0) (num 0))", "(bin == (name a0) (num 0))"):
+            _must_refuse_both(
+                "fn f\n"
+                "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+                "i 5 6 .ret\n"
+                "arg a0 number\nbelow a0 20\nstack 0\n"
+                f"returns (let ok {cmp_expr} (num 0))\n"
+            )
+
+        # 12. Strict refusal D: list expression as `let` body (`(let x 1 (nil))`)
+        _must_refuse_both(
+            "fn f\n"
+            "i 0 5 .mov 32 (.reg .rax) (.imm 0)\n"
+            "i 5 6 .ret\n"
+            "arg a0 number\nbelow a0 20\nstack 0\n"
+            "returns (let x (num 1) (nil))\n"
+        )
+
+        # 13. Cross-ISA AArch64 check: nested shadowing + non-escaping let verified by BOTH Lean & Rust
+        arm_stmt = (
+            "fn f\n"
+            "machine arm64\n"
+            "i 0 4 .addi .x0 .x0 5\n"
+            "i 4 8 .ret\n"
+            "arg a0 number\nbelow a0 1000\nstack 0\n"
+            "returns (bin + (let a0 (num 5) (name a0)) (name a0))\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="v2_let_arm_") as td:
+            sp = os.path.join(td, "t.stmt")
+            pp = os.path.join(td, "t.proof")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write(arm_stmt)
+            done_lines, _, _ = prove._prove_one_function(
+                "f", "", sp, pp, [], [], [True, False], prove.ode.Spec(""), {}, {}, prove.REGISTERS_ARM
+            )
+            arm_proof = "\n".join(done_lines) + "\n"
+        (lrc, lmsg), (rrc, rmsg) = _run_both(ARM_TAB, arm_stmt, arm_proof)
+        self.assertEqual(lrc, 0, lmsg)
+        self.assertEqual(rrc, 0, rmsg)
+        self.assertEqual(lmsg, "shown")
+        self.assertTrue(rmsg.startswith("shown"), rmsg)
+
 
 if __name__ == "__main__":
     unittest.main()

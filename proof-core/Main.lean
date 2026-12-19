@@ -93,5 +93,5 @@ def main (args : List String) : IO UInt32 := do
       return 0
     | .error why => IO.println why; return 1
   | _ =>
-    IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_OCL EMBEDDED_OCL STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_OCL EMBEDDED_OCL STATEMENT PROOF SYMBOL ..."
+    IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF SYMBOL ..."
     return 2

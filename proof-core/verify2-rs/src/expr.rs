@@ -963,6 +963,30 @@ fn eval_sexpr_mode(
                 }
             }
         }
+        "let" => {
+            if items.len() != 4 {
+                return Err(format!("malformed let expr {e:?}"));
+            }
+            let nm = items[1].as_atom().ok_or("malformed let name")?;
+            let (raw_v, hi) =
+                eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
+            let bound_v = match raw_v {
+                SpecVal::Call(_, _) => SpecVal::Row(as_num_with(
+                    ctx,
+                    raw_v,
+                    hi,
+                    env,
+                    st,
+                    stream.as_deref_mut(),
+                    8,
+                    false,
+                )?),
+                other => other,
+            };
+            let mut inner = env.clone();
+            inner.insert(nm.to_string(), bound_v);
+            eval_sexpr_mode(ctx, &items[3], &inner, st, stream, hold_ok)
+        }
         _ => Err(format!("unsupported spec expr {e:?}")),
     }
 }
@@ -1034,6 +1058,22 @@ fn eval_cond_val_mode(
 ) -> Result<CondVal, String> {
     let items = cond.as_list().ok_or_else(|| format!("unsupported ifx condition {cond:?}"))?;
     let op = items.first().and_then(|x| x.as_atom()).ok_or("malformed condition")?;
+    if op == "let" {
+        if items.len() != 4 {
+            return Err(format!("malformed let cond {cond:?}"));
+        }
+        let nm = items[1].as_atom().ok_or("malformed let name")?;
+        let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
+        let bound_v = match raw_v {
+            SpecVal::Call(_, _) => {
+                SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 8, false)?)
+            }
+            other => other,
+        };
+        let mut inner = env.clone();
+        inner.insert(nm.to_string(), bound_v);
+        return eval_cond_val_mode(ctx, &items[3], &inner, st, stream, hold_ok);
+    }
     if op == "ifx" {
         if items.len() != 4 {
             return Err(format!("malformed ifx cond {cond:?}"));

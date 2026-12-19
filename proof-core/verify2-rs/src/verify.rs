@@ -2765,5 +2765,44 @@ i 8 12 .ret
             assert!(err.contains(want), "{label}: expected `{want}`, got: {err}");
         }
     }
+
+    #[test]
+    fn strict_lexical_let_scoping_and_refusals() {
+        let tab = x86_table();
+        let pf = parse_proof_str("for f\n").expect("pf");
+        // Non-escaping inner scope: `(let a0 = 5; a0) + a0 == a0 + 5`
+        let ok_stmt = parse_statement_str(
+            "fn f\n\
+             i 0 4 .add 64 (.reg .rdi) (.imm 5)\n\
+             i 4 7 .mov 64 (.reg .rax) (.reg .rdi)\n\
+             i 7 8 .ret\n\
+             arg a0 number\nbelow a0 1000\nstack 0\n\
+             returns (bin + (let a0 (num 5) (name a0)) (name a0))\n",
+        )
+        .expect("ok_stmt");
+        verify_statement(&tab, &ok_stmt, &pf).expect("non-escaping let must verify");
+
+        // Strict refusal: unused underflowing subtraction on RHS
+        let bad_sub = parse_statement_str(
+            "fn f\n\
+             i 0 5 .mov 32 (.reg .rax) (.imm 0)\n\
+             i 5 6 .ret\n\
+             arg a0 number\nbelow a0 20\nstack 0\n\
+             returns (let bad (bin - (name a0) (num 10)) (num 0))\n",
+        )
+        .expect("bad_sub");
+        assert!(verify_statement(&tab, &bad_sub, &pf).is_err());
+
+        // Strict refusal: boolean comparison bound by let
+        let bad_bool = parse_statement_str(
+            "fn f\n\
+             i 0 5 .mov 32 (.reg .rax) (.imm 0)\n\
+             i 5 6 .ret\n\
+             arg a0 number\nbelow a0 20\nstack 0\n\
+             returns (let ok (bin == (num 0) (num 0)) (num 0))\n",
+        )
+        .expect("bad_bool");
+        assert!(verify_statement(&tab, &bad_bool, &pf).is_err());
+    }
 }
 
