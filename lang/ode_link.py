@@ -69,12 +69,17 @@ def members(data):
 
 
 def orders(directory):
-    """The order is an exact set of canonical, content-addressed Accord contracts."""
+    """The order is an exact set of canonical, content-addressed Accord contracts
+    (either a directory of `<contract ID>.acc` files or a single `<contract ID>.acc` file)."""
     root = Path(directory)
-    if not root.is_dir():
-        raise ValueError('a library order is a directory of <contract ID>.acc files')
+    if root.is_file():
+        files = [root]
+    elif root.is_dir():
+        files = sorted(root.iterdir())
+    else:
+        raise ValueError('a library order is a directory of <contract ID>.acc files or one <contract ID>.acc file')
     result = {}
-    for p in sorted(root.iterdir()):
+    for p in files:
         if not canon.HASH_ACC_RE.fullmatch(p.name) or not p.is_file():
             raise ValueError(f'expected only hash-named .acc files, found {p.name}')
         content = p.read_bytes()

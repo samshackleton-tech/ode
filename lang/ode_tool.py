@@ -2811,6 +2811,13 @@ def _run_build_exec(args):
     import ode_audit, ode_exec_prove, ode_link
     target = _norm_target(args.target, 'exec')
     arch = _norm_target(target)
+    if args.preset == 'filter':
+        if args.cmd != 'build-runner':
+            raise ValueError('--preset filter is only supported by `build-runner`')
+        order = Path(args.contract).read_bytes()
+        needs = ode_link.orders(args.requires)
+        runner = ode_exec_prove.filter_runner(target, needs, order)
+        return _archive(args, runner, needs, order, publish=True)
     stream = args.preset == 'b3stdin-stream'
     suffix = '_stream' if stream else ''
     examples = Path(ROOT)/'examples'/'b3stdin'
@@ -2838,7 +2845,10 @@ def _run_link_exec(args):
     import ode_link
     needs = ode_link.orders(args.requires)
     order = Path(args.contract).read_bytes()
-    _, result = ode_link.link(Path(args.library).read_bytes(), Path(args.runner).read_bytes(),
+    lib_bytes = Path(args.library).read_bytes()
+    if lib_bytes.startswith(b'\x7fELF'):
+        lib_bytes = ode_link.archive([lib_bytes])
+    _, result = ode_link.link(lib_bytes, Path(args.runner).read_bytes(),
                               needs, order, args.out, verifier=args.verifier)
     return _linked(args, result)
 
@@ -2893,6 +2903,10 @@ def main(argv=None):
     p_can.add_argument("--contract", "--fn", dest="contract", default=None, help="function/contract name (required if file defines multiple)")
     p_can.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_can.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
+    p_can.add_argument("--to-exec", action="store_true", help="derive a canonical `executable { ... }` .acc contract from a filter library contract")
+    p_can.add_argument("--max-stdin", type=int, default=None, help="override `requires stdin.len <= N` for `--to-exec`")
+    p_can.add_argument("--stack", type=int, default=None, help="override `stack(N)` budget for `--to-exec`")
+    p_can.add_argument("--out", default=None, help="write canonical .acc to this exact file path")
     p_can.add_argument("--out-dir", default=None, help="write hash-named <52-char-b32>.acc file into this directory")
     p_can.add_argument("--glossary-out", default=None, help="write author-name glossary JSON to this path")
     p_can.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
@@ -2927,13 +2941,14 @@ def main(argv=None):
     p_run = sub.add_parser("build-runner", help="prove the runner against a library order before delivery")
     p_lex = sub.add_parser("link-exec", help="verify two deliveries, link and verify the closed executable")
     p_lex.add_argument("--runner", required=True, help="runner archive from build-runner")
-    p_lex.add_argument("--library", required=True, help="library archive from pack --contract")
+    p_lex.add_argument("--library", required=True, help="library archive (.a) or single packed object (.o)")
+    p_bex.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k"), default="b3stdin-stream")
+    p_run.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k", "filter"), default="b3stdin-stream")
     for p in (p_bex, p_run):
-        p.add_argument("--preset", choices=("b3stdin-stream", "b3stdin-1k"), default="b3stdin-stream")
         p.add_argument("--target", default="x86-64", help="Linux target: x86-64 or arm64")
         p.add_argument("--store", "-S", action="append", default=[], help="extra module store directory")
     for p in (p_run, p_lex):
-        p.add_argument("--requires", required=True, metavar="DIR", help="chosen set of library contracts")
+        p.add_argument("--requires", required=True, metavar="PATH", help="library contract .acc file or directory")
     for p in (p_run, p_lex, p_bex):
         p.add_argument("--contract", required=p != p_bex, help="chosen executable .acc")
         p.add_argument("--out", required=True, help="runner archive" if p == p_run else "Linux executable")
@@ -3073,8 +3088,17 @@ def main(argv=None):
     if args.cmd == "canon":
         import ode_canon
         res = ode_canon.canonicalize_file(args.spec, contract_name=args.contract, target=args.target, stores=args.store)
+        if args.to_exec:
+            res = ode_canon.exec_contract_from_lib(res["canonical"], max_stdin=args.max_stdin, stack=args.stack)
         out_path = None
-        if args.out_dir:
+        if args.out:
+            out_dir = os.path.dirname(os.path.abspath(args.out))
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            out_path = args.out
+            with open(out_path, "w", encoding="utf-8") as of:
+                of.write(res["canonical"])
+        elif args.out_dir:
             os.makedirs(args.out_dir, exist_ok=True)
             out_path = os.path.join(args.out_dir, ode_canon.acc_filename(res["contract_id"]))
             with open(out_path, "w", encoding="utf-8") as of:

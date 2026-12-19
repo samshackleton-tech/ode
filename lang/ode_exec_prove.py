@@ -1778,3 +1778,270 @@ def runner(target, needs, order, stream, hex_obj):
     start = ode_audit.append_elf_section(start, ode_audit.CONTRACT_SECTION, order)
     start = ode_audit.append_elf_section(start, ode_audit.PROOF_SECTION, evidence.encode('utf-8'))
     return ode_link.archive([start, hex_obj])
+
+
+def _arm64_load_imm(reg, val):
+    """Load exact constant `0 <= val < 2^32` into `reg` using only `arm64/arm64.tab` instructions."""
+    if val < 0 or val >= (1 << 32):
+        raise ValueError(f"arm64 filter immediate out of range: {val}")
+    if val <= 65535:
+        return [f"mov {reg}, #{val}"]
+    steps = []
+    cur = val
+    while cur > 65535:
+        rem = cur & 0xFFF
+        cur >>= 12
+        steps.append((12, rem))
+    lines = [f"mov {reg}, #{cur}"]
+    for bits, rem in reversed(steps):
+        lines.extend([f"add {reg}, {reg}, {reg}"] * bits)
+        if rem:
+            lines.append(f"add {reg}, {reg}, #{rem}")
+    return lines
+
+
+def _arm64_sub_sp(frame):
+    """Emit 16-byte-aligned `sub sp, sp, #...` sequence for any positive multiple of 16."""
+    if frame <= 0 or frame % 16 != 0:
+        raise ValueError(f"arm64 stack frame must be a positive multiple of 16, got {frame}")
+    q, rem = divmod(frame, 4080)
+    lines = ["sub sp, sp, #4080"] * q
+    if rem:
+        lines.append(f"sub sp, sp, #{rem}")
+    return lines
+
+
+def _arm64_add_sp(dst, off):
+    """Compute `dst = sp + off` for any non-negative offset `off`."""
+    if off < 0:
+        raise ValueError(f"negative stack offset: {off}")
+    if off <= 4095:
+        return [f"add {dst}, sp, #{off}"]
+    q, rem = divmod(off, 4080)
+    lines = [f"add {dst}, sp, #4080"] + [f"add {dst}, {dst}, #4080"] * (q - 1)
+    if rem:
+        lines.append(f"add {dst}, {dst}, #{rem}")
+    return lines
+
+
+def _expr_to_sexpr(expr_text):
+    """Lower a pure Accord expression (e.g. `f0(stdin)`) to canonical verifier S-expression text."""
+    from ode2_parse import Parser, IdentExpr, IntLit, CallExpr, BinExpr, IndexExpr
+    node = Parser(expr_text, "<exec-rhs>").parse_expr()
+
+    def _emit(e):
+        if isinstance(e, IdentExpr):
+            return f"(name {e.name})"
+        if isinstance(e, IntLit):
+            return f"(num {e.value})"
+        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
+            if not e.args:
+                return f"(call {e.callee.name})"
+            return f"(call {e.callee.name} " + " ".join(_emit(a) for a in e.args) + ")"
+        if isinstance(e, BinExpr):
+            return f"(bin {e.op} {_emit(e.lhs)} {_emit(e.rhs)})"
+        if isinstance(e, IndexExpr):
+            return f"(index {_emit(e.base)} {_emit(e.idx)})"
+        raise ValueError(f"filter runner: unsupported `ensures stdout == ...` expression `{expr_text}`")
+
+    return _emit(node)
+
+
+def build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr):
+    """Assemble and annotate a zero-libc Linux `_start` buffered stdin-to-stdout filter calling
+    one C-ABI library function `f(out: &out [u8; out_len], inp: &[u8])` with `inp.len <= max_stdin`."""
+    if max_stdin < 0 or max_stdin >= (1 << 30):
+        raise ValueError(f"filter runner: max_stdin out of range: {max_stdin}")
+    if out_len <= 0 or out_len >= (1 << 24):
+        raise ValueError(f"filter runner: out_len out of range: {out_len}")
+    out_off = 0
+    inp_off = ((out_len + 15) // 16) * 16
+    read_lim = max_stdin + 1
+    frame = ((inp_off + read_lim + 15) // 16) * 16
+
+    if target == "x86-64":
+        lines = [
+            f"sub rsp, {frame}",
+            "mov rbx, 0",
+            ".Lread_loop:",
+            "mov rax, 0",
+            "mov rdi, 0",
+            f"lea rsi, [rsp + {inp_off}]",
+            "add rsi, rbx",
+            f"mov rdx, {read_lim}",
+            "sub rdx, rbx",
+            "syscall",
+            "cmp rax, 0",
+            "je .Lread_done",
+            f"cmp rax, {read_lim}",
+            "ja .Lio_err",
+            "add rbx, rax",
+            "jmp .Lread_loop",
+            ".Lread_done:",
+            f"cmp rbx, {read_lim}",
+            "jae .Lio_err",
+            "mov rdi, rsp",
+            f"lea rsi, [rsp + {inp_off}]",
+            "mov rdx, rbx",
+            f"call {callee_sym}",
+            "mov rbx, 0",
+            ".Lwrite_loop:",
+            f"cmp rbx, {out_len}",
+            "je .Lwrite_done",
+            "mov rax, 1",
+            "mov rdi, 1",
+            "mov rsi, rsp",
+            "add rsi, rbx",
+            f"mov rdx, {out_len}",
+            "sub rdx, rbx",
+            "syscall",
+            f"cmp rax, {out_len}",
+            "ja .Lio_err",
+            "add rbx, rax",
+            "jmp .Lwrite_loop",
+            ".Lwrite_done:",
+            "mov rax, 231",
+            "mov rdi, 0",
+            "syscall",
+            ".Lio_err:",
+            "mov rax, 231",
+            "mov rdi, 1",
+            "syscall",
+        ]
+        where = {}
+        o_bytes = x86_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        loop_reg = _reg_idx(False, "rbx")
+    elif target == "arm64":
+        load_lim = _arm64_load_imm("x9", read_lim)
+        if out_len <= 4095:
+            cmp_out_loop = [f"cmp x19, #{out_len}"]
+            load_out_rem = [f"mov x2, #{out_len}", "sub x2, x2, x19"]
+            cmp_out_res = [f"cmp x0, #{out_len}"]
+        else:
+            load_out = _arm64_load_imm("x9", out_len)
+            cmp_out_loop = [*load_out, "cmp x19, x9"]
+            load_out_rem = [*load_out, "sub x2, x9, x19"]
+            cmp_out_res = [*load_out, "cmp x0, x9"]
+        lines = [
+            *_arm64_sub_sp(frame),
+            "mov x19, #0",
+            ".Lread_loop:",
+            "mov x8, #63",
+            "mov x0, #0",
+            *_arm64_add_sp("x1", inp_off),
+            "add x1, x1, x19",
+            *load_lim,
+            "sub x2, x9, x19",
+            "svc #0",
+            "cmp x0, #0",
+            "b.eq .Lread_done",
+            *load_lim,
+            "cmp x0, x9",
+            "b.hi .Lio_err",
+            "add x19, x19, x0",
+            "b .Lread_loop",
+            ".Lread_done:",
+            *load_lim,
+            "cmp x19, x9",
+            "b.hs .Lio_err",
+            "add x0, sp, #0",
+            *_arm64_add_sp("x1", inp_off),
+            "mov x2, x19",
+            f"bl {callee_sym}",
+            "mov x19, #0",
+            ".Lwrite_loop:",
+            *cmp_out_loop,
+            "b.eq .Lwrite_done",
+            "mov x8, #64",
+            "mov x0, #1",
+            "add x1, sp, #0",
+            "add x1, x1, x19",
+            *load_out_rem,
+            "svc #0",
+            *cmp_out_res,
+            "b.hi .Lio_err",
+            "add x19, x19, x0",
+            "b .Lwrite_loop",
+            ".Lwrite_done:",
+            "mov x8, #94",
+            "mov x0, #0",
+            "svc #0",
+            ".Lio_err:",
+            "mov x8, #94",
+            "mov x0, #1",
+            "svc #0",
+        ]
+        where = {}
+        o_bytes = arm64_asm.build_elf("_start", "_start", lines, [], [], where=where)
+        loop_reg = _reg_idx(True, "x19")
+    else:
+        raise ValueError(f"unsupported target `{target}`")
+
+    read_pc = where[".Lread_loop"]
+    write_pc = where[".Lwrite_loop"]
+    places_by_pc = {
+        read_pc: {
+            "pc": read_pc,
+            "nvars": 3,
+            "sp_off": -frame,
+            "failed": False,
+            "stdin_eof": False,
+            "keep": [RSP],
+            "loop_vars": [(loop_reg, 2)],
+            "facts": [r_sub(r_var(1), r_var(2))],
+            "stdin_pos": r_var(2),
+            "stdout_run": None,
+            "spans": [("stdinSlice", -frame + inp_off, r_const(0), r_var(2))],
+            "decreases": r_sub(r_var(1), r_var(2)),
+        },
+        write_pc: {
+            "pc": write_pc,
+            "nvars": 3,
+            "sp_off": -frame,
+            "failed": False,
+            "stdin_eof": True,
+            "keep": [RSP],
+            "loop_vars": [(loop_reg, 2)],
+            "facts": [r_sub(r_const(out_len), r_var(2))],
+            "stdin_pos": r_var(1),
+            "stdout_run": (out_sexpr, out_len, r_var(2)),
+            "spans": [("specBytes", -frame + out_off, out_len, out_sexpr)],
+            "decreases": r_sub(r_const(out_len), r_var(2)),
+        },
+    }
+    return o_bytes, places_by_pc, frame
+
+
+def filter_runner(target, needs, order):
+    """Build and prove Bob's independent buffered stdin-to-stdout `runner.a` archive from
+    Carol's single library contract `needs` and Carol's `executable { ... }` contract `order`."""
+    if len(needs) != 1:
+        raise ValueError(f"filter preset expects exactly 1 library contract, got {len(needs)}")
+    (callee_sym, _), = needs.items()
+    stack, max_stdin, rhs = ode_exec.parse_exec_contract_params(order)
+    if max_stdin is None:
+        raise ValueError("filter preset requires `requires stdin.len <= N` in executable contract")
+    out_sexpr = _expr_to_sexpr(rhs)
+    pairs = list(needs.items())
+    callees = parse_callee_contracts_from_ocl(target, pairs, order)
+    defs = parse_defs_from_ocl(order, pairs)
+    cinfo = callees[callee_sym]
+    args = cinfo["args"]
+    if not (len(args) == 3 and args[0][1] == "out" and args[1][1] == "bytes" and args[2][1] == "number"):
+        raise ValueError(
+            "filter preset requires library signature `(out: &out [u8; K], inp: &[u8])`, "
+            f"got {args!r}"
+        )
+    out_len = args[0][2]
+    start, places, frame = build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr)
+    need_stack = frame + cinfo["stack"] + cinfo["slot"]
+    if need_stack > stack:
+        raise ValueError(
+            f"executable contract stack({stack}) too small for filter frame ({frame}) + callee stack ({cinfo['stack'] + cinfo['slot']})"
+        )
+    evidence = prove_start_elf(
+        start, target, stack, max_stdin, out_sexpr, callees, places, defs=defs,
+    )
+    start = ode_audit.append_elf_section(start, ode_audit.CONTRACT_SECTION, order)
+    start = ode_audit.append_elf_section(start, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
+    return ode_link.archive([start])

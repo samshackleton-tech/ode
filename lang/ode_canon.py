@@ -427,6 +427,126 @@ class _Canon2:
         blocks = self.emitted_consts + self.emitted_fns + [contract_blk]
         return "\n\n".join(blocks) + "\n"
 
+    def canonical_exec(self, cd):
+        env = {"stdin": "stdin", "stdout": "stdout"}
+        vcount = [0]
+        reqs, ensures, needs = [], [], []
+        stack_s = None
+        for cl in cd.contracts:
+            if cl.kind == "requires":
+                for e in cl.items: reqs.append(format_expr(self.rw_expr(e, env, vcount)))
+            elif cl.kind == "ensures":
+                for e in cl.items: ensures.append(format_expr(self.rw_expr(e, env, vcount)))
+            elif cl.kind == "needs":
+                needs.extend(cl.items)
+            elif cl.kind == "stack":
+                stack_s = format_expr(self.rw_expr(cl.items[0], env, vcount))
+        body_lines = []
+        for rq in sorted(set(reqs)):
+            body_lines.append(f"    requires {rq}")
+        for en in sorted(set(ensures)):
+            body_lines.append(f"    ensures {en}")
+        if needs:
+            body_lines.append(f"    needs({', '.join(sorted(set(needs)))})")
+        if stack_s is not None:
+            body_lines.append(f"    stack({stack_s})")
+        exec_blk = "\n".join(["executable {"] + body_lines + ["}"])
+        blocks = self.emitted_consts + self.emitted_fns + [exec_blk]
+        return "\n\n".join(blocks) + "\n"
+
+
+def _parse_exec_ocl_ast(ocl_text):
+    """Parse an `executable { ... }` Accord `.acc` text by temporarily rewriting the
+    `executable {` header into a nameless contract so `parse_ocl` parses every clause."""
+    m = re.search(r"(?m)^executable\s*\{", ocl_text)
+    if not m:
+        raise ValueError("expected an `executable { ... }` block")
+    rewritten = ocl_text[:m.start()] + "contract () {" + ocl_text[m.end():]
+    consts, spec_fns, contracts = _parse_ocl_ast(rewritten)
+    if len(contracts) != 1:
+        raise ValueError(f"expected 1 `executable` block, found {len(contracts)}")
+    return consts, spec_fns, next(iter(contracts.values()))
+
+
+def canonicalize_exec(ocl_text):
+    """Canonicalize an `executable { ... }` Accord `.acc` contract to deterministic UTF-8 + BLAKE3 ID."""
+    consts, spec_fns, cd = _parse_exec_ocl_ast(ocl_text)
+    c1 = _Canon2(consts, spec_fns, {})
+    canon_text = c1.canonical_exec(cd)
+    glossary = dict(c1.glossary)
+    for _ in range(3):
+        c2s, f2s, cd2 = _parse_exec_ocl_ast(canon_text)
+        c_next = _Canon2(c2s, f2s, {})
+        next_text = c_next.canonical_exec(cd2)
+        if next_text == canon_text:
+            break
+        glossary = {nk: glossary.get(mk, mk) for nk, mk in c_next.glossary.items()}
+        canon_text = next_text
+    cid = blake3_b32(canon_text.encode("utf-8"))
+    return {
+        "canonical": canon_text,
+        "contract_id": cid,
+        "symbol": accord_symbol(cid),
+        "glossary": glossary,
+    }
+
+
+def exec_contract_from_lib(lib_acc_text, *, max_stdin=None, stack=None):
+    """Derive a canonical `executable { ... }` `.acc` contract directly from a filter library `.acc`
+    contract of shape `contract (a0: &out [u8; K], a1: &[u8]) { requires a1.len <= M; ensures a0 == E(a1); stack(L) }`."""
+    lib = canonicalize(lib_acc_text)
+    consts, spec_fns, contracts = _parse_ocl_ast(lib["canonical"])
+    cd = next(iter(contracts.values()))
+    if len(cd.params) != 2:
+        raise ValueError(f"--to-exec requires a 2-parameter filter library `(out: &out [u8; K], inp: &[u8])`, got {len(cd.params)} params")
+    p0, p1 = cd.params
+    unwrap = lambda t: t.base if isinstance(t, TypeRef) else t
+    t0, t1 = unwrap(p0.ty), unwrap(p1.ty)
+    i0 = unwrap(t0.inner) if isinstance(t0, RefType) else None
+    i1 = unwrap(t1.inner) if isinstance(t1, RefType) else None
+    if not (isinstance(t0, RefType) and t0.mode == "out" and isinstance(i0, ArrayType)
+            and isinstance(i0.length, IntLit) and isinstance(t1, RefType) and t1.mode == "ref"
+            and isinstance(i1, SliceType)):
+        raise ValueError("--to-exec requires signature `(a0: &out [u8; K], a1: &[u8])`")
+    out_len = i0.length.value
+    lib_max, lib_stack, ens_rhs, needs = None, 0, None, []
+    for cl in cd.contracts:
+        if cl.kind == "requires":
+            for e in cl.items:
+                if (isinstance(e, BinExpr) and e.op == "<="
+                        and isinstance(e.lhs, FieldExpr) and e.lhs.field == "len"
+                        and isinstance(e.lhs.base, IdentExpr) and e.lhs.base.name == p1.name
+                        and isinstance(e.rhs, IntLit)):
+                    lib_max = e.rhs.value
+        elif cl.kind == "ensures":
+            for e in cl.items:
+                if (isinstance(e, BinExpr) and e.op == "=="
+                        and isinstance(e.lhs, IdentExpr) and e.lhs.name == p0.name):
+                    ens_rhs = e.rhs
+        elif cl.kind == "needs":
+            needs.extend(cl.items)
+        elif cl.kind == "stack" and isinstance(cl.items[0], IntLit):
+            lib_stack = cl.items[0].value
+    if ens_rhs is None:
+        raise ValueError("--to-exec requires an `ensures a0 == ...` clause on the library contract")
+    limit = max_stdin if max_stdin is not None else lib_max
+    if limit is None:
+        raise ValueError("--to-exec needs `--max-stdin N` (or `requires a1.len <= N` in the library contract)")
+    if lib_max is not None and limit > lib_max:
+        raise ValueError(f"--max-stdin {limit} exceeds library contract limit {lib_max}")
+    if stack is None:
+        inp_off = ((out_len + 15) // 16) * 16
+        frame = ((inp_off + limit + 1 + 15) // 16) * 16
+        stack = ((frame + lib_stack + 64 + 4095) // 4096) * 4096
+    c = _Canon2(consts, spec_fns, {})
+    rhs_s = format_expr(c.rw_expr(ens_rhs, {p1.name: "stdin"}, [0]))
+    body = [f"    requires stdin.len <= {limit}", f"    ensures stdout == {rhs_s}"]
+    if needs:
+        body.append(f"    needs({', '.join(sorted(set(needs)))})")
+    body.append(f"    stack({stack})")
+    raw_exec = "\n\n".join(c.emitted_consts + c.emitted_fns + ["\n".join(["executable {"] + body + ["}"])]) + "\n"
+    return canonicalize_exec(raw_exec)
+
 
 def canonicalize(ocl_text, contract_name=None):
     """Canonicalize an Ode 2.0 `.acc` contract to deterministic nameless UTF-8 + 52-char BLAKE3 ID."""
@@ -485,6 +605,10 @@ def canonicalize_file(path, contract_name=None, target=None, stores=()):
     """Canonicalize an Ode 2.0 `.ode` source file or Accord `.acc` contract file."""
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
+    if re.search(r"(?m)^executable\s*\{", text):
+        res = canonicalize_exec(text)
+        check_acc_filename(path, res["contract_id"])
+        return res
     if path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
         res = canonicalize(text, contract_name=contract_name)
         check_acc_filename(path, res["contract_id"])

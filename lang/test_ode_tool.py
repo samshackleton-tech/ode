@@ -764,6 +764,129 @@ extern "C" fn flat_bad(x: trace u64<0..100>) -> trace u64<0..51>
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertNotIn('path to this obligation:', r.stdout)
 
+    def test_declarative_filter_exec_and_canon_to_exec(self):
+        # 1. Exact reproduction of real executable .acc contract + canon on `executable { ... }`.
+        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'iaocpbx7wdvgo3mctibskuvrqth3bkrfoir4evsod57zokwfsjua.acc'
+        decode_exec = Path(ROOT) / 'examples' / 'decode' / 'carol_arm64_decode.acc'
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            gen_exec = td_p / 'gen_exec.acc'
+            r = _run('canon', str(decode_lib), '--to-exec', '--max-stdin', '1769472',
+                     '--stack', '1777664', '--out', str(gen_exec))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(gen_exec.read_bytes(), decode_exec.read_bytes())
+            r2 = _run('canon', str(decode_exec), '--json')
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual(json.loads(r2.stdout)['canonical'].encode('utf-8'), decode_exec.read_bytes())
+
+            # 2. Pure helper `fn` canonicalization + full 3-party CLI filter executable on both ISAs.
+            src = td_p / 'zero_filter.ode'
+            src.write_text('''\
+spec fn all_zero_from(s: &[u8], i: nat) -> nat
+    requires i <= s.len
+    decreases s.len - i
+{
+    if i == s.len { 1 }
+    else if s[i] != 0 { 0 }
+    else { all_zero_from(s, i + 1) }
+}
+
+spec fn verdict_byte(s: &[u8], k: nat) -> u8 {
+    if k == 1 { 10 } else if all_zero_from(s, 0) == 1 { 49 } else { 48 }
+}
+
+spec fn verdict_out(s: &[u8]) -> [u8; 2] {
+    [verdict_byte(s, j) for j in 0..2]
+}
+
+fn helper_is_zero(s: &[trace u8]) -> trace u64<0..2>
+    requires s.len <= 70000
+    ensures result == all_zero_from(s, 0)
+    stack(0)
+{
+    var i: trace u64 := 0
+    while i < s.len
+        invariant i <= s.len
+        invariant all_zero_from(s, 0) == all_zero_from(s, i)
+        decreases s.len - i
+    {
+        if s[i] != 0 { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+extern "C" fn zero_verdict(out: &out [trace u8; 2], s: &[trace u8])
+    requires s.len <= 70000
+    ensures out == verdict_out(s)
+    stack(64)
+{
+    let ok = helper_is_zero(s)
+    if ok == 1 {
+        out[0] := 49
+        out[1] := 10
+    } else {
+        out[0] := 48
+        out[1] := 10
+    }
+}
+''')
+            # Derive standalone .acc from private helper `fn`.
+            r_h = _run('canon', str(src), '--fn', 'helper_is_zero', '--json')
+            self.assertEqual(r_h.returncode, 0, r_h.stdout + r_h.stderr)
+            self.assertIn('contract (a0: &[trace u8]) -> trace u64<0..2>', json.loads(r_h.stdout)['canonical'])
+
+            # Derive library .acc and executable .acc.
+            orders = td_p / 'orders'
+            r_l = _run('canon', str(src), '--fn', 'zero_verdict', '--out-dir', str(orders))
+            self.assertEqual(r_l.returncode, 0, r_l.stdout + r_l.stderr)
+            lib_acc = next(orders.glob('*.acc'))
+            carol = td_p / 'carol.acc'
+            r_e = _run('canon', str(lib_acc), '--to-exec', '--out', str(carol))
+            self.assertEqual(r_e.returncode, 0, r_e.stdout + r_e.stderr)
+
+            # Negative controls: --max-stdin exceeding library bound, and undersized stack.
+            r_big = _run('canon', str(lib_acc), '--to-exec', '--max-stdin', '70001')
+            self.assertNotEqual(r_big.returncode, 0)
+            self.assertIn('exceeds library contract limit', r_big.stderr + r_big.stdout)
+            bad_carol = td_p / 'bad_stack.acc'
+            _run('canon', str(lib_acc), '--to-exec', '--stack', '1024', '--out', str(bad_carol))
+            r_st = _run('build-runner', '--preset', 'filter', '--requires', str(lib_acc),
+                        '--contract', str(bad_carol), '--target', 'x86-64', '--out', str(td_p / 'bad.a'))
+            self.assertNotEqual(r_st.returncode, 0)
+            self.assertIn('too small', r_st.stderr + r_st.stdout)
+
+            # Full Bob -> Alice -> Carol 3-party CLI build on BOTH x86-64 and arm64!
+            for tgt, arch in (('x86-64', 'x86_64'), ('arm64', 'arm64')):
+                runner_a = td_p / f'runner_{arch}.a'
+                alice_o = td_p / f'alice_{arch}.o'
+                exe = td_p / f'zero_check_{arch}'
+                rb = _run('build-runner', '--preset', 'filter', '--requires', str(lib_acc),
+                          '--contract', str(carol), '--target', tgt, '--out', str(runner_a))
+                self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+                ra = _run('pack', str(src), '--fn', 'zero_verdict', '--c-abi', '--target', arch,
+                          '--verifier', 'both', '--out', str(alice_o))
+                self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+                rc = _run('link-exec', '--runner', str(runner_a), '--library', str(alice_o),
+                          '--requires', str(lib_acc), '--contract', str(carol), '--out', str(exe))
+                self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+                self.assertIn('VERDICT:           shown', rc.stdout)
+
+            # Live native Linux x86-64 execution on 0 B, 100 B, mismatch, exact 70000 B, and 70001 B fail-stop.
+            import platform
+            if platform.system() == 'Linux' and platform.machine() in ('x86_64', 'AMD64'):
+                exe_x86 = td_p / 'zero_check_x86_64'
+                exe_x86.chmod(0o755)
+                for data, want_rc, want_out in [
+                    (b'', 0, b'1\n'),
+                    (b'\x00' * 100, 0, b'1\n'),
+                    (b'\x00' * 50 + b'x' + b'\x00' * 49, 0, b'0\n'),
+                    (b'\x00' * 70000, 0, b'1\n'),
+                    (b'\x00' * 70001, 1, b''),
+                ]:
+                    p = subprocess.run([str(exe_x86)], input=data, capture_output=True)
+                    self.assertEqual((p.returncode, p.stdout), (want_rc, want_out), len(data))
+
 
 if __name__ == "__main__":
     unittest.main()
