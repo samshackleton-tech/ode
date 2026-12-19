@@ -3361,10 +3361,13 @@ theorem symPrim_flags {f : String} {s s1 : Sym} {x y : Row} {val : EV} {items re
   · simp only [h1, ite_false] at h
     by_cases h2 : (f == "sub64") = true
     · simp only [h2, ite_true] at h
-      obtain ⟨w, _, _, h⟩ := V.bind_ok h
-      cases w with
-      | true => simp only [ite_true] at h; exact ofLin _ _ _ h (symLow_flags s _ _).1 (symLow_flags s _ _).2
-      | false => simp only [Bool.false_eq_true, ite_false] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact ofLin _ _ _ h rfl rfl
+      by_cases hraw : inRangeFast s (Lin.sub x y) = true
+      · simp only [hraw, ite_true] at h; exact ofLin _ _ _ h rfl rfl
+      · simp only [hraw, ite_false] at h
+        obtain ⟨w, _, _, h⟩ := V.bind_ok h
+        cases w with
+        | true => simp only [ite_true] at h; exact ofLin _ _ _ h (symLow_flags s _ _).1 (symLow_flags s _ _).2
+        | false => simp only [Bool.false_eq_true, ite_false] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact ofLin _ _ _ h rfl rfl
     · simp only [h2, ite_false] at h
       by_cases h3 : (f == "equal") = true
       · simp only [h3, ite_true] at h

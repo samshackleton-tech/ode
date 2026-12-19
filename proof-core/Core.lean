@@ -2156,14 +2156,18 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
         inRange s.facts r
         pure (.lin r, s)
   else if f == "sub64" then do
-    let r := Lin.sub (signed x) (signed y)
-    let w ← takeWrapIf (plain s.facts r && plain s.facts (Lin.sub (Lin.const (M64 - 1)) r))
-    if w then
-      let d := symLow s (Lin.add (Lin.sub x y) (Lin.const (M64 : Int))) (M64 : Int)
-      pure (.lin d.1, d.2)
-    else do
-      inRange s.facts r
-      pure (.lin r, s)
+    let raw := Lin.sub x y
+    if inRangeFast s raw then
+      pure (.lin raw, s)
+    else
+      let r := Lin.sub x (signed y)
+      let w ← takeWrapIf (inRangeFast s r)
+      if w then
+        let d := symLow s (Lin.add (Lin.sub x y) (Lin.const (M64 : Int))) (M64 : Int)
+        pure (.lin d.1, d.2)
+      else do
+        inRange s.facts r
+        pure (.lin r, s)
   else if f == "equal" then pure (.equal x y, s)
   else if f == "below" then pure (.below x y, s)
   else if f == "shl64" then

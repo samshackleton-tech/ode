@@ -3500,6 +3500,57 @@ extern "C" fn run_shl_steps(x: &U256, n: trace u64<0..255>) -> trace u64
             with self.assertRaises(ode2_type.Ode2TypeErr):
                 ode2_lower.lower_ode2_source(src_mixed_struct, "mixed.ode")
 
+    def test_sub64_high_minuend_dual_isa(self):
+        """`sub64` keeps minuends >= 3*2^62 as non-negative u64 (not negative), matching `add64`."""
+        src_ok = """
+extern "C" fn sub_max(m: trace u64) -> trace u64
+    ensures result == 18446744073709551615 - m
+    stack(32)
+{
+    return 18446744073709551615 - m
+}
+
+extern "C" fn sub_hi_bound(a: trace u64, b: trace u64) -> trace u64
+    requires a + b < 100
+    ensures result == 13835058055282163712 - a
+    stack(32)
+{
+    return 13835058055282163712 - a
+}
+"""
+        src_bad = """
+extern "C" fn sub_hi_underflow(a: trace u64) -> trace u64
+    ensures result == 13835058055282163712 - a
+    stack(32)
+{
+    return 13835058055282163712 - a
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "sub_hi.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_ok)
+            for fn_name in ("sub_max", "sub_hi_bound"):
+                cids = set()
+                for arch in ("x86_64", "arm64"):
+                    obj = os.path.join(td, f"{fn_name}_{arch}.o")
+                    res = ode_audit.pack_verified(p, obj, fn_name=fn_name, target=arch, c_abi=True, verifier="both")
+                    self.assertEqual(res["verdict"], "shown", (fn_name, arch, res))
+                    self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                    self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                    aud = ode_audit.audit_binary(obj, expect_contract=res["contract_b32"], verifier="both")
+                    self.assertEqual(aud["verdict"], "shown", (fn_name, arch, aud))
+                    cids.add(res["contract_b32"])
+                self.assertEqual(len(cids), 1, (fn_name, cids))
+
+            # Negative control: without an upper bound on `a`, `3*2^62 - a` can underflow and must be refused.
+            p_bad = os.path.join(td, "sub_bad.ode")
+            with open(p_bad, "w", encoding="utf-8") as f:
+                f.write(src_bad)
+            for arch in ("x86_64", "arm64"):
+                with self.assertRaises(ode_audit.PackProofError):
+                    ode_audit.pack_verified(p_bad, os.path.join(td, f"bad_{arch}.o"), target=arch, c_abi=True, verifier="both")
+
 
 if __name__ == "__main__":
     unittest.main()

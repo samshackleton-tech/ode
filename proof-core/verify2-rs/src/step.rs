@@ -1988,8 +1988,18 @@ pub fn eval_table_expr(
             "sub64" => {
                 let (a, b, mk) = eval2(st, stream)?;
                 let m64 = r_const_u64(M64_U64);
-                let res = r_sub(&r_signed(&a), &r_signed(&b));
-                let plain_ok = st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res));
+                let raw = r_sub(&a, &b);
+                if st.facts.plain(&raw) && st.facts.plain(&r_sub(&m64, &raw)) {
+                    return Ok((TableVal::Row(raw), mk));
+                }
+                if let Some(ub) = row_word32_upper(st, &raw) {
+                    if ub <= Int::from(M64_U64) {
+                        return Ok((TableVal::Row(raw), mk));
+                    }
+                }
+                let res = r_sub(&a, &r_signed(&b));
+                let plain_ok = (st.facts.plain(&res) && st.facts.plain(&r_sub(&m64, &res)))
+                    || row_word32_upper(st, &res).is_some_and(|ub| ub <= Int::from(M64_U64));
                 if !plain_ok && matches!(stream.peek(), Some(crate::parser::ProofItem::Tag(t, _)) if t == "wrap") {
                     stream.pos += 1;
                     let wrapped = sym_low(&r_add(&r_sub(&a, &b), &r_const(pow2(64))), &pow2(64), st);
