@@ -2226,18 +2226,13 @@ t live
 t live
 t live
 t live
-r -1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1
-r 18446744073709551615 0 0 0 0 0 0 0 -1
-r -18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
-s 0 1 1 1 1
-s 2 1 3 1 1
-q
-r -1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1
-r 18446744073709551615 0 0 0 0 0 0 0 -1
-r -18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
-s 0 1 1 1 1
-s 2 1 3 1 1
-q
+d -1 7:1 41:-1
+d 18446744073709551615 7:-1
+d -18446744073709551615 41:1
+q 0 1 2
+d -1 7:1 26:-1
+d -18446744073709551615 26:1
+q 3 1 4
 ";
         let tab = x86_table();
         let st = parse_statement_str(stmt_txt).unwrap();
@@ -2264,8 +2259,8 @@ q
         let err = verify_statement(&tab, &st_hidden, &pf).unwrap_err();
         assert!(err.contains("trace"), "unexpected error: {err}");
 
-        // Negative control 4: forged `r` starting row -> MUST REFUSE!
-        let forged_pf = pf_txt.replacen("r -1 ", "r -99 ", 1);
+        // Negative control 4: forged `d` starting row -> MUST REFUSE!
+        let forged_pf = pf_txt.replacen("d -1 ", "d -99 ", 1);
         let pf_forged = parse_proof_str(&forged_pf).unwrap();
         assert!(verify_statement(&tab, &st, &pf_forged).is_err());
     }
@@ -2311,18 +2306,13 @@ t live
 t live
 t live
 t live
-r -1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1
-r 18446744073709551615 -1
-r -18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
-s 0 1 1 1 1
-s 2 1 3 1 1
-q
-r -1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1
-r 18446744073709551615 -1
-r -18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
-s 0 1 1 1 1
-s 2 1 3 1 1
-q
+d -1 0:1 74:-1
+d 18446744073709551615 0:-1
+d -18446744073709551615 74:1
+q 0 1 2
+d -1 0:1 41:-1
+d -18446744073709551615 41:1
+q 3 1 4
 ";
         let tab = arm_table();
         let st = parse_statement_str(stmt_txt).unwrap();

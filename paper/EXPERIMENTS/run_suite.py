@@ -1078,14 +1078,15 @@ def _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script):
                         word = struct.unpack_from("<I", text_bytes, r_offset)[0]
                         word = (word & 0xFC000000) | (disp & 0x03FFFFFF)
                         struct.pack_into("<I", text_bytes, r_offset, word)
-            sym_name = f"ode_{expected_contract_id_for(task, target)}"
+            cid = expected_contract_id_for(task, target)
+            sym_names = {f"accord_{cid}", f"ode_{cid}"}
             entry_off = None
             for s in elf["symbols"]:
-                if s["name"] == sym_name:
+                if s["name"] in sym_names:
                     entry_off = s["value"]
                     break
             if entry_off is None:
-                return "fail", f"symbol {sym_name} not found in .o"
+                return "fail", f"symbol accord_{cid} not found in .o"
             with tempfile.TemporaryDirectory(prefix="ode_nat_arm64_") as td:
                 td_p = Path(td)
                 bin_p = td_p / "text.bin"
@@ -1108,10 +1109,14 @@ def _native(out_o, task, target, harness, x86_exec_script, arm64_exec_script):
         return "skipped", f"local host is {platform.system()}/{platform.machine()}"
     if target == "x86_64":
         if platform.system() == "Linux" and platform.machine() == "x86_64":
+            cid = expected_contract_id_for(task, target)
+            import ode_audit
+            syms = {s["name"] for s in ode_audit.parse_elf64(out_o.read_bytes())["symbols"]}
+            alias = [f"-Dode_{cid}=accord_{cid}"] if f"accord_{cid}" in syms and f"ode_{cid}" not in syms else []
             with tempfile.TemporaryDirectory(prefix="ode_nat_x86_") as td:
                 td_p = Path(td)
                 exe_p = td_p / "run_x86"
-                rc_c, out_c, _ = run_tool(["cc", "-O2", str(harness), str(out_o), "-o", str(exe_p)], td_p)
+                rc_c, out_c, _ = run_tool(["cc", "-O2", *alias, str(harness), str(out_o), "-o", str(exe_p)], td_p)
                 if rc_c != 0:
                     return "fail", f"cc failed: {out_c[:200]}"
                 rc_r, out_r, _ = run_tool([str(exe_p)], td_p)
@@ -1133,7 +1138,7 @@ def parse_audit_metrics(audit_out: str) -> dict:
     binary = re.search(r"BLAKE3\(binary\):\s+([a-z2-7]{52})", audit_out)
     if binary:
         m['binary_id'] = binary.group(1)
-    proof = re.search(r"PROOF:\s+(\d+) B in \.ode\.proof", audit_out)
+    proof = re.search(r"PROOF:\s+(\d+) B in \.(?:accord|ode)\.proof", audit_out)
     if proof:
         m["proof_bytes"] = int(proof.group(1))
     cov = re.search(r"COVERAGE:\s+.*?\((\d+) functions?.*?, (\d+) instructions?, (\d+)(?:/\d+)? B", audit_out)

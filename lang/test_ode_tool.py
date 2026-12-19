@@ -419,8 +419,18 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                     self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
                     self.assertIn('a library takes no source or simulation options', bad.stderr)
                 index, = report['functions']
-                self.assertEqual(index['steps'], original.count('\ns '))
-                self.assertEqual(index['items'], sum(original.count('\n' + k) for k in ('t ', 'k ', 'q')))
+                def count_q_steps(text):
+                    total = 0
+                    for ln in text.splitlines():
+                        if ln.startswith('q '):
+                            if ' | ' in ln:
+                                total += len(ln.split(' | ', 1)[1].split()) // 5
+                            else:
+                                total += max(0, len(ln.split()) - 2)
+                    return total
+                self.assertEqual(index['steps'], count_q_steps(original))
+                self.assertEqual(index['items'], sum(1 for ln in original.splitlines()
+                                                     if ln.split()[:1] in (['t'], ['k'], ['q'], ['clear'])))
                 split, = index['split_lines']
                 self.assertEqual(bundle.splitlines()[split-1], 't split')
                 cut = view('--line', str(split+1), '--asm')
@@ -438,47 +448,52 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 self.assertEqual([(a['first'], a['last']) for a in node['arms']],
                                  [(first+1, second), (second+1, len(records))])
                 self.assertFalse(any(a['follows_before_split'] for a in node['arms']))
-                hit = view('--line', '7')['detail']
-                self.assertEqual((hit['first'], hit['last']), (5, 8))
+                first_q = next(i for i, row in enumerate(records, 1) if row.startswith('q '))
+                hit = view('--line', str(first_q))['detail']
+                self.assertEqual((hit['first'], hit['last']), (first_q, first_q))
                 self.assertEqual(hit['derivation'][1]['reason'], 'negated goal')
                 self.assertEqual(hit['derivation'][-1]['fact'], '-1 >= 0')
                 self.assertEqual(hit['derivation'][0]['reason'], 'also an entry fact')
                 self.assertFalse(hit['case_path'])
                 # Repeat the question inside the first case, padding only
-                # the first child with a duplicate premise. Neither the
-                # number of tags nor the midpoint tells us where it ends.
-                left = records[first:second]
+                # the first child with a blank line. Neither tag count nor
+                # midpoint tells us where it ends. Keep row defs once so
+                # row IDs in the sibling arm stay unchanged.
+                left_all = records[first:second]
+                left_d = [ln for ln in left_all if ln.startswith('d ')]
+                left = [ln for ln in left_all if not ln.startswith('d ')]
                 longer = left.copy()
-                pos = next(i for i, row in enumerate(left) if row.startswith('s '))
-                longer.insert(pos, left[pos-1])
-                nested = records[:first] + records[first-2:first] + longer + left + records[second:]
+                longer.insert(1, '')
+                nested = records[:first-2] + left_d + records[first-2:first] + records[first-2:first] + longer + left + records[second:]
                 put_proof(obj, ('\n'.join(nested) + '\n').encode())
-                later = first + 2 + len(longer) + len(left) + 1
+                outer_split = split + len(left_d)
+                inner_first = outer_split + 3
+                later = outer_split + 3 + len(longer) + len(left) + 1
                 probe = view('--line', str(later))
                 outer, = probe['functions'][0]['cases']
                 inner = outer['arms'][0]['split']
-                self.assertEqual(inner['arms'][0]['last'], first + 2 + len(longer))
+                self.assertEqual(inner['arms'][0]['last'], outer_split + 3 + len(longer))
                 self.assertTrue(inner['arms'][0]['follows_before_split'])
                 self.assertFalse(inner['arms'][1]['follows_before_split'])
                 self.assertEqual(outer['arms'][1]['first'], later)
-                self.assertEqual([(c['line'], c['side']) for c in probe['detail']['case_path']], [(split, 2)])
+                self.assertEqual([(c['line'], c['side']) for c in probe['detail']['case_path']], [(outer_split, 2)])
                 inside = view('--line', str(inner['arms'][0]['first']))['detail']
                 self.assertEqual([(c['line'], c['side']) for c in inside['case_path']],
-                                 [(split, 1), (split+2, 1)])
+                                 [(outer_split, 1), (outer_split+2, 1)])
                 # Leading decimal zeros do not change the row or its local
                 # index. Header offsets must still count CRLF as one line.
                 zeros = '0' * 4301
-                padded = bundle.replace('s 0 18 ', 's ' + zeros + ' 18 ', 1)
-                padded = padded.replace('r -1 ', 'r -' + zeros + '1 ', 1)
+                padded = bundle.replace(' | 0 18 ', ' | ' + zeros + ' 18 ', 1)
+                padded = padded.replace('d -1 ', 'd -' + zeros + '1 ', 1)
                 put_proof(obj, padded.replace('\n', '\r\n').encode())
-                self.assertEqual(view('--line', '7')['detail'], hit)
+                self.assertEqual(view('--line', str(first_q))['detail'], hit)
                 wrong = view('--expect-contract', 'a' * 52, rc=1)
                 self.assertNotIn('functions', wrong)
                 self.assertIn('contract hash mismatch', str(wrong['errors']))
-                bad = bundle.replace('\ns 0 18 1 1 1\n', '\ns 0 0 1 1 1\n', 1)
+                bad = bundle.replace(' | 0 18 1 1 1', ' | 0 0 1 1 1', 1)
                 self.assertNotEqual(bundle, bad)
                 put_proof(obj, bad.encode())
-                result = view('--line', '7', rc=1)
+                result = view('--line', str(first_q), rc=1)
                 self.assertNotIn('detail', result)
                 self.assertIn('arithmetic', str(result['errors']))
 
@@ -493,14 +508,14 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                             '--out', str(obj))
                 self.assertEqual(pack.returncode, 0, pack.stderr + pack.stdout)
                 header = audit.read_proof(obj)
-                put_proof(obj, header + b't split\nk 0 -1\nt split\nk 0\n')
-                run = _run('advise', str(obj), '--line', '4', '--json')
+                put_proof(obj, header + b'd 0 0:-1\nd 0\nt split\nk 0\nt split\nk 1\n')
+                run = _run('advise', str(obj), '--line', '6', '--json')
                 self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
                 report = json.loads(run.stdout)
                 outer, = report['functions'][0]['cases']
                 left, right = outer['arms']
                 self.assertNotIn('value', left)  # not a bit
-                self.assertEqual((left['first'], left['last']), (4, 5))
+                self.assertEqual((left['first'], left['last']), (6, 7))
                 self.assertIsNone(right['first'])
                 self.assertTrue(all(a['first'] is None for a in left['split']['arms']))
                 detail = report['detail']
@@ -510,8 +525,8 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 # At depth eight a leaf consumes no items. The next tag
                 # starts its parent's sibling arm, not a ninth level.
                 for count in (9, 255, 256):
-                    put_proof(obj, header + b't split\nk 0\n' * count)
-                    run = _run('advise', str(obj), '--line', '18', '--json')
+                    put_proof(obj, header + b'd 0\n' + b't split\nk 0\n' * count)
+                    run = _run('advise', str(obj), '--line', '19', '--json')
                     if count == 256:
                         self.assertEqual(run.returncode, 1, run.stdout[:120] + run.stderr)
                         self.assertIn('more than is asked', run.stdout)
@@ -526,7 +541,7 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                         level = [a['split'] for node in level for a in node['arms'] if 'split' in a]
                     self.assertEqual(widths, [1] * 7 + [2] if count == 9 else [2**i for i in range(8)])
                     path = report['detail']['case_path']
-                    self.assertEqual([c['line'] for c in path], list(range(2, 16, 2)))
+                    self.assertEqual([c['line'] for c in path], list(range(3, 17, 2)))
                     self.assertEqual([c['side'] for c in path], [1] * 6 + [2])
 
     def test_01_hash_canon_advise_check_pack_audit_spec_test_refute(self):

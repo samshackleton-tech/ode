@@ -95,7 +95,7 @@ BINARY:   /tmp/all_zero.o
 
 Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness proof covers the Lean verifier, not Rust.
 
-**Inspect a deduction.** Run `ode advise /tmp/all_zero.o`. Add `--line 12` to see why adding the address and index gives a nonnegative sum. In this build lines 12–17 contradict the negated goal; use your listing's line numbers. For discovery attempts instead, add `--show-search` to `pack`.
+**Inspect a deduction.** Run `ode advise /tmp/all_zero.o`. Add `--line 15` to see why adding the address and index gives a nonnegative sum (line 15 here; use your listing). Add `--show-search` to `pack` for discovery attempts.
 
 ### What the verdict covers
 

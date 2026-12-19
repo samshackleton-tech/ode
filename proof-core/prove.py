@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records
+from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records, encode_proof_lines
 import built, ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
@@ -267,19 +267,20 @@ def parse_row(s, sparse=False):
 
 
 def row_text(c, k):
-    """A row ({name: multiple}, number) as the verifier writes it: the number, then the multiples, no zeros at the end."""
-    top = max((int(n[1:]) for n, v in c.items() if v), default=-1)
-    return " ".join([str(k)] + [str(c.get(f"v{i:05d}", 0)) for i in range(top + 1)])
+    """Canonical sparse proof row `CONST [COL:COEF ...]` (strictly increasing nonzero columns)."""
+    nz = sorted((int(n[1:]), v) for n, v in c.items() if v)
+    if not nz:
+        return str(k)
+    return str(k) + " " + " ".join(f"{i}:{v}" for i, v in nz)
 
 
 def proof_text(proof):
-    """A proof of arithmetic as the verifier reads it: the starting rows (emitted explicitly as `r ...`
-    lines so the proof does not depend on any verifier's internal fact-list order), then the steps.
-    Prunes any starting rows or intermediate steps not reachable from the final contradiction step."""
+    """One atomic relocatable arithmetic proof record (`Q <r0> ; <r1> [| i a j b d ...]`) before
+    row-dictionary encoding. Prunes any starting rows or intermediate steps not reachable from the
+    final contradiction step."""
     starts, steps = proof
     n_starts = len(starts)
     if steps:
-        # Backward reachability from the final step so every emitted `r`/`s` line is load-bearing.
         need = {n_starts + len(steps) - 1}
         for si in range(len(steps) - 1, -1, -1):
             idx = n_starts + si
@@ -295,14 +296,16 @@ def proof_text(proof):
             remap[n_starts + old_s] = len(used_starts) + new_s
         starts = [starts[k] for k in used_starts]
         steps = [(remap[steps[si][0]], steps[si][1], remap[steps[si][2]], steps[si][3]) for si in used_steps]
-    out = ["r " + row_text(c, k) for c, k in starts]
+    r_strs = [row_text(c, k) for c, k in starts]
     rows = [(dict(c), k) for c, k in starts]
+    s_parts = []
     for i, a, j, b in steps:
         g = 0
         for n in set(rows[i][0]) | set(rows[j][0]): g = gcd(g, abs(a * rows[i][0].get(n, 0) + b * rows[j][0].get(n, 0)))
         rows.append(varith.combine(rows[i], a, rows[j], b))
-        out.append(f"s {i} {a} {j} {b} {max(g, 1)}")
-    return out + ["q"]
+        s_parts.append(f"{i} {a} {j} {b} {max(g, 1)}")
+    head = "Q " + " ; ".join(r_strs)
+    return [head + (" | " + " ".join(s_parts) if s_parts else "")]
 
 
 def bearing(system, seed):
@@ -1398,8 +1401,8 @@ def _comparison(what, facts, d):
 
 
 def _item_ends(proof):
-    """An arithmetic derivation ending in q counts as one item."""
-    return (i+1 for i, line in enumerate(proof) if line == 'q' or line.startswith(('t ', 'k ', 'clear ')))
+    """Each complete proof item (`Q`/`q`, `t`, `K`/`k`, `clear`) counts as one item."""
+    return (i+1 for i, line in enumerate(proof) if line.startswith(('Q ', 'q ', 't ', 'K ', 'k ', 'clear ')))
 
 
 def _step_depth(proof):
@@ -1469,9 +1472,9 @@ class SearchAttempt:
             return
         self.charge(work)
         last = proof[-1] if proof else 'start'
-        if last == 'q':
+        if last.startswith(('Q ', 'q ')):
             last = 'arithmetic'
-        elif last.startswith('k '):
+        elif last.startswith(('K ', 'k ')):
             last = 't split' if len(proof) > 1 and proof[-2] == 't split' else 'k'
         elif last.startswith('clear '):
             last = 'clear'
@@ -1560,7 +1563,7 @@ class Prover:
                 continue
             if cut < len(proof) and proof[cut] == "t each":
                 break
-            if not (cut > 0 and proof[cut - 1].startswith(("r ", "s "))):
+            if not (cut > 0 and proof[cut - 1].startswith("d ")):
                 cand = proof[:cut] + ["t each"]
                 ans = parse_reply(self.ask(cand))
                 if ans.is_shown or ans.is_need():
@@ -1587,7 +1590,7 @@ class Prover:
         the verifier the equal, greater and less cases, in order. Charge both
         records; do not spend a search choice rediscovering the second row.
         """
-        cases = [line for r in rows for line in ('t split', 'k ' + row_text(dict(r.c), r.k))]
+        cases = [line for r in rows for line in ('t split', 'K ' + row_text(dict(r.c), r.k))]
         if question.at_return:
             # Cases on a previous return are siblings, not ancestors. A
             # local introduced by the specification is not in scope here.
@@ -1629,7 +1632,7 @@ class Prover:
                 positions = [cut]
             else:
                 positions = (i for i in reversed([0, *_item_ends(proof)])
-                             if i == len(proof) or not proof[i].startswith('k '))
+                             if i == len(proof) or not proof[i].startswith(('K ', 'k ')))
             for cut in itertools.islice(positions, 96):
                 cand = proof[:cut] + cases
                 ans = parse_reply(self.ask(cand))
@@ -1732,7 +1735,7 @@ class Prover:
         self.runs += 1
         if FROM_THE_START or not os.path.exists(session.EXE):
             # the verifier itself, from the proof's first line each time
-            write_records(self.out, self.lines + proof)
+            write_records(self.out, encode_proof_lines(self.lines + proof))
             ans = subprocess.run([EXE, table_for(self.statement), self.statement, self.out], capture_output=True, text=True).stdout
         else:
             # `odeprove` says what the verifier would say, and goes only through the lines that are new (session.py)
@@ -1964,7 +1967,7 @@ class Prover:
                 raise NoPlace(self.last)
             if not rep.is_need():
                 if "kept out of the trace" in said and self.trace_exprs and "trace-clear" not in said:
-                    write_records(self.out, self.lines + proof)
+                    write_records(self.out, encode_proof_lines(self.lines + proof))
                     fail_pc, _, _ = locate(self.statement, self.out)
                     if fail_pc is not None:
                         with self.speculative(restore_diag=True, fallback_last=said, fallback_proof=proof) as ok:
@@ -2008,7 +2011,7 @@ class Prover:
                 if p is None:
                     if what == "entail" and self.wrap_pcs:
                         if fail_pc is None:
-                            write_records(self.out, self.lines + proof)
+                            write_records(self.out, encode_proof_lines(self.lines + proof))
                             fail_pc, _, _ = locate(self.statement, self.out)
                         if fail_pc is not None and fail_pc in self.wrap_pcs:
                             # If we proved the lower bound here before finding that the
@@ -2042,7 +2045,7 @@ class Prover:
                     # Guard against a loop with no place spinning `t live` forever (REVIEW item 4):
                     lives = proof.count("t live")
                     if lives >= 80 and lives % 40 == 0:
-                        write_records(self.out, self.lines + proof)
+                        write_records(self.out, encode_proof_lines(self.lines + proof))
                         pc, _, msg = locate(self.statement, self.out)
                         if pc is not None and "with no place" in msg:
                             self.last = f"at +{pc}\n{msg}"; self.last_proof = proof
@@ -2115,7 +2118,7 @@ class Prover:
                     # lacks nothing). `t next` ends the rows of a point: as many as put the row where it is
                     # lacked, which is where the verifier then needs the row's proof from these same facts.
                     for passed in range(9):
-                        trial = proof + ["t next"] * passed + ["k " + dense_row]
+                        trial = proof + ["t next"] * passed + ["K " + dense_row]
                         ans_rep = parse_reply(self.ask(trial))
                         if ans_rep.is_need("entail") and raw_g in ans_rep.raw_goals and ans_rep.raw_facts == rep.raw_facts:
                             proof, next_rep = trial, ans_rep
@@ -2556,7 +2559,7 @@ class Prover:
                             break
                         elif tok in ("t lt", "t ge"):
                             tail_branches += 1
-                        elif tok.startswith(("t eq", "t gt", "r ", "s ", "q")):
+                        elif tok.startswith(("t eq", "t gt", "Q ", "q ")):
                             continue
                         else:
                             break
@@ -2705,7 +2708,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             def _dedup_slots(arg):
                 return list(dict.fromkeys(arg if isinstance(arg, (list, tuple)) else [arg]))
             def _emit_fail(fin_last_v, fin_proof_v, lines_v, tot_runs_v, is_fast, is_hard, limit_reasons):
-                write_records(out, lines_v + fin_proof_v)
+                write_records(out, encode_proof_lines(lines_v + fin_proof_v))
                 if is_fast and not is_hard and limit_reasons:
                     why_s = ", ".join(sorted(limit_reasons))
                     raise SystemExit(
@@ -2730,7 +2733,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     if nth + 1 < len(efforts):
                         early = True
                         break
-                    write_records(out, head + seed_proof)
+                    write_records(out, encode_proof_lines(head + seed_proof))
                     raise SystemExit(f'prove: no proof of {symbol} found (search budget exceeded after '
                                      f'{runs} verifier queries; no query left for a retry).')
                 rem_fact_work = max_fact_work - tot_fact_work if max_fact_work > 0 else None
@@ -2795,7 +2798,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                             fin_proof = p.deepest_proof
                     tot_runs = runs + p.runs
                     p.close()
-                    write_records(out, p.lines + fin_proof)
+                    write_records(out, encode_proof_lines(p.lines + fin_proof))
                     why = f", {ge.args[0]}" if ge.args and isinstance(ge.args[0], str) else ""
                     raise SystemExit(stopped_text(symbol, fin_last, tot_runs, why))
                 except Unkept as e:
@@ -2909,7 +2912,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     continue
                 except NoPlace:
                     p.close()
-                    write_records(out, p.lines + p.last_proof)
+                    write_records(out, encode_proof_lines(p.lines + p.last_proof))
                     raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
                 if proof is None:
                     fin_last = p.best_last or p.last
@@ -2935,9 +2938,10 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                 if p.observer is not None:
                     p.observer.trim_from = p.runs
                 proof = _minimize_proof(p, proof)
-                res_done = p.lines + proof
+                wire_proof = encode_proof_lines(p.lines + proof)
+                res_done = wire_proof
                 res_runs = previous_queries + p.runs
-                res_len = len(proof)
+                res_len = len(wire_proof) - len(p.lines)
                 p.close()
                 return res_done, res_runs, res_len
         except SystemExit as stop:

@@ -1030,13 +1030,12 @@ def main (args : List String) : IO UInt32 := do
       block := .outside
       fns := job.fns.map fun f =>
         if f.name == name then { f with proof := [], places := [], checks := [] } else f }
-    let batchItems (j : Job) : Except String (List Item) := do
+    let batchItems (j : Job) : Except String (List Item × Array Row) := do
       if j.cur != some name then throw "refused: a batch cannot start another function"
-      j.checkEnd
       let some f := j.fns.find? (fun f => f.name == name) | throw "refused: missing batch target"
       unless f.places.isEmpty && f.checks.isEmpty do
         throw "refused: put places, joins and checks in the proof head, not in a batch"
-      return f.proof.reverse
+      return (f.proof.reverse, j.rowDict)
 
     -- Verify any functions before `name` (unless `--only`), and capture `name`'s context + trailing functions.
     let mut done : List (String × Contract) := []
@@ -1075,8 +1074,9 @@ def main (args : List String) : IO UInt32 := do
     let s0 := entrySym ctx
     let initState : DriverState := { next := 0, jdone := [], stack := [.instr PATH true s0 [] [] s0 0, .checkFinished] }
     let mut items : Array Item := tf.proof.toArray
+    let mut curRowDict : Array Row := job.rowDict
     let mut ckpts : Array DriverState := #[initState]
-    let mut batches : Array (Nat × Nat) := #[]
+    let mut batches : Array (Nat × Nat × Nat) := #[]
 
     let maxFacts : Nat ← do
       match (← IO.getEnv "ODE_PROVE_MAX_FACTS") with
@@ -1105,21 +1105,23 @@ def main (args : List String) : IO UInt32 := do
         match words command with
         | ["lines", count] =>
           let some n := recordNat count | say "refused: expected a decimal record count\n.end\n"; return 2
-          let mut batch := Except.ok (ε := String) baseJob
+          let mut batch := Except.ok (ε := String) { baseJob with rowDict := curRowDict }
           for _ in [:n] do
             let some line ← nextRecord stdin | say "refused: EOF inside counted batch\n.end\n"; return 2
             batch := batch.bind fun j => Job.line table true j line
           match batch.bind batchItems with
           | .error why => say s!"{why}\n.end\n"
-          | .ok [] => say "refused: no line of a proof among those given\n.end\n"
-          | .ok newItems =>
+          | .ok ([], _) => say "refused: no line of a proof among those given\n.end\n"
+          | .ok (newItems, newRowDict) =>
             let prevItemsLen := items.size
             let prevCkptsLen := ckpts.size
+            let prevDictLen := curRowDict.size
             let items' := items ++ newItems.toArray
             let (msg, more, ckpts') := evalCurrent items' ckpts
             if more then
-              batches := batches.push (prevItemsLen, prevCkptsLen)
+              batches := batches.push (prevItemsLen, prevCkptsLen, prevDictLen)
               items := items'
+              curRowDict := newRowDict
               ckpts := ckpts'
               say (msg ++ "\n.more\n")
             else
@@ -1127,10 +1129,11 @@ def main (args : List String) : IO UInt32 := do
               say (msg ++ "\n.end\n")
         | ["back"] =>
           if h : 0 < batches.size then
-            let (prevItemsLen, prevCkptsLen) := batches[batches.size - 1]
+            let (prevItemsLen, prevCkptsLen, prevDictLen) := batches[batches.size - 1]
             batches := batches.pop
             items := items.shrink prevItemsLen
             ckpts := ckpts.shrink prevCkptsLen
+            curRowDict := curRowDict.shrink prevDictLen
           say ".back\n"
         | _ => say "refused: expected lines N or back\n.end\n"; return 2
       return 0

@@ -47,17 +47,17 @@ statement's kinds in it is refused.
     keep REGISTER…
     fact EXPRESSION
     decreases EXPRESSION
+    d CONST [COL:COEF …]      define the next 0-based row ID in this function's row dictionary (columns
+                              in strictly increasing decimal order < 65536, coefficients nonzero). The sum of
+                              the constant and each coefficient times the variable at COL must be at least 0.
     t NAME [N]                a word that a rule of the verifier reads where it has come to (`live`, `lt`,
                               `open 2`, …): the lines stand in the order in which the verifier comes to them
-    k ROW                     before a call or an `ensures` of a run of words, prove the row from the facts
+    k ID                      before a call or an `ensures` of a run of words, prove row ID from the facts
                               and then keep it too. `t next` ends the rows of that point.
-    t split                   followed by `k ROW`: show the return under the row and under its negation
-    r ROW / s … / q           one or more premise rows, zero or more steps, then the end. Each premise
-                              must occur in the context. Steps use decimal natural numbers and number
-                              the rows of this derivation from zero in the order written.
-
-A ROW gives the constant, then the coefficients through the last nonzero one. The sum of the constant
-and each coefficient times the variable at its position must be at least zero.
+    t split                   followed by `k ID`: show the return under row ID and under its negation
+    q ID… [| I A J B D …]     one atomic arithmetic refutation: one or more premise row IDs, then optional
+                              5-tuple decimal steps after `|` (omitting `|` sums the premises with unit
+                              weights). Each premise must occur in the context; step indices are local to q.
 
 An EXPRESSION is written with brackets: (num 1) (name x) (bin + A B) (ifx C A B) (index A I) (call f A…)
 (list A…).

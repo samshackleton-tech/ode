@@ -117,9 +117,11 @@ def r_subst(vals, r):
 
 
 def r_fmt(r):
-    if not r[1]:
+    """Format `(const, coeffs_tuple)` as canonical sparse `CONST [COL:COEF ...]`."""
+    nz = [f"{i}:{x}" for i, x in enumerate(r[1]) if x]
+    if not nz:
         return str(r[0])
-    return str(r[0]) + " " + " ".join(str(x) for x in r[1])
+    return str(r[0]) + " " + " ".join(nz)
 
 
 def _row_to_lin(r):
@@ -135,13 +137,13 @@ def _raw_to_row(raw):
 
 
 def _derive_refute(facts, extra):
-    """Find a verified Farkas/Gomory refutation of `facts + extra`, formatted as `r`/`s`/`q` lines."""
+    """Find a verified Farkas/Gomory refutation of `facts + extra`, returning `(starts, steps)`."""
     all_rows = list(facts) + list(extra)
     system = [_row_to_lin(r) for r in all_rows]
     # Check direct negative constant first.
     for r in all_rows:
         if not r[1] and r[0] < 0:
-            return [f"r {r_fmt(r)}", "q"]
+            return ([r], [])
     got = kprove.derive(system)
     if got is None:
         return None
@@ -152,7 +154,7 @@ def _derive_refute(facts, extra):
     if not all(s in known for s in starts):
         return None
     sim = list(starts)
-    step_lines = []
+    steps = []
     for i, a, j, b in steps_raw:
         p, q = sim[i], sim[j]
         comb = r_add(r_scale(a, p), r_scale(b, q))
@@ -163,10 +165,10 @@ def _derive_refute(facts, extra):
         if d > 1:
             comb = (comb[0] // d, _trim(c // d for c in comb[1]))
         sim.append(comb)
-        step_lines.append(f"s {i} {a} {j} {b} {d}")
+        steps.append((i, a, j, b, d))
     if not sim or sim[-1][1] or sim[-1][0] >= 0:
         return None
-    return [f"r {r_fmt(r)}" for r in starts] + step_lines + ["q"]
+    return (starts, steps)
 
 
 def _entail(facts, goal, items):
@@ -177,7 +179,7 @@ def _entail(facts, goal, items):
     pf = _derive_refute(facts, [r_neg(goal)])
     if pf is None:
         raise RuntimeError(f"exec-prover: cannot prove linear goal {r_fmt(goal)} >= 0")
-    items.extend(pf)
+    items.append(("q", pf[0], pf[1]))
 
 
 def _entail_eq(facts, a, b, items):
@@ -520,7 +522,7 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
     if let_w is None:
         items.append(f"efold {pc} {off} {def_name} {br_s} {peel_s} {target_str}")
     else:
-        items.append(f"efold {pc} {off} {def_name} {br_s} {peel_s} {target_str} | {r_fmt(let_w)}")
+        items.append(("efold", pc, off, def_name, br_s, peel_s, target_str, let_w))
     pos = next(i for i, sp in enumerate(s["spans"]) if sp[0] == "specBytes" and sp[1] == off)
     _, _, sz, cur_str = s["spans"][pos]
     cur_inner = _peel_bytes_of(peel, statement.parse_forms(cur_str)[0])
@@ -589,9 +591,26 @@ def _subst_simple_sexpr(sub, sexp_str):
     return go(node)
 
 
-def _format_eplace(arm, pl):
+def _format_eplace(arm, pl, intern_row):
     tbl = ARM_REGS if arm else X86_REGS
-    lines = [
+    # Define every row needed by this `eplace` BEFORE the `eplace` header (`d` closes `inPlace`).
+    pre = []
+    fact_ids = [intern_row(f, pre) for f in pl["facts"]]
+    inpos_id = intern_row(pl["stdin_pos"], pre)
+    dec_id = intern_row(pl["decreases"], pre)
+    out_id = None
+    if pl.get("stdout_run") is not None:
+        ex, sz, row = pl["stdout_run"]
+        out_id = (sz, ex, intern_row(row, pre))
+    span_recs = []
+    for sp in pl["spans"]:
+        if sp[0] == "stdinSlice":
+            _, off, st, ln = sp
+            span_recs.append(("in", off, intern_row(st, pre), intern_row(ln, pre)))
+        else:
+            _, off, sz, ex = sp
+            span_recs.append(("sp", off, sz, ex))
+    lines = pre + [
         f"eplace {pl['pc']} {pl['nvars']} {pl['sp_off']} "
         f"{'true' if pl['failed'] else 'false'} {'true' if pl['stdin_eof'] else 'false'}"
     ]
@@ -599,17 +618,17 @@ def _format_eplace(arm, pl):
         lines.append("ekeep " + " ".join(tbl[r] for r in pl["keep"]))
     for r, vid in pl["loop_vars"]:
         lines.append(f"eloop {tbl[r]} {vid}")
-    for f in pl["facts"]:
-        lines.append("efact " + r_fmt(f))
-    lines.append("einpos " + r_fmt(pl["stdin_pos"]))
-    lines.append("edec " + r_fmt(pl["decreases"]))
-    if pl.get("stdout_run") is not None:
-        ex, sz, row = pl["stdout_run"]
-        lines.append(f"eout {sz} {ex} | {r_fmt(row)}")
-    for sp in pl["spans"]:
-        if sp[0] == "stdinSlice":
-            _, off, st, ln = sp
-            lines.append(f"espan_in {off} {r_fmt(st)} | {r_fmt(ln)}")
+    for fid in fact_ids:
+        lines.append(f"efact {fid}")
+    lines.append(f"einpos {inpos_id}")
+    lines.append(f"edec {dec_id}")
+    if out_id is not None:
+        sz, ex, rid = out_id
+        lines.append(f"eout {sz} {ex} | {rid}")
+    for sp in span_recs:
+        if sp[0] == "in":
+            _, off, st_id, ln_id = sp
+            lines.append(f"espan_in {off} {st_id} {ln_id}")
         else:
             _, off, sz, ex = sp
             lines.append(f"espan_sp {off} {sz} {ex}")
@@ -1109,8 +1128,7 @@ def prove_start_elf(
         for extra in cases:
             dead = _derive_refute(s["facts"], extra)
             if dead is not None:
-                items.append("edead")
-                items.extend(dead)
+                items.append(("qdead", dead[0], dead[1]))
             else:
                 items.append("elive")
                 s2 = copy_sym(s)
@@ -1208,7 +1226,7 @@ def prove_start_elf(
             explore(active, s2, pc, skip_dir=True)
         elif kind == "split_fold":
             _, split_row, pos_spec, neg_spec = spec
-            items.append(f"esplit {pc} " + r_fmt(split_row))
+            items.append(("esplit", pc, split_row))
             s_pos = copy_sym(s)
             s_pos["facts"] = [split_row] + s_pos["facts"]
             run_directive(active, s_pos, pc, pos_spec)
@@ -1258,9 +1276,36 @@ def prove_start_elf(
     explore(None, entry_s, 0)
 
     out = ["for _start"]
+    row_dict = {}
+
+    def intern_row(r, dst):
+        rs = r_fmt(r)
+        rid = row_dict.get(rs)
+        if rid is None:
+            rid = len(row_dict)
+            row_dict[rs] = rid
+            dst.append("d " + rs)
+        return rid
+
     for pc in sorted(places):
-        out.extend(_format_eplace(arm, places[pc]))
-    out.extend(items)
+        out.extend(_format_eplace(arm, places[pc], intern_row))
+    for it in items:
+        if isinstance(it, str):
+            out.append(it)
+        elif it[0] in ("q", "qdead"):
+            tag, starts, steps = it
+            rids = [intern_row(r, out) for r in starts]
+            out.append(statement.format_q_record(rids, steps, tag=tag))
+        elif it[0] == "esplit":
+            _, spc, srow = it
+            rid = intern_row(srow, out)
+            out.append(f"esplit {spc} {rid}")
+        elif it[0] == "efold":
+            _, fpc, foff, fnm, fbr, fpeel, ftgt, fw = it
+            rid = intern_row(fw, out)
+            out.append(f"efold {fpc} {foff} {fnm} {fbr} {fpeel} {ftgt} | {rid}")
+        else:
+            raise RuntimeError(f"exec-prover: unexpected item {it!r}")
     return "\n".join(out) + "\n"
 
 

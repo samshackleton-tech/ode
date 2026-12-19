@@ -258,8 +258,11 @@ class TestB3StdinExecutables(unittest.TestCase):
                                                            verifier='both')['verdict'], 'shown')
             _, arch, expected, embedded, rows, proof, verifier = observe.call_args.args
             header, entry = proof.split(b'for _start\n')
-            step = b's 0 1 1 1 1\n'
-            self.assertIn(step, entry)
+            # Pick a 2-row unit-sum `q` or explicit `q ... | ...` line to exercise step parsing.
+            qlines = [l for l in entry.splitlines() if l.startswith(b'q ') and len(l.split()) == 3]
+            self.assertTrue(qlines, entry[:400])
+            qline = qlines[0] + b'\n'
+            q_expl = qlines[0] + b' | 0 1 1 1 1\n'
             def check(body, ok, reason=''):
                 with self.subTest(target=tgt, body=body[:42], ok=ok):
                     response = replay(self.td, arch, expected, embedded, rows,
@@ -276,20 +279,26 @@ class TestB3StdinExecutables(unittest.TestCase):
             check(entry.replace(b'\n', b'\r\r\n', 1), False, 'ASCII space')
             check(entry.replace(b'eplace ', b'eplace +', 1), False)
             check(entry.replace(b'-1152', b'-0x480'), True)
-            check(entry.replace(b'r -8192 1', b'r -0x2000 1', 1), True)
-            check(entry.replace(b'r -8192 1', b'r -0X2000 1', 1), False)
-            check(entry.replace(b'r -8192 1', b'r -8192 1 -0', 1), False, 'trailing zero')
-            check(entry.replace(step, b's 00 01 01 01 01\n', 1), True)
+            self.assertIn(b'd -8192 0:1\n', entry)
+            check(entry.replace(b'd -8192 0:1\n', b'd -0x2000 0:1\n', 1), True)
+            check(entry.replace(b'd -8192 0:1\n', b'd -0X2000 0:1\n', 1), False)
+            check(entry.replace(b'd -8192 0:1\n', b'd -8192 0:1 1:0\n', 1), False, 'zero')
+            check(entry.replace(b'd -8192 0:1\n', b'd -8192 0:1 0:1\n', 1), False, 'increasing')
+            check(entry.replace(b'd -8192 0:1\n', b'd -8192 65536:1\n', 1), False)
+            check(entry.replace(qline, q_expl, 1), True)
+            check(entry.replace(qline, qlines[0]+b' | 00 01 01 01 01\n', 1), True)
             w = str(2**160).encode()
-            check(entry.replace(step, b's 0 '+w+b' 1 '+w+b' '+w+b'\n', 1), True)
-            for i, word in enumerate(step.split()[1:]):
+            check(entry.replace(qline, qlines[0]+b' | 0 '+w+b' 1 '+w+b' '+w+b'\n', 1), True)
+            base_steps = [b'0', b'1', b'1', b'1', b'1']
+            for i, word in enumerate(base_steps):
                 for prefix in (b'0x', b'+', b'-', b'0_'):
-                    tokens = step.split()
-                    tokens[i+1] = prefix+word
-                    check(entry.replace(step, b' '.join(tokens)+b'\n', 1), False)
-            for extra in (b'esplit 0 0 0\n', b'efold 0 0 f false false (num 1) | 0 -0\n'):
-                check(entry+extra, False, 'trailing zero')
-            for extra in (b'r 0\n', b'edead\n', step, b'r -1\nelive\nq\n', b'r -1\n'+step+b'r 0\nq\n'):
+                    toks = list(base_steps)
+                    toks[i] = prefix+word
+                    check(entry.replace(qline, qlines[0]+b' | '+b' '.join(toks)+b'\n', 1), False)
+            for extra in (b'esplit 0 999999\n', b'efold 0 0 f false false (num 1) | 999999\n',
+                          b'q 999999\n', b'qdead 999999\n'):
+                check(entry+extra, False, 'row id')
+            for extra in (b'r 0\n', b'edead\n', b's 0 1 1 1 1\n', b'q\n', b'qdead\n', b'q 0 |\n'):
                 check(entry+extra, False)
 
     def test_02_live_linux_execution_vectors_trickle_and_io_error(self):
@@ -740,13 +749,15 @@ class TestB3StdinExecutables(unittest.TestCase):
                     )
                     self.assertEqual(res_mis["verdict"], "refused")
 
-                    self.assertIn(b'| 0 0 0 1', proof)
+                    ef_ln = next(l for l in proof.splitlines() if l.startswith(b"efold ") and b" | " in l)
+                    ef_h, _, ef_id = ef_ln.partition(b" | ")
+                    other_id = (b"0" * len(ef_id)) if ef_id != b"0" * len(ef_id) else (b"1" * len(ef_id))
                     with open(bin1, "rb") as f:
                         good_b = f.read()
                     elf = ode_exec.parse_elf64_exec(good_b)
                     psec = elf["by_name"][ode_audit.PROOF_SECTION][0]
                     p_ord, h_spec, r_pf = ode_audit.split_proof_bundle(psec["body"])
-                    r_pf_bad = r_pf.replace(b"| 0 0 0 1", b"| 0 0 0 2")
+                    r_pf_bad = r_pf.replace(ef_ln, ef_h + b" | " + other_id, 1)
                     self.assertNotEqual(r_pf_bad, r_pf)
                     bad_bundle = ode_audit.format_proof_bundle(p_ord, h_spec, r_pf_bad.decode("utf-8")).encode("utf-8")
                     self.assertEqual(len(bad_bundle), len(psec["body"]))
@@ -846,7 +857,10 @@ class TestB3StdinExecutables(unittest.TestCase):
                 self.assertEqual({n:r['ok'] for n,r in checks.items()}, {'odeverify':False,'verify2':False}, checks)
                 self.assertTrue(all(r['returncode'] == 1 for r in checks.values()), checks)
 
-        bad = changed(start, body=pf.replace(b'| 0 0 0 1', b'| 0 0 0 2'))
+        efold_line = next(l for l in pf.splitlines() if l.startswith(b'efold ') and b' | ' in l)
+        ef_head, _, ef_id_b = efold_line.partition(b' | ')
+        other_id = b'0' if ef_id_b != b'0' else b'1'
+        bad = changed(start, body=pf.replace(efold_line, ef_head + b' | ' + other_id, 1))
         self.assertNotEqual(start, bad)
         r = ode_link.audit(ode_link.archive([bad, fmt]), needs, order)
         self.assertEqual(set(r['verifiers']), {'odeverify','verify2'})

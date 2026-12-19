@@ -61,7 +61,7 @@ def sample(arch, d):
     st = ('\n'.join(statement.statement(spec, [(str(obj), name)]))+'\n').encode()
     proof = audit.read_proof(obj)
     head, body = proof.split(b'\n', 1)
-    if not (head == ('for '+name).encode() and body.startswith(b'r ') and body.endswith(b'q\n')):
+    if not (head == ('for '+name).encode() and body.startswith(b'd ') and body.splitlines()[-1].startswith(b'q ')):
         raise AssertionError(proof)
     return SimpleNamespace(st=st, proof=proof, head=head+b'\n', body=body, obj=obj, name=name,
                            cid=cid, canonical=r['canonical_ocl'], arch=arch,
@@ -102,7 +102,7 @@ class Records:
             self.assertEqual(files(x, self.d, x.st.replace(b'a0', name), x.proof), control)
         for rc, out in files(x, self.d, x.st.replace(b'a0', b'a\xff'), x.proof):
             self.assertNotEqual(rc, 0, out)
-        bad = files(x, self.d, x.st, x.proof.replace(b'r 7 ', b'r 6 ', 1))
+        bad = files(x, self.d, x.st, x.proof.replace(b'd 7 ', b'd 6 ', 1))
         self.assertTrue(all(rc == 1 and b'arithmetic' in out for rc, out in bad), bad)
 
     def test_piece_needs_pairs_of_hex_digits(self):
@@ -124,10 +124,10 @@ class Records:
                   b'\xe2\x80\xa8', b'\xe2\x80\xa9', b'\xe3\x80\x80'):
             stop(x.st, c+x.proof)
             stop(x.st, x.proof[:-1]+c)
-            stop(x.st, x.proof.replace(b's 0 ', b's'+c+b'0 ', 1))
+            stop(x.st, x.proof.replace(b'q 0 ', b'q'+c+b'0 ', 1))
             stop(x.st.replace(b'(name ', b'(name'+c, 1), x.proof)
         stop(x.st.replace(b'fn ', b'f\rn ', 1), x.proof)
-        stop(x.st, x.proof.replace(b' 7 ', b' 0\r7 ', 1))
+        stop(x.st, x.proof.replace(b'd 7 ', b'd 0\r7 ', 1))
         stop(x.st, x.proof.replace(b'\n', b'\r\r\n', 1))
 
     def test_controls_cannot_form_names(self):
@@ -336,14 +336,17 @@ class Records:
         add, ret = (0, 4) if arm else (3, 6)
         body = x.body.decode().splitlines()
         # Two deductions at the add, then one at the return bound.
-        stop = [i+1 for i, s in enumerate(body) if s == 'q']
+        stop = [i+1 for i, s in enumerate(body) if s.startswith('q ')]
         self.assertEqual(len(stop), 3)
         prefix, last = body[:stop[1]], body[stop[1]:]
         self.question(x.st, [], body[:stop[0]], add)
-        row = 'k 0 -1' if arm else 'k 0 0 0 0 0 0 0 0 -1'
-        split = prefix+['t split', row]
+        last_d = [s for s in last if s.startswith('d ')]
+        last_q = [s for s in last if not s.startswith('d ')]
+        nd = sum(1 for s in prefix + last_d if s.startswith('d '))
+        d_cut = 'd 0 0:-1' if arm else 'd 0 7:-1'
+        split = prefix + last_d + [d_cut, 't split', f'k {nd}']
         self.question(x.st, [], split, ret)
-        self.question(x.st, [], split+last, ret)
+        self.question(x.st, [], split + last_q, ret)
         self.question(x.st, [], prefix, ret)
 
     def test_place_question_site(self):
@@ -351,7 +354,8 @@ class Records:
         ret = 4 if arm else 6
         regs = prove.REGISTERS_ARM if arm else prove.REGISTERS
         steps = self.x.body.decode().splitlines()
-        prefix = steps[:steps.index('q', steps.index('q')+1)+1]
+        q_idxs = [i for i, l in enumerate(steps) if l.startswith('q ')]
+        prefix = steps[:q_idxs[1]+1]
         fact = 'fact (bin < (bin + (name a0) (name a0)) (num 15))'
         for fields, body, pc in [(['check 0', fact], [], 0),
                                  ([f'check {ret}', fact], prefix, ret),
@@ -390,8 +394,9 @@ class Records:
                 self.assertIn(b'keep must include the stack pointer', out)
 
     def test_row_width_and_scope(self):
-        # Compare the split and call readers. The last in-scope variable
-        # is the data address. A padded row fails *before* scope checking.
+        # Compare the split and call readers on sparse `d` row definitions.
+        # The last in-scope variable is the data address. Malformed sparse
+        # rows fail at parse time *before* scope checking.
         x = self.x
         arm = self.arch == 'arm64'
         n = len(prove.REGISTERS_ARM if arm else prove.REGISTERS) + 1
@@ -401,19 +406,66 @@ class Records:
         st = 'piece 1 00\nfn copy\n'+machine+ret+'stack 0\nfn '+x.name+'\n'+machine+'data 0\n'
         for code, tag in [(ret, b't split\n'), (tail, b'')]:
             job = (st+code+'stack 0\n').encode()
-            prefix = b'for copy\n'+x.head+tag+b'k '
+            prefix = b'for copy\n'+x.head
             def check(row, expected, detail=b''):
-                for i, (rc, msg) in enumerate(files(x, self.d, job, prefix+row.encode()+b'\n')):
+                pf = prefix + b'd ' + row.encode() + b'\n' + tag + b'k 0\n'
+                for i, (rc, msg) in enumerate(files(x, self.d, job, pf)):
                     with self.subTest(tag=tag, row=row, reader=i):
                         self.assertEqual(rc, 1 if i == 1 and expected else expected, msg[:160])
                         self.assertIn(detail, msg, msg[:160])
-            for row in ['0', '-0', '0xA', '0 1', '0 0 1', '0 0 -0 1', str(2**150), '0'+' 0'*(n-1)+' 1']:
+            for row in ['0', '-0', '0xA', '0 0:1', '0 1:1', '0 2:1', str(2**150), f'0 {n-1}:1', '0 0:0x1']:
                 check(row, 0)
-            for row in ['0 0', '0 1 0', '0 00', '0 -0', '0 0x0', '0 -0x00', '0'+' 0'*(n+1)]:
-                check(row, 2, b'trailing zero')
-            for row in ['0XA', '-0X10', '+1', '1_0']:
+            if tag:
+                check('0 0:0xA 1:-0x2', 0)
+            for row in ['0 0:0', '0 0:-0', '0 0:0x0', '0 0:-0x00', '0 1:1 2:0']:
+                check(row, 2, b'zero')
+            for row in ['0 1:1 1:2', '0 2:1 1:1', '0 0:1 0:1']:
+                check(row, 2, b'increasing')
+            for row in ['0 -1:1', '0 0x0:1', '0 +0:1', '0 1:', '0 :1', '0 1:2:3', '0 65536:1',
+                        '0XA', '-0X10', '+1', '1_0', '0 1']:
                 check(row, 2)
-            check('0'+' 0'*n+' 1', 1, b'unknown')
+            check(f'0 {n}:1', 1, b'unknown')
+
+    def test_sparse_row_dict_and_q_rules(self):
+        # Differential Lean-vs-Rust negative controls for Option 3' + unit-sum:
+        # row ID bounds, cross-function dictionary reset, atomic `q` syntax,
+        # `qdead` outside `_start`, `d`/`q` closing declaration blocks, and unit-sum parity.
+        x = self.x
+        arm = self.arch == 'arm64'
+        machine = 'machine arm64\n' if arm else ''
+        ret = 'i 0 4 .ret\n' if arm else 'i 0 1 .ret\n'
+        st2 = (f'fn copy\n{machine}{ret}stack 0\nfn {x.name}\n{machine}{ret}stack 0\n').encode()
+        def run_both(st, pf):
+            return files(x, self.d, st, pf)
+        # Cross-`for` row ID reset: `copy` defines row 0, `x.name` must NOT see row 0.
+        for use_line in (b't split\nk 0\n', b'q 0\n'):
+            for rc, msg in run_both(st2, b'for copy\nd -1\nfor '+x.name.encode()+b'\n'+use_line):
+                self.assertNotEqual(rc, 0, msg)
+                self.assertIn(b'row id', msg)
+        # Out-of-range row IDs, malformed `q`, `qdead` outside `_start`, bad `|` steps.
+        for bad_pf in (
+            b'for copy\nfor '+x.name.encode()+b'\nt split\nk 99\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd 0\nk 1\n',
+            b'for copy\nfor '+x.name.encode()+b'\nq\n',
+            b'for copy\nfor '+x.name.encode()+b'\nq | 0 1 0 1 1\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd -1\nq 0 |\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd -1\nq 0 | 0 1 0 1\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd -1\nq 0 | |\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd -1\nq 0 1\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd -1\nqdead 0\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd 0\nplace 0\nd -1\nkeep '+(b'x31' if arm else b'rsp')+b'\n',
+            b'for copy\nfor '+x.name.encode()+b'\nd -1\ncheck 0\nq 0\nfact (bin == (num 1) (num 1))\n',
+        ):
+            with self.subTest(bad_pf=bad_pf):
+                for i, (rc, msg) in enumerate(run_both(st2, bad_pf)):
+                    self.assertNotEqual(rc, 0, (i, msg[:160]))
+        # Unit-sum shorthand `q 0 1` equals explicit `q 0 1 | 0 1 1 1 1`.
+        tail = 'i 0 4 .b copy\n' if arm else 'i 0 5 .jmp copy\n'
+        p_unit = 'd 0 0:1\nd 0 1:1\nd -1 0:-1 1:-1\nd 0 0:1 1:1\nk 3\nq 0 1 2\nt next\n'
+        p_expl = 'd 0 0:1\nd 0 1:1\nd -1 0:-1 1:-1\nd 0 0:1 1:1\nk 3\nq 0 1 2 | 0 1 1 1 1 3 1 2 1 1\nt next\n'
+        for proof in (p_unit, p_expl):
+            for rc, msg in self.call_files(tail, steps=proof):
+                self.assertEqual(rc, 0, msg[:180])
 
     def test_scalar_and_decimal_record_fields(self):
         ret = 'i 0 4 .ret\n' if self.arch == 'arm64' else 'i 0 1 .ret\n'
@@ -430,42 +482,53 @@ class Records:
         tail = 'i 0 4 .b copy\n' if self.arch == 'arm64' else 'i 0 5 .jmp copy\n'
         # x + y >= 0 from two register bounds. The first two k records
         # need no evidence. The third must consume exactly one derivation.
-        rows = 'k 0\nk 0 1\nk 0 1 1\n'
-        derivation = 'r 0 1\nr 0 0 1\nr -1 -1 -1\ns 0 1 1 1 1\ns 2 1 3 1 1\nq\n'
-        spaced = 'k 0 1 0 1\nr 0 1\nr 0 0 0 1\nr -1 -1 0 -1\ns 0 1 1 1 1\ns 2 1 3 1 1\nq\n'
-        for proof, ok in [(rows+derivation+'t next\n', True), (spaced, True), (rows, False), ('k -1\n', False),
-                          (rows+derivation.replace('r 0 1', 'r -1 1'), False),
-                          ('k 0\nt next\n'+derivation, False)]:
+        defs = 'd 0\nd 0 0:1\nd 0 0:1 1:1\nd 0 1:1\nd -1 0:-1 1:-1\n'
+        rows = 'k 0\nk 1\nk 2\n'
+        derivation = 'q 1 3 4\n'
+        spaced = 'd 0 0:1 2:1\nd 0 0:1\nd 0 2:1\nd -1 0:-1 2:-1\nk 0\nq 1 2 3\n'
+        for proof, ok in [(defs+rows+derivation+'t next\n', True), (spaced, True),
+                          (defs+rows, False), ('d -1\nk 0\n', False),
+                          (defs.replace('d 0 0:1\n', 'd -1 0:1\n', 1)+rows+derivation, False),
+                          (defs+'k 0\nt next\n'+derivation, False)]:
             with self.subTest(proof=proof):
                 for rc, msg in self.call_files(tail, steps=proof):
                     self.assertEqual(rc, 0 if ok else 1, msg[:180])
 
     def test_split_premises_belong_to_one_arm(self):
         x = self.x
-        head, last = x.proof.rsplit(b'q\n', 2)[:2]
-        zeros = b'' if self.arch == 'arm64' else b' 0'*7
-        cut = b'-4'+zeros+b' 1\n'
-        other = b'3'+zeros+b' -1\n'
+        lines = x.proof.decode().splitlines()
+        last_q_i = max(i for i, l in enumerate(lines) if l.startswith('q '))
+        prefix_lines = lines[:last_q_i]
+        last_q = lines[last_q_i]
+        nd = sum(1 for l in prefix_lines if l.startswith('d '))
+        col = 0 if self.arch == 'arm64' else 7
+        cut_id, other_id = nd, nd + 1
+        cut_def = f'd -4 {col}:1'
+        other_def = f'd 3 {col}:-1'
         # Both arms still need the upper-bound proof for 2*x. Also cite
         # the new premise in each arm; swapping them must fail membership.
-        def arm(row):
-            return last.replace(b's ', b'r '+row+b's ', 1)+b'q\n'
-        prefix = head+b'q\nt split\n'
-        for row, body, ok in [(b'k '+cut, arm(cut)+arm(other), True), (b'', arm(cut)+arm(other), False),
-                              (b'k '+cut, arm(cut), False), (b'k '+cut, arm(other), False),
-                              (b'k '+cut, arm(other)+arm(cut), False)]:
-            for rc, msg in files(x, self.d, x.st, prefix+row+body):
+        lhs, sep, rhs = last_q.partition(' | ')
+        def arm(rid):
+            return f'{lhs} {rid}{sep}{rhs}\n'
+        base = ('\n'.join(prefix_lines + [cut_def, other_def, 't split']) + '\n').encode()
+        for row, body, ok in [(f'k {cut_id}\n'.encode(), (arm(cut_id)+arm(other_id)).encode(), True),
+                              (b'', (arm(cut_id)+arm(other_id)).encode(), False),
+                              (f'k {cut_id}\n'.encode(), arm(cut_id).encode(), False),
+                              (f'k {cut_id}\n'.encode(), arm(other_id).encode(), False),
+                              (f'k {cut_id}\n'.encode(), (arm(other_id)+arm(cut_id)).encode(), False)]:
+            for rc, msg in files(x, self.d, x.st, base+row+body):
                 self.assertEqual(rc, 0 if ok else 1, msg[:180])
 
     def test_steps_use_decimal_naturals(self):
         x = self.x
-        step = next(s for s in x.body.splitlines() if s.startswith(b's '))
+        qline = next(s for s in x.body.splitlines() if s.startswith(b'q ') and b' | ' in s)
+        head_q, _, step_part = qline.partition(b' | ')
+        parts = step_part.decode().split()
         def replay(fields, expected):
-            changed = x.proof.replace(step, ('s '+' '.join(fields)).encode(), 1)
+            changed = x.proof.replace(qline, head_q + b' | ' + (' '.join(fields)).encode(), 1)
             for i, (rc, msg) in enumerate(files(x, self.d, x.st, changed)):
                 with self.subTest(fields=fields, reader=i):
                     self.assertEqual(rc, 1 if i == 1 and expected else expected, msg[:180])
-        parts = step.decode().split()[1:]
         replay(['0'+s for s in parts], 0)
         large = 2**160
         replay([str(int(s)*large) if i in (1,3,4) else s for i,s in enumerate(parts)], 0)
@@ -482,9 +545,9 @@ class Records:
         # The second copy is held and consumes nothing. The next record
         # belongs to the other equation; only then is a return split legal.
         prefix = 'check 0\n'+clause+clause+second+'t open 0\n'
-        self.replay(job, prefix+'t open 1\nt split\nk 0\n', True)
+        self.replay(job, prefix+'d 0\nt open 1\nt split\nk 0\n', True)
         for tag in ('split', 'cases'):
-            self.replay(job, prefix+f't {tag}\nk 0\nt open 1\nt open 1\n', False)
+            self.replay(job, prefix+f'd 0\nt {tag}\nk 0\nt open 1\nt open 1\n', False)
 
     def call_files(self, code, needs='', offers='', *, cross=False, steps=''):
         # The helper just returns. Its contract alone determines which
@@ -589,14 +652,20 @@ class Records:
             self.assertEqual(reply(packet(body, end=end)), yes)
             self.assertEqual(reply(packet(body+end, n+1)), yes)
             self.assertEqual(reply(packet(body[:-len(end)])), yes)
-            first = body[:body.index(b'q'+end)+1+len(end)]
+            q_pos = body.index(end + b'q ')
+            q_end = body.index(end, q_pos + len(end)) + len(end)
+            first = body[:q_end]
             one = packet(first, first.count(b'\n'), end)
             rc, parts = reply(one+b'back'+end+packet(body))
             self.assertTrue(rc == 0 and parts.endswith(b'.more\n.back\n'+yes[1]), parts)
-            rc, parts = reply(packet(first.split(end)[0]+end, 1, end))
-            self.assertTrue(rc == 0 and b'arithmetic proof group left open' in parts)
+            # Rolling back a batch that defined `d` rows must also roll back `curRowDict`.
+            rc, parts = reply(one+b'back'+end+packet(b'q 0'+end, 1, end))
+            self.assertTrue(rc == 0 and b'row id' in parts, parts)
+            # A batch containing only `d` definitions supplies no proof items.
+            rc, parts = reply(packet(b'd -1'+end, 1, end))
+            self.assertTrue(rc == 0 and b'no line of a proof' in parts, parts)
         # A failed batch must leave the preceding checkpoint intact.
-        for bad in (b'k 0 0\n', b'r -1\ns 0 0x1 0 1 1\nq\n'):
+        for bad in (b'k 0 0\n', b'd -1\nq 0 | 0 0x1 0 1 1\n'):
             rc, parts = reply(packet(bad, bad.count(b'\n'))+packet(x.body))
             self.assertEqual(rc, 0)
             self.assertTrue(parts.endswith(b'.end\n'+yes[1]), parts)
@@ -611,7 +680,7 @@ class Records:
         for empty in (packet(b'', 0), packet(b'  \r\n', 1)):
             rc, parts = reply(empty)
             self.assertTrue(rc == 0 and b'no line of a proof' in parts, (rc, parts))
-        for body in (x.body[:-1]+b'\r', x.body.replace(b' 7 ', b' 0\r7 ', 1),
+        for body in (x.body[:-1]+b'\r', x.body.replace(b'd 7 ', b'd 0\r7 ', 1),
                      x.body.replace(b'\n', b'\r\r\n', 1), x.body.replace(b' ', b'\t', 1)):
             _, parts = reply(packet(body))
             self.assertTrue(b'ASCII space' in parts and b'shown' not in parts, parts)
@@ -679,7 +748,7 @@ class Records:
                     self.assertEqual(result['verifiers'][engine]['ok'], good)
 
         received = header+suffix.replace(b'\n', b'\r\n')
-        line = next(n for n, row in enumerate(received.splitlines(), 1) if row.startswith(b'r '))
+        line = next(n for n, row in enumerate(received.splitlines(), 1) if row.startswith(b'q '))
         launched.clear()
         obj = put(self.d/'mixed.o', changed(read(packed), body=received))
         view = ode_proof_view.inspect(obj, line=line)
@@ -707,7 +776,7 @@ class Records:
 
         for raw in (x.body, x.body[:-1], x.body.replace(b'\n', b'\r\n')):
             self.assertEqual(lookup(raw), body)
-        for raw in (x.body[:-1]+b'\r', x.body.replace(b'\n', b'\r'), x.body.replace(b' 7 ', b' 0\r7 ')):
+        for raw in (x.body[:-1]+b'\r', x.body.replace(b'\n', b'\r'), x.body.replace(b'd 7 ', b'd 0\r7 ')):
             self.assertIsNone(lookup(raw))
 
     def test_one_function_only(self):
@@ -736,7 +805,7 @@ class Records:
         with self.assertRaisesRegex(ValueError, 'ASCII space'):
             query.ask(['q\r'])
         self.assertEqual(query.ask([]), 'shown\n')
-        self.assertFalse(session.whole(['r -1', '   ']))
+        self.assertFalse(session.whole(['d -1', '   ']))
 
     def test_prover_reads_the_head_once_in_the_statement_workspace(self):
         x = self.x

@@ -53,11 +53,13 @@ So that both readers see the same word and line boundaries, a record excludes th
 0000–001F  007F–00A0  1680  2000–200A  2028  2029  202F  205F  3000
 ```
 
-The [width of a row](../paper/PROPOSALS/row-end.md) tells both readers where the coefficient list ends. Position matters: `k 0 0 1` says `y ≥ 0`, but `k 0 1` says `x ≥ 0`. Write a constant alone, or stop after the last nonzero coefficient. Both readers reject a final zero coefficient before checking the positions in scope. This rule covers `k`, `r` and rows in the `_start` proof. Row integers are decimal or hexadecimal with a `0x` prefix, optionally preceded by `-`. Each field of `s` consists of decimal digits only.
+Rows are defined once per function with `d CONST [COL:COEF ...]`, assigning the next zero-based row ID in that function's row dictionary (reset at every `for NAME`). Each `COL` is a decimal column index below `65536` in strictly increasing order, and each `COEF` is nonzero. Row constants and coefficients are decimal or hexadecimal with a `0x` prefix, optionally preceded by `-`. Both readers reject zero coefficients, non-increasing columns, and out-of-range row IDs before scope checking.
 
-Before a call or a postcondition on a run of words, `k` asks the verifier to establish a row before using it. After `t split`, `k` supplies the condition for two proofs of a return: the sum is at least zero in one case and at most −1 in the other. Both proofs must succeed.
+Before a call or a postcondition on a run of words, `k ID` asks the verifier to establish row `ID` before using it. After `t split`, `k ID` supplies the condition for two proofs of a return: the sum is at least zero in one case and at most −1 in the other. Both proofs must succeed.
 
-During proof discovery, the prover can ask about successive batches of items. `odeprove` takes declarations in its initial file. Each `lines N` command must supply exactly `N` more records. A batch may end between items, but not between an `r` and its `q`. EOF does not supply a missing record.
+Each arithmetic refutation is one atomic `q ID... [| I A J B D ...]` record (`qdead` for dead branches in `_start`). Omitting `|` chains the premise rows with unit weights (`a = b = d = 1`); after `|`, step numbers consist of decimal digits only and index rows local to that `q` record.
+
+During proof discovery, the prover can ask about successive batches of items. `odeprove` takes declarations in its initial file. Each `lines N` command must supply exactly `N` more records and at least one proof item; rolling back (`back`) restores both the item stream and the function's row dictionary. EOF does not supply a missing record.
 
 ## Follow a result from a helper to its caller
 

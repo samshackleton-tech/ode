@@ -18,9 +18,9 @@ DEPTH = 100000
 
 
 def whole(lines):
-    """Do these lines end where a line of the proof ends? (An arithmetic proof is one or more `r` lines, its `s` lines, then `q`.)"""
+    """Do these lines end on a complete proof item (not a bare `d` row definition)?"""
     last = next((l for l in reversed(lines) if l.strip(' ')), '')
-    return last.split()[:1] not in (["r"], ["s"])
+    return last.split()[:1] != ["d"]
 
 
 class Session:
@@ -31,10 +31,20 @@ class Session:
         last = next((l.split() for l in reversed(self.head) if l.lstrip(' ').startswith('for ')), [])
         if last != ['for', name]:
             raise ValueError('the proof head must end in the requested function')
+        # Track any `d` rows already defined in the tail `for name` section of `self.head`.
+        self._head_dict = {}
+        for l in self.head:
+            if l.lstrip(' ').startswith('for '):
+                self._head_dict.clear()
+            elif l.startswith('d '):
+                r_str = l[2:]
+                if r_str not in self._head_dict:
+                    self._head_dict[r_str] = len(self._head_dict)
         self.begin([])
 
     def begin(self, base):
         """A new `odeprove`, the lines `base` of NAME's part being in what it starts from."""
+        base = statement.encode_proof_lines(base, self._head_dict)
         text = statement.record_text(self.head + base)
         # Replaying an extension from a file must not move it into a new
         # section (which --only could skip) or alter the fixed declarations.
@@ -72,6 +82,7 @@ class Session:
             said.append(l)
 
     def ask(self, lines):
+        lines = statement.encode_proof_lines(lines, self._head_dict)
         if not whole(lines): raise ValueError("the lines end inside an arithmetic proof")
         if lines[:len(self.base)] != self.base: self.begin([])
         if self.p is None:

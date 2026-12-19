@@ -32,7 +32,7 @@ TABLES = {"x86-64": os.path.join(HERE, "..", "core", "x86.tab"), "arm64": os.pat
 # separator into a good one. The independent verifiers check this again.
 _BAD = re.compile(r'[\x00-\x1f\x7f-\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
 _ARM = re.compile(r' *machine +arm64 *')
-ITEM_TAGS = frozenset(('t', 'clear', 'k', 'r', 's', 'q'))
+ITEM_TAGS = frozenset(('t', 'clear', 'd', 'k', 'q'))
 
 
 def record(line):
@@ -55,6 +55,92 @@ def proof_body(lines):
     if any(line.lstrip(' ').startswith('for ') for line in lines):
         raise ValueError('a proof fragment for one function cannot start another section')
     return lines
+
+
+def sparse_row_from_dense(dense_tokens):
+    """Convert dense row tokens `[const, c0, c1, ...]` to canonical sparse `CONST [COL:COEF ...]`."""
+    k = dense_tokens[0]
+    nz = [f"{i}:{c}" for i, c in enumerate(dense_tokens[1:]) if c != "0"]
+    return k if not nz else f"{k} " + " ".join(nz)
+
+
+def format_q_record(row_ids, steps, tag="q"):
+    """Format one atomic `q` / `qdead` record, collapsing pure unit-weight linear chains."""
+    if not steps:
+        return f"{tag} " + " ".join(str(x) for x in row_ids)
+    # Check whether steps collapse to a pure unit-weight sum (a=1, b=1, d=1, all weights == 1).
+    if all(a == 1 and b == 1 and d == 1 for _, a, _, b, d in steps):
+        nr = len(row_ids)
+        ws = [{idx: 1} for idx in range(nr)]
+        ok = True
+        for i, _a, j, _b, _d in steps:
+            if i >= len(ws) or j >= len(ws):
+                ok = False
+                break
+            w = {}
+            for k2, v2 in ws[i].items():
+                w[k2] = w.get(k2, 0) + v2
+            for k2, v2 in ws[j].items():
+                w[k2] = w.get(k2, 0) + v2
+            ws.append(w)
+        if ok and len(ws[-1]) >= 2 and all(v == 1 for v in ws[-1].values()):
+            return f"{tag} " + " ".join(str(row_ids[k2]) for k2 in ws[-1])
+    rpart = " ".join(str(x) for x in row_ids)
+    spart = " ".join(f"{i} {a} {j} {b} {d}" for i, a, j, b, d in steps)
+    return f"{tag} {rpart} | {spart}"
+
+
+def encode_proof_lines(lines, init_dict=None):
+    """Prefix-preserving encoder turning relocatable internal `K <sparse>` and
+    `Q <r0> ; <r1> [| i a j b d ...]` records into wire `d`, `k ID`, and `q ID... [| ...]`.
+    Passes wire records (`for`, `place`, `t`, `d`, `k ID`, `q ...`, etc.) through as-is."""
+    out = []
+    row_ids = dict(init_dict) if init_dict is not None else {}
+
+    def intern(r_str):
+        rid = row_ids.get(r_str)
+        if rid is None:
+            rid = len(row_ids)
+            row_ids[r_str] = rid
+            out.append("d " + r_str)
+        return rid
+
+    seq = list(lines)
+    idx = 0
+    while idx < len(seq):
+        line = seq[idx]
+        if line == "t split" and idx + 1 < len(seq) and seq[idx + 1].startswith("K "):
+            rid = intern(seq[idx + 1][2:])
+            out.append("t split")
+            out.append(f"k {rid}")
+            idx += 2
+            continue
+        if line.startswith("for "):
+            row_ids.clear()
+            out.append(line)
+        elif line.startswith("d "):
+            r_str = line[2:]
+            if r_str not in row_ids:
+                row_ids[r_str] = len(row_ids)
+            out.append(line)
+        elif line.startswith("K "):
+            rid = intern(line[2:])
+            out.append(f"k {rid}")
+        elif line.startswith("Q "):
+            body = line[2:]
+            if " | " in body:
+                rpart, spart = body.split(" | ", 1)
+                toks = [int(x) for x in spart.split()]
+                steps = [tuple(toks[m : m + 5]) for m in range(0, len(toks), 5)]
+            else:
+                rpart, steps = body, []
+            rows = [s.strip() for s in rpart.split(";")]
+            rids = [intern(r) for r in rows]
+            out.append(format_q_record(rids, steps))
+        else:
+            out.append(line)
+        idx += 1
+    return out
 
 
 def record_text(lines):

@@ -2999,17 +2999,18 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 control = pack()
                 self.assertEqual(control["verdict"], "shown", control)
                 complete = ode_audit.read_proof(obj).decode()
-                self.assertIn("\ns ", complete)
+                self.assertIn("\nq ", complete)
                 with open(obj, 'rb') as f:
                     library = f.read()
                 self.assertEqual(pack(obj)["verdict"], "shown")
                 with open(obj, 'rb') as f:
                     self.assertEqual(f.read(), library)
                 header = "for " + control["symbol"] + "\n"
-                step = next(line for line in complete.splitlines() if line.startswith("s "))
-                parts = step.split()
-                parts[2] = str(int(parts[2]) + 1)
-                changed = complete.replace(step, " ".join(parts), 1)
+                qline = next(line for line in complete.splitlines() if line.startswith("q ") and " | " in line)
+                lhs, _, rhs = qline.partition(" | ")
+                parts = rhs.split()
+                parts[1] = str(int(parts[1]) + 1)
+                changed = complete.replace(qline, lhs + " | " + " ".join(parts), 1)
                 for supplied in (header, changed):
                     variant = altered(library, body=supplied.encode())
                     with open(donor, "wb") as f:
@@ -3032,9 +3033,9 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
         import ode_proof_view as view
         # The first cut gives x >= 1. Truncation would give x >= 0.
         # The second cut intentionally uses a divisor smaller than the gcd.
-        group = ['r -1 2', 'r 0 -2', 's 0 1 0 1 4', 's 1 1 1 1 2', 's 2 2 3 1 1', 'q']
-        records = [(i, s.split()) for i, s in enumerate(group, 1)]
-        rows = view._detail(records, 'need branch\nfs -1 0:2\nfs 0 0:-2')['derivation']
+        row_dict = [[-1, 2], [0, -2]]
+        records = [(1, 'q 0 1 | 0 1 0 1 4 1 1 1 1 2 2 2 3 1 1'.split())]
+        rows = view._detail(records, 'need branch\nfs -1 0:2\nfs 0 0:-2', row_dict)['derivation']
         self.assertEqual([r['fact'] for r in rows[2:]], ['v0 >= 1', '2*v0 <= 0', '-2 >= 0'])
         self.assertIn('floor', rows[2]['reason'])
 
@@ -3066,8 +3067,8 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 self.assertEqual(control["contract_b32"], cid)
                 header, *body = ode_audit.read_proof(obj).decode().splitlines()
                 self.assertEqual(header, "for " + name)
-                self.assertEqual([l.split()[0] for l in body[:5]], ["r", "r", "s", "q", "r"])
-                a, b, step, end, *rest = body
+                self.assertEqual([l.split()[0] for l in body[:4]], ["d", "d", "q", "d"])
+                a, b, q0, *rest = body
                 spec = ode_canon.bind_symbol(canon["canonical"], name)
                 with open(stmt, "w") as f:
                     f.write("\n".join(statement.statement(spec, [(obj, name)])) + "\n")
@@ -3077,20 +3078,23 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                     put_proof(obj, ("\n".join([header] + lines) + "\n").encode())
                     return ode_audit.audit_binary(obj, expect_contract=cid, verifier="both")
 
-                # Membership is not consumption. A duplicate row does not
-                # change either of the two local references in this step.
-                dup = audit([a, b, a, step, end] + rest)
+                # Membership is not consumption. Repeating a premise ID in `q`
+                # does not change either of the two local indices in this step.
+                lhs, sep, rhs = q0.partition(" | ")
+                dup = audit([a, b, f"{lhs} 0{sep}{rhs}"] + rest)
                 self.assertEqual(dup["verdict"], "shown", dup)
                 self.assertTrue(all(v["ok"] for v in dup["verifiers"].values()))
                 for lines, reason in [
                     (["p 999999"] + body, "p 999999"),
                     (body + ["p"], "p"),
-                    ([a + " 0"] + body[1:], "trailing zero coefficient"),
-                    ([a, step, b, end] + rest, "premise after arithmetic step"),
-                    ([step] + body, "step without a premise"),
-                    ([end] + body, "conclusion without a premise"),
-                    ([a, "for g", end] + rest, "arithmetic proof"),
-                    (body + [a], "arithmetic proof"),
+                    ([a + " 99:0"] + body[1:], "zero"),
+                    (["d 0 5:1 3:1"] + body, "increasing"),
+                    (["q"] + body, "refused"),
+                    (["q | 0 1 0 1 1"] + body, "no premise"),
+                    ([a, b, "q 0 1 | 0 1 1 1"] + rest, "step"),
+                    (["q 99"] + body, "row id"),
+                    (["r 0"] + body, "r 0"),
+                    (["s 0 1 0 1 1"] + body, "s 0"),
                 ]:
                     with self.subTest(reason=reason):
                         result = audit(lines)
@@ -3107,20 +3111,20 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
 
                 self.assertEqual(lookup(body), body)
                 self.assertIsNone(lookup(["p 0"] + body))
-                self.assertIsNone(lookup(body + [a]))
-                # A complete proof with a partial extra item must not close
-                # the session, whether in its initial file or a later batch.
+                self.assertIsNone(lookup(body + ["q 99"]))
+                # A batch with an out-of-range row ID or an extra `for` section
+                # must be refused cleanly without closing the session.
                 cmd = [session.EXE, "--only", table, stmt, proof, name]
-                with open(proof, 'wb') as f:
-                    f.write(ode_audit.read_proof(obj))
+                with open(proof, "w") as f:
+                    f.write(header + "\n" + "\n".join(body + ["q 99"]) + "\n")
                 initial = subprocess.run(cmd, text=True, capture_output=True)
                 self.assertEqual(initial.returncode, 2, initial.stdout)
-                self.assertIn("left open", initial.stdout)
+                self.assertIn("row id", initial.stdout)
                 with open(proof, "w") as f:
                     f.write(header + "\n")
-                batch = "lines " + str(len(body)+1) + "\n" + "\n".join(body + [a]) + "\n"
+                batch = "lines " + str(len(body)+1) + "\n" + "\n".join(body + ["q 99"]) + "\n"
                 reply = subprocess.run(cmd, input=batch, text=True, capture_output=True, check=True)
-                self.assertIn("left open", reply.stdout)
+                self.assertIn("row id", reply.stdout)
                 self.assertNotIn("shown", reply.stdout)
                 # In --only mode the other function needs no header, but
                 # a batch for this function cannot add a section for it.

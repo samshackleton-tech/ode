@@ -163,15 +163,45 @@ def build_lean_modules(*, force=False):
     native_dir.mkdir(parents=True, exist_ok=True)
     receipt_bin = native_dir / "x86-decode-receipt"
 
-    mtimes = {}
+    core_mods = _collect_core_deps()
+    stale_core = [
+        m for m in core_mods
+        if not (ir_dir / f"{m}.c.o.export").is_file()
+        or ((libdir / f"{m}.olean").is_file()
+            and (ir_dir / f"{m}.c.o.export").stat().st_mtime < (libdir / f"{m}.olean").stat().st_mtime)
+    ]
     rebuilt = False
+    if stale_core:
+        r = subprocess.run(
+            [lake, "build", *(f"+{m}:c.o.export" for m in stale_core)],
+            cwd=PROOF_CORE, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"lake build c.o.export failed:\n{r.stdout}\n{r.stderr}")
+        rebuilt = True
+    core_objs = [str(ir_dir / f"{m}.c.o.export") for m in core_mods]
+    core_mtime = max(
+        (p.stat().st_mtime for m in core_mods
+         for p in (libdir / f"{m}.olean", ir_dir / f"{m}.c.o.export") if p.is_file()),
+        default=0.0,
+    )
+
+    mtimes = {}
     last_out = ""
 
     def compile_lean_one(mod):
         src = HERE / f"{mod}.lean"
         target = libdir / f"{mod}.olean"
         c_file = native_dir / f"{mod}.c"
-        dep_mtime = max([src.stat().st_mtime] + [mtimes.get(d, 0.0) for d in _local_deps(mod)])
+        imp_core = [
+            m for m in re.findall(r"^import\s+([A-Za-z0-9_]+)", src.read_text(encoding="utf-8"), re.M)
+            if (libdir / f"{m}.olean").is_file() and m not in LEAN_MODULES
+        ]
+        dep_mtime = max(
+            [src.stat().st_mtime]
+            + [mtimes.get(d, 0.0) for d in _local_deps(mod)]
+            + [(libdir / f"{m}.olean").stat().st_mtime for m in imp_core]
+        )
         need_lean = (
             force
             or not target.exists()
@@ -236,25 +266,13 @@ def build_lean_modules(*, force=False):
             dec_objs.append(obj_p)
             rebuilt = rebuilt or did
 
-    core_mods = _collect_core_deps()
-    missing_core = [m for m in core_mods if not (ir_dir / f"{m}.c.o.export").is_file()]
-    if missing_core:
-        r = subprocess.run(
-            [lake, "build", *(f"+{m}:c.o.export" for m in missing_core)],
-            cwd=PROOF_CORE, capture_output=True, text=True,
-        )
-        if r.returncode != 0:
-            raise RuntimeError(f"lake build c.o.export failed:\n{r.stdout}\n{r.stderr}")
-        rebuilt = True
-    core_objs = [str(ir_dir / f"{m}.c.o.export") for m in core_mods]
-
     rsp_path = PROOF_CORE / ".lake" / "build" / "bin" / "odeverify.rsp"
     link_flags = [
         ln.strip().strip('"')
         for ln in rsp_path.read_text(encoding="utf-8").splitlines()
         if ln.strip() and not ln.strip().strip('"').endswith(".c.o.export")
     ]
-    if force or rebuilt or not receipt_bin.exists():
+    if force or rebuilt or not receipt_bin.exists() or receipt_bin.stat().st_mtime < core_mtime:
         r = subprocess.run(
             [lake, "env", "leanc", "-o", str(receipt_bin), *dec_objs, *core_objs, *link_flags],
             cwd=PROOF_CORE, capture_output=True, text=True,

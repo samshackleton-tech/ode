@@ -5,9 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use chumsky::prelude::*;
-use num_traits::{Signed, Zero};
+use num_traits::{One, Signed, Zero};
 
-use crate::arith::{parse_int, r_new, Int, RefuteStep, Row};
+use crate::arith::{parse_int, Int, RefuteStep, Row};
 use crate::table::vec_reg_index;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -889,27 +889,117 @@ enum ProofRecord {
     Cell(PlaceCell),
     Wrote(PlaceWrote),
     Tag(String, usize),
-    Know(Row),
+    DefRow(Row),
+    Know(usize),
     Clear(u64, String, SExpr),
-    RefuteR(Row),
-    Step(RefuteStep),
-    EndRefute,
+    ProofGroup(Vec<usize>, Option<Vec<RefuteStep>>),
 }
 
-// Scope is checked at use. Check the width before making the row sparse.
-pub(crate) fn proof_row(fields: &[&str]) -> Result<Row, String> {
+pub(crate) const MAX_PROOF_ROW_COL: usize = 65536;
+
+pub(crate) fn sparse_row(fields: &[&str]) -> Result<Row, String> {
     let (c, cs) = fields.split_first().ok_or("empty proof row")?;
     let k = parse_int(c)?;
-    let v = cs.iter().map(|s| parse_int(s)).collect::<Result<Vec<_>, _>>()?;
-    if v.last().is_some_and(Zero::is_zero) {
-        return Err("trailing zero coefficient in proof row".into());
+    let mut v: Vec<(usize, Int)> = Vec::with_capacity(cs.len());
+    let mut prev: Option<usize> = None;
+    for tok in cs {
+        let mut it = tok.split(':');
+        let (Some(col_s), Some(coef_s), None) = (it.next(), it.next(), it.next()) else {
+            return Err(format!("expected `col:coeff` in sparse proof row, got `{tok}`"));
+        };
+        let col: usize = decimal(col_s)?;
+        let coef = parse_int(coef_s)?;
+        if coef.is_zero() {
+            return Err("zero coefficient in sparse proof row".into());
+        }
+        if col >= MAX_PROOF_ROW_COL {
+            return Err("proof row column exceeds limit".into());
+        }
+        if let Some(p) = prev {
+            if col <= p {
+                return Err("proof row columns must be strictly increasing".into());
+            }
+        }
+        prev = Some(col);
+        v.push((col, coef));
     }
-    Ok(r_new(k, v))
+    Ok(Row { c: k, v })
 }
 
-pub(crate) fn proof_step(fields: &[&str]) -> Result<RefuteStep, String> {
-    let [i, a, j, b, d] = fields else { return Err("expected five fields in an arithmetic step".into()) };
-    Ok(RefuteStep { i: decimal(i)?, a: decimal(a)?, j: decimal(j)?, b: decimal(b)?, d: decimal(d)? })
+pub(crate) fn lookup_row(dict: &[Row], id_s: &str) -> Result<Row, String> {
+    let id: usize = decimal(id_s)?;
+    dict.get(id)
+        .cloned()
+        .ok_or_else(|| format!("proof row id {id} out of range"))
+}
+
+pub(crate) fn unit_steps(nr: usize) -> Vec<RefuteStep> {
+    if nr <= 1 {
+        return Vec::new();
+    }
+    (0..nr - 1)
+        .map(|m| RefuteStep {
+            i: if m == 0 { 0 } else { nr + m - 1 },
+            a: Int::one(),
+            j: m + 1,
+            b: Int::one(),
+            d: Int::one(),
+        })
+        .collect()
+}
+
+pub(crate) fn parse_proof_group_raw(fields: &[&str]) -> Result<(Vec<usize>, Option<Vec<RefuteStep>>), String> {
+    let pipe_pos = fields.iter().position(|&s| s == "|");
+    let (id_toks, step_opt) = match pipe_pos {
+        None => (fields, None),
+        Some(p) => {
+            let rest = &fields[p + 1..];
+            if rest.contains(&"|") {
+                return Err("multiple `|` separators in arithmetic proof".into());
+            }
+            (&fields[..p], Some(rest))
+        }
+    };
+    if id_toks.is_empty() {
+        return Err("arithmetic proof has no premise rows".into());
+    }
+    let ids = id_toks.iter().map(|s| decimal::<usize>(s)).collect::<Result<Vec<_>, _>>()?;
+    let steps = match step_opt {
+        None => None,
+        Some(stoks) => {
+            if stoks.is_empty() {
+                return Err("empty step list after `|` in arithmetic proof".into());
+            }
+            if stoks.len() % 5 != 0 {
+                return Err("arithmetic step list length must be a multiple of 5".into());
+            }
+            let mut out = Vec::with_capacity(stoks.len() / 5);
+            for ch in stoks.chunks_exact(5) {
+                out.push(RefuteStep {
+                    i: decimal(ch[0])?,
+                    a: decimal(ch[1])?,
+                    j: decimal(ch[2])?,
+                    b: decimal(ch[3])?,
+                    d: decimal(ch[4])?,
+                });
+            }
+            Some(out)
+        }
+    };
+    Ok((ids, steps))
+}
+
+pub(crate) fn resolve_proof_group(dict: &[Row], fields: &[&str]) -> Result<(Vec<Row>, Vec<RefuteStep>), String> {
+    let (ids, step_opt) = parse_proof_group_raw(fields)?;
+    let mut rs = Vec::with_capacity(ids.len());
+    for id in ids {
+        rs.push(dict.get(id).cloned().ok_or_else(|| format!("proof row id {id} out of range"))?);
+    }
+    let ss = match step_opt {
+        None => unit_steps(rs.len()),
+        Some(ss) => ss,
+    };
+    Ok((rs, ss))
 }
 
 fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseErr<'src>> {
@@ -1051,17 +1141,18 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
     let tag_rec = kw("t")
         .ignore_then(s1.clone())
         .ignore_then(w)
-        .then(s1.clone().ignore_then(usp).or_not())
+        .then(s1.clone().ignore_then(usp.clone()).or_not())
         .map(|(tag, arg)| ProofRecord::Tag(tag, arg.unwrap_or(0)));
 
-    let fields = s1.ignore_then(any().repeated().to_slice())
+    let fields = s1.clone().ignore_then(any().repeated().to_slice())
         .map(|s: &'src str| s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>());
-    let row = fields.clone().try_map(|ws, span| proof_row(&ws).map_err(|e| Rich::custom(span, e)));
-    let know_rec = kw("k").ignore_then(row.clone()).map(ProofRecord::Know);
-    let refute_r_rec = kw("r").ignore_then(row).map(ProofRecord::RefuteR);
-    let step_rec = kw("s").ignore_then(fields)
-        .try_map(|ws, span| proof_step(&ws).map(ProofRecord::Step).map_err(|e| Rich::custom(span, e)));
-    let end_refute_rec = kw("q").map(|_| ProofRecord::EndRefute);
+    let def_row_rec = kw("d")
+        .ignore_then(fields.clone())
+        .try_map(|ws, span| sparse_row(&ws).map(ProofRecord::DefRow).map_err(|e| Rich::custom(span, e)));
+    let know_rec = kw("k").ignore_then(s1).ignore_then(usp).map(ProofRecord::Know);
+    let q_rec = kw("q")
+        .ignore_then(fields)
+        .try_map(|ws, span| parse_proof_group_raw(&ws).map(|(ids, ss)| ProofRecord::ProofGroup(ids, ss)).map_err(|e| Rich::custom(span, e)));
 
     choice(vec![
         for_rec.boxed(),
@@ -1086,10 +1177,9 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         wrote_rec.boxed(),
         clear_rec.boxed(),
         tag_rec.boxed(),
+        def_row_rec.boxed(),
         know_rec.boxed(),
-        refute_r_rec.boxed(),
-        step_rec.boxed(),
-        end_refute_rec.boxed(),
+        q_rec.boxed(),
     ])
     .padded_by(ws0())
     .then_ignore(end())
@@ -1137,8 +1227,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
     let mut proofs: HashMap<String, ProofSection> = HashMap::new();
     let mut cur_fn: Option<String> = None;
     let mut cur_blk = CurProofBlock::None;
-    let mut rows = Vec::new();
-    let mut steps = Vec::new();
+    let mut row_dict: Vec<Row> = Vec::new();
 
     for (line_no, raw) in text.lines().enumerate() {
         let line = record(raw, "proof", line_no + 1)?;
@@ -1149,14 +1238,6 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             .parse(line)
             .into_result()
             .map_err(|errs| format_errs(&format!("proof line {}", line_no + 1), line, errs))?;
-
-        let is_arith_cont = matches!(rec, ProofRecord::RefuteR(..) | ProofRecord::Step(_) | ProofRecord::EndRefute);
-        if !rows.is_empty() && !is_arith_cont {
-            return Err(format!(
-                "proof line {}: unclosed arithmetic proof before `{line}`",
-                line_no + 1
-            ));
-        }
 
         if let ProofRecord::For(fn_nm) = rec {
             if proofs.contains_key(&fn_nm) {
@@ -1172,6 +1253,7 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             );
             cur_fn = Some(fn_nm);
             cur_blk = CurProofBlock::None;
+            row_dict.clear();
             continue;
         }
 
@@ -1239,38 +1321,40 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Tag(tag, arg));
             }
-            ProofRecord::Know(row) => {
+            ProofRecord::DefRow(row) => {
                 cur_blk = CurProofBlock::None;
+                row_dict.push(row);
+            }
+            ProofRecord::Know(id) => {
+                cur_blk = CurProofBlock::None;
+                let row = row_dict
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| format!("proof line {}: proof row id {id} out of range", line_no + 1))?;
                 sec.items.push(ProofItem::Know(row));
             }
             ProofRecord::Clear(pc, reg, ex) => {
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Clear(pc, reg, ex));
             }
-            ProofRecord::RefuteR(row) => {
+            ProofRecord::ProofGroup(ids, step_opt) => {
                 cur_blk = CurProofBlock::None;
-                if !steps.is_empty() {
-                    return Err(format!("premise after arithmetic step: {line}"));
+                let mut rs = Vec::with_capacity(ids.len());
+                for id in ids {
+                    rs.push(
+                        row_dict
+                            .get(id)
+                            .cloned()
+                            .ok_or_else(|| format!("proof line {}: proof row id {id} out of range", line_no + 1))?,
+                    );
                 }
-                rows.push(row);
-            }
-            ProofRecord::Step(step) => {
-                if rows.is_empty() {
-                    return Err(format!("arithmetic step without a premise: {line}"));
-                }
-                steps.push(step);
-            }
-            ProofRecord::EndRefute => {
-                if rows.is_empty() {
-                    return Err("arithmetic conclusion without a premise".to_string());
-                }
-                sec.items.push(ProofItem::RefuteRows(std::mem::take(&mut rows), std::mem::take(&mut steps)));
+                let ss = match step_opt {
+                    None => unit_steps(rs.len()),
+                    Some(ss) => ss,
+                };
+                sec.items.push(ProofItem::RefuteRows(rs, ss));
             }
         }
-    }
-
-    if !rows.is_empty() {
-        return Err("unclosed arithmetic proof at end of proof file".to_string());
     }
 
     Ok(proofs)
@@ -1489,30 +1573,33 @@ fact (<= 0 i)
 keep rax rbx
 decreases (- n i)
 t step 2
-k 10 -1 2
-r 1 -2
-r -1 2
-s 0 1 0 1 4
-s 1 1 1 1 4
-s 2 1 3 1 1
-q
-r -1
-q
+d 10 0:-1 1:2
+k 0
+d 1 0:-2
+d -1 0:2
+q 1 2 | 0 1 0 1 4 1 1 1 1 4 2 1 3 1 1
+d -1
+q 3
+q 1 2
 ";
         let map = parse_proof_str(pf).unwrap();
         let sec = &map["f"];
         assert!(sec.places.contains_key(&4));
-        assert_eq!(sec.items.len(), 4);
+        assert_eq!(sec.items.len(), 5);
         assert_eq!(sec.items[0], ProofItem::Tag("step".to_string(), 2));
         assert!(matches!(sec.items[2], ProofItem::RefuteRows(ref rs, ref ss) if rs.len() == 2 && ss.len() == 3));
         assert!(matches!(sec.items[3], ProofItem::RefuteRows(ref rs, ref ss) if rs.len() == 1 && ss.is_empty()));
+        assert!(matches!(sec.items[4], ProofItem::RefuteRows(ref rs, ref ss) if rs.len() == 2 && ss.len() == 1));
     }
 
     #[test]
     fn proof_requires_premises_then_steps_then_conclusion() {
-        for bad in ["p", "p 0 1\nq", "p 1\nr -1\nq", "r 1 0\nq", "r 1 2 -0\nq",
-                    "s 0 1 1 1 1\nq", "q", "r 1\ns 0 1 0 1 1\nr -1\nq",
-                    "r 1\nt dead\nq", "r 1\nfor g\nq", "r 1"] {
+        for bad in [
+            "p", "p 0 1\nq", "r 1 0\nq", "s 0 1 1 1 1\nq", "q",
+            "d", "d 1 0:0", "d 1 2:1 2:1", "d 1 3:1 2:1", "d 1 65536:1",
+            "q 0", "d 1\nq 1", "d 1\nq 0 |", "d 1\nq 0 | 0 1 0 1", "d 1\nq 0 | 0 1 0 1 1 | 0 1 0 1 1",
+            "k 0", "d 1\nfor g\nq 0",
+        ] {
             assert!(parse_proof_str(&format!("for f\n{bad}\n")).is_err(), "{bad}");
         }
     }

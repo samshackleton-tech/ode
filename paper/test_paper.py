@@ -344,7 +344,7 @@ class PaperTests(unittest.TestCase):
                 self.assertEqual((int(m.group(1)), int(m.group(2))), want)
                 if target == 'arm64':
                     view = subprocess.run([sys.executable, tool, 'advise', obj,
-                                           '--line', '12'], capture_output=True, text=True)
+                                           '--line', '15'], capture_output=True, text=True)
                     self.assertEqual(view.returncode, 0, view.stdout + view.stderr)
                     book = read('paper', 'quickstart.typ')
                     example = re.search(r'#codebox\("Reading the group [^"]+", "([^"]+)"', book)
@@ -352,10 +352,10 @@ class PaperTests(unittest.TestCase):
                     actual = iter(' '.join(line.split()) for line in view.stdout.splitlines())
                     for line in example.group(1).split(r'\n'):
                         self.assertIn(' '.join(line.split()), actual, view.stdout)
-                    self.assertIn('proof lines 12..17', view.stdout)
+                    self.assertIn('proof lines 15..15', view.stdout)
                     self.assertFalse(os.path.exists(proof))
                     import ode_audit
-                    self.assertEqual(ode_audit.read_proof(obj).splitlines()[16], b'q')
+                    self.assertTrue(ode_audit.read_proof(obj).splitlines()[14].startswith(b'q '))
 
     def test_advice_guide_examples(self):
         guide = read('advice', 'README.md')

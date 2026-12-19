@@ -14,8 +14,8 @@ use crate::arith::{
 use crate::calls::{callee_arg_regs, callee_keeps_set};
 use crate::exec_read::{closed_defs, parse_exec_ocl, ExecSpec, OWN_BUILTINS};
 use crate::parser::{
-    decimal, offset, parse_proof_str, parse_sexpr, parse_statement, proof_row, proof_step, record,
-    ArgKind, DefDecl, FnDecl, SExpr, Statement,
+    decimal, lookup_row, offset, parse_proof_str, parse_sexpr, parse_statement, record,
+    resolve_proof_group, sparse_row, ArgKind, DefDecl, FnDecl, SExpr, Statement,
 };
 use crate::state::{ARM_REGS, X86_REGS};
 use crate::table::{parse_row, BindVal, EffExpr, EffStmt, Table};
@@ -2389,21 +2389,20 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
     let mut places: Vec<ExecPlace> = Vec::new();
     let mut items: Vec<EItem> = Vec::new();
     let mut in_place = false;
-    let mut pending_dead = false;
-    let mut start_rows: Vec<Row> = Vec::new();
-    let mut steps: Vec<RefuteStep> = Vec::new();
+    let mut row_dict: Vec<Row> = Vec::new();
     for line in lines {
         let ws: Vec<&str> = line.split(' ').filter(|s| !s.is_empty()).collect();
         if ws.is_empty() {
             continue;
         }
         match ws[0] {
+            "d" => {
+                row_dict.push(sparse_row(&ws[1..])?);
+                in_place = false;
+            }
             "eplace" => {
                 if ws.len() != 6 {
                     return Err(format!("refused: bad `eplace` record `{line}`"));
-                }
-                if !start_rows.is_empty() || pending_dead {
-                    return Err("refused: `eplace` inside open arithmetic derivation".to_string());
                 }
                 let pc: u64 = decimal(ws[1])?;
                 let nvars: usize = decimal(ws[2])?;
@@ -2447,22 +2446,22 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 places.last_mut().unwrap().loop_vars.push((r, vid));
             }
             "efact" => {
-                if !in_place || places.is_empty() {
-                    return Err("refused: `efact` outside `eplace`".to_string());
+                if ws.len() != 2 || !in_place || places.is_empty() {
+                    return Err(format!("refused: bad `efact` `{line}`"));
                 }
-                places.last_mut().unwrap().facts.push(proof_row(&ws[1..])?);
+                places.last_mut().unwrap().facts.push(lookup_row(&row_dict, ws[1])?);
             }
             "einpos" => {
-                if !in_place || places.is_empty() {
-                    return Err("refused: `einpos` outside `eplace`".to_string());
+                if ws.len() != 2 || !in_place || places.is_empty() {
+                    return Err(format!("refused: bad `einpos` `{line}`"));
                 }
-                places.last_mut().unwrap().stdin_pos = proof_row(&ws[1..])?;
+                places.last_mut().unwrap().stdin_pos = lookup_row(&row_dict, ws[1])?;
             }
             "edec" => {
-                if !in_place || places.is_empty() {
-                    return Err("refused: `edec` outside `eplace`".to_string());
+                if ws.len() != 2 || !in_place || places.is_empty() {
+                    return Err(format!("refused: bad `edec` `{line}`"));
                 }
-                places.last_mut().unwrap().decreases = proof_row(&ws[1..])?;
+                places.last_mut().unwrap().decreases = lookup_row(&row_dict, ws[1])?;
             }
             "eout" => {
                 if ws.len() < 3 || !in_place || places.is_empty() {
@@ -2472,29 +2471,21 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 let rest = ws[2..].join(" ");
                 let parts: Vec<&str> = rest.split('|').map(|p| p.trim()).collect();
                 if parts.len() != 2 {
-                    return Err(format!("refused: expected `eout SZ EXPR | ROW` in `{line}`"));
+                    return Err(format!("refused: expected `eout SZ EXPR | ID` in `{line}`"));
                 }
                 let ex = parse_sexpr(parts[0])?;
-                let rws: Vec<&str> = parts[1].split(' ').filter(|s| !s.is_empty()).collect();
-                let row = proof_row(&rws)?;
+                let row = lookup_row(&row_dict, parts[1])?;
                 places.last_mut().unwrap().stdout_run = Some((ex, sz, row));
             }
             "espan_in" => {
-                if ws.len() < 3 || !in_place || places.is_empty() {
+                if ws.len() != 4 || !in_place || places.is_empty() {
                     return Err(format!("refused: bad `espan_in` `{line}`"));
                 }
                 let off: i64 = offset(ws[1])?;
-                let rest = ws[2..].join(" ");
-                let parts: Vec<&str> = rest.split('|').map(|p| p.trim()).collect();
-                if parts.len() != 2 {
-                    return Err(format!("refused: expected `espan_in OFF | ST | LN` in `{line}`"));
-                }
-                let w1: Vec<&str> = parts[0].split(' ').filter(|s| !s.is_empty()).collect();
-                let w2: Vec<&str> = parts[1].split(' ').filter(|s| !s.is_empty()).collect();
                 places.last_mut().unwrap().spans.push(FrameSpan::StdinSlice {
                     off,
-                    st: proof_row(&w1)?,
-                    ln: proof_row(&w2)?,
+                    st: lookup_row(&row_dict, ws[2])?,
+                    ln: lookup_row(&row_dict, ws[3])?,
                 });
             }
             "espan_sp" => {
@@ -2507,29 +2498,19 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 places.last_mut().unwrap().spans.push(FrameSpan::SpecBytes { off, sz, ex });
             }
             "elive" if ws.len() == 1 => {
-                if !start_rows.is_empty() || pending_dead {
-                    return Err("refused: `elive` inside open arithmetic derivation".to_string());
-                }
                 items.push(EItem::Live);
                 in_place = false;
             }
-            "edead" if ws.len() == 1 => {
-                if !start_rows.is_empty() || pending_dead {
-                    return Err("refused: `edead` inside open arithmetic derivation".to_string());
-                }
-                pending_dead = true;
-                in_place = false;
-            }
             "esplit" => {
-                if ws.len() < 3 || !start_rows.is_empty() || pending_dead {
+                if ws.len() != 3 {
                     return Err(format!("refused: bad `esplit` `{line}`"));
                 }
                 let pc: u64 = decimal(ws[1])?;
-                items.push(EItem::Split(pc, proof_row(&ws[2..])?));
+                items.push(EItem::Split(pc, lookup_row(&row_dict, ws[2])?));
                 in_place = false;
             }
             "efold" => {
-                if ws.len() < 7 || !start_rows.is_empty() || pending_dead {
+                if ws.len() < 7 {
                     return Err(format!("refused: bad `efold` `{line}`"));
                 }
                 let pc: u64 = decimal(ws[1])?;
@@ -2541,11 +2522,8 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 let parts: Vec<&str> = tail.split('|').map(|p| p.trim()).collect();
                 let (target_ex, let_witness) = match parts.as_slice() {
                     [ex_s] => (parse_sexpr(ex_s)?, None),
-                    [ex_s, row_s] => {
-                        let rws: Vec<&str> = row_s.split(' ').filter(|s| !s.is_empty()).collect();
-                        (parse_sexpr(ex_s)?, Some(proof_row(&rws)?))
-                    }
-                    _ => return Err(format!("refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ROW]` in `{line}`")),
+                    [ex_s, id_s] => (parse_sexpr(ex_s)?, Some(lookup_row(&row_dict, id_s)?)),
+                    _ => return Err(format!("refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ID]` in `{line}`")),
                 };
                 items.push(EItem::Fold {
                     pc,
@@ -2558,37 +2536,18 @@ fn parse_exec_proof_lines(arm: bool, lines: &[String]) -> Result<ExecProof, Stri
                 });
                 in_place = false;
             }
-            "r" => {
-                if !steps.is_empty() {
-                    return Err("refused: premise after arithmetic step in `_start`".to_string());
-                }
-                start_rows.push(proof_row(&ws[1..])?);
+            "q" => {
+                let (sr, st) = resolve_proof_group(&row_dict, &ws[1..])?;
+                items.push(EItem::Refute(sr, st));
                 in_place = false;
             }
-            "s" => {
-                if start_rows.is_empty() {
-                    return Err("arithmetic step without a premise in _start".into());
-                }
-                steps.push(proof_step(&ws[1..])?);
-            }
-            "q" if ws.len() == 1 => {
-                if start_rows.is_empty() {
-                    return Err("refused: arithmetic conclusion without premise in `_start`".to_string());
-                }
-                let sr = std::mem::take(&mut start_rows);
-                let st = std::mem::take(&mut steps);
-                if pending_dead {
-                    items.push(EItem::Dead(sr, st));
-                    pending_dead = false;
-                } else {
-                    items.push(EItem::Refute(sr, st));
-                }
+            "qdead" => {
+                let (sr, st) = resolve_proof_group(&row_dict, &ws[1..])?;
+                items.push(EItem::Dead(sr, st));
+                in_place = false;
             }
             _ => return Err(format!("refused: unknown `_start` proof record `{line}`")),
         }
-    }
-    if !start_rows.is_empty() || pending_dead {
-        return Err("refused: open arithmetic derivation at end of `for _start`".to_string());
     }
     Ok(ExecProof { places, items })
 }

@@ -47,7 +47,7 @@ def platform_target():
 def load(folder, task, target, raw):
     """Recheck the object, place only its code and check the actual bytes at the address called."""
     cid = suite.expected_contract_id_for(task,target)
-    symbol = ode_canon.ode_symbol(cid)
+    symbol = ode_canon.accord_symbol(cid)
     obj = folder/'library.o'
     obj.write_bytes(raw)
     verdict = ode_audit.audit_binary(str(obj),expect_contract=cid,verifier='both')
@@ -176,19 +176,66 @@ class Reader:
         rows.append([v//d for v in total])
         return result
 
+    def sparse_row(self, fields):
+        demand(fields, 'a row needs a constant')
+        k = self.integer(fields[0])
+        terms = []
+        top = -1
+        for tok in fields[1:]:
+            ci, sep, cv = tok.partition(b':')
+            demand(bool(sep), 'expected col:coeff')
+            idx = self.integer(ci)
+            val = self.integer(cv)
+            demand(idx > top and val != 0, 'bad sparse row')
+            terms.append((idx, val))
+            top = idx
+        out = [k] + [0] * (top + 1)
+        for idx, val in terms:
+            out[idx + 1] = val
+        return out
+
     def arithmetic(self,proof):
         """Read the arithmetic groups from records that already passed both readers.
 
         Earlier steps may feed a later derivation. Only the last step can
         stand for the conclusion of the group. No premise check here.
         """
+        row_dict = []
         rows, result = [], None
         for line in self.lines(proof):
             items = line.split()
             if not items:
                 continue
             tag,fields = items[0],items[1:]
-            if tag==b'r':
+            if tag==b'for':
+                row_dict = []
+            elif tag==b'd':
+                row_dict.append(self.sparse_row(fields))
+            elif tag==b'q' and fields:
+                if b'|' in fields:
+                    p = fields.index(b'|')
+                    rids = [self.integer(x) for x in fields[:p]]
+                    stoks = fields[p+1:]
+                    demand(stoks and len(stoks)%5==0, 'bad step tuple')
+                    steps = [stoks[m:m+5] for m in range(0, len(stoks), 5)]
+                else:
+                    rids = [self.integer(x) for x in fields]
+                    nr = len(rids)
+                    steps = [[str(0 if m==0 else nr+m-1).encode(), b'1', str(m+1).encode(), b'1', b'1']
+                             for m in range(max(0, nr-1))]
+                demand(rids, 'no premise')
+                rows = [list(row_dict[i]) for i in rids]
+                result = None
+                for st in steps:
+                    result = self.step(rows, st)
+                if result is not None:
+                    self.calls['eligible_ends'] += 1
+                    demand(result==1, 'last pair does not cancel')
+                else:
+                    demand(rows[-1][0]<0 and not any(rows[-1][1:]), 'expected contradiction')
+                self.calls['groups'] += 1
+                rows, result = [], None
+            elif tag==b'r':
                 demand(fields,'a row needs a constant')
                 rows.append([self.integer(x) for x in fields])
             elif tag==b's':

@@ -102,7 +102,7 @@ def predict(obj, task, target, cid, *, practice, arch=None):
     arch = arch or TARGET[target]
     raw = obj.read_bytes()
     elf = ode_audit.parse_elf64(raw)
-    entry = ode_canon.ode_symbol(cid)
+    entry = ode_canon.accord_symbol(cid)
     names = [s['name'] for s in elf['symbols'] if s['type']==ode_audit.STT_FUNC and s['shndx']]
     if entry not in names or any(s['body'] for s in elf['by_name'].get('.rodata', [])):
         raise ValueError('expected the ordered entry and High-Level Ode code only')

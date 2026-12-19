@@ -24,9 +24,7 @@ structure EProofAcc where
   places : List ExecPlace := []
   items : List EItem := []
   inPlace : Bool := false
-  pendingDead : Bool := false
-  startRows : List Row := []
-  steps : List Step := []
+  rowDict : Array Row := #[]
 
 def onLastPlace (acc : EProofAcc) (f : ExecPlace → Except String ExecPlace) : Except String EProofAcc :=
   if !acc.inPlace then throw "refused: exec place field outside `eplace`"
@@ -47,9 +45,10 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
   let fs := words line
   if fs.isEmpty then return acc
   match fs with
+  | "d" :: ws =>
+    let row ← readSparseRow ws
+    pure { acc with rowDict := acc.rowDict.push row, inPlace := false }
   | ["eplace", pcS, nvS, spS, flS, eofS] =>
-    if !acc.startRows.isEmpty || acc.pendingDead then
-      throw "refused: `eplace` inside open arithmetic derivation"
     let pc ← match recordNat pcS with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
     let nv ← match recordNat nvS with | some n => pure n | none => throw s!"cannot read nvars in `{line}`"
     let sp ← match readInt spS with | some k => pure k | none => throw s!"cannot read spOff in `{line}`"
@@ -70,53 +69,40 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
     let r ← regOn arm reg
     let vid ← match recordNat vidS with | some n => pure n | none => throw s!"cannot read vid in `{line}`"
     onLastPlace acc fun pl => pure { pl with loopVars := pl.loopVars ++ [(r, vid)] }
-  | "efact" :: ws =>
-    let row ← readProofRow ws
+  | ["efact", idS] =>
+    let row ← lookupRow acc.rowDict idS
     onLastPlace acc fun pl => pure { pl with facts := pl.facts ++ [row] }
-  | "einpos" :: ws =>
-    let row ← readProofRow ws
+  | ["einpos", idS] =>
+    let row ← lookupRow acc.rowDict idS
     onLastPlace acc fun pl => pure { pl with stdinPos := row }
-  | "edec" :: ws =>
-    let row ← readProofRow ws
+  | ["edec", idS] =>
+    let row ← lookupRow acc.rowDict idS
     onLastPlace acc fun pl => pure { pl with decreases := row }
   | "eout" :: szS :: _ =>
     let sz ← match recordNat szS with | some n => pure n | none => throw s!"cannot read eout size in `{line}`"
     match splitPipe (rest line 2) with
-    | [exprS, rowS] =>
+    | [exprS, idS] =>
       let ex ← readSExpr exprS
-      let row ← readProofRow (words rowS)
+      let row ← lookupRow acc.rowDict idS
       onLastPlace acc fun pl => pure { pl with stdoutRun := some (ex, sz, row) }
-    | _ => throw s!"refused: expected `eout SZ EXPR | ROW` in `{line}`"
-  | "espan_in" :: offS :: _ =>
+    | _ => throw s!"refused: expected `eout SZ EXPR | ID` in `{line}`"
+  | ["espan_in", offS, stIdS, lnIdS] =>
     let off ← match readInt offS with | some k => pure k | none => throw s!"cannot read offset in `{line}`"
-    match splitPipe (rest line 2) with
-    | [stS, lnS] =>
-      let st ← readProofRow (words stS)
-      let ln ← readProofRow (words lnS)
-      onLastPlace acc fun pl => pure { pl with spans := pl.spans ++ [.stdinSlice off st ln] }
-    | _ => throw s!"refused: expected `espan_in OFF | ST_ROW | LN_ROW` in `{line}`"
+    let st ← lookupRow acc.rowDict stIdS
+    let ln ← lookupRow acc.rowDict lnIdS
+    onLastPlace acc fun pl => pure { pl with spans := pl.spans ++ [.stdinSlice off st ln] }
   | "espan_sp" :: offS :: szS :: _ =>
     let off ← match readInt offS with | some k => pure k | none => throw s!"cannot read offset in `{line}`"
     let sz ← match recordNat szS with | some n => pure n | none => throw s!"cannot read size in `{line}`"
     let ex ← readSExpr (rest line 3)
     onLastPlace acc fun pl => pure { pl with spans := pl.spans ++ [.specBytes off sz ex] }
   | ["elive"] =>
-    if !acc.startRows.isEmpty || acc.pendingDead then
-      throw "refused: `elive` inside open arithmetic derivation"
     pure { acc with items := .live :: acc.items, inPlace := false }
-  | ["edead"] =>
-    if !acc.startRows.isEmpty || acc.pendingDead then
-      throw "refused: `edead` inside open arithmetic derivation"
-    pure { acc with pendingDead := true, inPlace := false }
-  | "esplit" :: pcS :: ws =>
-    if !acc.startRows.isEmpty || acc.pendingDead then
-      throw "refused: `esplit` inside open arithmetic derivation"
+  | ["esplit", pcS, idS] =>
     let pc ← match recordNat pcS with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
-    let row ← readProofRow ws
+    let row ← lookupRow acc.rowDict idS
     pure { acc with items := .split pc row :: acc.items, inPlace := false }
   | "efold" :: pcS :: offS :: defName :: brS :: peelS :: _ =>
-    if !acc.startRows.isEmpty || acc.pendingDead then
-      throw "refused: `efold` inside open arithmetic derivation"
     let pc ← match recordNat pcS with | some n => pure n | none => throw s!"cannot read pc in `{line}`"
     let off ← match readInt offS with | some k => pure k | none => throw s!"cannot read offset in `{line}`"
     let br ← parseBoolWord brS
@@ -126,31 +112,21 @@ def parseExecLine (arm : Bool) (acc : EProofAcc) (line : String) : Except String
     | [exprS] =>
       let ex ← readSExpr exprS
       pure { acc with items := .fold pc off defName br peel ex none :: acc.items, inPlace := false }
-    | [exprS, rowS] =>
+    | [exprS, idS] =>
       let ex ← readSExpr exprS
-      let row ← readProofRow (words rowS)
+      let row ← lookupRow acc.rowDict idS
       pure { acc with items := .fold pc off defName br peel ex (some row) :: acc.items, inPlace := false }
-    | _ => throw s!"refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ROW]` in `{line}`"
-  | "r" :: ws =>
-    if !acc.steps.isEmpty then throw "refused: premise after arithmetic step in `_start`"
-    let row ← readProofRow ws
-    pure { acc with startRows := row :: acc.startRows, inPlace := false }
-  | "s" :: nums =>
-    if acc.startRows.isEmpty then throw "refused: arithmetic step without premise in `_start`"
-    pure { acc with steps := (← readProofStep nums) :: acc.steps }
-  | ["q"] =>
-    if acc.startRows.isEmpty then throw "refused: arithmetic conclusion without premise in `_start`"
-    let item := if acc.pendingDead then
-      EItem.dead acc.startRows.reverse acc.steps.reverse
-    else
-      EItem.refute acc.startRows.reverse acc.steps.reverse
-    pure { acc with items := item :: acc.items, pendingDead := false, startRows := [], steps := [] }
+    | _ => throw s!"refused: expected `efold PC OFF DEF BRANCH PEEL EXPR [| ID]` in `{line}`"
+  | "q" :: ws =>
+    let (rs, ss) ← parseProofGroup acc.rowDict ws
+    pure { acc with items := EItem.refute rs ss :: acc.items, inPlace := false }
+  | "qdead" :: ws =>
+    let (rs, ss) ← parseProofGroup acc.rowDict ws
+    pure { acc with items := EItem.dead rs ss :: acc.items, inPlace := false }
   | _ => throw s!"refused: unknown `_start` proof record `{line}`"
 
 def parseExecProofLines (arm : Bool) (lines : List String) : Except String ExecProof := do
   let acc ← lines.foldlM (parseExecLine arm) {}
-  if !acc.startRows.isEmpty || acc.pendingDead then
-    throw "refused: open arithmetic derivation at end of `for _start`"
   pure { places := acc.places, items := acc.items.reverse.toArray }
 
 /-- Partition proof lines into pure-callee lines and the single `for _start` section's body lines. -/

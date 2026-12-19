@@ -51,8 +51,7 @@ structure Job where
   sections : Std.HashSet String := {}  -- `for` headers, including those with no proof items
   cur : Option String := none       -- in the proof: the function the lines are for
   block : ProofBlock := .outside    -- fields belong only to the current declaration
-  startRows : List Row := []
-  steps : List Step := []
+  rowDict : Array Row := #[]        -- per-function sparse row table (`d CONST [COL:COEF ...]`)
   codePcs : Std.HashSet Nat := {}
   hasStack : Bool := false          -- base for the current function, including an explicit zero
 
@@ -84,19 +83,70 @@ def rest (line : String) (n : Nat) : String := " ".intercalate ((words line).dro
 def recordNat (s : String) : Option Nat :=
   if s.isEmpty then none else readDigits 10 s.toList 0
 
-/-- A constant alone or a list through the last nonzero coefficient.
-The last position determines which variables the line can name. -/
-def readProofRow : List String → Except String Row
+def MAX_PROOF_ROW_COL : Nat := 65536
+
+/-- Sparse canonical row `CONST [COL:COEF ...]` with strictly increasing columns `< 65536` and nonzero
+coefficients; expands to the exact trailing-zero-free dense `Row` representation checked by `among`. -/
+def readSparseRow : List String → Except String Row
   | [] => throw "refused: empty proof row"
   | c :: cs => do
-    let (some k, some xs) := (readInt c, cs.mapM readInt) | throw "refused: expected integers in a proof row"
-    if xs.getLast? == some 0 then throw "refused: trailing zero coefficient in proof row"
-    pure ⟨xs, k⟩
+    let some k := readInt c | throw "refused: expected integer constant in proof row"
+    let rec go (prev : Option Nat) (acc : Array Int) : List String → Except String (Array Int)
+      | [] => pure acc
+      | tok :: rest =>
+        match tok.splitOn ":" with
+        | [colS, coefS] =>
+          match recordNat colS, readInt coefS with
+          | some col, some coef =>
+            if coef == 0 then throw "refused: zero coefficient in sparse proof row"
+            else if col ≥ MAX_PROOF_ROW_COL then throw "refused: proof row column exceeds limit"
+            else if match prev with | some p => decide (col ≤ p) | none => false then
+              throw "refused: proof row columns must be strictly increasing"
+            else
+              let gap := match prev with | some p => col - p - 1 | none => col
+              let acc' := (acc.append (Array.replicate gap (0 : Int))).push coef
+              go (some col) acc' rest
+          | _, _ => throw s!"refused: invalid `col:coeff` entry `{tok}` in proof row"
+        | _ => throw s!"refused: expected `col:coeff` in sparse proof row, got `{tok}`"
+    let xs ← go none #[] cs
+    pure ⟨xs.toList, k⟩
 
-def readProofStep (fields : List String) : Except String Step :=
-  match fields.mapM recordNat with
-  | some [i, a, j, b, d] => pure ⟨i, a, j, b, d⟩
-  | _ => throw "refused: expected five decimal natural numbers in an arithmetic step"
+def lookupRow (dict : Array Row) (idS : String) : Except String Row :=
+  match recordNat idS with
+  | some id =>
+    if h : id < dict.size then pure dict[id]
+    else throw s!"refused: proof row id {id} out of range"
+  | none => throw s!"refused: expected decimal row id, got `{idS}`"
+
+/-- Linear unit-weight combination chain `(0,1,1,1,1), (nr,1,2,1,1), ...` over `nr` premises. -/
+def unitSteps (nr : Nat) : List Step :=
+  if nr ≤ 1 then []
+  else (List.range (nr - 1)).map fun m => ⟨if m == 0 then 0 else nr + m - 1, 1, m + 1, 1, 1⟩
+
+/-- Parse an atomic arithmetic group `ID0 [ID1 ...] [| I A J B D ...]` against `dict`. -/
+def parseProofGroup (dict : Array Row) (ws : List String) : Except String (List Row × List Step) := do
+  let rec splitAtPipe (acc : List String) : List String → Except String (List String × Option (List String))
+    | [] => pure (acc.reverse, none)
+    | "|" :: rest =>
+      if rest.contains "|" then throw "refused: multiple `|` separators in arithmetic proof"
+      else pure (acc.reverse, some rest)
+    | x :: rest => splitAtPipe (x :: acc) rest
+  let (idToks, stepOpt) ← splitAtPipe [] ws
+  if idToks.isEmpty then throw "refused: arithmetic proof has no premise rows"
+  let rs ← idToks.mapM (lookupRow dict)
+  match stepOpt with
+  | none => pure (rs, unitSteps rs.length)
+  | some stepToks =>
+    if stepToks.isEmpty then throw "refused: empty step list after `|` in arithmetic proof"
+    let rec parseSteps (acc : List Step) : List String → Except String (List Step)
+      | [] => pure acc.reverse
+      | iS :: aS :: jS :: bS :: dS :: rest =>
+        match recordNat iS, recordNat aS, recordNat jS, recordNat bS, recordNat dS with
+        | some i, some a, some j, some b, some d => parseSteps (⟨i, a, j, b, d⟩ :: acc) rest
+        | _, _, _, _, _ => throw "refused: expected five decimal natural numbers in an arithmetic step"
+      | _ => throw "refused: arithmetic step list length must be a multiple of 5"
+    let ss ← parseSteps [] stepToks
+    pure (rs, ss)
 
 def readLinPairs : List String → Option (List (String × Int))
   | [] => some []
@@ -168,7 +218,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     throw "refused: use ASCII spaces in a record and LF or CRLF between records"
   let fields := words line
   let t := match fields with
-    | "t" :: _ | "clear" :: _ | "k" :: _ | "r" :: _ => { t with block := .outside }
+    | "t" :: _ | "clear" :: _ | "k" :: _ | "d" :: _ | "q" :: _ => { t with block := .outside }
     | _ => t
   -- a line of the statement is of the function last named there; a line of the proof, of the one its `for` names
   let onLastE (f : Fn → Except String Fn) : Except String Job :=
@@ -206,8 +256,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | some kind =>
     if inProof && statementKinds.contains kind then throw s!"refused: a line of the statement in the proof: {line}"
     if !inProof && !statementKinds.contains kind then throw s!"refused: a line of a proof in the statement: {line}"
-    if inProof && !t.startRows.isEmpty && kind != "r" && kind != "s" && kind != "q" then
-      throw s!"refused: unclosed arithmetic proof group before `{kind}`"
   | none => pure ()
   match fields with
   | [] => pure t
@@ -394,7 +442,7 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if t.sections.contains name then throw s!"refused: duplicate `for {name}`"
     if !t.fns.any (fun g => g.name == name) then
       throw s!"refused: the proof speaks of {name}, which is no function of the statement"
-    pure { t with cur := some name, sections := t.sections.insert name, block := .outside }
+    pure { t with cur := some name, sections := t.sections.insert name, block := .outside, rowDict := #[] }
   | ["place", pc] => do
     let t' ← onCur fun g => match recordNat pc with
       | some pc =>
@@ -490,39 +538,31 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["t", name, n] => match recordNat n with
     | some n => onCur fun g => pure { g with proof := .tag name n :: g.proof }
     | none => throw s!"cannot read {line}"
-  | "k" :: ws => do
-    let row ← readProofRow ws
+  | "d" :: ws => do
+    if t.cur.isNone then throw s!"refused: a line of a proof before any `for NAME`: {line}"
+    let row ← readSparseRow ws
+    pure { t with rowDict := t.rowDict.push row }
+  | ["k", idS] => do
+    if t.cur.isNone then throw s!"refused: a line of a proof before any `for NAME`: {line}"
+    let row ← lookupRow t.rowDict idS
     onCur fun g => pure { g with proof := .know row :: g.proof }
-  | "r" :: ws => do
-    if !t.steps.isEmpty then throw "refused: premise after arithmetic step"
-    pure { t with startRows := (← readProofRow ws) :: t.startRows }
-  | "s" :: ws => do
-    if t.startRows.isEmpty then throw "refused: arithmetic step without a premise"
-    pure { t with steps := (← readProofStep ws) :: t.steps }
+  | "q" :: ws => do
+    if t.cur.isNone then throw s!"refused: a line of a proof before any `for NAME`: {line}"
+    let (rs, ss) ← parseProofGroup t.rowDict ws
+    onCur fun g => pure { g with proof := Item.proof rs ss :: g.proof }
   | "clear" :: pcStr :: reg :: _ => do
     let pc ← match recordNat pcStr with | some n => pure n | none => throw s!"cannot read {line}"
     let e ← readSExpr (rest line 3)
     onCur fun g => do
       let r ← regOn g.contract.arm64 reg
       pure { g with proof := .clear pc r e :: g.proof }
-  | ["q"] => do
-    if t.startRows.isEmpty then throw "refused: arithmetic conclusion without a premise"
-    let item := Item.proof t.startRows.reverse t.steps.reverse
-    let t' ← onCur fun g => pure { g with proof := item :: g.proof }
-    pure { t' with startRows := [], steps := [] }
   | _ => throw s!"cannot read {line}"
 
 /-- Reverse lists accumulated in O(1) prepend order (`code` and `proof`) once parsing finishes. -/
 def Job.finish (t : Job) : Job :=
   { t with fns := t.fns.map fun g => { g with code := g.code.reverse, proof := g.proof.reverse } }
 
-/-- Both a file and a batch must end between complete proof items. -/
-def Job.checkEnd (t : Job) : Except String Unit := do
-  if !t.startRows.isEmpty then
-    throw "refused: arithmetic proof group left open at end of proof file without `q`"
-
 def Job.finishChecked (t : Job) : Except String Job := do
-  t.checkEnd
   -- Resolve names after all arguments are in scope. Each must denote
   -- one register; a missing name must not drop a length or a term.
   for f in t.fns do

@@ -61,7 +61,46 @@ def _prefix_rows(message):
     return facts, goals
 
 
-def _detail(records, msg, sources=None):
+def _parse_sparse_row(tokens):
+    if not tokens:
+        return None
+    k = _number(tokens[0])
+    terms = []
+    top = -1
+    for tok in tokens[1:]:
+        i_s, c_s = tok.split(':')
+        idx, c = _number(i_s), _number(c_s)
+        if idx < 0:
+            return None
+        if c:
+            terms.append((idx, c))
+            if idx > top:
+                top = idx
+    row = [k] + [0] * (top + 1)
+    for idx, c in terms:
+        row[idx + 1] = c
+    return row
+
+
+def _build_row_dict(entries):
+    return [_parse_sparse_row(tokens[1:]) for _, tokens in entries if tokens[0] == 'd']
+
+
+def _parse_q_tokens(tokens, row_dict):
+    args = tokens[1:]
+    if '|' in args:
+        p = args.index('|')
+        rids = [_number(x) for x in args[:p]]
+        stoks = [_number(x) for x in args[p + 1 :]]
+        steps = [tuple(stoks[m : m + 5]) for m in range(0, len(stoks), 5)]
+    else:
+        rids = [_number(x) for x in args]
+        nr = len(rids)
+        steps = [(0 if m == 0 else nr + m - 1, 1, m + 1, 1, 1) for m in range(max(0, nr - 1))]
+    return [row_dict[i] for i in rids], steps
+
+
+def _detail(records, msg, row_dict, sources=None):
     facts, goals = _prefix_rows(msg)
     kind = msg.split('\n', 1)[0]
     target = goals[0] if goals and kind in ('need entail', 'need same') else None
@@ -79,33 +118,32 @@ def _detail(records, msg, sources=None):
     rows = []
     for n, tokens in records:
         tag, *args = tokens
-        if tag == 'r':
-            row = _numbers(args)
-            why = 'premise (origin not reported)'
-            if tuple(row) in facts:
-                matches = (sources or {}).get(len(rows), [])
-                why = '; '.join(matches) if matches else 'in prefix context'
-            if target and row == _negated(target):
-                why = 'negated goal'
-        elif tag == 's':
-            i, a, j, b, d = _numbers(args)
-            row = _group_rows(rows[i], a, rows[j], b, d)
-            why = f'{a} * [{i}] + {b} * [{j}]'
-            if d != 1:
-                why = f'floor(({why}) / {d})'
-        elif tag == 'q':
+        if tag == 'q':
+            starts, steps = _parse_q_tokens(tokens, row_dict)
+            for row in starts:
+                why = 'premise (origin not reported)'
+                if tuple(row) in facts:
+                    matches = (sources or {}).get(len(rows), [])
+                    why = '; '.join(matches) if matches else 'in prefix context'
+                if target and row == _negated(target):
+                    why = 'negated goal'
+                out['derivation'].append(dict(line=n, index=len(rows), fact=format_inequality(row, []), reason=why))
+                rows.append(row)
+            for i, a, j, b, d in steps:
+                row = _group_rows(rows[i], a, rows[j], b, d)
+                why = f'{a} * [{i}] + {b} * [{j}]'
+                if d != 1:
+                    why = f'floor(({why}) / {d})'
+                out['derivation'].append(dict(line=n, index=len(rows), fact=format_inequality(row, []), reason=why))
+                rows.append(row)
             if not rows or rows[-1][0] >= 0 or any(rows[-1][1:]):
                 raise ValueError('display calculation differs from the verified contradiction')
             out['conclusion'] = 'contradiction'
-            continue
         else:
             out['items'].append(' '.join(tokens))
             if tag == 'k' and out['items'][0].split()[:2] == ['t', 'split']:
-                row = _numbers(args)
+                row = row_dict[_number(args[0])]
                 out['cases'] = [format_inequality(r, []) for r in (row, _negated(row))]
-            continue
-        out['derivation'].append(dict(line=n, index=len(rows), fact=format_inequality(row, []), reason=why))
-        rows.append(row)
     return out
 
 
@@ -125,17 +163,11 @@ def _index(order, raw, offset):
 
 
 def _items(entries):
-    """One complete arithmetic refutation is one item in the replay cursor."""
-    pending = []
+    """Each proof item (`t`, `clear`, `k`, `q`) is one item in the replay cursor (`d` defines rows)."""
     for record in entries:
         tag = record[1][0]
-        if tag in statement.ITEM_TAGS:
-            pending.append(record)
-            if tag not in ('r', 's'):
-                yield pending
-                pending = []
-    if pending:
-        raise ValueError('cannot group the final proof records')
+        if tag in ('t', 'clear', 'k', 'q'):
+            yield [record]
 
 
 def _groups(items):
@@ -149,13 +181,17 @@ def _groups(items):
         yield item
 
 
-def _summary(name, groups):
+def _summary(name, groups, row_dict):
     steps = 0
     large = None
     splits = []
     items = 0
     for group in groups:
-        count = sum(tokens[0] == 's' for _, tokens in group)
+        count = 0
+        for _, tokens in group:
+            if tokens[0] == 'q':
+                _, ss = _parse_q_tokens(tokens, row_dict)
+                count += len(ss)
         steps += count
         items += sum(tokens[0] in ('t', 'k', 'clear', 'q') for _, tokens in group)
         if group[0][1][:2] == ['t', 'split']:
@@ -165,11 +201,12 @@ def _summary(name, groups):
     return dict(function=name, items=items, steps=steps, largest=large, split_lines=splits)
 
 
-def _outline(st, pf, name, items, group, code):
+def _outline(st, pf, name, items, group, code, row_dict):
     """Map the cursors returned by odeprove to physical lines. Never infer
     case boundaries from repeated tags, row values or instruction offsets."""
-    focus = next((i for i, item in enumerate(items) if group and item[0][1][0] == 'r'
+    focus = next((i for i, item in enumerate(items) if group and item[0][1][0] == 'q'
                   and group[0][0] <= item[0][0] <= group[-1][0]), None)
+    focus_starts = _parse_q_tokens(items[focus][0][1], row_dict)[0] if focus is not None else []
     cmd = [session.EXE, '--outline', name, '-' if focus is None else str(focus),
            statement.table_for(str(st)), str(st), str(pf)]
     replay = subprocess.run(cmd, capture_output=True, text=True)
@@ -188,11 +225,11 @@ def _outline(st, pf, name, items, group, code):
             if focus is None or len(fields) < (3 if kind == 'made' else 2):
                 raise ValueError('missing premise in outline')
             index = int(fields[0])
-            if not 0 <= index < len(items[focus]):
+            if not 0 <= index < len(focus_starts):
                 raise ValueError('premise index outside selected item')
-            n, tokens = items[focus][index]
+            n = items[focus][0][0]
             given = _parse_sparse_row_tokens(fields[2 if kind == 'made' else 1:])
-            if tokens[0] != 'r' or _numbers(tokens[1:]) != given:
+            if focus_starts[index] != given:
                 raise ValueError(f'premise replay differs at line {n}')
             source = 'also an entry fact'
             if kind == 'made':
@@ -209,10 +246,12 @@ def _outline(st, pf, name, items, group, code):
             raise ValueError('invalid case span')
         split, tag = items[start][0]
         kline, k = items[start+1][0]
-        row = _numbers(k[1:])
+        if tag[:2] != ['t', 'split'] or k[0] != 'k':
+            raise ValueError(f'case replay differs at line {split}')
+        row = list(row_dict[_number(k[1])])
         while len(row) > 1 and row[-1] == 0:
             row.pop()
-        if tag[:2] != ['t', 'split'] or k[0] != 'k' or row != _parse_sparse_row_tokens(fields[7:]):
+        if row != _parse_sparse_row_tokens(fields[7:]):
             raise ValueError(f'case replay differs at line {split}')
         mapped.add(split)
         if group and split <= group[0][0] <= items[end-1][-1][0]:
@@ -243,19 +282,19 @@ def _outline(st, pf, name, items, group, code):
                 path.append(dict(line=split, side=side+1, condition=arm['condition'], value=arm.get('value'),
                                  follows_before_split=arm['follows_before_split']))
             if focus is not None and lo <= focus < hi:
-                for index, (_, tokens) in enumerate(items[focus]):
-                    if tokens[0] == 'r' and _numbers(tokens[1:]) == premise:
+                for index, prow in enumerate(focus_starts):
+                    if prow == premise:
                         sources.setdefault(index, []).append(f'split at line {split}, case {side+1}')
     if children:
         raise ValueError('missing nested split in replay')
     return roots, mapped, path, sources, site
 
 
-def _replay(st, name, entries, group, sources, site):
+def _replay(st, name, entries, group, row_dict, sources, site):
     first, last = group[0][0], group[-1][0]
     pf = st.with_suffix('.prefix.proof')
     prefix = ['for ' + name]
-    prefix.extend(' '.join(tokens) for n, tokens in entries if n < first or tokens[0] not in statement.ITEM_TAGS)
+    prefix.extend(' '.join(tokens) for n, tokens in entries if n < first or tokens[0] not in ('t', 'clear', 'k', 'q', 'd'))
     statement.write_records(pf, prefix)
     pc, fn, msg = prove.locate(str(st), str(pf), only_fn=name)
     # A split is optional. Omitting it can finish the function or lead to
@@ -265,7 +304,7 @@ def _replay(st, name, entries, group, sources, site):
     elif not msg or fn != name:
         raise ValueError(f'no prefix location for {name} at proof line {first}: {msg[:120]}')
     return dict(function=name, first=first, last=last, pc=site if site is not None else pc,
-                prefix_pc=pc, **_detail(group, msg, sources))
+                prefix_pc=pc, **_detail(group, msg, row_dict, sources))
 
 
 def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
@@ -291,12 +330,13 @@ def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
         if fn and fn not in sections:
             raise ValueError(f'no function {fn} in the proof; use its binary symbol')
         names = [fn] if fn else order
+        row_dicts = {name: _build_row_dict(sections[name]) for name in names}
         items = {name: list(_items(sections[name])) for name in names}
         groups = {name: list(_groups(items[name])) for name in names}
         result = {k: audit[k] for k in ('verdict', 'binary_b32', 'contract_b32', 'expect_contract',
                                        'target', 'abi', 'symbol', 'coverage')}
         result['proof_b32'] = ode_canon.blake3_b32(evidence)
-        result['functions'] = [_summary(name, groups[name]) for name in names]
+        result['functions'] = [_summary(name, groups[name], row_dicts[name]) for name in names]
         if line is None and not asm and not any(f['split_lines'] for f in result['functions']):
             return result
         # Reconstruct the same statement from the very same object, contract
@@ -322,11 +362,11 @@ def inspect(binary, *, line=None, fn=None, target=None, expect=None, asm=False):
             group = next((g for g in groups[name] if any(n == line for n, _ in g)), None) if line else None
             if not group and not summary['split_lines']:
                 continue
-            roots, mapped, path, sources, site = _outline(st, full, name, items[name], group, code[name])
+            roots, mapped, path, sources, site = _outline(st, full, name, items[name], group, code[name], row_dicts[name])
             summary['cases'] = roots
             summary['other_splits'] = [n for n in summary['split_lines'] if n not in mapped]
             if group:
-                detail = _replay(st, name, sections[name], group, sources, site)
+                detail = _replay(st, name, sections[name], group, row_dicts[name], sources, site)
                 detail['instruction'] = code[name].get(detail['pc'])
                 detail['case_path'] = path
                 result['detail'] = detail
