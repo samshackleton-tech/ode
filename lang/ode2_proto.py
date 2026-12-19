@@ -17,10 +17,10 @@ from ode2_parse import (
     FileAst, ConstDecl, TypeDecl, StructDecl, SpecFnDecl, InlineFnDecl, FnDecl, syntax_nodes,
     ProtoDecl, MixinDecl, ModuleDecl, ContractClause, Param, RetSpec,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType, FnType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt, UnrollStmt,
+    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt, UnrollStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, StrLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr, LambdaExpr,
+    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr, LambdaExpr,
 )
 
 
@@ -148,6 +148,14 @@ class _Scope:
             return replace(e, base=self.expr(e.base), lo=self.expr(e.lo), hi=self.expr(e.hi))
         if isinstance(e, IfExpr):
             return replace(e, cond=self.expr(e.cond), then_blk=self.block(e.then_blk), else_blk=self.expr(e.else_blk))
+        if isinstance(e, MatchExpr):
+            return replace(
+                e,
+                scrutinee=self.expr(e.scrutinee),
+                arms=[replace(a, pats=[self.expr(p) for p in a.pats],
+                              body=(self.block(a.body) if isinstance(a.body, Block) else self.expr(a.body)))
+                      for a in e.arms],
+            )
         if isinstance(e, Block):
             return self.block(e)
         if isinstance(e, CompExpr):
@@ -186,6 +194,12 @@ class _Scope:
         if isinstance(s, IfStmt):
             return replace(s, cond=self.expr(s.cond), then_blk=self.block(s.then_blk),
                            else_blk=self.statement(s.else_blk))
+        if isinstance(s, MatchStmt):
+            return replace(
+                s,
+                scrutinee=self.expr(s.scrutinee),
+                arms=[replace(a, pats=[self.expr(p) for p in a.pats], body=self.block(a.body)) for a in s.arms],
+            )
         if isinstance(s, ForStmt):
             inner = self.bind(s.var)
             return replace(s, lo=self.expr(s.lo), hi=self.expr(s.hi), body=inner.block(s.body),
@@ -277,6 +291,9 @@ def _check_no_return_in_loop(blk, in_loop, fn_name, src):
                 _check_no_return_in_loop(Block(stmts=[st.else_blk], line=st.else_blk.line), in_loop, fn_name, src)
             elif isinstance(st.else_blk, Block):
                 _check_no_return_in_loop(st.else_blk, in_loop, fn_name, src)
+        elif isinstance(st, MatchStmt):
+            for arm in st.arms:
+                _check_no_return_in_loop(arm.body, in_loop, fn_name, src)
         elif isinstance(st, (ForStmt, WhileStmt)):
             _check_no_return_in_loop(st.body, True, fn_name, src)
         elif isinstance(st, (UnrollStmt, TargetBlockStmt)):
@@ -509,6 +526,19 @@ def _subst_expr(expr, env, lam_env, counter, src):
             else_blk=(_subst_expr(expr.else_blk, env, lam_env, counter, src) if isinstance(expr.else_blk, IfExpr) else _subst_block(expr.else_blk, env, lam_env, counter, src)),
             line=expr.line,
         )
+    if isinstance(expr, MatchExpr):
+        return MatchExpr(
+            scrutinee=_subst_expr(expr.scrutinee, env, lam_env, counter, src),
+            arms=[
+                MatchArm(
+                    pats=[_subst_expr(p, env, lam_env, counter, src) for p in a.pats],
+                    body=(_subst_block(a.body, env, lam_env, counter, src) if isinstance(a.body, Block) else _subst_expr(a.body, env, lam_env, counter, src)),
+                    line=a.line,
+                )
+                for a in expr.arms
+            ],
+            line=expr.line,
+        )
     if isinstance(expr, CompExpr):
         sub_env = {k: v for k, v in env.items() if k != expr.var}
         return CompExpr(body=_subst_expr(expr.body, sub_env, lam_env, counter, src), var=expr.var, lo=_subst_expr(expr.lo, env, lam_env, counter, src), hi=_subst_expr(expr.hi, env, lam_env, counter, src), line=expr.line)
@@ -577,6 +607,19 @@ def _subst_stmt(st, env, lam_env, counter, src):
     if isinstance(st, IfStmt):
         eb = _subst_stmt(st.else_blk, env, lam_env, counter, src) if isinstance(st.else_blk, IfStmt) else (_subst_block(st.else_blk, env, lam_env, counter, src) if isinstance(st.else_blk, Block) else None)
         return IfStmt(cond=_subst_expr(st.cond, env, lam_env, counter, src), then_blk=_subst_block(st.then_blk, env, lam_env, counter, src), else_blk=eb, line=st.line)
+    if isinstance(st, MatchStmt):
+        return MatchStmt(
+            scrutinee=_subst_expr(st.scrutinee, env, lam_env, counter, src),
+            arms=[
+                MatchArm(
+                    pats=[_subst_expr(p, env, lam_env, counter, src) for p in a.pats],
+                    body=_subst_block(a.body, env, lam_env, counter, src),
+                    line=a.line,
+                )
+                for a in st.arms
+            ],
+            line=st.line,
+        )
     if isinstance(st, ForStmt):
         sub_e = {k: v for k, v in env.items() if k != st.var}
         return ForStmt(var=st.var, lo=_subst_expr(st.lo, env, lam_env, counter, src), hi=_subst_expr(st.hi, env, lam_env, counter, src), step=st.step, invariants=[_subst_expr(e, sub_e, lam_env, counter, src) for e in st.invariants], decreases=_subst_expr(st.decreases, sub_e, lam_env, counter, src), body=_subst_block(st.body, sub_e, lam_env, counter, src), line=st.line)
@@ -653,7 +696,7 @@ def _template_exit(blk, name, counter, src):
                 # Its result may refer to a local of this particular copy.
                 lifted = _subst_block(prefix, {}, {}, counter, src, hygienic=True)
                 return Block(blk.stmts[:i] + lifted.stmts, lifted.tail_expr, blk.line)
-        elif isinstance(st, IfStmt) and any(isinstance(node, ReturnStmt) for node in syntax_nodes(st)):
+        elif isinstance(st, (IfStmt, MatchStmt)) and any(isinstance(node, ReturnStmt) for node in syntax_nodes(st)):
             raise Ode2ProtoErr(f"{src}: line {st.line}: `inline fn {name}` cannot return from a runtime branch; "
                                "assign the result in the branch and return once after it")
     return None
@@ -785,6 +828,11 @@ def _expand_block(blk, inlines, counter, src, depth=0, consts=None, target=None,
                 other = Block([other], line=other.line)
             out.append(replace(st, cond=expand(st.cond), then_blk=block(st.then_blk),
                                else_blk=block(other) if other is not None else None))
+        elif isinstance(st, MatchStmt):
+            out.append(replace(
+                st,
+                arms=[replace(a, body=block(a.body)) for a in st.arms],
+            ))
         elif isinstance(st, ForStmt):
             out.append(replace(st, lo=expand(st.lo), hi=expand(st.hi, repeated=True), body=block(st.body)))
         elif isinstance(st, WhileStmt):

@@ -471,7 +471,7 @@ To test for an all-zero buffer, you can write the loop once or select each proce
 #set par(justify: false)
 - *Registers and stack.* Bind `let x = e` or declare `var i: u64 := 0`. Use `frame` for stack storage, `frame(x86_64)` on just that target and `var tmp: [T; N]` for an array. The allocator stops when it runs out of registers. It has 12 scalar and 14 four-lane registers on x86-64; AArch64 has 22 of each.
 - *Vector operands.* All 32 AVX-512 registers can hold variables. A temporary needs a free register only at its own statement. For example, `vpaddd(a, m.u32x16(i + k))` adds from memory with index register `i` and constant byte offset `k`.
-- *Loops.* A decreasing measure proves termination. In `for i in lo..hi step k`, the loop evaluates `lo` once and `k` defaults to 1. A fixed linear bound `hi` gives the measure `hi + k - 1 - i`. For `while p < n`, write `invariant p <= n decreases n - p` and prove both clauses. Use `join invariant` to merge paths.
+- *Loops and dispatch.* A decreasing measure proves termination. In `for i in lo..hi step k`, the loop evaluates `lo` once and `k` defaults to 1. A fixed linear bound `hi` gives the measure `hi + k - 1 - i`. For `while p < n`, write `invariant p <= n decreases n - p` and prove both clauses. Use `join invariant` to merge paths. In `.ode` source (never `.acc`), `match x { K1 | K2 => ..., _ => ... }` dispatches on an integer local or parameter with distinct constant labels and a final `_` default, expanding in written order to `if`/`||`.
 - *Templates.* At compile time `unroll` copies a block and `inline fn` expands a template. Each copy has its own scope. Its index and `comptime` arguments can determine array sizes. Runtime branches may assign a template’s result; return it after the branch. A repeated loop test must expand to an expression alone.
 - *Proof search.* When a path exceeds the linear fact limit (`ODE_PROVE_MAX_FACTS`, default `1600`; `0` removes the limit), the prover stops and reports the source line. A helper contract or join can reduce the facts needed there.
 ]
@@ -868,7 +868,7 @@ reg_bind     ::= IDENT '=' REG")
   #raw(block: true, "stmt         ::= storage? 'let' IDENT (':' type)? '=' expr
                | storage? 'var' IDENT ':' type (':=' expr)?
                | lvalue ':=' expr | expr '(' expr_list? ')'
-               | '{' stmt* '}' | if_stmt
+               | '{' stmt* '}' | if_stmt | match_stmt
                | 'for' IDENT 'in' expr '..' expr ('step' INT)? loop_clause* '{' stmt* '}'
                | 'while' expr loop_clause* '{' stmt* '}'
                | 'unroll' IDENT 'in' expr '..' expr '{' stmt* '}'
@@ -879,6 +879,8 @@ reg_bind     ::= IDENT '=' REG")
 storage      ::= 'frame' ('(' arch ')')?
 asm_meta     ::= needs_cl | 'stack' '(' expr ')' | calling_blk
 if_stmt      ::= 'if' expr '{' stmt* '}' ('else' (if_stmt | '{' stmt* '}'))?
+match_stmt   ::= 'match' IDENT '{' (case_labels '=>' '{' stmt* '}' ',')+ '_' '=>' '{' stmt* '}' ','? '}'
+case_labels  ::= (INT | IDENT) ('|' (INT | IDENT))*
 lvalue       ::= IDENT | lvalue '[' expr ']' | lvalue '.' IDENT | IDENT '.' width_m '(' expr ')'
 width_m      ::= 'u32' | 'u64' | 'u32x4' | 'u32x16'
 loop_clause  ::= 'invariant' expr_list | 'decreases' expr
@@ -889,8 +891,10 @@ expr         ::= INT | 'true' | 'false' | qident
                | '[' expr_list? ']' | '[' expr 'for' IDENT 'in' expr '..' expr ']'
                | IDENT '{' (IDENT ':' expr (',' IDENT ':' expr)*)? '}'
                | 'if' expr '{' stmt* expr '}' 'else' ('if' expr '{' stmt* expr '}' | '{' stmt* expr '}')
+               | match_expr
                | 'inline' 'fn' '(' param_list? ')' ('->' ret_spec)? clause* '{' stmt* '}'
                | unop expr | expr binop expr | '(' expr ')'
+match_expr   ::= 'match' IDENT '{' (case_labels '=>' (expr | '{' stmt* expr '}') ',')+ '_' '=>' (expr | '{' stmt* expr '}') ','? '}'
 unop         ::= '!' | '~' | '-'
 binop        ::= '+' | '-' | '*' | '+%' | '-%' | '*%' | '/' | '%' | '&' | '|' | '^'
                | '<<' | '>>' | '>>>' | '==' | '!=' | '<' | '<=' | '>' | '>=' | '&&' | '||'")

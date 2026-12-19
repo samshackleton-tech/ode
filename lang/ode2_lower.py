@@ -9,12 +9,12 @@ import copy
 import math
 import hl_ast as H
 from ode2_parse import (
-    ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec, call_targets,
+    ConstDecl, StructDecl, SpecFnDecl, FnDecl, ContractDecl, ContractClause, Param, RetSpec, call_targets, syntax_nodes,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt,
+    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
+    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
 from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type
@@ -34,6 +34,9 @@ def _is_simple_frame_arg(a):
 
 class DirectLowerer:
     def __init__(self, tm, helper_names=()):
+        for node in syntax_nodes(tm.file_ast):
+            if isinstance(node, (MatchStmt, MatchExpr)):
+                raise Ode2LowerErr(f"{tm.file_ast.src}: line {node.line}: internal error: {type(node).__name__} reached lowering")
         self.tm = tm
         self.src = tm.file_ast.src
         self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.acc`

@@ -318,6 +318,20 @@ class IfStmt:
 
 
 @dataclass
+class MatchArm:
+    pats: list                 # [] for `_`, else [IntLit | IdentExpr, ...]
+    body: object               # Block (stmt) or Block | Expr (expr)
+    line: int = 1
+
+
+@dataclass
+class MatchStmt:
+    scrutinee: object          # IdentExpr
+    arms: list                 # [MatchArm, ..., MatchArm(pats=[])]
+    line: int = 1
+
+
+@dataclass
 class ForStmt:
     var: str
     lo: object
@@ -473,6 +487,13 @@ class IfExpr:
 
 
 @dataclass
+class MatchExpr:
+    scrutinee: object          # IdentExpr
+    arms: list                 # [MatchArm, ..., MatchArm(pats=[])]
+    line: int = 1
+
+
+@dataclass
 class CompExpr:
     body: object
     var: str
@@ -536,7 +557,7 @@ def call_targets(node):
 KEYWORDS = frozenset({
     "use", "const", "type", "struct", "spec", "fn", "inline", "extern", "override", "contract",
     "proto", "mixin", "on", "module", "fix", "mix", "comptime",
-    "let", "var", "frame", "if", "else", "for", "in", "step", "while", "unroll",
+    "let", "var", "frame", "if", "else", "match", "for", "in", "step", "while", "unroll",
     "join", "break", "continue", "return", "drop", "asm",
     "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs",
     "calling", "preserves", "preserves_all", "preserves_vec", "args", "ret",
@@ -550,7 +571,7 @@ _DECL_SOFT_KW = ("step", "out", "ret", "args", "in", "on", "align", "stack", "mi
 
 TWO_CHAR_OPS = (
     "..=", ">>>", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
-    "<<", ">>", "->", "~>", "..",
+    "<<", ">>", "->", "=>", "~>", "..",
 )
 
 SINGLE_CHARS = frozenset("(){}[],.;:=<>+-*/%&|^!~")
@@ -716,9 +737,10 @@ def tokenize(text, src="<ode>"):
 # --- Recursive-Descent Parser ---
 
 class Parser:
-    def __init__(self, text, src="<ode>"):
+    def __init__(self, text, src="<ode>", allow_match=True):
         self.text = text
         self.src = src
+        self.allow_match = allow_match
         self.toks = tokenize(text, src)
         self.i = 0
 
@@ -1339,6 +1361,14 @@ class Parser:
                     self.err("expected `else` after value-producing `if` expression")
                 return IfStmt(cond=cond, then_blk=then_b, else_blk=None, line=t.line)
             return self.parse_if_stmt()
+        if self.at("match", "KW"):
+            if allow_tail:
+                m = self._parse_match(is_expr=None)
+                if isinstance(m, MatchExpr):
+                    self.maybe(";", "OP")
+                    return ExprStmt(expr=m, line=m.line)
+                return m
+            return self.parse_match_stmt()
         if self.at("for", "KW"):
             nxt = self.peek(1)
             if nxt.kind == "IDENT" and nxt.val in ("x86_64", "arm64") and self.peek(2).val != "in":
@@ -1416,7 +1446,7 @@ class Parser:
         if self.maybe("return", "KW"):
             if self.at("}", "OP") or self.maybe(";", "OP"):
                 return ReturnStmt(expr=None, line=t.line)
-            if self.cur().line > t.line and self.cur().kind == "KW" and self.cur().val in ("let", "var", "if", "for", "while", "return", "join", "drop"):
+            if self.cur().line > t.line and self.cur().kind == "KW" and self.cur().val in ("let", "var", "if", "match", "for", "while", "return", "join", "drop"):
                 return ReturnStmt(expr=None, line=t.line)
             e = self.parse_expr()
             self.maybe(";", "OP")
@@ -1458,6 +1488,81 @@ class Parser:
         self.eat("else", "KW")
         else_b = self.parse_if_expr() if self.at("if", "KW") else self.parse_block(allow_tail=True, context='the `else` block')
         return IfExpr(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
+
+    def _parse_match(self, is_expr):
+        t = self.eat("match", "KW")
+        if not self.allow_match:
+            self.err("`match` is a source construct and does not appear in canonical `.acc` contracts", t)
+        st = self.cur()
+        if st.kind == "IDENT" or (st.kind == "KW" and st.val in _DECL_SOFT_KW):
+            self.i += 1
+            if not self.at("{", "OP"):
+                self.err("a `match` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
+            scrut = IdentExpr(name=st.val, line=st.line)
+        else:
+            self.err("a `match` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
+        self.eat("{", "OP")
+        arms = []
+        seen_default = False
+        while not self.at("}", "OP"):
+            if self.cur().kind == "EOF":
+                self.err("unclosed `match` block", t)
+            if seen_default:
+                self.err("`_` default arm must be the last arm of `match`")
+            arm_tok = self.cur()
+            if arm_tok.kind == "IDENT" and arm_tok.val == "_":
+                self.i += 1
+                if self.at("|", "OP"):
+                    self.err("`_` cannot be combined with `|` in a `match` arm", arm_tok)
+                pats = []
+                seen_default = True
+            else:
+                pats = [self._parse_match_atom()]
+                while self.maybe("|", "OP"):
+                    if self.cur().kind == "IDENT" and self.cur().val == "_":
+                        self.err("`_` cannot be combined with `|` in a `match` arm")
+                    pats.append(self._parse_match_atom())
+            self.eat("=>", "OP")
+            if is_expr is True:
+                body = self.parse_block(allow_tail=True) if self.at("{", "OP") else self.parse_expr()
+            elif is_expr is None:
+                body = self.parse_block(allow_tail=True) if self.at("{", "OP") else self.parse_expr()
+            else:
+                if not self.at("{", "OP"):
+                    self.err("each `match` arm in `fn` must have a `{ ... }` block body")
+                body = self.parse_block(allow_tail=False)
+            arms.append(MatchArm(pats=pats, body=body, line=arm_tok.line))
+            if not self.at("}", "OP"):
+                self.eat(",", "OP")
+            else:
+                break
+        self.eat("}", "OP")
+        if not seen_default:
+            self.err("`match` requires a final `_ => ...` default arm", t)
+        if len(arms) < 2:
+            self.err("`match` requires at least one constant arm before `_`", t)
+        if is_expr is None:
+            as_stmt = all(isinstance(a.body, Block) and a.body.tail_expr is None for a in arms)
+            return (MatchStmt if as_stmt else MatchExpr)(scrutinee=scrut, arms=arms, line=t.line)
+        return (MatchExpr if is_expr else MatchStmt)(scrutinee=scrut, arms=arms, line=t.line)
+
+    def _parse_match_atom(self):
+        pt = self.cur()
+        if pt.kind == "INT":
+            self.i += 1
+            return IntLit(value=self.parse_int_val(pt.val, pt), line=pt.line)
+        if pt.kind == "IDENT":
+            if pt.val == "_":
+                self.err("`_` cannot be used as a constant label", pt)
+            self.i += 1
+            return IdentExpr(name=pt.val, line=pt.line)
+        self.err(f"expected integer literal or constant name in `match` arm, got {pt.val!r}", pt)
+
+    def parse_match_stmt(self):
+        return self._parse_match(is_expr=False)
+
+    def parse_match_expr(self):
+        return self._parse_match(is_expr=True)
 
     # --- Expressions (precedence climbing) ---
 
@@ -1590,6 +1695,8 @@ class Parser:
             return OldExpr(expr=inner, line=t.line)
         if t.kind == "KW" and t.val == "if":
             return self.parse_if_expr()
+        if t.kind == "KW" and t.val == "match":
+            return self.parse_match_expr()
         if t.kind == "KW" and t.val == "inline" and self.peek(1).val == "fn":
             self.eat("inline", "KW")
             self.eat("fn", "KW")
@@ -1657,7 +1764,7 @@ def parse_ode2(text, src="<ode>"):
 
 def parse_ocl(text, src="<ocl>"):
     """An object must carry every definition of its claim, not a source import."""
-    ast = parse_ode2(text, src)
+    ast = Parser(text, src=src, allow_match=False).parse_file()
     if ast.uses:
         raise Ode2ParseErr(f"{src}: line {ast.uses[0].line}: `use` imports source modules, not "
                            "standalone .acc contracts; this contract needs its definitions here")

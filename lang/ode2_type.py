@@ -11,10 +11,10 @@ from ode2_parse import (
     FileAst, UseDecl, ConstDecl, TypeDecl, StructDecl, FieldDecl, SpecFnDecl, FnDecl,
     ContractClause, Param, RetSpec, call_targets,
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
-    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, ForStmt, WhileStmt,
+    Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, StrLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
+    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int, subst_type
 
@@ -468,7 +468,227 @@ def _infer_expr_type(expr, env_types, tm):
             return TypeRef(base=IntType(nm, line=expr.line), line=expr.line)
         if nm in tm.fns and tm.fns[nm].ret is not None:
             return tm.fns[nm].ret.ty
+        if nm in tm.spec_fns:
+            return tm.spec_fns[nm].ret_ty
+    if isinstance(expr, UnaryExpr) and expr.op == "!":
+        return TypeRef(base=PrimType("bool", expr.line), line=expr.line)
+    if isinstance(expr, BinExpr) and expr.op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+        return TypeRef(base=PrimType("bool", expr.line), line=expr.line)
+    if isinstance(expr, (SliceExpr, CompExpr, ListExpr)):
+        return TypeRef(base=SliceType(elem=TypeRef(base=IntType("u8", line=expr.line), line=expr.line), line=expr.line), line=expr.line)
+    if isinstance(expr, StructLitExpr):
+        return TypeRef(base=NamedType(name=expr.name, idx_args=[], line=expr.line), line=expr.line)
     return None
+
+
+def _desugar_matches_in_module(tm, src):
+    """Validate and desugar all `MatchStmt` / `MatchExpr` nodes into exact `IfStmt` / `IfExpr` trees."""
+
+    def _scrutinee_max_val(node, env, in_spec, fsrc):
+        sc = node.scrutinee
+        if not isinstance(sc, IdentExpr):
+            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` scrutinee must be a local or parameter name")
+        if sc.name not in env:
+            if sc.name in tm.consts:
+                raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` scrutinee `{sc.name}` is a constant, not a local or parameter")
+            raise Ode2TypeErr(f"{fsrc}: line {node.line}: unknown `match` scrutinee `{sc.name}`")
+        sty = env[sc.name]
+        b = sty.base if isinstance(sty, TypeRef) else sty
+        if isinstance(b, PredType):
+            b = b.base
+        if isinstance(b, IntType) and b.name in INT_BITS:
+            return sc.name, b.name, 1 << INT_BITS[b.name]
+        if in_spec and isinstance(b, PrimType) and b.name == "nat":
+            return sc.name, "nat", None
+        raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` scrutinee `{sc.name}` must have an integer type")
+
+    def _validate_patterns(node, env, max_val, ty_name, fsrc):
+        if len(node.arms) < 2 or node.arms[-1].pats:
+            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` requires at least one constant arm and a final `_` default arm")
+        seen = {}
+        for arm in node.arms[:-1]:
+            if not arm.pats:
+                raise Ode2TypeErr(f"{fsrc}: line {arm.line}: `_` default arm must be the last arm of `match`")
+            for pat in arm.pats:
+                if isinstance(pat, IdentExpr):
+                    if pat.name in env:
+                        raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `match` label `{pat.name}` names a local variable (compile-time constant required)")
+                    if pat.name not in tm.consts:
+                        raise Ode2TypeErr(f"{fsrc}: line {pat.line}: unknown constant `{pat.name}` in `match` arm")
+                    val = tm.consts[pat.name]
+                elif isinstance(pat, IntLit):
+                    val = pat.value
+                else:
+                    raise Ode2TypeErr(f"{fsrc}: line {arm.line}: `match` label must be an integer literal or constant name")
+                if val < 0:
+                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `match` label value {val} must be non-negative")
+                if max_val is not None and val >= max_val:
+                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `match` label {val} does not fit in scrutinee type `{ty_name}`")
+                if val in seen:
+                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: duplicate `match` label {val} (first matched on line {seen[val]})")
+                seen[val] = pat.line
+
+    def _arm_cond(sc_name, pats):
+        cond = None
+        for p in pats:
+            eq = BinExpr(op="==", lhs=IdentExpr(name=sc_name, line=p.line), rhs=p, line=p.line)
+            cond = eq if cond is None else BinExpr(op="||", lhs=cond, rhs=eq, line=p.line)
+        return cond
+
+    def _as_block(body, line):
+        return body if isinstance(body, Block) else Block(stmts=[], tail_expr=body, line=line)
+
+    def _rw_expr(e, env, in_spec, fsrc):
+        if e is None:
+            return None
+        if isinstance(e, MatchExpr):
+            sc_name, ty_name, max_val = _scrutinee_max_val(e, env, in_spec, fsrc)
+            _validate_patterns(e, env, max_val, ty_name, fsrc)
+            def_arm = e.arms[-1]
+            def_body = _rw_block(def_arm.body, env, in_spec, fsrc) if isinstance(def_arm.body, Block) else _rw_expr(def_arm.body, env, in_spec, fsrc)
+            acc = _as_block(def_body, def_arm.line)
+            for arm in reversed(e.arms[:-1]):
+                body = _rw_block(arm.body, env, in_spec, fsrc) if isinstance(arm.body, Block) else _rw_expr(arm.body, env, in_spec, fsrc)
+                acc = IfExpr(cond=_arm_cond(sc_name, arm.pats), then_blk=_as_block(body, arm.line), else_blk=acc, line=arm.line)
+            return acc
+        if isinstance(e, Block):
+            return _rw_block(e, env, in_spec, fsrc)
+        if isinstance(e, IfExpr):
+            e.cond = _rw_expr(e.cond, env, in_spec, fsrc)
+            e.then_blk = _rw_block(e.then_blk, env, in_spec, fsrc)
+            e.else_blk = _rw_expr(e.else_blk, env, in_spec, fsrc) if isinstance(e.else_blk, (IfExpr, MatchExpr)) else _rw_block(e.else_blk, env, in_spec, fsrc)
+            return e
+        if isinstance(e, BinExpr):
+            e.lhs = _rw_expr(e.lhs, env, in_spec, fsrc)
+            e.rhs = _rw_expr(e.rhs, env, in_spec, fsrc)
+            return e
+        if isinstance(e, (UnaryExpr, OldExpr, RefExpr)):
+            e.expr = _rw_expr(e.expr, env, in_spec, fsrc)
+            return e
+        if isinstance(e, CallExpr):
+            e.callee = _rw_expr(e.callee, env, in_spec, fsrc)
+            e.args = [_rw_expr(a, env, in_spec, fsrc) for a in e.args]
+            return e
+        if isinstance(e, IndexExpr):
+            e.base = _rw_expr(e.base, env, in_spec, fsrc)
+            e.idx = _rw_expr(e.idx, env, in_spec, fsrc)
+            return e
+        if isinstance(e, SliceExpr):
+            e.base = _rw_expr(e.base, env, in_spec, fsrc)
+            e.lo = _rw_expr(e.lo, env, in_spec, fsrc)
+            e.hi = _rw_expr(e.hi, env, in_spec, fsrc)
+            return e
+        if isinstance(e, FieldExpr):
+            e.base = _rw_expr(e.base, env, in_spec, fsrc)
+            return e
+        if isinstance(e, CompExpr):
+            e.lo = _rw_expr(e.lo, env, in_spec, fsrc)
+            e.hi = _rw_expr(e.hi, env, in_spec, fsrc)
+            sub = dict(env)
+            sub[e.var] = TypeRef(base=PrimType("nat", e.line), line=e.line) if in_spec else TypeRef(base=IntType("u64", line=e.line), line=e.line)
+            e.body = _rw_expr(e.body, sub, in_spec, fsrc)
+            return e
+        if isinstance(e, ListExpr):
+            e.elems = [_rw_expr(x, env, in_spec, fsrc) for x in e.elems]
+            return e
+        if isinstance(e, StructLitExpr):
+            e.fields = [(k, _rw_expr(v, env, in_spec, fsrc)) for k, v in e.fields]
+            return e
+        return e
+
+    def _rw_stmt(st, env, in_spec, fsrc):
+        if isinstance(st, MatchStmt):
+            sc_name, ty_name, max_val = _scrutinee_max_val(st, env, in_spec, fsrc)
+            _validate_patterns(st, env, max_val, ty_name, fsrc)
+            acc = _rw_block(st.arms[-1].body, env, in_spec, fsrc)
+            for arm in reversed(st.arms[:-1]):
+                acc = IfStmt(cond=_arm_cond(sc_name, arm.pats), then_blk=_rw_block(arm.body, env, in_spec, fsrc), else_blk=acc, line=arm.line)
+            return acc
+        if isinstance(st, IfStmt):
+            st.cond = _rw_expr(st.cond, env, in_spec, fsrc)
+            st.then_blk = _rw_block(st.then_blk, env, in_spec, fsrc)
+            if isinstance(st.else_blk, (IfStmt, MatchStmt)):
+                st.else_blk = _rw_stmt(st.else_blk, env, in_spec, fsrc)
+            elif isinstance(st.else_blk, Block):
+                st.else_blk = _rw_block(st.else_blk, env, in_spec, fsrc)
+            return st
+        if isinstance(st, ForStmt):
+            st.lo = _rw_expr(st.lo, env, in_spec, fsrc)
+            st.hi = _rw_expr(st.hi, env, in_spec, fsrc)
+            sub = dict(env)
+            sub[st.var] = TypeRef(base=IntType("u64", line=st.line), line=st.line)
+            st.invariants = [_rw_expr(x, sub, True, fsrc) for x in st.invariants]
+            st.decreases = _rw_expr(st.decreases, sub, True, fsrc)
+            st.body = _rw_block(st.body, sub, in_spec, fsrc)
+            return st
+        if isinstance(st, WhileStmt):
+            st.cond = _rw_expr(st.cond, env, in_spec, fsrc)
+            st.invariants = [_rw_expr(x, env, True, fsrc) for x in st.invariants]
+            st.decreases = _rw_expr(st.decreases, env, True, fsrc)
+            st.body = _rw_block(st.body, env, in_spec, fsrc)
+            return st
+        if isinstance(st, JoinStmt):
+            st.invariants = [_rw_expr(x, env, True, fsrc) for x in st.invariants]
+            return st
+        if isinstance(st, AssignStmt):
+            st.target = _rw_expr(st.target, env, in_spec, fsrc)
+            st.expr = _rw_expr(st.expr, env, in_spec, fsrc)
+            return st
+        if isinstance(st, (ExprStmt, ReturnStmt)):
+            st.expr = _rw_expr(st.expr, env, in_spec, fsrc)
+            return st
+        if isinstance(st, TargetBlockStmt):
+            st.body = _rw_block(st.body, env, in_spec, fsrc)
+            return st
+        if isinstance(st, Block):
+            return _rw_block(st, env, in_spec, fsrc)
+        return st
+
+    def _rw_block(blk, env, in_spec, fsrc):
+        cur = dict(env)
+        new_stmts = []
+        for st in blk.stmts:
+            if isinstance(st, LetStmt):
+                st.expr = _rw_expr(st.expr, cur, in_spec, fsrc)
+                if st.ty is not None:
+                    rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, fsrc)
+                    st.ty = rty
+                else:
+                    rty = _infer_expr_type(st.expr, cur, tm)
+                    if rty is None:
+                        rty = TypeRef(base=PrimType("nat", st.line), line=st.line) if in_spec else TypeRef(base=IntType("u64", line=st.line), line=st.line)
+                cur[st.name] = rty
+                new_stmts.append(st)
+            elif isinstance(st, VarStmt):
+                st.init = _rw_expr(st.init, cur, in_spec, fsrc)
+                rty = resolve_type_alias(st.ty, tm.type_aliases, tm.consts, fsrc)
+                st.ty = rty
+                cur[st.name] = rty
+                new_stmts.append(st)
+            else:
+                new_stmts.append(_rw_stmt(st, cur, in_spec, fsrc))
+        blk.stmts = new_stmts
+        if blk.tail_expr is not None:
+            blk.tail_expr = _rw_expr(blk.tail_expr, cur, in_spec, fsrc)
+        return blk
+
+    for sf in tm.spec_order:
+        senv = {p.name: p.ty for p in sf.params}
+        ssrc = getattr(sf, "_src", src)
+        sf.requires = [_rw_expr(r, senv, True, ssrc) for r in sf.requires]
+        sf.decreases = _rw_expr(sf.decreases, senv, True, ssrc)
+        sf.body = _rw_block(sf.body, senv, True, ssrc)
+    for fn in tm.fn_order:
+        fenv = {p.name: p.ty for p in fn.params}
+        fsrc = getattr(fn, "_src", src)
+        cenv = dict(fenv)
+        if fn.ret is not None:
+            cenv["result"] = fn.ret.ty
+        for cl in fn.contracts:
+            if cl.kind in ("requires", "ensures", "reveal", "decreases"):
+                cl.items = [_rw_expr(e, cenv if cl.kind == "ensures" else fenv, True, fsrc) for e in cl.items]
+        if fn.body is not None:
+            fn.body = _rw_block(fn.body, fenv, False, fsrc)
 
 
 def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src):
@@ -856,6 +1076,7 @@ def check_module(file_ast, mod_maps=None):
         use_aliases=use_aliases, fn_trace_params={}, fn_local_types={},
         fn_soa_arrays={}, mod_maps=dict(mod_maps or {}),
     )
+    _desugar_matches_in_module(tm, src)
 
     # Pre-populate `fn_trace_params` for all functions before walking any body.
     for fn in fn_order:
