@@ -1,0 +1,1010 @@
+// High-Level Ode proof-carrying variable-length x86-64 instruction decoder (`x86_decode_one`).
+// Pure scalar (`needs=none`), covers ALL 184 ways / 119 rows of `core/x86.tab`,
+// identical 52-char canonical contract ID on both x86-64 and AArch64.
+
+use spec = "x86_decode_spec.ode"
+
+fn read_u32_le(b: &[trace u8], off: trace usize) -> (res: trace u64<0..4294967296>)
+    requires b.len <= 1769472, off + 4 <= b.len
+    ensures res == spec.rd_u32_le(b, off)
+    stack(0)
+{
+    let b0: trace u64 = b[off]
+    let b1: trace u64 = b[off + 1]
+    let b2: trace u64 = b[off + 2]
+    let b3: trace u64 = b[off + 3]
+    return b0 + (b1 << 8) + (b2 << 16) + (b3 << 24)
+}
+
+fn parse_disp(
+    b: &[trace u8],
+    pos: trace usize,
+    after: trace usize,
+    dinfo: trace u64,
+) -> (res: trace u64<0..7>)
+    requires b.len <= 1769472, pos <= b.len, after <= 2, dinfo < 640
+    ensures res == spec.parse_disp_spec(b, pos, after, dinfo % 4, (dinfo / 4) % 8, dinfo / 128)
+    stack(64)
+{
+    let md: trace u64 = dinfo & 3
+    let base7: trace u64 = (dinfo >> 2) & 7
+    let mode: trace u64 = dinfo >> 7
+    let rem: trace usize = b.len - pos
+    if md == 0 {
+        if base7 == 5 { return 0 }
+        return after
+    }
+    if md == 1 {
+        if rem < after + 1 { return 0 }
+        let d8: trace u64 = b[pos + after]
+        if d8 == 0 && base7 != 5 { return 0 }
+        return after + 1
+    }
+    if md >= 3 { return 0 }
+    if rem < after + 4 { return 0 }
+    let d32: trace u64 = read_u32_le(b, pos + after)
+    if d32 == 0 && base7 != 5 { return 0 }
+    if mode <= 1 {
+        if d32 <= 127 || d32 >= 4294967168 { return 0 }
+        return after + 4
+    }
+    if mode == 2 {
+        if (d32 & 3) == 0 {
+            if d32 <= 508 || d32 >= 4294966784 { return 0 }
+        }
+        return after + 4
+    }
+    if (d32 & 63) == 0 {
+        if d32 <= 8128 || d32 >= 4294959104 { return 0 }
+    }
+    return after + 4
+}
+
+fn parse_mem(
+    b: &[trace u8],
+    pos: trace usize,
+    mrm: trace u64,
+    rx: trace u64,
+    mode: trace u64,
+) -> (res: trace u64<0..7>)
+    requires b.len <= 1769472, pos <= b.len, mrm < 256, rx < 2, mode < 5
+    ensures res == spec.parse_mem_spec(b, pos, mrm, rx, mode)
+    stack(128)
+{
+    let rem: trace usize = b.len - pos
+    let md: trace u64 = mrm >> 6
+    let low: trace u64 = mrm & 7
+    if md >= 3 { return 0 }
+    if md == 0 && low == 5 { return 0 }
+    if mode == 1 || mode == 4 {
+        if low != 4 || rem < 2 { return 0 }
+        let sib: trace u64 = b[pos + 1]
+        let sc: trace u64 = sib >> 6
+        let idx: trace u64 = ((sib >> 3) & 7) + (rx << 3)
+        let base7: trace u64 = sib & 7
+        if sc != 0 || idx == 4 { return 0 }
+        let di: trace u64 = md + (base7 << 2) + (mode << 7)
+        return parse_disp(b, pos, 2, di)
+    }
+    if rx != 0 { return 0 }
+    if low == 4 {
+        if rem < 2 { return 0 }
+        let sib0: trace u64 = b[pos + 1]
+        if sib0 != 36 { return 0 }
+        let di4: trace u64 = md + 16 + (mode << 7)
+        return parse_disp(b, pos, 2, di4)
+    }
+    let di1: trace u64 = md + (low << 2) + (mode << 7)
+    return parse_disp(b, pos, 1, di1)
+}
+
+fn check_nop_tail9(b: &[trace u8], pos: trace usize) -> (res: trace u64<0..2>)
+    requires b.len <= 1769472, pos <= b.len
+    ensures res == spec.is_nop_tail9(b, pos)
+    stack(0)
+{
+    let rem: trace usize = b.len - pos
+    if rem < 9 { return 0 }
+    if b[pos] != 46 { return 0 }
+    if b[pos + 1] != 15 { return 0 }
+    if b[pos + 2] != 31 { return 0 }
+    if b[pos + 3] != 132 { return 0 }
+    if b[pos + 4] != 0 { return 0 }
+    if b[pos + 5] != 0 { return 0 }
+    if b[pos + 6] != 0 { return 0 }
+    if b[pos + 7] != 0 { return 0 }
+    if b[pos + 8] != 0 { return 0 }
+    return 1
+}
+
+fn decode_lit_66(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= b.len
+    ensures res == spec.dec_lit_66(b, at)
+    stack(64)
+{
+    let rem: trace usize = b.len - at
+    if rem < 2 { return 0 }
+    if b[at] != 102 { return 0 }
+    let b1: trace u64 = b[at + 1]
+    if b1 == 144 { return 65 * 65536 + 91 * 256 + 2 }
+    if rem >= 6 && b1 == 15 {
+        if b[at + 2] == 31 {
+            let b3: trace u64 = b[at + 3]
+            if b3 == 68 && b[at + 4] == 0 && b[at + 5] == 0 {
+                return 65 * 65536 + 95 * 256 + 6
+            }
+            if rem >= 9 && b3 == 132 && b[at + 4] == 0 && b[at + 5] == 0
+                && b[at + 6] == 0 && b[at + 7] == 0 && b[at + 8] == 0
+            {
+                return 65 * 65536 + 98 * 256 + 9
+            }
+            return 0
+        }
+    }
+    let t1: trace u64 = check_nop_tail9(b, at + 1)
+    if t1 == 1 { return 65 * 65536 + 99 * 256 + 10 }
+    if rem >= 11 && b1 == 102 {
+        let t2: trace u64 = check_nop_tail9(b, at + 2)
+        if t2 == 1 { return 65 * 65536 + 100 * 256 + 11 }
+        if rem >= 12 && b[at + 2] == 102 {
+            let t3: trace u64 = check_nop_tail9(b, at + 3)
+            if t3 == 1 { return 65 * 65536 + 101 * 256 + 12 }
+            if rem >= 13 && b[at + 3] == 102 {
+                let t4: trace u64 = check_nop_tail9(b, at + 4)
+                if t4 == 1 { return 65 * 65536 + 102 * 256 + 13 }
+                if rem >= 14 && b[at + 4] == 102 {
+                    let t5: trace u64 = check_nop_tail9(b, at + 5)
+                    if t5 == 1 { return 65 * 65536 + 103 * 256 + 14 }
+                    if rem >= 15 && b[at + 5] == 102 {
+                        let t6: trace u64 = check_nop_tail9(b, at + 6)
+                        if t6 == 1 { return 65 * 65536 + 104 * 256 + 15 }
+                    }
+                }
+            }
+        }
+    }
+    return 0
+}
+
+fn decode_lit(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= b.len
+    ensures res == spec.dec_lit(b, at)
+    stack(128)
+{
+    let rem: trace usize = b.len - at
+    if rem == 0 { return 0 }
+    let b0: trace u64 = b[at]
+    if b0 == 195 { return 56 * 65536 + 74 * 256 + 1 }
+    if b0 == 144 { return 65 * 65536 + 90 * 256 + 1 }
+    if b0 == 15 {
+        if rem >= 2 && b[at + 1] == 5 { return 57 * 65536 + 75 * 256 + 2 }
+        if rem >= 3 && b[at + 1] == 31 {
+            let b2: trace u64 = b[at + 2]
+            if b2 == 0 { return 65 * 65536 + 92 * 256 + 3 }
+            if b2 == 64 && rem >= 4 && b[at + 3] == 0 { return 65 * 65536 + 93 * 256 + 4 }
+            if b2 == 68 && rem >= 5 && b[at + 3] == 0 && b[at + 4] == 0 { return 65 * 65536 + 94 * 256 + 5 }
+            if b2 == 128 && rem >= 7 && b[at + 3] == 0 && b[at + 4] == 0 && b[at + 5] == 0 && b[at + 6] == 0 {
+                return 65 * 65536 + 96 * 256 + 7
+            }
+            if b2 == 132 && rem >= 8 && b[at + 3] == 0 && b[at + 4] == 0 && b[at + 5] == 0 && b[at + 6] == 0 && b[at + 7] == 0 {
+                return 65 * 65536 + 97 * 256 + 8
+            }
+        }
+        return 0
+    }
+    if b0 == 243 {
+        if rem >= 4 && b[at + 1] == 15 && b[at + 2] == 30 && b[at + 3] == 250 {
+            return 65 * 65536 + 105 * 256 + 4
+        }
+        return 0
+    }
+    if b0 == 102 { return decode_lit_66(b, at) }
+    return 0
+}
+
+fn decode_evex_mem(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 6 <= b.len
+    ensures res == spec.dec_evex_mem(b, at)
+    stack(256)
+{
+    let p0: trace u64 = b[at + 1]
+    let p1: trace u64 = b[at + 2]
+    let p2: trace u64 = b[at + 3]
+    let op: trace u64 = b[at + 4]
+    let mrm: trace u64 = b[at + 5]
+    if (p1 >> 7) != 0 || (p2 & 7) != 0 || (mrm >> 6) >= 3 { return 0 }
+    let rx: trace u64 = 1 - ((p0 >> 6) & 1)
+    let mp: trace u64 = p0 & 7
+    let v: trace u64 = (15 - ((p1 >> 3) & 15)) + ((1 - ((p2 >> 3) & 1)) << 4)
+    let pp: trace u64 = p1 & 3
+    if mp == 2 && pp == 1 && op == 88 && v == 0 {
+        if (mrm >> 6) == 0 && (mrm & 7) == 5 {
+            let rb: trace u64 = 1 - ((b[at + 1] >> 5) & 1)
+            let rem: trace usize = b.len - at
+            if rx == 0 && rb == 0 && rem >= 10 { return 98 * 65536 + 162 * 256 + 4 * 16 + 10 }
+            return 0
+        }
+        let tl: trace u64 = parse_mem(b, at + 5, mrm, rx, 2)
+        if tl != 0 { return (99 * 65536 + 163 * 256 + 4 * 16 + 5) + tl }
+        return 0
+    }
+    if mp == 1 && pp == 1 && op == 111 && v == 0 {
+        let tl: trace u64 = parse_mem(b, at + 5, mrm, rx, 3)
+        if tl != 0 { return (101 * 65536 + 166 * 256 + 4 * 16 + 5) + tl }
+        return 0
+    }
+    if mp == 1 && pp == 2 && op == 111 && v == 0 {
+        let tl0: trace u64 = parse_mem(b, at + 5, mrm, rx, 3)
+        if tl0 != 0 { return (102 * 65536 + 167 * 256 + 4 * 16 + 5) + tl0 }
+        let tl1: trace u64 = parse_mem(b, at + 5, mrm, rx, 4)
+        if tl1 != 0 { return (103 * 65536 + 168 * 256 + 4 * 16 + 5) + tl1 }
+        return 0
+    }
+    if mp == 1 && pp == 1 && op == 127 && v == 0 {
+        let tl: trace u64 = parse_mem(b, at + 5, mrm, rx, 3)
+        if tl != 0 { return (104 * 65536 + 169 * 256 + 4 * 16 + 5) + tl }
+        return 0
+    }
+    if mp == 1 && pp == 2 && op == 127 && v == 0 {
+        let tl: trace u64 = parse_mem(b, at + 5, mrm, rx, 3)
+        if tl != 0 { return (105 * 65536 + 170 * 256 + 4 * 16 + 5) + tl }
+        return 0
+    }
+    if mp == 1 && pp == 1 && op == 231 && v == 0 {
+        let tl: trace u64 = parse_mem(b, at + 5, mrm, rx, 3)
+        if tl != 0 { return (106 * 65536 + 171 * 256 + 4 * 16 + 5) + tl }
+        return 0
+    }
+    if mp == 1 && pp == 1 && op == 254 {
+        if (mrm >> 6) == 0 && (mrm & 7) == 5 {
+            let rb: trace u64 = 1 - ((b[at + 1] >> 5) & 1)
+            let rem: trace usize = b.len - at
+            if rx == 0 && rb == 0 && rem >= 10 { return 108 * 65536 + 173 * 256 + 4 * 16 + 10 }
+            return 0
+        }
+        let tl: trace u64 = parse_mem(b, at + 5, mrm, rx, 4)
+        if tl != 0 { return (107 * 65536 + 172 * 256 + 4 * 16 + 5) + tl }
+        return 0
+    }
+    return 0
+}
+
+fn decode_evex_reg(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 6 <= b.len
+    ensures res == spec.dec_evex_reg(b, at)
+    stack(64)
+{
+    let p0: trace u64 = b[at + 1]
+    let p1: trace u64 = b[at + 2]
+    let p2: trace u64 = b[at + 3]
+    let op: trace u64 = b[at + 4]
+    let mp: trace u64 = p0 & 7
+    let pp: trace u64 = p1 & 3
+    let k: trace u64 = p2 & 7
+    if (p1 >> 7) == 1 {
+        if mp == 1 && pp == 1 && k == 0 {
+            if op == 108 { return 117 * 65536 + 182 * 256 + 4 * 16 + 6 }
+            if op == 109 { return 118 * 65536 + 183 * 256 + 4 * 16 + 6 }
+        }
+        return 0
+    }
+    let v: trace u64 = (15 - ((p1 >> 3) & 15)) + ((1 - ((p2 >> 3) & 1)) << 4)
+    if mp == 2 && pp == 1 && op == 124 && k == 0 && v == 0 {
+        let rx: trace u64 = 1 - ((p0 >> 6) & 1)
+        if rx == 0 { return 97 * 65536 + 161 * 256 + 4 * 16 + 6 }
+        return 0
+    }
+    if mp == 3 && pp == 1 && k == 0 {
+        let rem: trace usize = b.len - at
+        if op == 30 && (p0 >> 7) == 1 && ((p0 >> 4) & 1) == 1 && rem >= 7 && b[at + 6] == 1 {
+            return 109 * 65536 + 174 * 256 + 4 * 16 + 7
+        }
+        if op == 67 && rem >= 7 { return 119 * 65536 + 184 * 256 + 4 * 16 + 7 }
+        return 0
+    }
+    if mp == 1 && pp == 2 && op == 111 && k == 0 && v == 0 {
+        return 100 * 65536 + 165 * 256 + 4 * 16 + 6
+    }
+    if mp == 1 && pp == 1 {
+        if op == 111 && k == 0 && v == 0 { return 100 * 65536 + 164 * 256 + 4 * 16 + 6 }
+        if op == 254 {
+            if k != 0 { return 110 * 65536 + 175 * 256 + 4 * 16 + 6 }
+            return 111 * 65536 + 176 * 256 + 4 * 16 + 6
+        }
+        if k != 0 { return 0 }
+        if op == 239 {
+            let mrm: trace u64 = b[at + 5]
+            let rb: trace u64 = 1 - ((p0 >> 5) & 1)
+            let rx: trace u64 = 1 - ((p0 >> 6) & 1)
+            let rm5: trace u64 = (mrm & 7) + (rb << 3) + (rx << 4)
+            if rm5 == v { return 112 * 65536 + 177 * 256 + 4 * 16 + 6 }
+            return 113 * 65536 + 178 * 256 + 4 * 16 + 6
+        }
+        if op == 114 {
+            let rem: trace usize = b.len - at
+            if ((b[at + 5] >> 3) & 7) == 0 && (p0 >> 7) == 1 && ((p0 >> 4) & 1) == 1 && rem >= 7 {
+                return 114 * 65536 + 179 * 256 + 4 * 16 + 7
+            }
+            return 0
+        }
+        if op == 98 { return 115 * 65536 + 180 * 256 + 4 * 16 + 6 }
+        if op == 106 { return 116 * 65536 + 181 * 256 + 4 * 16 + 6 }
+    }
+    return 0
+}
+
+fn decode_evex(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= b.len
+    ensures res == spec.dec_evex(b, at)
+    stack(384)
+{
+    let rem: trace usize = b.len - at
+    if rem < 6 { return 0 }
+    if b[at] != 98 { return 0 }
+    let p0: trace u64 = b[at + 1]
+    let p1: trace u64 = b[at + 2]
+    let p2: trace u64 = b[at + 3]
+    let op: trace u64 = b[at + 4]
+    let mrm: trace u64 = b[at + 5]
+    let lbits: trace u64 = (p2 >> 5) & 3
+    if ((p0 >> 3) & 1) != 0 || ((p1 >> 2) & 1) != 1 || (p2 >> 7) != 0 || ((p2 >> 4) & 1) != 0 {
+        return 0
+    }
+    if lbits == 0 {
+        let rr: trace u64 = 1 - (p0 >> 7)
+        let r2: trace u64 = 1 - ((p0 >> 4) & 1)
+        if (p1 >> 7) != 0 || (p1 & 3) != 1 || (p0 & 7) != 1 || (p2 & 7) != 0 || (mrm >> 6) != 3 {
+            return 0
+        }
+        if op == 239 { return 76 * 65536 + 130 * 256 + 4 * 16 + 6 }
+        if op == 114 && ((mrm >> 3) & 7) == 0 && rr == 0 && r2 == 0 && rem >= 7 {
+            return 77 * 65536 + 131 * 256 + 4 * 16 + 7
+        }
+        return 0
+    }
+    if lbits != 2 { return 0 }
+    if (mrm >> 6) < 3 { return decode_evex_mem(b, at) }
+    return decode_evex_reg(b, at)
+}
+
+fn decode_vex_mem(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    vinfo: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 3 <= pos, pos < b.len, vinfo < 1048576
+    ensures res == spec.dec_vex_mem(b, at, pos, vinfo)
+    stack(256)
+{
+    if ((vinfo >> 12) & 1) != 0 || (vinfo >> 16) != 0 || ((vinfo >> 8) & 3) != 1 { return 0 }
+    let base_len: trace usize = pos - at
+    let op: trace u64 = vinfo & 255
+    let pp: trace u64 = (vinfo >> 10) & 3
+    let rx: trace u64 = (vinfo >> 14) & 1
+    let mrm: trace u64 = b[pos]
+    if op == 40 && pp == 0 {
+        let rb: trace u64 = (vinfo >> 15) & 1
+        let rem_after: trace usize = b.len - pos
+        if (mrm >> 6) == 0 && (mrm & 7) == 5 && rx == 0 && rb == 0 && rem_after >= 5 {
+            return (72 * 65536 + 118 * 256 + 2 * 16 + 5) + base_len
+        }
+        return 0
+    }
+    let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+    if tl == 0 { return 0 }
+    if pp == 0 && op == 16 { return (69 * 65536 + 110 * 256 + 2 * 16) + base_len + tl }
+    if pp == 2 && op == 111 { return (69 * 65536 + 111 * 256 + 2 * 16) + base_len + tl }
+    if pp == 0 && op == 17 { return (70 * 65536 + 113 * 256 + 2 * 16) + base_len + tl }
+    if pp == 2 && op == 127 { return (70 * 65536 + 114 * 256 + 2 * 16) + base_len + tl }
+    if pp == 1 && op == 231 { return (71 * 65536 + 116 * 256 + 2 * 16) + base_len + tl }
+    return 0
+}
+
+fn decode_vex_reg(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    vinfo: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 3 <= pos, pos < b.len, vinfo < 1048576
+    ensures res == spec.dec_vex_reg(b, at, pos, vinfo)
+    stack(64)
+{
+    let base_len: trace usize = pos - at
+    let rem_after: trace usize = b.len - pos
+    let op: trace u64 = vinfo & 255
+    let mp: trace u64 = (vinfo >> 8) & 3
+    let pp: trace u64 = (vinfo >> 10) & 3
+    let wbit: trace u64 = (vinfo >> 12) & 1
+    let rr: trace u64 = (vinfo >> 13) & 1
+    let rx: trace u64 = (vinfo >> 14) & 1
+    let v: trace u64 = vinfo >> 16
+    let mrm: trace u64 = b[pos]
+    let reg3: trace u64 = (mrm >> 3) & 7
+    if rx != 0 { return 0 }
+    if wbit == 1 {
+        if mp == 1 && pp == 1 && op == 110 && v == 0 {
+            return (74 * 65536 + 125 * 256 + 2 * 16 + 1) + base_len
+        }
+        return 0
+    }
+    if mp == 1 && pp == 0 {
+        if op == 40 && v == 0 { return (73 * 65536 + 121 * 256 + 2 * 16 + 1) + base_len }
+        if op == 198 && rem_after >= 2 { return (84 * 65536 + 145 * 256 + 2 * 16 + 2) + base_len }
+        return 0
+    }
+    if mp == 1 && pp == 1 {
+        if op == 111 && v == 0 { return (73 * 65536 + 122 * 256 + 2 * 16 + 1) + base_len }
+        if op == 127 && v == 0 { return (73 * 65536 + 123 * 256 + 2 * 16 + 1) + base_len }
+        if op == 112 && v == 0 && rem_after >= 2 { return (83 * 65536 + 143 * 256 + 2 * 16 + 2) + base_len }
+        if op == 254 { return (75 * 65536 + 127 * 256 + 2 * 16 + 1) + base_len }
+        if op == 239 { return (76 * 65536 + 129 * 256 + 2 * 16 + 1) + base_len }
+        if op == 219 { return (80 * 65536 + 137 * 256 + 2 * 16 + 1) + base_len }
+        if op == 235 { return (81 * 65536 + 139 * 256 + 2 * 16 + 1) + base_len }
+        if op == 98 { return (85 * 65536 + 147 * 256 + 2 * 16 + 1) + base_len }
+        if op == 106 { return (86 * 65536 + 149 * 256 + 2 * 16 + 1) + base_len }
+        if op == 108 { return (87 * 65536 + 151 * 256 + 2 * 16 + 1) + base_len }
+        if op == 114 && rr == 0 && rem_after >= 2 {
+            if reg3 == 6 { return (78 * 65536 + 133 * 256 + 2 * 16 + 2) + base_len }
+            if reg3 == 2 { return (79 * 65536 + 135 * 256 + 2 * 16 + 2) + base_len }
+        }
+        return 0
+    }
+    if mp == 2 && pp == 1 && op == 0 { return (82 * 65536 + 141 * 256 + 2 * 16 + 1) + base_len }
+    if mp == 3 && pp == 1 && rem_after >= 2 {
+        if op == 2 { return (88 * 65536 + 152 * 256 + 3 * 16 + 2) + base_len }
+        if op == 15 {
+            let imm: trace u64 = b[pos + 1]
+            if imm == 4 { return (90 * 65536 + 154 * 256 + 2 * 16 + 2) + base_len }
+            if imm == 8 { return (91 * 65536 + 155 * 256 + 2 * 16 + 2) + base_len }
+            if imm == 12 { return (92 * 65536 + 156 * 256 + 2 * 16 + 2) + base_len }
+        }
+    }
+    return 0
+}
+
+fn decode_vex(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= b.len
+    ensures res == spec.dec_vex(b, at)
+    stack(384)
+{
+    let rem: trace usize = b.len - at
+    if rem < 3 { return 0 }
+    let b0: trace u64 = b[at]
+    if b0 == 197 {
+        let p1: trace u64 = b[at + 1]
+        if ((p1 >> 2) & 1) != 0 { return 0 }
+        let rr: trace u64 = 1 - (p1 >> 7)
+        let v: trace u64 = 15 - ((p1 >> 3) & 15)
+        let pp: trace u64 = p1 & 3
+        let op: trace u64 = b[at + 2]
+        if op == 119 {
+            if rr == 0 && v == 0 && pp == 0 { return 96 * 65536 + 160 * 256 + 2 * 16 + 3 }
+            return 0
+        }
+        if rem < 4 { return 0 }
+        let vinfo: trace u64 = op + 256 + (pp << 10) + (rr << 13) + (v << 16)
+        if (b[at + 3] >> 6) < 3 { return decode_vex_mem(b, at, at + 3, vinfo) }
+        return decode_vex_reg(b, at, at + 3, vinfo)
+    }
+    if b0 == 196 {
+        if rem < 5 { return 0 }
+        let p1: trace u64 = b[at + 1]
+        let p2: trace u64 = b[at + 2]
+        let mp: trace u64 = p1 & 31
+        let wbit: trace u64 = p2 >> 7
+        let rr: trace u64 = 1 - (p1 >> 7)
+        let rx: trace u64 = 1 - ((p1 >> 6) & 1)
+        let rb: trace u64 = 1 - ((p1 >> 5) & 1)
+        let v: trace u64 = 15 - ((p2 >> 3) & 15)
+        let pp: trace u64 = p2 & 3
+        let op: trace u64 = b[at + 3]
+        if ((p2 >> 2) & 1) != 0 || mp == 0 || mp >= 4 { return 0 }
+        if rx == 0 && rb == 0 && wbit == 0 && mp == 1 { return 0 }
+        let vinfo: trace u64 = op + (mp << 8) + (pp << 10) + (wbit << 12) + (rr << 13) + (rx << 14) + (rb << 15) + (v << 16)
+        if (b[at + 4] >> 6) < 3 { return decode_vex_mem(b, at, at + 4, vinfo) }
+        return decode_vex_reg(b, at, at + 4, vinfo)
+    }
+    return 0
+}
+
+fn decode_leg_nomod(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+    ensures res == spec.dec_leg_nomod(b, at, pos, info)
+    stack(64)
+{
+    let base_len: trace usize = pos - at
+    let rem_after: trace usize = b.len - pos
+    let op: trace u64 = info & 255
+    let rb: trace u64 = (info >> 10) & 1
+    let rx: trace u64 = (info >> 11) & 1
+    let rr: trace u64 = (info >> 12) & 1
+    let wbit: trace u64 = (info >> 13) & 1
+    let has_rex: trace u64 = (info >> 14) & 1
+    let any_rex: trace u64 = wbit + rr + rx + rb
+    if wbit == 1 && rr == 0 && rx == 0 && rb == 0 && rem_after >= 4 {
+        if op == 5 { return (2 * 65536 + 4 * 256 + 4) + base_len }
+        if op == 45 { return (5 * 65536 + 9 * 256 + 4) + base_len }
+        if op == 37 { return (9 * 65536 + 15 * 256 + 4) + base_len }
+        if op == 13 { return (12 * 65536 + 20 * 256 + 4) + base_len }
+        if op == 53 { return (16 * 65536 + 26 * 256 + 4) + base_len }
+        if op == 61 { return (21 * 65536 + 35 * 256 + 4) + base_len }
+        if op >= 184 && op <= 191 && rem_after >= 8 { return (25 * 65536 + 40 * 256 + 8) + base_len }
+        return 0
+    }
+    if wbit == 1 && rr == 0 && rx == 0 && op >= 184 && op <= 191 && rem_after >= 8 {
+        return (25 * 65536 + 40 * 256 + 8) + base_len
+    }
+    if has_rex == 0 && any_rex != 0 { return 0 }
+    if has_rex != 0 && any_rex == 0 { return 0 }
+    if wbit == 0 && rr == 0 && rx == 0 {
+        if op >= 184 && op <= 191 && rem_after >= 4 { return (38 * 65536 + 53 * 256 + 4) + base_len }
+        if op >= 80 && op <= 87 && (op != 84 || rb != 0) { return (53 * 65536 + 71 * 256) + base_len }
+        if op >= 88 && op <= 95 && (op != 92 || rb != 0) { return (54 * 65536 + 72 * 256) + base_len }
+        if has_rex != 0 { return 0 }
+        if op == 37 && rem_after >= 4 { return (42 * 65536 + 59 * 256 + 4) + base_len }
+        if op == 176 && rem_after >= 1 { return (49 * 65536 + 67 * 256 + 1) + base_len }
+        if op == 232 && rem_after >= 4 { return (55 * 65536 + 73 * 256 + 4) + base_len }
+        if op == 235 && rem_after >= 1 { return (58 * 65536 + 76 * 256 + 1) + base_len }
+        if op == 233 && rem_after >= 4 { return (58 * 65536 + 77 * 256 + 4) + base_len }
+        if rem_after >= 1 {
+            if op == 116 { return (59 * 65536 + 78 * 256 + 1) + base_len }
+            if op == 117 { return (60 * 65536 + 80 * 256 + 1) + base_len }
+            if op == 115 { return (61 * 65536 + 82 * 256 + 1) + base_len }
+            if op == 114 { return (62 * 65536 + 84 * 256 + 1) + base_len }
+            if op == 119 { return (63 * 65536 + 86 * 256 + 1) + base_len }
+            if op == 118 { return (64 * 65536 + 88 * 256 + 1) + base_len }
+        }
+    }
+    return 0
+}
+
+fn decode_leg_w1_reg(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+    ensures res == spec.dec_leg_w1_reg(b, at, pos, info)
+    stack(64)
+{
+    let base_len: trace usize = pos - at
+    let rem_after: trace usize = b.len - pos
+    let op: trace u64 = info & 255
+    let rb: trace u64 = (info >> 10) & 1
+    let rx: trace u64 = (info >> 11) & 1
+    let rr: trace u64 = (info >> 12) & 1
+    let mrm: trace u64 = b[pos]
+    let reg3: trace u64 = (mrm >> 3) & 7
+    let low: trace u64 = mrm & 7
+    if rx != 0 { return 0 }
+    if op == 1 { return (1 * 65536 + 1 * 256 + 1) + base_len }
+    if op == 41 { return (4 * 65536 + 6 * 256 + 1) + base_len }
+    if op == 33 { return (8 * 65536 + 12 * 256 + 1) + base_len }
+    if op == 9 { return (11 * 65536 + 17 * 256 + 1) + base_len }
+    if op == 49 {
+        if rr == rb && reg3 == low { return (14 * 65536 + 22 * 256 + 1) + base_len }
+        return (15 * 65536 + 23 * 256 + 1) + base_len
+    }
+    if op == 57 { return (20 * 65536 + 32 * 256 + 1) + base_len }
+    if op == 133 {
+        if rr == rb && reg3 == low { return (23 * 65536 + 37 * 256 + 1) + base_len }
+        return 0
+    }
+    if op == 137 { return (24 * 65536 + 38 * 256 + 1) + base_len }
+    if rr != 0 { return 0 }
+    if op == 131 && rem_after >= 2 {
+        if reg3 == 0 { return (2 * 65536 + 2 * 256 + 2) + base_len }
+        if reg3 == 5 { return (5 * 65536 + 7 * 256 + 2) + base_len }
+        if reg3 == 4 { return (9 * 65536 + 13 * 256 + 2) + base_len }
+        if reg3 == 1 { return (12 * 65536 + 18 * 256 + 2) + base_len }
+        if reg3 == 6 { return (16 * 65536 + 24 * 256 + 2) + base_len }
+        if reg3 == 7 { return (21 * 65536 + 33 * 256 + 2) + base_len }
+        return 0
+    }
+    if op == 129 && rem_after >= 5 {
+        if reg3 == 0 { return (2 * 65536 + 3 * 256 + 5) + base_len }
+        if reg3 == 5 { return (5 * 65536 + 8 * 256 + 5) + base_len }
+        if reg3 == 4 { return (9 * 65536 + 14 * 256 + 5) + base_len }
+        if reg3 == 1 { return (12 * 65536 + 19 * 256 + 5) + base_len }
+        if reg3 == 6 { return (16 * 65536 + 25 * 256 + 5) + base_len }
+        if reg3 == 7 { return (21 * 65536 + 34 * 256 + 5) + base_len }
+        return 0
+    }
+    if op == 193 && rem_after >= 2 && b[pos + 1] < 64 {
+        if reg3 == 4 { return (17 * 65536 + 27 * 256 + 2) + base_len }
+        if reg3 == 5 { return (18 * 65536 + 29 * 256 + 2) + base_len }
+        return 0
+    }
+    if op == 209 {
+        if reg3 == 4 { return (17 * 65536 + 28 * 256 + 1) + base_len }
+        if reg3 == 5 { return (18 * 65536 + 30 * 256 + 1) + base_len }
+        return 0
+    }
+    if op == 255 && reg3 == 1 { return (19 * 65536 + 31 * 256 + 1) + base_len }
+    if op == 199 && reg3 == 0 && rem_after >= 5 { return (25 * 65536 + 39 * 256 + 5) + base_len }
+    return 0
+}
+
+fn decode_leg_w1_mem(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+    ensures res == spec.dec_leg_w1_mem(b, at, pos, info)
+    stack(256)
+{
+    let base_len: trace usize = pos - at
+    let rem_after: trace usize = b.len - pos
+    let op: trace u64 = info & 255
+    let rb: trace u64 = (info >> 10) & 1
+    let rx: trace u64 = (info >> 11) & 1
+    let mrm: trace u64 = b[pos]
+    let md: trace u64 = mrm >> 6
+    let low: trace u64 = mrm & 7
+    if op == 141 {
+        if md == 0 && low == 5 {
+            if rx == 0 && rb == 0 && rem_after >= 5 { return (36 * 65536 + 51 * 256 + 5) + base_len }
+            return 0
+        }
+        let tl0: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+        if tl0 != 0 { return (34 * 65536 + 49 * 256) + base_len + tl0 }
+        let tl1: trace u64 = parse_mem(b, pos, mrm, rx, 1)
+        if tl1 != 0 { return (35 * 65536 + 50 * 256) + base_len + tl1 }
+        return 0
+    }
+    let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+    if tl == 0 { return 0 }
+    if op == 3 { return (3 * 65536 + 5 * 256) + base_len + tl }
+    if op == 43 { return (6 * 65536 + 10 * 256) + base_len + tl }
+    if op == 35 { return (10 * 65536 + 16 * 256) + base_len + tl }
+    if op == 11 { return (13 * 65536 + 21 * 256) + base_len + tl }
+    if op == 59 { return (22 * 65536 + 36 * 256) + base_len + tl }
+    if op == 139 { return (26 * 65536 + 41 * 256) + base_len + tl }
+    if op == 137 { return (27 * 65536 + 42 * 256) + base_len + tl }
+    return 0
+}
+
+fn decode_leg_w0_m0(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+    ensures res == spec.dec_leg_w0_m0(b, at, pos, info)
+    stack(256)
+{
+    let base_len: trace usize = pos - at
+    let op: trace u64 = info & 255
+    let mrm: trace u64 = b[pos]
+    let rx: trace u64 = (info >> 11) & 1
+    let has_rex: trace u64 = (info >> 14) & 1
+    if op == 136 {
+        let rr0: trace u64 = (info >> 12) & 1
+        let rb0: trace u64 = (info >> 10) & 1
+        let r30: trace u64 = (mrm >> 3) & 7
+        if rr0 != 0 || rb0 != 0 || r30 >= 4 {
+            if has_rex != 1 { return 0 }
+        } else {
+            if has_rex != 0 { return 0 }
+        }
+        let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+        if tl != 0 { return (50 * 65536 + 68 * 256) + base_len + tl }
+        return 0
+    }
+    let rr: trace u64 = (info >> 12) & 1
+    let rb: trace u64 = (info >> 10) & 1
+    if has_rex == 0 && rr + rx + rb != 0 { return 0 }
+    if has_rex != 0 && rr + rx + rb == 0 { return 0 }
+    if (mrm >> 6) == 3 {
+        if rx != 0 { return 0 }
+        let reg3: trace u64 = (mrm >> 3) & 7
+        let low: trace u64 = mrm & 7
+        let rem_after: trace usize = b.len - pos
+        if op == 137 { return (37 * 65536 + 52 * 256 + 1) + base_len }
+        if op == 9 { return (41 * 65536 + 56 * 256 + 1) + base_len }
+        if op == 49 {
+            if rr == rb && reg3 == low { return (43 * 65536 + 60 * 256 + 1) + base_len }
+            return 0
+        }
+        if op == 133 {
+            if rr == rb && reg3 == low { return (46 * 65536 + 64 * 256 + 1) + base_len }
+            return 0
+        }
+        if rr != 0 { return 0 }
+        if op == 131 && reg3 == 4 && rem_after >= 2 { return (42 * 65536 + 57 * 256 + 2) + base_len }
+        if op == 129 && reg3 == 4 && rem_after >= 5 { return (42 * 65536 + 58 * 256 + 5) + base_len }
+        if op == 193 && reg3 == 5 && rem_after >= 2 && b[pos + 1] < 32 {
+            return (44 * 65536 + 61 * 256 + 2) + base_len
+        }
+        if op == 209 && reg3 == 5 { return (44 * 65536 + 62 * 256 + 1) + base_len }
+        if op == 255 && reg3 == 1 { return (45 * 65536 + 63 * 256 + 1) + base_len }
+        if op == 254 && reg3 == 1 && rb == 0 && low == 0 { return (52 * 65536 + 70 * 256 + 1) + base_len }
+        return 0
+    }
+    let reg3m: trace u64 = (mrm >> 3) & 7
+    let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+    if tl == 0 { return 0 }
+    if op == 139 { return (39 * 65536 + 54 * 256) + base_len + tl }
+    if op == 137 { return (40 * 65536 + 55 * 256) + base_len + tl }
+    let rem_m: trace usize = b.len - pos
+    if op == 198 && rr == 0 && reg3m == 0 && rem_m >= tl + 1 {
+        return (51 * 65536 + 69 * 256 + 1) + base_len + tl
+    }
+    return 0
+}
+
+fn decode_leg_m1_p0(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+    ensures res == spec.dec_leg_m1_p0(b, at, pos, info)
+    stack(256)
+{
+    let base_len: trace usize = pos - at
+    let rem_after: trace usize = b.len - pos
+    let op: trace u64 = info & 255
+    let has_rex: trace u64 = (info >> 14) & 1
+    if has_rex == 0 && rem_after >= 4 && op >= 130 && op <= 135 {
+        if op == 132 { return (59 * 65536 + 79 * 256 + 4) + base_len }
+        if op == 133 { return (60 * 65536 + 81 * 256 + 4) + base_len }
+        if op == 131 { return (61 * 65536 + 83 * 256 + 4) + base_len }
+        if op == 130 { return (62 * 65536 + 85 * 256 + 4) + base_len }
+        if op == 135 { return (63 * 65536 + 87 * 256 + 4) + base_len }
+        return (64 * 65536 + 89 * 256 + 4) + base_len
+    }
+    if rem_after < 1 { return 0 }
+    let mrm: trace u64 = b[pos]
+    let rx: trace u64 = (info >> 11) & 1
+    let wbit: trace u64 = (info >> 13) & 1
+    let rr: trace u64 = (info >> 12) & 1
+    let rb: trace u64 = (info >> 10) & 1
+    if op == 182 {
+        if wbit != 0 { return 0 }
+        if (mrm >> 6) == 3 {
+            if rx != 0 { return 0 }
+            if rr != 0 || rb != 0 || (mrm & 7) >= 4 {
+                if has_rex == 1 { return (48 * 65536 + 66 * 256 + 1) + base_len }
+                return 0
+            }
+            if has_rex == 0 { return (48 * 65536 + 66 * 256 + 1) + base_len }
+            return 0
+        }
+        if has_rex == 0 && wbit + rr + rx + rb != 0 { return 0 }
+        if has_rex != 0 && wbit + rr + rx + rb == 0 { return 0 }
+        let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+        if tl != 0 { return (47 * 65536 + 65 * 256) + base_len + tl }
+        return 0
+    }
+    if has_rex == 0 && wbit + rr + rx + rb != 0 { return 0 }
+    if has_rex != 0 && wbit + rr + rx + rb == 0 { return 0 }
+    if wbit == 1 {
+        if (mrm >> 6) != 3 || rx != 0 { return 0 }
+        if op == 175 { return (7 * 65536 + 11 * 256 + 1) + base_len }
+        if op == 68 { return (28 * 65536 + 43 * 256 + 1) + base_len }
+        if op == 69 { return (29 * 65536 + 44 * 256 + 1) + base_len }
+        if op == 66 { return (30 * 65536 + 45 * 256 + 1) + base_len }
+        if op == 67 { return (31 * 65536 + 46 * 256 + 1) + base_len }
+        if op == 71 { return (32 * 65536 + 47 * 256 + 1) + base_len }
+        if op == 70 { return (33 * 65536 + 48 * 256 + 1) + base_len }
+        return 0
+    }
+    if op == 24 && rr == 0 {
+        let reg3: trace u64 = (mrm >> 3) & 7
+        if reg3 == 1 {
+            let tl0: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+            if tl0 != 0 { return (66 * 65536 + 106 * 256) + base_len + tl0 }
+            let tl1: trace u64 = parse_mem(b, pos, mrm, rx, 1)
+            if tl1 != 0 { return (67 * 65536 + 107 * 256) + base_len + tl1 }
+            return 0
+        }
+        if reg3 == 0 {
+            let tl0: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+            if tl0 != 0 { return (68 * 65536 + 108 * 256) + base_len + tl0 }
+        }
+        return 0
+    }
+    if op == 40 {
+        if (mrm >> 6) == 3 && rx == 0 { return (73 * 65536 + 119 * 256 + 1) + base_len }
+        if (mrm >> 6) == 0 && (mrm & 7) == 5 && rx == 0 && rb == 0 && rem_after >= 5 {
+            return (72 * 65536 + 117 * 256 + 5) + base_len
+        }
+        return 0
+    }
+    if op == 198 && (mrm >> 6) == 3 && rx == 0 && rem_after >= 2 {
+        return (84 * 65536 + 144 * 256 + 2) + base_len
+    }
+    let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+    if tl == 0 { return 0 }
+    if op == 16 { return (69 * 65536 + 109 * 256) + base_len + tl }
+    if op == 17 { return (70 * 65536 + 112 * 256) + base_len + tl }
+    return 0
+}
+
+fn decode_leg_m1_p66(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+    ensures res == spec.dec_leg_m1_p66(b, at, pos, info)
+    stack(256)
+{
+    let rem_after: trace usize = b.len - pos
+    if rem_after < 1 { return 0 }
+    let wbit: trace u64 = (info >> 13) & 1
+    let rr: trace u64 = (info >> 12) & 1
+    let rx: trace u64 = (info >> 11) & 1
+    let rb: trace u64 = (info >> 10) & 1
+    let has_rex: trace u64 = (info >> 14) & 1
+    if has_rex == 0 && wbit + rr + rx + rb != 0 { return 0 }
+    if has_rex != 0 && wbit + rr + rx + rb == 0 { return 0 }
+    let base_len: trace usize = pos - at
+    let op: trace u64 = info & 255
+    let mrm: trace u64 = b[pos]
+    if wbit == 1 {
+        if op == 110 && (mrm >> 6) == 3 && rx == 0 { return (74 * 65536 + 124 * 256 + 1) + base_len }
+        return 0
+    }
+    if op == 231 {
+        let tl: trace u64 = parse_mem(b, pos, mrm, rx, 0)
+        if tl != 0 { return (71 * 65536 + 115 * 256) + base_len + tl }
+        return 0
+    }
+    if (mrm >> 6) != 3 || rx != 0 { return 0 }
+    if op == 111 { return (73 * 65536 + 120 * 256 + 1) + base_len }
+    if op == 254 { return (75 * 65536 + 126 * 256 + 1) + base_len }
+    if op == 239 { return (76 * 65536 + 128 * 256 + 1) + base_len }
+    if op == 219 { return (80 * 65536 + 136 * 256 + 1) + base_len }
+    if op == 235 { return (81 * 65536 + 138 * 256 + 1) + base_len }
+    if op == 112 && rem_after >= 2 { return (83 * 65536 + 142 * 256 + 2) + base_len }
+    if op == 98 { return (85 * 65536 + 146 * 256 + 1) + base_len }
+    if op == 106 { return (86 * 65536 + 148 * 256 + 1) + base_len }
+    if op == 108 { return (87 * 65536 + 150 * 256 + 1) + base_len }
+    if op == 114 && rr == 0 && rem_after >= 2 {
+        let reg3: trace u64 = (mrm >> 3) & 7
+        if reg3 == 6 { return (78 * 65536 + 132 * 256 + 2) + base_len }
+        if reg3 == 2 { return (79 * 65536 + 134 * 256 + 2) + base_len }
+    }
+    return 0
+}
+
+fn decode_leg_m23(
+    b: &[trace u8],
+    at: trace usize,
+    pos: trace usize,
+    info: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+    ensures res == spec.dec_leg_m23(b, at, pos, info)
+    stack(64)
+{
+    let base_len: trace usize = pos - at
+    let rem_after: trace usize = b.len - pos
+    let op: trace u64 = info & 255
+    let mp: trace u64 = (info >> 8) & 3
+    let rb: trace u64 = (info >> 10) & 1
+    let rx: trace u64 = (info >> 11) & 1
+    let rr: trace u64 = (info >> 12) & 1
+    let wbit: trace u64 = (info >> 13) & 1
+    let has_rex: trace u64 = (info >> 14) & 1
+    let pp66: trace u64 = info >> 15
+    let any_rex: trace u64 = wbit + rr + rx + rb
+    if has_rex == 0 && any_rex != 0 { return 0 }
+    if has_rex != 0 && any_rex == 0 { return 0 }
+    if wbit != 0 || rx != 0 || rem_after < 1 { return 0 }
+    if (b[pos] >> 6) != 3 { return 0 }
+    if mp == 2 {
+        if pp66 == 1 && op == 0 { return (82 * 65536 + 140 * 256 + 1 * 16 + 1) + base_len }
+        if pp66 == 0 {
+            if op == 203 { return (93 * 65536 + 157 * 256 + 5 * 16 + 1) + base_len }
+            if op == 204 { return (94 * 65536 + 158 * 256 + 5 * 16 + 1) + base_len }
+            if op == 205 { return (95 * 65536 + 159 * 256 + 5 * 16 + 1) + base_len }
+        }
+        return 0
+    }
+    if mp == 3 && pp66 == 1 && op == 14 && rem_after >= 2 {
+        return (89 * 65536 + 153 * 256 + 1 * 16 + 2) + base_len
+    }
+    return 0
+}
+
+fn decode_legacy_after_rex(
+    b: &[trace u8],
+    at: trace usize,
+    p2: trace usize,
+    pfx: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= p2, p2 <= at + 2, p2 <= b.len, pfx <= 64512
+    ensures res == spec.dec_legacy_after_rex(b, at, p2, pfx)
+    stack(384)
+{
+    if p2 >= b.len { return 0 }
+    let pp66: trace u64 = pfx >> 15
+    let b2: trace u64 = b[p2]
+    if b2 != 15 {
+        if pp66 != 0 { return 0 }
+        let pos: trace usize = p2 + 1
+        let info: trace u64 = b2 + pfx
+        let r0: trace u64 = decode_leg_nomod(b, at, pos, info)
+        if r0 != 0 { return r0 }
+        if pos >= b.len { return 0 }
+        if ((pfx >> 13) & 1) == 1 {
+            if (b[pos] >> 6) == 3 { return decode_leg_w1_reg(b, at, pos, info) }
+            return decode_leg_w1_mem(b, at, pos, info)
+        }
+        return decode_leg_w0_m0(b, at, pos, info)
+    }
+    if p2 + 1 >= b.len { return 0 }
+    let b3: trace u64 = b[p2 + 1]
+    if b3 == 56 {
+        if p2 + 2 >= b.len { return 0 }
+        let info2: trace u64 = b[p2 + 2] + 512 + pfx
+        return decode_leg_m23(b, at, p2 + 3, info2)
+    }
+    if b3 == 58 {
+        if p2 + 2 >= b.len { return 0 }
+        let info3: trace u64 = b[p2 + 2] + 768 + pfx
+        return decode_leg_m23(b, at, p2 + 3, info3)
+    }
+    let info1: trace u64 = b3 + 256 + pfx
+    if pp66 == 0 { return decode_leg_m1_p0(b, at, p2 + 2, info1) }
+    return decode_leg_m1_p66(b, at, p2 + 2, info1)
+}
+
+fn decode_legacy_after_pp(
+    b: &[trace u8],
+    at: trace usize,
+    p1: trace usize,
+    pp66: trace u64,
+) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= p1, p1 <= at + 1, p1 <= b.len, pp66 < 2
+    ensures res == spec.dec_legacy_after_pp(b, at, p1, pp66)
+    stack(448)
+{
+    if p1 >= b.len { return 0 }
+    let b1: trace u64 = b[p1]
+    if b1 >= 64 && b1 <= 79 {
+        let pfx: trace u64 = ((b1 & 15) << 10) + 16384 + (pp66 << 15)
+        return decode_legacy_after_rex(b, at, p1 + 1, pfx)
+    }
+    return decode_legacy_after_rex(b, at, p1, pp66 << 15)
+}
+
+fn decode_legacy(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= b.len
+    ensures res == spec.dec_legacy(b, at)
+    stack(512)
+{
+    if at >= b.len { return 0 }
+    if b[at] == 102 { return decode_legacy_after_pp(b, at, at + 1, 1) }
+    return decode_legacy_after_pp(b, at, at, 0)
+}
+
+extern "C" fn x86_decode_one(b: &[trace u8], at: trace usize) -> (res: trace u64<0..16777216>)
+    requires b.len <= 1769472, at <= b.len
+    ensures res == spec.dec_one(b, at)
+    stack(640)
+{
+    let rl: trace u64 = decode_lit(b, at)
+    if rl != 0 { return rl }
+    if at >= b.len { return 0 }
+    let b0: trace u64 = b[at]
+    if b0 == 98 { return decode_evex(b, at) }
+    if b0 == 196 || b0 == 197 { return decode_vex(b, at) }
+    return decode_legacy(b, at)
+}

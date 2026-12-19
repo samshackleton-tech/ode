@@ -1,0 +1,253 @@
+// Pure specification for Carol's proof-carrying x86-64 ELF64 `.text` variable-length decoder gate (`x86_text_gate`).
+// Input `inp`:
+//   inp[0]: ASCII feature policy '0'..'9':
+//     '0'=none, '1'=sse41, '2'=avx, '3'=avx2, '4'=avx512,
+//     '5'=sha,  '6'=sse41+sha, '7'=avx+sha, '8'=avx2+sha, '9'=avx512+sha
+//   inp[1..inp.len]: raw little-endian ELF64 x86-64 object (ET_REL) or static executable (ET_EXEC)
+// Accepts (`[49, 10]` = "1\n") iff:
+//   - valid little-endian ELF64 header for EM_X86_64 (62), ET_REL or ET_EXEC, valid .shstrtab
+//   - zero extra SHF_EXECINSTR sections outside `.text`, unique `.text` (PROGBITS, EXECINSTR, size > 0, in bounds)
+//   - EVERY byte of `.text` decodes cleanly, variable-length instruction by instruction, under `core/x86.tab`
+//     (`dec.dec_one != 0`, exact consumption to `text_end`),
+//   - EVERY instruction's `needs` requirement is allowed by `inp[0]`,
+//   - EVERY relative branch (`jmp`/`jcc` on ET_REL & ET_EXEC, plus `call`/`jmp rel32` on ET_EXEC) targets an
+//     in-bounds byte offset in `.text`.
+// Otherwise outputs `[48, 10]` ("0\n").
+
+use dec = "x86_decode_spec.ode"
+
+spec fn rd_u16(b: &[u8], off: nat) -> nat {
+    b[off] + 256 * b[off + 1]
+}
+
+spec fn rd_u32(b: &[u8], off: nat) -> nat {
+    rd_u16(b, off) + 65536 * rd_u16(b, off + 2)
+}
+
+spec fn rd_u64(b: &[u8], off: nat) -> nat {
+    rd_u32(b, off) + 4294967296 * rd_u32(b, off + 4)
+}
+
+spec fn cstr_end(b: &[u8], pos: nat, lim: nat) -> nat
+    requires pos <= lim
+    decreases lim - pos
+{
+    if pos == lim {
+        lim
+    } else if b[pos] == 0 {
+        pos
+    } else {
+        cstr_end(b, pos + 1, lim)
+    }
+}
+
+spec fn is_text_name(b: &[u8], p: nat, e: nat) -> nat {
+    if e - p == 5 && b[p] == 46 && b[p + 1] == 116 && b[p + 2] == 101 && b[p + 3] == 120 && b[p + 4] == 116 { 1 } else { 0 }
+}
+
+spec fn sec_is_text(inp: &[u8], base: nat, shoff: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat {
+    let h = base + shoff + 64 * i
+    let sh_name = rd_u32(inp, h)
+    if sh_name >= shstr_end - shstr_off {
+        0
+    } else {
+        let np = base + shstr_off + sh_name
+        let ne = cstr_end(inp, np, base + shstr_end)
+        if ne < np || ne >= base + shstr_end { 0 } else { is_text_name(inp, np, ne) }
+    }
+}
+
+spec fn sec_exec_ok_one(inp: &[u8], base: nat, shoff: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat {
+    let h = base + shoff + 64 * i
+    let sh_flags = rd_u64(inp, h + 8)
+    if (sh_flags / 4) % 2 == 1 {
+        sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+    } else {
+        1
+    }
+}
+
+spec fn all_sec_exec_ok(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        1
+    } else if sec_exec_ok_one(inp, base, shoff, shstr_off, shstr_end, i) == 1 {
+        all_sec_exec_ok(inp, base, shoff, shnum, shstr_off, shstr_end, i + 1)
+    } else {
+        0
+    }
+}
+
+spec fn count_text_secs(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        0
+    } else {
+        sec_is_text(inp, base, shoff, shstr_off, shstr_end, i)
+            + count_text_secs(inp, base, shoff, shnum, shstr_off, shstr_end, i + 1)
+    }
+}
+
+spec fn find_text_sec(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
+    requires i <= shnum
+    decreases shnum - i
+{
+    if i == shnum {
+        shnum
+    } else if sec_is_text(inp, base, shoff, shstr_off, shstr_end, i) == 1 {
+        i
+    } else {
+        find_text_sec(inp, base, shoff, shnum, shstr_off, shstr_end, i + 1)
+    }
+}
+
+spec fn needs_allowed(nd: nat, allow: nat) -> nat {
+    if nd == 5 {
+        if allow >= 5 { 1 } else { 0 }
+    } else if allow >= 5 {
+        if nd <= allow - 5 { 1 } else { 0 }
+    } else {
+        if nd <= allow { 1 } else { 0 }
+    }
+}
+
+spec fn rel8_target_ok(d8: nat, nxt: nat, text_base: nat, text_end: nat) -> nat {
+    if d8 >= 128 {
+        if nxt - text_base >= 256 - d8 { 1 } else { 0 }
+    } else {
+        if d8 < text_end - nxt { 1 } else { 0 }
+    }
+}
+
+spec fn rel32_target_ok(d32: nat, nxt: nat, text_base: nat, text_end: nat) -> nat {
+    if d32 >= 2147483648 {
+        if nxt - text_base >= 4294967296 - d32 { 1 } else { 0 }
+    } else {
+        if d32 < text_end - nxt { 1 } else { 0 }
+    }
+}
+
+spec fn branch_ok(inp: &[u8], pos: nat, n: nat, wid: nat, text_base: nat, text_end: nat, is_exec: nat) -> nat {
+    let nxt = pos + n
+    if wid == 76 || wid == 78 || wid == 80 || wid == 82 || wid == 84 || wid == 86 || wid == 88 {
+        if n >= 1 { rel8_target_ok(inp[nxt - 1], nxt, text_base, text_end) } else { 0 }
+    } else if wid == 79 || wid == 81 || wid == 83 || wid == 85 || wid == 87 || wid == 89 {
+        if n >= 4 { rel32_target_ok(rd_u32(inp, nxt - 4), nxt, text_base, text_end) } else { 0 }
+    } else if is_exec == 1 && (wid == 73 || wid == 77) {
+        if n >= 4 { rel32_target_ok(rd_u32(inp, nxt - 4), nxt, text_base, text_end) } else { 0 }
+    } else {
+        1
+    }
+}
+
+spec fn all_insns_ok(inp: &[u8], pos: nat, text_base: nat, text_end: nat, allow: nat, is_exec: nat) -> nat
+    requires text_base <= pos, pos <= text_end, text_end <= inp.len
+    decreases text_end - pos
+{
+    if pos == text_end {
+        1
+    } else {
+        let r = dec.dec_one(inp, pos)
+        let n = r % 16
+        let nd = (r / 16) % 16
+        let wid = (r / 256) % 256
+        if r == 0 || n == 0 || pos + n > text_end {
+            0
+        } else if needs_allowed(nd, allow) == 0 {
+            0
+        } else if branch_ok(inp, pos, n, wid, text_base, text_end, is_exec) == 0 {
+            0
+        } else {
+            all_insns_ok(inp, pos + n, text_base, text_end, allow, is_exec)
+        }
+    }
+}
+
+spec fn scan_text_stage(
+    inp: &[u8], elf_len: nat, allow: nat, is_exec: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat,
+) -> nat {
+    if all_sec_exec_ok(inp, 1, shoff, shnum, shstr_off, shstr_end, 1) == 0 {
+        0
+    } else if count_text_secs(inp, 1, shoff, shnum, shstr_off, shstr_end, 1) != 1 {
+        0
+    } else {
+        let tidx = find_text_sec(inp, 1, shoff, shnum, shstr_off, shstr_end, 1)
+        if tidx == 0 || tidx >= shnum {
+            0
+        } else {
+            let th = 1 + shoff + 64 * tidx
+            let ty = rd_u32(inp, th + 4)
+            let fl = rd_u64(inp, th + 8)
+            let toff = rd_u64(inp, th + 24)
+            let tsz = rd_u64(inp, th + 32)
+            if ty != 1 || (fl / 4) % 2 != 1 || tsz == 0 || toff > elf_len || tsz > elf_len - toff {
+                0
+            } else {
+                all_insns_ok(inp, 1 + toff, 1 + toff, 1 + toff + tsz, allow, is_exec)
+            }
+        }
+    }
+}
+
+spec fn hdr_stage(inp: &[u8], elf_len: nat, allow: nat, is_exec: nat, shoff: nat, shnum: nat, shstr: nat) -> nat {
+    if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf_len
+        || 64 * shnum > elf_len - shoff || shstr == 0 || shstr >= shnum
+    {
+        0
+    } else {
+        let s0_ty = rd_u32(inp, 1 + shoff + 4)
+        let s0_fl = rd_u64(inp, 1 + shoff + 8)
+        let s0_sz = rd_u64(inp, 1 + shoff + 32)
+        let st_h = 1 + shoff + 64 * shstr
+        let st_ty = rd_u32(inp, st_h + 4)
+        let st_off = rd_u64(inp, st_h + 24)
+        let st_sz = rd_u64(inp, st_h + 32)
+        if s0_ty != 0 || s0_fl != 0 || s0_sz != 0 {
+            0
+        } else if st_ty != 3 || st_sz == 0 || st_off > elf_len || st_sz > elf_len - st_off {
+            0
+        } else {
+            scan_text_stage(inp, elf_len, allow, is_exec, shoff, shnum, st_off, st_off + st_sz)
+        }
+    }
+}
+
+spec fn x86_decode_ok(inp: &[u8]) -> nat {
+    if inp.len < 65 || inp[0] < 48 || inp[0] > 57 {
+        0
+    } else if inp[1] != 127 || inp[2] != 69 || inp[3] != 76 || inp[4] != 70 {
+        0
+    } else if inp[5] != 2 || inp[6] != 1 || inp[7] != 1 {
+        0
+    } else {
+        let e_type = rd_u16(inp, 17)
+        let e_mach = rd_u16(inp, 19)
+        let e_ver = rd_u32(inp, 21)
+        let e_ehsz = rd_u16(inp, 53)
+        let e_shent = rd_u16(inp, 59)
+        if (e_type != 1 && e_type != 2) || e_mach != 62 || e_ver != 1 || e_ehsz != 64 || e_shent != 64 {
+            0
+        } else {
+            let is_exec = if e_type == 2 { 1 } else { 0 }
+            hdr_stage(inp, inp.len - 1, inp[0] - 48, is_exec, rd_u64(inp, 41), rd_u16(inp, 61), rd_u16(inp, 63))
+        }
+    }
+}
+
+spec fn x86_decode_byte(inp: &[u8], j: nat) -> u8 {
+    if j == 1 {
+        10
+    } else if x86_decode_ok(inp) == 1 {
+        49
+    } else {
+        48
+    }
+}
+
+spec fn x86_decode_verdict(inp: &[u8]) -> [u8; 2] {
+    [x86_decode_byte(inp, j) for j in 0..2]
+}

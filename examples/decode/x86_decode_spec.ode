@@ -1,0 +1,805 @@
+// Canonical pure specification of the 184-way / 119-row variable-length x86-64 decoder
+// for `core/x86.tab`.
+//
+// Return packing (`u64<0..16777216>`):
+//   0                                                  => invalid / non-canonical bytes
+//   (row_id << 16) | (way_id << 8) | (need << 4) | len => valid canonical instruction
+//     row_id in 1..=119  (1-based row index in `core/x86.tab`)
+//     way_id in 1..=184  (1-based way index in `core/x86.tab`)
+//     need   in 0..=5    (0=none, 1=sse41, 2=avx, 3=avx2, 4=avx512, 5=sha)
+//     len    in 1..=15   (exact instruction byte length)
+
+spec fn pack_res(rid: nat, wid: nat, need: nat, n: nat) -> u64 {
+    rid * 65536 + wid * 256 + need * 16 + n
+}
+
+spec fn rd_u32_le(b: &[u8], off: nat) -> u64
+    requires off + 4 <= b.len
+{
+    b[off] + b[off + 1] * 256 + b[off + 2] * 65536 + b[off + 3] * 16777216
+}
+
+// --- Shared ModRM/SIB/displacement canonical parser ---
+// `mode`: 0=(no_idx,sc=1), 1=(has_idx,sc=1), 2=(no_idx,sc=4), 3=(no_idx,sc=64), 4=(has_idx,sc=64)
+// Returns tail length (including ModRM byte, 1..6) or 0 if invalid / non-canonical / truncated.
+spec fn parse_disp_spec(b: &[u8], pos: nat, after: nat, md: u64, base7: u64, mode: u64) -> u64
+    requires pos <= b.len, after <= 2, md < 4, base7 < 8, mode < 5
+{
+    let rem = b.len - pos
+    if md == 0 {
+        if base7 == 5 { 0 } else { after }
+    } else if md == 1 {
+        if rem < after + 1 { 0 }
+        else if b[pos + after] == 0 && base7 != 5 { 0 }
+        else { after + 1 }
+    } else if md == 2 {
+        if rem < after + 4 { 0 }
+        else {
+            let d32 = rd_u32_le(b, pos + after)
+            if d32 == 0 && base7 != 5 { 0 }
+            else if mode <= 1 {
+                if d32 <= 127 || d32 >= 4294967168 { 0 } else { after + 4 }
+            } else if mode == 2 {
+                if d32 % 4 == 0 && (d32 <= 508 || d32 >= 4294966784) { 0 } else { after + 4 }
+            } else {
+                if d32 % 64 == 0 && (d32 <= 8128 || d32 >= 4294959104) { 0 } else { after + 4 }
+            }
+        }
+    } else { 0 }
+}
+
+spec fn parse_mem_spec(b: &[u8], pos: nat, mrm: u64, rx: u64, mode: u64) -> u64
+    requires pos <= b.len, mrm < 256, rx < 2, mode < 5
+{
+    let rem = b.len - pos
+    let md = mrm / 64
+    let low = mrm % 8
+    let has_idx = if mode == 1 || mode == 4 { 1 } else { 0 }
+    if md >= 3 || (md == 0 && low == 5) { 0 }
+    else if has_idx == 1 {
+        if low != 4 || rem < 2 { 0 }
+        else {
+            let sib = b[pos + 1]
+            let idx = (sib / 8) % 8 + rx * 8
+            let base7 = sib % 8
+            if sib / 64 != 0 || idx == 4 { 0 }
+            else { parse_disp_spec(b, pos, 2, md, base7, mode) }
+        }
+    } else {
+        if rx != 0 { 0 }
+        else if low == 4 {
+            if rem < 2 || b[pos + 1] != 36 { 0 }
+            else { parse_disp_spec(b, pos, 2, md, 4, mode) }
+        } else {
+            parse_disp_spec(b, pos, 1, md, low, mode)
+        }
+    }
+}
+
+// --- 18 literal ways (ret, syscall, 16 canonical NOPs) ---
+
+spec fn is_nop_tail9(b: &[u8], pos: nat) -> u64
+    requires pos <= b.len
+{
+    if pos + 9 <= b.len
+        && b[pos] == 46 && b[pos + 1] == 15 && b[pos + 2] == 31 && b[pos + 3] == 132
+        && b[pos + 4] == 0 && b[pos + 5] == 0 && b[pos + 6] == 0 && b[pos + 7] == 0 && b[pos + 8] == 0
+    { 1 } else { 0 }
+}
+
+spec fn dec_lit_66(b: &[u8], at: nat) -> u64
+    requires at <= b.len
+{
+    let rem = b.len - at
+    if rem < 2 || b[at] != 102 { 0 }
+    else if b[at + 1] == 144 { pack_res(65, 91, 0, 2) }
+    else if rem >= 6 && b[at + 1] == 15 && b[at + 2] == 31 {
+        if b[at + 3] == 68 && b[at + 4] == 0 && b[at + 5] == 0 { pack_res(65, 95, 0, 6) }
+        else if rem >= 9 && b[at + 3] == 132 && b[at + 4] == 0 && b[at + 5] == 0
+            && b[at + 6] == 0 && b[at + 7] == 0 && b[at + 8] == 0 { pack_res(65, 98, 0, 9) }
+        else { 0 }
+    } else if is_nop_tail9(b, at + 1) == 1 { pack_res(65, 99, 0, 10) }
+    else if rem >= 11 && b[at + 1] == 102 && is_nop_tail9(b, at + 2) == 1 { pack_res(65, 100, 0, 11) }
+    else if rem >= 12 && b[at + 1] == 102 && b[at + 2] == 102 && is_nop_tail9(b, at + 3) == 1 { pack_res(65, 101, 0, 12) }
+    else if rem >= 13 && b[at + 1] == 102 && b[at + 2] == 102 && b[at + 3] == 102 && is_nop_tail9(b, at + 4) == 1 { pack_res(65, 102, 0, 13) }
+    else if rem >= 14 && b[at + 1] == 102 && b[at + 2] == 102 && b[at + 3] == 102 && b[at + 4] == 102 && is_nop_tail9(b, at + 5) == 1 { pack_res(65, 103, 0, 14) }
+    else if rem >= 15 && b[at + 1] == 102 && b[at + 2] == 102 && b[at + 3] == 102 && b[at + 4] == 102 && b[at + 5] == 102 && is_nop_tail9(b, at + 6) == 1 { pack_res(65, 104, 0, 15) }
+    else { 0 }
+}
+
+spec fn dec_lit(b: &[u8], at: nat) -> u64
+    requires at <= b.len
+{
+    let rem = b.len - at
+    if rem == 0 { 0 }
+    else if b[at] == 195 { pack_res(56, 74, 0, 1) }
+    else if b[at] == 144 { pack_res(65, 90, 0, 1) }
+    else if b[at] == 15 {
+        if rem >= 2 && b[at + 1] == 5 { pack_res(57, 75, 0, 2) }
+        else if rem >= 3 && b[at + 1] == 31 {
+            if b[at + 2] == 0 { pack_res(65, 92, 0, 3) }
+            else if b[at + 2] == 64 && rem >= 4 && b[at + 3] == 0 { pack_res(65, 93, 0, 4) }
+            else if b[at + 2] == 68 && rem >= 5 && b[at + 3] == 0 && b[at + 4] == 0 { pack_res(65, 94, 0, 5) }
+            else if b[at + 2] == 128 && rem >= 7 && b[at + 3] == 0 && b[at + 4] == 0 && b[at + 5] == 0 && b[at + 6] == 0 { pack_res(65, 96, 0, 7) }
+            else if b[at + 2] == 132 && rem >= 8 && b[at + 3] == 0 && b[at + 4] == 0 && b[at + 5] == 0 && b[at + 6] == 0 && b[at + 7] == 0 { pack_res(65, 97, 0, 8) }
+            else { 0 }
+        } else { 0 }
+    } else if b[at] == 243 {
+        if rem >= 4 && b[at + 1] == 15 && b[at + 2] == 30 && b[at + 3] == 250 { pack_res(65, 105, 0, 4) }
+        else { 0 }
+    } else if b[at] == 102 {
+        dec_lit_66(b, at)
+    } else { 0 }
+}
+
+// --- 26 EVEX ways (`0x62 p0 p1 p2 op mrm ...`) ---
+
+spec fn dec_evex_mem(b: &[u8], at: nat) -> u64
+    requires at + 6 <= b.len
+{
+    let rem = b.len - at
+    let p0 = b[at + 1]
+    let p1 = b[at + 2]
+    let p2 = b[at + 3]
+    let op = b[at + 4]
+    let mrm = b[at + 5]
+    let rx = 1 - (p0 / 64) % 2
+    let rb = 1 - (p0 / 32) % 2
+    let mp = p0 % 8
+    let wbit = p1 / 128
+    let v = (15 - (p1 / 8) % 16) + (1 - (p2 / 8) % 2) * 16
+    let pp = p1 % 4
+    let k = p2 % 8
+    let md = mrm / 64
+    let low = mrm % 8
+    if wbit != 0 || k != 0 || md >= 3 { 0 }
+    else if mp == 2 && pp == 1 && op == 88 && v == 0 {
+        if md == 0 && low == 5 {
+            if rx == 0 && rb == 0 && rem >= 10 { pack_res(98, 162, 4, 10) } else { 0 }
+        } else {
+            let tl = parse_mem_spec(b, at + 5, mrm, rx, 2)
+            if tl != 0 { pack_res(99, 163, 4, 5 + tl) } else { 0 }
+        }
+    } else if mp == 1 && pp == 1 && op == 111 && v == 0 {
+        let tl = parse_mem_spec(b, at + 5, mrm, rx, 3)
+        if tl != 0 { pack_res(101, 166, 4, 5 + tl) } else { 0 }
+    } else if mp == 1 && pp == 2 && op == 111 && v == 0 {
+        let tl0 = parse_mem_spec(b, at + 5, mrm, rx, 3)
+        if tl0 != 0 { pack_res(102, 167, 4, 5 + tl0) }
+        else {
+            let tl1 = parse_mem_spec(b, at + 5, mrm, rx, 4)
+            if tl1 != 0 { pack_res(103, 168, 4, 5 + tl1) } else { 0 }
+        }
+    } else if mp == 1 && pp == 1 && op == 127 && v == 0 {
+        let tl = parse_mem_spec(b, at + 5, mrm, rx, 3)
+        if tl != 0 { pack_res(104, 169, 4, 5 + tl) } else { 0 }
+    } else if mp == 1 && pp == 2 && op == 127 && v == 0 {
+        let tl = parse_mem_spec(b, at + 5, mrm, rx, 3)
+        if tl != 0 { pack_res(105, 170, 4, 5 + tl) } else { 0 }
+    } else if mp == 1 && pp == 1 && op == 231 && v == 0 {
+        let tl = parse_mem_spec(b, at + 5, mrm, rx, 3)
+        if tl != 0 { pack_res(106, 171, 4, 5 + tl) } else { 0 }
+    } else if mp == 1 && pp == 1 && op == 254 {
+        if md == 0 && low == 5 {
+            if rx == 0 && rb == 0 && rem >= 10 { pack_res(108, 173, 4, 10) } else { 0 }
+        } else {
+            let tl = parse_mem_spec(b, at + 5, mrm, rx, 4)
+            if tl != 0 { pack_res(107, 172, 4, 5 + tl) } else { 0 }
+        }
+    } else { 0 }
+}
+
+spec fn dec_evex_reg(b: &[u8], at: nat) -> u64
+    requires at + 6 <= b.len
+{
+    let rem = b.len - at
+    let p0 = b[at + 1]
+    let p1 = b[at + 2]
+    let p2 = b[at + 3]
+    let op = b[at + 4]
+    let mrm = b[at + 5]
+    let rr = 1 - p0 / 128
+    let rx = 1 - (p0 / 64) % 2
+    let rb = 1 - (p0 / 32) % 2
+    let r2 = 1 - (p0 / 16) % 2
+    let mp = p0 % 8
+    let wbit = p1 / 128
+    let v = (15 - (p1 / 8) % 16) + (1 - (p2 / 8) % 2) * 16
+    let pp = p1 % 4
+    let k = p2 % 8
+    let reg3 = (mrm / 8) % 8
+    let low = mrm % 8
+    if wbit == 1 {
+        if mp == 1 && pp == 1 && k == 0 {
+            if op == 108 { pack_res(117, 182, 4, 6) }
+            else if op == 109 { pack_res(118, 183, 4, 6) }
+            else { 0 }
+        } else { 0 }
+    } else if mp == 2 && pp == 1 && op == 124 && k == 0 && v == 0 && rx == 0 {
+        pack_res(97, 161, 4, 6)
+    } else if mp == 3 && pp == 1 && k == 0 {
+        if op == 30 && rr == 0 && r2 == 0 && rem >= 7 && b[at + 6] == 1 { pack_res(109, 174, 4, 7) }
+        else if op == 67 && rem >= 7 { pack_res(119, 184, 4, 7) }
+        else { 0 }
+    } else if mp == 1 && pp == 2 && op == 111 && k == 0 && v == 0 {
+        pack_res(100, 165, 4, 6)
+    } else if mp == 1 && pp == 1 {
+        if op == 111 && k == 0 && v == 0 { pack_res(100, 164, 4, 6) }
+        else if op == 254 {
+            if k != 0 { pack_res(110, 175, 4, 6) } else { pack_res(111, 176, 4, 6) }
+        } else if k != 0 { 0 }
+        else if op == 239 {
+            let rm5 = low + rb * 8 + rx * 16
+            if rm5 == v { pack_res(112, 177, 4, 6) } else { pack_res(113, 178, 4, 6) }
+        } else if op == 114 && reg3 == 0 && rr == 0 && r2 == 0 && rem >= 7 { pack_res(114, 179, 4, 7) }
+        else if op == 98 { pack_res(115, 180, 4, 6) }
+        else if op == 106 { pack_res(116, 181, 4, 6) }
+        else { 0 }
+    } else { 0 }
+}
+
+spec fn dec_evex(b: &[u8], at: nat) -> u64
+    requires at <= b.len
+{
+    let rem = b.len - at
+    if rem < 6 || b[at] != 98 { 0 }
+    else {
+        let p0 = b[at + 1]
+        let p1 = b[at + 2]
+        let p2 = b[at + 3]
+        let op = b[at + 4]
+        let mrm = b[at + 5]
+        let lbits = (p2 / 32) % 4
+        if (p0 / 8) % 2 != 0 || (p1 / 4) % 2 != 1 || p2 / 128 != 0 || (p2 / 16) % 2 != 0 { 0 }
+        else if lbits == 0 {
+            let rr = 1 - p0 / 128
+            let r2 = 1 - (p0 / 16) % 2
+            if p1 / 128 != 0 || p1 % 4 != 1 || p0 % 8 != 1 || p2 % 8 != 0 || mrm / 64 != 3 { 0 }
+            else if op == 239 { pack_res(76, 130, 4, 6) }
+            else if op == 114 && (mrm / 8) % 8 == 0 && rr == 0 && r2 == 0 && rem >= 7 { pack_res(77, 131, 4, 7) }
+            else { 0 }
+        } else if lbits != 2 { 0 }
+        else if mrm / 64 < 3 { dec_evex_mem(b, at) }
+        else { dec_evex_reg(b, at) }
+    }
+}
+
+// --- 27 VEX ways (`0xC5` 2-byte VEX and `0xC4` 3-byte VEX) ---
+// `vinfo` packs: op | (mp << 8) | (pp << 10) | (wbit << 12) | (rr << 13) | (rx << 14) | (rb << 15) | (v << 16)
+
+spec fn dec_vex_mem(b: &[u8], at: nat, pos: nat, vinfo: u64) -> u64
+    requires at + 3 <= pos, pos < b.len, vinfo < 1048576
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = vinfo % 256
+    let mp = (vinfo / 256) % 4
+    let pp = (vinfo / 1024) % 4
+    let wbit = (vinfo / 4096) % 2
+    let rx = (vinfo / 16384) % 2
+    let rb = (vinfo / 32768) % 2
+    let v = vinfo / 65536
+    let mrm = b[pos]
+    let md = mrm / 64
+    let low = mrm % 8
+    if wbit != 0 || v != 0 || mp != 1 { 0 }
+    else if op == 40 && pp == 0 {
+        if md == 0 && low == 5 && rx == 0 && rb == 0 && rem_after >= 5 { pack_res(72, 118, 2, base_len + 5) }
+        else { 0 }
+    } else {
+        let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+        if tl == 0 { 0 }
+        else if pp == 0 && op == 16 { pack_res(69, 110, 2, base_len + tl) }
+        else if pp == 2 && op == 111 { pack_res(69, 111, 2, base_len + tl) }
+        else if pp == 0 && op == 17 { pack_res(70, 113, 2, base_len + tl) }
+        else if pp == 2 && op == 127 { pack_res(70, 114, 2, base_len + tl) }
+        else if pp == 1 && op == 231 { pack_res(71, 116, 2, base_len + tl) }
+        else { 0 }
+    }
+}
+
+spec fn dec_vex_reg(b: &[u8], at: nat, pos: nat, vinfo: u64) -> u64
+    requires at + 3 <= pos, pos < b.len, vinfo < 1048576
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = vinfo % 256
+    let mp = (vinfo / 256) % 4
+    let pp = (vinfo / 1024) % 4
+    let wbit = (vinfo / 4096) % 2
+    let rr = (vinfo / 8192) % 2
+    let rx = (vinfo / 16384) % 2
+    let v = vinfo / 65536
+    let mrm = b[pos]
+    let reg3 = (mrm / 8) % 8
+    if rx != 0 { 0 }
+    else if wbit == 1 {
+        if mp == 1 && pp == 1 && op == 110 && v == 0 { pack_res(74, 125, 2, base_len + 1) } else { 0 }
+    } else if mp == 1 && pp == 0 {
+        if op == 40 && v == 0 { pack_res(73, 121, 2, base_len + 1) }
+        else if op == 198 && rem_after >= 2 { pack_res(84, 145, 2, base_len + 2) }
+        else { 0 }
+    } else if mp == 1 && pp == 1 {
+        if op == 111 && v == 0 { pack_res(73, 122, 2, base_len + 1) }
+        else if op == 127 && v == 0 { pack_res(73, 123, 2, base_len + 1) }
+        else if op == 112 && v == 0 && rem_after >= 2 { pack_res(83, 143, 2, base_len + 2) }
+        else if op == 254 { pack_res(75, 127, 2, base_len + 1) }
+        else if op == 239 { pack_res(76, 129, 2, base_len + 1) }
+        else if op == 219 { pack_res(80, 137, 2, base_len + 1) }
+        else if op == 235 { pack_res(81, 139, 2, base_len + 1) }
+        else if op == 98 { pack_res(85, 147, 2, base_len + 1) }
+        else if op == 106 { pack_res(86, 149, 2, base_len + 1) }
+        else if op == 108 { pack_res(87, 151, 2, base_len + 1) }
+        else if op == 114 && rr == 0 && rem_after >= 2 {
+            if reg3 == 6 { pack_res(78, 133, 2, base_len + 2) }
+            else if reg3 == 2 { pack_res(79, 135, 2, base_len + 2) }
+            else { 0 }
+        } else { 0 }
+    } else if mp == 2 && pp == 1 && op == 0 { pack_res(82, 141, 2, base_len + 1) }
+    else if mp == 3 && pp == 1 && rem_after >= 2 {
+        if op == 2 { pack_res(88, 152, 3, base_len + 2) }
+        else if op == 15 {
+            let imm = b[pos + 1]
+            if imm == 4 { pack_res(90, 154, 2, base_len + 2) }
+            else if imm == 8 { pack_res(91, 155, 2, base_len + 2) }
+            else if imm == 12 { pack_res(92, 156, 2, base_len + 2) }
+            else { 0 }
+        } else { 0 }
+    } else { 0 }
+}
+
+spec fn dec_vex(b: &[u8], at: nat) -> u64
+    requires at <= b.len
+{
+    let rem = b.len - at
+    if rem < 3 { 0 }
+    else if b[at] == 197 {
+        let p1 = b[at + 1]
+        if (p1 / 4) % 2 != 0 { 0 }
+        else {
+            let rr = 1 - p1 / 128
+            let v = 15 - (p1 / 8) % 16
+            let pp = p1 % 4
+            let op = b[at + 2]
+            if op == 119 {
+                if rr == 0 && v == 0 && pp == 0 { pack_res(96, 160, 2, 3) } else { 0 }
+            } else if rem < 4 { 0 }
+            else {
+                let vinfo = op + 256 + pp * 1024 + rr * 8192 + v * 65536
+                if b[at + 3] / 64 < 3 { dec_vex_mem(b, at, at + 3, vinfo) }
+                else { dec_vex_reg(b, at, at + 3, vinfo) }
+            }
+        }
+    } else if b[at] == 196 {
+        if rem < 5 { 0 }
+        else {
+            let p1 = b[at + 1]
+            let p2 = b[at + 2]
+            let mp = p1 % 32
+            let wbit = p2 / 128
+            let rr = 1 - p1 / 128
+            let rx = 1 - (p1 / 64) % 2
+            let rb = 1 - (p1 / 32) % 2
+            let v = 15 - (p2 / 8) % 16
+            let pp = p2 % 4
+            let op = b[at + 3]
+            if (p2 / 4) % 2 != 0 || mp == 0 || mp >= 4 || (rx == 0 && rb == 0 && wbit == 0 && mp == 1) { 0 }
+            else {
+                let vinfo = op + mp * 256 + pp * 1024 + wbit * 4096 + rr * 8192 + rx * 16384 + rb * 32768 + v * 65536
+                if b[at + 4] / 64 < 3 { dec_vex_mem(b, at, at + 4, vinfo) }
+                else { dec_vex_reg(b, at, at + 4, vinfo) }
+            }
+        }
+    } else { 0 }
+}
+
+// --- 113 Legacy ways ---
+// `info` packs: op | (mp << 8) | (B << 10) | (X << 11) | (R << 12) | (W << 13) | (has_rex << 14) | (pp66 << 15)
+
+spec fn dec_leg_nomod(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let rr = (info / 4096) % 2
+    let wbit = (info / 8192) % 2
+    let has_rex = (info / 16384) % 2
+    if wbit == 1 && rr == 0 && rx == 0 && rb == 0 && rem_after >= 4 {
+        if op == 5 { pack_res(2, 4, 0, base_len + 4) }
+        else if op == 45 { pack_res(5, 9, 0, base_len + 4) }
+        else if op == 37 { pack_res(9, 15, 0, base_len + 4) }
+        else if op == 13 { pack_res(12, 20, 0, base_len + 4) }
+        else if op == 53 { pack_res(16, 26, 0, base_len + 4) }
+        else if op == 61 { pack_res(21, 35, 0, base_len + 4) }
+        else if op >= 184 && op <= 191 && rem_after >= 8 { pack_res(25, 40, 0, base_len + 8) }
+        else { 0 }
+    } else if wbit == 1 && rr == 0 && rx == 0 && op >= 184 && op <= 191 && rem_after >= 8 {
+        pack_res(25, 40, 0, base_len + 8)
+    } else if has_rex == 0 && wbit + rr + rx + rb != 0 { 0 }
+    else if has_rex != 0 && wbit + rr + rx + rb == 0 { 0 }
+    else if wbit == 0 && rr == 0 && rx == 0 {
+        if op >= 184 && op <= 191 && rem_after >= 4 { pack_res(38, 53, 0, base_len + 4) }
+        else if op >= 80 && op <= 87 && (op != 84 || rb != 0) { pack_res(53, 71, 0, base_len) }
+        else if op >= 88 && op <= 95 && (op != 92 || rb != 0) { pack_res(54, 72, 0, base_len) }
+        else if has_rex != 0 { 0 }
+        else if op == 37 && rem_after >= 4 { pack_res(42, 59, 0, base_len + 4) }
+        else if op == 176 && rem_after >= 1 { pack_res(49, 67, 0, base_len + 1) }
+        else if op == 232 && rem_after >= 4 { pack_res(55, 73, 0, base_len + 4) }
+        else if op == 235 && rem_after >= 1 { pack_res(58, 76, 0, base_len + 1) }
+        else if op == 233 && rem_after >= 4 { pack_res(58, 77, 0, base_len + 4) }
+        else if rem_after >= 1 {
+            if op == 116 { pack_res(59, 78, 0, base_len + 1) }
+            else if op == 117 { pack_res(60, 80, 0, base_len + 1) }
+            else if op == 115 { pack_res(61, 82, 0, base_len + 1) }
+            else if op == 114 { pack_res(62, 84, 0, base_len + 1) }
+            else if op == 119 { pack_res(63, 86, 0, base_len + 1) }
+            else if op == 118 { pack_res(64, 88, 0, base_len + 1) }
+            else { 0 }
+        } else { 0 }
+    } else { 0 }
+}
+
+spec fn dec_leg_w1_reg(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let rr = (info / 4096) % 2
+    let mrm = b[pos]
+    let reg3 = (mrm / 8) % 8
+    let low = mrm % 8
+    if rx != 0 { 0 }
+    else if op == 1 { pack_res(1, 1, 0, base_len + 1) }
+    else if op == 41 { pack_res(4, 6, 0, base_len + 1) }
+    else if op == 33 { pack_res(8, 12, 0, base_len + 1) }
+    else if op == 9 { pack_res(11, 17, 0, base_len + 1) }
+    else if op == 49 {
+        if rr == rb && reg3 == low { pack_res(14, 22, 0, base_len + 1) }
+        else { pack_res(15, 23, 0, base_len + 1) }
+    } else if op == 57 { pack_res(20, 32, 0, base_len + 1) }
+    else if op == 133 {
+        if rr == rb && reg3 == low { pack_res(23, 37, 0, base_len + 1) } else { 0 }
+    } else if op == 137 { pack_res(24, 38, 0, base_len + 1) }
+    else if rr != 0 { 0 }
+    else if op == 131 && rem_after >= 2 {
+        if reg3 == 0 { pack_res(2, 2, 0, base_len + 2) }
+        else if reg3 == 5 { pack_res(5, 7, 0, base_len + 2) }
+        else if reg3 == 4 { pack_res(9, 13, 0, base_len + 2) }
+        else if reg3 == 1 { pack_res(12, 18, 0, base_len + 2) }
+        else if reg3 == 6 { pack_res(16, 24, 0, base_len + 2) }
+        else if reg3 == 7 { pack_res(21, 33, 0, base_len + 2) }
+        else { 0 }
+    } else if op == 129 && rem_after >= 5 {
+        if reg3 == 0 { pack_res(2, 3, 0, base_len + 5) }
+        else if reg3 == 5 { pack_res(5, 8, 0, base_len + 5) }
+        else if reg3 == 4 { pack_res(9, 14, 0, base_len + 5) }
+        else if reg3 == 1 { pack_res(12, 19, 0, base_len + 5) }
+        else if reg3 == 6 { pack_res(16, 25, 0, base_len + 5) }
+        else if reg3 == 7 { pack_res(21, 34, 0, base_len + 5) }
+        else { 0 }
+    } else if op == 193 && rem_after >= 2 && b[pos + 1] < 64 {
+        if reg3 == 4 { pack_res(17, 27, 0, base_len + 2) }
+        else if reg3 == 5 { pack_res(18, 29, 0, base_len + 2) }
+        else { 0 }
+    } else if op == 209 {
+        if reg3 == 4 { pack_res(17, 28, 0, base_len + 1) }
+        else if reg3 == 5 { pack_res(18, 30, 0, base_len + 1) }
+        else { 0 }
+    } else if op == 255 && reg3 == 1 { pack_res(19, 31, 0, base_len + 1) }
+    else if op == 199 && reg3 == 0 && rem_after >= 5 { pack_res(25, 39, 0, base_len + 5) }
+    else { 0 }
+}
+
+spec fn dec_leg_w1_mem(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let mrm = b[pos]
+    let md = mrm / 64
+    let low = mrm % 8
+    if op == 141 {
+        if md == 0 && low == 5 {
+            if rx == 0 && rb == 0 && rem_after >= 5 { pack_res(36, 51, 0, base_len + 5) } else { 0 }
+        } else {
+            let tl0 = parse_mem_spec(b, pos, mrm, rx, 0)
+            if tl0 != 0 { pack_res(34, 49, 0, base_len + tl0) }
+            else {
+                let tl1 = parse_mem_spec(b, pos, mrm, rx, 1)
+                if tl1 != 0 { pack_res(35, 50, 0, base_len + tl1) } else { 0 }
+            }
+        }
+    } else {
+        let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+        if tl == 0 { 0 }
+        else if op == 3 { pack_res(3, 5, 0, base_len + tl) }
+        else if op == 43 { pack_res(6, 10, 0, base_len + tl) }
+        else if op == 35 { pack_res(10, 16, 0, base_len + tl) }
+        else if op == 11 { pack_res(13, 21, 0, base_len + tl) }
+        else if op == 59 { pack_res(22, 36, 0, base_len + tl) }
+        else if op == 139 { pack_res(26, 41, 0, base_len + tl) }
+        else if op == 137 { pack_res(27, 42, 0, base_len + tl) }
+        else { 0 }
+    }
+}
+
+spec fn dec_leg_w0_m0(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos < b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let rr = (info / 4096) % 2
+    let has_rex = (info / 16384) % 2
+    let mrm = b[pos]
+    let md = mrm / 64
+    let reg3 = (mrm / 8) % 8
+    let low = mrm % 8
+    if op == 136 {
+        if rr != 0 || rb != 0 || reg3 >= 4 {
+            if has_rex != 1 { 0 }
+            else {
+                let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+                if tl != 0 { pack_res(50, 68, 0, base_len + tl) } else { 0 }
+            }
+        } else {
+            if has_rex != 0 { 0 }
+            else {
+                let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+                if tl != 0 { pack_res(50, 68, 0, base_len + tl) } else { 0 }
+            }
+        }
+    } else if has_rex == 0 && rr + rx + rb != 0 { 0 }
+    else if has_rex != 0 && rr + rx + rb == 0 { 0 }
+    else if md == 3 {
+        if rx != 0 { 0 }
+        else if op == 137 { pack_res(37, 52, 0, base_len + 1) }
+        else if op == 9 { pack_res(41, 56, 0, base_len + 1) }
+        else if op == 49 {
+            if rr == rb && reg3 == low { pack_res(43, 60, 0, base_len + 1) } else { 0 }
+        } else if op == 133 {
+            if rr == rb && reg3 == low { pack_res(46, 64, 0, base_len + 1) } else { 0 }
+        } else if rr != 0 { 0 }
+        else if op == 131 && reg3 == 4 && rem_after >= 2 { pack_res(42, 57, 0, base_len + 2) }
+        else if op == 129 && reg3 == 4 && rem_after >= 5 { pack_res(42, 58, 0, base_len + 5) }
+        else if op == 193 && reg3 == 5 && rem_after >= 2 && b[pos + 1] < 32 { pack_res(44, 61, 0, base_len + 2) }
+        else if op == 209 && reg3 == 5 { pack_res(44, 62, 0, base_len + 1) }
+        else if op == 255 && reg3 == 1 { pack_res(45, 63, 0, base_len + 1) }
+        else if op == 254 && reg3 == 1 && rb == 0 && low == 0 { pack_res(52, 70, 0, base_len + 1) }
+        else { 0 }
+    } else {
+        let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+        if tl == 0 { 0 }
+        else if op == 139 { pack_res(39, 54, 0, base_len + tl) }
+        else if op == 137 { pack_res(40, 55, 0, base_len + tl) }
+        else if op == 198 && rr == 0 && reg3 == 0 && rem_after >= tl + 1 { pack_res(51, 69, 0, base_len + tl + 1) }
+        else { 0 }
+    }
+}
+
+spec fn dec_leg_m1_p0(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let rr = (info / 4096) % 2
+    let wbit = (info / 8192) % 2
+    let has_rex = (info / 16384) % 2
+    if has_rex == 0 && rem_after >= 4 && op >= 130 && op <= 135 {
+        if op == 132 { pack_res(59, 79, 0, base_len + 4) }
+        else if op == 133 { pack_res(60, 81, 0, base_len + 4) }
+        else if op == 131 { pack_res(61, 83, 0, base_len + 4) }
+        else if op == 130 { pack_res(62, 85, 0, base_len + 4) }
+        else if op == 135 { pack_res(63, 87, 0, base_len + 4) }
+        else { pack_res(64, 89, 0, base_len + 4) }
+    } else if rem_after < 1 { 0 }
+    else {
+        let mrm = b[pos]
+        let md = mrm / 64
+        let reg3 = (mrm / 8) % 8
+        let low = mrm % 8
+        if op == 182 {
+            if wbit != 0 { 0 }
+            else if md == 3 {
+                if rx != 0 { 0 }
+                else if rr != 0 || rb != 0 || low >= 4 {
+                    if has_rex == 1 { pack_res(48, 66, 0, base_len + 1) } else { 0 }
+                } else {
+                    if has_rex == 0 { pack_res(48, 66, 0, base_len + 1) } else { 0 }
+                }
+            } else if has_rex == 0 && wbit + rr + rx + rb != 0 { 0 }
+            else if has_rex != 0 && wbit + rr + rx + rb == 0 { 0 }
+            else {
+                let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+                if tl != 0 { pack_res(47, 65, 0, base_len + tl) } else { 0 }
+            }
+        } else if has_rex == 0 && wbit + rr + rx + rb != 0 { 0 }
+        else if has_rex != 0 && wbit + rr + rx + rb == 0 { 0 }
+        else if wbit == 1 {
+            if md != 3 || rx != 0 { 0 }
+            else if op == 175 { pack_res(7, 11, 0, base_len + 1) }
+            else if op == 68 { pack_res(28, 43, 0, base_len + 1) }
+            else if op == 69 { pack_res(29, 44, 0, base_len + 1) }
+            else if op == 66 { pack_res(30, 45, 0, base_len + 1) }
+            else if op == 67 { pack_res(31, 46, 0, base_len + 1) }
+            else if op == 71 { pack_res(32, 47, 0, base_len + 1) }
+            else if op == 70 { pack_res(33, 48, 0, base_len + 1) }
+            else { 0 }
+        } else if op == 24 && rr == 0 {
+            if reg3 == 1 {
+                let tl0 = parse_mem_spec(b, pos, mrm, rx, 0)
+                if tl0 != 0 { pack_res(66, 106, 0, base_len + tl0) }
+                else {
+                    let tl1 = parse_mem_spec(b, pos, mrm, rx, 1)
+                    if tl1 != 0 { pack_res(67, 107, 0, base_len + tl1) } else { 0 }
+                }
+            } else if reg3 == 0 {
+                let tl0 = parse_mem_spec(b, pos, mrm, rx, 0)
+                if tl0 != 0 { pack_res(68, 108, 0, base_len + tl0) } else { 0 }
+            } else { 0 }
+        } else if op == 40 {
+            if md == 3 && rx == 0 { pack_res(73, 119, 0, base_len + 1) }
+            else if md == 0 && low == 5 && rx == 0 && rb == 0 && rem_after >= 5 { pack_res(72, 117, 0, base_len + 5) }
+            else { 0 }
+        } else if op == 198 && md == 3 && rx == 0 && rem_after >= 2 { pack_res(84, 144, 0, base_len + 2) }
+        else {
+            let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+            if tl == 0 { 0 }
+            else if op == 16 { pack_res(69, 109, 0, base_len + tl) }
+            else if op == 17 { pack_res(70, 112, 0, base_len + tl) }
+            else { 0 }
+        }
+    }
+}
+
+spec fn dec_leg_m1_p66(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let rr = (info / 4096) % 2
+    let wbit = (info / 8192) % 2
+    let has_rex = (info / 16384) % 2
+    if rem_after < 1 { 0 }
+    else if has_rex == 0 && wbit + rr + rx + rb != 0 { 0 }
+    else if has_rex != 0 && wbit + rr + rx + rb == 0 { 0 }
+    else {
+        let mrm = b[pos]
+        let md = mrm / 64
+        let reg3 = (mrm / 8) % 8
+        if wbit == 1 {
+            if op == 110 && md == 3 && rx == 0 { pack_res(74, 124, 0, base_len + 1) } else { 0 }
+        } else if op == 231 {
+            let tl = parse_mem_spec(b, pos, mrm, rx, 0)
+            if tl != 0 { pack_res(71, 115, 0, base_len + tl) } else { 0 }
+        } else if md != 3 || rx != 0 { 0 }
+        else if op == 111 { pack_res(73, 120, 0, base_len + 1) }
+        else if op == 254 { pack_res(75, 126, 0, base_len + 1) }
+        else if op == 239 { pack_res(76, 128, 0, base_len + 1) }
+        else if op == 219 { pack_res(80, 136, 0, base_len + 1) }
+        else if op == 235 { pack_res(81, 138, 0, base_len + 1) }
+        else if op == 112 && rem_after >= 2 { pack_res(83, 142, 0, base_len + 2) }
+        else if op == 98 { pack_res(85, 146, 0, base_len + 1) }
+        else if op == 106 { pack_res(86, 148, 0, base_len + 1) }
+        else if op == 108 { pack_res(87, 150, 0, base_len + 1) }
+        else if op == 114 && rr == 0 && rem_after >= 2 {
+            if reg3 == 6 { pack_res(78, 132, 0, base_len + 2) }
+            else if reg3 == 2 { pack_res(79, 134, 0, base_len + 2) }
+            else { 0 }
+        } else { 0 }
+    }
+}
+
+spec fn dec_leg_m23(b: &[u8], at: nat, pos: nat, info: u64) -> u64
+    requires at + 1 <= pos, pos <= at + 5, pos <= b.len, info < 65536
+{
+    let base_len = pos - at
+    let rem_after = b.len - pos
+    let op = info % 256
+    let mp = (info / 256) % 4
+    let rb = (info / 1024) % 2
+    let rx = (info / 2048) % 2
+    let rr = (info / 4096) % 2
+    let wbit = (info / 8192) % 2
+    let has_rex = (info / 16384) % 2
+    let pp66 = info / 32768
+    if has_rex == 0 && wbit + rr + rx + rb != 0 { 0 }
+    else if has_rex != 0 && wbit + rr + rx + rb == 0 { 0 }
+    else if wbit != 0 || rx != 0 || rem_after < 1 || b[pos] / 64 != 3 { 0 }
+    else if mp == 2 {
+        if pp66 == 1 && op == 0 { pack_res(82, 140, 1, base_len + 1) }
+        else if pp66 == 0 {
+            if op == 203 { pack_res(93, 157, 5, base_len + 1) }
+            else if op == 204 { pack_res(94, 158, 5, base_len + 1) }
+            else if op == 205 { pack_res(95, 159, 5, base_len + 1) }
+            else { 0 }
+        } else { 0 }
+    } else if mp == 3 && pp66 == 1 && op == 14 && rem_after >= 2 {
+        pack_res(89, 153, 1, base_len + 2)
+    } else { 0 }
+}
+
+spec fn dec_legacy_after_rex(b: &[u8], at: nat, p2: nat, pfx: u64) -> u64
+    requires at <= p2, p2 <= at + 2, p2 <= b.len, pfx <= 64512
+{
+    let pp66 = pfx / 32768
+    let wbit = (pfx / 8192) % 2
+    if p2 >= b.len { 0 }
+    else if b[p2] != 15 {
+        let pos = p2 + 1
+        let info = b[p2] + pfx
+        if pp66 != 0 { 0 }
+        else {
+            let r0 = dec_leg_nomod(b, at, pos, info)
+            if r0 != 0 { r0 }
+            else if pos >= b.len { 0 }
+            else if wbit == 1 {
+                if b[pos] / 64 == 3 { dec_leg_w1_reg(b, at, pos, info) }
+                else { dec_leg_w1_mem(b, at, pos, info) }
+            } else {
+                dec_leg_w0_m0(b, at, pos, info)
+            }
+        }
+    } else if p2 + 1 >= b.len { 0 }
+    else if b[p2 + 1] == 56 {
+        if p2 + 2 >= b.len { 0 }
+        else { dec_leg_m23(b, at, p2 + 3, b[p2 + 2] + 512 + pfx) }
+    } else if b[p2 + 1] == 58 {
+        if p2 + 2 >= b.len { 0 }
+        else { dec_leg_m23(b, at, p2 + 3, b[p2 + 2] + 768 + pfx) }
+    } else {
+        let info = b[p2 + 1] + 256 + pfx
+        if pp66 == 0 { dec_leg_m1_p0(b, at, p2 + 2, info) }
+        else { dec_leg_m1_p66(b, at, p2 + 2, info) }
+    }
+}
+
+spec fn dec_legacy_after_pp(b: &[u8], at: nat, p1: nat, pp66: u64) -> u64
+    requires at <= p1, p1 <= at + 1, p1 <= b.len, pp66 < 2
+{
+    if p1 >= b.len { 0 }
+    else {
+        let b1 = b[p1]
+        if b1 >= 64 && b1 <= 79 {
+            dec_legacy_after_rex(b, at, p1 + 1, (b1 % 16) * 1024 + 16384 + pp66 * 32768)
+        } else {
+            dec_legacy_after_rex(b, at, p1, pp66 * 32768)
+        }
+    }
+}
+
+spec fn dec_legacy(b: &[u8], at: nat) -> u64
+    requires at <= b.len
+{
+    if at >= b.len { 0 }
+    else if b[at] == 102 { dec_legacy_after_pp(b, at, at + 1, 1) }
+    else { dec_legacy_after_pp(b, at, at, 0) }
+}
+
+spec fn dec_one(b: &[u8], at: nat) -> u64
+    requires at <= b.len
+{
+    let rl = dec_lit(b, at)
+    if rl != 0 { rl }
+    else if at >= b.len { 0 }
+    else if b[at] == 98 { dec_evex(b, at) }
+    else if b[at] == 196 || b[at] == 197 { dec_vex(b, at) }
+    else { dec_legacy(b, at) }
+}
