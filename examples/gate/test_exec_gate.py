@@ -20,7 +20,7 @@ Exercises:
      fail-stopping with exit 1 on oversized stdin (1,769,473 B),
    - Chunked 13-byte short-read pipe on self-gated `exec-gate-check-x86`,
    - 46 adversarial ELF64 `ET_EXEC` W^X / program-header / segment-binding / hook / reloc / `SHN_UNDEF` /
-     `e_entry == _start` / `.ode.acc` BLAKE3 / base-32 mutations (every one refused with `"0\n"`).
+     `e_entry == _start` / `.accord` BLAKE3 / base-32 mutations (every one refused with `"0\n"`).
 """
 from concurrent.futures import ProcessPoolExecutor
 import os
@@ -46,12 +46,12 @@ import ode_audit
 import ode_exec
 import ode_link
 
-EXEC_GATE_CID = "ttfhjjmn52c3xcalyd2vmukd52s7vdtbwzywvaohlqbwk5r66pfa"
+EXEC_GATE_CID = "qvmyyqoqvpwh4fp4og6szl2lswkhuigpe2iqr5v2w6iruuvuis2a"
 B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
 B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
 BOB_COPY_CID = "elsqeu5mvlzv25dgdaudij7ktzlfebgkebqxuhagahlrbgbx64fa"
 BOB_SHORT_CID = "3zu77msrznq5hzu33b6cqhkqvlvbc7ezhojy4lztz6j4yxcxg57a"
-ORDER_B_CID = "osaclskc6qkya5juccfwtqod5mjcj56fzag6q2izqvcwfsyspfoq"
+ORDER_B_CID = "46t7q722hxxidk34vq3jujsl26inoyhznygyafjit4ahxu56mfpa"
 
 ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_exec_gate_check.acc"
@@ -142,8 +142,8 @@ def build_exec_adversarial_controls(valid_exe_bytes, want_cid):
     elf = ode_exec.parse_elf64_exec(raw)
     e_shnum = struct.unpack_from("<H", raw, 60)[0]
     text_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".text")
-    ocl_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".ode.acc")
-    proof_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".ode.proof")
+    ocl_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".accord")
+    proof_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".accord.proof")
     sym_idx = next(i for i, s in enumerate(elf["sections"]) if s["type"] == 2)
     ex_ph_idx = next(i for i, p in enumerate(elf["phdrs"]) if p["type"] == 1 and p["flags"] == 5)
     gs_ph_idx = next(i for i, p in enumerate(elf["phdrs"]) if p["type"] == 0x6474e551)
@@ -223,7 +223,7 @@ def build_exec_adversarial_controls(valid_exe_bytes, want_cid):
     controls.append(("alloc_proof_sec", patch(_sec_hdr_off(raw, proof_idx) + 8, struct.pack("<Q", 2)), want_cid))
     controls.append(("rela_on_text", _append_section_hdr(raw, b".rela.text", 4, 0, 0, b"\x00" * 24, sh_link=sym_idx, sh_info=text_idx, sh_entsize=24), want_cid))
     controls.append(("rel_on_ocl", _append_section_hdr(raw, b".rel.acc", 9, 0, 0, b"\x00" * 16, sh_link=sym_idx, sh_info=ocl_idx, sh_entsize=16), want_cid))
-    controls.append(("dup_ocl_sec", _append_section_hdr(raw, b".ode.acc", 1, 0, 0, b"x"), want_cid))
+    controls.append(("dup_ocl_sec", _append_section_hdr(raw, b".accord", 1, 0, 0, b"x"), want_cid))
 
     # --- Symbol table & e_entry == _start controls ---
     controls.append(("non_null_sym0", patch(sym_sec["offset"], struct.pack("<I", 1)), want_cid))
@@ -248,7 +248,7 @@ class ExecGateTests(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
         os.environ["ODE_PROOF_CACHE"] = "0"
         all_orders = ode_link.orders(ORDERS_DIR)
-        cls.needs = {f"ode_{cid}": all_orders[f"ode_{cid}"] for cid in bob_exec_gate_runner.REQUIRED_CIDS}
+        cls.needs = {f"accord_{cid}": all_orders[f"accord_{cid}"] for cid in bob_exec_gate_runner.REQUIRED_CIDS}
         cls.order_b = CAROL_OCL.read_bytes()
         cls.runners = {}
         cls.libraries = {}

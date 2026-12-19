@@ -199,7 +199,7 @@ class ArithExecTests(unittest.TestCase):
             )
 
         # Wrong library contract order must be refused before replay.
-        wrong_needs = {"ode_" + BOB_FMT_CID: b"bad"}
+        wrong_needs = {"accord_" + BOB_FMT_CID: b"bad"}
         bad_aud = ode_link.audit(self.libraries["x86"], wrong_needs, verifier="both")
         self.assertEqual(bad_aud["verdict"], "refused")
 

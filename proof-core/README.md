@@ -41,7 +41,7 @@ python3 lang/ode_tool.py advise FILE.o --line N
 
 ## Proof records
 
-The certificate in `.ode.proof` may begin with a helper block, from `=== ode-helpers ===` through `=== ode-proof ===`. The audit reads that block as source and passes the remaining bytes to the verifiers. Each line is a record. Each function has one `for NAME` record, even when it needs no items. The fields of a `place`, `join` or `check` follow that declaration before the next declaration or proof item.
+The certificate in `.accord.proof` may begin with a helper block, from `=== accord-helpers ===` through `=== accord-proof ===`. The audit reads that block as source and passes the remaining bytes to the verifiers. Each line is a record. Each function has one `for NAME` record, even when it needs no items. The fields of a `place`, `join` or `check` follow that declaration before the next declaration or proof item.
 
 The two verifier engines work on a statement and raw proof records. They do not read ELF or decide which object a proof belongs to. For an object audit, the front end extracts the records from the same snapshot as the code, using private working files for the engines. It never reads a certificate beside the library.
 

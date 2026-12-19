@@ -329,7 +329,7 @@ extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
                 cid = ode_canon.blake3_b32(new.encode())
                 self.assertNotEqual(cid, r['contract_b32'])
                 blob = self.obj.read_bytes().replace(r['canonical_ocl'].encode(), new.encode())
-                self.both_refuse(blob.replace(r['symbol'].encode(), ('ode_'+cid).encode()), cid, 'ode_'+cid)
+                self.both_refuse(blob.replace(r['symbol'].encode(), ('accord_'+cid).encode()), cid, 'accord_'+cid)
 
     def test_stack_must_reach_the_selected_implementation(self):
         head = 'extern "C" fn count(n: trace u64) -> u64 ensures result == n '

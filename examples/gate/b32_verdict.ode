@@ -1,6 +1,6 @@
 // Constant-time RFC 4648 lowercase base-32 contract-ID matcher & verdict formatter.
 // Combines the 24-byte `elf_gate` descriptor (`elf_hdr[0] == 1`) with the 32-byte
-// BLAKE3-256 digest of `.ode.acc` and Carol's expected 52-char contract ID `want`,
+// BLAKE3-256 digest of `.accord` and Carol's expected 52-char contract ID `want`,
 // writing `"1\n"` on full acceptance and `"0\n"` on refusal.
 // Pure scalar (`needs=none`), identical cross-ISA contract ID on x86-64 and AArch64.
 

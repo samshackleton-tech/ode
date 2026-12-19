@@ -54,7 +54,7 @@ def sample(arch, d):
     if r['verdict'] != 'shown':
         raise AssertionError(r['errors'])
     cid = '2d3pfqhx4re56l5rg3w2u4pcgbg36pxi57thfjyflp26vmp3vh6q'
-    name = 'ode_'+cid
+    name = 'accord_'+cid
     if r['symbol'] != name:
         raise AssertionError(r['symbol'])
     spec = ode_canon.bind_symbol(r['canonical_ocl'], name)

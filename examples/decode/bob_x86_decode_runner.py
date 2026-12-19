@@ -32,7 +32,7 @@ REQUIRED_CIDS = (TEXT_GATE_CID,)
 def build_runner(target, orders_dir, carol_ocl_path):
     """Build Bob's `runner.a` archive from Carol's orders alone (zero Alice code)."""
     all_orders = ode_link.orders(orders_dir)
-    gate_sym = ode_canon.ode_symbol(TEXT_GATE_CID)
+    gate_sym = ode_canon.accord_symbol(TEXT_GATE_CID)
     if gate_sym not in all_orders:
         raise ValueError(f"missing library order: {gate_sym}")
     needs = {gate_sym: all_orders[gate_sym]}
@@ -51,7 +51,7 @@ def build_runner(target, orders_dir, carol_ocl_path):
     evidence = ep.prove_start_elf(
         start_o, target, stack, limit, OUT_SEXPR, callees, places, defs=defs,
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
+    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o])
 
@@ -67,7 +67,7 @@ def main(argv=None):
 
     archive = build_runner(args.target, args.orders, args.contract)
     all_orders = ode_link.orders(args.orders)
-    needs = {ode_canon.ode_symbol(TEXT_GATE_CID): all_orders[ode_canon.ode_symbol(TEXT_GATE_CID)]}
+    needs = {ode_canon.accord_symbol(TEXT_GATE_CID): all_orders[ode_canon.accord_symbol(TEXT_GATE_CID)]}
     order = Path(args.contract).read_bytes()
     report = ode_link.audit(archive, needs, order, verifier=args.verifier)
     if report["errors"] or report["verdict"] is not None:

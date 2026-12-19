@@ -2645,9 +2645,9 @@ pub fn verify_exec_files(
     let expected_bytes = fs::read(expected_ocl_path)
         .map_err(|e| format!("cannot read expected `.acc`: {e}"))?;
     let embedded_bytes = fs::read(embedded_ocl_path)
-        .map_err(|e| format!("cannot read embedded `.ode.acc`: {e}"))?;
+        .map_err(|e| format!("cannot read embedded `.accord`: {e}"))?;
     if expected_bytes != embedded_bytes {
-        return Err("embedded `.ode.acc` bytes do not match Carol's chosen contract".to_string());
+        return Err("embedded `.accord` bytes do not match Carol's chosen contract".to_string());
     }
     let table = Table::read(table_path)?;
     let table_arm = table.rows.iter().any(|r| r.name == "svc0");
@@ -2681,8 +2681,8 @@ pub fn verify_exec_files(
     }
     let (headers, bodies) = pure_fns_slice.split_at(required.len());
     for (f, name) in headers.iter().zip(required) {
-        if &f.name != name || name.len() != 56 || !name.starts_with("ode_")
-            || !name.bytes().skip(4).all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        if &f.name != name || name.len() != 59 || !name.starts_with("accord_")
+            || !name.bytes().skip(7).all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
             || !f.instrs.is_empty() || f.piece.is_some() || f.decreases.is_some()
             || f.scale.is_some() || f.argregs.is_some()
             || f.retreg.is_some() || f.keeps.is_some() || f.keeps_vec.is_some() {

@@ -9,7 +9,7 @@ import B3HdrBridge
 
 Connects:
 1. Direct parsing of Carol's raw `carol_gate_check.acc` bytes inside Lean (`ExecRead.parseExecOcl`)
-   and exact byte equality against the executable's embedded `.ode.acc` section,
+   and exact byte equality against the executable's embedded `.accord` section,
 2. All 79 canonical contract equations (`eg_f0..eg_f38`, `b3_f0..b3_f29`, `bv_f0..bv_f6`,
    `sh_f1`, `sh_f0`, `gate_exec_verdict`) verified via `GateEval.Value_rename`,
 3. Composed ELF64 `ET_REL` hygiene (`GateElf.elfGateOut_sound`), pure-Lean BLAKE3-256
@@ -475,7 +475,7 @@ end GateExec
 /-- Standalone recipient CLI:
     `GateExec TABLE ARCH MANIFEST`
     where each line of `MANIFEST` has `LABEL\tEXPECTED_OCL\tEMBEDDED_OCL\tSTATEMENT\tPROOF`.
-    Checks Carol's chosen `.acc` bytes, embedded `.ode.acc` bytes, all 79 equations (`ExecShape`),
+    Checks Carol's chosen `.acc` bytes, embedded `.accord` bytes, all 79 equations (`ExecShape`),
     header (`execOrder`), pure callee proofs (`verdictAll`), and `_start` proof (`verifyExec`).
     No compiler, prover, or execution of submitted machine code is used. -/
 private def checkOne (tab : Ode.MachineTable) (arm : Bool)

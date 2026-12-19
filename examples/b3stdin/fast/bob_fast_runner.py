@@ -343,14 +343,14 @@ def build_fast_start(target, syms, hex_sym):
 def build_runner(target, roles, orders_dir, carol_ocl_path, hex_obj_bytes):
     """Build Bob's `runner.a` archive from Carol's orders and Bob's `bob_hex.o` (zero Alice code)."""
     all_orders = ode_link.orders(orders_dir)
-    calls = {role: ode_canon.ode_symbol(cid) for role, cid in roles.items()}
+    calls = {role: ode_canon.accord_symbol(cid) for role, cid in roles.items()}
     needs = {sym: all_orders[sym] for sym in calls.values()}
     order = Path(carol_ocl_path).read_bytes()
     stack, limit, rhs = ode_exec.parse_exec_contract_params(order)
     if rhs != "hex64_nl(bytes_of(b3_hash(stdin)))":
         raise ValueError(f"bad executable contract rhs: {rhs}")
     hex_order = ode_link._contract(ode_audit.parse_elf64(hex_obj_bytes))
-    hex_sym = ode_canon.ode_symbol(ode_canon.blake3_b32(hex_order))
+    hex_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(hex_order))
     pairs = [*needs.items(), (hex_sym, hex_order)]
     callees = ep.parse_callee_contracts_from_ocl(target, pairs, order)
     defs = ep.parse_defs_from_ocl(order, pairs)
@@ -359,7 +359,7 @@ def build_runner(target, roles, orders_dir, carol_ocl_path, hex_obj_bytes):
         start_o, target, stack, limit, OUT_SEXPR, callees, places,
         defs=defs, directives_by_pc=directives,
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
+    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o, hex_obj_bytes]), needs
 

@@ -6,7 +6,7 @@ import ode_audit as audit
 
 def changed(blob, **fields):
     elf = audit.parse_elf64(blob)
-    proof, = elf['by_name']['.ode.proof']
+    proof, = elf['by_name']['.accord.proof']
     proof.update(fields)
     return audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections'])
 

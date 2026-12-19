@@ -9,11 +9,11 @@
    theorems depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the
    native `x86-decode-receipt` binary.
 3. Runs `x86-decode-receipt` directly on the live `core/x86.tab` bytes, Carol's Accord
-   contract bytes, embedded `.ode.acc` bytes, decoded statements, and embedded `.ode.proof`
+   contract bytes, embedded `.accord` bytes, decoded statements, and embedded `.accord.proof`
    certificates (zero compiler, zero prover, zero execution of submitted machine code).
 4. With `--controls`, mutates `core/x86.tab` itself, all 24 `x86_decode_one` equations,
    all 44 exec equations, bounds, linear preconditions, return intervals, stack budgets,
-   `needs(...)`, `.ode.acc` bytes, library proofs, pure-callee proofs, and `_start` proofs
+   `needs(...)`, `.accord` bytes, library proofs, pure-callee proofs, and `_start` proofs
    (85 controls per ISA), requiring every control to be refused.
 """
 import argparse
@@ -40,7 +40,7 @@ import ode_exec
 import statement
 
 ONE_CID = "zbkq7szkudeuyyvr5u6jqn4w5medvmk6yphrhktji5w2326n6qsq"
-ONE_SYM = "ode_" + ONE_CID
+ONE_SYM = "accord_" + ONE_CID
 ONE_OCL = HERE / "orders" / f"{ONE_CID}.acc"
 EXEC_CID = "r3vatnatb7yoesjzqmknxpsyzq32i5afhnhqeedi4s7yczy665fq"
 CAROL_EXEC_OCL = HERE / "carol_x86_decode.acc"
@@ -269,7 +269,7 @@ def decode_one_job(obj_path, tmp_dir):
     elf = ode_audit.parse_elf64(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    ocl_text = elf["by_name"][".ode.acc"][0]["body"].decode("utf-8")
+    ocl_text = elf["by_name"][".accord"][0]["body"].decode("utf-8")
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
     sym = p_order[-1]
     named_ocl = ocl_text.replace("contract (", f"contract {sym} (", 1)
@@ -286,7 +286,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
+    emb_ocl = elf["by_name"][".accord"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]

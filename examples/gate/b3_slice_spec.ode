@@ -1,5 +1,5 @@
 // Pure scalar (`needs=none`), cross-ISA multi-chunk Merkle-tree BLAKE3-256 specification
-// over the `.ode.acc` slice located by `elf_gate`.
+// over the `.accord` slice located by `elf_gate`.
 
 spec fn b3_rd_u16(b: &[u8], off: nat) -> nat {
     b[off] + 256 * b[off + 1]

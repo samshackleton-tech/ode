@@ -4,9 +4,9 @@ structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
 
 1. Defines the declarative specification `ValidElf64ETRel elf want oclOff oclSz`
    capturing every structural, hook, executable-section, symbol-table,
-   export-name (`"ode_" ++ want`), relocation, and `.ode.acc` bound invariant.
+   export-name (`"accord_" ++ want`), relocation, and `.accord` bound invariant.
 2. Defines computable mirrors of the 39 canonical definitions `f0 .. f38`
-   of contract `kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq`.
+   of contract `2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`.
 3. Proves `elfGateOut_sound`: whenever `elfGateOut elf want` has byte 0 equal
    to `1`, `ValidElf64ETRel elf want (rdU64 out 8) (rdU64 out 16)` holds.
 -/
@@ -84,9 +84,9 @@ def asciiBytes (s : String) : List Nat :=
 
 def textBytes : List Nat := [46, 116, 101, 120, 116]                                    -- ".text"
 def rodataBytes : List Nat := [46, 114, 111, 100, 97, 116, 97]                          -- ".rodata"
-def oclBytes : List Nat := [46, 111, 100, 101, 46, 97, 99, 99]                          -- ".ode.acc"
-def proofBytes : List Nat := [46, 111, 100, 101, 46, 112, 114, 111, 111, 102]           -- ".ode.proof"
-def odePrefix : List Nat := [111, 100, 101, 95]                                         -- "ode_"
+def oclBytes : List Nat := [46, 97, 99, 99, 111, 114, 100]                              -- ".accord"
+def proofBytes : List Nat := [46, 97, 99, 99, 111, 114, 100, 46, 112, 114, 111, 111, 102] -- ".accord.proof"
+def odePrefix : List Nat := [97, 99, 99, 111, 114, 100, 95]                             -- "accord_"
 
 def forbiddenHookExact : List (List Nat) :=
   [ [46, 105, 110, 105, 116],                                                           -- ".init"
@@ -111,7 +111,7 @@ def AllowedRelaType (mach rType : Nat) : Prop :=
   if mach = 62 then rType = 4 ∨ rType = 2
   else rType = 283 ∨ rType = 282 ∨ rType = 275 ∨ rType = 277
 
-/-! ## Computable mirrors of the canonical `.ode.acc` functions `f0 .. f38` -/
+/-! ## Computable mirrors of the canonical `.accord` functions `f0 .. f38` -/
 
 def isTextName (b : List Nat) (p e : Nat) : Nat :=
   if e - p = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 116 ∧ b.getD (p + 2) 0 = 101 ∧
@@ -124,15 +124,17 @@ def isRodataName (b : List Nat) (p e : Nat) : Nat :=
   then 1 else 0
 
 def isOclName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 8 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 111 ∧ b.getD (p + 2) 0 = 100 ∧
-     b.getD (p + 3) 0 = 101 ∧ b.getD (p + 4) 0 = 46 ∧ b.getD (p + 5) 0 = 97 ∧
-     b.getD (p + 6) 0 = 99 ∧ b.getD (p + 7) 0 = 99
+  if e - p = 7 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
+     b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
+     b.getD (p + 6) 0 = 100
   then 1 else 0
 
 def isProofName (b : List Nat) (p e : Nat) : Nat :=
-  if e - p = 10 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 111 ∧ b.getD (p + 2) 0 = 100 ∧
-     b.getD (p + 3) 0 = 101 ∧ b.getD (p + 4) 0 = 46 ∧ b.getD (p + 5) 0 = 112 ∧
-     b.getD (p + 6) 0 = 114 ∧ b.getD (p + 7) 0 = 111 ∧ b.getD (p + 8) 0 = 111 ∧ b.getD (p + 9) 0 = 102
+  if e - p = 13 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 97 ∧ b.getD (p + 2) 0 = 99 ∧
+     b.getD (p + 3) 0 = 99 ∧ b.getD (p + 4) 0 = 111 ∧ b.getD (p + 5) 0 = 114 ∧
+     b.getD (p + 6) 0 = 100 ∧ b.getD (p + 7) 0 = 46 ∧ b.getD (p + 8) 0 = 112 ∧
+     b.getD (p + 9) 0 = 114 ∧ b.getD (p + 10) 0 = 111 ∧ b.getD (p + 11) 0 = 111 ∧
+     b.getD (p + 12) 0 = 102
   then 1 else 0
 
 def isHookShort (b : List Nat) (p e : Nat) : Nat :=
@@ -180,9 +182,10 @@ def eqCidAt (b : List Nat) (p : Nat) (want : List Nat) (i : Nat) : Nat :=
 termination_by 52 - i
 
 def isOdeCidName (b : List Nat) (p e : Nat) (want : List Nat) : Nat :=
-  if e - p = 56 ∧ b.getD p 0 = 111 ∧ b.getD (p + 1) 0 = 100 ∧
-     b.getD (p + 2) 0 = 101 ∧ b.getD (p + 3) 0 = 95 then
-    eqCidAt b (p + 4) want 0
+  if e - p = 59 ∧ b.getD p 0 = 97 ∧ b.getD (p + 1) 0 = 99 ∧
+     b.getD (p + 2) 0 = 99 ∧ b.getD (p + 3) 0 = 111 ∧
+     b.getD (p + 4) 0 = 114 ∧ b.getD (p + 5) 0 = 100 ∧ b.getD (p + 6) 0 = 95 then
+    eqCidAt b (p + 7) want 0
   else 0
 
 def hdrCheckTbl (elf : List Nat) (e_shoff e_shnum e_shstr : Nat) : Nat :=
@@ -474,7 +477,7 @@ def elfGateOut (elf want : List Nat) : List Nat :=
 
 /-- Declarative specification of a valid little-endian ELF64 relocatable object
     accepted by Carol's delivery gate for contract ID `want` (52 bytes),
-    locating its unique `.ode.acc` section at `[oclOff .. oclOff + oclSz)`. -/
+    locating its unique `.accord` section at `[oclOff .. oclOff + oclSz)`. -/
 structure ValidElf64ETRel (elf want : List Nat) (oclOff oclSz : Nat) : Prop where
   len_ge_64 : 64 ≤ elf.length
   magic : elf.getD 0 0 = 127 ∧ elf.getD 1 0 = 69 ∧ elf.getD 2 0 = 76 ∧ elf.getD 3 0 = 70
@@ -657,25 +660,28 @@ private theorem isOdeCidName_eq (b want : List Nat) (p e : Nat) (hw : want.lengt
   unfold isOdeCidName at h
   split at h
   · rename_i hc
-    rcases hc with ⟨hl, h0, h1, h2, h3⟩
-    have hcid := eqCidAt_imp b want (p + 4) 0 (by decide) h
+    rcases hc with ⟨hl, h0, h1, h2, h3, h4, h5, h6⟩
+    have hcid := eqCidAt_imp b want (p + 7) 0 (by decide) h
     apply List.ext_getElem
     · simp [byteRange, odePrefix, hw, hl]
     · intro k hk1 hk2
       rw [byteRange_len] at hk1
-      by_cases hk4 : k < 4
-      · have hcases : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
-        rcases hcases with rfl | rfl | rfl | rfl
+      by_cases hk7 : k < 7
+      · have hcases : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 := by omega
+        rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl
         · simpa [byteRange, odePrefix] using h0
         · simpa [byteRange, odePrefix] using h1
         · simpa [byteRange, odePrefix] using h2
         · simpa [byteRange, odePrefix] using h3
-      · have hk52 : k - 4 < 52 := by omega
-        have heq := hcid (k - 4) (by omega) hk52
-        have hadd : p + 4 + (k - 4) = p + k := by omega
+        · simpa [byteRange, odePrefix] using h4
+        · simpa [byteRange, odePrefix] using h5
+        · simpa [byteRange, odePrefix] using h6
+      · have hk52 : k - 7 < 52 := by omega
+        have heq := hcid (k - 7) (by omega) hk52
+        have hadd : p + 7 + (k - 7) = p + k := by omega
         rw [hadd] at heq
-        have hgetw : want.getD (k - 4) 0 = want[k - 4]'(by omega) := by
-          simp [List.getD, show k - 4 < want.length by omega]
+        have hgetw : want.getD (k - 7) 0 = want[k - 7]'(by omega) := by
+          simp [List.getD, show k - 7 < want.length by omega]
         rw [hgetw] at heq
         simp only [byteRange, List.getElem_map, List.getElem_range]
         rw [List.getElem_append_right (by simp [odePrefix]; omega)]

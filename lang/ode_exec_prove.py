@@ -1714,11 +1714,11 @@ def runner(target, needs, order, stream, hex_obj):
         roles = dict(_STREAM, b3_compute_carried_cv=_CARRY[target], b3_finalize=_FINAL[target])
     else:
         roles = {'blake3_one_chunk': _ONE[target]}
-    calls = {role:ode_canon.ode_symbol(cid) for role,cid in roles.items()}
+    calls = {role:ode_canon.accord_symbol(cid) for role,cid in roles.items()}
     if set(calls.values()) != set(needs):
         raise ValueError('selected library contracts differ from this runner’s imports')
     hex_order = ode_link._contract(ode_audit.parse_elf64(hex_obj))
-    formatter = ode_canon.ode_symbol(ode_canon.blake3_b32(hex_order))
+    formatter = ode_canon.accord_symbol(ode_canon.blake3_b32(hex_order))
     pairs = [*needs.items(), (formatter, hex_order)]
     callees = parse_callee_contracts_from_ocl(target, pairs, order)
     defs = parse_defs_from_ocl(order, pairs)

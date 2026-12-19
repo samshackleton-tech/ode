@@ -67,7 +67,7 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             if VERIFIER == "both":
                 assert vmap.get("verify2", {}).get("ok") is True, f"verify2 failed: {vmap}"
             sym = res.get("symbol", "")
-            assert sym.startswith("ode_") and len(sym) == 56, sym
+            assert sym.startswith("accord_") and len(sym) == 59, sym
             if require_each:
                 proof = ode_audit.read_proof(os.path.join(td, 't.o'))
                 assert b't each' in proof.splitlines(), (fn_name, target)
@@ -3160,7 +3160,7 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 # Rotate the library as soon as the reader takes its snapshot.
                 # The contract, code and proof must all follow the same read.
                 original = ode_audit.read_proof(obj)
-                front = f"=== ode-helpers ===\norder: {control['symbol']}\n=== ode-proof ===\n".encode()
+                front = f"=== accord-helpers ===\norder: {control['symbol']}\n=== accord-proof ===\n".encode()
                 for evidence in (original, front + original):
                     put_proof(obj, evidence)
                     with open(obj, 'rb') as f:
@@ -3207,7 +3207,7 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                 r = ode_audit.pack_verified(src, obj, target=arch, c_abi=True, verifier='both')
                 cid = r['contract_b32']
                 header = ode_audit.read_proof(obj)
-                self.assertEqual(header, f'for ode_{cid}\n'.encode())
+                self.assertEqual(header, f'for accord_{cid}\n'.encode())
                 with open(obj, 'rb') as f:
                     library = f.read()
                 with patch.object(prove, 'prove', side_effect=AssertionError('proof search in audit')) as search:
@@ -3227,7 +3227,7 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                             f.write(variant)
                         missing = audit()
                         self.assertEqual(missing['verdict'], 'refused')
-                        self.assertIn('.ode.proof', str(missing['errors']))
+                        self.assertIn('.accord.proof', str(missing['errors']))
                         self.assertFalse(missing.get('verifiers'))
                     with open(obj, 'wb') as f:
                         f.write(altered(library, body=b''))
@@ -3247,8 +3247,8 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                         self.assertFalse(answer['ok'], answer)
                         self.assertEqual(answer['returncode'], rc)
                         self.assertIn('UTF-8', answer['output'])
-                    put_proof(obj, f"=== ode-helpers ===\norder: {r['symbol']}\n".encode() +
-                              b'\xff\n=== ode-proof ===\n' + header)
+                    put_proof(obj, f"=== accord-helpers ===\norder: {r['symbol']}\n".encode() +
+                              b'\xff\n=== accord-proof ===\n' + header)
                     bad_source = audit()
                     self.assertNotEqual(bad_source['verdict'], 'shown')
                     self.assertIn('malformed embedded proof', bad_source['errors'][0])

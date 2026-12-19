@@ -422,7 +422,7 @@ def link_executable(
         if len(glob_syms) != 1:
             raise ValueError(f"library `{alias}` must have exactly 1 global `.text` symbol, got {len(glob_syms)}")
         exp_sym = glob_syms[0]["name"]
-        if alias != exp_sym or alias != ode_canon.ode_symbol(ode_canon.blake3_b32(ocl_secs[0]["body"])):
+        if alias != exp_sym or alias != ode_canon.accord_symbol(ode_canon.blake3_b32(ocl_secs[0]["body"])):
             raise ValueError("call bindings must be contract symbols")
         loc_syms = [s for s in elf["symbols"] if s["shndx"] == t_idx and s["bind"] == ode_audit.STB_LOCAL and s["name"] and s["type"] in (0, ode_audit.STT_FUNC)]
 
@@ -781,7 +781,7 @@ def audit_executable(
     if errors:
         return res
 
-    # 3. Embedded `.ode.acc` and `.ode.proof` (mandatory, non-allocated, exact byte match with Carol).
+    # 3. Embedded `.accord` and `.accord.proof` (mandatory, non-allocated, exact byte match with Carol).
     ocl_secs = elf["by_name"].get(ode_audit.CONTRACT_SECTION, [])
     if len(ocl_secs) != 1 or ocl_secs[0]["flags"] != 0 or not ocl_secs[0]["body"]:
         errors.append(f"executable must embed exactly one non-allocated `{ode_audit.CONTRACT_SECTION}` section")

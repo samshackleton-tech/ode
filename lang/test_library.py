@@ -46,11 +46,11 @@ class Library(unittest.TestCase):
                 obj, cid = self.pack(arch)
                 data = read(obj)
                 elf = audit.parse_elf64(data)
-                cert, = elf['by_name']['.ode.proof']
+                cert, = elf['by_name']['.accord.proof']
                 self.assertEqual((cert['type'], cert['flags']), (1, 0))
-                self.assertIn(b'=== ode-helpers ===\n', cert['body'])
+                self.assertIn(b'=== accord-helpers ===\n', cert['body'])
                 order, helper, raw = audit.split_proof_bundle(cert['body'])
-                self.assertEqual(order, ['h0', 'ode_'+cid])
+                self.assertEqual(order, ['h0', 'accord_'+cid])
                 self.assertIn('contract h0(', helper)
                 self.assertEqual(raw.count(b'for '), 2)
                 with patch.object(prove, 'prove', side_effect=AssertionError('proof search')):
@@ -83,7 +83,7 @@ class Library(unittest.TestCase):
         source.write_text('extern "C" fn echo(x:u64) -> u64 ensures result == x stack(0) { return x }')
         order = audit.pack_verified(str(source), str(other), target='x86_64', c_abi=True, verifier='both')
         two = read(other)
-        needs = {'ode_'+cid: audit.parse_elf64(raw)['by_name']['.ode.acc'][0]['body'],
+        needs = {'accord_'+cid: audit.parse_elf64(raw)['by_name']['.accord'][0]['body'],
                  order['symbol']: order['canonical_ocl'].encode()}
         for items, message in (([raw], 'missing'), ([raw, two, raw], 'duplicate')):
             with self.subTest(message=message), patch.object(audit, 'audit_binary', wraps=audit.audit_binary) as replay:
@@ -158,8 +158,8 @@ class Library(unittest.TestCase):
                 self.assertEqual(ok['result']['proof_b32'], audit.ode_canon.blake3_b32(proof))
                 for reply in (missing, detached, mismatch, trace, bare):
                     self.assertFalse(reply['ok'], reply)
-                self.assertIn('.ode.proof', str(missing['result']['errors']))
-                self.assertIn('.ode.proof', detached['error'])
+                self.assertIn('.accord.proof', str(missing['result']['errors']))
+                self.assertIn('.accord.proof', detached['error'])
                 self.assertIn('contract hash mismatch', str(mismatch['result']['errors']))
                 self.assertIn('simulation', trace['error'])
                 self.assertIn('use pack', bare['error'])
@@ -178,10 +178,10 @@ class Library(unittest.TestCase):
                                         c_abi=True, target=arch, verifier='both')
                 self.assertEqual(read(obj), data)
                 # A second proof with even the same bytes is not a choice for the reader.
-                duplicate = audit.append_elf_section(data, '.ode.other', proof)
-                duplicate = duplicate.replace(b'.ode.other\0', b'.ode.proof\0')
+                duplicate = audit.append_elf_section(data, '.accord.other', proof)
+                duplicate = duplicate.replace(b'.accord.other\0', b'.accord.proof\0')
                 extra = audit.parse_elf64(data)
-                idx = extra['by_name']['.ode.proof'][0]['idx']
+                idx = extra['by_name']['.accord.proof'][0]['idx']
                 extra['by_name']['.rela.text'][0]['info'] = idx
                 moved = audit._rebuild_elf64(extra['machine'], extra['shstrndx'], extra['sections'])
                 for bad in (duplicate, moved, changed(data, sh_name=0), changed(data, flags=1)):
@@ -189,7 +189,7 @@ class Library(unittest.TestCase):
                         f.write(bad)
                     r = audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
                     self.assertEqual(r['verdict'], 'refused')
-                    self.assertIn('.ode.proof', str(r['errors']))
+                    self.assertIn('.accord.proof', str(r['errors']))
                     self.assertNotIn('verifiers', r)
                     self.assertNotEqual(ode_proof_view.inspect(obj, expect=cid)['verdict'], 'shown')
                     with self.assertRaisesRegex(ValueError, 'refused by audit'):
@@ -218,10 +218,10 @@ class Library(unittest.TestCase):
                 obj, cid = self.pack(arch)
                 raw = read(obj)
                 elf = audit.parse_elf64(raw)
-                entry, = [s for s in elf['symbols'] if s['name'] == 'ode_'+cid]
+                entry, = [s for s in elf['symbols'] if s['name'] == 'accord_'+cid]
                 self.assertGreater(entry['value'], 0)
                 with patch.object(prove, 'prove', side_effect=AssertionError('proof search')):
-                    code, start = ode_link.local_text(raw, 'ode_'+cid)
+                    code, start = ode_link.local_text(raw, 'accord_'+cid)
                 self.assertEqual(start, entry['value'])
                 self.assertEqual(len(code), elf['by_name']['.text'][0]['size'])
                 self.assertNotEqual(code, elf['by_name']['.text'][0]['body'])
@@ -237,16 +237,16 @@ class Library(unittest.TestCase):
                     calls['body'] = invalid
                     trial = audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections'])
                     with self.assertRaisesRegex(ValueError, 'distinct call site|function entry'):
-                        ode_link.local_text(trial, 'ode_'+cid)
+                        ode_link.local_text(trial, 'accord_'+cid)
 
     def check_link(self, arch, linker, objcopy):
         obj, cid = self.pack(arch)
         exe = self.dir/'image'
         # Compare both the linker output and the embedded evidence. The
         # whole text includes helper bodies before the exported entry.
-        subprocess.run([linker, '--gc-sections', '-e', 'ode_'+cid, '-o', exe, obj], check=True)
-        code, _ = ode_link.local_text(read(obj), 'ode_'+cid)
-        for section in ('.text', '.ode.acc', '.ode.proof'):
+        subprocess.run([linker, '--gc-sections', '-e', 'accord_'+cid, '-o', exe, obj], check=True)
+        code, _ = ode_link.local_text(read(obj), 'accord_'+cid)
+        for section in ('.text', '.accord', '.accord.proof'):
             copy = self.dir/section
             subprocess.run([objcopy, '--dump-section', f'{section}={copy}', exe, self.dir/'copy'], check=True)
             expected = code if section == '.text' else audit.parse_elf64(read(obj))['by_name'][section][0]['body']

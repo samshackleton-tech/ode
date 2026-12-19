@@ -75,7 +75,7 @@ theorem vector_blake3_abc :
      108, 118, 52, 53, 119, 97, 55, 53, 103, 119, 111, 103, 122, 118, 110, 53,
      116, 119, 99, 113] := rfl
 
-/-! ## Computable mirrors of the canonical `.ode.acc` definitions `f0..f6` -/
+/-! ## Computable mirrors of the canonical `.accord` definitions `f0..f6` -/
 
 def b32Idx (pair bo : Nat) : Nat :=
   if bo = 0 then (pair / 2048) % 32

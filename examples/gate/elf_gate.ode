@@ -122,15 +122,14 @@ fn check_ocl_name(b: &[trace u8], p: trace usize, e: trace usize) -> (res: trace
     ensures res == spec.is_ocl_name(b, p, e)
     stack(0)
 {
-    if e - p != 8 { return 0 }
+    if e - p != 7 { return 0 }
     if b[p] != 46 { return 0 }
-    if b[p + 1] != 111 { return 0 }
-    if b[p + 2] != 100 { return 0 }
-    if b[p + 3] != 101 { return 0 }
-    if b[p + 4] != 46 { return 0 }
-    if b[p + 5] != 97 { return 0 }
-    if b[p + 6] != 99 { return 0 }
-    if b[p + 7] != 99 { return 0 }
+    if b[p + 1] != 97 { return 0 }
+    if b[p + 2] != 99 { return 0 }
+    if b[p + 3] != 99 { return 0 }
+    if b[p + 4] != 111 { return 0 }
+    if b[p + 5] != 114 { return 0 }
+    if b[p + 6] != 100 { return 0 }
     return 1
 }
 
@@ -139,17 +138,20 @@ fn check_proof_name(b: &[trace u8], p: trace usize, e: trace usize) -> (res: tra
     ensures res == spec.is_proof_name(b, p, e)
     stack(0)
 {
-    if e - p != 10 { return 0 }
+    if e - p != 13 { return 0 }
     if b[p] != 46 { return 0 }
-    if b[p + 1] != 111 { return 0 }
-    if b[p + 2] != 100 { return 0 }
-    if b[p + 3] != 101 { return 0 }
-    if b[p + 4] != 46 { return 0 }
-    if b[p + 5] != 112 { return 0 }
-    if b[p + 6] != 114 { return 0 }
-    if b[p + 7] != 111 { return 0 }
-    if b[p + 8] != 111 { return 0 }
-    if b[p + 9] != 102 { return 0 }
+    if b[p + 1] != 97 { return 0 }
+    if b[p + 2] != 99 { return 0 }
+    if b[p + 3] != 99 { return 0 }
+    if b[p + 4] != 111 { return 0 }
+    if b[p + 5] != 114 { return 0 }
+    if b[p + 6] != 100 { return 0 }
+    if b[p + 7] != 46 { return 0 }
+    if b[p + 8] != 112 { return 0 }
+    if b[p + 9] != 114 { return 0 }
+    if b[p + 10] != 111 { return 0 }
+    if b[p + 11] != 111 { return 0 }
+    if b[p + 12] != 102 { return 0 }
     return 1
 }
 
@@ -245,12 +247,15 @@ fn check_ode_cid_name(b: &[trace u8], p: trace usize, e: trace usize, want: &[tr
     ensures res == spec.is_ode_cid_name(b, p, e, want)
     stack(64)
 {
-    if e - p != 56 { return 0 }
-    if b[p] != 111 { return 0 }
-    if b[p + 1] != 100 { return 0 }
-    if b[p + 2] != 101 { return 0 }
-    if b[p + 3] != 95 { return 0 }
-    return check_eq_cid(b, p + 4, want)
+    if e - p != 59 { return 0 }
+    if b[p] != 97 { return 0 }
+    if b[p + 1] != 99 { return 0 }
+    if b[p + 2] != 99 { return 0 }
+    if b[p + 3] != 111 { return 0 }
+    if b[p + 4] != 114 { return 0 }
+    if b[p + 5] != 100 { return 0 }
+    if b[p + 6] != 95 { return 0 }
+    return check_eq_cid(b, p + 7, want)
 }
 
 // --- ELF64 ET_REL header & section table gates ---
@@ -735,7 +740,7 @@ fn check_all_relas(
     return 1
 }
 
-// --- Top-level ELF64 structural gate & 24-byte `.ode.acc` descriptor ---
+// --- Top-level ELF64 structural gate & 24-byte `.accord` descriptor ---
 
 fn check_elf_syms_relas_stage(
     elf: &[trace u8],

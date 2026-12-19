@@ -110,7 +110,7 @@ class GateTest(unittest.TestCase):
                 res = self.pack_res[(key, arch)]
                 self.assertEqual(res['contract_b32'], cid)
                 elf = ode_audit.parse_elf64(path.read_bytes())
-                self.assertEqual(elf['by_name']['.ode.acc'][0]['body'], want)
+                self.assertEqual(elf['by_name']['.accord'][0]['body'], want)
 
     def test_lean_receipt_and_controls_both_isas(self):
         for arch, elf_o, b3_o, b32_o in (

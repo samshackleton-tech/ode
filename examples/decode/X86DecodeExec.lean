@@ -32,7 +32,7 @@ deriving instance DecidableEq for Ode.ExecSpec
 /-! ## Component 1: Standalone variable-length x86-64 instruction decoder `x86_decode_one` -/
 
 def oneCid : String := "zbkq7szkudeuyyvr5u6jqn4w5medvmk6yphrhktji5w2326n6qsq"
-def oneSym : String := "ode_" ++ oneCid
+def oneSym : String := "accord_" ++ oneCid
 
 def oneOrder (arm : Bool) : Contract :=
   { arm64 := arm,

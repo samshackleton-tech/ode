@@ -73,7 +73,7 @@ def _build_adversarial_x86(lib_objs, start_lines, start_proof, carol_ocl_bytes, 
 
     for idx, (alias, o_bytes) in enumerate(lib_objs):
         elf = ode_audit.parse_elf64(o_bytes)
-        lib_ocl_text = elf["by_name"][".ode.acc"][0]["body"].decode("utf-8")
+        lib_ocl_text = elf["by_name"][".accord"][0]["body"].decode("utf-8")
         p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
         combined_lib = (helper_spec + "\n\n" if helper_spec.strip() else "") + lib_ocl_text
         def_map, priv_defs = ode_exec.match_spec_fns_to_carol(combined_lib, carol_text, f"lib{idx}")
@@ -522,8 +522,8 @@ class TestB3StdinExecutables(unittest.TestCase):
         _check_mut("rwx_load", lambda b: struct.pack_into("<I", b, phoff + 56 + 4, 7))
         # 8d: Executable PT_GNU_STACK (phdr 2 p_flags = 7)
         _check_mut("exec_stack", lambda b: struct.pack_into("<I", b, phoff + 2 * 56 + 4, 7))
-        # 8e: SHT_INIT_ARRAY (type=14) injected on `.ode.acc` shdr (or any section)
-        ocl_idx = elf["by_name"][".ode.acc"][0]["idx"]
+        # 8e: SHT_INIT_ARRAY (type=14) injected on `.accord` shdr (or any section)
+        ocl_idx = elf["by_name"][".accord"][0]["idx"]
         _check_mut("init_array", lambda b: struct.pack_into("<I", b, shoff + ocl_idx * 64 + 4, 14))
         # 8f: e_entry shifted off `_start`
         _check_mut("bad_entry", lambda b: struct.pack_into("<Q", b, 24, elf["entry"] + 1))
@@ -639,7 +639,7 @@ class TestB3StdinExecutables(unittest.TestCase):
                 runner = ode_exec_prove.runner(tgt, needs, carol_bytes, True, self.libs[tgt][1][1])
                 checked = ode_link.audit(runner, needs, carol_bytes)
                 self.assertIsNone(checked['verdict'], checked)
-                self.assertEqual(set(checked['requires']), {k[4:] for k in needs})
+                self.assertEqual(set(checked['requires']), {k.removeprefix('accord_') for k in needs})
                 start, formatter = ode_link.members(runner)
                 proof = ode_audit.embedded_proof(ode_audit.parse_elf64(start))
                 self.assertEqual(formatter, self.libs[tgt][1][1])
@@ -792,7 +792,7 @@ class TestB3StdinExecutables(unittest.TestCase):
             self.assertEqual(result['verdict'], 'shown')
             before, after = map(ode_audit.parse_elf64, [original, new.read_bytes()])
             self.assertEqual(before['by_name']['.text'][0]['body'], after['by_name']['.text'][0]['body'])
-            different = {result['symbol']:after['by_name']['.ode.acc'][0]['body']}
+            different = {result['symbol']:after['by_name']['.accord'][0]['body']}
             self.assertNotEqual(needs, different)
             other = ode_link.archive([new.read_bytes()])
             self.assertEqual(ode_link.audit(other, different)['verdict'], 'shown')
@@ -1199,7 +1199,7 @@ class TestB3StdinExecutables(unittest.TestCase):
                     pairs = []
                     for fn_name, ob in lib_objs:
                         elf_o = ode_audit.parse_elf64(ob)
-                        ocl_o = elf_o["by_name"][".ode.acc"][0]["body"]
+                        ocl_o = elf_o["by_name"][".accord"][0]["body"]
                         pairs.append((fn_name, ocl_o))
                     order_b = carol_ocl_text.encode("utf-8")
                     callees = ep.parse_callee_contracts_from_ocl("x86-64", pairs, order_b)

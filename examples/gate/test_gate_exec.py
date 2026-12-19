@@ -43,12 +43,12 @@ import ode_exec
 import ode_link
 import shadow
 
-ELF_GATE_CID = "kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq"
+ELF_GATE_CID = "2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa"
 B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
 B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
 BOB_COPY_CID = "elsqeu5mvlzv25dgdaudij7ktzlfebgkebqxuhagahlrbgbx64fa"
 BOB_SHORT_CID = "3zu77msrznq5hzu33b6cqhkqvlvbc7ezhojy4lztz6j4yxcxg57a"
-ORDER_B_CID = "hwymyqa5i6c54lxoiuzhtoptcgrbtpa2mstf6ljw43tesppcwipa"
+ORDER_B_CID = "au3ggtv4b4ku5ceoc7wtqkkpvgms7sbheiu427mylii7k4s3wvxa"
 
 ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_gate_check.acc"
@@ -75,7 +75,7 @@ class GateExecTests(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
         os.environ["ODE_PROOF_CACHE"] = "0"
         all_orders = ode_link.orders(ORDERS_DIR)
-        cls.needs = {f"ode_{cid}": all_orders[f"ode_{cid}"] for cid in bob_gate_runner.REQUIRED_CIDS}
+        cls.needs = {f"accord_{cid}": all_orders[f"accord_{cid}"] for cid in bob_gate_runner.REQUIRED_CIDS}
         cls.order_b = CAROL_OCL.read_bytes()
         cls.runners = {}
         cls.libraries = {}

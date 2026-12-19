@@ -45,7 +45,7 @@ def platform_target():
 
 def load_verified(folder, raw, target):
     """Audit raw object bytes with both verifiers, link only `.text`, verify runtime bytes."""
-    symbol = ode_canon.ode_symbol(CONTRACT_ID)
+    symbol = ode_canon.accord_symbol(CONTRACT_ID)
     obj = folder / 'refute_check.o'
     obj.write_bytes(raw)
     verdict = ode_audit.audit_binary(str(obj), expect_contract=CONTRACT_ID, verifier='both')

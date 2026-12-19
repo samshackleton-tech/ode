@@ -29,9 +29,9 @@
   <rect x="214" y="48" width="92" height="112" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="260" y="66" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Library (.o)</text>
   <text x="260" y="81" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">machine code</text>
-  <text x="260" y="101" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.acc</text>
+  <text x="260" y="101" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.accord</text>
   <text x="260" y="113" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">contract</text>
-  <text x="260" y="133" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.proof</text>
+  <text x="260" y="133" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.accord.proof</text>
   <text x="260" y="145" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">certificate</text>
   <line x1="182" y1="73" x2="212" y2="73" stroke="#1C1E21" stroke-width="0.85" marker-end="url(#arr-ink)"/>
   <rect x="322" y="12" width="352" height="224" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="1.0"/>
@@ -42,7 +42,7 @@
   <text x="388" y="70" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">Shared Front End</text>
   <text x="388" y="84" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">ode audit (Python)</text>
   <text x="388" y="98" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ELF &amp; .text cov</text>
-  <text x="388" y="111" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• .ode.acc BLAKE3</text>
+  <text x="388" y="111" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• .accord BLAKE3</text>
   <text x="388" y="124" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ISA byte decode</text>
   <text x="388" y="137" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">-&gt; .statement</text>
   <rect x="334" y="162" width="108" height="62" rx="1.5" fill="#F7F5F0" stroke="#2E343D" stroke-width="0.9"/>
@@ -66,7 +66,7 @@
   <rect x="596" y="68" width="68" height="64" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>
   <text x="630" y="86" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">Verdict</text>
   <text x="630" y="103" text-anchor="middle" font-family="Menlo" font-size="9.0" font-weight="bold" font-style="normal" fill="#9E2A2B">shown</text>
-  <text x="630" y="117" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">ode_&lt;52&gt;</text>
+  <text x="630" y="117" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">accord_&lt;52&gt;</text>
   <rect x="454" y="162" width="210" height="62" rx="1.5" fill="#FFFFFF" stroke="#5B6470" stroke-width="0.8"/>
   <text x="559" y="178" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">Instruction Tables (relied on)</text>
   <text x="559" y="193" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="normal" font-style="normal" fill="#1C1E21">x86.tab (119) · arm64.tab (77)</text>

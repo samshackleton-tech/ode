@@ -47,7 +47,7 @@ contract other_name(input: &[trace u8]) -> trace u64 {
         c2 = ode_canon.canonicalize(s2)
         self.assertEqual(c1["contract_id"], c2["contract_id"])
         self.assertEqual(c1["canonical"], c2["canonical"])
-        self.assertEqual(c1["symbol"], f"ode_{c1['contract_id']}")
+        self.assertEqual(c1["symbol"], f"accord_{c1['contract_id']}")
         self.assertRegex(c1["contract_id"], r"^[a-z2-7]{52}$")
         self.assertNotIn("unused_helper", c1["canonical"])
         self.assertNotIn("SCALE", c1["canonical"])

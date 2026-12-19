@@ -5,7 +5,7 @@ import SoundExecFold
 # Soundness of Direct Executable Verification (Grade A)
 
 Proves `verifyExec_sound` and `verifyExecBytes_sound`: if `ExecRead.parseExecOcl` reads Carol's raw
-canonical `.acc` bytes into `(defs, spec)`, the executable embeds byte-identical `.ode.acc`, every pure
+canonical `.acc` bytes into `(defs, spec)`, the executable embeds byte-identical `.accord`, every pure
 callee meets its contract under `defs`, and `ExecVerify.verifyExec` returns `.ok ()`, then the
 executable entry function `p` satisfies `MeetsExec world pieces spec defs p`.
 
@@ -5855,7 +5855,7 @@ theorem verifyExec_sound {world : List Program} {pieces : List Piece} {features 
 
 /-- **Grade A Direct Accord Executable Soundness Theorem.**
 If Carol's canonical `.acc` bytes parse directly inside Lean (`ExecRead.parseExecOcl`) into `(defs, spec)`,
-the executable embeds byte-identical `.ode.acc` bytes, every pure callee meets its contract under `defs`,
+the executable embeds byte-identical `.accord` bytes, every pure callee meets its contract under `defs`,
 and `ExecVerify.verifyExec` accepts `_start` with proof `ep`, then `_start` satisfies `MeetsExec` directly
 against the mathematical meaning of Carol's raw `.acc` bytes. -/
 theorem verifyExecBytes_sound

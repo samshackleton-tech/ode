@@ -4,10 +4,10 @@ import ExecVerify
 /-!
 # Grade A Executable Verification CLI Reader (`odeverify --exec`)
 
-Reads Carol's chosen raw canonical `.acc` bytes, the executable's embedded `.ode.acc` bytes, the decoded
+Reads Carol's chosen raw canonical `.acc` bytes, the executable's embedded `.accord` bytes, the decoded
 statement (pure callees + `_start` instructions), and the embedded proof (pure callee sections + `for _start`),
 then invokes:
-1. `ExecRead.parseExecOcl` directly on Carol's raw `.acc` bytes (requiring exact byte equality with embedded `.ode.acc`),
+1. `ExecRead.parseExecOcl` directly on Carol's raw `.acc` bytes (requiring exact byte equality with embedded `.accord`),
 2. `verdictAll` on all pure callees under `execDefs ++ extraDefs`, and
 3. `ExecVerify.verifyExec` on `_start`.
 
@@ -185,8 +185,8 @@ def splitProofSections (lines : List String) : Except String (List String × Lis
     An executable has no such premises. -/
 private def declaration (f : Fn) : Bool :=
   let c := f.contract
-  f.name.startsWith "ode_" && f.name.length == 56 &&
-  (f.name.toList.drop 4).all (fun x => x.isLower || ('2' ≤ x && x ≤ '7')) &&
+  f.name.startsWith "accord_" && f.name.length == 59 &&
+  (f.name.toList.drop 7).all (fun x => x.isLower || ('2' ≤ x && x ≤ '7')) &&
   f.code.isEmpty && f.proof.isEmpty && f.checks.isEmpty && f.places.isEmpty && f.piece.isNone &&
   c.customArgs.isNone && c.customRet.isNone && c.customKeeps.isNone && c.customKeepsVec.isNone &&
   c.decreases.isNone && c.stackBits.isNone && c.callingOk
@@ -196,7 +196,7 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
   let expectedBytes ← IO.FS.readBinFile expectedOclPath
   let embeddedBytes ← IO.FS.readBinFile embeddedOclPath
   if expectedBytes != embeddedBytes then
-    return .error "refused: embedded `.ode.acc` bytes do not match Carol's chosen contract"
+    return .error "refused: embedded `.accord` bytes do not match Carol's chosen contract"
   let job0 ← match ← Job.readFile table false {} statementPath with
     | .ok j => pure j
     | .error e => return .error e

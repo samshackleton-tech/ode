@@ -222,7 +222,7 @@ def settled(e):
     return e.type != 1 or not any(s["type"] in (4, 9) and s["info"] == e.index.get(".text") for s in e.sections)
 
 
-KNOWN = {".text": (1, 0x6), ".note.GNU-stack": (1, 0), ".symtab": (2, 0), ".strtab": (3, 0), ".shstrtab": (3, 0), ".ode.proof": (1, 0)}      # a section's name: (its type, its leave)
+KNOWN = {".text": (1, 0x6), ".note.GNU-stack": (1, 0), ".symtab": (2, 0), ".strtab": (3, 0), ".shstrtab": (3, 0), ".accord.proof": (1, 0)}      # a section's name: (its type, its leave)
 
 
 def linkable(e):

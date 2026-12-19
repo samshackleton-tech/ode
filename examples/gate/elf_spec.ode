@@ -3,15 +3,15 @@
 //   - ELF64 header, section header table bounds, SHT_NULL section 0, valid .shstrtab
 //   - Zero startup/teardown hook sections (type or name/prefix)
 //   - Zero extra SHF_EXECINSTR sections outside .text
-//   - Unique non-empty non-writable .text, non-allocated .ode.acc (<= 1 MiB),
-//     non-allocated .ode.proof, and SHT_SYMTAB linked to a valid SHT_STRTAB
+//   - Unique non-empty non-writable .text, non-allocated .accord (<= 1 MiB),
+//     non-allocated .accord.proof, and SHT_SYMTAB linked to a valid SHT_STRTAB
 //   - Symbol table coverage: null entry 0, zero SHN_UNDEF external symbols,
-//     unique non-local symbol (STB_GLOBAL STT_FUNC inside .text named "ode_" ++ want),
+//     unique non-local symbol (STB_GLOBAL STT_FUNC inside .text named "accord_" ++ want),
 //     every local .text symbol is STT_SECTION or in-bounds STT_FUNC
 //   - Relocation gate: zero SHT_REL on .text/.rodata, zero SHT_RELA on .rodata,
 //     every SHT_RELA entry targeting .text has in-bounds offset, defined target symbol,
 //     and allowed architecture relocation type.
-// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .ode.acc.
+// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .accord.
 // On refusal, outputs 24 zero bytes.
 
 // --- Little-endian unsigned integer decoding ---
@@ -52,11 +52,11 @@ spec fn is_rodata_name(b: &[u8], p: nat, e: nat) -> nat {
 }
 
 spec fn is_ocl_name(b: &[u8], p: nat, e: nat) -> nat {
-    if e - p == 8 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 97 && b[p + 6] == 99 && b[p + 7] == 99 { 1 } else { 0 }
+    if e - p == 7 && b[p] == 46 && b[p + 1] == 97 && b[p + 2] == 99 && b[p + 3] == 99 && b[p + 4] == 111 && b[p + 5] == 114 && b[p + 6] == 100 { 1 } else { 0 }
 }
 
 spec fn is_proof_name(b: &[u8], p: nat, e: nat) -> nat {
-    if e - p == 10 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 112 && b[p + 6] == 114 && b[p + 7] == 111 && b[p + 8] == 111 && b[p + 9] == 102 { 1 } else { 0 }
+    if e - p == 13 && b[p] == 46 && b[p + 1] == 97 && b[p + 2] == 99 && b[p + 3] == 99 && b[p + 4] == 111 && b[p + 5] == 114 && b[p + 6] == 100 && b[p + 7] == 46 && b[p + 8] == 112 && b[p + 9] == 114 && b[p + 10] == 111 && b[p + 11] == 111 && b[p + 12] == 102 { 1 } else { 0 }
 }
 
 spec fn is_hook_short(b: &[u8], p: nat, e: nat) -> nat {
@@ -114,8 +114,8 @@ spec fn eq_cid_at(b: &[u8], p: nat, want: &[u8; 52], i: nat) -> nat
 }
 
 spec fn is_ode_cid_name(b: &[u8], p: nat, e: nat, want: &[u8; 52]) -> nat {
-    if e - p == 56 && b[p] == 111 && b[p + 1] == 100 && b[p + 2] == 101 && b[p + 3] == 95 {
-        eq_cid_at(b, p + 4, want, 0)
+    if e - p == 59 && b[p] == 97 && b[p + 1] == 99 && b[p + 2] == 99 && b[p + 3] == 111 && b[p + 4] == 114 && b[p + 5] == 100 && b[p + 6] == 95 {
+        eq_cid_at(b, p + 7, want, 0)
     } else {
         0
     }
@@ -241,7 +241,7 @@ spec fn all_secs_ok(
     }
 }
 
-// Section kind selector: 0 = .text, 1 = .ode.acc, 2 = .ode.proof, 3 = SHT_SYMTAB, 4 = .rodata.
+// Section kind selector: 0 = .text, 1 = .accord, 2 = .accord.proof, 3 = SHT_SYMTAB, 4 = .rodata.
 spec fn sec_is_kind(
     elf: &[u8], shoff: nat, shstr_off: nat, shstr_end: nat, i: nat, kind: nat,
 ) -> nat {

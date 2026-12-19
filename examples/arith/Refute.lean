@@ -220,7 +220,7 @@ deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 
 def contractId : String := "kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua"
-def entrySymbol : String := "ode_" ++ contractId
+def entrySymbol : String := "accord_" ++ contractId
 
 /-- Exact contract of `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`. -/
 def order (arm : Bool) : Contract :=

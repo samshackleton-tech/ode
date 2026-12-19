@@ -200,7 +200,7 @@ class TestX86Decode(unittest.TestCase):
 
         # Bob-first conditional build + Carol link on BOTH x86-64 and arm64.
         all_orders = ode_link.orders(HERE / "orders")
-        cls.needs = {ode_canon.ode_symbol(GATE_CID): all_orders[ode_canon.ode_symbol(GATE_CID)]}
+        cls.needs = {ode_canon.accord_symbol(GATE_CID): all_orders[ode_canon.accord_symbol(GATE_CID)]}
         cls.order_b = x86_decode_receive.CAROL_EXEC_OCL.read_bytes()
         cls.runners = {}
         cls.libraries = {}
@@ -238,7 +238,7 @@ class TestX86Decode(unittest.TestCase):
             self.assertEqual(r["verdict"], "shown", f"{tag}: {r}")
             self.assertEqual(r["contract_b32"], want_cid)
             elf = ode_audit.parse_elf64(self.paths[tag].read_bytes())
-            self.assertEqual(elf["by_name"][".ode.acc"][0]["body"], want_ocl)
+            self.assertEqual(elf["by_name"][".accord"][0]["body"], want_ocl)
             aud = ode_audit.audit_binary(str(self.paths[tag]), expect_contract=want_cid, verifier="both")
             self.assertEqual(aud["verdict"], "shown")
             self.assertEqual(aud.get("needs", []), [])
@@ -262,7 +262,7 @@ class TestX86Decode(unittest.TestCase):
             self.assertEqual(ea.get("needs", []), [])
             self.assertEqual(ea["coverage"]["code_bytes"], ea["coverage"]["text_bytes"])
             elf = ode_exec.parse_elf64_exec(self.exec_paths[arch].read_bytes())
-            self.assertEqual(elf["by_name"][".ode.acc"][0]["body"], carol_ocl)
+            self.assertEqual(elf["by_name"][".accord"][0]["body"], carol_ocl)
 
             # Negative control: linking wrong Alice object (`x86_decode.o` instead of `x86_text_gate.o`) refused.
             wrong_tag = "one_x86" if arch == "x86_64" else "one_arm"

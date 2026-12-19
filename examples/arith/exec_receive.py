@@ -5,10 +5,10 @@
    against Carol's pinned `carol_arith_verify.acc`.
 2. Compiles `ArithExec.lean` (and its 14 prerequisite Lean modules), asserting standard axioms only
    (`[propext, Classical.choice, Quot.sound]`, zero `sorryAx`).
-3. Runs `ArithExec.lean` directly on Carol's `.acc` bytes, embedded `.ode.acc` bytes, decoded
-   statement, and embedded `.ode.proof` (no compiler, no prover, no execution of submitted machine code).
+3. Runs `ArithExec.lean` directly on Carol's `.acc` bytes, embedded `.accord` bytes, decoded
+   statement, and embedded `.accord.proof` (no compiler, no prover, no execution of submitted machine code).
 4. With `--controls`, mutates each of the 51 canonical equations, the `stdin.len` bound, stack budget,
-   `needs(...)`, embedded `.ode.acc` bytes, pure-callee proof, and `_start` proof (57 controls total),
+   `needs(...)`, embedded `.accord` bytes, pure-callee proof, and `_start` proof (57 controls total),
    requiring every control to be refused.
 """
 import argparse
@@ -128,7 +128,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
+    emb_ocl = elf["by_name"][".accord"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]
@@ -208,7 +208,7 @@ def build_control_rows(carol_ocl_bytes, stmt_path, proof_path, tmp_dir):
         p.write_bytes(mut)
         controls.append((tag, p, p, stmt_path, proof_path, "different header"))
 
-    # 3. Embedded .ode.acc differs from Carol's expected .acc
+    # 3. Embedded .accord differs from Carol's expected .acc
     exp_ok = tmp / "expected.acc"
     emb_bad = tmp / "embedded_bad.acc"
     emb_bad.write_bytes(carol_ocl_bytes + b" ")

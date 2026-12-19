@@ -2,7 +2,7 @@
 
 Choose a contract before you receive a library. Ode (*Object-code Direct Evidence*) lets you check the library against that contract without reading its source, running a compiler or relying on the prover that found the proof.
 
-Each ELF64 object (`.o`) contains machine code, the contract in `.ode.acc` and the complete proof in `.ode.proof`. A library can be a single object or an archive of them. `ode audit` takes evidence only from the objects it checks.
+Each ELF64 object (`.o`) contains machine code, the contract in `.accord` and the complete proof in `.accord.proof`. A library can be a single object or an archive of them. `ode audit` takes evidence only from the objects it checks.
 
 ## Where to Start
 

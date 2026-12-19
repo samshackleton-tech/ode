@@ -6,11 +6,11 @@
 //     p_filesz == p_memsz; page alignment p_vaddr % 4096 == p_offset % 4096; non-overlapping page spans
 //   - Sections: zero startup/teardown hooks (type or name/prefix), zero extra SHF_EXECINSTR outside .text,
 //     unique .text matching the exec PT_LOAD byte-for-byte, optional .rodata inside the ro PT_LOAD,
-//     unique non-allocated .ode.acc (1..1048576 B), unique non-allocated .ode.proof, unique SHT_SYMTAB,
-//     zero SHT_REL/SHT_RELA targeting .text/.rodata/.ode.acc/.ode.proof
+//     unique non-allocated .accord (1..1048576 B), unique non-allocated .accord.proof, unique SHT_SYMTAB,
+//     zero SHT_REL/SHT_RELA targeting .text/.rodata/.accord/.accord.proof
 //   - Symbols: null entry 0, zero SHN_UNDEF external symbols, valid in-bounds .text symbols,
 //     unique `_start` symbol inside .text with st_size > 0 and st_value == e_entry.
-// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .ode.acc.
+// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .accord.
 // On refusal, outputs 24 zero bytes.
 
 // --- Little-endian unsigned integer decoding ---
@@ -51,11 +51,11 @@ spec fn is_rodata_name(b: &[u8], p: nat, e: nat) -> nat {
 }
 
 spec fn is_ocl_name(b: &[u8], p: nat, e: nat) -> nat {
-    if e - p == 8 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 97 && b[p + 6] == 99 && b[p + 7] == 99 { 1 } else { 0 }
+    if e - p == 7 && b[p] == 46 && b[p + 1] == 97 && b[p + 2] == 99 && b[p + 3] == 99 && b[p + 4] == 111 && b[p + 5] == 114 && b[p + 6] == 100 { 1 } else { 0 }
 }
 
 spec fn is_proof_name(b: &[u8], p: nat, e: nat) -> nat {
-    if e - p == 10 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 112 && b[p + 6] == 114 && b[p + 7] == 111 && b[p + 8] == 111 && b[p + 9] == 102 { 1 } else { 0 }
+    if e - p == 13 && b[p] == 46 && b[p + 1] == 97 && b[p + 2] == 99 && b[p + 3] == 99 && b[p + 4] == 111 && b[p + 5] == 114 && b[p + 6] == 100 && b[p + 7] == 46 && b[p + 8] == 112 && b[p + 9] == 114 && b[p + 10] == 111 && b[p + 11] == 111 && b[p + 12] == 102 { 1 } else { 0 }
 }
 
 spec fn is_start_name(b: &[u8], p: nat, e: nat) -> nat {
@@ -331,7 +331,7 @@ spec fn all_secs_ok(
     }
 }
 
-// Section kind selector: 0 = .text, 1 = .ode.acc, 2 = .ode.proof, 3 = SHT_SYMTAB, 4 = .rodata.
+// Section kind selector: 0 = .text, 1 = .accord, 2 = .accord.proof, 3 = SHT_SYMTAB, 4 = .rodata.
 spec fn sec_is_kind(
     elf: &[u8], shoff: nat, shstr_off: nat, shstr_end: nat, i: nat, kind: nat,
 ) -> nat {

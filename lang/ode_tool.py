@@ -691,7 +691,7 @@ def format_search(search, selected=None):
     attempts = []
     for sym, part in search.items():
         name = part.get('function', sym)
-        label = name if name == sym or sym.startswith('ode_') else f'{name} ({sym})'
+        label = name if name == sym or sym.startswith('accord_') else f'{name} ({sym})'
         if part['role'] == 'diagnostic':
             label += ' [secondary diagnostic only]'
         if part['source'] != 'search':
@@ -2575,7 +2575,7 @@ def handle_request(req):
     cmd = req.get("cmd")
     try:
         if "proof" in req:
-            raise ValueError("a proof must come from the library's .ode.proof section")
+            raise ValueError("a proof must come from the library's .accord.proof section")
         if cmd in ('check', 'advise'):
             options = dict(target=req.get('target'), arch=req.get('arch'), all_archs=bool(req.get('all_archs')),
                            do_trace=bool(req.get('trace')), align=int(req.get('align', 0)),
@@ -2667,7 +2667,7 @@ def _library(source, target, needs, stores, verifier):
                                               parsed_override=view, verifier=verifier)
             if result['verdict'] != 'shown':
                 raise ValueError(f"{f['name']}: " + '; '.join(result['errors']))
-            symbol = ode_canon.ode_symbol(result['contract_b32'])
+            symbol = ode_canon.accord_symbol(result['contract_b32'])
             if symbol not in needs or symbol in units:
                 raise ValueError(f"{f['name']}: extra or duplicate contract {symbol}")
             with open(path, 'rb') as fobj:
@@ -2782,7 +2782,7 @@ def main(argv=None):
     p_can.add_argument("--glossary-out", default=None, help="write author-name glossary JSON to this path")
     p_can.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.acc and .ode.proof, and audit")
+    p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to accord_<52-char-b32>, embed .accord and .accord.proof, and audit")
     p_pck.add_argument("source", help="Ode 2.0 .ode source file")
     p_pck.add_argument("--out", required=True, help="object or archive with embedded proof")
     p_pck.add_argument("--contract", metavar="DIR", help="pack all C exports into an archive against this set of .acc files")

@@ -82,7 +82,7 @@ def orders(directory):
         canon.check_acc_filename(p, cid)
         if not canon.is_canonical(content.decode('utf-8')):
             raise ValueError(f'not a canonical contract: {p.name}')
-        result[canon.ode_symbol(cid)] = content
+        result[canon.accord_symbol(cid)] = content
     if not result:
         raise ValueError('the library order has no contracts')
     return result
@@ -101,7 +101,7 @@ def local_text(data, entry):
     No other section contributes to the image.
     """
     elf = obj.parse_elf64(data)
-    if entry != canon.ode_symbol(canon.blake3_b32(_contract(elf))):
+    if entry != canon.accord_symbol(canon.blake3_b32(_contract(elf))):
         raise ValueError('entry differs from the contract symbol')
     section, = elf['by_name']['.text']
     if (section['type'], section['flags']) != (obj.SHT_PROGBITS, obj.SHF_ALLOC | obj.SHF_EXECINSTR):
@@ -234,7 +234,7 @@ def _runner(root, data, order, needs, local, paths, verifier, report):
     job.extend(exe.entry_lines(target, rows))
     checks = exe.replay_entry(root, target, order, embedded, job, ''.join(records).encode()+proof,
                               verifier, imports=required)
-    report.update(contract_b32=canon.blake3_b32(order), requires=[s[4:] for s in required],
+    report.update(contract_b32=canon.blake3_b32(order), requires=[s.removeprefix('accord_') for s in required],
                   verifiers=checks, entry_instructions=len(rows), entry_proof_bytes=len(proof))
     for name, r in checks.items():
         if not r['ok']:
@@ -268,7 +268,7 @@ def _check(data, needs, order, verifier):
             _target(report, elf['target'])
             content = _contract(elf)
             cid = canon.blake3_b32(content)
-            name = canon.ode_symbol(cid)
+            name = canon.accord_symbol(cid)
             if name in units:
                 raise ValueError(f'duplicate contract: {cid}')
             if not is_runner and needs.get(name) != content:
@@ -280,7 +280,7 @@ def _check(data, needs, order, verifier):
             root = Path(tmp)
             paths = {}
             for i, (name, raw) in enumerate(units.items()):
-                cid = name.removeprefix('ode_')
+                cid = name.removeprefix('accord_')
                 path = root/f'{i}.o'
                 path.write_bytes(raw)
                 r = obj.audit_binary(str(path), expect_contract=cid, verifier=verifier)

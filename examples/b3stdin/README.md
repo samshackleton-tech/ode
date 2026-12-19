@@ -64,7 +64,7 @@ To swap suppliers, repeat Alice's step with [the second implementation](alice_bl
 <details>
 <summary>What the files contain and what the proof covers</summary>
 
-Each `.a` is a Unix archive of ELF64 objects with numbered members. Each object carries its own `.ode.acc` and `.ode.proof`. There is no separate proof file. The runner archive starts with `_start`; its local functions have bodies and proofs. Only the selected library symbols can be left for later. A differently ordered library is fine. A missing or extra member, the wrong architecture, a different stack promise or an altered proof can stop the handoff even if the filenames look right.
+Each `.a` is a Unix archive of ELF64 objects with numbered members. Each object carries its own `.accord` and `.accord.proof`. There is no separate proof file. The runner archive starts with `_start`; its local functions have bodies and proofs. Only the selected library symbols can be left for later. A differently ordered library is fine. A missing or extra member, the wrong architecture, a different stack promise or an altered proof can stop the handoff even if the filenames look right.
 
 Both verifiers check the runner against the exact bytes of B. At link time the decoded entry instructions and call bindings must survive relocation. Both verifiers then check all the functions and the entry again, with no assumptions about missing code. [The Lean argument](../../proof-core/SoundLink.lean) shows why a verified library with the required bindings suffices for the same decoded caller at its final address. [The integration test](../../lang/test_b3stdin_exec.py) exercises both delivery orders in separate installations. It tests the information needed by the builds, not the independence of two authors.
 

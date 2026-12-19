@@ -7,11 +7,11 @@
 2. Compiles all 7 Lean 4 modules in `examples/b3stdin/fast/`, verifies all 10 exported
    theorems depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the
    native `fast-b3stdin-receipt` binary.
-3. Runs `fast-b3stdin-receipt` directly on Carol's `.acc` bytes, embedded `.ode.acc` bytes,
-   decoded statements, and embedded `.ode.proof` certificates (zero compiler, zero prover,
+3. Runs `fast-b3stdin-receipt` directly on Carol's `.acc` bytes, embedded `.accord` bytes,
+   decoded statements, and embedded `.accord.proof` certificates (zero compiler, zero prover,
    zero execution of submitted machine code).
 4. With `--controls`, mutates every canonical equation (56 on x86-64, 49 on arm64), stack
-   budget, `maxStdin`, `needs(...)`, `.ode.acc` bytes, pure-callee proofs, and `_start`
+   budget, `maxStdin`, `needs(...)`, `.accord` bytes, pure-callee proofs, and `_start`
    proofs, requiring every single control to be refused.
 """
 import argparse
@@ -203,7 +203,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
+    emb_ocl = elf["by_name"][".accord"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]
@@ -328,7 +328,7 @@ def run_receipt(exec_bin_path, *, controls=False, rebuild=False):
                 rows.append(f"exec\t{lbl}\t{p}\t{p}\t{e_stmt_p}\t{e_proof_p}")
                 expect_refused.append((lbl, want))
 
-            # Embedded .ode.acc byte mismatch.
+            # Embedded .accord byte mismatch.
             bad_emb = tdir / "ctrl_emb_mismatch.acc"
             bad_emb.write_bytes(e_emb + b"\n")
             rows.append(f"exec\tctrl_emb_mismatch\t{e_exp_p}\t{bad_emb}\t{e_stmt_p}\t{e_proof_p}")

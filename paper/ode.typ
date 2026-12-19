@@ -246,7 +246,7 @@
 
 Suppose someone sends you a fast hash, parser or memory routine compiled for x86-64 or AArch64. It passes your tests. What about the next input? Can it read past a buffer, or branch on a key byte? You want answers about the instructions you received, without having to read thousands of lines of assembly or rely on the sender’s compiler.
 
-Ode separates what a routine _promises_ from how it is _built_. Alice sends one library: a relocatable ELF64 object (`.o`) containing the instructions, the canonical contract in `.ode.acc` and the certificate in `.ode.proof`. The contract ID is the BLAKE3-256 digest of the canonical text in 52 lowercase base-32 characters. Bob supplies the ID of the contract he wants.
+Ode separates what a routine _promises_ from how it is _built_. Alice sends one library: a relocatable ELF64 object (`.o`) containing the instructions, the canonical contract in `.accord` and the certificate in `.accord.proof`. The contract ID is the BLAKE3-256 digest of the canonical text in 52 lowercase base-32 characters. Bob supplies the ID of the contract he wants.
 
 #block(width: 6.80in)[
 *What does `shown` mean?* Bob runs `ode audit`. The _statement_ consists of the decoded instructions, contracts and definitions that the front end gives the verifiers. `shown` means every selected verifier accepted the proof for that statement. To conclude that the object meets the contract he ordered, Bob checks three kinds of assumption (§8):
@@ -350,26 +350,26 @@ How can Bob tell whether an object carries the contract he chose, even if the pr
   [Only the canonical bytes enter the digest. The 52-character ID uses lowercase RFC 4648 base 32 without padding. Long lines wrap for display.],
 )
 
-The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Connor et al., 2020). The object carries that text in `.ode.acc`. Renaming bound variables consistently preserves the ID. Rewriting an equation can change it. The module ID (`ode hash file.ode`) covers the entire file, comments included. Table 2 lists the inputs to the contract digest.
+The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Connor et al., 2020). The object carries that text in `.accord`. Renaming bound variables consistently preserves the ID. Rewriting an equation can change it. The module ID (`ode hash file.ode`) covers the entire file, comments included. Table 2 lists the inputs to the contract digest.
 
 #booktable(
-  2, "Field-by-field canonicalization: what enters .ode.acc and the 52-char BLAKE3 identifier",
+  2, "Field-by-field canonicalization: what enters .accord and the 52-char BLAKE3 identifier",
   columns: (1.55in, 1.05in, 4.20in),
   size: 8.0pt,
   ([Contract / source item], [Enters ID?], [Effect on canonical `.acc` and caller contract]),
   [Reachable `const` / `spec fn`], [*Yes*], [Inlined across `use` imports, stripped of comments, alpha-renamed (`C0`, `f0`, `a0`, `v0`, ...); unreachable defs dropped.],
   [Parameters, capabilities & `trace`], [*Yes*], [Typed slots `a0: &[trace u8]`, `a0: &out [u32; 4]`, `a0: u64<0..100000>`, return type `-> trace bool`, etc.],
-  [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures out == ...`), and `reveal` clause is hashed into `.ode.acc`.],
-  [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`, explicit or compiler-inferred) are caller duties; `decreases` records recursive termination. Implementation changes that alter inferred `stack` or `needs` change `.ode.acc` and its ID.],
+  [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures out == ...`), and `reveal` clause is hashed into `.accord`.],
+  [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`, explicit or compiler-inferred) are caller duties; `decreases` records recursive termination. Implementation changes that alter inferred `stack` or `needs` change `.accord` and its ID.],
   [Author names & comments], [No], [Stripped; optional display glossaries map `f0`/`a0` back to names without affecting the hash.],
   [`calling { ... }`, `inline fn`, `proto`, `mixin`, `fix`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.acc`.],
-  [`for <arch>` body, `frame`, `frame(arch)`, `budget`], [No], [Implementation instructions, stack-slot placement hints, and static speed budgets never enter `.ode.acc` directly (only inferred `stack`/`needs` obligations do).],
+  [`for <arch>` body, `frame`, `frame(arch)`, `budget`], [No], [Implementation instructions, stack-slot placement hints, and static speed budgets never enter `.accord` directly (only inferred `stack`/`needs` obligations do).],
 )
 
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `ucjehrxfp2iibmfyiremvbszwypcwbwu4fsov24hj72ywmcd6pia`
+  BLAKE3 `zgrfdkbr5fezmd4dwv4n5h2ofhhdxj3wwpfwrtyryvlcpg6bdopq`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
@@ -539,7 +539,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 
 *Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and structure references. If it declares a scalar result, end every high-level path with `return EXPR`. For example, `return x` can take just `ret` when `x` is in the result register. A helper returning `u64<345..501>` must prove both bounds on every exit, so its caller can subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
 
-*Private calls.* `ode pack` exports `ode_<52>`. Use `--c-abi` when the export is also called internally. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
+*Private calls.* `ode pack` exports `accord_<52>`. Use `--c-abi` when the export is also called internally. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
 
 *At a call.* Check argument registers, preconditions, permissions, output disjointness and processor features. The callee’s trace and result policies must respect the caller’s. Figure 5 shows three calls. Table 6 gives the stack requirements: `L` is the local frame size, `R` the return slot (8 bytes on x86-64, 0 on AArch64), `S` the caller’s stack bound and `T` the callee’s.
 ]
@@ -576,15 +576,15 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 == Binding an ELF64 Object to a Contract
 
 #block(width: 6.80in)[
-`ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.ode.proof` section. A second file or a prover cannot supply the evidence.
+`ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.accord.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `3rnlxxpk7biu33recfvzgzqbhao4isvkaccf3ekjgwgktvweipnq`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `cmjey6cyoocanydqeqayhqmhclr5bx56ja5zhmchjldx2o25v7tq`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
-+ *Symbols.* Apart from index zero, every symbol must be defined. Exactly one symbol must have global or weak binding and name a function in `.text`. All other symbols must be local. A library’s helper block begins with `=== ode-helpers ===` and has an `order:` line listing the local functions, then the export. Require an exact match to the function symbols in `.text`, with distinct names.
-+ *Contract.* Accept at most one `.ode.acc` section, with flags zero. If present, verify that its bytes are canonical UTF-8, hash them and require the export name `ode_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.acc` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
-+ *Proof.* Require exactly one `.ode.proof` section of type `SHT_PROGBITS` with flags zero. Reject any `SHT_REL` or `SHT_RELA` section targeting it.
++ *Symbols.* Apart from index zero, every symbol must be defined. Exactly one symbol must have global or weak binding and name a function in `.text`. All other symbols must be local. A library’s helper block begins with `=== accord-helpers ===` and has an `order:` line listing the local functions, then the export. Require an exact match to the function symbols in `.text`, with distinct names.
++ *Contract.* Accept at most one `.accord` section, with flags zero. If present, verify that its bytes are canonical UTF-8, hash them and require the export name `accord_<ID>`. With `--contract FILE`, canonicalize the supplied contract, check the filename for a hash-named `.acc` and require its ID to match any embedded ID. If the object lacks the section, require the external file and bind its contract to the sole export. Check any supplied `--expect-contract` against the resulting ID.
++ *Proof.* Require exactly one `.accord.proof` section of type `SHT_PROGBITS` with flags zero. Reject any `SHT_REL` or `SHT_RELA` section targeting it.
 + *Instructions and relocations.* Decode each function contiguously from relative offset zero using the selected ISA table. Examine relocation sections by their `sh_info` target index, regardless of name. Reject `SHT_REL` targeting `.text` or `.rodata` and `SHT_RELA` targeting `.rodata`. For every `SHT_RELA` targeting `.text`, require `sh_link` to point to the sole symbol table, size divisible by 24, and valid symbol indices. Each patch site may occur only once across all these sections.
 ]
 
@@ -616,14 +616,14 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in, breakable: false)[
   In this audit of `quad.ode`, the 18 AArch64 instructions occupy 72 bytes. A four-byte NOP aligns the second function. Together they account for all 76 bytes of `.text`.
   #listing(label: "Example release-gate audit invocation and output (quad.ode, arm64)", width: 6.80in, size: 6.85pt)[
-    #raw(block: true, "$ ode audit quad.o --verifier both \\\n    --expect-contract zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    2vozoi5fg673hmuhmyjjdrr7ihd2orq6eyhvhk6cfagyfxsd6j2a\n  BLAKE3(contract):  zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq  (embedded .ode.acc)\n  SYMBOL:            ode_zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  TRACE POLICY:      nothing\n  COVERAGE:          100% of .text (2 functions (1 exported, 1 local), 18 instructions, 76/76 B;\n                     1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)\n  PROOF:             4769 B in .ode.proof\n  FRONT END:         ELF64 + decoder (Python)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
+    #raw(block: true, "$ ode audit quad.o --verifier both \\\n    --expect-contract zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq\n\nBINARY:   quad.o\n  AUDIT MODE:        match independently expected contract\n  TARGET:            arm64\n  ABI:               AAPCS64 (arm64 C ABI)\n  BLAKE3(binary):    2vozoi5fg673hmuhmyjjdrr7ihd2orq6eyhvhk6cfagyfxsd6j2a\n  BLAKE3(contract):  zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq  (embedded .accord)\n  SYMBOL:            accord_zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq\n  OBLIGATIONS:       requires=2 (a0 < 100000; a1 < 100000), needs=none, stack=16\n  TRACE POLICY:      nothing\n  COVERAGE:          100% of .text (2 functions (1 exported, 1 local), 18 instructions, 76/76 B;\n                     1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)\n  PROOF:             4769 B in .accord.proof\n  FRONT END:         ELF64 + decoder (Python)\n  VERIFIERS:         odeverify (shown), verify2 (shown)\n  VERDICT:           shown")
   ]
 ]
 
 #block(width: 6.80in)[
 Check `TARGET`, `ABI`, `OBLIGATIONS`, `TRACE POLICY` and `COVERAGE` as well as `AUDIT MODE` and `VERDICT`. An ID names a contract; it does not select a processor.
 
-*Proof records.* If a certificate begins with helper source, `audit` reads it through the `=== ode-proof ===` line. Each verifier receives the remaining bytes exactly as supplied, or the whole section if there is no helper block.
+*Proof records.* If a certificate begins with helper source, `audit` reads it through the `=== accord-proof ===` line. Each verifier receives the remaining bytes exactly as supplied, or the whole section if there is no helper block.
 
 Statements and raw proofs use UTF-8. Writers end lines with LF. Readers also accept CRLF and a final line ending at EOF. Separate words with ASCII spaces, which may repeat or pad a line. Blank lines add no items. No other whitespace or control characters may occur within a line.
 
@@ -777,7 +777,7 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
   Inspect instructions and registers (`--asm`), SIMD lanes (`--lanes`) or a sample call (`--trace`). No proof search.],
   [`advise OBJ [--expect-contract ID] [--line N] [--fn SYMBOL] [--target T] [--asm] [--json]`\
-  Checks the embedded certificate with both verifiers, then displays proof items. `--line` selects the group containing line `N` of `.ode.proof` (count from 1).],
+  Checks the embedded certificate with both verifiers, then displays proof items. `--line` selects the group containing line `N` of `.accord.proof` (count from 1).],
   [`compare A B [--fn NAME] [--target T] [--verify] [--arch NAME] [--all-archs] [--trace]`\
   #h(1.5em)`[--arg REG=VALUE]... [--store DIR]... [--max-bytes N] [--json]`\
   Compare two sources. Apply limits to both. `--verify` also asks `odeverify` to check each proof.],

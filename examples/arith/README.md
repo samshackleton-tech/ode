@@ -17,7 +17,7 @@ Both `x86_64` and `arm64` objects carry the exact same content-addressed
 contract:
 
 - Contract ID: `kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua`
-- Exported C-ABI symbol: `ode_kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua`
+- Exported C-ABI symbol: `accord_kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua`
 - Signature: `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`
 - Stack budget: `106496` bytes (`needs=none`, `100%` of `.text` covered)
 
@@ -165,12 +165,12 @@ list:
   executing the submitted binary.
 - **Native shadow execution (`shadow.py`)** additionally relies on the host
   CPU matching the ISA model, the OS loader and `ctypes` ABI call wrapper, and
-  the Python harness that extracts `given` and `proof` slices from `.ode.proof`
+  the Python harness that extracts `given` and `proof` slices from `.accord.proof`
   sections. `shadow.py` links only the audited `.text` bytes and checks byte
   identity at the runtime address before calling the entry point.
 - **Carol's executable receipt (`exec_receive.py` + `ArithExec.lean`)** parses
   Carol's raw `carol_arith_verify.acc` directly inside Lean
-  (`ExecRead.parseExecOcl`), checks byte equality with embedded `.ode.acc`,
+  (`ExecRead.parseExecOcl`), checks byte equality with embedded `.accord`,
   re-verifies all 44 pure functions (`verdictAll`) and `_start` (`verifyExec`),
   and relies on the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`),
   `SoundTop.lean`, `SoundExec.lean`, the ISA table, and the ELF64 instruction

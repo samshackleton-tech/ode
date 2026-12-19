@@ -8,7 +8,7 @@ each call.
 ## 1. Start From the Binary
 
 Start with the relocatable ELF64 object that will go to the linker. It must contain exactly
-one `.ode.proof` section. A missing proof stops the audit. No other file can supply it,
+one `.accord.proof` section. A missing proof stops the audit. No other file can supply it,
 and the audit never runs a prover. Even a function needing no steps has a `for NAME` header.
 
 Take the expected ID from a contract you reviewed, not from the delivered object. The
@@ -22,7 +22,7 @@ ode audit all_zero.o --verifier both \
 
 For an object with an embedded contract, this command:
 
-1. Checks the canonical contract in `.ode.acc` against your expected ID.
+1. Checks the canonical contract in `.accord` against your expected ID.
 2. Decodes the instructions, translates the contract and any proof helpers into a statement,
    and asks both verifiers to check the proof against it.
 3. Requires coverage of the whole `.text` section, including validated padding, and rejects
@@ -37,13 +37,13 @@ BINARY:   all_zero.o
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
-  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.acc)
-  SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
+  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .accord)
+  SYMBOL:            accord_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
   COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B;
                      1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs)
-  PROOF:             1467 B in .ode.proof
+  PROOF:             1467 B in .accord.proof
   FRONT END:         ELF64 + decoder (Python)
   VERIFIERS:         odeverify (shown), verify2 (shown)
   VERDICT:           shown
@@ -51,9 +51,9 @@ BINARY:   all_zero.o
 
 `ode audit` separates expectation flags from display flags and always reports which of three modes occurred:
 
-1. **`match independently expected contract`** (`--expect-contract ID` and/or `--contract FILE`): the release-gate mode. Every supplied expectation must match `.ode.acc` (mismatches always return `refused` and never fall back to review).
-2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.ode.acc` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
-3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.acc`, and `.ode.proof`, without checking against any external expectation.
+1. **`match independently expected contract`** (`--expect-contract ID` and/or `--contract FILE`): the release-gate mode. Every supplied expectation must match `.accord` (mismatches always return `refused` and never fall back to review).
+2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.accord` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
+3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.accord`, and `.accord.proof`, without checking against any external expectation.
 
 The example selects both independent verifiers: Lean’s `odeverify` and Rust’s `ode-verify2`.
 Use `--verifier verify2` to run the Rust verifier without Lean. Both receive the same decoded
@@ -69,14 +69,14 @@ at any address, ask for byte parameters and use `words` and `bytes_of` in the eq
 
 The front end takes the code, contract and proof from one snapshot. It reads helper source at the
 start and gives each verifier the exact bytes that follow. Without a helper block, that
-means the entire `.ode.proof` section. Both verifiers accept LF and CRLF. Converting line endings could
+means the entire `.accord.proof` section. Both verifiers accept LF and CRLF. Converting line endings could
 conceal a lone carriage return that both would reject. See [proof records](../proof-core/README.md#proof-records).
 
 ![The library goes to a shared reader before the two verifiers check the decoded statement.](../paper/figures/fig5-bundle.svg)
 
 ### Canonical-Text Contract Identifiers
 
-An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.acc` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, capability permissions (`&`, `&out`, `&mut`), `ensures`, `decreases`, `trace` types, and `reveal` clauses—enters `.ode.acc` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
+An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.acc` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, capability permissions (`&`, `&out`, `&mut`), `ensures`, `decreases`, `trace` types, and `reveal` clauses—enters `.accord` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `accord_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
 
 When you already know the expected contract hash (for example, from a prior review or registry),
 pass it to `--expect-contract` so the tool checks it:
@@ -231,7 +231,7 @@ entry point. Check the calling convention and each caller's obligations. Audit o
 separately. A verdict on one object is not coverage of the final executable.
 
 Where legacy C or Rust callers expect a fixed legacy name, keep that alias as a one-line wrapper
-outside Ode pointing to `ode_<52-character-hash>`, so the link still fails if the contract changes.
+outside Ode pointing to `accord_<52-character-hash>`, so the link still fails if the contract changes.
 
 ### Checking two deliveries in either order
 
@@ -270,7 +270,7 @@ non-executable `PT_GNU_STACK`, zero writable `PT_LOAD` segments, 4 KiB page alig
 dynamic loader or startup hooks, zero external `SHN_UNDEF` symbols, `e_entry == _start`, and 100%
 `.text` coverage with NOP-only padding). Both `odeverify --exec` (Lean 4) and `ode-verify2 --exec`
 (Rust) parse Carol's raw `.acc` bytes directly, require exact byte equality with the embedded
-`.ode.acc`, verify every pure callee, and verify `_start` against the modeled Linux `read(0, ...)`,
+`.accord`, verify every pure callee, and verify `_start` against the modeled Linux `read(0, ...)`,
 `write(1, ...)`, and `exit_group(...)` syscall outcomes (including arbitrary short reads, short
 writes, and negative errno returns). Termination and I/O guarantees hold under the modeled syscall
 outcomes (assuming stack availability, declared CPU features, syscall return progress, and absence

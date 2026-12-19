@@ -230,7 +230,7 @@ class TestOdeToolCLI(unittest.TestCase):
             for v in engines.values():
                 self.assertEqual(v['returncode'], rc, v)
                 if rc:
-                    self.assertIn('ode_' + cid, v['output'])
+                    self.assertIn('accord_' + cid, v['output'])
                     self.assertIn('may depend on values kept out of the trace', v['output'])
             if rc:
                 self.assertIn(f'at a {site},', engines['odeverify']['output'])
@@ -405,7 +405,7 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 path.unlink()  # Neither presentation nor replay needs source.
                 original = audit.read_proof(obj).decode()
                 # Move the physical line numbers without changing the proof items.
-                bundle = '=== ode-helpers ===\norder: ode_' + cid + '\n=== ode-proof ===\n' + original
+                bundle = '=== accord-helpers ===\norder: accord_' + cid + '\n=== accord-proof ===\n' + original
                 put_proof(obj, bundle.encode())
                 cmd = ['advise', str(obj), '--target', arch, '--json']
                 def view(*args, rc=0):

@@ -163,7 +163,7 @@ class TestArm64Decode(unittest.TestCase):
 
         # Bob-first conditional build + Carol link on BOTH x86-64 and arm64.
         all_orders = ode_link.orders(HERE / "orders")
-        cls.needs = {ode_canon.ode_symbol(GATE_CID): all_orders[ode_canon.ode_symbol(GATE_CID)]}
+        cls.needs = {ode_canon.accord_symbol(GATE_CID): all_orders[ode_canon.accord_symbol(GATE_CID)]}
         cls.order_b = decode_receive.CAROL_EXEC_OCL.read_bytes()
         cls.runners = {}
         cls.libraries = {}
@@ -191,7 +191,7 @@ class TestArm64Decode(unittest.TestCase):
         gate_ocl = (HERE / "orders" / f"{GATE_CID}.acc").read_bytes()
         carol_ocl = decode_receive.CAROL_EXEC_OCL.read_bytes()
 
-        # Verify both libraries on both ISAs: shown, 100% .text, needs=[], exact pinned .ode.acc.
+        # Verify both libraries on both ISAs: shown, 100% .text, needs=[], exact pinned .accord.
         for tag, want_cid, want_ocl in (
             ("word_x86", WORD_CID, word_ocl),
             ("word_arm", WORD_CID, word_ocl),
@@ -202,7 +202,7 @@ class TestArm64Decode(unittest.TestCase):
             self.assertEqual(r["verdict"], "shown", f"{tag}: {r}")
             self.assertEqual(r["contract_b32"], want_cid)
             elf = ode_audit.parse_elf64(self.paths[tag].read_bytes())
-            self.assertEqual(elf["by_name"][".ode.acc"][0]["body"], want_ocl)
+            self.assertEqual(elf["by_name"][".accord"][0]["body"], want_ocl)
             aud = ode_audit.audit_binary(str(self.paths[tag]), expect_contract=want_cid, verifier="both")
             self.assertEqual(aud["verdict"], "shown")
             self.assertEqual(aud.get("needs", []), [])
@@ -227,7 +227,7 @@ class TestArm64Decode(unittest.TestCase):
             self.assertEqual(ea.get("needs", []), [])
             self.assertEqual(ea["coverage"]["code_bytes"], ea["coverage"]["text_bytes"])
             elf = ode_exec.parse_elf64_exec(self.exec_paths[arch].read_bytes())
-            self.assertEqual(elf["by_name"][".ode.acc"][0]["body"], carol_ocl)
+            self.assertEqual(elf["by_name"][".accord"][0]["body"], carol_ocl)
 
             # Negative control: linking wrong Alice object (`arm64_decode.o` instead of `arm64_text_gate.o`) refused.
             wrong_tag = "word_x86" if arch == "x86_64" else "word_arm"

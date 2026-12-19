@@ -299,7 +299,7 @@ class PaperTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout, r"VERIFIERS:\s+odeverify \(shown\), verify2 \(shown\)")
                 self.assertRegex(r.stdout, r"VERDICT:\s+shown")
-                self.assertIn("ode_" + facts["id"], r.stdout)
+                self.assertIn("accord_" + facts["id"], r.stdout)
                 m = re.search(
                     r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
                     r.stdout,
@@ -335,7 +335,7 @@ class PaperTests(unittest.TestCase):
                 self.assertIn("VERIFIERS:         odeverify (shown), verify2 (shown)", r.stdout)
                 self.assertIn("OBLIGATIONS:       requires=0, needs=none, stack=0", r.stdout)
                 self.assertIn("TRACE POLICY:      a0, a0.len", r.stdout)
-                self.assertIn("ode_" + facts["id"], r.stdout)
+                self.assertIn("accord_" + facts["id"], r.stdout)
                 m = re.search(
                     r"\(1 function, (\d+) instructions, (\d+)/\d+ B; 1 exported symbol, 0 extra exec sections, 0 hooks, 0 external undefs\)",
                     r.stdout,

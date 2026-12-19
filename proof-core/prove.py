@@ -18,7 +18,7 @@ finds a line, adds it and repeats. How each kind of line is found:
     need held               which value held is of a use with the same things: each is tried
     a kept register refused the register is left out of the place's `keep`
 
-The finished library carries the records in its .ode.proof section."""
+The finished library carries the records in its .accord.proof section."""
 import contextlib
 from dataclasses import dataclass
 import hashlib, itertools, os, re, subprocess, sys, threading, time

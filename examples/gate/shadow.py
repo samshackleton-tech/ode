@@ -24,9 +24,9 @@ sys.path[:0] = [str(ROOT / 'lang')]
 import ode_audit
 import ode_canon
 
-ELF_GATE_SYM = 'ode_kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq'
-B3_SLICE_SYM = 'ode_4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
-B32_VERDICT_SYM = 'ode_kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
+ELF_GATE_SYM = 'accord_2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa'
+B3_SLICE_SYM = 'accord_4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
+B32_VERDICT_SYM = 'accord_kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
 
 EM_X86_64 = 62
 EM_AARCH64 = 183
@@ -146,8 +146,8 @@ def build_adversarial_controls(base_elf: bytes, base_cid: str):
     e_shoff = struct.unpack_from('<Q', base_elf, 40)[0]
     e_shnum, e_shstr = struct.unpack_from('<HH', base_elf, 60)
     _, h_text, _, _ = _find_sec(base_elf, '.text')
-    _, h_ocl, _, _ = _find_sec(base_elf, '.ode.acc')
-    _, h_proof, _, _ = _find_sec(base_elf, '.ode.proof')
+    _, h_ocl, _, _ = _find_sec(base_elf, '.accord')
+    _, h_proof, _, _ = _find_sec(base_elf, '.accord.proof')
     _, h_sym = _find_sec_by_type(base_elf, 2)
     sym_off, sym_sz = struct.unpack_from('<QQ', base_elf, h_sym + 24)
     ocl_off, ocl_sz = struct.unpack_from('<QQ', base_elf, h_ocl + 24)
@@ -213,8 +213,8 @@ def build_adversarial_controls(base_elf: bytes, base_cid: str):
         ('extra_exec_section', with_extra_section(8, 6, b'.sneaky'), base_cid),
         ('writable_text', _patch(base_elf, h_text + 8, struct.pack('<Q', 7)), base_cid),
         ('alloc_ode_ocl', _patch(base_elf, h_ocl + 8, struct.pack('<Q', 2)), base_cid),
-        ('missing_ode_ocl', _replace_sec_name(base_elf, '.ode.acc', b'.ode.xxx'), base_cid),
-        ('missing_ode_proof', _replace_sec_name(base_elf, '.ode.proof', b'.ode.prxxx'), base_cid),
+        ('missing_ode_ocl', _replace_sec_name(base_elf, '.accord', b'.ode.xxx'), base_cid),
+        ('missing_ode_proof', _replace_sec_name(base_elf, '.accord.proof', b'.ode.prxxx'), base_cid),
         ('ocl_over_1mib', _patch(base_elf, h_ocl + 32, struct.pack('<Q', 1048577)), base_cid),
         ('shn_undef_sym', _patch(base_elf, sym_off + 24 * loc_k + 6, struct.pack('<H', 0)), base_cid),
         ('two_global_exports', _patch(base_elf, sym_off + 24 * loc_k + 4, bytes([(1 << 4) | 2])), base_cid),
@@ -255,7 +255,7 @@ def run_shadow(elf_gate_x86, b3_slice_x86, b32_verdict_x86, real_objects):
         for obj_path in all_objs:
             raw = Path(obj_path).read_bytes()
             elf = ode_audit.parse_elf64(raw)
-            claim, = elf['by_name']['.ode.acc']
+            claim, = elf['by_name']['.accord']
             py_cid = ode_canon.blake3_b32(claim['body'])
             py_dig = ode_canon.blake3_256(claim['body'])
             verdict, hdr, dig = gate.check(raw, py_cid)
@@ -263,7 +263,7 @@ def run_shadow(elf_gate_x86, b3_slice_x86, b32_verdict_x86, real_objects):
                 raise AssertionError(f'{obj_path}: elf_gate refused valid object')
             ocl_off, ocl_sz = struct.unpack_from('<QQ', hdr, 8)
             if raw[ocl_off:ocl_off + ocl_sz] != claim['body']:
-                raise AssertionError(f'{obj_path}: .ode.acc slice mismatch')
+                raise AssertionError(f'{obj_path}: .accord slice mismatch')
             if dig != py_dig:
                 raise AssertionError(f'{obj_path}: b3_slice_256 mismatch')
             if verdict != b'1\n':
@@ -273,7 +273,7 @@ def run_shadow(elf_gate_x86, b3_slice_x86, b32_verdict_x86, real_objects):
         # 4. Run 41 adversarial ELF64 / BLAKE3 / base-32 / arm64-reloc controls
         base_raw = Path(elf_gate_x86).read_bytes()
         base_elf = ode_audit.parse_elf64(base_raw)
-        base_cid = ode_canon.blake3_b32(base_elf['by_name']['.ode.acc'][0]['body'])
+        base_cid = ode_canon.blake3_b32(base_elf['by_name']['.accord'][0]['body'])
         controls = build_adversarial_controls(base_raw, base_cid)
         if arm_with_rela is not None:
             arm_raw, arm_cid = arm_with_rela

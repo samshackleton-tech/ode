@@ -21,7 +21,7 @@ import ode_audit
 import ode_canon
 import statement
 
-ELF_GATE_CID = 'kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq'
+ELF_GATE_CID = '2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa'
 B3_SLICE_CID = '4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
 B32_VERDICT_CID = 'kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
 
@@ -67,8 +67,8 @@ def decode(snapshot, cid, arch, folder, label):
             not all(result['verifiers'][v]['ok'] for v in ('odeverify', 'verify2'))):
         raise ValueError(f"not the selected {label} on {arch}: {result['errors']}")
     elf = ode_audit.parse_elf64(snapshot)
-    claim, = elf['by_name']['.ode.acc']
-    entry = ode_canon.ode_symbol(cid)
+    claim, = elf['by_name']['.accord']
+    entry = ode_canon.accord_symbol(cid)
     contract = ode_canon.bind_symbol(claim['body'].decode(), entry)
     order, local, evidence = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
     if order is None:

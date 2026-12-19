@@ -2,7 +2,7 @@
 """Locate an ELF64 library by its canonical contract and target architecture.
 
 Audit the entire snapshot before preparing its definitions, contracts,
-code and proof steps for composition. Its only evidence is .ode.proof.
+code and proof steps for composition. Its only evidence is .accord.proof.
 """
 import os
 import re
@@ -49,7 +49,7 @@ def _elf_target_to_arch(elf_target):
 
 
 def _inspect_obj(fp):
-    """Return `(arch, contract_id)` for a valid Ode `.o` with embedded `.ode.acc`, else None."""
+    """Return `(arch, contract_id)` for a valid `.o` with embedded `.accord`, else None."""
     try:
         st = os.stat(fp)
     except OSError:
@@ -174,12 +174,12 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
         _AUDIT_OK_CACHE[audit_key] = True
 
     order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
-    export_sym = f"ode_{digest}"
+    export_sym = f"accord_{digest}"
     orig_order = list(order) if order else [export_sym]
     if orig_order[-1] != export_sym:
         raise ValueError(f"contracted library `{obj_path}` order does not end with `{export_sym}`")
 
-    # Symbol rename map: `h0 -> b1__h0`, ..., `ode_<digest> -> b1__entry`.
+    # Symbol rename map: `h0 -> b1__h0`, ..., `accord_<digest> -> b1__entry`.
     entry_sym = f"{prefix}entry"
     sym_rename = {}
     for s in orig_order[:-1]:

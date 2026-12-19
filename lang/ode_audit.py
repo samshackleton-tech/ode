@@ -3,11 +3,11 @@
 Implements the auditor workflow documented in `docs/ODE-FOR-AUDITORS.md`:
   - Contracts have NO name: their sole identifier is the 52-character lowercase
     RFC 4648 base-32 BLAKE3-256 hash (without padding) of their canonical `.acc` form (`[a-z2-7]{52}`).
-  - Exported FFI linker symbols are bound directly to that hash: `ode_<52-char-b32>`.
+  - Exported FFI linker symbols are bound directly to that hash: `accord_<52-char-b32>`.
   - Canonical `.acc` bytes are embedded in a non-allocated (`sh_flags = 0`) ELF section
-    named `.ode.acc`. The complete certificate travels with it in `.ode.proof`.
+    named `.accord`. The complete certificate travels with it in `.accord.proof`.
   - `audit_binary` checks 100% executable/symbol coverage, rejects startup hooks and extra
-    executable sections, validates `.ode.acc` canonicality and the expected contract ID, gives
+    executable sections, validates `.accord` canonicality and the expected contract ID, gives
     the decoded statement and supplied proof to the selected verifiers, and
     reports BOTH 52-character base-32 digests: `BLAKE3(binary)` and `BLAKE3(contract)`.
 """
@@ -64,10 +64,10 @@ R_X86_64_PLT32 = 4
 R_AARCH64_JUMP26 = 282
 R_AARCH64_CALL26 = 283
 
-CONTRACT_SECTION = ".ode.acc"
-PROOF_SECTION = ".ode.proof"
-HELPERS_BEGIN = "=== ode-helpers ==="
-PROOF_BEGIN = "=== ode-proof ==="
+CONTRACT_SECTION = ".accord"
+PROOF_SECTION = ".accord.proof"
+HELPERS_BEGIN = "=== accord-helpers ==="
+PROOF_BEGIN = "=== accord-proof ==="
 
 FORBIDDEN_HOOK_TYPES = frozenset({SHT_INIT_ARRAY, SHT_FINI_ARRAY, SHT_PREINIT_ARRAY})
 FORBIDDEN_HOOK_NAMES = frozenset({
@@ -355,7 +355,7 @@ def read_proof(binary):
 
 
 def format_proof_bundle(order, helper_spec_text, raw_proof_text):
-    """Wrap helper contracts and the verifier records for the .ode.proof section."""
+    """Wrap helper contracts and the verifier records for the .accord.proof section."""
     if len(order) <= 1 and not helper_spec_text.strip():
         return raw_proof_text
     lines = [HELPERS_BEGIN, "order: " + " ".join(order)]
@@ -424,7 +424,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     - `.symtab` places all `STB_LOCAL` symbols first (section symbol + local `STT_FUNC` helpers),
       followed by the single `STB_GLOBAL` `STT_FUNC` exported symbol `export_sym`.
     - Zero `SHN_UNDEF` symbols remain; any call targeting a symbol outside `rename_map` is refused.
-    - If `embedded_ocl_bytes` is provided, appends non-allocated `.ode.acc` (`sh_flags = 0`).
+    - If `embedded_ocl_bytes` is provided, appends non-allocated `.accord` (`sh_flags = 0`).
     """
     if target == "x86-64":
         machine = EM_X86_64
@@ -512,7 +512,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     if export_sym not in defined_funcs:
         raise ValueError(f"exported symbol `{export_sym}` was not defined by any input ELF unit")
 
-    # Assemble clean sections: .text, [.rodata], .note.GNU-stack, [.rela.text], .symtab, .strtab, .shstrtab, [.ode.acc]
+    # Assemble clean sections: .text, [.rodata], .note.GNU-stack, [.rela.text], .symtab, .strtab, .shstrtab, [.accord]
     sec_list = [(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0, bytes(merged_text))]
     rodata_sec_idx = None
     if merged_rodata:
@@ -698,7 +698,7 @@ def audit_binary(
     """Audit a compiled ELF64 binary directly against its canonical contract and embedded proof.
 
     Supports both single-function `.o` files and multi-function `.o` bundles containing `STB_LOCAL`
-    callees whose contracts and custom calling conventions travel inside `.ode.proof`.
+    callees whose contracts and custom calling conventions travel inside `.accord.proof`.
     Only a producer may search for a proof.
 
     `verifier` chooses which proof verifier(s) check the binary:
@@ -815,7 +815,7 @@ def audit_binary(
                     errors.append(f"relocation in `{s['name']}` references out-of-range symbol index {r_sym}")
                     return res
 
-    # 4. Extract & validate `.ode.acc` (and/or `--contract`).
+    # 4. Extract & validate `.accord` (and/or `--contract`).
     ocl_secs = elf["by_name"].get(CONTRACT_SECTION, [])
     if len(ocl_secs) > 1:
         errors.append(f"multiple `{CONTRACT_SECTION}` sections ({len(ocl_secs)}) are forbidden")
@@ -905,7 +905,7 @@ def audit_binary(
     res["symbol"] = exp_sym
     if exp["shndx"] != text_idx or exp["type"] != STT_FUNC:
         errors.append(f"exported symbol `{exp_sym}` is not a `.text` function (shndx={exp['shndx']}, type={exp['type']})")
-    expected_hash_sym = ode_canon.ode_symbol(contract_b32)
+    expected_hash_sym = ode_canon.accord_symbol(contract_b32)
     if embedded_ocl is not None and exp_sym != expected_hash_sym:
         errors.append(
             f"exported symbol `{exp_sym}` does not match canonical contract hash symbol `{expected_hash_sym}`"
@@ -961,18 +961,18 @@ def audit_binary(
             missing = sorted(set(local_funcs.keys()) - set(p_order[:-1]))
             extra = sorted(set(p_order[:-1]) - set(local_funcs.keys()))
             errors.append(
-                f"local function set mismatch between `.text` and `.ode.proof` "
+                f"local function set mismatch between `.text` and `.accord.proof` "
                 f"(missing from proof={missing}, absent from `.text`={extra})"
             )
             return res
         try:
             checked_sp = ode.with_proof(bound_spec, helper_spec)
         except BaseException as exc:
-            errors.append(f"helper specification in `.ode.proof` refused: {exc}")
+            errors.append(f"helper specification in `.accord.proof` refused: {exc}")
             return res
         for hsym in p_order[:-1]:
             if hsym not in checked_sp.contracts:
-                errors.append(f"helper specification in `.ode.proof` lacks a contract for `{hsym}`")
+                errors.append(f"helper specification in `.accord.proof` lacks a contract for `{hsym}`")
                 return res
         order = p_order
         combined_spec = bound_spec + "\n" + helper_spec
@@ -986,7 +986,7 @@ def audit_binary(
             try:
                 checked_sp = ode.with_proof(bound_spec, helper_spec)
             except BaseException as exc:
-                errors.append(f"helper specification in `.ode.proof` refused: {exc}")
+                errors.append(f"helper specification in `.accord.proof` refused: {exc}")
                 return res
             extra_contracts = set(checked_sp.contracts.keys()) - {exp_sym}
             if extra_contracts:
@@ -1368,7 +1368,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         sym_map.update({k: v for k, v in inv_rename.items() if k and v and k != v})
     if sym_map and reason:
         def _demangle_syms(txt):
-            # Replace canonical helper/export symbols (`h0`, ..., `ode_<52>`) and spec `def` names (`f0`, `f7`, ...).
+            # Replace canonical helper/export symbols (`h0`, ..., `accord_<52>`) and spec `def` names (`f0`, `f7`, ...).
             keys = sorted(sym_map.keys(), key=len, reverse=True)
             if not keys:
                 return txt
@@ -1457,7 +1457,7 @@ def _unit_proofs(unit_elfs):
         blocks = ode_lib.proof_blocks(raw)
         names = {s["name"] for s in elf["symbols"] if s["type"] == STT_FUNC and s["shndx"]}
         if not names or set(blocks) != names or (order is not None and order != list(blocks)):
-            raise ValueError("input .ode.proof is missing a function or includes another section")
+            raise ValueError("input .accord.proof is missing a function or includes another section")
         if proofs.keys() & blocks.keys():
             raise ValueError("multiple input proofs for one function")
         proofs.update(blocks)
@@ -1485,7 +1485,7 @@ def pack_bundle(
     proof-carrying library and run Bob's full `audit_binary`.
 
     - `orig_order`: topological list of original symbol names ending in `export_orig_sym`.
-    - Reuse records in the input objects' .ode.proof sections after renaming.
+    - Reuse records in the input objects' .accord.proof sections after renaming.
       Audit the resulting library in full, including every reused record.
     """
     if search is not None:
@@ -1635,7 +1635,7 @@ def pack_verified(
     verify2_script=None,
     search=None,
 ):
-    """Compile Ode 2.0 `.ode`, bind symbol to `ode_<52-char-b32>`, embed `.ode.acc`, prove, and audit.
+    """Compile Ode 2.0 `.ode`, bind symbol to `accord_<52-char-b32>`, embed `.accord`, prove, and audit.
 
     Refuses contractless functions loudly. When `c_abi=True`, forces pure C ABI on the exported
     entry function for C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling

@@ -192,11 +192,11 @@ def build_runner(target, orders_dir, carol_ocl_path, fmt_obj_bytes):
         raise ValueError(f"unexpected executable contract rhs: {rhs}")
     if limit != MAX_STDIN:
         raise ValueError(f"expected stdin.len <= {MAX_STDIN}, got {limit}")
-    stream_sym = ode_canon.ode_symbol(STREAM_CID)
+    stream_sym = ode_canon.accord_symbol(STREAM_CID)
     if set(needs) != {stream_sym}:
         raise ValueError(f"order mismatch: expected {stream_sym}, got {sorted(needs)}")
     fmt_order = ode_link._contract(ode_audit.parse_elf64(fmt_obj_bytes))
-    fmt_sym = ode_canon.ode_symbol(ode_canon.blake3_b32(fmt_order))
+    fmt_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(fmt_order))
     pairs = [*needs.items(), (fmt_sym, fmt_order)]
     callees = ep.parse_callee_contracts_from_ocl(target, pairs, order)
     defs = ep.parse_defs_from_ocl(order, pairs)
@@ -204,7 +204,7 @@ def build_runner(target, orders_dir, carol_ocl_path, fmt_obj_bytes):
     evidence = ep.prove_start_elf(
         start_o, target, stack, limit, OUT_SEXPR, callees, places, defs=defs
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
+    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o, fmt_obj_bytes])
 

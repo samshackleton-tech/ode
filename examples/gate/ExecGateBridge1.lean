@@ -3,11 +3,11 @@ import ExecGateDefs
 
 /-!
 Contract-equation bridge for `exec_gate.ode`
-(`ttfhjjmn52c3xcalyd2vmukd52s7vdtbwzywvaohlqbwk5r66pfa`), Part 1:
+(`qvmyyqoqvpwh4fp4og6szl2lswkhuigpe2iqr5v2w6iruuvuis2a`), Part 1:
 lookup oracle `specTable` for all 41 helper defs (`f1 .. f41`), byte readers
 (`f8, f7, f13`), string/name matchers (`f9, f12, f6, f11, f10, f21, f36, f38, f37, f35`),
 null symbol (`f24`), ELF64 ET_EXEC header (`f15, f14`), and section-kind /
-`.ode.acc` header offset scanners (`f5, f4, f31, f3, f2`).
+`.accord` header offset scanners (`f5, f4, f31, f3, f2`).
 -/
 
 namespace GateExecElfBridge
@@ -569,17 +569,16 @@ theorem vc_f11 {ds : List Def} (sh : Shape ds) : ValidCall ds "f11" := by
       have ha0 : evalBody emptyOracle e (.name "a0") = some (.bytes b) := rfl
       have ha1 : evalBody emptyOracle e (.name "a1") = some (.int p) := rfl
       have ha2 : evalBody emptyOracle e (.name "a2") = some (.int en) := rfl
-      have h0 := eb_eq (eb_sub ha2 ha1 hc.1) (eb_num 8)
+      have h0 := eb_eq (eb_sub ha2 ha1 hc.1) (eb_num 7)
       have h1 := eb_and_prop h0 fun h => eb_eq (eb_idx ha0 ha1 (by omega)) (eb_num 46)
-      have h2 := eb_and_prop h1 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 1)) (by omega)) (eb_num 111)
-      have h3 := eb_and_prop h2 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 2)) (by omega)) (eb_num 100)
-      have h4 := eb_and_prop h3 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 3)) (by omega)) (eb_num 101)
-      have h5 := eb_and_prop h4 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 4)) (by omega)) (eb_num 46)
-      have h6 := eb_and_prop h5 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 5)) (by omega)) (eb_num 97)
-      have h7 := eb_and_prop h6 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 6)) (by omega)) (eb_num 99)
-      have h8 := eb_and_prop h7 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 7)) (by omega)) (eb_num 99)
+      have h2 := eb_and_prop h1 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 1)) (by omega)) (eb_num 97)
+      have h3 := eb_and_prop h2 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 2)) (by omega)) (eb_num 99)
+      have h4 := eb_and_prop h3 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 3)) (by omega)) (eb_num 99)
+      have h5 := eb_and_prop h4 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 4)) (by omega)) (eb_num 111)
+      have h6 := eb_and_prop h5 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 5)) (by omega)) (eb_num 114)
+      have h7 := eb_and_prop h6 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 6)) (by omega)) (eb_num 100)
       unfold isOclName
-      exact eb_ite_nat_r h8 (by simp [and_assoc]) (fun _ => eb_num 1) (fun _ => eb_num 0)
+      exact eb_ite_nat_r h7 (by simp [and_assoc]) (fun _ => eb_num 1) (fun _ => eb_num 0)
     · simp at h3
   | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => simp [g_f11] at hs
 
@@ -600,19 +599,22 @@ theorem vc_f10 {ds : List Def} (sh : Shape ds) : ValidCall ds "f10" := by
       have ha0 : evalBody emptyOracle e (.name "a0") = some (.bytes b) := rfl
       have ha1 : evalBody emptyOracle e (.name "a1") = some (.int p) := rfl
       have ha2 : evalBody emptyOracle e (.name "a2") = some (.int en) := rfl
-      have h0 := eb_eq (eb_sub ha2 ha1 hc.1) (eb_num 10)
+      have h0 := eb_eq (eb_sub ha2 ha1 hc.1) (eb_num 13)
       have h1 := eb_and_prop h0 fun h => eb_eq (eb_idx ha0 ha1 (by omega)) (eb_num 46)
-      have h2 := eb_and_prop h1 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 1)) (by omega)) (eb_num 111)
-      have h3 := eb_and_prop h2 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 2)) (by omega)) (eb_num 100)
-      have h4 := eb_and_prop h3 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 3)) (by omega)) (eb_num 101)
-      have h5 := eb_and_prop h4 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 4)) (by omega)) (eb_num 46)
-      have h6 := eb_and_prop h5 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 5)) (by omega)) (eb_num 112)
-      have h7 := eb_and_prop h6 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 6)) (by omega)) (eb_num 114)
-      have h8 := eb_and_prop h7 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 7)) (by omega)) (eb_num 111)
-      have h9 := eb_and_prop h8 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 8)) (by omega)) (eb_num 111)
-      have h10 := eb_and_prop h9 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 9)) (by omega)) (eb_num 102)
+      have h2 := eb_and_prop h1 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 1)) (by omega)) (eb_num 97)
+      have h3 := eb_and_prop h2 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 2)) (by omega)) (eb_num 99)
+      have h4 := eb_and_prop h3 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 3)) (by omega)) (eb_num 99)
+      have h5 := eb_and_prop h4 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 4)) (by omega)) (eb_num 111)
+      have h6 := eb_and_prop h5 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 5)) (by omega)) (eb_num 114)
+      have h7 := eb_and_prop h6 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 6)) (by omega)) (eb_num 100)
+      have h8 := eb_and_prop h7 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 7)) (by omega)) (eb_num 46)
+      have h9 := eb_and_prop h8 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 8)) (by omega)) (eb_num 112)
+      have h10 := eb_and_prop h9 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 9)) (by omega)) (eb_num 114)
+      have h11 := eb_and_prop h10 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 10)) (by omega)) (eb_num 111)
+      have h12 := eb_and_prop h11 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 11)) (by omega)) (eb_num 111)
+      have h13 := eb_and_prop h12 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 12)) (by omega)) (eb_num 102)
       unfold isProofName
-      exact eb_ite_nat_r h10 (by simp [and_assoc]) (fun _ => eb_num 1) (fun _ => eb_num 0)
+      exact eb_ite_nat_r h13 (by simp [and_assoc]) (fun _ => eb_num 1) (fun _ => eb_num 0)
     · simp at h3
   | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => simp [g_f10] at hs
 

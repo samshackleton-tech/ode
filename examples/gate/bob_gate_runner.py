@@ -36,7 +36,7 @@ ELF_OFF = 208
 FRAME = 1048784          # 208 + 1048576 = 1048784 (16-byte aligned; arm64: 257 * 4080 + 224)
 READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1048525 = 16 * 65533 - 3
 
-ELF_GATE_CID = "kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq"
+ELF_GATE_CID = "2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa"
 B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
 B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
 REQUIRED_CIDS = (ELF_GATE_CID, B3_HDR_CID, B32_VERDICT_CID)
@@ -321,9 +321,9 @@ def build_gate_start(target, eg_sym, b3_sym, bv_sym, copy_sym, short_sym):
 def build_runner(target, orders_dir, carol_ocl_path, copy_obj_bytes, short_obj_bytes):
     """Build Bob's `runner.a` archive from Carol's orders and Bob's own helpers."""
     all_orders = ode_link.orders(orders_dir)
-    eg_sym = ode_canon.ode_symbol(ELF_GATE_CID)
-    b3_sym = ode_canon.ode_symbol(B3_HDR_CID)
-    bv_sym = ode_canon.ode_symbol(B32_VERDICT_CID)
+    eg_sym = ode_canon.accord_symbol(ELF_GATE_CID)
+    b3_sym = ode_canon.accord_symbol(B3_HDR_CID)
+    bv_sym = ode_canon.accord_symbol(B32_VERDICT_CID)
     required = {eg_sym, b3_sym, bv_sym}
     missing = required - set(all_orders)
     if missing:
@@ -338,9 +338,9 @@ def build_runner(target, orders_dir, carol_ocl_path, copy_obj_bytes, short_obj_b
         raise ValueError(f"expected stdin.len <= {MAX_STDIN}, got {limit}")
 
     copy_order = ode_link._contract(ode_audit.parse_elf64(copy_obj_bytes))
-    copy_sym = ode_canon.ode_symbol(ode_canon.blake3_b32(copy_order))
+    copy_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(copy_order))
     short_order = ode_link._contract(ode_audit.parse_elf64(short_obj_bytes))
-    short_sym = ode_canon.ode_symbol(ode_canon.blake3_b32(short_order))
+    short_sym = ode_canon.accord_symbol(ode_canon.blake3_b32(short_order))
 
     pairs = [*needs.items(), (copy_sym, copy_order), (short_sym, short_order)]
     callees = ep.parse_callee_contracts_from_ocl(target, pairs, order)
@@ -350,7 +350,7 @@ def build_runner(target, orders_dir, carol_ocl_path, copy_obj_bytes, short_obj_b
         start_o, target, stack, limit, OUT_SEXPR, callees, places,
         defs=defs, directives_by_pc=directives,
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
+    start_o = ode_audit.append_elf_section(start_o, ".accord", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o, copy_obj_bytes, short_obj_bytes])
 
@@ -370,7 +370,7 @@ def main(argv=None):
     short_bytes = Path(args.short_obj).read_bytes()
     archive = build_runner(args.target, args.orders, args.contract, copy_bytes, short_bytes)
     all_orders = ode_link.orders(args.orders)
-    needs = {ode_canon.ode_symbol(cid): all_orders[ode_canon.ode_symbol(cid)] for cid in REQUIRED_CIDS}
+    needs = {ode_canon.accord_symbol(cid): all_orders[ode_canon.accord_symbol(cid)] for cid in REQUIRED_CIDS}
     order = Path(args.contract).read_bytes()
     report = ode_link.audit(archive, needs, order, verifier=args.verifier)
     if report["errors"] or report["verdict"] is not None:

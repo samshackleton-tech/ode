@@ -6,7 +6,7 @@ import B32Bridge
 # Recipient receipt for Carol's proof-carrying ELF64 `ET_REL` delivery gate
 
 Connects all three `needs=none` cross-ISA components end to end:
-1. `elf_gate.ode` (`kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq`):
+1. `elf_gate.ode` (`2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa`):
    39 canonical contract equations (`GateElfBridge.Shape`, `GateElfBridge.f0_gives`)
    and declarative ELF64 `ET_REL` validity (`GateElf.elfGateOut_sound` ->
    `GateElf.ValidElf64ETRel`),
@@ -45,8 +45,8 @@ deriving instance DecidableEq for Ode.Contract
 
 /-! ## Exact contract definitions for both cross-ISA components -/
 
-def elfGateCid : String := "kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq"
-def elfGateSym : String := "ode_" ++ elfGateCid
+def elfGateCid : String := "2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa"
+def elfGateSym : String := "accord_" ++ elfGateCid
 
 /-- Exact contract of `elf_gate(out: &out [trace u8; 24], elf: &[trace u8], want: &[trace u8; 52])`. -/
 def elfGateOrder (arm : Bool) : Contract :=
@@ -60,7 +60,7 @@ def elfGateOrder (arm : Bool) : Contract :=
     stack := 2560 }
 
 def b3SliceCid : String := "4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq"
-def b3SliceSym : String := "ode_" ++ b3SliceCid
+def b3SliceSym : String := "accord_" ++ b3SliceCid
 
 /-- Exact contract of `b3_slice_256(out: &out [trace u8; 32], buf: &[trace u8], off: trace u64, n: trace u64)`. -/
 def b3SliceOrder (arm : Bool) : Contract :=
@@ -75,7 +75,7 @@ def b3SliceOrder (arm : Bool) : Contract :=
     stack := 15360 }
 
 def b32VerdictCid : String := "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
-def b32VerdictSym : String := "ode_" ++ b32VerdictCid
+def b32VerdictSym : String := "accord_" ++ b32VerdictCid
 
 /-- Exact contract of `gate_verdict(out: &out [u8; 2], elf_hdr: &[u8; 24], d: &[u8; 32], want: &[trace u8; 52])`. -/
 def b32VerdictOrder (arm : Bool) : Contract :=
@@ -152,7 +152,7 @@ private theorem bytes_inj {l1 l2 : List Nat} (h : Val.bytes l1 = Val.bytes l2) :
 /-- Machine-level soundness consequence for `elf_gate`:
     1. All 24 output bytes in `a0` equal `GateElf.elfGateOut` on `(elf, want)`.
     2. Whenever byte 0 of `a0` is `1`, the input `elf` satisfies `GateElf.ValidElf64ETRel`
-       for contract ID `want`, with its unique `.ode.acc` section located at
+       for contract ID `want`, with its unique `.accord` section located at
        `[rdU64 out 8 .. rdU64 out 8 + rdU64 out 16)`. -/
 def ElfSoundOut (arm : Bool) (initial final : State) : Prop :=
   elfOutBytes arm initial final = GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) ∧
@@ -444,12 +444,12 @@ def b32_receive (job : Job) (name : String) (arm : Bool) :
     1. `want = GateB32.rfc4648Lower32 (GateBlake3.blake3_256 ((elf.drop oclOff).take oclSz))`
        — Carol's chosen 52-character contract ID equals the lowercase RFC 4648 base-32
        encoding of the official multi-chunk Merkle-tree BLAKE3-256 digest of the object's
-       unique `.ode.acc` section, and
+       unique `.accord` section, and
     2. `GateElf.ValidElf64ETRel elf want oclOff oclSz` — the delivered ELF64 `ET_REL`
        object has zero startup/teardown hooks, zero extra executable sections, zero
-       `SHN_UNDEF` symbols, valid in-bounds relocations, a unique `.ode.acc` section at
+       `SHN_UNDEF` symbols, valid in-bounds relocations, a unique `.accord` section at
        `[oclOff .. oclOff + oclSz)`, and a unique global `STT_FUNC` export named
-       `"ode_" ++ want`. -/
+       `"accord_" ++ want`. -/
 theorem composed_gate_sound {arm : Bool}
     {elfInit elfFinal b3Init b3Final b32Init b32Final : State}
     (helf : ElfSoundOut arm elfInit elfFinal)
