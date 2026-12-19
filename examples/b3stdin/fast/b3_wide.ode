@@ -1,0 +1,349 @@
+// 16-lane AVX-512 BLAKE3 group compression, paired 32-lane compress32, and 16x16 word transpose.
+use base = "b3_block.ode"
+
+spec fn lane(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64], i: nat) -> [u32; 16]
+    requires i < 16
+{
+    let s0 = [
+        cv[i], cv[i+16], cv[i+32], cv[i+48], cv[i+64], cv[i+80], cv[i+96], cv[i+112],
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        meta[i], meta[i+16], meta[i+32], meta[i+48],
+    ]
+    let m0 = [msg[16*j+i] for j in 0..16]
+    let s1 = base.round(s0, m0)
+    let m1 = base.permute(m0)
+    let s2 = base.round(s1, m1)
+    let m2 = base.permute(m1)
+    let s3 = base.round(s2, m2)
+    let m3 = base.permute(m2)
+    let s4 = base.round(s3, m3)
+    let m4 = base.permute(m3)
+    let s5 = base.round(s4, m4)
+    let m5 = base.permute(m4)
+    let s6 = base.round(s5, m5)
+    let m6 = base.permute(m5)
+    let s7 = base.round(s6, m6)
+    [
+        s7[0] ^ s7[8],  s7[1] ^ s7[9],  s7[2] ^ s7[10],  s7[3] ^ s7[11],
+        s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14],  s7[7] ^ s7[15],
+        s7[8] ^ s0[0],  s7[9] ^ s0[1],  s7[10] ^ s0[2],  s7[11] ^ s0[3],
+        s7[12] ^ s0[4], s7[13] ^ s0[5], s7[14] ^ s0[6],  s7[15] ^ s0[7],
+    ]
+}
+
+spec fn group(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64]) -> [u32; 256] {
+    let hashes = [lane(cv, msg, meta, i) for i in 0..16]
+    [hashes[k % 16][k / 16] for k in 0..256]
+}
+
+inline fn mix(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16,
+              comptime r: u64, comptime s: u64) {
+    a := a +% b
+    d := d ^ a
+    d := vprord(d, r)
+    c := c +% d
+    b := b ^ c
+    b := vprord(b, s)
+}
+
+inline fn g(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16,
+            comptime count: u64, comptime i: u64, x: u32x16, comptime j: u64, y: u32x16) {
+    if i < count { a := a +% x }
+    mix(a, b, c, d, 16, 12)
+    if j < count { a := a +% y }
+    mix(a, b, c, d, 8, 7)
+}
+
+inline fn rounds(
+    comptime n: u64,
+    v0: &mut u32x16, v1: &mut u32x16, v2: &mut u32x16, v3: &mut u32x16,
+    v4: &mut u32x16, v5: &mut u32x16, v6: &mut u32x16, v7: &mut u32x16,
+    v8: &mut u32x16, v9: &mut u32x16, v10: &mut u32x16, v11: &mut u32x16,
+    v12: &mut u32x16, v13: &mut u32x16, v14: &mut u32x16, v15: &mut u32x16,
+    m0: u32x16, m1: u32x16, m2: u32x16, m3: u32x16,
+    m4: u32x16, m5: u32x16, m6: &u32x16, m7: u32x16,
+    m8: u32x16, m9: u32x16, m10: u32x16, m11: &u32x16,
+    m12: u32x16, m13: &u32x16, m14: &u32x16, m15: u32x16
+) {
+    // Round 1
+    g(v0, v4, v8, v12, n, 0, m0, 1, m1)
+    g(v1, v5, v9, v13, n, 2, m2, 3, m3)
+    g(v2, v6, v10, v14, n, 4, m4, 5, m5)
+    g(v3, v7, v11, v15, n, 6, m6, 7, m7)
+    g(v0, v5, v10, v15, n, 8, m8, 9, m9)
+    g(v1, v6, v11, v12, n, 10, m10, 11, m11)
+    g(v2, v7, v8, v13, n, 12, m12, 13, m13)
+    g(v3, v4, v9, v14, n, 14, m14, 15, m15)
+
+    // Round 2
+    g(v0, v4, v8, v12, n, 2, m2, 6, m6)
+    g(v1, v5, v9, v13, n, 3, m3, 10, m10)
+    g(v2, v6, v10, v14, n, 7, m7, 0, m0)
+    g(v3, v7, v11, v15, n, 4, m4, 13, m13)
+    g(v0, v5, v10, v15, n, 1, m1, 11, m11)
+    g(v1, v6, v11, v12, n, 12, m12, 5, m5)
+    g(v2, v7, v8, v13, n, 9, m9, 14, m14)
+    g(v3, v4, v9, v14, n, 15, m15, 8, m8)
+
+    // Round 3
+    g(v0, v4, v8, v12, n, 3, m3, 4, m4)
+    g(v1, v5, v9, v13, n, 10, m10, 12, m12)
+    g(v2, v6, v10, v14, n, 13, m13, 2, m2)
+    g(v3, v7, v11, v15, n, 7, m7, 14, m14)
+    g(v0, v5, v10, v15, n, 6, m6, 5, m5)
+    g(v1, v6, v11, v12, n, 9, m9, 0, m0)
+    g(v2, v7, v8, v13, n, 11, m11, 15, m15)
+    g(v3, v4, v9, v14, n, 8, m8, 1, m1)
+
+    // Round 4
+    g(v0, v4, v8, v12, n, 10, m10, 7, m7)
+    g(v1, v5, v9, v13, n, 12, m12, 9, m9)
+    g(v2, v6, v10, v14, n, 14, m14, 3, m3)
+    g(v3, v7, v11, v15, n, 13, m13, 15, m15)
+    g(v0, v5, v10, v15, n, 4, m4, 0, m0)
+    g(v1, v6, v11, v12, n, 11, m11, 2, m2)
+    g(v2, v7, v8, v13, n, 5, m5, 8, m8)
+    g(v3, v4, v9, v14, n, 1, m1, 6, m6)
+
+    // Round 5
+    g(v0, v4, v8, v12, n, 12, m12, 13, m13)
+    g(v1, v5, v9, v13, n, 9, m9, 11, m11)
+    g(v2, v6, v10, v14, n, 15, m15, 10, m10)
+    g(v3, v7, v11, v15, n, 14, m14, 8, m8)
+    g(v0, v5, v10, v15, n, 7, m7, 2, m2)
+    g(v1, v6, v11, v12, n, 5, m5, 3, m3)
+    g(v2, v7, v8, v13, n, 0, m0, 1, m1)
+    g(v3, v4, v9, v14, n, 6, m6, 4, m4)
+
+    // Round 6
+    g(v0, v4, v8, v12, n, 9, m9, 14, m14)
+    g(v1, v5, v9, v13, n, 11, m11, 5, m5)
+    g(v2, v6, v10, v14, n, 8, m8, 12, m12)
+    g(v3, v7, v11, v15, n, 15, m15, 1, m1)
+    g(v0, v5, v10, v15, n, 13, m13, 3, m3)
+    g(v1, v6, v11, v12, n, 0, m0, 10, m10)
+    g(v2, v7, v8, v13, n, 2, m2, 6, m6)
+    g(v3, v4, v9, v14, n, 4, m4, 7, m7)
+
+    // Round 7
+    g(v0, v4, v8, v12, n, 11, m11, 15, m15)
+    g(v1, v5, v9, v13, n, 5, m5, 0, m0)
+    g(v2, v6, v10, v14, n, 1, m1, 9, m9)
+    g(v3, v7, v11, v15, n, 8, m8, 6, m6)
+    g(v0, v5, v10, v15, n, 14, m14, 10, m10)
+    g(v1, v6, v11, v12, n, 2, m2, 12, m12)
+    g(v2, v7, v8, v13, n, 3, m3, 4, m4)
+    g(v3, v4, v9, v14, n, 7, m7, 13, m13)
+}
+
+inline fn inject(x: &mut u32x16, m: &[u8], base: u64,
+                 comptime n: u64, comptime side: u64, comptime pos: u64) {
+    if pos < n { x := vpaddd(x, m.u32x16(base + 64 * (n * side + pos))) }
+}
+
+inline fn eight(
+    m: &[u8], base: u64, comptime n: u64,
+    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
+    a4: &mut u32x16, a5: &mut u32x16, a6: &mut u32x16, a7: &mut u32x16,
+    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
+    b4: &mut u32x16, b5: &mut u32x16, b6: &mut u32x16, b7: &mut u32x16,
+    c0: &mut u32x16, c1: &mut u32x16, c2: &mut u32x16, c3: &mut u32x16,
+    c4: &mut u32x16, c5: &mut u32x16, c6: &mut u32x16, c7: &mut u32x16,
+    d0: &mut u32x16, d1: &mut u32x16, d2: &mut u32x16, d3: &mut u32x16,
+    d4: &mut u32x16, d5: &mut u32x16, d6: &mut u32x16, d7: &mut u32x16,
+    comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
+    comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64
+) {
+    inject(a0, m, base, n, 0, p0)
+    inject(a1, m, base, n, 0, p2)
+    inject(a2, m, base, n, 0, p4)
+    inject(a3, m, base, n, 0, p6)
+    inject(a4, m, base, n, 1, p0)
+    inject(a5, m, base, n, 1, p2)
+    inject(a6, m, base, n, 1, p4)
+    inject(a7, m, base, n, 1, p6)
+    mix(a0, b0, c0, d0, 16, 12)
+    mix(a1, b1, c1, d1, 16, 12)
+    mix(a2, b2, c2, d2, 16, 12)
+    mix(a3, b3, c3, d3, 16, 12)
+    mix(a4, b4, c4, d4, 16, 12)
+    mix(a5, b5, c5, d5, 16, 12)
+    mix(a6, b6, c6, d6, 16, 12)
+    mix(a7, b7, c7, d7, 16, 12)
+    inject(a0, m, base, n, 0, p1)
+    inject(a1, m, base, n, 0, p3)
+    inject(a2, m, base, n, 0, p5)
+    inject(a3, m, base, n, 0, p7)
+    inject(a4, m, base, n, 1, p1)
+    inject(a5, m, base, n, 1, p3)
+    inject(a6, m, base, n, 1, p5)
+    inject(a7, m, base, n, 1, p7)
+    mix(a0, b0, c0, d0, 8, 7)
+    mix(a1, b1, c1, d1, 8, 7)
+    mix(a2, b2, c2, d2, 8, 7)
+    mix(a3, b3, c3, d3, 8, 7)
+    mix(a4, b4, c4, d4, 8, 7)
+    mix(a5, b5, c5, d5, 8, 7)
+    mix(a6, b6, c6, d6, 8, 7)
+    mix(a7, b7, c7, d7, 8, 7)
+}
+
+inline fn round(
+    m: &[u8], base: u64, comptime n: u64,
+    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
+    a4: &mut u32x16, a5: &mut u32x16, a6: &mut u32x16, a7: &mut u32x16,
+    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
+    b4: &mut u32x16, b5: &mut u32x16, b6: &mut u32x16, b7: &mut u32x16,
+    c0: &mut u32x16, c1: &mut u32x16, c2: &mut u32x16, c3: &mut u32x16,
+    c4: &mut u32x16, c5: &mut u32x16, c6: &mut u32x16, c7: &mut u32x16,
+    d0: &mut u32x16, d1: &mut u32x16, d2: &mut u32x16, d3: &mut u32x16,
+    d4: &mut u32x16, d5: &mut u32x16, d6: &mut u32x16, d7: &mut u32x16,
+    comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
+    comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64,
+    comptime p8: u64, comptime p9: u64, comptime p10: u64, comptime p11: u64,
+    comptime p12: u64, comptime p13: u64, comptime p14: u64, comptime p15: u64
+) {
+    eight(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        p0, p1, p2, p3, p4, p5, p6, p7)
+    eight(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b1, b2, b3, b0, b5, b6, b7, b4,
+        c2, c3, c0, c1, c6, c7, c4, c5,
+        d3, d0, d1, d2, d7, d4, d5, d6,
+        p8, p9, p10, p11, p12, p13, p14, p15)
+}
+
+inline fn compress32(
+    m: &[u8], ct: &[u32; 64], flags: u32, comptime n: u64, comptime hi: u64,
+    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
+    a4: &mut u32x16, a5: &mut u32x16, a6: &mut u32x16, a7: &mut u32x16,
+    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
+    b4: &mut u32x16, b5: &mut u32x16, b6: &mut u32x16, b7: &mut u32x16
+) {
+    var k0: u64 := 0x6A09E667
+    var c0: u32x16 := broadcast_u32x16(k0)
+    var c4: u32x16 := broadcast_u32x16(k0)
+    var k1: u64 := 0xBB67AE85
+    var c1: u32x16 := broadcast_u32x16(k1)
+    var c5: u32x16 := broadcast_u32x16(k1)
+    var k2: u64 := 0x3C6EF372
+    var c2: u32x16 := broadcast_u32x16(k2)
+    var c6: u32x16 := broadcast_u32x16(k2)
+    var k3: u64 := 0xA54FF53A
+    var c3: u32x16 := broadcast_u32x16(k3)
+    var c7: u32x16 := broadcast_u32x16(k3)
+    var bytes: u64 := 4 * n
+    var d0: u32x16 := ct.u32x16(0)
+    var d1: u32x16 := ct.u32x16(hi)
+    var d2: u32x16 := broadcast_u32x16(bytes)
+    var d3: u32x16 := broadcast_u32x16(flags)
+    var d4: u32x16 := ct.u32x16(192 - hi)
+    var d5: u32x16 := ct.u32x16(192)
+    var d6: u32x16 := broadcast_u32x16(bytes)
+    var d7: u32x16 := broadcast_u32x16(flags)
+    var base: u64 := 0
+
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1)
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6)
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4)
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7)
+    round(m, base, n,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+        b0, b1, b2, b3, b4, b5, b6, b7,
+        c0, c1, c2, c3, c4, c5, c6, c7,
+        d0, d1, d2, d3, d4, d5, d6, d7,
+        11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13)
+
+    a0 := a0 ^ c0
+    a1 := a1 ^ c1
+    a2 := a2 ^ c2
+    a3 := a3 ^ c3
+    a4 := a4 ^ c4
+    a5 := a5 ^ c5
+    a6 := a6 ^ c6
+    a7 := a7 ^ c7
+    if n > 4 {
+        b0 := b0 ^ d0
+        b1 := b1 ^ d1
+        b2 := b2 ^ d2
+        b3 := b3 ^ d3
+        b4 := b4 ^ d4
+        b5 := b5 ^ d5
+        b6 := b6 ^ d6
+        b7 := b7 ^ d7
+    }
+}
+
+inline fn words4(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16) {
+    let lo = unpacklo32(a, b)
+    b := unpackhi32(a, b)
+    a := unpacklo32(c, d)
+    let hi = unpackhi32(c, d)
+    c := unpacklo64(b, hi)
+    d := unpackhi64(b, hi)
+    b := unpackhi64(lo, a)
+    a := unpacklo64(lo, a)
+}
+
+inline fn quarters(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16) {
+    let lo = shufi32x4(a, b, 0x44)
+    b := shufi32x4(a, b, 0xee)
+    a := shufi32x4(c, d, 0x44)
+    let hi = shufi32x4(c, d, 0xee)
+    c := shufi32x4(b, hi, 0x88)
+    d := shufi32x4(b, hi, 0xdd)
+    b := shufi32x4(lo, a, 0xdd)
+    a := shufi32x4(lo, a, 0x88)
+}
+
+inline fn square(
+    r0: &mut u32x16, r1: &mut u32x16, r2: &mut u32x16, r3: &mut u32x16,
+    r4: &mut u32x16, r5: &mut u32x16, r6: &mut u32x16, r7: &mut u32x16,
+    r8: &mut u32x16, r9: &mut u32x16, r10: &mut u32x16, r11: &mut u32x16,
+    r12: &mut u32x16, r13: &mut u32x16, r14: &mut u32x16, r15: &mut u32x16
+) {
+    words4(r0, r1, r2, r3)
+    words4(r4, r5, r6, r7)
+    words4(r8, r9, r10, r11)
+    words4(r12, r13, r14, r15)
+    quarters(r0, r4, r8, r12)
+    quarters(r1, r5, r9, r13)
+    quarters(r2, r6, r10, r14)
+    quarters(r3, r7, r11, r15)
+}

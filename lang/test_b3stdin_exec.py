@@ -1018,6 +1018,209 @@ class TestB3StdinExecutables(unittest.TestCase):
         )
         self.assertEqual(tup, ("call", "id8", [("bin", "%", ("bin", "+", ("name", "x"), ("num", 1)), ("num", 256))]))
 
+    def test_exec_read_words_seed_and_le_bytes_parity(self):
+        """Causal parity test for `ExecRead.lean` and `verify2-rs/src/exec_read.rs` against
+        `ode2_ocl.py`:
+        1. A `spec fn` with only `&[u8; N]` parameters that calls built-in `words(...)` and
+           returns `[u32; M]` must be classified as word-mode (not wrapped in `le_bytes(4, ...)`).
+        2. A non-word-mode `spec fn` returning `[u64; N]` must be wrapped in `le_bytes(8, ...)`
+           identically by both Lean `odeverify --exec` and Rust `ode-verify2 --exec`."""
+        import ode_exec_prove as ep
+        cases = [
+            (
+                "words_seed",
+                (
+                    "spec fn z16() -> [u8; 16] {\n"
+                    "    [0 for i in 0..16]\n"
+                    "}\n\n"
+                    "spec fn w0(b: &[u8; 16]) -> [u32; 4] {\n"
+                    "    [words(b)[i] for i in 0..4]\n"
+                    "}\n\n"
+                    "fn emit_z16(out: &out [u8; 16])\n"
+                    "    ensures out == z16()\n"
+                    "{\n"
+                    "    out[0] := 0\n"
+                    "    out[1] := 0\n"
+                    "    out[2] := 0\n"
+                    "    out[3] := 0\n"
+                    "    out[4] := 0\n"
+                    "    out[5] := 0\n"
+                    "    out[6] := 0\n"
+                    "    out[7] := 0\n"
+                    "    out[8] := 0\n"
+                    "    out[9] := 0\n"
+                    "    out[10] := 0\n"
+                    "    out[11] := 0\n"
+                    "    out[12] := 0\n"
+                    "    out[13] := 0\n"
+                    "    out[14] := 0\n"
+                    "    out[15] := 0\n"
+                    "}\n\n"
+                    "fn emit16(out: &out [u32; 4], b: &[u8; 16])\n"
+                    "    ensures out == w0(b)\n"
+                    "{\n"
+                    "    let v: u32x4 = b.u32x4(0)\n"
+                    "    out.u32x4(0) := v\n"
+                    "}\n"
+                ),
+                ["emit_z16", "emit16"],
+                (
+                    "spec fn z16() -> [u8; 16] {\n"
+                    "    [0 for i in 0..16]\n"
+                    "}\n\n"
+                    "spec fn w0(b: &[u8; 16]) -> [u32; 4] {\n"
+                    "    [words(b)[i] for i in 0..4]\n"
+                    "}\n\n"
+                    "executable {\n"
+                    "    requires stdin.len <= 0\n"
+                    "    ensures stdout == bytes_of(w0(z16()))\n"
+                    "    needs(avx)\n"
+                    "    stack(128)\n"
+                    "}\n"
+                ),
+                16,
+                "(call bytes_of (call w0 (call z16)))",
+                [
+                    "lea rdi, [rsp + 16]",
+                    "call emit_z16",
+                    "lea rdi, [rsp + 0]",
+                    "lea rsi, [rsp + 16]",
+                    "call emit16",
+                ],
+            ),
+            (
+                "le_bytes_u64",
+                (
+                    "spec fn pack64(x: u64) -> [u64; 1] {\n"
+                    "    [x for i in 0..1]\n"
+                    "}\n\n"
+                    "fn emit8(out: &out [u8; 8])\n"
+                    "    ensures out == pack64(0x44434241)\n"
+                    "{\n"
+                    "    out[0] := 65\n"
+                    "    out[1] := 66\n"
+                    "    out[2] := 67\n"
+                    "    out[3] := 68\n"
+                    "    out[4] := 0\n"
+                    "    out[5] := 0\n"
+                    "    out[6] := 0\n"
+                    "    out[7] := 0\n"
+                    "}\n"
+                ),
+                ["emit8"],
+                (
+                    "spec fn pack64(x: u64) -> [u64; 1] {\n"
+                    "    [x for i in 0..1]\n"
+                    "}\n\n"
+                    "executable {\n"
+                    "    requires stdin.len <= 0\n"
+                    "    ensures stdout == pack64(0x44434241)\n"
+                    "    stack(128)\n"
+                    "}\n"
+                ),
+                8,
+                "(call pack64 (num 1145258561))",
+                [
+                    "lea rdi, [rsp + 0]",
+                    "call emit8",
+                ],
+            ),
+        ]
+        for label, src_ode, fn_names, carol_ocl_text, nbytes, out_sexpr, call_insns in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory(prefix=f"par_{label}_") as ptd:
+                    ode_p = os.path.join(ptd, f"{label}.ode")
+                    ocl_p = os.path.join(ptd, f"{label}.ocl")
+                    with open(ode_p, "w", encoding="utf-8") as f:
+                        f.write(src_ode)
+                    with open(ocl_p, "w", encoding="utf-8") as f:
+                        f.write(carol_ocl_text)
+                    lib_objs = []
+                    for fn_name in fn_names:
+                        obj_p = os.path.join(ptd, f"{fn_name}.o")
+                        ode_audit.pack_verified(ode_p, obj_p, fn_name=fn_name, target="x86_64", verifier=self.vmode)
+                        lib_objs.append((fn_name, Path(obj_p).read_bytes()))
+                    start_asm = [
+                        "sub rsp, 64",
+                        "mov rax, 0",
+                        "mov rdi, 0",
+                        "mov rsi, rsp",
+                        "mov rdx, 1",
+                        "syscall",
+                        "cmp rax, 0",
+                        "je .eof",
+                        "jmp .err",
+                        ".eof:",
+                        *call_insns,
+                        "mov rbx, 0",
+                        ".wloop:",
+                        f"cmp rbx, {nbytes}",
+                        "je .wdone",
+                        "mov rax, 1",
+                        "mov rdi, 1",
+                        "lea rsi, [rsp + 0]",
+                        "add rsi, rbx",
+                        f"mov rdx, {nbytes}",
+                        "sub rdx, rbx",
+                        "syscall",
+                        f"cmp rax, {nbytes}",
+                        "ja .err",
+                        "add rbx, rax",
+                        "jmp .wloop",
+                        ".wdone:",
+                        "mov rax, 231",
+                        "mov rdi, 0",
+                        "syscall",
+                        ".err:",
+                        "mov rax, 231",
+                        "mov rdi, 1",
+                        "syscall",
+                    ]
+                    where = {}
+                    start_o = x86_asm.build_elf("_start", "_start", start_asm, [], [], where=where)
+                    wpc = where[".wloop"]
+                    bx_reg = ep._reg_idx(False, "rbx")
+                    places = {
+                        wpc: {
+                            "pc": wpc,
+                            "nvars": 3,
+                            "sp_off": -64,
+                            "failed": False,
+                            "stdin_eof": True,
+                            "keep": [ep.RSP],
+                            "loop_vars": [(bx_reg, 2)],
+                            "facts": [ep.r_sub(ep.r_const(nbytes), ep.r_var(2))],
+                            "stdin_pos": ep.r_var(1),
+                            "stdout_run": (out_sexpr, nbytes, ep.r_var(2)),
+                            "spans": [("specBytes", -64, nbytes, out_sexpr)],
+                            "decreases": ep.r_sub(ep.r_const(nbytes), ep.r_var(2)),
+                        }
+                    }
+                    pairs = []
+                    for fn_name, ob in lib_objs:
+                        elf_o = ode_audit.parse_elf64(ob)
+                        ocl_o = elf_o["by_name"][".ode.ocl"][0]["body"]
+                        pairs.append((fn_name, ocl_o))
+                    order_b = carol_ocl_text.encode("utf-8")
+                    callees = ep.parse_callee_contracts_from_ocl("x86-64", pairs, order_b)
+                    defs = ep.parse_defs_from_ocl(order_b, pairs)
+                    start_proof = ep.prove_start_elf(
+                        start_o, "x86-64", 128, 0, out_sexpr, callees, places, defs=defs,
+                    )
+                    out_bin = _build_adversarial_x86(
+                        lib_objs,
+                        start_asm,
+                        start_proof,
+                        order_b,
+                        ptd,
+                        label,
+                    )
+                    res = ode_exec.audit_executable(out_bin, expect_ocl_path=ocl_p, verifier="both")
+                    self.assertEqual(res["verdict"], "shown", f"{label}: {res.get('errors')}")
+                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    for vname, vres in res["verifiers"].items():
+                        self.assertTrue(vres["ok"], f"{label}/{vname}: {vres['output']}")
+
 
 if __name__ == "__main__":
     unittest.main()

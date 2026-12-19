@@ -499,7 +499,9 @@ mutual
 end
 
 def computeWordModeFns (fns : List OSpecFn) : List String :=
-  let init := fns.filterMap fun sf =>
+  -- Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_ocl.py`).
+  let seed := if fns.any (fun sf => sf.name == "words") then [] else ["words"]
+  let init := seed ++ fns.filterMap fun sf =>
     if sf.retTy.isWordArray && sf.params.any (fun p => match p.2 with | .ref _ inner => inner.isWordArray | _ => false) then
       some sf.name
     else if sf.retTy == .prim "u32" && sf.params.any (fun p => p.2 == .prim "u32") && exprHasRotR sf.body then

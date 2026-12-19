@@ -120,7 +120,7 @@ enum SpecTy {
     U32,
     U64,
     ByteSlice,
-    ByteArr(u64),
+    Arr(u64, u64), // (elem_bytes, len)
     WordArr(Option<u64>),
     Other,
 }
@@ -132,17 +132,31 @@ impl SpecTy {
     fn is_word_param(&self) -> bool {
         matches!(self, SpecTy::U32 | SpecTy::WordArr(_))
     }
+    fn elem_bytes(&self) -> u64 {
+        match self {
+            SpecTy::U8 => 1,
+            SpecTy::U16 => 2,
+            SpecTy::U32 | SpecTy::WordArr(_) => 4,
+            SpecTy::U64 => 8,
+            SpecTy::Arr(eb, _) => *eb,
+            _ => 1,
+        }
+    }
+    fn is_fixed_array(&self) -> bool {
+        matches!(self, SpecTy::Arr(_, _) | SpecTy::WordArr(Some(_)))
+    }
     fn width_bits(&self) -> u32 {
         match self {
             SpecTy::U8 => 8,
             SpecTy::U16 => 16,
             SpecTy::U32 | SpecTy::WordArr(_) => 32,
+            SpecTy::Arr(eb, _) if *eb > 1 => (*eb as u32) * 8,
             _ => 64,
         }
     }
     fn const_len(&self) -> Option<u64> {
         match self {
-            SpecTy::ByteArr(n) => Some(*n),
+            SpecTy::Arr(_, n) => Some(*n),
             SpecTy::WordArr(Some(n)) => Some(*n),
             _ => None,
         }
@@ -253,7 +267,7 @@ impl Parser {
                 self.expect_sym("]")?;
                 return Ok(match elem {
                     SpecTy::U32 => SpecTy::WordArr(Some(n)),
-                    _ => SpecTy::ByteArr(n),
+                    other => SpecTy::Arr(other.elem_bytes(), n),
                 });
             }
             self.expect_sym("]")?;
@@ -1039,7 +1053,11 @@ pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefD
     }
     let (max_stdin, stack, needs, out_ast) =
         exec_blk.ok_or_else(|| "exec-read: missing `executable { ... }` block".to_string())?;
+    // Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_ocl.py` and `ExecRead.lean`).
     let mut word_fns: HashSet<String> = HashSet::new();
+    if !raw_fns.iter().any(|f| f.name == "words") {
+        word_fns.insert("words".to_string());
+    }
     for f in &raw_fns {
         if (f.ret_ty.is_word_array() && f.params.iter().any(|(_, t)| t.is_word_array()))
             || (f.ret_ty == SpecTy::U32
@@ -1066,9 +1084,23 @@ pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefD
     let mut defs = HashMap::new();
     for f in &raw_fns {
         let wm = word_fns.contains(&f.name);
-        let wbits = f.ret_ty.width_bits();
+        let eb = f.ret_ty.elem_bytes();
+        let wbits = if f.ret_ty.is_fixed_array() && eb > 1 {
+            (eb as u32) * 8
+        } else {
+            f.ret_ty.width_bits()
+        };
         let env_tys: HashMap<String, SpecTy> = f.params.iter().cloned().collect();
-        let body = lower_ast(&fn_param_tys, &word_fns, &env_tys, wbits, wm, &f.body)?;
+        let mut body = lower_ast(&fn_param_tys, &word_fns, &env_tys, wbits, wm, &f.body)?;
+        if f.ret_ty.is_fixed_array() && !wm && eb > 1 {
+            let already_le = matches!(
+                &body,
+                SExpr::List(xs) if xs.len() >= 2 && xs[0].as_atom() == Some("call") && xs[1].as_atom() == Some("le_bytes")
+            );
+            if !already_le {
+                body = s_call("le_bytes", vec![s_num(eb), body]);
+            }
+        }
         defs.insert(
             f.name.clone(),
             DefDecl {

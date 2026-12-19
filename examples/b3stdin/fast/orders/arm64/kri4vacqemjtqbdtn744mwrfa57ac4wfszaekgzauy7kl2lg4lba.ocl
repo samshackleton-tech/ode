@@ -1,0 +1,4 @@
+contract (a0: &out [u8; 1792], a1: &[u8; 1792]) {
+    ensures a0 == a1
+    stack(0)
+}
