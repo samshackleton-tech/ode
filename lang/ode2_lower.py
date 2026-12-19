@@ -139,9 +139,10 @@ class DirectLowerer:
             ib = ty.inner.base
             if isinstance(ib, NamedType) and ib.name in self.tm.structs:
                 sl = self.tm.structs[ib.name]
+                tr = ty.inner.trace or sl.all_trace
                 arr = TypeRef(
-                    base=ArrayType(elem=TypeRef(base=IntType("u8", line=ty.line), trace=ty.inner.trace, line=ty.line), length=IntLit(sl.total_bytes, ty.line), line=ty.line),
-                    trace=ty.inner.trace, align=max(ty.inner.align, sl.align), line=ty.line,
+                    base=ArrayType(elem=TypeRef(base=IntType("u8", line=ty.line), trace=tr, line=ty.line), length=IntLit(sl.total_bytes, ty.line), line=ty.line),
+                    trace=tr, align=max(ty.inner.align, sl.align), line=ty.line,
                 )
                 return RefType(mode=ty.mode, inner=arr, exit_type=None, line=ty.line)
             return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner), exit_type=None, line=ty.line)
@@ -211,9 +212,9 @@ class DirectLowerer:
                     fl = self.tm.structs[sn].field_map[expr.field]
                     offset = IntLit(fl.offset, expr.line)
                     if fl.elem_bytes == 1:
-                        return IndexExpr(inner, offset, expr.line)
+                        return IndexExpr(base, offset, expr.line)
                     h = self._need_rd_helper(fl.elem_bytes)
-                    return CallExpr(IdentExpr(h, expr.line), [inner, offset], expr.line)
+                    return CallExpr(IdentExpr(h, expr.line), [base, offset], expr.line)
             return FieldExpr(base, expr.field, expr.line)
         if isinstance(expr, BinExpr):
             return BinExpr(expr.op, rw(expr.lhs), rw(expr.rhs), expr.line)
@@ -235,7 +236,25 @@ class DirectLowerer:
                 )
             return CallExpr(callee, args, expr.line)
         if isinstance(expr, IndexExpr):
-            return IndexExpr(rw(expr.base), rw(expr.idx), expr.line)
+            base = rw(expr.base)
+            idx = rw(expr.idx)
+            inner = base.expr if isinstance(base, OldExpr) else base
+            if isinstance(inner, IdentExpr) and inner.name in env_types:
+                ty = env_types[inner.name]
+                if ty is not None:
+                    b = ty.base if isinstance(ty, TypeRef) else ty
+                    ib = b.inner.base if isinstance(b, RefType) else b
+                    if isinstance(ib, ArrayType):
+                        eb = self._array_elem_bytes(ty)
+                        if eb in (2, 8):
+                            off = (
+                                IntLit(idx.value * eb, expr.line)
+                                if isinstance(idx, IntLit)
+                                else BinExpr("*", idx, IntLit(eb, expr.line), expr.line)
+                            )
+                            h = self._need_rd_helper(eb)
+                            return CallExpr(IdentExpr(h, expr.line), [base, off], expr.line)
+            return IndexExpr(base, idx, expr.line)
         if isinstance(expr, SliceExpr):
             return SliceExpr(rw(expr.base), rw(expr.lo), rw(expr.hi), expr.line)
         if isinstance(expr, IfExpr):

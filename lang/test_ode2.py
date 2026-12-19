@@ -3362,6 +3362,144 @@ extern "C" fn read_safe(buf: &[trace u8], i: trace u64<0..1000000>) -> trace u64
             with self.assertRaises(ode_audit.PackProofError):
                 ode_audit.pack_verified(p_oob, obj_oob, target="x86_64", c_abi=True, verifier="both")
 
+    def test_multibyte_array_spec_index_struct_trace_and_same_fallback(self):
+        """Causal tests for three Report 273 compiler/prover fixes:
+        1. `a[i]` on byte-backed `&[u64; N]` / `&[u16; N]` in specs lowers to little-endian word reads (`__ode2_rd_u64` / `__ode2_rd_u16`), not byte `i`.
+        2. Structs whose fields are all `trace` propagate `trace` cleanly to `&Struct` parameters, while mixed structs stay out of the trace.
+        3. `_drain_need_same(..., allow_full=True)` on `t same` settles multi-quotient argument equalities (e.g. 254-bit shift-and-add)."""
+        # 1. `&[u64; 2]` and `&[u16; 4]` indexing in `spec fn` & `ensures` (const & dynamic index)
+        src_u64 = """
+spec fn sum_u64_2(a: &[u64; 2]) -> nat {
+    a[0] + a[1]
+}
+
+extern "C" fn add_u64_arr(p: &[trace u64; 2]) -> trace u64
+    requires p[0] < 1000000, p[1] < 1000000
+    ensures result == sum_u64_2(p)
+    stack(32)
+{
+    let a = p[0]
+    let b = p[1]
+    return a + b
+}
+"""
+        src_u16 = """
+extern "C" fn pick_u16(p: &[trace u16; 4], k: trace u64<0..4>) -> trace u64
+    ensures result == p[k]
+    stack(32)
+{
+    let v: trace u64 = p[k]
+    return v
+}
+"""
+        src_u64_wrong = """
+extern "C" fn bad_u64_idx(p: &[trace u64; 2]) -> trace u64
+    ensures result == p[1]
+    stack(32)
+{
+    return p[0]
+}
+"""
+        # 2. All-trace struct parameter propagation + mixed-trace struct stays oblivious
+        src_trace_struct = """
+struct TracePair { hi: trace u64, lo: trace u64 }
+
+extern "C" fn cmp_pair(a: &TracePair, b: &TracePair) -> trace u64<0..2>
+    ensures result == (if a.hi > b.hi { 1 } else { 0 })
+    stack(32)
+{
+    if a.hi > b.hi {
+        return 1
+    }
+    return 0
+}
+"""
+        src_mixed_struct = """
+struct MixedPair { pub_x: trace u64, sec_y: u64 }
+
+extern "C" fn leak_mixed(m: &MixedPair) -> trace u64<0..2>
+    ensures result == (if m.sec_y == 0 { 1 } else { 0 })
+    stack(32)
+{
+    if m.sec_y == 0 {
+        return 1
+    }
+    return 0
+}
+"""
+        # 3. 254-bit shift-step congruence (`t same` with two 125/127-bit quotient relations)
+        P64, B125, B127 = 1 << 64, 1 << 125, 1 << 127
+        M61, M62, M63 = (1 << 61) - 1, 1 << 62, (1 << 63) - 1
+        src_same_q = f"""
+struct U256 {{ w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64 }}
+
+spec fn shl_steps(bh: nat, bl: nat, rem: nat) -> nat
+    decreases rem
+{{
+    if rem == 0 {{ bh }}
+    else {{
+        let nbh = (bh % {B125}) * 2 + (bl / {B127})
+        let nbl = (bl % {B127}) * 2
+        shl_steps(nbh, nbl, rem - 1)
+    }}
+}}
+
+extern "C" fn run_shl_steps(x: &U256, n: trace u64<0..255>) -> trace u64
+    requires x.w3 < {M62}
+    ensures result == shl_steps(x.w3 * {P64} + x.w2, x.w1 * {P64} + x.w0, n) / {P64}
+    stack(128)
+{{
+    var x3: trace u64 := x.w3
+    var x2: trace u64 := x.w2
+    var x1: trace u64 := x.w1
+    var x0: trace u64 := x.w0
+    for i in 0..n
+        invariant x3 < {M62}
+        invariant shl_steps(x.w3 * {P64} + x.w2, x.w1 * {P64} + x.w0, n)
+                  == shl_steps(x3 * {P64} + x2, x1 * {P64} + x0, n - i)
+    {{
+        let xc2 = x2 >> 63
+        let xc1 = x1 >> 63
+        let xc0 = x0 >> 63
+        x3 := ((x3 & {M61}) << 1) + xc2
+        x2 := ((x2 & {M63}) << 1) + xc1
+        x1 := ((x1 & {M63}) << 1) + xc0
+        x0 := (x0 & {M63}) << 1
+    }}
+    return x3
+}}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            for name, src in [
+                ("u64_arr", src_u64),
+                ("u16_arr", src_u16),
+                ("trace_struct", src_trace_struct),
+                ("same_q", src_same_q),
+            ]:
+                p = os.path.join(td, f"{name}.ode")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(src)
+                cids = set()
+                for arch in ("x86_64", "arm64"):
+                    obj = os.path.join(td, f"{name}_{arch}.o")
+                    res = ode_audit.pack_verified(p, obj, target=arch, c_abi=True, verifier="both")
+                    self.assertEqual(res["verdict"], "shown", (name, arch, res))
+                    aud = ode_audit.audit_binary(obj, expect_contract=res["contract_b32"], verifier="both")
+                    self.assertEqual(aud["verdict"], "shown", (name, arch, aud))
+                    cids.add(res["contract_b32"])
+                self.assertEqual(len(cids), 1, (name, cids))
+
+            # Negative control: `p[1]` really reads word 1, not word 0 / byte 1.
+            p_bad = os.path.join(td, "bad_u64.ode")
+            with open(p_bad, "w", encoding="utf-8") as f:
+                f.write(src_u64_wrong)
+            with self.assertRaises(ode_audit.PackProofError):
+                ode_audit.pack_verified(p_bad, os.path.join(td, "bad_u64.o"), target="x86_64", c_abi=True, verifier="both")
+
+            # Negative control: mixed-trace struct parameter must stay out of the trace.
+            with self.assertRaises(ode2_type.Ode2TypeErr):
+                ode2_lower.lower_ode2_source(src_mixed_struct, "mixed.ode")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,7 @@ class StructLayout:
     total_bytes: int
     align: int
     all_scalar: bool           # True if every field is bool or u8..u64
+    all_trace: bool = False    # True if non-empty and every field is trace-authorized
 
 
 @dataclass
@@ -181,16 +182,18 @@ def _has_mutable_cap(ty):
     return isinstance(b, RefType) and b.mode in ("out", "mut")
 
 
-def _is_trace_type(ty):
+def _is_trace_type(ty, structs=None):
     if not isinstance(ty, TypeRef):
         return False
     if ty.trace:
         return True
     b = ty.base
     if isinstance(b, RefType):
-        return _is_trace_type(b.inner)
+        return _is_trace_type(b.inner, structs)
     if isinstance(b, (ArrayType, SliceType)):
-        return _is_trace_type(b.elem)
+        return _is_trace_type(b.elem, structs)
+    if isinstance(b, NamedType) and structs and b.name in structs:
+        return structs[b.name].all_trace
     return False
 
 
@@ -821,7 +824,7 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 else:
                     rty = _infer_expr_type(expr, cur_env, tm) or TypeRef(base=IntType('u64', line=st.line), line=st.line)
                 _check_expr_caps(expr, readonly_caps, out_caps, cur_cl, has_reveal, st.line)
-                clean = (expr is None or (st.ty is not None and _is_trace_type(rty))
+                clean = (expr is None or (st.ty is not None and _is_trace_type(rty, tm.structs))
                          or _expr_is_trace_clean(expr, cur_cl, tm.structs, tm.fn_trace_params))
                 if expr is not None:
                     _update_out_arg_clean(expr, cur_cl)
@@ -1011,9 +1014,10 @@ def check_module(file_ast, mod_maps=None):
                 if not (isinstance(b, IntType) or (isinstance(b, PrimType) and b.name == "bool")):
                     all_sc = False
             tot = ((off + max_al - 1) // max_al * max_al) if off > 0 else 0
+            all_tr = bool(fls) and all(_is_trace_type(fl.ty, structs) for fl in fls)
             structs[it.name] = StructLayout(
                 name=it.name, decl=it, idx_params=it.idx_params, fields=fls,
-                field_map=fmap, total_bytes=tot, align=max_al, all_scalar=all_sc,
+                field_map=fmap, total_bytes=tot, align=max_al, all_scalar=all_sc, all_trace=all_tr,
             )
 
     for it in file_ast.items:
@@ -1084,7 +1088,7 @@ def check_module(file_ast, mod_maps=None):
         for p in fn.params:
             if isinstance(p.ty.base, RefType) and isinstance(p.ty.base.inner.base, SliceType):
                 tlist.append(f"{p.name}_len")
-            if _is_trace_type(p.ty):
+            if _is_trace_type(p.ty, structs):
                 tlist.append(p.name)
         tm.fn_trace_params[fn.name] = tlist
 
@@ -1112,9 +1116,9 @@ def check_module(file_ast, mod_maps=None):
                     mut_caps.add(p.name)
                 if isinstance(b.inner.base, SliceType):
                     clean_vars.add(f"{p.name}_len")
-                if _is_trace_type(p.ty):
+                if _is_trace_type(p.ty, structs):
                     clean_vars.add(p.name)
-            elif _is_trace_type(p.ty):
+            elif _is_trace_type(p.ty, structs):
                 clean_vars.add(p.name)
 
         has_reveal = any(cl.kind == "reveal" for cl in fn.contracts)

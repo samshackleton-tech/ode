@@ -1808,7 +1808,7 @@ class Prover:
                     cands.append((pc_i, r, expr))
         return cands
 
-    def _drain_need_same(self, trial, rep):
+    def _drain_need_same(self, trial, rep, allow_full=False):
         """Try each argument equality once before committing to a call match."""
         cur_p = trial
         cur_r = rep
@@ -1820,6 +1820,8 @@ class Prover:
                 return None
             sf = [parse_row(s, cur_r.sparse_rows) for s in cur_r.raw_facts]
             rp = refutation(sf + [negation(sg[0])], quick=True)
+            if rp is None and allow_full:
+                rp = refutation(sf + [negation(sg[0])], quick=False)
             if rp is None:
                 return None
             cur_p = cur_p + proof_text(rp)
@@ -2168,7 +2170,7 @@ class Prover:
                         pairs.sort(key=lambda ab: (ab[0] + ab[1], ab[1]), reverse=True)
                     for ci_k, cj_k in pairs:
                         p_try_s = proof + [f"t same {ci_k * 256 + cj_k}"]
-                        same_res = self._drain_need_same(p_try_s, parse_reply(self.ask(p_try_s)))
+                        same_res = self._drain_need_same(p_try_s, parse_reply(self.ask(p_try_s)), allow_full=True)
                         if same_res is not None:
                             proof, next_rep = same_res
                             break
