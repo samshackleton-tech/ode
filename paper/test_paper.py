@@ -208,7 +208,7 @@ class PaperTests(unittest.TestCase):
         self.assertIn(r_zero["contract_id"], typ)
         for r_fix in (r_u8, r_zero):
             lit_no_lf = r_fix["canonical"].rstrip("\n").replace("\n", "\\n")
-            self.assertIn(lit_no_lf, typ, f"literal UTF-8 .ocl fixture missing from Table 3: {r_fix['contract_id']}")
+            self.assertIn(lit_no_lf, typ, f"literal UTF-8 .acc fixture missing from Table 3: {r_fix['contract_id']}")
             self.assertEqual(ode_canon.blake3_b32(r_fix["canonical"].encode("utf-8")), r_fix["contract_id"])
         # Pin the immutable digests of normative serializer lang/ode_canon.py and ELF predicate lang/ode_audit.py
         import ode_unified

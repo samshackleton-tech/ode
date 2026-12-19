@@ -4,9 +4,9 @@
 Exercises:
 1. Bob-first independent runner build (`bob_copy_want.ode` + `bob_short.ode` + `bob_gate_runner.py`)
    using ONLY Carol's three library orders (`elf_gate`, `b3_hdr`, `b32_verdict`) and Carol's
-   executable contract (`carol_gate_check.ocl`) — zero access to Alice's `.ode` sources or `.o` binaries.
+   executable contract (`carol_gate_check.acc`) — zero access to Alice's `.ode` sources or `.o` binaries.
 2. Alice's independent library builds (`elf_gate.ode`, `b3_hdr.ode`, `b32_verdict.ode`) against Carol's
-   three library orders — zero access to Bob's runner or `carol_gate_check.ocl`.
+   three library orders — zero access to Bob's runner or `carol_gate_check.acc`.
 3. Carol's zero-compiler, zero-prover link (`ode_link.link`) on BOTH `x86-64` and `arm64` under
    `ODE_PROOF_CACHE=0` and `--verifier both` (`odeverify --exec` + `ode-verify2 --exec`), confirming
    identical cross-ISA contract IDs (`needs=none`, 65 functions, 100% `.text` byte coverage).
@@ -43,15 +43,15 @@ import ode_exec
 import ode_link
 import shadow
 
-ELF_GATE_CID = "tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq"
+ELF_GATE_CID = "kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq"
 B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
 B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
 BOB_COPY_CID = "elsqeu5mvlzv25dgdaudij7ktzlfebgkebqxuhagahlrbgbx64fa"
 BOB_SHORT_CID = "3zu77msrznq5hzu33b6cqhkqvlvbc7ezhojy4lztz6j4yxcxg57a"
-ORDER_B_CID = "assedmadhsgeekgc4i7xuyustfxltec5i3yywetfvj3ycpvfjfua"
+ORDER_B_CID = "hwymyqa5i6c54lxoiuzhtoptcgrbtpa2mstf6ljw43tesppcwipa"
 
 ORDERS_DIR = HERE / "orders"
-CAROL_OCL = HERE / "carol_gate_check.ocl"
+CAROL_OCL = HERE / "carol_gate_check.acc"
 
 
 def _pack_one(src_name, out_path, pack_tgt, expected_cid):
@@ -103,7 +103,7 @@ class GateExecTests(unittest.TestCase):
                 cls.objs[key] = (out_p, cid, res)
 
         for exec_tgt, tag in (("x86-64", "x86"), ("arm64", "arm")):
-            # 1. Bob goes FIRST (only Carol's 3 orders, carol_gate_check.ocl, and Bob's 2 helpers).
+            # 1. Bob goes FIRST (only Carol's 3 orders, carol_gate_check.acc, and Bob's 2 helpers).
             runner_a = bob_gate_runner.build_runner(
                 exec_tgt, ORDERS_DIR, CAROL_OCL,
                 cls.objs[f"bob_copy_{tag}"][0].read_bytes(),

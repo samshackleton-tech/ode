@@ -1076,7 +1076,7 @@ def parse_param_storage(params_text, src="<ode>"):
 def normalize_contract_params(params_text):
     """Normalize High-Level Ode types (`u64`, `u32`, `u8`) in parameter lists to Ode spec `number`,
     stripping implementation-only `stack` / `stack(arch)` storage annotations so content-addressed
-    `.ocl` contracts stay storage-free. Returns `(normalized_params_text, extra_requires_lines)`."""
+    `.acc` contracts stay storage-free. Returns `(normalized_params_text, extra_requires_lines)`."""
     if not params_text.strip():
         return params_text, []
     parts = []

@@ -4,14 +4,14 @@ Carol wants a Linux program that reads standard input and writes the BLAKE3 hash
 
 Carol chooses two contracts:
 
-- **[A: library](orders/stream/x86_64/)** collects five function contracts: initialize a table of chaining values, copy that table, compute a new chaining value, store it, and finish with the last chunk. Each file's name is its contract ID plus `.ocl`.
-- **[B: executable](carol_b3stdin_stream_x86_64.ocl)** defines the required output from the input bytes. The runner must meet B assuming the library meets A. In particular the stack space it uses plus the space required at each call must fit B's budget.
+- **[A: library](orders/stream/x86_64/)** collects five function contracts: initialize a table of chaining values, copy that table, compute a new chaining value, store it, and finish with the last chunk. Each file's name is its contract ID plus `.acc`.
+- **[B: executable](carol_b3stdin_stream_x86_64.acc)** defines the required output from the input bytes. The runner must meet B assuming the library meets A. In particular the stack space it uses plus the space required at each call must fit B's budget.
 
 Give Alice A. Give Bob A and B. For x86-64 Linux with AVX, start at the repository root with these paths:
 
 ```sh
 A=examples/b3stdin/orders/stream/x86_64
-B=examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
+B=examples/b3stdin/carol_b3stdin_stream_x86_64.acc
 ```
 
 Build [the two verifiers](../../docs/ODE-FOR-AUDITORS.md) and `odeprove`, the tool Alice and Bob use to find proofs:
@@ -59,12 +59,12 @@ The audit should report `VERDICT: shown` and cover all of `.text`. The hash shou
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
 ```
 
-To swap suppliers, repeat Alice's step with [the second implementation](alice_blake3_stream_alt.ode), then Carol's step. Keep `runner.a` exactly as it is. For AArch64 use `--target arm64` and [A](orders/stream/arm64/) and [B](carol_b3stdin_stream_arm64.ocl) for that target. These are Linux programs; build and verification can run on another host.
+To swap suppliers, repeat Alice's step with [the second implementation](alice_blake3_stream_alt.ode), then Carol's step. Keep `runner.a` exactly as it is. For AArch64 use `--target arm64` and [A](orders/stream/arm64/) and [B](carol_b3stdin_stream_arm64.acc) for that target. These are Linux programs; build and verification can run on another host.
 
 <details>
 <summary>What the files contain and what the proof covers</summary>
 
-Each `.a` is a Unix archive of ELF64 objects with numbered members. Each object carries its own `.ode.ocl` and `.ode.proof`. There is no separate proof file. The runner archive starts with `_start`; its local functions have bodies and proofs. Only the selected library symbols can be left for later. A differently ordered library is fine. A missing or extra member, the wrong architecture, a different stack promise or an altered proof can stop the handoff even if the filenames look right.
+Each `.a` is a Unix archive of ELF64 objects with numbered members. Each object carries its own `.ode.acc` and `.ode.proof`. There is no separate proof file. The runner archive starts with `_start`; its local functions have bodies and proofs. Only the selected library symbols can be left for later. A differently ordered library is fine. A missing or extra member, the wrong architecture, a different stack promise or an altered proof can stop the handoff even if the filenames look right.
 
 Both verifiers check the runner against the exact bytes of B. At link time the decoded entry instructions and call bindings must survive relocation. Both verifiers then check all the functions and the entry again, with no assumptions about missing code. [The Lean argument](../../proof-core/SoundLink.lean) shows why a verified library with the required bindings suffices for the same decoded caller at its final address. [The integration test](../../lang/test_b3stdin_exec.py) exercises both delivery orders in separate installations. It tests the information needed by the builds, not the independence of two authors.
 

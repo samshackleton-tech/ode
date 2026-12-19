@@ -13,7 +13,7 @@ Subcommands (run `ode <cmd> --help` or `python3 lang/ode_tool.py <cmd> --help` f
     audit      Independently verify a library `.o` or static ELF64 executable without source (`--contract`, `--verifier`).
     advise     Inspect lowering and performance, or inspect an object and its embedded proof (`--line`).
     compare    Compare pipeline estimates across two `.ode` implementations.
-    canon      Print canonical `.ocl` contract text and 52-char BLAKE3 contract ID.
+    canon      Print canonical Accord `.acc` contract text and 52-char BLAKE3 contract ID.
     hash       Print the 52-char BLAKE3 source digest of an `.ode` module (for `use alias = "..."`).
     refute     Search for concrete counterexamples to a failing contract obligation.
     spec-test  Execute a contract specification on concrete JSON arguments.
@@ -2700,7 +2700,7 @@ def _run_build_exec(args):
     suffix = '_stream' if stream else ''
     examples = Path(ROOT)/'examples'/'b3stdin'
     stores = [os.path.join(ROOT, 'std'), *args.store]
-    order = Path(args.contract or examples/f'carol_b3stdin{suffix}_{arch}.ocl').read_bytes()
+    order = Path(args.contract or examples/f'carol_b3stdin{suffix}_{arch}.acc').read_bytes()
     folder = args.requires if args.cmd == 'build-runner' else examples/'orders'/('stream' if stream else '1k')/arch
     needs = ode_link.orders(folder)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2773,19 +2773,19 @@ def main(argv=None):
     p_hsh = sub.add_parser("hash", help="print the 52-char lowercase base-32 BLAKE3-256 module digest of .ode file(s)")
     p_hsh.add_argument("files", nargs="+", help=".ode module file(s) to hash")
 
-    p_can = sub.add_parser("canon", help="extract/canonicalize a contract to nameless .ocl and print its 52-char BLAKE3 ID")
-    p_can.add_argument("spec", help="Ode 2.0 .ode source file or .ocl contract file")
+    p_can = sub.add_parser("canon", help="extract/canonicalize a contract to nameless .acc and print its 52-char BLAKE3 ID")
+    p_can.add_argument("spec", help="Ode 2.0 .ode source file or Accord .acc contract file")
     p_can.add_argument("--contract", "--fn", dest="contract", default=None, help="function/contract name (required if file defines multiple)")
     p_can.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_can.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
-    p_can.add_argument("--out-dir", default=None, help="write hash-named <52-char-b32>.ocl file into this directory")
+    p_can.add_argument("--out-dir", default=None, help="write hash-named <52-char-b32>.acc file into this directory")
     p_can.add_argument("--glossary-out", default=None, help="write author-name glossary JSON to this path")
     p_can.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.ocl and .ode.proof, and audit")
+    p_pck = sub.add_parser("pack", help="compile .ode, bind symbol to ode_<52-char-b32>, embed .ode.acc and .ode.proof, and audit")
     p_pck.add_argument("source", help="Ode 2.0 .ode source file")
     p_pck.add_argument("--out", required=True, help="object or archive with embedded proof")
-    p_pck.add_argument("--contract", metavar="DIR", help="pack all C exports into an archive against this set of .ocl files")
+    p_pck.add_argument("--contract", metavar="DIR", help="pack all C exports into an archive against this set of .acc files")
     p_pck.add_argument("--fn", default=None, help="function name in source (default: last in source)")
     p_pck.add_argument("--target", default=None, help="target architecture (x86_64, arm64) for multi-target .ode")
     p_pck.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
@@ -2800,7 +2800,7 @@ def main(argv=None):
     p_aud = sub.add_parser("audit", help="check an object, archive or static Linux executable against a contract")
     p_aud.add_argument("binary", help="object, archive or static Linux executable to audit")
     p_aud.add_argument("--expect-contract", default=None, help="full 52-char lowercase base-32 BLAKE3 contract ID")
-    p_aud.add_argument("--contract", help="expected .ocl file or directory of library contracts")
+    p_aud.add_argument("--contract", help="expected .acc file or directory of library contracts")
     p_aud.add_argument("--requires", metavar="DIR", help="check a runner conditionally on these library contracts")
     p_aud.add_argument("--glossary", default=None, help="optional local glossary JSON for --show-contract rendering")
     p_aud.add_argument("--show-contract", action="store_true", help="print the verified canonical contract")
@@ -2820,13 +2820,13 @@ def main(argv=None):
     for p in (p_run, p_lex):
         p.add_argument("--requires", required=True, metavar="DIR", help="chosen set of library contracts")
     for p in (p_run, p_lex, p_bex):
-        p.add_argument("--contract", required=p != p_bex, help="chosen executable .ocl")
+        p.add_argument("--contract", required=p != p_bex, help="chosen executable .acc")
         p.add_argument("--out", required=True, help="runner archive" if p == p_run else "Linux executable")
         p.add_argument("--verifier", choices=("odeverify", "verify2", "both"), default="both")
         p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
 
-    p_st = sub.add_parser("spec-test", help="evaluate a `spec fn` in an Ode 2.0 .ode or .ocl file on concrete JSON inputs")
-    p_st.add_argument("spec", help="Ode 2.0 .ode or .ocl file")
+    p_st = sub.add_parser("spec-test", help="evaluate a `spec fn` in an Ode 2.0 .ode or Accord .acc file on concrete JSON inputs")
+    p_st.add_argument("spec", help="Ode 2.0 .ode or Accord .acc file")
     p_st.add_argument("--call", required=True, help="definition name (canonical e.g. f0, or glossary name with --glossary)")
     p_st.add_argument("--arg", action="append", default=[], help="JSON-encoded argument (repeat for each parameter)")
     p_st.add_argument("--store", "-S", action="append", default=[], help="directory to search for content-addressed `use` modules (repeatable)")
@@ -2961,7 +2961,7 @@ def main(argv=None):
         out_path = None
         if args.out_dir:
             os.makedirs(args.out_dir, exist_ok=True)
-            out_path = os.path.join(args.out_dir, ode_canon.ocl_filename(res["contract_id"]))
+            out_path = os.path.join(args.out_dir, ode_canon.acc_filename(res["contract_id"]))
             with open(out_path, "w", encoding="utf-8") as of:
                 of.write(res["canonical"])
         if args.glossary_out:
@@ -2971,7 +2971,7 @@ def main(argv=None):
         if args.json:
             payload = dict(res)
             if out_path is not None:
-                payload["ocl_path"] = out_path
+                payload["acc_path"] = out_path
             print(json.dumps(payload, indent=2, sort_keys=True))
             return 0
         print(f"BLAKE3(contract): {res['contract_id']}")

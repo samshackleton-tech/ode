@@ -69,17 +69,17 @@ def members(data):
 
 
 def orders(directory):
-    """The order is an exact set of canonical, content-addressed contracts."""
+    """The order is an exact set of canonical, content-addressed Accord contracts."""
     root = Path(directory)
     if not root.is_dir():
-        raise ValueError('a library order is a directory of <contract ID>.ocl files')
+        raise ValueError('a library order is a directory of <contract ID>.acc files')
     result = {}
     for p in sorted(root.iterdir()):
-        if not canon.HASH_OCL_RE.fullmatch(p.name) or not p.is_file():
-            raise ValueError(f'expected only hash-named .ocl files, found {p.name}')
+        if not canon.HASH_ACC_RE.fullmatch(p.name) or not p.is_file():
+            raise ValueError(f'expected only hash-named .acc files, found {p.name}')
         content = p.read_bytes()
         cid = canon.blake3_b32(content)
-        canon.check_ocl_filename(p, cid)
+        canon.check_acc_filename(p, cid)
         if not canon.is_canonical(content.decode('utf-8')):
             raise ValueError(f'not a canonical contract: {p.name}')
         result[canon.ode_symbol(cid)] = content
@@ -89,9 +89,9 @@ def orders(directory):
 
 
 def _contract(elf):
-    sections = elf['by_name'].get('.ode.ocl', [])
+    sections = elf['by_name'].get(obj.CONTRACT_SECTION, [])
     if len(sections) != 1 or sections[0]['flags'] or sections[0]['type'] != obj.SHT_PROGBITS:
-        raise ValueError('expected exactly one non-allocated .ode.ocl')
+        raise ValueError(f'expected exactly one non-allocated {obj.CONTRACT_SECTION}')
     return sections[0]['body']
 
 
@@ -163,7 +163,7 @@ def _entry(data, path, imports, order):
     sections = elf['by_name']
     types = {'.text': (1, 6), '.note.GNU-stack': (1, 0), '.rela.text': (4, 64),
              '.symtab': (2, 0), '.strtab': (3, 0), '.shstrtab': (3, 0),
-             '.ode.ocl': (1, 0), obj.PROOF_SECTION: (1, 0)}
+             obj.CONTRACT_SECTION: (1, 0), obj.PROOF_SECTION: (1, 0)}
     if (len(elf['sections']) != 1 + len(types) or sections.keys() != types.keys()
             or any((sections[k][0]['type'], sections[k][0]['flags']) != v for k, v in types.items())):
         raise ValueError('expected just entry code, call relocations, ELF tables, contract and proof')

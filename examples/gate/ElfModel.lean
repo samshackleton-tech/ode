@@ -4,9 +4,9 @@ structural validation for Carol's delivery gate (`examples/gate/elf_gate.ode`).
 
 1. Defines the declarative specification `ValidElf64ETRel elf want oclOff oclSz`
    capturing every structural, hook, executable-section, symbol-table,
-   export-name (`"ode_" ++ want`), relocation, and `.ode.ocl` bound invariant.
+   export-name (`"ode_" ++ want`), relocation, and `.ode.acc` bound invariant.
 2. Defines computable mirrors of the 39 canonical definitions `f0 .. f38`
-   of contract `tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq`.
+   of contract `kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq`.
 3. Proves `elfGateOut_sound`: whenever `elfGateOut elf want` has byte 0 equal
    to `1`, `ValidElf64ETRel elf want (rdU64 out 8) (rdU64 out 16)` holds.
 -/
@@ -84,7 +84,7 @@ def asciiBytes (s : String) : List Nat :=
 
 def textBytes : List Nat := [46, 116, 101, 120, 116]                                    -- ".text"
 def rodataBytes : List Nat := [46, 114, 111, 100, 97, 116, 97]                          -- ".rodata"
-def oclBytes : List Nat := [46, 111, 100, 101, 46, 111, 99, 108]                        -- ".ode.ocl"
+def oclBytes : List Nat := [46, 111, 100, 101, 46, 97, 99, 99]                          -- ".ode.acc"
 def proofBytes : List Nat := [46, 111, 100, 101, 46, 112, 114, 111, 111, 102]           -- ".ode.proof"
 def odePrefix : List Nat := [111, 100, 101, 95]                                         -- "ode_"
 
@@ -111,7 +111,7 @@ def AllowedRelaType (mach rType : Nat) : Prop :=
   if mach = 62 then rType = 4 ∨ rType = 2
   else rType = 283 ∨ rType = 282 ∨ rType = 275 ∨ rType = 277
 
-/-! ## Computable mirrors of the canonical `.ode.ocl` functions `f0 .. f38` -/
+/-! ## Computable mirrors of the canonical `.ode.acc` functions `f0 .. f38` -/
 
 def isTextName (b : List Nat) (p e : Nat) : Nat :=
   if e - p = 5 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 116 ∧ b.getD (p + 2) 0 = 101 ∧
@@ -125,8 +125,8 @@ def isRodataName (b : List Nat) (p e : Nat) : Nat :=
 
 def isOclName (b : List Nat) (p e : Nat) : Nat :=
   if e - p = 8 ∧ b.getD p 0 = 46 ∧ b.getD (p + 1) 0 = 111 ∧ b.getD (p + 2) 0 = 100 ∧
-     b.getD (p + 3) 0 = 101 ∧ b.getD (p + 4) 0 = 46 ∧ b.getD (p + 5) 0 = 111 ∧
-     b.getD (p + 6) 0 = 99 ∧ b.getD (p + 7) 0 = 108
+     b.getD (p + 3) 0 = 101 ∧ b.getD (p + 4) 0 = 46 ∧ b.getD (p + 5) 0 = 97 ∧
+     b.getD (p + 6) 0 = 99 ∧ b.getD (p + 7) 0 = 99
   then 1 else 0
 
 def isProofName (b : List Nat) (p e : Nat) : Nat :=
@@ -474,7 +474,7 @@ def elfGateOut (elf want : List Nat) : List Nat :=
 
 /-- Declarative specification of a valid little-endian ELF64 relocatable object
     accepted by Carol's delivery gate for contract ID `want` (52 bytes),
-    locating its unique `.ode.ocl` section at `[oclOff .. oclOff + oclSz)`. -/
+    locating its unique `.ode.acc` section at `[oclOff .. oclOff + oclSz)`. -/
 structure ValidElf64ETRel (elf want : List Nat) (oclOff oclSz : Nat) : Prop where
   len_ge_64 : 64 ≤ elf.length
   magic : elf.getD 0 0 = 127 ∧ elf.getD 1 0 = 69 ∧ elf.getD 2 0 = 76 ∧ elf.getD 3 0 = 70

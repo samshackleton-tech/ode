@@ -2,7 +2,7 @@ import Arm64TextModel
 import Arm64DecodeDefs
 
 /-!
-# Equation bridges for `arm64_decode_word` (`xnm6bewo...`) and `carol_arm64_decode.ocl` (`jghzchug...`)
+# Equation bridges for `arm64_decode_word` (`xnm6bewo...`) and `carol_arm64_decode.acc` (`jghzchug...`)
 
 Proves:
 - `Arm64WordBridge.f0_gives`: under `Arm64WordBridge.Shape ds` (14 canonical equations),

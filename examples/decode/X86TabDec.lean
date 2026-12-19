@@ -2,7 +2,7 @@ import X86TabData
 
 /-!
 Pure-Lean computable mirror of `examples/decode/x86_decode_spec.ode` (`decOne` and all 22 helpers).
-Matches the canonical `.ocl` equations 1-to-1 so `X86DecodeBridge.lean` and `X86Tab.lean` connect
+Matches the canonical `.acc` equations 1-to-1 so `X86DecodeBridge.lean` and `X86Tab.lean` connect
 directly with zero impedance mismatch.
 -/
 

@@ -43,7 +43,7 @@ ORDER_A_CID = "gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta"
 BOB_FMT_CID = "5r74ws6azllbdv7cx2xb5izhimbt2evi3pftgnak5ka2nlmkk6ba"
 ORDER_B_CID = "dh3zcbye4egrkn4curcxkur6qjlpw2snuzyvuh73qggqxvxnoiba"
 ORDERS_DIR = HERE / "orders"
-CAROL_OCL = HERE / "carol_arith_verify.ocl"
+CAROL_OCL = HERE / "carol_arith_verify.acc"
 
 P125 = 1 << 125
 P126 = 1 << 126

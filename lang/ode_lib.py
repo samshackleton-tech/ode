@@ -49,7 +49,7 @@ def _elf_target_to_arch(elf_target):
 
 
 def _inspect_obj(fp):
-    """Return `(arch, contract_id)` for a valid Ode `.o` with embedded `.ode.ocl`, else None."""
+    """Return `(arch, contract_id)` for a valid Ode `.o` with embedded `.ode.acc`, else None."""
     try:
         st = os.stat(fp)
     except OSError:
@@ -65,7 +65,7 @@ def _inspect_obj(fp):
             raw = f.read()
         if raw[:4] == b"\x7fELF":
             elf = ode_audit.parse_elf64(raw)
-            ocl_secs = elf["by_name"].get(".ode.ocl", [])
+            ocl_secs = elf["by_name"].get(ode_audit.CONTRACT_SECTION, [])
             if len(ocl_secs) == 1:
                 cid = ode_canon.blake3_b32(ocl_secs[0]["body"])
                 res = (_elf_target_to_arch(elf["target"]), cid)
@@ -147,12 +147,12 @@ def load_compiled_lib(digest, search_dirs, target, prefix, verifier="odeverify")
         raise ValueError(
             f"contracted library `{obj_path}` target `{elf_target}` does not match `{target}`"
         )
-    ocl_secs = elf["by_name"].get(".ode.ocl", [])
+    ocl_secs = elf["by_name"].get(ode_audit.CONTRACT_SECTION, [])
     if len(ocl_secs) != 1:
-        raise ValueError(f"contracted library `{obj_path}` lacks a unique `.ode.ocl` section")
+        raise ValueError(f"contracted library `{obj_path}` lacks a unique `{ode_audit.CONTRACT_SECTION}` section")
     ocl_text = ocl_secs[0]["body"].decode("utf-8")
     if ode_canon.blake3_b32(ocl_text.encode("utf-8")) != digest:
-        raise ValueError(f"contracted library `{obj_path}` `.ode.ocl` digest mismatch")
+        raise ValueError(f"contracted library `{obj_path}` `{ode_audit.CONTRACT_SECTION}` digest mismatch")
 
     audit_key = (
         ode_canon.blake3_b32(obj_bytes),

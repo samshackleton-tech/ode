@@ -2,7 +2,7 @@ import Exec
 /-!
 # Direct Canonical Accord Reader for Executable Contracts (Grade A)
 
-Parses canonical Ode 2.0 `.ocl` UTF-8 bytes directly inside Lean into `(List Def × ExecSpec)` without
+Parses canonical Ode 2.0 `.acc` UTF-8 bytes directly inside Lean into `(List Def × ExecSpec)` without
 relying on any external contract translator.
 
 Grammar covered:
@@ -690,7 +690,7 @@ def lowerSpecFn (fnParamTys : List (String × List OType)) (wmFns : List String)
     | _ => body
   .ok { name := sf.name, params := sf.params.map Prod.fst, body := body }
 
-/-- Parse canonical Ode 2.0 executable `.ocl` UTF-8 text directly into `(List Def × ExecSpec)`. -/
+/-- Parse canonical Ode 2.0 executable `.acc` UTF-8 text directly into `(List Def × ExecSpec)`. -/
 def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def × ExecSpec) := do
   let toks ← tokenize text
   let (sfns, ex) ← parseFileLoop (toks.length * 8 + 64) toks [] none
@@ -700,7 +700,7 @@ def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def ×
   let outE ← lowerExpr fnParamTys wmFns [("stdin", .slice (.prim "u8"))] 64 false ex.outExpr
   .ok (defs, { arm64 := arm64, stack := ex.stack, maxStdin := ex.maxStdin, outExpr := outE, needs := ex.needs })
 
-/-- Parse raw UTF-8 canonical `.ocl` bytes directly into `(List Def × ExecSpec)`. -/
+/-- Parse raw UTF-8 canonical `.acc` bytes directly into `(List Def × ExecSpec)`. -/
 def parseExecOcl (arm64 : Bool) (bytes : ByteArray) : Except String (List Def × ExecSpec) :=
   match String.fromUTF8? bytes with
   | none => .error "exec-ocl: contract bytes are not valid UTF-8"

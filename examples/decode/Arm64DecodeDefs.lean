@@ -1,7 +1,7 @@
 import DecodeEval
 
 /-! Exact canonical `Def` ASTs for `arm64_decode_word` (`xnm6bewo...`, 14 defs)
-    and `carol_arm64_decode.ocl` (`jghzchug...`, 25 defs). -/
+    and `carol_arm64_decode.acc` (`jghzchug...`, 25 defs). -/
 
 namespace Arm64WordDefs
 open Ode DecodeEval

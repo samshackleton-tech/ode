@@ -8,7 +8,7 @@ Build `SoundTop`, `odeverify`, and `ode-verify2` first. Covers:
 2. Cold dual-verified (`--verifier both`) packing of all three `needs=none`
    components (`elf_gate.ode`, `b3_slice.ode`, `b32_verdict.ode`) for both
    `x86_64` and `arm64`, confirming identical cross-ISA contract IDs and
-   byte-for-byte identity with `examples/gate/orders/*.ocl`.
+   byte-for-byte identity with `examples/gate/orders/*.acc`.
 3. Independent Lean 4 receipt (`Gate.lean`, anchored to `Ode.verify_all_sound`)
    plus all 97 negative controls per architecture (194 total across both ISAs:
    all 39 canonical equations of `elf_gate`, all 40 canonical equations of
@@ -98,9 +98,9 @@ class GateTest(unittest.TestCase):
             receive.check_dependencies(bad)
 
     def test_cross_isa_order_identity(self):
-        elf_want = (HERE / 'orders' / f'{receive.ELF_GATE_CID}.ocl').read_bytes()
-        b3_want = (HERE / 'orders' / f'{receive.B3_SLICE_CID}.ocl').read_bytes()
-        b32_want = (HERE / 'orders' / f'{receive.B32_VERDICT_CID}.ocl').read_bytes()
+        elf_want = (HERE / 'orders' / f'{receive.ELF_GATE_CID}.acc').read_bytes()
+        b3_want = (HERE / 'orders' / f'{receive.B3_SLICE_CID}.acc').read_bytes()
+        b32_want = (HERE / 'orders' / f'{receive.B32_VERDICT_CID}.acc').read_bytes()
         for key, cid, want, objs in (
             ('elf', receive.ELF_GATE_CID, elf_want, (('x86_64', self.elf_x86), ('arm64', self.elf_arm))),
             ('b3', receive.B3_SLICE_CID, b3_want, (('x86_64', self.b3_x86), ('arm64', self.b3_arm))),
@@ -110,7 +110,7 @@ class GateTest(unittest.TestCase):
                 res = self.pack_res[(key, arch)]
                 self.assertEqual(res['contract_b32'], cid)
                 elf = ode_audit.parse_elf64(path.read_bytes())
-                self.assertEqual(elf['by_name']['.ode.ocl'][0]['body'], want)
+                self.assertEqual(elf['by_name']['.ode.acc'][0]['body'], want)
 
     def test_lean_receipt_and_controls_both_isas(self):
         for arch, elf_o, b3_o, b32_o in (

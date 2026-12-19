@@ -4,9 +4,9 @@
 Exercises:
 1. Bob-first independent runner build (`bob_copy_want.ode` + `bob_short.ode` + `bob_exec_gate_runner.py`)
    using ONLY Carol's three library orders (`exec_gate`, `b3_hdr`, `b32_verdict`) and Carol's
-   executable contract (`carol_exec_gate_check.ocl`) — zero access to Alice's `.ode` sources or `.o` binaries.
+   executable contract (`carol_exec_gate_check.acc`) — zero access to Alice's `.ode` sources or `.o` binaries.
 2. Alice's independent library builds (`exec_gate.ode`, `b3_hdr.ode`, `b32_verdict.ode`) against Carol's
-   three library orders — zero access to Bob's runner or `carol_exec_gate_check.ocl`.
+   three library orders — zero access to Bob's runner or `carol_exec_gate_check.acc`.
 3. Carol's zero-compiler, zero-prover link (`ode_link.link`) on BOTH `x86-64` and `arm64` under
    `ODE_PROOF_CACHE=0` and `--verifier both` (`odeverify --exec` + `ode-verify2 --exec`), confirming
    identical cross-ISA contract IDs (`needs=none`, 71 functions, 100% `.text` byte coverage).
@@ -20,7 +20,7 @@ Exercises:
      fail-stopping with exit 1 on oversized stdin (1,769,473 B),
    - Chunked 13-byte short-read pipe on self-gated `exec-gate-check-x86`,
    - 46 adversarial ELF64 `ET_EXEC` W^X / program-header / segment-binding / hook / reloc / `SHN_UNDEF` /
-     `e_entry == _start` / `.ode.ocl` BLAKE3 / base-32 mutations (every one refused with `"0\n"`).
+     `e_entry == _start` / `.ode.acc` BLAKE3 / base-32 mutations (every one refused with `"0\n"`).
 """
 from concurrent.futures import ProcessPoolExecutor
 import os
@@ -46,15 +46,15 @@ import ode_audit
 import ode_exec
 import ode_link
 
-EXEC_GATE_CID = "p432mbgxz2t3pckmflz7o3w2ffjwfdxmlwchjitdsckpkc2rj5zq"
+EXEC_GATE_CID = "ttfhjjmn52c3xcalyd2vmukd52s7vdtbwzywvaohlqbwk5r66pfa"
 B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
 B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
 BOB_COPY_CID = "elsqeu5mvlzv25dgdaudij7ktzlfebgkebqxuhagahlrbgbx64fa"
 BOB_SHORT_CID = "3zu77msrznq5hzu33b6cqhkqvlvbc7ezhojy4lztz6j4yxcxg57a"
-ORDER_B_CID = "gpjnkwyxxhsw3iutaosb7cfsmfd2em63tcaddwg77wo5r6wg2h5a"
+ORDER_B_CID = "osaclskc6qkya5juccfwtqod5mjcj56fzag6q2izqvcwfsyspfoq"
 
 ORDERS_DIR = HERE / "orders"
-CAROL_OCL = HERE / "carol_exec_gate_check.ocl"
+CAROL_OCL = HERE / "carol_exec_gate_check.acc"
 
 
 def _pack_one(src_name, out_path, pack_tgt, expected_cid):
@@ -142,7 +142,7 @@ def build_exec_adversarial_controls(valid_exe_bytes, want_cid):
     elf = ode_exec.parse_elf64_exec(raw)
     e_shnum = struct.unpack_from("<H", raw, 60)[0]
     text_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".text")
-    ocl_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".ode.ocl")
+    ocl_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".ode.acc")
     proof_idx = next(i for i, s in enumerate(elf["sections"]) if s["name"] == ".ode.proof")
     sym_idx = next(i for i, s in enumerate(elf["sections"]) if s["type"] == 2)
     ex_ph_idx = next(i for i, p in enumerate(elf["phdrs"]) if p["type"] == 1 and p["flags"] == 5)
@@ -222,8 +222,8 @@ def build_exec_adversarial_controls(valid_exe_bytes, want_cid):
     controls.append(("alloc_ocl_sec", patch(_sec_hdr_off(raw, ocl_idx) + 8, struct.pack("<Q", 2)), want_cid))
     controls.append(("alloc_proof_sec", patch(_sec_hdr_off(raw, proof_idx) + 8, struct.pack("<Q", 2)), want_cid))
     controls.append(("rela_on_text", _append_section_hdr(raw, b".rela.text", 4, 0, 0, b"\x00" * 24, sh_link=sym_idx, sh_info=text_idx, sh_entsize=24), want_cid))
-    controls.append(("rel_on_ocl", _append_section_hdr(raw, b".rel.ocl", 9, 0, 0, b"\x00" * 16, sh_link=sym_idx, sh_info=ocl_idx, sh_entsize=16), want_cid))
-    controls.append(("dup_ocl_sec", _append_section_hdr(raw, b".ode.ocl", 1, 0, 0, b"x"), want_cid))
+    controls.append(("rel_on_ocl", _append_section_hdr(raw, b".rel.acc", 9, 0, 0, b"\x00" * 16, sh_link=sym_idx, sh_info=ocl_idx, sh_entsize=16), want_cid))
+    controls.append(("dup_ocl_sec", _append_section_hdr(raw, b".ode.acc", 1, 0, 0, b"x"), want_cid))
 
     # --- Symbol table & e_entry == _start controls ---
     controls.append(("non_null_sym0", patch(sym_sec["offset"], struct.pack("<I", 1)), want_cid))
@@ -274,7 +274,7 @@ class ExecGateTests(unittest.TestCase):
                 cls.objs[key] = (out_p, cid, res)
 
         for exec_tgt, tag in (("x86-64", "x86"), ("arm64", "arm")):
-            # 1. Bob goes FIRST (only Carol's 3 orders, carol_exec_gate_check.ocl, and Bob's 2 helpers).
+            # 1. Bob goes FIRST (only Carol's 3 orders, carol_exec_gate_check.acc, and Bob's 2 helpers).
             runner_a = bob_exec_gate_runner.build_runner(
                 exec_tgt, ORDERS_DIR, CAROL_OCL,
                 cls.objs[f"bob_copy_{tag}"][0].read_bytes(),

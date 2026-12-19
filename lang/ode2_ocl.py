@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Pure Ode 2.0 `.ocl` contract parser, AST-to-spec-tuple bridge, and printer.
+"""Pure Ode 2.0 `.acc` contract parser, AST-to-spec-tuple bridge, and printer.
 
-Uses `ode2_parse` as the SINGLE parser for both `.ode` programs and `.ocl` contracts (TOOWTDI).
+Uses `ode2_parse` as the SINGLE parser for both `.ode` programs and `.acc` contracts (TOOWTDI).
 Zero pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`, `trace depends on`,
 `returns`, single-`=` `ensures`, `if ... then ... else`) is accepted or produced here.
 """
@@ -20,7 +20,7 @@ from ode2_type import (
 
 
 class OclErr(Exception):
-    """Error parsing or translating an Ode 2.0 `.ocl` contract."""
+    """Error parsing or translating an Ode 2.0 `.acc` contract."""
 
 
 def _is_word_array_type(ty):
@@ -586,7 +586,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
 
 def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
-    """Parse pure Ode 2.0 `.ocl` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`.
+    """Parse pure Ode 2.0 `.acc` text strictly via `ode2_parse`, returning `(consts_raw, fns, contracts)`.
 
     Refuses all pre-2.0 syntax (`def`, `number`, `word`, `counter`, `layout`, `sequence`,
     `returns`, `trace depends on`, single-`=` `ensures`)."""
@@ -611,7 +611,7 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
         elif isinstance(it, ContractDecl):
             contract_decls.append(it)
         else:
-            raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.ocl` contract file")
+            raise OclErr(f"{src}: line {it.line}: unexpected `{type(it).__name__}` in `.acc` contract file")
 
     fn_param_types = {sf.name: [p.ty for p in sf.params] for sf in spec_decls}
     # The built-in words(bytes) produces word values even with no word parameters.
@@ -671,7 +671,7 @@ def parse_ocl_expr(text, src="<expr>"):
     return expr_to_tuple(e)
 
 
-# --- Pure Ode 2.0 `.ocl` Pretty-Printer (Deterministic Canonical Formatting) ---
+# --- Pure Ode 2.0 `.acc` Pretty-Printer (Deterministic Canonical Formatting) ---
 
 def format_type(ty):
     """Format an Ode 2.0 `TypeRef` or `BaseType` canonically."""

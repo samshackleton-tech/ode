@@ -1,7 +1,7 @@
 import DecodeEval
 
 /-! Exact canonical `Def` ASTs for `x86_decode_one` (`zbkq7szk...`, 24 defs)
-    and `carol_x86_decode.ocl` (`r3vatnat...`, 44 defs), sharing the 24
+    and `carol_x86_decode.acc` (`r3vatnat...`, 44 defs), sharing the 24
     core decoder definitions via `shiftDef 6`. -/
 
 namespace X86Shift

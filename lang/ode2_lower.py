@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Direct 1-to-1 lowering of typed Ode 2.0 modules (`TypedModule`) into:
-  1. Pure Ode 2.0 `.ocl` contract declarations (`const`, `spec fn`, `contract`), and
+  1. Pure Ode 2.0 `.acc` contract declarations (`const`, `spec fn`, `contract`), and
   2. Direct `hl_ast` IR statement trees (or raw `for <arch> asm` line lists) for `ode_hl.HLLower`.
 
 Zero pre-2.0 syntax is ever emitted or parsed anywhere in this module.
@@ -22,7 +22,7 @@ from ode2_ocl import format_type, format_expr, format_block_inline
 
 
 class Ode2LowerErr(Exception):
-    """Lowering error translating typed Ode 2.0 into `hl_ast` IR and Ode 2.0 `.ocl`."""
+    """Lowering error translating typed Ode 2.0 into `hl_ast` IR and Ode 2.0 `.acc`."""
 
 
 def _is_simple_frame_arg(a):
@@ -36,7 +36,7 @@ class DirectLowerer:
     def __init__(self, tm, helper_names=()):
         self.tm = tm
         self.src = tm.file_ast.src
-        self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.ocl`
+        self.extra_spec_fns = []     # synthesized `SpecFnDecl` strings in pure Ode 2.0 `.acc`
         self._rd_helpers = set()     # widths in {2, 4, 8} needing `__ode2_rd_u{16,32,64}`
         self._comp_seq = 0
         self._fn_out_comp = {}       # (fn_name, out_name) -> (def_name, call_args_str, norm_body_str)
@@ -124,10 +124,10 @@ class DirectLowerer:
                 return True
         return False
 
-    # --- Rewrite Ode 2.0 spec expressions so structs project cleanly onto byte-array `.ocl` params ---
+    # --- Rewrite Ode 2.0 spec expressions so structs project cleanly onto byte-array `.acc` params ---
 
     def _rw_spec_type(self, ty):
-        """Lower struct types in `.ocl` signatures to flat `[u8; sizeof(S)]` byte arrays."""
+        """Lower struct types in `.acc` signatures to flat `[u8; sizeof(S)]` byte arrays."""
         if ty is None:
             return None
         if isinstance(ty, TypeRef):
@@ -1789,7 +1789,7 @@ class DirectLowerer:
 
 
 def lower_ode2_source(text, src="<ode>"):
-    """Full pure Ode 2.0 front end: parse -> stage -> typecheck -> direct `hl_ast` IR + Ode 2.0 `.ocl`."""
+    """Full pure Ode 2.0 front end: parse -> stage -> typecheck -> direct `hl_ast` IR + Ode 2.0 `.acc`."""
     from ode2_parse import parse_ode2
     from ode2_proto import stage_file
     from ode2_type import check_module

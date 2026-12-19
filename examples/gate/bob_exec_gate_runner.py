@@ -2,7 +2,7 @@
 """Bob's independent `_start` runner builder for the standalone zero-libc `exec-gate-check` binary.
 
 Takes ONLY Carol's three library orders (`exec_gate`, `b3_hdr`, `b32_verdict`), Carol's
-executable contract (`carol_exec_gate_check.ocl`), and Bob's two small verified helpers
+executable contract (`carol_exec_gate_check.acc`), and Bob's two small verified helpers
 (`bob_copy_want.o` and `bob_short.o`). Never sees any of Alice's `.ode` sources or `.o`
 binaries.
 """
@@ -36,7 +36,7 @@ ELF_OFF = 208
 FRAME = 1769680          # 208 + 1769472 = 1769680 (16-byte aligned; arm64: 433 * 4080 + 3040)
 READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1769421 = 32 * 55294 + 13
 
-EXEC_GATE_CID = "p432mbgxz2t3pckmflz7o3w2ffjwfdxmlwchjitdsckpkc2rj5zq"
+EXEC_GATE_CID = "ttfhjjmn52c3xcalyd2vmukd52s7vdtbwzywvaohlqbwk5r66pfa"
 B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
 B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
 REQUIRED_CIDS = (EXEC_GATE_CID, B3_HDR_CID, B32_VERDICT_CID)
@@ -342,7 +342,7 @@ def build_runner(target, orders_dir, carol_ocl_path, copy_obj_bytes, short_obj_b
         start_o, target, stack, limit, OUT_SEXPR, callees, places,
         defs=defs, directives_by_pc=directives,
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.ocl", order)
+    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o, copy_obj_bytes, short_obj_bytes])
 
@@ -351,7 +351,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Build Bob's independent exec-gate-check runner archive.")
     ap.add_argument("--target", required=True, choices=("x86-64", "arm64"))
     ap.add_argument("--orders", default=str(HERE / "orders"))
-    ap.add_argument("--contract", default=str(HERE / "carol_exec_gate_check.ocl"))
+    ap.add_argument("--contract", default=str(HERE / "carol_exec_gate_check.acc"))
     ap.add_argument("--copy-obj", required=True)
     ap.add_argument("--short-obj", required=True)
     ap.add_argument("--out", required=True)

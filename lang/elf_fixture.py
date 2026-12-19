@@ -15,7 +15,7 @@ def rebound(blob, symbol, order):
     """Change the stated contract, symbol and proof header, never the instructions."""
     new = order['symbol']
     elf = audit.parse_elf64(audit.rename_elf_symbol(blob, symbol, new))
-    elf['by_name']['.ode.ocl'][0]['body'] = order['canonical'].encode()
+    elf['by_name'][audit.CONTRACT_SECTION][0]['body'] = order['canonical'].encode()
     proof, = elf['by_name'][audit.PROOF_SECTION]
     proof['body'] = proof['body'].replace(symbol.encode(), new.encode())
     return audit._rebuild_elf64(elf['machine'], elf['shstrndx'], elf['sections'])

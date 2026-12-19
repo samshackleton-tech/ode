@@ -2,7 +2,7 @@ import FastB3Common
 
 /-!
 Bridge proofs for all 24 x86-64 AVX-512 16-way/32-way parallel definitions (`m3__lane` .. `tail_cv_spec`)
-in `carol_b3stdin_fast_x86_64.ocl`, discharging `FastB3Common.SideAndTail` and proving
+in `carol_b3stdin_fast_x86_64.acc`, discharging `FastB3Common.SideAndTail` and proving
 `FastB3X86.outExpr_gives`: for EVERY finite input `msg` (`msg.length < 2^64`),
 `hex64_nl(bytes_of(b3_hash(stdin)))` equals `FastBlakeModel.b3stdinOutput msg`.
 -/

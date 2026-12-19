@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for Ode 2.0 nameless `.ocl` canonicalization, BLAKE3-256 contract IDs,
+"""Tests for Ode 2.0 nameless `.acc` canonicalization, BLAKE3-256 contract IDs,
 alpha-equivalence, dead-definition pruning, glossary rendering, and pre-2.0 refusal."""
 import os
 import sys

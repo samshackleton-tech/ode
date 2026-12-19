@@ -83,7 +83,7 @@ class Library(unittest.TestCase):
         source.write_text('extern "C" fn echo(x:u64) -> u64 ensures result == x stack(0) { return x }')
         order = audit.pack_verified(str(source), str(other), target='x86_64', c_abi=True, verifier='both')
         two = read(other)
-        needs = {'ode_'+cid: audit.parse_elf64(raw)['by_name']['.ode.ocl'][0]['body'],
+        needs = {'ode_'+cid: audit.parse_elf64(raw)['by_name']['.ode.acc'][0]['body'],
                  order['symbol']: order['canonical_ocl'].encode()}
         for items, message in (([raw], 'missing'), ([raw, two, raw], 'duplicate')):
             with self.subTest(message=message), patch.object(audit, 'audit_binary', wraps=audit.audit_binary) as replay:
@@ -246,7 +246,7 @@ class Library(unittest.TestCase):
         # whole text includes helper bodies before the exported entry.
         subprocess.run([linker, '--gc-sections', '-e', 'ode_'+cid, '-o', exe, obj], check=True)
         code, _ = ode_link.local_text(read(obj), 'ode_'+cid)
-        for section in ('.text', '.ode.ocl', '.ode.proof'):
+        for section in ('.text', '.ode.acc', '.ode.proof'):
             copy = self.dir/section
             subprocess.run([objcopy, '--dump-section', f'{section}={copy}', exe, self.dir/'copy'], check=True)
             expected = code if section == '.text' else audit.parse_elf64(read(obj))['by_name'][section][0]['body']

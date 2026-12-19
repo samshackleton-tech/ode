@@ -4,10 +4,10 @@ import ExecVerify
 /-!
 # Grade A Executable Verification CLI Reader (`odeverify --exec`)
 
-Reads Carol's chosen raw canonical `.ocl` bytes, the executable's embedded `.ode.ocl` bytes, the decoded
+Reads Carol's chosen raw canonical `.acc` bytes, the executable's embedded `.ode.acc` bytes, the decoded
 statement (pure callees + `_start` instructions), and the embedded proof (pure callee sections + `for _start`),
 then invokes:
-1. `ExecRead.parseExecOcl` directly on Carol's raw `.ocl` bytes (requiring exact byte equality with embedded `.ode.ocl`),
+1. `ExecRead.parseExecOcl` directly on Carol's raw `.acc` bytes (requiring exact byte equality with embedded `.ode.acc`),
 2. `verdictAll` on all pure callees under `execDefs ++ extraDefs`, and
 3. `ExecVerify.verifyExec` on `_start`.
 
@@ -196,7 +196,7 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
   let expectedBytes ← IO.FS.readBinFile expectedOclPath
   let embeddedBytes ← IO.FS.readBinFile embeddedOclPath
   if expectedBytes != embeddedBytes then
-    return .error "refused: embedded `.ode.ocl` bytes do not match Carol's chosen contract"
+    return .error "refused: embedded `.ode.acc` bytes do not match Carol's chosen contract"
   let job0 ← match ← Job.readFile table false {} statementPath with
     | .ok j => pure j
     | .error e => return .error e
@@ -221,11 +221,11 @@ def verifyExecCli (table : MachineTable) (expectedOclPath embeddedOclPath statem
     | .ok ds => pure ds
     | .error e => return .error s!"refused: {e}"
   if !closedDefs execDefs execSpec.outExpr then
-    return .error "refused: Carol's `.ocl` definitions are not self-contained"
+    return .error "refused: Carol's `.acc` definitions are not self-contained"
   let execNames := execDefs.map Def.name
   for d in job0.defs do
     if execNames.contains d.name then
-      return .error s!"refused: statement `def {d.name}` collides with Carol's `.ocl` definition"
+      return .error s!"refused: statement `def {d.name}` collides with Carol's `.acc` definition"
   let allDefs := execDefs ++ job0.defs
   let some proofText := String.fromUTF8? (← IO.FS.readBinFile proofPath)
     | return .error "refused: expected UTF-8 in proof file"

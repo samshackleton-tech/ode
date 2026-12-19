@@ -7,11 +7,11 @@
 2. Compiles all 7 Lean 4 modules in `examples/decode/`, verifies all 12 exported theorems
    depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the native
    `decode-receipt` binary.
-3. Runs `decode-receipt` directly on the live `arm64/arm64.tab` bytes, Carol's `.ocl` bytes,
-   embedded `.ode.ocl` bytes, decoded statements, and embedded `.ode.proof` certificates
+3. Runs `decode-receipt` directly on the live `arm64/arm64.tab` bytes, Carol's `.acc` bytes,
+   embedded `.ode.acc` bytes, decoded statements, and embedded `.ode.proof` certificates
    (zero compiler, zero prover, zero execution of submitted machine code).
 4. With `--controls`, mutates `arm64/arm64.tab` itself, all 14 word equations, all 25 exec
-   equations, bounds, stack budgets, `needs(...)`, `.ode.ocl` bytes, library proofs, pure-callee
+   equations, bounds, stack budgets, `needs(...)`, `.ode.acc` bytes, library proofs, pure-callee
    proofs, and `_start` proofs (52 controls per ISA), requiring every control to be refused.
 """
 import argparse
@@ -38,9 +38,9 @@ import statement
 
 WORD_CID = "xnm6bewo4nsvaha3tyegkznjlycl3nrwtrykxkphy4lqaff5ttqa"
 WORD_SYM = "ode_" + WORD_CID
-WORD_OCL = HERE / "orders" / f"{WORD_CID}.ocl"
+WORD_OCL = HERE / "orders" / f"{WORD_CID}.acc"
 EXEC_CID = "jghzchugh2zciwcf2vy7mj4jr3q36esnincy6fbvynfbyhrpqsuq"
-CAROL_EXEC_OCL = HERE / "carol_arm64_decode.ocl"
+CAROL_EXEC_OCL = HERE / "carol_arm64_decode.acc"
 ARM64_TAB = ROOT / "arm64" / "arm64.tab"
 
 LEAN_MODULES = (
@@ -137,6 +137,7 @@ def build_lean_modules(*, force=False):
             or not target.exists()
             or not c_file.exists()
             or target.stat().st_mtime < max(src_mtime, prev_mtime)
+            or c_file.stat().st_mtime < max(src_mtime, prev_mtime)
         )
         if need_lean:
             r = subprocess.run(
@@ -200,7 +201,7 @@ def decode_word_job(obj_path, tmp_dir):
     elf = ode_audit.parse_elf64(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    ocl_text = elf["by_name"][".ode.ocl"][0]["body"].decode("utf-8")
+    ocl_text = elf["by_name"][".ode.acc"][0]["body"].decode("utf-8")
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
     sym = p_order[-1]
     named_ocl = ocl_text.replace("contract (", f"contract {sym} (", 1)
@@ -217,7 +218,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.ocl"][0]["body"]
+    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]
@@ -320,9 +321,9 @@ def run_receipt(word_obj_path, exec_bin_path, *, controls=False, rebuild=False):
         w_pf_p = tdir / "word.proof"
         w_pf_p.write_bytes(w_proof)
 
-        e_exp_p = tdir / "exec_exp.ocl"
+        e_exp_p = tdir / "exec_exp.acc"
         e_exp_p.write_bytes(exec_ocl_bytes)
-        e_emb_p = tdir / "exec_emb.ocl"
+        e_emb_p = tdir / "exec_emb.acc"
         e_emb_p.write_bytes(e_emb)
         e_stmt_p = tdir / "exec.stmt"
         e_stmt_p.write_text(e_stmt, encoding="utf-8")
@@ -360,11 +361,11 @@ def run_receipt(word_obj_path, exec_bin_path, *, controls=False, rebuild=False):
                     tp.write_text(tab_t, encoding="utf-8")
                 ep = e_exp_p
                 if exp_b is not None:
-                    ep = tdir / f"{lbl}_exp.ocl"
+                    ep = tdir / f"{lbl}_exp.acc"
                     ep.write_bytes(exp_b)
                 mp = e_emb_p
                 if emb_b is not None:
-                    mp = tdir / f"{lbl}_emb.ocl"
+                    mp = tdir / f"{lbl}_emb.acc"
                     mp.write_bytes(emb_b)
                 pp = e_pf_p
                 if pf_b is not None:

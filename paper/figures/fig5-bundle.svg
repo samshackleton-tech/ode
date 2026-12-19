@@ -15,7 +15,7 @@
   <rect x="16" y="40" width="168" height="126" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="0.85"/>
   <text x="26" y="56" text-anchor="start" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">library.o</text>
   <text x="26" y="70" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">.text: ode_&lt;52&gt; + local helpers</text>
-  <text x="26" y="82" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">.ode.ocl: canonical contract</text>
+  <text x="26" y="82" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">.ode.acc: canonical contract</text>
   <text x="26" y="94" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="normal" font-style="normal" fill="#5B6470">.rodata: read-only data only</text>
   <line x1="26" y1="107" x2="174" y2="107" stroke="#CFC9BC" stroke-width="0.8"/>
   <text x="26" y="124" text-anchor="start" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.proof: certificate</text>

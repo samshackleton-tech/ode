@@ -22,7 +22,7 @@ ode audit all_zero.o --verifier both \
 
 For an object with an embedded contract, this command:
 
-1. Checks the canonical contract in `.ode.ocl` against your expected ID.
+1. Checks the canonical contract in `.ode.acc` against your expected ID.
 2. Decodes the instructions, translates the contract and any proof helpers into a statement,
    and asks both verifiers to check the proof against it.
 3. Requires coverage of the whole `.text` section, including validated padding, and rejects
@@ -37,7 +37,7 @@ BINARY:   all_zero.o
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
-  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)
+  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.acc)
   SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
@@ -51,9 +51,9 @@ BINARY:   all_zero.o
 
 `ode audit` separates expectation flags from display flags and always reports which of three modes occurred:
 
-1. **`match independently expected contract`** (`--expect-contract ID` and/or `--contract FILE`): the release-gate mode. Every supplied expectation must match `.ode.ocl` (mismatches always return `refused` and never fall back to review).
-2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.ode.ocl` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
-3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.ocl`, and `.ode.proof`, without checking against any external expectation.
+1. **`match independently expected contract`** (`--expect-contract ID` and/or `--contract FILE`): the release-gate mode. Every supplied expectation must match `.ode.acc` (mismatches always return `refused` and never fall back to review).
+2. **`review embedded contract`** (`--show-contract`, without an expectation): prints the embedded canonical `.ode.acc` text (optionally rendered with local `--glossary G` display names outside the hash; `--glossary` requires `--show-contract`).
+3. **`validate embedded contract`** (neither flag): checks internal consistency of `.text`, `.ode.acc`, and `.ode.proof`, without checking against any external expectation.
 
 The example selects both independent verifiers: Lean’s `odeverify` and Rust’s `ode-verify2`.
 Use `--verifier verify2` to run the Rust verifier without Lean. Both receive the same decoded
@@ -76,7 +76,7 @@ conceal a lone carriage return that both would reject. See [proof records](../pr
 
 ### Canonical-Text Contract Identifiers
 
-An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.ocl` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, capability permissions (`&`, `&out`, `&mut`), `ensures`, `decreases`, `trace` types, and `reveal` clauses—enters `.ode.ocl` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
+An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.acc` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, capability permissions (`&`, `&out`, `&mut`), `ensures`, `decreases`, `trace` types, and `reveal` clauses—enters `.ode.acc` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `ode_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
 
 When you already know the expected contract hash (for example, from a prior review or registry),
 pass it to `--expect-contract` so the tool checks it:
@@ -89,11 +89,11 @@ ode audit path/to/binary \
 Two contracts can describe the same instructions. Changing a caller duty, such as
 allowing a larger stack frame, changes the ID. The match is exact: a proof for one
 ID does not count as a proof for the other. The `use` declarations in `.ode` select
-source modules, not contracts. Each standalone `.ocl` includes its own definitions.
+source modules, not contracts. Each standalone `.acc` includes its own definitions.
 
-Standalone `.ocl` files produced by `ode canon --out-dir` are named by their 52-character hash
-(`<52-character-hash>.ocl`). Whenever `ode audit --contract` or `ode spec-test` reads a
-hash-named `.ocl` file, it hashes the file's contents and refuses if the contents do not match the
+Standalone `.acc` files produced by `ode canon --out-dir` are named by their 52-character hash
+(`<52-character-hash>.acc`). Whenever `ode audit --contract` or `ode spec-test` reads a
+hash-named `.acc` file, it hashes the file's contents and refuses if the contents do not match the
 filename.
 
 To inspect the exact canonical contract text that was verified—or render it with your own local
@@ -121,7 +121,7 @@ The machine verdict does not establish all these properties.
 
 ### A complete canonical Ode 2.0 contract example
 
-Below is the exact canonical Ode 2.0 `.ocl` contract whose 52-character base-32 BLAKE3 hash is
+Below is the exact canonical Ode 2.0 `.acc` contract whose 52-character base-32 BLAKE3 hash is
 `yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra`. Every helper and parameter uses a neutral
 slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
@@ -170,11 +170,11 @@ The table pairs common contract clauses with the questions they leave for the ca
 
 ### Testing the contract on concrete vectors
 
-To evaluate any `spec fn` inside a `.ocl` contract on RFC vectors, boundary inputs, or regression
+To evaluate any `spec fn` inside a `.acc` contract on RFC vectors, boundary inputs, or regression
 cases:
 
 ```sh
-order=yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.ocl
+order=yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.acc
 ode spec-test "$order" --call f0 --arg "[0, 0]"   # -> 1 (true)
 ode spec-test "$order" --call f0 --arg "[0, 7]"   # -> 0 (false)
 ```
@@ -236,12 +236,12 @@ outside Ode pointing to `ode_<52-character-hash>`, so the link still fails if th
 ### Checking two deliveries in either order
 
 For a [worked BLAKE3 example](../examples/b3stdin/), choose the directory `A` of hash-named
-`.ocl` contracts and the executable contract `B.ocl`. Keep your own copies. Check the two archives
+`.acc` contracts and the executable contract `B.acc`. Keep your own copies. Check the two archives
 in either order:
 
 ```sh
 ./ode audit library.a --contract A --verifier both
-./ode audit runner.a --requires A --contract B.ocl --verifier both
+./ode audit runner.a --requires A --contract B.acc --verifier both
 ```
 
 `CONDITIONAL` means the runner proof holds given exactly the listed contracts. Only the explicit
@@ -262,15 +262,15 @@ by `./ode build-exec` or `./ode link-exec`:
 
 ```sh
 ./ode audit path/to/b3stdin --verifier both \
-    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
+    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.acc
 ```
 
 For an `ET_EXEC` binary, the auditor enforces strict W^X static layout (only `PT_LOAD` and
 non-executable `PT_GNU_STACK`, zero writable `PT_LOAD` segments, 4 KiB page alignment, zero
 dynamic loader or startup hooks, zero external `SHN_UNDEF` symbols, `e_entry == _start`, and 100%
 `.text` coverage with NOP-only padding). Both `odeverify --exec` (Lean 4) and `ode-verify2 --exec`
-(Rust) parse Carol's raw `.ocl` bytes directly, require exact byte equality with the embedded
-`.ode.ocl`, verify every pure callee, and verify `_start` against the modeled Linux `read(0, ...)`,
+(Rust) parse Carol's raw `.acc` bytes directly, require exact byte equality with the embedded
+`.ode.acc`, verify every pure callee, and verify `_start` against the modeled Linux `read(0, ...)`,
 `write(1, ...)`, and `exit_group(...)` syscall outcomes (including arbitrary short reads, short
 writes, and negative errno returns). Termination and I/O guarantees hold under the modeled syscall
 outcomes (assuming stack availability, declared CPU features, syscall return progress, and absence

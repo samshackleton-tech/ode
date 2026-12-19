@@ -35,7 +35,7 @@ one block per call (`0.262 GiB/s` on x86-64; `0.494 GiB/s` 1-way NEON kernel on 
 The three roles stay completely separate:
 
 1. **Bob (runner, zero Alice code):** `bob_fast_runner.py` reads only Carol's six library orders
-   (`orders/{x86_64,arm64}/*.ocl`), Carol's executable contract, and Bob's own verified
+   (`orders/{x86_64,arm64}/*.acc`), Carol's executable contract, and Bob's own verified
    `../bob_hex.ode` hex formatter, producing a conditional `runner.a` (`requires=6`, `verdict=None`)
    audited before Alice delivers a single object file.
 2. **Alice (library):** Compiles and dual-verifies the six pure functions from
@@ -48,7 +48,7 @@ The table below lists each executable's pinned content-addressed contract ID, de
 requirements, stack bound, verified `.text` coverage, and negative controls refused by
 `fast_receive.py --controls`.
 
-| Target | Carol `.ocl` Contract ID (BLAKE3-256 base-32) | `needs` | `stack` | Verified `.text` (100%) | Lean Receipt Controls |
+| Target | Carol `.acc` Contract ID (BLAKE3-256 base-32) | `needs` | `stack` | Verified `.text` (100%) | Lean Receipt Controls |
 |---|---|---|---|---|---|
 | `x86-64` | `6l4zejqnoty5sbcspi4ogqn42qvkhgtbebrmmd3dgvwnk6qskqia` | `avx512` | `163840` B | 49 fns, 11,835 insns, 70,897 / 70,897 B | 62 / 62 refused |
 | `arm64` | `oc7kcixqyskrd6v54jaajrobvh4gksrj4iwmgodhqff5qoyjpywa` | `none` | `163840` B | 40 fns, 6,525 insns, 26,316 / 26,316 B | 55 / 55 refused |
@@ -69,7 +69,7 @@ or kernel bypasses):
 - `FastB3Defs.lean`: Canonical `Def` AST shapes for all 56 x86-64 equations and 49 AArch64
   equations as parsed directly by `Ode.ExecRead.parseExecOcl`.
 - `FastB3Common.lean`, `FastB3Arm.lean`, `FastB3X86.lean`: Evaluation bridge proofs from Carol's
-  canonical `.ocl` definitions to `FastBlakeModel.b3stdinOutput`.
+  canonical `.acc` definitions to `FastBlakeModel.b3stdinOutput`.
 - `FastB3Exec.lean` + `fast_receive.py`: Native-compiled `fast-b3stdin-receipt` binary combining
   `Ode.ExecRead.parseExecOcl`, `Ode.verify_all_sound`, and
   `Ode.SoundExec.verifyExecBytes_sound_closed`.
@@ -138,7 +138,7 @@ Building and verifying `b3stdin-fast` end-to-end turned up eight concrete opport
 Ode, Accord, and the toolchain (item 1 is fixed and covered by a causal parity test in this
 commit; items 2-8 are recorded for follow-up):
 
-1. **Fixed (`ExecRead.lean` and `verify2-rs/src/exec_read.rs`):** Both standalone executable `.ocl`
+1. **Fixed (`ExecRead.lean` and `verify2-rs/src/exec_read.rs`):** Both standalone executable `.acc`
    parsers missed the built-in `words(...)` seed for `[u32; M]` `spec fn`s taking only byte-array
    parameters, and `verify2-rs` omitted `le_bytes(eb, ...)` wrapping for non-word-mode fixed
    multi-byte arrays. Both are now aligned with `lang/ode2_ocl.py` and guarded by

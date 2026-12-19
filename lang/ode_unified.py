@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Pure Ode 2.0 module loader, content-addressed `use` linker, HL lowerer driver, and `.ocl` extractor.
+"""Pure Ode 2.0 module loader, content-addressed `use` linker, HL lowerer driver, and `.acc` extractor.
 
 Every `.ode` source file is parsed strictly as Ode 2.0 via `ode2_parse.parse_ode2`:
   1. Resolve closed content-addressed `use alias = "<52-char BLAKE3>"` source modules (and
      separately audited compiled libraries) in topological post-order.
   2. Run definite compile-time staging (`ode2_proto.stage_file`) per module and hygienically merge
      imported declarations under deterministic prefixes (`m1__`, `m2__`, ...) at the AST level.
-  3. Typecheck (`ode2_type.check_module`) and lower directly to `hl_ast` IR + pure Ode 2.0 `.ocl`
+  3. Typecheck (`ode2_type.check_module`) and lower directly to `hl_ast` IR + pure Ode 2.0 `.acc`
      declarations (`ode2_lower.DirectLowerer`).
   4. Lower every HL function body via `ode_hl.lower_hl_stmts`, deriving exact stack budgets,
      hardware `needs(...)`, and Post-ABI `calling { args(...) ret(...) preserves(...) }` manifests.
@@ -514,7 +514,7 @@ def named_fn(parsed, name, src):
 
 
 def extract_spec(parsed, target_key=None, fn_name=None, include_calling=False, src="<ode>", fn_names=None):
-    """Build pure Ode 2.0 `.ocl` specification text from a parsed Ode 2.0 module."""
+    """Build pure Ode 2.0 `.acc` specification text from a parsed Ode 2.0 module."""
     blocks = list(parsed["spec_defs"])
     if fn_name is not None:
         fn_names = [fn_name]

@@ -6,7 +6,7 @@ import B32Bridge
 # Recipient receipt for Carol's proof-carrying ELF64 `ET_REL` delivery gate
 
 Connects all three `needs=none` cross-ISA components end to end:
-1. `elf_gate.ode` (`tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq`):
+1. `elf_gate.ode` (`kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq`):
    39 canonical contract equations (`GateElfBridge.Shape`, `GateElfBridge.f0_gives`)
    and declarative ELF64 `ET_REL` validity (`GateElf.elfGateOut_sound` ->
    `GateElf.ValidElf64ETRel`),
@@ -45,7 +45,7 @@ deriving instance DecidableEq for Ode.Contract
 
 /-! ## Exact contract definitions for both cross-ISA components -/
 
-def elfGateCid : String := "tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq"
+def elfGateCid : String := "kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq"
 def elfGateSym : String := "ode_" ++ elfGateCid
 
 /-- Exact contract of `elf_gate(out: &out [trace u8; 24], elf: &[trace u8], want: &[trace u8; 52])`. -/
@@ -152,7 +152,7 @@ private theorem bytes_inj {l1 l2 : List Nat} (h : Val.bytes l1 = Val.bytes l2) :
 /-- Machine-level soundness consequence for `elf_gate`:
     1. All 24 output bytes in `a0` equal `GateElf.elfGateOut` on `(elf, want)`.
     2. Whenever byte 0 of `a0` is `1`, the input `elf` satisfies `GateElf.ValidElf64ETRel`
-       for contract ID `want`, with its unique `.ode.ocl` section located at
+       for contract ID `want`, with its unique `.ode.acc` section located at
        `[rdU64 out 8 .. rdU64 out 8 + rdU64 out 16)`. -/
 def ElfSoundOut (arm : Bool) (initial final : State) : Prop :=
   elfOutBytes arm initial final = GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) ∧
@@ -444,10 +444,10 @@ def b32_receive (job : Job) (name : String) (arm : Bool) :
     1. `want = GateB32.rfc4648Lower32 (GateBlake3.blake3_256 ((elf.drop oclOff).take oclSz))`
        — Carol's chosen 52-character contract ID equals the lowercase RFC 4648 base-32
        encoding of the official multi-chunk Merkle-tree BLAKE3-256 digest of the object's
-       unique `.ode.ocl` section, and
+       unique `.ode.acc` section, and
     2. `GateElf.ValidElf64ETRel elf want oclOff oclSz` — the delivered ELF64 `ET_REL`
        object has zero startup/teardown hooks, zero extra executable sections, zero
-       `SHN_UNDEF` symbols, valid in-bounds relocations, a unique `.ode.ocl` section at
+       `SHN_UNDEF` symbols, valid in-bounds relocations, a unique `.ode.acc` section at
        `[oclOff .. oclOff + oclSz)`, and a unique global `STT_FUNC` export named
        `"ode_" ++ want`. -/
 theorem composed_gate_sound {arm : Bool}

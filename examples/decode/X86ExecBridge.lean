@@ -2,7 +2,7 @@ import X86DecodeBridge
 import X86TextModel
 
 /-!
-# Equation bridge for `carol_x86_decode.ocl` (`r3vatnat...`, 44 canonical defs)
+# Equation bridge for `carol_x86_decode.acc` (`r3vatnat...`, 44 canonical defs)
 
 Proves `X86ExecBridge.f0_gives`: under `X86ExecBridge.Shape ds` and `∀ x ∈ b, x < 256`,
 `f0(b)` evaluates in `Ode.Value` to `Val.bytes (X86TextModel.x86DecodeVerdict b)`.

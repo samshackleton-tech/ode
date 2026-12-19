@@ -128,9 +128,9 @@ fn check_ocl_name(b: &[trace u8], p: trace usize, e: trace usize) -> (res: trace
     if b[p + 2] != 100 { return 0 }
     if b[p + 3] != 101 { return 0 }
     if b[p + 4] != 46 { return 0 }
-    if b[p + 5] != 111 { return 0 }
+    if b[p + 5] != 97 { return 0 }
     if b[p + 6] != 99 { return 0 }
-    if b[p + 7] != 108 { return 0 }
+    if b[p + 7] != 99 { return 0 }
     return 1
 }
 

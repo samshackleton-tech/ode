@@ -187,7 +187,7 @@ def definition_lines(name, params, body, seqs, consts):
 
 
 def definitions(spec_text):
-    """The Ode 2.0 `.ocl` constants and `spec fn`s as the `def` lines Reader.lean reads."""
+    """The Ode 2.0 `.acc` constants and `spec fn`s as the `def` lines Reader.lean reads."""
     consts, fns, _ = ode.Parser(spec_text).file()
     out = []
     for name, e in consts.items():

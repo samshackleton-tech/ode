@@ -204,7 +204,7 @@ def build_runner(target, orders_dir, carol_ocl_path, fmt_obj_bytes):
     evidence = ep.prove_start_elf(
         start_o, target, stack, limit, OUT_SEXPR, callees, places, defs=defs
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.ocl", order)
+    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o, fmt_obj_bytes])
 
@@ -213,7 +213,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Build Bob's independent arith-verify runner archive.")
     ap.add_argument("--target", required=True, choices=("x86-64", "arm64"))
     ap.add_argument("--orders", default=str(HERE / "orders"))
-    ap.add_argument("--contract", default=str(HERE / "carol_arith_verify.ocl"))
+    ap.add_argument("--contract", default=str(HERE / "carol_arith_verify.acc"))
     ap.add_argument("--fmt-obj", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--verifier", default="both", choices=("odeverify", "verify2", "both"))

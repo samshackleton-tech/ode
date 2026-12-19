@@ -1,7 +1,7 @@
 import Arm64DecodeBridge
 
 /-!
-# Equation bridge for `carol_arm64_decode.ocl` (`jghzchug...`, 25 canonical defs)
+# Equation bridge for `carol_arm64_decode.acc` (`jghzchug...`, 25 canonical defs)
 
 Proves `Arm64ExecBridge.f0_gives`: under `Arm64ExecBridge.Shape ds`, `f0(inp)`
 evaluates in `Ode.Value` to `Val.bytes (Arm64TextModel.arm64DecodeVerdict inp)`.

@@ -5,7 +5,7 @@
 // Reads `(off, n) = (rd64_24(hdr, 8), rd64_24(hdr, 16))` and hashes `elf[off .. off + n]`
 // for any `off <= elf.len && n <= elf.len - off && n <= 1048576` (up to 1,024 chunks),
 // writing 32 zero bytes otherwise. Enables Bob's zero-libc `_start` runner to pipe
-// `elf_gate -> b3_hdr -> b32_verdict` directly with identical cross-ISA `.ode.ocl` on
+// `elf_gate -> b3_hdr -> b32_verdict` directly with identical cross-ISA `.ode.acc` on
 // both x86-64 and AArch64.
 
 use sp = "b3_hdr_spec.ode"

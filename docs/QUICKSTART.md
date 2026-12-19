@@ -59,7 +59,7 @@ python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64
 # Optional: inspect registers, instructions and static estimates without Lean
 python3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs
 
-# Release: one ELF64 library with .ode.ocl and .ode.proof inside
+# Release: one ELF64 library with .ode.acc and .ode.proof inside
 # pack defaults to the last fn. --verifier both runs Lean + Rust.
 python3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \
   --verifier both --out /tmp/all_zero.o
@@ -77,7 +77,7 @@ BINARY:   /tmp/all_zero.o
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
-  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.ocl)
+  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .ode.acc)
   SYMBOL:            ode_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len

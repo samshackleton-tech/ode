@@ -31,7 +31,7 @@
   <line x1="244" y1="110" x2="290" y2="110" stroke="#9E2A2B" stroke-width="1.0" marker-end="url(#arr-accent)"/>
   <text x="267" y="100" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">ode canon</text>
   <rect x="292" y="12" width="220" height="208" rx="1.5" fill="#EEEBE2" stroke="#2E343D" stroke-width="0.75"/>
-  <text x="302" y="29" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.7">CANONICAL CONTRACT  (.ocl)</text>
+  <text x="302" y="29" text-anchor="start" font-family="Palatino" font-size="8.2" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.7">CANONICAL CONTRACT  (.acc)</text>
   <text x="302.0" y="45" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">spec fn f1(a0: &amp;[u8], a1: nat) -&gt; bool</text>
   <text x="320.78" y="55" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">requires a1 &lt;= a0.len</text>
   <text x="320.78" y="65" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">decreases a0.len - a1</text>
@@ -50,14 +50,14 @@
   <text x="302.0" y="205" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#1C1E21">}</text>
   <line x1="512" y1="62" x2="528" y2="62" stroke="#9E2A2B" stroke-width="1.0" marker-end="url(#arr-accent)"/>
   <rect x="530" y="12" width="144" height="114" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.95"/>
-  <text x="602" y="30" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.7">BLAKE3 OF THE .ocl</text>
+  <text x="602" y="30" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21" letter-spacing="0.7">BLAKE3 OF THE .acc</text>
   <text x="602" y="43" text-anchor="middle" font-family="Palatino" font-size="8.0" font-weight="normal" font-style="italic" fill="#5B6470">256 bits as 52 characters</text>
   <text x="602" y="61" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">yxweman3yfmy4c5jsr</text>
   <text x="602" y="73" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">wog5ipwi7px4lmmzse</text>
   <text x="602" y="85" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">4admez72yn2zrcra</text>
   <line x1="540" y1="94" x2="664" y2="94" stroke="#CFC9BC" stroke-width="0.6"/>
   <text x="602" y="107" text-anchor="middle" font-family="Menlo" font-size="7.7" font-weight="normal" font-style="normal" fill="#1C1E21">symbol  ode_&lt;ID&gt;</text>
-  <text x="602" y="119" text-anchor="middle" font-family="Menlo" font-size="7.7" font-weight="normal" font-style="normal" fill="#1C1E21">file    &lt;ID&gt;.ocl</text>
+  <text x="602" y="119" text-anchor="middle" font-family="Menlo" font-size="7.7" font-weight="normal" font-style="normal" fill="#1C1E21">file    &lt;ID&gt;.acc</text>
   <rect x="530" y="136" width="144" height="84" rx="1.5" fill="#FFFFFF" stroke="#5B6470" stroke-width="0.75" stroke-dasharray="3,2.5"/>
   <text x="540" y="150" text-anchor="start" font-family="Palatino" font-size="7.7" font-weight="bold" font-style="normal" fill="#5B6470" letter-spacing="0.4">DISPLAY GLOSSARY</text>
   <text x="540" y="163" text-anchor="start" font-family="Menlo" font-size="7.8" font-weight="normal" font-style="normal" fill="#5B6470">a0  =  a</text>

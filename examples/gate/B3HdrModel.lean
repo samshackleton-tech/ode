@@ -5,7 +5,7 @@ import ElfModel
 /-!
 Pure-Lean 4 computable mirrors of the 30 canonical contract definitions
 (`f0 .. f29`) of `b3_hdr.ode` (`lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq`)
-and proof that `b3HdrBytes elf hdr` equals `GateBlake3.blake3_256` on the `.ode.ocl`
+and proof that `b3HdrBytes elf hdr` equals `GateBlake3.blake3_256` on the `.ode.acc`
 slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` whenever that slice is in bounds
 and at most `1048576` bytes.
 -/
@@ -1192,7 +1192,7 @@ theorem rd64Le_eq_rdU64 (hdr : List Nat) (o : Nat) :
 
 /-- Main mathematical soundness theorem for `b3_hdr.ode`:
     for any byte-bounded `elf` and 24-byte `elf_gate` descriptor `hdr` whose
-    `.ode.ocl` slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` lies within `elf`
+    `.ode.acc` slice `[rdU64 hdr 8 .. rdU64 hdr 8 + rdU64 hdr 16)` lies within `elf`
     and has length at most `1048576` bytes, `b3HdrBytes elf hdr` equals
     `GateBlake3.blake3_256` of that slice. -/
 theorem b3HdrBytes_eq_blake3 (elf hdr : List Nat)

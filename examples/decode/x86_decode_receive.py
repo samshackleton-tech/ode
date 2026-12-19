@@ -9,11 +9,11 @@
    theorems depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the
    native `x86-decode-receipt` binary.
 3. Runs `x86-decode-receipt` directly on the live `core/x86.tab` bytes, Carol's Accord
-   contract bytes, embedded `.ode.ocl` bytes, decoded statements, and embedded `.ode.proof`
+   contract bytes, embedded `.ode.acc` bytes, decoded statements, and embedded `.ode.proof`
    certificates (zero compiler, zero prover, zero execution of submitted machine code).
 4. With `--controls`, mutates `core/x86.tab` itself, all 24 `x86_decode_one` equations,
    all 44 exec equations, bounds, linear preconditions, return intervals, stack budgets,
-   `needs(...)`, `.ode.ocl` bytes, library proofs, pure-callee proofs, and `_start` proofs
+   `needs(...)`, `.ode.acc` bytes, library proofs, pure-callee proofs, and `_start` proofs
    (85 controls per ISA), requiring every control to be refused.
 """
 import argparse
@@ -41,9 +41,9 @@ import statement
 
 ONE_CID = "zbkq7szkudeuyyvr5u6jqn4w5medvmk6yphrhktji5w2326n6qsq"
 ONE_SYM = "ode_" + ONE_CID
-ONE_OCL = HERE / "orders" / f"{ONE_CID}.ocl"
+ONE_OCL = HERE / "orders" / f"{ONE_CID}.acc"
 EXEC_CID = "r3vatnatb7yoesjzqmknxpsyzq32i5afhnhqeedi4s7yczy665fq"
-CAROL_EXEC_OCL = HERE / "carol_x86_decode.ocl"
+CAROL_EXEC_OCL = HERE / "carol_x86_decode.acc"
 X86_TAB = ROOT / "core" / "x86.tab"
 
 LEAN_MODULES = (
@@ -177,6 +177,7 @@ def build_lean_modules(*, force=False):
             or not target.exists()
             or not c_file.exists()
             or target.stat().st_mtime < dep_mtime
+            or c_file.stat().st_mtime < dep_mtime
         )
         out = ""
         did = False
@@ -268,7 +269,7 @@ def decode_one_job(obj_path, tmp_dir):
     elf = ode_audit.parse_elf64(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    ocl_text = elf["by_name"][".ode.ocl"][0]["body"].decode("utf-8")
+    ocl_text = elf["by_name"][".ode.acc"][0]["body"].decode("utf-8")
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
     sym = p_order[-1]
     named_ocl = ocl_text.replace("contract (", f"contract {sym} (", 1)
@@ -285,7 +286,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.ocl"][0]["body"]
+    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]
@@ -387,9 +388,9 @@ def run_receipt(one_obj_path, exec_bin_path, *, controls=False, rebuild=False):
         o_pf_p = tdir / "one.proof"
         o_pf_p.write_bytes(o_proof)
 
-        e_exp_p = tdir / "exec_exp.ocl"
+        e_exp_p = tdir / "exec_exp.acc"
         e_exp_p.write_bytes(exec_ocl_bytes)
-        e_emb_p = tdir / "exec_emb.ocl"
+        e_emb_p = tdir / "exec_emb.acc"
         e_emb_p.write_bytes(e_emb)
         e_stmt_p = tdir / "exec.stmt"
         e_stmt_p.write_text(e_stmt, encoding="utf-8")
@@ -427,11 +428,11 @@ def run_receipt(one_obj_path, exec_bin_path, *, controls=False, rebuild=False):
                     tp.write_text(tab_t, encoding="utf-8")
                 ep = e_exp_p
                 if exp_b is not None:
-                    ep = tdir / f"{lbl}_exp.ocl"
+                    ep = tdir / f"{lbl}_exp.acc"
                     ep.write_bytes(exp_b)
                 mp = e_emb_p
                 if emb_b is not None:
-                    mp = tdir / f"{lbl}_emb.ocl"
+                    mp = tdir / f"{lbl}_emb.acc"
                     mp.write_bytes(emb_b)
                 pp = e_pf_p
                 if pf_b is not None:
@@ -479,7 +480,7 @@ def run_receipt(one_obj_path, exec_bin_path, *, controls=False, rebuild=False):
             add_one_ctrl("ctrl_one_stack", stmt_t=m_st)
             add_one_ctrl("ctrl_one_proof", pf_b=_mutate_proof_section(o_proof, "one"))
 
-            # All 44 carol_x86_decode.ocl canonical equations (f0..f43)
+            # All 44 carol_x86_decode.acc canonical equations (f0..f43)
             for idx in range(44):
                 mut = _mutate_ocl_def(exec_ocl_text, f"f{idx}").encode("utf-8")
                 add_exec_ctrl(f"ctrl_exec_def_f{idx}", exp_b=mut, emb_b=mut)

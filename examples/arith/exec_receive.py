@@ -2,13 +2,13 @@
 """Carol's recipient receipt for the standalone `arith-verify` static Linux ELF64 executable.
 
 1. Audits the standalone static ELF64 executable with both `odeverify --exec` and `ode-verify2 --exec`
-   against Carol's pinned `carol_arith_verify.ocl`.
+   against Carol's pinned `carol_arith_verify.acc`.
 2. Compiles `ArithExec.lean` (and its 14 prerequisite Lean modules), asserting standard axioms only
    (`[propext, Classical.choice, Quot.sound]`, zero `sorryAx`).
-3. Runs `ArithExec.lean` directly on Carol's `.ocl` bytes, embedded `.ode.ocl` bytes, decoded
+3. Runs `ArithExec.lean` directly on Carol's `.acc` bytes, embedded `.ode.acc` bytes, decoded
    statement, and embedded `.ode.proof` (no compiler, no prover, no execution of submitted machine code).
 4. With `--controls`, mutates each of the 51 canonical equations, the `stdin.len` bound, stack budget,
-   `needs(...)`, embedded `.ode.ocl` bytes, pure-callee proof, and `_start` proof (57 controls total),
+   `needs(...)`, embedded `.ode.acc` bytes, pure-callee proof, and `_start` proof (57 controls total),
    requiring every control to be refused.
 """
 import argparse
@@ -35,7 +35,7 @@ import ode_exec
 import statement
 
 CONTRACT_ID = "dh3zcbye4egrkn4curcxkur6qjlpw2snuzyvuh73qggqxvxnoiba"
-CAROL_OCL = HERE / "carol_arith_verify.ocl"
+CAROL_OCL = HERE / "carol_arith_verify.acc"
 
 LEAN_MODULES = [
     "RefuteArith",
@@ -128,7 +128,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.ocl"][0]["body"]
+    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]
@@ -169,11 +169,11 @@ def run_manifest(lake, env, table, arch, rows, tmp_dir):
 
 
 def mutate_spec_fn(ocl_text, fn_name):
-    """Mutate one canonical `spec fn <fn_name>(...)` body while keeping valid `.ocl` syntax."""
+    """Mutate one canonical `spec fn <fn_name>(...)` body while keeping valid `.acc` syntax."""
     pat = re.compile(rf"(spec fn {re.escape(fn_name)}\([^\n]*\n(?:    decreases[^\n]*\n)?\{{\n    )([^\n]+)")
     m = pat.search(ocl_text)
     if not m:
-        raise RuntimeError(f"cannot locate spec fn {fn_name} in carol_arith_verify.ocl")
+        raise RuntimeError(f"cannot locate spec fn {fn_name} in carol_arith_verify.acc")
     body = m.group(2)
     if body.startswith("[") and body.endswith("]"):
         mut = "[0]" if fn_name == "f0" else "[0, 0]"
@@ -192,7 +192,7 @@ def build_control_rows(carol_ocl_bytes, stmt_path, proof_path, tmp_dir):
     # 1. All 51 canonical equation mutations
     for fn in fn_names:
         mut = mutate_spec_fn(ocl_text, fn).encode("utf-8")
-        p = tmp / f"eq_{fn}.ocl"
+        p = tmp / f"eq_{fn}.acc"
         p.write_bytes(mut)
         controls.append((f"eq:{fn}", p, p, stmt_path, proof_path, "different equations"))
 
@@ -204,13 +204,13 @@ def build_control_rows(carol_ocl_bytes, stmt_path, proof_path, tmp_dir):
     ):
         assert old in ocl_text, tag
         mut = ocl_text.replace(old, new, 1).encode("utf-8")
-        p = tmp / f"{tag.replace(':', '_')}.ocl"
+        p = tmp / f"{tag.replace(':', '_')}.acc"
         p.write_bytes(mut)
         controls.append((tag, p, p, stmt_path, proof_path, "different header"))
 
-    # 3. Embedded .ode.ocl differs from Carol's expected .ocl
-    exp_ok = tmp / "expected.ocl"
-    emb_bad = tmp / "embedded_bad.ocl"
+    # 3. Embedded .ode.acc differs from Carol's expected .acc
+    exp_ok = tmp / "expected.acc"
+    emb_bad = tmp / "embedded_bad.acc"
     emb_bad.write_bytes(carol_ocl_bytes + b" ")
     controls.append(("ocl-bytes", exp_ok, emb_bad, stmt_path, proof_path, "different ocl-bytes"))
 
@@ -240,8 +240,8 @@ def receive_executable(bin_path, *, carol_ocl=CAROL_OCL, olean_dir=None, control
     lake, env = build_lean_modules(olean_dir or (Path(tempfile.gettempdir()) / "ode_arith_exec_olean"))
     with tempfile.TemporaryDirectory(prefix="arith_exec_recv_") as tmp:
         arch, table, emb_ocl, stmt_text, raw_proof = decode_exec_job(bin_path, carol_ocl_bytes, tmp)
-        exp_p = Path(tmp) / "expected.ocl"
-        emb_p = Path(tmp) / "embedded.ocl"
+        exp_p = Path(tmp) / "expected.acc"
+        emb_p = Path(tmp) / "embedded.acc"
         stmt_p = Path(tmp) / "exec.statement"
         pf_p = Path(tmp) / "exec.proof"
         exp_p.write_bytes(carol_ocl_bytes)

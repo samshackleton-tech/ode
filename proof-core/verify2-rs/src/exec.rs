@@ -2643,11 +2643,11 @@ pub fn verify_exec_files(
     required: &[String],
 ) -> Result<usize, String> {
     let expected_bytes = fs::read(expected_ocl_path)
-        .map_err(|e| format!("cannot read expected `.ocl`: {e}"))?;
+        .map_err(|e| format!("cannot read expected `.acc`: {e}"))?;
     let embedded_bytes = fs::read(embedded_ocl_path)
-        .map_err(|e| format!("cannot read embedded `.ode.ocl`: {e}"))?;
+        .map_err(|e| format!("cannot read embedded `.ode.acc`: {e}"))?;
     if expected_bytes != embedded_bytes {
-        return Err("embedded `.ode.ocl` bytes do not match Carol's chosen contract".to_string());
+        return Err("embedded `.ode.acc` bytes do not match Carol's chosen contract".to_string());
     }
     let table = Table::read(table_path)?;
     let table_arm = table.rows.iter().any(|r| r.name == "svc0");
@@ -2692,11 +2692,11 @@ pub fn verify_exec_files(
     }
     let (exec_defs, exec_spec) = parse_exec_ocl(table_arm, &expected_bytes)?;
     if !closed_defs(&exec_defs, &exec_spec.out_expr) {
-        return Err("Carol's `.ocl` definitions are not self-contained".to_string());
+        return Err("Carol's `.acc` definitions are not self-contained".to_string());
     }
     for nm in stmt.defs.keys() {
         if exec_defs.contains_key(nm) {
-            return Err(format!("statement `def {nm}` collides with Carol's `.ocl` definition"));
+            return Err(format!("statement `def {nm}` collides with Carol's `.acc` definition"));
         }
     }
     if exec_spec.stack < 0 || exec_spec.stack % 16 != 0 {
@@ -2761,9 +2761,9 @@ mod tests {
     #[test]
     fn parses_carol_b3stdin_ocl_directly_and_closed() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/b3stdin/carol_b3stdin_arm64.ocl");
-        let bytes = fs::read(&path).expect("carol_b3stdin_arm64.ocl");
-        let (defs, spec) = parse_exec_ocl(true, &bytes).expect("parse carol ocl");
+            .join("../../examples/b3stdin/carol_b3stdin_arm64.acc");
+        let bytes = fs::read(&path).expect("carol_b3stdin_arm64.acc");
+        let (defs, spec) = parse_exec_ocl(true, &bytes).expect("parse carol acc");
         assert_eq!(spec.stack, 8192);
         assert_eq!(spec.max_stdin, Some(1024));
         assert!(spec.needs.is_empty());
@@ -2775,12 +2775,12 @@ mod tests {
     #[test]
     fn parses_carol_b3stdin_stream_ocl_both_isas_and_closed() {
         for (arm, file) in [
-            (false, "../../examples/b3stdin/carol_b3stdin_stream_x86_64.ocl"),
-            (true, "../../examples/b3stdin/carol_b3stdin_stream_arm64.ocl"),
+            (false, "../../examples/b3stdin/carol_b3stdin_stream_x86_64.acc"),
+            (true, "../../examples/b3stdin/carol_b3stdin_stream_arm64.acc"),
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-            let bytes = fs::read(&path).expect("stream ocl");
-            let (defs, spec) = parse_exec_ocl(arm, &bytes).expect("parse stream ocl");
+            let bytes = fs::read(&path).expect("stream acc");
+            let (defs, spec) = parse_exec_ocl(arm, &bytes).expect("parse stream acc");
             assert_eq!(spec.stack, 32768);
             assert_eq!(spec.max_stdin, Some(u64::MAX));
             assert!(defs.contains_key("b3_hash"));

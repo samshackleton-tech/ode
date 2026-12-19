@@ -1,7 +1,7 @@
 // Alice #2's independent swappable full streaming BLAKE3 library in pure Ode 2.0.
 // Uses a genuinely different implementation — `v1/v2/v3` diagonal lane rotation, `permute_alt`,
 // opposite `G` addition order, reversed branch schedules, and distinct helper/symbol names — yet
-// satisfies the exact same five canonical `.ocl` Contract IDs as `alice_blake3_stream.ode` on both
+// satisfies the exact same five canonical `.acc` Contract IDs as `alice_blake3_stream.ode` on both
 // x86-64 and AArch64, so Bob links either library into his pre-proved `_start` without re-proving.
 
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"

@@ -1,6 +1,6 @@
-"""Canonicalization, glossary splitting, and 52-char base-32 BLAKE3 IDs for Ode 2.0 contracts (.ocl).
+"""Canonicalization, glossary splitting, and 52-char base-32 BLAKE3 IDs for Accord contracts (.acc).
 
-A canonical Ode 2.0 `.ocl` contract has NO name, NO comments, NO `calling` blocks, NO unused helper
+A canonical Accord `.acc` contract has NO name, NO comments, NO `calling` blocks, NO unused helper
 definitions, and NO author-chosen identifiers: every reachable constant (`C0..`), `spec fn` (`f0..`),
 parameter (`a0..`), and local variable (`v0..`) is numbered in deterministic first-mention order from
 the contract root and emitted in dependency-first pure Ode 2.0 syntax.
@@ -25,7 +25,7 @@ from ode2_parse import (
 from ode2_ocl import format_type, format_expr, format_block_inline
 
 B32_RE = re.compile(r"^[a-z2-7]{52}$")
-HASH_OCL_RE = re.compile(r"^([a-z2-7]{52})\.ocl$")
+HASH_ACC_RE = re.compile(r"^([a-z2-7]{52})\.acc$")
 
 BUILTINS = frozenset({
     "len", "word", "words", "bytes_of", "le_bytes", "counter", "lo", "hi", "bits",
@@ -34,11 +34,11 @@ BUILTINS = frozenset({
 })
 
 
-def check_ocl_filename(path, contract_id):
-    """If `path` uses a 52-char base-32 hash filename (`<52>.ocl`), verify its contents match."""
+def check_acc_filename(path, contract_id):
+    """If `path` uses a 52-char base-32 hash filename (`<52>.acc`), verify its contents match."""
     import os
     base = os.path.basename(path)
-    m = HASH_OCL_RE.fullmatch(base)
+    m = HASH_ACC_RE.fullmatch(base)
     if m and not hmac.compare_digest(m.group(1), contract_id):
         raise ValueError(
             f"contract filename mismatch: `{base}` names {m.group(1)}, "
@@ -46,10 +46,10 @@ def check_ocl_filename(path, contract_id):
         )
 
 
-def ocl_filename(contract_id):
+def acc_filename(contract_id):
     if not B32_RE.fullmatch(contract_id):
         raise ValueError(f"contract ID must be a full 52-char lowercase base-32 BLAKE3 digest, got {contract_id!r}")
-    return f"{contract_id}.ocl"
+    return f"{contract_id}.acc"
 
 
 # ---------------------------------------------------------------------------
@@ -177,22 +177,22 @@ def ode_symbol(contract_id):
 
 
 def bind_symbol(ocl_text, symbol):
-    """Bind a nameless canonical Ode 2.0 `.ocl` contract (`contract (`) to a concrete symbol."""
+    """Bind a nameless canonical Ode 2.0 `.acc` contract (`contract (`) to a concrete symbol."""
     m = re.search(r"(?m)^contract\s*\(", ocl_text)
     if not m:
-        raise ValueError("canonical `.ocl` contract must contain a nameless `contract (` block")
+        raise ValueError("canonical `.acc` contract must contain a nameless `contract (` block")
     return ocl_text[:m.start()] + f"contract {symbol}(" + ocl_text[m.end():]
 
 
 # ---------------------------------------------------------------------------
-# Pure Ode 2.0 `.ocl` Canonicalizer (zero pre-2.0 syntax accepted or emitted)
+# Pure Ode 2.0 `.acc` Canonicalizer (zero pre-2.0 syntax accepted or emitted)
 # ---------------------------------------------------------------------------
 
 def _parse_ocl_ast(text, src="<ocl>"):
     try:
         ast = parse_ocl(text, src=src)
     except Ode2ParseErr as exc:
-        raise ValueError(f"invalid Ode 2.0 `.ocl` contract: {exc}") from exc
+        raise ValueError(f"invalid Ode 2.0 `.acc` contract: {exc}") from exc
     consts, spec_fns, contracts = {}, {}, {}
     for it in ast.items:
         if isinstance(it, ConstDecl):
@@ -203,7 +203,7 @@ def _parse_ocl_ast(text, src="<ocl>"):
             cname = it.name if it.name is not None else _SENTINEL
             contracts[cname] = it
         else:
-            raise ValueError(f"unexpected `{type(it).__name__}` in `.ocl` contract")
+            raise ValueError(f"unexpected `{type(it).__name__}` in `.acc` contract")
     return consts, spec_fns, contracts
 
 
@@ -314,7 +314,7 @@ class _Canon2:
                 return IdentExpr(name=self.use_fn(e.name), line=e.line)
             if e.name in BUILTINS:
                 return e
-            raise ValueError(f"unknown identifier `{e.name}` while canonicalizing Ode 2.0 `.ocl`")
+            raise ValueError(f"unknown identifier `{e.name}` while canonicalizing Ode 2.0 `.acc`")
         if isinstance(e, UnaryExpr):
             return UnaryExpr(op=e.op, expr=self.rw_expr(e.expr, env, vcount), line=e.line)
         if isinstance(e, BinExpr):
@@ -336,7 +336,7 @@ class _Canon2:
                 elif nm in BUILTINS:
                     cn = nm
                 else:
-                    raise ValueError(f"unknown function `{nm}` while canonicalizing Ode 2.0 `.ocl`")
+                    raise ValueError(f"unknown function `{nm}` while canonicalizing Ode 2.0 `.acc`")
                 return CallExpr(callee=IdentExpr(name=cn, line=e.callee.line), args=[self.rw_expr(a, env, vcount) for a in e.args], line=e.line)
             return CallExpr(callee=self.rw_expr(e.callee, env, vcount), args=[self.rw_expr(a, env, vcount) for a in e.args], line=e.line)
         if isinstance(e, IfExpr):
@@ -355,7 +355,7 @@ class _Canon2:
             return OldExpr(expr=self.rw_expr(e.expr, env, vcount), line=e.line)
         if isinstance(e, RefExpr):
             return RefExpr(mode=e.mode, expr=self.rw_expr(e.expr, env, vcount), line=e.line)
-        raise ValueError(f"unsupported expression `{type(e).__name__}` in Ode 2.0 `.ocl`")
+        raise ValueError(f"unsupported expression `{type(e).__name__}` in Ode 2.0 `.acc`")
 
     def rw_block(self, blk, env, vcount):
         cur = dict(env)
@@ -429,7 +429,7 @@ class _Canon2:
 
 
 def canonicalize(ocl_text, contract_name=None):
-    """Canonicalize an Ode 2.0 `.ocl` contract to deterministic nameless UTF-8 + 52-char BLAKE3 ID."""
+    """Canonicalize an Ode 2.0 `.acc` contract to deterministic nameless UTF-8 + 52-char BLAKE3 ID."""
     consts, spec_fns, contracts = _parse_ocl_ast(ocl_text)
     if contract_name is None:
         if len(contracts) != 1:
@@ -465,7 +465,7 @@ def canonicalize(ocl_text, contract_name=None):
 
 
 def canonicalize_ode(ode_text, fn_name=None, target=None, src="<ode>", stores=()):
-    """Extract and canonicalize one function's Ode 2.0 `.ocl` contract from an `.ode` file."""
+    """Extract and canonicalize one function's Ode 2.0 `.acc` contract from an `.ode` file."""
     import ode_unified
     parsed = ode_unified.parse_unified(ode_text, src=src, stores=stores)
     if fn_name is None:
@@ -482,12 +482,12 @@ def canonicalize_ode(ode_text, fn_name=None, target=None, src="<ode>", stores=()
 
 
 def canonicalize_file(path, contract_name=None, target=None, stores=()):
-    """Canonicalize an Ode 2.0 `.ode` source file or `.ocl` contract file."""
+    """Canonicalize an Ode 2.0 `.ode` source file or Accord `.acc` contract file."""
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
-    if path.endswith(".ocl") or re.search(r"(?m)^contract\b", text):
+    if path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
         res = canonicalize(text, contract_name=contract_name)
-        check_ocl_filename(path, res["contract_id"])
+        check_acc_filename(path, res["contract_id"])
         return res
     return canonicalize_ode(text, fn_name=contract_name, target=target, src=path, stores=stores)
 
@@ -689,7 +689,7 @@ def _collect_idents_in_node(node, out):
 
 
 def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, extra_place_texts=()):
-    """Build the pure Ode 2.0 helper `.ocl` block stored in `.ode.proof` beside `.ode.ocl`."""
+    """Build the pure Ode 2.0 helper Accord block stored in `.ode.proof` beside `.ode.acc`."""
     top_map = {
         orig: can
         for can, orig in canon["glossary"].items()

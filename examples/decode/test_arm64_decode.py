@@ -188,10 +188,10 @@ class TestArm64Decode(unittest.TestCase):
 
     def test_01_cold_pack_bob_first_and_carol_link_both_isas(self):
         word_ocl = decode_receive.WORD_OCL.read_bytes()
-        gate_ocl = (HERE / "orders" / f"{GATE_CID}.ocl").read_bytes()
+        gate_ocl = (HERE / "orders" / f"{GATE_CID}.acc").read_bytes()
         carol_ocl = decode_receive.CAROL_EXEC_OCL.read_bytes()
 
-        # Verify both libraries on both ISAs: shown, 100% .text, needs=[], exact pinned .ode.ocl.
+        # Verify both libraries on both ISAs: shown, 100% .text, needs=[], exact pinned .ode.acc.
         for tag, want_cid, want_ocl in (
             ("word_x86", WORD_CID, word_ocl),
             ("word_arm", WORD_CID, word_ocl),
@@ -202,7 +202,7 @@ class TestArm64Decode(unittest.TestCase):
             self.assertEqual(r["verdict"], "shown", f"{tag}: {r}")
             self.assertEqual(r["contract_b32"], want_cid)
             elf = ode_audit.parse_elf64(self.paths[tag].read_bytes())
-            self.assertEqual(elf["by_name"][".ode.ocl"][0]["body"], want_ocl)
+            self.assertEqual(elf["by_name"][".ode.acc"][0]["body"], want_ocl)
             aud = ode_audit.audit_binary(str(self.paths[tag]), expect_contract=want_cid, verifier="both")
             self.assertEqual(aud["verdict"], "shown")
             self.assertEqual(aud.get("needs", []), [])
@@ -227,7 +227,7 @@ class TestArm64Decode(unittest.TestCase):
             self.assertEqual(ea.get("needs", []), [])
             self.assertEqual(ea["coverage"]["code_bytes"], ea["coverage"]["text_bytes"])
             elf = ode_exec.parse_elf64_exec(self.exec_paths[arch].read_bytes())
-            self.assertEqual(elf["by_name"][".ode.ocl"][0]["body"], carol_ocl)
+            self.assertEqual(elf["by_name"][".ode.acc"][0]["body"], carol_ocl)
 
             # Negative control: linking wrong Alice object (`arm64_decode.o` instead of `arm64_text_gate.o`) refused.
             wrong_tag = "word_x86" if arch == "x86_64" else "word_arm"

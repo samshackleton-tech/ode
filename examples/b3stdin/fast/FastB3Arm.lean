@@ -2,7 +2,7 @@ import FastB3Common
 
 /-!
 Bridge proofs for all 17 AArch64 4-way parallel NEON definitions (`m3__lane4` .. `tail_cv_spec`)
-in `carol_b3stdin_fast_arm64.ocl`, discharging `FastB3Common.SideAndTail` and proving
+in `carol_b3stdin_fast_arm64.acc`, discharging `FastB3Common.SideAndTail` and proving
 `FastB3Arm.outExpr_gives`: for EVERY finite input `msg` (`msg.length < 2^64`),
 `hex64_nl(bytes_of(b3_hash(stdin)))` equals `FastBlakeModel.b3stdinOutput msg`.
 -/

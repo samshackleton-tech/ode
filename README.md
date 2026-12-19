@@ -2,7 +2,7 @@
 
 Choose a contract before you receive a library. Ode (*Object-code Direct Evidence*) lets you check the library against that contract without reading its source, running a compiler or relying on the prover that found the proof.
 
-Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and the complete proof in `.ode.proof`. A library can be a single object or an archive of them. `ode audit` takes evidence only from the objects it checks.
+Each ELF64 object (`.o`) contains machine code, the contract in `.ode.acc` and the complete proof in `.ode.proof`. A library can be a single object or an archive of them. `ode audit` takes evidence only from the objects it checks.
 
 ## Where to Start
 
@@ -19,7 +19,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.ode.ocl` and t
 ## How Verification Works
 
 1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces.
-2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.ocl` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `ode_` followed by that ID.
+2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.acc` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `ode_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
 4. **Two proof verifiers, one decoder.** A shared Python front end decodes the object and translates the contract. Two separate implementations check the resulting statement against the proof.
    - **`odeverify`** (Lean 4) — proved sound against formal x86-64 and AArch64 machine semantics ([`SoundTop.lean`](proof-core/SoundTop.lean), standard axioms only).
@@ -50,14 +50,14 @@ Run commands via the top-level `./ode` launcher (or `python3 lang/ode_tool.py`):
 ./ode build-exec --preset b3stdin-stream --target x86-64 --verifier both --out /tmp/b3stdin
 printf 'hello world' | /tmp/b3stdin
 
-# Independently audit the static executable directly against Carol's raw `.ocl` bytes
+# Independently audit the static executable directly against Carol's raw `.acc` bytes
 ./ode audit /tmp/b3stdin --verifier both \
-    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
+    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.acc
 
 # Check the runner alone, conditional on the five library contracts.
 ./ode build-runner --target x86-64 --out /tmp/runner.a \
     --requires examples/b3stdin/orders/stream/x86_64 \
-    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.ocl
+    --contract examples/b3stdin/carol_b3stdin_stream_x86_64.acc
 
 # Locate a deduction, then inspect its premises, steps and machine instruction.
 ./ode advise /tmp/all_zero.o

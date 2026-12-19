@@ -8,7 +8,7 @@ Covers every feature locked in `paper/PROPOSALS/ode-2-typeful-capability-languag
   2. §8.2 SoA `[RankEntry; 4]` + strided `[u32; 4]` (`le_bytes(4, ...)`) + multi-FrameRun `pickFrameRun`.
   3. §8.3 Indexed `struct Fe[B: nat]` + `&Fe[B]` / `&out Fe[B]` + oblivious default + in-place
      `&mut [u32; 4] ~> [u32; 4]` with `old(x)` and `u32x4` SIMD vector ops.
-  4. §8.4 `frame(x86_64) var st: DecodeState` (0 GPRs on x86_64, GPRs on arm64, identical `.ocl` ID),
+  4. §8.4 `frame(x86_64) var st: DecodeState` (0 GPRs on x86_64, GPRs on arm64, identical `.acc` ID),
      combined `&out` + scalar return `(h: u64)`, Post-ABI `calling { preserves_all }`, and `*%`.
   5. §8.5 `proto` / `mixin` / `fix` (`self`, `super`, `override`, contravariant `needs` refusal) +
      contracted `inline fn` higher-order lambdas (`return`-in-loop refusal).
@@ -77,7 +77,7 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
             ids[target] = sym
             results[target] = res
     if check_same_id:
-        assert ids["x86_64"] == ids["arm64"], f"cross-target .ocl IDs differed: {ids}"
+        assert ids["x86_64"] == ids["arm64"], f"cross-target .acc IDs differed: {ids}"
     return results
 
 
@@ -247,7 +247,7 @@ extern "C" fn frame_decode_mini(out: &out [u8; 8], seed: u64, lane: u64) -> (h: 
     return st.acc
 }
 """
-        # 1. Verify BOTH ISAs + BOTH verifiers + cross-target identical `.ocl` ID.
+        # 1. Verify BOTH ISAs + BOTH verifiers + cross-target identical `.acc` ID.
         _pack_both(src, "frame_decode_mini", check_same_id=True)
 
         # 2. Verify Post-ABI `calling { preserves_all }` on `xxh_round` actually preserves ALL
@@ -433,7 +433,7 @@ extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u6
 
 
     def test_08_all_pre_2_0_syntax_refused_in_ode_and_ocl(self):
-        """Every pre-2.0 `.ode` and `.ocl` syntax form must be refused loudly (TOOWTDI)."""
+        """Every pre-2.0 `.ode` and `.acc` syntax form must be refused loudly (TOOWTDI)."""
         import ode_canon
         import ode as kcheck_ode
         pre2_ode_samples = [
@@ -469,7 +469,7 @@ extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u6
                 with self.assertRaises(kcheck_ode.Err):
                     kcheck_ode.Spec(ocl)
 
-        # Verify canonical `.ocl` produced for Ode 2.0 contains ZERO pre-2.0 keywords!
+        # Verify canonical `.acc` produced for Ode 2.0 contains ZERO pre-2.0 keywords!
         az = """
 spec fn zeros_from(a: &[u8], i: nat) -> bool
     requires i <= a.len
@@ -508,7 +508,7 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
         import ode2_lower
         import ode_audit
 
-        # 1. _extract_ocl_obligations fails closed on malformed `.ocl`
+        # 1. _extract_ocl_obligations fails closed on malformed `.acc`
         with self.assertRaises(ValueError):
             ode_audit._extract_ocl_obligations("contract (a0: number) { returns a0 }")
 
@@ -518,7 +518,7 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
         self.assertIn("a0 == 5", pl)
         self.assertNotIn("a1_len", pl)
 
-        # 3. Duplicate `spec fn` in `.ocl` rejected
+        # 3. Duplicate `spec fn` in `.acc` rejected
         with self.assertRaises(ode2_ocl.OclErr):
             ode2_ocl.parse_ocl_file(
                 "spec fn f0(x: u64) -> u64 { x }\n"

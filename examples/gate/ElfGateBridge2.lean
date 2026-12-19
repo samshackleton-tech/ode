@@ -2,8 +2,8 @@ import ElfGateBridge1
 
 /-!
 Contract-equation bridge for `elf_gate.ode`
-(`tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq`), Part 2:
-section count & `.ode.ocl` header offset (`f31, f3, f2`), section validation
+(`kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq`), Part 2:
+section count & `.ode.acc` header offset (`f31, f3, f2`), section validation
 (`f34, f33, f32`), symbol validation (`f27, f26, f25`), relocation validation
 (`f23, f22, f21, f20`), top-level orchestration (`f19, f18, f17, f16, f1`),
 and `f0_gives` connecting `Value ds env (.call "f0" ...)` to `elfGateOut`.

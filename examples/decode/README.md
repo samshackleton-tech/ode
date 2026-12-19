@@ -58,7 +58,7 @@ with no omitted proofs and no raised heartbeat limits.
   partition where every instruction uniquely matches live `core/x86.tab`, feature-policy compliance,
   and in-bounds `rel8`/`rel32` branches and `ET_EXEC` calls) and proves `x86DecodeVerdict_sound_of_tab`.
 - `X86DecodeDefs.lean`, `X86DecodeBridge.lean`, `X86ExecBridge.lean`, `X86DecodeExec.lean`,
-  `x86_decode_receive.py`: bridge all 24 `x86_decode_one` equations and all 44 `carol_x86_decode.ocl`
+  `x86_decode_receive.py`: bridge all 24 `x86_decode_one` equations and all 44 `carol_x86_decode.acc`
   equations (sharing `f0..f23 -> f6..f29` via `DecodeEval.Value_rename`), link native
   `x86-decode-receipt`, run `Ode.verify_all_sound` and `Ode.SoundExec.verifyExecBytes_sound_closed`
   against live `core/x86.tab`, and refuse 85 negative controls per ISA (170 total, including live

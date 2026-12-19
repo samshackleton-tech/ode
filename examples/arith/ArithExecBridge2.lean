@@ -4,7 +4,7 @@ import ArithExecBridge1
 # Executable contract-equation bridge, Part 2: Token & line parsers (`f23 .. f48`)
 
 Proves `ValidCall ds fn` for the 21 range-bounded token and line-parsing definitions of
-`carol_arith_verify.ocl` under `ArithExecBridge.Shape ds`.
+`carol_arith_verify.acc` under `ArithExecBridge.Shape ds`.
 -/
 
 namespace ArithExecBridge

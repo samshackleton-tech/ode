@@ -36,7 +36,7 @@ class WordViews(unittest.TestCase):
         wanted = canon.canonicalize_ode(text, target=arch) if order is None else order
         symbol = wanted['symbol']
         code = odec.compile_info(str(path), 'copy', symbol=symbol, target=arch)['elf']
-        code = audit.append_elf_section(code, '.ode.ocl', wanted['canonical'].encode())
+        code = audit.append_elf_section(code, '.ode.acc', wanted['canonical'].encode())
         obj.write_bytes(audit.append_elf_section(code, '.ode.proof', f'for {symbol}\n'.encode()))
         got = audit.audit_binary(str(obj), expect_contract=wanted['contract_id'], verifier='both')
         self.assertTrue('verifiers' in got, got['errors'])

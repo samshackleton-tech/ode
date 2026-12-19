@@ -2,10 +2,10 @@ import RefuteDefs
 import ArithStream
 
 /-!
-# Decoded executable contract definitions for `arith-verify` (`carol_arith_verify.ocl`)
+# Decoded executable contract definitions for `arith-verify` (`carol_arith_verify.acc`)
 
 Records the 51 exact `Def` equations (`f0 .. f49` and `verdict_line`) produced by
-`Ode.ExecRead.parseExecOcl` on Carol's `carol_arith_verify.ocl`, the decidable
+`Ode.ExecRead.parseExecOcl` on Carol's `carol_arith_verify.acc`, the decidable
 predicate `Shape (ds : List Def)`, and the pure-Lean oracle table `specTable`.
 Reuses `RefuteBridge.evalBody`, `evalBody_sound`, `Oracle`, `onNat`, `onBytes`.
 -/

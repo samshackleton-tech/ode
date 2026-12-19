@@ -29,7 +29,7 @@
   <rect x="214" y="48" width="92" height="112" rx="1.5" fill="#FFFFFF" stroke="#2E343D" stroke-width="0.9"/>
   <text x="260" y="66" text-anchor="middle" font-family="Menlo" font-size="8.2" font-weight="bold" font-style="normal" fill="#1C1E21">Library (.o)</text>
   <text x="260" y="81" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">machine code</text>
-  <text x="260" y="101" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.ocl</text>
+  <text x="260" y="101" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.acc</text>
   <text x="260" y="113" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">contract</text>
   <text x="260" y="133" text-anchor="middle" font-family="Menlo" font-size="8.0" font-weight="bold" font-style="normal" fill="#1C1E21">.ode.proof</text>
   <text x="260" y="145" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">certificate</text>
@@ -42,7 +42,7 @@
   <text x="388" y="70" text-anchor="middle" font-family="Palatino" font-size="8.4" font-weight="bold" font-style="normal" fill="#1C1E21">Shared Front End</text>
   <text x="388" y="84" text-anchor="middle" font-family="Menlo" font-size="7.1" font-weight="normal" font-style="normal" fill="#1C1E21">ode audit (Python)</text>
   <text x="388" y="98" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ELF &amp; .text cov</text>
-  <text x="388" y="111" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• .ode.ocl BLAKE3</text>
+  <text x="388" y="111" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• .ode.acc BLAKE3</text>
   <text x="388" y="124" text-anchor="middle" font-family="Palatino" font-size="7.6" font-weight="normal" font-style="normal" fill="#5B6470">• ISA byte decode</text>
   <text x="388" y="137" text-anchor="middle" font-family="Menlo" font-size="7.3" font-weight="bold" font-style="normal" fill="#9E2A2B">-&gt; .statement</text>
   <rect x="334" y="162" width="108" height="62" rx="1.5" fill="#F7F5F0" stroke="#2E343D" stroke-width="0.9"/>

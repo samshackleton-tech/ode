@@ -4,7 +4,7 @@ import ExecRead
 # Deterministic Symbolic Verifier for Static Linux Executables (`_start`)
 
 Verifies an executable entry function `p` against an `ExecSpec` (parsed directly from Carol's
-canonical `.ocl` bytes by `ExecRead`) and already-verified pure callees (`Meets` via `verdictAll`).
+canonical `.acc` bytes by `ExecRead`) and already-verified pure callees (`Meets` via `verdictAll`).
 
 All arithmetic obligations and unreachable-branch proofs use `Arithmetic.refutes` (zero search).
 Soundness (`SoundExec.lean`) proves `verifyExec ... = .ok () → MeetsExec world pieces spec defs p`.

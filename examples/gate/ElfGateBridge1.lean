@@ -2,7 +2,7 @@ import ElfGateDefs
 
 /-!
 Contract-equation bridge for `elf_gate.ode`
-(`tcktw2vmviwdeej3uowl4kcqj6mdloikk3yjadugnezyycmjrymq`), Part 1:
+(`kk574j4njrav4n3wzaremb54zwd6ebrywrnb3kslrcrozzuoosmq`), Part 1:
 byte readers (`f8, f7, f13`), string/name matchers (`f9, f12, f6, f11, f10,
 f36, f38, f37, f35, f29, f28`), relocation type & sym0 (`f24, f30`),
 ELF header (`f15, f14`), and section-kind scanners (`f5, f4`).
@@ -557,9 +557,9 @@ theorem vc_f11 {ds : List Def} (sh : Shape ds) : ValidCall ds "f11" := by
       have h3 := eb_and_prop h2 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 2)) (by omega)) (eb_num 100)
       have h4 := eb_and_prop h3 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 3)) (by omega)) (eb_num 101)
       have h5 := eb_and_prop h4 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 4)) (by omega)) (eb_num 46)
-      have h6 := eb_and_prop h5 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 5)) (by omega)) (eb_num 111)
+      have h6 := eb_and_prop h5 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 5)) (by omega)) (eb_num 97)
       have h7 := eb_and_prop h6 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 6)) (by omega)) (eb_num 99)
-      have h8 := eb_and_prop h7 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 7)) (by omega)) (eb_num 108)
+      have h8 := eb_and_prop h7 fun h => eb_eq (eb_idx ha0 (eb_add ha1 (eb_num 7)) (by omega)) (eb_num 99)
       unfold isOclName
       exact eb_ite_nat_r h8 (by simp [and_assoc]) (fun _ => eb_num 1) (fun _ => eb_num 0)
     · simp at h3

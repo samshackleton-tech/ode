@@ -8,9 +8,9 @@ import B3HdrBridge
 # Recipient executable receipt for the standalone `exec-gate-check` static Linux binary
 
 Connects:
-1. Direct parsing of Carol's raw `carol_exec_gate_check.ocl` bytes inside Lean
+1. Direct parsing of Carol's raw `carol_exec_gate_check.acc` bytes inside Lean
    (`ExecRead.parseExecOcl`) and exact byte equality against the executable's
-   embedded `.ode.ocl` section,
+   embedded `.ode.acc` section,
 2. All 82 canonical contract equations (`xg_f0..xg_f41`, `b3_f0..b3_f29`,
    `bv_f0..bv_f6`, `sh_f1`, `sh_f0`, `exec_gate_verdict`) verified via
    `GateEval.Value_rename`,
@@ -36,7 +36,7 @@ def execOrder (arm : Bool) : ExecSpec :=
     outExpr := .call "exec_gate_verdict" (.cons (.name "stdin") .nil),
     needs := [] }
 
-/-! ## All 82 canonical definitions of `carol_exec_gate_check.ocl` -/
+/-! ## All 82 canonical definitions of `carol_exec_gate_check.acc` -/
 
 def d_sh_f1 : Def :=
   ⟨"sh_f1", ["a0"], .ifx (.bin "==" (.name "a0") (.num 0)) (.num 48) (.num 10)⟩
@@ -114,7 +114,7 @@ theorem execGateVerdict_sound (inp : List Nat) (hbytes : ∀ b ∈ inp, b < 256)
     rw [hb3] at hcid
     exact ⟨h52, _, _, hvalid, hcid⟩
 
-/-! ## Transporting component bridges into `carol_exec_gate_check.ocl` via `Value_rename` -/
+/-! ## Transporting component bridges into `carol_exec_gate_check.acc` via `Value_rename` -/
 
 private theorem prefix_safe (pfx : String) (h1 : pfx = "xg_" ∨ pfx = "b3_" ∨ pfx = "bv_") :
     ∀ f, f ≠ "len" → !own.contains f → (pfx ++ f) ≠ "len" ∧ !own.contains (pfx ++ f) := by
@@ -477,7 +477,7 @@ end ExecGateExec
 /-- Standalone recipient CLI:
     `ExecGateExec TABLE ARCH MANIFEST`
     where each line of `MANIFEST` has `LABEL\tEXPECTED_OCL\tEMBEDDED_OCL\tSTATEMENT\tPROOF`.
-    Checks Carol's chosen `.ocl` bytes, embedded `.ode.ocl` bytes, all 82 equations (`ExecShape`),
+    Checks Carol's chosen `.acc` bytes, embedded `.ode.acc` bytes, all 82 equations (`ExecShape`),
     header (`execOrder`), pure callee proofs (`verdictAll`), and `_start` proof (`verifyExec`).
     No compiler, prover, or execution of submitted machine code is used. -/
 private def checkOne (tab : Ode.MachineTable) (arm : Bool)

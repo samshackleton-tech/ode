@@ -2,7 +2,7 @@
 // Completely different SIMD diagonal rotation (v1/v2/v3 instead of v0/v2/v3),
 // different message schedule permutation, different addition order inside G,
 // inlined block loading (2 local helpers instead of 3), and different author names --
-// yet produces the EXACT SAME 52-char canonical `.ocl` contract ID as `alice_blake3.ode`.
+// yet produces the EXACT SAME 52-char canonical `.acc` contract ID as `alice_blake3.ode`.
 
 use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
 

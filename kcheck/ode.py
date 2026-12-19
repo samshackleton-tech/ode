@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ode: internal specification evaluator over Ode 2.0 `.ocl` contracts.
+"""ode: internal specification evaluator over Ode 2.0 `.acc` contracts.
 
 Parsing delegates strictly to `lang/ode2_ocl.py` (`lang/ode2_parse.py`) — zero pre-2.0
 syntax (`def`, `layout`, `sequence`, `machine`, `number`, `returns`, `trace depends on`,
@@ -29,7 +29,7 @@ OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones",
 
 
 class Parser:
-    """Ode 2.0 `.ocl` parser adapter (strictly Ode 2.0; zero pre-2.0 syntax accepted)."""
+    """Ode 2.0 `.acc` parser adapter (strictly Ode 2.0; zero pre-2.0 syntax accepted)."""
     def __init__(self, text):
         self.text = text
         self.t = [("end", None, 0)]
@@ -58,7 +58,7 @@ class Parser:
 
 
 def with_proof(text, inner):
-    """Validate that helper `.ocl` declarations in `inner` share no names with `text`, and parse combined Spec."""
+    """Validate that helper `.acc` declarations in `inner` share no names with `text`, and parse combined Spec."""
     import ode2_parse
     mine = {t.val for t in ode2_parse.tokenize(text) if t.kind == "IDENT"}
     p = Parser(inner)

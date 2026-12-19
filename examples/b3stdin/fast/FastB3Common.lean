@@ -1,8 +1,8 @@
 import FastB3Defs
 
 /-!
-Shared bridge proofs for ALL 32 definitions identical between `carol_b3stdin_fast_arm64.ocl`
-and `carol_b3stdin_fast_x86_64.ocl` (`m2__g` .. `hex64_nl`), parameterized only by the two
+Shared bridge proofs for ALL 32 definitions identical between `carol_b3stdin_fast_arm64.acc`
+and `carol_b3stdin_fast_x86_64.acc` (`m2__g` .. `hex64_nl`), parameterized only by the two
 ISA-specific hooks (`SideAndTail`: `block128_l64`/`block128_r64` and `tail_cv_spec`).
 -/
 

@@ -3,7 +3,7 @@
 //   - ELF64 header, section header table bounds, SHT_NULL section 0, valid .shstrtab
 //   - Zero startup/teardown hook sections (type or name/prefix)
 //   - Zero extra SHF_EXECINSTR sections outside .text
-//   - Unique non-empty non-writable .text, non-allocated .ode.ocl (<= 1 MiB),
+//   - Unique non-empty non-writable .text, non-allocated .ode.acc (<= 1 MiB),
 //     non-allocated .ode.proof, and SHT_SYMTAB linked to a valid SHT_STRTAB
 //   - Symbol table coverage: null entry 0, zero SHN_UNDEF external symbols,
 //     unique non-local symbol (STB_GLOBAL STT_FUNC inside .text named "ode_" ++ want),
@@ -11,7 +11,7 @@
 //   - Relocation gate: zero SHT_REL on .text/.rodata, zero SHT_RELA on .rodata,
 //     every SHT_RELA entry targeting .text has in-bounds offset, defined target symbol,
 //     and allowed architecture relocation type.
-// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .ode.ocl.
+// On acceptance, outputs 24 bytes: [1, 0..0, sh_offset(8 LE), sh_size(8 LE)] of .ode.acc.
 // On refusal, outputs 24 zero bytes.
 
 // --- Little-endian unsigned integer decoding ---
@@ -52,7 +52,7 @@ spec fn is_rodata_name(b: &[u8], p: nat, e: nat) -> nat {
 }
 
 spec fn is_ocl_name(b: &[u8], p: nat, e: nat) -> nat {
-    if e - p == 8 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 111 && b[p + 6] == 99 && b[p + 7] == 108 { 1 } else { 0 }
+    if e - p == 8 && b[p] == 46 && b[p + 1] == 111 && b[p + 2] == 100 && b[p + 3] == 101 && b[p + 4] == 46 && b[p + 5] == 97 && b[p + 6] == 99 && b[p + 7] == 99 { 1 } else { 0 }
 }
 
 spec fn is_proof_name(b: &[u8], p: nat, e: nat) -> nat {
@@ -241,7 +241,7 @@ spec fn all_secs_ok(
     }
 }
 
-// Section kind selector: 0 = .text, 1 = .ode.ocl, 2 = .ode.proof, 3 = SHT_SYMTAB, 4 = .rodata.
+// Section kind selector: 0 = .text, 1 = .ode.acc, 2 = .ode.proof, 3 = SHT_SYMTAB, 4 = .rodata.
 spec fn sec_is_kind(
     elf: &[u8], shoff: nat, shstr_off: nat, shstr_end: nat, i: nat, kind: nat,
 ) -> nat {

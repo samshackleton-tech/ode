@@ -3,7 +3,7 @@
 
 Takes ONLY Carol's 6 library orders (`b3_init`, `b3_copy_state`, `b3_side64`, `b3_carry_prev`,
 `b3_store128`, `b3_finish128`), Bob's own verified `bob_hex.ode` hex formatter, and Carol's executable
-contract (`carol_b3stdin_fast_{x86_64,arm64}.ocl`). Never sees Alice's `.ode` sources or `.o` binaries.
+contract (`carol_b3stdin_fast_{x86_64,arm64}.acc`). Never sees Alice's `.ode` sources or `.o` binaries.
 
 Every normal `read(0, buf, 131072)` syscall is 128 KiB page-aligned with zero `+1` lookahead
 shift and zero `memcpy`, supporting arbitrary finite inputs up to BLAKE3's 2^64 - 1 byte limit.
@@ -359,7 +359,7 @@ def build_runner(target, roles, orders_dir, carol_ocl_path, hex_obj_bytes):
         start_o, target, stack, limit, OUT_SEXPR, callees, places,
         defs=defs, directives_by_pc=directives,
     )
-    start_o = ode_audit.append_elf_section(start_o, ".ode.ocl", order)
+    start_o = ode_audit.append_elf_section(start_o, ".ode.acc", order)
     start_o = ode_audit.append_elf_section(start_o, ode_audit.PROOF_SECTION, evidence.encode("utf-8"))
     return ode_link.archive([start_o, hex_obj_bytes]), needs
 

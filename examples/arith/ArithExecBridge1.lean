@@ -4,7 +4,7 @@ import ArithExecDefs
 # Executable contract-equation bridge, Part 1: Arithmetic (`f10 .. f22`)
 
 Proves `ValidCall ds fn` for the 13 canonical 126-bit arithmetic definitions of
-`carol_arith_verify.ocl` under `ArithExecBridge.Shape ds`.
+`carol_arith_verify.acc` under `ArithExecBridge.Shape ds`.
 -/
 
 namespace ArithExecBridge

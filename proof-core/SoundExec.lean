@@ -5,7 +5,7 @@ import SoundExecFold
 # Soundness of Direct Executable Verification (Grade A)
 
 Proves `verifyExec_sound` and `verifyExecBytes_sound`: if `ExecRead.parseExecOcl` reads Carol's raw
-canonical `.ocl` bytes into `(defs, spec)`, the executable embeds byte-identical `.ode.ocl`, every pure
+canonical `.acc` bytes into `(defs, spec)`, the executable embeds byte-identical `.ode.acc`, every pure
 callee meets its contract under `defs`, and `ExecVerify.verifyExec` returns `.ok ()`, then the
 executable entry function `p` satisfies `MeetsExec world pieces spec defs p`.
 
@@ -5854,10 +5854,10 @@ theorem verifyExec_sound {world : List Program} {pieces : List Piece} {features 
       (entryESym_holds (p := p) hmax hent) (entryESym_wf spec) trivial hexp
 
 /-- **Grade A Direct Accord Executable Soundness Theorem.**
-If Carol's canonical `.ocl` bytes parse directly inside Lean (`ExecRead.parseExecOcl`) into `(defs, spec)`,
-the executable embeds byte-identical `.ode.ocl` bytes, every pure callee meets its contract under `defs`,
+If Carol's canonical `.acc` bytes parse directly inside Lean (`ExecRead.parseExecOcl`) into `(defs, spec)`,
+the executable embeds byte-identical `.ode.acc` bytes, every pure callee meets its contract under `defs`,
 and `ExecVerify.verifyExec` accepts `_start` with proof `ep`, then `_start` satisfies `MeetsExec` directly
-against the mathematical meaning of Carol's raw `.ocl` bytes. -/
+against the mathematical meaning of Carol's raw `.acc` bytes. -/
 theorem verifyExecBytes_sound
     {world : List Program} {pieces : List Piece} {features : List (String × List String)}
     {arm : Bool} {expectedOcl embeddedOcl : ByteArray}
@@ -6018,7 +6018,7 @@ theorem evalSpec_append_extra (defs extra : List Def)
 
 /-- **Grade A Direct Accord Executable Soundness Theorem (with private callee helper definitions).**
 Even when Alice's or Bob's internal pure functions use additional private `spec fn` definitions `extraDefs`,
-as long as Carol's raw canonical `.ocl` definitions `defs` are self-contained (`closedDefs defs spec.outExpr`),
+as long as Carol's raw canonical `.acc` definitions `defs` are self-contained (`closedDefs defs spec.outExpr`),
 acceptance of `verifyExec` implies `MeetsExec world pieces spec defs p` purely against Carol's own
 definitions `defs` parsed directly from `expectedOcl`. -/
 theorem verifyExecBytes_sound_closed

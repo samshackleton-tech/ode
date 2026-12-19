@@ -70,10 +70,10 @@ The table below summarizes each source file in this directory and its role.
 | `test_arith_verifier.py` | Full end-to-end pack, receive, negative-control, native adversarial, and shadow test suite for `refute_check` |
 | `stream_spec.ode`, `stream.ode` | Alice's multi-group framed stream verifier (`check_stream`, `<= 32768` B, `---` / `===` framing) |
 | `bob_fmt.ode`, `bob_runner.py` | Bob's independent formatter (`fmt_verdict`) and zero-libc Linux `_start` runner builder (uses only Carol's Orders A and B) |
-| `orders/gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta.ocl` | Carol's cross-ISA Library Order A (`check_stream`, `stack(110592)`, `needs=none`) |
-| `carol_arith_verify.ocl` | Carol's cross-ISA Executable Contract B (`stdin.len <= 32768`, `stdout == verdict_line(f0(stdin))`, `stack(147456)`, `needs=none`) |
+| `orders/gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta.acc` | Carol's cross-ISA Library Order A (`check_stream`, `stack(110592)`, `needs=none`) |
+| `carol_arith_verify.acc` | Carol's cross-ISA Executable Contract B (`stdin.len <= 32768`, `stdout == verdict_line(f0(stdin))`, `stack(147456)`, `needs=none`) |
 | `ArithStream.lean` | Lean sub-slice shift-invariance proof (`refutesRange_eq_refutesBytes`) and multi-group `verdictLine_sound` |
-| `ArithExecDefs.lean`, `ArithExecBridge1..3.lean` | The 51 canonical `Def` equations of `carol_arith_verify.ocl` (`Shape`) and proof of `verdict_gives` |
+| `ArithExecDefs.lean`, `ArithExecBridge1..3.lean` | The 51 canonical `Def` equations of `carol_arith_verify.acc` (`Shape`) and proof of `verdict_gives` |
 | `ArithExec.lean` | Executable receipt composing `ExecRead.parseExecOcl`, `Ode.verify_all_sound`, `Ode.SoundExec.verifyExecBytes_sound_closed`, `verdict_gives`, and `verdictLine_sound` |
 | `exec_receive.py` | Audits a standalone `arith-verify` binary with both verifiers, runs `ArithExec.lean`, checks `#print axioms`, and exercises 57 negative controls |
 | `test_arith_exec.py` | End-to-end Bob-first / Alice-independent / Carol-link test suite across both ISAs plus live zero-libc Linux execution |
@@ -85,10 +85,10 @@ independent three-party composition (`ode_link.link`), the same 126-bit
 verifier also composes into a standalone static Linux ELF64 executable on both
 `x86-64` and `arm64`:
 
-- **Library Order A** (`orders/gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta.ocl`):
+- **Library Order A** (`orders/gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta.acc`):
   identical cross-ISA contract ID `gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta`,
   `requires a1.len <= 32768`, `needs=none`, `stack(110592)`.
-- **Executable Contract B** (`carol_arith_verify.ocl`):
+- **Executable Contract B** (`carol_arith_verify.acc`):
   identical cross-ISA contract ID `dh3zcbye4egrkn4curcxkur6qjlpw2snuzyvuh73qggqxvxnoiba`,
   `requires stdin.len <= 32768`, `ensures stdout == verdict_line(f0(stdin))`,
   `needs=none`, `stack(147456)`.
@@ -169,8 +169,8 @@ list:
   sections. `shadow.py` links only the audited `.text` bytes and checks byte
   identity at the runtime address before calling the entry point.
 - **Carol's executable receipt (`exec_receive.py` + `ArithExec.lean`)** parses
-  Carol's raw `carol_arith_verify.ocl` directly inside Lean
-  (`ExecRead.parseExecOcl`), checks byte equality with embedded `.ode.ocl`,
+  Carol's raw `carol_arith_verify.acc` directly inside Lean
+  (`ExecRead.parseExecOcl`), checks byte equality with embedded `.ode.acc`,
   re-verifies all 44 pure functions (`verdictAll`) and `_start` (`verifyExec`),
   and relies on the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`),
   `SoundTop.lean`, `SoundExec.lean`, the ISA table, and the ELF64 instruction

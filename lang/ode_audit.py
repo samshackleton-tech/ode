@@ -1,13 +1,13 @@
-"""Binary-first auditor (`audit`), hash-bound packager (`pack`), and `.ocl` spec evaluator.
+"""Binary-first auditor (`audit`), hash-bound packager (`pack`), and `.acc` spec evaluator.
 
 Implements the auditor workflow documented in `docs/ODE-FOR-AUDITORS.md`:
   - Contracts have NO name: their sole identifier is the 52-character lowercase
-    RFC 4648 base-32 BLAKE3-256 hash (without padding) of their canonical `.ocl` form (`[a-z2-7]{52}`).
+    RFC 4648 base-32 BLAKE3-256 hash (without padding) of their canonical `.acc` form (`[a-z2-7]{52}`).
   - Exported FFI linker symbols are bound directly to that hash: `ode_<52-char-b32>`.
-  - Canonical `.ocl` bytes are embedded in a non-allocated (`sh_flags = 0`) ELF section
-    named `.ode.ocl`. The complete certificate travels with it in `.ode.proof`.
+  - Canonical `.acc` bytes are embedded in a non-allocated (`sh_flags = 0`) ELF section
+    named `.ode.acc`. The complete certificate travels with it in `.ode.proof`.
   - `audit_binary` checks 100% executable/symbol coverage, rejects startup hooks and extra
-    executable sections, validates .ode.ocl canonicality and the expected contract ID, gives
+    executable sections, validates `.ode.acc` canonicality and the expected contract ID, gives
     the decoded statement and supplied proof to the selected verifiers, and
     reports BOTH 52-character base-32 digests: `BLAKE3(binary)` and `BLAKE3(contract)`.
 """
@@ -64,6 +64,7 @@ R_X86_64_PLT32 = 4
 R_AARCH64_JUMP26 = 282
 R_AARCH64_CALL26 = 283
 
+CONTRACT_SECTION = ".ode.acc"
 PROOF_SECTION = ".ode.proof"
 HELPERS_BEGIN = "=== ode-helpers ==="
 PROOF_BEGIN = "=== ode-proof ==="
@@ -423,7 +424,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     - `.symtab` places all `STB_LOCAL` symbols first (section symbol + local `STT_FUNC` helpers),
       followed by the single `STB_GLOBAL` `STT_FUNC` exported symbol `export_sym`.
     - Zero `SHN_UNDEF` symbols remain; any call targeting a symbol outside `rename_map` is refused.
-    - If `embedded_ocl_bytes` is provided, appends non-allocated `.ode.ocl` (`sh_flags = 0`).
+    - If `embedded_ocl_bytes` is provided, appends non-allocated `.ode.acc` (`sh_flags = 0`).
     """
     if target == "x86-64":
         machine = EM_X86_64
@@ -511,7 +512,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
     if export_sym not in defined_funcs:
         raise ValueError(f"exported symbol `{export_sym}` was not defined by any input ELF unit")
 
-    # Assemble clean sections: .text, [.rodata], .note.GNU-stack, [.rela.text], .symtab, .strtab, .shstrtab, [.ode.ocl]
+    # Assemble clean sections: .text, [.rodata], .note.GNU-stack, [.rela.text], .symtab, .strtab, .shstrtab, [.ode.acc]
     sec_list = [(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0, bytes(merged_text))]
     rodata_sec_idx = None
     if merged_rodata:
@@ -568,7 +569,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
 
     extra_names = [".shstrtab"]
     if embedded_ocl_bytes is not None:
-        extra_names.append(".ode.ocl")
+        extra_names.append(CONTRACT_SECTION)
     shstr = bytearray(b"\x00")
     sh_names = {}
     for sname in [x[0] for x in sec_list] + extra_names:
@@ -576,7 +577,7 @@ def merge_elf_objects(units, target, rename_map, export_sym, embedded_ocl_bytes=
         shstr.extend(sname.encode("utf-8") + b"\x00")
     sec_list.append((".shstrtab", SHT_STRTAB, 0, 1, 0, bytes(shstr)))
     if embedded_ocl_bytes is not None:
-        sec_list.append((".ode.ocl", SHT_PROGBITS, 0, 1, 0, bytes(embedded_ocl_bytes)))
+        sec_list.append((CONTRACT_SECTION, SHT_PROGBITS, 0, 1, 0, bytes(embedded_ocl_bytes)))
 
     rebuilt = [None]
     for idx, (sname, stype, sflags, salign, sentsize, sbytes) in enumerate(sec_list, 1):
@@ -612,10 +613,10 @@ def _extract_ocl_obligations(canonical_ocl):
     try:
         ast = o2p.parse_ocl(canonical_ocl or "", src="<ocl>")
     except Exception as exc:
-        raise ValueError(f"cannot extract obligations from malformed canonical `.ocl`: {exc}") from exc
+        raise ValueError(f"cannot extract obligations from malformed canonical `.acc`: {exc}") from exc
     cd = next((it for it in ast.items if isinstance(it, o2p.ContractDecl)), None)
     if cd is None:
-        raise ValueError("cannot extract obligations: canonical `.ocl` contains no `contract` block")
+        raise ValueError("cannot extract obligations: canonical `.acc` contains no `contract` block")
     for p in cd.params:
         b = p.ty.base
         if isinstance(b, o2p.PredType):
@@ -814,24 +815,24 @@ def audit_binary(
                     errors.append(f"relocation in `{s['name']}` references out-of-range symbol index {r_sym}")
                     return res
 
-    # 4. Extract & validate `.ode.ocl` (and/or `--contract`).
-    ocl_secs = elf["by_name"].get(".ode.ocl", [])
+    # 4. Extract & validate `.ode.acc` (and/or `--contract`).
+    ocl_secs = elf["by_name"].get(CONTRACT_SECTION, [])
     if len(ocl_secs) > 1:
-        errors.append(f"multiple `.ode.ocl` sections ({len(ocl_secs)}) are forbidden")
+        errors.append(f"multiple `{CONTRACT_SECTION}` sections ({len(ocl_secs)}) are forbidden")
         return res
     embedded_ocl = None
     embedded_b32 = None
     if ocl_secs:
         os_sec = ocl_secs[0]
         if os_sec["flags"] != 0:
-            errors.append(f"`.ode.ocl` section must be non-allocated/non-executable (sh_flags=0), got 0x{os_sec['flags']:x}")
+            errors.append(f"`{CONTRACT_SECTION}` section must be non-allocated/non-executable (sh_flags=0), got 0x{os_sec['flags']:x}")
         try:
             embedded_ocl = os_sec["body"].decode("utf-8")
         except UnicodeDecodeError as exc:
-            errors.append(f"`.ode.ocl` is not valid UTF-8: {exc}")
+            errors.append(f"`{CONTRACT_SECTION}` is not valid UTF-8: {exc}")
             return res
         if not ode_canon.is_canonical(embedded_ocl):
-            errors.append("`.ode.ocl` is not in canonical form (contains comments, author names, unused defs, or non-canonical formatting)")
+            errors.append(f"`{CONTRACT_SECTION}` is not in canonical form (contains comments, author names, unused defs, or non-canonical formatting)")
             return res
         embedded_b32 = ode_canon.blake3_b32(embedded_ocl.encode("utf-8"))
 
@@ -845,7 +846,7 @@ def audit_binary(
             raw_ext = f.read()
         try:
             ext_info = ode_canon.canonicalize(raw_ext)
-            ode_canon.check_ocl_filename(contract_path, ext_info["contract_id"])
+            ode_canon.check_acc_filename(contract_path, ext_info["contract_id"])
         except Exception as exc:
             errors.append(f"failed to canonicalize `--contract {contract_path}`: {exc}")
             return res
@@ -855,22 +856,22 @@ def audit_binary(
     if embedded_ocl is not None and ext_ocl is not None:
         if not hmac.compare_digest(embedded_b32, ext_b32):
             errors.append(
-                f"contract mismatch: embedded `.ode.ocl` is {embedded_b32} but `--contract` is {ext_b32}"
+                f"contract mismatch: embedded `{CONTRACT_SECTION}` is {embedded_b32} but `--contract` is {ext_b32}"
             )
             return res
         canonical_ocl = embedded_ocl
         contract_b32 = embedded_b32
-        res["contract_source"] = "embedded .ode.ocl (matched --contract)"
+        res["contract_source"] = f"embedded {CONTRACT_SECTION} (matched --contract)"
     elif embedded_ocl is not None:
         canonical_ocl = embedded_ocl
         contract_b32 = embedded_b32
-        res["contract_source"] = "embedded .ode.ocl"
+        res["contract_source"] = f"embedded {CONTRACT_SECTION}"
     elif ext_ocl is not None:
         canonical_ocl = ext_ocl
         contract_b32 = ext_b32
         res["contract_source"] = f"external {contract_path}"
     else:
-        errors.append("binary has no embedded `.ode.ocl` section and no `--contract` file was provided")
+        errors.append(f"binary has no embedded `{CONTRACT_SECTION}` section and no `--contract` file was provided")
         return res
 
     res["contract_b32"] = contract_b32
@@ -1227,7 +1228,7 @@ def format_audit_report(res, show_contract=False, glossary=None):
             lines.append("--- CONTRACT (rendered with local glossary; hash is of canonical form) ---")
             lines.append(ode_canon.render_with_glossary(res["canonical_ocl"], glossary).rstrip())
         else:
-            lines.append("--- CANONICAL CONTRACT (.ocl) ---")
+            lines.append("--- CANONICAL CONTRACT (.acc) ---")
             lines.append(res["canonical_ocl"].rstrip())
     return "\n".join(lines)
 
@@ -1450,7 +1451,7 @@ def _unit_proofs(unit_elfs):
     proofs = {}
     for data in unit_elfs:
         elf = parse_elf64(data)
-        if PROOF_SECTION not in elf["by_name"] and ".ode.ocl" not in elf["by_name"]:
+        if PROOF_SECTION not in elf["by_name"] and CONTRACT_SECTION not in elf["by_name"]:
             continue
         order, _, raw = split_proof_bundle(embedded_proof(elf))
         blocks = ode_lib.proof_blocks(raw)
@@ -1634,7 +1635,7 @@ def pack_verified(
     verify2_script=None,
     search=None,
 ):
-    """Compile Ode 2.0 `.ode`, bind symbol to `ode_<52-char-b32>`, embed `.ode.ocl`, prove, and audit.
+    """Compile Ode 2.0 `.ode`, bind symbol to `ode_<52-char-b32>`, embed `.ode.acc`, prove, and audit.
 
     Refuses contractless functions loudly. When `c_abi=True`, forces pure C ABI on the exported
     entry function for C/Rust FFI callers while all Ode-to-Ode calls keep Ode's fast calling
@@ -1792,14 +1793,14 @@ def pack_verified(
 # ---------------------------------------------------------------------------
 
 def run_spec_test(ocl_path, fn_name, raw_args, glossary_path=None, stores=()):
-    """Evaluate a `spec fn` inside an Ode 2.0 `.ocl` or `.ode` file on concrete JSON inputs."""
+    """Evaluate a `spec fn` inside an Accord `.acc` or Ode 2.0 `.ode` file on concrete JSON inputs."""
     import ode_unified
     with open(ocl_path, "r", encoding="utf-8") as f:
         text = f.read()
-    if ocl_path.endswith(".ocl") or re.search(r"(?m)^contract\b", text):
-        if ode_canon.HASH_OCL_RE.fullmatch(os.path.basename(ocl_path)):
+    if ocl_path.endswith(".acc") or re.search(r"(?m)^contract\b", text):
+        if ode_canon.HASH_ACC_RE.fullmatch(os.path.basename(ocl_path)):
             info = ode_canon.canonicalize(text)
-            ode_canon.check_ocl_filename(ocl_path, info["contract_id"])
+            ode_canon.check_acc_filename(ocl_path, info["contract_id"])
         sp = ode.Spec(text)
     else:
         parsed = ode_unified.parse_unified(text, ocl_path, stores=stores)

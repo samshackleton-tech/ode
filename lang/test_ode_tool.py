@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end CLI tests for `lang/ode_tool.py` on pure Ode 2.0 `.ode` and `.ocl` files."""
+"""End-to-end CLI tests for `lang/ode_tool.py` on pure Ode 2.0 `.ode` and Accord `.acc` files."""
 import json
 import os
 import subprocess
@@ -549,14 +549,15 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
             cdata = json.loads(rc.stdout)
             cid = cdata["contract_id"]
             self.assertRegex(cid, r"^[a-z2-7]{52}$")
-            ocl_p = Path(cdata["ocl_path"])
-            self.assertTrue(ocl_p.is_file())
+            acc_p = Path(cdata["acc_path"])
+            self.assertTrue(acc_p.is_file())
+            self.assertTrue(acc_p.name.endswith(".acc"))
 
-            # 3. spec-test on both .ode and canonical .ocl + glossary
+            # 3. spec-test on both .ode and canonical .acc + glossary
             rs1 = _run("spec-test", str(src_p), "--call", "zeros_from", "--arg", "[0, 0, 0]", "--arg", "0")
             self.assertEqual(rs1.returncode, 0, rs1.stderr)
             self.assertEqual(json.loads(rs1.stdout), 1)
-            rs2 = _run("spec-test", str(ocl_p), "--glossary", str(g_p),
+            rs2 = _run("spec-test", str(acc_p), "--glossary", str(g_p),
                        "--call", "zeros_from", "--arg", "[0, 7, 0]", "--arg", "0")
             self.assertEqual(rs2.returncode, 0, rs2.stderr)
             self.assertEqual(json.loads(rs2.stdout), 0)

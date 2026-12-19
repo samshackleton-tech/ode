@@ -50,7 +50,7 @@ def _pack(src, fn_name=None, target="x86_64", verifier=VERIFIER, keep_artifacts=
             res["_proof_text"] = ode_audit.read_proof(obj_p).decode()
             import kdecode
             import statement as stmt_mod
-            ocl_text = kdecode.Elf(obj_p).bytes_of(".ode.ocl").decode("utf-8")
+            ocl_text = kdecode.Elf(obj_p).bytes_of(".ode.acc").decode("utf-8")
             sym = res["symbol"]
             named_spec = re.sub(r"\bcontract\s*\(", f"contract {sym}(", ocl_text, count=1)
             res["_stmt_text"] = "\n".join(stmt_mod.statement(named_spec, [(obj_p, sym)])) + "\n"

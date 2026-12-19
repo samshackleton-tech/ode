@@ -146,8 +146,8 @@ class CallingClause:
 
 @dataclass
 class ContractDecl:
-    """Nameless (canonical `.ocl`) or symbol-bound Ode 2.0 `contract [Name] (...) [-> Ret] { ... }`."""
-    name: object               # str or None (nameless in canonical `.ocl`)
+    """Nameless (canonical `.acc`) or symbol-bound Ode 2.0 `contract [Name] (...) [-> Ret] { ... }`."""
+    name: object               # str or None (nameless in canonical `.acc`)
     params: list               # [Param]
     ret: object                # RetSpec or None
     contracts: list            # [ContractClause]
@@ -1651,7 +1651,7 @@ class Parser:
 
 
 def parse_ode2(text, src="<ode>"):
-    """Parse an Ode 2.0 `.ode` source or `.ocl` contract string into a `FileAst`."""
+    """Parse an Ode 2.0 `.ode` source or `.acc` contract string into a `FileAst`."""
     return Parser(text, src=src).parse_file()
 
 
@@ -1660,7 +1660,7 @@ def parse_ocl(text, src="<ocl>"):
     ast = parse_ode2(text, src)
     if ast.uses:
         raise Ode2ParseErr(f"{src}: line {ast.uses[0].line}: `use` imports source modules, not "
-                           "standalone .ocl contracts; this contract needs its definitions here")
+                           "standalone .acc contracts; this contract needs its definitions here")
     return ast
 
 

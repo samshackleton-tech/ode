@@ -553,7 +553,7 @@ def _apply_fold(defs, s, pc, off, def_name, branch, peel, target_str, let_w, ite
 
 
 def parse_defs_from_ocl(carol_ocl_bytes, alias_ocl_pairs=()):
-    """Extract `{def_name: (params, body_sexpr_node)}` from Carol's `.ocl` plus library `.ocl` defs."""
+    """Extract `{def_name: (params, body_sexpr_node)}` from Carol's `.acc` plus library `.acc` defs."""
     carol_text = carol_ocl_bytes.decode("utf-8") if isinstance(carol_ocl_bytes, bytes) else carol_ocl_bytes
     carol_defs_txt, _ = ode_exec._extract_carol_defs_ode2(carol_text)
     chunks = [carol_defs_txt] if carol_defs_txt.strip() else []
@@ -617,7 +617,7 @@ def _format_eplace(arm, pl):
 
 
 def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
-    """Extract callee contract descriptors `{alias: {...}}` purely from canonical `.ocl` texts
+    """Extract callee contract descriptors `{alias: {...}}` purely from canonical `.acc` texts
     (no library `.o` code required — Bob can prove `_start` before Alice delivers code)."""
     arm = (target == "arm64")
     carol_text = carol_ocl_bytes.decode("utf-8")
@@ -1730,6 +1730,6 @@ def runner(target, needs, order, stream, hex_obj):
     output = f'(call hex64_nl (call bytes_of (call {digest} (name stdin))))'
     evidence = prove_start_elf(start, target, stack, limit, output, callees, places,
                                defs=defs, directives_by_pc=directives)
-    start = ode_audit.append_elf_section(start, '.ode.ocl', order)
+    start = ode_audit.append_elf_section(start, ode_audit.CONTRACT_SECTION, order)
     start = ode_audit.append_elf_section(start, ode_audit.PROOF_SECTION, evidence.encode('utf-8'))
     return ode_link.archive([start, hex_obj])

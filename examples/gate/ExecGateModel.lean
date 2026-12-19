@@ -2,18 +2,18 @@ import ElfModel
 
 /-!
 Independent pure-Lean model of little-endian ELF64 static executable (`ET_EXEC`)
-structural, W^X segment, entry-point, and `.ode.ocl` validation for Carol's
+structural, W^X segment, entry-point, and `.ode.acc` validation for Carol's
 executable delivery gate (`examples/gate/exec_gate.ode`).
 
 1. Defines computable mirrors of the 42 canonical definitions `f0 .. f41`
-   of contract `p432mbgxz2t3pckmflz7o3w2ffjwfdxmlwchjitdsckpkc2rj5zq`
+   of contract `ttfhjjmn52c3xcalyd2vmukd52s7vdtbwzywvaohlqbwk5r66pfa`
    (reusing `GateElf` byte readers, string-table scanner, hook matcher,
    section-kind scanner, and null-symbol predicate directly).
 2. Defines the declarative specification `ValidElf64ETExec elf oclOff oclSz`
    capturing every ELF64 header, strict W^X `PT_LOAD` / `PT_GNU_STACK`,
    page-alignment, disjoint page-span, `.text` == exec `PT_LOAD`, optional
    `.rodata` containment, hook-free, extra-exec-free, protected-reloc-free,
-   zero-`SHN_UNDEF`, unique `_start == e_entry`, and `.ode.ocl` bound invariant.
+   zero-`SHN_UNDEF`, unique `_start == e_entry`, and `.ode.acc` bound invariant.
 3. Proves `execGateOut_sound`: whenever `execGateOut elf` has byte 0 equal to `1`,
    `ValidElf64ETExec elf (rdU64 out 8) (rdU64 out 16)` holds.
 -/
@@ -367,7 +367,7 @@ theorem execGateOut_length (elf : List Nat) : (execGateOut elf).length = 24 := b
 /-! ## Declarative ELF64 ET_EXEC validity specification & soundness proof -/
 
 /-- Declarative specification of a valid little-endian static Linux ELF64 executable
-    accepted by Carol's `exec_gate`, locating its unique `.ode.ocl` section at
+    accepted by Carol's `exec_gate`, locating its unique `.ode.acc` section at
     `[oclOff .. oclOff + oclSz)`. -/
 structure ValidElf64ETExec (elf : List Nat) (oclOff oclSz : Nat) : Prop where
   len_ge_64 : 64 ≤ elf.length

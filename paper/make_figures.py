@@ -115,7 +115,7 @@ def make_fig1():
         rect(214, 48, 92, 112, fill=WHITE, stroke=CHARCOAL, sw=0.9),
         text(260, 66, "Library (.o)", font=MONO, size=8.2, fill=INK, anchor="middle", weight="bold"),
         text(260, 81, "machine code", size=7.6, fill=SLATE, anchor="middle"),
-        text(260, 101, ".ode.ocl", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
+        text(260, 101, ".ode.acc", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
         text(260, 113, "contract", size=7.6, fill=SLATE, anchor="middle"),
         text(260, 133, ".ode.proof", font=MONO, size=8.0, fill=INK, anchor="middle", weight="bold"),
         text(260, 145, "certificate", size=7.6, fill=SLATE, anchor="middle"),
@@ -132,7 +132,7 @@ def make_fig1():
         text(388, 70, "Shared Front End", size=8.4, fill=INK, anchor="middle", weight="bold"),
         text(388, 84, "ode audit (Python)", font=MONO, size=7.1, fill=INK, anchor="middle"),
         text(388, 98, "• ELF & .text cov", size=7.6, fill=SLATE, anchor="middle"),
-        text(388, 111, "• .ode.ocl BLAKE3", size=7.6, fill=SLATE, anchor="middle"),
+        text(388, 111, "• .ode.acc BLAKE3", size=7.6, fill=SLATE, anchor="middle"),
         text(388, 124, "• ISA byte decode", size=7.6, fill=SLATE, anchor="middle"),
         text(388, 137, "-> .statement", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
 
@@ -234,18 +234,18 @@ def make_fig2():
         line(244, 110, 290, 110, stroke=ACCENT, sw=1.0, marker="arr-accent"),
         text(267, 100, "ode canon", font=MONO, size=7.3, fill=ACCENT, anchor="middle", weight="bold"),
     ]
-    listing(292, 220, "CANONICAL CONTRACT  (.ocl)", canon['canonical'].splitlines(), SAND, CHARCOAL)
+    listing(292, 220, "CANONICAL CONTRACT  (.acc)", canon['canonical'].splitlines(), SAND, CHARCOAL)
     parts += [
         line(512, 62, 528, 62, stroke=ACCENT, sw=1.0, marker="arr-accent"),
         rect(530, 12, 144, 114, fill=WHITE, stroke=CHARCOAL, sw=0.95),
-        text(602, 30, "BLAKE3 OF THE .ocl", size=8.0, anchor="middle", weight="bold", spacing="0.7"),
+        text(602, 30, "BLAKE3 OF THE .acc", size=8.0, anchor="middle", weight="bold", spacing="0.7"),
         text(602, 43, "256 bits as 52 characters", size=8.0, fill=SLATE, anchor="middle", style="italic"),
         text(602, 61, cid[:18], font=MONO, size=8.0, anchor="middle", weight="bold"),
         text(602, 73, cid[18:36], font=MONO, size=8.0, anchor="middle", weight="bold"),
         text(602, 85, cid[36:], font=MONO, size=8.0, anchor="middle", weight="bold"),
         line(540, 94, 664, 94, stroke=RULE, sw=0.6),
         text(602, 107, "symbol  ode_<ID>", font=MONO, size=7.7, anchor="middle"),
-        text(602, 119, "file    <ID>.ocl", font=MONO, size=7.7, anchor="middle"),
+        text(602, 119, "file    <ID>.acc", font=MONO, size=7.7, anchor="middle"),
         rect(530, 136, 144, 84, fill=WHITE, stroke=SLATE, sw=0.75, dash="3,2.5"),
         text(540, 150, "DISPLAY GLOSSARY", size=7.7, fill=SLATE, weight="bold", spacing="0.4"),
     ]
@@ -393,7 +393,7 @@ def make_fig5():
         rect(16, 40, 168, 126, fill=SAND, stroke=CHARCOAL, sw=0.85),
         text(26, 56, "library.o", font=MONO, size=8.0, fill=INK, weight="bold"),
         text(26, 70, ".text: ode_<52> + local helpers", size=7.7, fill=SLATE),
-        text(26, 82, ".ode.ocl: canonical contract", size=7.7, fill=SLATE),
+        text(26, 82, ".ode.acc: canonical contract", size=7.7, fill=SLATE),
         text(26, 94, ".rodata: read-only data only", size=7.7, fill=SLATE),
 
         line(26, 107, 174, 107, stroke=RULE, sw=0.8),

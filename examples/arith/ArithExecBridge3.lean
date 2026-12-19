@@ -3,7 +3,7 @@ import ArithExecBridge2
 /-!
 # Executable contract-equation bridge, Part 3: Range-bounded verification & stream framing
 
-Proves `ValidCall ds fn` for the 17 remaining definitions of `carol_arith_verify.ocl`
+Proves `ValidCall ds fn` for the 17 remaining definitions of `carol_arith_verify.acc`
 (`f3, f2, f5, f6, f4, f30, f45, f49, f9, f38, f37, f8, f39, f7, f1, f0, verdict_line`)
 and the top-level theorem `verdict_gives` connecting `verdict_line(f0(stdin))` to
 `ArithStream.verdictLine (ArithStream.streamTag s)`.

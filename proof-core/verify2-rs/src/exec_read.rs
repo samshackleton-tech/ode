@@ -1,4 +1,4 @@
-//! Independent direct parser and lowerer for canonical Ode 2.0 `executable { ... }` `.ocl` bytes
+//! Independent direct parser and lowerer for canonical Ode 2.0 `executable { ... }` `.acc` bytes
 //! in `ode-verify2` (cross-checking Lean's `proof-core/ExecRead.lean`).
 
 use std::collections::{HashMap, HashSet};
@@ -1030,7 +1030,7 @@ fn ast_has_rotr(e: &Ast) -> bool {
 
 pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>, ExecSpec), String> {
     let text = std::str::from_utf8(bytes)
-        .map_err(|_| "exec-read: `.ocl` is not valid UTF-8".to_string())?;
+        .map_err(|_| "exec-read: `.acc` is not valid UTF-8".to_string())?;
     let toks = tokenize(text)?;
     let mut p = Parser { toks, pos: 0 };
     let mut raw_fns = Vec::new();

@@ -1,5 +1,5 @@
 // Pure-scalar (`seval`, `le_bytes(4, ...)`) specification for cross-ISA `needs=none`
-// 1 MiB Merkle-tree BLAKE3-256 hashing of the `.ode.ocl` slice described by a 24-byte
+// 1 MiB Merkle-tree BLAKE3-256 hashing of the `.ode.acc` slice described by a 24-byte
 // `elf_gate` descriptor header `(ok, ocl_off, ocl_sz)`.
 //
 // Uses `rd32_le` (matching `Core.lean:isLeReadDef`) over `le_bytes(4, ...)` 32-byte

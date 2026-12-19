@@ -3,15 +3,15 @@
 
 1. Audits the standalone static Linux ELF64 executable (`b3stdin-fast-x86_64` or
    `b3stdin-fast-arm64`) with BOTH `odeverify --exec` and `ode-verify2 --exec` against
-   Carol's pinned `.ocl` contract.
+   Carol's pinned `.acc` contract.
 2. Compiles all 7 Lean 4 modules in `examples/b3stdin/fast/`, verifies all 10 exported
    theorems depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the
    native `fast-b3stdin-receipt` binary.
-3. Runs `fast-b3stdin-receipt` directly on Carol's `.ocl` bytes, embedded `.ode.ocl` bytes,
+3. Runs `fast-b3stdin-receipt` directly on Carol's `.acc` bytes, embedded `.ode.acc` bytes,
    decoded statements, and embedded `.ode.proof` certificates (zero compiler, zero prover,
    zero execution of submitted machine code).
 4. With `--controls`, mutates every canonical equation (56 on x86-64, 49 on arm64), stack
-   budget, `maxStdin`, `needs(...)`, `.ode.ocl` bytes, pure-callee proofs, and `_start`
+   budget, `maxStdin`, `needs(...)`, `.ode.acc` bytes, pure-callee proofs, and `_start`
    proofs, requiring every single control to be refused.
 """
 import argparse
@@ -37,8 +37,8 @@ import ode_exec
 import statement
 
 CAROL_OCL = {
-    "x86_64": HERE / "carol_b3stdin_fast_x86_64.ocl",
-    "arm64": HERE / "carol_b3stdin_fast_arm64.ocl",
+    "x86_64": HERE / "carol_b3stdin_fast_x86_64.acc",
+    "arm64": HERE / "carol_b3stdin_fast_arm64.acc",
 }
 CAROL_CID = {
     "x86_64": "6l4zejqnoty5sbcspi4ogqn42qvkhgtbebrmmd3dgvwnk6qskqia",
@@ -139,6 +139,7 @@ def build_lean_modules(*, force=False):
             or not target.exists()
             or not c_file.exists()
             or target.stat().st_mtime < max(src_mtime, prev_mtime)
+            or c_file.stat().st_mtime < max(src_mtime, prev_mtime)
         )
         if need_lean:
             r = subprocess.run(
@@ -202,7 +203,7 @@ def decode_exec_job(bin_path, carol_ocl_bytes, tmp_dir):
     elf = ode_exec.parse_elf64_exec(raw)
     target = elf["target"]
     arch = "arm64" if target == "arm64" else "x86_64"
-    emb_ocl = elf["by_name"][".ode.ocl"][0]["body"]
+    emb_ocl = elf["by_name"][".ode.acc"][0]["body"]
     raw_pf = ode_audit.embedded_proof(elf)
     p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(raw_pf)
     pure_order = [s for s in p_order if s != "_start"]
@@ -289,9 +290,9 @@ def run_receipt(exec_bin_path, *, controls=False, rebuild=False):
         assert e_arch == arch
         table_p = Path(e_table)
 
-        e_exp_p = tdir / "exec.expected.ocl"
+        e_exp_p = tdir / "exec.expected.acc"
         e_exp_p.write_bytes(exec_ocl_bytes)
-        e_emb_p = tdir / "exec.embedded.ocl"
+        e_emb_p = tdir / "exec.embedded.acc"
         e_emb_p.write_bytes(e_emb)
         e_stmt_p = tdir / "exec.stmt"
         e_stmt_p.write_text(e_stmt, encoding="utf-8")
@@ -302,11 +303,11 @@ def run_receipt(exec_bin_path, *, controls=False, rebuild=False):
         expect_refused = []
 
         if controls:
-            # Mutate every single canonical spec fn in Carol's .ocl.
+            # Mutate every single canonical spec fn in Carol's .acc.
             ocl_fns = re.findall(r"^spec fn (\w+)\s*\(", exec_ocl_text, flags=re.M)
             for idx, fn in enumerate(ocl_fns):
                 m_txt = _mutate_ocl_def(exec_ocl_text, fn)
-                p = tdir / f"ctrl_eq_{idx}_{fn}.ocl"
+                p = tdir / f"ctrl_eq_{idx}_{fn}.acc"
                 p.write_text(m_txt, encoding="utf-8")
                 lbl = f"ctrl_eq_{fn}"
                 rows.append(f"exec\t{lbl}\t{p}\t{p}\t{e_stmt_p}\t{e_proof_p}")
@@ -322,13 +323,13 @@ def run_receipt(exec_bin_path, *, controls=False, rebuild=False):
             else:
                 hdr_cases.append(("ctrl_hdr_needs", exec_ocl_text.replace("stack(163840)", "stack(163840)\n    needs(sha3)", 1), "different header"))
             for lbl, m_txt, want in hdr_cases:
-                p = tdir / f"{lbl}.ocl"
+                p = tdir / f"{lbl}.acc"
                 p.write_text(m_txt, encoding="utf-8")
                 rows.append(f"exec\t{lbl}\t{p}\t{p}\t{e_stmt_p}\t{e_proof_p}")
                 expect_refused.append((lbl, want))
 
-            # Embedded .ode.ocl byte mismatch.
-            bad_emb = tdir / "ctrl_emb_mismatch.ocl"
+            # Embedded .ode.acc byte mismatch.
+            bad_emb = tdir / "ctrl_emb_mismatch.acc"
             bad_emb.write_bytes(e_emb + b"\n")
             rows.append(f"exec\tctrl_emb_mismatch\t{e_exp_p}\t{bad_emb}\t{e_stmt_p}\t{e_proof_p}")
             expect_refused.append(("ctrl_emb_mismatch", "different ocl-bytes"))

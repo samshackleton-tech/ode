@@ -54,7 +54,7 @@ def decode(task, snapshot, arch, folder):
             not all(result['verifiers'][v]['ok'] for v in ('odeverify','verify2'))):
         raise ValueError(f"not the selected {task} on {arch}: {result['errors']}")
     elf = ode_audit.parse_elf64(snapshot)
-    claim, = elf['by_name']['.ode.ocl']
+    claim, = elf['by_name']['.ode.acc']
     entry = ode_canon.ode_symbol(cid)
     contract = ode_canon.bind_symbol(claim['body'].decode(),entry)
     order, local, evidence = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))

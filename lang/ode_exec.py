@@ -173,11 +173,11 @@ def _rewrite_proof_sections(raw_proof_text, sym_map, def_map):
 
 
 def parse_exec_contract_params(ocl_bytes):
-    """Parse `(stack_bytes, max_stdin_or_none, ensures_rhs_text)` from Carol's `executable { ... }` `.ocl`."""
+    """Parse `(stack_bytes, max_stdin_or_none, ensures_rhs_text)` from Carol's `executable { ... }` `.acc`."""
     text = ocl_bytes.decode("utf-8") if isinstance(ocl_bytes, bytes) else ocl_bytes
     m = re.search(r"(?ms)^\s*executable\s*\{(.*?)\}", text)
     if not m:
-        raise ValueError("missing `executable { ... }` block in `.ocl` contract")
+        raise ValueError("missing `executable { ... }` block in `.acc` contract")
     body = m.group(1)
     sm = re.search(r"(?m)^\s*stack\s*\(\s*(\d+)\s*\)\s*$", body)
     if not sm:
@@ -215,9 +215,9 @@ def _extract_exec_obligations(ocl_text):
 
 
 def _extract_carol_defs_ode2(carol_ocl_text):
-    """Return `(defs_ode2_text, set_of_def_names)` for all `spec fn` and `const` in Carol's `.ocl`."""
+    """Return `(defs_ode2_text, set_of_def_names)` for all `spec fn` and `const` in Carol's `.acc`."""
     head = re.split(r"(?m)^\s*executable\s*\{", carol_ocl_text, maxsplit=1)[0]
-    ast = ode2_parse.parse_ode2(head, src="<carol.ocl>")
+    ast = ode2_parse.parse_ode2(head, src="<carol.acc>")
     names = set()
     blocks = []
     for it in ast.items:
@@ -310,7 +310,7 @@ def _emit_static_elf64(machine, text_bytes, rodata_bytes, sym_entries, entry_vad
     str_off = append_sec(strtab, 1)
     sec_defs.append((".strtab", ode_audit.SHT_STRTAB, 0, 0, str_off, len(strtab), 0, 0, 1, 0))
 
-    all_names = [d[0] for d in sec_defs] + [".shstrtab", ".ode.ocl", ode_audit.PROOF_SECTION]
+    all_names = [d[0] for d in sec_defs] + [".shstrtab", ode_audit.CONTRACT_SECTION, ode_audit.PROOF_SECTION]
     shstr = bytearray(b"\x00")
     sh_name_off = {}
     for nm in all_names:
@@ -320,7 +320,7 @@ def _emit_static_elf64(machine, text_bytes, rodata_bytes, sym_entries, entry_vad
     shstr_off = append_sec(shstr, 1)
     sec_defs.append((".shstrtab", ode_audit.SHT_STRTAB, 0, 0, shstr_off, len(shstr), 0, 0, 1, 0))
     ocl_off = append_sec(ocl_bytes, 1)
-    sec_defs.append((".ode.ocl", ode_audit.SHT_PROGBITS, 0, 0, ocl_off, len(ocl_bytes), 0, 0, 1, 0))
+    sec_defs.append((ode_audit.CONTRACT_SECTION, ode_audit.SHT_PROGBITS, 0, 0, ocl_off, len(ocl_bytes), 0, 0, 1, 0))
     pf_off = append_sec(proof_bytes, 1)
     sec_defs.append((ode_audit.PROOF_SECTION, ode_audit.SHT_PROGBITS, 0, 0, pf_off, len(proof_bytes), 0, 0, 1, 0))
 
@@ -405,9 +405,9 @@ def link_executable(
         elf = ode_audit.parse_elf64(o_bytes)
         if elf["target"] != target:
             raise ValueError(f"library `{alias}` target `{elf['target']}` != `{target}`")
-        ocl_secs = elf["by_name"].get(".ode.ocl", [])
+        ocl_secs = elf["by_name"].get(ode_audit.CONTRACT_SECTION, [])
         if len(ocl_secs) != 1:
-            raise ValueError(f"library `{alias}` must carry exactly one `.ode.ocl` section")
+            raise ValueError(f"library `{alias}` must carry exactly one `{ode_audit.CONTRACT_SECTION}` section")
         lib_ocl_text = ocl_secs[0]["body"].decode("utf-8")
         contracts[alias] = lib_ocl_text
         raw_pf = ode_audit.embedded_proof(elf)
@@ -484,7 +484,7 @@ def link_executable(
 
     s_elf = ode_audit.parse_elf64(start_obj_bytes)
     start_proof_text = ode_audit.embedded_proof(s_elf).decode("utf-8")
-    embedded = s_elf["by_name"].get(".ode.ocl", [])
+    embedded = s_elf["by_name"].get(ode_audit.CONTRACT_SECTION, [])
     if len(embedded) != 1 or embedded[0]["body"] != carol_ocl_bytes:
         raise ValueError("runner and executable contracts differ")
     if s_elf["target"] != target:
@@ -560,7 +560,7 @@ def link_executable(
         cand = os.path.join(tmp, "exec.bin")
         with open(cand, "wb") as f:
             f.write(exec_bytes)
-        exp_ocl = os.path.join(tmp, "carol.ocl")
+        exp_ocl = os.path.join(tmp, "carol.acc")
         with open(exp_ocl, "wb") as f:
             f.write(carol_ocl_bytes)
         ares = audit_executable(
@@ -598,7 +598,7 @@ def replay_entry(tmp, target, expected, embedded, rows, proof, verifier, *,
     stmt = os.path.join(tmp, "exec.statement")
     statement.write_records(stmt, rows)
     paths = []
-    for name, data in (("expected.ocl", expected), ("embedded.ocl", embedded), ("records", proof)):
+    for name, data in (("expected.acc", expected), ("embedded.acc", embedded), ("records", proof)):
         path = os.path.join(tmp, name)
         with open(path, "wb") as f:
             f.write(data)
@@ -637,7 +637,7 @@ def audit_executable(
     review_contract=False,
     expected_entry=None,
 ):
-    """Audit a standalone static Linux ELF64 executable against Carol's raw canonical `.ocl` contract."""
+    """Audit a standalone static Linux ELF64 executable against Carol's raw canonical `.acc` contract."""
     errors = []
     if expect_contract_id is not None or expect_ocl_path is not None:
         audit_mode = "match_expected"
@@ -660,7 +660,7 @@ def audit_executable(
         "target": None,
         "abi": None,
         "entry": None,
-        "front_end": "ELF64 ET_EXEC + decoder (Python); direct raw `.ocl` in verifier",
+        "front_end": "ELF64 ET_EXEC + decoder (Python); direct raw `.acc` in verifier",
         "coverage": {},
         "verifiers": {},
         "verifier_output": "",
@@ -764,7 +764,7 @@ def audit_executable(
     protected_idxs = {t_idx}
     if ro_secs:
         protected_idxs.add(ro_secs[0]["idx"])
-    for sec_nm in (".ode.ocl", ode_audit.PROOF_SECTION):
+    for sec_nm in (ode_audit.CONTRACT_SECTION, ode_audit.PROOF_SECTION):
         for sc in elf["by_name"].get(sec_nm, []):
             protected_idxs.add(sc["idx"])
 
@@ -781,10 +781,10 @@ def audit_executable(
     if errors:
         return res
 
-    # 3. Embedded `.ode.ocl` and `.ode.proof` (mandatory, non-allocated, exact byte match with Carol).
-    ocl_secs = elf["by_name"].get(".ode.ocl", [])
+    # 3. Embedded `.ode.acc` and `.ode.proof` (mandatory, non-allocated, exact byte match with Carol).
+    ocl_secs = elf["by_name"].get(ode_audit.CONTRACT_SECTION, [])
     if len(ocl_secs) != 1 or ocl_secs[0]["flags"] != 0 or not ocl_secs[0]["body"]:
-        errors.append("executable must embed exactly one non-allocated `.ode.ocl` section")
+        errors.append(f"executable must embed exactly one non-allocated `{ode_audit.CONTRACT_SECTION}` section")
         return res
     emb_ocl_bytes = ocl_secs[0]["body"]
     cid = ode_canon.blake3_b32(emb_ocl_bytes)
@@ -793,8 +793,8 @@ def audit_executable(
     res["canonical_ocl"] = emb_ocl_bytes.decode("utf-8", errors="replace")
     res["obligations"] = _extract_exec_obligations(res["canonical_ocl"])
     res["contract_source"] = (
-        "embedded .ode.ocl (exact byte match with --contract)" if expect_ocl_path is not None
-        else "embedded .ode.ocl"
+        f"embedded {ode_audit.CONTRACT_SECTION} (exact byte match with --contract)" if expect_ocl_path is not None
+        else f"embedded {ode_audit.CONTRACT_SECTION}"
     )
     if expect_contract_id is not None and cid != expect_contract_id:
         errors.append(f"contract ID mismatch: embedded `{cid}` != expected `{expect_contract_id}`")
@@ -806,7 +806,7 @@ def audit_executable(
         with open(expect_ocl_path, "rb") as f:
             exp_ocl_bytes = f.read()
         if exp_ocl_bytes != emb_ocl_bytes:
-            errors.append("embedded `.ode.ocl` bytes do not match Carol's chosen contract")
+            errors.append(f"embedded `{ode_audit.CONTRACT_SECTION}` bytes do not match Carol's chosen contract")
             return res
     else:
         exp_ocl_bytes = emb_ocl_bytes
@@ -921,7 +921,7 @@ def audit_executable(
         }
 
         # 6. Build STATEMENT (pure callees + `_start` decoded instructions only; zero `_start` contract lines,
-        # and zero `def` lines colliding with Carol's `.ocl` definitions).
+        # and zero `def` lines colliding with Carol's `.acc` definitions).
         if pure_order:
             carol_defs_txt, carol_def_names = _extract_carol_defs_ode2(exp_ocl_bytes.decode("utf-8"))
             full_pure_spec = (carol_defs_txt + "\n\n" if carol_defs_txt.strip() else "") + helper_spec

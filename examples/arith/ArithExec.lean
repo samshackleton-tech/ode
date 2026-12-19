@@ -6,8 +6,8 @@ import ArithExecBridge3
 # Recipient executable receipt for the standalone `arith-verify` static Linux binary
 
 Connects:
-1. Direct parsing of Carol's raw `carol_arith_verify.ocl` bytes inside Lean (`ExecRead.parseExecOcl`)
-   and exact byte equality against the executable's embedded `.ode.ocl` section,
+1. Direct parsing of Carol's raw `carol_arith_verify.acc` bytes inside Lean (`ExecRead.parseExecOcl`)
+   and exact byte equality against the executable's embedded `.ode.acc` section,
 2. All 51 canonical contract equations (`ArithExecBridge.Shape`, `ArithExecBridge.verdict_gives`),
 3. Multi-group framed stream soundness (`ArithStream.verdictLine_sound`, inheriting
    `RefuteMath.refutesBytes_sound` and `Ode.Arithmetic.refutes_sound`),
@@ -154,7 +154,7 @@ end ArithExec
 /-- Standalone recipient CLI:
     `ArithExec TABLE ARCH MANIFEST`
     where each line of `MANIFEST` has `EXPECTED_OCL\tEMBEDDED_OCL\tSTATEMENT\tPROOF`.
-    Checks Carol's chosen `.ocl` bytes, embedded `.ode.ocl` bytes, all 51 equations (`Shape`),
+    Checks Carol's chosen `.acc` bytes, embedded `.ode.acc` bytes, all 51 equations (`Shape`),
     header (`execOrder`), pure callee proofs (`verdictAll`), and `_start` proof (`verifyExec`).
     No compiler, prover, or execution of submitted machine code is used. -/
 private def checkOne (tab : Ode.MachineTable) (arm : Bool)

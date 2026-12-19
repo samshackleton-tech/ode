@@ -34,10 +34,10 @@ ALICE_B3_ALT = str(ROOT / "examples" / "b3stdin" / "alice_blake3_alt.ode")
 ALICE_STREAM = str(ROOT / "examples" / "b3stdin" / "alice_blake3_stream.ode")
 ALICE_STREAM_ALT = str(ROOT / "examples" / "b3stdin" / "alice_blake3_stream_alt.ode")
 BOB_HEX = str(ROOT / "examples" / "b3stdin" / "bob_hex.ode")
-CAROL_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_x86_64.ocl"
-CAROL_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_arm64.ocl"
-CAROL_STREAM_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_x86_64.ocl"
-CAROL_STREAM_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_arm64.ocl"
+CAROL_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_x86_64.acc"
+CAROL_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_arm64.acc"
+CAROL_STREAM_X86 = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_x86_64.acc"
+CAROL_STREAM_ARM = ROOT / "examples" / "b3stdin" / "carol_b3stdin_stream_arm64.acc"
 VECTORS = ROOT / "reference" / "blake3-servil" / "test_vectors" / "test_vectors.json"
 STD_STORES = [str(ROOT / "std")]
 ODE_CLI = str(ROOT / 'ode')
@@ -73,7 +73,7 @@ def _build_adversarial_x86(lib_objs, start_lines, start_proof, carol_ocl_bytes, 
 
     for idx, (alias, o_bytes) in enumerate(lib_objs):
         elf = ode_audit.parse_elf64(o_bytes)
-        lib_ocl_text = elf["by_name"][".ode.ocl"][0]["body"].decode("utf-8")
+        lib_ocl_text = elf["by_name"][".ode.acc"][0]["body"].decode("utf-8")
         p_order, helper_spec, raw_proof = ode_audit.split_proof_bundle(ode_audit.embedded_proof(elf))
         combined_lib = (helper_spec + "\n\n" if helper_spec.strip() else "") + lib_ocl_text
         def_map, priv_defs = ode_exec.match_spec_fns_to_carol(combined_lib, carol_text, f"lib{idx}")
@@ -221,7 +221,7 @@ class TestB3StdinExecutables(unittest.TestCase):
             self.assertFalse(res["verifiers"]["verify2"]["ok"], f"{label}: Rust accepted")
 
     def test_01_dual_isa_dual_verifier_and_cli_audit(self):
-        """Both x86-64 and AArch64 static executables pass Lean + Rust direct `.ocl` verification
+        """Both x86-64 and AArch64 static executables pass Lean + Rust direct `.acc` verification
         and standard `ode_tool.py audit` CLI."""
         for tgt in ("x86-64", "arm64"):
             out_bin, eb, carol_path = self.bins[tgt]
@@ -482,15 +482,15 @@ class TestB3StdinExecutables(unittest.TestCase):
         )
 
     def test_07_refuse_mismatched_carol_contract(self):
-        """Proposal §7 Control 9: auditing against a modified Carol `.ocl` fails closed."""
+        """Proposal §7 Control 9: auditing against a modified Carol `.acc` fails closed."""
         out_bin, _, carol_path = self.bins["x86-64"]
-        bad_ocl = os.path.join(self.td, "carol_bad.ocl")
+        bad_ocl = os.path.join(self.td, "carol_bad.acc")
         with open(bad_ocl, "wb") as f:
             f.write(carol_path.read_bytes().replace(b"stack(8192)", b"stack(4096)"))
         r1 = ode_exec.audit_executable(out_bin, expect_ocl_path=bad_ocl, verifier=self.vmode)
         self.assertEqual(r1["verdict"], "refused")
         self.assertTrue(any("do not match Carol" in e for e in r1["errors"]), r1["errors"])
-        # Wrong architecture contract (arm64 `.ocl` against x86-64 binary)
+        # Wrong architecture contract (arm64 `.acc` against x86-64 binary)
         r2 = ode_exec.audit_executable(out_bin, expect_ocl_path=str(CAROL_ARM), verifier=self.vmode)
         self.assertEqual(r2["verdict"], "refused")
 
@@ -522,8 +522,8 @@ class TestB3StdinExecutables(unittest.TestCase):
         _check_mut("rwx_load", lambda b: struct.pack_into("<I", b, phoff + 56 + 4, 7))
         # 8d: Executable PT_GNU_STACK (phdr 2 p_flags = 7)
         _check_mut("exec_stack", lambda b: struct.pack_into("<I", b, phoff + 2 * 56 + 4, 7))
-        # 8e: SHT_INIT_ARRAY (type=14) injected on `.ode.ocl` shdr (or any section)
-        ocl_idx = elf["by_name"][".ode.ocl"][0]["idx"]
+        # 8e: SHT_INIT_ARRAY (type=14) injected on `.ode.acc` shdr (or any section)
+        ocl_idx = elf["by_name"][".ode.acc"][0]["idx"]
         _check_mut("init_array", lambda b: struct.pack_into("<I", b, shoff + ocl_idx * 64 + 4, 14))
         # 8f: e_entry shifted off `_start`
         _check_mut("bad_entry", lambda b: struct.pack_into("<Q", b, 24, elf["entry"] + 1))
@@ -562,11 +562,11 @@ class TestB3StdinExecutables(unittest.TestCase):
         _check_mut("tamper_exit_code", lambda b: b.__setitem__(wd_imm_off, 1), expect_verifiers=True)
 
     def test_09_prove_caller_before_alice_and_swap_implementations(self):
-        """Bob proves `_start` from canonical `.ocl` contracts alone before Alice delivers any `.o`.
+        """Bob proves `_start` from canonical `.acc` contracts alone before Alice delivers any `.o`.
         Then two completely different Alice BLAKE3 libraries (`alice_blake3.ode` and
         `alice_blake3_alt.ode`) sharing the exact same 52-char canonical contract ID are linked
         with Bob's exact same `_start` object and proof without re-proving, verified by both Lean
-        and Rust against Carol's exact same `.ocl` on both x86-64 and AArch64, and executed live
+        and Rust against Carol's exact same `.acc` on both x86-64 and AArch64, and executed live
         on Linux x86-64."""
         for tgt, arch, carol_path in [
             ("x86-64", "x86_64", CAROL_X86),
@@ -619,12 +619,12 @@ class TestB3StdinExecutables(unittest.TestCase):
 
     def test_10_streaming_holy_grail_pre_delivery_swap_and_35_vectors(self):
         """Full 16-exabyte streaming BLAKE3 Holy Grail:
-        Bob proves streaming `_start` once from `.ocl` contracts before any Alice `.o` exists;
+        Bob proves streaming `_start` once from `.acc` contracts before any Alice `.o` exists;
         Alice Streaming #1 (`alice_blake3_stream.ode`) and Alice Streaming #2
         (`alice_blake3_stream_alt.ode`) share all 5 exact 52-char canonical contract IDs on both
         x86-64 and AArch64 while compiling to different machine code; Bob links the exact same
         pre-proved `_start` + proof with both Alices (zero re-proving), both pass Lean + Rust
-        directly on Carol's raw streaming `.ocl` bytes, and on Linux x86-64 both pass all 35/35
+        directly on Carol's raw streaming `.acc` bytes, and on Linux x86-64 both pass all 35/35
         official BLAKE3 test vectors (0 B .. 102,400 B), a 2,049-byte cross-chunk trickled pipe,
         and closed-stdout `-EBADF` clean nonzero exit."""
         fns = list(ode_exec_prove.STREAM_B3_SYMS)
@@ -792,7 +792,7 @@ class TestB3StdinExecutables(unittest.TestCase):
             self.assertEqual(result['verdict'], 'shown')
             before, after = map(ode_audit.parse_elf64, [original, new.read_bytes()])
             self.assertEqual(before['by_name']['.text'][0]['body'], after['by_name']['.text'][0]['body'])
-            different = {result['symbol']:after['by_name']['.ode.ocl'][0]['body']}
+            different = {result['symbol']:after['by_name']['.ode.acc'][0]['body']}
             self.assertNotEqual(needs, different)
             other = ode_link.archive([new.read_bytes()])
             self.assertEqual(ode_link.audit(other, different)['verdict'], 'shown')
@@ -923,11 +923,11 @@ class TestB3StdinExecutables(unittest.TestCase):
                 self._install(where, where != carol, where == bob)
                 shutil.copytree(needs, where/'A')
                 if where != alice:
-                    shutil.copyfile(order, where/'B.ocl')
+                    shutil.copyfile(order, where/'B.acc')
             shutil.copyfile(ALICE_STREAM_ALT, alice/'own.ode')
             shutil.copytree(ROOT/'std', alice/'std')
             self.assertFalse((alice/'lang/ode_exec_prove.py').exists())
-            self.assertFalse((alice/'B.ocl').exists())
+            self.assertFalse((alice/'B.acc').exists())
             self.assertEqual([p.name for p in bob.rglob('*.ode')], ['bob_hex.ode'])
             self.assertFalse(any(carol.rglob('*.ode')))
             self.assertFalse((carol/'proof-core/prove.py').exists())
@@ -942,7 +942,7 @@ class TestB3StdinExecutables(unittest.TestCase):
                 return result.stdout
 
             flags = ['--target', target, '--verifier', 'both', '--json']
-            conditional = ['--contract', 'B.ocl', '--requires', 'A']
+            conditional = ['--contract', 'B.acc', '--requires', 'A']
             for role in ((bob, alice) if arch == 'arm64' else (alice, bob)):
                 if role == alice:
                     made = cli(alice, 'pack', 'own.ode', '--contract', 'A', '--out', 'lib.a', *flags)
@@ -960,7 +960,7 @@ class TestB3StdinExecutables(unittest.TestCase):
                     self.assertEqual(len(checked['requires']), 5)
                     self.assertEqual(set(checked['verifiers']), {'odeverify','verify2'})
                     self.assertNotIn('VERDICT: shown', cli(carol, 'audit', 'runner.a', *conditional))
-                    cli(carol, 'audit', 'runner.a', '--contract', 'B.ocl', fail=True)
+                    cli(carol, 'audit', 'runner.a', '--contract', 'B.acc', fail=True)
                     self.assertFalse(any(bob.rglob('*.proof')))
 
             linked = ['link-exec', '--runner', 'runner.a', '--library', 'lib.a', *conditional,
@@ -968,7 +968,7 @@ class TestB3StdinExecutables(unittest.TestCase):
             cli(carol, *linked, '--start-proof', 'external.proof', fail=True)
             self.assertFalse((carol/'program').exists())
             self.assertIn('VERDICT:           shown', cli(carol, *linked))
-            actual = json.loads(cli(carol, 'audit', 'program', '--contract', 'B.ocl', '--verifier', 'both', '--json'))
+            actual = json.loads(cli(carol, 'audit', 'program', '--contract', 'B.acc', '--verifier', 'both', '--json'))
             self.assertEqual(actual['verdict'], 'shown')
             self.assertEqual(actual['target'], target)
             self.assertEqual(actual['coverage']['code_bytes'], actual['coverage']['text_bytes'])
@@ -1130,7 +1130,7 @@ class TestB3StdinExecutables(unittest.TestCase):
             with self.subTest(case=label):
                 with tempfile.TemporaryDirectory(prefix=f"par_{label}_") as ptd:
                     ode_p = os.path.join(ptd, f"{label}.ode")
-                    ocl_p = os.path.join(ptd, f"{label}.ocl")
+                    ocl_p = os.path.join(ptd, f"{label}.acc")
                     with open(ode_p, "w", encoding="utf-8") as f:
                         f.write(src_ode)
                     with open(ocl_p, "w", encoding="utf-8") as f:
@@ -1199,7 +1199,7 @@ class TestB3StdinExecutables(unittest.TestCase):
                     pairs = []
                     for fn_name, ob in lib_objs:
                         elf_o = ode_audit.parse_elf64(ob)
-                        ocl_o = elf_o["by_name"][".ode.ocl"][0]["body"]
+                        ocl_o = elf_o["by_name"][".ode.acc"][0]["body"]
                         pairs.append((fn_name, ocl_o))
                     order_b = carol_ocl_text.encode("utf-8")
                     callees = ep.parse_callee_contracts_from_ocl("x86-64", pairs, order_b)
