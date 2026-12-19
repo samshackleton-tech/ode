@@ -2938,6 +2938,7 @@ def isByteEnsureValue (ctx : Ctx) : Nat → SExpr → Bool
     (eb == 1 || eb == 2 || eb == 4 || eb == 8) && decide (0 ≤ hi)
   | fuel + 1, .bin op a b => op == "++" && isByteEnsureValue ctx fuel a && isByteEnsureValue ctx fuel b
   | fuel + 1, .ifx _ a b => isByteEnsureValue ctx fuel a && isByteEnsureValue ctx fuel b
+  | fuel + 1, .letx _ _ rest => isByteEnsureValue ctx fuel rest
   | fuel + 1, .call f _ =>
     if f == "len" || own.contains f then false
     else match findDef ctx.defs f with
@@ -3922,8 +3923,21 @@ def numbers (facts : List Row) : List SVal → V (List Row)
     pure (v :: rest)
   | _ => refuse "a list written out of what are no numbers"
 
+/-- Evaluate `n` consecutive elements `k, k + 1, …, k + n - 1` of `(each b x 0 hi)` inside `slist`,
+checking each element is a non-negative linear expression. -/
+def slistEach (ctx : Ctx) (env : List (String × SVal)) (x : String) (b : SExpr)
+    (k : Nat) : Nat → Sym → V (List Row × Sym)
+  | 0, s => pure ([], s)
+  | n + 1, s => do
+    let (v, s) ← seval ctx ((x, .lin (Lin.const (k : Int))) :: env) s b
+    let (r, s) ← numberV ctx (opener ctx DEEP) s v
+    entail s.facts r
+    let (more, s) ← slistEach ctx env x b (k + 1) n s
+    pure (r :: more, s)
+
 /-- The list an expression is, thing by thing: a list written out; two lists joined; one of two lists, by
-a condition; a use of a definition, which is opened. `fuel`: how deep this goes at most. -/
+a condition; a local `let`; a comprehension from 0; a use of a definition, which is opened.
+`fuel`: how deep this goes at most. -/
 def slist (ctx : Ctx) : Nat → List (String × SVal) → Sym → SExpr → V (List Row × Sym)
   | 0, _, _, _ => refuse "a list defined deeper than this verifier follows"
   | _ + 1, env, s, .list items => do
@@ -3944,6 +3958,16 @@ def slist (ctx : Ctx) : Nat → List (String × SVal) → Sym → SExpr → V (L
     match c with
     | .val (.bool t) => if t then slist ctx fuel env s a else slist ctx fuel env s b
     | _ => refuse "a condition that is not true or false"
+  | fuel + 1, env, s, .letx x e rest => do
+    let (v, s) ← seval ctx env s e
+    match v with
+    | .val (.bool _) => refuse "a boolean value cannot be bound by `let`"
+    | _ => do
+      let (v, s) ← argumentV ctx (opener ctx DEEP) s v
+      slist ctx fuel ((x, v) :: env) s rest
+  | _ + 1, env, s, .each b x (.num 0) (.num hi) =>
+    if decide (0 ≤ hi) then slistEach ctx env x b 0 hi.toNat s
+    else refuse "a list is expected"
   | fuel + 1, env, s, .call f args => do
     let (vs, s) ← seval ctx env s args
     match vs with

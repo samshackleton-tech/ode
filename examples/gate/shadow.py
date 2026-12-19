@@ -24,9 +24,9 @@ sys.path[:0] = [str(ROOT / 'lang')]
 import ode_audit
 import ode_canon
 
-ELF_GATE_SYM = 'accord_2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa'
-B3_SLICE_SYM = 'accord_4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
-B32_VERDICT_SYM = 'accord_kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
+ELF_GATE_SYM = 'accord_jykkniea2e6hlo7gtllnb4tw3h2aw4ve2h6kkys6pdnhb4lqrm5q'
+B3_SLICE_SYM = 'accord_p4x3kdhwthklqam3z6zozbxufvnq5jykheilpgohmyb5ty7copia'
+B32_VERDICT_SYM = 'accord_kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q'
 
 EM_X86_64 = 62
 EM_AARCH64 = 183

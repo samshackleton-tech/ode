@@ -4,7 +4,7 @@ import RefuteDefs
 # Contract-equation bridge, Part 1: Arithmetic and token/line parsing (`f6 .. f27`)
 
 Proves `ValidCall ds fn` for the first 30 canonical definitions of contract
-`kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua` under `Shape ds`.
+`fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq` under `Shape ds`.
 -/
 
 namespace RefuteBridge

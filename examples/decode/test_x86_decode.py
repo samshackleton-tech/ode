@@ -51,7 +51,7 @@ import ode_link
 import x86_decode_receive
 
 ONE_CID = x86_decode_receive.ONE_CID
-GATE_CID = "fmmkdxyhvk6xlnhhboukiyqfjluyqkrapshefmewckvlrpwgur7a"
+GATE_CID = "jrgdwggetseogptgho2tlmhuda2i4nelbxqs7s2tbrddbcqokdra"
 EXEC_CID = x86_decode_receive.EXEC_CID
 MAX_STDIN = 1769472
 

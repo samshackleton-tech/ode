@@ -198,15 +198,18 @@ private theorem f34_gives {ds : List Def} (sh : Shape ds) (s : List Nat) (tgt sr
         rw [or_decide_false hce] at hcb; apply eb_ite_false hcb
         have hfi := eb_ext_g "f16" (by decide) (by decide) (by decide) rfl (el_cons ha0 (el_cons he0 (el_cons he1 (el_cons (eb_num 0) el_nil)))) (by simp only [g_f16, onBytes_bytes, onNat_nat]; rfl)
         have hfj := eb_ext_g "f16" (by decide) (by decide) (by decide) rfl (el_cons ha0 (el_cons he0 (el_cons he1 (el_cons (eb_num 2) el_nil)))) (by simp only [g_f16, onBytes_bytes, onNat_nat]; rfl)
-        have hhit := eb_or (eb_eq hfi ha1) (eb_eq hfj ha1)
-        by_cases hh : sLineField s (nthNbLine s 0 sr) (lineCend s (nthNbLine s 0 sr)) 0 = tgt ∨
-                      sLineField s (nthNbLine s 0 sr) (lineCend s (nthNbLine s 0 sr)) 2 = tgt
-        · simp only [hh, ↓reduceIte]
-          rw [or_decide_true hh] at hhit; exact eb_ite_true hhit (eb_num 1)
-        · simp only [hh, ↓reduceIte]
-          rw [or_decide_false hh] at hhit; apply eb_ite_false hhit
-          exact eb_ext_self "f34" (by decide) (el_cons ha0 (el_cons ha1 (el_cons (eb_add ha2 (eb_num 1)) (el_cons ha3 el_nil))))
-            (by simp only [g, onBytes_bytes, onNat_nat, show tot - (sr + 1) < tot - sr by omega, ↓reduceDIte])
+        by_cases h1 : sLineField s (nthNbLine s 0 sr) (lineCend s (nthNbLine s 0 sr)) 0 = tgt
+        · simp only [h1, true_or, ↓reduceIte]
+          exact eb_ite_true (by simpa [h1] using eb_eq hfi ha1) (eb_num 1)
+        · simp only [h1, false_or]
+          apply eb_ite_false (by simpa [h1] using eb_eq hfi ha1)
+          by_cases h2 : sLineField s (nthNbLine s 0 sr) (lineCend s (nthNbLine s 0 sr)) 2 = tgt
+          · simp only [h2, ↓reduceIte]
+            exact eb_ite_true (by simpa [h2] using eb_eq hfj ha1) (eb_num 1)
+          · simp only [h2, ↓reduceIte]
+            apply eb_ite_false (by simpa [h2] using eb_eq hfj ha1)
+            exact eb_ext_self "f34" (by decide) (el_cons ha0 (el_cons ha1 (el_cons (eb_add ha2 (eb_num 1)) (el_cons ha3 el_nil))))
+              (by simp only [g, onBytes_bytes, onNat_nat, show tot - (sr + 1) < tot - sr by omega, ↓reduceDIte])
 termination_by tot - sr
 
 theorem vc_f34 {ds : List Def} (sh : Shape ds) : ValidCall ds "f34" :=

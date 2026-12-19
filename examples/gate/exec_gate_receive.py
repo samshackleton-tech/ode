@@ -34,7 +34,7 @@ import ode_audit
 import ode_exec
 import statement
 
-CONTRACT_ID = "46t7q722hxxidk34vq3jujsl26inoyhznygyafjit4ahxu56mfpa"
+CONTRACT_ID = "76abke2ixsfdmcw3bsyt3zu6zjenrjpfofby2nh7hqkt65gzausa"
 CAROL_OCL = HERE / "carol_exec_gate_check.acc"
 
 LEAN_MODULES = (
@@ -258,20 +258,24 @@ def run_manifest(receipt_bin, table, arch, rows, tmp_dir):
 def mutate_spec_fn(ocl_text, fn_name):
     """Mutate one canonical `spec fn <fn_name>(...)` body while keeping valid `.acc` syntax."""
     pat = re.compile(
-        rf"(spec fn {re.escape(fn_name)}\([^\n]*\n(?:    (?:requires|decreases)[^\n]*\n)*\{{\n    )([^\n]+)"
+        rf"(spec fn {re.escape(fn_name)}\([^\n]*\n(?:    (?:requires|decreases)[^\n]*\n)*\{{\n)(.*?)(\n\}})",
+        re.S,
     )
     m = pat.search(ocl_text)
     if not m:
         raise RuntimeError(f"cannot locate spec fn {fn_name} in carol_exec_gate_check.acc")
-    body = m.group(2)
+    lines = m.group(2).split("\n")
+    last = lines[-1].strip()
     if fn_name == "b3_f0":
-        mut = "le_bytes(4, [0 for v0 in 0..8])"
+        mut = "    le_bytes(4, [0 for v0 in 0..8])"
     elif fn_name == "exec_gate_verdict":
-        mut = "sh_f0()"
-    elif body.startswith("[") and body.endswith("]"):
-        mut = "[0, 0]"
+        mut = "    sh_f0()"
+    elif last.startswith("[") and last.endswith("]"):
+        lines[-1] = "    [0, 0]"
+        mut = "\n".join(lines)
     else:
-        mut = f"({body}) + 1"
+        lines[-1] = f"    1 + ({last})"
+        mut = "\n".join(lines)
     return ocl_text[:m.start(2)] + mut + ocl_text[m.end(2):]
 
 

@@ -229,7 +229,10 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
     if isinstance(expr, CompExpr):
         sub_env = dict(env_types)
         sub_env[expr.var] = TypeRef(base=IntType("u64", line=expr.line), line=expr.line)
-        b = expr_to_tuple(expr.body, sub_env, consts, slice_len_map, width_bits, word_mode, allow_old=allow_old, **kw)
+        sub_slm = dict(slice_len_map) if slice_len_map else None
+        if sub_slm is not None:
+            sub_slm.pop(expr.var, None)
+        b = expr_to_tuple(expr.body, sub_env, consts, sub_slm, width_bits, word_mode, allow_old=allow_old, **kw)
         lo = expr_to_tuple(expr.lo, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
         hi = expr_to_tuple(expr.hi, env_types, consts, slice_len_map, 64, False, allow_old=allow_old, **kw)
         return ("each", b, expr.var, lo, hi)
@@ -241,19 +244,24 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
 def block_to_body_stmts(blk, env_types=None, consts=None, slice_len_map=None, width_bits=64, word_mode=False, fn_param_types=None, word_mode_fns=None):
     """Convert an Ode 2.0 `Block` into `kcheck/ode.py`'s `body` statement list `[('set', ...), ('expr', ...)]`."""
     cur_env = dict(env_types or {})
+    cur_slm = dict(slice_len_map) if slice_len_map else None
     kw = dict(fn_param_types=fn_param_types, word_mode_fns=word_mode_fns)
     stmts = []
     for st in blk.stmts:
         if isinstance(st, LetStmt):
             ew = _type_width_bits(st.ty) if st.ty else width_bits
             as_words = word_mode and (st.ty is None or _is_word_param_type(st.ty))
-            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, slice_len_map, ew, as_words, **kw)))
+            stmts.append(("set", st.name, expr_to_tuple(st.expr, cur_env, consts, cur_slm, ew, as_words, **kw)))
             if st.ty:
                 cur_env[st.name] = st.ty
+            else:
+                cur_env.pop(st.name, None)
+            if cur_slm is not None:
+                cur_slm.pop(st.name, None)
         elif isinstance(st, ExprStmt) and blk.tail_expr is None:
-            stmts.append(("expr", expr_to_tuple(st.expr, cur_env, consts, slice_len_map, width_bits, word_mode, **kw)))
+            stmts.append(("expr", expr_to_tuple(st.expr, cur_env, consts, cur_slm, width_bits, word_mode, **kw)))
     if blk.tail_expr is not None:
-        stmts.append(("expr", expr_to_tuple(blk.tail_expr, cur_env, consts, slice_len_map, width_bits, word_mode, **kw)))
+        stmts.append(("expr", expr_to_tuple(blk.tail_expr, cur_env, consts, cur_slm, width_bits, word_mode, **kw)))
     return stmts
 
 

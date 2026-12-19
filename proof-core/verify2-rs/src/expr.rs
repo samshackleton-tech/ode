@@ -3281,6 +3281,57 @@ pub fn eval_slist(
             ),
             CondVal::Bit(_) => Err("a condition that is not true or false".to_string()),
         },
+        "let" if items.len() == 4 => {
+            let nm = items[1]
+                .as_atom()
+                .ok_or_else(|| "malformed let name".to_string())?;
+            let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
+            let bound_v = match raw_v {
+                SpecVal::Call(_, _) => {
+                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 8, false)?)
+                }
+                other => other,
+            };
+            let mut inner = env.clone();
+            inner.insert(nm.to_string(), bound_v);
+            eval_slist(ctx, fuel - 1, max_len, &inner, st, &items[3], stream)
+        }
+        "each" if items.len() == 5 => {
+            let x = items[2]
+                .as_atom()
+                .ok_or_else(|| "a list is expected".to_string())?;
+            let lo = items[3]
+                .as_list()
+                .filter(|v| v.len() == 2 && v[0].as_atom() == Some("num"))
+                .and_then(|v| v[1].as_atom())
+                .and_then(|s| parse_int(s).ok())
+                .ok_or_else(|| "a list is expected".to_string())?;
+            let hi = items[4]
+                .as_list()
+                .filter(|v| v.len() == 2 && v[0].as_atom() == Some("num"))
+                .and_then(|v| v[1].as_atom())
+                .and_then(|s| parse_int(s).ok())
+                .ok_or_else(|| "a list is expected".to_string())?;
+            if !lo.is_zero() || hi.is_negative() {
+                return Err("a list is expected".to_string());
+            }
+            let hi_usize = hi
+                .to_usize()
+                .ok_or_else(|| "ensures list longer than output buffer".to_string())?;
+            if hi_usize > max_len {
+                return Err("ensures list longer than output buffer".to_string());
+            }
+            let mut rows = Vec::with_capacity(hi_usize);
+            for k in 0..hi_usize {
+                let mut inner = env.clone();
+                inner.insert(x.to_string(), SpecVal::Row(r_const_u64(k as u64)));
+                let (raw_v, hi_v) = eval_sexpr_mode(ctx, &items[1], &inner, st, Some(stream), false)?;
+                let r = as_num_with(ctx, raw_v, hi_v, &inner, st, Some(stream), 8, false)?;
+                entail(&st.facts, &r, stream)?;
+                rows.push(r);
+            }
+            Ok(rows)
+        }
         "call" if items.len() >= 2 => {
             let f_name = items[1]
                 .as_atom()

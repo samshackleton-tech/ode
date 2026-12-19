@@ -39,9 +39,9 @@ import ode_exec
 import ode_link
 import shadow
 
-ORDER_A_CID = "gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta"
+ORDER_A_CID = "m7cxchrsc5t2oowt4to23pqk3hfljyjxxpko3emgsnvmocjwcpia"
 BOB_FMT_CID = "5r74ws6azllbdv7cx2xb5izhimbt2evi3pftgnak5ka2nlmkk6ba"
-ORDER_B_CID = "dh3zcbye4egrkn4curcxkur6qjlpw2snuzyvuh73qggqxvxnoiba"
+ORDER_B_CID = "mgcgl4xftpn74ykfo42zdyidosl5zmbvjjumcd6o6nsolhj6x5la"
 ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_arith_verify.acc"
 

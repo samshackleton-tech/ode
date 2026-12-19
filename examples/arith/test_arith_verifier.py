@@ -6,7 +6,7 @@ Build `SoundTop`, `odeverify`, and `ode-verify2` first. Covers:
 1. Dependency-report positive and negative controls (`receive.check_dependencies`).
 2. Cold dual-verified (`--verifier both`) packing of `examples/arith/refute.ode`
    for both `x86_64` and `arm64`, confirming identical contract ID
-   `kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua`.
+   `fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq`.
 3. Independent Lean receipt (`Refute.lean`) plus all 48 negative controls
    (46 canonical equations + contract stack + embedded proof) on both ISAs.
 4. Verified `.text`-only native loading (`shadow.load_verified`) with runtime

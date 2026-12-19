@@ -891,4 +891,980 @@ theorem Value_rename {ds ds' : List Def} {ren : String → String}
   obtain ⟨fuel, hf⟩ := hv
   exact ⟨fuel, evalSpec_rename hsafe hsub fuel env e v hf⟩
 
+/-! ## Generic `Value` transport removing `.letx` and renaming definitions -/
+
+def freeVars : SExpr → List String
+  | .num _ | .nil => []
+  | .name x => [x]
+  | .bin _ a b | .index a b | .cons a b => freeVars a ++ freeVars b
+  | .ifx c a b | .slice c a b => freeVars c ++ freeVars a ++ freeVars b
+  | .call _ args | .list args => freeVars args
+  | .letx x e rest => freeVars e ++ (freeVars rest).filter (· != x)
+  | .each b x lo hi => freeVars lo ++ freeVars hi ++ (freeVars b).filter (· != x)
+  | _ => []
+
+def noCapture (fv : List String) : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b => noCapture fv a && noCapture fv b
+  | .ifx c a b | .slice c a b => noCapture fv c && noCapture fv a && noCapture fv b
+  | .call _ args | .list args => noCapture fv args
+  | .letx x e rest => !fv.contains x && noCapture fv e && noCapture fv rest
+  | .each b x lo hi => !fv.contains x && noCapture fv lo && noCapture fv hi && noCapture fv b
+  | _ => false
+
+def isCoreExpr : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b => isCoreExpr a && isCoreExpr b
+  | .ifx c a b | .slice c a b => isCoreExpr c && isCoreExpr a && isCoreExpr b
+  | .call _ args | .list args => isCoreExpr args
+  | .letx _ e rest => isCoreExpr e && isCoreExpr rest
+  | .each b _ lo hi => isCoreExpr lo && isCoreExpr hi && isCoreExpr b
+  | _ => false
+
+def callsIn (names : List String) : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b => callsIn names a && callsIn names b
+  | .ifx c a b | .slice c a b => callsIn names c && callsIn names a && callsIn names b
+  | .call f args => (f == "len" || own.contains f || names.contains f) && callsIn names args
+  | .list args => callsIn names args
+  | .letx _ e rest => callsIn names e && callsIn names rest
+  | .each b _ lo hi => callsIn names lo && callsIn names hi && callsIn names b
+  | _ => false
+
+def substExpr (x : String) (e' : SExpr) : SExpr → SExpr
+  | .num n => .num n
+  | .name y => if y == x then e' else .name y
+  | .bin op a b => .bin op (substExpr x e' a) (substExpr x e' b)
+  | .ifx c a b => .ifx (substExpr x e' c) (substExpr x e' a) (substExpr x e' b)
+  | .slice a lo hi => .slice (substExpr x e' a) (substExpr x e' lo) (substExpr x e' hi)
+  | .index a i => .index (substExpr x e' a) (substExpr x e' i)
+  | .call f args => .call f (substExpr x e' args)
+  | .list items => .list (substExpr x e' items)
+  | .nil => .nil
+  | .cons a rest => .cons (substExpr x e' a) (substExpr x e' rest)
+  | .letx y a b => .letx y (substExpr x e' a) (if y == x then b else substExpr x e' b)
+  | .each b y lo hi => .each (if y == x then b else substExpr x e' b) y (substExpr x e' lo) (substExpr x e' hi)
+  | other => other
+
+def unletExpr : SExpr → SExpr
+  | .num n => .num n
+  | .name y => .name y
+  | .bin op a b => .bin op (unletExpr a) (unletExpr b)
+  | .ifx c a b => .ifx (unletExpr c) (unletExpr a) (unletExpr b)
+  | .slice a lo hi => .slice (unletExpr a) (unletExpr lo) (unletExpr hi)
+  | .index a i => .index (unletExpr a) (unletExpr i)
+  | .call f args => .call f (unletExpr args)
+  | .list items => .list (unletExpr items)
+  | .nil => .nil
+  | .cons a rest => .cons (unletExpr a) (unletExpr rest)
+  | .letx x e rest => substExpr x (unletExpr e) (unletExpr rest)
+  | .each b y lo hi => .each (unletExpr b) y (unletExpr lo) (unletExpr hi)
+  | other => other
+
+def noLetShadow : SExpr → Bool
+  | .num _ | .name _ | .nil => true
+  | .bin _ a b | .index a b | .cons a b => noLetShadow a && noLetShadow b
+  | .ifx c a b | .slice c a b => noLetShadow c && noLetShadow a && noLetShadow b
+  | .call _ args | .list args => noLetShadow args
+  | .letx _ e rest =>
+    noLetShadow e && noLetShadow rest && noCapture (freeVars (unletExpr e)) (unletExpr rest)
+  | .each b _ lo hi => noLetShadow lo && noLetShadow hi && noLetShadow b
+  | _ => false
+
+private theorem freeVars_rename (ren : String → String) :
+    ∀ (e : SExpr), freeVars (renameExpr ren e) = freeVars e
+  | .num _ | .nil => rfl
+  | .name _ => rfl
+  | .bin _ a b | .index a b | .cons a b => by simp [renameExpr, freeVars, freeVars_rename ren a, freeVars_rename ren b]
+  | .ifx c a b | .slice c a b => by simp [renameExpr, freeVars, freeVars_rename ren c, freeVars_rename ren a, freeVars_rename ren b]
+  | .call _ args | .list args => by simp [renameExpr, freeVars, freeVars_rename ren args]
+  | .letx _ e rest => by simp [renameExpr, freeVars, freeVars_rename ren e, freeVars_rename ren rest]
+  | .each b _ lo hi => by simp [renameExpr, freeVars, freeVars_rename ren b, freeVars_rename ren lo, freeVars_rename ren hi]
+  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+
+private theorem noCapture_rename (ren : String → String) (fv : List String) :
+    ∀ (e : SExpr), noCapture fv (renameExpr ren e) = noCapture fv e
+  | .num _ | .name _ | .nil => rfl
+  | .bin _ a b | .index a b | .cons a b => by simp [renameExpr, noCapture, noCapture_rename ren fv a, noCapture_rename ren fv b]
+  | .ifx c a b | .slice c a b => by simp [renameExpr, noCapture, noCapture_rename ren fv c, noCapture_rename ren fv a, noCapture_rename ren fv b]
+  | .call _ args | .list args => by simp [renameExpr, noCapture, noCapture_rename ren fv args]
+  | .letx _ e rest => by simp [renameExpr, noCapture, noCapture_rename ren fv e, noCapture_rename ren fv rest]
+  | .each b _ lo hi => by simp [renameExpr, noCapture, noCapture_rename ren fv b, noCapture_rename ren fv lo, noCapture_rename ren fv hi]
+  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+
+private theorem renameExpr_subst (ren : String → String) (x : String) (e' : SExpr) :
+    ∀ (t : SExpr), renameExpr ren (substExpr x e' t) = substExpr x (renameExpr ren e') (renameExpr ren t)
+  | .num _ | .nil => rfl
+  | .name y => by dsimp only [substExpr, renameExpr]; split <;> rfl
+  | .bin _ a b | .index a b | .cons a b => by simp [substExpr, renameExpr, renameExpr_subst ren x e' a, renameExpr_subst ren x e' b]
+  | .ifx c a b | .slice c a b => by simp [substExpr, renameExpr, renameExpr_subst ren x e' c, renameExpr_subst ren x e' a, renameExpr_subst ren x e' b]
+  | .call _ args | .list args => by simp [substExpr, renameExpr, renameExpr_subst ren x e' args]
+  | .letx y a b => by
+    dsimp only [substExpr, renameExpr]
+    rw [renameExpr_subst ren x e' a]
+    split
+    · rfl
+    · rw [renameExpr_subst ren x e' b]
+  | .each b y lo hi => by
+    dsimp only [substExpr, renameExpr]
+    rw [renameExpr_subst ren x e' lo, renameExpr_subst ren x e' hi]
+    split
+    · rfl
+    · rw [renameExpr_subst ren x e' b]
+  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+
+private theorem isCoreExpr_rename (ren : String → String) :
+    ∀ (e : SExpr), isCoreExpr (renameExpr ren e) = isCoreExpr e
+  | .num _ | .name _ | .nil => rfl
+  | .bin _ a b | .index a b | .cons a b => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren a, isCoreExpr_rename ren b]
+  | .ifx c a b | .slice c a b => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren c, isCoreExpr_rename ren a, isCoreExpr_rename ren b]
+  | .call _ args | .list args => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren args]
+  | .letx _ e rest => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren e, isCoreExpr_rename ren rest]
+  | .each b _ lo hi => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren b, isCoreExpr_rename ren lo, isCoreExpr_rename ren hi]
+  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+
+private theorem isCoreExpr_subst (x : String) {e' : SExpr} (he' : isCoreExpr e' = true) :
+    ∀ (t : SExpr), isCoreExpr t = true → isCoreExpr (substExpr x e' t) = true
+  | .num _, _ | .nil, _ => rfl
+  | .name y, _ => by dsimp only [substExpr]; split; exact he'; rfl
+  | .bin _ a b, h | .index a b, h | .cons a b, h => by
+    simp only [substExpr, isCoreExpr, Bool.and_eq_true] at h ⊢
+    exact ⟨isCoreExpr_subst x he' a h.1, isCoreExpr_subst x he' b h.2⟩
+  | .ifx c a b, h | .slice c a b, h => by
+    simp only [substExpr, isCoreExpr, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨isCoreExpr_subst x he' c h.1.1, isCoreExpr_subst x he' a h.1.2⟩, isCoreExpr_subst x he' b h.2⟩
+  | .call _ args, h | .list args, h => by
+    simp only [substExpr, isCoreExpr] at h ⊢; exact isCoreExpr_subst x he' args h
+  | .letx y a b, h => by
+    simp only [substExpr, isCoreExpr, Bool.and_eq_true] at h ⊢
+    refine ⟨isCoreExpr_subst x he' a h.1, ?_⟩
+    split; exact h.2; exact isCoreExpr_subst x he' b h.2
+  | .each b y lo hi, h => by
+    simp only [substExpr, isCoreExpr, Bool.and_eq_true] at h ⊢
+    refine ⟨⟨isCoreExpr_subst x he' lo h.1.1, isCoreExpr_subst x he' hi h.1.2⟩, ?_⟩
+    split; exact h.2; exact isCoreExpr_subst x he' b h.2
+  | .withx .., h | .record .., h | .field .., h | .theNumber .., h | .thePower .., h => by
+    simp [isCoreExpr] at h
+
+private theorem isCoreExpr_unlet :
+    ∀ (e : SExpr), isCoreExpr e = true → isCoreExpr (unletExpr e) = true
+  | .num _, _ | .name _, _ | .nil, _ => rfl
+  | .bin _ a b, h | .index a b, h | .cons a b, h => by
+    simp only [isCoreExpr, unletExpr, Bool.and_eq_true] at h ⊢
+    exact ⟨isCoreExpr_unlet a h.1, isCoreExpr_unlet b h.2⟩
+  | .ifx c a b, h | .slice c a b, h => by
+    simp only [isCoreExpr, unletExpr, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨isCoreExpr_unlet c h.1.1, isCoreExpr_unlet a h.1.2⟩, isCoreExpr_unlet b h.2⟩
+  | .call _ args, h | .list args, h => by
+    simp only [isCoreExpr, unletExpr] at h ⊢; exact isCoreExpr_unlet args h
+  | .letx x e rest, h => by
+    simp only [isCoreExpr, unletExpr, Bool.and_eq_true] at h ⊢
+    exact isCoreExpr_subst x (isCoreExpr_unlet e h.1) (unletExpr rest) (isCoreExpr_unlet rest h.2)
+  | .each b _ lo hi, h => by
+    simp only [isCoreExpr, unletExpr, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨isCoreExpr_unlet lo h.1.1, isCoreExpr_unlet hi h.1.2⟩, isCoreExpr_unlet b h.2⟩
+  | .withx .., h | .record .., h | .field .., h | .theNumber .., h | .thePower .., h => by
+    simp [isCoreExpr] at h
+
+private theorem evalList_env_agree {ev1 ev2 : SExpr → Option Val} {env1 env2 : List (String × Val)}
+    (h : ∀ e, isCoreExpr e = true → (∀ z ∈ freeVars e, env1.lookup z = env2.lookup z) → ev1 e = ev2 e) :
+    ∀ args, isCoreExpr args = true → (∀ z ∈ freeVars args, env1.lookup z = env2.lookup z) →
+      evalList ev1 args = evalList ev2 args
+  | .nil, _, _ => rfl
+  | .cons a rest, hc, hag => by
+    simp only [isCoreExpr, Bool.and_eq_true] at hc
+    have ha := h a hc.1 (fun z hz => hag z (by simp [freeVars, hz]))
+    have hr := evalList_env_agree h rest hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
+    simp only [evalList, ha, hr]
+  | .num _, _, _ | .name _, _, _ | .bin _ _ _, _, _ | .ifx _ _ _, _, _ | .index _ _, _, _ | .call _ _, _, _
+  | .list _, _, _ | .letx _ _ _, _, _ | .each _ _ _ _, _, _ | .slice _ _ _, _, _ | .withx _ _, _, _
+  | .record _ _, _, _ | .field _ _, _, _ | .theNumber _ _ _ _ _, _, _ | .thePower _ _ _, _, _ => rfl
+
+private theorem evalEach_env_agree {f1 f2 : Int → Option Val} (h : ∀ i, f1 i = f2 i) :
+    ∀ k lo, evalEach f1 k lo = evalEach f2 k lo
+  | 0, _ => rfl
+  | k + 1, lo => by simp only [evalEach, h lo, evalEach_env_agree h k (lo + 1)]
+
+private theorem evalSpec_env_agree (ds : List Def) :
+    ∀ (fuel : Nat) (env1 env2 : List (String × Val)) (e : SExpr),
+      isCoreExpr e = true →
+      (∀ z ∈ freeVars e, env1.lookup z = env2.lookup z) →
+      evalSpec ds fuel env1 e = evalSpec ds fuel env2 e
+  | 0, _, _, _, _, _ => rfl
+  | fuel + 1, env1, env2, e, hc, hag => by
+    have ih := evalSpec_env_agree ds fuel
+    cases e with
+    | num n => rfl
+    | name x => exact hag x (by simp [freeVars])
+    | bin op a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      have ha := ih env1 env2 a hc.1 (fun z hz => hag z (by simp [freeVars, hz]))
+      have hb := ih env1 env2 b hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      simp only [evalSpec, ha, hb]
+    | ifx c a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      have h1 := ih env1 env2 c hc.1.1 (fun z hz => hag z (by simp [freeVars, hz]))
+      have h2 := ih env1 env2 a hc.1.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      have h3 := ih env1 env2 b hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      simp only [evalSpec, h1, h2, h3]
+    | index a i =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      have ha := ih env1 env2 a hc.1 (fun z hz => hag z (by simp [freeVars, hz]))
+      have hi := ih env1 env2 i hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      simp only [evalSpec, ha, hi]
+    | call f args =>
+      simp only [isCoreExpr] at hc
+      have hargs := evalList_env_agree (ih env1 env2) args hc (fun z hz => hag z (by simpa [freeVars] using hz))
+      simp only [evalSpec, hargs]
+    | list items =>
+      simp only [isCoreExpr] at hc
+      have hargs := evalList_env_agree (ih env1 env2) items hc (fun z hz => hag z (by simpa [freeVars] using hz))
+      simp only [evalSpec, hargs]
+    | nil => rfl
+    | cons _ _ => rfl
+    | letx x a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      have ha := ih env1 env2 a hc.1 (fun z hz => hag z (by simp [freeVars, hz]))
+      simp only [evalSpec, ha]
+      cases evalSpec ds fuel env2 a with
+      | none => rfl
+      | some va =>
+        refine ih ((x, va) :: env1) ((x, va) :: env2) b hc.2 ?_
+        intro z hz
+        by_cases hzx : z = x
+        · subst hzx; simp [List.lookup]
+        · have hne : (z == x) = false := beq_false_of_ne hzx
+          have hne' : (z != x) = true := by simp [bne, hne]
+          simp only [List.lookup, hne]
+          exact hag z (by simp [freeVars, hz, hne'])
+    | each b x lo hi =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      have hlo := ih env1 env2 lo hc.1.1 (fun z hz => hag z (by simp [freeVars, hz]))
+      have hhi := ih env1 env2 hi hc.1.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      simp only [evalSpec, hlo, hhi]
+      cases evalSpec ds fuel env2 lo with
+      | none => rfl
+      | some vlo =>
+        cases evalSpec ds fuel env2 hi with
+        | none => cases vlo <;> rfl
+        | some vhi =>
+          cases vlo with
+          | int li =>
+            cases vhi with
+            | int hi' =>
+              dsimp only
+              congr 1
+              refine evalEach_env_agree (fun i => ?_) _ _
+              refine ih ((x, .int i) :: env1) ((x, .int i) :: env2) b hc.2 ?_
+              intro z hz
+              by_cases hzx : z = x
+              · subst hzx; simp [List.lookup]
+              · have hne : (z == x) = false := beq_false_of_ne hzx
+                have hne' : (z != x) = true := by simp [bne, hne]
+                simp only [List.lookup, hne]
+                exact hag z (by simp [freeVars, hz, hne'])
+            | _ => rfl
+          | _ => rfl
+    | slice a lo hi =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      have h1 := ih env1 env2 a hc.1.1 (fun z hz => hag z (by simp [freeVars, hz]))
+      have h2 := ih env1 env2 lo hc.1.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      have h3 := ih env1 env2 hi hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
+      simp only [evalSpec, h1, h2, h3]
+    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      simp [isCoreExpr] at hc
+
+private theorem evalList_mono_all (ds : List Def) (env : List (String × Val)) {f1 f2 : Nat} (hle : f1 ≤ f2) :
+    ∀ {args vs}, evalList (evalSpec ds f1 env) args = some vs → evalList (evalSpec ds f2 env) args = some vs
+  | .nil, _, h => h
+  | .cons a rest, _, h => by
+    simp only [evalList] at h ⊢
+    cases ha : evalSpec ds f1 env a with
+    | none => rw [ha] at h; contradiction
+    | some va =>
+      rw [ha] at h
+      cases hr : evalList (evalSpec ds f1 env) rest with
+      | none => rw [hr] at h; contradiction
+      | some vr =>
+        rw [hr] at h
+        rw [evalSpec_mono ds f1 ha f2 hle, evalList_mono_all ds env hle hr]
+        exact h
+  | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h | .call _ _, _, h
+  | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h
+  | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+    simp [evalList] at h
+
+private theorem evalEach_mono_all (ds : List Def) (env : List (String × Val)) (x : String) (b : SExpr)
+    {f1 f2 : Nat} (hle : f1 ≤ f2) :
+    ∀ k lo vs, evalEach (fun i => evalSpec ds f1 ((x, .int i) :: env) b) k lo = some vs →
+      evalEach (fun i => evalSpec ds f2 ((x, .int i) :: env) b) k lo = some vs
+  | 0, _, _, h => h
+  | k + 1, lo, _, h => by
+    simp only [evalEach] at h ⊢
+    cases h1 : evalSpec ds f1 ((x, .int lo) :: env) b with
+    | none => rw [h1] at h; contradiction
+    | some v =>
+      rw [h1] at h
+      cases h2 : evalEach (fun i => evalSpec ds f1 ((x, .int i) :: env) b) k (lo + 1) with
+      | none => rw [h2] at h; contradiction
+      | some vr =>
+        rw [h2] at h
+        rw [evalSpec_mono ds f1 h1 f2 hle, evalEach_mono_all ds env x b hle k (lo + 1) vr h2]
+        exact h
+
+private theorem evalEach_lift_Value {ds : List Def} {env : List (String × Val)} {x : String} {b' : SExpr}
+    {ev1 : Int → Option Val}
+    (h : ∀ i vi, ev1 i = some vi → Value ds ((x, .int i) :: env) b' vi) :
+    ∀ k lo vs, evalEach ev1 k lo = some vs →
+      ∃ f, evalEach (fun i => evalSpec ds f ((x, .int i) :: env) b') k lo = some vs
+  | 0, _, _, hs => ⟨0, hs⟩
+  | k + 1, lo, _, hs => by
+    simp only [evalEach] at hs
+    cases h1 : ev1 lo with
+    | none => rw [h1] at hs; contradiction
+    | some v =>
+      rw [h1] at hs
+      cases h2 : evalEach ev1 k (lo + 1) with
+      | none => rw [h2] at hs; contradiction
+      | some vr =>
+        rw [h2] at hs
+        obtain ⟨f1, hf1⟩ := h lo v h1
+        obtain ⟨f2, hf2⟩ := evalEach_lift_Value h k (lo + 1) vr h2
+        refine ⟨max f1 f2, ?_⟩
+        simp only [evalEach]
+        rw [evalSpec_mono ds f1 hf1 (max f1 f2) (Nat.le_max_left _ _),
+            evalEach_mono_all ds env x b' (Nat.le_max_right _ _) k (lo + 1) vr hf2]
+        exact hs
+
+private theorem evalSpec_subst_env (ds : List Def) (x : String) (e' : SExpr) (heCore : isCoreExpr e' = true) :
+    ∀ (fuel : Nat) (env : List (String × Val)) (ve : Val) (t : SExpr) (v : Val),
+      Value ds env e' ve →
+      isCoreExpr t = true →
+      noCapture (freeVars e') t = true →
+      evalSpec ds fuel ((x, ve) :: env) t = some v →
+      Value ds env (substExpr x e' t) v
+  | 0, _, _, _, _, _, _, _, hs => by simp [evalSpec] at hs
+  | fuel + 1, env, ve, t, v, he, hc, hnc, hs => by
+    have ih := evalSpec_subst_env ds x e' heCore fuel
+    cases t with
+    | num n => exact ⟨1, by simpa [substExpr, evalSpec] using hs⟩
+    | name y =>
+      dsimp only [substExpr]
+      by_cases hyx : y = x
+      · subst hyx
+        simp only [beq_self_eq_true, ↓reduceIte]
+        simp only [evalSpec, List.lookup, beq_self_eq_true] at hs
+        injection hs with hv; subst hv; exact he
+      · have hne : (y == x) = false := beq_false_of_ne hyx
+        simp only [hne, Bool.false_eq_true, ↓reduceIte]
+        simp only [evalSpec, List.lookup, hne] at hs
+        exact ⟨1, by simpa [evalSpec] using hs⟩
+    | bin op a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noCapture, Bool.and_eq_true] at hnc
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel ((x, ve) :: env) a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hb : evalSpec ds fuel ((x, ve) :: env) b with
+        | none => rw [hb] at hs; simp at hs
+        | some vb =>
+          rw [hb] at hs
+          obtain ⟨fa, hfa⟩ := ih env ve a va he hc.1 hnc.1 ha
+          obtain ⟨fb, hfb⟩ := ih env ve b vb he hc.2 hnc.2 hb
+          refine ⟨max fa fb + 1, ?_⟩
+          simp only [substExpr, evalSpec,
+            evalSpec_mono ds fa hfa (max fa fb) (Nat.le_max_left _ _),
+            evalSpec_mono ds fb hfb (max fa fb) (Nat.le_max_right _ _)]
+          exact hs
+    | ifx c a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noCapture, Bool.and_eq_true] at hnc
+      simp only [evalSpec] at hs
+      cases hcv : evalSpec ds fuel ((x, ve) :: env) c with
+      | none => rw [hcv] at hs; simp at hs
+      | some vc =>
+        rw [hcv] at hs
+        obtain ⟨fc, hfc⟩ := ih env ve c vc he hc.1.1 hnc.1.1 hcv
+        cases vc with
+        | bool bv =>
+          cases bv with
+          | true =>
+            obtain ⟨fa, hfa⟩ := ih env ve a v he hc.1.2 hnc.1.2 hs
+            refine ⟨max fc fa + 1, ?_⟩
+            simp only [substExpr, evalSpec,
+              evalSpec_mono ds fc hfc (max fc fa) (Nat.le_max_left _ _),
+              evalSpec_mono ds fa hfa (max fc fa) (Nat.le_max_right _ _)]
+          | false =>
+            obtain ⟨fb, hfb⟩ := ih env ve b v he hc.2 hnc.2 hs
+            refine ⟨max fc fb + 1, ?_⟩
+            simp only [substExpr, evalSpec,
+              evalSpec_mono ds fc hfc (max fc fb) (Nat.le_max_left _ _),
+              evalSpec_mono ds fb hfb (max fc fb) (Nat.le_max_right _ _)]
+        | _ => simp at hs
+    | index a i =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noCapture, Bool.and_eq_true] at hnc
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel ((x, ve) :: env) a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hi : evalSpec ds fuel ((x, ve) :: env) i with
+        | none => rw [hi] at hs; simp at hs
+        | some vi =>
+          rw [hi] at hs
+          obtain ⟨fa, hfa⟩ := ih env ve a va he hc.1 hnc.1 ha
+          obtain ⟨fi, hfi⟩ := ih env ve i vi he hc.2 hnc.2 hi
+          refine ⟨max fa fi + 1, ?_⟩
+          simp only [substExpr, evalSpec,
+            evalSpec_mono ds fa hfa (max fa fi) (Nat.le_max_left _ _),
+            evalSpec_mono ds fi hfi (max fa fi) (Nat.le_max_right _ _)]
+          exact hs
+    | call f args =>
+      simp only [isCoreExpr] at hc
+      simp only [noCapture] at hnc
+      simp only [evalSpec] at hs
+      cases hargs : evalList (evalSpec ds fuel ((x, ve) :: env)) args with
+      | none => rw [hargs] at hs; simp at hs
+      | some vs =>
+        rw [hargs] at hs
+        have hlift : ∃ fa, evalList (evalSpec ds fa env) (substExpr x e' args) = some vs := by
+          clear hs
+          induction args generalizing vs with
+          | nil => simp only [evalList] at hargs; exact ⟨0, by simpa [substExpr, evalList] using hargs⟩
+          | cons a rest iha ihr =>
+            simp only [isCoreExpr, Bool.and_eq_true] at hc
+            simp only [noCapture, Bool.and_eq_true] at hnc
+            simp only [evalList] at hargs
+            cases ha : evalSpec ds fuel ((x, ve) :: env) a with
+            | none => rw [ha] at hargs; contradiction
+            | some va =>
+              rw [ha] at hargs
+              cases hr : evalList (evalSpec ds fuel ((x, ve) :: env)) rest with
+              | none => rw [hr] at hargs; contradiction
+              | some vr =>
+                rw [hr] at hargs
+                obtain ⟨fa, hfa⟩ := ih env ve a va he hc.1 hnc.1 ha
+                obtain ⟨fr, hfr⟩ := ihr hc.2 hnc.2 vr hr
+                refine ⟨max fa fr, ?_⟩
+                simp only [substExpr, evalList,
+                  evalSpec_mono ds fa hfa (max fa fr) (Nat.le_max_left _ _),
+                  evalList_mono_all ds env (Nat.le_max_right _ _) hfr]
+                exact hargs
+          | _ => simp [evalList] at hargs
+        obtain ⟨fa, hfa⟩ := hlift
+        refine ⟨max fa fuel + 1, ?_⟩
+        simp only [substExpr, evalSpec, evalList_mono_all ds env (Nat.le_max_left _ _) hfa]
+        by_cases hlen : f == "len"
+        · simp only [hlen, ↓reduceIte] at hs ⊢; exact hs
+        · simp only [hlen, Bool.false_eq_true, ↓reduceIte] at hs ⊢
+          by_cases hown : own.contains f
+          · simp only [hown, ↓reduceIte] at hs ⊢; exact hs
+          · simp only [hown, Bool.false_eq_true, ↓reduceIte] at hs ⊢
+            cases hfd : findDef ds f with
+            | none => rw [hfd] at hs; simp at hs
+            | some d =>
+              rw [hfd] at hs
+              by_cases hplen : d.params.length == vs.length
+              · simp only [hplen, ↓reduceIte] at hs ⊢
+                exact evalSpec_mono ds fuel hs (max fa fuel) (Nat.le_max_right _ _)
+              · simp only [hplen, Bool.false_eq_true, ↓reduceIte] at hs; simp at hs
+    | list items =>
+      simp only [isCoreExpr] at hc
+      simp only [noCapture] at hnc
+      simp only [evalSpec] at hs
+      cases hargs : evalList (evalSpec ds fuel ((x, ve) :: env)) items with
+      | none => rw [hargs] at hs; simp at hs
+      | some vs =>
+        rw [hargs] at hs
+        have hlift : ∃ fa, evalList (evalSpec ds fa env) (substExpr x e' items) = some vs := by
+          clear hs
+          induction items generalizing vs with
+          | nil => simp only [evalList] at hargs; exact ⟨0, by simpa [substExpr, evalList] using hargs⟩
+          | cons a rest iha ihr =>
+            simp only [isCoreExpr, Bool.and_eq_true] at hc
+            simp only [noCapture, Bool.and_eq_true] at hnc
+            simp only [evalList] at hargs
+            cases ha : evalSpec ds fuel ((x, ve) :: env) a with
+            | none => rw [ha] at hargs; contradiction
+            | some va =>
+              rw [ha] at hargs
+              cases hr : evalList (evalSpec ds fuel ((x, ve) :: env)) rest with
+              | none => rw [hr] at hargs; contradiction
+              | some vr =>
+                rw [hr] at hargs
+                obtain ⟨fa, hfa⟩ := ih env ve a va he hc.1 hnc.1 ha
+                obtain ⟨fr, hfr⟩ := ihr hc.2 hnc.2 vr hr
+                refine ⟨max fa fr, ?_⟩
+                simp only [substExpr, evalList,
+                  evalSpec_mono ds fa hfa (max fa fr) (Nat.le_max_left _ _),
+                  evalList_mono_all ds env (Nat.le_max_right _ _) hfr]
+                exact hargs
+          | _ => simp [evalList] at hargs
+        obtain ⟨fa, hfa⟩ := hlift
+        exact ⟨fa + 1, by simp only [substExpr, evalSpec, hfa]; exact hs⟩
+    | nil => simp [evalSpec] at hs
+    | cons _ _ => simp [evalSpec] at hs
+    | letx y a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noCapture, Bool.and_eq_true, Bool.not_eq_true'] at hnc
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel ((x, ve) :: env) a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        obtain ⟨fa, hfa⟩ := ih env ve a va he hc.1 hnc.1.2 ha
+        by_cases hyx : y = x
+        · subst hyx
+          have hb_ag : evalSpec ds fuel ((y, va) :: env) b = some v := by
+            rw [← hs]
+            refine evalSpec_env_agree ds fuel _ _ b hc.2 ?_
+            intro z _; by_cases hzy : z = y
+            · subst hzy; simp [List.lookup]
+            · simp [List.lookup, beq_false_of_ne hzy]
+          refine ⟨max fa fuel + 1, ?_⟩
+          simp only [substExpr, beq_self_eq_true, ↓reduceIte, evalSpec,
+            evalSpec_mono ds fa hfa (max fa fuel) (Nat.le_max_left _ _),
+            evalSpec_mono ds fuel hb_ag (max fa fuel) (Nat.le_max_right _ _)]
+        · have hne : (y == x) = false := beq_false_of_ne hyx
+          have he' : Value ds ((y, va) :: env) e' ve := by
+            obtain ⟨fe, hfe⟩ := he
+            refine ⟨fe, ?_⟩
+            rw [← hfe]
+            refine evalSpec_env_agree ds fe _ _ e' heCore ?_
+            intro z hz
+            have hzy : z ≠ y := fun hEq => by
+              subst hEq; have : (freeVars e').contains z = true := List.contains_iff_mem.mpr hz
+              rw [this] at hnc; exact Bool.noConfusion hnc.1.1
+            simp [List.lookup, beq_false_of_ne hzy]
+          have hs' : evalSpec ds fuel ((x, ve) :: (y, va) :: env) b = some v := by
+            rw [← hs]
+            refine evalSpec_env_agree ds fuel _ _ b hc.2 ?_
+            intro z _
+            by_cases hzx : z = x
+            · subst hzx
+              simp [List.lookup, beq_false_of_ne (Ne.symm hyx)]
+            · have hzx' : (z == x) = false := beq_false_of_ne hzx
+              by_cases hzy : z = y
+              · subst hzy; simp [List.lookup, hzx']
+              · simp [List.lookup, hzx', beq_false_of_ne hzy]
+          obtain ⟨fb, hfb⟩ := ih ((y, va) :: env) ve b v he' hc.2 hnc.2 hs'
+          refine ⟨max fa fb + 1, ?_⟩
+          simp only [substExpr, hne, Bool.false_eq_true, ↓reduceIte, evalSpec,
+            evalSpec_mono ds fa hfa (max fa fb) (Nat.le_max_left _ _),
+            evalSpec_mono ds fb hfb (max fa fb) (Nat.le_max_right _ _)]
+    | each b y lo hi =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noCapture, Bool.and_eq_true, Bool.not_eq_true'] at hnc
+      simp only [evalSpec] at hs
+      cases hlo : evalSpec ds fuel ((x, ve) :: env) lo with
+      | none => rw [hlo] at hs; simp at hs
+      | some vlo =>
+        rw [hlo] at hs
+        cases hhi : evalSpec ds fuel ((x, ve) :: env) hi with
+        | none => rw [hhi] at hs; simp at hs
+        | some vhi =>
+          rw [hhi] at hs
+          cases vlo with
+          | int li =>
+            cases vhi with
+            | int hi' =>
+              dsimp only at hs
+              obtain ⟨flo, hflo⟩ := ih env ve lo (.int li) he hc.1.1 hnc.1.1.2 hlo
+              obtain ⟨fhi, hfhi⟩ := ih env ve hi (.int hi') he hc.1.2 hnc.1.2 hhi
+              cases hev : evalEach (fun i => evalSpec ds fuel ((y, .int i) :: (x, ve) :: env) b) (hi' - li).toNat li with
+              | none => rw [hev] at hs; simp at hs
+              | some vs =>
+                rw [hev] at hs
+                have hbody : ∀ i vi, evalSpec ds fuel ((y, .int i) :: (x, ve) :: env) b = some vi →
+                    Value ds ((y, .int i) :: env) (if y == x then b else substExpr x e' b) vi := by
+                  intro i vi hbi
+                  by_cases hyx : y = x
+                  · subst hyx
+                    simp only [beq_self_eq_true, ↓reduceIte]
+                    refine ⟨fuel, ?_⟩
+                    rw [← hbi]
+                    refine evalSpec_env_agree ds fuel _ _ b hc.2 ?_
+                    intro z _; by_cases hzy : z = y
+                    · subst hzy; simp [List.lookup]
+                    · simp [List.lookup, beq_false_of_ne hzy]
+                  · have hne : (y == x) = false := beq_false_of_ne hyx
+                    simp only [hne, Bool.false_eq_true, ↓reduceIte]
+                    have he' : Value ds ((y, .int i) :: env) e' ve := by
+                      obtain ⟨fe, hfe⟩ := he
+                      refine ⟨fe, ?_⟩
+                      rw [← hfe]
+                      refine evalSpec_env_agree ds fe _ _ e' heCore ?_
+                      intro z hz
+                      have hzy : z ≠ y := fun hEq => by
+                        subst hEq; have : (freeVars e').contains z = true := List.contains_iff_mem.mpr hz
+                        rw [this] at hnc; exact Bool.noConfusion hnc.1.1.1
+                      simp [List.lookup, beq_false_of_ne hzy]
+                    have hbi' : evalSpec ds fuel ((x, ve) :: (y, .int i) :: env) b = some vi := by
+                      rw [← hbi]
+                      refine evalSpec_env_agree ds fuel _ _ b hc.2 ?_
+                      intro z _
+                      by_cases hzx : z = x
+                      · subst hzx; simp [List.lookup, beq_false_of_ne (Ne.symm hyx)]
+                      · have hzx' : (z == x) = false := beq_false_of_ne hzx
+                        by_cases hzy : z = y
+                        · subst hzy; simp [List.lookup, hzx']
+                        · simp [List.lookup, hzx', beq_false_of_ne hzy]
+                    exact ih ((y, .int i) :: env) ve b vi he' hc.2 hnc.2 hbi'
+                obtain ⟨fb, hfb⟩ := evalEach_lift_Value hbody (hi' - li).toNat li vs hev
+                let F := max (max flo fhi) fb
+                refine ⟨F + 1, ?_⟩
+                simp only [substExpr, evalSpec,
+                  evalSpec_mono ds flo hflo F (Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)),
+                  evalSpec_mono ds fhi hfhi F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _))]
+                have hEm := evalEach_mono_all ds env y (if y == x then b else substExpr x e' b) (Nat.le_max_right (max flo fhi) fb) (hi' - li).toNat li vs hfb
+                rw [hEm]; exact hs
+            | _ => simp at hs
+          | _ => simp at hs
+    | slice a lo hi =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noCapture, Bool.and_eq_true] at hnc
+      simp only [evalSpec] at hs
+      cases ha : evalSpec ds fuel ((x, ve) :: env) a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hlo : evalSpec ds fuel ((x, ve) :: env) lo with
+        | none => rw [hlo] at hs; simp at hs
+        | some vlo =>
+          rw [hlo] at hs
+          cases hhi : evalSpec ds fuel ((x, ve) :: env) hi with
+          | none => rw [hhi] at hs; simp at hs
+          | some vhi =>
+            rw [hhi] at hs
+            obtain ⟨fa, hfa⟩ := ih env ve a va he hc.1.1 hnc.1.1 ha
+            obtain ⟨flo, hflo⟩ := ih env ve lo vlo he hc.1.2 hnc.1.2 hlo
+            obtain ⟨fhi, hfhi⟩ := ih env ve hi vhi he hc.2 hnc.2 hhi
+            let F := max (max fa flo) fhi
+            refine ⟨F + 1, ?_⟩
+            simp only [substExpr, evalSpec,
+              evalSpec_mono ds fa hfa F (Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)),
+              evalSpec_mono ds flo hflo F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)),
+              evalSpec_mono ds fhi hfhi F (Nat.le_max_right _ _)]
+            exact hs
+    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      simp [isCoreExpr] at hc
+
+private theorem evalSpec_unlet_rename {dsNew dsOld : List Def} {names : List String} {ren : String → String}
+    (hsafe : ∀ f, f ≠ "len" → !own.contains f → ren f ≠ "len" ∧ !own.contains (ren f))
+    (hsub : ∀ f, names.contains f = true → f ≠ "len" → !own.contains f →
+      ∃ dNew dOld, findDef dsNew f = some dNew ∧ findDef dsOld (ren f) = some dOld ∧
+        dOld.params = dNew.params ∧
+        dOld.body = renameExpr ren (unletExpr dNew.body) ∧
+        isCoreExpr dNew.body = true ∧ noLetShadow dNew.body = true ∧ callsIn names dNew.body = true) :
+    ∀ (fuel : Nat) (env : List (String × Val)) (e : SExpr) (v : Val),
+      isCoreExpr e = true → noLetShadow e = true → callsIn names e = true →
+      evalSpec dsNew fuel env e = some v →
+      Value dsOld env (renameExpr ren (unletExpr e)) v
+  | 0, _, _, _, _, _, _, hs => by simp [evalSpec] at hs
+  | fuel + 1, env, e, v, hc, hnl, hci, hs => by
+    have ih := evalSpec_unlet_rename hsafe hsub fuel
+    cases e with
+    | num n => exact ⟨1, by simpa [unletExpr, renameExpr, evalSpec] using hs⟩
+    | name x => exact ⟨1, by simpa [unletExpr, renameExpr, evalSpec] using hs⟩
+    | bin op a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noLetShadow, Bool.and_eq_true] at hnl
+      simp only [callsIn, Bool.and_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases ha : evalSpec dsNew fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hb : evalSpec dsNew fuel env b with
+        | none => rw [hb] at hs; simp at hs
+        | some vb =>
+          rw [hb] at hs
+          obtain ⟨fa, hfa⟩ := ih env a va hc.1 hnl.1 hci.1 ha
+          obtain ⟨fb, hfb⟩ := ih env b vb hc.2 hnl.2 hci.2 hb
+          refine ⟨max fa fb + 1, ?_⟩
+          simp only [unletExpr, renameExpr, evalSpec,
+            evalSpec_mono dsOld fa hfa (max fa fb) (Nat.le_max_left _ _),
+            evalSpec_mono dsOld fb hfb (max fa fb) (Nat.le_max_right _ _)]
+          exact hs
+    | ifx c a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noLetShadow, Bool.and_eq_true] at hnl
+      simp only [callsIn, Bool.and_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases hcv : evalSpec dsNew fuel env c with
+      | none => rw [hcv] at hs; simp at hs
+      | some vc =>
+        rw [hcv] at hs
+        obtain ⟨fc, hfc⟩ := ih env c vc hc.1.1 hnl.1.1 hci.1.1 hcv
+        cases vc with
+        | bool bv =>
+          cases bv with
+          | true =>
+            obtain ⟨fa, hfa⟩ := ih env a v hc.1.2 hnl.1.2 hci.1.2 hs
+            refine ⟨max fc fa + 1, ?_⟩
+            simp only [unletExpr, renameExpr, evalSpec,
+              evalSpec_mono dsOld fc hfc (max fc fa) (Nat.le_max_left _ _),
+              evalSpec_mono dsOld fa hfa (max fc fa) (Nat.le_max_right _ _)]
+          | false =>
+            obtain ⟨fb, hfb⟩ := ih env b v hc.2 hnl.2 hci.2 hs
+            refine ⟨max fc fb + 1, ?_⟩
+            simp only [unletExpr, renameExpr, evalSpec,
+              evalSpec_mono dsOld fc hfc (max fc fb) (Nat.le_max_left _ _),
+              evalSpec_mono dsOld fb hfb (max fc fb) (Nat.le_max_right _ _)]
+        | _ => simp at hs
+    | index a i =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noLetShadow, Bool.and_eq_true] at hnl
+      simp only [callsIn, Bool.and_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases ha : evalSpec dsNew fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hi : evalSpec dsNew fuel env i with
+        | none => rw [hi] at hs; simp at hs
+        | some vi =>
+          rw [hi] at hs
+          obtain ⟨fa, hfa⟩ := ih env a va hc.1 hnl.1 hci.1 ha
+          obtain ⟨fi, hfi⟩ := ih env i vi hc.2 hnl.2 hci.2 hi
+          refine ⟨max fa fi + 1, ?_⟩
+          simp only [unletExpr, renameExpr, evalSpec,
+            evalSpec_mono dsOld fa hfa (max fa fi) (Nat.le_max_left _ _),
+            evalSpec_mono dsOld fi hfi (max fa fi) (Nat.le_max_right _ _)]
+          exact hs
+    | call f args =>
+      simp only [isCoreExpr] at hc
+      simp only [noLetShadow] at hnl
+      simp only [callsIn, Bool.and_eq_true, Bool.or_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases hargs : evalList (evalSpec dsNew fuel env) args with
+      | none => rw [hargs] at hs; simp at hs
+      | some vs =>
+        rw [hargs] at hs
+        have hlift : ∃ fa, evalList (evalSpec dsOld fa env) (renameExpr ren (unletExpr args)) = some vs := by
+          have hcia := hci.2
+          clear hs hci
+          induction args generalizing vs with
+          | nil => simp only [evalList] at hargs; exact ⟨0, by simpa [unletExpr, renameExpr, evalList] using hargs⟩
+          | cons a rest iha ihr =>
+            simp only [isCoreExpr, Bool.and_eq_true] at hc
+            simp only [noLetShadow, Bool.and_eq_true] at hnl
+            simp only [callsIn, Bool.and_eq_true] at hcia
+            simp only [evalList] at hargs
+            cases ha : evalSpec dsNew fuel env a with
+            | none => rw [ha] at hargs; contradiction
+            | some va =>
+              rw [ha] at hargs
+              cases hr : evalList (evalSpec dsNew fuel env) rest with
+              | none => rw [hr] at hargs; contradiction
+              | some vr =>
+                rw [hr] at hargs
+                obtain ⟨fa, hfa⟩ := ih env a va hc.1 hnl.1 hcia.1 ha
+                obtain ⟨fr, hfr⟩ := ihr hc.2 hnl.2 vr hr hcia.2
+                refine ⟨max fa fr, ?_⟩
+                simp only [unletExpr, renameExpr, evalList,
+                  evalSpec_mono dsOld fa hfa (max fa fr) (Nat.le_max_left _ _),
+                  evalList_mono_all dsOld env (Nat.le_max_right _ _) hfr]
+                exact hargs
+          | _ => simp [evalList] at hargs
+        obtain ⟨fa, hfa⟩ := hlift
+        cases hlen : (f == "len") with
+        | true =>
+          refine ⟨fa + 1, ?_⟩
+          simp only [unletExpr, renameExpr, hlen, Bool.true_or, ↓reduceIte, evalSpec, hfa]
+          simp only [hlen, ↓reduceIte] at hs; exact hs
+        | false =>
+          cases hown : own.contains f with
+          | true =>
+            refine ⟨fa + 1, ?_⟩
+            simp only [unletExpr, renameExpr, hlen, hown, Bool.or_true, ↓reduceIte, evalSpec, hfa]
+            simp only [hlen, hown, Bool.false_eq_true, ↓reduceIte] at hs; exact hs
+          | false =>
+            have hfnm : names.contains f = true := by
+              rcases hci.1 with (h1 | h2) | h3
+              · rw [hlen] at h1; exact Bool.noConfusion h1
+              · rw [hown] at h2; exact Bool.noConfusion h2
+              · exact h3
+            have hneLen : f ≠ "len" := fun hEq => by rw [hEq] at hlen; exact Bool.noConfusion hlen
+            have hnotOwn : (!own.contains f) = true := by rw [hown]; rfl
+            obtain ⟨dNew, dOld, hfdNew, hfdOld, hpEq, hbEq, hdC, hdNL, hdCI⟩ := hsub f hfnm hneLen hnotOwn
+            have ⟨hrLen, hrOwn⟩ := hsafe f hneLen hnotOwn
+            simp only [hlen, hown, Bool.false_eq_true, ↓reduceIte, hfdNew] at hs
+            by_cases hplen : dNew.params.length == vs.length
+            · simp only [hplen, ↓reduceIte] at hs
+              obtain ⟨fb, hfb⟩ := ih (dNew.params.zip vs) dNew.body v hdC hdNL hdCI hs
+              refine ⟨max fa fb + 1, ?_⟩
+              have hlenR : (ren f == "len") = false := beq_false_of_ne hrLen
+              have hownR : own.contains (ren f) = false := by cases h : own.contains (ren f) <;> simp_all
+              simp only [unletExpr, renameExpr, hlen, hown, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+                evalSpec, evalList_mono_all dsOld env (Nat.le_max_left _ _) hfa, hlenR, hownR, hfdOld, hpEq,
+                hplen, hbEq]
+              exact evalSpec_mono dsOld fb hfb (max fa fb) (Nat.le_max_right _ _)
+            · simp only [hplen, Bool.false_eq_true, ↓reduceIte] at hs; simp at hs
+    | list items =>
+      simp only [isCoreExpr] at hc
+      simp only [noLetShadow] at hnl
+      simp only [callsIn] at hci
+      simp only [evalSpec] at hs
+      cases hargs : evalList (evalSpec dsNew fuel env) items with
+      | none => rw [hargs] at hs; simp at hs
+      | some vs =>
+        rw [hargs] at hs
+        have hlift : ∃ fa, evalList (evalSpec dsOld fa env) (renameExpr ren (unletExpr items)) = some vs := by
+          clear hs
+          induction items generalizing vs with
+          | nil => simp only [evalList] at hargs; exact ⟨0, by simpa [unletExpr, renameExpr, evalList] using hargs⟩
+          | cons a rest iha ihr =>
+            simp only [isCoreExpr, Bool.and_eq_true] at hc
+            simp only [noLetShadow, Bool.and_eq_true] at hnl
+            simp only [callsIn, Bool.and_eq_true] at hci
+            simp only [evalList] at hargs
+            cases ha : evalSpec dsNew fuel env a with
+            | none => rw [ha] at hargs; contradiction
+            | some va =>
+              rw [ha] at hargs
+              cases hr : evalList (evalSpec dsNew fuel env) rest with
+              | none => rw [hr] at hargs; contradiction
+              | some vr =>
+                rw [hr] at hargs
+                obtain ⟨fa, hfa⟩ := ih env a va hc.1 hnl.1 hci.1 ha
+                obtain ⟨fr, hfr⟩ := ihr hc.2 hnl.2 hci.2 vr hr
+                refine ⟨max fa fr, ?_⟩
+                simp only [unletExpr, renameExpr, evalList,
+                  evalSpec_mono dsOld fa hfa (max fa fr) (Nat.le_max_left _ _),
+                  evalList_mono_all dsOld env (Nat.le_max_right _ _) hfr]
+                exact hargs
+          | _ => simp [evalList] at hargs
+        obtain ⟨fa, hfa⟩ := hlift
+        exact ⟨fa + 1, by simp only [unletExpr, renameExpr, evalSpec, hfa]; exact hs⟩
+    | nil => simp [evalSpec] at hs
+    | cons _ _ => simp [evalSpec] at hs
+    | letx x a b =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noLetShadow, Bool.and_eq_true] at hnl
+      simp only [callsIn, Bool.and_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases ha : evalSpec dsNew fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        have hva := ih env a va hc.1 hnl.1.1 hci.1 ha
+        obtain ⟨fb, hfb⟩ := ih ((x, va) :: env) b v hc.2 hnl.1.2 hci.2 hs
+        have heCore : isCoreExpr (renameExpr ren (unletExpr a)) = true := by
+          rw [isCoreExpr_rename]; exact isCoreExpr_unlet a hc.1
+        have htCore : isCoreExpr (renameExpr ren (unletExpr b)) = true := by
+          rw [isCoreExpr_rename]; exact isCoreExpr_unlet b hc.2
+        have hnc : noCapture (freeVars (renameExpr ren (unletExpr a))) (renameExpr ren (unletExpr b)) = true := by
+          rw [freeVars_rename, noCapture_rename]; exact hnl.2
+        have hsubV := evalSpec_subst_env dsOld x (renameExpr ren (unletExpr a)) heCore fb env va
+          (renameExpr ren (unletExpr b)) v hva htCore hnc hfb
+        simpa [unletExpr, renameExpr_subst] using hsubV
+    | each b x lo hi =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noLetShadow, Bool.and_eq_true] at hnl
+      simp only [callsIn, Bool.and_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases hlo : evalSpec dsNew fuel env lo with
+      | none => rw [hlo] at hs; simp at hs
+      | some vlo =>
+        rw [hlo] at hs
+        cases hhi : evalSpec dsNew fuel env hi with
+        | none => rw [hhi] at hs; simp at hs
+        | some vhi =>
+          rw [hhi] at hs
+          cases vlo with
+          | int li =>
+            cases vhi with
+            | int hi' =>
+              dsimp only at hs
+              obtain ⟨flo, hflo⟩ := ih env lo (.int li) hc.1.1 hnl.1.1 hci.1.1 hlo
+              obtain ⟨fhi, hfhi⟩ := ih env hi (.int hi') hc.1.2 hnl.1.2 hci.1.2 hhi
+              cases hev : evalEach (fun i => evalSpec dsNew fuel ((x, .int i) :: env) b) (hi' - li).toNat li with
+              | none => rw [hev] at hs; simp at hs
+              | some vs =>
+                rw [hev] at hs
+                have hbody : ∀ i vi, evalSpec dsNew fuel ((x, .int i) :: env) b = some vi →
+                    Value dsOld ((x, .int i) :: env) (renameExpr ren (unletExpr b)) vi :=
+                  fun i vi hbi => ih ((x, .int i) :: env) b vi hc.2 hnl.2 hci.2 hbi
+                obtain ⟨fb, hfb⟩ := evalEach_lift_Value hbody (hi' - li).toNat li vs hev
+                let F := max (max flo fhi) fb
+                refine ⟨F + 1, ?_⟩
+                simp only [unletExpr, renameExpr, evalSpec,
+                  evalSpec_mono dsOld flo hflo F (Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)),
+                  evalSpec_mono dsOld fhi hfhi F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _))]
+                have hEm := evalEach_mono_all dsOld env x (renameExpr ren (unletExpr b)) (Nat.le_max_right (max flo fhi) fb) (hi' - li).toNat li vs hfb
+                rw [hEm]; exact hs
+            | _ => simp at hs
+          | _ => simp at hs
+    | slice a lo hi =>
+      simp only [isCoreExpr, Bool.and_eq_true] at hc
+      simp only [noLetShadow, Bool.and_eq_true] at hnl
+      simp only [callsIn, Bool.and_eq_true] at hci
+      simp only [evalSpec] at hs
+      cases ha : evalSpec dsNew fuel env a with
+      | none => rw [ha] at hs; simp at hs
+      | some va =>
+        rw [ha] at hs
+        cases hlo : evalSpec dsNew fuel env lo with
+        | none => rw [hlo] at hs; simp at hs
+        | some vlo =>
+          rw [hlo] at hs
+          cases hhi : evalSpec dsNew fuel env hi with
+          | none => rw [hhi] at hs; simp at hs
+          | some vhi =>
+            rw [hhi] at hs
+            obtain ⟨fa, hfa⟩ := ih env a va hc.1.1 hnl.1.1 hci.1.1 ha
+            obtain ⟨flo, hflo⟩ := ih env lo vlo hc.1.2 hnl.1.2 hci.1.2 hlo
+            obtain ⟨fhi, hfhi⟩ := ih env hi vhi hc.2 hnl.2 hci.2 hhi
+            let F := max (max fa flo) fhi
+            refine ⟨F + 1, ?_⟩
+            simp only [unletExpr, renameExpr, evalSpec,
+              evalSpec_mono dsOld fa hfa F (Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)),
+              evalSpec_mono dsOld flo hflo F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)),
+              evalSpec_mono dsOld fhi hfhi F (Nat.le_max_right _ _)]
+            exact hs
+    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      simp [isCoreExpr] at hc
+
+/-- Lift `Value dsNew env e v` to `Value dsOld env (renameExpr ren (unletExpr e)) v`,
+checked against finite expected-definition tables via decidable structural equivalence. -/
+theorem Value_unlet_rename {dsNew dsOld expectedNew : List Def} {ren : String → String}
+    (hShapeNew : ∀ d ∈ expectedNew, findDef dsNew d.name = some d)
+    (hsafe : ∀ f, f ≠ "len" → !own.contains f → ren f ≠ "len" ∧ !own.contains (ren f))
+    (hCheck : expectedNew.all (fun dNew =>
+      match findDef dsOld (ren dNew.name) with
+      | some dOld =>
+        decide (dOld.params = dNew.params) &&
+        decide (dOld.body = renameExpr ren (unletExpr dNew.body)) &&
+        isCoreExpr dNew.body && noLetShadow dNew.body &&
+        callsIn (expectedNew.map Def.name) dNew.body
+      | none => false) = true)
+    {env : List (String × Val)} {e : SExpr} {v : Val}
+    (hc : isCoreExpr e = true) (hnl : noLetShadow e = true)
+    (hci : callsIn (expectedNew.map Def.name) e = true)
+    (hv : Value dsNew env e v) :
+    Value dsOld env (renameExpr ren (unletExpr e)) v := by
+  have hall := List.all_eq_true.mp hCheck
+  have hsub : ∀ f, (expectedNew.map Def.name).contains f = true → f ≠ "len" → !own.contains f →
+      ∃ dNew dOld, findDef dsNew f = some dNew ∧ findDef dsOld (ren f) = some dOld ∧
+        dOld.params = dNew.params ∧
+        dOld.body = renameExpr ren (unletExpr dNew.body) ∧
+        isCoreExpr dNew.body = true ∧ noLetShadow dNew.body = true ∧
+        callsIn (expectedNew.map Def.name) dNew.body = true := by
+    intro f hmem _ _
+    have hm : f ∈ expectedNew.map Def.name := List.contains_iff_mem.mp hmem
+    obtain ⟨dNew, hdMem, hdNm⟩ := List.mem_map.mp hm
+    subst hdNm
+    have hc1 := hall dNew hdMem
+    cases hfdOld : findDef dsOld (ren dNew.name) with
+    | none => simp only [hfdOld] at hc1; exact absurd hc1 (by decide)
+    | some dOld =>
+      simp only [hfdOld, Bool.and_eq_true, decide_eq_true_eq] at hc1
+      exact ⟨dNew, dOld, hShapeNew dNew hdMem, rfl, hc1.1.1.1.1, hc1.1.1.1.2, hc1.1.1.2, hc1.1.2, hc1.2⟩
+  obtain ⟨fuel, hf⟩ := hv
+  exact evalSpec_unlet_rename hsafe hsub fuel env e v hc hnl hci hf
+
 end DecodeEval

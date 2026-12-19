@@ -21,7 +21,7 @@ import ode_audit
 import ode_canon
 import statement
 
-CONTRACT_ID = 'kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua'
+CONTRACT_ID = 'fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq'
 MODULES = (
     'RefuteArith',
     'RefuteParse',
@@ -39,7 +39,10 @@ MODULES = (
 def build(*, force=False):
     """Compile the standalone Lean proof modules needed by `Refute.lean`."""
     libdir = CORE / '.lake' / 'build' / 'lib' / 'lean'
-    prev_mtime = 0.0
+    prev_mtime = max(
+        (p.stat().st_mtime for p in libdir.glob('*.olean') if p.stem not in MODULES),
+        default=0.0,
+    )
     for mod in MODULES:
         src = HERE / f'{mod}.lean'
         target = libdir / f'{mod}.olean'

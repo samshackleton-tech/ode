@@ -626,9 +626,12 @@ spec fn row_used_after(s: &[u8], target: nat, step_row: nat, total_rows: nat) ->
             if cend < lp || cend > s.len { 0 }
             else {
                 let fi = s_line_field(s, lp, cend, 0)
-                let fj = s_line_field(s, lp, cend, 2)
-                if fi == target || fj == target { 1 }
-                else { row_used_after(s, target, step_row + 1, total_rows) }
+                if fi == target { 1 }
+                else {
+                    let fj = s_line_field(s, lp, cend, 2)
+                    if fj == target { 1 }
+                    else { row_used_after(s, target, step_row + 1, total_rows) }
+                }
             }
         }
     }

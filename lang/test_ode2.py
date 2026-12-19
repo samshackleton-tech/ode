@@ -3259,6 +3259,109 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
                     self.assertFalse(bad_source.get('verifiers'))
                     search.assert_not_called()
 
+    def test_scalar_spec_let_retained_shadowing_and_strictness(self):
+        """Step B: scalar `spec fn` retains `let`, handles shadowing, and evaluates strictly."""
+        src_ok = """
+spec fn bump(x: nat) -> nat { x + 1 }
+
+spec fn quad_let(buf: &[u8], i: nat) -> nat
+{
+    let a = bump(i)
+    let a = a + a
+    if i < buf.len {
+        let buf = buf[i]
+        a + buf
+    } else {
+        a
+    }
+}
+
+spec fn comp_shadow(x: nat) -> [u8; 4]
+{
+    let i = x + 3
+    [(i + j) % 256 for j in 0..4]
+}
+
+extern "C" fn eval_quad(buf: &[trace u8], i: trace u64<0..1000000>) -> trace u64
+    requires buf.len <= 1000000
+    ensures result == quad_let(buf, i)
+{
+    let a = i + 1
+    let a = a + a
+    if i < buf.len {
+        let b: trace u64 = buf[i]
+        return a + b
+    }
+    return a
+}
+"""
+        src_comp = """
+spec fn comp_outer_i(x: nat) -> [u8; 4]
+{
+    let i = x + 3
+    let base = i
+    [(base + i) % 256 for i in 0..4]
+}
+
+extern "C" fn eval_comp(out: &out [trace u8; 4], x: trace u64<0..100>)
+    ensures out == comp_outer_i(x)
+{
+    let base = x + 3
+    out[0] := base
+    out[1] := base + 1
+    out[2] := base + 2
+    out[3] := base + 3
+}
+"""
+        src_oob_let = """
+spec fn oob_before_guard(buf: &[u8], i: nat) -> nat
+{
+    let v = buf[i]
+    if i < buf.len { v } else { 0 }
+}
+
+extern "C" fn read_safe(buf: &[trace u8], i: trace u64<0..1000000>) -> trace u64
+    requires buf.len <= 1000000
+    ensures result == oob_before_guard(buf, i)
+{
+    if i < buf.len {
+        let b: trace u64 = buf[i]
+        return b
+    }
+    return 0
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p_ok = os.path.join(td, "quad_let.ode")
+            with open(p_ok, "w", encoding="utf-8") as f:
+                f.write(src_ok)
+            canon = ode_canon.canonicalize_file(p_ok, contract_name="eval_quad")["canonical"]
+            # Scalar `let` bindings must be retained in canonical `.acc` (no AST duplication).
+            self.assertIn("let v0 = ", canon)
+            self.assertEqual(canon.count("f1(a1)"), 1, canon)
+            for arch in ("x86_64", "arm64"):
+                obj = os.path.join(td, f"quad_let_{arch}.o")
+                res = ode_audit.pack_verified(p_ok, obj, target=arch, c_abi=True, verifier="both")
+                self.assertEqual(res["verdict"], "shown", (arch, res))
+                aud = ode_audit.audit_binary(obj, expect_contract=res["contract_b32"], verifier="both")
+                self.assertEqual(aud["verdict"], "shown", (arch, aud))
+
+            p_comp = os.path.join(td, "comp_shadow.ode")
+            with open(p_comp, "w", encoding="utf-8") as f:
+                f.write(src_comp)
+            for arch in ("x86_64", "arm64"):
+                obj = os.path.join(td, f"comp_{arch}.o")
+                res = ode_audit.pack_verified(p_comp, obj, target=arch, c_abi=True, verifier="both")
+                self.assertEqual(res["verdict"], "shown", (arch, res))
+
+            # Strict `let`: evaluating `buf[i]` before `i < buf.len` must be refused.
+            p_oob = os.path.join(td, "oob_let.ode")
+            with open(p_oob, "w", encoding="utf-8") as f:
+                f.write(src_oob_let)
+            obj_oob = os.path.join(td, "oob_let.o")
+            with self.assertRaises(ode_audit.PackProofError):
+                ode_audit.pack_verified(p_oob, obj_oob, target="x86_64", c_abi=True, verifier="both")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -503,6 +503,7 @@ fn is_byte_ensure_value(ctx: &FnCtx<'_>, fuel: usize, val_e: &SExpr) -> bool {
             is_byte_ensure_value(ctx, fuel - 1, &items[2])
                 && is_byte_ensure_value(ctx, fuel - 1, &items[3])
         }
+        "let" if items.len() == 4 => is_byte_ensure_value(ctx, fuel - 1, &items[3]),
         "call" => {
             let Some(fn_nm) = items.get(1).and_then(|x| x.as_atom()) else {
                 return false;

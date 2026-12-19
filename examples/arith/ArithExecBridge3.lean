@@ -691,17 +691,19 @@ private theorem f38_gives {ds : List Def} (sh : Shape ds)
         have hfj := eb_ext_g "f23" (by decide) (by decide) (by decide) rfl
           (el_cons ha0 (el_cons hlp (el_cons hce (el_cons (eb_num 2) el_nil))))
           (by simp only [g_f23, onBytes_bytes, onNat_nat]; rfl)
-        have hhit := eb_or (eb_eq hfi ha3) (eb_eq hfj ha3)
-        by_cases hm : sLineField s (nthNbLineR s pLo pHi sr) (lineCendR s (nthNbLineR s pLo pHi sr) pHi) 0 = tgt ∨
-                      sLineField s (nthNbLineR s pLo pHi sr) (lineCendR s (nthNbLineR s pLo pHi sr) pHi) 2 = tgt
-        · simp only [hm, ↓reduceIte]
-          apply eb_ite_true (by simpa [or_decide_true hm] using hhit)
-          exact eb_num 1
-        · simp only [hm, ↓reduceIte]
-          apply eb_ite_false (by simpa [or_decide_false hm] using hhit)
-          exact eb_ext_self "f38" (by decide)
-            (el_cons ha0 (el_cons ha1 (el_cons ha2 (el_cons ha3 (el_cons (eb_add ha4 (eb_num 1)) (el_cons ha5 el_nil))))))
-            (by simp only [g, onBytes_bytes, onNat_nat]; rw [dif_pos ⟨hph, by omega⟩])
+        by_cases h1 : sLineField s (nthNbLineR s pLo pHi sr) (lineCendR s (nthNbLineR s pLo pHi sr) pHi) 0 = tgt
+        · simp only [h1, true_or, ↓reduceIte]
+          exact eb_ite_true (by simpa [h1] using eb_eq hfi ha3) (eb_num 1)
+        · simp only [h1, false_or]
+          apply eb_ite_false (by simpa [h1] using eb_eq hfi ha3)
+          by_cases h2 : sLineField s (nthNbLineR s pLo pHi sr) (lineCendR s (nthNbLineR s pLo pHi sr) pHi) 2 = tgt
+          · simp only [h2, ↓reduceIte]
+            exact eb_ite_true (by simpa [h2] using eb_eq hfj ha3) (eb_num 1)
+          · simp only [h2, ↓reduceIte]
+            apply eb_ite_false (by simpa [h2] using eb_eq hfj ha3)
+            exact eb_ext_self "f38" (by decide)
+              (el_cons ha0 (el_cons ha1 (el_cons ha2 (el_cons ha3 (el_cons (eb_add ha4 (eb_num 1)) (el_cons ha5 el_nil))))))
+              (by simp only [g, onBytes_bytes, onNat_nat]; rw [dif_pos ⟨hph, by omega⟩])
 termination_by tot - sr
 
 theorem vc_f38 {ds : List Def} (sh : Shape ds) : ValidCall ds "f38" := by

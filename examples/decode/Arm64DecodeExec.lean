@@ -31,7 +31,7 @@ deriving instance DecidableEq for Ode.ExecSpec
 
 /-! ## Component 1: Standalone word decoder `arm64_decode_word` (`xnm6bewo...`) -/
 
-def wordCid : String := "xnm6bewo4nsvaha3tyegkznjlycl3nrwtrykxkphy4lqaff5ttqa"
+def wordCid : String := "xzgksctipdev4glhyadsgoz5pv2x64yrj7ewe4vyzxiase5fhtbq"
 def wordSym : String := "accord_" ++ wordCid
 
 def wordOrder (arm : Bool) : Contract :=
@@ -71,7 +71,7 @@ private theorem word_pre_lt {arm : Bool} {pr : Program} {initial : State}
 
 theorem word_observed {tabText : String} {arm : Bool} {ds : List Def} {initial final : State}
     (htab : checkTabText tabText = true)
-    (sh : Arm64WordBridge.Shape ds)
+    (sh : Arm64WordDefs.ShapeNew ds)
     (hw : wordIn arm initial < 4294967296)
     (post : (wordOrder arm).post ds initial final) :
     WordSoundOut tabText arm initial final := by
@@ -86,11 +86,12 @@ theorem word_observed {tabText : String} {arm : Bool} {ds : List Def} {initial f
   have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
   have hb : b = 32 := Val.int.inj (hhi.unique (Value.num (by decide)))
   have hllen : l.length = 32 := by omega
-  have ha1 : Value ds ((wordOrder arm).envAfter initial final) (.name "a1")
+  have ha1 : Value Arm64WordDefs.expectedDefs ((wordOrder arm).envAfter initial final) (.name "a1")
       (.int (wordIn arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have hf0 := Arm64WordBridge.f0_gives sh (.cons ha1 .nil)
-  have hl_eq : l = decWordOut (wordIn arm initial) := bytes_inj (hval.unique hf0)
+  have hval' := Arm64WordDefs.liftValueNew sh (by decide) (by decide) (by decide) hval
+  have hf0 := Arm64WordBridge.f0_gives (Arm64WordBridge.checkShape_sound (ds := Arm64WordDefs.expectedDefs) (by decide)) (.cons ha1 .nil)
+  have hl_eq : l = decWordOut (wordIn arm initial) := bytes_inj (hval'.unique hf0)
   subst hl_eq
   have hout_eq : wordOutBytes arm initial final = decWordOut (wordIn arm initial) := by
     apply List.ext_getElem
@@ -114,7 +115,7 @@ def WordMeaning (tabText : String) (job : Job) (name : String) (arm : Bool) : Pr
 
 theorem word_certify {tabText : String} {job : Job} {f : Fn} {name : String} {arm : Bool}
     (htab : checkTabText tabText = true)
-    (sh : Arm64WordBridge.Shape job.defs)
+    (sh : Arm64WordDefs.ShapeNew job.defs)
     (last : job.fns.getLast? = some f)
     (symbol : f.name = name)
     (contract : f.contract = wordOrder arm)
@@ -136,10 +137,10 @@ def word_receive (tabText : String) (job : Job) (name : String) (arm : Bool) :
     match last : job.fns.getLast? with
     | none => throw "no-entry"
     | some f =>
-      if hsh : Arm64WordBridge.checkShape job.defs = true then
+      if hsh : Arm64WordDefs.checkShapeNew job.defs = true then
         if header : f.name = name ∧ f.contract = wordOrder arm then
           if proof : verdictAll job.pieces job.defs job.fns = none then
-            return ⟨word_certify htab (Arm64WordBridge.checkShape_sound hsh) last header.1 header.2 proof⟩
+            return ⟨word_certify htab (Arm64WordDefs.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
           else throw "proof"
         else throw "header"
       else throw "equations"
@@ -165,7 +166,7 @@ def ExecSoundProcess (tabText : String) (input : List Byte) (code : Nat) (io : I
 theorem exec_observed {tabText : String} {arm : Bool} {defs : List Def}
     {input : List Byte} {code : Nat} {io : IoState}
     (htab : checkTabText tabText = true)
-    (sh : Arm64ExecBridge.Shape defs)
+    (sh : Arm64ExecDefs.ShapeNew defs)
     (hpost : ExecPost (execOrder arm) defs input code io) :
     ExecSoundProcess tabText input code io := by
   refine ⟨checkTabText_sound tabText htab, ?_⟩
@@ -177,9 +178,12 @@ theorem exec_observed {tabText : String} {arm : Bool} {defs : List Def}
   | false =>
     simp only [hfl, Bool.false_eq_true, ↓reduceIte] at hpost ⊢
     obtain ⟨hc0, hin0, out, hval, hout⟩ := hpost
-    have hv := Arm64ExecBridge.f0_gives sh (env := [("stdin", .bytes (input.map (·.val)))])
+    have hval' := Arm64ExecDefs.liftValueNew sh
+      (by cases arm <;> decide) (by cases arm <;> decide) (by cases arm <;> decide) hval
+    have hv := Arm64ExecBridge.f0_gives (Arm64ExecBridge.checkShape_sound (ds := Arm64ExecDefs.expectedDefs) (by decide))
+      (env := [("stdin", .bytes (input.map (·.val)))])
       (args := .cons (.name "stdin") .nil) (.cons (Value.name rfl) .nil)
-    have heq : out = arm64DecodeVerdict (input.map (·.val)) := bytes_inj (hval.unique hv)
+    have heq : out = arm64DecodeVerdict (input.map (·.val)) := bytes_inj (hval'.unique hv)
     refine ⟨hc0, hin0, hout.trans heq, fun h49 => ?_⟩
     have hb : ∀ x ∈ input.map (·.val), x < 256 := by
       intro x hx; obtain ⟨b, _, rfl⟩ := List.mem_map.mp hx; exact b.isLt
@@ -204,7 +208,7 @@ theorem exec_certify
     (htab : checkTabText tabText = true)
     (hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (execDefs, execSpec))
     (hbytes : (expectedOcl == embeddedOcl) = true)
-    (hshape : Arm64ExecBridge.Shape execDefs)
+    (hshape : Arm64ExecDefs.ShapeNew execDefs)
     (hspec : execSpec = execOrder arm)
     (hclosed : closedDefs execDefs execSpec.outExpr = true)
     (hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none)
@@ -241,7 +245,7 @@ def exec_receive
       match hparse : ExecRead.parseExecOcl arm expectedOcl with
       | .error e => throw s!"ocl: {e}"
       | .ok (execDefs, execSpec) =>
-        if hshape : Arm64ExecBridge.checkShape execDefs = true then
+        if hshape : Arm64ExecDefs.checkShapeNew execDefs = true then
           if hspec : execSpec = execOrder arm then
             if hclosed : closedDefs execDefs execSpec.outExpr = true then
               match hver : verifyExec (execDefs ++ extraDefs) features execSpec
@@ -249,7 +253,7 @@ def exec_receive
               | .error e => throw s!"exec: {e}"
               | .ok () =>
                 if hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none then
-                  return ⟨exec_certify htab hparse hbytes (Arm64ExecBridge.checkShape_sound hshape)
+                  return ⟨exec_certify htab hparse hbytes (Arm64ExecDefs.checkShapeNew_sound hshape)
                     hspec hclosed hpure hver⟩
                 else throw "pure-proof"
             else throw "open-defs"
@@ -295,7 +299,7 @@ private def checkExecOne (tab : Ode.MachineTable) (arm : Bool)
   let (execDefs, execSpec) ← match Ode.ExecRead.parseExecOcl arm expectedBytes with
     | .ok ds => pure ds
     | .error e => return (false, s!"different ocl: {e}")
-  if !(Arm64ExecBridge.checkShape execDefs) then
+  if !(Arm64ExecDefs.checkShapeNew execDefs) then
     return (false, "different equations")
   if !(decide (execSpec = Arm64DecodeExec.execOrder arm)) then
     return (false, "different header")

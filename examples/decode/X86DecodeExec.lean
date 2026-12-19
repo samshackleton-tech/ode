@@ -31,7 +31,7 @@ deriving instance DecidableEq for Ode.ExecSpec
 
 /-! ## Component 1: Standalone variable-length x86-64 instruction decoder `x86_decode_one` -/
 
-def oneCid : String := "zbkq7szkudeuyyvr5u6jqn4w5medvmk6yphrhktji5w2326n6qsq"
+def oneCid : String := "uheqa7lbamain3kzrauujuc5idvqig3l5xqravsmwzmw7cltqika"
 def oneSym : String := "accord_" ++ oneCid
 
 def oneOrder (arm : Bool) : Contract :=
@@ -91,7 +91,7 @@ private theorem oneInBuf_lt256 (arm : Bool) (initial : State) :
 
 theorem one_observed {tabText : String} {arm : Bool} {ds : List Def} {initial final : State}
     (htab : tabMatchesX86Tab tabText = true)
-    (sh : X86OneBridge.Shape ds)
+    (sh : X86OneDefs.ShapeNew ds)
     (hat : oneInAt initial ≤ (oneInBuf arm initial).length)
     (post : (oneOrder arm).post ds initial final) :
     OneSoundOut tabText arm initial final := by
@@ -99,16 +99,17 @@ theorem one_observed {tabText : String} {arm : Bool} {ds : List Def} {initial fi
       (.call "f0" (.cons (.name "a0") (.cons (.name "a1") .nil)))
       (.int (final.reg (oneOrder arm).retReg)) :=
     post.2.2.2.2.1 (.call "f0" (.cons (.name "a0") (.cons (.name "a1") .nil))) rfl
-  have ha0 : Value ds ((oneOrder arm).env initial) (.name "a0") (.bytes (oneInBuf arm initial)) := by
+  have ha0 : Value X86OneDefs.expectedDefs ((oneOrder arm).env initial) (.name "a0") (.bytes (oneInBuf arm initial)) := by
     apply Value.name
     cases arm <;> rfl
-  have ha1 : Value ds ((oneOrder arm).env initial) (.name "a1") (.int (oneInAt initial)) := by
+  have ha1 : Value X86OneDefs.expectedDefs ((oneOrder arm).env initial) (.name "a1") (.int (oneInAt initial)) := by
     apply Value.name
     cases arm <;> rfl
   have hb := oneInBuf_lt256 arm initial
-  have hf0 := X86OneBridge.f0_gives sh hat hb (.cons ha0 (.cons ha1 .nil))
+  have hret' := X86OneDefs.liftValueNew sh (by decide) (by decide) (by decide) hret
+  have hf0 := X86OneBridge.f0_gives (X86OneBridge.checkShape_sound (ds := X86OneDefs.expectedDefs) (by decide)) hat hb (.cons ha0 (.cons ha1 .nil))
   have hval_eq : final.reg (oneOrder arm).retReg = decOne (oneInBuf arm initial) (oneInAt initial) :=
-    Int.ofNat.inj (Val.int.inj (hret.unique hf0))
+    Int.ofNat.inj (Val.int.inj (hret'.unique hf0))
   have htp : parseX86Tab tabText = .ok specWays := tabMatchesX86Tab_sound htab
   have hzero := (x86_decode_zero_iff_of_tab tabText htab (at_ := oneInAt initial) hb).2
   have hnz : decOne (oneInBuf arm initial) (oneInAt initial) ≠ 0 → _ := fun h =>
@@ -124,7 +125,7 @@ def OneMeaning (tabText : String) (job : Job) (name : String) (arm : Bool) : Pro
 
 theorem one_certify {tabText : String} {job : Job} {f : Fn} {name : String} {arm : Bool}
     (htab : tabMatchesX86Tab tabText = true)
-    (sh : X86OneBridge.Shape job.defs)
+    (sh : X86OneDefs.ShapeNew job.defs)
     (last : job.fns.getLast? = some f)
     (symbol : f.name = name)
     (contract : f.contract = oneOrder arm)
@@ -146,10 +147,10 @@ def one_receive (tabText : String) (job : Job) (name : String) (arm : Bool) :
     match last : job.fns.getLast? with
     | none => throw "no-entry"
     | some f =>
-      if hsh : X86OneBridge.checkShape job.defs = true then
+      if hsh : X86OneDefs.checkShapeNew job.defs = true then
         if header : f.name = name ∧ f.contract = oneOrder arm then
           if proof : verdictAll job.pieces job.defs job.fns = none then
-            return ⟨one_certify htab (X86OneBridge.checkShape_sound hsh) last header.1 header.2 proof⟩
+            return ⟨one_certify htab (X86OneDefs.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
           else throw "proof"
         else throw "header"
       else throw "equations"
@@ -157,7 +158,7 @@ def one_receive (tabText : String) (job : Job) (name : String) (arm : Bool) :
 
 /-! ## Component 2: Standalone zero-libc `x86-decode-check` executable (`r3vatnat...`) -/
 
-def execCid : String := "r3vatnatb7yoesjzqmknxpsyzq32i5afhnhqeedi4s7yczy665fq"
+def execCid : String := "2l3lvcnznc2eyhnaokeofm7hw6wpifaczgw2jxhshxujfx2vdama"
 
 def execOrder (arm : Bool) : ExecSpec :=
   { arm64 := arm,
@@ -177,7 +178,7 @@ def ExecSoundProcess (tabText : String) (input : List Byte) (code : Nat) (io : I
 theorem exec_observed {tabText : String} {arm : Bool} {defs : List Def}
     {input : List Byte} {code : Nat} {io : IoState}
     (htab : tabMatchesX86Tab tabText = true)
-    (sh : X86ExecBridge.Shape defs)
+    (sh : X86ExecDefs.ShapeNew defs)
     (hpost : ExecPost (execOrder arm) defs input code io) :
     ExecSoundProcess tabText input code io := by
   refine ⟨tabMatchesX86Tab_sound htab, ?_⟩
@@ -191,9 +192,12 @@ theorem exec_observed {tabText : String} {arm : Bool} {defs : List Def}
     obtain ⟨hc0, hin0, out, hval, hout⟩ := hpost
     have hb : ∀ x ∈ input.map (·.val), x < 256 := by
       intro x hx; obtain ⟨b, _, rfl⟩ := List.mem_map.mp hx; exact b.isLt
-    have hv := X86ExecBridge.f0_gives sh hb (env := [("stdin", .bytes (input.map (·.val)))])
+    have hval' := X86ExecDefs.liftValueNew sh
+      (by cases arm <;> decide) (by cases arm <;> decide) (by cases arm <;> decide) hval
+    have hv := X86ExecBridge.f0_gives (X86ExecBridge.checkShape_sound (ds := X86ExecDefs.expectedDefs) (by decide))
+      hb (env := [("stdin", .bytes (input.map (·.val)))])
       (args := .cons (.name "stdin") .nil) (.cons (Value.name rfl) .nil)
-    have heq : out = x86DecodeVerdict (input.map (·.val)) := bytes_inj (hval.unique hv)
+    have heq : out = x86DecodeVerdict (input.map (·.val)) := bytes_inj (hval'.unique hv)
     refine ⟨hc0, hin0, hout.trans heq, fun h49 => ?_⟩
     exact (x86DecodeVerdict_sound_of_tab tabText htab hb ((hout.trans heq).symm.trans h49)).2
 
@@ -216,7 +220,7 @@ theorem exec_certify
     (htab : tabMatchesX86Tab tabText = true)
     (hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (execDefs, execSpec))
     (hbytes : (expectedOcl == embeddedOcl) = true)
-    (hshape : X86ExecBridge.Shape execDefs)
+    (hshape : X86ExecDefs.ShapeNew execDefs)
     (hspec : execSpec = execOrder arm)
     (hclosed : closedDefs execDefs execSpec.outExpr = true)
     (hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none)
@@ -253,7 +257,7 @@ def exec_receive
       match hparse : ExecRead.parseExecOcl arm expectedOcl with
       | .error e => throw s!"ocl: {e}"
       | .ok (execDefs, execSpec) =>
-        if hshape : X86ExecBridge.checkShape execDefs = true then
+        if hshape : X86ExecDefs.checkShapeNew execDefs = true then
           if hspec : execSpec = execOrder arm then
             if hclosed : closedDefs execDefs execSpec.outExpr = true then
               match hver : verifyExec (execDefs ++ extraDefs) features execSpec
@@ -261,7 +265,7 @@ def exec_receive
               | .error e => throw s!"exec: {e}"
               | .ok () =>
                 if hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none then
-                  return ⟨exec_certify htab hparse hbytes (X86ExecBridge.checkShape_sound hshape)
+                  return ⟨exec_certify htab hparse hbytes (X86ExecDefs.checkShapeNew_sound hshape)
                     hspec hclosed hpure hver⟩
                 else throw "pure-proof"
             else throw "open-defs"
@@ -307,7 +311,7 @@ private def checkExecItem (tab : Ode.MachineTable) (arm : Bool)
   let (execDefs, execSpec) ← match Ode.ExecRead.parseExecOcl arm expectedBytes with
     | .ok ds => pure ds
     | .error e => return (false, s!"different ocl: {e}")
-  if !(X86ExecBridge.checkShape execDefs) then
+  if !(X86ExecDefs.checkShapeNew execDefs) then
     return (false, "different equations")
   if !(decide (execSpec = X86DecodeExec.execOrder arm)) then
     return (false, "different header")

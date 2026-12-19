@@ -43,12 +43,12 @@ import ode_exec
 import ode_link
 import shadow
 
-ELF_GATE_CID = "2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa"
-B3_HDR_CID = "lu3rprvj77jrq5rbqbaogkm7dwxt4jzejq362urodivbx6nqyvdq"
-B32_VERDICT_CID = "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
+ELF_GATE_CID = "jykkniea2e6hlo7gtllnb4tw3h2aw4ve2h6kkys6pdnhb4lqrm5q"
+B3_HDR_CID = "vmjeadegal6dtgr54r7syvy5h6i2322vn37ymqdrtmkwjlbmhyoa"
+B32_VERDICT_CID = "kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q"
 BOB_COPY_CID = "elsqeu5mvlzv25dgdaudij7ktzlfebgkebqxuhagahlrbgbx64fa"
 BOB_SHORT_CID = "3zu77msrznq5hzu33b6cqhkqvlvbc7ezhojy4lztz6j4yxcxg57a"
-ORDER_B_CID = "au3ggtv4b4ku5ceoc7wtqkkpvgms7sbheiu427mylii7k4s3wvxa"
+ORDER_B_CID = "ubcfijnhuvcfma7rs44bjyj6bgoi6yf4ioewgmxtafy4bjmyswpq"
 
 ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_gate_check.acc"

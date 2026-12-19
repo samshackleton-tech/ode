@@ -184,9 +184,12 @@ spec fn row_used_after_r(s: &[u8], p_lo: nat, p_hi: nat, target: nat, step_row: 
             if cend < lp || cend > p_hi { 0 }
             else {
                 let fi = core.s_line_field(s, lp, cend, 0)
-                let fj = core.s_line_field(s, lp, cend, 2)
-                if fi == target || fj == target { 1 }
-                else { row_used_after_r(s, p_lo, p_hi, target, step_row + 1, total_rows) }
+                if fi == target { 1 }
+                else {
+                    let fj = core.s_line_field(s, lp, cend, 2)
+                    if fj == target { 1 }
+                    else { row_used_after_r(s, p_lo, p_hi, target, step_row + 1, total_rows) }
+                }
             }
         }
     }

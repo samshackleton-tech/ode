@@ -21,9 +21,9 @@ import ode_audit
 import ode_canon
 import statement
 
-ELF_GATE_CID = '2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa'
-B3_SLICE_CID = '4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq'
-B32_VERDICT_CID = 'kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq'
+ELF_GATE_CID = 'jykkniea2e6hlo7gtllnb4tw3h2aw4ve2h6kkys6pdnhb4lqrm5q'
+B3_SLICE_CID = 'p4x3kdhwthklqam3z6zozbxufvnq5jykheilpgohmyb5ty7copia'
+B32_VERDICT_CID = 'kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q'
 
 MODULES = (
     'GateEval',

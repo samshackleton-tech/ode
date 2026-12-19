@@ -29,7 +29,7 @@ import ode_audit
 import ode_canon
 import ode_link
 
-CONTRACT_ID = 'kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua'
+CONTRACT_ID = 'fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq'
 MAX_SLICE = 1048576
 MAX_ROWS = 256
 B126 = 1 << 126

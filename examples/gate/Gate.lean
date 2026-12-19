@@ -45,7 +45,7 @@ deriving instance DecidableEq for Ode.Contract
 
 /-! ## Exact contract definitions for both cross-ISA components -/
 
-def elfGateCid : String := "2cozvwl4kcg7dbadukz2ag3z2ldhyocmihxzxs2mkycyrb2pafpa"
+def elfGateCid : String := "jykkniea2e6hlo7gtllnb4tw3h2aw4ve2h6kkys6pdnhb4lqrm5q"
 def elfGateSym : String := "accord_" ++ elfGateCid
 
 /-- Exact contract of `elf_gate(out: &out [trace u8; 24], elf: &[trace u8], want: &[trace u8; 52])`. -/
@@ -59,7 +59,7 @@ def elfGateOrder (arm : Bool) : Contract :=
                   value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") .nil)) }],
     stack := 2560 }
 
-def b3SliceCid : String := "4mnmvxteiy2neocnga5tor366bido5x2k4brifgfz566wyscqjkq"
+def b3SliceCid : String := "p4x3kdhwthklqam3z6zozbxufvnq5jykheilpgohmyb5ty7copia"
 def b3SliceSym : String := "accord_" ++ b3SliceCid
 
 /-- Exact contract of `b3_slice_256(out: &out [trace u8; 32], buf: &[trace u8], off: trace u64, n: trace u64)`. -/
@@ -74,7 +74,7 @@ def b3SliceOrder (arm : Bool) : Contract :=
                   value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a3") .nil))) }],
     stack := 15360 }
 
-def b32VerdictCid : String := "kijqa4vqvephux4k6ajxyu5n63aap6tq7az35r47tfxopoowyfzq"
+def b32VerdictCid : String := "kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q"
 def b32VerdictSym : String := "accord_" ++ b32VerdictCid
 
 /-- Exact contract of `gate_verdict(out: &out [u8; 2], elf_hdr: &[u8; 24], d: &[u8; 32], want: &[trace u8; 52])`. -/
@@ -164,7 +164,7 @@ def ElfSoundOut (arm : Bool) (initial final : State) : Prop :=
       (GateElf.rdU64 (elfOutBytes arm initial final) 16))
 
 theorem elf_observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : GateElfBridge.Shape ds)
+    (sh : GateElfBridge.ShapeNew ds)
     (post : (elfGateOrder arm).post ds initial final) :
     ElfSoundOut arm initial final := by
   have hpre : (elfGateOrder arm).preVals ds initial := by
@@ -178,16 +178,17 @@ theorem elf_observed {arm : Bool} {ds : List Def} {initial final : State}
   have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
   have hb : b = 24 := Val.int.inj (hhi.unique (Value.num (by decide)))
   have hllen : l.length = 24 := by omega
-  have ha1 : Value ds ((elfGateOrder arm).envAfter initial final) (.name "a1")
+  have ha1 : Value GateElfBridge.expectedDefs ((elfGateOrder arm).envAfter initial final) (.name "a1")
       (.bytes (elfInBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have ha2 : Value ds ((elfGateOrder arm).envAfter initial final) (.name "a2")
+  have ha2 : Value GateElfBridge.expectedDefs ((elfGateOrder arm).envAfter initial final) (.name "a2")
       (.bytes (elfWantBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
   have hwlen : (elfWantBytes arm initial).length = 52 := by simp [elfWantBytes]
-  have hf0 := GateElfBridge.f0_gives sh hwlen (.cons ha1 (.cons ha2 .nil))
+  have hval' := GateElfBridge.liftValueNew sh (by decide) (by decide) (by decide) hval
+  have hf0 := GateElfBridge.f0_gives (GateElfBridge.checkShape_sound (by decide)) hwlen (.cons ha1 (.cons ha2 .nil))
   have hl_eq : l = GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) :=
-    bytes_inj (hval.unique hf0)
+    bytes_inj (hval'.unique hf0)
   subst hl_eq
   have hout_eq : elfOutBytes arm initial final =
       GateElf.elfGateOut (elfInBytes arm initial) (elfWantBytes arm initial) := by
@@ -213,7 +214,7 @@ def ElfMeaning (job : Job) (name : String) (arm : Bool) : Prop :=
         (elfGateOrder arm).post job.defs initial final ∧ ElfSoundOut arm initial final) initial
 
 theorem elf_certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : GateElfBridge.Shape job.defs)
+    (sh : GateElfBridge.ShapeNew job.defs)
     (last : job.fns.getLast? = some f)
     (symbol : f.name = name)
     (contract : f.contract = elfGateOrder arm)
@@ -233,10 +234,10 @@ def elf_receive (job : Job) (name : String) (arm : Bool) :
   match last : job.fns.getLast? with
   | none => throw "no entry"
   | some f =>
-    if hsh : GateElfBridge.checkShape job.defs = true then
+    if hsh : GateElfBridge.checkShapeNew job.defs = true then
       if header : f.name = name ∧ f.contract = elfGateOrder arm then
         if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨elf_certify (GateElfBridge.checkShape_sound hsh) last header.1 header.2 proof⟩
+          return ⟨elf_certify (GateElfBridge.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
         else throw "proof"
       else throw "contract"
     else throw "equations"
@@ -257,7 +258,7 @@ def B3SoundOut (arm : Bool) (initial final : State) : Prop :=
       GateBlake3.blake3_256 (((b3InBytes arm initial).drop (b3Off arm initial)).take (b3Len arm initial)))
 
 theorem b3_observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : GateBlake3Bridge.Shape ds)
+    (sh : GateBlake3Bridge.ShapeNew ds)
     (post : (b3SliceOrder arm).post ds initial final) :
     B3SoundOut arm initial final := by
   have hpre : (b3SliceOrder arm).preVals ds initial := by
@@ -271,19 +272,21 @@ theorem b3_observed {arm : Bool} {ds : List Def} {initial final : State}
   have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
   have hb : b = 32 := Val.int.inj (hhi.unique (Value.num (by decide)))
   have hllen : l.length = 32 := by omega
-  have ha1 : Value ds ((b3SliceOrder arm).envAfter initial final) (.name "a1")
+  have ha1 : Value GateBlake3Bridge.expectedDefs ((b3SliceOrder arm).envAfter initial final) (.name "a1")
       (.bytes (b3InBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have ha2 : Value ds ((b3SliceOrder arm).envAfter initial final) (.name "a2")
+  have ha2 : Value GateBlake3Bridge.expectedDefs ((b3SliceOrder arm).envAfter initial final) (.name "a2")
       (.int (b3Off arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have ha3 : Value ds ((b3SliceOrder arm).envAfter initial final) (.name "a3")
+  have ha3 : Value GateBlake3Bridge.expectedDefs ((b3SliceOrder arm).envAfter initial final) (.name "a3")
       (.int (b3Len arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have hf0 := GateBlake3Bridge.f0_gives sh (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial)
+  have hval' := GateBlake3Bridge.liftValueNew sh (by decide) (by decide) (by decide) hval
+  have hf0 := GateBlake3Bridge.f0_gives (GateBlake3Bridge.checkShape_sound (by decide))
+    (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial)
     (.cons ha1 (.cons ha2 (.cons ha3 .nil)))
   have hl_eq : l = GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) :=
-    bytes_inj (hval.unique hf0)
+    bytes_inj (hval'.unique hf0)
   subst hl_eq
   have hout_eq : b3OutBytes arm initial final =
       GateBlake3.b3SliceDigest (b3InBytes arm initial) (b3Off arm initial) (b3Len arm initial) := by
@@ -309,7 +312,7 @@ def B3Meaning (job : Job) (name : String) (arm : Bool) : Prop :=
         (b3SliceOrder arm).post job.defs initial final ∧ B3SoundOut arm initial final) initial
 
 theorem b3_certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : GateBlake3Bridge.Shape job.defs)
+    (sh : GateBlake3Bridge.ShapeNew job.defs)
     (last : job.fns.getLast? = some f)
     (symbol : f.name = name)
     (contract : f.contract = b3SliceOrder arm)
@@ -329,10 +332,10 @@ def b3_receive (job : Job) (name : String) (arm : Bool) :
   match last : job.fns.getLast? with
   | none => throw "no entry"
   | some f =>
-    if hsh : GateBlake3Bridge.checkShape job.defs = true then
+    if hsh : GateBlake3Bridge.checkShapeNew job.defs = true then
       if header : f.name = name ∧ f.contract = b3SliceOrder arm then
         if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨b3_certify (GateBlake3Bridge.checkShape_sound hsh) last header.1 header.2 proof⟩
+          return ⟨b3_certify (GateBlake3Bridge.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
         else throw "proof"
       else throw "contract"
     else throw "equations"
@@ -351,7 +354,7 @@ def B32SoundOut (arm : Bool) (initial final : State) : Prop :=
     b32WantBytes arm initial = GateB32.rfc4648Lower32 (b32DigBytes initial))
 
 theorem b32_observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : GateB32Bridge.Shape ds)
+    (sh : GateB32Bridge.ShapeNew ds)
     (post : (b32VerdictOrder arm).post ds initial final) :
     B32SoundOut arm initial final := by
   have hpre : (b32VerdictOrder arm).preVals ds initial := by
@@ -365,21 +368,22 @@ theorem b32_observed {arm : Bool} {ds : List Def} {initial final : State}
   have ha : a = 0 := Val.int.inj (hlo.unique (Value.num (by decide)))
   have hb : b = 2 := Val.int.inj (hhi.unique (Value.num (by decide)))
   have hllen : l.length = 2 := by omega
-  have ha1 : Value ds ((b32VerdictOrder arm).envAfter initial final) (.name "a1")
+  have ha1 : Value GateB32Bridge.expectedDefs ((b32VerdictOrder arm).envAfter initial final) (.name "a1")
       (.bytes (b32HdrBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have ha2 : Value ds ((b32VerdictOrder arm).envAfter initial final) (.name "a2")
+  have ha2 : Value GateB32Bridge.expectedDefs ((b32VerdictOrder arm).envAfter initial final) (.name "a2")
       (.bytes (b32DigBytes initial)) := by
     apply Value.name; cases arm <;> rfl
-  have ha3 : Value ds ((b32VerdictOrder arm).envAfter initial final) (.name "a3")
+  have ha3 : Value GateB32Bridge.expectedDefs ((b32VerdictOrder arm).envAfter initial final) (.name "a3")
       (.bytes (b32WantBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
   have helen : (b32HdrBytes arm initial).length = 24 := by simp [b32HdrBytes]
   have hdlen : (b32DigBytes initial).length = 32 := by simp [b32DigBytes]
   have hwlen : (b32WantBytes arm initial).length = 52 := by simp [b32WantBytes]
-  have hf0 := GateB32Bridge.f0_gives sh helen hdlen hwlen ha1 ha2 ha3
+  have hval' := GateB32Bridge.liftValueNew sh (by decide) (by decide) (by decide) hval
+  have hf0 := GateB32Bridge.f0_gives (GateB32Bridge.checkShape_sound (by decide)) helen hdlen hwlen ha1 ha2 ha3
   have hl_eq : l = GateB32.verdictLine (b32HdrBytes arm initial) (b32DigBytes initial) (b32WantBytes arm initial) :=
-    bytes_inj (hval.unique hf0)
+    bytes_inj (hval'.unique hf0)
   subst hl_eq
   have hout_eq : b32OutBytes arm initial final =
       GateB32.verdictLine (b32HdrBytes arm initial) (b32DigBytes initial) (b32WantBytes arm initial) := by
@@ -405,7 +409,7 @@ def B32Meaning (job : Job) (name : String) (arm : Bool) : Prop :=
         (b32VerdictOrder arm).post job.defs initial final ∧ B32SoundOut arm initial final) initial
 
 theorem b32_certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : GateB32Bridge.Shape job.defs)
+    (sh : GateB32Bridge.ShapeNew job.defs)
     (last : job.fns.getLast? = some f)
     (symbol : f.name = name)
     (contract : f.contract = b32VerdictOrder arm)
@@ -425,10 +429,10 @@ def b32_receive (job : Job) (name : String) (arm : Bool) :
   match last : job.fns.getLast? with
   | none => throw "no entry"
   | some f =>
-    if hsh : GateB32Bridge.checkShape job.defs = true then
+    if hsh : GateB32Bridge.checkShapeNew job.defs = true then
       if header : f.name = name ∧ f.contract = b32VerdictOrder arm then
         if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨b32_certify (GateB32Bridge.checkShape_sound hsh) last header.1 header.2 proof⟩
+          return ⟨b32_certify (GateB32Bridge.checkShapeNew_sound hsh) last header.1 header.2 proof⟩
         else throw "proof"
       else throw "contract"
     else throw "equations"
@@ -507,7 +511,7 @@ def main (args : List String) : IO UInt32 := do
     let [task, name, statement, proof] := row.splitOn "\t" | return 2
     let job0 ← IO.ofExcept (← Job.readFile tab false {} statement)
     if task == "elf_gate" then
-      if !(GateElfBridge.checkShape job0.defs) then
+      if !(GateElfBridge.checkShapeNew job0.defs) then
         ok := false
         IO.println "different equations"
       else
@@ -527,7 +531,7 @@ def main (args : List String) : IO UInt32 := do
               ok := false
               IO.println s!"different {reason}"
     else if task == "b3_slice" then
-      if !(GateBlake3Bridge.checkShape job0.defs) then
+      if !(GateBlake3Bridge.checkShapeNew job0.defs) then
         ok := false
         IO.println "different equations"
       else
@@ -547,7 +551,7 @@ def main (args : List String) : IO UInt32 := do
               ok := false
               IO.println s!"different {reason}"
     else if task == "b32_verdict" then
-      if !(GateB32Bridge.checkShape job0.defs) then
+      if !(GateB32Bridge.checkShapeNew job0.defs) then
         ok := false
         IO.println "different equations"
       else

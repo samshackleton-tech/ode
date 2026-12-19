@@ -29,7 +29,7 @@ BUF_OFF = 32
 READ_LIM = MAX_STDIN + 1
 OUT_LEN = 2
 
-STREAM_CID = "gcwh7onqm6mdsmq2khizd5jvrlfbwg2id6mf7rwsqeycdljjftta"
+STREAM_CID = "m7cxchrsc5t2oowt4to23pqk3hfljyjxxpko3emgsnvmocjwcpia"
 OUT_SEXPR = "(call verdict_line (call f0 (name stdin)))"
 
 

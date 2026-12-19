@@ -11,12 +11,12 @@ and its processor feature requirement.
 
 | Artifact | Role | Cross-ISA Accord contract ID | Machine needs |
 |---|---|---|---|
-| `arm64_decode.ode` | Single-word 32-bit AArch64 decoder (`arm64_decode_word`, all 77 rows of `arm64/arm64.tab`) | `xnm6bewo4nsvaha3tyegkznjlycl3nrwtrykxkphy4lqaff5ttqa` | `none` |
-| `arm64_text_gate.ode` | Whole-ELF64 AArch64 `.text` decoder, feature filter, and branch-bounds gate | `iaocpbx7wdvgo3mctibskuvrqth3bkrfoir4evsod57zokwfsjua` | `none` |
-| `arm64-decode-check` | Standalone static Linux ELF64 executable reading `POLICY \|\| ELF64` (`<= 1,769,472` B) and writing `"1\n"` or `"0\n"` | `jghzchugh2zciwcf2vy7mj4jr3q36esnincy6fbvynfbyhrpqsuq` | `none` |
-| `x86_decode.ode` | Single-instruction variable-length 1..15-byte x86-64 decoder (`x86_decode_one`, all 184 ways across 119 rows of `core/x86.tab`) | `zbkq7szkudeuyyvr5u6jqn4w5medvmk6yphrhktji5w2326n6qsq` | `none` |
-| `x86_text_gate.ode` | Whole-ELF64 x86-64 `.text` decoder, feature filter, and relative branch/call bounds gate | `fmmkdxyhvk6xlnhhboukiyqfjluyqkrapshefmewckvlrpwgur7a` | `none` |
-| `x86-decode-check` | Standalone static Linux ELF64 executable reading `POLICY \|\| ELF64` (`<= 1,769,472` B) and writing `"1\n"` or `"0\n"` | `r3vatnatb7yoesjzqmknxpsyzq32i5afhnhqeedi4s7yczy665fq` | `none` |
+| `arm64_decode.ode` | Single-word 32-bit AArch64 decoder (`arm64_decode_word`, all 77 rows of `arm64/arm64.tab`) | `xzgksctipdev4glhyadsgoz5pv2x64yrj7ewe4vyzxiase5fhtbq` | `none` |
+| `arm64_text_gate.ode` | Whole-ELF64 AArch64 `.text` decoder, feature filter, and branch-bounds gate | `icx2i3dwlezu6zetmjw4vwrhlqip7hnfs2aafzshxiqvdeehj4pq` | `none` |
+| `arm64-decode-check` | Standalone static Linux ELF64 executable reading `POLICY \|\| ELF64` (`<= 1,769,472` B) and writing `"1\n"` or `"0\n"` | `t7f7dz2t2sldgyzxyicf4slkrfe7tel566ekgu4mc55nbtje7peq` | `none` |
+| `x86_decode.ode` | Single-instruction variable-length 1..15-byte x86-64 decoder (`x86_decode_one`, all 184 ways across 119 rows of `core/x86.tab`) | `uheqa7lbamain3kzrauujuc5idvqig3l5xqravsmwzmw7cltqika` | `none` |
+| `x86_text_gate.ode` | Whole-ELF64 x86-64 `.text` decoder, feature filter, and relative branch/call bounds gate | `jrgdwggetseogptgho2tlmhuda2i4nelbxqs7s2tbrddbcqokdra` | `none` |
+| `x86-decode-check` | Standalone static Linux ELF64 executable reading `POLICY \|\| ELF64` (`<= 1,769,472` B) and writing `"1\n"` or `"0\n"` | `2l3lvcnznc2eyhnaokeofm7hw6wpifaczgw2jxhshxujfx2vdama` | `none` |
 
 Inputs longer than `1,769,472` bytes fail-stop with exit status `1` and empty `stdout`.
 

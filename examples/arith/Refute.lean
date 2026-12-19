@@ -5,7 +5,7 @@ import RefuteBridge3
 
 Connects:
 1. The 46 canonical contract equations (`RefuteBridge.Shape`, `RefuteBridge.f0_gives`)
-   of contract `kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua`,
+   of contract `fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq`,
 2. Exact agreement of our byte integer decoders with `proof-core/Machine.lean`'s
    `Ode.readDigits` and `Ode.readInt` (`readNatBytes_matches_reader`,
    `readIntBytes_matches_reader`),
@@ -219,7 +219,7 @@ deriving instance DecidableEq for Ode.StackBits
 deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 
-def contractId : String := "kqsfb5mw5febtzvowlj3g55aicum4fsaf2ofienu3ing5ip4qaua"
+def contractId : String := "fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq"
 def entrySymbol : String := "accord_" ++ contractId
 
 /-- Exact contract of `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`. -/
@@ -258,15 +258,16 @@ def SoundReturn (arm : Bool) (st out : State) : Prop :=
       ∀ v : Nat → Int, ¬ ∀ r ∈ gs, r.holds v)
 
 theorem observed {arm : Bool} {ds : List Def} {initial final : State}
-    (sh : Shape ds) (post : (order arm).post ds initial final) :
+    (sh : ShapeNew ds) (post : (order arm).post ds initial final) :
     SoundReturn arm initial final := by
-  have hg : Value ds ((order arm).env initial) (.name "a0") (.bytes (givenBytes arm initial)) := by
+  have hg : Value RefuteBridge.expectedDefs ((order arm).env initial) (.name "a0") (.bytes (givenBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
-  have hs : Value ds ((order arm).env initial) (.name "a1") (.bytes (proofBytes arm initial)) := by
+  have hs : Value RefuteBridge.expectedDefs ((order arm).env initial) (.name "a1") (.bytes (proofBytes arm initial)) := by
     apply Value.name; cases arm <;> rfl
   have hret := post.2.2.2.2.1 (.call "f0" (.cons (.name "a0") (.cons (.name "a1") .nil))) rfl
+  have hret' := liftValueNew sh (by decide) (by decide) (by decide) hret
   have heq : final.reg 0 = refutesBytes (givenBytes arm initial) (proofBytes arm initial) :=
-    Int.ofNat_inj.mp (Val.int.inj (hret.unique (f0_gives sh hg hs)))
+    Int.ofNat_inj.mp (Val.int.inj (hret'.unique (f0_gives (by decide) hg hs)))
   exact ⟨heq, fun h1 => refutesBytes_sound (heq ▸ h1)⟩
 
 /-- Whole-program machine-code guarantee for any linked world satisfying `job.fns`. -/
@@ -279,7 +280,7 @@ def Meaning (job : Job) (name : String) (arm : Bool) : Prop :=
 
 /-- Certify a decoded `(job, name, arm)` against `Shape`, contract equality, and `verdictAll`. -/
 theorem certify {job : Job} {f : Fn} {name : String} {arm : Bool}
-    (sh : Shape job.defs)
+    (sh : ShapeNew job.defs)
     (last : job.fns.getLast? = some f)
     (symbol : f.name = name)
     (contract : f.contract = order arm)
@@ -299,10 +300,10 @@ def receive (job : Job) (name : String) (arm : Bool) :
   match last : job.fns.getLast? with
   | none => throw "no entry"
   | some f =>
-    if sh : Shape job.defs then
+    if hsh : checkShapeNew job.defs = true then
       if header : f.name = name ∧ f.contract = order arm then
         if proof : verdictAll job.pieces job.defs job.fns = none then
-          return ⟨certify sh last header.1 header.2 proof⟩
+          return ⟨certify (checkShapeNew_sound hsh) last header.1 header.2 proof⟩
         else throw "proof"
       else throw "contract"
     else throw "equations"
@@ -325,7 +326,7 @@ def main (args : List String) : IO UInt32 := do
     let [task, name, statement, proof] := row.splitOn "\t" | return 2
     unless task == "refute_check" do return 2
     let job0 ← IO.ofExcept (← Job.readFile tab false {} statement)
-    if !(decide (RefuteBridge.Shape job0.defs)) then
+    if !(RefuteBridge.checkShapeNew job0.defs) then
       ok := false
       IO.println "different equations"
     else

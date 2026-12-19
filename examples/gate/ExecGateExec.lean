@@ -381,8 +381,82 @@ private theorem bytes_inj : ∀ {a b : List Nat}, Val.bytes a = Val.bytes b → 
   | [], _ :: _, h | _ :: _, [], h => by
     have hl := Val.list.inj h; contradiction
 
+def expectedExecDefsNew : List Def :=
+  GateExecElfBridge.expectedDefsNew.map (renameDef ("xg_" ++ ·)) ++
+  GateB3HdrBridge.expectedDefsNew.map (renameDef ("b3_" ++ ·)) ++
+  GateB32Bridge.expectedDefsNew.map (renameDef ("bv_" ++ ·)) ++
+  [d_sh_f1, d_sh_f0, d_exec_gate_verdict]
+
+def renExecMap : List (String × String) :=
+  (GateExecElfBridge.expectedDefsNew.map fun d => ("xg_" ++ d.name, "xg_" ++ GateExecElfBridge.renNewToOld d.name)) ++
+  (GateB3HdrBridge.expectedDefsNew.map fun d => ("b3_" ++ d.name, "b3_" ++ GateB3HdrBridge.renNewToOld d.name)) ++
+  (GateB32Bridge.expectedDefsNew.map fun d => ("bv_" ++ d.name, "bv_" ++ GateB32Bridge.renNewToOld d.name))
+
+def renExecNewToOld (f : String) : String :=
+  (renExecMap.lookup f).getD f
+
+private theorem renExecMap_vals_safe :
+    (renExecMap.map Prod.snd).all (fun s => s != "len" && !own.contains s) = true := by decide
+
+private theorem renExecNewToOld_safe : ∀ f, f ≠ "len" → !own.contains f →
+    renExecNewToOld f ≠ "len" ∧ !own.contains (renExecNewToOld f) := by
+  have lookup_mem : ∀ (l : List (String × String)) (k v : String), l.lookup k = some v → (k, v) ∈ l := by
+    intro l k v
+    induction l with
+    | nil => intro h; simp [List.lookup] at h
+    | cons p rest ih =>
+      intro h; simp only [List.lookup] at h
+      split at h
+      · injection h with hv; subst hv; rename_i hk; rw [beq_iff_eq.mp hk]; exact List.mem_cons_self
+      · exact List.mem_cons_of_mem p (ih h)
+  intro f h1 h2
+  unfold renExecNewToOld
+  cases hl : renExecMap.lookup f with
+  | none => exact ⟨h1, h2⟩
+  | some g =>
+    have hmem : g ∈ renExecMap.map Prod.snd :=
+      List.mem_map.mpr ⟨(f, g), lookup_mem renExecMap f g hl, rfl⟩
+    have hok := List.all_eq_true.mp renExecMap_vals_safe g hmem
+    simp only [Bool.and_eq_true, bne_iff_ne] at hok
+    exact hok
+
+private def checkExecDefNew (dNew : Def) : Bool :=
+  match findDef expectedExecDefs (renExecNewToOld dNew.name) with
+  | some dOld =>
+    decide (dOld.params = dNew.params) &&
+    decide (dOld.body = renameExpr renExecNewToOld (unletExpr dNew.body)) &&
+    isCoreExpr dNew.body && noLetShadow dNew.body &&
+    callsIn (expectedExecDefsNew.map Def.name) dNew.body
+  | none => false
+
+private theorem check_xg_1 : ((GateExecElfBridge.expectedDefsNew.take 21).map (renameDef ("xg_" ++ ·))).all checkExecDefNew = true := by decide
+private theorem check_xg_2 : ((GateExecElfBridge.expectedDefsNew.drop 21).map (renameDef ("xg_" ++ ·))).all checkExecDefNew = true := by decide
+private theorem check_b3_ok : (GateB3HdrBridge.expectedDefsNew.map (renameDef ("b3_" ++ ·))).all checkExecDefNew = true := by decide
+private theorem check_bv_ok : (GateB32Bridge.expectedDefsNew.map (renameDef ("bv_" ++ ·))).all checkExecDefNew = true := by decide
+private theorem check_tail_ok : [d_sh_f1, d_sh_f0, d_exec_gate_verdict].all checkExecDefNew = true := by decide
+
+theorem expectedExecDefsNew_ok : expectedExecDefsNew.all checkExecDefNew = true := by
+  have hxg : (GateExecElfBridge.expectedDefsNew.map (renameDef ("xg_" ++ ·))).all checkExecDefNew = true := by
+    rw [← List.take_append_drop 21 GateExecElfBridge.expectedDefsNew, List.map_append, List.all_append]
+    simp only [check_xg_1, check_xg_2, Bool.and_self]
+  unfold expectedExecDefsNew
+  simp only [List.all_append, hxg, check_b3_ok, check_bv_ok, check_tail_ok, Bool.and_self]
+
+def ExecShapeNew (ds : List Def) : Prop :=
+  ∀ d ∈ expectedExecDefsNew, findDef ds d.name = some d
+
+def checkExecShapeNew (ds : List Def) : Bool :=
+  expectedExecDefsNew.all fun d => decide (findDef ds d.name = some d)
+
+theorem checkExecShapeNew_sound {ds : List Def} (h : checkExecShapeNew ds = true) :
+    ExecShapeNew ds := by
+  intro d hm
+  unfold checkExecShapeNew at h
+  rw [List.all_eq_true] at h
+  exact of_decide_eq_true (h d hm)
+
 theorem observed {arm : Bool} {defs : List Def} {input : List Byte} {code : Nat} {io : IoState}
-    (sh : ExecShape defs) (hpost : ExecPost (execOrder arm) defs input code io) :
+    (sh : ExecShapeNew defs) (hpost : ExecPost (execOrder arm) defs input code io) :
     SoundProcess input code io := by
   unfold ExecPost at hpost
   unfold SoundProcess
@@ -393,8 +467,10 @@ theorem observed {arm : Bool} {defs : List Def} {input : List Byte} {code : Nat}
   | false =>
     simp only [hfl, Bool.false_eq_true, ↓reduceIte] at hpost ⊢
     obtain ⟨hc0, hin0, out, hval, hout⟩ := hpost
-    have hv := exec_gate_verdict_gives sh (input.map (·.val))
-    have heq : out = execGateVerdict (input.map (·.val)) := bytes_inj (hval.unique hv)
+    have hval' := Value_unlet_rename sh renExecNewToOld_safe expectedExecDefsNew_ok
+      (by cases arm <;> decide) (by cases arm <;> decide) (by cases arm <;> decide) hval
+    have hv := exec_gate_verdict_gives (checkExecShape_sound (ds := expectedExecDefs) (by decide)) (input.map (·.val))
+    have heq : out = execGateVerdict (input.map (·.val)) := bytes_inj (hval'.unique hv)
     refine ⟨hc0, hin0, hout.trans heq, fun h49 => ?_⟩
     have hb : ∀ x ∈ input.map (·.val), x < 256 := by
       intro x hx
@@ -421,7 +497,7 @@ theorem certify
     {pureFns : List Fn} {startProg : Program} {ep : ExecProof}
     (hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (execDefs, execSpec))
     (hbytes : (expectedOcl == embeddedOcl) = true)
-    (hshape : ExecShape execDefs)
+    (hshape : ExecShapeNew execDefs)
     (hspec : execSpec = execOrder arm)
     (hclosed : closedDefs execDefs execSpec.outExpr = true)
     (hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none)
@@ -457,7 +533,7 @@ def receive
     match hparse : ExecRead.parseExecOcl arm expectedOcl with
     | .error e => throw s!"ocl: {e}"
     | .ok (execDefs, execSpec) =>
-      if hshape : checkExecShape execDefs = true then
+      if hshape : checkExecShapeNew execDefs = true then
         if hspec : execSpec = execOrder arm then
           if hclosed : closedDefs execDefs execSpec.outExpr = true then
             match hver : verifyExec (execDefs ++ extraDefs) features execSpec
@@ -465,7 +541,7 @@ def receive
             | .error e => throw s!"exec: {e}"
             | .ok () =>
               if hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none then
-                return ⟨certify hparse hbytes (checkExecShape_sound hshape) hspec hclosed hpure hver⟩
+                return ⟨certify hparse hbytes (checkExecShapeNew_sound hshape) hspec hclosed hpure hver⟩
               else throw "pure-proof"
           else throw "open-defs"
         else throw "header"
@@ -489,7 +565,7 @@ private def checkOne (tab : Ode.MachineTable) (arm : Bool)
   let (execDefs, execSpec) ← match Ode.ExecRead.parseExecOcl arm expectedBytes with
     | .ok ds => pure ds
     | .error e => return (false, s!"different ocl: {e}")
-  if !(ExecGateExec.checkExecShape execDefs) then
+  if !(ExecGateExec.checkExecShapeNew execDefs) then
     return (false, "different equations")
   if !(decide (execSpec = ExecGateExec.execOrder arm)) then
     return (false, "different header")

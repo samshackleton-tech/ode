@@ -34,7 +34,7 @@ import ode_audit
 import ode_exec
 import statement
 
-CONTRACT_ID = "dh3zcbye4egrkn4curcxkur6qjlpw2snuzyvuh73qggqxvxnoiba"
+CONTRACT_ID = "mgcgl4xftpn74ykfo42zdyidosl5zmbvjjumcd6o6nsolhj6x5la"
 CAROL_OCL = HERE / "carol_arith_verify.acc"
 
 LEAN_MODULES = [
@@ -83,11 +83,17 @@ def build_lean_modules(olean_dir):
         cwd=PROOF_CORE, capture_output=True, text=True, check=True,
     ).stdout.strip()
     env = dict(os.environ, LEAN_PATH=f"{olean_dir}:{lp}")
+    core_libdir = PROOF_CORE / ".lake" / "build" / "lib" / "lean"
+    prev_mtime = max(
+        (p.stat().st_mtime_ns for p in core_libdir.glob("*.olean")),
+        default=0,
+    )
     last_out = ""
     for mod in LEAN_MODULES:
         src = HERE / f"{mod}.lean"
         out = olean_dir / f"{mod}.olean"
-        if not out.exists() or src.stat().st_mtime_ns > out.stat().st_mtime_ns:
+        dep_mtime = max(src.stat().st_mtime_ns, prev_mtime)
+        if not out.exists() or dep_mtime > out.stat().st_mtime_ns:
             r = subprocess.run(
                 [lake, "env", "lean", "-R", str(HERE), "-o", str(out), str(src)],
                 cwd=PROOF_CORE, env=env, capture_output=True, text=True,
@@ -103,6 +109,7 @@ def build_lean_modules(olean_dir):
             if r.returncode != 0:
                 raise RuntimeError(f"Lean axiom check failed for ArithExec.lean:\n{r.stdout}\n{r.stderr}")
             last_out = r.stdout + "\n" + r.stderr
+        prev_mtime = max(prev_mtime, out.stat().st_mtime_ns)
     check_axioms(last_out)
     return lake, env
 
@@ -170,16 +177,20 @@ def run_manifest(lake, env, table, arch, rows, tmp_dir):
 
 def mutate_spec_fn(ocl_text, fn_name):
     """Mutate one canonical `spec fn <fn_name>(...)` body while keeping valid `.acc` syntax."""
-    pat = re.compile(rf"(spec fn {re.escape(fn_name)}\([^\n]*\n(?:    decreases[^\n]*\n)?\{{\n    )([^\n]+)")
+    pat = re.compile(
+        rf"(spec fn {re.escape(fn_name)}\([^\n]*\n(?:    decreases[^\n]*\n)?\{{\n)(.*?)(\n\}})",
+        re.S,
+    )
     m = pat.search(ocl_text)
     if not m:
         raise RuntimeError(f"cannot locate spec fn {fn_name} in carol_arith_verify.acc")
-    body = m.group(2)
-    if body.startswith("[") and body.endswith("]"):
-        mut = "[0]" if fn_name == "f0" else "[0, 0]"
+    lines = m.group(2).split("\n")
+    last = lines[-1].strip()
+    if last.startswith("[") and last.endswith("]"):
+        lines[-1] = "    " + ("[0]" if fn_name == "f0" else "[0, 0]")
     else:
-        mut = f"({body}) + 1"
-    return ocl_text[:m.start(2)] + mut + ocl_text[m.end(2):]
+        lines[-1] = f"    1 + ({last})"
+    return ocl_text[:m.start(2)] + "\n".join(lines) + ocl_text[m.end(2):]
 
 
 def build_control_rows(carol_ocl_bytes, stmt_path, proof_path, tmp_dir):

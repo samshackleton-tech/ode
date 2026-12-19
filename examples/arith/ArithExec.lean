@@ -62,7 +62,7 @@ private theorem bytes_inj : ∀ {a b : List Nat}, Val.bytes a = Val.bytes b → 
     have hl := Val.list.inj h; contradiction
 
 theorem observed {arm : Bool} {defs : List Def} {input : List Byte} {code : Nat} {io : IoState}
-    (sh : Shape defs) (hpost : ExecPost (execOrder arm) defs input code io) :
+    (sh : ArithExecBridge.ShapeNew defs) (hpost : ExecPost (execOrder arm) defs input code io) :
     SoundProcess input code io := by
   unfold ExecPost at hpost
   unfold SoundProcess
@@ -73,9 +73,11 @@ theorem observed {arm : Bool} {defs : List Def} {input : List Byte} {code : Nat}
   | false =>
     simp only [hfl, Bool.false_eq_true, ↓reduceIte] at hpost ⊢
     obtain ⟨hc0, hin0, out, hval, hout⟩ := hpost
-    have hv := verdict_gives sh (input.map (·.val))
+    have hval' := ArithExecBridge.liftValueNew sh
+      (by cases arm <;> decide) (by cases arm <;> decide) (by cases arm <;> decide) hval
+    have hv := verdict_gives (ds := ArithExecBridge.expectedDefs) (by decide) (input.map (·.val))
     have heq : out = verdictLine (streamTag (input.map (·.val))) :=
-      bytes_inj (hval.unique hv)
+      bytes_inj (hval'.unique hv)
     refine ⟨hc0, hin0, hout.trans heq, fun h49 => ?_⟩
     exact verdictLine_sound (input.map (·.val)) ((hout.trans heq).symm.trans h49)
 
@@ -98,7 +100,7 @@ theorem certify
     {pureFns : List Fn} {startProg : Program} {ep : ExecProof}
     (hparse : ExecRead.parseExecOcl arm expectedOcl = .ok (execDefs, execSpec))
     (hbytes : (expectedOcl == embeddedOcl) = true)
-    (hshape : Shape execDefs)
+    (hshape : ArithExecBridge.ShapeNew execDefs)
     (hspec : execSpec = execOrder arm)
     (hclosed : closedDefs execDefs execSpec.outExpr = true)
     (hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none)
@@ -134,14 +136,14 @@ def receive
     match hparse : ExecRead.parseExecOcl arm expectedOcl with
     | .error e => throw s!"ocl: {e}"
     | .ok (execDefs, execSpec) =>
-      if hshape : Shape execDefs then
+      if hshape : ArithExecBridge.checkShapeNew execDefs = true then
         if hspec : execSpec = execOrder arm then
           if hclosed : closedDefs execDefs execSpec.outExpr = true then
             if hpure : verdictAll pieces (execDefs ++ extraDefs) pureFns = none then
               match hver : verifyExec (execDefs ++ extraDefs) features execSpec
                   (pureFns.map fun f => (f.name, f.contract)) startProg ep with
               | .ok () =>
-                return ⟨certify hparse hbytes hshape hspec hclosed hpure hver⟩
+                return ⟨certify hparse hbytes (ArithExecBridge.checkShapeNew_sound hshape) hspec hclosed hpure hver⟩
               | .error e => throw s!"exec: {e}"
             else throw "pure-proof"
           else throw "unclosed"
@@ -166,7 +168,7 @@ private def checkOne (tab : Ode.MachineTable) (arm : Bool)
   let (execDefs, execSpec) ← match Ode.ExecRead.parseExecOcl arm expectedBytes with
     | .ok ds => pure ds
     | .error e => return (false, s!"different ocl: {e}")
-  if !(decide (ArithExecBridge.Shape execDefs)) then
+  if !(ArithExecBridge.checkShapeNew execDefs) then
     return (false, "different equations")
   if !(decide (execSpec = ArithExec.execOrder arm)) then
     return (false, "different header")
