@@ -3339,12 +3339,20 @@ theorem Holds.storeRunWords {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     (a : Nat) (ha : a = s0.reg r + c) (hnm : mutRun ctx w = false) :
     Holds ctx s0 ρ (rememberStore s w (c / 4) l) { st with mem := storeWords st.mem a lanes } where
   mutBytes := H.mutBytes
-  muts w' mv' bc' m := by
-    obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H.muts w' mv' bc' m
-    have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
-    have hdisj := E.outOut ho' hw hne
-    refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
-    show (storeWords st.mem a lanes (s0.reg r' + k)).val = bs'[k]
+  muts k' mv' bc' m := by
+    obtain ⟨base', n', bs', hloc', hml', hval', hsem', hblen', hmem'⟩ := H.muts k' mv' bc' m
+    have hdisj : a + 4 * lanes.length ≤ base' ∨ base' + n' ≤ a := by
+      cases k' with
+      | out w' =>
+        obtain ⟨hmr', nm', r', ho', rfl⟩ := hloc'
+        have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
+        have := E.outOut ho' hw hne; omega
+      | frame cw' n'' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+        have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+        have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
+    refine ⟨base', n', bs', hloc', hml', hval', hsem', hblen', fun k hk => ?_⟩
+    show (storeWords st.mem a lanes (base' + k)).val = bs'[k]
     rw [storeWords_other _ _ _ _ (by omega)]
     exact hmem' k hk
   frameRuns fr m := by
@@ -3486,16 +3494,27 @@ theorem Holds.storeFrameWords {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       frameW := ((List.range width).map fun (k : Nat) => (o + 4 * (k : Int), l.getD k 0)) ++
                 s.frameW.filter fun (c, _) => decide (c + 4 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
       frameB := s.frameB.filter fun (c, _) => decide (c + 1 ≤ o) || decide (o + 4 * (width : Int) ≤ c),
-      frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ o) || decide (o + 4 * (width : Int) ≤ fr.off) }
+      frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ o) || decide (o + 4 * (width : Int) ≤ fr.off),
+      muts := dropFrameMutsOverlap s.muts o (4 * width) }
       { st with mem := storeWords st.mem a lanes } where
   mutBytes := H.mutBytes
-  muts w' mv' bc' m := by
-    obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H.muts w' mv' bc' m
-    have hout := (E.outAt (List.mem_of_getElem? ho')).2
-    have hst := E.stackAt
-    have hle := Contract.stack_le_stackAt ctx.contract s0
-    refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
-    show (storeWords st.mem a lanes (s0.reg r' + k)).val = bs'[k]
+  muts k' mv' bc' m := by
+    obtain ⟨m1, hap⟩ := dropFrameMutsOverlap_mem m
+    obtain ⟨base', n', bs', hloc', hml', hval', hsem', hblen', hmem'⟩ := H.muts k' mv' bc' m1
+    have hdisj : a + 4 * lanes.length ≤ base' ∨ base' + n' ≤ a := by
+      cases k' with
+      | out w' =>
+        obtain ⟨_, nm', r', ho', rfl⟩ := hloc'
+        have hout := (E.outAt (List.mem_of_getElem? ho')).2
+        have hst := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+        omega
+      | frame cw' n'' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+        simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
+        have hst := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+        omega
+    refine ⟨base', n', bs', hloc', hml', hval', hsem', hblen', fun k hk => ?_⟩
+    show (storeWords st.mem a lanes (base' + k)).val = bs'[k]
     rw [storeWords_other _ _ _ _ (by omega)]
     exact hmem' k hk
   frameRuns fr m := by
@@ -3601,9 +3620,9 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     (hl : lanes.length = width) (hlt : ∀ i ∈ l, i < s.terms.length)
     (hd : ∀ k, k < width → lanes.getD k 0 = den (inpOf ctx s0) ρ s.terms (l.getD k 0)) :
     allowed (ctx.contract.perm ctx.pieces s0).write a (4 * width) = true ∧
-      s'.muts = s.muts ∧
-      (∀ w mv nm r n, (w, mv) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) →
-        a + 4 * width ≤ s0.reg r ∨ s0.reg r + n ≤ a) ∧
+      (∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) ∧
+      (∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n →
+        a + 4 * width ≤ base ∨ base + n ≤ a) ∧
       Carried ctx s0 ρ s ρ s' { st with mem := storeWords st.mem a lanes } := by
   simp only [symStoreWords] at h
   cases hfo : findOut addr ctx.contract.outs 0 with
@@ -3630,14 +3649,22 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
           have hle := Contract.stack_le_stackAt ctx.contract s0
           have hA : a = ((s0.reg RSP : Int) + o).toNat := ha ((s0.reg RSP : Int) + o).toNat (by omega) (by unfold M64 at hsmall ⊢; omega)
           have hAi : (a : Int) = (s0.reg RSP : Int) + o := by omega
-          refine ⟨allowed_of _ _ _ ?_, rfl, ?_, ⟨Agree.refl _ _, Nat.le_refl _,
+          refine ⟨allowed_of _ _ _ ?_, fun k mv bc m => (dropFrameMutsOverlap_mem m).1, ?_, ⟨Agree.refl _ _, Nat.le_refl _,
             H.storeFrameWords E wf hst ho0 hAi hl hd, ?_⟩⟩
           · intro y hy1 hy2
             simp only [Contract.perm, Bool.or_eq_true]
             left; simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
-          · intro w' mv nm' r' n' _ hw'
-            have ho := (E.out (List.mem_of_getElem? hw')).2
-            omega
+          · intro k' mv' bc' base' n' hm' hloc'
+            obtain ⟨_, hap⟩ := dropFrameMutsOverlap_mem hm'
+            cases k' with
+            | out w' =>
+              obtain ⟨_, nm', r', hw', rfl⟩ := hloc'
+              have ho := (E.out (List.mem_of_getElem? hw')).2
+              omega
+            | frame cw' n'' =>
+              obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+              simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
+              omega
           · exact ⟨wf.base, wf.reg, wf.zf, wf.cf,
               fun c v m => wf.frame c v (List.mem_filter.mp m).1,
               fun c i m => by
@@ -3652,7 +3679,7 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
               fun fr m => wf.frameRuns fr (List.mem_filter.mp m).1,
               wf.facts, wf.bytes, wf.spec, wf.wrote,
               wf.words.mono rfl rfl rfl (Nat.le_refl _) (Or.inr rfl), wf.known, (fun _ h => nomatch h),
-              wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
+              fun k mv bc m => wf.muts k mv bc (dropFrameMutsOverlap_mem m).1, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
         next => exact (refuse_ok h).elim
   | some w0 =>
     obtain ⟨w, off, name, r, n, rfl, _, hw, ho⟩ := findOut_spec hfo
@@ -3690,18 +3717,24 @@ theorem symStoreWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
               have eoff := ev_isConst (ρ := ρ) hc
               rw [ho, ev_sub, ev_var, hr] at eoff
               have hA : a = s0.reg r + c.toNat := ha _ (by omega) (by unfold M64 at fit ⊢; omega)
-              refine ⟨allowed_of _ _ _ ?_, rfl, ?_, ⟨Agree.refl _ _, Nat.le_refl _,
+              refine ⟨allowed_of _ _ _ ?_, fun k mv bc m => m, ?_, ⟨Agree.refl _ _, Nat.le_refl _,
                 H.storeRunWords E hw' (c := c.toNat) (hl.trans len.symm) (by omega) (by omega) hnw' (fun k hk => hd k (by omega)) a hA hnm, ?_⟩⟩
               · intro y hy1 hy2
                 simp only [Contract.perm, Bool.or_eq_true]
                 right
                 unfold Contract.inOut
                 exact List.any_eq_true.mpr ⟨(name, r, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-              · intro w' mv nm' r' n' mm hw2
-                obtain ⟨hmr', _, _, _, _, _, _⟩ := H.muts w' mv.1 mv.2 mm
-                have hne : w ≠ w' := fun h => by subst h; rw [hnm] at hmr'; exact Bool.false_ne_true hmr'
-                have hdisj := E.outOut hw' hw2 hne
-                omega
+              · intro k' mv' bc' base' n' _ hloc'
+                cases k' with
+                | out w' =>
+                  obtain ⟨hmr', nm', r', hw2, rfl⟩ := hloc'
+                  have hne : w ≠ w' := fun h => by subst h; rw [hnm] at hmr'; exact Bool.false_ne_true hmr'
+                  have hdisj := E.outOut hw' hw2 hne
+                  omega
+                | frame cw' n'' =>
+                  obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+                  have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+                  have ho := (E.outAt (List.mem_of_getElem? hw')).2; omega
               · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
                   ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs,
                    fun w' j i m => by
@@ -3877,7 +3910,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         injection this with h1 _
         subst h1
         refine ⟨ρ, { st with vec := fun x k => if k < 4 ∨ 16 ≤ x then st.vec x k else u / W32 ^ (16 * x + k) % W32 },
-          ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩, ?_, rfl, Or.inl ⟨rfl, fun _ _ _ _ _ hp => by cases hp⟩⟩
+          ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩, ?_, rfl, Or.inl ⟨fun _ _ _ m => m, fun _ _ _ _ _ hp => by cases hp⟩⟩
         · exact ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote,
             ⟨fun x ids hx k hk => by
                obtain ⟨old, ho, rfl⟩ := forgetHigh_lookup hx
@@ -3923,7 +3956,7 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           injection this with h1 _
           subst h1
           have len : l.length = 4 := by simpa using hlen
-          refine ⟨ρ', setVec st r lanes u, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl, Or.inl ⟨hmut1, fun _ _ _ _ _ hp => by cases hp⟩⟩
+          refine ⟨ρ', setVec st r lanes u, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl, Or.inl ⟨fun _ _ _ m => hmut1 ▸ m, fun _ _ _ _ _ hp => by cases hp⟩⟩
           · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.frameB, c.holds.frameRuns, c.holds.facts, c.holds.bytes,
               c.holds.spec, c.holds.mem, c.holds.wrote,
               ⟨fun x ids hx k hk => by
@@ -3995,14 +4028,14 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         rename_i l
         obtain ⟨rv, _, lt, hv, hd⟩ := symVec_sound H wf hl
         let lanes := [st.vec rv 0, st.vec rv 1, st.vec rv 2, st.vec rv 3]
-        obtain ⟨al, hmut, hdisj, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) hh ha rfl lt (fun j hj => by
+        obtain ⟨al, hsub, hdisj, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) hh ha rfl lt (fun j hj => by
           simp only [lanes, vec4_getD hj, hd j hj])
-        refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hmut, fun f' args' v' vs' sz hp hw hvs' w' mv bc nm' r' n' mm hw' => by
+        refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hsub, fun f' args' v' vs' sz hp hw hvs' k' mv bc base' n' mm hloc' => by
           simp only [stmtParts, Option.some.injEq, Prod.mk.injEq, Expr.call.injEq] at hp
           obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
           simp only [placeWidth, Option.some.injEq] at hw; subst sz
           rw [hvs] at hvs'; injection hvs' with hvs'; subst vs'
-          rw [hsum]; exact hdisj w' (mv, bc) nm' r' n' mm hw'⟩⟩
+          rw [hsum]; exact hdisj k' mv bc base' n' mm hloc'⟩⟩
         simp [execStmt, hvs, hv, hsum, al, storeWords, lanes]
       next =>
         split at hh
@@ -4015,15 +4048,15 @@ theorem symVset_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           next hal =>
             obtain ⟨rv, _, lt, hv, hd⟩ := symVec_sound H wf hl
             let lanes := [st.vec rv 0, st.vec rv 1, st.vec rv 2, st.vec rv 3]
-            obtain ⟨al, hmut, hdisj, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) hh ha rfl lt (fun j hj => by
+            obtain ⟨al, hsub, hdisj, c⟩ := symStoreWords_sound (lanes := lanes) E H wf (by decide) hh ha rfl lt (fun j hj => by
               simp only [lanes, vec4_getD hj, hd j hj])
             have ha16 : a_nat % 16 = 0 := halign hal
-            refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hmut, fun f' args' v' vs' sz hp hw hvs' w' mv bc nm' r' n' mm hw' => by
+            refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hsub, fun f' args' v' vs' sz hp hw hvs' k' mv bc base' n' mm hloc' => by
               simp only [stmtParts, Option.some.injEq, Prod.mk.injEq, Expr.call.injEq] at hp
               obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
               simp only [placeWidth, Option.some.injEq] at hw; subst sz
               rw [hvs] at hvs'; injection hvs' with hvs'; subst vs'
-              rw [hsum]; exact hdisj w' (mv, bc) nm' r' n' mm hw'⟩⟩
+              rw [hsum]; exact hdisj k' mv bc base' n' mm hloc'⟩⟩
             simp [execStmt, hvs, hv, hsum, ha16, al, storeWords, lanes]
           next => exact (refuse_ok hh).elim
         next => exact (refuse_ok hh).elim

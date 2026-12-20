@@ -140,6 +140,36 @@ impl FrameRun {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MutKey {
+    Out(usize),
+    Frame(i64, usize),
+}
+
+impl MutKey {
+    pub fn overlaps_frame(self, lo: i64, len: i64) -> bool {
+        match self {
+            MutKey::Out(_) => false,
+            MutKey::Frame(cw, n) => {
+                let cw128 = cw as i128;
+                let lo128 = lo as i128;
+                !(cw128 + (n as i128) <= lo128 || lo128 + (len as i128) <= cw128)
+            }
+        }
+    }
+
+    pub fn survives_sp(self, sp_c: i64) -> bool {
+        match self {
+            MutKey::Out(_) => true,
+            MutKey::Frame(cw, _) => cw >= sp_c,
+        }
+    }
+
+    pub fn is_out(self) -> bool {
+        matches!(self, MutKey::Out(_))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeState {
     pub run_name: String,
@@ -167,7 +197,7 @@ pub struct SymState {
     pub neq: Vec<Row>,
     pub wrote: Vec<(String, Row, Row)>,
     pub range: Option<RangeState>,
-    pub muts: HashMap<usize, (SpecVal, bool)>,
+    pub muts: HashMap<MutKey, (SpecVal, bool)>,
     pub mut_bytes: Vec<(SpecVal, Row, Row)>,
     pub byte_cache: HashMap<(String, Row), Row>,
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
@@ -231,6 +261,12 @@ impl SymState {
         self.frame_b.retain(|&o, _| o >= sp_c);
         self.frame_runs.retain(|fr| fr.off >= sp_c);
         self.frame_runs_clean.retain(|&(o, _, _)| o >= sp_c);
+        self.muts.retain(|k, _| k.survives_sp(sp_c));
+    }
+
+    /// Discard all local stack mutable arenas, retaining only external `.out` mutable runs.
+    pub fn keep_out_muts(&mut self) {
+        self.muts.retain(|k, _| k.is_out());
     }
 
     /// Discard all tracked frame entries overlapping `[lo, lo + len)` using exact `i128` bounds.
@@ -247,6 +283,7 @@ impl SymState {
         self.frame_runs.retain(|fr| disjoint(fr.off, fr.byte_len() as i128));
         self.frame_runs_clean
             .retain(|&(o, fl, eb)| disjoint(o, (fl * eb) as i128));
+        self.muts.retain(|k, _| !k.overlaps_frame(lo, len));
     }
 
     pub fn fresh_words(&mut self, base: usize, n: usize) {
@@ -447,12 +484,12 @@ impl<'a> FnCtx<'a> {
         })
     }
 
-    pub fn init_muts(&self) -> HashMap<usize, (SpecVal, bool)> {
+    pub fn init_muts(&self) -> HashMap<MutKey, (SpecVal, bool)> {
         let mut out = HashMap::new();
         for w in 0..self.outs_list.len() {
             if self.mut_run(w) {
                 let nm = &self.outs_list[w].0;
-                out.insert(w, (SpecVal::InRun(w), !self.hidden.contains(nm)));
+                out.insert(MutKey::Out(w), (SpecVal::InRun(w), !self.hidden.contains(nm)));
             }
         }
         out

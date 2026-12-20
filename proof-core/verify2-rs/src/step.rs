@@ -14,7 +14,7 @@ use crate::expr::{
     run_at, split_terms, sym_low, sym_quot, sym_split, w_known_or, DEEP,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
-use crate::state::{FlagRel, FnCtx, FrameRun, SpecVal, SymState};
+use crate::state::{FlagRel, FnCtx, FrameRun, MutKey, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -395,8 +395,50 @@ fn sym_load_frame_run(
     }
     st.facts.push(rel);
     st.facts.push(hi);
-    let mk = !frq_hit(ctx, st, addr, size);
+    let mut_clean = off.v.is_empty()
+        && off.c.to_i64().is_some_and(|c| mut_frame_clean(ctx, st, c, size));
+    let mk = !(frq_hit(ctx, st, addr, size) || mut_clean);
     Ok((TableVal::Row(rv), mk))
+}
+
+fn mut_frame_clean(ctx: &FnCtx<'_>, st: &SymState, c: i64, size: usize) -> bool {
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        return false;
+    }
+    st.muts.iter().any(|(k, (mv, bc))| match *k {
+        MutKey::Frame(cw, n) => {
+            cw <= c
+                && (c as i128) + (size as i128) <= (cw as i128) + (n as i128)
+                && ctx.mut_clean_span(&st.facts, *bc, mv, &r_const_i64(c - cw), size)
+        }
+        MutKey::Out(_) => false,
+    })
+}
+
+fn sym_load_frame_mut(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    addr: &Row,
+    c: i64,
+    size: usize,
+    stream: &mut ProofStream<'_>,
+) -> Option<Result<(TableVal, bool), String>> {
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let (cw, mv) = st.muts.iter().find_map(|(k, (mv, _))| match *k {
+        MutKey::Frame(cw, n)
+            if cw <= c && (c as i128) + (size as i128) <= (cw as i128) + (n as i128) =>
+        {
+            Some((cw, mv.clone()))
+        }
+        _ => None,
+    })?;
+    Some((|| {
+        let val = read_mut_bytes(ctx, st, &mv, &r_const_i64(c - cw), size, stream)?;
+        let mk = !(frq_hit(ctx, st, addr, size) || mut_frame_clean(ctx, st, c, size));
+        Ok((TableVal::Row(val), mk))
+    })())
 }
 
 pub fn sym_load_word_scalar(
@@ -696,7 +738,7 @@ pub fn push_mut_bytes(
     clean: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let Some((mut mv, bc)) = st.muts.get(&w).cloned() else {
+    let Some((mut mv, bc)) = st.muts.get(&MutKey::Out(w)).cloned() else {
         return Err("a mutable byte run is not available at this point".to_string());
     };
     entail(&st.facts, off, stream)?;
@@ -708,7 +750,7 @@ pub fn push_mut_bytes(
     for step in 0..k {
         let (q, r) = sym_div_byte(st, &cur_x);
         mv = SpecVal::Put(Box::new(mv), cur_o.clone(), r, clean);
-        st.muts.insert(w, (mv.clone(), bc));
+        st.muts.insert(MutKey::Out(w), (mv.clone(), bc));
         st.intact.remove(&w);
         st.spill.clear();
         if step + 1 < k {
@@ -988,6 +1030,7 @@ pub fn sym_spill_store(
     st.frame_b.clear();
     st.frame_runs.clear();
     st.frame_runs_clean.clear();
+    st.keep_out_muts();
     st.spill.retain(|k, _| cells_apart(k, &fo));
     st.spill.insert(fo, lanes);
     Ok(())
@@ -2219,23 +2262,35 @@ pub fn eval_table_expr(
                                         return sym_load_frame_run(ctx, st, &addr, 8, stream);
                                     }
                                     if let Some((vr, vmk)) = st.stack_mem.get(&o) {
-                                        let mk = *vmk && !frq_hit(ctx, st, &addr, 8);
+                                        let mk = *vmk
+                                            && !(frq_hit(ctx, st, &addr, 8)
+                                                || mut_frame_clean(ctx, st, o, 8));
                                         return Ok((TableVal::Row(vr.clone()), mk));
                                     }
                                     if st.frame_w.contains_key(&o) && st.frame_w.contains_key(&(o + 4)) {
-                                        let mk = !frq_hit(ctx, st, &addr, 8);
+                                        let mk = !(frq_hit(ctx, st, &addr, 8)
+                                            || mut_frame_clean(ctx, st, o, 8));
                                         return Ok((
                                             TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 8, stream)?),
                                             mk,
                                         ));
                                     }
+                                    if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, 8, stream) {
+                                        return res;
+                                    }
                                     return Err("a read of the frame where nothing was written".to_string());
                                 }
                                 if msz == 4 {
-                                    if !st.frame_w.contains_key(&o) && covers_frame_run(st, o, 4) {
-                                        return sym_load_frame_run(ctx, st, &addr, 4, stream);
+                                    if !st.frame_w.contains_key(&o) {
+                                        if covers_frame_run(st, o, 4) {
+                                            return sym_load_frame_run(ctx, st, &addr, 4, stream);
+                                        }
+                                        if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, 4, stream) {
+                                            return res;
+                                        }
                                     }
-                                    let mk = !frq_hit(ctx, st, &addr, 4);
+                                    let mk = !(frq_hit(ctx, st, &addr, 4)
+                                        || mut_frame_clean(ctx, st, o, 4));
                                     return Ok((
                                         TableVal::Row(sym_load_word_scalar(ctx, st, &addr, 4, stream)?),
                                         mk,
@@ -2243,16 +2298,25 @@ pub fn eval_table_expr(
                                 }
                                 if msz == 1 && -(ctx.fn_decl.stack as i128) <= (o as i128) {
                                     if let Some(vr) = st.frame_b.get(&o) {
-                                        let mk = !frq_hit(ctx, st, &addr, 1);
+                                        let mk = !(frq_hit(ctx, st, &addr, 1)
+                                            || mut_frame_clean(ctx, st, o, 1));
                                         return Ok((TableVal::Row(vr.clone()), mk));
                                     }
                                     if covers_frame_run(st, o, 1) {
                                         return sym_load_frame_run(ctx, st, &addr, 1, stream);
                                     }
+                                    if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, 1, stream) {
+                                        return res;
+                                    }
                                     return Err("a read of the frame where nothing was written".to_string());
                                 }
-                                if matches!(msz, 2 | 4 | 8) && covers_frame_run(st, o, msz) {
-                                    return sym_load_frame_run(ctx, st, &addr, msz, stream);
+                                if matches!(msz, 2 | 4 | 8) {
+                                    if covers_frame_run(st, o, msz) {
+                                        return sym_load_frame_run(ctx, st, &addr, msz, stream);
+                                    }
+                                    if let Some(res) = sym_load_frame_mut(ctx, st, &addr, o, msz, stream) {
+                                        return res;
+                                    }
                                 }
                                 return Err("a read of the frame that is not 1, 2, 4, or 8 bytes".to_string());
                             }
@@ -2321,7 +2385,7 @@ pub fn eval_table_expr(
                 // 4. Out / in-out word runs (or byte-mode mutable runs)
                 if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                     if ctx.mut_run(w) {
-                        let Some((mv, bc)) = st.muts.get(&w).cloned() else {
+                        let Some((mv, bc)) = st.muts.get(&MutKey::Out(w)).cloned() else {
                             return Err("a mutable byte run is not available at this point".to_string());
                         };
                         if !matches!(msz, 1 | 2 | 4 | 8) {

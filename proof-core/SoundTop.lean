@@ -24,9 +24,7 @@ theorem symStmt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   | vset512 _ _ => exact symVset512_sound E bind h H wf base u
   | nothing | touch _ | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ | set _ _ =>
     exact symStmt_scalar E (symLoadWordScalar_sound E) (symStore4_sound E) bind h H wf base u (fun _ _ e => by cases e) (fun _ _ e => by cases e)
-      (fun a x h8 H8 wf8 hw8 ha8 sx8 =>
-        let ⟨h1, h2, h3, h4⟩ := symStore8_sound E a x h8 H8 wf8 hw8 ha8 sx8
-        ⟨h1, h2, fun w' mv bc nm' r' n' mm hw' => h3 w' (mv, bc) nm' r' n' mm hw', h4⟩)
+      (fun a x h8 H8 wf8 hw8 ha8 sx8 => symStore8_sound E a x h8 H8 wf8 hw8 ha8 sx8)
 
 /-- What the verifier holds of a state speaks of its registers, flags, memory and vector registers, and of
 where the files' data lies: it is so of any state with the same ones (whatever its place in the code, its
@@ -123,19 +121,21 @@ theorem stackGoals_bounded {ctx : Ctx} {s : Sym} (wf : WF ctx s) {g : Row} (m : 
   · exact bounded_sub (bounded_const _ _) off
   · exact bounded_sub (wf.words.spill o ids hs).1 off
 
-theorem settle_muts {ctx : Ctx} {s s' : Sym} {items rest : Items}
-    (h : settle ctx s items = .ok (s', rest)) : s'.muts = s.muts := by
+theorem settle_muts_sub {ctx : Ctx} {s s' : Sym} {items rest : Items}
+    (h : settle ctx s items = .ok (s', rest)) :
+    ∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts := by
   unfold settle at h
   cases hsp : s.sp with
   | none =>
     simp only [hsp] at h
     split at h
-    · have := V.pure_ok h; injection this with h1 _; subst h1; rfl
-    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; have := V.pure_ok h; injection this with h1 _; subst h1; rfl
+    · have := V.pure_ok h; injection this with h1 _; subst h1; exact fun _ _ _ m => (keepOutMuts_mem m).1
+    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; have := V.pure_ok h; injection this with h1 _; subst h1
+      exact fun _ _ _ m => (keepOutMuts_mem m).1
   | some sp =>
     simp only [hsp] at h
     split at h
-    · have := V.pure_ok h; injection this with h1 _; subst h1; rfl
+    · have := V.pure_ok h; injection this with h1 _; subst h1; exact fun _ _ _ m => (pruneFrameMutsBelow_mem m).1
     · exact (refuse_ok h).elim
 
 theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -149,10 +149,11 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
       injection hs with heq _; subst s'
       exact ⟨Agree.refl _ _, Nat.le_refl _,
         ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), H.facts,
-         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩,
+         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact,
+         (fun k mv bc m => H.muts k mv bc (keepOutMuts_mem m).1), H.mutBytes⟩,
         ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), wf.facts,
          wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
-         wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+         (fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
     rw [if_neg hsame] at h
     obtain ⟨q, _, hc, he⟩ := V.bind_ok h
     cases q
@@ -161,11 +162,12 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
     exact ⟨Agree.refl _ _, Nat.le_refl _,
       ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
        fun g m => (List.mem_append.mp m).elim (entails_sound H.facts hc g) (H.facts g),
-       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩,
+       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact,
+       (fun k mv bc m => H.muts k mv bc (keepOutMuts_mem m).1), H.mutBytes⟩,
       ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
        fun _ m => (List.mem_append.mp m).elim (fun mg => stackGoals_bounded wf (List.mem_filter.mp mg).1) (wf.facts _),
        wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
-       wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+       (fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
   | some sp =>
     simp only [settle, hsp] at h
     split at h
@@ -177,12 +179,13 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
         ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, fun o v m => H.frame o v (List.mem_filter.mp m).1,
          fun o i m => H.frameW o i (List.mem_filter.mp m).1, fun o v m => H.frameB o v (List.mem_filter.mp m).1,
          fun fr m => H.frameRuns fr (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, H.wrote,
-         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩,
+         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.range, H.vecIntact,
+         (fun k mv bc m => H.muts k mv bc (pruneFrameMutsBelow_mem m).1), H.mutBytes⟩,
         ⟨wf.base, wf.reg, wf.zf, wf.cf, fun o v m => wf.frame o v (List.mem_filter.mp m).1,
          fun o i m => wf.frameW o i (List.mem_filter.mp m).1, fun o v m => wf.frameB o v (List.mem_filter.mp m).1,
          fun fr m => wf.frameRuns fr (List.mem_filter.mp m).1, wf.facts, wf.bytes, wf.spec, wf.wrote,
          wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
-         wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+         (fun k mv bc m => wf.muts k mv bc (pruneFrameMutsBelow_mem m).1), wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
     next => exact (refuse_ok h).elim
 
 /-! ## A jump on a flag -/
@@ -1353,7 +1356,7 @@ theorem symInstr_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     subst h1
     obtain ⟨ρ1, st1, c1, x1, rip1, M1, Mm1⟩ := stmts_sound E i.bind p.base u i.effect 0 e1 Hs wf Ms Mm
     have c2 := settle_sound e2 c1.holds c1.wf
-    exact ⟨.next st1, x1, _, i.next, ρ1, List.mem_cons_self .., rip1, (c1.then c2).q _, M1, by show MutsMarksOk ctx s0 ρ1 s2.muts st1.marks.mem; rw [settle_muts e2]; exact Mm1⟩
+    exact ⟨.next st1, x1, _, i.next, ρ1, List.mem_cons_self .., rip1, (c1.then c2).q _, M1, by show MutsMarksOk ctx s0 ρ1 s2.muts st1.marks.mem; exact Mm1.sub (settle_muts_sub e2)⟩
 
 /-! ## The program's own bytes, at a call -/
 
@@ -1539,42 +1542,35 @@ private theorem MutsMarksOk.afterCall {ctx : Ctx} {p q : Program} {s0 st s2m : S
     (hmp : CallMutPost ctx s0 c (afterCall p q i st) s1 s')
     (hqm : ∀ a, c.inFrame (afterCall p q i st) a = false → c.inOut (afterCall p q i st) a = false →
       s2m.marks.mem a = (afterCall p q i st).marks.mem a)
-    (hqmo : ∀ w, callCleanMutOut ctx s1 c = some w →
+    (hqmo : ((callCleanFrameOut ctx s1 c).isSome = true ∨ (callCleanMutOut ctx s1 c).isSome = true) →
       ∀ a, c.inFrame (afterCall p q i st) a = false → c.inOut (afterCall p q i st) a = true →
         s2m.marks.mem a = false)
     (Mm1 : MutsMarksOk ctx s0 ρ s1.muts st.marks.mem) :
     MutsMarksOk ctx s0 ρ' s'.muts (backFrom c.keeps st s2m).marks.mem := by
   have Mm' := Mm1.agree wf1.muts ag
-  rcases hmp with ⟨hmuts, hdisj⟩ | ⟨w, nm, r, n, mvPost, bc', hout, hmr, hmuts, hbc, hin, hother⟩
-  · rw [hmuts]
-    intro w mv bc hm
-    obtain ⟨nm, r, n, ho, hk⟩ := Mm' w mv bc hm
-    have hmr : mutRun ctx w = true := (H1.muts w mv bc hm).1
-    refine ⟨nm, r, n, ho, fun k hlt hc => ?_⟩
-    obtain ⟨hf, hout⟩ := hdisj w nm r n ho hmr k hlt
-    show s2m.marks.mem (s0.reg r + k) = false
+  rcases hmp with ⟨hsub, hdisj⟩ | ⟨k, base, n, mvPost, bc', hloc, hmem, hbc⟩
+  · intro k mv bc hm
+    obtain ⟨base, n, hloc, hk⟩ := Mm' k mv bc (hsub k mv bc hm)
+    refine ⟨base, n, hloc, fun j hlt hc => ?_⟩
+    obtain ⟨hf, hout⟩ := hdisj k mv bc base n hm hloc j hlt
+    show s2m.marks.mem (base + j) = false
     rw [hqm _ hf hout]
-    exact afterCall_marks_mem_false (hk k hlt hc)
-  · rw [hmuts]
-    intro w' mv' bc'' hm
-    unfold setMut at hm
-    rcases List.mem_cons.mp hm with h1 | h2
-    · injection h1 with hw' h2; injection h2 with hmv' hbc''; subst hw' hmv' hbc''
-      refine ⟨nm, r, n, hout, fun k hlt hc => ?_⟩
+    exact afterCall_marks_mem_false (hk j hlt hc)
+  · intro k' mv' bc'' hm
+    rcases hmem k' mv' bc'' hm with ⟨rfl, rfl, rfl⟩ | ⟨hm1, _, hother⟩
+    · refine ⟨base, n, hloc, fun j hlt hc => ?_⟩
       cases bc'' with
       | false => rw [setMutPutClean_false_clean] at hc; cases hc
       | true =>
-        obtain ⟨hf, ho⟩ := hin k hlt
-        exact hqmo w' (hbc rfl) _ hf ho
-    · have hm1 := (List.mem_filter.mp (List.mem_filter.mp h2).1).1
-      have hne : w' ≠ w := by simpa [bne_iff_ne] using (List.mem_filter.mp h2).2
-      obtain ⟨nm', r', n', ho', hk⟩ := Mm' w' mv' bc'' hm1
-      have hmr' : mutRun ctx w' = true := (H1.muts w' mv' bc'' hm1).1
-      refine ⟨nm', r', n', ho', fun k hlt hc => ?_⟩
-      obtain ⟨hf, hout'⟩ := hother w' nm' r' n' hne ho' hmr' k hlt
-      show s2m.marks.mem (s0.reg r' + k) = false
+        obtain ⟨hin, hclean⟩ := hbc rfl
+        obtain ⟨hf, ho⟩ := hin j hlt
+        exact hqmo hclean _ hf ho
+    · obtain ⟨base', n', hloc', hk⟩ := Mm' k' mv' bc'' hm1
+      refine ⟨base', n', hloc', fun j hlt hc => ?_⟩
+      obtain ⟨hf, hout'⟩ := hother base' n' hloc' j hlt
+      show s2m.marks.mem (base' + j) = false
       rw [hqm _ hf hout']
-      exact afterCall_marks_mem_false (hk k hlt hc)
+      exact afterCall_marks_mem_false (hk j hlt hc)
 
 /-- One instruction, in general: if from every state the machine can go on in, at a place the verifier
 went on at, the machine runs to its return and leaves what the contract promises, so it does from here.
@@ -1746,10 +1742,14 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
                 s2m.marks.mem a = (afterCall p q i st).marks.mem a := by
             refine ⟨by simp [s2m, postCallMarks], fun hc0 => by simp [s2m, postCallMarks, hc0], fun a hf ho => ?_⟩
             simp [s2m, postCallMarks, hf, ho]
-          have hqmo : ∀ w, callCleanMutOut ctx s1 c = some w →
+          have hqmo : ((callCleanFrameOut ctx s1 c).isSome = true ∨ (callCleanMutOut ctx s1 c).isSome = true) →
               ∀ a, c.inFrame (afterCall p q i st) a = false → c.inOut (afterCall p q i st) a = true →
-                s2m.marks.mem a = false := fun w hcm a hf ho => by
-            simp [s2m, postCallMarks, cleanAnyOut, cleanMutOut, hcm, hf, ho]
+                s2m.marks.mem a = false := fun hcl a hf ho => by
+            have hcany : cleanAnyOut = true := by
+              rcases hcl with h1 | h2
+              · simp only [cleanAnyOut, cleanOut, Bool.or_eq_true]; exact Or.inl h1
+              · simp only [cleanAnyOut, cleanMutOut, Bool.or_eq_true]; exact Or.inr h2
+            simp [s2m, postCallMarks, hcany, hf, ho]
           obtain ⟨hrip2, ρ', c'⟩ := hpost s2m hpost_m hdata_m
           have c0' : Carried ctx s0 ρ s ρ' s' s2m := ⟨Agree.mono c0.mono c'.agree, Nat.le_trans c0.mono c'.mono, c'.holds, c'.wf⟩
           have hcont := K _ i.next ρ' (backFrom c.keeps st s2m) (List.mem_cons_self ..) hrip2
@@ -2338,7 +2338,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
                   rcases rn with ⟨nm, r, n⟩
                   simp only [ho, Option.some.injEq, Prod.mk.injEq] at hfm
                   obtain ⟨rfl, rfl, rfl⟩ := hfm
-                  refine ⟨hmr, nm, r, n, (List.range n).map (fun k => (s0.mem (s0.reg r + k)).val), ho,
+                  refine ⟨s0.reg r, n, (List.range n).map (fun k => (s0.mem (s0.reg r + k)).val), ⟨hmr, nm, r, ho, rfl⟩,
                     by simp [mutValLen, ho], by simp [SVal.valid, ho], by simp [semv, ho], by simp, fun k hk => ?_⟩
                   rw [List.getElem_map, List.getElem_range]
               next => cases hfm),
@@ -2752,7 +2752,7 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
             | out w o =>
               dsimp only at hm
               split at hm
-              · cases hlk : s2a.muts.lookup w with
+              · cases hlk : s2a.muts.lookup (.out w) with
                 | none => simp only [hlk] at hm; exact (refuse_ok hm).elim
                 | some pmb =>
                   cases hg : ctx.contract.outs[w]? with
@@ -3625,8 +3625,8 @@ theorem symInstr_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setti
        fun h2 => by show FlagValEq ρa1 ρb1 s2.cf; rw [hfc]; exact FE1.2 h2⟩
     exact ⟨.next sta1, .next stb1, xa, xb, { s2 with q := s1.q }, i.next, ρa1, ρb1,
       List.mem_cons_self .., ripa, ripb, ca1.then (ca2.q s1.q), cb1.then (cb2.q s1.q),
-      Ma1, Mb1, (by show MutsMarksOk ctx a0 ρa1 s2.muts _; rw [settle_muts e2]; exact Mma1),
-      (by show MutsMarksOk ctx b0 ρb1 s2.muts _; rw [settle_muts e2]; exact Mmb1), A1, hfe2⟩
+      Ma1, Mb1, (by show MutsMarksOk ctx a0 ρa1 s2.muts _; exact Mma1.sub (settle_muts_sub e2)),
+      (by show MutsMarksOk ctx b0 ρb1 s2.muts _; exact Mmb1.sub (settle_muts_sub e2)), A1, hfe2⟩
 
 theorem symClears_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
     (ta : ctx.contract.traceAgree ctx.defs a0 b0) :
@@ -4368,14 +4368,22 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
             s2bm.marks.mem a = (afterCall p q i stb).marks.mem a :=
         ⟨by simp [s2bm, postCallMarks], fun h0 => by simp [s2bm, postCallMarks, h0],
          fun a hf ho => by simp [s2bm, postCallMarks, hf, ho]⟩
-      have hqmoa : ∀ w, callCleanMutOut ctx sk c = some w →
+      have hqmoa : ((callCleanFrameOut ctx sk c).isSome = true ∨ (callCleanMutOut ctx sk c).isSome = true) →
           ∀ a, c.inFrame (afterCall p q i sta) a = false → c.inOut (afterCall p q i sta) a = true →
-            s2am.marks.mem a = false := fun w hcm a hf ho => by
-        simp [s2am, postCallMarks, cleanAnyOut, cleanMutOut, hcm, hf, ho]
-      have hqmob : ∀ w, callCleanMutOut ctx sk c = some w →
+            s2am.marks.mem a = false := fun hcl a hf ho => by
+        have hcany : cleanAnyOut = true := by
+          rcases hcl with h1 | h2
+          · simp only [cleanAnyOut, cleanOut, Bool.or_eq_true]; exact Or.inl h1
+          · simp only [cleanAnyOut, cleanMutOut, Bool.or_eq_true]; exact Or.inr h2
+        simp [s2am, postCallMarks, hcany, hf, ho]
+      have hqmob : ((callCleanFrameOut ctx sk c).isSome = true ∨ (callCleanMutOut ctx sk c).isSome = true) →
           ∀ a, c.inFrame (afterCall p q i stb) a = false → c.inOut (afterCall p q i stb) a = true →
-            s2bm.marks.mem a = false := fun w hcm a hf ho => by
-        simp [s2bm, postCallMarks, cleanAnyOut, cleanMutOut, hcm, hf, ho]
+            s2bm.marks.mem a = false := fun hcl a hf ho => by
+        have hcany : cleanAnyOut = true := by
+          rcases hcl with h1 | h2
+          · simp only [cleanAnyOut, cleanOut, Bool.or_eq_true]; exact Or.inl h1
+          · simp only [cleanAnyOut, cleanMutOut, Bool.or_eq_true]; exact Or.inr h2
+        simp [s2bm, postCallMarks, hcany, hf, ho]
       obtain ⟨hripa2, ρa', ca'⟩ := hposta s2am (post_fields hpost2a rfl rfl rfl rfl) hdata2a
       obtain ⟨hripb2, ρb', cb'⟩ := hpostb s2bm (post_fields hpost2b rfl rfl rfl rfl) hdata2b
       have c0a' : Carried ctx a0 ρa s ρa' s' s2am := ⟨Agree.mono c0a.mono ca'.agree, Nat.le_trans c0a.mono ca'.mono, ca'.holds, ca'.wf⟩
@@ -5393,10 +5401,14 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
               s2m.marks.mem a = (afterCall p q i st).marks.mem a :=
           ⟨by simp [s2m, postCallMarks], fun h0 => by simp [s2m, postCallMarks, hcr_imp h0],
            fun a hf ho => by simp [s2m, postCallMarks, hf, ho]⟩
-        have hqmo : ∀ w, callCleanMutOut ctx sk c = some w →
+        have hqmo : ((callCleanFrameOut ctx sk c).isSome = true ∨ (callCleanMutOut ctx sk c).isSome = true) →
             ∀ a, c.inFrame (afterCall p q i st) a = false → c.inOut (afterCall p q i st) a = true →
-              s2m.marks.mem a = false := fun w hcm a hf ho => by
-          have hco_t : co = true := hco_imp (by simp [cleanAnyOut, cleanMutOut, hcm])
+              s2m.marks.mem a = false := fun hcl a hf ho => by
+          have hcany : cleanAnyOut = true := by
+            rcases hcl with h1 | h2
+            · simp only [cleanAnyOut, cleanOut, Bool.or_eq_true]; exact Or.inl h1
+            · simp only [cleanAnyOut, cleanMutOut, Bool.or_eq_true]; exact Or.inr h2
+          have hco_t : co = true := hco_imp hcany
           simp [s2m, postCallMarks, hco_t, hf, ho]
         obtain ⟨hrip2, ρ', c'⟩ := hpost s2m hpost_m hdata_m
         have c0' : Carried ctx s0 ρ s ρ' s' s2m := ⟨Agree.mono c0.mono c'.agree, Nat.le_trans c0.mono c'.mono, c'.holds, c'.wf⟩

@@ -1152,7 +1152,7 @@ private theorem mutShownOne_sound {p : Program} (E : Setting ctx p s0) (kind : S
     simp only [Nat.sub_zero] at hw
     by_cases hmr : mutRun ctx w = true
     · simp only [hmr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-      cases hlk : s.muts.lookup w with
+      cases hlk : s.muts.lookup (.out w) with
       | none => simp only [hlk] at h; exact (refuse_ok h).elim
       | some pmb =>
         rcases pmb with ⟨mvAct, bcAct⟩
@@ -1162,9 +1162,10 @@ private theorem mutShownOne_sound {p : Program} (E : Setting ctx p s0) (kind : S
         simp only [hbadq, Bool.false_eq_true, ↓reduceIte] at h
         obtain ⟨⟨mvSpec, s1⟩, _, e1, h⟩ := V.bind_ok h
         have hmut_mem := frameLookup_mem hlk
-        obtain ⟨_, nm', r', n', bsAct, ho', hmlAct, hvAct, hsemAct, hlenAct, hmemAct⟩ := H.muts w mvAct bcAct hmut_mem
+        obtain ⟨base', n', bsAct, hloc, hmlAct, hvAct, hsemAct, hlenAct, hmemAct⟩ := H.muts (.out w) mvAct bcAct hmut_mem
+        obtain ⟨_, nm', r', ho', rfl⟩ := hloc
         rw [hw] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with hr' hn'; subst hr' hn'
-        have hbAct := wf.muts w mvAct bcAct hmut_mem
+        have hbAct := wf.muts (.out w) mvAct bcAct hmut_mem
         obtain ⟨habB, habV, habL⟩ := peelPuts_base_props hbAct hvAct hmlAct
         obtain ⟨ρ1, c1, hbSpec, hvSpec, hmlSpec, hvalSpec⟩ := evalMutSpec_sound E DEEP e1 H wf habB habV habL envb envv
         have hsemAct1 : semv ctx s0 ρ1 mvAct = .bytes bsAct := by rw [← semv_agree hbAct c1.agree, hsemAct]
@@ -1191,7 +1192,8 @@ private theorem mutShownOne_sound {p : Program} (E : Setting ctx p s0) (kind : S
             cases hmc : mutAllClean bcAct mvAct with
             | true => rfl
             | false => simp [hq, hmc] at hbadq
-          obtain ⟨nm2, r2, n2, ho2, hmk⟩ := Mm w mvAct bcAct hmut_mem
+          obtain ⟨base2, n2, hloc2, hmk⟩ := Mm (.out w) mvAct bcAct hmut_mem
+          obtain ⟨_, nm2, r2, ho2, rfl⟩ := hloc2
           rw [hw] at ho2; injection ho2 with ho2; injection ho2 with _ ho2; injection ho2 with hr2 hn2; subst hr2 hn2
           exact hmk k hk (mutAllClean_sound hall k)
     · simp only [Bool.eq_false_iff.mpr hmr, Bool.not_false, ↓reduceIte] at h; exact (refuse_ok h).elim
@@ -1288,45 +1290,46 @@ private theorem supposeMut_sound {p : Program} (E : Setting ctx p s0) (pl : Plac
       rw [henv ρ1 c1.agree] at hvalmv
       have hsem_eq : semv ctx s0 ρ1 mv = .bytes ((List.range n).map fun k => (st.mem (s0.reg r + k)).val) :=
         Value.unique hvalmv hve0
-      have hH1 : Holds ctx s0 ρ1 { g1 with muts := setMut g1.muts w (setMutPutClean quiet mv) quiet } st :=
+      have hH1 : Holds ctx s0 ρ1 { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet } st :=
         ⟨c1.holds.entry, c1.holds.data, c1.holds.reg, c1.holds.small, c1.holds.zf, c1.holds.cf,
          c1.holds.frame, c1.holds.frameW, c1.holds.frameB, c1.holds.frameRuns, c1.holds.facts,
          c1.holds.bytes, c1.holds.spec, c1.holds.mem, c1.holds.wrote, c1.holds.words, c1.holds.known,
          c1.holds.range, c1.holds.vecIntact,
-         (fun w' mv' bc' m' => by
+         (fun k' mv' bc' m' => by
            simp only [setMut, List.mem_cons] at m'
            rcases m' with heq | m'
            · simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, hbc⟩ := heq
-             refine ⟨hmr, runNm, r, n, (List.range n).map (fun k => (st.mem (s0.reg r + k)).val), hw,
+             refine ⟨s0.reg r, n, (List.range n).map (fun k => (st.mem (s0.reg r + k)).val),
+               ⟨hmr, runNm, r, hw, rfl⟩,
                by rw [setMutPutClean_len]; exact hmlmv,
                setMutPutClean_valid quiet hvmv,
                by rw [setMutPutClean_semv]; exact hsem_eq,
                by simp, fun k hk => by simp [hk]⟩
-           · exact c1.holds.muts w' mv' bc' (List.mem_filter.mp m').1),
+           · exact c1.holds.muts k' mv' bc' (List.mem_filter.mp m').1),
          c1.holds.mutBytes⟩
-      have hwf1 : WF ctx { g1 with muts := setMut g1.muts w (setMutPutClean quiet mv) quiet } :=
+      have hwf1 : WF ctx { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet } :=
         ⟨c1.wf.base, c1.wf.reg, c1.wf.zf, c1.wf.cf, c1.wf.frame, c1.wf.frameW, c1.wf.frameB, c1.wf.frameRuns,
          c1.wf.facts, c1.wf.bytes, c1.wf.spec, c1.wf.wrote, c1.wf.words.mono rfl rfl rfl (Nat.le_refl _), c1.wf.known, c1.wf.range,
-         (fun w' mv' bc' m' => by
+         (fun k' mv' bc' m' => by
            simp only [setMut, List.mem_cons] at m'
            rcases m' with heq | m'
            · simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, _⟩ := heq
              exact setMutPutClean_bounded quiet hbmv
-           · exact c1.wf.muts w' mv' bc' (List.mem_filter.mp m').1),
+           · exact c1.wf.muts k' mv' bc' (List.mem_filter.mp m').1),
          c1.wf.mutBytes, c1.wf.noMutWrote, c1.wf.noMutWroteW, c1.wf.noMutRange⟩
       refine ⟨ρ1, ⟨c1.agree, c1.mono, hH1, hwf1⟩, ?_⟩
-      intro Mm hqm w' mv' bc' m'
+      intro Mm hqm k' mv' bc' m'
       simp only [setMut, List.mem_cons] at m'
       rcases m' with heq | m'
       · simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, hbc⟩ := heq
-        refine ⟨runNm, r, n, hw, fun k hk hcl => ?_⟩
+        refine ⟨s0.reg r, n, ⟨hmr, runNm, r, hw, rfl⟩, fun k hk hcl => ?_⟩
         rw [hbc] at hcl
         cases quiet with
         | false => rw [setMutPutClean_false_clean] at hcl; cases hcl
-        | true => exact hqm rfl w' r n rfl hw k hk
+        | true => exact hqm rfl w r n rfl hw k hk
       · have m1 := (List.mem_filter.mp m').1
         rw [evalPlaceMut_muts true DEEP e1] at m1
-        exact (Mm.agree wf.muts c1.agree) w' mv' bc' m1
+        exact (Mm.agree wf.muts c1.agree) k' mv' bc' m1
     · simp only [Bool.eq_false_iff.mpr hmr, Bool.not_false, ↓reduceIte] at h; exact (refuse_ok h).elim
 
 theorem supposeMut_all_sound {p : Program} (E : Setting ctx p s0) (pl : Place) {g0 : Sym} :

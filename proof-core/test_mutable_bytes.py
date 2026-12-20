@@ -1928,6 +1928,836 @@ extern "C" fn bad_ret_no_old(st: &mut [u8; 16], i: trace u64, v: u8) -> u8
                     f"{label} rust msg: {out_r}",
                 )
 
+    def test_12_phase2_local_stack_arenas_and_native_exec(self):
+        """Phase 2 Controls P1, P2, P4: local stack mutable byte arenas (`var st: [u8; N]`)
+        with explicit `&out` init, `&mut` helper delegation, `&` read-only helpers, direct
+        constant-offset readback, disjoint second arena preservation, re-initialization restoring
+        cleanliness, and native Linux x86-64 execution."""
+        # P1: Owner with NO `&mut` parameters delegates `var st: [u8; 64]` to `&out`, `&mut` twice,
+        # read-only `&` helper, and direct constant-offset read `st[0]`.
+        src_p1 = """
+spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero64_spec() -> [u8; 64] { [zero_b(k) for k in 0..64] }
+spec fn step_spec(s: [u8; 64], i: u64, v: u64) -> [u8; 64] { s with [i: v] }
+spec fn peek_spec(s: [u8; 64], k: u64) -> u64 { s[k] }
+
+fn zero64(out: &out [trace u8; 64])
+    ensures out == zero64_spec()
+    stack(64)
+{
+    for i in 0..64
+        invariant out[0..i] == zero64_spec()[0..i]
+    {
+        out[i] := 0
+    }
+}
+
+fn step_once(st: &mut [trace u8; 64], i: trace u64, v: trace u64) -> trace u64
+    requires i < 64, v < 256
+    ensures result == old(st)[i]
+    ensures st == step_spec(old(st), i, v)
+    stack(64)
+{
+    let prev: u64 = st[i]
+    st[i] := v
+    return prev
+}
+
+fn peek64(st: &[trace u8; 64], k: trace u64) -> trace u8
+    requires k < 64
+    ensures result == peek_spec(st, k)
+    stack(64)
+{
+    let b: u8 = st[k]
+    return b
+}
+
+extern "C" fn owner64(i: trace u64, a: trace u64, j: trace u64, b: trace u64, k: trace u64) -> u64
+    requires i < 64, a < 256, j < 64, b < 256, k < 64
+    ensures result == peek_spec(step_spec(step_spec(zero64_spec(), i, a), j, b), k) * 256 +
+                      step_spec(step_spec(zero64_spec(), i, a), j, b)[0]
+    stack(256)
+{
+    var st: [u8; 64] align(16)
+    zero64(&out st)
+    let _p1: u64 = step_once(&mut st, i, a)
+    let _p2: u64 = step_once(&mut st, j, b)
+    let pk: u8 = peek64(&st, k)
+    let b0: u8 = st[0]
+    return pk * 256 + b0
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(p1=arch):
+                aud, dt, _ = _pack_and_audit(src_p1, fn_name="owner64", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+                self.assertEqual(set(aud["verifiers"]), {"odeverify", "verify2"})
+                self.assertTrue(all(v["ok"] for v in aud["verifiers"].values()), aud)
+                self.assertLess(dt, 3.0)
+
+        # P2 + P4 (positive): Disjoint second arena `b` stays intact & trace-clean while `a` is
+        # mutated with a non-trace value; re-initializing `a` via `&out` restores cleanliness.
+        src_p2 = """
+spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero16_spec() -> [u8; 16] { [zero_b(k) for k in 0..16] }
+spec fn set1_spec(s: [u8; 16], i: u64, v: u64) -> [u8; 16] { s with [i: v] }
+spec fn peek_spec(s: [u8; 16], k: u64) -> u64 { s[k] }
+
+fn zero16(out: &out [trace u8; 16])
+    ensures out == zero16_spec()
+    stack(64)
+{
+    for i in 0..16
+        invariant out[0..i] == zero16_spec()[0..i]
+    {
+        out[i] := 0
+    }
+}
+
+fn set_clean(st: &mut [trace u8; 16], i: trace u64, v: trace u64)
+    requires i < 16, v < 256
+    ensures st == set1_spec(old(st), i, v)
+    stack(64)
+{
+    st[i] := v
+}
+
+fn set_dirty(st: &mut [u8; 16], i: trace u64, v: u64)
+    requires i < 16, v < 256
+    ensures st == set1_spec(old(st), i, v)
+    stack(64)
+{
+    st[i] := v
+}
+
+fn peek_clean(st: &[trace u8; 16], k: trace u64) -> trace u64
+    requires k < 16
+    ensures result == peek_spec(st, k)
+    stack(64)
+{
+    let b: u64 = st[k]
+    return b
+}
+
+extern "C" fn two_arenas_reinit(i: trace u64, v: trace u64, hidden_v: u64, k: trace u64) -> u64
+    requires i < 16, v < 256, hidden_v < 256, k < 16
+    ensures result == (if peek_spec(zero16_spec(), 0) == 0 {
+        if peek_spec(set1_spec(zero16_spec(), i, v), k) == 0 { 1 } else { 2 }
+    } else { 0 })
+    stack(256)
+{
+    var a: [u8; 16] align(16)
+    var b: [u8; 16] align(16)
+    zero16(&out a)
+    zero16(&out b)
+    set_dirty(&mut a, i, hidden_v)
+    let bv: u64 = peek_clean(&b, 0)
+    zero16(&out a)
+    set_clean(&mut a, i, v)
+    let av: u64 = peek_clean(&a, k)
+    if bv == 0 {
+        if av == 0 {
+            return 1
+        }
+        return 2
+    }
+    return 0
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(p2_reinit=arch):
+                aud, _, _ = _pack_and_audit(src_p2, fn_name="two_arenas_reinit", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+
+        if sys.platform == "linux" and os.uname().machine == "x86_64":
+            import ctypes
+            with tempfile.TemporaryDirectory(prefix="ode_mut_exec12_") as td:
+                old_cache = os.environ.get("ODE_PROOF_CACHE")
+                os.environ["ODE_PROOF_CACHE"] = "0"
+                try:
+                    for tag, src, fn_nm in (("p1", src_p1, "owner64"), ("p2", src_p2, "two_arenas_reinit")):
+                        src_p = Path(td) / f"{tag}.ode"
+                        obj_p = Path(td) / f"{tag}.o"
+                        so_p = Path(td) / f"{tag}.so"
+                        src_p.write_text(src, encoding="utf-8")
+                        res = ode_audit.pack_verified(
+                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64",
+                            c_abi=True, verifier="both",
+                        )
+                        self.assertEqual(res["verdict"], "shown", res)
+                        subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
+                        lib = ctypes.CDLL(str(so_p))
+                        sym = getattr(lib, res["symbol"])
+                        if tag == "p1":
+                            sym.argtypes = [ctypes.c_uint64] * 5
+                            sym.restype = ctypes.c_uint64
+                            for i, a, j, b, k in (
+                                (0, 0x42, 5, 0x99, 5),
+                                (0, 0x42, 0, 0x77, 0),
+                                (7, 0x12, 63, 0xEF, 10),
+                            ):
+                                st = [0] * 64
+                                st[i] = a
+                                st[j] = b
+                                self.assertEqual(sym(i, a, j, b, k), st[k] * 256 + st[0])
+                        else:
+                            sym.argtypes = [ctypes.c_uint64] * 4
+                            sym.restype = ctypes.c_uint64
+                            self.assertEqual(sym(3, 0x55, 0xEE, 3), 2)
+                            self.assertEqual(sym(3, 0x55, 0xEE, 4), 1)
+                            self.assertEqual(sym(3, 0, 0xEE, 3), 1)
+                finally:
+                    if old_cache is None:
+                        os.environ.pop("ODE_PROOF_CACHE", None)
+                    else:
+                        os.environ["ODE_PROOF_CACHE"] = old_cache
+
+    def test_13_phase2_non8_len13_and_64k_scale(self):
+        """Phase 2 Control P3: non-8-multiple `n = 13` local stack arena (`symCallFrameInit`)
+        on both ISAs + O(1) large-arena loop-inside-helper (`64 KiB` on x86-64, `3840 B > 2048 B`
+        on AArch64) with native Linux x86-64 execution."""
+        src_13 = """
+spec fn zero13_spec() -> [u8; 13] {
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+spec fn set13_spec(s: [u8; 13], i: u64, v: u64) -> [u8; 13] { s with [i: v] }
+spec fn peek13_spec(s: [u8; 13], k: u64) -> u64 { s[k] }
+
+fn zero13(out: &out [trace u8; 13])
+    ensures out == zero13_spec()
+    stack(64)
+{
+    out[0] := 0
+    out[1] := 0
+    out[2] := 0
+    out[3] := 0
+    out[4] := 0
+    out[5] := 0
+    out[6] := 0
+    out[7] := 0
+    out[8] := 0
+    out[9] := 0
+    out[10] := 0
+    out[11] := 0
+    out[12] := 0
+}
+
+fn set13(st: &mut [trace u8; 13], i: trace u64, v: trace u64)
+    requires i < 13, v < 256
+    ensures st == set13_spec(old(st), i, v)
+    stack(64)
+{
+    st[i] := v
+}
+
+fn peek13(st: &[trace u8; 13], k: trace u64) -> trace u64
+    requires k < 13
+    ensures result == peek13_spec(st, k)
+    stack(64)
+{
+    let b: u64 = st[k]
+    return b
+}
+
+extern "C" fn owner13(i: trace u64, v: trace u64, j: trace u64, w: trace u64, k: trace u64) -> u64
+    requires i < 13, v < 256, j < 13, w < 256, k < 13
+    ensures result == peek13_spec(set13_spec(set13_spec(zero13_spec(), i, v), j, w), k)
+    stack(256)
+{
+    var st: [u8; 13]
+    zero13(&out st)
+    set13(&mut st, i, v)
+    set13(&mut st, j, w)
+    let r: u64 = peek13(&st, k)
+    return r
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(len13=arch):
+                aud, _, _ = _pack_and_audit(src_13, fn_name="owner13", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+
+        def mk_large(n_bytes: int, stack_sz: int) -> str:
+            return f"""
+spec fn zero_b(k: nat) -> nat {{ 0 }}
+spec fn zero_spec() -> [u8; {n_bytes}] {{ [zero_b(k) for k in 0..{n_bytes}] }}
+spec fn fill_step(s: [u8; {n_bytes}], i: u64, v: u64) -> [u8; {n_bytes}]
+    decreases i
+{{
+    if i == 0 {{ s }} else {{ fill_step(s, i - 1, v) with [i - 1: v] }}
+}}
+spec fn peek_spec(s: [u8; {n_bytes}], k: u64) -> u64 {{ s[k] }}
+
+fn zero_buf(out: &out [u8; {n_bytes}])
+    ensures out == zero_spec()
+    stack(64)
+{{
+    for i in 0..{n_bytes}
+        invariant out[0..i] == zero_spec()[0..i]
+    {{
+        out[i] := 0
+    }}
+}}
+
+fn fill_buf(st: &mut [u8; {n_bytes}], n: trace u64, v: u64)
+    requires n <= {n_bytes}, v < 256
+    ensures st == fill_step(old(st), n, v)
+    stack(64)
+{{
+    for i in 0..n
+        invariant st == fill_step(old(st), i, v)
+    {{
+        st[i] := v
+    }}
+}}
+
+fn peek_buf(st: &[u8; {n_bytes}], k: trace u64) -> u64
+    requires k < {n_bytes}
+    ensures result == peek_spec(st, k)
+    stack(64)
+{{
+    let b: u64 = st[k]
+    return b
+}}
+
+extern "C" fn owner_large(n: trace u64, v: u64, k: trace u64) -> u64
+    requires n <= {n_bytes}, v < 256, k < {n_bytes}
+    ensures result == peek_spec(fill_step(zero_spec(), n, v), k)
+    stack({stack_sz})
+{{
+    var st: [u8; {n_bytes}] align(16)
+    zero_buf(&out st)
+    fill_buf(&mut st, n, v)
+    let r: u64 = peek_buf(&st, k)
+    return r
+}}
+"""
+
+        for arch, n_bytes, stack_sz in (("x86_64", 65536, 66048), ("arm64", 3840, 4096)):
+            with self.subTest(large=arch, n=n_bytes):
+                aud, dt, _ = _pack_and_audit(mk_large(n_bytes, stack_sz), fn_name="owner_large", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+                self.assertLess(dt, 4.0)
+                self.assertLess(aud["proof_bytes"], 4096)
+
+        if sys.platform == "linux" and os.uname().machine == "x86_64":
+            import ctypes
+            with tempfile.TemporaryDirectory(prefix="ode_mut_exec13_") as td:
+                old_cache = os.environ.get("ODE_PROOF_CACHE")
+                os.environ["ODE_PROOF_CACHE"] = "0"
+                try:
+                    # Native execution of n = 13 and n = 65536
+                    for tag, src, fn_nm in (
+                        ("n13", src_13, "owner13"),
+                        ("n64k", mk_large(65536, 66048), "owner_large"),
+                    ):
+                        src_p = Path(td) / f"{tag}.ode"
+                        obj_p = Path(td) / f"{tag}.o"
+                        so_p = Path(td) / f"{tag}.so"
+                        src_p.write_text(src, encoding="utf-8")
+                        res = ode_audit.pack_verified(
+                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64",
+                            c_abi=True, verifier="both",
+                        )
+                        self.assertEqual(res["verdict"], "shown", res)
+                        subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
+                        lib = ctypes.CDLL(str(so_p))
+                        sym = getattr(lib, res["symbol"])
+                        if tag == "n13":
+                            sym.argtypes = [ctypes.c_uint64] * 5
+                            sym.restype = ctypes.c_uint64
+                            self.assertEqual(sym(0, 11, 12, 99, 12), 99)
+                            self.assertEqual(sym(12, 11, 12, 99, 12), 99)
+                            self.assertEqual(sym(0, 11, 12, 99, 5), 0)
+                        else:
+                            sym.argtypes = [ctypes.c_uint64] * 3
+                            sym.restype = ctypes.c_uint64
+                            self.assertEqual(sym(0, 0xAB, 0), 0)
+                            self.assertEqual(sym(5, 0xAB, 4), 0xAB)
+                            self.assertEqual(sym(5, 0xAB, 5), 0)
+                            self.assertEqual(sym(65536, 0x5E, 65535), 0x5E)
+                finally:
+                    if old_cache is None:
+                        os.environ.pop("ODE_PROOF_CACHE", None)
+                    else:
+                        os.environ["ODE_PROOF_CACHE"] = old_cache
+
+    def test_14_phase2_negative_controls_both_verifiers(self):
+        """Phase 2 Negative Controls N1-N9: both `odeverify` and `ode-verify2` must refuse
+        every before-init, misaligned, wrong-length, aliased, invalidated, loop/join-dropped,
+        tail-call, dirty-trace, and named-result local stack arena violation."""
+        zero16_fn = (
+            "def z16 = (list (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0)"
+            " (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0))\n"
+            "fn zero16\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 0)\n"
+            "i 3 6 .mov 8 (.mem .rdi 1) (.imm 0)\n"
+            "i 6 9 .mov 8 (.mem .rdi 2) (.imm 0)\n"
+            "i 9 12 .mov 8 (.mem .rdi 3) (.imm 0)\n"
+            "i 12 15 .mov 8 (.mem .rdi 4) (.imm 0)\n"
+            "i 15 18 .mov 8 (.mem .rdi 5) (.imm 0)\n"
+            "i 18 21 .mov 8 (.mem .rdi 6) (.imm 0)\n"
+            "i 21 24 .mov 8 (.mem .rdi 7) (.imm 0)\n"
+            "i 24 27 .mov 8 (.mem .rdi 8) (.imm 0)\n"
+            "i 27 30 .mov 8 (.mem .rdi 9) (.imm 0)\n"
+            "i 30 33 .mov 8 (.mem .rdi 10) (.imm 0)\n"
+            "i 33 36 .mov 8 (.mem .rdi 11) (.imm 0)\n"
+            "i 36 39 .mov 8 (.mem .rdi 12) (.imm 0)\n"
+            "i 39 42 .mov 8 (.mem .rdi 13) (.imm 0)\n"
+            "i 42 45 .mov 8 (.mem .rdi 14) (.imm 0)\n"
+            "i 45 48 .mov 8 (.mem .rdi 15) (.imm 0)\n"
+            "i 48 49 .ret\n"
+            "arg out out 16\n"
+            "ensures out (num 0) (num 16) (call z16)\n"
+            "stack 0\n"
+        )
+        zero8_fn = (
+            "def z8 = (list (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0) (num 0))\n"
+            "fn zero8\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 0)\n"
+            "i 3 6 .mov 8 (.mem .rdi 1) (.imm 0)\n"
+            "i 6 9 .mov 8 (.mem .rdi 2) (.imm 0)\n"
+            "i 9 12 .mov 8 (.mem .rdi 3) (.imm 0)\n"
+            "i 12 15 .mov 8 (.mem .rdi 4) (.imm 0)\n"
+            "i 15 18 .mov 8 (.mem .rdi 5) (.imm 0)\n"
+            "i 18 21 .mov 8 (.mem .rdi 6) (.imm 0)\n"
+            "i 21 24 .mov 8 (.mem .rdi 7) (.imm 0)\n"
+            "i 24 25 .ret\n"
+            "arg out out 8\n"
+            "ensures out (num 0) (num 8) (call z8)\n"
+            "stack 0\n"
+        )
+        mut16_fn = (
+            "fn m16\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 3 4 .ret\n"
+            "arg st inout 16\n"
+            "hidden st\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+        mut16_trace_fn = (
+            "fn m16t\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 3 4 .ret\n"
+            "arg st inout 16\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+        mut16_dirty_fn = (
+            "fn m16d\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.reg .rsi)\n"
+            "i 3 4 .ret\n"
+            "arg st inout 16\n"
+            "arg sec number\n"
+            "hidden st\n"
+            "hidden sec\n"
+            "below sec 256\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (name sec))\n"
+            "stack 0\n"
+        )
+        mut8_fn = (
+            "fn m8\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 3 4 .ret\n"
+            "arg st inout 8\n"
+            "hidden st\n"
+            "ensures st (num 0) (num 8) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+        mut16_alias_fn = (
+            "fn m16a\n"
+            "i 0 3 .movzx8 .rax (.mem .rsi 0)\n"
+            "i 3 5 .mov 8 (.mem .rdi 0) (.reg .rax)\n"
+            "i 5 6 .ret\n"
+            "arg st inout 16\n"
+            "arg ro bytes 16\n"
+            "hidden st\n"
+            "hidden ro\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (index (name ro) (num 0)))\n"
+            "stack 0\n"
+        )
+        peek16_trace_fn = (
+            "fn pk16t\n"
+            "i 0 3 .movzx8 .rax (.mem .rdi 0)\n"
+            "i 3 4 .ret\n"
+            "arg st bytes 16\n"
+            "returns (index (name st) (num 0))\n"
+            "retbelow 256\n"
+            "stack 0\n"
+        )
+        mut16_named_res_fn = (
+            "fn m16res\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 3 6 .mov 64 (.reg .rax) (.imm 0)\n"
+            "i 6 7 .ret\n"
+            "arg st inout 16\n"
+            "hidden st\n"
+            "result r\n"
+            "retbelow 256\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+
+        # Positive sanity check: zero16 -> m16 -> read st[0] returns 7 (proves the base harness is valid!)
+        base_ok_stmt = (
+            zero16_fn + mut16_fn
+            + "fn caller\n"
+            "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+            "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+            "i 7 12 .call zero16\n"
+            "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+            "i 15 20 .call m16\n"
+            "i 20 24 .movzx8 .rax (.mem .rsp 0)\n"
+            "i 24 28 .add 64 (.reg .rsp) (.imm 24)\n"
+            "i 28 29 .ret\n"
+            "returns (num 7)\n"
+            "retbelow 256\n"
+            "stack 32\n"
+        )
+        ok_l, out_l, ok_r, out_r = _run_both_verifiers(base_ok_stmt, "for zero16\nfor m16\nfor caller\n")
+        self.assertTrue(ok_l, f"odeverify rejected positive base harness: {out_l}")
+        self.assertTrue(ok_r, f"ode-verify2 rejected positive base harness: {out_r}")
+
+        neg_cases = [
+            # N1: &mut st before any &out initialization
+            (
+                "N1_uninit_frame_mut",
+                mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call m16\n"
+                "i 12 16 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 16 20 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 20 21 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for m16\nfor caller\n",
+            ),
+            # N2a: interior offset (&mut st + 8)
+            (
+                "N2a_interior_offset",
+                zero16_fn + mut8_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 15 19 .add 64 (.reg .rdi) (.imm 8)\n"
+                "i 19 24 .call m8\n"
+                "i 24 28 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 28 32 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 32 33 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m8\nfor caller\n",
+            ),
+            # N2b: wrong length (&mut [u8; 8] on 16 B arena at offset 0)
+            (
+                "N2b_wrong_length",
+                zero16_fn + mut8_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 15 20 .call m8\n"
+                "i 20 24 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 24 28 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 28 29 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m8\nfor caller\n",
+            ),
+            # N3: aliased &mut st + &st in one call
+            (
+                "N3_aliased_mut_and_ro",
+                zero16_fn + mut16_alias_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 15 18 .mov 64 (.reg .rsi) (.reg .rsp)\n"
+                "i 18 23 .call m16a\n"
+                "i 23 27 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 27 31 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 31 32 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16a\nfor caller\n",
+            ),
+            # N4a: overlapping scalar 8-byte store invalidates arena
+            (
+                "N4a_scalar8_invalidates",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 16 .mov 64 (.reg .rax) (.imm 99)\n"
+                "i 16 20 .mov 64 (.mem .rsp 0) (.reg .rax)\n"
+                "i 20 23 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 23 28 .call m16\n"
+                "i 28 32 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 32 36 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 36 37 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\n",
+            ),
+            # N4b: overlapping scalar 1-byte store invalidates arena
+            (
+                "N4b_scalar1_invalidates",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 16 .mov 8 (.mem .rsp 3) (.imm 9)\n"
+                "i 16 19 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 19 24 .call m16\n"
+                "i 24 28 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 28 32 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 32 33 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\n",
+            ),
+            # N4c: overlapping 4-byte store invalidates arena
+            (
+                "N4c_scalar4_invalidates",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 16 .mov 64 (.reg .rax) (.imm 7)\n"
+                "i 16 20 .mov 32 (.mem .rsp 4) (.reg .rax)\n"
+                "i 20 23 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 23 28 .call m16\n"
+                "i 28 32 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 32 36 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 36 37 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\n",
+            ),
+            # N5a: overlapping smaller &out call drops 16 B arena
+            (
+                "N5a_overlap_out_drops",
+                zero16_fn + zero8_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 15 20 .call zero8\n"
+                "i 20 23 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 23 28 .call m16\n"
+                "i 28 32 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 32 36 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 36 37 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor zero8\nfor m16\nfor caller\n",
+            ),
+            # N5b: add rsp past cw then sub rsp back drops arena
+            (
+                "N5b_add_rsp_drops",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 16 .add 64 (.reg .rsp) (.imm 16)\n"
+                "i 16 20 .sub 64 (.reg .rsp) (.imm 16)\n"
+                "i 20 23 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 23 28 .call m16\n"
+                "i 28 32 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 32 36 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 36 37 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\n",
+            ),
+            # N6a: join place wipes local stack arena
+            (
+                "N6_join_wipes_arena",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 16 .cmp 64 (.reg .rsi) (.imm 0)\n"
+                "i 16 18 .je 22\n"
+                "i 18 22 .mov 64 (.reg .rax) (.imm 1)\n"
+                "i 22 25 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 25 30 .call m16\n"
+                "i 30 34 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 34 38 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 38 39 .ret\n"
+                "arg x number\n"
+                "arg flag number\n"
+                "below x 256\n"
+                "below flag 256\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\njoin 22\n  frame 24\nend\n",
+            ),
+            # N6b: loop place wipes local stack arena
+            (
+                "N6b_loop_wipes_arena",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 16 .mov 64 (.reg .rcx) (.imm 0)\n"
+                "i 16 20 .cmp 64 (.reg .rcx) (.imm 1)\n"
+                "i 20 22 .jae 28\n"
+                "i 22 26 .add 64 (.reg .rcx) (.imm 1)\n"
+                "i 26 28 .jmp 16\n"
+                "i 28 31 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 31 36 .call m16\n"
+                "i 36 40 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 40 44 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 44 45 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\nloop 16\n  frame 24\n  variant (sub (num 1) (reg .rcx))\n  given (le (num 0) (reg .rcx))\n  given (le (reg .rcx) (num 1))\nend\n",
+            ),
+            # N7: tail call passing &mut local stack arena refused
+            (
+                "N7_tail_call_frame_mut",
+                zero16_fn + mut16_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 15 19 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 19 24 .jmp m16\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16\nfor caller\n",
+            ),
+            # N8a: dirty arena passed to &mut [trace u8; 16] refused
+            (
+                "N8a_dirty_to_mut_trace",
+                zero16_fn + mut16_dirty_fn + mut16_trace_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rbx) (.reg .rdi)\n"
+                "i 7 10 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 10 15 .call zero16\n"
+                "i 15 18 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 18 21 .mov 64 (.reg .rsi) (.reg .rbx)\n"
+                "i 21 26 .call m16d\n"
+                "i 26 29 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 29 34 .call m16t\n"
+                "i 34 38 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 38 42 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 42 43 .ret\n"
+                "arg sec number\n"
+                "hidden sec\n"
+                "below sec 256\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 40\n",
+                "for zero16\nfor m16d\nfor m16t\nfor caller\n",
+            ),
+            # N8b: dirty arena passed to &[trace u8; 16] refused
+            (
+                "N8b_dirty_to_ro_trace",
+                zero16_fn + mut16_dirty_fn + peek16_trace_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rbx) (.reg .rdi)\n"
+                "i 7 10 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 10 15 .call zero16\n"
+                "i 15 18 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 18 21 .mov 64 (.reg .rsi) (.reg .rbx)\n"
+                "i 21 26 .call m16d\n"
+                "i 26 29 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 29 34 .call pk16t\n"
+                "i 34 38 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 38 42 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 42 43 .ret\n"
+                "arg sec number\n"
+                "hidden sec\n"
+                "below sec 256\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 40\n",
+                "for zero16\nfor m16d\nfor pk16t\nfor caller\n",
+            ),
+            # N8c: direct load + branch on dirty arena refused at verifier level
+            (
+                "N8c_dirty_direct_branch",
+                zero16_fn + mut16_dirty_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rbx) (.reg .rdi)\n"
+                "i 7 10 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 10 15 .call zero16\n"
+                "i 15 18 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 18 21 .mov 64 (.reg .rsi) (.reg .rbx)\n"
+                "i 21 26 .call m16d\n"
+                "i 26 30 .movzx8 .rax (.mem .rsp 0)\n"
+                "i 30 34 .cmp 64 (.reg .rax) (.imm 0)\n"
+                "i 34 36 .je 41\n"
+                "i 36 41 .mov 64 (.reg .rax) (.imm 1)\n"
+                "i 41 45 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 45 46 .ret\n"
+                "arg sec number\n"
+                "hidden sec\n"
+                "below sec 256\n"
+                "retbelow 256\n"
+                "stack 40\n",
+                "for zero16\nfor m16d\nfor caller\n",
+            ),
+            # N9: named result on &mut callee refused on local arena
+            (
+                "N9_named_result_mut_callee",
+                zero16_fn + mut16_named_res_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 24)\n"
+                "i 4 7 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 7 12 .call zero16\n"
+                "i 12 15 .mov 64 (.reg .rdi) (.reg .rsp)\n"
+                "i 15 20 .call m16res\n"
+                "i 20 24 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 24 28 .add 64 (.reg .rsp) (.imm 24)\n"
+                "i 28 29 .ret\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 32\n",
+                "for zero16\nfor m16res\nfor caller\n",
+            ),
+        ]
+
+        for label, stmt, prf in neg_cases:
+            with self.subTest(phase2_neg=label):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
+                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+
 
 if __name__ == "__main__":
     unittest.main()

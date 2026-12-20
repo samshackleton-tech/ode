@@ -769,6 +769,62 @@ theorem Ctx.own_eq {ctx : Ctx} {k : Nat} (h : ctx.piece = some k) (s0 : State) :
   rw [h]
   rfl
 
+instance : LawfulBEq MutKey where
+  eq_of_beq {a b} h := by
+    cases a <;> cases b <;> simp [BEq.beq, instBEqMutKey.beq] at h
+    · rw [h]
+    · rw [h.1, h.2]
+  rfl {a} := by
+    cases a <;> simp [BEq.beq, instBEqMutKey.beq]
+
+/-- Concrete memory span `[base, base + n)` and validity predicate for a tracked `MutKey`:
+- `.out w`: external caller byte-mode mutable run `ctx.contract.outs[w]? = some (nm, r, n)`, `base = s0.reg r`.
+- `.frame cw n`: live local stack arena `[s0.reg RSP + cw, s0.reg RSP + cw + n)` inside caller's stack frame. -/
+def MutKey.loc (ctx : Ctx) (s0 : State) (k : MutKey) (base n : Nat) : Prop :=
+  match k with
+  | .out w => mutRun ctx w = true ∧ ∃ nm r, ctx.contract.outs[w]? = some (nm, r, n) ∧ base = s0.reg r
+  | .frame cw n' =>
+    n = n' ∧ 0 < n ∧ -(ctx.contract.stack : Int) ≤ cw ∧ cw + (n : Int) ≤ 0 ∧
+    base = ((s0.reg RSP : Int) + cw).toNat
+
+theorem MutKey.loc_det {ctx : Ctx} {s0 : State} {k : MutKey} {b1 n1 b2 n2 : Nat}
+    (h1 : k.loc ctx s0 b1 n1) (h2 : k.loc ctx s0 b2 n2) : b1 = b2 ∧ n1 = n2 := by
+  cases k with
+  | out w =>
+    obtain ⟨_, nm1, r1, ho1, rfl⟩ := h1
+    obtain ⟨_, nm2, r2, ho2, rfl⟩ := h2
+    rw [ho1] at ho2; injection ho2 with h; injection h with _ h; injection h with hr hn
+    exact ⟨by rw [hr], hn⟩
+  | frame cw n' =>
+    obtain ⟨rfl, _, _, _, rfl⟩ := h1
+    obtain ⟨hn, _, _, _, rfl⟩ := h2
+    exact ⟨rfl, hn.symm⟩
+
+theorem dropFrameMutsOverlap_mem {muts : List (MutKey × (SVal × Bool))} {lo : Int} {len : Nat}
+    {k : MutKey} {mv : SVal} {bc : Bool}
+    (h : (k, (mv, bc)) ∈ dropFrameMutsOverlap muts lo len) :
+    (k, (mv, bc)) ∈ muts ∧ k.overlapsFrame lo len = false := by
+  unfold dropFrameMutsOverlap at h
+  obtain ⟨h1, h2⟩ := List.mem_filter.mp h
+  exact ⟨h1, by simpa using h2⟩
+
+theorem pruneFrameMutsBelow_mem {muts : List (MutKey × (SVal × Bool))} {sp : Int}
+    {k : MutKey} {mv : SVal} {bc : Bool}
+    (h : (k, (mv, bc)) ∈ pruneFrameMutsBelow muts sp) :
+    (k, (mv, bc)) ∈ muts ∧ k.survivesSp sp = true := by
+  unfold pruneFrameMutsBelow at h
+  exact List.mem_filter.mp h
+
+theorem keepOutMuts_mem {muts : List (MutKey × (SVal × Bool))}
+    {k : MutKey} {mv : SVal} {bc : Bool}
+    (h : (k, (mv, bc)) ∈ keepOutMuts muts) :
+    (k, (mv, bc)) ∈ muts ∧ ∃ w, k = .out w := by
+  unfold keepOutMuts at h
+  obtain ⟨h1, h2⟩ := List.mem_filter.mp h
+  cases k with
+  | out w => exact ⟨h1, w, rfl⟩
+  | frame _ _ => simp [MutKey.isOut] at h2
+
 /-- What the verifier holds (`s`) is so of the machine's state `st`, the unknowns being `ρ`, and `s0` the
 state at the function's entry. -/
 structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : State) : Prop where
@@ -797,12 +853,12 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
   known : ∀ k ∈ s.known, k.holds ctx s0 ρ s.terms
   range : ∀ rg, s.range = some rg → RangeHolds ctx s0 ρ rg st.mem
   vecIntact : ∀ r ∈ s.vecIntact, st.vec r = s0.vec r
-  muts : ∀ w mv bc, (w, (mv, bc)) ∈ s.muts → mutRun ctx w = true ∧ ∃ nm r n bs,
-    ctx.contract.outs[w]? = some (nm, r, n) ∧
+  muts : ∀ k mv bc, (k, (mv, bc)) ∈ s.muts → ∃ base n bs,
+    k.loc ctx s0 base n ∧
     mutValLen ctx mv = some n ∧
     mv.valid ctx s0 ρ ∧
     semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
-    ∀ k (h : k < bs.length), (st.mem (s0.reg r + k)).val = bs[k]
+    ∀ i (h : i < bs.length), (st.mem (base + i)).val = bs[i]
   mutBytes : ∀ v mv o, (v, mv, o) ∈ s.mutBytes → ∃ n bs,
     mutValLen ctx mv = some n ∧ mv.valid ctx s0 ρ ∧
     semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
@@ -1212,10 +1268,10 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
   known k m := Known.holds_mono (wf.known k m) a wf.words.table wf.words.atoms (Ext.refl _) (h.known k m)
   range rg hr := RangeHolds.agree (wf.range rg hr).1 (wf.range rg hr).2 a (h.range rg hr)
   vecIntact := h.vecIntact
-  muts w mv bc m := by
-    obtain ⟨hmr, nm, r, n, bs, h1, hml, h2, h3, h4, h5⟩ := h.muts w mv bc m
-    exact ⟨hmr, nm, r, n, bs, h1, hml, (SVal.valid_agree (wf.muts w mv bc m) a).mp h2,
-      (semv_agree (wf.muts w mv bc m) a).symm.trans h3, h4, h5⟩
+  muts k mv bc m := by
+    obtain ⟨base, n, bs, hloc, hml, h2, h3, h4, h5⟩ := h.muts k mv bc m
+    exact ⟨base, n, bs, hloc, hml, (SVal.valid_agree (wf.muts k mv bc m) a).mp h2,
+      (semv_agree (wf.muts k mv bc m) a).symm.trans h3, h4, h5⟩
   mutBytes v mv o m := by
     obtain ⟨n, bs, hml, hv, hsem, hlen, ho0, holt, hrv⟩ := h.mutBytes v mv o m
     have hbw := wf.mutBytes v mv o m
@@ -1822,11 +1878,11 @@ theorem setMutPutClean_false_clean (ρ : Nat → Int) : ∀ mv k, mutValClean fa
     · exact setMutPutClean_false_clean ρ base k
   | .inRun _, _ | .mutCall _ _ _, _ | .lin _, _ | .region _, _ | .slice _ _ _, _ | .bool _, _ | .seq _ _ _ _, _ => rfl
 
-/-- Every mutable byte-list `SVal` in `muts` has clean bytes unmarked in concrete memory marks `m`. -/
-def MutsMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (muts : List (Nat × (SVal × Bool))) (m : Nat → Bool) : Prop :=
-  ∀ w mv bc, (w, (mv, bc)) ∈ muts →
-    ∃ nm r n, ctx.contract.outs[w]? = some (nm, r, n) ∧
-      ∀ k, k < n → mutValClean bc ρ mv k = true → m (s0.reg r + k) = false
+/-- Every mutable byte-list `SVal` in `muts` has clean bytes clear in concrete memory marks `m`. -/
+def MutsMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (muts : List (MutKey × (SVal × Bool))) (m : Nat → Bool) : Prop :=
+  ∀ k mv bc, (k, (mv, bc)) ∈ muts →
+    ∃ base n, k.loc ctx s0 base n ∧
+      ∀ i, i < n → mutValClean bc ρ mv i = true → m (base + i) = false
 
 /-- Every `quiet` `mut` clause at place `pl` has all bytes of that run clear in concrete memory marks `m`. -/
 def PlaceMutMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (m : Nat → Bool) : Prop :=
@@ -1838,33 +1894,40 @@ def PlaceMutMarksOk (ctx : Ctx) (pl : Place) (s0 : State) (m : Nat → Bool) : P
 theorem MutsMarksOk.nil {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {m : Nat → Bool} :
     MutsMarksOk ctx s0 ρ [] m := fun _ _ _ h => nomatch h
 
-theorem MutsMarksOk.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {muts : List (Nat × (SVal × Bool))} {m : Nat → Bool}
-    (hb : ∀ w mv bc, (w, (mv, bc)) ∈ muts → mv.bounded n) (ag : Agree n ρ ρ') (Mm : MutsMarksOk ctx s0 ρ muts m) :
-    MutsMarksOk ctx s0 ρ' muts m := by
-  intro w mv bc hm
-  obtain ⟨nm, r, sz, ho, hk⟩ := Mm w mv bc hm
-  exact ⟨nm, r, sz, ho, fun k hlt hc => hk k hlt (by rw [← mutValClean_agree (hb w mv bc hm) ag k]; exact hc)⟩
+theorem MutsMarksOk.sub {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
+    {muts muts' : List (MutKey × (SVal × Bool))} {m : Nat → Bool}
+    (hsub : ∀ k mv bc, (k, (mv, bc)) ∈ muts' → (k, (mv, bc)) ∈ muts)
+    (Mm : MutsMarksOk ctx s0 ρ muts m) :
+    MutsMarksOk ctx s0 ρ muts' m :=
+  fun k mv bc hm => Mm k mv bc (hsub k mv bc hm)
 
-theorem MutsMarksOk.disjointStore {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {muts : List (Nat × (SVal × Bool))} {m : Nat → Bool}
+theorem MutsMarksOk.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {muts : List (MutKey × (SVal × Bool))} {m : Nat → Bool}
+    (hb : ∀ k mv bc, (k, (mv, bc)) ∈ muts → mv.bounded n) (ag : Agree n ρ ρ') (Mm : MutsMarksOk ctx s0 ρ muts m) :
+    MutsMarksOk ctx s0 ρ' muts m := by
+  intro k mv bc hm
+  obtain ⟨base, sz, hloc, hk⟩ := Mm k mv bc hm
+  exact ⟨base, sz, hloc, fun i hlt hc => hk i hlt (by rw [← mutValClean_agree (hb k mv bc hm) ag i]; exact hc)⟩
+
+theorem MutsMarksOk.disjointStore {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {muts : List (MutKey × (SVal × Bool))} {m : Nat → Bool}
     {ad sz : Nat} {b : Bool} (Mm : MutsMarksOk ctx s0 ρ muts m)
-    (hdisj : ∀ w mv bc nm r n, (w, (mv, bc)) ∈ muts → ctx.contract.outs[w]? = some (nm, r, n) →
-      ad + sz ≤ s0.reg r ∨ s0.reg r + n ≤ ad) :
+    (hdisj : ∀ k mv bc base n, (k, (mv, bc)) ∈ muts → k.loc ctx s0 base n →
+      ad + sz ≤ base ∨ base + n ≤ ad) :
     MutsMarksOk ctx s0 ρ muts (markBytes m ad sz b) := by
-  intro w mv bc hm
-  obtain ⟨nm, r, n, ho, hk⟩ := Mm w mv bc hm
-  have hd := hdisj w mv bc nm r n hm ho
-  refine ⟨nm, r, n, ho, fun k hlt hc => ?_⟩
+  intro k mv bc hm
+  obtain ⟨base, n, hloc, hk⟩ := Mm k mv bc hm
+  have hd := hdisj k mv bc base n hm hloc
+  refine ⟨base, n, hloc, fun i hlt hc => ?_⟩
   unfold markBytes
   rw [if_neg (by omega)]
-  exact hk k hlt hc
+  exact hk i hlt hc
 
 /-- Single-step effect of a verified statement on `muts` and memory marks. -/
 def MutMarkEffect (ctx : Ctx) (s0 : State) (perm : Perm) (bind : Bind) (stmt : Stmt) (storeClean : Bool)
     (ρ : Nat → Int) (s : Sym) (st : State) (ρ' : Nat → Int) (s' : Sym) : Prop :=
-  (s'.muts = s.muts ∧ ∀ f args v vs sz,
+  ((∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) ∧ ∀ f args v vs sz,
     stmtParts stmt = some (.call f args, v) → placeWidth stmt = some sz → values perm bind st args = some vs →
-    ∀ w mv bc nm r n, (w, (mv, bc)) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) →
-      sumList vs % M64 + sz ≤ s0.reg r ∨ s0.reg r + n ≤ sumList vs % M64) ∨
+    ∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n →
+      sumList vs % M64 + sz ≤ base ∨ base + n ≤ sumList vs % M64) ∨
   (∃ f args v vs sz,
     stmt = .set (.call f args) v ∧ memSize f = some sz ∧ values perm bind st args = some vs ∧
     ∀ m b, (storeClean = true → b = false) → MutsMarksOk ctx s0 ρ s.muts m →

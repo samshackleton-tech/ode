@@ -13,7 +13,7 @@ use crate::arith::{
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    mut_all_clean, set_mut_put_clean, sexpr_is_num, FlatKey, FnCtx, RangeState, RecField,
+    mut_all_clean, set_mut_put_clean, sexpr_is_num, FlatKey, FnCtx, MutKey, RangeState, RecField,
     RegionLen, SpecVal, SymState, WVal,
 };
 use crate::step::{
@@ -629,6 +629,7 @@ fn same_spec_val(
             entail_eq(&st.facts, &r_const_i64(0), o2, stream)?;
             entail_eq(&st.facts, &ctx.buf_len[b1], l2, stream)
         }
+        _ if mut_arg_plain_eq(&st.facts, a1, a2) => Ok(()),
         _ => Err(format!("mismatched non-scalar call arg `{a1:?}` vs `{a2:?}`")),
     }
 }
@@ -922,6 +923,64 @@ fn le_reader(params: &[String], mut e: &SExpr, width: usize) -> bool {
 }
 
 /// Core.sevalWith evaluates each `.cons` head before its tail, then calls
+fn find_any_mut_call_in(
+    facts: &FactList,
+    f: &str,
+    args: &[SpecVal],
+    act: &SpecVal,
+) -> Option<SpecVal> {
+    match act {
+        SpecVal::MutCall(_, f2, vs2) => {
+            if f2 == f && mut_args_plain_eq(facts, vs2, args) {
+                Some(act.clone())
+            } else {
+                for v in vs2 {
+                    if let Some(found) = find_any_mut_call_in(facts, f, args, v) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+        }
+        SpecVal::Put(base, _, _, _) => find_any_mut_call_in(facts, f, args, base),
+        _ => None,
+    }
+}
+
+fn find_witnessed_mut_call(st: &SymState, f: &str, args: &[SpecVal]) -> Option<SpecVal> {
+    for (mv, _) in st.muts.values() {
+        if let Some(found) = find_any_mut_call_in(&st.facts, f, args, mv) {
+            return Some(found);
+        }
+    }
+    for (a, b) in &st.eqs {
+        for sv in [a, b] {
+            if let SpecVal::Call(_, cargs) = sv {
+                for arg in cargs {
+                    if let Some(found) = find_any_mut_call_in(&st.facts, f, args, arg) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    for (sv, _) in &st.defined_nat {
+        if let SpecVal::Call(_, cargs) = sv {
+            for arg in cargs {
+                if let Some(found) = find_any_mut_call_in(&st.facts, f, args, arg) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    for (mv, _, _) in &st.mut_bytes {
+        if let Some(found) = find_any_mut_call_in(&st.facts, f, args, mv) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// argumentV on the way back. Opening a call can consume proof records and
 /// establish a value for an earlier item. Keep the result in source order.
 fn eval_arguments(
@@ -938,9 +997,15 @@ fn eval_arguments(
     let mut args = Vec::with_capacity(raw.len());
     for (v, hi) in raw.into_iter().rev() {
         args.push(match v {
-            SpecVal::Call(_, _) => SpecVal::Row(as_num_with(
-                ctx, v, hi, env, st, stream.as_deref_mut(), 8, false,
-            )?),
+            SpecVal::Call(ref cf, ref cargs) => {
+                if let Some(found) = find_witnessed_mut_call(st, cf, cargs) {
+                    found
+                } else {
+                    SpecVal::Row(as_num_with(
+                        ctx, v, hi, env, st, stream.as_deref_mut(), 8, false,
+                    )?)
+                }
+            }
             other => other,
         });
     }
@@ -1320,16 +1385,22 @@ fn eval_sexpr_mode(
             let (raw_v, hi) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
             let bound_v = match raw_v {
-                SpecVal::Call(_, _) => SpecVal::Row(as_num_with(
-                    ctx,
-                    raw_v,
-                    hi,
-                    env,
-                    st,
-                    stream.as_deref_mut(),
-                    8,
-                    false,
-                )?),
+                SpecVal::Call(ref cf, ref cargs) => {
+                    if let Some(found) = find_witnessed_mut_call(st, cf, cargs) {
+                        found
+                    } else {
+                        SpecVal::Row(as_num_with(
+                            ctx,
+                            raw_v,
+                            hi,
+                            env,
+                            st,
+                            stream.as_deref_mut(),
+                            8,
+                            false,
+                        )?)
+                    }
+                }
                 other => other,
             };
             let mut inner = env.clone();
@@ -4221,7 +4292,7 @@ pub fn mut_shown(
         let Some((w, n)) = ctx.mut_run_for(run_nm) else {
             return Err(format!("at the {kind} {} run {run_nm} is not a byte-mode mutable run", pl.pc));
         };
-        let Some((mv_act, bc_act)) = st.muts.get(&w).cloned() else {
+        let Some((mv_act, bc_act)) = st.muts.get(&MutKey::Out(w)).cloned() else {
             return Err(format!("at the {kind} {} mutable run {run_nm} is not available here", pl.pc));
         };
         if *quiet && !mut_all_clean(bc_act, &mv_act) {
@@ -4252,7 +4323,7 @@ pub fn suppose_mut(
             return Err(format!("at the place {} run {run_nm} is not a byte-mode mutable run", pl.pc));
         };
         let mv = eval_place_mut(ctx, n, true, 200, env, st, expr, stream)?;
-        st.muts.insert(w, (set_mut_put_clean(*quiet, &mv), *quiet));
+        st.muts.insert(MutKey::Out(w), (set_mut_put_clean(*quiet, &mv), *quiet));
     }
     Ok(())
 }
@@ -4315,7 +4386,7 @@ pub fn check_ensure_mut(
     if !sexpr_is_num(lo_e, 0) || !sexpr_is_num(hi_e, n) {
         return Err("partial-range `ensures` on a mutable byte run: not here yet".to_string());
     }
-    let Some((mv_act, _)) = st.muts.get(&w).cloned() else {
+    let Some((mv_act, _)) = st.muts.get(&MutKey::Out(w)).cloned() else {
         return Err("mutable byte run state is not available at return".to_string());
     };
     let (act_base, _) = peel_puts(&mv_act);

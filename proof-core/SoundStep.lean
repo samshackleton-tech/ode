@@ -1008,8 +1008,8 @@ abbrev Store4Ok {ctx : Ctx} {p : Program} {s0 : State} (_E : Setting ctx p s0) :
     a < M64 → (a : Int) % 2 ^ 64 = ev ρ addr % 2 ^ 64 →
     EV.sem ρ s.nvars x (.lin xr) →
     allowed (ctx.contract.perm ctx.pieces s0).write a 4 = true ∧
-      s'.muts = s.muts ∧
-      (∀ w mv bc nm r n, (w, (mv, bc)) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) → a + 4 ≤ s0.reg r ∨ s0.reg r + n ≤ a) ∧
+      (∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) ∧
+      (∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n → a + 4 ≤ base ∨ base + n ≤ a) ∧
       ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a x 4 }
 
 /-- Eight bytes read of a run of a fixed count given to read: the number the state knows there. The run is
@@ -1911,23 +1911,23 @@ theorem readMutByte_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   | .seq _ _ _ _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _, _, _, _, _, _, _ => by
     simp only [readMutByte] at h; exact (refuse_ok h).elim
 
-/-- Soundness of `readMutBytes`: `k`-byte little-endian load from a mutable byte run. -/
+/-- Soundness of `readMutBytes`: `k`-byte little-endian load from a mutable byte array at `baseAddr`. -/
 theorem readMutBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) :
-    ∀ {k n : Nat} {mv : SVal} {bs : List Nat} {base : Nat} {s s' : Sym} {o v : Row} {items rest : Items} {ρ : Nat → Int} {st : State},
+    ∀ {k n : Nat} {mv : SVal} {bs : List Nat} {baseAddr : Nat} {s s' : Sym} {o v : Row} {items rest : Items} {ρ : Nat → Int} {st : State},
       readMutBytes ctx s mv o k items = .ok ((v, s'), rest) →
       Holds ctx s0 ρ s st → WF ctx s →
       mv.bounded s.nvars → bounded s.nvars o →
       mutValLen ctx mv = some n → mv.valid ctx s0 ρ →
       semv ctx s0 ρ mv = .bytes bs → bs.length = n →
-      (∀ j (hj : j < bs.length), (st.mem (s0.reg base + j)).val = bs[j]) →
+      (∀ j (hj : j < bs.length), (st.mem (baseAddr + j)).val = bs[j]) →
       0 ≤ ev ρ o → ev ρ o + k ≤ n →
       ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ bounded s'.nvars v ∧
-        ev ρ' v = (load st.mem (s0.reg base + (ev ρ o).toNat) k : Int)
+        ev ρ' v = (load st.mem (baseAddr + (ev ρ o).toNat) k : Int)
   | 0, _, _, _, _, s, s', _, v, _, _, ρ, st, h, H, wf, _, _, _, _, _, _, _, _, _ => by
     simp only [readMutBytes] at h
     have hp := V.pure_ok h; injection hp with hp _; injection hp with hv hs; subst hv hs
     exact ⟨ρ, Carried.here H wf, bounded_const _ _, by simp [ev_const, load]⟩
-  | k + 1, n, mv, bs, base, s, s', o, v, items, rest, ρ, st, h, H, wf, hbmv, hbo, hlen, hval, hsem, hblen, hmem, ho0, hok => by
+  | k + 1, n, mv, bs, baseAddr, s, s', o, v, items, rest, ρ, st, h, H, wf, hbmv, hbo, hlen, hval, hsem, hblen, hmem, ho0, hok => by
     simp only [readMutBytes] at h
     obtain ⟨⟨b, s1⟩, _, hb_ok, hrest⟩ := V.bind_ok h
     obtain ⟨⟨hi, s2⟩, _, hhi_ok, hpure⟩ := V.bind_ok hrest
@@ -1944,12 +1944,58 @@ theorem readMutBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       (by rw [eo1]; omega) (by rw [eo1]; omega)
     have c12 := c1.then c2
     have hb_eq : ev ρ2 b = ev ρ1 b := (ev_agree hbb c2.agree).symm
-    have h0 : (st.mem (s0.reg base + (ev ρ o).toNat)).val = bs[(ev ρ o).toNat]'(by omega) := hmem _ (by omega)
-    have hidx1 : s0.reg base + (ev ρ1 (Lin.add o (Lin.const 1))).toNat = s0.reg base + (ev ρ o).toNat + 1 := by
+    have h0 : (st.mem (baseAddr + (ev ρ o).toNat)).val = bs[(ev ρ o).toNat]'(by omega) := hmem _ (by omega)
+    have hidx1 : baseAddr + (ev ρ1 (Lin.add o (Lin.const 1))).toNat = baseAddr + (ev ρ o).toNat + 1 := by
       rw [eo1]; omega
     refine ⟨ρ2, c12, bounded_add (bounded_mono c2.mono hbb) (bounded_scale _ hbhi), ?_⟩
     rw [ev_add, ev_scale, hb_eq, hbv, hhiv, hidx1, ← h0]
     simp only [load]; omega
+
+private theorem symLoadFrameMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
+    {s s' : Sym} {addr : Row} {c : Int} {size : Nat} {v : EV} {act : V (EV × Sym)}
+    {items rest : Items} {ρ : Nat → Int} {st : State} (a : Nat)
+    (hl : locate ctx addr = some (.frame c))
+    (hopt : symLoadFrameMut ctx s c size = some act)
+    (hact : act items = .ok ((v, s'), rest))
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hlt : a < M64) (ha : (a : Int) % 2 ^ 64 = ev ρ addr % 2 ^ 64) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ allowed (ctx.contract.perm ctx.pieces s0).read a size = true ∧
+      EV.sem ρ' s'.nvars (load st.mem a size) v := by
+  unfold symLoadFrameMut at hopt
+  split at hopt
+  next hsize =>
+    split at hopt
+    next cw n mv bc hfd =>
+      injection hopt with hopt; subst hopt
+      have hmem := List.mem_of_find?_eq_some hfd
+      have hpred := List.find?_some hfd
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hpred
+      obtain ⟨base, n', bs, hloc, hmvlen, hval, hsem, hblen, hstmem⟩ := H.muts (.frame cw n) mv bc hmem
+      obtain ⟨rfl, _, hcw_lo, hcw_hi, rfl⟩ := hloc
+      obtain ⟨⟨v', s1⟩, _, hrmb, hpure⟩ := V.bind_ok hact
+      have hp := V.pure_ok hpure; injection hp with hp _; injection hp with hv hs; subst hv hs
+      have hstack := E.stack
+      have hle := Contract.stack_le_stackAt ctx.contract s0
+      have habove := E.above
+      have hrsp : ρ RSP = s0.reg RSP := H.entry RSP ctx.rsp_lt
+      have e := ev_isConst (ρ := ρ) (locate_frame hl)
+      simp only [ev_sub, ev_var, hrsp] at e
+      unfold M64 at hlt habove
+      have hadr : a = ((s0.reg RSP : Int) + cw).toNat + (ev ρ (Lin.const (c - cw))).toNat := by
+        rw [ev_const]; omega
+      obtain ⟨ρ', c1, hbv, hload⟩ := readMutBytes_sound E hrmb H wf (wf.muts (.frame cw n') mv bc hmem)
+        (bounded_const _ _) hmvlen hval hsem hblen hstmem (by rw [ev_const]; omega) (by rw [ev_const]; omega)
+      have hperm : allowed (ctx.contract.perm ctx.pieces s0).read a size = true := by
+        apply allowed_of; intro y hy1 hy2
+        simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+        left; left; left; left; left; left; omega
+      have hltload : load st.mem a size < M64 := by
+        have l1 := load_lt st.mem a size
+        have l2 : 256 ^ size ≤ 256 ^ 8 := Nat.pow_le_pow_right (by decide) (by rcases hsize with rfl | rfl | rfl | rfl <;> omega)
+        have e8 : (256 : Nat) ^ 8 = M64 := by unfold M64; decide
+        omega
+      exact ⟨ρ', c1, hperm, hltload, by rw [hadr, ← hload], hbv⟩
+    next => cases hopt
+  next => cases hopt
 
 theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (hlw : LoadWordOk E)
     {s s' : Sym} {addr : Row} {size : Nat} {v : EV}
@@ -1971,7 +2017,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       simp only [symLoad, hl] at h
       split at h
       · next hmr =>
-        cases hlk : s.muts.lookup w with
+        cases hlk : s.muts.lookup (.out w) with
         | none => simp only [hlk] at h; exact (refuse_ok h).elim
         | some pmb =>
           rcases pmb with ⟨mv, bc⟩
@@ -1989,8 +2035,9 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               have h1 := entail_sound g1 ρ H.facts
               have h2 := entail_sound g2 ρ H.facts
               simp only [ev_sub, ev_const] at h2
-              have hmem_mut : (w, (mv, bc)) ∈ s.muts := lookup_mem hlk
-              obtain ⟨_, nm', r', n', bs, ho', hmvlen, hval, hsem, hblen, hstmem⟩ := H.muts w mv bc hmem_mut
+              have hmem_mut : (.out w, (mv, bc)) ∈ s.muts := lookup_mem hlk
+              obtain ⟨base, n', bs, hloc, hmvlen, hval, hsem, hblen, hstmem⟩ := H.muts (.out w) mv bc hmem_mut
+              obtain ⟨_, nm', r', ho', rfl⟩ := hloc
               rw [ho] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with hr' hn'; subst hr' hn'
               obtain ⟨_, base1, n1, ho1, heq_o⟩ := locate_out hl
               rw [ho] at ho1; injection ho1 with ho1; injection ho1 with _ ho1; injection ho1 with hb1 hn1; subst hb1 hn1
@@ -2002,7 +2049,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               have hadr : a = s0.reg base0 + (ev ρ o).toNat := by omega
               have hbo : bounded s.nvars o := by
                 rw [heq_o]; exact bounded_sub hb (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) wf.regs))
-              obtain ⟨ρ', c, hbv, hload⟩ := readMutBytes_sound E hrmb H wf (wf.muts w mv bc hmem_mut) hbo hmvlen hval hsem hblen hstmem h1 (by omega)
+              obtain ⟨ρ', c, hbv, hload⟩ := readMutBytes_sound E hrmb H wf (wf.muts (.out w) mv bc hmem_mut) hbo hmvlen hval hsem hblen hstmem h1 (by omega)
               have hperm : allowed (ctx.contract.perm ctx.pieces s0).read a size = true := by
                 have hinout : (nm, base0, n) ∈ ctx.contract.inouts := by
                   simp only [mutRun, ho, Bool.and_eq_true] at hmr
@@ -2072,7 +2119,9 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           simp only [hf] at h
           split at h
           · exact hlw a h H wf (by unfold M64; exact hlt) ha
-          · exact (refuse_ok h).elim
+          · cases hfm : symLoadFrameMut ctx s c 8 with
+            | some act => simp only [hfm] at h; exact symLoadFrameMut_sound E a hl hfm h H wf (by unfold M64; exact hlt) ha
+            | none => simp only [hfm] at h; exact (refuse_ok h).elim
         | some v0 =>
           simp only [hf] at h
           have := V.pure_ok h
@@ -2093,7 +2142,9 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           · exact hlw a h H wf (by unfold M64; exact hlt) ha
           · split at h
             · exact symLoadFrameRun_sound E h H wf hb a (by unfold M64; exact hlt) ha
-            · exact hlw a h H wf (by unfold M64; exact hlt) ha
+            · cases hfm : symLoadFrameMut ctx s c 4 with
+              | some act => simp only [hfm] at h; exact symLoadFrameMut_sound E a hl hfm h H wf (by unfold M64; exact hlt) ha
+              | none => simp only [hfm] at h; exact hlw a h H wf (by unfold M64; exact hlt) ha
         next =>
           split at h
           next hb1 =>
@@ -2109,7 +2160,9 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               simp only [hf] at h
               split at h
               · exact symLoadFrameRun_sound E h H wf hb a (by unfold M64; exact hlt) ha
-              · exact (refuse_ok h).elim
+              · cases hfm : symLoadFrameMut ctx s c 1 with
+                | some act => simp only [hfm] at h; exact symLoadFrameMut_sound E a hl hfm h H wf (by unfold M64; exact hlt) ha
+                | none => simp only [hfm] at h; exact (refuse_ok h).elim
             | some v0 =>
               simp only [hf] at h
               have := V.pure_ok h
@@ -2125,7 +2178,9 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           next =>
             split at h
             · exact symLoadFrameRun_sound E h H wf hb a (by unfold M64; exact hlt) ha
-            · exact (refuse_ok h).elim
+            · cases hfm : symLoadFrameMut ctx s c size with
+              | some act => simp only [hfm] at h; exact symLoadFrameMut_sound E a hl hfm h H wf (by unfold M64; exact hlt) ha
+              | none => simp only [hfm] at h; exact (refuse_ok h).elim
     | region r o =>
       simp only [symLoad, hl] at h
       obtain ⟨base, len, hreg, ho⟩ := locate_region hl
@@ -5613,7 +5668,8 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
                             frame := (c, xr) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
                             frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
                             frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o),
-                            frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 8 ≤ fr.off) }
+                            frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 8 ≤ fr.off),
+                            muts := dropFrameMutsOverlap s.muts c 8 }
       { st with mem := store st.mem a x 8 } where
   frameRuns fr m := by
     obtain ⟨m, apart⟩ := List.mem_filter.mp m
@@ -5720,25 +5776,35 @@ theorem Holds.write {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
       exact g3 b hb
   known := H.known
   mutBytes := H.mutBytes
-  muts w mv bc m := by
-    obtain ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, hmem⟩ := H.muts w mv bc m
-    have hout := (E.outAt (List.mem_of_getElem? ho)).2
+  muts k mv bc m := by
+    obtain ⟨m1, hap⟩ := dropFrameMutsOverlap_mem m
+    obtain ⟨base, n, bs, hloc, hml, hval, hsem, hblen, hmem⟩ := H.muts k mv bc m1
     have hst := E.stackAt
     have hle := Contract.stack_le_stackAt ctx.contract s0
-    refine ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, fun k hk => ?_⟩
-    show (store st.mem a x 8 (s0.reg r + k)).val = bs[k]
+    have hdisj : a + 8 ≤ base ∨ base + n ≤ a := by
+      cases k with
+      | out w =>
+        obtain ⟨_, nm, r, ho, rfl⟩ := hloc
+        have hout := (E.outAt (List.mem_of_getElem? ho)).2; omega
+      | frame cw n' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc
+        simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
+        omega
+    refine ⟨base, n, bs, hloc, hml, hval, hsem, hblen, fun j hj => ?_⟩
+    show (store st.mem a x 8 (base + j)).val = bs[j]
     rw [store_other _ _ _ _ _ (by omega)]
-    exact hmem k hk
+    exact hmem j hj
 
 theorem WF.write {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s.nvars xr) :
     WF ctx { s with spill := [],
                     frame := (c, xr) :: s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 8 ≤ o),
                     frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 8 ≤ o),
                     frameB := s.frameB.filter fun (o, _) => decide (o + 1 ≤ c) || decide (c + 8 ≤ o),
-                    frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 8 ≤ fr.off) } where
+                    frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 8 ≤ fr.off),
+                    muts := dropFrameMutsOverlap s.muts c 8 } where
   frameRuns fr m := wf.frameRuns fr (List.mem_filter.mp m).1
   range := wf.range
-  muts := wf.muts
+  muts k mv bc m := wf.muts k mv bc (dropFrameMutsOverlap_mem m).1
   mutBytes := wf.mutBytes
   noMutWrote := wf.noMutWrote
   noMutWroteW := wf.noMutWroteW
@@ -5768,7 +5834,8 @@ theorem Holds.writeB {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
                             frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
                             frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
                             frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c,
-                            frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 1 ≤ fr.off) }
+                            frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 1 ≤ fr.off),
+                            muts := dropFrameMutsOverlap s.muts c 1 }
       { st with mem := store st.mem a x 1 } where
   frameRuns fr m := by
     obtain ⟨m, apart⟩ := List.mem_filter.mp m
@@ -5875,25 +5942,35 @@ theorem Holds.writeB {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
       exact g3 b hb
   known := H.known
   mutBytes := H.mutBytes
-  muts w mv bc m := by
-    obtain ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, hmem⟩ := H.muts w mv bc m
-    have hout := (E.outAt (List.mem_of_getElem? ho)).2
+  muts k mv bc m := by
+    obtain ⟨m1, hap⟩ := dropFrameMutsOverlap_mem m
+    obtain ⟨base, n, bs, hloc, hml, hval, hsem, hblen, hmem⟩ := H.muts k mv bc m1
     have hst := E.stackAt
     have hle := Contract.stack_le_stackAt ctx.contract s0
-    refine ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, fun k hk => ?_⟩
-    show (store st.mem a x 1 (s0.reg r + k)).val = bs[k]
+    have hdisj : a + 1 ≤ base ∨ base + n ≤ a := by
+      cases k with
+      | out w =>
+        obtain ⟨_, nm, r, ho, rfl⟩ := hloc
+        have hout := (E.outAt (List.mem_of_getElem? ho)).2; omega
+      | frame cw n' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc
+        simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
+        omega
+    refine ⟨base, n, bs, hloc, hml, hval, hsem, hblen, fun j hj => ?_⟩
+    show (store st.mem a x 1 (base + j)).val = bs[j]
     rw [store_other _ _ _ _ _ (by omega)]
-    exact hmem k hk
+    exact hmem j hj
 
 theorem WF.writeB {s : Sym} (wf : WF ctx s) (c : Int) (xr : Row) (hb : bounded s.nvars xr) :
     WF ctx { s with spill := [],
                     frame := s.frame.filter fun (o, _) => decide (o + 8 ≤ c) || decide (c + 1 ≤ o),
                     frameW := s.frameW.filter fun (o, _) => decide (o + 4 ≤ c) || decide (c + 1 ≤ o),
                     frameB := (c, xr) :: s.frameB.filter fun (o, _) => o != c,
-                    frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 1 ≤ fr.off) } where
+                    frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 1 ≤ fr.off),
+                    muts := dropFrameMutsOverlap s.muts c 1 } where
   frameRuns fr m := wf.frameRuns fr (List.mem_filter.mp m).1
   range := wf.range
-  muts := wf.muts
+  muts k mv bc m := wf.muts k mv bc (dropFrameMutsOverlap_mem m).1
   mutBytes := wf.mutBytes
   noMutWrote := wf.noMutWrote
   noMutWroteW := wf.noMutWroteW
@@ -6080,14 +6157,22 @@ theorem Holds.writeOut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     exact g3
   known := H.known
   mutBytes := H.mutBytes
-  muts w' mv' bc' m := by
-    obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H.muts w' mv' bc' m
-    have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
-    have hdisj := E.outOut ho' hw hne
-    refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
-    show (store st.mem a x 1 (s0.reg r' + k)).val = bs'[k]
+  muts k' mv' bc' m := by
+    obtain ⟨base', n', bs', hloc', hml', hval', hsem', hblen', hmem'⟩ := H.muts k' mv' bc' m
+    have hdisj : a + 1 ≤ base' ∨ base' + n' ≤ a := by
+      cases k' with
+      | out w' =>
+        obtain ⟨hmr', nm', r', ho', rfl⟩ := hloc'
+        have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
+        have := E.outOut ho' hw hne; omega
+      | frame cw' n'' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+        have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+        have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
+    refine ⟨base', n', bs', hloc', hml', hval', hsem', hblen', fun j hj => ?_⟩
+    show (store st.mem a x 1 (base' + j)).val = bs'[j]
     rw [store_other _ _ _ _ _ (by omega)]
-    exact hmem' k hk
+    exact hmem' j hj
 
 theorem WF.writeOut {s : Sym} (wf : WF ctx s) {w : Nat} {o xr : Row} (ho : bounded s.nvars o) (hx : bounded s.nvars xr)
     {rest : List (Nat × Row × Row)} (hk : keepWrote w o s.wrote = some rest) (hnm : mutRun ctx w = false) :
@@ -6286,7 +6371,7 @@ theorem symStoreBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
     (sx : EV.sem ρ s.nvars x (.lin xr)) :
     allowed (ctx.contract.perm ctx.pieces s0).write a k = true ∧
       s'.muts = s.muts ∧
-      (∀ w' mv' bc' nm' r' n', (w', (mv', bc')) ∈ s.muts → ctx.contract.outs[w']? = some (nm', r', n') → a + k ≤ s0.reg r' ∨ s0.reg r' + n' ≤ a) ∧
+      (∀ k' mv' bc' base' n', (k', (mv', bc')) ∈ s.muts → k'.loc ctx s0 base' n' → a + k ≤ base' ∨ base' + n' ≤ a) ∧
       ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a x k } := by
   unfold symStoreBytes at h
   obtain ⟨_, _, g1, h⟩ := V.bind_ok h
@@ -6333,24 +6418,29 @@ theorem symStoreBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
       simp only [Contract.perm, Bool.or_eq_true]
       right; unfold Contract.inOut
       exact List.any_eq_true.mpr ⟨(name, base, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-    have hdisj : ∀ w' mv' bc' nm' r' n', (w', (mv', bc')) ∈ s.muts → ctx.contract.outs[w']? = some (nm', r', n') →
-        a + k ≤ s0.reg r' ∨ s0.reg r' + n' ≤ a := by
-      intro w' mv' bc' nm' r' n' hm' ho'
-      obtain ⟨hmr', _, _, _, _, _, _, _, _, _, _⟩ := H.muts w' mv' bc' hm'
-      have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
-      have hd := E.outOut ho' hw hne
-      omega
+    have hdisj : ∀ k' mv' bc' base' n', (k', (mv', bc')) ∈ s.muts → k'.loc ctx s0 base' n' →
+        a + k ≤ base' ∨ base' + n' ≤ a := by
+      intro k' mv' bc' base' n' _ hloc'
+      cases k' with
+      | out w' =>
+        obtain ⟨hmr', nm', r', ho', rfl⟩ := hloc'
+        have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
+        have hd := E.outOut ho' hw hne; omega
+      | frame cw' n'' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+        have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+        have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
     exact ⟨hperm, pushStoreBytes_muts h, hdisj, pushStoreBytes_sound E hw hnm a x h H wf hbo sx.2.2 h1 (by omega) hxm hnw hadr hrg⟩
 
-/-- One byte written into a byte-mode mutable `&mut [u8; N]` run `w`: updates `s.muts[w]` via `.put`
+/-- One byte written into a byte-mode mutable `&mut [u8; N]` run `w`: updates `s.muts[.out w]` via `.put`
 and leaves all other runs, frame slots, `wrote`, `wroteW`, and `range` intact. -/
 theorem Holds.writeMut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {name : String} {r n : Nat}
     (hw : ctx.contract.outs[w]? = some (name, r, n)) (hmr : mutRun ctx w = true)
-    {mv : SVal} {bc : Bool} (hlk : s.muts.lookup w = some (mv, bc)) (clean : Bool)
+    {mv : SVal} {bc : Bool} (hlk : s.muts.lookup (.out w) = some (mv, bc)) (clean : Bool)
     (o xr : Row) (h1 : 0 ≤ ev ρ o) (h2 : ev ρ o < n) (x : Nat) (hx : x < 256) (hxr : (x : Int) = ev ρ xr)
     (a : Nat) (ha : a = s0.reg r + (ev ρ o).toNat) :
-    Holds ctx s0 ρ { s with muts := setMut s.muts w (.put mv o xr clean) bc, intact := s.intact.filter (· != w), spill := [] }
+    Holds ctx s0 ρ { s with muts := setMut s.muts (.out w) (.put mv o xr clean) bc, intact := s.intact.filter (· != w), spill := [] }
       { st with mem := store st.mem a x 1 } where
   entry := H.entry
   data := H.data
@@ -6440,18 +6530,19 @@ theorem Holds.writeMut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       show Value ctx.defs _ b (.int (load (store st.mem a x 1) (s0.reg r' + j * rg.elemBytes) rg.elemBytes))
       rw [load_store_other _ _ _ _ _ _ (by omega)]; exact g5 j lo hj
     · rw [load_store_other _ _ _ _ _ _ (by omega)]; exact g6 o' bd hbm hon hfs hle
-  muts w' mv' bc' m := by
+  muts k' mv' bc' m := by
     simp only [setMut, List.mem_cons] at m
     rcases m with heq | m'
-    · injection heq with hw' hp'; injection hp' with hmv' hbc'; subst w' mv' bc'
-      have hmem0 : (w, (mv, bc)) ∈ s.muts := lookup_mem hlk
-      obtain ⟨_, nm0, r0, n0, bs0, ho0, hmvlen, hv0, hsem0, hblen0, hmem_bs0⟩ := H.muts w mv bc hmem0
+    · injection heq with hk' hp'; injection hp' with hmv' hbc'; subst k' mv' bc'
+      have hmem0 : (.out w, (mv, bc)) ∈ s.muts := lookup_mem hlk
+      obtain ⟨base0, n0, bs0, hloc0, hmvlen, hv0, hsem0, hblen0, hmem_bs0⟩ := H.muts (.out w) mv bc hmem0
+      obtain ⟨_, nm0, r0, ho0, rfl⟩ := hloc0
       rw [hw] at ho0; injection ho0 with ho0; injection ho0 with _ ho0; injection ho0 with hr0 hn0; subst hr0 hn0
       have hvalid' : (SVal.put mv o xr clean).valid ctx s0 ρ := by
         simp only [SVal.valid, hmvlen]; exact ⟨hv0, h1, h2, by omega, by omega⟩
       have hsem' : semv ctx s0 ρ (.put mv o xr clean) = .bytes (bs0.set (ev ρ o).toNat x) := by
         simp only [semv, hsem0, Val.bytes]; congr 1; rw [List.map_set, ← hxr]
-      refine ⟨hmr, name, r, n, bs0.set (ev ρ o).toNat x, hw, by simp [mutValLen, hmvlen], hvalid', hsem', by simp [hblen0], fun k hk => ?_⟩
+      refine ⟨s0.reg r, n, bs0.set (ev ρ o).toNat x, ⟨hmr, name, r, hw, rfl⟩, by simp [mutValLen, hmvlen], hvalid', hsem', by simp [hblen0], fun k hk => ?_⟩
       by_cases hkeq : k = (ev ρ o).toNat
       · subst hkeq
         simp only [List.getElem_set_self]
@@ -6465,16 +6556,25 @@ theorem Holds.writeMut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
         exact hmem_bs0 k hk0
     · obtain ⟨hm_orig, hne_b⟩ := List.mem_filter.mp m'
       simp only [bne_iff_ne] at hne_b
-      obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H.muts w' mv' bc' hm_orig
-      have hdisj := E.outOut ho' hw hne_b
-      refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
-      show (store st.mem a x 1 (s0.reg r' + k)).val = bs'[k]
+      obtain ⟨base', n', bs', hloc', hml', hval', hsem', hblen', hmem'⟩ := H.muts k' mv' bc' hm_orig
+      have hdisj : a + 1 ≤ base' ∨ base' + n' ≤ a := by
+        cases k' with
+        | out w' =>
+          obtain ⟨_, nm', r', ho', rfl⟩ := hloc'
+          have hne : w' ≠ w := fun he => hne_b (congrArg MutKey.out he)
+          have := E.outOut ho' hw hne; omega
+        | frame cw' n'' =>
+          obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+          have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+          have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
+      refine ⟨base', n', bs', hloc', hml', hval', hsem', hblen', fun k hk => ?_⟩
+      show (store st.mem a x 1 (base' + k)).val = bs'[k]
       rw [store_other _ _ _ _ _ (by omega)]
       exact hmem' k hk
 
-theorem WF.writeMut {s : Sym} (wf : WF ctx s) {w : Nat} {mv : SVal} {bc : Bool} (hlk : s.muts.lookup w = some (mv, bc))
+theorem WF.writeMut {s : Sym} (wf : WF ctx s) {w : Nat} {mv : SVal} {bc : Bool} (hlk : s.muts.lookup (.out w) = some (mv, bc))
     (clean : Bool) {o xr : Row} (ho : bounded s.nvars o) (hx : bounded s.nvars xr) :
-    WF ctx { s with muts := setMut s.muts w (.put mv o xr clean) bc, intact := s.intact.filter (· != w), spill := [] } where
+    WF ctx { s with muts := setMut s.muts (.out w) (.put mv o xr clean) bc, intact := s.intact.filter (· != w), spill := [] } where
   base := wf.base
   reg := wf.reg
   zf := wf.zf
@@ -6494,19 +6594,19 @@ theorem WF.writeMut {s : Sym} (wf : WF ctx s) {w : Nat} {mv : SVal} {bc : Bool} 
   noMutWrote := wf.noMutWrote
   noMutWroteW := wf.noMutWroteW
   noMutRange := wf.noMutRange
-  muts w' mv' bc' m := by
+  muts k' mv' bc' m := by
     simp only [setMut, List.mem_cons] at m
     rcases m with heq | m'
     · injection heq with _ hp'; injection hp' with hmv' _; subst hmv'
-      exact ⟨wf.muts w mv bc (lookup_mem hlk), ho, hx⟩
-    · exact wf.muts w' mv' bc' (List.mem_filter.mp m').1
+      exact ⟨wf.muts (.out w) mv bc (lookup_mem hlk), ho, hx⟩
+    · exact wf.muts k' mv' bc' (List.mem_filter.mp m').1
 
 theorem pushMutBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     {w base n : Nat} {name : String} (hw : ctx.contract.outs[w]? = some (name, base, n))
     (hmr : mutRun ctx w = true) (clean : Bool) :
     ∀ {k : Nat} {s : Sym} {mv : SVal} {bc : Bool} {o x : Row} {ρ : Nat → Int} {st : State} (a xv : Nat),
       Holds ctx s0 ρ s st → WF ctx s →
-      s.muts.lookup w = some (mv, bc) →
+      s.muts.lookup (.out w) = some (mv, bc) →
       bounded s.nvars o → bounded s.nvars x →
       0 ≤ ev ρ o → ev ρ o + (k : Int) ≤ (n : Int) →
       (xv : Int) = ev ρ x →
@@ -6520,14 +6620,14 @@ theorem pushMutBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     simp only [pushMutBytes]
     obtain ⟨ρ1, c1, hq, hr, bq, br⟩ := symDivByte_sound H wf hbx (by omega : 0 ≤ ev ρ x)
     have hmuts1 : (symDivByte s x).2.2.muts = s.muts := symDivByte_muts s x
-    have hlk1 : (symDivByte s x).2.2.muts.lookup w = some (mv, bc) := by rw [hmuts1]; exact hlk
+    have hlk1 : (symDivByte s x).2.2.muts.lookup (.out w) = some (mv, bc) := by rw [hmuts1]; exact hlk
     have hbo1 : bounded (symDivByte s x).2.2.nvars o := bounded_mono c1.mono hbo
     have eo1 : ev ρ1 o = ev ρ o := (ev_agree hbo c1.agree).symm
     have hr' : ((xv % 256 : Nat) : Int) = ev ρ1 (symDivByte s x).2.1 := by rw [hr, ← hxv]; omega
     have hq' : ((xv / 256 : Nat) : Int) = ev ρ1 (symDivByte s x).1 := by rw [hq, ← hxv]; omega
     have ha' : a = s0.reg base + (ev ρ1 o).toNat := by rw [eo1]; exact ha
     let s2 : Sym := { (symDivByte s x).2.2 with
-      muts := setMut (symDivByte s x).2.2.muts w (.put mv o (symDivByte s x).2.1 clean) bc,
+      muts := setMut (symDivByte s x).2.2.muts (.out w) (.put mv o (symDivByte s x).2.1 clean) bc,
       intact := (symDivByte s x).2.2.intact.filter (· != w), spill := [] }
     have H2 : Holds ctx s0 ρ1 s2 { st with mem := store st.mem a (xv % 256) 1 } :=
       c1.holds.writeMut E c1.wf hw hmr hlk1 clean o (symDivByte s x).2.1
@@ -6543,7 +6643,7 @@ theorem pushMutBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     | succ k' =>
       have hne0 : (k' + 1 = 0) = False := eq_false (Nat.succ_ne_zero k')
       simp only [hne0, ↓reduceIte]
-      have hlk2 : s2.muts.lookup w = some (.put mv o (symDivByte s x).2.1 clean, bc) := by simp [s2, setMut]
+      have hlk2 : s2.muts.lookup (.out w) = some (.put mv o (symDivByte s x).2.1 clean, bc) := by simp [s2, setMut]
       have hbo2 : bounded s2.nvars (Lin.add o (Lin.const 1)) := bounded_add hbo1 (bounded_const _ _)
       have ha1 : a + 1 = s0.reg base + (ev ρ1 (Lin.add o (Lin.const 1))).toNat := by rw [ev_add, ev_const, eo1]; omega
       obtain ⟨ρ2, c3⟩ := pushMutBytes_sound E hw hmr clean (k := k' + 1) (a + 1) (xv / 256) H2 wf2 hlk2 hbo2 bq
@@ -6553,17 +6653,18 @@ theorem pushMutBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
 
 private theorem MutsMarksOk.writeMut1 {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     {ρ : Nat → Int} {w : Nat} {nm : String} {base n : Nat}
-    (hw : ctx.contract.outs[w]? = some (nm, base, n))
-    {muts : List (Nat × (SVal × Bool))} {mv : SVal} {bc : Bool} {o x : Row} {clean b : Bool} {m : Nat → Bool}
-    (hcb : clean = true → b = false) (hmv : (w, (mv, bc)) ∈ muts)
+    (hw : ctx.contract.outs[w]? = some (nm, base, n)) (hmr : mutRun ctx w = true)
+    {muts : List (MutKey × (SVal × Bool))} {mv : SVal} {bc : Bool} {o x : Row} {clean b : Bool} {m : Nat → Bool}
+    (hcb : clean = true → b = false) (hmv : (.out w, (mv, bc)) ∈ muts)
     (Mm : MutsMarksOk ctx s0 ρ muts m) (ho0 : 0 ≤ ev ρ o) (holt : ev ρ o < n) :
-    MutsMarksOk ctx s0 ρ (setMut muts w (.put mv o x clean) bc) (markBytes m (s0.reg base + (ev ρ o).toNat) 1 b) := by
-  intro w' mv' bc' hmem
+    MutsMarksOk ctx s0 ρ (setMut muts (.out w) (.put mv o x clean) bc) (markBytes m (s0.reg base + (ev ρ o).toNat) 1 b) := by
+  intro k' mv' bc' hmem
   rcases List.mem_cons.mp hmem with heq | hrest
-  · injection heq with ew hp'; injection hp' with emv ebc; subst ew emv ebc
-    obtain ⟨nm0, base0, n0, ho0', hmk0⟩ := Mm w' mv bc' hmv
+  · injection heq with ek hp'; injection hp' with emv ebc; subst ek emv ebc
+    obtain ⟨base0, n0, hloc0, hmk0⟩ := Mm (.out w) mv bc' hmv
+    obtain ⟨_, nm0, r0, ho0', rfl⟩ := hloc0
     rw [hw] at ho0'; injection ho0' with ho0'; injection ho0' with _ ho0'; injection ho0' with hbase0 hn0; subst hbase0 hn0
-    refine ⟨nm, base, n, hw, fun k hk hc => ?_⟩
+    refine ⟨s0.reg base, n, ⟨hmr, nm, base, hw, rfl⟩, fun k hk hc => ?_⟩
     simp only [mutValClean] at hc
     by_cases hko : (ev ρ o).toNat = k
     · simp only [hko, beq_self_eq_true, ite_true] at hc
@@ -6575,10 +6676,19 @@ private theorem MutsMarksOk.writeMut1 {ctx : Ctx} {p : Program} {s0 : State} (E 
       rw [ite_eq_right (by omega)]
       exact hmk0 k hk hc
   · obtain ⟨hm', hne⟩ := List.mem_filter.mp hrest
-    have hne' : w' ≠ w := by simpa using hne
-    obtain ⟨nm', base', n', ho', hmk'⟩ := Mm w' mv' bc' hm'
-    have hdisj := E.outOut ho' hw hne'
-    refine ⟨nm', base', n', ho', fun k hk hc => ?_⟩
+    have hne' : k' ≠ .out w := by simpa using hne
+    obtain ⟨base', n', hloc', hmk'⟩ := Mm k' mv' bc' hm'
+    have hdisj : s0.reg base + (ev ρ o).toNat + 1 ≤ base' ∨ base' + n' ≤ s0.reg base + (ev ρ o).toNat := by
+      cases k' with
+      | out w' =>
+        obtain ⟨_, nm', r', ho', rfl⟩ := hloc'
+        have hne_w : w' ≠ w := fun he => hne' (congrArg MutKey.out he)
+        have := E.outOut ho' hw hne_w; omega
+      | frame cw' n'' =>
+        obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+        have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+        have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
+    refine ⟨base', n', hloc', fun k hk hc => ?_⟩
     unfold markBytes
     rw [ite_eq_right (by omega)]
     exact hmk' k hk hc
@@ -6596,9 +6706,9 @@ private theorem markBytes_succ (m : Nat → Bool) (a k : Nat) (b : Bool) :
 
 private theorem pushMutBytes_mutsMarks {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
     {ρ : Nat → Int} {w : Nat} {nm : String} {base n : Nat}
-    (hw : ctx.contract.outs[w]? = some (nm, base, n)) :
+    (hw : ctx.contract.outs[w]? = some (nm, base, n)) (hmr : mutRun ctx w = true) :
     ∀ (k : Nat) {s : Sym} {mv : SVal} {bc : Bool} {o x : Row} {clean b : Bool} {m : Nat → Bool},
-    0 < k → (clean = true → b = false) → (w, (mv, bc)) ∈ s.muts →
+    0 < k → (clean = true → b = false) → (.out w, (mv, bc)) ∈ s.muts →
     MutsMarksOk ctx s0 ρ s.muts m → 0 ≤ ev ρ o → ev ρ o + (k : Int) ≤ n →
     MutsMarksOk ctx s0 ρ (pushMutBytes s w mv bc o x clean k).muts (markBytes m (s0.reg base + (ev ρ o).toNat) k b)
   | 0, _, _, _, _, _, _, _, _, hk, _, _, _, _, _ => by omega
@@ -6606,10 +6716,10 @@ private theorem pushMutBytes_mutsMarks {ctx : Ctx} {p : Program} {s0 : State} (E
     unfold pushMutBytes
     dsimp only
     have hmut1 : (symDivByte s x).2.2.muts = s.muts := symDivByte_muts s x
-    have Mm1 : MutsMarksOk ctx s0 ρ (setMut (symDivByte s x).2.2.muts w (.put mv o (symDivByte s x).2.1 clean) bc)
+    have Mm1 : MutsMarksOk ctx s0 ρ (setMut (symDivByte s x).2.2.muts (.out w) (.put mv o (symDivByte s x).2.1 clean) bc)
         (markBytes m (s0.reg base + (ev ρ o).toNat) 1 b) := by
       rw [hmut1]
-      exact MutsMarksOk.writeMut1 E hw hcb hmv Mm ho0 (by omega)
+      exact MutsMarksOk.writeMut1 E hw hmr hcb hmv Mm ho0 (by omega)
     cases k with
     | zero => simpa using Mm1
     | succ k' =>
@@ -6619,7 +6729,7 @@ private theorem pushMutBytes_mutsMarks {ctx : Ctx} {p : Program} {s0 : State} (E
       have had1 : s0.reg base + (ev ρ (Lin.add o (Lin.const 1))).toNat = s0.reg base + (ev ρ o).toNat + 1 := by
         rw [ev_add, ev_const]; omega
       rw [markBytes_succ, ← had1]
-      exact pushMutBytes_mutsMarks E hw (k' + 1) (by omega) hcb (List.mem_cons_self ..) Mm1 ho1 holt1
+      exact pushMutBytes_mutsMarks E hw hmr (k' + 1) (by omega) hcb (List.mem_cons_self ..) Mm1 ho1 holt1
 
 /-- Standalone soundness lemma for `symMemStore` on a byte-mode mutable run `mutRun ctx w = true`. -/
 theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
@@ -6642,7 +6752,7 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
         MutsMarksOk ctx s0 ρ4 s'.muts (markBytes m a_nat k b) := by
   unfold symMemStore at hmst
   simp only [hl, hmr, ↓reduceIte, hw0] at hmst
-  cases hlk : s3.muts.lookup w with
+  cases hlk : s3.muts.lookup (.out w) with
   | none => simp only [hlk] at hmst; exact (refuse_ok hmst).elim
   | some pmb =>
     rcases pmb with ⟨mv, bc⟩
@@ -6675,7 +6785,7 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
       exact ⟨1, ρ3, hsize, hw1, ⟨Agree.refl _ _, Nat.le_refl _,
         H3.writeMut E wf3 hw0 hmr hlk storeClean o xr g1 (by omega) x hx8 sx3.2.1 _ hadr,
         wf3.writeMut hlk storeClean hbo sx3.2.2⟩,
-        fun m b hcb Mm => by rw [hadr]; exact MutsMarksOk.writeMut1 E hw0 hcb (lookup_mem hlk) Mm g1 (by omega)⟩
+        fun m b hcb Mm => by rw [hadr]; exact MutsMarksOk.writeMut1 E hw0 hmr hcb (lookup_mem hlk) Mm g1 (by omega)⟩
     · next _ =>
       split at hmst
       · next hsize48 =>
@@ -6704,7 +6814,7 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           refine ⟨4, ρ4, h4s, hperm, c4, fun m b hcb Mm => ?_⟩
           have eo4 : Ode.ev ρ4 o = Ode.ev ρ3 o := (ev_agree hbo c4.agree).symm
           rw [hadr, ← eo4]
-          exact pushMutBytes_mutsMarks E hw0 4 (by omega) hcb (lookup_mem hlk) (Mm.agree wf3.muts c4.agree) (by rw [eo4]; exact h1) (by rw [eo4]; omega)
+          exact pushMutBytes_mutsMarks E hw0 hmr 4 (by omega) hcb (lookup_mem hlk) (Mm.agree wf3.muts c4.agree) (by rw [eo4]; exact h1) (by rw [eo4]; omega)
         · have hk : (if memSize f = some 8 then (8 : Nat) else 4) = 8 := by simp [h8s]
           simp only [hk] at h2 ⊢
           have hadr : a_nat = s0.reg base0 + (Ode.ev ρ3 o).toNat := by omega
@@ -6716,7 +6826,7 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
           refine ⟨8, ρ4, h8s, hperm, c4, fun m b hcb Mm => ?_⟩
           have eo4 : Ode.ev ρ4 o = Ode.ev ρ3 o := (ev_agree hbo c4.agree).symm
           rw [hadr, ← eo4]
-          exact pushMutBytes_mutsMarks E hw0 8 (by omega) hcb (lookup_mem hlk) (Mm.agree wf3.muts c4.agree) (by rw [eo4]; exact h1) (by rw [eo4]; omega)
+          exact pushMutBytes_mutsMarks E hw0 hmr 8 (by omega) hcb (lookup_mem hlk) (Mm.agree wf3.muts c4.agree) (by rw [eo4]; exact h1) (by rw [eo4]; omega)
       · exact (refuse_ok hmst).elim
 
 theorem values_two {perm : Perm} {bind : Bind} {st : State} {a b : Expr} {xa xb : Nat}
@@ -6756,7 +6866,7 @@ theorem Holds.frameSpanWrite {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat
     (same : ∀ y, y < a ∨ a + n ≤ y → mem' y = st.mem y)
     (saved : ∀ o ids, (o, ids) ∈ spill → 0 ≤ (s0.reg RSP : Int) + ev ρ o ∧ ∀ k, k < ids.length →
       load mem' (((s0.reg RSP : Int) + ev ρ o).toNat + 4 * k) 4 = den (inpOf ctx s0) ρ s.terms (ids.getD k 0)) :
-    Holds ctx s0 ρ { s with spill := spill, frameW := [], frameB := [], frameRuns := [], range := none } { st with mem := mem' } where
+    Holds ctx s0 ρ { s with spill := spill, frameW := [], frameB := [], frameRuns := [], muts := keepOutMuts s.muts, range := none } { st with mem := mem' } where
   frameRuns := fun _ h => nomatch h
   range := fun _ h => nomatch h
   vecIntact := H.vecIntact
@@ -6806,13 +6916,15 @@ theorem Holds.frameSpanWrite {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat
       exact hh b hb
   known := H.known
   mutBytes := H.mutBytes
-  muts w mv bc m := by
-    obtain ⟨hmr, nm, r, count, bs, hr, hml, hval, hsem, hblen, hmem⟩ := H.muts w mv bc m
+  muts k mv bc m := by
+    obtain ⟨m1, w, rfl⟩ := keepOutMuts_mem m
+    obtain ⟨base, count, bs, hloc, hml, hval, hsem, hblen, hmem⟩ := H.muts (.out w) mv bc m1
+    obtain ⟨hmr, nm, r, hr, rfl⟩ := hloc
     have disjoint := (E.out (List.mem_of_getElem? hr)).2
-    refine ⟨hmr, nm, r, count, bs, hr, hml, hval, hsem, hblen, fun k hk => ?_⟩
-    show (mem' (s0.reg r + k)).val = bs[k]
+    refine ⟨s0.reg r, count, bs, ⟨hmr, nm, r, hr, rfl⟩, hml, hval, hsem, hblen, fun j hj => ?_⟩
+    show (mem' (s0.reg r + j)).val = bs[j]
     rw [same _ (by omega)]
-    exact hmem k hk
+    exact hmem j hj
 
 theorem savedWordSpan_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {addr : Row} {a n : Nat}
     (H : Holds ctx s0 ρ s st) (ea : (a : Int) = ev ρ addr) (ok : ∀ g ∈ savedWordGoals s addr n, g.holds ρ) :
@@ -6827,8 +6939,8 @@ theorem symTouchFrame_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     (h : symTouchFrame ctx s addr items = .ok (s', rest)) (a x : Nat)
     (matchAddr : ∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a = A) :
     allowed (ctx.contract.perm ctx.pieces s0).write a 1 = true ∧
-      s'.muts = s.muts ∧
-      (∀ w mv bc nm r n, (w, (mv, bc)) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) → a + 1 ≤ s0.reg r ∨ s0.reg r + n ≤ a) ∧
+      (∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) ∧
+      (∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n → a + 1 ≤ base ∨ base + n ≤ a) ∧
       Carried ctx s0 ρ s ρ s' { st with mem := store st.mem a x 1 } := by
   unfold symTouchFrame at h
   obtain ⟨_, _, hc, h1⟩ := V.bind_ok h
@@ -6839,14 +6951,16 @@ theorem symTouchFrame_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
   have e := matchAddr A ea lt
   subst a
   have hle := Contract.stack_le_stackAt ctx.contract s0
-  refine ⟨(frameSpan_perm (ctx := ctx) lo hi).2, rfl, ?_, ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩⟩
-  · intro w mv bc nm r n _ ho
+  refine ⟨(frameSpan_perm (ctx := ctx) lo hi).2, fun k mv bc m => (keepOutMuts_mem m).1, ?_, ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩⟩
+  · intro k mv bc base n hm hloc
+    obtain ⟨_, w, rfl⟩ := keepOutMuts_mem hm
+    obtain ⟨_, nm, r, ho, rfl⟩ := hloc
     have hout := (E.outAt (List.mem_of_getElem? ho)).2
     omega
   · exact H.frameSpanWrite E lo hi (savedWordSpan_sound H ea (entails_sound H.facts hd))
       (fun y hy => store_other _ _ _ _ _ hy) (fun _ _ h => nomatch h)
   · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
-      wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, (fun _ h => nomatch h), wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
+      wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, (fun _ h => nomatch h), fun k mv bc m => wf.muts k mv bc (keepOutMuts_mem m).1, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
 
 theorem readByte_muts {ctx : Ctx} {s s' : Sym} {r : Nat} {o v : Row} {items rest : Items}
     (h : readByte ctx s r o items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
@@ -7248,6 +7362,19 @@ private theorem symLoadFixed_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : 
       · exact symLoadFrameRun_muts h
       · exact (refuse_ok h).elim
 
+private theorem symLoadFrameMut_muts {ctx : Ctx} {s s' : Sym} {c : Int} {size : Nat} {v : EV} {act : V (EV × Sym)}
+    {items rest : Items} (hopt : symLoadFrameMut ctx s c size = some act) (hact : act items = .ok ((v, s'), rest)) :
+    s'.muts = s.muts := by
+  unfold symLoadFrameMut at hopt
+  split at hopt
+  · split at hopt
+    · injection hopt with hopt; subst hopt
+      obtain ⟨⟨_, s1⟩, _, e1, hp⟩ := V.bind_ok hact
+      have := V.pure_ok hp; injection this with hp _; injection hp with _ hs; subst hs
+      exact readMutBytes_muts size e1
+    · cases hopt
+  · cases hopt
+
 private theorem symLoad_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} {v : EV} {items rest : Items}
     (h : symLoad ctx s addr size items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symLoad at h
@@ -7266,13 +7393,17 @@ private theorem symLoad_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} 
             simp only [hfl] at h
             split at h
             · exact symLoadWordScalar_muts h
-            · exact (refuse_ok h).elim
+            · cases hfm : symLoadFrameMut ctx s c 8 with
+              | some act => simp only [hfm] at h; exact symLoadFrameMut_muts hfm h
+              | none => simp only [hfm] at h; exact (refuse_ok h).elim
       · split at h
         · split at h
           · exact symLoadWordScalar_muts h
           · split at h
             · exact symLoadFrameRun_muts h
-            · exact symLoadWordScalar_muts h
+            · cases hfm : symLoadFrameMut ctx s c 4 with
+              | some act => simp only [hfm] at h; exact symLoadFrameMut_muts hfm h
+              | none => simp only [hfm] at h; exact symLoadWordScalar_muts h
         · split at h
           · cases hfb : s.frameB.lookup c with
             | some _ => simp only [hfb] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
@@ -7280,10 +7411,14 @@ private theorem symLoad_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} 
               simp only [hfb] at h
               split at h
               · exact symLoadFrameRun_muts h
-              · exact (refuse_ok h).elim
+              · cases hfm : symLoadFrameMut ctx s c 1 with
+                | some act => simp only [hfm] at h; exact symLoadFrameMut_muts hfm h
+                | none => simp only [hfm] at h; exact (refuse_ok h).elim
           · split at h
             · exact symLoadFrameRun_muts h
-            · exact (refuse_ok h).elim
+            · cases hfm : symLoadFrameMut ctx s c size with
+              | some act => simp only [hfm] at h; exact symLoadFrameMut_muts hfm h
+              | none => simp only [hfm] at h; exact (refuse_ok h).elim
     | region r o =>
       dsimp only at h
       split at h
@@ -7303,7 +7438,7 @@ private theorem symLoad_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} 
     | out w o =>
       dsimp only at h
       split at h
-      · cases hlk : s.muts.lookup w with
+      · cases hlk : s.muts.lookup (.out w) with
         | none => simp only [hlk] at h; exact (refuse_ok h).elim
         | some mv =>
           cases ho : ctx.contract.outs[w]? with
@@ -7703,14 +7838,14 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
       EV.sem ρ s.nvars x (.lin xr) →
       allowed (ctx.contract.perm ctx.pieces s0).write a 8 = true ∧
         s'.muts = s.muts ∧
-        (∀ w' mv' bc' nm' r' n', (w', (mv', bc')) ∈ s.muts → ctx.contract.outs[w']? = some (nm', r', n') → a + 8 ≤ s0.reg r' ∨ s0.reg r' + n' ≤ a) ∧
+        (∀ k' mv' bc' base' n', (k', (mv', bc')) ∈ s.muts → k'.loc ctx s0 base' n' → a + 8 ≤ base' ∨ base' + n' ≤ a) ∧
         ∃ ρ', Carried ctx s0 ρ s ρ' s' { st with mem := store st.mem a x 8 }) :
     ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧ execStmt (ctx.contract.perm ctx.pieces s0) bind base u st stmt = some st' ∧ st'.rip = st.rip ∧
       MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind stmt storeClean ρ s st ρ' s' := by
   have noMem : ∀ {stmt : Stmt} {ρ' : Nat → Int} {s' : Sym},
       s'.muts = s.muts → (∀ f args v, stmtParts stmt ≠ some (.call f args, v)) →
       MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind stmt storeClean ρ s st ρ' s' :=
-    fun hm hp => Or.inl ⟨hm, fun f args v _ _ h => (hp f args v h).elim⟩
+    fun hm hp => Or.inl ⟨fun k mv bc m => hm ▸ m, fun f args v _ _ h => (hp f args v h).elim⟩
   cases stmt with
   | nothing =>
     simp only [symStmtC] at h
@@ -7829,16 +7964,17 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
               MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind (.set (.call f args) v) storeClean ρ s st ρ' s' := by
           intro args s3 ρ3 addr xr a_nat vs items3 c13 hmut3 hvs hsum hmod hba sx3 hmst
           have mkDisj : ∀ {sz : Nat} {ρ' : Nat → Int},
-              memSize f = some sz → s'.muts = s.muts →
-              (∀ w mv bc nm r n, (w, (mv, bc)) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) → a_nat + sz ≤ s0.reg r ∨ s0.reg r + n ≤ a_nat) →
+              memSize f = some sz →
+              (∀ k mv bc, (k, (mv, bc)) ∈ s'.muts → (k, (mv, bc)) ∈ s.muts) →
+              (∀ k mv bc base n, (k, (mv, bc)) ∈ s'.muts → k.loc ctx s0 base n → a_nat + sz ≤ base ∨ base + n ≤ a_nat) →
               MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind (.set (.call f args) v) storeClean ρ s st ρ' s' := by
-            intro sz ρ' hsz hmut hd
-            refine Or.inl ⟨hmut, fun f' args' v' vs' sz' hp hpw hvs' w mv bc nm r n hm ho => ?_⟩
+            intro sz ρ' hsz hsub hd
+            refine Or.inl ⟨hsub, fun f' args' v' vs' sz' hp hpw hvs' k mv bc base n hm hloc => ?_⟩
             simp only [stmtParts, Option.some.injEq, Prod.mk.injEq, Expr.call.injEq] at hp
             obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
             simp only [placeWidth, hsz, Option.some.injEq] at hpw; subst hpw
             rw [hvs] at hvs'; injection hvs' with hvs'; subst hvs'
-            rw [hsum]; exact hd w mv bc nm r n hm ho
+            rw [hsum]; exact hd k mv bc base n hm hloc
           have ha_lt : a_nat < M64 := hsum ▸ Nat.mod_lt _ (by decide)
           cases hl : locate ctx addr with
           | none =>
@@ -7846,11 +7982,11 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
             simp only [hl] at hmst
             split at hmst
             next hs =>
-              obtain ⟨perm, hmut4, hdisj4, c4⟩ := symTouchFrame_sound E c13.holds c13.wf hmst a_nat x (by
+              obtain ⟨perm, hsub4, hdisj4, c4⟩ := symTouchFrame_sound E c13.holds c13.wf hmst a_nat x (by
                 intro A ea lt
                 unfold M64 at ha_lt lt
                 omega)
-              refine ⟨ρ3, _, c13.then c4, ?_, rfl, mkDisj hs.1 (hmut4.trans hmut3) (by rw [← hmut3]; exact hdisj4)⟩
+              refine ⟨ρ3, _, c13.then c4, ?_, rfl, mkDisj hs.1 (fun k mv bc m => hmut3 ▸ hsub4 k mv bc m) hdisj4⟩
               simp [execStmt, hu, vx, hs.1, hvs, hsum, perm]
             next => exact (refuse_ok hmst).elim
           | some w =>
@@ -7915,10 +8051,16 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                     refine ⟨ρ3, { st with mem := store st.mem a_nat x 1 },
                       ⟨c13.agree, c13.mono,
                        c13.holds.writeOut E hw0 o xr g1 (by omega) x hx8 sx3.2.1 hkw hnw _ hadr below hnm,
-                       c13.wf.writeOut hbo sx3.2.2 hkw hnm⟩, ?_, rfl, mkDisj hsize hmut3 (fun w' mv' bc' nm' r' n' hm' ho' => by
-                        obtain ⟨hmr', _, _, _, _, _, _, _, _, _, _⟩ := H.muts w' mv' bc' hm'
-                        have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
-                        have hd := E.outOut ho' hw0 hne; omega)⟩
+                       c13.wf.writeOut hbo sx3.2.2 hkw hnm⟩, ?_, rfl, mkDisj hsize (fun k mv bc m => hmut3 ▸ m) (fun k' mv' bc' base' n' _ hloc' => by
+                        cases k' with
+                        | out w' =>
+                          obtain ⟨hmr', nm', r', ho', rfl⟩ := hloc'
+                          have hne : w' ≠ w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
+                          have hd := E.outOut ho' hw0 hne; omega
+                        | frame cw' n'' =>
+                          obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+                          have hs := E.stackAt; have hle := Contract.stack_le_stackAt ctx.contract s0
+                          have ho := (E.outAt (List.mem_of_getElem? hw0)).2; omega)⟩
                     simp [execStmt, hu, vx, hsize, hvs, hsum, hw1]
                 next =>
                   split at hmst
@@ -7935,11 +8077,11 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                         exact bounded_sub hba (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) c13.wf.regs))
                       obtain ⟨perm, hmut4, hdisj4, ρ4, c4⟩ := symStoreBytes_sound E a_nat x hmst c13.holds c13.wf hw0 hnm hbo
                         (fun c ec c0 cn => by omega) sx3
-                      refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize8 (hmut4.trans hmut3) (by rw [← hmut3]; exact hdisj4)⟩
+                      refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize8 (fun k mv bc m => (hmut4.trans hmut3) ▸ m) (fun k mv bc base n m hloc => hdisj4 k mv bc base n (hmut4 ▸ m) hloc)⟩
                       simp [execStmt, hu, vx, hsize8, hvs, hsum, perm]
                     · obtain ⟨perm, hmut4, hdisj4, ρ4, c4⟩ := h8 a_nat x hmst c13.holds c13.wf hw0
                         (fun c ec c0 cn => by omega) sx3
-                      refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize8 (hmut4.trans hmut3) (by rw [← hmut3]; exact hdisj4)⟩
+                      refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize8 (fun k mv bc m => (hmut4.trans hmut3) ▸ m) (fun k mv bc base n m hloc => hdisj4 k mv bc base n (hmut4 ▸ m) hloc)⟩
                       simp [execStmt, hu, vx, hsize8, hvs, hsum, perm]
                   next =>
                     split at hmst
@@ -7956,10 +8098,10 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                           exact bounded_sub hba (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) c13.wf.regs))
                         obtain ⟨perm, hmut4, hdisj4, ρ4, c4⟩ := symStoreBytes_sound E a_nat x hmst c13.holds c13.wf hw0 hnm hbo
                           (fun c ec c0 cn => by omega) sx3
-                        refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize4 (hmut4.trans hmut3) (by rw [← hmut3]; exact hdisj4)⟩
+                        refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize4 (fun k mv bc m => (hmut4.trans hmut3) ▸ m) (fun k mv bc base n m hloc => hdisj4 k mv bc base n (hmut4 ▸ m) hloc)⟩
                         simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
-                      · obtain ⟨perm, hmut4, hdisj4, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
-                        refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize4 (hmut4.trans hmut3) (by rw [← hmut3]; exact hdisj4)⟩
+                      · obtain ⟨perm, hsub4, hdisj4, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
+                        refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize4 (fun k mv bc m => hmut3 ▸ hsub4 k mv bc m) hdisj4⟩
                         simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
                     next => exact (refuse_ok hmst).elim
             | frame c =>
@@ -7984,13 +8126,22 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                 refine ⟨ρ3, { st with mem := store st.mem a_nat x 8 },
                   ⟨c13.agree, c13.mono,
                    c13.holds.write E c hst h8' _ hadr x xr sx3.1 sx3.2.1, c13.wf.write c xr sx3.2.2⟩, ?_, rfl,
-                  mkDisj hsize hmut3 (fun w' mv' bc' nm' r' n' _ ho' => by have hout := (E.outAt (List.mem_of_getElem? ho')).2; omega)⟩
+                  mkDisj hsize (fun k mv bc m => hmut3 ▸ (dropFrameMutsOverlap_mem m).1) (fun k' mv' bc' base' n' hm' hloc' => by
+                    obtain ⟨_, hap⟩ := dropFrameMutsOverlap_mem hm'
+                    cases k' with
+                    | out w' =>
+                      obtain ⟨_, nm', r', ho', rfl⟩ := hloc'
+                      have hout := (E.outAt (List.mem_of_getElem? ho')).2; omega
+                    | frame cw' n'' =>
+                      obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+                      simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
+                      omega)⟩
                 simp [execStmt, hu, vx, hsize, hvs, hsum, hw']
               next =>
                 split at hmst
                 next hsize4 =>
-                  obtain ⟨perm, hmut4, hdisj4, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
-                  refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize4 (hmut4.trans hmut3) (by rw [← hmut3]; exact hdisj4)⟩
+                  obtain ⟨perm, hsub4, hdisj4, ρ4, c4⟩ := h4 a_nat x hmst c13.holds c13.wf ha_lt hmod sx3
+                  refine ⟨ρ4, _, c13.then c4, ?_, rfl, mkDisj hsize4 (fun k mv bc m => hmut3 ▸ hsub4 k mv bc m) hdisj4⟩
                   simp [execStmt, hu, vx, hsize4, hvs, hsum, perm]
                 next =>
                   split at hmst
@@ -8018,7 +8169,16 @@ theorem symStmt_scalar {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                     refine ⟨ρ3, { st with mem := store st.mem a_nat x 1 },
                       ⟨c13.agree, c13.mono,
                        c13.holds.writeB E c hst h1' _ hadr x xr hx8 sx3.2.1, c13.wf.writeB c xr sx3.2.2⟩, ?_, rfl,
-                      mkDisj hsize1 hmut3 (fun w' mv' bc' nm' r' n' _ ho' => by have hout := (E.outAt (List.mem_of_getElem? ho')).2; omega)⟩
+                      mkDisj hsize1 (fun k mv bc m => hmut3 ▸ (dropFrameMutsOverlap_mem m).1) (fun k' mv' bc' base' n' hm' hloc' => by
+                        obtain ⟨_, hap⟩ := dropFrameMutsOverlap_mem hm'
+                        cases k' with
+                        | out w' =>
+                          obtain ⟨_, nm', r', ho', rfl⟩ := hloc'
+                          have hout := (E.outAt (List.mem_of_getElem? ho')).2; omega
+                        | frame cw' n'' =>
+                          obtain ⟨rfl, _, hcw1, hcw2, rfl⟩ := hloc'
+                          simp only [MutKey.overlapsFrame, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hap
+                          omega)⟩
                     simp [execStmt, hu, vx, hsize1, hvs, hsum, hw']
                   next => exact (refuse_ok hmst).elim
         cases args with

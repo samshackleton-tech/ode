@@ -2568,16 +2568,17 @@ theorem symEnsureMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       have : (e.hi != .num (n : Int)) = false := by
         cases h2 : (e.hi != .num (n : Int)) with | false => rfl | true => simp [h2] at hrange_ne
       simpa [bne_iff_ne] using this
-    cases hlk : s.muts.lookup w with
+    cases hlk : s.muts.lookup (.out w) with
     | none => simp only [hlk] at h; exact (refuse_ok h).elim
     | some pmb =>
       rcases pmb with ⟨mvAct, bcAct⟩
       simp only [hlk] at h
       obtain ⟨⟨mvSpec, s1⟩, r1, e1, h⟩ := V.bind_ok h
-      have hmut_mem : (w, (mvAct, bcAct)) ∈ s.muts := lookup_mem hlk
-      obtain ⟨_, nm', r', n', bsAct, ho', hmlAct, hvAct, hsemAct, hlenAct, hmemAct⟩ := H.muts w mvAct bcAct hmut_mem
+      have hmut_mem : (.out w, (mvAct, bcAct)) ∈ s.muts := lookup_mem hlk
+      obtain ⟨base', n', bsAct, hloc, hmlAct, hvAct, hsemAct, hlenAct, hmemAct⟩ := H.muts (.out w) mvAct bcAct hmut_mem
+      obtain ⟨_, nm', r', ho', rfl⟩ := hloc
       rw [hw] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with hr' hn'; subst hr' hn'
-      have hbAct : mvAct.bounded s.nvars := wf.muts w mvAct bcAct hmut_mem
+      have hbAct : mvAct.bounded s.nvars := wf.muts (.out w) mvAct bcAct hmut_mem
       obtain ⟨habB, habV, habL⟩ := peelPuts_base_props hbAct hvAct hmlAct
       obtain ⟨ρ1, c1, hbSpec, hvSpec, hmlSpec, hvalSpec⟩ := evalMutSpec_sound E DEEP e1 H wf habB habV habL hb hv
       have hsemAct1 : semv ctx s0 ρ1 mvAct = .bytes bsAct := by

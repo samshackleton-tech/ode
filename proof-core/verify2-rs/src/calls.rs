@@ -18,8 +18,8 @@ use crate::expr::{
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
     fn_trace_clean, mut_all_clean, set_mut_put_clean, sexpr_all_clean, FlatKey, FnCtx, FrameRun,
-    RangeState, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS,
-    X86_CALLEE_SAVED, X86_REGS,
+    MutKey, RangeState, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS,
+    X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -1611,9 +1611,20 @@ fn run_clean_bytes(
     if let ArgKind::BytesConst(cnt) = kind {
         if let (Some(cw), Some(sp_c)) = (frame_at_reg(ctx, st, rn), ctx.cur_sp_off(st)) {
             if sp_c <= cw {
-                return st.frame_runs_clean.iter().any(|&(o, len, eb)| {
+                let in_frq = st.frame_runs_clean.iter().any(|&(o, len, eb)| {
                     o <= cw && (cw as i128) + (*cnt as i128) <= (o as i128) + ((len * eb) as i128)
                 });
+                if in_frq {
+                    return true;
+                }
+                if -(ctx.fn_decl.stack as i128) <= (cw as i128)
+                    && (cw as i128) + (*cnt as i128) <= 0
+                    && *cnt > 0
+                {
+                    if let Some((mv, bc)) = st.muts.get(&MutKey::Frame(cw, *cnt)) {
+                        return mut_all_clean(*bc, mv);
+                    }
+                }
             }
         }
     }
@@ -1666,11 +1677,23 @@ fn caller_mut_at(
     st: &SymState,
     rn: &str,
     cnt: usize,
-) -> Option<(usize, SpecVal, bool)> {
-    let (w, off, n0) = find_in_runs(&st.regs[rn], &ctx.outs_list)?;
-    if ctx.mut_run(w) && off.v.is_empty() && off.c == Int::from(0) && n0 == cnt {
-        let (mv, bc) = st.muts.get(&w)?;
-        Some((w, mv.clone(), *bc))
+) -> Option<(MutKey, SpecVal, bool)> {
+    if let Some((w, off, n0)) = find_in_runs(&st.regs[rn], &ctx.outs_list) {
+        if ctx.mut_run(w) && off.v.is_empty() && off.c == Int::from(0) && n0 == cnt {
+            let (mv, bc) = st.muts.get(&MutKey::Out(w))?;
+            return Some((MutKey::Out(w), mv.clone(), *bc));
+        }
+        return None;
+    }
+    let cw = frame_at_reg(ctx, st, rn)?;
+    let sp_c = ctx.cur_sp_off(st)?;
+    if -(ctx.fn_decl.stack as i128) <= (cw as i128)
+        && sp_c <= cw
+        && (cw as i128) + (cnt as i128) <= 0
+        && cnt > 0
+    {
+        let (mv, bc) = st.muts.get(&MutKey::Frame(cw, cnt))?;
+        Some((MutKey::Frame(cw, cnt), mv.clone(), *bc))
     } else {
         None
     }
@@ -1692,11 +1715,70 @@ fn mut_callee_of<'a>(
     }
     let [(r_io, ro_io, n_io)] = cruns.inouts.as_slice() else { return None };
     let (out, r, n, value) = byte_output(c, cruns)?;
-    if r_io == out && ro_io == r && *n_io == n {
+    if r_io == out && ro_io == r && *n_io == n && n > 0 {
         Some((out, r, n, value))
     } else {
         None
     }
+}
+
+fn frame_out_callee_of<'a>(
+    c: &'a FnDecl,
+    cruns: &'a CalleeRuns,
+) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
+    if !(cruns.inouts.is_empty()
+        && c.ensuresw.is_empty()
+        && cruns.fixeds.is_empty()
+        && cruns.vas.is_empty()
+        && c.mbounds.is_empty()
+        && c.lanes.is_empty()
+        && cruns.tables.is_empty()
+        && c.out_bounds.is_empty())
+    {
+        return None;
+    }
+    let (out, r, n, value) = byte_output(c, cruns)?;
+    if n > 0 {
+        Some((out, r, n, value))
+    } else {
+        None
+    }
+}
+
+fn is_strided_le_bytes(ctx: &FnCtx<'_>, e: &SExpr) -> bool {
+    let Some(items) = e.as_list() else { return false };
+    if items.len() < 2 || items[0].as_atom() != Some("call") {
+        return false;
+    }
+    let Some(g) = items[1].as_atom() else { return false };
+    let Some(def) = ctx.defs.get(g) else { return false };
+    matches!(each_of_strided(ctx, g, def.params.len()), Some((_, _, _, _, eb)) if eb != 1)
+}
+
+fn frame_read_disjoint(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    cw: i64,
+    n: usize,
+) -> bool {
+    let cw128 = cw as i128;
+    let hi128 = cw128 + (n as i128);
+    c.args.iter().zip(c_arg_regs).all(|(a, ri)| match (&a.kind, frame_at_reg(ctx, st, ri)) {
+        (ArgKind::BytesConst(ni), Some(cf)) => {
+            let cf128 = cf as i128;
+            cf128 + (*ni as i128) <= cw128 || hi128 <= cf128
+        }
+        _ => true,
+    })
+}
+
+fn call_overlaps_frame_mut(ctx: &FnCtx<'_>, st: &SymState, cruns: &CalleeRuns) -> bool {
+    cruns.outs.iter().any(|(_, rn, n)| {
+        frame_at_reg(ctx, st, rn)
+            .is_some_and(|cw| st.muts.keys().any(|k| k.overlaps_frame(cw, *n as i64)))
+    })
 }
 
 fn call_arg_clean(
@@ -1925,7 +2007,11 @@ fn check_call_quiet_with_hidden(
             ArgKind::Inout(cnt_s) => {
                 if !hidden.contains(&a.name) {
                     let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
-                    if let Some(cf) = frame_at_reg(ctx, st, rn) {
+                    if let Some((_, mv, bc)) = caller_mut_at(ctx, st, rn, cnt) {
+                        if !mut_all_clean(bc, &mv) {
+                            return Err(reason("mutable buffer"));
+                        }
+                    } else if let Some(cf) = frame_at_reg(ctx, st, rn) {
                         if (cnt % 8) != 0
                             || (0..(cnt / 8)).any(|k| {
                                 st.stack_mem
@@ -1934,10 +2020,6 @@ fn check_call_quiet_with_hidden(
                             })
                         {
                             return Err(reason("fixed buffer"));
-                        }
-                    } else if let Some((_, mv, bc)) = caller_mut_at(ctx, st, rn, cnt) {
-                        if !mut_all_clean(bc, &mv) {
-                            return Err(reason("mutable buffer"));
                         }
                     } else {
                         return Err(reason("fixed buffer"));
@@ -1992,8 +2074,27 @@ fn bind_bytes_arg_spec(
         return Some(match_b);
     }
     if let ArgKind::BytesConst(cnt) = kind {
-        let fr = find_frame_run(ctx, st, rn, *cnt, sp_c)?;
-        return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes));
+        if let Some(cw) = frame_at_reg(ctx, st, rn) {
+            if sp_c <= cw && (cw as i128) + (*cnt as i128) <= 0 && *cnt > 0 {
+                if let Some(fr) = st
+                    .frame_runs
+                    .iter()
+                    .find(|fr| fr.off == cw && fr.byte_len() == *cnt && fr.elem_bytes != 1)
+                {
+                    return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes));
+                }
+                if let Some((mv, _)) = st.muts.get(&MutKey::Frame(cw, *cnt)) {
+                    return Some(mv.clone());
+                }
+                if let Some(fr) = st
+                    .frame_runs
+                    .iter()
+                    .find(|fr| fr.off == cw && fr.byte_len() == *cnt)
+                {
+                    return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes));
+                }
+            }
+        }
     }
     None
 }
@@ -2127,17 +2228,24 @@ pub fn do_sym_call(
     let passes_mut = cruns.outs.iter().any(|(_, r, _)| {
         find_in_runs(&st.regs[r], &ctx.outs_list).is_some_and(|(w, _, _)| ctx.mut_run(w))
     });
-    let mut_call_plan = if passes_mut {
-        if is_tail {
-            return Err("passing a byte-mode mutable run to a tail callee: not here yet".to_string());
-        }
-        let Some((_, ro, n_o, eval_e)) = mut_callee_of(c, &cruns) else {
-            return Err("passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract".to_string());
-        };
-        let Some((w, _, _)) = caller_mut_at(ctx, st, ro, n_o) else {
+    let overlaps_fmut = call_overlaps_frame_mut(ctx, st, &cruns);
+    let mut_call_plan = if let Some((_, ro, n_o, eval_e)) = mut_callee_of(c, &cruns) {
+        if let Some((tgt, _, _)) = caller_mut_at(ctx, st, ro, n_o) {
+            if is_tail {
+                return Err("passing a byte-mode mutable run to a tail callee: not here yet".to_string());
+            }
+            Some((tgt, ro, n_o, eval_e))
+        } else if passes_mut {
             return Err("passing a byte-mode mutable run to a callee requires exact offset 0 and matching length".to_string());
-        };
-        Some((w, ro, n_o, eval_e))
+        } else if overlaps_fmut {
+            return Err("passing a local mutable byte arena to a callee requires exact offset 0 and matching length".to_string());
+        } else {
+            None
+        }
+    } else if passes_mut {
+        return Err("passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract".to_string());
+    } else if !cruns.inouts.is_empty() && overlaps_fmut {
+        return Err("passing a local mutable byte arena to an inout callee requires a single byte-mode &mut [u8; N] contract".to_string());
     } else {
         None
     };
@@ -2193,27 +2301,40 @@ pub fn do_sym_call(
     check_call_quiet_with_hidden(ctx, st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
     let clean_ret = call_returns_clean(ctx, st, c, &c_arg_regs, &cruns, callee_nm);
 
-    // Case 0: `symCallMut` (single byte-mode `&mut [u8; N]` helper passed caller `mutRun w` at offset 0)
-    if let Some((w, ro, n_o, eval_e)) = mut_call_plan {
+    // Case 0: `symCallMut` (single byte-mode `&mut [u8; N]` helper on `.out w` or `.frame cw n`)
+    if let Some((tgt, ro, n_o, eval_e)) = mut_call_plan {
+        if let MutKey::Frame(cw, fn_n) = tgt {
+            if fn_n != n_o || !frame_read_disjoint(ctx, st, c, &c_arg_regs, cw, n_o) {
+                return Err("a called function's read-only frame argument overlaps its mutable byte arena".to_string());
+            }
+        }
         let cenv = scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?;
         let clean_post = ro != ctx.sp_reg && fn_trace_clean(c, eval_e);
         entail_below(c, &cenv_num, st, stream)?;
         st.prune_below_sp(sp_c);
-        let w_name = ctx.outs_list[w].0.clone();
-        st.wrote.retain(|(run, _, _)| *run != w_name);
-        st.wrote_w.retain(|&(run, _), _| run != w);
-        st.intact.remove(&w);
-        if st.range.as_ref().is_some_and(|rg| rg.run_name == w_name) {
-            st.range = None;
+        match tgt {
+            MutKey::Out(w) => {
+                let w_name = ctx.outs_list[w].0.clone();
+                st.wrote.retain(|(run, _, _)| *run != w_name);
+                st.wrote_w.retain(|&(run, _), _| run != w);
+                st.intact.remove(&w);
+                if st.range.as_ref().is_some_and(|rg| rg.run_name == w_name) {
+                    st.range = None;
+                }
+                st.muts.remove(&MutKey::Out(w));
+            }
+            MutKey::Frame(cw, fn_n) => {
+                st.invalidate_frame_range(cw, fn_n as i64);
+                st.spill.clear();
+            }
         }
-        st.muts.remove(&w);
         let base_v = st.nvars;
         st.nvars += ctx.reg_names.len();
         clobber_regs(ctx, c, &c_keeps, st, base_v, false);
         assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
         let mv_post = eval_place_mut(ctx, n_o, true, 200, &cenv, st, eval_e, stream)?;
         let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
-        st.muts.insert(w, (mv_post_c, clean_post));
+        st.muts.insert(tgt, (mv_post_c, clean_post));
         return Ok(());
     }
 
@@ -2470,85 +2591,144 @@ pub fn do_sym_call(
         }
         call_touch(ctx, st, &cruns.outs);
         call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
-        let (run_o, ro, n_o, eval_e) = byte_output(c, &cruns)
-            .ok_or("byte-output callee ensures must cover one full out run")?;
-        let call_b_tgt = if let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) {
-            Some((true, w_idx, first_w, 0i64))
-        } else if let Some(cw) = frame_at_reg(ctx, st, ro) {
-            if sp_c <= cw
-                && (cw as i128) + (n_o as i128) <= 0
-                && cw.rem_euclid(8) == 0
-                && (n_o % 8) == 0
-                && n_o > 0
-            {
-                Some((false, 0, 0, cw))
+        let call_b_plan: Result<(bool, usize, usize, i64, &str, usize, &str, Vec<FlatKey>), String> = (|| {
+            let (run_o, ro, n_o, eval_e) = byte_output(c, &cruns)
+                .ok_or_else(|| "byte-output callee ensures must cover one full out run".to_string())?;
+            let call_b_tgt = if let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) {
+                Some((true, w_idx, first_w, 0i64))
+            } else if let Some(cw) = frame_at_reg(ctx, st, ro) {
+                if sp_c <= cw
+                    && (cw as i128) + (n_o as i128) <= 0
+                    && cw.rem_euclid(8) == 0
+                    && (n_o % 8) == 0
+                    && n_o > 0
+                    && n_o <= 2048
+                {
+                    Some((false, 0, 0, cw))
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
-        let Some((is_run, w_idx, first_w, cw)) = call_b_tgt else {
-            return Err(format!("the {n_o}-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame"));
-        };
-        let mut wenv_b: HashMap<String, WVal> = HashMap::new();
-        for (i, a) in c.args.iter().enumerate() {
-            let rn = &c_arg_regs[i];
-            match &a.kind {
-                ArgKind::Number => {
-                    wenv_b.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
+            };
+            let Some((is_run, w_idx, first_w, cw)) = call_b_tgt else {
+                return Err(format!("the {n_o}-byte call output must cover whole 4-byte words of a writable run or whole 8-byte cells of the caller's frame"));
+            };
+            let mut wenv_b: HashMap<String, WVal> = HashMap::new();
+            for (i, a) in c.args.iter().enumerate() {
+                let rn = &c_arg_regs[i];
+                match &a.kind {
+                    ArgKind::Number => {
+                        wenv_b.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
+                    }
+                    ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
+                        let output = (!is_run).then_some((cw, n_o));
+                        let value = byte_input(ctx, st, &a.kind, rn, &cruns, sp_c, output)
+                            .ok_or_else(|| format!("callee `{callee_nm}` bytes arg `{}` needs a separate readable run", a.name))?;
+                        wenv_b.insert(a.name.clone(), value);
+                    }
+                    _ => {}
                 }
-                ArgKind::Bytes(_) | ArgKind::BytesConst(_) => {
-                    let output = (!is_run).then_some((cw, n_o));
-                    let value = byte_input(ctx, st, &a.kind, rn, &cruns, sp_c, output)
-                        .ok_or_else(|| format!("callee `{callee_nm}` bytes arg `{}` needs a separate readable run", a.name))?;
-                    wenv_b.insert(a.name.clone(), value);
+            }
+            let items = eval_e
+                .as_list()
+                .ok_or_else(|| "byte-output callee ensures must be a definition call".to_string())?;
+            if items.len() < 2 || items[0].as_atom() != Some("call") {
+                return Err("byte-output callee ensures must be a definition call".to_string());
+            }
+            let g_nm = items[1]
+                .as_atom()
+                .ok_or_else(|| "byte-output callee ensures definition missing".to_string())?;
+            let def = ctx
+                .defs
+                .get(g_nm)
+                .filter(|_| !is_wown(g_nm) && g_nm != "len")
+                .ok_or_else(|| "byte-output callee ensures definition missing".to_string())?;
+            let mut vs = Vec::with_capacity(items.len() - 2);
+            for ae in &items[2..] {
+                let v = weval(ctx, &st.tab, st, &wenv_b, ae, 1000)
+                    .ok_or_else(|| "byte-output callee ensures arguments not followed".to_string())?;
+                vs.push(v);
+            }
+            let ks = flat_keys(&st.tab, &vs)
+                .ok_or_else(|| "byte-output callee ensures keys invalid".to_string())?;
+            if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
+                return Err("byte-output callee ensures keys invalid".to_string());
+            }
+            Ok((is_run, w_idx, first_w, cw, run_o, n_o, g_nm, ks))
+        })();
+        match call_b_plan {
+            Err(what) => {
+                // Fallback: `symCallFrameInit` (general positive-length `&out [u8; N]` stack arena init)
+                if let Some((_, ro, n_o, eval_e)) = frame_out_callee_of(c, &cruns) {
+                    if let Some(cw) = frame_at_reg(ctx, st, ro) {
+                        if -(ctx.fn_decl.stack as i128) <= (cw as i128)
+                            && sp_c <= cw
+                            && (cw as i128) + (n_o as i128) <= 0
+                            && frame_read_disjoint(ctx, st, c, &c_arg_regs, cw, n_o)
+                            && !is_strided_le_bytes(ctx, eval_e)
+                        {
+                            let cenv = scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?;
+                            entail_below(c, &cenv_num, st, stream)?;
+                            st.prune_below_sp(sp_c);
+                            st.invalidate_frame_range(cw, n_o as i64);
+                            st.spill.clear();
+                            let base_v = st.nvars;
+                            st.nvars += ctx.reg_names.len();
+                            clobber_regs(ctx, c, &c_keeps, st, base_v, false);
+                            assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
+                            let mv_post = eval_place_mut(ctx, n_o, true, 200, &cenv, st, eval_e, stream)?;
+                            let clean_post = clean_out.is_some();
+                            let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
+                            st.muts.insert(MutKey::Frame(cw, n_o), (mv_post_c, clean_post));
+                            return Ok(());
+                        }
+                    }
                 }
-                _ => {}
+                return Err(what);
+            }
+            Ok((is_run, w_idx, first_w, cw, run_o, n_o, g_nm, ks)) => {
+                entail_below(c, &cenv_num, st, stream)?;
+                let cenv_ret = if c.returns.is_some() {
+                    scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?
+                } else {
+                    HashMap::new()
+                };
+                let promoted_svals: Option<Vec<SpecVal>> = if !is_run
+                    && ctx.val_arrays_list.is_empty()
+                    && -(ctx.fn_decl.stack as i128) <= (cw as i128)
+                    && n_o == 4 * (n_o / 4)
+                    && frame_out_callee_of(c, &cruns).is_some()
+                {
+                    ks.iter().map(|k| key_to_spec_val(ctx, st, k)).collect()
+                } else {
+                    None
+                };
+                let out_rg = if is_run {
+                    out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks, &c.out_bounds, run_o)
+                } else {
+                    None
+                };
+                let out_tgt = if is_run {
+                    OutTarget::Run { w_idx, first_w, is_bytes: true }
+                } else {
+                    let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks, &c.out_bounds, run_o);
+                    OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
+                };
+                after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);
+                if is_run {
+                    st.range = out_rg;
+                }
+                assume_result(ctx, c, &cenv_ret, st, clean_ret, stream)?;
+                if let Some(svals) = promoted_svals {
+                    st.muts.insert(
+                        MutKey::Frame(cw, n_o),
+                        (SpecVal::MutCall(n_o, g_nm.to_string(), svals), clean_out.is_some()),
+                    );
+                }
+                return Ok(());
             }
         }
-        let items = eval_e.as_list().ok_or("byte-output callee ensures must be a definition call")?;
-        if items.len() < 2 || items[0].as_atom() != Some("call") {
-            return Err("byte-output callee ensures must be a definition call".to_string());
-        }
-        let g_nm = items[1].as_atom().ok_or("byte-output callee ensures definition missing")?;
-        let def = ctx
-            .defs
-            .get(g_nm)
-            .filter(|_| !is_wown(g_nm) && g_nm != "len")
-            .ok_or("byte-output callee ensures definition missing")?;
-        let mut vs = Vec::with_capacity(items.len() - 2);
-        for ae in &items[2..] {
-            let v = weval(ctx, &st.tab, st, &wenv_b, ae, 1000)
-                .ok_or("byte-output callee ensures arguments not followed")?;
-            vs.push(v);
-        }
-        let ks = flat_keys(&st.tab, &vs).ok_or("byte-output callee ensures keys invalid")?;
-        if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
-            return Err("byte-output callee ensures keys invalid".to_string());
-        }
-        entail_below(c, &cenv_num, st, stream)?;
-        let cenv_ret = if c.returns.is_some() {
-            scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?
-        } else {
-            HashMap::new()
-        };
-        let out_rg = if is_run {
-            out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks, &c.out_bounds, run_o)
-        } else {
-            None
-        };
-        let out_tgt = if is_run {
-            OutTarget::Run { w_idx, first_w, is_bytes: true }
-        } else {
-            let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks, &c.out_bounds, run_o);
-            OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
-        };
-        after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);
-        if is_run {
-            st.range = out_rg;
-        }
-        return assume_result(ctx, c, &cenv_ret, st, clean_ret, stream);
     }
 
     // Case 4 & 5: `symCallF` (writes into caller stack frame) or `symCallW` (writes into caller out/inout run)

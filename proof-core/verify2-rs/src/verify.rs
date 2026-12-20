@@ -26,8 +26,8 @@ use crate::parser::{
     ProofStream, Statement,
 };
 use crate::state::{
-    FlagRel, FnCtx, FrameRun, LoopSeen, RangeState, RegionLen, SpecVal, SymState, ARM_REGS,
-    X86_REGS,
+    FlagRel, FnCtx, FrameRun, LoopSeen, MutKey, RangeState, RegionLen, SpecVal, SymState,
+    ARM_REGS, X86_REGS,
 };
 use crate::step::{
     aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
@@ -1038,6 +1038,7 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
         st.frame_b.clear();
         st.frame_runs.clear();
         st.frame_runs_clean.clear();
+        st.keep_out_muts();
     } else {
         st.stack_at = None;
         let sp_c = sp_off_now
@@ -1484,6 +1485,7 @@ fn explore(
                                     st.frame_b.clear();
                                     st.frame_runs.clear();
                                     st.frame_runs_clean.clear();
+                                    st.keep_out_muts();
                                     st.range = None;
                                     continue;
                                 }
@@ -1491,7 +1493,7 @@ fn explore(
                             };
                             if let Some(w_idx) = ctx.outs_list.iter().position(|(nm, _, _)| nm == &onm) {
                                 if ctx.mut_run(w_idx) {
-                                    let Some((mv, bc)) = st.muts.get(&w_idx).cloned() else {
+                                    let Some((mv, bc)) = st.muts.get(&MutKey::Out(w_idx)).cloned() else {
                                         return Err("a mutable byte run is not available at this point".to_string());
                                     };
                                     let out_sz = ctx.out_len[&onm];
@@ -1506,7 +1508,7 @@ fn explore(
                                     )?;
                                     entail(&st.facts, &val, stream)?;
                                     entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
-                                    st.muts.insert(w_idx, (SpecVal::Put(Box::new(mv), off, val, !mk), bc));
+                                    st.muts.insert(MutKey::Out(w_idx), (SpecVal::Put(Box::new(mv), off, val, !mk), bc));
                                     st.intact.remove(&w_idx);
                                     st.spill.clear();
                                     continue;

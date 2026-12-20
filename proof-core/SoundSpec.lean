@@ -1230,7 +1230,7 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
       | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ =>
         simp only [sameArgs] at h
         split at h
-        next hc => cases hc
+        next hc => simp only [List.map_cons, mutArgPlainEq_sound hf hc, sameArgs_sound ctx s0 hf hentry as bs h]
         next => exact (refuse_ok h).elim
     | slice k1 o1 l1 =>
       cases b with
@@ -1259,7 +1259,7 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
       | lin _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ =>
         simp only [sameArgs] at h
         split at h
-        next hc => cases hc
+        next hc => simp only [List.map_cons, mutArgPlainEq_sound hf hc, sameArgs_sound ctx s0 hf hentry as bs h]
         next => exact (refuse_ok h).elim
     | region k1 =>
       cases b with
@@ -1268,63 +1268,15 @@ theorem sameArgs_sound (ctx : Ctx) (s0 : State) {facts : List Row} {ρ : Nat →
         obtain ⟨_, _, e1, h⟩ := V.bind_ok h
         have eq := sameRegionSlice_sound ctx s0 hf hentry e1
         simp only [List.map_cons, eq, sameArgs_sound ctx s0 hf hentry as bs h]
-      | lin _ =>
+      | lin _ | region _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ =>
         simp only [sameArgs] at h
         split at h
-        next hc => cases hc
+        next hc => simp only [List.map_cons, mutArgPlainEq_sound hf hc, sameArgs_sound ctx s0 hf hentry as bs h]
         next => exact (refuse_ok h).elim
-      | region k2 =>
-        simp only [sameArgs] at h
-        split at h
-        next hc =>
-          have hk : k1 = k2 := by simpa using hc
-          subst hk
-          simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
-        next => exact (refuse_ok h).elim
-      | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ =>
-        simp only [sameArgs] at h
-        split at h
-        next hc => cases hc
-        next => exact (refuse_ok h).elim
-    | bool t =>
+    | bool _ | seq _ _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ =>
       simp only [sameArgs] at h
       split at h
-      next hc =>
-        have htb : SVal.bool t = b := by simpa using hc
-        rw [← htb]
-        simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
-      next => exact (refuse_ok h).elim
-    | seq len f args eb =>
-      simp only [sameArgs] at h
-      split at h
-      next hc =>
-        have hsb : SVal.seq len f args eb = b := by simpa using hc
-        rw [← hsb]
-        simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
-      next => exact (refuse_ok h).elim
-    | inRun w =>
-      simp only [sameArgs] at h
-      split at h
-      next hc =>
-        have hwb : SVal.inRun w = b := by simpa using hc
-        rw [← hwb]
-        simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
-      next => exact (refuse_ok h).elim
-    | put base pv vv cl =>
-      simp only [sameArgs] at h
-      split at h
-      next hc =>
-        have hpb : SVal.put base pv vv cl = b := by simpa using hc
-        rw [← hpb]
-        simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
-      next => exact (refuse_ok h).elim
-    | mutCall len fn args =>
-      simp only [sameArgs] at h
-      split at h
-      next hc =>
-        have hmb : SVal.mutCall len fn args = b := by simpa using hc
-        rw [← hmb]
-        simp only [List.map_cons, sameArgs_sound ctx s0 hf hentry as bs h]
+      next hc => simp only [List.map_cons, mutArgPlainEq_sound hf hc, sameArgs_sound ctx s0 hf hentry as bs h]
       next => exact (refuse_ok h).elim
 
 private theorem foldl_option_inv {α β : Type} {P : β → Prop} {f : Option β → α → Option β}
@@ -2473,6 +2425,122 @@ theorem numberV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sy
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ Value ctx.defs env e (.int (ev ρ' x)) ∧ bounded s'.nvars x :=
   numberVWith_sound D H wf h sem bd rv (fun hf => by cases hf)
 
+mutual
+private theorem findAnyMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
+    {facts : List Row} {f : String} {args : List SVal} :
+    ∀ {act m : SVal}, findAnyMutCallIn facts f args act = some m →
+      act.bounded nvars → act.valid ctx s0 ρ →
+      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
+        mutArgsPlainEq facts vs' args = true
+  | .mutCall n' f' vs', m, h, hb, hv => by
+    unfold findAnyMutCallIn at h
+    by_cases hm : (f' == f && mutArgsPlainEq facts vs' args) = true
+    · simp only [hm, ↓reduceIte, Option.some.injEq] at h; subst h
+      simp only [Bool.and_eq_true, beq_iff_eq] at hm
+      obtain ⟨rfl, ha⟩ := hm
+      exact ⟨n', vs', rfl, hb, hv, ha⟩
+    · simp only [hm, Bool.false_eq_true, ↓reduceIte] at h
+      exact findAnyMutCallInList_sound h hb hv.1
+  | .put base _ _ _, m, h, hb, hv => by
+    unfold findAnyMutCallIn at h
+    exact findAnyMutCallIn_sound h hb.1 hv.1
+  | .lin _, _, h, _, _ | .region _, _, h, _, _ | .slice _ _ _, _, h, _, _ | .bool _, _, h, _, _
+  | .seq _ _ _ _, _, h, _, _ | .inRun _, _, h, _, _ => by
+    unfold findAnyMutCallIn at h; cases h
+
+private theorem findAnyMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
+    {facts : List Row} {f : String} {args : List SVal} :
+    ∀ {vs : List SVal} {m : SVal}, findAnyMutCallInList facts f args vs = some m →
+      SVal.boundedList nvars vs → SVal.validList ctx s0 ρ vs →
+      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
+        mutArgsPlainEq facts vs' args = true
+  | [], _, h, _, _ => by unfold findAnyMutCallInList at h; cases h
+  | v :: more, m, h, hb, hv => by
+    unfold findAnyMutCallInList at h
+    cases h1 : findAnyMutCallIn facts f args v with
+    | some m1 =>
+      simp only [h1, Option.some.injEq] at h; subst h
+      exact findAnyMutCallIn_sound h1 hb.1 hv.1
+    | none =>
+      simp only [h1] at h
+      exact findAnyMutCallInList_sound h hb.2 hv.2
+end
+
+private theorem findMutCallInSpec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
+    {facts : List Row} {f : String} {args : List SVal} :
+    ∀ {sp : List SFact} {m : SVal}, findMutCallInSpec facts f args sp = some m →
+      (∀ sf ∈ sp, sf.bounded nvars) → (∀ sf ∈ sp, sf.holds ctx s0 ρ) →
+      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
+        mutArgsPlainEq facts vs' args = true
+  | [], _, h, _, _ => by unfold findMutCallInSpec at h; cases h
+  | .value c _ :: more, m, h, hb, hv => by
+    unfold findMutCallInSpec at h
+    have hbc := (hb _ (List.mem_cons_self ..)).1
+    have hvc := (hv _ (List.mem_cons_self ..)).1
+    cases h1 : findAnyMutCallInList facts f args c.args with
+    | some m1 =>
+      simp only [h1, Option.some.injEq] at h; subst h
+      exact findAnyMutCallInList_sound h1 (SVal.boundedList_iff.mpr hbc) (SVal.validList_iff.mpr hvc)
+    | none =>
+      simp only [h1] at h
+      exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
+  | .same a b :: more, m, h, hb, hv => by
+    unfold findMutCallInSpec at h
+    have ⟨hba, hbb⟩ := hb _ (List.mem_cons_self ..)
+    have ⟨hva, hvb, _⟩ := hv _ (List.mem_cons_self ..)
+    cases h1 : findAnyMutCallInList facts f args a.args with
+    | some m1 =>
+      simp only [h1, Option.some.injEq] at h; subst h
+      exact findAnyMutCallInList_sound h1 (SVal.boundedList_iff.mpr hba) (SVal.validList_iff.mpr hva)
+    | none =>
+      simp only [h1] at h
+      cases h2 : findAnyMutCallInList facts f args b.args with
+      | some m2 =>
+        simp only [h2, Option.some.injEq] at h; subst h
+        exact findAnyMutCallInList_sound h2 (SVal.boundedList_iff.mpr hbb) (SVal.validList_iff.mpr hvb)
+      | none =>
+        simp only [h2] at h
+        exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
+  | .definedNat c _ :: more, m, h, hb, hv => by
+    unfold findMutCallInSpec at h
+    have hbc := hb _ (List.mem_cons_self ..)
+    have hvc := (hv _ (List.mem_cons_self ..)).1
+    cases h1 : findAnyMutCallInList facts f args c.args with
+    | some m1 =>
+      simp only [h1, Option.some.injEq] at h; subst h
+      exact findAnyMutCallInList_sound h1 (SVal.boundedList_iff.mpr hbc) (SVal.validList_iff.mpr hvc)
+    | none =>
+      simp only [h1] at h
+      exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
+  | .neq _ :: more, m, h, hb, hv => by
+    unfold findMutCallInSpec at h
+    exact findMutCallInSpec_sound h (fun sf msf => hb sf (List.mem_cons_of_mem _ msf)) (fun sf msf => hv sf (List.mem_cons_of_mem _ msf))
+
+private theorem findWitnessedMutCall_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
+    {f : String} {args : List SVal} {m : SVal}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (h : findWitnessedMutCall s f args = some m) :
+    ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded s.nvars ∧ m.valid ctx s0 ρ ∧
+      mutArgsPlainEq s.facts vs' args = true := by
+  unfold findWitnessedMutCall at h
+  cases h1 : s.muts.findSome? (fun e => findAnyMutCallIn s.facts f args e.2.1) with
+  | some m1 =>
+    simp only [h1, Option.some.injEq] at h; subst h
+    obtain ⟨⟨k, mv, bc⟩, hmem, hf1⟩ := List.exists_of_findSome?_eq_some h1
+    obtain ⟨_, _, _, _, _, hval, _, _, _⟩ := H.muts k mv bc hmem
+    exact findAnyMutCallIn_sound hf1 (wf.muts k mv bc hmem) hval
+  | none =>
+    simp only [h1] at h
+    cases h2 : findMutCallInSpec s.facts f args s.spec with
+    | some m2 =>
+      simp only [h2, Option.some.injEq] at h; subst h
+      exact findMutCallInSpec_sound h2 wf.spec H.spec
+    | none =>
+      simp only [h2] at h
+      obtain ⟨⟨v, mv, o⟩, hmem, hf3⟩ := List.exists_of_findSome?_eq_some h
+      obtain ⟨_, _, _, hval, _, _, _, _, _⟩ := H.mutBytes v mv o hmem
+      exact findAnyMutCallIn_sound hf3 (wf.mutBytes v mv o hmem).2.1 hval
+
 /-- A result taken as one of the things a definition is used with: the expression has that value. -/
 theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Option Nat)} (D : DeeperSound ctx s0 deeper)
     {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -2491,13 +2559,31 @@ theorem argumentV_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (
     exact ⟨ρ, Carried.here H wf, sem, bd, rv⟩
   | tail c isByte =>
     simp only [argumentV] at h
-    obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
-    have := V.pure_ok h
-    injection this with h1 _
-    injection h1 with h1 h2
-    subst h1 h2
-    obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound D H wf bd rv ⟨(fun hf => by cases hf), sem.2⟩ e1
-    exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b, trivial⟩
+    cases hfw : findWitnessedMutCall s c.f c.args with
+    | some m =>
+      simp only [hfw] at h
+      have := V.pure_ok h; injection this with h1 _; injection h1 with h1 h2; subst h1 h2
+      obtain ⟨n', vs', rfl, hmB, hmV, ha⟩ := findWitnessedMutCall_sound H wf hfw
+      have hcv : CallValue ctx s0 ρ c (semv ctx s0 ρ (.mutCall n' c.f vs')) := by
+        obtain ⟨_, hfd⟩ := hmV
+        unfold CallValue
+        cases hd : findDef ctx.defs c.f with
+        | none => simp [hd] at hfd
+        | some d =>
+          simp only [hd] at hfd ⊢
+          obtain ⟨_, bs, _, _, hval_body⟩ := hfd
+          rw [semv, mutCallBytes_eq hd hval_body, ← semvList_eq, ← mutArgsPlainEq_sound H.facts ha]
+          exact hval_body
+      exact ⟨ρ, Carried.here H wf, (sem.1 _).mpr hcv, hmB, hmV⟩
+    | none =>
+      simp only [hfw] at h
+      obtain ⟨⟨x, s1⟩, r1, e1, h⟩ := V.bind_ok h
+      have := V.pure_ok h
+      injection this with h1 _
+      injection h1 with h1 h2
+      subst h1 h2
+      obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound D H wf bd rv ⟨(fun hf => by cases hf), sem.2⟩ e1
+      exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b, trivial⟩
 
 theorem binop_not_list (op : String) (a b : Int) (ls : List Val) :
     binop op (.int a) (.int b) ≠ some (.list ls) := by
@@ -4722,8 +4808,12 @@ theorem argumentV_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option 
   cases res with
   | val _ => cases V.pure_ok h; rfl
   | tail c hi =>
-    obtain ⟨⟨r, s1⟩, _, hh, h⟩ := V.bind_ok h
-    cases V.pure_ok h; exact heldFor_muts hdeep hh
+    cases hfw : findWitnessedMutCall s c.f c.args with
+    | some _ => simp only [hfw] at h; cases V.pure_ok h; rfl
+    | none =>
+      simp only [hfw] at h
+      obtain ⟨⟨r, s1⟩, _, hh, h⟩ := V.bind_ok h
+      cases V.pure_ok h; exact heldFor_muts hdeep hh
   | list _ => exact (refuse_ok h).elim
   | bit _ => exact (refuse_ok h).elim
 
