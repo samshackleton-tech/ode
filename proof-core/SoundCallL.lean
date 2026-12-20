@@ -1404,8 +1404,8 @@ theorem afterCallL_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
     ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), (fun x ids h => by simp [Sym.afterCallL, Sym.afterCall] at h),
      wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
     fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), (fun _ h => nomatch h),
-    (fun w' mv' hm => SVal.bounded_mono le (wf.muts w' mv' hm)),
-    (fun v w' o' hm => ⟨Nat.lt_of_lt_of_le (wf.inBytes v w' o' hm).1 le, bounded_mono le (wf.inBytes v w' o' hm).2⟩),
+    (fun w' mv' bc' hm => SVal.bounded_mono le (wf.muts w' mv' bc' hm)),
+    (fun v mv' o' hm => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv' o' hm).1 le, SVal.bounded_mono le (wf.mutBytes v mv' o' hm).2.1, bounded_mono le (wf.mutBytes v mv' o' hm).2.2⟩),
     wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
   · intro r hr
     show bounded (s.nvars + ct.regs) (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
@@ -1485,13 +1485,13 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
       exact H'.vecIntact r hr1,
-    (fun w' mv' hm => by
-      obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H'.muts w' mv' hm
+    (fun w' mv' bc' hm => by
+      obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H'.muts w' mv' bc' hm
       have hout' := (E.outAt (List.mem_of_getElem? ho')).2
       refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
       rw [hmem (s0.reg r' + k) (by omega) (by omega)]
       exact hmem' k hk),
-    H'.inBytes⟩
+    H'.mutBytes⟩
   · intro r hr
     show (s2.reg r : Int) = ev _ (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     cases hcs : ct.scratch.contains r with

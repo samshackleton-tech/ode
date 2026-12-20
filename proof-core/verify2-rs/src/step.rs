@@ -696,7 +696,7 @@ pub fn push_mut_bytes(
     clean: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
-    let Some(mut mv) = st.muts.get(&w).cloned() else {
+    let Some((mut mv, bc)) = st.muts.get(&w).cloned() else {
         return Err("a mutable byte run is not available at this point".to_string());
     };
     entail(&st.facts, off, stream)?;
@@ -708,7 +708,7 @@ pub fn push_mut_bytes(
     for step in 0..k {
         let (q, r) = sym_div_byte(st, &cur_x);
         mv = SpecVal::Put(Box::new(mv), cur_o.clone(), r, clean);
-        st.muts.insert(w, mv.clone());
+        st.muts.insert(w, (mv.clone(), bc));
         st.intact.remove(&w);
         st.spill.clear();
         if step + 1 < k {
@@ -2321,7 +2321,7 @@ pub fn eval_table_expr(
                 // 4. Out / in-out word runs (or byte-mode mutable runs)
                 if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
                     if ctx.mut_run(w) {
-                        let Some(mv) = st.muts.get(&w).cloned() else {
+                        let Some((mv, bc)) = st.muts.get(&w).cloned() else {
                             return Err("a mutable byte run is not available at this point".to_string());
                         };
                         if !matches!(msz, 1 | 2 | 4 | 8) {
@@ -2336,7 +2336,7 @@ pub fn eval_table_expr(
                         let val = read_mut_bytes(ctx, st, &mv, &off, msz, stream)?;
                         let clean = st.facts.plain(&off)
                             && st.facts.plain(&r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off))
-                            && ctx.mut_clean_span(&st.facts, &mv, &off, msz);
+                            && ctx.mut_clean_span(&st.facts, bc, &mv, &off, msz);
                         return Ok((TableVal::Row(val), !clean));
                     }
                     if matches!(msz, 4 | 8) {

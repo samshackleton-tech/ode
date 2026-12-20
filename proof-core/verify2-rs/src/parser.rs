@@ -164,6 +164,7 @@ pub struct Place {
     pub marked_frame_result: HashSet<i64>,
     pub decreases: Option<SExpr>,
     pub wrote: Option<PlaceWrote>,
+    pub muts: Vec<(String, SExpr, bool)>,
     pub lanes: Vec<PlaceLane>,
     pub cells: Vec<PlaceCell>,
     pub is_join: bool,
@@ -888,6 +889,7 @@ enum ProofRecord {
     Lane(PlaceLane),
     Cell(PlaceCell),
     Wrote(PlaceWrote),
+    Mut(String, SExpr, bool),
     Tag(String, usize),
     DefRow(Row),
     Know(usize),
@@ -1129,6 +1131,14 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
             _ => Err(Rich::custom(span, "malformed `wrote` expression")),
         });
 
+    let mut_rec = kw("mut")
+        .ignore_then(s1.clone())
+        .ignore_then(w.clone())
+        .then_ignore(s1.clone())
+        .then(sx.clone())
+        .then(s1.clone().ignore_then(kw("quiet")).to(true).or_not())
+        .map(|((run_name, expr), q)| ProofRecord::Mut(run_name, expr, q.unwrap_or(false)));
+
     let clear_rec = kw("clear")
         .ignore_then(s1.clone())
         .ignore_then(u64p)
@@ -1175,6 +1185,7 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         lane_rec.boxed(),
         cell_rec.boxed(),
         wrote_rec.boxed(),
+        mut_rec.boxed(),
         clear_rec.boxed(),
         tag_rec.boxed(),
         def_row_rec.boxed(),
@@ -1317,6 +1328,13 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::Lane(ln) => cur_place(sec, &cur_blk, "lane", line)?.lanes.push(ln),
             ProofRecord::Cell(cl) => cur_place(sec, &cur_blk, "cell", line)?.cells.push(cl),
             ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote = Some(wr),
+            ProofRecord::Mut(run_nm, ex, quiet) => {
+                let p = cur_place(sec, &cur_blk, "mut", line)?;
+                if p.muts.iter().any(|(r, _, _)| *r == run_nm) {
+                    return Err(format!("a place gives mutable run {run_nm} twice: {line}"));
+                }
+                p.muts.push((run_nm, ex, quiet));
+            }
             ProofRecord::Tag(tag, arg) => {
                 cur_blk = CurProofBlock::None;
                 sec.items.push(ProofItem::Tag(tag, arg));

@@ -112,7 +112,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
       cases vx with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => cases y <;> exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => cases y <;> exact (refuse_ok h).elim
       | lin x =>
         cases y with
         | list _ | bit _ => exact (refuse_ok h).elim
@@ -133,7 +133,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           next => exact (refuse_ok h).elim
         | val vy =>
           cases vy with
-          | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
+          | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
           | lin y =>
             simp only at h
             simp only [SRes.sem, semv] at sa2 sb
@@ -273,7 +273,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next => exact (refuse_ok h).elim
       | val vy =>
         cases vy with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin y =>
           simp only at h
           split at h
@@ -385,11 +385,11 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   exact ⟨ρ1, c1.agree, c1.mono,
     ⟨H1.entry, H1.data, H1.reg, H1.small, H1.zf, H1.cf, H1.frame, H1.frameW, H1.frameB, H1.frameRuns,
      fun f m => (List.mem_append.mp m).elim (hr f) (H1.facts f), H1.bytes,
-     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.range, H1.vecIntact, H1.muts, H1.inBytes⟩,
+     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.range, H1.vecIntact, H1.muts, H1.mutBytes⟩,
     ⟨w1.base, w1.reg, w1.zf, w1.cf, w1.frame, w1.frameW, w1.frameB, w1.frameRuns,
      fun f m => (List.mem_append.mp m).elim (br f) (w1.facts f), w1.bytes,
      fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.range,
-     w1.muts, w1.inBytes, w1.noMutWrote, w1.noMutWroteW, w1.noMutRange⟩⟩
+     w1.muts, w1.mutBytes, w1.noMutWrote, w1.noMutWroteW, w1.noMutRange⟩⟩
 
 theorem suppose_all {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
     ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},
@@ -409,5 +409,124 @@ theorem suppose_all {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     obtain ⟨ρ2, c2⟩ := suppose_all E env more h c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
       (fun x m => by rw [← semEnv_agree hb c1.agree]; exact A x (List.mem_cons_of_mem _ m))
     exact ⟨ρ2, c1.then c2⟩
+
+theorem specGoal_muts {ctx : Ctx} :
+    ∀ (fuel : Nat) {s s' : Sym} {goal : SFact} {items rest : Items},
+    specGoal ctx fuel s goal items = .ok (s', rest) → s'.muts = s.muts
+  | 0, _, _, _, _, _, h => by simp only [specGoal] at h; exact (refuse_ok h).elim
+  | fuel + 1, s, s', goal, items, rest, h => by
+    simp only [specGoal] at h
+    split at h
+    · cases V.pure_ok h; rfl
+    · obtain ⟨tk, _, _, h⟩ := V.bind_ok h
+      cases tk with
+      | none => cases h
+      | some tok =>
+        cases tok with
+        | tag nm n =>
+          dsimp only at h
+          split at h
+          · cases hm : (callsOf s.spec goal)[n]? with
+            | none => simp only [hm] at h; exact (refuse_ok h).elim
+            | some c =>
+              simp only [hm] at h
+              obtain ⟨s1, _, eo, h⟩ := V.bind_ok h
+              exact (specGoal_muts fuel h).trans (openCall_muts eo)
+          · split at h
+            · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+            · split at h
+              · cases h1 : (callsOf s.spec goal)[n / 256]? <;> cases h2 : (callsOf s.spec goal)[n % 256]? <;> simp only [h1, h2] at h
+                · exact (refuse_ok h).elim
+                · exact (refuse_ok h).elim
+                · exact (refuse_ok h).elim
+                · obtain ⟨_, _, _, h⟩ := V.bind_ok h; exact (specGoal_muts fuel h).trans rfl
+              · exact (refuse_ok h).elim
+        | proof _ | know _ | clear => exact (refuse_ok h).elim
+
+private theorem specGoals_muts {ctx : Ctx} :
+    ∀ (sfacts : List SFact) {s s' : Sym} {items rest : Items},
+    fold (specGoal ctx SPEC_FUEL) s sfacts items = .ok (s', rest) → s'.muts = s.muts
+  | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
+  | _ :: more, _, _, _, _, h => by
+    simp only [fold] at h
+    obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
+    exact (specGoals_muts more h).trans (specGoal_muts SPEC_FUEL e1)
+
+theorem assertion_muts {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {e : SExpr}
+    {rows : List Row} {sfacts : List SFact} {items rest : Items}
+    (h : assertion ctx env s e items = .ok ((rows, sfacts, s'), rest)) : s'.muts = s.muts := by
+  cases e with
+  | bin op a b =>
+    simp only [assertion] at h
+    obtain ⟨⟨x, s1⟩, _, e1, h⟩ := V.bind_ok h
+    obtain ⟨⟨y, s2⟩, _, e2, h⟩ := V.bind_ok h
+    have h12 : s2.muts = s.muts := (seval_muts e2).trans (seval_muts e1)
+    cases x with
+    | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
+    | val vx =>
+      cases vx with
+      | lin _ =>
+        cases y with
+        | val vy =>
+          cases vy with
+          | lin _ =>
+            simp only at h
+            split at h; · cases V.pure_ok h; exact h12
+            split at h; · cases V.pure_ok h; exact h12
+            split at h; · cases V.pure_ok h; exact h12
+            split at h; · cases V.pure_ok h; exact h12
+            split at h; · cases V.pure_ok h; exact h12
+            exact (refuse_ok h).elim
+          | _ => exact (refuse_ok h).elim
+        | tail _ _ =>
+          simp only at h
+          split at h
+          · cases V.pure_ok h; exact h12
+          · exact (refuse_ok h).elim
+        | _ => exact (refuse_ok h).elim
+      | _ => cases y <;> exact (refuse_ok h).elim
+    | tail _ _ =>
+      cases y with
+      | val vy =>
+        cases vy with
+        | lin _ =>
+          simp only at h
+          split at h
+          · cases V.pure_ok h; exact h12
+          · exact (refuse_ok h).elim
+        | _ => exact (refuse_ok h).elim
+      | tail _ _ =>
+        simp only at h
+        split at h
+        · cases V.pure_ok h; exact h12
+        · exact (refuse_ok h).elim
+      | _ => exact (refuse_ok h).elim
+  | _ => simp only [assertion] at h; exact (refuse_ok h).elim
+
+theorem establish_all_muts {ctx : Ctx} {env : List (String × SVal)} :
+    ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items},
+    fold (establish ctx env) s facts items = .ok (s', rest) → s'.muts = s.muts
+  | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
+  | _ :: more, _, _, _, _, h => by
+    simp only [fold] at h
+    obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
+    unfold establish at e1
+    obtain ⟨⟨_, sfacts, s0'⟩, _, ea, e1⟩ := V.bind_ok e1
+    obtain ⟨_, _, _, e1⟩ := V.bind_ok e1
+    exact ((establish_all_muts more h).trans (specGoals_muts sfacts e1)).trans (assertion_muts ea)
+
+theorem suppose_all_muts {ctx : Ctx} {env : List (String × SVal)} :
+    ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items},
+    fold (suppose ctx env) s facts items = .ok (s', rest) → s'.muts = s.muts
+  | [], _, _, _, _, h => by simp only [fold] at h; cases V.pure_ok h; rfl
+  | _ :: more, s, s', _, _, h => by
+    simp only [fold] at h
+    obtain ⟨s1, _, e1, h⟩ := V.bind_ok h
+    unfold suppose at e1
+    obtain ⟨⟨_, _, s0'⟩, _, ea, e1⟩ := V.bind_ok e1
+    have hp := V.pure_ok e1; injection hp with hs1 _; subst hs1
+    have h1 := suppose_all_muts more h
+    dsimp only at h1
+    exact h1.trans (assertion_muts ea)
 
 end Ode

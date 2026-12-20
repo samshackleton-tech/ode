@@ -290,11 +290,16 @@ mutual
     | .seq n f args eb => s!"seq({n}, {eb}, {f}({String.intercalate ", " (heldArgs ctx args)}))"
     | .inRun w => s!"inRun#{w}"
     | .put base o v _ => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
+    | .mutCall _ f args => s!"{f}({String.intercalate ", " (heldList ctx args)})"
 
   private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
     | [] => []
     | none :: rest => "_" :: heldArgs ctx rest
     | some a :: rest => heldArg ctx a :: heldArgs ctx rest
+
+  private def heldList (ctx : Ctx) : List SVal → List String
+    | [] => []
+    | a :: rest => heldArg ctx a :: heldList ctx rest
 end
 
 private def showCall (ctx : Ctx) (c : SCall) : String :=

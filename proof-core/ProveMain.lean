@@ -231,13 +231,16 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
     Except (String × String) (Sym × Items) := do
   if !frameVarsPresent p.frameVars g0 then
     throw (s!"refused: at the {kind} {p.pc} a stack slot is not initialized", "frame-init")
+  if !noDupMutRuns p.muts then
+    throw (s!"refused: at the {kind} {p.pc} a mutable run appears twice in `mut` clauses", "muts")
   let env := placeEnv ctx p g0
   let mut acc := (g0, it)
   for (e, i) in p.facts.zipIdx do
     acc ← (suppose ctx env acc.1 e acc.2).mapError fun msg => (msg, s!"assume idx={i}")
   acc ← (fold (supposeLanes ctx p) acc.1 p.lanes acc.2).mapError fun msg => (msg, "lanes")
   acc ← (fold (supposeCell ctx p) acc.1 p.cells acc.2).mapError fun msg => (msg, "cells")
-  (supposeRange ctx p acc.1 acc.2).mapError fun msg => (msg, "writes")
+  acc ← (supposeRange ctx p acc.1 acc.2).mapError fun msg => (msg, "writes")
+  (fold (supposeMut ctx p g0) acc.1 p.muts acc.2).mapError fun msg => (msg, "muts")
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
 def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (arr : Array Item) : StepOut :=
@@ -751,10 +754,16 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") (fun _ => none) uStack retBnd :: tail }
     | .finishPlace p s cont =>
       stepFinishPlace ctx st arr p s cont tail
-    | .afterRange _p s cont =>
+    | .afterRange p s cont =>
+      let kind := match cont with
+        | .arriveJoin _ | .genJoin .. => "join place"
+        | _ => "place"
+      match mutShown ctx kind p (placeEnv ctx p s) s it with
+      | .error msg => .err msg
+      | .ok (s, it) =>
       match cont with
-      | .arriveJoin _ => .next { st with stack := tail }
-      | .checkDone => .next { st with stack := tail }
+      | .arriveJoin _ => .next { st with next := it.next, stack := tail }
+      | .checkDone => .next { st with next := it.next, stack := tail }
       | .genJoin fuel base seen jstack p' first =>
         match assumeAtHead ctx "join place" p' (first.general ctx.nreg p') it with
         | .error (msg, kind) => .err msg (some s!"join-entry {kind} pc={p'.pc}")

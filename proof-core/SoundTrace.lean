@@ -3140,6 +3140,13 @@ theorem readBytes_flags {ctx : Ctx} {r : Nat} :
     have f2 := readBytes_flags n e2
     exact ⟨f2.1.trans f1.1, f2.2.trans f1.2⟩
 
+private theorem readBaseMutByte_flags {mv : SVal} {n : Nat} {o : Row} {s s1 : Sym} {v : Row} {items rest : Items}
+    (h1 : readBaseMutByte s mv n o items = .ok ((v, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold readBaseMutByte at h1
+  obtain ⟨_, _, _, h1⟩ := V.bind_ok h1; obtain ⟨_, _, _, h1⟩ := V.bind_ok h1
+  cases hl : lookupMutByte s.facts mv o s.mutBytes <;> simp only [hl] at h1 <;>
+    (have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact ⟨rfl, rfl⟩)
+
 private theorem readMutByte_flags {ctx : Ctx} :
     ∀ {mv : SVal} {o : Row} {s s1 : Sym} {v : Row} {items rest : Items},
     readMutByte ctx s mv o items = .ok ((v, s1), rest) → s1.zf = s.zf ∧ s1.cf = s.cf
@@ -3147,11 +3154,9 @@ private theorem readMutByte_flags {ctx : Ctx} :
     unfold readMutByte readInRunByte at h1
     cases ho : ctx.contract.outs[w0]? with
     | none => simp only [ho] at h1; exact (refuse_ok h1).elim
-    | some rn =>
-      simp only [ho] at h1
-      obtain ⟨_, _, _, h1⟩ := V.bind_ok h1; obtain ⟨_, _, _, h1⟩ := V.bind_ok h1
-      cases hl : lookupByte w0 o s.inBytes <;> simp only [hl] at h1 <;>
-        (have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact ⟨rfl, rfl⟩)
+    | some rn => simp only [ho] at h1; exact readBaseMutByte_flags h1
+  | .mutCall n f args, o, s, s1, v, items, rest, h1 => by
+    unfold readMutByte at h1; exact readBaseMutByte_flags h1
   | .put base p val cl, o, s, s1, v, items, rest, h1 => by
     unfold readMutByte at h1
     split at h1
@@ -4376,18 +4381,18 @@ theorem symDivByte_flags (s : Sym) (x : Row) :
       | some _ => exact ⟨rfl, rfl⟩
       | none => exact symDivide_flags s x 256
 
-theorem pushMutBytes_flags (w : Nat) : ∀ (k : Nat) (s : Sym) (mv : SVal) (o x : Row) (cl : Bool),
-    (pushMutBytes s w mv o x cl k).zf = s.zf ∧ (pushMutBytes s w mv o x cl k).cf = s.cf
-  | 0, _, _, _, _, _ => ⟨rfl, rfl⟩
-  | k + 1, s, mv, o, x, cl => by
+theorem pushMutBytes_flags (w : Nat) : ∀ (k : Nat) (s : Sym) (mv : SVal) (bc : Bool) (o x : Row) (cl : Bool),
+    (pushMutBytes s w mv bc o x cl k).zf = s.zf ∧ (pushMutBytes s w mv bc o x cl k).cf = s.cf
+  | 0, _, _, _, _, _, _ => ⟨rfl, rfl⟩
+  | k + 1, s, mv, bc, o, x, cl => by
     unfold pushMutBytes; dsimp only
     have hd := symDivByte_flags s x
     split
     · exact hd
     · have ih := pushMutBytes_flags w k { (symDivByte s x).2.2 with
-        muts := setMut (symDivByte s x).2.2.muts w (.put mv o (symDivByte s x).2.1 cl),
+        muts := setMut (symDivByte s x).2.2.muts w (.put mv o (symDivByte s x).2.1 cl) bc,
         intact := (symDivByte s x).2.2.intact.filter (· != w), spill := [] }
-        (.put mv o (symDivByte s x).2.1 cl) (Lin.add o (Lin.const 1)) (symDivByte s x).1 cl
+        (.put mv o (symDivByte s x).2.1 cl) bc (Lin.add o (Lin.const 1)) (symDivByte s x).1 cl
       exact ⟨ih.1.trans hd.1, ih.2.trans hd.2⟩
 
 theorem pushStoreBytes_flags {w : Nat} : ∀ {k : Nat} {s s1 : Sym} {o x : Row} {items rest : Items},

@@ -3432,8 +3432,8 @@ private theorem registerValArg_sound {p : Program} (E : Setting ctx p s0)
                         · exact ⟨fun x mx => Key.wf_mono hle (Nat.le_refl _) (hkwf_m x mx), Nat.lt_succ_self _⟩
                         · exact Known.wf_mono hle (Nat.le_refl _) (cm.wf.known k' mk'),
                       fun rg hrg => ⟨bounded_mono hle (cm.wf.range rg hrg).1, fun x mx => SVal.bounded_mono hle ((cm.wf.range rg hrg).2 x mx)⟩,
-                      fun w mv m => SVal.bounded_mono hle (cm.wf.muts w mv m),
-                      fun v w o m => ⟨Nat.lt_of_lt_of_le (cm.wf.inBytes v w o m).1 hle, bounded_mono hle (cm.wf.inBytes v w o m).2⟩,
+                      fun w mv bc m => SVal.bounded_mono hle (cm.wf.muts w mv bc m),
+                      fun v mv o m => ⟨Nat.lt_of_lt_of_le (cm.wf.mutBytes v mv o m).1 hle, SVal.bounded_mono hle (cm.wf.mutBytes v mv o m).2.1, bounded_mono hle (cm.wf.mutBytes v mv o m).2.2⟩,
                       cm.wf.noMutWrote, cm.wf.noMutWroteW, cm.wf.noMutRange⟩
                   have hC2 : Carried ctx s0 ρ1 s1 ρ2 { sm with nvars := sm.nvars + 1, known := .use g gkeys sm.nvars :: sm.known } st :=
                     ⟨fun r hr => (cm.agree r hr).trans (ag2 r (Nat.lt_of_lt_of_le hr cm.mono)),
@@ -3558,7 +3558,7 @@ private theorem registerValEntry_sound {p : Program} (E : Setting ctx p s0)
               ⟨cm.wf.base, cm.wf.reg, cm.wf.zf, cm.wf.cf, cm.wf.frame, cm.wf.frameW, cm.wf.frameB, cm.wf.frameRuns,
                cm.wf.facts, cm.wf.bytes, cm.wf.spec, cm.wf.wrote,
                ⟨cm.wf.words.table, cm.wf.words.atoms, cm.wf.words.vec, cm.wf.words.rotrs, cm.wf.words.wrote, cm.wf.words.spill⟩,
-               hwf_kn, cm.wf.range, cm.wf.muts, cm.wf.inBytes, cm.wf.noMutWrote, cm.wf.noMutWroteW, cm.wf.noMutRange⟩
+               hwf_kn, cm.wf.range, cm.wf.muts, cm.wf.mutBytes, cm.wf.noMutWrote, cm.wf.noMutWroteW, cm.wf.noMutRange⟩
             exact ⟨ρm, ⟨cm.agree, cm.mono, hH_final, hwf_final⟩, htm, hfm⟩
           next => cases hreg
   | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _

@@ -17,9 +17,9 @@ use crate::calls::{
 use crate::expr::{
     assume_fact, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw, check_fact,
     each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist,
-    expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, quot_rem,
-    range_shown, refute_dead, resolve_each_call, suppose_lanes_cells, suppose_range,
-    sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
+    expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, mut_shown,
+    quot_rem, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells, suppose_mut,
+    suppose_range, sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -273,6 +273,7 @@ fn check_arrival(
         cells_shown(ctx, pl, arr_st)?;
     }
     range_shown(ctx, pl, &penv, arr_st, stream)?;
+    mut_shown(ctx, kind, pl, &penv, arr_st, stream)?;
     Ok(penv)
 }
 
@@ -289,6 +290,7 @@ fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
         SpecVal::Put(base, o, v, _) => {
             spec_val_scoped(nvars, base) && o.max_var() <= nvars && v.max_var() <= nvars
         }
+        SpecVal::MutCall(_, _, args) => args.iter().all(|v| spec_val_scoped(nvars, v)),
     }
 }
 
@@ -1094,6 +1096,7 @@ fn onward(
             }
             suppose_lanes_cells(ctx, pl, &mut gj)?;
             suppose_range(ctx, pl, &penv2, &mut gj, stream)?;
+            suppose_mut(ctx, pl, &penv2, &mut gj, stream)?;
             let mut next_jstack = jstack.clone();
             next_jstack.insert(pc);
             explore(ctx, false, base_st, seen, &next_jstack, jdone, gj, pc, stream, fuel)?;
@@ -1115,6 +1118,7 @@ fn onward(
             cells_shown(ctx, pl, &st)?;
         }
         range_shown(ctx, pl, &penv, &mut st, stream)?;
+        mut_shown(ctx, "place", pl, &penv, &mut st, stream)?;
 
         let mut first_snap = st.clone();
         snapshot_marks(ctx, pl, &st, &mut first_snap, |_, _| true);
@@ -1143,6 +1147,7 @@ fn onward(
         }
         suppose_lanes_cells(ctx, pl, &mut pst)?;
         suppose_range(ctx, pl, &penv2, &mut pst, stream)?;
+        suppose_mut(ctx, pl, &penv2, &mut pst, stream)?;
 
         let dec_val = if let Some(ref dec_e) = pl.decreases {
             let dr = eval_sexpr_num(ctx, dec_e, &penv2, &mut pst, Some(stream))?;
@@ -1486,7 +1491,7 @@ fn explore(
                             };
                             if let Some(w_idx) = ctx.outs_list.iter().position(|(nm, _, _)| nm == &onm) {
                                 if ctx.mut_run(w_idx) {
-                                    let Some(mv) = st.muts.get(&w_idx).cloned() else {
+                                    let Some((mv, bc)) = st.muts.get(&w_idx).cloned() else {
                                         return Err("a mutable byte run is not available at this point".to_string());
                                     };
                                     let out_sz = ctx.out_len[&onm];
@@ -1501,7 +1506,7 @@ fn explore(
                                     )?;
                                     entail(&st.facts, &val, stream)?;
                                     entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
-                                    st.muts.insert(w_idx, SpecVal::Put(Box::new(mv), off, val, !mk));
+                                    st.muts.insert(w_idx, (SpecVal::Put(Box::new(mv), off, val, !mk), bc));
                                     st.intact.remove(&w_idx);
                                     st.spill.clear();
                                     continue;
@@ -1997,7 +2002,7 @@ fn verify_fn_pass(
         wrote: Vec::new(),
         range: None,
         muts: HashMap::new(),
-        in_bytes: HashMap::new(),
+        mut_bytes: Vec::new(),
         byte_cache: HashMap::new(),
         div_cache: HashMap::new(),
         or_cache: HashMap::new(),
@@ -2727,6 +2732,7 @@ i 8 12 .ret
             marked_frame_result: HashSet::new(),
             decreases: None,
             wrote: None,
+            muts: Vec::new(),
             lanes: Vec::new(),
             cells: Vec::new(),
             is_join: false,

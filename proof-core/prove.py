@@ -147,7 +147,7 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote=()):
+def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote=(), hidden=(), drop_mut_quiet={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
     (a place not in it: all it does not name); `seqs`: the specification's sequences (statement.sequences);
     `kinds`, `counted`, `name`: for a line of lanes (lane_line). A join keeps every stack slot it names but
@@ -192,6 +192,14 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
                     raise SystemExit(f"prove: a place at {at} can state one output range")
                 value, bound = sexp(_parse_expr(m[3]), seqs), sexp(_parse_expr(m[2]), seqs)
                 lanes.append(f"{word} {m[1]} (index {value} {bound})")
+                continue
+            m = re.fullmatch(r"mut (\w+) = (.+)", line)
+            if m:
+                run_nm, rhs = m[1], m[2]
+                if any(l.startswith(f"mut {run_nm} ") for l in lanes):
+                    raise SystemExit(f"prove: a place at {at} gives mutable run {run_nm} twice")
+                q_suf = "" if (run_nm in hidden or run_nm in drop_mut_quiet.get(at, ())) else " quiet"
+                lanes.append(f"mut {run_nm} {sexp(_parse_expr(rhs), seqs)}{q_suf}")
                 continue
             m = re.fullmatch(r"lane (\w+): (.+?) = (.+) after (.+)", line)
             if m: lanes.append(lane_line(*m.groups(), seqs, kinds, counted, name)); continue
@@ -1017,6 +1025,9 @@ class MarkedFrame(Exception): pass      # at a place, a stack slot may depend on
 class MarkedFrameResult(Exception): pass  # the same, during the `result depends on` pass
 
 
+class DropMutQuiet(Exception): pass       # at a place, a mutable byte run may depend on values kept out of the trace
+
+
 class GaveUp(Exception): pass           # a search limit was reached
 class NoPlace(Exception): pass          # a path looped back to the same instruction repeatedly with no place
 
@@ -1035,10 +1046,10 @@ _UNCOND_EXIT_OPS = frozenset({".ret", ".jmp", ".b"})
 
 
 def fn_statement_info(statement_path, symbol, reg_list):
-    """Extract (trace_exprs, instrs, written_at, has_range_ensures) for this function.
+    """Extract (trace_exprs, instrs, written_at, has_range_ensures, hidden_names) for this function.
     `instrs`: list of (pc, next_pc, op, regs_used) in statement order.
     `written_at`: list of (pc, next_pc, op, target_or_none, dest_regs) for keep pre-seeding."""
-    trace_exprs, instrs, raw_ins, cur = [], [], [], None
+    trace_exprs, instrs, raw_ins, hidden_names, cur = [], [], [], set(), None
     has_range_ensures = False
     reg_set = set(reg_list)
     is_arm = ("x0" in reg_set)
@@ -1058,6 +1069,8 @@ def fn_statement_info(statement_path, symbol, reg_list):
             if cur != symbol: continue
             if parts[0] == "ensures":
                 has_range_ensures = True
+            elif parts[0] == "hidden" and len(parts) >= 2:
+                hidden_names.add(parts[1])
             elif parts[0] == "traceexpr":
                 trace_exprs.append(line[len("traceexpr "):].strip())
             elif parts[0] == "i" and len(parts) >= 4:
@@ -1083,7 +1096,7 @@ def fn_statement_info(statement_path, symbol, reg_list):
                         dests.add(regs[0])
                 instrs.append((pc, nxt, op, regs))
                 raw_ins.append((pc, nxt, op, target, dests))
-    return trace_exprs, instrs, raw_ins, has_range_ensures
+    return trace_exprs, instrs, raw_ins, has_range_ensures, hidden_names
 
 
 def loop_written_regs(raw_ins, at, reg_list):
@@ -1115,7 +1128,7 @@ def loop_written_regs(raw_ins, at, reg_list):
 # Every `odeprove` reply is parsed ONCE at the boundary by `parse_reply()`.
 NEED_KINDS = frozenset({
     "entail", "branch", "branch_neq", "compare", "below", "shift",
-    "samebyte", "same", "know", "spec", "held",
+    "samebyte", "same", "know", "spec", "held", "mut_match",
 })
 
 # Subset of SPEC_LOCAL_REFUSALS that specifically mean a `t held k` candidate did not match
@@ -1964,6 +1977,8 @@ class Prover:
             if m: raise MarkedFrameResult(int(m.group(1)), _batch_ints("all-marked-frame", int(m.group(2))))
             m = re.search(r"at the (?:join )?place (\d+) stack slot (-?\d+) may depend on values kept out of the trace", said)
             if m: raise MarkedFrame(int(m.group(1)), _batch_ints("all-marked-frame", int(m.group(2))))
+            m = re.search(r"at the (?:join )?place (\d+) mutable run (\w+) may depend on values kept out of the trace", said)
+            if m: raise DropMutQuiet(int(m.group(1)), m.group(2))
             if "a path returns to it" in said:
                 self.last = said; self.last_proof = proof
                 raise NoPlace(self.last)
@@ -2131,6 +2146,14 @@ class Prover:
                 proof = proof + [_answer_samebyte(facts, goals)]
             elif what == "shift":                              # a shift to the left: is the number shown to lose no bit, or is only its low part kept
                 proof = proof + (["t exact"] if refutation(facts + [negation(goals[0])]) else ["t wrap"])
+            elif what == "mut_match":                          # mutable byte-list call: try congruence (`t held 0`), else unfold (`t open 0`)
+                with self.speculative() as ok:
+                    done = self.solve(proof + ["t held 0"], allow_split=allow_split,
+                                      split_depth=split_depth, in_spec=in_spec)
+                    if done is not None:
+                        ok[0] = True
+                        return done
+                proof = proof + ["t open 0"]
             elif what == "spec":
                 count, opened, held = rep.count, rep.opened, rep.held
                 start_len = len(proof)
@@ -2664,8 +2687,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
     previous_queries = 0
     for nth, fast_fail in enumerate(efforts):
         try:
-            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), 0
-            trace_exprs, instrs, raw_ins, has_range_ensures = fn_statement_info(statement_out, symbol, reg_list)
+            keep, marked, marked_result, marked_frame, marked_frame_result, drop_frame, loose_frame, drop_vec, drop_wrote, drop_mut_quiet, runs = {}, {}, {}, {}, {}, {}, {}, {}, set(), {}, 0
+            trace_exprs, instrs, raw_ins, has_range_ensures, hidden_runs = fn_statement_info(statement_out, symbol, reg_list)
             # The decoder, rather than the producer's label map, says where
             # the instructions begin. Check supplied annotations here too.
             starts = {pc for pc, *_ in raw_ins}
@@ -2727,7 +2750,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             seed_proof = []
             while True:
                 kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-                cur_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
+                cur_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                 head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
                 # Revising a loop or join does not buy one more query. Keep
                 # the proposed places for diagnostic replay, not the refusal
@@ -2820,7 +2843,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
-                        next_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
+                        next_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                         if next_place_lines == prev_place_lines:
                             # Fallback converged back to the exact preseeded places: no register was
                             # saved and restored across the loop, so re-running cannot change the result.
@@ -2915,6 +2938,17 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     continue
+                except DropMutQuiet as e:
+                    cur = drop_mut_quiet.get(e.args[0], [])
+                    if e.args[1] in cur:
+                        raise SystemExit(f"prove: no proof of {symbol} found. The verifier's last word:\n{p.last}")
+                    drop_mut_quiet[e.args[0]] = cur + [e.args[1]]
+                    seed_proof = []
+                    runs += p.runs
+                    tot_fact_work += p.fact_work
+                    tot_solver_work += p.solver_work
+                    p.close()
+                    continue
                 except NoPlace:
                     p.close()
                     write_records(out, encode_proof_lines(p.lines + p.last_proof))
@@ -2926,7 +2960,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
-                        fallback_place_lines = places(places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote)
+                        fallback_place_lines = places(places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                         if fallback_place_lines != cur_place_lines:
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))

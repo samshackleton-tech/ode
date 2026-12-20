@@ -534,6 +534,21 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     match ← readSExpr (rest line 2) with
     | .index (.call f args) hi => inPlace fun p => { p with wrote := some (run, hi, f, args, true) }
     | _ => throw s!"refused: what a place says is written is said by the use of a definition, up to a place: {line}"
+  | "mut" :: run :: _ => do
+    -- mut RUN EXPR [quiet]: at this place, mutable run RUN holds the byte-list EXPR (optionally all trace-clean)
+    let tail := rest line 2
+    let (e, quiet) ← match parseSexp tail with
+      | some [se] => match toSExpr se with
+        | some e => pure (e, false)
+        | none => throw s!"cannot read the expression {tail}"
+      | some [se, .atom "quiet"] => match toSExpr se with
+        | some e => pure (e, true)
+        | none => throw s!"cannot read the expression {tail}"
+      | _ => throw s!"cannot read the expression {tail}"
+    inPlaceE fun _ p =>
+      if p.muts.any (fun m => m.1 == run) then
+        throw s!"refused: duplicate `mut` clause for `{run}` at place {p.pc}"
+      else pure { p with muts := p.muts ++ [(run, e, quiet)] }
   | ["t", name] => onCur fun g => pure { g with proof := .tag name 0 :: g.proof }
   | ["t", name, n] => match recordNat n with
     | some n => onCur fun g => pure { g with proof := .tag name n :: g.proof }

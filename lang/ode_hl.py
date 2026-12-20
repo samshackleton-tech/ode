@@ -2123,6 +2123,8 @@ class HLLower:
             join_mentioned = set()
             for mf in maintains:
                 join_mentioned |= self._spec_fact_vars(mf)
+            for _bn, _md, _is, _rs in writes:
+                join_mentioned |= self._spec_fact_vars(_is) | self._spec_fact_vars(_rs)
             type_bound_vars = sorted(outer_vars & join_mentioned)
         else:
             type_bound_vars = sorted(loop_written & outer_vars)
@@ -2270,10 +2272,15 @@ class HLLower:
                 add_fact(sub_part, origin="maintains", human=part)
                 user_parts.append(part)
 
-        # 6. Output-prefix range clauses lowered from Ode 2.0 `invariant out[0..i] == ...`
+        # 6. Output-prefix range and mutable-array clauses lowered from Ode 2.0 `invariant`
         for buf_nm, mode, idx_s, rhs_s in writes:
-            idx_r = subst(idx_s)
             rhs_r = subst(rhs_s).strip()
+            if mode == "mut":
+                self._validate_spec_expr("mut", rhs_s, rhs_r, line)
+                place_lines.append(f"mut {buf_nm} = {rhs_r}")
+                user_parts.append(f"{buf_nm} == {rhs_s}")
+                continue
+            idx_r = subst(idx_s)
             self._validate_spec_expr("writes", idx_s, idx_r, line)
             self._validate_spec_expr("writes", rhs_s, rhs_r, line)
             if mode == "prefix":
@@ -2338,7 +2345,7 @@ class HLLower:
             place_lines = slot_header + place_lines
 
         cur_user_set = set(user_parts)
-        cur_obligations = {pl for pl in place_lines if pl.startswith(("fact ", "wrote "))}
+        cur_obligations = {pl for pl in place_lines if pl.startswith(("fact ", "wrote ", "mut "))}
         if self._last_place is not None:
             prev = self._last_place
             if (

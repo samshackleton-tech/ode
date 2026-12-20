@@ -958,8 +958,8 @@ theorem afterCall_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (c : Contract) (hm : 
      wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
     fun k m => Known.wf_mono (Nat.le_add_right _ _) (Nat.le_refl _) (wf.known k m),
     fun rg h => let ⟨b1, b2⟩ := wf.range rg h; ⟨bounded_mono (Nat.le_add_right _ _) b1, fun v mv => SVal.bounded_mono (Nat.le_add_right _ _) (b2 v mv)⟩,
-    fun w mv m => SVal.bounded_mono (Nat.le_add_right _ _) (wf.muts w mv m),
-    fun v w o m => ⟨Nat.lt_of_lt_of_le (wf.inBytes v w o m).1 (Nat.le_add_right _ _), bounded_mono (Nat.le_add_right _ _) (wf.inBytes v w o m).2⟩,
+    fun w mv bc m => SVal.bounded_mono (Nat.le_add_right _ _) (wf.muts w mv bc m),
+    fun v mv o m => ⟨Nat.lt_of_lt_of_le (wf.mutBytes v mv o m).1 (Nat.le_add_right _ _), SVal.bounded_mono (Nat.le_add_right _ _) (wf.mutBytes v mv o m).2.1, bounded_mono (Nat.le_add_right _ _) (wf.mutBytes v mv o m).2.2⟩,
     wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
   · intro r hr
     show bounded (s.nvars + c.regs) (if c.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
@@ -2354,13 +2354,13 @@ theorem afterCall_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
       exact H'.vecIntact r hr1,
-    fun w mv m => by
-      obtain ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, hmem'⟩ := H'.muts w mv m
+    fun w mv bc m => by
+      obtain ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, hmem'⟩ := H'.muts w mv bc m
       have hout' := hout nm r n (List.mem_of_getElem? ho)
       refine ⟨hmr, nm, r, n, bs, ho, hml, hval, hsem, hblen, fun k hk => ?_⟩
       rw [hmem (s0.reg r + k) (by omega)]
       exact hmem' k hk,
-    H'.inBytes⟩
+    H'.mutBytes⟩
   · intro r hr
     show (s2.reg r : Int) = ev _ (if c.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     cases hc : c.scratch.contains r with
@@ -2561,7 +2561,7 @@ theorem assumeCallRet_of_env {ctx : Ctx} {p : Program} {s0 st s2 entry : State} 
             ((c3.wf.more _ (all_two (bounded_sub bv0 bvar) (bounded_sub bvar bv0))).withSpec (.definedNat call c.retRange.hi) bd).withSpec _ ⟨bd, bvar⟩⟩
       | val v =>
         cases v with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           have := V.pure_ok h
@@ -2653,7 +2653,7 @@ theorem CallBytes.record_wf {ctx : Ctx} {s : Sym} (d : CallBytes) {rows : List R
   refine ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec,
     ?_, ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs,
       fun w j i m => wf.words.wrote w j i (List.mem_filter.mp m).1, fun _ _ h => nomatch h⟩,
-    wf.known, (fun _ h => nomatch h), wf.muts, wf.inBytes, ?_,
+    wf.known, (fun _ h => nomatch h), wf.muts, wf.mutBytes, ?_,
     (fun w j i m => wf.noMutWroteW w j i (List.mem_filter.mp m).1), fun _ h => nomatch h⟩
   · intro w o x h
     rcases List.mem_append.mp h with m | m
@@ -2683,14 +2683,14 @@ theorem CallBytes.record_holds {ctx : Ctx} {p : Program} {s0 final : State} (E :
     exact load_congr _ _ _ _ (fun a h1 h2 => (other a (by omega)).symm)
   refine ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_,
     ⟨H.words.vec, ?_, ?_, fun _ _ h => nomatch h⟩, H.known, (fun _ h => nomatch h), H.vecIntact,
-    (fun w' mv' m => by
-      obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H.muts w' mv' m
+    (fun w' mv' bc' m => by
+      obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H.muts w' mv' bc' m
       have hne : w' ≠ d.w := by intro he; subst he; rw [hnm] at hmr'; cases hmr'
       have hdisj := E.outOut ho' hw hne
       refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
       rw [← other (s0.reg r' + k) (by omega)]
       exact hmem' k hk),
-    H.inBytes⟩
+    H.mutBytes⟩
   · intro o x m
     obtain ⟨lo, hi, v⟩ := H.frame o x m
     exact ⟨lo, hi, by rw [frame o 8 lo hi]; exact v⟩

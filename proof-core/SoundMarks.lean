@@ -249,11 +249,14 @@ theorem hasBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
         change (st.marks.mem (s0.reg base + (ev ρ1 o).toNat) || anyMarked st.marks.mem (s0.reg base + (ev ρ1 o).toNat + 1) (m + 1)) = false
         rw [hcur, hrest]; rfl
 
-theorem mutCleanAt_sound {ctx : Ctx} {s0 : State} {facts : List Row} {ρ : Nat → Int}
+theorem mutCleanAt_sound {ctx : Ctx} {s0 : State} {facts : List Row} {ρ : Nat → Int} {bc : Bool}
     (hf : ∀ f ∈ facts, f.holds ρ) :
     ∀ {mv : SVal} {idx : Row}, mv.valid ctx s0 ρ → 0 ≤ ev ρ idx →
-      mutCleanAt ctx facts mv idx = true → mutValClean ctx ρ mv (ev ρ idx).toNat = true
-  | .inRun w, idx, _, _, h => by
+      mutCleanAt bc facts mv idx = true → mutValClean bc ρ mv (ev ρ idx).toNat = true
+  | .inRun _, _, _, _, h => by
+    simp only [mutCleanAt, mutValClean] at h ⊢
+    exact h
+  | .mutCall _ _ _, _, _, _, h => by
     simp only [mutCleanAt, mutValClean] at h ⊢
     exact h
   | .put base p v c, idx, hval, h0, h => by
@@ -289,11 +292,11 @@ theorem mutCleanAt_sound {ctx : Ctx} {s0 : State} {facts : List Row} {ρ : Nat �
   | .bool _, _, _, _, h | .seq _ _ _ _, _, _, _, h => by simp [mutCleanAt] at h
 
 theorem mutCleanSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : List Row}
-    {m : Nat → Bool} {r n : Nat} {mv : SVal}
+    {m : Nat → Bool} {r n : Nat} {mv : SVal} {bc : Bool}
     (hf : ∀ f ∈ facts, f.holds ρ) (hval : mv.valid ctx s0 ρ)
-    (hm : ∀ k, k < n → mutValClean ctx ρ mv k = true → m (s0.reg r + k) = false) :
+    (hm : ∀ k, k < n → mutValClean bc ρ mv k = true → m (s0.reg r + k) = false) :
     ∀ (sz : Nat) {o : Row}, 0 ≤ ev ρ o → ev ρ o + (sz : Int) ≤ n →
-      mutCleanSpan ctx facts mv o sz = true →
+      mutCleanSpan bc facts mv o sz = true →
       anyMarked m (s0.reg r + (ev ρ o).toNat) sz = false
   | 0, _, _, _, _ => rfl
   | sz + 1, o, h0, hhi, hs => by
@@ -309,21 +312,22 @@ theorem mutCleanSpan_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {facts : 
 
 theorem MutsMarksOk.entry {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} :
     MutsMarksOk ctx s0 ρ (initMuts ctx) s0.marks.mem := by
-  intro w mv hm
+  intro w mv bc hm
   unfold initMuts at hm
   obtain ⟨w', _, hfm⟩ := List.mem_filterMap.mp hm
   split at hfm
   next hmr =>
-    injection hfm with heq; injection heq with hw hmv; subst hw hmv
-    unfold mutRun at hmr
     cases ho : ctx.contract.outs[w']? with
-    | none => simp [ho] at hmr
+    | none => simp [ho] at hfm
     | some rn =>
       rcases rn with ⟨nm, r, n⟩
+      simp only [ho, Option.some.injEq, Prod.mk.injEq] at hfm
+      obtain ⟨rfl, rfl, rfl⟩ := hfm
+      unfold mutRun at hmr
       simp only [ho, Bool.and_eq_true] at hmr
       have hin : (nm, r, n) ∈ ctx.contract.inouts := List.contains_iff_mem.mp hmr.1.1.1.1
-      refine ⟨nm, r, n, rfl, fun k hk hc => ?_⟩
-      simp only [mutValClean, ho, Bool.not_eq_true'] at hc
+      refine ⟨nm, r, n, ho, fun k hk hc => ?_⟩
+      simp only [mutValClean, Bool.not_eq_true'] at hc
       have hnot : nm ∉ ctx.contract.hidden := fun hm => by rw [List.contains_iff_mem.mpr hm] at hc; cases hc
       exact E.quiet.2.2.2.2 nm r n hin hnot k hk
   next => cases hfm
@@ -399,13 +403,14 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           next hcond =>
             cases hlk : s.muts.lookup w with
             | none => simp [hlk] at h
-            | some mv =>
+            | some pmb =>
+              rcases pmb with ⟨mv, bc⟩
               simp only [hlk, hw, Bool.and_eq_true] at h
               obtain ⟨⟨hp1, hp2⟩, hspan⟩ := h
               have hmem := lookup_mem hlk
-              obtain ⟨_, nm', base', n', _, hw', _, hval, _, _, _⟩ := H.muts w mv hmem
+              obtain ⟨_, nm', base', n', _, hw', _, hval, _, _, _⟩ := H.muts w mv bc hmem
               rw [hw] at hw'; injection hw' with hw'; injection hw' with hnm' hw'; injection hw' with hb' hn'; subst hnm' hb' hn'
-              obtain ⟨nm2, base2, n2, hw2, hmk⟩ := (Mm.agree wf.muts C.agree) w mv hmem
+              obtain ⟨nm2, base2, n2, hw2, hmk⟩ := (Mm.agree wf.muts C.agree) w mv bc hmem
               rw [hw] at hw2; injection hw2 with hw2; injection hw2 with hnm2 hw2; injection hw2 with hb2 hn2; subst hnm2 hb2 hn2
               have p1 := plain_sound hp1 _ C.holds.facts
               have p2 := plain_sound hp2 _ C.holds.facts
@@ -420,7 +425,7 @@ theorem publicLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
                 rw [ho, ev_sub, ev_var, C.holds.entry base hbase, ← ev_agree hb C.agree]
               have had : (va + (vb + 0)) % M64 = s0.reg base + (ev ρ1 o).toNat := by unfold M64 at *; omega
               rw [had]
-              exact mutCleanSpan_sound C.holds.facts ((SVal.valid_agree (wf.muts w mv hmem) C.agree).mp hval) hmk size p1 (by omega) hspan
+              exact mutCleanSpan_sound C.holds.facts ((SVal.valid_agree (wf.muts w mv bc hmem) C.agree).mp hval) hmk size p1 (by omega) hspan
           next => simp at h
         | data c =>
           -- the file's data: its marks are as at entry, and at entry none of its bytes is marked
@@ -739,7 +744,7 @@ theorem MutMarkEffect.marksAfter {ctx : Ctx} {s0 : State} {bind : Bind} {base u 
         dsimp only
         obtain ⟨w, vs, hw, hvs, had⟩ := store_values hx hp
         simp only [hw, had]
-        exact Mm'.disjointStore (fun w' mv nm' r' n' mm hw' => hdisj f args v vs w hp hw hvs w' mv nm' r' n' mm hw')
+        exact Mm'.disjointStore (fun w' mv bc nm' r' n' mm hw' => hdisj f args v vs w hp hw hvs w' mv bc nm' r' n' mm hw')
   · have had : addrOf bind st args = some (sumList vs % M64) := by
       simp only [addrOf, values_all args hvs, Option.map]
     have hmem : (Ode.marksAfter bind st (.set (.call f args) v)).mem =
@@ -1392,10 +1397,10 @@ theorem stmtMarks_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 
 theorem Holds.q {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st) (x : SMarks) :
     Holds ctx s0 ρ { s with q := x } st :=
-  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.inBytes⟩
+  ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
 
 theorem WF.q {s : Sym} (wf : WF ctx s) (x : SMarks) : WF ctx { s with q := x } :=
-  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range, wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
+  ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range, wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
 
 theorem Carried.q {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s s' : Sym} {st : State} (c : Carried ctx s0 ρ s ρ' s' st) (x : SMarks) :
     Carried ctx s0 ρ s ρ' { s' with q := x } st := ⟨c.agree, c.mono, c.holds.q x, c.wf.q x⟩

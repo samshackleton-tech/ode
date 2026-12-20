@@ -17,7 +17,7 @@ import tempfile
 from statement import parse_forms, proof_body, records, record_text
 from ode_canon import place_references, remap_places, remap_proof_field
 
-_PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "lane ", "cell ")
+_PLACE_EXPR_PREFIXES = ("fact ", "decreases ", "wrote_pre ", "wrote ", "mut ", "lane ", "cell ")
 _MAX_CACHE_ENTRY_BYTES = 2 * 1024 * 1024
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _VERIFY_BIN = os.path.join(_HERE, ".lake", "build", "bin", "odeverify")
@@ -230,7 +230,14 @@ def annotations(lines):
     """The claims a producer must retain. Choices about which registers,
     frame slots and marks to carry forward belong to the derivation."""
     fields = ("place ", "join ", "check ", "name ", "slot ") + _PLACE_EXPR_PREFIXES
-    return [line for line in lines if line.lstrip(' ').startswith(fields)]
+    out = []
+    for line in lines:
+        s = line.lstrip(' ')
+        if s.startswith(fields):
+            if s.startswith("mut ") and line.endswith(" quiet"):
+                line = line[:-len(" quiet")]
+            out.append(line)
+    return out
 
 
 def _remap_proof_lines(lines, mapping):

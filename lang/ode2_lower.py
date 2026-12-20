@@ -168,11 +168,11 @@ class DirectLowerer:
             return IntType(name=ty.name, lo=lo_e, hi=hi_e, inclusive=ty.inclusive, line=ty.line)
         return ty
 
-    def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False, flat_structs=None):
+    def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False, flat_structs=None, strip_old=False):
         """Lower pure expressions while preserving lexical `let` bindings uniformly
         for both scalar and word-mode `spec fn`s."""
         def rw(e, scope=env_types, slm=slice_len_map, fs=flat_structs):
-            return self._rw_spec_expr(e, scope, slm, fold_consts, fs)
+            return self._rw_spec_expr(e, scope, slm, fold_consts, fs, strip_old)
 
         if isinstance(expr, Block):
             scope = dict(env_types)
@@ -198,7 +198,7 @@ class DirectLowerer:
                 return IntLit(self.tm.consts[expr.name], expr.line)
             return expr
         if isinstance(expr, OldExpr):
-            return OldExpr(rw(expr.expr), expr.line)
+            return rw(expr.expr) if strip_old else OldExpr(rw(expr.expr), expr.line)
         if isinstance(expr, RefExpr):
             return rw(expr.expr)
         if isinstance(expr, FieldExpr):
@@ -1006,9 +1006,39 @@ class DirectLowerer:
                             f"cannot reference local buffer `{nm}` on the right-hand side; "
                             f"express `{buf_nm}[0..{hi_s}]` via a `spec fn` over contract inputs"
                         )
-                    rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"]))
+                    rhs_s = format_expr(self._rw_spec_expr(rhs, env_types, {}, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True))
                     count = self._prefix_elements(inv, invs, ctx, self._spec_le_bytes_width(rhs))
                     writes.append((buf_nm, "prefix", count, rhs_s))
+                    continue
+            if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr):
+                buf_nm = inv.lhs.name
+                param = param_types.get(buf_nm)
+                if (param is not None and isinstance(param.base, RefType)
+                        and param.base.mode == "mut"
+                        and isinstance(param.base.inner.base, ArrayType)
+                        and self._array_elem_bytes(param) == 1):
+                    if any(b == buf_nm and m == "mut" for b, m, _, _ in writes):
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {inv.line}: duplicate mutable-array invariant for `{buf_nm}` at one place"
+                        )
+                    bad_rhs_locals = [
+                        v for v in self._free_vars(inv.rhs, set())
+                        if v in env_types and v not in param_types and v not in ctx["flat_structs"]
+                        and (
+                            isinstance(env_types[v].base, ArrayType)
+                            or (isinstance(env_types[v].base, NamedType) and env_types[v].base.name in self.tm.structs)
+                        )
+                    ]
+                    if bad_rhs_locals:
+                        nm = bad_rhs_locals[0]
+                        raise Ode2LowerErr(
+                            f"{self.src}: line {inv.line}: mutable-array invariant `{format_expr(inv)}` "
+                            f"cannot reference local buffer `{nm}` on the right-hand side"
+                        )
+                    rhs_s = format_expr(self._rw_spec_expr(
+                        inv.rhs, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True
+                    ))
+                    writes.append((buf_nm, "mut", "", rhs_s))
                     continue
             if isinstance(inv, BinExpr) and inv.op == '!=':
                 raise Ode2LowerErr(
@@ -1047,7 +1077,7 @@ class DirectLowerer:
                     f"If a contracted helper filled `{nm}` before the loop and the loop only reads it, "
                     "its value survives automatically; omit it from the invariant."
                 )
-            maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"])))
+            maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True)))
         return maintains, writes
 
     @staticmethod

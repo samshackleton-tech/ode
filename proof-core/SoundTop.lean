@@ -24,7 +24,9 @@ theorem symStmt_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   | vset512 _ _ => exact symVset512_sound E bind h H wf base u
   | nothing | touch _ | ret | retLink _ | call _ | callLink _ _ | syscall | jump _ _ | set _ _ =>
     exact symStmt_scalar E (symLoadWordScalar_sound E) (symStore4_sound E) bind h H wf base u (fun _ _ e => by cases e) (fun _ _ e => by cases e)
-      (fun a x h8 H8 wf8 hw8 ha8 sx8 => symStore8_sound E a x h8 H8 wf8 hw8 ha8 sx8)
+      (fun a x h8 H8 wf8 hw8 ha8 sx8 =>
+        let ⟨h1, h2, h3, h4⟩ := symStore8_sound E a x h8 H8 wf8 hw8 ha8 sx8
+        ⟨h1, h2, fun w' mv bc nm' r' n' mm hw' => h3 w' (mv, bc) nm' r' n' mm hw', h4⟩)
 
 /-- What the verifier holds of a state speaks of its registers, flags, memory and vector registers, and of
 where the files' data lies: it is so of any state with the same ones (whatever its place in the code, its
@@ -33,7 +35,7 @@ theorem Holds.fields {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st s
     (hr : st'.reg = st.reg) (hz : st'.zf = st.zf) (hc : st'.cf = st.cf) (hm : st'.mem = st.mem) (hv : st'.vec = st.vec)
     (hd : st'.data = st.data) :
     Holds ctx s0 ρ s st' := by
-  refine ⟨H.entry, ⟨H.data.1, hd.trans H.data.2⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_, ?_, H.known, (by rw [hm]; exact H.range), (by rw [hv]; exact H.vecIntact), (by rw [hm]; exact H.muts), H.inBytes⟩
+  refine ⟨H.entry, ⟨H.data.1, hd.trans H.data.2⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, H.facts, H.bytes, H.spec, ?_, ?_, ?_, H.known, (by rw [hm]; exact H.range), (by rw [hv]; exact H.vecIntact), (by rw [hm]; exact H.muts), H.mutBytes⟩
   · rw [hr]; exact H.reg
   · rw [hr]; exact H.small
   · rw [hz]; exact H.zf
@@ -147,10 +149,10 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
       injection hs with heq _; subst s'
       exact ⟨Agree.refl _ _, Nat.le_refl _,
         ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), H.facts,
-         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.inBytes⟩,
+         H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩,
         ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m), wf.facts,
          wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
-         wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+         wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
     rw [if_neg hsame] at h
     obtain ⟨q, _, hc, he⟩ := V.bind_ok h
     cases q
@@ -159,11 +161,11 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
     exact ⟨Agree.refl _ _, Nat.le_refl _,
       ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, H.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
        fun g m => (List.mem_append.mp m).elim (entails_sound H.facts hc g) (H.facts g),
-       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.inBytes⟩,
+       H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩,
       ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ m => nomatch m), (fun _ _ m => nomatch m), (fun _ m => nomatch m),
        fun _ m => (List.mem_append.mp m).elim (fun mg => stackGoals_bounded wf (List.mem_filter.mp mg).1) (wf.facts _),
        wf.bytes, wf.spec, wf.wrote, wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
-       wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+       wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
   | some sp =>
     simp only [settle, hsp] at h
     split at h
@@ -175,12 +177,12 @@ theorem settle_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {items rest : Items} 
         ⟨H.entry, H.data, H.reg, H.small, H.zf, H.cf, fun o v m => H.frame o v (List.mem_filter.mp m).1,
          fun o i m => H.frameW o i (List.mem_filter.mp m).1, fun o v m => H.frameB o v (List.mem_filter.mp m).1,
          fun fr m => H.frameRuns fr (List.mem_filter.mp m).1, H.facts, H.bytes, H.spec, H.mem, H.wrote,
-         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.range, H.vecIntact, H.muts, H.inBytes⟩,
+         ⟨H.words.vec, H.words.intact, H.words.wrote, fun _ _ h => nomatch h⟩, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩,
         ⟨wf.base, wf.reg, wf.zf, wf.cf, fun o v m => wf.frame o v (List.mem_filter.mp m).1,
          fun o i m => wf.frameW o i (List.mem_filter.mp m).1, fun o v m => wf.frameB o v (List.mem_filter.mp m).1,
          fun fr m => wf.frameRuns fr (List.mem_filter.mp m).1, wf.facts, wf.bytes, wf.spec, wf.wrote,
          wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, wf.range,
-         wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
+         wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩⟩
     next => exact (refuse_ok h).elim
 
 /-! ## A jump on a flag -/
@@ -651,7 +653,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     | list _ | bit _ => exact (refuse_ok h).elim
     | val v =>
       cases v with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
       | lin v =>
         simp only at h
         obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -916,7 +918,7 @@ theorem setSelectReg_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym}
     (m' : Marks) (tr' : List (Nat × Nat)) (rip' : Nat) :
     Holds ctx s0 ρ (setSelectReg s d v q')
       { setReg st d (st.reg r) with marks := m', trace := tr', rip := rip' } := by
-  refine ⟨H.entry, H.data, ?_, ?_, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.inBytes⟩
+  refine ⟨H.entry, H.data, ?_, ?_, H.zf, H.cf, H.frame, H.frameW, H.frameB, H.frameRuns, H.facts, H.bytes, H.spec, H.mem, H.wrote, H.words, H.known, H.range, H.vecIntact, H.muts, H.mutBytes⟩
   · intro x hx
     simp only [setSelectReg, setReg]
     by_cases hxd : x = d
@@ -932,7 +934,7 @@ theorem setSelectReg_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) {d : Nat} {v : Row
     WF ctx (setSelectReg s d v q') := by
   refine ⟨wf.base, ?_, wf.zf, wf.cf, wf.frame, wf.frameW, wf.frameB, wf.frameRuns, wf.facts, wf.bytes, wf.spec, wf.wrote,
     ⟨wf.words.table, wf.words.atoms, wf.words.vec, wf.words.rotrs, wf.words.wrote, wf.words.spill⟩, wf.known, wf.range,
-    wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
+    wf.muts, wf.mutBytes, wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
   intro x hx
   simp only [setSelectReg]
   split
@@ -1435,7 +1437,7 @@ theorem symRevealReg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       | list _ | bit _ => exact (refuse_ok h).elim
       | val v =>
         cases v with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ | mutCall _ _ _ => exact (refuse_ok h).elim
         | lin v =>
           simp only at h
           obtain ⟨_, r2, g1, h⟩ := V.bind_ok h
@@ -1541,9 +1543,9 @@ private theorem MutsMarksOk.afterCall {ctx : Ctx} {p q : Program} {s0 st s2m : S
     MutsMarksOk ctx s0 ρ' s'.muts (backFrom c.keeps st s2m).marks.mem := by
   rw [hmuts]
   have Mm' := Mm.agree wf.muts ag
-  intro w mv hm
-  obtain ⟨nm, r, n, ho, hk⟩ := Mm' w mv hm
-  have hmr : mutRun ctx w = true := (H.muts w mv hm).1
+  intro w mv bc hm
+  obtain ⟨nm, r, n, ho, hk⟩ := Mm' w mv bc hm
+  have hmr : mutRun ctx w = true := (H.muts w mv bc hm).1
   refine ⟨nm, r, n, ho, fun k hlt hc => ?_⟩
   obtain ⟨hf, hout⟩ := hdisj w nm r n ho hmr k hlt
   show s2m.marks.mem (s0.reg r + k) = false
@@ -1734,6 +1736,7 @@ def Relied (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen :
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
+      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
       (∃ m : Int, Value ctx.defs (placeVals ctx e.place s0 st') e.place.decreases (.int m) ∧ m + 1 ≤ ev ρ e.d) →
       RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) st'
 
@@ -1742,8 +1745,8 @@ theorem Relied.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : St
   intro e m
   obtain ⟨hn, wff, hf, hd, run⟩ := T e m
   refine ⟨hn, wff, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
-  intro ρx stx A hrip Mx ⟨k, val, lt⟩
-  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact, A.keptVec⟩ hrip Mx ⟨k, val, ?_⟩
+  intro ρx stx A hrip Mx Pmx ⟨k, val, lt⟩
+  refine run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf a) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.muts, A.vecIntact, A.keptVec⟩ hrip Mx Pmx ⟨k, val, ?_⟩
   rw [ev_agree hd a]
   exact lt
 
@@ -1755,6 +1758,7 @@ def ReliedJoin (world : List Program) (ctx : Ctx) (p : Program) (s0 : State)
   ∀ e ∈ jdone, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ e.first.nvars = n ∧ WF ctx e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρb ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
+      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
       RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) st'
 
 theorem eachState_prop {α β : Type} {P : β → Prop} {f : β → α → V β} :
@@ -1899,17 +1903,17 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                     obtain ⟨jmid, _, hgo, hpur⟩ := V.bind_ok h3
                     have := V.pure_ok hpur; injection this with h1 _; subst h1
-                    obtain ⟨hnames, hnv, wff, hgmuts, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                    obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
                     obtain ⟨Jmid_fn, runG⟩ := explore_sound E W Kc fuel hgo Hbs wfbs Tbs Jcur
                     have Jmid := Jmid_fn rfl
                     intro je mje
                     cases mje with
                     | head =>
                       refine ⟨hnames, hnv, wff, ?_⟩
-                      intro ρx stx Ax hripx Mx
-                      obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρx stx Ax
+                      intro ρx stx Ax hripx Mx Pmx
+                      obtain ⟨ρ'', Hg, hMm, wg, leg, agx⟩ := G ρx stx Ax
                       have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ax.outer) agx
-                      exact runG ρ'' stx leg agb (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx (by show MutsMarksOk ctx s0 ρ'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
+                      exact runG ρ'' stx leg agb (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx (hMm Pmx)
                     | tail _ mt => exact Jmid je mt
       have honward_run : ∀ (tr : Bool) (bs : Sym) (ρ_bs : Nat → Int) (st_bs : State)
           (jd jd' : List JoinEntry) (it it' : Items) (s' : Sym) (pc' : Nat) (ρ' : Nat → Int) (st' : State),
@@ -1943,8 +1947,8 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
                 obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
                 obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
-                have A := arriveJoin_sound E e.place hn harr Hs' wfs' wff (hnv.symm ▸ hag')
-                exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+                obtain ⟨A, hpm⟩ := arriveJoin_sound E e.place hn harr Hs' wfs' wff (hnv.symm ▸ hag')
+                exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2) (hpm Mm')
               | none =>
                 simp only [hjd] at hbody
                 cases hfirst : joinFirst ctx bs s' pl with
@@ -1954,13 +1958,13 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                   obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
                   obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                   obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
-                  obtain ⟨hnames, hnv, wff, hgmuts, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                  obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
                   have runG := (explore_sound E W Kc fuel hgo Hbs wfbs Tbs Jcur).2
-                  have A := arriveJoin_sound E pl hnames harr Hs' wfs' wff (hnv.symm ▸ hag')
-                  obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρ' st' A
+                  obtain ⟨A, hpm⟩ := arriveJoin_sound E pl hnames harr Hs' wfs' wff (hnv.symm ▸ hag')
+                  obtain ⟨ρ'', Hg, hMm, wg, leg, agx⟩ := G ρ' st' A
                   have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ A.outer) agx
                   exact runG ρ'' st' leg agb (Hg.q _) (wg.q _) hrip' (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-                    (by show MutsMarksOk ctx s0 ρ'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
+                    (hMm (hpm Mm'))
           | false =>
             simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
             cases hs : seen.find? (fun e => e.place.pc == pc') with
@@ -1970,23 +1974,24 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
               have eq : e.place.pc = pc' := by simpa using List.find?_some hs
               obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
               obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
-              obtain ⟨A, k, val, lt⟩ := arrive_sound E e.place hn harr Hs' wfs' wff hd
-              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) ⟨k, val, lt⟩
+              obtain ⟨A, hpm, k, val, lt⟩ := arrive_sound E e.place hn harr Hs' wfs' wff hd
+              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) (hpm Mm') ⟨k, val, lt⟩
             | none =>
               simp only [hs] at hbody
               obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
               obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
-              obtain ⟨hn, wff, hgmuts, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 Hs' wfs'
+              obtain ⟨hn, wff, ρ1, ag1, le1, A1, hpm1, wg, leg, hd, G⟩ := generalize_sound E pl e2 Hs' wfs'
               have T1 : Relied world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
               have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
                   MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
+                  PlaceMutMarksOk ctx pl s0 stx.marks.mem →
                   Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                   RunsPlain world (ctx.contract.perm ctx.pieces s0) p (ctx.contract.post ctx.defs s0) stx := by
                 intro n
                 induction n using Nat.strongRecOn with
                 | ind n ih =>
-                  intro ρx stx A hripx Mx val
-                  obtain ⟨ρ'', Hg, agx, pos, val'⟩ := G ρx stx A
+                  intro ρx stx A hripx Mx Pmx val
+                  obtain ⟨ρ'', Hg, hMm, agx, pos, val'⟩ := G ρx stx A
                   have same := Value.unique val val'
                   injection same with same
                   have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
@@ -1995,23 +2000,22 @@ theorem explore_sound {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     cases me with
                     | head =>
                       refine ⟨hn, wff.q _, leg, hd, ?_⟩
-                      intro ρy sty Ay hripy My ⟨k, valy, lty⟩
+                      intro ρy sty Ay hripy My Pmy ⟨k, valy, lty⟩
                       have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                        ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
-                      obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
+                        ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.muts, Ay.vecIntact, Ay.keptVec⟩
+                      obtain ⟨ρz, _, _, _, posz, valz⟩ := G ρy sty Ay1
                       have samez := Value.unique valy valz
                       injection samez with samez
                       have lty : k + 1 ≤ ev ρ'' d := lty
                       have small : k.toNat < n := by omega
-                      exact ih k.toNat small ρy sty Ay1 hripy My (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
+                      exact ih k.toNat small ρy sty Ay1 hripy My Pmy (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
                     | tail _ me => exact (T1.carried leg a1) e me
                   exact (explore_sound E W Kc fuel hgo (Hg.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
-                    ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
-                    (by show MutsMarksOk ctx s0 ρ'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
-              obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
+                    ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx (hMm Pmx)
+              obtain ⟨ρ'', _, _, _, pos, val⟩ := G ρ1 st' A1
               exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
                 (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
-                (by rw [Int.toNat_of_nonneg pos]; exact val)
+                (hpm1 Mm') (by rw [Int.toNat_of_nonneg pos]; exact val)
       refine ⟨?_, ?_⟩
       · intro htr
         subst htr
@@ -2291,20 +2295,19 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
            ⟨(fun x ids h => by simp [s0sym] at h), (fun _ _ _ _ _ _ _ _ => rfl),
             (fun w j i m => by simp [s0sym] at m), fun _ _ h => nomatch h⟩,
            (fun k m => by simp [s0sym] at m), (fun _ h => nomatch h), (fun _ _ => rfl),
-           (fun w mv m => by
+           (fun w mv bc m => by
               dsimp only [s0sym] at m
               unfold initMuts at m
               obtain ⟨w', _, hfm⟩ := List.mem_filterMap.mp m
               split at hfm
               next hmr =>
-                injection hfm with heq; injection heq with hw hmv; subst hw hmv
-                have ho_some : ctx.contract.outs[w']?.isSome = true := by
-                  unfold mutRun at hmr; cases ho : ctx.contract.outs[w']? <;> simp [ho] at hmr ⊢
                 cases ho : ctx.contract.outs[w']? with
-                | none => simp [ho] at ho_some
+                | none => simp [ho] at hfm
                 | some rn =>
                   rcases rn with ⟨nm, r, n⟩
-                  refine ⟨hmr, nm, r, n, (List.range n).map (fun k => (s0.mem (s0.reg r + k)).val), rfl,
+                  simp only [ho, Option.some.injEq, Prod.mk.injEq] at hfm
+                  obtain ⟨rfl, rfl, rfl⟩ := hfm
+                  refine ⟨hmr, nm, r, n, (List.range n).map (fun k => (s0.mem (s0.reg r + k)).val), ho,
                     by simp [mutValLen, ho], by simp [SVal.valid, ho], by simp [semv, ho], by simp, fun k hk => ?_⟩
                   rw [List.getElem_map, List.getElem_range]
               next => cases hfm),
@@ -2321,11 +2324,15 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
             fun x ids h => by simp [s0sym] at h,
             (fun j a n h => by simp [s0sym, Sym.terms, Tab.list] at h), (fun w j i h => by simp [s0sym] at h), fun _ _ h => nomatch h⟩,
            (fun k m => by simp [s0sym] at m), (fun _ h => nomatch h),
-           (fun w mv m => by
+           (fun w mv bc m => by
               dsimp only [s0sym] at m
               unfold initMuts at m; obtain ⟨w', _, hfm⟩ := List.mem_filterMap.mp m
               split at hfm
-              · injection hfm with heq; injection heq with _ hmv; subst hmv; trivial
+              · cases ho : ctx.contract.outs[w']? with
+                | none => simp [ho] at hfm
+                | some rn =>
+                  simp only [ho, Option.some.injEq, Prod.mk.injEq] at hfm
+                  obtain ⟨_, rfl, _⟩ := hfm; trivial
               · cases hfm),
            (fun _ _ _ m => nomatch m), (fun _ _ _ m => nomatch m), (fun _ _ _ m => nomatch m), (fun _ h => nomatch h)⟩
   obtain ⟨ρ', C⟩ := addValArrayFacts_carried E ctx.contract.valArrays (fun _ m => m) H0 wf0
@@ -2716,7 +2723,7 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
               split at hm
               · cases hlk : s2a.muts.lookup w with
                 | none => simp only [hlk] at hm; exact (refuse_ok hm).elim
-                | some mv =>
+                | some pmb =>
                   cases hg : ctx.contract.outs[w]? with
                   | none => simp only [hlk, hg] at hm; exact (refuse_ok hm).elim
                   | some _ =>
@@ -2729,7 +2736,7 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
                       · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm; obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
                         obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
                         have := V.pure_ok hm; injection this with h _; subst h
-                        have fp := pushMutBytes_flags w (if memSize f = some 8 then 8 else 4) s2a mv o lx storeClean
+                        have fp := pushMutBytes_flags w (if memSize f = some 8 then 8 else 4) s2a pmb.1 pmb.2 o lx storeClean
                         exact ⟨fp.1.trans f123.1, fp.2.trans f123.2⟩
                       · exact (refuse_ok hm).elim
               · cases hg : ctx.contract.outs[w]? <;> simp only [hg] at hm
@@ -3696,6 +3703,8 @@ def ReliedTrace (world : List Program) (ctx : Ctx) (p : Program) (a0 b0 : State)
       sta'.rip = p.base + e.place.pc → stb'.rip = p.base + e.place.pc →
       MarksOk ctx a0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } sta' →
       MarksOk ctx b0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } stb' →
+      PlaceMutMarksOk ctx e.place a0 sta'.marks.mem →
+      PlaceMutMarksOk ctx e.place b0 stb'.marks.mem →
       Alike sta' stb' →
       (∃ m : Int, Value ctx.defs (placeVals ctx e.place a0 sta') e.place.decreases (.int m) ∧ m + 1 ≤ ev ρa e.d) →
       ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
@@ -3708,11 +3717,11 @@ theorem ReliedTrace.carried {world : List Program} {ctx : Ctx} {p : Program} {a0
   intro e m
   obtain ⟨hn, wff, hf, hd, run⟩ := T e m
   refine ⟨hn, wff, Nat.le_trans hf le, bounded_mono le hd, ?_⟩
-  intro ρax ρbx stax stbx Aa Ab hripa hripb Ma Mb A ⟨k, val, lt⟩ a' b' Ea Eb
+  intro ρax ρbx stax stbx Aa Ab hripa hripb Ma Mb Pma Pmb A ⟨k, val, lt⟩ a' b' Ea Eb
   refine run ρax ρbx stax stbx
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.data, Aa.kept, Aa.small, Aa.frame, Aa.frameRuns, Aa.prevWrote, Aa.prevRange, Aa.frameSlots, Aa.mem, Aa.facts, Aa.lanes, Aa.cells, Aa.wrote, Aa.vecIntact, Aa.keptVec⟩
-    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.data, Ab.kept, Ab.small, Ab.frame, Ab.frameRuns, Ab.prevWrote, Ab.prevRange, Ab.frameSlots, Ab.mem, Ab.facts, Ab.lanes, Ab.cells, Ab.wrote, Ab.vecIntact, Ab.keptVec⟩
-    hripa hripb Ma Mb A ⟨k, val, ?_⟩ a' b' Ea Eb
+    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf aa) Aa.outer, Aa.entry, Aa.data, Aa.kept, Aa.small, Aa.frame, Aa.frameRuns, Aa.prevWrote, Aa.prevRange, Aa.frameSlots, Aa.mem, Aa.facts, Aa.lanes, Aa.cells, Aa.wrote, Aa.muts, Aa.vecIntact, Aa.keptVec⟩
+    ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf ab) Ab.outer, Ab.entry, Ab.data, Ab.kept, Ab.small, Ab.frame, Ab.frameRuns, Ab.prevWrote, Ab.prevRange, Ab.frameSlots, Ab.mem, Ab.facts, Ab.lanes, Ab.cells, Ab.wrote, Ab.muts, Ab.vecIntact, Ab.keptVec⟩
+    hripa hripb Ma Mb Pma Pmb A ⟨k, val, ?_⟩ a' b' Ea Eb
   rw [ev_agree hd aa]; exact lt
 
 theorem forResult_argRegs (c : Contract) (rh : List String) :
@@ -4343,6 +4352,8 @@ def ReliedJoinTrace (world : List Program) (ctx : Ctx) (p : Program) (a0 b0 : St
       sta'.rip = p.base + e.place.pc → stb'.rip = p.base + e.place.pc →
       MarksOk ctx a0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } sta' →
       MarksOk ctx b0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } stb' →
+      PlaceMutMarksOk ctx e.place a0 sta'.marks.mem →
+      PlaceMutMarksOk ctx e.place b0 stb'.marks.mem →
       Alike sta' stb' →
       ∀ a' b', EndsP world p sta'.plain a' → EndsP world p stb'.plain b' →
         a'.trace = b'.trace ∧ (ctx.contract.resultFollowsTrace = true → a'.reg 0 = b'.reg 0)
@@ -4431,23 +4442,22 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                     obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                     obtain ⟨jmid, _, hgo, hpur⟩ := V.bind_ok h3
                     have := V.pure_ok hpur; injection this with h1 _; subst h1
-                    obtain ⟨hnames, hnv, wff, hgmuts, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Habs wfbs
-                    obtain ⟨_, _, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbbs wfbs
+                    obtain ⟨hnames, hnv, wff, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Habs wfbs
+                    obtain ⟨_, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbbs wfbs
                     obtain ⟨Jmid_fn, runG⟩ := explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo Habs Hbbs wfbs Tbs Jcur
                     have Jmid := Jmid_fn rfl
                     intro je mje
                     cases mje with
                     | head =>
                       refine ⟨hnames, hnv, wff, ?_⟩
-                      intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Ax
-                      obtain ⟨ρa'', Hga, wg, leg, agax⟩ := Ga ρax stax Aax
-                      obtain ⟨ρb'', Hgb, _, _, agbx⟩ := Gb ρbx stbx Abx
+                      intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Pmax Pmbx Ax
+                      obtain ⟨ρa'', Hga, hMma, wg, leg, agax⟩ := Ga ρax stax Aax
+                      obtain ⟨ρb'', Hgb, hMmb, _, _, agbx⟩ := Gb ρbx stbx Abx
                       have agab : Agree bs.nvars ρa_bs ρa'' := Agree.trans (Nat.le_refl _) (hnv ▸ Aax.outer) agax
                       have agbb : Agree bs.nvars ρb_bs ρb'' := Agree.trans (Nat.le_refl _) (hnv ▸ Abx.outer) agbx
                       exact runG ρa'' ρb'' stax stbx leg agab agbb (Hga.q _) (Hgb.q _) (wg.q _)
                         (by rw [← epc]; exact hripax) (by rw [← epc]; exact hripbx) Max Mbx
-                        (by show MutsMarksOk ctx a0 ρa'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
-                        (by show MutsMarksOk ctx b0 ρb'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil) Ax
+                        (hMma Pmax) (hMmb Pmbx) Ax
                         ⟨(fun h => by cases h), (fun h => by cases h)⟩
                     | tail _ mt => exact Jmid je mt
       have honward_run : ∀ (tr : Bool) (bs : Sym) (ρa_bs ρb_bs : Nat → Int) (sta_bs stb_bs : State)
@@ -4488,11 +4498,12 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                 have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
                 obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
                 obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
-                have Aa := arriveJoin_sound Ea e.place hn harr Ha' wfs' wff (hnv.symm ▸ haga')
-                have Ab := arriveJoin_sound Eb e.place hn harr Hb' wfs' wff (hnv.symm ▸ hagb')
+                obtain ⟨Aa, hpma⟩ := arriveJoin_sound Ea e.place hn harr Ha' wfs' wff (hnv.symm ▸ haga')
+                obtain ⟨Ab, hpmb⟩ := arriveJoin_sound Eb e.place hn harr Hb' wfs' wff (hnv.symm ▸ hagb')
                 exact run ρa' ρb' sta' stb' Aa Ab (by rw [eq]; exact hripa') (by rw [eq]; exact hripb')
                   (Ma'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-                  (Mb'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2) A'
+                  (Mb'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+                  (hpma Mma') (hpmb Mmb') A'
               | none =>
                 simp only [hjd] at hbody
                 cases hfirst : joinFirst ctx bs s' pl with
@@ -4502,21 +4513,20 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                   obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
                   obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                   obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
-                  obtain ⟨hnames, hnv, wff, hgmuts, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Habs wfbs
-                  obtain ⟨_, _, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbbs wfbs
+                  obtain ⟨hnames, hnv, wff, Ga⟩ := generalizeJoin_sound Ea pl hfirst eg Habs wfbs
+                  obtain ⟨_, _, _, Gb⟩ := generalizeJoin_sound Eb pl hfirst eg Hbbs wfbs
                   have runG := (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo Habs Hbbs wfbs Tbs Jcur).2
-                  have Aa := arriveJoin_sound Ea pl hnames harr Ha' wfs' wff (hnv.symm ▸ haga')
-                  have Ab := arriveJoin_sound Eb pl hnames harr Hb' wfs' wff (hnv.symm ▸ hagb')
-                  obtain ⟨ρa'', Hga, wg, leg, agax⟩ := Ga ρa' sta' Aa
-                  obtain ⟨ρb'', Hgb, _, _, agbx⟩ := Gb ρb' stb' Ab
+                  obtain ⟨Aa, hpma⟩ := arriveJoin_sound Ea pl hnames harr Ha' wfs' wff (hnv.symm ▸ haga')
+                  obtain ⟨Ab, hpmb⟩ := arriveJoin_sound Eb pl hnames harr Hb' wfs' wff (hnv.symm ▸ hagb')
+                  obtain ⟨ρa'', Hga, hMma, wg, leg, agax⟩ := Ga ρa' sta' Aa
+                  obtain ⟨ρb'', Hgb, hMmb, _, _, agbx⟩ := Gb ρb' stb' Ab
                   have agab : Agree bs.nvars ρa_bs ρa'' := Agree.trans (Nat.le_refl _) (hnv ▸ Aa.outer) agax
                   have agbb : Agree bs.nvars ρb_bs ρb'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ab.outer) agbx
                   exact runG ρa'' ρb'' sta' stb' leg agab agbb (Hga.q _) (Hgb.q _) (wg.q _)
                     hripa' hripb'
                     (Ma'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
                     (Mb'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-                    (by show MutsMarksOk ctx a0 ρa'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
-                    (by show MutsMarksOk ctx b0 ρb'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil) A'
+                    (hMma (hpma Mma')) (hMmb (hpmb Mmb')) A'
                     ⟨(fun h => by cases h), (fun h => by cases h)⟩
           | false =>
             simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
@@ -4527,23 +4537,26 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
               have eq : e.place.pc = pc' := by simpa using List.find?_some hs
               obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
               obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
-              obtain ⟨Aa, k, vala, lta⟩ := arrive_sound Ea e.place hn harr Ha' wfs' wff hd
-              obtain ⟨Ab, _, _, _⟩ := arrive_sound Eb e.place hn harr Hb' wfs' wff hd
+              obtain ⟨Aa, hpma, k, vala, lta⟩ := arrive_sound Ea e.place hn harr Ha' wfs' wff hd
+              obtain ⟨Ab, hpmb, _, _, _⟩ := arrive_sound Eb e.place hn harr Hb' wfs' wff hd
               exact run ρa' ρb' sta' stb' Aa Ab (by rw [eq]; exact hripa') (by rw [eq]; exact hripb')
                 (Ma'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2)
-                (Mb'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) A' ⟨k, vala, lta⟩
+                (Mb'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2)
+                (hpma Mma') (hpmb Mmb') A' ⟨k, vala, lta⟩
             | none =>
               simp only [hs] at hbody
               obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
               obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
-              obtain ⟨hn, wff, hgmuts, ρa1, aga1, lea1, Aa1, wg, leg, hd, Ga⟩ := generalize_sound Ea pl e2 Ha' wfs'
-              obtain ⟨_, _, _, ρb1, agb1, _, Ab1, _, _, _, Gb⟩ := generalize_sound Eb pl e2 Hb' wfs'
+              obtain ⟨hn, wff, ρa1, aga1, lea1, Aa1, hpma1, wg, leg, hd, Ga⟩ := generalize_sound Ea pl e2 Ha' wfs'
+              obtain ⟨_, _, ρb1, agb1, _, Ab1, hpmb1, _, _, _, Gb⟩ := generalize_sound Eb pl e2 Hb' wfs'
               have T1 : ReliedTrace world ctx p a0 b0 seen first.nvars ρa1 ρb1 := T'.carried lea1 aga1 agb1
               have all : ∀ (n : Nat) (ρax ρbx : Nat → Int) (stax stbx : State),
                   AtPlace ctx pl a0 first ρa1 ρax stax → AtPlace ctx pl b0 first ρb1 ρbx stbx →
                   stax.rip = p.base + pl.pc → stbx.rip = p.base + pl.pc →
                   MarksOk ctx a0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stax →
                   MarksOk ctx b0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stbx →
+                  PlaceMutMarksOk ctx pl a0 stax.marks.mem →
+                  PlaceMutMarksOk ctx pl b0 stbx.marks.mem →
                   Alike stax stbx →
                   Value ctx.defs (placeVals ctx pl a0 stax) pl.decreases (.int (n : Int)) →
                   ∀ a' b', EndsP world p stax.plain a' → EndsP world p stbx.plain b' →
@@ -4551,9 +4564,9 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                 intro n
                 induction n using Nat.strongRecOn with
                 | ind n ih =>
-                  intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Ax vala
-                  obtain ⟨ρa'', Hga, agax, posa, vala'⟩ := Ga ρax stax Aax
-                  obtain ⟨ρb'', Hgb, agbx, _, _⟩ := Gb ρbx stbx Abx
+                  intro ρax ρbx stax stbx Aax Abx hripax hripbx Max Mbx Pmax Pmbx Ax vala
+                  obtain ⟨ρa'', Hga, hMma, agax, posa, vala'⟩ := Ga ρax stax Aax
+                  obtain ⟨ρb'', Hgb, hMmb, agbx, _, _⟩ := Gb ρbx stbx Abx
                   have same := Value.unique vala vala'; injection same with same
                   have aa1 : Agree first.nvars ρa1 ρa'' := Agree.trans (Nat.le_refl _) Aax.outer agax
                   have ab1 : Agree first.nvars ρb1 ρb'' := Agree.trans (Nat.le_refl _) Abx.outer agbx
@@ -4562,29 +4575,29 @@ theorem explore_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : 
                     cases me with
                     | head =>
                       refine ⟨hn, wff.q _, leg, hd, ?_⟩
-                      intro ρay ρby stay stby Aay Aby hripay hripby May Mby Ay ⟨k, valay, ltay⟩
+                      intro ρay ρby stay stby Aay Aby hripay hripby May Mby Pmay Pmby Ay ⟨k, valay, ltay⟩
                       have Aay1 : AtPlace ctx pl a0 first ρa1 ρay stay :=
-                        ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.prevWrote, Aay.prevRange, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.vecIntact, Aay.keptVec⟩
+                        ⟨Agree.trans (Nat.le_refl _) aa1 Aay.outer, Aay.entry, Aay.data, Aay.kept, Aay.small, Aay.frame, Aay.frameRuns, Aay.prevWrote, Aay.prevRange, Aay.frameSlots, Aay.mem, Aay.facts, Aay.lanes, Aay.cells, Aay.wrote, Aay.muts, Aay.vecIntact, Aay.keptVec⟩
                       have Aby1 : AtPlace ctx pl b0 first ρb1 ρby stby :=
-                        ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.prevWrote, Aby.prevRange, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.vecIntact, Aby.keptVec⟩
-                      obtain ⟨ρaz, _, _, posz, valz⟩ := Ga ρay stay Aay1
+                        ⟨Agree.trans (Nat.le_refl _) ab1 Aby.outer, Aby.entry, Aby.data, Aby.kept, Aby.small, Aby.frame, Aby.frameRuns, Aby.prevWrote, Aby.prevRange, Aby.frameSlots, Aby.mem, Aby.facts, Aby.lanes, Aby.cells, Aby.wrote, Aby.muts, Aby.vecIntact, Aby.keptVec⟩
+                      obtain ⟨ρaz, _, _, _, posz, valz⟩ := Ga ρay stay Aay1
                       have samez := Value.unique valay valz; injection samez with samez
                       have ltay : k + 1 ≤ ev ρa'' d := ltay
                       have small : k.toNat < n := by omega
-                      exact ih k.toNat small ρay ρby stay stby Aay1 Aby1 hripay hripby May Mby Ay
+                      exact ih k.toNat small ρay ρby stay stby Aay1 Aby1 hripay hripby May Mby Pmay Pmby Ay
                         (by rw [Int.toNat_of_nonneg (by omega)]; exact valay)
                     | tail _ me => exact (T1.carried leg aa1 ab1) e me
                   exact (explore_trace Ea Eb W hdok hno Ka Kb ta fuel hgo (Hga.q _) (Hgb.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
                     ρa'' ρb'' stax stbx (Nat.le_refl _) (Agree.refl _ _) (Agree.refl _ _) (Hga.q _) (Hgb.q _) (wg.q _)
                     (by rw [← epc]; exact hripax) (by rw [← epc]; exact hripbx) Max Mbx
-                    (by show MutsMarksOk ctx a0 ρa'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
-                    (by show MutsMarksOk ctx b0 ρb'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil) Ax
+                    (hMma Pmax) (hMmb Pmbx) Ax
                     ⟨(fun h => by cases h), (fun h => by cases h)⟩
-              obtain ⟨ρa'', _, _, posa, vala⟩ := Ga ρa1 sta' Aa1
+              obtain ⟨ρa'', _, _, _, posa, vala⟩ := Ga ρa1 sta' Aa1
               exact all (ev ρa'' d).toNat ρa1 ρb1 sta' stb' Aa1 Ab1
                 (by rw [epc]; exact hripa') (by rw [epc]; exact hripb')
                 (Ma'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
                 (Mb'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
+                (hpma1 Mma') (hpmb1 Mmb')
                 A' (by rw [Int.toNat_of_nonneg posa]; exact vala)
       refine ⟨?_, ?_⟩
       · intro htr
@@ -5335,6 +5348,7 @@ def ReliedT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen 
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
+      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
       (∃ k : Int, Value ctx.defs (placeVals ctx e.place s0 st') e.place.decreases (.int k) ∧ k + 1 ≤ ev ρ e.d) →
       RunsT world ctx p s0 st'
 
@@ -5343,14 +5357,15 @@ theorem ReliedT.carried {world : List Program} {ctx : Ctx} {p : Program} {s0 : S
     ReliedT world ctx p s0 seen m ρ' := by
   intro e me
   obtain ⟨hn, wff, hf, hd, run⟩ := T e me
-  exact ⟨hn, wff, Nat.le_trans hf hle, bounded_mono hle hd, fun ρx stx A hrip M ⟨k, val, lt⟩ =>
-    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.vecIntact, A.keptVec⟩
-      hrip M ⟨k, val, by rwa [ev_agree hd hag]⟩⟩
+  exact ⟨hn, wff, Nat.le_trans hf hle, bounded_mono hle hd, fun ρx stx A hrip M Pmx ⟨k, val, lt⟩ =>
+    run ρx stx ⟨Agree.trans (Nat.le_refl _) (Agree.mono hf hag) A.outer, A.entry, A.data, A.kept, A.small, A.frame, A.frameRuns, A.prevWrote, A.prevRange, A.frameSlots, A.mem, A.facts, A.lanes, A.cells, A.wrote, A.muts, A.vecIntact, A.keptVec⟩
+      hrip M Pmx ⟨k, val, by rwa [ev_agree hd hag]⟩⟩
 
 def ReliedJoinT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (jdone : List JoinEntry) (n : Nat) (ρ : Nat → Int) : Prop :=
   ∀ e ∈ jdone, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ e.first.nvars = n ∧ WF ctx e.first ∧
     ∀ ρ' st', AtPlace ctx e.place s0 e.first ρ ρ' st' → st'.rip = p.base + e.place.pc →
       MarksOk ctx s0 { regq := e.first.q.regq, fq := e.first.q.fq, frq := e.first.q.frq } st' →
+      PlaceMutMarksOk ctx e.place s0 st'.marks.mem →
       RunsT world ctx p s0 st'
 
 theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
@@ -5417,18 +5432,17 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                     obtain ⟨jmid, _, hgo, hpur⟩ := V.bind_ok h3
                     have := V.pure_ok hpur; injection this with h1 _; subst h1
-                    obtain ⟨hnames, hnv, wff, hgmuts, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                    obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
                     obtain ⟨Jmid_fn, runG⟩ := explore_runsT E W Kc he hsel fuel hgo Hbs wfbs Tbs Jcur
                     have Jmid := Jmid_fn rfl
                     intro je mje
                     cases mje with
                     | head =>
                       refine ⟨hnames, hnv, wff, ?_⟩
-                      intro ρx stx Ax hripx Mx
-                      obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρx stx Ax
+                      intro ρx stx Ax hripx Mx Pmx
+                      obtain ⟨ρ'', Hg, hMm, wg, leg, agx⟩ := G ρx stx Ax
                       have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ Ax.outer) agx
-                      exact runG ρ'' stx leg agb (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
-                        (by show MutsMarksOk ctx s0 ρ'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
+                      exact runG ρ'' stx leg agb (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx (hMm Pmx)
                     | tail _ mt => exact Jmid je mt
       have honward_run : ∀ (tr : Bool) (bs : Sym) (ρ_bs : Nat → Int) (st_bs : State)
           (jd jd' : List JoinEntry) (it it' : Items) (s' : Sym) (pc' : Nat) (ρ' : Nat → Int) (st' : State),
@@ -5462,8 +5476,8 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                 have eq : e.place.pc = pc' := by simpa using List.find?_some hjd
                 obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
                 obtain ⟨hn, hnv, wff, run⟩ := Jcur e em
-                have A := arriveJoin_sound E e.place hn harr Hs' wfs' wff (hnv.symm ▸ hag')
-                exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
+                obtain ⟨A, hpm⟩ := arriveJoin_sound E e.place hn harr Hs' wfs' wff (hnv.symm ▸ hag')
+                exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2) (hpm Mm')
               | none =>
                 simp only [hjd] at hbody
                 cases hfirst : joinFirst ctx bs s' pl with
@@ -5473,13 +5487,13 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                   obtain ⟨_, _, harr, h2⟩ := V.bind_ok hbody
                   obtain ⟨g, _, eg, h3⟩ := V.bind_ok h2
                   obtain ⟨_, _, hgo, _⟩ := V.bind_ok h3
-                  obtain ⟨hnames, hnv, wff, hgmuts, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
+                  obtain ⟨hnames, hnv, wff, G⟩ := generalizeJoin_sound E pl hfirst eg Hbs wfbs
                   have runG := (explore_runsT E W Kc he hsel fuel hgo Hbs wfbs Tbs Jcur).2
-                  have A := arriveJoin_sound E pl hnames harr Hs' wfs' wff (hnv.symm ▸ hag')
-                  obtain ⟨ρ'', Hg, wg, leg, agx⟩ := G ρ' st' A
+                  obtain ⟨A, hpm⟩ := arriveJoin_sound E pl hnames harr Hs' wfs' wff (hnv.symm ▸ hag')
+                  obtain ⟨ρ'', Hg, hMm, wg, leg, agx⟩ := G ρ' st' A
                   have agb : Agree bs.nvars ρ_bs ρ'' := Agree.trans (Nat.le_refl _) (hnv ▸ A.outer) agx
                   exact runG ρ'' st' leg agb (Hg.q _) (wg.q _) hrip' (M'.fewer (arriveJoin_q harr).1 (arriveJoin_q harr).2.1 (arriveJoin_q harr).2.2)
-                    (by show MutsMarksOk ctx s0 ρ'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
+                    (hMm (hpm Mm'))
           | false =>
             simp only [hj, Bool.false_eq_true, ↓reduceIte] at hbody
             cases hs : seen.find? (fun e => e.place.pc == pc') with
@@ -5489,23 +5503,24 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
               have eq : e.place.pc = pc' := by simpa using List.find?_some hs
               obtain ⟨_, _, harr, _⟩ := V.bind_ok hbody
               obtain ⟨hn, wff, hf, hd, run⟩ := T' e em
-              obtain ⟨A, k, val, lt⟩ := arrive_sound E e.place hn harr Hs' wfs' wff hd
-              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) ⟨k, val, lt⟩
+              obtain ⟨A, hpm, k, val, lt⟩ := arrive_sound E e.place hn harr Hs' wfs' wff hd
+              exact run ρ' st' A (by rw [eq]; exact hrip') (M'.fewer (arrive_q harr).1 (arrive_q harr).2.1 (arrive_q harr).2.2) (hpm Mm') ⟨k, val, lt⟩
             | none =>
               simp only [hs] at hbody
               obtain ⟨⟨g, d, first⟩, r2, e2, h2⟩ := V.bind_ok hbody
               obtain ⟨_, _, hgo, _⟩ := V.bind_ok h2
-              obtain ⟨hn, wff, hgmuts, ρ1, ag1, le1, A1, wg, leg, hd, G⟩ := generalize_sound E pl e2 Hs' wfs'
+              obtain ⟨hn, wff, ρ1, ag1, le1, A1, hpm1, wg, leg, hd, G⟩ := generalize_sound E pl e2 Hs' wfs'
               have T1 : ReliedT world ctx p s0 seen first.nvars ρ1 := T'.carried le1 ag1
               have all : ∀ (n : Nat) (ρx : Nat → Int) (stx : State), AtPlace ctx pl s0 first ρ1 ρx stx → stx.rip = p.base + pl.pc →
                   MarksOk ctx s0 { regq := placeQuiet ctx pl s'.q.regq, fq := placeQuietFrame ctx pl s'.q.fq, frq := placeQuietFrq pl s'.q.frq } stx →
+                  PlaceMutMarksOk ctx pl s0 stx.marks.mem →
                   Value ctx.defs (placeVals ctx pl s0 stx) pl.decreases (.int (n : Int)) →
                   RunsT world ctx p s0 stx := by
                 intro n
                 induction n using Nat.strongRecOn with
                 | ind n ih =>
-                  intro ρx stx A hripx Mx val
-                  obtain ⟨ρ'', Hg, agx, pos, val'⟩ := G ρx stx A
+                  intro ρx stx A hripx Mx Pmx val
+                  obtain ⟨ρ'', Hg, hMm, agx, pos, val'⟩ := G ρx stx A
                   have same := Value.unique val val'
                   injection same with same
                   have a1 : Agree first.nvars ρ1 ρ'' := Agree.trans (Nat.le_refl _) A.outer agx
@@ -5514,23 +5529,22 @@ theorem explore_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : Sta
                     cases me with
                     | head =>
                       refine ⟨hn, wff.q _, leg, hd, ?_⟩
-                      intro ρy sty Ay hripy My ⟨k, valy, lty⟩
+                      intro ρy sty Ay hripy My Pmy ⟨k, valy, lty⟩
                       have Ay1 : AtPlace ctx pl s0 first ρ1 ρy sty :=
-                        ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.vecIntact, Ay.keptVec⟩
-                      obtain ⟨ρz, _, _, posz, valz⟩ := G ρy sty Ay1
+                        ⟨Agree.trans (Nat.le_refl _) a1 Ay.outer, Ay.entry, Ay.data, Ay.kept, Ay.small, Ay.frame, Ay.frameRuns, Ay.prevWrote, Ay.prevRange, Ay.frameSlots, Ay.mem, Ay.facts, Ay.lanes, Ay.cells, Ay.wrote, Ay.muts, Ay.vecIntact, Ay.keptVec⟩
+                      obtain ⟨ρz, _, _, _, posz, valz⟩ := G ρy sty Ay1
                       have samez := Value.unique valy valz
                       injection samez with samez
                       have lty : k + 1 ≤ ev ρ'' d := lty
                       have small : k.toNat < n := by omega
-                      exact ih k.toNat small ρy sty Ay1 hripy My (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
+                      exact ih k.toNat small ρy sty Ay1 hripy My Pmy (by rw [Int.toNat_of_nonneg (by omega)]; exact valy)
                     | tail _ me => exact (T1.carried leg a1) e me
                   exact (explore_runsT E W Kc he hsel fuel hgo (Hg.q _) (wg.q _) Tinner (fun _ m => nomatch m)).2
-                    ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx
-                    (by show MutsMarksOk ctx s0 ρ'' g.muts _; rw [hgmuts]; exact MutsMarksOk.nil)
-              obtain ⟨ρ'', _, _, pos, val⟩ := G ρ1 st' A1
+                    ρ'' stx (Nat.le_refl _) (Agree.refl _ _) (Hg.q _) (wg.q _) (by rw [← epc]; exact hripx) Mx (hMm Pmx)
+              obtain ⟨ρ'', _, _, _, pos, val⟩ := G ρ1 st' A1
               exact all (ev ρ'' d).toNat ρ1 st' A1 (by rw [epc]; exact hrip')
                 (M'.fewer (placeQuiet_all ctx pl s'.q.regq) (placeQuietFrame_all ctx pl s'.q.fq) (placeQuietFrq_all pl s'.q.frq))
-                (by rw [Int.toNat_of_nonneg pos]; exact val)
+                (hpm1 Mm') (by rw [Int.toNat_of_nonneg pos]; exact val)
       refine ⟨?_, ?_⟩
       · intro htr
         subst htr

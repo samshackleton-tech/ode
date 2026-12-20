@@ -1067,14 +1067,33 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     )
                 _check_expr_caps(st.cond, readonly_caps, out_caps, cur_cl, cur_mw, has_reveal, st.line)
                 tb, eb = _narrow_from_cond(st.cond, cur_b, tm.consts, src)
-                then_cl = walk_block(st.then_blk, cur_env, tb, cur_cl, cur_mw)
+                then_mw = {k: list(v) for k, v in cur_mw.items()}
+                else_mw = {k: list(v) for k, v in cur_mw.items()}
+                then_cl = walk_block(st.then_blk, cur_env, tb, cur_cl, then_mw)
                 if isinstance(st.else_blk, IfStmt):
-                    else_cl = walk_block(Block(stmts=[st.else_blk], line=st.else_blk.line), cur_env, eb, cur_cl, cur_mw)
+                    else_cl = walk_block(Block(stmts=[st.else_blk], line=st.else_blk.line), cur_env, eb, cur_cl, else_mw)
                 elif isinstance(st.else_blk, Block):
-                    else_cl = walk_block(st.else_blk, cur_env, eb, cur_cl, cur_mw)
+                    else_cl = walk_block(st.else_blk, cur_env, eb, cur_cl, else_mw)
                 else:
                     else_cl = set(cur_cl)
                 cur_cl = cur_cl & then_cl & else_cl
+                for k in list(cur_mw):
+                    if any(not c for _, c in then_mw[k]) or any(not c for _, c in else_mw[k]):
+                        cur_cl.discard(k)
+                        cur_mw[k] = []
+                    elif then_mw[k] == else_mw[k]:
+                        cur_mw[k] = then_mw[k]
+                    else:
+                        cur_mw[k] = []
+            elif isinstance(st, JoinStmt):
+                for inv in st.invariants:
+                    _check_old_usage(inv, mut_caps, True, src)
+                    if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
+                        _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+                for k in list(cur_mw):
+                    if any(not c for _, c in cur_mw[k]):
+                        cur_cl.discard(k)
+                    cur_mw[k] = []
             elif isinstance(st, ForStmt):
                 if not has_reveal and (not _expr_is_trace_clean(st.lo, cur_cl, tm.structs, tm.fn_trace_params, cur_mw, tm.consts) or not _expr_is_trace_clean(st.hi, cur_cl, tm.structs, tm.fn_trace_params, cur_mw, tm.consts)):
                     bad_e = st.lo if not _expr_is_trace_clean(st.lo, cur_cl, tm.structs, tm.fn_trace_params, cur_mw, tm.consts) else st.hi
@@ -1086,13 +1105,22 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                 local_types[id(st)] = f_env[st.var]
                 for inv in st.invariants:
                     _check_old_usage(inv, mut_caps, True, src)
+                    if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
+                        _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+                for k in list(cur_mw):
+                    if any(not c for _, c in cur_mw[k]):
+                        cur_cl.discard(k)
                 loop_mw = {k: [] for k in cur_mw}
                 out_cl = walk_block(st.body, f_env, cur_b, set(cur_cl) | {st.var}, loop_mw)
+                dirty_m = {k for k, ws in loop_mw.items() if any(not c for _, c in ws)}
+                out_cl = out_cl - dirty_m
                 if (cur_cl - out_cl):
                     cur_cl = cur_cl & out_cl
+                    loop_mw = {k: [] for k in cur_mw}
                     out_cl = walk_block(st.body, f_env, cur_b, set(cur_cl) | {st.var}, loop_mw)
-                    cur_cl = cur_cl & out_cl
-                cur_mw = loop_mw
+                    dirty_m = {k for k, ws in loop_mw.items() if any(not c for _, c in ws)}
+                    cur_cl = (cur_cl & out_cl) - dirty_m
+                cur_mw = {k: [] for k in cur_mw}
             elif isinstance(st, WhileStmt):
                 if st.decreases is None:
                     raise Ode2TypeErr(f"{src}: line {st.line}: `while` loop must declare a `decreases` measure (Layer 1 totality)")
@@ -1104,10 +1132,18 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                     )
                 for inv in st.invariants:
                     _check_old_usage(inv, mut_caps, True, src)
+                    if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, IdentExpr) and inv.lhs.name in mut_caps:
+                        _check_mut_requires_old(inv.rhs, mut_caps, set(), src)
+                for k in list(cur_mw):
+                    if any(not c for _, c in cur_mw[k]):
+                        cur_cl.discard(k)
                 loop_mw = {k: [] for k in cur_mw}
                 out_cl = walk_block(st.body, cur_env, cur_b, cur_cl, loop_mw)
+                dirty_m = {k for k, ws in loop_mw.items() if any(not c for _, c in ws)}
+                out_cl = out_cl - dirty_m
                 if (cur_cl - out_cl):
                     cur_cl = cur_cl & out_cl
+                    loop_mw = {k: [] for k in cur_mw}
                     if not has_reveal and not _expr_is_trace_clean(st.cond, cur_cl, tm.structs, tm.fn_trace_params, loop_mw, tm.consts):
                         raise Ode2TypeErr(
                             f"{src}: line {st.line}: `while` loop condition may depend on values kept out of the trace"
@@ -1115,8 +1151,9 @@ def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_cap
                             f"(drive the loop from `trace`-authorized inputs/bounds or use a fixed-bound `for` loop with eager `select(...)` inside)"
                         )
                     out_cl = walk_block(st.body, cur_env, cur_b, cur_cl, loop_mw)
-                    cur_cl = cur_cl & out_cl
-                cur_mw = loop_mw
+                    dirty_m = {k for k, ws in loop_mw.items() if any(not c for _, c in ws)}
+                    cur_cl = (cur_cl & out_cl) - dirty_m
+                cur_mw = {k: [] for k in cur_mw}
             elif isinstance(st, ReturnStmt):
                 if st.expr is not None:
                     _check_expr_caps(st.expr, readonly_caps, out_caps, cur_cl, cur_mw, has_reveal, st.line)

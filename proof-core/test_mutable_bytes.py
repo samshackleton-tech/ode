@@ -803,6 +803,564 @@ class TestMutableBytesPhase1A(unittest.TestCase):
                 self.assertIn(expect_sub, out_l.lower(), f"{label} wrong lean reason: {out_l}")
                 self.assertIn(expect_sub, out_r.lower(), f"{label} wrong rust reason: {out_r}")
 
+    def test_08_loops_for_while_and_readback(self):
+        """Report 281 (Landing B — Control 4): `for` and `while` loops over `&mut [u8; N]`,
+        post-loop and in-loop readback, 64 KiB O(1) scale, and entry/back-edge/missing/duplicate/old refusals."""
+        src_for_64k = """
+spec fn fill_prefix64k(a: [u8; 65536], k: u64, v: u8) -> [u8; 65536]
+    decreases k
+{
+    if k == 0 { a } else { fill_prefix64k(a, k - 1, v) with [k - 1: v] }
+}
+
+fn fill64k(st: &mut [u8; 65536], n: trace u64, v: u8)
+    requires n <= 65536
+    ensures st == fill_prefix64k(old(st), n, v)
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == fill_prefix64k(old(st), i, v)
+    {
+        st[i] := v
+    }
+    return
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="for_64k", arch=arch):
+                aud, dt, pbytes = _pack_and_audit(src_for_64k, fn_name="fill64k", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+                self.assertLess(dt, 2.0, f"64 KiB loop audit too slow on {arch}: {dt:.3f}s")
+                self.assertLess(pbytes, 40000, f"64 KiB loop proof grew with N on {arch}: {pbytes} B")
+
+        # Concrete native execution check for `fill64k` on host ISA (`n = 0`, `n = 5`, `n = 65536`).
+        import ctypes, platform
+        host_arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
+        with tempfile.TemporaryDirectory(prefix="ode_mut_exec_") as td:
+            src_p = Path(td) / "fill.ode"
+            obj_p = Path(td) / "fill.o"
+            so_p = Path(td) / ("fill.dylib" if sys.platform == "darwin" else "fill.so")
+            src_p.write_text(src_for_64k, encoding="utf-8")
+            old_cache = os.environ.get("ODE_PROOF_CACHE")
+            os.environ["ODE_PROOF_CACHE"] = "0"
+            try:
+                res = ode_audit.pack_verified(str(src_p), out_obj=str(obj_p), fn_name="fill64k", target=host_arch, verifier="both")
+            finally:
+                if old_cache is None:
+                    os.environ.pop("ODE_PROOF_CACHE", None)
+                else:
+                    os.environ["ODE_PROOF_CACHE"] = old_cache
+            sym = res["symbol"]
+            if sys.platform == "darwin":
+                # On macOS, `pack_verified` emits an ELF `.o`; link only on Linux ELF hosts.
+                pass
+            else:
+                subprocess.run(["cc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
+                lib = ctypes.CDLL(str(so_p))
+                fn = getattr(lib, sym)
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
+                fn.restype = None
+                for n_val, v_val in ((0, 0xAA), (5, 0x5A), (65536, 0xC3)):
+                    buf = (ctypes.c_uint8 * 65536)(*[(i * 7 + 3) & 0xFF for i in range(65536)])
+                    orig = bytes(buf)
+                    fn(ctypes.byref(buf), n_val, v_val)
+                    got = bytes(buf)
+                    want = bytes([v_val] * n_val) + orig[n_val:]
+                    self.assertEqual(got, want, f"native fill64k mismatch for n={n_val}")
+
+        # `while` loop with `decreases`, plus readback inside the loop and after the loop
+        # (`lookupMutCallByte` matches `fill_prefix64(old(st), n, v)[0]`).
+        src_while_readback = """
+spec fn fill_prefix64(a: [u8; 64], k: u64, v: u8) -> [u8; 64]
+    decreases k
+{
+    if k == 0 { a } else { fill_prefix64(a, k - 1, v) with [k - 1: v] }
+}
+
+fn fill_while_read(st: &mut [u8; 64], n: trace u64, v: u8) -> u64
+    requires n <= 64
+    ensures st == fill_prefix64(old(st), n, v)
+    ensures result == fill_prefix64(old(st), n, v)[0]
+    stack(0)
+{
+    var i: trace u64 := 0
+    while i < n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == fill_prefix64(old(st), i, v)
+        decreases n - i
+    {
+        st[i] := v
+        let _echo: u8 = st[i]
+        i := i + 1
+    }
+    let b0: u8 = st[0]
+    return b0
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="while_readback", arch=arch):
+                aud, _, _ = _pack_and_audit(src_while_readback, fn_name="fill_while_read", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Read-only loop preserving `&mut [u8; 64]` with `invariant st == old(st)`.
+        src_ro_preserve = """
+spec fn sum_prefix64(a: [u8; 64], k: u64) -> u64
+    decreases k
+{
+    if k == 0 { 0 } else { sum_prefix64(a, k - 1) + a[k - 1] }
+}
+
+fn sum_keep_mut(st: &mut [u8; 64], n: trace u64) -> u64
+    requires n <= 64
+    ensures st == old(st)
+    ensures result == sum_prefix64(old(st), n)
+    stack(0)
+{
+    var acc: u64 := 0
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant acc <= i * 255
+        invariant st == old(st)
+        invariant acc == sum_prefix64(old(st), i)
+    {
+        let b: u8 = st[i]
+        acc := acc + b
+    }
+    return acc
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="ro_preserve", arch=arch):
+                aud, _, _ = _pack_and_audit(src_ro_preserve, fn_name="sum_keep_mut", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Clean `trace` loop over `&mut [trace u8; 32]` + post-loop branch on `st[0]` (`mut ... quiet`).
+        src_quiet_loop = """
+spec fn fill_prefix32(a: [u8; 32], k: u64, v: u8) -> [u8; 32]
+    decreases k
+{
+    if k == 0 { a } else { fill_prefix32(a, k - 1, v) with [k - 1: v] }
+}
+
+fn fill_quiet_branch(st: &mut [trace u8; 32], n: trace u64, v: trace u8) -> u64
+    requires n <= 32
+    ensures st == fill_prefix32(old(st), n, v)
+    ensures result == (if fill_prefix32(old(st), n, v)[0] == 0 { 0 } else { 1 })
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == fill_prefix32(old(st), i, v)
+    {
+        st[i] := v
+    }
+    let b0: u8 = st[0]
+    if b0 == 0 {
+        return 0
+    }
+    return 1
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="quiet_loop_branch", arch=arch):
+                aud, _, _ = _pack_and_audit(src_quiet_loop, fn_name="fill_quiet_branch", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Negative controls: bad entry invariant, bad back-edge write, missing `mut` invariant,
+        # duplicate `mut` invariant, missing `old(...)` on RHS.
+        neg_cases = [
+            (
+                "bad_entry_inv",
+                """
+spec fn fill_prefix16(a: [u8; 16], k: u64, v: u8) -> [u8; 16]
+    decreases k
+{
+    if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
+}
+fn f(st: &mut [u8; 16], n: trace u64, v: u8)
+    requires n <= 16
+    ensures st == fill_prefix16(old(st), n, v)
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == fill_prefix16(old(st), i + 1, v)
+    {
+        st[i] := v
+    }
+    return
+}
+""",
+            ),
+            (
+                "bad_backedge_write",
+                """
+spec fn fill_prefix16(a: [u8; 16], k: u64, v: u8) -> [u8; 16]
+    decreases k
+{
+    if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
+}
+fn f(st: &mut [u8; 16], n: trace u64, v: u8)
+    requires n <= 16
+    ensures st == fill_prefix16(old(st), n, v)
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == fill_prefix16(old(st), i, v)
+    {
+        let w: u8 = v ^ 1
+        st[i] := w
+    }
+    return
+}
+""",
+            ),
+            (
+                "missing_mut_inv",
+                """
+spec fn fill_prefix16(a: [u8; 16], k: u64, v: u8) -> [u8; 16]
+    decreases k
+{
+    if k == 0 { a } else { fill_prefix16(a, k - 1, v) with [k - 1: v] }
+}
+fn f(st: &mut [u8; 16], n: trace u64, v: u8)
+    requires n <= 16
+    ensures st == fill_prefix16(old(st), n, v)
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+    {
+        st[i] := v
+    }
+    return
+}
+""",
+            ),
+            (
+                "duplicate_mut_inv",
+                """
+fn f(st: &mut [u8; 16], n: trace u64)
+    requires n <= 16
+    ensures st == old(st)
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == old(st)
+        invariant st == old(st)
+    {
+        let _b: u8 = st[i]
+    }
+    return
+}
+""",
+            ),
+            (
+                "missing_old_in_mut_inv",
+                """
+fn f(st: &mut [u8; 16], n: trace u64)
+    requires n <= 16
+    ensures st == old(st)
+    stack(0)
+{
+    for i in 0..n
+        invariant 0 <= i
+        invariant i <= n
+        invariant st == st
+    {
+        let _b: u8 = st[i]
+    }
+    return
+}
+""",
+            ),
+        ]
+        for label, bad_src in neg_cases:
+            with self.subTest(neg=label):
+                _must_refuse_pack(bad_src, fn_name="f", arch="x86_64")
+
+    def test_09_joins_and_direct_wire_controls(self):
+        """Report 281 (Landing B — Controls 5 & 6): explicit `join` with differing arms,
+        clean vs dirty `quiet` mark rules, and direct-wire `.mutCall` soundness controls."""
+        # Positive 5a: explicit `join` with differing arms via spec-side `if`, plus post-join store.
+        src_join_diff = """
+spec fn pick_patch(a: [u8; 16], cond: u64, x: u8, y: u8) -> [u8; 16] {
+    if cond != 0 { a with [0: x] } else { a with [1: y] }
+}
+
+fn branch_join(st: &mut [u8; 16], cond: trace u64, x: u8, y: u8, z: u8)
+    ensures st == pick_patch(old(st), cond, x, y) with [2: z]
+    stack(0)
+{
+    if cond != 0 {
+        st[0] := x
+    } else {
+        st[1] := y
+    }
+    join
+        invariant st == pick_patch(old(st), cond, x, y)
+    st[2] := z
+    return
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="join_diff_arms", arch=arch):
+                aud, _, _ = _pack_and_audit(src_join_diff, fn_name="branch_join", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Opposite branch arrival order (`if cond == 0` first) to verify arm-order independence.
+        src_join_swapped = """
+spec fn pick_patch_s(a: [u8; 16], cond: u64, x: u8, y: u8) -> [u8; 16] {
+    if cond != 0 { a with [0: x] } else { a with [1: y] }
+}
+
+fn branch_join_swapped(st: &mut [u8; 16], cond: trace u64, x: u8, y: u8, z: u8)
+    ensures st == pick_patch_s(old(st), cond, x, y) with [2: z]
+    stack(0)
+{
+    if cond == 0 {
+        st[1] := y
+    } else {
+        st[0] := x
+    }
+    join
+        invariant st == pick_patch_s(old(st), cond, x, y)
+    st[2] := z
+    return
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="join_swapped_order", arch=arch):
+                aud, _, _ = _pack_and_audit(src_join_swapped, fn_name="branch_join_swapped", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Positive 5b: clean `trace` join keeps `quiet` so post-join code may branch on `st[0]`.
+        src_join_quiet = """
+spec fn pick_patch_q(a: [u8; 16], cond: u64, x: u8, y: u8) -> [u8; 16] {
+    if cond != 0 { a with [0: x] } else { a with [1: y] }
+}
+
+fn join_quiet_branch(st: &mut [trace u8; 16], cond: trace u64, x: trace u8, y: trace u8) -> u64
+    ensures st == pick_patch_q(old(st), cond, x, y)
+    ensures result == (if pick_patch_q(old(st), cond, x, y)[0] == 0 { 0 } else { 1 })
+    stack(0)
+{
+    if cond != 0 {
+        st[0] := x
+    } else {
+        st[1] := y
+    }
+    join
+        invariant st == pick_patch_q(old(st), cond, x, y)
+    let b0: u8 = st[0]
+    if b0 == 0 {
+        return 0
+    }
+    return 1
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="join_quiet_branch", arch=arch):
+                aud, _, _ = _pack_and_audit(src_join_quiet, fn_name="join_quiet_branch", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Positive 5c: mixed clean + dirty arms on `&mut [trace u8; 16]` -> `prove.py` drops `quiet`
+        # and non-branching post-join code proves cleanly on both ISAs and both verifiers.
+        src_join_mixed = """
+spec fn pick_mixed(a: [u8; 16], cond: u64, x: u8, y: u8) -> [u8; 16] {
+    if cond != 0 { a with [0: x] } else { a with [1: y] }
+}
+
+fn join_mixed(st: &mut [trace u8; 16], cond: trace u64, x: trace u8, hidden_y: u8)
+    ensures st == pick_mixed(old(st), cond, x, hidden_y)
+    stack(0)
+{
+    if cond != 0 {
+        st[0] := x
+    } else {
+        st[1] := hidden_y
+    }
+    join
+        invariant st == pick_mixed(old(st), cond, x, hidden_y)
+    return
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(case="join_mixed_unquiet", arch=arch):
+                aud, _, _ = _pack_and_audit(src_join_mixed, fn_name="join_mixed", arch=arch)
+                self.assertEqual(aud["verdict"], "shown")
+
+        # Negative 5d: mixed clean + dirty join followed by branch on `st[0]` must be refused.
+        src_join_mixed_leak = """
+spec fn pick_mixed_l(a: [u8; 16], cond: u64, x: u8, y: u8) -> [u8; 16] {
+    if cond != 0 { a with [0: x] } else { a with [1: y] }
+}
+
+fn join_mixed_leak(st: &mut [trace u8; 16], cond: trace u64, x: trace u8, hidden_y: u8) -> u64
+    ensures st == pick_mixed_l(old(st), cond, x, hidden_y)
+    ensures result == (if pick_mixed_l(old(st), cond, x, hidden_y)[0] == 0 { 0 } else { 1 })
+    stack(0)
+{
+    if cond != 0 {
+        st[0] := x
+    } else {
+        st[1] := hidden_y
+    }
+    join
+        invariant st == pick_mixed_l(old(st), cond, x, hidden_y)
+    let b0: u8 = st[0]
+    if b0 == 0 {
+        return 0
+    }
+    return 1
+}
+"""
+        with self.subTest(neg="join_mixed_branch_leak"):
+            _must_refuse_pack(src_join_mixed_leak, fn_name="join_mixed_leak", arch="x86_64")
+
+        # Control 6 (direct-wire `.mutCall`, `quiet`, duplicate, malformed, nested-in-with, fuel parity)
+        # tested identically on BOTH `odeverify` and `ode-verify2`.
+        base_join_stmt = (
+            "def add1 x = (bin + (name x) (num 1))\n"
+            "def id16 a = (name a)\n"
+            "def inf16 a = (call inf16 (name a))\n"
+            "fn jfn\n"
+            "i 0 4 .mov 8 (.mem .rdi 0) (.reg .rsi)\n"
+            "i 4 6 .jmp 6\n"
+            "i 6 7 .ret\n"
+            "arg st inout 16\n"
+            "arg h number\n"
+            "below h 256\n"
+            "hidden h\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (name h))\n"
+            "stack 0\n"
+        )
+        base_write1_join_stmt = (
+            "def id16 a = (name a)\n"
+            "fn jw1\n"
+            "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
+            "i 4 6 .jmp 6\n"
+            "i 6 7 .ret\n"
+            "arg st inout 16\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 1))\n"
+            "stack 0\n"
+        )
+        base_nop_join_stmt = (
+            "def add1 x = (bin + (name x) (num 1))\n"
+            "def id16 a = (name a)\n"
+            "def inf16 a = (call inf16 (name a))\n"
+            "fn jnop\n"
+            "i 0 2 .jmp 2\n"
+            "i 2 3 .ret\n"
+            "arg st inout 16\n"
+            "arg other inout 8\n"
+            "ensures st (num 0) (num 16) (name st)\n"
+            "ensures other (num 0) (num 8) (name other)\n"
+            "stack 0\n"
+        )
+        direct_neg = [
+            (
+                "dirty_arrival_claims_quiet",
+                ("kept out of the trace",),
+                base_join_stmt,
+                "for jfn\n"
+                "join 6\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (with (name st) (num 0) (name h)) quiet\n",
+            ),
+            (
+                "mutcall_unknown_def",
+                ("no definition",),
+                base_nop_join_stmt,
+                "for jnop\n"
+                "join 2\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (call no_such_def (name st))\n",
+            ),
+            (
+                "mutcall_scalar_def",
+                ("expects `old(...)`", "byte list"),
+                base_nop_join_stmt,
+                "for jnop\n"
+                "join 2\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (call add1 (num 1))\n",
+            ),
+            (
+                "mutcall_wrong_len_def",
+                ("length",),
+                base_nop_join_stmt,
+                "for jnop\n"
+                "join 2\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (call id16 (name other))\n",
+            ),
+            (
+                "mutcall_nested_inside_with",
+                ("with",),
+                base_write1_join_stmt,
+                "for jw1\n"
+                "join 6\n"
+                "keep rdi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (with (call id16 (name st)) (num 0) (num 1))\n",
+            ),
+            (
+                "mutcall_fuel_exhaustion",
+                ("depth",),
+                base_nop_join_stmt,
+                "for jnop\n"
+                "join 2\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (call inf16 (name st))\n",
+            ),
+            (
+                "mut_duplicate_wire_clause",
+                ("duplicate", "twice"),
+                base_nop_join_stmt,
+                "for jnop\n"
+                "join 2\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (name st)\n"
+                "mut st (name st)\n",
+            ),
+            (
+                "mut_trailing_garbage_wire",
+                (),
+                base_nop_join_stmt,
+                "for jnop\n"
+                "join 2\n"
+                "keep rdi rsi rsp rbx rbp r12 r13 r14 r15\n"
+                "mut st (name st) bogus\n",
+            ),
+        ]
+        for label, expect_subs, stmt, prf in direct_neg:
+            with self.subTest(wire_neg=label):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
+                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                if expect_subs:
+                    self.assertTrue(
+                        any(s in out_l.lower() for s in expect_subs),
+                        f"{label} lean msg: {out_l}",
+                    )
+                    self.assertTrue(
+                        any(s in out_r.lower() for s in expect_subs),
+                        f"{label} rust msg: {out_r}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

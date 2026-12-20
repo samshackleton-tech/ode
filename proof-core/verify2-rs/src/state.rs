@@ -35,6 +35,7 @@ pub enum SpecVal {
     Call(String, Vec<SpecVal>),
     InRun(usize),
     Put(Box<SpecVal>, Row, Row, bool),
+    MutCall(usize, String, Vec<SpecVal>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +167,8 @@ pub struct SymState {
     pub neq: Vec<Row>,
     pub wrote: Vec<(String, Row, Row)>,
     pub range: Option<RangeState>,
-    pub muts: HashMap<usize, SpecVal>,
-    pub in_bytes: HashMap<(usize, Row), Row>,
+    pub muts: HashMap<usize, (SpecVal, bool)>,
+    pub mut_bytes: Vec<(SpecVal, Row, Row)>,
     pub byte_cache: HashMap<(String, Row), Row>,
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
     pub or_cache: HashMap<(Row, Row), Row>,
@@ -394,23 +395,21 @@ impl<'a> FnCtx<'a> {
         match sv {
             SpecVal::InRun(w) => self.outs_list.get(*w).map(|(_, _, n)| *n),
             SpecVal::Put(base, _, _, _) => self.mut_val_len(base),
+            SpecVal::MutCall(n, _, _) => Some(*n),
             _ => None,
         }
     }
 
-    pub fn mut_clean_at(&self, facts: &FactList, mv: &SpecVal, idx: &Row) -> bool {
+    pub fn mut_clean_at(&self, facts: &FactList, base_clean: bool, mv: &SpecVal, idx: &Row) -> bool {
         match mv {
-            SpecVal::InRun(w) => match self.outs_list.get(*w) {
-                Some((nm, _, _)) => !self.hidden.contains(nm),
-                None => false,
-            },
+            SpecVal::InRun(_) | SpecVal::MutCall(_, _, _) => base_clean,
             SpecVal::Put(base, p, _, clean) => {
                 if facts.plain(&r_sub(p, idx)) && facts.plain(&r_sub(idx, p)) {
                     *clean
                 } else if facts.plain(&r_sub(p, &r_add(idx, &r_const_i64(1))))
                     || facts.plain(&r_sub(idx, &r_add(p, &r_const_i64(1))))
                 {
-                    self.mut_clean_at(facts, base, idx)
+                    self.mut_clean_at(facts, base_clean, base, idx)
                 } else {
                     false
                 }
@@ -419,10 +418,10 @@ impl<'a> FnCtx<'a> {
         }
     }
 
-    pub fn mut_clean_span(&self, facts: &FactList, mv: &SpecVal, off: &Row, size: usize) -> bool {
+    pub fn mut_clean_span(&self, facts: &FactList, base_clean: bool, mv: &SpecVal, off: &Row, size: usize) -> bool {
         let mut cur = off.clone();
         for k in 0..size {
-            if !self.mut_clean_at(facts, mv, &cur) {
+            if !self.mut_clean_at(facts, base_clean, mv, &cur) {
                 return false;
             }
             if k + 1 < size {
@@ -448,14 +447,32 @@ impl<'a> FnCtx<'a> {
         })
     }
 
-    pub fn init_muts(&self) -> HashMap<usize, SpecVal> {
+    pub fn init_muts(&self) -> HashMap<usize, (SpecVal, bool)> {
         let mut out = HashMap::new();
         for w in 0..self.outs_list.len() {
             if self.mut_run(w) {
-                out.insert(w, SpecVal::InRun(w));
+                let nm = &self.outs_list[w].0;
+                out.insert(w, (SpecVal::InRun(w), !self.hidden.contains(nm)));
             }
         }
         out
+    }
+}
+
+pub fn set_mut_put_clean(c: bool, mv: &SpecVal) -> SpecVal {
+    match mv {
+        SpecVal::Put(base, o, v, _) => {
+            SpecVal::Put(Box::new(set_mut_put_clean(c, base)), o.clone(), v.clone(), c)
+        }
+        other => other.clone(),
+    }
+}
+
+pub fn mut_all_clean(base_clean: bool, mv: &SpecVal) -> bool {
+    match mv {
+        SpecVal::InRun(_) | SpecVal::MutCall(_, _, _) => base_clean,
+        SpecVal::Put(base, _, _, clean) => *clean && mut_all_clean(base_clean, base),
+        _ => false,
     }
 }
 

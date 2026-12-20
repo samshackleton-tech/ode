@@ -895,7 +895,7 @@ def build_helper_spec(full_spec_text, exported_cname, helper_rename_map, canon, 
     return "\n\n".join(blocks) + ("\n" if blocks else ""), dict(top_map)
 
 
-_PLACE_FIELD = re.compile(r'^(\s*(?:(?:fact|decreases|wrote)\s+|(?:lane|cell)\s+[^=]+=\s*))(.*)$')
+_PLACE_FIELD = re.compile(r'^(\s*(?:(?:fact|decreases|wrote|mut)\s+|(?:lane|cell)\s+[^=]+=\s*))(.*)$')
 _OPERAND = re.compile(r'(?<![.\w])([A-Za-z_]\w*)(\s*\()?')
 
 
@@ -983,9 +983,9 @@ def remap_proof_expr(line, top_map, names):
 
 
 def remap_proof_field(line, top_map, names):
-    """In proof records the output of a write sits outside the expression."""
-    if names and line.lstrip(' ').startswith('wrote'):
-        line = re.sub(r'^( *wrote(?:_pre)? +)([^ ]+)', lambda m: m[1] + names.get(m[2], m[2]), line)
+    """In proof records the output of a write or mutable-run clause sits outside the expression."""
+    if names and line.lstrip(' ').startswith(('wrote', 'mut ')):
+        line = re.sub(r'^( *(?:wrote(?:_pre)?|mut) +)([^ ]+)', lambda m: m[1] + names.get(m[2], m[2]), line)
     return remap_proof_expr(line, top_map, names)
 
 
