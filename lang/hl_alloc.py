@@ -425,6 +425,51 @@ def allocate_vars(self):
     stack_params = set(getattr(self, "stack_params", ()))
     self.stack_param_spills = []  # [(pname, entry_reg)]
 
+    # Gather all call nodes once (used for private self-recursive pass-through detection,
+    # self-call clobber sets, and extra marshal saves).
+    all_call_nodes = []
+    self_call_in_loop = [False]
+    def _gather_calls(body, in_loop=False):
+        def _add(cs):
+            all_call_nodes.extend(cs)
+            if in_loop and any(c.name == self.fn_name for c in cs):
+                self_call_in_loop[0] = True
+        for st in body:
+            if isinstance(st, LetStmt) and st.expr is not None:
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, AssignStmt):
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, StoreStmt):
+                _add(_collect_real_calls_expr(st.idx, self.fn_names))
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, ExprStmt):
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, ReturnStmt) and st.expr is not None:
+                _add(_collect_real_calls_expr(st.expr, self.fn_names))
+            elif isinstance(st, IfStmt):
+                _add(_collect_real_calls_expr(st.cond, self.fn_names))
+                _gather_calls(st.then_body, in_loop)
+                _gather_calls(st.else_body, in_loop)
+            elif isinstance(st, WhileStmt):
+                _add(_collect_real_calls_expr(st.cond, self.fn_names))
+                _gather_calls(st.body, True)
+            elif isinstance(st, ForStmt):
+                _add(_collect_real_calls_expr(st.lo, self.fn_names))
+                _add(_collect_real_calls_expr(st.hi, self.fn_names))
+                _gather_calls(st.body, True)
+            elif isinstance(st, BlockStmt):
+                _gather_calls(st.body, in_loop)
+    _gather_calls(self.stmts)
+
+    # Registers clobbered by non-self callees (body clobbers or argument marshaling).
+    self_non_self_clob = set()
+    for _c in all_call_nodes:
+        if _c.name != self.fn_name:
+            self_non_self_clob |= self.callee_clobbers.get(_c.name, default_clob)
+            _c_regs = self.callee_arg_regs.get(_c.name, c_abi_regs)
+            for _k in range(min(len(_c.args), len(_c_regs))):
+                self_non_self_clob.add(_c_regs[_k])
+
     # For private helpers taking more parameters than C-ABI registers (>6 on x86_64, >8 on arm64)
     # that also make calls, place call-live parameters (buffer & proof-clause params first) into
     # call-safe registers within `priv_regs[:len(self.params)]` without disturbing parameters
@@ -446,9 +491,22 @@ def allocate_vars(self):
                 for c in self.var_crossed_calls.get(pn, ()):
                     if c.name == self.fn_name:
                         # This choice moves the recursive destination too.
-                        # Argument idx must pass through in its own slot.
-                        if idx >= len(c.args) or not isinstance(c.args[idx], Var) or c.args[idx].name != pn:
+                        # Argument idx must pass through in its own slot and survive every
+                        # non-self call in the body (otherwise the recursive call clobbers it).
+                        if (idx >= len(c.args) or not isinstance(c.args[idx], Var) or c.args[idx].name != pn
+                                or pn in self.fn_written_vars or self_call_in_loop[0] or reg == ret_reg):
                             return False
+                        for c2 in all_call_nodes:
+                            if c2.name == self.fn_name:
+                                continue
+                            if reg in self.callee_clobbers.get(c2.name, default_clob):
+                                return False
+                            c2_regs = self.callee_arg_regs.get(c2.name, c_abi_regs)
+                            for k2 in range(min(len(c2.args), len(c2_regs))):
+                                if c2_regs[k2] == reg:
+                                    ae2 = c2.args[k2]
+                                    if not (isinstance(ae2, Var) and ae2.name == pn):
+                                        return False
                         continue
                     if reg in self.callee_clobbers.get(c.name, default_clob):
                         return False
@@ -488,39 +546,6 @@ def allocate_vars(self):
     if self.self_call_line is not None:
         self.callee_arg_regs[self.fn_name] = self.fn_arg_regs
 
-    # Gather all call nodes once (used for private self-recursive pass-through detection & extra marshal saves).
-    all_call_nodes = []
-    self_call_in_loop = [False]
-    def _gather_calls(body, in_loop=False):
-        def _add(cs):
-            all_call_nodes.extend(cs)
-            if in_loop and any(c.name == self.fn_name for c in cs):
-                self_call_in_loop[0] = True
-        for st in body:
-            if isinstance(st, LetStmt) and st.expr is not None:
-                _add(_collect_real_calls_expr(st.expr, self.fn_names))
-            elif isinstance(st, AssignStmt):
-                _add(_collect_real_calls_expr(st.expr, self.fn_names))
-            elif isinstance(st, StoreStmt):
-                _add(_collect_real_calls_expr(st.idx, self.fn_names))
-                _add(_collect_real_calls_expr(st.expr, self.fn_names))
-            elif isinstance(st, ExprStmt):
-                _add(_collect_real_calls_expr(st.expr, self.fn_names))
-            elif isinstance(st, ReturnStmt) and st.expr is not None:
-                _add(_collect_real_calls_expr(st.expr, self.fn_names))
-            elif isinstance(st, IfStmt):
-                _add(_collect_real_calls_expr(st.cond, self.fn_names))
-                _gather_calls(st.then_body, in_loop)
-                _gather_calls(st.else_body, in_loop)
-            elif isinstance(st, WhileStmt):
-                _add(_collect_real_calls_expr(st.cond, self.fn_names))
-                _gather_calls(st.body, True)
-            elif isinstance(st, ForStmt):
-                _add(_collect_real_calls_expr(st.lo, self.fn_names))
-                _add(_collect_real_calls_expr(st.hi, self.fn_names))
-                _gather_calls(st.body, True)
-    _gather_calls(self.stmts)
-
     def _is_self_passthrough_safe(pname, idx):
         """True iff private recursive fn `self.fn_name` can keep immutable `pname` in-place in `arg_regs[idx]`
         and advertise `arg_regs[idx]` in `calling { preserves ... }` by induction across self-calls."""
@@ -550,8 +575,10 @@ def allocate_vars(self):
             return False
         self_safe = _is_self_passthrough_safe(pname, idx)
         for c in crossed:
-            if c.name == self.fn_name and self_safe:
-                continue
+            if c.name == self.fn_name:
+                if self_safe:
+                    continue
+                return True
             c_clob = self.callee_clobbers.get(c.name, default_clob)
             if areg in c_clob:
                 return True
@@ -679,13 +706,24 @@ def allocate_vars(self):
         arg_regs[idx] for idx, (pname, _) in enumerate(self.params)
         if param_needs_copy[pname]
     }
-    # Union of callee clobbers across all calls for picking a safe caller-saved target for copied params
+    # Union of callee clobbers across all calls for picking a safe caller-saved target for copied params.
+    # For a recursive self-call, any `fn_arg_regs` slot not in `self_passthrough_regs` (including private
+    # callee-saved arg regs overwritten by non-self callees or argument marshaling) may be clobbered.
+    self_call_clob = (
+        (default_clob | set(self.fn_arg_regs) | (self_non_self_clob - set(callee_pool_all)))
+        - self_passthrough_regs
+    )
+    self._self_call_clob = self_call_clob
+
     def _clob_for_crossed(crossed, include_pass_through=True):
         if not crossed:
             return set()
         clob = set()
         for c in crossed:
-            clob |= self.callee_clobbers.get(c.name, default_clob)
+            if c.name == self.fn_name:
+                clob |= self_call_clob
+            else:
+                clob |= self.callee_clobbers.get(c.name, default_clob)
             c_regs = self.callee_arg_regs.get(c.name, c_abi_regs)
             for k in range(min(len(c.args), len(c_regs))):
                 ae = c.args[k]
@@ -758,7 +796,7 @@ def allocate_vars(self):
         seen_occ = set()
         for idx_o, (p_occ, _) in enumerate(self.params):
             r_occ = arg_regs[idx_o]
-            if not param_needs_copy[p_occ] and self.var_crossed_calls.get(p_occ) and r_occ in all_callee_saved:
+            if p_occ not in stack_params and not param_needs_copy[p_occ] and self.var_crossed_calls.get(p_occ) and r_occ in all_callee_saved:
                 seen_occ.add(p_occ)
                 cold_candidates.append(p_occ)
                 occ_lines.append(f"    {p_occ} = {r_occ} [parameter]")

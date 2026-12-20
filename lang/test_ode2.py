@@ -3551,6 +3551,97 @@ extern "C" fn sub_hi_underflow(a: trace u64) -> trace u64
                 with self.assertRaises(ode_audit.PackProofError):
                     ode_audit.pack_verified(p_bad, os.path.join(td, f"bad_{arch}.o"), target=arch, c_abi=True, verifier="both")
 
+    def test_self_recursive_private_arg_clobber_dual_isa(self):
+        """A private recursive helper that calls another wide private helper must treat clobbered private arg
+        registers as clobbered across self-calls rather than leaving call-live parameters not saved."""
+        src_ok = """
+spec fn fsum(s: &[u8], a: nat, b: nat, c: nat, d: nat, e: nat, f: nat, g: nat, n: nat) -> nat
+    decreases n
+{
+    if n == 0 {
+        if a < s.len { (s[a] + b + c + d + e + f + g) % 1024 } else { 0 }
+    } else {
+        (fsum(s, a, b, c, d, e, f, g, n - 1) + fsum(s, a, b, c, d, e, f, g, n - 1)) % 1024
+    }
+}
+
+fn wide_add_mod(x0: trace u64<0..1000000>, x1: trace u64<0..1000000>, x2: trace u64<0..1000000>, x3: trace u64<0..1000000>,
+                x4: trace u64<0..1000000>, x5: trace u64<0..1000000>, x6: trace u64<0..1000000>, x7: trace u64<0..1000000>,
+                x8: trace u64<0..1000000>, x9: trace u64<0..1000000>) -> trace u64<0..1024>
+    ensures result == (x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9) % 1024
+    stack(64)
+{
+    return (x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9) & 1023
+}
+
+fn rec_sum(s: &[trace u8],
+           frame a: trace u64<0..1000>, frame b: trace u64<0..1000>, frame c: trace u64<0..1000>,
+           frame d: trace u64<0..1000>, frame e: trace u64<0..1000>, frame f: trace u64<0..1000>,
+           frame g: trace u64<0..1000>, frame n: trace u64<0..8>) -> trace u64<0..1024>
+    requires s.len <= 1000
+    decreases n
+    ensures result == fsum(s, a, b, c, d, e, f, g, n)
+    stack(512 + 256 * n)
+{
+    if n == 0 {
+        if a < s.len {
+            let v: trace u64 = s[a]
+            return wide_add_mod(v, b, c, d, e, f, g, 0, 0, 0)
+        }
+        return 0
+    }
+    frame let r1 = rec_sum(s, a, b, c, d, e, f, g, n - 1)
+    let r2 = rec_sum(s, a, b, c, d, e, f, g, n - 1)
+    return wide_add_mod(r1, r2, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+extern "C" fn top_rec(s: &[trace u8], n: trace u64<0..8>) -> trace u64<0..1024>
+    requires s.len <= 1000
+    ensures result == fsum(s, 0, 1, 2, 3, 4, 5, 6, n)
+    stack(4096)
+{
+    return rec_sum(s, 0, 1, 2, 3, 4, 5, 6, n)
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "rec_clob.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_ok)
+            cids = set()
+            for arch in ("x86_64", "arm64"):
+                obj = os.path.join(td, f"rec_{arch}.o")
+                res = ode_audit.pack_verified(p, obj, fn_name="top_rec", target=arch, c_abi=True, verifier="both")
+                self.assertEqual(res["verdict"], "shown", (arch, res))
+                self.assertTrue(res["verifiers"]["odeverify"]["ok"])
+                self.assertTrue(res["verifiers"]["verify2"]["ok"])
+                aud = ode_audit.audit_binary(obj, expect_contract=res["contract_b32"], verifier="both")
+                self.assertEqual(aud["verdict"], "shown", (arch, aud))
+                cids.add(res["contract_b32"])
+            self.assertEqual(len(cids), 1, cids)
+
+            # Negative control: adding a third call-live register parameter (`out`) when only two
+            # non-arg callee-saved registers remain on x86_64 must fail at compile time with HLErr,
+            # never emit code that leaves `s_len` in a self-clobbered private argument register.
+            src_overflow = src_ok.replace(
+                "fn rec_sum(s: &[trace u8],",
+                "fn rec_sum(out: &out [trace u8; 1], s: &[trace u8],",
+            ).replace(
+                "return rec_sum(s,",
+                "frame var tmp: [trace u8; 1]\n    return rec_sum(&tmp, s,",
+            ).replace(
+                "rec_sum(s, a, b, c, d, e, f, g, n - 1)",
+                "rec_sum(out, s, a, b, c, d, e, f, g, n - 1)",
+            ).replace(
+                "    frame let r1 = rec_sum(",
+                "    out[0] := 0\n    frame let r1 = rec_sum(",
+            )
+            p_ov = os.path.join(td, "rec_ov.ode")
+            with open(p_ov, "w", encoding="utf-8") as f:
+                f.write(src_overflow)
+            with self.assertRaises(Exception) as cm:
+                ode_audit.pack_verified(p_ov, os.path.join(td, "rec_ov.o"), fn_name="top_rec", target="x86_64", c_abi=True, verifier="both")
+            self.assertIn("no free call-preserved register remains", str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

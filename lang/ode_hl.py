@@ -1461,7 +1461,10 @@ class HLLower:
             set(ARM_ARGS + ARM_SCRATCH + ARM_CALLER_POOL) if self.arch == "arm64"
             else set(X86_ARGS + X86_SCRATCH + X86_CALLER_POOL)
         )
-        clob = set(self.callee_clobbers.get(call.name, default_clob))
+        if call.name == self.fn_name and hasattr(self, "_self_call_clob"):
+            clob = set(self._self_call_clob)
+        else:
+            clob = set(self.callee_clobbers.get(call.name, default_clob))
         for idx, ae in enumerate(call.args):
             if idx < len(arg_regs):
                 areg = arg_regs[idx]
