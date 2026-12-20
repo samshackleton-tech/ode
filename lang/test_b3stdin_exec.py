@@ -27,7 +27,7 @@ import ode_exec
 import ode_exec_prove
 import ode_link
 from elf_fixture import changed
-import asm as x86_asm
+x86_asm = ode_exec_prove.x86_asm
 
 ALICE_B3 = str(ROOT / "examples" / "b3stdin" / "alice_blake3.ode")
 ALICE_B3_ALT = str(ROOT / "examples" / "b3stdin" / "alice_blake3_alt.ode")

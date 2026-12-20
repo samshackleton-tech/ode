@@ -27,10 +27,13 @@ import klin
 import kprove
 import varith
 import table as isa_table
-import asm as x86_asm
 
-# Import arm64/asm.py explicitly without colliding with core/asm.py.
+# Import core/asm.py and arm64/asm.py explicitly so sys.path order cannot collide them.
 import importlib.util as _ilu
+_x86_asm_spec = _ilu.spec_from_file_location("x86_asm", os.path.join(ROOT, "core", "asm.py"))
+x86_asm = _ilu.module_from_spec(_x86_asm_spec)
+_x86_asm_spec.loader.exec_module(x86_asm)
+
 _arm_asm_spec = _ilu.spec_from_file_location("arm64_asm", os.path.join(ROOT, "arm64", "asm.py"))
 arm64_asm = _ilu.module_from_spec(_arm_asm_spec)
 _arm_asm_spec.loader.exec_module(arm64_asm)

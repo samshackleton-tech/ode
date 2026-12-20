@@ -24,7 +24,7 @@ import ode_canon
 import ode_exec
 import ode_exec_prove as ep
 import ode_link
-import asm as x86_asm
+x86_asm = ep.x86_asm
 
 BLOCK_SZ = 131072       # 128 KiB (page-aligned read(), 4 x 32 KiB AVX-512 / 32 x 4 KiB NEON)
 STATE_SZ = 1792         # 54 Merkle slots (1728 B) + delayed left/right 64 KiB pair (64 B)

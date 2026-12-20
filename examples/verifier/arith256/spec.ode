@@ -1,0 +1,966 @@
+// Exact mathematical specification of a 254-bit sparse Report-269 arithmetic
+// refutation stream (`d` dictionary rows, `g` caller-supplied premises, `q`
+// atomic proof groups with unit-sum or explicit `| i a j b d ...` steps,
+// and `---` section resets).
+//
+// Domain:
+// - `s.len <= 1048576` (1 MiB).
+// - Every signed integer in `d`/`g` rows and every intermediate value fits
+//   strictly within (-2^254, +2^254), represented as a pair of 128-bit natural
+//   halves `(hi, lo)` encoding `code = value + 2^254` in `1..2^255-1`:
+//     * `hi < 2^127`, `lo < 2^128`
+//     * `(0, 0)` is the unique error / overflow sentinel
+//     * `(2^126, 0)` is mathematical zero
+//     * `0 < code < 2^254` (`hi < 2^126`, not `(0, 0)`) is strictly negative
+// - Positive step parameters `a, b, d` satisfy `1 <= a, b, d < 2^254`.
+// - Sparse column indices satisfy `0 <= col < 65536`, strictly increasing per
+//   row, with nonzero coefficients.
+// - Per section: up to 1024 dictionary rows (`d`). Per `q` group: up to 256
+//   total rows (`nr + ns <= 256`).
+
+// --- Line and token scanning (matches proof-core/Reader.lean) ---
+
+spec fn lf_at(s: &[u8], p: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len { s.len }
+    else if s[p] == 10 { p }
+    else { lf_at(s, p + 1) }
+}
+
+spec fn line_cend(s: &[u8], p: nat) -> nat {
+    let lf = lf_at(s, p)
+    if lf < s.len && lf > p && s[lf - 1] == 13 { lf - 1 }
+    else { lf }
+}
+
+spec fn line_next(s: &[u8], p: nat) -> nat {
+    let lf = lf_at(s, p)
+    if lf < s.len { lf + 1 } else { s.len }
+}
+
+spec fn line_ascii_ok(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    if p >= cend || p >= s.len { 1 }
+    else if s[p] < 32 || s[p] >= 127 { 0 }
+    else { line_ascii_ok(s, p + 1, cend) }
+}
+
+spec fn skip_sp(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    if p >= cend || p >= s.len { cend }
+    else if s[p] == 32 { skip_sp(s, p + 1, cend) }
+    else { p }
+}
+
+spec fn tok_end(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    if p >= cend || p >= s.len { cend }
+    else if s[p] == 32 { p }
+    else { tok_end(s, p + 1, cend) }
+}
+
+spec fn colon_at(s: &[u8], p: nat, end: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= s.len { end }
+    else if s[p] == 58 { p }
+    else { colon_at(s, p + 1, end) }
+}
+
+// --- Digit & integer decoding (small nats and 254-bit halves) ---
+
+spec fn dec_digit(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 } else { 10 }
+}
+
+spec fn hex_digit(c: nat) -> nat {
+    if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 65 && c <= 70 { c - 55 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { 16 }
+}
+
+// Small unsigned decimal nat in `0..lim-1`, returning `lim` on error/overflow.
+spec fn small_dec(s: &[u8], p: nat, end: nat, acc: nat, lim: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= s.len { acc }
+    else {
+        let d = dec_digit(s[p])
+        if d >= 10 { lim }
+        else if 10 * acc + d >= lim { lim }
+        else { small_dec(s, p + 1, end, 10 * acc + d, lim) }
+    }
+}
+
+spec fn parse_small_nat(s: &[u8], p: nat, end: nat, lim: nat) -> nat {
+    if p >= end || end > s.len { lim }
+    else { small_dec(s, p, end, 0, lim) }
+}
+
+// Unsigned 254-bit decimal magnitude in 2 halves `(hi, lo)` < 2^254;
+// error/overflow sentinel is `(2^126, 0)`.
+spec fn dec254_half(s: &[u8], p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= s.len {
+        if h == 1 { ah } else { al }
+    } else {
+        let d = dec_digit(s[p])
+        if d >= 10 {
+            if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+        } else {
+            let nl = (al * 10 + d) % 340282366920938463463374607431768211456
+            let c = (al * 10 + d) / 340282366920938463463374607431768211456
+            let nh = ah * 10 + c
+            if nh >= 85070591730234615865843651857942052864 {
+                if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+            } else {
+                dec254_half(s, p + 1, end, nh, nl, h)
+            }
+        }
+    }
+}
+
+spec fn hex254_half(s: &[u8], p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= s.len {
+        if h == 1 { ah } else { al }
+    } else {
+        let d = hex_digit(s[p])
+        if d >= 16 {
+            if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+        } else {
+            let nl = (al * 16 + d) % 340282366920938463463374607431768211456
+            let c = (al * 16 + d) / 340282366920938463463374607431768211456
+            let nh = ah * 16 + c
+            if nh >= 85070591730234615865843651857942052864 {
+                if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+            } else {
+                hex254_half(s, p + 1, end, nh, nl, h)
+            }
+        }
+    }
+}
+
+spec fn parse_u254_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
+    if p >= end || end > s.len {
+        if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+    } else {
+        dec254_half(s, p, end, 0, 0, h)
+    }
+}
+
+spec fn parse_rmag_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
+    if p >= end || end > s.len {
+        if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+    } else if p + 2 <= end && s[p] == 48 && (s[p + 1] == 120 || s[p + 1] == 88) {
+        if p + 2 >= end {
+            if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+        } else {
+            hex254_half(s, p + 2, end, 0, 0, h)
+        }
+    } else {
+        dec254_half(s, p, end, 0, 0, h)
+    }
+}
+
+spec fn bias_s254_h(neg: nat, mh: nat, ml: nat, h: nat) -> nat {
+    if mh >= 85070591730234615865843651857942052864 { 0 }
+    else if neg == 1 {
+        if ml == 0 {
+            if h == 1 { 85070591730234615865843651857942052864 - mh } else { 0 }
+        } else {
+            if h == 1 { 85070591730234615865843651857942052863 - mh }
+            else { 340282366920938463463374607431768211456 - ml }
+        }
+    } else {
+        if h == 1 { 85070591730234615865843651857942052864 + mh } else { ml }
+    }
+}
+
+// Signed 254-bit biased code `(hi, lo)` = `val + 2^254`, or `(0, 0)` on error.
+spec fn parse_s254_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
+    if p >= end || end > s.len { 0 }
+    else if s[p] == 45 {
+        bias_s254_h(1, parse_rmag_h(s, p + 1, end, 1), parse_rmag_h(s, p + 1, end, 0), h)
+    } else {
+        bias_s254_h(0, parse_rmag_h(s, p, end, 1), parse_rmag_h(s, p, end, 0), h)
+    }
+}
+
+// --- Signed 254-bit exact arithmetic (2-half biased representation) ---
+
+spec fn is_zero_256(h: nat, l: nat) -> nat { if h == 0 && l == 0 { 1 } else { 0 } }
+spec fn is_one_256(h: nat, l: nat) -> nat { if h == 0 && l == 1 { 1 } else { 0 } }
+
+spec fn s254_add_chk_h(sh: nat, sl: nat, h: nat) -> nat {
+    if sh < 85070591730234615865843651857942052864 { 0 }
+    else if sh == 85070591730234615865843651857942052864 && sl == 0 { 0 }
+    else if sh >= 255211775190703847597530955573826158592 { 0 }
+    else if h == 1 { sh - 85070591730234615865843651857942052864 }
+    else { sl }
+}
+
+spec fn s254_add_h(xh: nat, xl: nat, yh: nat, yl: nat, h: nat) -> nat {
+    if xh >= 170141183460469231731687303715884105728
+        || yh >= 170141183460469231731687303715884105728
+        || is_zero_256(xh, xl) == 1
+        || is_zero_256(yh, yl) == 1 {
+        0
+    } else {
+        let c = (xl + yl) / 340282366920938463463374607431768211456
+        let sl = (xl + yl) % 340282366920938463463374607431768211456
+        s254_add_chk_h(xh + yh + c, sl, h)
+    }
+}
+
+spec fn mul254_half(ah: nat, al: nat, bh: nat, bl: nat, acch: nat, accl: nat, rem: nat, h: nat) -> nat
+    decreases rem
+{
+    if rem == 0 {
+        if h == 1 { acch } else { accl }
+    } else {
+        let bit = bh / 42535295865117307932921825928971026432
+        let nbh = (bh % 42535295865117307932921825928971026432) * 2 + (bl / 170141183460469231731687303715884105728)
+        let nbl = (bl % 170141183460469231731687303715884105728) * 2
+        if acch >= 42535295865117307932921825928971026432 {
+            if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+        } else {
+            let dh = acch * 2 + (accl / 170141183460469231731687303715884105728)
+            let dl = (accl % 170141183460469231731687303715884105728) * 2
+            if bit == 1 {
+                let c = if dl + al >= 340282366920938463463374607431768211456 { 1 } else { 0 }
+                let nl = if dl + al >= 340282366920938463463374607431768211456 {
+                    dl + al - 340282366920938463463374607431768211456
+                } else {
+                    dl + al
+                }
+                if dh + ah + c >= 85070591730234615865843651857942052864 {
+                    if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+                } else {
+                    mul254_half(ah, al, nbh, nbl, dh + ah + c, nl, rem - 1, h)
+                }
+            } else {
+                mul254_half(ah, al, nbh, nbl, dh, dl, rem - 1, h)
+            }
+        }
+    }
+}
+
+spec fn mul254_h(ah: nat, al: nat, bh: nat, bl: nat, h: nat) -> nat {
+    if bh >= 85070591730234615865843651857942052864 {
+        if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+    } else if ah == 0 && al == 1 {
+        if h == 1 { bh } else { bl }
+    } else if bh == 0 && bl == 0 {
+        0
+    } else {
+        mul254_half(ah, al, bh, bl, 0, 0, 254, h)
+    }
+}
+
+spec fn s254_mul_neg_h(ah: nat, al: nat, mh: nat, ml: nat, h: nat) -> nat {
+    let ph = mul254_h(ah, al, mh, ml, 1)
+    let pl = mul254_h(ah, al, mh, ml, 0)
+    bias_s254_h(1, ph, pl, h)
+}
+
+spec fn s254_mul_h(ah: nat, al: nat, xh: nat, xl: nat, h: nat) -> nat {
+    if ah >= 85070591730234615865843651857942052864
+        || xh >= 170141183460469231731687303715884105728
+        || (ah == 0 && al == 0)
+        || (xh == 0 && xl == 0) {
+        0
+    } else if xh >= 85070591730234615865843651857942052864 {
+        let mh = mul254_h(ah, al, xh - 85070591730234615865843651857942052864, xl, 1)
+        let ml = mul254_h(ah, al, xh - 85070591730234615865843651857942052864, xl, 0)
+        bias_s254_h(0, mh, ml, h)
+    } else {
+        let bmag_h = bias_s254_h(1, xh, xl, 1)
+        let bmag_l = bias_s254_h(1, xh, xl, 0)
+        s254_mul_neg_h(ah, al, bmag_h, bmag_l, h)
+    }
+}
+
+spec fn dstep_qb(nrh: nat, nrl: nat, dh: nat, dl: nat) -> nat {
+    if nrh > dh || (nrh == dh && nrl >= dl) { 1 } else { 0 }
+}
+
+spec fn dstep_rh(nrh: nat, nrl: nat, dh: nat, dl: nat) -> nat {
+    if nrh > dh || (nrh == dh && nrl >= dl) {
+        let bw = if nrl >= dl { 0 } else { 1 }
+        (nrh + 85070591730234615865843651857942052864 - dh - bw) % 85070591730234615865843651857942052864
+    } else {
+        nrh % 85070591730234615865843651857942052864
+    }
+}
+
+spec fn dstep_rl(nrh: nat, nrl: nat, dh: nat, dl: nat) -> nat {
+    if nrh > dh || (nrh == dh && nrl >= dl) {
+        if nrl >= dl { nrl - dl } else { 340282366920938463463374607431768211456 + nrl - dl }
+    } else {
+        nrl
+    }
+}
+
+spec fn div_step_qb(rh: nat, rl: nat, bit: nat, dh: nat, dl: nat) -> nat {
+    dstep_qb(rh * 2 + (rl / 170141183460469231731687303715884105728),
+             (rl % 170141183460469231731687303715884105728) * 2 + bit, dh, dl)
+}
+
+spec fn div_step_rh(rh: nat, rl: nat, bit: nat, dh: nat, dl: nat) -> nat {
+    dstep_rh(rh * 2 + (rl / 170141183460469231731687303715884105728),
+             (rl % 170141183460469231731687303715884105728) * 2 + bit, dh, dl)
+}
+
+spec fn div_step_rl(rh: nat, rl: nat, bit: nat, dh: nat, dl: nat) -> nat {
+    dstep_rl(rh * 2 + (rl / 170141183460469231731687303715884105728),
+             (rl % 170141183460469231731687303715884105728) * 2 + bit, dh, dl)
+}
+
+spec fn div254_half(xh: nat, xl: nat, dh: nat, dl: nat, qh: nat, ql: nat, rh: nat, rl: nat, rem: nat, want: nat) -> nat
+    decreases rem
+{
+    if rem == 0 {
+        if want == 3 { qh }
+        else if want == 2 { ql }
+        else if want == 1 { rh }
+        else { rl }
+    } else {
+        let bit = xh / 42535295865117307932921825928971026432
+        let nxh = (xh % 42535295865117307932921825928971026432) * 2 + (xl / 170141183460469231731687303715884105728)
+        let nxl = (xl % 170141183460469231731687303715884105728) * 2
+        let nqh = (qh % 42535295865117307932921825928971026432) * 2 + (ql / 170141183460469231731687303715884105728)
+        let nql = (ql % 170141183460469231731687303715884105728) * 2 + div_step_qb(rh, rl, bit, dh, dl)
+        let srh = div_step_rh(rh, rl, bit, dh, dl)
+        let srl = div_step_rl(rh, rl, bit, dh, dl)
+        div254_half(nxh, nxl, dh, dl, nqh, nql, srh, srl, rem - 1, want)
+    }
+}
+
+spec fn bias_neg_inc_h(qh: nat, ql: nat, h: nat) -> nat {
+    let c = (ql + 1) / 340282366920938463463374607431768211456
+    let nql = (ql + 1) % 340282366920938463463374607431768211456
+    let nqh = qh + c
+    bias_s254_h(1, nqh, nql, h)
+}
+
+spec fn s254_div_neg_h(mh: nat, ml: nat, dh: nat, dl: nat, floor_mode: nat, h: nat) -> nat {
+    if mh >= 85070591730234615865843651857942052864 { 0 }
+    else {
+        let qh = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 3)
+        let ql = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 2)
+        let rh = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 1)
+        let rl = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 0)
+        if is_zero_256(rh, rl) == 1 {
+            bias_s254_h(1, qh, ql, h)
+        } else if floor_mode == 0 {
+            0
+        } else {
+            bias_neg_inc_h(qh, ql, h)
+        }
+    }
+}
+
+spec fn s254_div_pos_h(mh: nat, ml: nat, dh: nat, dl: nat, floor_mode: nat, h: nat) -> nat {
+    if is_zero_256(mh, ml) == 1 {
+        if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+    } else {
+        let qh = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 3)
+        let ql = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 2)
+        let rh = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 1)
+        let rl = div254_half(mh, ml, dh, dl, 0, 0, 0, 0, 254, 0)
+        if floor_mode == 0 && is_zero_256(rh, rl) == 0 { 0 }
+        else if h == 1 { 85070591730234615865843651857942052864 + qh }
+        else { ql }
+    }
+}
+
+spec fn s254_div_h(xh: nat, xl: nat, dh: nat, dl: nat, floor_mode: nat, h: nat) -> nat {
+    if dh >= 85070591730234615865843651857942052864
+        || xh >= 170141183460469231731687303715884105728
+        || is_zero_256(dh, dl) == 1
+        || is_zero_256(xh, xl) == 1 {
+        0
+    } else if is_one_256(dh, dl) == 1 {
+        if h == 1 { xh } else { xl }
+    } else if xh >= 85070591730234615865843651857942052864 {
+        s254_div_pos_h(xh - 85070591730234615865843651857942052864, xl, dh, dl, floor_mode, h)
+    } else {
+        let mh = bias_s254_h(1, xh, xl, 1)
+        let ml = bias_s254_h(1, xh, xl, 0)
+        s254_div_neg_h(mh, ml, dh, dl, floor_mode, h)
+    }
+}
+
+// --- Sparse row syntax, lookup, and equality (`d CONST [COL:COEF ...]`, `g ...`) ---
+
+spec fn sparse_pairs_ok(s: &[u8], p: nat, cend: nat, has_prev: nat, prev_col: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q >= cend || q >= s.len { 1 }
+    else if q < p { 0 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { 0 }
+        else {
+            let cp = colon_at(s, q, te)
+            if cp < q || cp + 1 >= te { 0 }
+            else {
+                let col = parse_small_nat(s, q, cp, 65536)
+                if col >= 65536 { 0 }
+                else if has_prev == 1 && col <= prev_col { 0 }
+                else {
+                    let vh = parse_s254_h(s, cp + 1, te, 1)
+                    let vl = parse_s254_h(s, cp + 1, te, 0)
+                    if vh == 0 && vl == 0 { 0 }
+                    else if vh == 85070591730234615865843651857942052864 && vl == 0 { 0 }
+                    else { sparse_pairs_ok(s, te, cend, 1, col) }
+                }
+            }
+        }
+    }
+}
+
+spec fn sparse_row_ok(s: &[u8], p: nat, cend: nat, tag: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 0 }
+    else if s[q] != tag { 0 }
+    else if q + 1 >= cend || s[q + 1] != 32 { 0 }
+    else {
+        let k0 = skip_sp(s, q + 1, cend)
+        if k0 < q + 1 || k0 >= cend { 0 }
+        else {
+            let ke = tok_end(s, k0, cend)
+            if ke < k0 || ke > cend { 0 }
+            else {
+                let kh = parse_s254_h(s, k0, ke, 1)
+                let kl = parse_s254_h(s, k0, ke, 0)
+                if kh == 0 && kl == 0 { 0 }
+                else { sparse_pairs_ok(s, ke, cend, 0, 0) }
+            }
+        }
+    }
+}
+
+spec fn sparse_pair_lookup_h(s: &[u8], p: nat, cend: nat, col: nat, h: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q >= cend || q >= s.len {
+        if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+    } else if q < p { 0 }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { 0 }
+        else {
+            let cp = colon_at(s, q, te)
+            if cp < q || cp >= te { 0 }
+            else {
+                let c = parse_small_nat(s, q, cp, 65536)
+                if c == col { parse_s254_h(s, cp + 1, te, h) }
+                else { sparse_pair_lookup_h(s, te, cend, col, h) }
+            }
+        }
+    }
+}
+
+// Evaluate constant (`is_const == 1`) or coefficient `col` (`is_const == 0`) on a valid `d`/`g` line.
+spec fn sparse_row_val_h(s: &[u8], p: nat, cend: nat, is_const: nat, col: nat, h: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { 0 }
+    else {
+        let k0 = skip_sp(s, q + 1, cend)
+        if k0 < q + 1 || k0 > cend { 0 }
+        else {
+            let ke = tok_end(s, k0, cend)
+            if ke < k0 || ke > cend { 0 }
+            else if is_const == 1 { parse_s254_h(s, k0, ke, h) }
+            else { sparse_pair_lookup_h(s, ke, cend, col, h) }
+        }
+    }
+}
+
+spec fn s254_tok_eq(s: &[u8], s1: nat, e1: nat, s2: nat, e2: nat) -> nat {
+    if parse_s254_h(s, s1, e1, 1) != parse_s254_h(s, s2, e2, 1) { 0 }
+    else if parse_s254_h(s, s1, e1, 0) != parse_s254_h(s, s2, e2, 0) { 0 }
+    else { 1 }
+}
+
+spec fn sparse_pairs_eq(s: &[u8], p1: nat, c1: nat, p2: nat, c2: nat) -> nat
+    decreases c1 - p1
+{
+    let q1 = skip_sp(s, p1, c1)
+    let q2 = skip_sp(s, p2, c2)
+    if q1 >= c1 && q2 >= c2 { 1 }
+    else if q1 >= c1 || q2 >= c2 || q1 < p1 || q2 < p2 { 0 }
+    else {
+        let e1 = tok_end(s, q1, c1)
+        let e2 = tok_end(s, q2, c2)
+        if e1 <= q1 || e1 > c1 || e2 <= q2 || e2 > c2 { 0 }
+        else {
+            let cp1 = colon_at(s, q1, e1)
+            let cp2 = colon_at(s, q2, e2)
+            if cp1 < q1 || cp1 >= e1 || cp2 < q2 || cp2 >= e2 { 0 }
+            else if parse_small_nat(s, q1, cp1, 65536) != parse_small_nat(s, q2, cp2, 65536) { 0 }
+            else if s254_tok_eq(s, cp1 + 1, e1, cp2 + 1, e2) == 0 { 0 }
+            else { sparse_pairs_eq(s, e1, c1, e2, c2) }
+        }
+    }
+}
+
+spec fn sparse_rows_eq(s: &[u8], p1: nat, c1: nat, p2: nat, c2: nat) -> nat {
+    let q1 = skip_sp(s, p1, c1)
+    let q2 = skip_sp(s, p2, c2)
+    if q1 < p1 || q2 < p2 || q1 >= c1 || q2 >= c2 || q1 >= s.len || q2 >= s.len { 0 }
+    else {
+        let k1 = skip_sp(s, q1 + 1, c1)
+        let k2 = skip_sp(s, q2 + 1, c2)
+        if k1 < q1 + 1 || k1 > c1 || k2 < q2 + 1 || k2 > c2 { 0 }
+        else {
+            let e1 = tok_end(s, k1, c1)
+            let e2 = tok_end(s, k2, c2)
+            if e1 < k1 || e1 > c1 || e2 < k2 || e2 > c2 { 0 }
+            else if s254_tok_eq(s, k1, e1, k2, e2) == 0 { 0 }
+            else { sparse_pairs_eq(s, e1, c1, e2, c2) }
+        }
+    }
+}
+
+// --- Section dictionary (`d`) and group premise (`g`) lookup ---
+
+spec fn nth_d_pos(s: &[u8], p: nat, limit: nat, rem: nat) -> nat
+    decreases limit - p
+{
+    if p >= limit || p >= s.len { limit }
+    else {
+        let cend = line_cend(s, p)
+        let nxt = line_next(s, p)
+        if nxt <= p || nxt > s.len || cend < p || cend > s.len { limit }
+        else {
+            let q = skip_sp(s, p, cend)
+            if q >= p && q < cend && s[q] == 100 && q + 1 < cend && s[q + 1] == 32 {
+                if rem == 0 { p }
+                else { nth_d_pos(s, nxt, limit, rem - 1) }
+            } else {
+                nth_d_pos(s, nxt, limit, rem)
+            }
+        }
+    }
+}
+
+spec fn row_in_given(s: &[u8], p: nat, limit: nat, rp: nat, rc: nat) -> nat
+    decreases limit - p
+{
+    if p >= limit || p >= s.len { 0 }
+    else {
+        let cend = line_cend(s, p)
+        let nxt = line_next(s, p)
+        if nxt <= p || nxt > s.len || cend < p || cend > s.len { 0 }
+        else {
+            let q = skip_sp(s, p, cend)
+            if q >= p && q < cend && s[q] == 103 && q + 1 < cend && s[q + 1] == 32 {
+                if sparse_rows_eq(s, p, cend, rp, rc) == 1 { 1 }
+                else { row_in_given(s, nxt, limit, rp, rc) }
+            } else {
+                row_in_given(s, nxt, limit, rp, rc)
+            }
+        }
+    }
+}
+
+// --- Atomic `q ID0 [ID1 ...] [| I A J B D ...]` parsing ---
+
+spec fn q_pipe_pos(s: &[u8], p: nat, cend: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { cend }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { cend }
+        else if te == q + 1 && s[q] == 124 { q }
+        else { q_pipe_pos(s, te, cend) }
+    }
+}
+
+// Count and validate premise IDs before `id_end` (`nr` in `1..256`, or 0 on error).
+spec fn q_ids_count(s: &[u8], p: nat, id_end: nat, n_dict: nat, acc: nat) -> nat
+    decreases id_end - p
+{
+    let q = skip_sp(s, p, id_end)
+    if q >= id_end || q >= s.len { acc }
+    else if q < p || acc >= 256 { 0 }
+    else {
+        let te = tok_end(s, q, id_end)
+        if te <= q || te > id_end { 0 }
+        else {
+            let id = parse_small_nat(s, q, te, 1024)
+            if id >= n_dict { 0 }
+            else { q_ids_count(s, te, id_end, n_dict, acc + 1) }
+        }
+    }
+}
+
+spec fn pos_u254_ok(s: &[u8], p: nat, end: nat) -> nat {
+    let h = parse_u254_h(s, p, end, 1)
+    let l = parse_u254_h(s, p, end, 0)
+    if (h == 0 && l == 0) || h >= 85070591730234615865843651857942052864 { 0 } else { 1 }
+}
+
+// Count and validate explicit 5-tuples `(i, a, j, b, d)` after `|`, returning `ns` (`>= 1`) or `0` on error.
+spec fn q_steps_count(s: &[u8], p: nat, cend: nat, nr: nat, ns: nat) -> nat
+    decreases cend - p
+{
+    let p0 = skip_sp(s, p, cend)
+    if p0 >= cend || p0 >= s.len { ns }
+    else if p0 < p || nr + ns >= 256 { 0 }
+    else {
+        let e0 = tok_end(s, p0, cend)
+        if e0 <= p0 || e0 > cend { 0 }
+        else {
+            let p1 = skip_sp(s, e0, cend)
+            if p1 < e0 || p1 >= cend { 0 }
+            else {
+                let e1 = tok_end(s, p1, cend)
+                if e1 <= p1 || e1 > cend { 0 }
+                else {
+                    let p2 = skip_sp(s, e1, cend)
+                    if p2 < e1 || p2 >= cend { 0 }
+                    else {
+                        let e2 = tok_end(s, p2, cend)
+                        if e2 <= p2 || e2 > cend { 0 }
+                        else {
+                            let p3 = skip_sp(s, e2, cend)
+                            if p3 < e2 || p3 >= cend { 0 }
+                            else {
+                                let e3 = tok_end(s, p3, cend)
+                                if e3 <= p3 || e3 > cend { 0 }
+                                else {
+                                    let p4 = skip_sp(s, e3, cend)
+                                    if p4 < e3 || p4 >= cend { 0 }
+                                    else {
+                                        let e4 = tok_end(s, p4, cend)
+                                        if e4 <= p4 || e4 > cend { 0 }
+                                        else {
+                                            let fi = parse_small_nat(s, p0, e0, 256)
+                                            if fi >= nr + ns { 0 }
+                                            else if parse_small_nat(s, p2, e2, 256) >= nr + ns { 0 }
+                                            else if pos_u254_ok(s, p1, e1) == 0 { 0 }
+                                            else if pos_u254_ok(s, p3, e3) == 0 { 0 }
+                                            else if pos_u254_ok(s, p4, e4) == 0 { 0 }
+                                            else { q_steps_count(s, e4, cend, nr, ns + 1) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn q_nth_id(s: &[u8], p: nat, id_end: nat, rem: nat) -> nat
+    decreases id_end - p
+{
+    let q = skip_sp(s, p, id_end)
+    if q < p || q >= id_end || q >= s.len { 1024 }
+    else {
+        let te = tok_end(s, q, id_end)
+        if te <= q || te > id_end { 1024 }
+        else if rem == 0 { parse_small_nat(s, q, te, 1024) }
+        else { q_nth_id(s, te, id_end, rem - 1) }
+    }
+}
+
+spec fn nth_tok_pos(s: &[u8], p: nat, cend: nat, rem: nat) -> nat
+    decreases cend - p
+{
+    let q = skip_sp(s, p, cend)
+    if q < p || q >= cend || q >= s.len { cend }
+    else if rem == 0 { q }
+    else {
+        let te = tok_end(s, q, cend)
+        if te <= q || te > cend { cend }
+        else { nth_tok_pos(s, te, cend, rem - 1) }
+    }
+}
+
+spec fn q_step_idx(s: &[u8], q_pos: nat, cend: nat, nr: nat, k: nat, which_j: nat) -> nat {
+    let q0 = skip_sp(s, q_pos, cend)
+    if q0 < q_pos || q0 >= cend || q0 >= s.len { 256 }
+    else {
+        let pipe = q_pipe_pos(s, q0 + 1, cend)
+        if pipe >= cend {
+            if which_j == 0 {
+                if k == 0 { 0 } else { nr + k - 1 }
+            } else {
+                k + 1
+            }
+        } else {
+            let tok_idx = k * 5 + (if which_j == 0 { 0 } else { 2 })
+            let tp = nth_tok_pos(s, pipe + 1, cend, tok_idx)
+            if tp > cend { 256 }
+            else {
+                let te = tok_end(s, tp, cend)
+                if te > cend { 256 }
+                else { parse_small_nat(s, tp, te, 256) }
+            }
+        }
+    }
+}
+
+spec fn q_step_coef_h(s: &[u8], q_pos: nat, cend: nat, k: nat, field: nat, h: nat) -> nat {
+    let q0 = skip_sp(s, q_pos, cend)
+    if q0 < q_pos || q0 >= cend || q0 >= s.len {
+        if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+    } else {
+        let pipe = q_pipe_pos(s, q0 + 1, cend)
+        if pipe >= cend {
+            if h == 1 { 0 } else { 1 }
+        } else {
+            let tp = nth_tok_pos(s, pipe + 1, cend, k * 5 + field)
+            if tp > cend {
+                if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+            } else {
+                let te = tok_end(s, tp, cend)
+                if te > cend {
+                    if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
+                } else {
+                    parse_u254_h(s, tp, te, h)
+                }
+            }
+        }
+    }
+}
+
+// --- Derivation evaluation & active-column refutation ---
+
+spec fn q_premises_ok(s: &[u8], sec_start: nat, grp_start: nat, q_pos: nat, id_start: nat, id_end: nat, nr: nat, idx: nat) -> nat
+    decreases nr - idx
+{
+    if idx >= nr { 1 }
+    else {
+        let id = q_nth_id(s, id_start, id_end, idx)
+        let dp = nth_d_pos(s, sec_start, q_pos, id)
+        if dp >= q_pos { 0 }
+        else {
+            let dc = line_cend(s, dp)
+            if dc < dp || dc > s.len { 0 }
+            else if row_in_given(s, grp_start, q_pos, dp, dc) == 0 { 0 }
+            else { q_premises_ok(s, sec_start, grp_start, q_pos, id_start, id_end, nr, idx + 1) }
+        }
+    }
+}
+
+spec fn eval_row_h(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, is_const: nat, col: nat, row: nat, h: nat) -> nat
+    decreases row
+{
+    let q0 = skip_sp(s, q_pos, q_cend)
+    if q0 < q_pos || q0 >= q_cend || q0 >= s.len { 0 }
+    else {
+        let pipe = q_pipe_pos(s, q0 + 1, q_cend)
+        if pipe < q0 + 1 || pipe > q_cend { 0 }
+        else if row < nr {
+            let id = q_nth_id(s, q0 + 1, pipe, row)
+            let dp = nth_d_pos(s, sec_start, q_pos, id)
+            if dp >= q_pos { 0 }
+            else {
+                let dc = line_cend(s, dp)
+                if dc < dp || dc > s.len { 0 }
+                else { sparse_row_val_h(s, dp, dc, is_const, col, h) }
+            }
+        } else {
+            let k = row - nr
+            let fi = q_step_idx(s, q_pos, q_cend, nr, k, 0)
+            let fj = q_step_idx(s, q_pos, q_cend, nr, k, 1)
+            if fi >= row || fj >= row { 0 }
+            else {
+                let ah = q_step_coef_h(s, q_pos, q_cend, k, 1, 1)
+                let al = q_step_coef_h(s, q_pos, q_cend, k, 1, 0)
+                let bh = q_step_coef_h(s, q_pos, q_cend, k, 3, 1)
+                let bl = q_step_coef_h(s, q_pos, q_cend, k, 3, 0)
+                let dh = q_step_coef_h(s, q_pos, q_cend, k, 4, 1)
+                let dl = q_step_coef_h(s, q_pos, q_cend, k, 4, 0)
+                let vih = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, fi, 1)
+                let vil = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, fi, 0)
+                let vjh = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, fj, 1)
+                let vjl = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, fj, 0)
+                let mih = s254_mul_h(ah, al, vih, vil, 1)
+                let mil = s254_mul_h(ah, al, vih, vil, 0)
+                let mjh = s254_mul_h(bh, bl, vjh, vjl, 1)
+                let mjl = s254_mul_h(bh, bl, vjh, vjl, 0)
+                let smh = s254_add_h(mih, mil, mjh, mjl, 1)
+                let sml = s254_add_h(mih, mil, mjh, mjl, 0)
+                s254_div_h(smh, sml, dh, dl, is_const, h)
+            }
+        }
+    }
+}
+
+spec fn row_used_after(s: &[u8], q_pos: nat, q_cend: nat, nr: nat, target: nat, start_row: nat, total_rows: nat) -> nat
+    decreases total_rows - start_row
+{
+    if start_row >= total_rows { 0 }
+    else {
+        let k = start_row - nr
+        let fi = q_step_idx(s, q_pos, q_cend, nr, k, 0)
+        if fi == target { 1 }
+        else {
+            let fj = q_step_idx(s, q_pos, q_cend, nr, k, 1)
+            if fj == target { 1 }
+            else { row_used_after(s, q_pos, q_cend, nr, target, start_row + 1, total_rows) }
+        }
+    }
+}
+
+spec fn check_sinks_col(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, is_const: nat, col: nat, row: nat, total_rows: nat) -> nat
+    decreases total_rows - row
+{
+    if row >= total_rows { 1 }
+    else if row + 1 == total_rows {
+        let vh = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 1)
+        let vl = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 0)
+        if is_const == 1 {
+            if (vh > 0 || vl > 0) && vh < 85070591730234615865843651857942052864 { 1 } else { 0 }
+        } else {
+            if vh == 85070591730234615865843651857942052864 && vl == 0 { 1 } else { 0 }
+        }
+    } else if row_used_after(s, q_pos, q_cend, nr, row, row + 1, total_rows) == 1 {
+        check_sinks_col(s, sec_start, q_pos, q_cend, nr, is_const, col, row + 1, total_rows)
+    } else {
+        let vh = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 1)
+        let vl = eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 0)
+        if vh == 0 && vl == 0 { 0 }
+        else { check_sinks_col(s, sec_start, q_pos, q_cend, nr, is_const, col, row + 1, total_rows) }
+    }
+}
+
+spec fn check_row_active_cols(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, start_r: nat, total_rows: nat, tp: nat, dc: nat) -> nat
+    decreases dc - tp
+{
+    let q = skip_sp(s, tp, dc)
+    if q >= dc || q >= s.len { 1 }
+    else if q < tp { 0 }
+    else {
+        let te = tok_end(s, q, dc)
+        if te <= q || te > dc { 0 }
+        else {
+            let cp = colon_at(s, q, te)
+            if cp < q || cp >= te { 0 }
+            else {
+                let col = parse_small_nat(s, q, cp, 65536)
+                if col >= 65536 { 0 }
+                else if check_sinks_col(s, sec_start, q_pos, q_cend, nr, 0, col, start_r, total_rows) == 0 { 0 }
+                else { check_row_active_cols(s, sec_start, q_pos, q_cend, nr, start_r, total_rows, te, dc) }
+            }
+        }
+    }
+}
+
+spec fn check_all_active_cols(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, id_start: nat, id_end: nat, nr: nat, start_r: nat, total_rows: nat, idx: nat) -> nat
+    decreases nr - idx
+{
+    if idx >= nr { 1 }
+    else {
+        let id = q_nth_id(s, id_start, id_end, idx)
+        let dp = nth_d_pos(s, sec_start, q_pos, id)
+        if dp >= q_pos { 0 }
+        else {
+            let dc = line_cend(s, dp)
+            if dc < dp || dc > s.len { 0 }
+            else {
+                let dq = skip_sp(s, dp, dc)
+                if dq < dp || dq >= dc { 0 }
+                else {
+                    let k0 = skip_sp(s, dq + 1, dc)
+                    if k0 < dq + 1 || k0 > dc { 0 }
+                    else {
+                        let ke = tok_end(s, k0, dc)
+                        if ke < k0 || ke > dc { 0 }
+                        else if check_row_active_cols(s, sec_start, q_pos, q_cend, nr, start_r, total_rows, ke, dc) == 0 { 0 }
+                        else { check_all_active_cols(s, sec_start, q_pos, q_cend, id_start, id_end, nr, start_r, total_rows, idx + 1) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn check_q_group(s: &[u8], sec_start: nat, grp_start: nat, q_pos: nat, q_cend: nat, n_dict: nat) -> nat {
+    let q0 = skip_sp(s, q_pos, q_cend)
+    if q0 < q_pos || q0 >= q_cend || s[q0] != 113 || q0 + 1 >= q_cend || s[q0 + 1] != 32 { 0 }
+    else {
+        let pipe = q_pipe_pos(s, q0 + 1, q_cend)
+        if pipe < q0 + 1 || pipe > q_cend { 0 }
+        else {
+            let nr = q_ids_count(s, q0 + 1, pipe, n_dict, 0)
+            if nr == 0 { 0 }
+            else {
+                let ns = if pipe >= q_cend { nr - 1 }
+                         else { q_steps_count(s, pipe + 1, q_cend, nr, 0) }
+                let start_r = if ns == 0 { 0 } else { nr }
+                if pipe < q_cend && ns == 0 { 0 }
+                else if nr + ns > 256 { 0 }
+                else if q_premises_ok(s, sec_start, grp_start, q_pos, q0 + 1, pipe, nr, 0) == 0 { 0 }
+                else if check_sinks_col(s, sec_start, q_pos, q_cend, nr, 1, 0, start_r, nr + ns) == 0 { 0 }
+                else { check_all_active_cols(s, sec_start, q_pos, q_cend, q0 + 1, pipe, nr, start_r, nr + ns, 0) }
+            }
+        }
+    }
+}
+
+spec fn is_sep_line(s: &[u8], p: nat, cend: nat) -> nat {
+    let q = skip_sp(s, p, cend)
+    if q >= p && q + 3 <= cend && s[q] == 45 && s[q + 1] == 45 && s[q + 2] == 45 {
+        if skip_sp(s, q + 3, cend) >= cend { 1 } else { 0 }
+    } else { 0 }
+}
+
+spec fn check_stream_rec(s: &[u8], p: nat, sec_start: nat, grp_start: nat, n_dict: nat, has_group: nat) -> nat
+    decreases s.len - p
+{
+    if p >= s.len {
+        if has_group == 1 { 1 } else { 0 }
+    } else {
+        let cend = line_cend(s, p)
+        let nxt = line_next(s, p)
+        if nxt <= p || nxt > s.len || cend < p || cend > s.len { 0 }
+        else if line_ascii_ok(s, p, cend) == 0 { 0 }
+        else {
+            let q = skip_sp(s, p, cend)
+            if q >= cend {
+                check_stream_rec(s, nxt, sec_start, grp_start, n_dict, has_group)
+            } else if q < p { 0 }
+            else if is_sep_line(s, p, cend) == 1 {
+                check_stream_rec(s, nxt, nxt, nxt, 0, has_group)
+            } else if q + 1 >= cend || s[q + 1] != 32 { 0 }
+            else if s[q] == 100 {
+                if n_dict >= 1024 { 0 }
+                else if sparse_row_ok(s, p, cend, 100) == 0 { 0 }
+                else { check_stream_rec(s, nxt, sec_start, grp_start, n_dict + 1, has_group) }
+            } else if s[q] == 103 {
+                if sparse_row_ok(s, p, cend, 103) == 0 { 0 }
+                else { check_stream_rec(s, nxt, sec_start, grp_start, n_dict, has_group) }
+            } else if s[q] == 113 {
+                if check_q_group(s, sec_start, grp_start, p, cend, n_dict) == 0 { 0 }
+                else { check_stream_rec(s, nxt, sec_start, nxt, n_dict, 1) }
+            } else {
+                0
+            }
+        }
+    }
+}
+
+spec fn check_arith256_stream(s: &[u8]) -> nat {
+    check_stream_rec(s, 0, 0, 0, 0, 0)
+}
