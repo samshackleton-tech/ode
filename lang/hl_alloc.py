@@ -1337,16 +1337,36 @@ def allocate_vars(self):
         save_slots = (1 if self.has_calls else 0) + len(self.callee_saved)
         save_bytes = save_slots * 8
         save_pad = (save_bytes + 15) // 16 * 16 if (save_bytes > 0 and off > 0) else save_bytes
-        if save_pad > 0 and off > 0:
-            # shift buf/spill offsets by save_pad
-            for nm, (kind, o) in list(self.var_loc.items()):
-                if kind in ("buf", "spill"):
-                    self.var_loc[nm] = (kind, o + save_pad)
+        if buf_bytes_total > 4095 and off > buf_bytes_total:
+            # Pack scalar/vector stack spills before large local `buf`s so `[sp, N]` stays within AArch64's 32760 limit.
+            cur = save_pad
+            for nm, (kind, _) in list(self.var_loc.items()):
+                if kind == "spill":
+                    al = 16 if self.var_ty.get(nm) == "u32x4" else 8
+                    sz = 16 if self.var_ty.get(nm) == "u32x4" else 8
+                    cur = (cur + al - 1) // al * al
+                    self.var_loc[nm] = ("spill", cur)
+                    cur += sz
+            for bname, bsz, balign, _ in self.bufs:
+                cur = (cur + balign - 1) // balign * balign
+                self.var_loc[bname] = ("buf", cur)
+                cur += bsz
             self.var_map = [
                 (nm, role, f"[sp+{self.var_loc[nm][1]}]" if self.var_loc[nm][0] in ("buf", "spill") else loc, note)
                 for nm, role, loc, note in self.var_map
             ]
-        tot = save_pad + off
+            tot = cur
+        else:
+            if save_pad > 0 and off > 0:
+                # shift buf/spill offsets by save_pad
+                for nm, (kind, o) in list(self.var_loc.items()):
+                    if kind in ("buf", "spill"):
+                        self.var_loc[nm] = (kind, o + save_pad)
+                self.var_map = [
+                    (nm, role, f"[sp+{self.var_loc[nm][1]}]" if self.var_loc[nm][0] in ("buf", "spill") else loc, note)
+                    for nm, role, loc, note in self.var_map
+                ]
+            tot = save_pad + off
         if tot > 0:
             tot = (tot + 15) // 16 * 16
         self.frame_bytes = tot

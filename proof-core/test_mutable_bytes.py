@@ -2233,9 +2233,67 @@ extern "C" fn owner_large(n: trace u64, v: u64, k: trace u64) -> u64
 }}
 """
 
-        for arch, n_bytes, stack_sz in (("x86_64", 65536, 66048), ("arm64", 3840, 4096)):
+        for arch, n_bytes, stack_sz in (("x86_64", 65536, 66048), ("arm64", 65536, 66048)):
             with self.subTest(large=arch, n=n_bytes):
                 aud, dt, _ = _pack_and_audit(mk_large(n_bytes, stack_sz), fn_name="owner_large", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+                self.assertLess(dt, 4.0)
+                self.assertLess(aud["proof_bytes"], 4096)
+
+        # Dual 64 KiB arenas (`131,072 B` frame) + explicit `frame(arm64)` spill: exercises
+        # chunked AArch64 prologue/epilogue, spill-before-buf layout (`[sp, N] <= 32760`),
+        # and large `sp + 65600` (`> 4095`) address materialization on BOTH ISAs!
+        src_two_64k = """
+spec fn zero_b(k: nat) -> nat { 0 }
+spec fn zero64k_spec() -> [u8; 65536] { [zero_b(k) for k in 0..65536] }
+spec fn set1_spec(s: [u8; 65536], i: u64, v: u64) -> [u8; 65536] { s with [i: v] }
+spec fn peek_spec(s: [u8; 65536], k: u64) -> u64 { s[k] }
+
+fn zero64k(out: &out [u8; 65536])
+    ensures out == zero64k_spec()
+    stack(64)
+{
+    for i in 0..65536
+        invariant out[0..i] == zero64k_spec()[0..i]
+    {
+        out[i] := 0
+    }
+}
+
+fn set1(st: &mut [u8; 65536], i: trace u64, v: u64)
+    requires i < 65536, v < 256
+    ensures st == set1_spec(old(st), i, v)
+    stack(64)
+{
+    st[i] := v
+}
+
+fn peek64k(st: &[u8; 65536], k: trace u64) -> u64
+    requires k < 65536
+    ensures result == peek_spec(st, k)
+    stack(64)
+{
+    let b: u64 = st[k]
+    return b
+}
+
+extern "C" fn two_64k_arenas(i: trace u64, v: u64, frame(arm64) k: trace u64) -> u64
+    requires i < 65536, v < 256, k < 65536
+    ensures result == peek_spec(set1_spec(zero64k_spec(), i, v), k)
+    stack(132096)
+{
+    var a: [u8; 65536] align(16)
+    var b: [u8; 65536] align(16)
+    zero64k(&out a)
+    zero64k(&out b)
+    set1(&mut b, i, v)
+    let r: u64 = peek64k(&b, k)
+    return r
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(two_64k=arch):
+                aud, dt, _ = _pack_and_audit(src_two_64k, fn_name="two_64k_arenas", arch=arch)
                 self.assertEqual(aud["verdict"], "shown", aud)
                 self.assertLess(dt, 4.0)
                 self.assertLess(aud["proof_bytes"], 4096)

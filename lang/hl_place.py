@@ -256,16 +256,24 @@ def verify_lowered_invariants(lowerer, asm_lines):
                         )
     else:
         if lowerer.frame_bytes > 0:
-            exp_add = f"add sp, sp, {lowerer.frame_bytes}"
-            if not real_insns or real_insns[0] != f"sub sp, sp, {lowerer.frame_bytes}":
+            steps = []
+            rem = lowerer.frame_bytes
+            while rem > 0:
+                s = min(rem, 4080)
+                steps.append(s)
+                rem -= s
+            exp_sub = [f"sub sp, sp, {s}" for s in steps]
+            exp_add = [f"add sp, sp, {s}" for s in steps]
+            if real_insns[:len(exp_sub)] != exp_sub:
                 raise HLInvariantError(
-                    f"{fn_tag}: missing arm64 prologue `sub sp, sp, {lowerer.frame_bytes}` (got {real_insns[:1]})"
+                    f"{fn_tag}: missing arm64 prologue {exp_sub} (got {real_insns[:len(exp_sub)]})"
                 )
             for idx, ins in enumerate(real_insns):
                 if ins == "ret" or (ins.startswith("b ") and not ins.startswith("b @")):
-                    if idx == 0 or real_insns[idx - 1] != exp_add:
+                    got = real_insns[max(0, idx - len(exp_add)):idx]
+                    if got != exp_add:
                         raise HLInvariantError(
-                            f"{fn_tag}: missing arm64 epilogue `{exp_add}` before `{ins}` (got {real_insns[max(0, idx-2):idx]})"
+                            f"{fn_tag}: missing arm64 epilogue {exp_add} before `{ins}` (got {got})"
                         )
 
     # 7. Every lowered function must terminate cleanly (`ret` or tail jump, never running off `.text`)

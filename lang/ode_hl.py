@@ -570,14 +570,11 @@ class HLLower:
             for _, areg, cs in self.copied_params:
                 self.emit(line, f"mov {cs}, {areg}")
         else:
-            if self.frame_bytes > 4095:
-                raise HLErr(
-                    f"{self.src}: line {line}: `fn {self.fn_name}` local stack frame is {self.frame_bytes} bytes, "
-                    f"exceeding AArch64's 4095-byte immediate limit for `sub sp, sp, #imm12` "
-                    f"(split local `buf`s across helper `fn`s so each function's own frame stays <= 4080 bytes)"
-                )
-            if self.frame_bytes > 0:
-                self.emit(line, f"sub sp, sp, {self.frame_bytes}")
+            rem = self.frame_bytes
+            while rem > 0:
+                step = min(rem, 4080)
+                self.emit(line, f"sub sp, sp, {step}")
+                rem -= step
             slot = 0
             if self.has_calls:
                 self.emit(line, f"str x30, [sp, {slot}]")
@@ -610,7 +607,21 @@ class HLLower:
                 for r in self.callee_saved:
                     self.emit(line, f"ldr {r}, [sp, {slot}]")
                     slot += 8
-                self.emit(line, f"add sp, sp, {self.frame_bytes}")
+                rem = self.frame_bytes
+                while rem > 0:
+                    step = min(rem, 4080)
+                    self.emit(line, f"add sp, sp, {step}")
+                    rem -= step
+
+    def _emit_sp_off(self, line, dst, off, avoid=()):
+        """Emit `dst = sp + off` on AArch64 (1 insn when `0 <= off <= 4095`, else `add sp, 0` + `imm` + `add`)."""
+        if 0 <= off <= 4095:
+            self.emit(line, f"add {dst}, sp, {off}")
+        else:
+            self.emit(line, f"add {dst}, sp, 0")
+            with self._temp_reg(line, avoid=tuple(avoid) + (dst,)) as tr:
+                self._emit_imm(line, tr, off)
+                self.emit(line, f"add {dst}, {dst}, {tr}")
 
     def _emit_imm(self, line, dst, val):
         x = val & ((1 << 64) - 1)
@@ -650,7 +661,7 @@ class HLLower:
             if self.arch == "x86_64":
                 self.emit(line, f"lea {dst}, [rsp + {val}]")
             else:
-                self.emit(line, f"add {dst}, sp, {val}")
+                self._emit_sp_off(line, dst, val)
             return dst
         # spill
         ty = self.var_ty[name]
@@ -822,11 +833,7 @@ class HLLower:
                     yield reuse_dst, 0
                     return
                 with self._temp_reg(line, avoid=avoid, why=addr_why) as addr_reg:
-                    if 0 <= total_off <= 4095:
-                        self.emit(line, f"add {addr_reg}, sp, {total_off}")
-                    else:
-                        self._emit_imm(line, addr_reg, total_off)
-                        self.emit(line, f"add {addr_reg}, sp, {addr_reg}")
+                    self._emit_sp_off(line, addr_reg, total_off, avoid=avoid)
                     yield addr_reg, 0
                 return
             if can_reuse:
@@ -858,7 +865,7 @@ class HLLower:
                         disp_s = f" + {bval}" if bval else ""
                         self.emit(line, f"lea {addr_reg}, [rsp + {ireg}{disp_s}]")
                     else:
-                        self.emit(line, f"add {addr_reg}, sp, {bval}")
+                        self._emit_sp_off(line, addr_reg, bval, avoid=tuple(avoid) + (ireg,))
                         self.emit(line, f"add {addr_reg}, {addr_reg}, {ireg}")
                     yield addr_reg, 0
             return
