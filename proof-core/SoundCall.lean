@@ -2848,6 +2848,47 @@ theorem assumeCallRet_sound {ctx : Ctx} {p q : Program} {s0 st s2 : State} (E : 
   refine assumeCallRet_of_env (entry := afterCall p q i st) E h H wf (fun r m => (F.arg m).1)
     H1 wf1 ag hnv hretv pret pretb (callArgs E H hsp F s1reg s1mem hrsp hg1 hg2 hslot)
 
+/-- A callee's stack frame and output runs are disjoint from every caller `&mut [u8; N]` run. -/
+def CallMutDisj (ctx : Ctx) (s0 : State) (c : Contract) (entry : State) : Prop :=
+  ∀ w nm r n, ctx.contract.outs[w]? = some (nm, r, n) → mutRun ctx w = true →
+    ∀ k, k < n → c.inFrame entry (s0.reg r + k) = false ∧ c.inOut entry (s0.reg r + k) = false
+
+theorem assumeCallRet_muts {ctx : Ctx} {c : Contract} {s0 s1 s2 : Sym} {items rest : Items}
+    (h : assumeCallRet ctx c s0 s1 items = .ok (s2, rest)) : s2.muts = s1.muts := by
+  unfold assumeCallRet at h
+  cases hr : c.returns with
+  | none => simp only [hr] at h; cases V.pure_ok h; rfl
+  | some e =>
+    simp only [hr] at h
+    cases henv : calleeEnv ctx c s0 c.args c.argRegs with
+    | none => simp only [henv] at h; exact (refuse_ok h).elim
+    | some env =>
+      simp only [henv] at h
+      obtain ⟨⟨res, s'⟩, _, he, h⟩ := V.bind_ok h
+      have hm := sevalAssume_muts he
+      cases res with
+      | val v =>
+        cases v with
+        | lin _ => cases V.pure_ok h; exact hm
+        | _ => exact (refuse_ok h).elim
+      | tail _ _ => cases V.pure_ok h; exact hm
+      | list _ => exact (refuse_ok h).elim
+      | bit _ => exact (refuse_ok h).elim
+
+private theorem callBytes_muts {ctx : Ctx} {env : List (String × SVal)} {dst : Option CallBytes}
+    {s s' : Sym} {items rest : Items}
+    (h : callBytes ctx env s dst items = .ok (s', rest)) : s'.muts = s.muts := by
+  cases dst with
+  | none => unfold callBytes at h; cases V.pure_ok h; rfl
+  | some d =>
+    unfold callBytes at h
+    obtain ⟨⟨rows, s1⟩, _, hl, h⟩ := V.bind_ok h
+    by_cases hlen : (rows.length == d.count) = true
+    · simp only [hlen, ↓reduceIte] at h; cases V.pure_ok h
+      have h1 : (d.record s1 rows).muts = s1.muts := rfl
+      exact h1.trans (slist_muts LIST hl)
+    · simp only [hlen, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+
 /-- **A call returning a number or a list of bytes.** If the verifier has gone
 through such a call, then of the machine at the call: the
 address to come back to can be written; the state the called function starts in is one its contract's
@@ -2859,6 +2900,7 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     (shape : c.fixeds = [] ∧ c.inouts = [] ∧ c.ensuresW = [])
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64)
     (hl : c.lanes = []) (hva : c.valArrays = []) (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
+    s'.muts = s.muts ∧ CallMutDisj ctx s0 c (afterCall p q i st) ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
@@ -2987,7 +3029,20 @@ theorem symCallPlain_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           intro x hx1 hx2
           simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
           left; omega
-        refine ⟨h8, hwr, hpre, hread, hwrite, ?_⟩
+        have hmuts_eq : s'.muts = s.muts := ((callBytes_muts hbytes).trans (assumeCallRet_muts hret')).trans rfl
+        have hmdisj : CallMutDisj ctx s0 c (afterCall p q i st) := by
+          intro w nm r n hw hmr k hk
+          have hout := (E.outAt (List.mem_of_getElem? hw)).2
+          refine ⟨by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not, s1rsp]; omega, ?_⟩
+          cases dst with
+          | none => simp [ByteDestination] at loc; simp [Contract.inOut, loc]
+          | some dt =>
+            obtain ⟨x, rr, name, b, nb, ho, _, _, hdw, hnm, fit, addr⟩ := loc
+            have hne : w ≠ dt.w := by intro he; subst he; rw [hnm] at hmr; cases hmr
+            have hdisj := E.outOut hw hdw hne
+            simp only [Contract.inOut, ho, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_false_iff, decide_eq_false_iff_not, addr]
+            omega
+        refine ⟨hmuts_eq, hmdisj, h8, hwr, hpre, hread, hwrite, ?_⟩
         intro s2 post hdata2
         obtain ⟨prip, prsp, psaved, pmem, pret, psmall, written, pvec, pretb, _⟩ := post
         have hrip : s2.rip = p.base + i.next := by

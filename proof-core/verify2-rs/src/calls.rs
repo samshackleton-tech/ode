@@ -1289,7 +1289,6 @@ fn clobber_regs(
     }
     st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
-    st.muts.clear();
 }
 
 fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVal> {

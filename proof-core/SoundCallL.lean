@@ -2280,11 +2280,181 @@ theorem symCallL_pre {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s
     omega
 
 /-- **A call, by contract, of a function that is given a table of addresses (`symCallL'`).** -/
+private theorem nameOr_muts {s s' : Sym} {x y : Row} {v : WVal}
+    (h : nameOr s x y = some (v, s')) : s'.muts = s.muts := by
+  unfold nameOr at h; split at h
+  · split at h
+    · injection h with hp; injection hp with _ hs; subst hs
+      exact symOrKnown_muts (by assumption)
+    · cases h
+  · cases h
+
+private theorem namebin_muts {s s' : Sym} {op : String} {x y v : WVal}
+    (h : namebin s op x y = some (v, s')) : s'.muts = s.muts := by
+  unfold namebin at h; split at h
+  · split at h
+    · injection h with hp; injection hp with _ hs; subst hs; rfl
+    · cases h
+  · cases x <;> cases y <;> simp at h
+    exact nameOr_muts h.2
+
+private theorem namevalList_muts {ev : Sym → SExpr → Option (WVal × Sym)}
+    (hev : ∀ {s s' : Sym} {e : SExpr} {v : WVal}, ev s e = some (v, s') → s'.muts = s.muts) :
+    ∀ {e : SExpr} {s s' : Sym} {vs : List WVal}, namevalList ev s e = some (vs, s') → s'.muts = s.muts
+  | .nil, _, _, _, h => by unfold namevalList at h; injection h with hp; injection hp with _ hs; subst hs; rfl
+  | .cons a rest, s, s', vs, h => by
+    unfold namevalList at h
+    cases ha : ev s a with
+    | none => simp [ha] at h
+    | some p1 =>
+      obtain ⟨v, s1⟩ := p1; simp only [ha] at h
+      cases hr : namevalList ev s1 rest with
+      | none => simp [hr] at h
+      | some p2 =>
+        obtain ⟨vs', s2⟩ := p2; simp only [hr, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨_, rfl⟩ := h
+        exact (namevalList_muts hev hr).trans (hev ha)
+  | .num _, _, _, _, h | .name _, _, _, _, h | .bin _ _ _, _, _, _, h | .ifx _ _ _, _, _, _, h
+  | .index _ _, _, _, _, h | .call _ _, _, _, _, h | .list _, _, _, _, h | .letx _ _ _, _, _, _, h
+  | .each _ _ _ _, _, _, _, h | .slice _ _ _, _, _, _, h | .withx _ _, _, _, _, h
+  | .record _ _, _, _, _, h | .field _ _, _, _, _, h | .theNumber _ _ _ _ _, _, _, _, h
+  | .thePower _ _ _, _, _, _, h => by unfold namevalList at h; cases h
+
+private theorem nameval_muts {ctx : Ctx} :
+    ∀ (fuel : Nat) {s s' : Sym} {env : List (String × WVal)} {e : SExpr} {v : WVal},
+      nameval ctx fuel s env e = some (v, s') → s'.muts = s.muts
+  | 0, _, _, _, _, _, h => by unfold nameval at h; cases h
+  | fuel + 1, s, s', env, e, v, h => by
+    unfold nameval at h
+    split at h
+    · split at h
+      · injection h with hp; injection hp with _ hs; subst hs; rfl
+      · cases h
+    · cases e with
+      | bin op a b =>
+        dsimp at h
+        cases ha : nameval ctx fuel s env a with
+        | none => simp [ha] at h
+        | some p1 =>
+          obtain ⟨x, s1⟩ := p1; simp only [ha] at h
+          cases hb : nameval ctx fuel s1 env b with
+          | none => simp [hb] at h
+          | some p2 =>
+            obtain ⟨y, s2⟩ := p2; simp only [hb] at h
+            exact (namebin_muts h).trans ((nameval_muts fuel hb).trans (nameval_muts fuel ha))
+      | ifx c a b =>
+        dsimp at h
+        cases hc : weval ctx s.tab.find s WFUEL env c with
+        | none => simp [hc] at h
+        | some vc =>
+          simp only [hc] at h
+          cases vc with
+          | bool t => cases t <;> exact nameval_muts fuel h
+          | _ => cases h
+      | letx x a rest =>
+        dsimp at h
+        cases ha : nameval ctx fuel s env a with
+        | none => simp [ha] at h
+        | some p1 =>
+          obtain ⟨va, s1⟩ := p1; simp only [ha] at h
+          exact (nameval_muts fuel h).trans (nameval_muts fuel ha)
+      | call f args =>
+        dsimp at h
+        split at h
+        · cases h
+        · cases hl : namevalList (fun s e => nameval ctx fuel s env e) s args with
+          | none => simp [hl] at h
+          | some p1 =>
+            obtain ⟨vs, s1⟩ := p1
+            cases hd : findDef ctx.defs f with
+            | none => simp [hl, hd] at h
+            | some d =>
+              simp only [hl, hd] at h
+              have hm1 := namevalList_muts (nameval_muts fuel) hl
+              split at h
+              · cases h
+              · cases hfk : flatKeys s1.tab.find vs with
+                | none => simp only [hfk] at h; exact (nameval_muts fuel h).trans hm1
+                | some keys =>
+                  simp only [hfk] at h
+                  cases hh : heldIds s1.facts f keys s1.known with
+                  | some ids =>
+                    simp only [hh] at h; split at h
+                    · injection h with hp; injection hp with _ hs; subst hs; exact hm1
+                    · cases h
+                  | none =>
+                    simp only [hh] at h
+                    cases hu : usedAs s1.facts f keys s1.known with
+                    | some u =>
+                      simp only [hu] at h; split at h
+                      · injection h with hp; injection hp with _ hs; subst hs; exact hm1
+                      · cases h
+                    | none =>
+                      simp only [hu] at h
+                      have hfb : (if keys.all (Key.ok s1.nvars s1.tab.size) = true then
+                          some (WVal.use s1.nvars, { s1 with nvars := s1.nvars + 1, known := Known.use f keys s1.nvars :: s1.known })
+                          else none) = some (v, s') → s'.muts = s1.muts := by
+                        intro hf; split at hf
+                        · injection hf with hp; injection hp with _ hs; subst hs; rfl
+                        · cases hf
+                      cases hcan : canName d.body with
+                      | false => simp only [hcan, Bool.false_eq_true, ↓reduceIte] at h; exact (hfb h).trans hm1
+                      | true =>
+                        simp only [hcan, ↓reduceIte] at h
+                        cases ho : nameval ctx fuel s1 (d.params.zip vs) d.body with
+                        | some r =>
+                          simp only [ho, Option.some.injEq] at h; subst h
+                          exact (nameval_muts fuel ho).trans hm1
+                        | none =>
+                          simp only [ho] at h; exact (hfb h).trans hm1
+      | _ => simp at h
+
+private theorem laneUse_muts (ctx : Ctx) (s : Sym) (env : List (String × WVal)) (e : SExpr) :
+    (laneUse ctx s env e).1.muts = s.muts := by
+  unfold laneUse
+  cases e with
+  | call f args =>
+    cases args with
+    | cons x rest =>
+      cases rest with
+      | nil =>
+        dsimp
+        split
+        · cases h : nameval ctx WFUEL s env x with
+          | none => rfl
+          | some p =>
+            rcases p with ⟨v, s1⟩; cases v <;> try rfl
+            exact nameval_muts WFUEL h
+        · rfl
+      | _ => rfl
+    | _ => rfl
+  | _ => rfl
+
+private theorem nameLanes_muts {ctx : Ctx} {run : String} {env : List (String × WVal)} :
+    ∀ {es : List EnsureW} {s s' : Sym} {a : Nat} {rows : List Row},
+      nameLanes ctx run env s a es = some (rows, s') → s'.muts = s.muts
+  | [], _, _, _, _, h => by unfold nameLanes at h; injection h with hp; injection hp with _ hs; subst hs; rfl
+  | e :: rest, s, s', a, rows, h => by
+    unfold nameLanes at h
+    cases ep : e.part with
+    | none => simp [ep] at h
+    | some p =>
+      rcases p with ⟨a', m⟩; simp only [ep] at h
+      split at h
+      · cases hr : nameLanes ctx run env ((laneUse ctx s env e.value).1.newWords (m / 4) (laneUse ctx s env e.value).2).2 (a + m) rest with
+        | none => simp [hr] at h
+        | some p2 =>
+          simp only [hr, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨_, rfl⟩ := h
+          exact (nameLanes_muts hr).trans (laneUse_muts ctx s env e.value)
+      · cases h
+
 theorem symCallL'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symCallL' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64)
     (hex : CallExtra ctx s0 st c (afterCall p q i st)) (hva : c.valArrays = []) :
+    s'.muts = s.muts ∧ CallMutDisj ctx s0 c (afterCall p q i st) ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
@@ -2491,7 +2661,16 @@ theorem symCallL'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     intro x hx1 hx2
     simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
     left; omega
-  refine ⟨h8, hwr, hpre, hread, hwrite, ?_⟩
+  have hmuts_eq : (s1.afterCallL c sp cw n rows).muts = s.muts := by
+    have h1 := nameLanes_muts hnl
+    exact h1
+  have hmdisj : CallMutDisj ctx s0 c (afterCall p q i st) := by
+    intro w' nm' r' n' hw' _ k hk
+    have hout' := (E.outAt (List.mem_of_getElem? hw')).2
+    refine ⟨by simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not, s1rsp]; omega, ?_⟩
+    simp only [Contract.inOut, houts, List.any_cons, List.any_nil, Bool.or_false, Bool.and_eq_false_iff, decide_eq_false_iff_not, s1r]
+    omega
+  refine ⟨hmuts_eq, hmdisj, h8, hwr, hpre, hread, hwrite, ?_⟩
   intro s2 post hdata2
   obtain ⟨prip, prsp, psaved, pmem, pret, psmall, pens, pvec, _⟩ := post
   have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
@@ -2550,6 +2729,7 @@ theorem symCallL_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCallL ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64)
     (hex : CallExtra ctx s0 st c (afterCall p q i st)) (hva : c.valArrays = []) :
+    s'.muts = s.muts ∧ CallMutDisj ctx s0 c (afterCall p q i st) ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
@@ -2557,8 +2737,8 @@ theorem symCallL_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   have C := callFrameTouch_carried c H wf
-  obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCallL'_sound E h C.holds C.wf q hq i F hret hex hva
-  refine ⟨h8, hw, hpre, hread, hwrite, fun s2 p2 d2 => ?_⟩
+  obtain ⟨gm, gd, h8, hw, hpre, hread, hwrite, hpost⟩ := symCallL'_sound E h C.holds C.wf q hq i F hret hex hva
+  refine ⟨gm.trans (callFrameTouch_muts s c), gd, h8, hw, hpre, hread, hwrite, fun s2 p2 d2 => ?_⟩
   obtain ⟨hrip, ρ', C'⟩ := hpost s2 p2 d2
   exact ⟨hrip, ρ', C.then C'⟩
 
@@ -2568,6 +2748,7 @@ theorem symCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     (h : symCall' ctx s c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64)
     (hex : CallExtra ctx s0 st c (afterCall p q i st)) :
+    s'.muts = s.muts ∧ CallMutDisj ctx s0 c (afterCall p q i st) ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (∀ a, (c.perm ctx.pieces (afterCall p q i st)).read a = true → (ctx.contract.perm ctx.pieces s0).read a = true) ∧
@@ -2604,7 +2785,7 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symCall ctx s name c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) :
-    s'.muts = [] ∧
+    s'.muts = s.muts ∧ CallMutDisj ctx s0 c (afterCall p q i st) ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (ctx.selfName = some name → ∀ d r, c.decreases = some d → c.regOf d = some r → (afterCall p q i st).reg r < s0.reg r) ∧
@@ -2621,14 +2802,7 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
     rcases h with ⟨rfl, _⟩
     obtain ⟨hex, hdec⟩ := callPreOk_sound E F H e2 e4
-    obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf q hq i F hret hex
-    refine ⟨rfl, h8, hw, hpre, hdec, hread, hwrite, fun s2 p2 d2 => ?_⟩
-    obtain ⟨hrip, ρ', C⟩ := hpost s2 p2 d2
-    refine ⟨hrip, ρ', C.agree, C.mono,
-      ⟨C.holds.entry, C.holds.data, C.holds.reg, C.holds.small, C.holds.zf, C.holds.cf, C.holds.frame, C.holds.frameW, C.holds.frameB, C.holds.frameRuns,
-       C.holds.facts, C.holds.bytes, C.holds.spec, C.holds.mem, C.holds.wrote, C.holds.words, C.holds.known, C.holds.range, C.holds.vecIntact,
-       (fun _ _ m => nomatch m), C.holds.inBytes⟩,
-      ⟨C.wf.base, C.wf.reg, C.wf.zf, C.wf.cf, C.wf.frame, C.wf.frameW, C.wf.frameB, C.wf.frameRuns, C.wf.facts, C.wf.bytes, C.wf.spec, C.wf.wrote,
-       C.wf.words.mono rfl rfl rfl (Nat.le_refl _) (Or.inl rfl), C.wf.known, C.wf.range, (fun _ _ m => nomatch m), C.wf.inBytes, C.wf.noMutWrote, C.wf.noMutWroteW, C.wf.noMutRange⟩⟩
+    obtain ⟨gm, gd, h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf q hq i F hret hex
+    exact ⟨gm, gd, h8, hw, hpre, hdec, hread, hwrite, hpost⟩
 
 end Ode

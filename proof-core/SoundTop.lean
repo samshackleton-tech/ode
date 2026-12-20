@@ -1520,6 +1520,36 @@ theorem symNext_body {ctx : Ctx} {s : Sym} {i : Instr} {items : Items} {r : List
     · exact (refuse_ok h).elim
     · exact h
 
+private theorem afterCall_marks_mem_false {p q : Program} {i : Instr} {st : State} {a : Nat}
+    (h : st.marks.mem a = false) : (afterCall p q i st).marks.mem a = false := by
+  unfold afterCall
+  cases callLink i with
+  | none =>
+    dsimp only [markBytes]
+    split
+    · rfl
+    · exact h
+  | some _ => exact h
+
+private theorem MutsMarksOk.afterCall {ctx : Ctx} {p q : Program} {s0 st s2m : State} {i : Instr}
+    {ρ ρ' : Nat → Int} {s s' : Sym} {c : Contract}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (ag : Agree s.nvars ρ ρ')
+    (hmuts : s'.muts = s.muts) (hdisj : CallMutDisj ctx s0 c (afterCall p q i st))
+    (hqm : ∀ a, c.inFrame (afterCall p q i st) a = false → c.inOut (afterCall p q i st) a = false →
+      s2m.marks.mem a = (afterCall p q i st).marks.mem a)
+    (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem) :
+    MutsMarksOk ctx s0 ρ' s'.muts (backFrom c.keeps st s2m).marks.mem := by
+  rw [hmuts]
+  have Mm' := Mm.agree wf.muts ag
+  intro w mv hm
+  obtain ⟨nm, r, n, ho, hk⟩ := Mm' w mv hm
+  have hmr : mutRun ctx w = true := (H.muts w mv hm).1
+  refine ⟨nm, r, n, ho, fun k hlt hc => ?_⟩
+  obtain ⟨hf, hout⟩ := hdisj w nm r n ho hmr k hlt
+  show s2m.marks.mem (s0.reg r + k) = false
+  rw [hqm _ hf hout]
+  exact afterCall_marks_mem_false (hk k hlt hc)
+
 /-- One instruction, in general: if from every state the machine can go on in, at a place the verifier
 went on at, the machine runs to its return and leaves what the contract promises, so it does from here.
 At a call, the called function runs by its contract, which it meets, and the machine goes on after it. -/
@@ -1641,8 +1671,9 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
       have hcode : (pc, i) ∈ p.code := by rw [E.code]; exact lookup_mem hl
       have c0 := symKnow_sound KNOWN e0 H wf
       have hqeq : s1.q = s.q := (symKnow_sp KNOWN e0).2.1
+      have hmutsk : s1.muts = s.muts := symKnow_muts KNOWN e0
       have M1 : MarksOk ctx s0 s1.q st := hqeq ▸ M
-      obtain ⟨hmuts, h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 c0.holds c0.wf q fitq i F (E.fits hcode)
+      obtain ⟨hmuts, hdisj, h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 c0.holds c0.wf q fitq i F (E.fits hcode)
       obtain ⟨_, _, hafter⟩ := callQuiet_sound E (quietAtCall_marks M1 c) (quietAtCall_holds c0.holds c) hcq q i F hw hwrite
       have hbd : ∀ r m, ctx.recBound name c s0 = some (r, m) → (afterCall p q i st).reg r < m := by
         intro r m hb
@@ -1692,7 +1723,7 @@ theorem step_runs {world : List Program} {ctx : Ctx} {p : Program} {s0 : State} 
             ((c0'.q _).fields rfl rfl rfl rfl rfl rfl)
             (hafter cleanRet cleanOut s2m (fun hcr => callReturnsClean_givesNumber hcr)
               (fun cw len eb hco => callCleanFrameOut_marks_ok E (quietAtCall_holds c0.holds c) F hco (by simp [hco])) hqm)
-            (by show MutsMarksOk ctx s0 ρ' s'.muts _; rw [hmuts]; exact MutsMarksOk.nil)
+            (MutsMarksOk.afterCall H wf c0'.agree (hmuts.trans hmutsk) hdisj hqm.2.2 Mm)
           exact runsPlain_of_plain (fun _ _ => post_plain) hcont _ rfl)
 
 /-- What the verifier relies on along a path, of each place the path has come to, `n` being the unknowns
@@ -4103,8 +4134,9 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
       obtain ⟨s1a, Eina, Eouta⟩ := isCall hfetcha Epa
       obtain ⟨s1b, Einb, Eoutb⟩ := isCall hfetchb Epb
       have hcode : (pc, i) ∈ p.code := by rw [Ea.code]; exact lookup_mem hl
-      obtain ⟨hmutsa, h8a, hwa, hprea, hdeca, hreada, hwritea, hposta⟩ := symCall_sound Ea e1 c0a.holds c0a.wf q fitq i Fa (Ea.fits hcode)
-      obtain ⟨hmutsb, h8b, hwb, hpreb, hdecb, hreadb, hwriteb, hpostb⟩ := symCall_sound Eb e1 c0b.holds c0b.wf q fitq i Fb (Eb.fits hcode)
+      have hmutsk : sk.muts = s.muts := symKnow_muts KNOWN e0
+      obtain ⟨hmutsa, hdisja, h8a, hwa, hprea, hdeca, hreada, hwritea, hposta⟩ := symCall_sound Ea e1 c0a.holds c0a.wf q fitq i Fa (Ea.fits hcode)
+      obtain ⟨hmutsb, hdisjb, h8b, hwb, hpreb, hdecb, hreadb, hwriteb, hpostb⟩ := symCall_sound Eb e1 c0b.holds c0b.wf q fitq i Fb (Eb.fits hcode)
       have hbda : ∀ r m, ctx.recBound name c a0 = some (r, m) → (afterCall p q i sta).reg r < m := by
         intro r m hb
         unfold Ctx.recBound at hb
@@ -4299,8 +4331,8 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
           (fun cw len eb hco => callCleanFrameOut_marks_ok Ea (quietAtCall_holds c0a.holds c) Fa hco (by simp [hco])) hqma)
         (hafterb cleanRet cleanOut s2bm (fun hcr => callReturnsClean_givesNumber hcr)
           (fun cw len eb hco => callCleanFrameOut_marks_ok Eb (quietAtCall_holds c0b.holds c) Fb hco (by simp [hco])) hqmb)
-        (by show MutsMarksOk ctx a0 ρa' s'.muts _; rw [hmutsa]; exact MutsMarksOk.nil)
-        (by show MutsMarksOk ctx b0 ρb' s'.muts _; rw [hmutsb]; exact MutsMarksOk.nil)
+        (MutsMarksOk.afterCall Ha wf c0a'.agree (hmutsa.trans hmutsk) hdisja hqma.2.2 Mma)
+        (MutsMarksOk.afterCall Hb wf c0b'.agree (hmutsb.trans hmutsk) hdisjb hqmb.2.2 Mmb)
         Aback ⟨(fun h => by cases h), (fun h => by cases h)⟩
         a' b' (hpla2 ▸ Eouta) (hplb2 ▸ Eoutb)
 
@@ -5210,7 +5242,8 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
       have c0 := symKnow_sound KNOWN e0 H wf
       have hqeq : sk.q = s.q := (symKnow_sp KNOWN e0).2.1
       have M1 : MarksOk ctx s0 sk.q st := hqeq ▸ M
-      obtain ⟨hmuts, h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 c0.holds c0.wf q fitq i F (E.fits hcode)
+      have hmutsk : sk.muts = s.muts := symKnow_muts KNOWN e0
+      obtain ⟨hmuts, hdisj, h8, hw, hpre, hdec, hread, hwrite, hpost⟩ := symCall_sound E e1 c0.holds c0.wf q fitq i F (E.fits hcode)
       obtain ⟨hrsp_m, _, hafter⟩ := callQuiet_sound E (quietAtCall_marks M1 c) (quietAtCall_holds c0.holds c) hcq q i F hw hwrite
       have hbd : ∀ r m, ctx.recBound name c s0 = some (r, m) → (afterCall p q i st).reg r < m := by
         intro r m hb; unfold Ctx.recBound at hb
@@ -5296,7 +5329,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
           ((c0'.q _).fields rfl rfl rfl rfl rfl rfl)
           (hafter cleanRet cleanOut s2m (fun hcr => callReturnsClean_givesNumber hcr)
             (fun cw len eb hco => callCleanFrameOut_marks_ok E (quietAtCall_holds c0.holds c) F hco (hco_imp (by simp [hco]))) hqm)
-          (by show MutsMarksOk ctx s0 ρ' s'.muts _; rw [hmuts]; exact MutsMarksOk.nil)
+          (MutsMarksOk.afterCall H wf c0'.agree (hmuts.trans hmutsk) hdisj hqm.2.2 Mm)
 
 def ReliedT (world : List Program) (ctx : Ctx) (p : Program) (s0 : State) (seen : List Seen) (n : Nat) (ρ : Nat → Int) : Prop :=
   ∀ e ∈ seen, (∀ nr ∈ e.place.names, nr.2 < ctx.nreg) ∧ WF ctx e.first ∧ e.first.nvars ≤ n ∧ bounded n e.d ∧

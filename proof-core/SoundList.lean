@@ -2299,4 +2299,105 @@ theorem symEnsures_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     · exact he
     · exact hrest e' m
 
+private theorem slistEach_muts {ctx : Ctx} {env : List (String × SVal)} {x : String} {b : SExpr} :
+    ∀ {k n : Nat} {s s' : Sym} {rows : List Row} {items rest : Items},
+      slistEach ctx env x b k n s items = .ok ((rows, s'), rest) → s'.muts = s.muts
+  | _, 0, _, _, _, _, _, h => by unfold slistEach at h; cases V.pure_ok h; rfl
+  | k, n + 1, _, _, _, _, _, h => by
+    unfold slistEach at h
+    obtain ⟨⟨v, s1⟩, _, hv, h⟩ := V.bind_ok h
+    obtain ⟨⟨r, s2⟩, _, hr, h⟩ := V.bind_ok h
+    obtain ⟨_, _, _, h⟩ := V.bind_ok h
+    obtain ⟨⟨more, s3⟩, _, hm, h⟩ := V.bind_ok h
+    cases V.pure_ok h
+    exact (slistEach_muts hm).trans ((numberVWith_muts (opener_muts DEEP) hr).trans (seval_muts hv))
+
+theorem slist_muts {ctx : Ctx} :
+    ∀ (fuel : Nat) {env : List (String × SVal)} {e : SExpr} {s s' : Sym} {rows : List Row} {items rest : Items},
+      slist ctx fuel env s e items = .ok ((rows, s'), rest) → s'.muts = s.muts
+  | 0, _, _, _, _, _, _, _, h => by unfold slist at h; exact (refuse_ok h).elim
+  | fuel + 1, env, e, s, s', rows, items, rest, h => by
+    cases e with
+    | list itemsE =>
+      unfold slist at h
+      obtain ⟨⟨vs, s1⟩, _, hv, h⟩ := V.bind_ok h
+      cases vs with
+      | list vs => obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; exact seval_muts hv
+      | _ => exact (refuse_ok h).elim
+    | bin op a b =>
+      unfold slist at h
+      by_cases hop : (op == "++") = true
+      · simp only [hop, ↓reduceIte] at h
+        obtain ⟨⟨_, s1⟩, _, ha, h⟩ := V.bind_ok h
+        obtain ⟨⟨_, s2⟩, _, hb, h⟩ := V.bind_ok h
+        cases V.pure_ok h
+        exact (slist_muts fuel hb).trans (slist_muts fuel ha)
+      · simp only [hop, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+    | ifx c a b =>
+      unfold slist at h
+      obtain ⟨⟨vc, s1⟩, _, hc, h⟩ := V.bind_ok h
+      cases vc with
+      | val vv =>
+        cases vv with
+        | bool t =>
+          have hbr : s'.muts = s1.muts := by
+            cases t <;> (simp only [↓reduceIte, Bool.false_eq_true] at h; exact slist_muts fuel h)
+          exact hbr.trans (seval_muts hc)
+        | _ => exact (refuse_ok h).elim
+      | _ => exact (refuse_ok h).elim
+    | letx x e restE =>
+      unfold slist at h
+      obtain ⟨⟨v, s1⟩, _, he, h⟩ := V.bind_ok h
+      have hm1 := seval_muts he
+      cases v with
+      | val vv =>
+        cases vv with
+        | bool _ => exact (refuse_ok h).elim
+        | _ =>
+          obtain ⟨⟨v', s2⟩, _, hv, h⟩ := V.bind_ok h
+          exact ((slist_muts fuel h).trans (argumentV_muts (opener_muts DEEP) hv)).trans hm1
+      | _ =>
+        obtain ⟨⟨v', s2⟩, _, hv, h⟩ := V.bind_ok h
+        exact ((slist_muts fuel h).trans (argumentV_muts (opener_muts DEEP) hv)).trans hm1
+    | each b x lo hi =>
+      unfold slist at h
+      cases lo with
+      | num loN =>
+        cases loN with
+        | ofNat n0 =>
+          cases n0 with
+          | zero =>
+            cases hi with
+            | num hiN =>
+              change (if decide (0 ≤ hiN) then slistEach ctx env x b 0 hiN.toNat s else refuse "a list is expected") items = .ok ((rows, s'), rest) at h
+              cases hhi : decide (0 ≤ hiN)
+              · simp only [hhi, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+              · simp only [hhi, ↓reduceIte] at h; exact slistEach_muts h
+            | _ => exact (refuse_ok h).elim
+          | succ _ => exact (refuse_ok h).elim
+        | negSucc _ => exact (refuse_ok h).elim
+      | _ => exact (refuse_ok h).elim
+    | call f args =>
+      unfold slist at h
+      obtain ⟨⟨vs, s1⟩, _, ha, h⟩ := V.bind_ok h
+      cases vs with
+      | list vs =>
+        by_cases hlen : (f == "len") = true
+        · simp only [hlen, ↓reduceIte] at h; exact (refuse_ok h).elim
+        simp only [hlen, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases hown : own.contains f = true
+        · simp only [hown, ↓reduceIte] at h; exact (refuse_ok h).elim
+        simp only [hown, Bool.false_eq_true, ↓reduceIte] at h
+        cases hd : findDef ctx.defs f with
+        | none => simp only [hd] at h; exact (refuse_ok h).elim
+        | some d =>
+          simp only [hd] at h
+          by_cases hpe : (d.params.length == vs.length) = true
+          · simp only [hpe, ↓reduceIte] at h; exact (slist_muts fuel h).trans (seval_muts ha)
+          · simp only [hpe, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+      | _ => exact (refuse_ok h).elim
+    | num _ | name _ | index _ _ | nil | cons _ _ | slice _ _ _ | withx _ _
+    | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      unfold slist at h; exact (refuse_ok h).elim
+
 end Ode

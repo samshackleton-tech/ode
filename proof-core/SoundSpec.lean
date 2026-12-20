@@ -4402,4 +4402,634 @@ theorem semEnv_symEnv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (hρ : ∀ r, 
   semEnv_symEnvIn ctx s0 ρ hρ ctx.contract.args ctx.contract.argRegs 0 0 (fun _ m => argRegs_lt m)
     (by intro j; simp [Contract.regions]) (by intro j; simp [Contract.outs])
 
+private theorem sbin_muts {op : String} {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : sbin op s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold sbin at h
+  by_cases h1 : (op == "+") = true
+  · simp only [h1, ↓reduceIte] at h; cases V.pure_ok h; rfl
+  simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h2 : (op == "-") = true
+  · simp only [h2, ↓reduceIte] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+  simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h3 : (op == "*") = true
+  · simp only [h3, ↓reduceIte] at h
+    cases hx : Lin.isConst x <;> cases hy : Lin.isConst y <;> simp only [hx, hy] at h
+    · exact (refuse_ok h).elim
+    · cases V.pure_ok h; rfl
+    · cases V.pure_ok h; rfl
+    · cases V.pure_ok h; rfl
+  simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h4 : (op == "==") = true
+  · simp only [h4, ↓reduceIte] at h
+    by_cases hn : hasNeq s.spec x y = true
+    · simp only [hn, ↓reduceIte] at h; cases V.pure_ok h; rfl
+    simp only [hn, Bool.false_eq_true, ↓reduceIte] at h
+    cases hb : bitCmp s.facts "==" x y <;> simp only [hb] at h
+    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+    · cases V.pure_ok h; rfl
+  simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h5 : (op == "!=") = true
+  · simp only [h5, ↓reduceIte] at h
+    by_cases hn : hasNeq s.spec x y = true
+    · simp only [hn, ↓reduceIte] at h; cases V.pure_ok h; rfl
+    simp only [hn, Bool.false_eq_true, ↓reduceIte] at h
+    cases hb : bitCmp s.facts "!=" x y <;> simp only [hb] at h
+    · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+    · cases V.pure_ok h; rfl
+  simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h6 : (op == "<") = true
+  · simp only [h6, ↓reduceIte] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+  simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h7 : (op == "<=") = true
+  · simp only [h7, ↓reduceIte] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+  simp only [h7, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h8 : (op == ">") = true
+  · simp only [h8, ↓reduceIte] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+  simp only [h8, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases h9 : (op == ">=") = true
+  · simp only [h9, ↓reduceIte] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+  simp only [h9, Bool.false_eq_true, ↓reduceIte] at h
+  exact (refuse_ok h).elim
+
+private theorem quotRem_muts (s : Sym) (x : Row) (m : Int) : (s.quotRem x m).2.2.muts = s.muts := by
+  unfold Sym.quotRem
+  split
+  · exact symDivide_muts s x m
+  · split <;> rfl
+
+private theorem sdivMod_muts {quot : Bool} {kind : String} {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : sdivMod quot kind s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold sdivMod at h
+  cases hy : Lin.isConst y with
+  | none => simp only [hy] at h; exact (refuse_ok h).elim
+  | some m =>
+    simp only [hy] at h
+    by_cases hm : 0 < m
+    · simp only [hm, ↓reduceIte] at h
+      cases hx : Lin.isConst x with
+      | some k =>
+        simp only [hx] at h
+        by_cases hk : 0 ≤ k
+        · simp only [hk, ↓reduceIte] at h; cases V.pure_ok h; rfl
+        · simp only [hk, ↓reduceIte] at h; cases V.pure_ok h; exact quotRem_muts s x m
+      | none =>
+        simp only [hx] at h
+        cases hs : symSplit s.facts s.known x m with
+        | some qr => simp only [hs] at h; cases V.pure_ok h; rfl
+        | none => simp only [hs] at h; cases V.pure_ok h; exact quotRem_muts s x m
+    · simp only [hm, ↓reduceIte] at h; exact (refuse_ok h).elim
+
+private theorem sxor_muts {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : sxor s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold sxor at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨⟨v, t⟩, _, hx, h⟩ := V.bind_ok h
+  cases v <;> try exact (refuse_ok h).elim
+  cases V.pure_ok h; exact xorValue_muts hx
+
+private theorem smul64_muts {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : smul64 s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold smul64 at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  have hp := V.pure_ok h
+  injection hp with hp _
+  have hs' : s' = (symMul64Known s x y).2 := congrArg Prod.snd hp
+  rw [hs']; exact symMul64Known_muts s x y
+
+private theorem sand_muts {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : sand s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold sand at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨⟨v, t⟩, _, ha, h⟩ := V.bind_ok h
+  cases v <;> try exact (refuse_ok h).elim
+  cases V.pure_ok h; exact symAnd_muts ha
+
+private theorem sor_muts {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
+    (h : sor s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold sor at h
+  obtain ⟨_, _, _, h⟩ := V.bind_ok h
+  obtain ⟨⟨v, t⟩, _, ho, h⟩ := V.bind_ok h
+  cases v <;> try exact (refuse_ok h).elim
+  cases V.pure_ok h; exact symOr_muts ho
+
+private theorem symByteLane_muts (s : Sym) (v : Row) : ∀ lane, (symByteLane s v lane).2.muts = s.muts
+  | 0 => by simp only [symByteLane]; exact symDivide_muts s v 256
+  | lane + 1 => by
+    simp only [symByteLane]
+    exact (symByteLane_muts _ _ lane).trans (symDivide_muts s v 256)
+
+private theorem heldForWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
+      deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
+    {holdOk : Bool} :
+    ∀ (fuel : Nat) {hi : Option Nat} {seenF : List String} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items},
+      heldForWith ctx deeper holdOk hi fuel seenF s c items = .ok ((v, s'), rest) → s'.muts = s.muts
+  | 0, _, _, s, s', c, _, _, _, h => by
+    unfold heldForWith at h
+    cases hk : knownValue s.spec c with
+    | some _ => simp only [hk] at h; cases V.pure_ok h; rfl
+    | none => simp only [hk] at h; exact (refuse_ok h).elim
+  | fuel + 1, hi, seenF, s, s', c, v, items, rest, h => by
+    unfold heldForWith at h
+    cases hk : knownValue s.spec c with
+    | some _ => simp only [hk] at h; cases V.pure_ok h; rfl
+    | none =>
+      simp only [hk] at h
+      obtain ⟨o, _, _, h⟩ := V.bind_ok h
+      cases o with
+      | none => cases h
+      | some tk =>
+        cases tk with
+        | tag name k =>
+          dsimp only at h
+          by_cases h1 : (name == "held") = true
+          · simp only [h1, ↓reduceIte] at h
+            cases hg : (heldValues s.spec)[k]? with
+            | some p => simp only [hg] at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+            | none => simp only [hg] at h; exact (refuse_ok h).elim
+          simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h2 : (name == "hold") = true
+          · simp only [h2, ↓reduceIte] at h
+            by_cases hc : (holdOk || hi.isSome || (knownDefinedNat s.spec c).isSome) = true
+            · simp only [hc, ↓reduceIte] at h
+              have hp := V.pure_ok h; injection hp with hp _
+              have hs' : s' = (holdCallRow s c _).2 := congrArg Prod.snd hp
+              rw [hs']; exact holdCallRow_muts s c _
+            · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+          simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h3 : ((name == "open") || (name == "open_eq")) = true
+          · simp only [h3, ↓reduceIte] at h
+            cases ht : (if name == "open" then some c else (reach s.spec (s.spec.length + 1) [c])[k]?) with
+            | none => simp only [ht] at h; exact (refuse_ok h).elim
+            | some c' =>
+              simp only [ht] at h
+              obtain ⟨⟨s1, hi2⟩, _, hd, h⟩ := V.bind_ok h
+              have hm1 := hdeep hd
+              cases hkv : knownValue s1.spec c' with
+              | some _ => simp only [hkv] at h; cases V.pure_ok h; exact hm1
+              | none =>
+                simp only [hkv] at h
+                cases hsp : s1.spec with
+                | nil => simp only [hsp] at h; exact (refuse_ok h).elim
+                | cons sf sr =>
+                  simp only [hsp] at h
+                  cases sf with
+                  | same c1 c2 =>
+                    dsimp only at h
+                    by_cases heq : (c1 == c') = true
+                    · simp only [heq, ↓reduceIte] at h; exact (heldForWith_muts hdeep fuel h).trans hm1
+                    · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+                  | _ => exact (refuse_ok h).elim
+          simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+          exact (refuse_ok h).elim
+        | _ => exact (refuse_ok h).elim
+
+private theorem heldFor_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
+      deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
+    {holdOk : Bool} {hi : Option Nat} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items}
+    (h : heldFor ctx deeper holdOk hi s c items = .ok ((v, s'), rest)) : s'.muts = s.muts :=
+  heldForWith_muts hdeep DEEP h
+
+theorem numberVWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
+      deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
+    {holdOk : Bool} {s s' : Sym} {res : SRes} {v : Row} {items rest : Items}
+    (h : numberVWith ctx deeper holdOk s res items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
+  unfold numberVWith at h
+  cases res with
+  | val val => cases val <;> (try exact (refuse_ok h).elim); cases V.pure_ok h; rfl
+  | tail c hi => exact heldFor_muts hdeep h
+  | list _ => exact (refuse_ok h).elim
+  | bit _ => exact (refuse_ok h).elim
+
+theorem argumentV_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
+      deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
+    {s s' : Sym} {res : SRes} {v : SVal} {items rest : Items}
+    (h : argumentV ctx deeper s res items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
+  unfold argumentV at h
+  cases res with
+  | val _ => cases V.pure_ok h; rfl
+  | tail c hi =>
+    obtain ⟨⟨r, s1⟩, _, hh, h⟩ := V.bind_ok h
+    cases V.pure_ok h; exact heldFor_muts hdeep hh
+  | list _ => exact (refuse_ok h).elim
+  | bit _ => exact (refuse_ok h).elim
+
+private theorem scall_muts {ctx : Ctx} {f : String} {vs : List SVal} {s s' : Sym} {r : SRes} {items rest : Items}
+    (h : scall ctx f vs s items = .ok ((r, s'), rest)) : s'.muts = s.muts := by
+  unfold scall at h
+  by_cases hlen : (f == "len") = true
+  · simp only [hlen, ↓reduceIte] at h
+    cases vs with
+    | cons v1 tl =>
+      cases tl with
+      | nil =>
+        cases v1 with
+        | region reg =>
+          cases hr : ctx.contract.regions[reg]? <;> simp only [hr] at h
+          · exact (refuse_ok h).elim
+          · cases V.pure_ok h; rfl
+        | slice reg off slen =>
+          cases hr : ctx.contract.regions[reg]? <;> simp only [hr] at h
+          · exact (refuse_ok h).elim
+          · obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+        | seq _ _ _ _ => cases V.pure_ok h; rfl
+        | inRun w =>
+          cases ho : ctx.contract.outs[w]? <;> simp only [ho] at h
+          · exact (refuse_ok h).elim
+          · cases V.pure_ok h; rfl
+        | put base _ _ _ =>
+          cases hm : mutValLen ctx base <;> simp only [hm] at h
+          · exact (refuse_ok h).elim
+          · cases V.pure_ok h; rfl
+        | lin _ | bool _ => exact (refuse_ok h).elim
+      | cons _ _ => simp only at h; exact (refuse_ok h).elim
+    | nil => exact (refuse_ok h).elim
+  simp only [hlen, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases hown : own.contains f = true
+  · simp only [hown, ↓reduceIte] at h; exact (refuse_ok h).elim
+  simp only [hown, Bool.false_eq_true, ↓reduceIte] at h
+  cases hd : findDef ctx.defs f with
+  | none => simp only [hd] at h; exact (refuse_ok h).elim
+  | some d =>
+    simp only [hd] at h
+    cases hcn : constDefNum d vs with
+    | some _ => simp only [hcn] at h; cases V.pure_ok h; rfl
+    | none =>
+      simp only [hcn] at h
+      have hord : (if (d.params.length == vs.length) = true then pure (SRes.tail ⟨f, vs⟩ none, s)
+          else refuse s!"{f} takes another number of things") items = .ok ((r, s'), rest) → s'.muts = s.muts := by
+        intro ho
+        by_cases he : (d.params.length == vs.length) = true
+        · simp only [he, ↓reduceIte] at ho; cases V.pure_ok ho; rfl
+        · simp only [he, Bool.false_eq_true, ↓reduceIte] at ho; exact (refuse_ok ho).elim
+      cases vs with
+      | cons v1 tl =>
+        cases v1 with
+        | seq len g gargs eb =>
+          cases tl with
+          | cons v2 tl2 =>
+            cases v2 with
+            | lin off =>
+              cases tl2 with
+              | nil =>
+                dsimp only at h
+                by_cases hle : (isLeReadDef d eb && (Lin.isConst (Lin.splitMod off (eb : Int)).2 == some 0)) = true
+                · simp only [hle, ↓reduceIte] at h
+                  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+                  cases V.pure_ok h; rfl
+                · simp only [hle, Bool.false_eq_true, ↓reduceIte] at h; exact hord h
+              | cons _ _ => exact hord h
+            | _ => exact hord h
+          | nil => exact hord h
+        | _ => exact hord h
+      | nil => exact hord h
+
+theorem sevalWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
+      deeper s c it = .ok ((s', o), r) → s'.muts = s.muts) :
+    ∀ {e : SExpr} {holdOk : Bool} {env : List (String × SVal)} {s s' : Sym} {r : SRes} {items rest : Items},
+      sevalWith ctx deeper holdOk env s e items = .ok ((r, s'), rest) → s'.muts = s.muts
+  | .num n, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    by_cases hn : n < 0
+    · simp only [hn, ↓reduceIte] at h; exact (refuse_ok h).elim
+    · simp only [hn, ↓reduceIte] at h; cases V.pure_ok h; rfl
+  | .name x, _, env, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    cases hl : env.lookup x <;> simp only [hl] at h
+    · exact (refuse_ok h).elim
+    · cases V.pure_ok h; rfl
+  | .bin op a b, _, _, _, s', _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨_, s1⟩, _, ha, h⟩ := V.bind_ok h
+    obtain ⟨⟨_, s2⟩, _, hb, h⟩ := V.bind_ok h
+    obtain ⟨⟨_, s3⟩, _, hx, h⟩ := V.bind_ok h
+    obtain ⟨⟨_, s4⟩, _, hy, h⟩ := V.bind_ok h
+    have hm1234 : s4.muts = _ := (numberVWith_muts hdeep hy).trans
+      ((numberVWith_muts hdeep hx).trans ((sevalWith_muts hdeep hb).trans (sevalWith_muts hdeep ha)))
+    have hfin : s'.muts = s4.muts := by
+      by_cases h1 : (op == "%") = true; · simp only [h1, ↓reduceIte] at h; exact sdivMod_muts h
+      simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases h2 : (op == "/") = true; · simp only [h2, ↓reduceIte] at h; exact sdivMod_muts h
+      simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases h3 : (op == "^") = true; · simp only [h3, ↓reduceIte] at h; exact sxor_muts h
+      simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases h4 : (op == "*%") = true; · simp only [h4, ↓reduceIte] at h; exact smul64_muts h
+      simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases h5 : (op == "&") = true; · simp only [h5, ↓reduceIte] at h; exact sand_muts h
+      simp only [h5, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases h6 : (op == "|") = true; · simp only [h6, ↓reduceIte] at h; exact sor_muts h
+      simp only [h6, Bool.false_eq_true, ↓reduceIte] at h
+      exact sbin_muts (withMeta_ok h)
+    exact hfin.trans hm1234
+  | .ifx c a b, _, _, _, s', r, _, rest, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨vc, s1⟩, _, hc, h⟩ := V.bind_ok h
+    have hmc := sevalWith_muts hdeep hc
+    cases vc with
+    | val v =>
+      cases v with
+      | bool t =>
+        cases t <;> (
+          simp only [↓reduceIte, Bool.false_eq_true] at h
+          obtain ⟨⟨vr, s2⟩, _, hbr, h⟩ := V.bind_ok h
+          have hm2 := sevalWith_muts hdeep hbr
+          cases vr <;> try exact (refuse_ok h).elim
+          all_goals (cases V.pure_ok h; exact hm2.trans hmc))
+      | _ => exact (refuse_ok h).elim
+    | bit rb =>
+      dsimp only at h
+      obtain ⟨⟨ra, s2⟩, _, ha, h⟩ := V.bind_ok h
+      obtain ⟨⟨rb', s3⟩, _, hb, h⟩ := V.bind_ok h
+      simp only at h
+      have hm3 : s3.muts = _ := (sevalWith_muts hdeep hb).trans ((sevalWith_muts hdeep ha).trans hmc)
+      have hnum : ∀ {it} (ra0 rb0 : SRes),
+          (do let __x ← numberV ctx deeper s3 ra0
+              let __x_1 ← numberV ctx deeper __x.snd rb0
+              match Lin.isConst __x.fst, Lin.isConst __x_1.fst with
+              | some ka, some kb => pure (SRes.val (SVal.lin (Lin.add (Lin.const kb) (Lin.scale (ka - kb) rb))), __x_1.snd)
+              | _, _ =>
+                if (decide (Lin.isConst __x.fst = some 0) && isBit __x_1.snd.facts __x_1.fst) = true then
+                  pure (SRes.val (SVal.lin (symAndBitKnown __x_1.snd (Lin.sub (Lin.const 1) rb) __x_1.fst).fst),
+                    (symAndBitKnown __x_1.snd (Lin.sub (Lin.const 1) rb) __x_1.fst).snd)
+                else if (decide (Lin.isConst __x_1.fst = some 0) && isBit __x_1.snd.facts __x.fst) = true then
+                  pure (SRes.val (SVal.lin (symAndBitKnown __x_1.snd rb __x.fst).fst),
+                    (symAndBitKnown __x_1.snd rb __x.fst).snd)
+                else if (decide (Lin.isConst __x.fst = some 1) && isBit __x_1.snd.facts __x_1.fst) = true then
+                  pure (SRes.val (SVal.lin (symOrBitKnown __x_1.snd rb __x_1.fst).fst),
+                    (symOrBitKnown __x_1.snd rb __x_1.fst).snd)
+                else if (decide (Lin.isConst __x_1.fst = some 1) && isBit __x_1.snd.facts __x.fst) = true then
+                  pure (SRes.val (SVal.lin (symOrBitKnown __x_1.snd (Lin.sub (Lin.const 1) rb) __x.fst).fst),
+                    (symOrBitKnown __x_1.snd (Lin.sub (Lin.const 1) rb) __x.fst).snd)
+                else do
+                  let lt ← isBelow __x_1.snd.facts rb (Lin.const 1)
+                  pure (SRes.val (SVal.lin (if lt = true then __x_1.fst else __x.fst)), __x_1.snd)) it = .ok ((r, s'), rest) →
+          s'.muts = s3.muts := by
+        intro it ra0 rb0 hn
+        obtain ⟨⟨xa, s4⟩, _, hxa, hn⟩ := V.bind_ok hn
+        obtain ⟨⟨xb, s5⟩, _, hxb, hn⟩ := V.bind_ok hn
+        simp only at hn
+        have hm5 : s5.muts = s3.muts := (numberVWith_muts hdeep hxb).trans (numberVWith_muts hdeep hxa)
+        have htail : ∀ {it'} (b1 b2 b3 b4 : Bool),
+            (if b1 = true then
+               pure (SRes.val (SVal.lin (symAndBitKnown s5 (Lin.sub (Lin.const 1) rb) xb).fst),
+                 (symAndBitKnown s5 (Lin.sub (Lin.const 1) rb) xb).snd)
+             else if b2 = true then
+               pure (SRes.val (SVal.lin (symAndBitKnown s5 rb xa).fst),
+                 (symAndBitKnown s5 rb xa).snd)
+             else if b3 = true then
+               pure (SRes.val (SVal.lin (symOrBitKnown s5 rb xb).fst),
+                 (symOrBitKnown s5 rb xb).snd)
+             else if b4 = true then
+               pure (SRes.val (SVal.lin (symOrBitKnown s5 (Lin.sub (Lin.const 1) rb) xa).fst),
+                 (symOrBitKnown s5 (Lin.sub (Lin.const 1) rb) xa).snd)
+             else do
+               let lt ← isBelow s5.facts rb (Lin.const 1)
+               pure (SRes.val (SVal.lin (if lt = true then xb else xa)), s5)) it' = .ok ((r, s'), rest) →
+            s'.muts = s5.muts := by
+          intro it' b1 b2 b3 b4 ht
+          cases b1
+          · simp only [Bool.false_eq_true, ↓reduceIte] at ht
+            cases b2
+            · simp only [Bool.false_eq_true, ↓reduceIte] at ht
+              cases b3
+              · simp only [Bool.false_eq_true, ↓reduceIte] at ht
+                cases b4
+                · simp only [Bool.false_eq_true, ↓reduceIte] at ht
+                  obtain ⟨_, _, _, ht⟩ := V.bind_ok ht; cases V.pure_ok ht; rfl
+                · simp only [↓reduceIte] at ht
+                  have hp := V.pure_ok ht; injection hp with hp _
+                  have hs' : s' = (symOrBitKnown s5 (Lin.sub (Lin.const 1) rb) xa).2 := congrArg Prod.snd hp
+                  rw [hs']; exact symOrBitKnown_muts _ _ _
+              · simp only [↓reduceIte] at ht
+                have hp := V.pure_ok ht; injection hp with hp _
+                have hs' : s' = (symOrBitKnown s5 rb xb).2 := congrArg Prod.snd hp
+                rw [hs']; exact symOrBitKnown_muts _ _ _
+            · simp only [↓reduceIte] at ht
+              have hp := V.pure_ok ht; injection hp with hp _
+              have hs' : s' = (symAndBitKnown s5 rb xa).2 := congrArg Prod.snd hp
+              rw [hs']; exact symAndBitKnown_muts _ _ _
+          · simp only [↓reduceIte] at ht
+            have hp := V.pure_ok ht; injection hp with hp _
+            have hs' : s' = (symAndBitKnown s5 (Lin.sub (Lin.const 1) rb) xb).2 := congrArg Prod.snd hp
+            rw [hs']; exact symAndBitKnown_muts _ _ _
+        have hfin : s'.muts = s5.muts := by
+          cases hka : Lin.isConst xa <;> cases hkb : Lin.isConst xb <;> simp only [hka, hkb] at hn
+          · exact htail _ _ _ _ hn
+          · exact htail _ _ _ _ hn
+          · exact htail _ _ _ _ hn
+          · cases V.pure_ok hn; rfl
+        exact hfin.trans hm5
+      have hfin : s'.muts = s3.muts := by
+        cases ra with
+        | bit xa =>
+          cases rb' with
+          | bit xb =>
+            obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h; rfl
+          | val vb =>
+            cases vb with
+            | bool tb =>
+              cases tb
+              · have hp := V.pure_ok h; injection hp with hp _
+                have hs' : s' = (symAndBitKnown s3 rb xa).2 := congrArg Prod.snd hp
+                rw [hs']; exact symAndBitKnown_muts _ _ _
+              · have hp := V.pure_ok h; injection hp with hp _
+                have hs' : s' = (symOrBitKnown s3 (Lin.sub (Lin.const 1) rb) xa).2 := congrArg Prod.snd hp
+                rw [hs']; exact symOrBitKnown_muts _ _ _
+            | _ => simp only at h; exact hnum _ _ h
+          | _ => simp only at h; exact hnum _ _ h
+        | val va =>
+          cases va with
+          | bool ta =>
+            cases rb' with
+            | bit xb =>
+              cases ta
+              · have hp := V.pure_ok h; injection hp with hp _
+                have hs' : s' = (symAndBitKnown s3 (Lin.sub (Lin.const 1) rb) xb).2 := congrArg Prod.snd hp
+                rw [hs']; exact symAndBitKnown_muts _ _ _
+              · have hp := V.pure_ok h; injection hp with hp _
+                have hs' : s' = (symOrBitKnown s3 rb xb).2 := congrArg Prod.snd hp
+                rw [hs']; exact symOrBitKnown_muts _ _ _
+            | val vb =>
+              cases vb with
+              | bool tb => cases ta <;> cases tb <;> (cases V.pure_ok h; rfl)
+              | _ => simp only at h; exact hnum _ _ h
+            | _ => simp only at h; exact hnum _ _ h
+          | _ => simp only at h; exact hnum _ _ h
+        | _ => simp only at h; exact hnum _ _ h
+      exact hfin.trans hm3
+    | _ => exact (refuse_ok h).elim
+  | .index a i, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨va, s1⟩, _, ha, h⟩ := V.bind_ok h
+    obtain ⟨⟨vi, s2⟩, _, hi, h⟩ := V.bind_ok h
+    obtain ⟨⟨o, s3⟩, _, ho, h⟩ := V.bind_ok h
+    have hm3 : s3.muts = _ := (numberVWith_muts hdeep ho).trans
+      ((sevalWith_muts hdeep hi).trans (sevalWith_muts hdeep ha))
+    cases va with
+    | val v =>
+      cases v with
+      | region reg =>
+        obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
+        cases V.pure_ok h; exact (readByte_muts hr).trans hm3
+      | slice reg off slen =>
+        obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+        obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
+        cases V.pure_ok h; exact (readByte_muts hr).trans hm3
+      | seq len f args eb =>
+        obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+        by_cases heb1 : (eb == 1) = true
+        · simp only [heb1, ↓reduceIte] at h; cases V.pure_ok h; exact hm3
+        simp only [heb1, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases heb : ((eb == 2) || (eb == 4) || (eb == 8)) = true
+        · simp only [heb, ↓reduceIte] at h
+          cases hrem : Lin.isConst (Lin.splitMod o (eb : Int)).2 with
+          | none => simp only [hrem] at h; exact (refuse_ok h).elim
+          | some lane =>
+            simp only [hrem] at h
+            by_cases hln : (decide (0 ≤ lane) && decide (lane < (eb : Int))) = true
+            · simp only [hln, ↓reduceIte] at h
+              obtain ⟨⟨_, s4⟩, _, hh, h⟩ := V.bind_ok h
+              cases V.pure_ok h
+              exact ((symByteLane_muts _ _ _).trans (heldFor_muts hdeep hh)).trans hm3
+            · simp only [hln, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+        · simp only [heb, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+      | inRun w =>
+        obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
+        cases V.pure_ok h; exact (readInRunByte_muts hr).trans hm3
+      | put base p v c =>
+        cases hml : mutValLen ctx base with
+        | none => simp only [hml] at h; exact (refuse_ok h).elim
+        | some n =>
+          simp only [hml] at h
+          obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+          obtain ⟨⟨_, s4⟩, _, hr, h⟩ := V.bind_ok h
+          cases V.pure_ok h; exact (readMutByte_muts hr).trans hm3
+      | _ => exact (refuse_ok h).elim
+    | _ => exact (refuse_ok h).elim
+  | .call f args, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨vs, s1⟩, _, ha, h⟩ := V.bind_ok h
+    cases vs with
+    | list vs => exact (scall_muts h).trans (sevalWith_muts hdeep ha)
+    | _ => exact (refuse_ok h).elim
+  | .list _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+  | .nil, _, _, _, _, _, _, _, h => by unfold sevalWith at h; cases V.pure_ok h; rfl
+  | .cons a restE, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨v, s1⟩, _, ha, h⟩ := V.bind_ok h
+    obtain ⟨⟨vs, s2⟩, _, hr, h⟩ := V.bind_ok h
+    obtain ⟨⟨v', s3⟩, _, hv, h⟩ := V.bind_ok h
+    cases vs with
+    | list _ => cases V.pure_ok h; exact (argumentV_muts hdeep hv).trans ((sevalWith_muts hdeep hr).trans (sevalWith_muts hdeep ha))
+    | _ => exact (refuse_ok h).elim
+  | .letx x e restE, holdOk, env, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨v, s1⟩, _, he, h⟩ := V.bind_ok h
+    have hm1 := sevalWith_muts hdeep he
+    cases v with
+    | val vv =>
+      cases vv with
+      | bool _ => exact (refuse_ok h).elim
+      | _ =>
+        obtain ⟨⟨v', s2⟩, _, hv, h⟩ := V.bind_ok h
+        obtain ⟨⟨r', s3⟩, _, hre, h⟩ := V.bind_ok h
+        cases r' <;> try exact (refuse_ok h).elim
+        all_goals (cases V.pure_ok h; exact ((sevalWith_muts hdeep hre).trans (argumentV_muts hdeep hv)).trans hm1)
+    | _ =>
+      obtain ⟨⟨v', s2⟩, _, hv, h⟩ := V.bind_ok h
+      obtain ⟨⟨r', s3⟩, _, hre, h⟩ := V.bind_ok h
+      cases r' <;> try exact (refuse_ok h).elim
+      all_goals (cases V.pure_ok h; exact ((sevalWith_muts hdeep hre).trans (argumentV_muts hdeep hv)).trans hm1)
+  | .each _ _ _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+  | .slice a lo hi, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨va, s1⟩, _, ha, h⟩ := V.bind_ok h
+    obtain ⟨⟨vlo, s2⟩, _, hlo, h⟩ := V.bind_ok h
+    obtain ⟨⟨vhi, s3⟩, _, hhi, h⟩ := V.bind_ok h
+    obtain ⟨⟨lo', s4⟩, _, hnlo, h⟩ := V.bind_ok h
+    obtain ⟨⟨hi', s5⟩, _, hnhi, h⟩ := V.bind_ok h
+    have hm5 : s5.muts = _ := (numberVWith_muts hdeep hnhi).trans ((numberVWith_muts hdeep hnlo).trans
+      ((sevalWith_muts hdeep hhi).trans ((sevalWith_muts hdeep hlo).trans (sevalWith_muts hdeep ha))))
+    cases va with
+    | val v =>
+      cases v with
+      | region reg =>
+        cases hr : ctx.contract.regions[reg]? with
+        | none => simp only [hr] at h; exact (refuse_ok h).elim
+        | some _ =>
+          simp only [hr] at h
+          obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+          cases V.pure_ok h; exact hm5
+      | slice reg off slen =>
+        cases hr : ctx.contract.regions[reg]? with
+        | none => simp only [hr] at h; exact (refuse_ok h).elim
+        | some _ =>
+          simp only [hr] at h
+          obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+          obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+          cases V.pure_ok h; exact hm5
+      | _ => exact (refuse_ok h).elim
+    | _ => exact (refuse_ok h).elim
+  | .withx a puts, _, _, _, _, _, _, _, h => by
+    unfold sevalWith at h
+    obtain ⟨⟨va, s1⟩, _, ha, h⟩ := V.bind_ok h
+    obtain ⟨⟨vp, s2⟩, _, hp, h⟩ := V.bind_ok h
+    cases va with
+    | val mv =>
+      cases vp with
+      | list ps =>
+        cases hml : mutValLen ctx mv with
+        | none => simp only [hml] at h; exact (refuse_ok h).elim
+        | some n =>
+          simp only [hml] at h
+          obtain ⟨_, _, _, h⟩ := V.bind_ok h; cases V.pure_ok h
+          exact (sevalWith_muts hdeep hp).trans (sevalWith_muts hdeep ha)
+      | _ => exact (refuse_ok h).elim
+    | _ => exact (refuse_ok h).elim
+  | .record _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+  | .field _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+  | .theNumber _ _ _ _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+  | .thePower _ _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
+
+private theorem openCallWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
+    (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
+      deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
+    {s s' : Sym} {c : SCall} {o : Option Nat} {items rest : Items}
+    (h : openCallWith ctx deeper s c items = .ok ((s', o), rest)) : s'.muts = s.muts := by
+  unfold openCallWith at h
+  cases hd : findDef ctx.defs c.f with
+  | none => simp only [hd] at h; exact (refuse_ok h).elim
+  | some d =>
+    simp only [hd] at h
+    by_cases hne : (d.params.length != c.args.length) = true
+    · simp only [hne, ↓reduceIte] at h; exact (refuse_ok h).elim
+    simp only [hne, Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨⟨r, s1⟩, _, he, h⟩ := V.bind_ok h
+    have hm1 := sevalWith_muts hdeep he
+    cases r with
+    | tail c' hi => cases V.pure_ok h; exact hm1
+    | val v =>
+      cases v with
+      | lin _ => cases V.pure_ok h; exact hm1
+      | _ => exact (refuse_ok h).elim
+    | _ => exact (refuse_ok h).elim
+
+theorem opener_muts {ctx : Ctx} :
+    ∀ (n : Nat) {s s' : Sym} {c : SCall} {o : Option Nat} {items rest : Items},
+      opener ctx n s c items = .ok ((s', o), rest) → s'.muts = s.muts
+  | 0, _, _, _, _, _, _, h => by unfold opener at h; exact (refuse_ok h).elim
+  | n + 1, _, _, _, _, _, _, h => openCallWith_muts (opener_muts n) h
+
+theorem seval_muts {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {r : SRes} {items rest : Items}
+    (h : seval ctx env s e items = .ok ((r, s'), rest)) : s'.muts = s.muts :=
+  sevalWith_muts (opener_muts DEEP) h
+
+theorem sevalAssume_muts {ctx : Ctx} {env : List (String × SVal)} {s s' : Sym} {e : SExpr} {r : SRes} {items rest : Items}
+    (h : sevalAssume ctx env s e items = .ok ((r, s'), rest)) : s'.muts = s.muts :=
+  sevalWith_muts (opener_muts DEEP) h
+
 end Ode

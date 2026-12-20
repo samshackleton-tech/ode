@@ -623,6 +623,186 @@ class TestMutableBytesPhase1A(unittest.TestCase):
                 self.assertEqual(ok_l, ok_r, f"Lean/Rust parity mismatch trial {trial}: lean={ok_l} ({out_l}) vs rust={ok_r} ({out_r})")
                 self.assertEqual(ok_l, expected_ok, f"trial {trial} expected={expected_ok} got lean={ok_l} ({out_l})")
 
+    def test_07_call_frame_preservation_and_marks(self):
+        """Report 280 (Landing A): disjoint helper calls preserve caller `&mut [u8; N]` values
+        and per-byte trace marks across scalar and frame-output calls, while refusing dirty-byte
+        branches after calls and refusing aliasing a caller `&mut` run into a callee `&out`."""
+        src_pos = (
+            "spec fn fill16_spec(v: nat) -> [u8; 16] {\n"
+            "    [v, v, v, v, v, v, v, v, v, v, v, v, v, v, v, v]\n"
+            "}\n\n"
+            "extern \"C\" fn inc_u8(x: trace u8<0..255>) -> u64\n"
+            "    ensures result == x + 1\n"
+            "    stack(0)\n"
+            "{\n"
+            "    return x + 1\n"
+            "}\n\n"
+            "extern \"C\" fn fill16(out: &out [u8; 16], v: u8)\n"
+            "    ensures out == fill16_spec(v)\n"
+            "    stack(0)\n"
+            "{\n"
+            "    out[0] := v; out[1] := v; out[2] := v; out[3] := v\n"
+            "    out[4] := v; out[5] := v; out[6] := v; out[7] := v\n"
+            "    out[8] := v; out[9] := v; out[10] := v; out[11] := v\n"
+            "    out[12] := v; out[13] := v; out[14] := v; out[15] := v\n"
+            "}\n\n"
+            "extern \"C\" fn scalar_call_preserves_mut(st: &mut [u8; 64], k: trace u8<0..255>, v: u8) -> u64\n"
+            "    ensures result == k + 1\n"
+            "    ensures st == old(st) with [0: k, 1: k + 1, 2: v]\n"
+            "    stack(64)\n"
+            "{\n"
+            "    st[0] := k\n"
+            "    st[2] := v\n"
+            "    let y = inc_u8(k)\n"
+            "    let b0 = st[0]\n"
+            "    st[1] := y\n"
+            "    if b0 == 0 {\n"
+            "        return y\n"
+            "    }\n"
+            "    return y\n"
+            "}\n\n"
+            "extern \"C\" fn frame_out_call_preserves_mut_and_marks(st: &mut [u8; 64], k: trace u8, s: u8) -> u64\n"
+            "    ensures result == if k == 7 { 1 } else { 2 }\n"
+            "    ensures st == old(st) with [0: k, 1: s]\n"
+            "    stack(96)\n"
+            "{\n"
+            "    frame var tmp: [u8; 16]\n"
+            "    st[0] := k\n"
+            "    st[1] := s\n"
+            "    fill16(&mut tmp, s)\n"
+            "    let b0 = st[0]\n"
+            "    if b0 == 7 {\n"
+            "        return 1\n"
+            "    }\n"
+            "    return 2\n"
+            "}\n\n"
+            "extern \"C\" fn two_mut_runs_across_call(a: &mut [u8; 16], b: &mut [u8; 16], k: trace u8<0..255>, s: u8) -> u64\n"
+            "    ensures result == if k == 0 { 10 } else { 20 }\n"
+            "    ensures a == old(a) with [0: k, 1: k + 1]\n"
+            "    ensures b == old(b) with [0: s]\n"
+            "    stack(64)\n"
+            "{\n"
+            "    a[0] := k\n"
+            "    b[0] := s\n"
+            "    let y = inc_u8(k)\n"
+            "    a[1] := y\n"
+            "    let c = a[0]\n"
+            "    if c == 0 {\n"
+            "        return 10\n"
+            "    }\n"
+            "    return 20\n"
+            "}\n"
+        )
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in ("scalar_call_preserves_mut", "frame_out_call_preserves_mut_and_marks", "two_mut_runs_across_call"):
+                with self.subTest(arch=arch, fn=fn_nm):
+                    res, _, _ = _pack_and_audit(src_pos, fn_name=fn_nm, arch=arch)
+                    self.assertEqual(res["verdict"], "shown", res)
+                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
+
+        # Negative controls at the STATEMENT/PROOF level (both verifiers must refuse identically):
+        # (1) Dirty byte written to `&mut [u8; 16]` before a call must stay dirty after the call.
+        # (2) Passing a caller `&mut [u8; 16]` base or interior offset (+8) as a callee `&out [u8; 8]` must be refused.
+        neg_stmts = [
+            (
+                "dirty_byte_still_dirty_after_call",
+                "kept out of the trace",
+                "for id\nfor caller\n",
+                "fn id\n"
+                "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+                "i 3 4 .ret\n"
+                "arg x number\n"
+                "below x 256\n"
+                "returns (name x)\n"
+                "stack 0\n"
+                "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 6 .mov 64 (.reg .rbx) (.reg .rdi)\n"
+                "i 6 9 .mov 8 (.mem .rbx 1) (.reg .rsi)\n"
+                "i 9 12 .mov 64 (.reg .rdi) (.imm 5)\n"
+                "i 12 17 .call id\n"
+                "i 17 21 .movzx8 .rax (.mem .rbx 1)\n"
+                "i 21 25 .cmp 64 (.reg .rax) (.imm 0)\n"
+                "i 25 27 .je 32\n"
+                "i 27 32 .mov 64 (.reg .rax) (.imm 1)\n"
+                "i 32 36 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 36 37 .ret\n"
+                "arg st inout 16\n"
+                "arg s number\n"
+                "below s 256\n"
+                "hidden st\n"
+                "hidden s\n"
+                "returns (ifx (bin == (name s) (num 0)) (num 0) (num 1))\n"
+                "ensures st (num 0) (num 16) (with (name st) (num 1) (name s))\n"
+                "stack 16\n",
+            ),
+            (
+                "callee_out_cannot_alias_caller_mut_base",
+                "mutable",
+                "for fill8\nfor caller\n",
+                "fn fill8\n"
+                "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
+                "i 4 8 .mov 8 (.mem .rdi 1) (.imm 1)\n"
+                "i 8 12 .mov 8 (.mem .rdi 2) (.imm 1)\n"
+                "i 12 16 .mov 8 (.mem .rdi 3) (.imm 1)\n"
+                "i 16 20 .mov 8 (.mem .rdi 4) (.imm 1)\n"
+                "i 20 24 .mov 8 (.mem .rdi 5) (.imm 1)\n"
+                "i 24 28 .mov 8 (.mem .rdi 6) (.imm 1)\n"
+                "i 28 32 .mov 8 (.mem .rdi 7) (.imm 1)\n"
+                "i 32 33 .ret\n"
+                "arg out out 8\n"
+                "ensures out (num 0) (num 8) (list (num 1) (num 1) (num 1) (num 1) (num 1) (num 1) (num 1) (num 1))\n"
+                "stack 0\n"
+                "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 9 .call fill8\n"
+                "i 9 13 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 13 14 .ret\n"
+                "arg st inout 16\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 16) (name st)\n"
+                "stack 16\n",
+            ),
+            (
+                "callee_out_cannot_alias_caller_mut_interior",
+                "mutable",
+                "for fill8\nfor caller\n",
+                "fn fill8\n"
+                "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
+                "i 4 8 .mov 8 (.mem .rdi 1) (.imm 1)\n"
+                "i 8 12 .mov 8 (.mem .rdi 2) (.imm 1)\n"
+                "i 12 16 .mov 8 (.mem .rdi 3) (.imm 1)\n"
+                "i 16 20 .mov 8 (.mem .rdi 4) (.imm 1)\n"
+                "i 20 24 .mov 8 (.mem .rdi 5) (.imm 1)\n"
+                "i 24 28 .mov 8 (.mem .rdi 6) (.imm 1)\n"
+                "i 28 32 .mov 8 (.mem .rdi 7) (.imm 1)\n"
+                "i 32 33 .ret\n"
+                "arg out out 8\n"
+                "ensures out (num 0) (num 8) (list (num 1) (num 1) (num 1) (num 1) (num 1) (num 1) (num 1) (num 1))\n"
+                "stack 0\n"
+                "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 8 .add 64 (.reg .rdi) (.imm 8)\n"
+                "i 8 13 .call fill8\n"
+                "i 13 17 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 17 18 .ret\n"
+                "arg st inout 16\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 16) (name st)\n"
+                "stack 16\n",
+            ),
+        ]
+        for label, expect_sub, prf, stmt in neg_stmts:
+            with self.subTest(neg=label):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
+                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertIn(expect_sub, out_l.lower(), f"{label} wrong lean reason: {out_l}")
+                self.assertIn(expect_sub, out_r.lower(), f"{label} wrong rust reason: {out_r}")
+
 
 if __name__ == "__main__":
     unittest.main()

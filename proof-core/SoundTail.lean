@@ -96,6 +96,22 @@ theorem symKnow_sp {s s' : Sym} {advice : Sym → List Row} {items rest : Items}
       · simp only [hlen, ite_false] at h
         exact (refuse_ok h).elim
 
+theorem symKnow_muts {s s' : Sym} {advice : Sym → List Row} {items rest : Items} :
+    ∀ k, symKnow advice k s items = .ok (s', rest) → s'.muts = s.muts
+  | 0, h => by simp only [symKnow] at h; cases V.pure_ok h; rfl
+  | k + 1, h => by
+    simp only [symKnow] at h
+    obtain ⟨o, _, _, h⟩ := V.bind_ok h
+    cases o with
+    | none => cases V.pure_ok h; rfl
+    | some g =>
+      by_cases hlen : g.coeff.length ≤ s.nvars
+      · simp only [hlen, ite_true] at h
+        obtain ⟨_, _, _, h⟩ := V.bind_ok h
+        exact symKnow_muts (s := { s with facts := g :: s.facts }) k h
+      · simp only [hlen, ite_false] at h
+        exact (refuse_ok h).elim
+
 theorem TailOk.rsp_eq {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {name : String} {c : Contract}
     (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) : st.reg RSP = s0.reg RSP := by
   have esp := ev_isConst (ρ := ρ) T.sp0

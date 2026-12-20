@@ -6789,7 +6789,7 @@ theorem symTouchFrame_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
   · exact ⟨wf.base, wf.reg, wf.zf, wf.cf, wf.frame, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ h => nomatch h), wf.facts, wf.bytes, wf.spec, wf.wrote,
       wf.words.mono rfl rfl rfl (Nat.le_refl _), wf.known, (fun _ h => nomatch h), wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
 
-private theorem readByte_muts {ctx : Ctx} {s s' : Sym} {r : Nat} {o v : Row} {items rest : Items}
+theorem readByte_muts {ctx : Ctx} {s s' : Sym} {r : Nat} {o v : Row} {items rest : Items}
     (h : readByte ctx s r o items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold readByte at h
   cases ho : ctx.contract.regions[r]? with
@@ -6822,7 +6822,7 @@ private theorem readBytes_muts {ctx : Ctx} {r : Nat} :
     have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
     exact (readBytes_muts k e2).trans (readByte_muts e1)
 
-private theorem readInRunByte_muts {ctx : Ctx} {s s' : Sym} {w : Nat} {o v : Row} {items rest : Items}
+theorem readInRunByte_muts {ctx : Ctx} {s s' : Sym} {w : Nat} {o v : Row} {items rest : Items}
     (h : readInRunByte ctx s w o items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold readInRunByte at h
   cases ho : ctx.contract.outs[w]? with
@@ -6834,7 +6834,7 @@ private theorem readInRunByte_muts {ctx : Ctx} {s s' : Sym} {w : Nat} {o v : Row
     | some _ => simp only [hl] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
     | none => simp only [hl] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
 
-private theorem readMutByte_muts {ctx : Ctx} :
+theorem readMutByte_muts {ctx : Ctx} :
     ∀ {mv : SVal} {s s' : Sym} {o v : Row} {items rest : Items},
     readMutByte ctx s mv o items = .ok ((v, s'), rest) → s'.muts = s.muts
   | .inRun _, _, _, _, _, _, _, h => readInRunByte_muts h
@@ -7112,7 +7112,7 @@ private theorem symLoadWordScalar_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {si
       | nil => exact (refuse_ok h).elim
     · exact (refuse_ok h).elim
 
-private theorem holdCallRow_muts (s : Sym) (c : SCall) (hi : Option Nat) : (holdCallRow s c hi).2.muts = s.muts := by
+theorem holdCallRow_muts (s : Sym) (c : SCall) (hi : Option Nat) : (holdCallRow s c hi).2.muts = s.muts := by
   unfold holdCallRow; cases knownValue s.spec c <;> rfl
 
 private theorem holdFrameRunBytes_muts (fr : FrameRun) :
@@ -7350,7 +7350,7 @@ private theorem withOverlap_muts {w : Int} {before : Nat} {x y : Row} {v v' : EV
         | none =>
           simp only [hy, hx] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
 
-private theorem symOrKnown_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+theorem symOrKnown_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symOrKnown s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symOrKnown at h; cases hko : knownOr x y s.known <;> simp only [hko] at h <;>
     (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl)
@@ -7364,7 +7364,7 @@ private theorem symOrSmall_muts {s s' : Sym} {x : Row} {k : Int} {j : Nat} {v : 
     cases u <;> try exact (refuse_ok h).elim
     have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; exact symOrKnown_muts e1
 
-private theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symOr s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symOr at h
   obtain ⟨⟨v1, t⟩, _, e1, h2⟩ := V.bind_ok h
@@ -7388,10 +7388,21 @@ private theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items
             | none => simp only [hp2] at e1; exact symOrKnown_muts e1
   exact (withOverlap_muts h2).trans ht
 
-private theorem symXorBitKnown_muts (s : Sym) (x y : Row) : (symXorBitKnown s x y).2.muts = s.muts := by
+theorem symOrBitKnown_muts (s : Sym) (x y : Row) : (symOrBitKnown s x y).2.muts = s.muts := by
+  unfold symOrBitKnown; repeat (first | rfl | split)
+
+theorem symXorBitKnown_muts (s : Sym) (x y : Row) : (symXorBitKnown s x y).2.muts = s.muts := by
   unfold symXorBitKnown; repeat (first | rfl | split)
 
-private theorem symXor_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+theorem symXorKnown_muts (s : Sym) (x y : Row) : (symXorKnown s x y).2.muts = s.muts := by
+  unfold symXorKnown; repeat (first | rfl | exact symXorBitKnown_muts s x y | split)
+
+theorem xorValue_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+    (h : xorValue s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
+  unfold xorValue at h
+  exact (withOverlap_muts h).trans (symXorKnown_muts s x y)
+
+theorem symXor_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symXor s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symXor xorValue at h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
@@ -7400,7 +7411,7 @@ private theorem symXor_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Item
     repeat (first | rfl | exact symXorBitKnown_muts s x y | split)
   exact (withOverlap_muts h).trans hk
 
-private theorem symMul64Known_muts (s : Sym) (x y : Row) : (symMul64Known s x y).2.muts = s.muts := by
+theorem symMul64Known_muts (s : Sym) (x y : Row) : (symMul64Known s x y).2.muts = s.muts := by
   unfold symMul64Known
   cases constOf s.facts x <;> cases constOf s.facts y
   · cases knownMul64Eq s.facts x y s.known <;> rfl
@@ -7408,17 +7419,17 @@ private theorem symMul64Known_muts (s : Sym) (x y : Row) : (symMul64Known s x y)
   · exact symLow_muts s _ _
   · rfl
 
-private theorem symMul64_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+theorem symMul64_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symMul64 s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symMul64 at h
   obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
   have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
   exact symMul64Known_muts s x y
 
-private theorem symAndBitKnown_muts (s : Sym) (x y : Row) : (symAndBitKnown s x y).2.muts = s.muts := by
+theorem symAndBitKnown_muts (s : Sym) (x y : Row) : (symAndBitKnown s x y).2.muts = s.muts := by
   unfold symAndBitKnown; repeat (first | rfl | split)
 
-private theorem symAnd_muts {oc : Option Contract} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+theorem symAnd_muts {oc : Option Contract} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symAnd oc s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   have hconst : ∀ {s s' : Sym} {x : Row} {m : Int} {v : EV} {items rest : Items},
       symAndConst oc s x m items = .ok ((v, s'), rest) → s'.muts = s.muts := by

@@ -7591,7 +7591,7 @@ def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
     callPreOk ctx s name c
     let s' ← symCall' ctx s c
     callDisjointOk ctx s c
-    pure { s' with muts := [] }
+    pure s'
 
 /-- Does this function's contract cover processor feature `what` on the current path, using the table's
 declared feature order (either unconditionally via `needs`, or conditionally via `needsIf` where `arg == k`
