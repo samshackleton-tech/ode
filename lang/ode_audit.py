@@ -1278,6 +1278,21 @@ class PackProofError(SystemExit):
         self.also_failures = list(also_failures)
 
 
+_PREFILTER_FORK_CTX = None
+
+
+def _prefilter_fork_worker(item):
+    sym, ncases = item
+    refute_conc, progs, full_spec_text, tgt, lines = _PREFILTER_FORK_CTX
+    try:
+        ref = refute_conc.refute_function(
+            progs, sym, full_spec_text, tgt, cases=ncases, line_maps=lines,
+        )
+        return (sym, ref if ref.get("status") == "FALSE" else None)
+    except Exception:
+        return (sym, None)
+
+
 def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, orig_order=None, *, folder=None):
     """Look for concrete counterexamples at the entry and all reachable helpers
     before running the symbolic prover. Checks entry first (preserving caller-attributed diagnostics),
@@ -1312,22 +1327,49 @@ def _prefilter_concrete(compiled_by_sym, export_sym, full_spec_text, target, ori
         for s_nm in (orig_order or ()):
             if s_nm != export_sym and s_nm in progs and s_nm not in check_order:
                 check_order.append(s_nm)
-        failing = []
+        to_check = []
         for sym in check_order:
             c = sp.contracts.get(sym)
             if not c:
                 continue
             if sym == export_sym and c.get("calling"):
                 continue
+            to_check.append((sym, c, 16 if sym == export_sym else 32))
+        failing = []
+        raw_jobs = os.environ.get("ODE_PROVE_JOBS", "").strip()
+        try:
+            pf_jobs = max(1, int(raw_jobs)) if raw_jobs else max(1, min(os.cpu_count() or 1, 16))
+        except ValueError:
+            pf_jobs = 1
+        import threading
+        if (pf_jobs > 1 and len(to_check) >= 4 and os.name == "posix" and hasattr(os, "fork")
+                and threading.active_count() == 1):
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            global _PREFILTER_FORK_CTX
+            _PREFILTER_FORK_CTX = (refute_conc, progs, full_spec_text, tgt, lines)
             try:
-                ref = refute_conc.refute_function(
-                    progs, sym, full_spec_text, tgt,
-                    cases=(16 if sym == export_sym else 32), line_maps=lines,
-                )
-            except Exception:
-                continue
-            if ref.get("status") == "FALSE":
-                failing.append((sym, c, ref))
+                with ProcessPoolExecutor(
+                    max_workers=min(pf_jobs, len(to_check)),
+                    mp_context=multiprocessing.get_context("fork"),
+                ) as pool:
+                    by_sym = dict(pool.map(_prefilter_fork_worker, [(s, n) for s, _, n in to_check]))
+            finally:
+                _PREFILTER_FORK_CTX = None
+            for sym, c, _ in to_check:
+                ref = by_sym.get(sym)
+                if ref is not None:
+                    failing.append((sym, c, ref))
+        else:
+            for sym, c, ncases in to_check:
+                try:
+                    ref = refute_conc.refute_function(
+                        progs, sym, full_spec_text, tgt, cases=ncases, line_maps=lines,
+                    )
+                except Exception:
+                    continue
+                if ref.get("status") == "FALSE":
+                    failing.append((sym, c, ref))
     except Exception:
         # Never block verification if concrete pre-filter cannot simulate a construct (e.g. vector/custom).
         return

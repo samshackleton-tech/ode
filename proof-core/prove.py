@@ -2588,8 +2588,11 @@ class Prover:
             else: raise SystemExit(f"prove: the verifier needs what this prover does not know: {said}")
 
 
+_ORIG_PROVER = Prover
 _ORIG_PROVER_INIT = Prover.__init__
 _ORIG_PROVER_ASK = Prover.ask
+_ORIG_REFUTATION = refutation
+_ORIG_SESSION_EXE = session.EXE
 
 
 # What the last message says where the quick search stopped early and the long search, made after it, found no
@@ -2957,6 +2960,43 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             raise
 
 
+def _prove_jobs():
+    raw = os.environ.get("ODE_PROVE_JOBS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            return 1
+    return max(1, min(os.cpu_count() or 1, 16))
+
+
+_FORK_CTX = None
+
+
+def _fork_prove_worker(item):
+    """Top-level worker for forked child processes in `discover()`.
+    Inherits read-only `statement_out`, `efforts`, `spec`, `seqs`, `counted`, `reg_list` copy-on-write."""
+    symbol, places_text, tmp_out, history_mode = item
+    statement_out, efforts, spec, seqs, counted, reg_list = _FORK_CTX
+    if history_mode == "counts":
+        hist = SearchCounts.Attempts()
+    elif history_mode == "events":
+        hist = []
+    else:
+        hist = None
+    try:
+        sec, fn_runs, fn_len = _prove_one_function(
+            symbol, places_text, statement_out, tmp_out, [], (), efforts,
+            spec, seqs, counted, reg_list, history=hist,
+        )
+        return ("ok", sec, fn_runs, fn_len, list(hist) if hist is not None else None)
+    except SystemExit as stop:
+        return ("err", str(stop), list(hist) if hist is not None else None)
+
+
+_ORIG_PROVE_ONE_FUNCTION = _prove_one_function
+
+
 def prove(spec_text, targets, statement_out, out, *, collect_all=False, stmt_lines=None, prebuilt_proofs=None, search=None):
     """targets: [(object, symbol, the text of its places)]. Writes the statement and the proof; gives
     {symbol: (search queries, lines found)}. When `collect_all=True` and an earlier helper fails,
@@ -3023,99 +3063,302 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             return None
         return lines
 
-    done, numbers = [], {}
-    for at, (obj, symbol) in enumerate(functions):
-        later = [s for _, s in functions[at + 1:]]
+    def _secondary_from_err(sym_k, ex_msg, pf_path):
+        # The short diagnostic has a smaller budget. The fact
+        # cap itself says 'refused:' but concerns only this probe.
+        if is_fact_cap_msg(ex_msg):
+            return None
+        if ("search budget exceeded" in ex_msg or "fast-fail:" in ex_msg or
+                "stopped early" in ex_msg) and not re.search(r"(?m)^refused:", ex_msg):
+            return None
+        ex_pc, _ex_fn, ex_reason = locate_failure(statement_out, pf_path, ex_msg, sym_k)
+        return {"can_sym": sym_k, "pc": ex_pc, "reason": ex_reason, "msg": ex_msg}
+
+    def _run_extra_probes(later_syms, pre_outcomes=None):
+        from concurrent.futures import ThreadPoolExecutor
+        extra_asks = int(os.environ.get("ODE_PROVE_EXTRA_MAX_ASKS", "64"))
+        extra_work = int(os.environ.get("ODE_PROVE_EXTRA_MAX_WORK", "40000"))
+        extra_solver = int(os.environ.get("ODE_PROVE_EXTRA_MAX_SOLVER_WORK", "2000000"))
+        extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
+        pre_outcomes = pre_outcomes or {}
+
+        def _check_extra(item):
+            idx_k, sym_k = item
+            if search is not None:
+                search[sym_k]['role'] = 'diagnostic'
+            if prebuilt_proofs and sym_k in prebuilt_proofs:
+                record(sym_k, 'supplied')
+                return None
+            if sym_k in pre_outcomes:
+                outcome, tmp_pf_k = pre_outcomes[sym_k]
+                try:
+                    if outcome[0] == "ok":
+                        record(sym_k, 'search')
+                        return None
+                    record(sym_k, 'search')
+                    return _secondary_from_err(sym_k, outcome[1], tmp_pf_k)
+                finally:
+                    try:
+                        if tmp_pf_k and os.path.exists(tmp_pf_k): os.unlink(tmp_pf_k)
+                    except OSError:
+                        pass
+            tmp_pf = f"{out}.extra.{idx_k}"
+            try:
+                if cdir:
+                    ck_k, _, n2c_k = proof_cache.build_fn_key(cache_inputs, sym_k, places_of[sym_k], table_path)
+                    if ck_k and cached(sym_k, ck_k, n2c_k) is not None:
+                        record(sym_k, 'cache')
+                        return None
+                _prove_one_function(
+                    sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, seqs, counted, reg_list,
+                    max_asks_cap=extra_asks,
+                    max_work_cap=extra_work,
+                    max_solver_cap=extra_solver,
+                    max_facts_cap=extra_facts,
+                    history=record(sym_k, 'search'),
+                )
+                return None
+            except SystemExit as ex_stop:
+                return _secondary_from_err(sym_k, str(ex_stop), tmp_pf)
+            finally:
+                try:
+                    if os.path.exists(tmp_pf): os.unlink(tmp_pf)
+                except OSError:
+                    pass
+
+        with ThreadPoolExecutor(max_workers=min(8, len(later_syms))) as ex_pool:
+            return [r for r in ex_pool.map(_check_extra, enumerate(later_syms)) if r is not None]
+
+    only_mode = (not FROM_THE_START) and os.path.exists(session.EXE)
+    if not only_mode:
+        # Full-file fallback (`ODE_PROVE_FROM_START=1` or missing `odeprove`): sequential with growing `done`.
+        done, numbers = [], {}
+        for at, (obj, symbol) in enumerate(functions):
+            later = [s for _, s in functions[at + 1:]]
+            if prebuilt_proofs and symbol in prebuilt_proofs:
+                record(symbol, 'supplied')
+                pb_lines = proof_body(list(prebuilt_proofs[symbol]))
+                done = list(done) + [f"for {symbol}"] + pb_lines
+                numbers[symbol] = (0, len(pb_lines))
+                continue
+            ckey, cur_to_norm, norm_to_cur = (
+                proof_cache.build_fn_key(cache_inputs, symbol, places_of[symbol], table_path)
+                if cdir else (None, {}, {})
+            )
+            if isinstance(search, SearchCounts):
+                search[symbol].update(order=at, cache_key=ckey)
+            if cdir and ckey:
+                cached_lines = cached(symbol, ckey, norm_to_cur)
+                if cached_lines is not None:
+                    record(symbol, 'cache')
+                    observe(symbol, cached_lines)
+                    CACHE_STATS["hits"] += 1
+                    done = list(done) + [f"for {symbol}"] + cached_lines
+                    numbers[symbol] = (0, len(cached_lines))
+                    continue
+                CACHE_STATS["misses"] += 1
+            prev_done_len = len(done)
+            try:
+                done, fn_runs, fn_len = _prove_one_function(
+                    symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, seqs, counted, reg_list,
+                    history=record(symbol, 'search'),
+                )
+                numbers[symbol] = (fn_runs, fn_len)
+                if len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
+                    if isinstance(search, SearchCounts):
+                        observe(symbol, done[prev_done_len + 1:])
+                    if cdir and ckey:
+                        saved = proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
+                        if isinstance(search, SearchCounts):
+                            search[symbol]['saved'] = saved
+            except SystemExit as primary_stop:
+                if not collect_all or not later:
+                    raise
+                extras = _run_extra_probes(later)
+                if not extras:
+                    raise
+                raise ProofFailure(str(primary_stop), also=extras) from primary_stop
+        write_records(out, done)
+        return numbers
+
+    # Modular `--only` discovery: every function is proved independently against callees' contracts
+    # with an O(1) per-function head (`done_prefix=[]`, `later=()`) and assembled in topological order.
+    pre_resolved = {}
+    cache_keys = {}
+    pending = []
+    for at, (_obj, symbol) in enumerate(functions):
         if prebuilt_proofs and symbol in prebuilt_proofs:
-            record(symbol, 'supplied')
             pb_lines = proof_body(list(prebuilt_proofs[symbol]))
-            done = list(done) + [f"for {symbol}"] + pb_lines
-            numbers[symbol] = (0, len(pb_lines))
+            pre_resolved[at] = ("supplied", pb_lines)
             continue
         ckey, cur_to_norm, norm_to_cur = (
             proof_cache.build_fn_key(cache_inputs, symbol, places_of[symbol], table_path)
             if cdir else (None, {}, {})
         )
-        if isinstance(search, SearchCounts):
-            # Producer work only. Packing may sort the JSON by symbol, so
-            # retain order to distinguish earlier writes in this same pack.
-            search[symbol].update(order=at, cache_key=ckey)
+        cache_keys[at] = (ckey, cur_to_norm)
         if cdir and ckey:
             cached_lines = cached(symbol, ckey, norm_to_cur)
             if cached_lines is not None:
-                record(symbol, 'cache')
-                observe(symbol, cached_lines)
-                CACHE_STATS["hits"] += 1
-                done = list(done) + [f"for {symbol}"] + cached_lines
-                numbers[symbol] = (0, len(cached_lines))
+                pre_resolved[at] = ("cache", cached_lines)
                 continue
-            CACHE_STATS["misses"] += 1
-        prev_done_len = len(done)
+        pending.append((at, symbol))
+
+    jobs = _prove_jobs()
+    can_parallel = (
+        jobs > 1
+        and len(pending) > 1
+        and Prover is _ORIG_PROVER
+        and Prover.__init__ is _ORIG_PROVER_INIT
+        and Prover.ask is _ORIG_PROVER_ASK
+        and _prove_one_function is _ORIG_PROVE_ONE_FUNCTION
+        and refutation is _ORIG_REFUTATION
+        and session.EXE == _ORIG_SESSION_EXE
+    )
+    history_mode = (
+        "counts" if isinstance(search, SearchCounts)
+        else ("events" if search is not None else None)
+    )
+    tmp_paths = {at: f"{out}.fn.{at}" for at, _ in pending}
+    outcomes = {}
+
+    if can_parallel:
+        from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+        n_workers = min(jobs, len(pending))
+        use_fork = os.name == "posix" and hasattr(os, "fork") and threading.active_count() == 1
+        global _FORK_CTX
+        if use_fork:
+            import multiprocessing
+            _FORK_CTX = (statement_out, efforts, spec, seqs, counted, reg_list)
+            pool_cm = ProcessPoolExecutor(max_workers=n_workers, mp_context=multiprocessing.get_context("fork"))
+        else:
+            pool_cm = ThreadPoolExecutor(max_workers=n_workers)
         try:
-            done, fn_runs, fn_len = _prove_one_function(
-                symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, seqs, counted, reg_list,
-                history=record(symbol, 'search'),
-            )
-            numbers[symbol] = (fn_runs, fn_len)
-            if len(done) > prev_done_len and done[prev_done_len] == f"for {symbol}":
+            with pool_cm as pool:
+                fut_to_at = {}
+                at_to_fut = {}
+                for at, symbol in pending:
+                    if use_fork:
+                        fut = pool.submit(_fork_prove_worker, (symbol, places_of[symbol], tmp_paths[at], history_mode))
+                    else:
+                        def _thread_run(sym=symbol, pl=places_of[symbol], tp=tmp_paths[at]):
+                            h = (SearchCounts.Attempts() if history_mode == "counts"
+                                 else ([] if history_mode == "events" else None))
+                            try:
+                                sec, fn_runs, fn_len = _prove_one_function(
+                                    sym, pl, statement_out, tp, [], (), efforts,
+                                    spec, seqs, counted, reg_list, history=h,
+                                )
+                                return ("ok", sec, fn_runs, fn_len, list(h) if h is not None else None)
+                            except SystemExit as stop:
+                                return ("err", str(stop), list(h) if h is not None else None)
+                        fut = pool.submit(_thread_run)
+                    fut_to_at[fut] = at
+                    at_to_fut[at] = fut
+                inflight = set(fut_to_at)
+                earliest_err = None
+                while inflight:
+                    done_futs, inflight = wait(inflight, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        at_k = fut_to_at[fut]
+                        res = fut.result()
+                        outcomes[at_k] = res
+                        if res[0] == "err":
+                            if earliest_err is None or at_k < earliest_err:
+                                earliest_err = at_k
+                                for at_j, fut_j in at_to_fut.items():
+                                    if at_j > earliest_err and fut_j in inflight:
+                                        if fut_j.cancel():
+                                            inflight.discard(fut_j)
+                    if earliest_err is not None and not any(fut_to_at[f] < earliest_err for f in inflight):
+                        for f in list(inflight):
+                            if f.cancel():
+                                inflight.discard(f)
+                        break
+        finally:
+            if use_fork:
+                _FORK_CTX = None
+    else:
+        for at, symbol in pending:
+            hist = record(symbol, 'search')
+            try:
+                sec, fn_runs, fn_len = _prove_one_function(
+                    symbol, places_of[symbol], statement_out, tmp_paths[at], [], (), efforts,
+                    spec, seqs, counted, reg_list, history=hist,
+                )
+                outcomes[at] = ("ok", sec, fn_runs, fn_len, None)
+            except SystemExit as stop:
+                outcomes[at] = ("err", str(stop), None)
+                break
+
+    def _cleanup_tmps():
+        for tp in tmp_paths.values():
+            try:
+                if os.path.exists(tp): os.unlink(tp)
+            except OSError:
+                pass
+
+    done, numbers = [], {}
+    try:
+        for at, (_obj, symbol) in enumerate(functions):
+            later = [s for _, s in functions[at + 1:]]
+            if at in pre_resolved:
+                kind, lines = pre_resolved[at]
+                if kind == "supplied":
+                    record(symbol, 'supplied')
+                    done.extend([f"for {symbol}"] + lines)
+                    numbers[symbol] = (0, len(lines))
+                    continue
+                ckey, _ = cache_keys[at]
                 if isinstance(search, SearchCounts):
-                    observe(symbol, done[prev_done_len + 1:])
-                if cdir and ckey:
-                    saved = proof_cache.store(cdir, ckey, cur_to_norm, done[prev_done_len + 1:])
+                    search[symbol].update(order=at, cache_key=ckey)
+                record(symbol, 'cache')
+                observe(symbol, lines)
+                CACHE_STATS["hits"] += 1
+                done.extend([f"for {symbol}"] + lines)
+                numbers[symbol] = (0, len(lines))
+                continue
+            ckey, cur_to_norm = cache_keys.get(at, (None, {}))
+            if isinstance(search, SearchCounts):
+                search[symbol].update(order=at, cache_key=ckey)
+            if cdir and ckey:
+                CACHE_STATS["misses"] += 1
+            res = outcomes[at]
+            if can_parallel:
+                hist_dst = record(symbol, 'search')
+                if hist_dst is not None and res[-1]:
+                    hist_dst.extend(res[-1])
+            if res[0] == "ok":
+                _, sec, fn_runs, fn_len, _ = res
+                done.extend(sec)
+                numbers[symbol] = (fn_runs, fn_len)
+                if sec and sec[0] == f"for {symbol}":
                     if isinstance(search, SearchCounts):
-                        search[symbol]['saved'] = saved
-        except SystemExit as primary_stop:
-            if not collect_all or not later:
-                raise
-            from concurrent.futures import ThreadPoolExecutor
-            extra_asks = int(os.environ.get("ODE_PROVE_EXTRA_MAX_ASKS", "64"))
-            extra_work = int(os.environ.get("ODE_PROVE_EXTRA_MAX_WORK", "40000"))
-            extra_solver = int(os.environ.get("ODE_PROVE_EXTRA_MAX_SOLVER_WORK", "2000000"))
-            extra_facts = int(os.environ.get("ODE_PROVE_EXTRA_MAX_FACTS", "600"))
-            def _check_extra(item):
-                idx_k, sym_k = item
-                if search is not None:
-                    search[sym_k]['role'] = 'diagnostic'
-                if prebuilt_proofs and sym_k in prebuilt_proofs:
-                    record(sym_k, 'supplied')
-                    return None
-                tmp_pf = f"{out}.extra.{idx_k}"
-                try:
-                    if cdir:
-                        ck_k, _, n2c_k = proof_cache.build_fn_key(cache_inputs, sym_k, places_of[sym_k], table_path)
-                        if ck_k and cached(sym_k, ck_k, n2c_k) is not None:
-                            record(sym_k, 'cache')
-                            return None
-                    _prove_one_function(
-                        sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, seqs, counted, reg_list,
-                        max_asks_cap=extra_asks,
-                        max_work_cap=extra_work,
-                        max_solver_cap=extra_solver,
-                        max_facts_cap=extra_facts,
-                        history=record(sym_k, 'search'),
-                    )
-                    return None
-                except SystemExit as ex_stop:
-                    ex_msg = str(ex_stop)
-                    # The short diagnostic has a smaller budget. The fact
-                    # cap itself says 'refused:' but concerns only this probe.
-                    if is_fact_cap_msg(ex_msg):
-                        return None
-                    if ("search budget exceeded" in ex_msg or "fast-fail:" in ex_msg or
-                            "stopped early" in ex_msg) and not re.search(r"(?m)^refused:", ex_msg):
-                        return None
-                    ex_pc, _ex_fn, ex_reason = locate_failure(statement_out, tmp_pf, ex_msg, sym_k)
-                    return {"can_sym": sym_k, "pc": ex_pc, "reason": ex_reason, "msg": ex_msg}
-                finally:
-                    try:
-                        if os.path.exists(tmp_pf): os.unlink(tmp_pf)
-                    except OSError:
-                        pass
-            with ThreadPoolExecutor(max_workers=min(8, len(later))) as ex_pool:
-                extras = [r for r in ex_pool.map(_check_extra, enumerate(later)) if r is not None]
-            if not extras:
-                raise
-            raise ProofFailure(str(primary_stop), also=extras) from primary_stop
+                        observe(symbol, sec[1:])
+                    if cdir and ckey:
+                        saved = proof_cache.store(cdir, ckey, cur_to_norm, sec[1:])
+                        if isinstance(search, SearchCounts):
+                            search[symbol]['saved'] = saved
+            else:
+                err_msg = res[1]
+                # Assemble prefix + failing partial proof into `out` so `locate_failure` finds exact PC.
+                part_lines = []
+                if os.path.exists(tmp_paths[at]):
+                    with open(tmp_paths[at], "rb") as _pf:
+                        part_lines = records(_pf.read())
+                write_records(out, done + part_lines)
+                if not collect_all or not later:
+                    raise SystemExit(err_msg)
+                pre_extra = {}
+                for j_at in range(at + 1, len(functions)):
+                    if j_at in outcomes:
+                        _, sym_j = functions[j_at]
+                        pre_extra[sym_j] = (outcomes[j_at], tmp_paths.get(j_at))
+                extras = _run_extra_probes(later, pre_outcomes=pre_extra)
+                if not extras:
+                    raise SystemExit(err_msg)
+                raise ProofFailure(err_msg, also=extras)
+    finally:
+        _cleanup_tmps()
     write_records(out, done)
     return numbers
 
