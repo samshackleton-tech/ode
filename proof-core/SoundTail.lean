@@ -620,7 +620,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           hbranch.resolve_right (fun ⟨cw, _, _, _, _, h1, h2, _, _, hn0, _⟩ => by omega)
         simp only at h'
         obtain ⟨_, r1, hbounds, h'⟩ := V.bind_ok h'
-        obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
+        obtain ⟨xw, b, n0, how, hnm, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
         have hwm := List.mem_of_getElem? how
         have hout := E.outAt hwm
         have rmem : (run, r, n) ∈ c.outs := by rw [houts]; exact List.mem_cons_self ..
@@ -810,9 +810,20 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               simp only [List.getElem_map, List.getElem_range]
               rw [← this]; rfl
           rw [← hl_eq]; exact hval'
-        have Hafter := afterCallW_holds E c (c.stackAt st) hregs H0 wf0 hrsp (by omega) (by omega) hkeep psmall how
+        have Hafter := afterCallW_holds E c (c.stackAt st) hregs H0 wf0 hrsp (by omega) (by omega) hkeep psmall how hnm
           (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnl hlt hrun hkeys (bytes := true) (rfs := []) (recVal := none) (Or.inl ⟨rfl, hheld⟩) hvec2 rg hrg_h
-        have wafter := afterCallW_wf wf0 c hregs 0 plan.w plan.first (n / 4) plan.g hkeys true [] (fun h => by simp at h) rg (fun r0 hr0 => let ⟨h1, h2, _⟩ := hrg_h r0 hr0; ⟨h1, h2⟩)
+        have wafter := afterCallW_wf wf0 c hregs 0 plan.w plan.first (n / 4) plan.g hkeys true [] (fun h => by simp at h) hnm rg
+          (fun r0 hr0 => by
+            obtain ⟨h1, h2, _⟩ := hrg_h r0 hr0
+            refine ⟨h1, h2, ?_⟩
+            rw [hrg_eq] at hr0; unfold outRangeOf at hr0
+            split at hr0; · cases hr0
+            split at hr0; · cases hr0
+            split at hr0
+            · split at hr0
+              · injection hr0 with hr0; subst hr0; exact hnm
+              · cases hr0
+            · cases hr0)
         rw [hwords] at h'
         have hs2p_ret0 : s2p.reg c.retReg = s2.reg c.retReg := by simp [s2p, setReg, (retReg_spec c).2.1]
         obtain ⟨ρ', hcr'⟩ := assumeCallRet_tail E h' H0 wf0 (fun _ m => T.arg_lt m) Hafter wafter
@@ -853,17 +864,17 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         cases V.pure_ok h
         obtain ⟨run, r, n, e, ids, env, args, vs, d, houts, hinouts, hens, erun, epart, hcr, hce, hpenv, hown, hglen, hT, hwl, hfd, hfk,
           hkeys, hdl, hwords, hshape⟩ := callWby_spec (find := fun isInout r n => if isInout then callRun ctx s1 r n else callRunWrite ctx s1 r n) (inFrame := false) hplan
-        have hrun : ∃ xw b n0, ctx.contract.outs[plan.w]? = some (xw, b, n0) ∧ n % 4 = 0 ∧ 4 * plan.first + n ≤ n0 ∧
+        have hrun : ∃ xw b n0, ctx.contract.outs[plan.w]? = some (xw, b, n0) ∧ mutRun ctx plan.w = false ∧ n % 4 = 0 ∧ 4 * plan.first + n ≤ n0 ∧
             (∀ ρ : Nat → Int, ev ρ (s1.reg r) = ρ b + ((4 * plan.first : Nat) : Int)) ∧ (∀ e ∈ s1.wrote, e.1 ≠ plan.w) ∧
             (c.inouts = [(run, r, n)] → (xw, b, n0) ∈ ctx.contract.inouts ∧ writtenIds s1.wroteW plan.w (n / 4) plan.first = some ids) := by
           rcases hinouts with hin | hin
           · simp only [hin, beq_self_eq_true, ↓reduceIte] at hcr
-            obtain ⟨xw, b, n0, how, hio, n4, hfit, hreg_r, hnow, hwi⟩ := callRun_spec hcr
-            exact ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow, fun _ => ⟨hio, hwi⟩⟩
+            obtain ⟨xw, b, n0, how, hnm, hio, n4, hfit, hreg_r, hnow, hwi⟩ := callRun_spec hcr
+            exact ⟨xw, b, n0, how, hnm, n4, hfit, hreg_r, hnow, fun _ => ⟨hio, hwi⟩⟩
           · simp only [hin, show (([] : List (String × Nat × Nat)) == [(run, r, n)]) = false from rfl, Bool.false_eq_true, ↓reduceIte] at hcr
-            obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
-            exact ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow, fun h => by rw [hin] at h; cases h⟩
-        obtain ⟨xw, b, n0, how, n4, hfit, hreg_r, hnow, hioSpec⟩ := hrun
+            obtain ⟨xw, b, n0, how, hnm, n4, hfit, hreg_r, hnow⟩ := callRunWrite_spec hcr
+            exact ⟨xw, b, n0, how, hnm, n4, hfit, hreg_r, hnow, fun h => by rw [hin] at h; cases h⟩
+        obtain ⟨xw, b, n0, how, hnm, n4, hfit, hreg_r, hnow, hioSpec⟩ := hrun
         have hwm := List.mem_of_getElem? how
         have hout := E.outAt hwm
         have rmem : (run, r, n) ∈ c.outs := by rw [houts]; exact List.mem_cons_self ..
@@ -1161,9 +1172,9 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 rw [show s0.reg b + 4 * (plan.first + k) + bb = s0.reg b + 4 * plan.first + (4 * k + bb) by omega, this, ← getD_of_lt l 0 hlt']
                 exact (hlget k (by omega) bb hbb).trans (by rw [getD_of_lt nums' 0 h1])
             subst heqn; exact ⟨d, hfd, hdl, hv'⟩
-          have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how
+          have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how hnm
             (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := none) hheld hvec2 none (fun _ h => nomatch h)
-          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun h => by simp [hnoRec] at h) none (fun _ h => nomatch h)
+          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun h => by simp [hnoRec] at h) hnm none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨_, hct.then (hft.then (CT.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums none,
             by rw [afterCallW_nvars]; show s1.nvars ≤ s1.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩))⟩
@@ -1180,9 +1191,9 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             have := hlm (4 * k + bb) lt'; simp only [afterTail, hrb] at this
             rw [show s0.reg b + 4 * (plan.first + k) + bb = s0.reg b + 4 * plan.first + (4 * k + bb) by omega, this, ← getD_of_lt l 0 lt']
             exact hlget k (by omega) bb hbb
-          have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how
+          have Hafter := afterCallW_holds E c (c.stackAt st) hregs HT wfT hrsp (by omega) (by omega) hkeep psmall how hnm
             (show 4 * (plan.first + n / 4) ≤ n0 by omega) hnow hmem2 hdata2 hnums hlt hrun hkeys (bytes := false) (rfs := plan.recFields) (recVal := some (.record fvs)) (Or.inr ⟨hne, d, fvs, rfl, hrf, hv⟩) hvec2 none (fun _ h => nomatch h)
-          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun _ => by omega) none (fun _ h => nomatch h)
+          have wafter := afterCallW_wf wfT c hregs 0 plan.w plan.first (n / 4) plan.g hkeys false plan.recFields (fun _ => by omega) hnm none (fun _ h => nomatch h)
           rw [hwords]
           exact ⟨_, hct.then (hft.then (CT.then ⟨afterRhoW_agree c.regs s1.nvars ρ s2p nums (some (.record fvs)),
             by rw [afterCallW_nvars]; show s1.nvars ≤ s1.nvars + c.regs + n / 4 + _; omega, Hafter, wafter⟩))⟩
@@ -1328,7 +1339,15 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         simp only [callArgClean.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
         simp only [hnx, Bool.false_eq_true, ite_false] at hv ⊢
         exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
-    | out _ | fixed _ | inout _ | valArray _ _ =>
+    | inout _ =>
+      simp only [envIn, List.lookup_cons] at hv ⊢
+      cases hnx : (x == n) with
+      | true => simp [callArgClean.go, str_beq_comm n x, hnx] at h
+      | false =>
+        simp only [callArgClean.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
+        simp only [hnx, Bool.false_eq_true, ite_false] at hv ⊢
+        exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
+    | out _ | fixed _ | valArray _ _ _ =>
       simp only [envIn] at hv ⊢
       simp only [callArgClean.go] at h
       exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
@@ -1520,7 +1539,14 @@ theorem tailArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Settin
       | false =>
         simp only [callArgExpr.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
         exact tailArgExpr_spec E T H args regs x e' hregs' h
-    | out _ | fixed _ | inout _ | valArray _ _ =>
+    | inout _ =>
+      simp only [envIn, List.lookup_cons]
+      cases hnx : (x == n) with
+      | true => simp [callArgExpr.go, str_beq_comm n x, hnx] at h
+      | false =>
+        simp only [callArgExpr.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
+        exact tailArgExpr_spec E T H args regs x e' hregs' h
+    | out _ | fixed _ | valArray _ _ _ =>
       simp only [envIn]; simp only [callArgExpr.go] at h
       exact tailArgExpr_spec E T H args regs x e' hregs' h
 
@@ -1659,12 +1685,13 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     (hq : callQuiet ctx s c = true) :
     c.traceAgree ctx.defs (afterTail q sta) (afterTail q stb) := by
   simp only [callQuiet, Bool.and_eq_true] at hq
-  obtain ⟨⟨⟨⟨hregs, hfix⟩, _⟩, hrun⟩, htexpr⟩ := hq
+  obtain ⟨⟨⟨⟨⟨hregs, hfix⟩, hinouts⟩, _⟩, hrun⟩, htexpr⟩ := hq
   have regs : ∀ r ∈ c.cleanAtEntry, sta.marks.reg r = false := fun r hr =>
     Ma.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))
   have At : Alike (afterTail q sta) (afterTail q stb) := afterTail_alike A
   refine ⟨rfl, At.data, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
     fun r hr => At.reg r (regs r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
+    fun x r n hm hnh k hk => ?_,
     fun e he v => tailExprClean_same Ea Eb ta T Ha Hb Ma Mb A (List.all_eq_true.mp htexpr e he) v⟩
   · -- `c.backTo (afterTail q sta) = c.backTo (afterTail q stb)`
     rw [T.backTo_eq Ea Ha q, T.backTo_eq Eb Hb q]
@@ -1714,6 +1741,27 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     have hff := List.all_eq_true.mp hfix (x, r, n) hm
     simp only [T.noFrameFix (x, r, n) hm, Bool.or_false, List.contains_iff_mem] at hff
     exact absurd hff hnh
+  · -- clean inout-run bytes agree (either in `c.hidden` or clean frame cells)
+    have hio := List.all_eq_true.mp hinouts (x, r, n) hm
+    rcases Bool.or_eq_true_iff.mp hio with hh | hframe
+    · exact absurd (List.contains_iff_mem.mp hh) hnh
+    · cases hfr : frameAt s r with
+      | none => simp [hfr] at hframe
+      | some o =>
+        simp only [hfr, Bool.and_eq_true, decide_eq_true_eq] at hframe
+        obtain ⟨n8, hcells⟩ := hframe
+        have hr16 := T.arg_lt (inoutsIn_mem c.args c.argRegs x r n hm)
+        have hreq : sta.reg r = stb.reg r := A.reg r (regs r (inout_base_clean c hm))
+        have vr : (sta.reg r : Int) = a0.reg RSP + o := by
+          have h1 := Ha.reg r hr16; unfold frameAt at hfr
+          have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
+        have hin : k / 8 < n / 8 := by omega
+        have hc := List.all_eq_true.mp hcells (k / 8) (List.mem_range.mpr hin)
+        obtain ⟨c1, c2, c3⟩ := Ma.frame _ (List.contains_iff_mem.mp hc)
+        have hs := Ea.stack
+        have he : sta.reg r + k = ((a0.reg RSP : Int) + (o + 8 * ((k / 8 : Nat) : Int))).toNat + k % 8 := by omega
+        show sta.mem (sta.reg r + k) = stb.mem (stb.reg r + k)
+        rw [← hreq, A.mem _ (by rw [he]; exact c3 (k % 8) (by omega))]
 
 /-- Single-run-marks version of `tailArgClean_agree` (for functions with `hasSelect = true`). -/
 theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
@@ -1822,7 +1870,14 @@ theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
         exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
-    | out _ | fixed _ | inout _ | valArray _ _ =>
+    | inout _ =>
+      simp only [envIn, List.lookup_cons]
+      cases hxn : (x == n) with
+      | true => simp [callArgClean.go, str_beq_comm n x, hxn] at h
+      | false =>
+        simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
+        exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
+    | out _ | fixed _ | valArray _ _ _ =>
       simp only [envIn]
       simp only [callArgClean.go] at h
       exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
@@ -2012,12 +2067,13 @@ theorem tailQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
     (hq : callQuiet ctx s c = true) :
     c.traceAgree ctx.defs (afterTail q sta) (afterTail q stb) := by
   simp only [callQuiet, Bool.and_eq_true] at hq
-  obtain ⟨⟨⟨⟨hregs, hfix⟩, _⟩, hrun⟩, htexpr⟩ := hq
+  obtain ⟨⟨⟨⟨⟨hregs, hfix⟩, hinouts⟩, _⟩, hrun⟩, htexpr⟩ := hq
   have regs : ∀ r ∈ c.cleanAtEntry, sta.marks.reg r = false := fun r hr =>
     Ma.reg r (List.contains_iff_mem.mp (List.all_eq_true.mp hregs r hr))
   have At : Alike (afterTail q sta) (afterTail q stb) := afterTail_alike A
   refine ⟨rfl, At.data, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
     fun r hr => At.reg r (regs r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
+    fun x r n hm hnh k hk => ?_,
     fun e he v => tailExprClean_alike Ea hq0 hsel T Ha Ma A hregs (List.all_eq_true.mp htexpr e he) v⟩
   · -- `c.backTo (afterTail q sta) = c.backTo (afterTail q stb)`
     unfold Contract.backTo
@@ -2093,5 +2149,26 @@ theorem tailQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
     have hff := List.all_eq_true.mp hfix (x, r, n) hm
     simp only [T.noFrameFix (x, r, n) hm, Bool.or_false, List.contains_iff_mem] at hff
     exact absurd hff hnh
+  · -- clean inout-run bytes agree
+    have hio := List.all_eq_true.mp hinouts (x, r, n) hm
+    rcases Bool.or_eq_true_iff.mp hio with hh | hframe
+    · exact absurd (List.contains_iff_mem.mp hh) hnh
+    · cases hfr : frameAt s r with
+      | none => simp [hfr] at hframe
+      | some o =>
+        simp only [hfr, Bool.and_eq_true, decide_eq_true_eq] at hframe
+        obtain ⟨n8, hcells⟩ := hframe
+        have hr16 := T.arg_lt (inoutsIn_mem c.args c.argRegs x r n hm)
+        have hreq : sta.reg r = stb.reg r := A.reg r (regs r (inout_base_clean c hm))
+        have vr : (sta.reg r : Int) = a0.reg RSP + o := by
+          have h1 := Ha.reg r hr16; unfold frameAt at hfr
+          have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
+        have hin : k / 8 < n / 8 := by omega
+        have hc := List.all_eq_true.mp hcells (k / 8) (List.mem_range.mpr hin)
+        obtain ⟨c1, c2, c3⟩ := Ma.frame _ (List.contains_iff_mem.mp hc)
+        have hs := Ea.stack
+        have he : sta.reg r + k = ((a0.reg RSP : Int) + (o + 8 * ((k / 8 : Nat) : Int))).toNat + k % 8 := by omega
+        show sta.mem (sta.reg r + k) = stb.mem (stb.reg r + k)
+        rw [← hreq, A.mem _ (by rw [he]; exact c3 (k % 8) (by omega))]
 
 end Ode

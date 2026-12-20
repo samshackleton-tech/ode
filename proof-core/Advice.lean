@@ -288,6 +288,8 @@ mutual
     | .region i => heldRegion ctx i
     | .slice i off len => s!"slice({heldRegion ctx i}, {heldRow off}, {heldRow len})"
     | .seq n f args eb => s!"seq({n}, {eb}, {f}({String.intercalate ", " (heldArgs ctx args)}))"
+    | .inRun w => s!"inRun#{w}"
+    | .put base o v _ => s!"put({heldArg ctx base}, {heldRow o}, {heldRow v})"
 
   private def heldArgs (ctx : Ctx) : List (Option SVal) → List String
     | [] => []

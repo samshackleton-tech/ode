@@ -20,7 +20,7 @@ from ode2_parse import (
     TypeRef, PrimType, IntType, ArrayType, SliceType, RefType, NamedType, PredType,
     Block, LetStmt, ExprStmt,
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, CompExpr, ListExpr, RefExpr, OldExpr,
+    FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
 from ode2_ocl import format_type, format_expr, format_block_inline
 
@@ -351,6 +351,12 @@ class _Canon2:
             return CompExpr(body=self.rw_expr(e.body, sub, vcount), var=vn, lo=lo2, hi=hi2, line=e.line)
         if isinstance(e, ListExpr):
             return ListExpr(elems=[self.rw_expr(x, env, vcount) for x in e.elems], line=e.line)
+        if isinstance(e, WithExpr):
+            return WithExpr(
+                base=self.rw_expr(e.base, env, vcount),
+                puts=[(self.rw_expr(k, env, vcount), self.rw_expr(v, env, vcount)) for k, v in e.puts],
+                line=e.line,
+            )
         if isinstance(e, OldExpr):
             return OldExpr(expr=self.rw_expr(e.expr, env, vcount), line=e.line)
         if isinstance(e, RefExpr):
@@ -672,6 +678,12 @@ def _rename_ast_names(node, top_map, bound=frozenset()):
         return CompExpr(body=_rename_ast_names(node.body, top_map, bound | {node.var}), var=node.var, lo=_rename_ast_names(node.lo, top_map, bound), hi=_rename_ast_names(node.hi, top_map, bound), line=node.line)
     if isinstance(node, ListExpr):
         return ListExpr(elems=[_rename_ast_names(x, top_map, bound) for x in node.elems], line=node.line)
+    if isinstance(node, WithExpr):
+        return WithExpr(
+            base=_rename_ast_names(node.base, top_map, bound),
+            puts=[(_rename_ast_names(k, top_map, bound), _rename_ast_names(v, top_map, bound)) for k, v in node.puts],
+            line=node.line,
+        )
     if isinstance(node, OldExpr):
         return OldExpr(expr=_rename_ast_names(node.expr, top_map, bound), line=node.line)
     if isinstance(node, RefExpr):
@@ -808,6 +820,10 @@ def _collect_idents_in_node(node, out):
         _collect_idents_in_node(node.body, out); _collect_idents_in_node(node.lo, out); _collect_idents_in_node(node.hi, out)
     elif isinstance(node, ListExpr):
         for x in node.elems: _collect_idents_in_node(x, out)
+    elif isinstance(node, WithExpr):
+        _collect_idents_in_node(node.base, out)
+        for k, v in node.puts:
+            _collect_idents_in_node(k, out); _collect_idents_in_node(v, out)
     elif isinstance(node, (OldExpr, RefExpr)):
         _collect_idents_in_node(node.expr, out)
 

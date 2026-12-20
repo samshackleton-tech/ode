@@ -120,6 +120,7 @@ def SVal.bounded (n : Nat) : SVal → Prop
   | .lin r => Ode.bounded n r
   | .slice _ off len => Ode.bounded n off ∧ Ode.bounded n len
   | .seq _ _ args _ => SVal.boundedArgs n args
+  | .put base o v _ => base.bounded n ∧ Ode.bounded n o ∧ Ode.bounded n v
   | _ => True
 
 def SVal.boundedArgs (n : Nat) : List (Option SVal) → Prop
@@ -232,6 +233,11 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
   words : WordsWF s
   known : ∀ k ∈ s.known, k.wf s.nvars s.terms.length
   range : ∀ rg, s.range = some rg → bounded s.nvars rg.lo ∧ ∀ v ∈ rg.args, v.bounded s.nvars
+  muts : ∀ w mv, (w, mv) ∈ s.muts → mv.bounded s.nvars
+  inBytes : ∀ v w o, (v, w, o) ∈ s.inBytes → v < s.nvars ∧ bounded s.nvars o
+  noMutWrote : ∀ w o x, (w, o, x) ∈ s.wrote → mutRun ctx w = false
+  noMutWroteW : ∀ w j i, (w, j, i) ∈ s.wroteW → mutRun ctx w = false
+  noMutRange : ∀ rg, s.range = some rg → mutRun ctx rg.w = false
 
 /-- The unknowns of the registers at entry are in use. -/
 theorem WF.regs {ctx : Ctx} {s : Sym} (wf : WF ctx s) : ctx.nreg ≤ s.nvars := Nat.le_of_succ_le wf.base
@@ -453,6 +459,14 @@ noncomputable def semv (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Va
   | .bool b => .bool b
   | .seq len f args eb =>
     .bytes ((List.range (len * eb)).map fun k => (seqByteVal ctx.defs f (semvArgs ctx s0 ρ args) (k / eb) / (256 ^ (k % eb))) % 256)
+  | .inRun w =>
+    match ctx.contract.outs[w]? with
+    | some (_, base, n) => .bytes ((List.range n).map fun k => (s0.mem (s0.reg base + k)).val)
+    | none => .bytes []
+  | .put base o v _ =>
+    match semv ctx s0 ρ base with
+    | .list l => .list (l.set (ev ρ o).toNat (.int (ev ρ v)))
+    | _ => .bytes []
 
 noncomputable def semvArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → List (Option Val)
   | [] => []
@@ -482,6 +496,12 @@ def SVal.valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : SVal → Prop
       match findDef ctx.defs f with
       | some d => Value ctx.defs (d.params.zip (args.map (fun a => match a with | some v => semv ctx s0 ρ v | none => .int k))) d.body (.int b)
       | none => False
+  | .inRun w => (ctx.contract.outs[w]?).isSome
+  | .put base o v _ =>
+    base.valid ctx s0 ρ ∧
+    match mutValLen ctx base with
+    | some n => 0 ≤ ev ρ o ∧ ev ρ o < n ∧ 0 ≤ ev ρ v ∧ ev ρ v < 256
+    | none => False
   | _ => True
 
 def SVal.validArgs (ctx : Ctx) (s0 : State) (ρ : Nat → Int) : List (Option SVal) → Prop
@@ -723,6 +743,15 @@ structure Holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (s : Sym) (st : Stat
   known : ∀ k ∈ s.known, k.holds ctx s0 ρ s.terms
   range : ∀ rg, s.range = some rg → RangeHolds ctx s0 ρ rg st.mem
   vecIntact : ∀ r ∈ s.vecIntact, st.vec r = s0.vec r
+  muts : ∀ w mv, (w, mv) ∈ s.muts → mutRun ctx w = true ∧ ∃ nm r n bs,
+    ctx.contract.outs[w]? = some (nm, r, n) ∧
+    mutValLen ctx mv = some n ∧
+    mv.valid ctx s0 ρ ∧
+    semv ctx s0 ρ mv = .bytes bs ∧ bs.length = n ∧
+    ∀ k (h : k < bs.length), (st.mem (s0.reg r + k)).val = bs[k]
+  inBytes : ∀ v w o, (v, w, o) ∈ s.inBytes → ∃ nm r n,
+    ctx.contract.outs[w]? = some (nm, r, n) ∧
+    0 ≤ ev ρ o ∧ ev ρ o < n ∧ ρ v = (s0.mem (s0.reg r + (ev ρ o).toNat)).val
 
 /-- What a called function may read of the program's read-only data, its caller may read: the data lies at
 the call where it lay at the caller's entry. -/
@@ -749,6 +778,10 @@ theorem semv_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : �
   | .slice k off len, hb, a => by simp only [semv]; rw [ev_agree hb.1 a, ev_agree hb.2 a]
   | .bool b, _, _ => rfl
   | .seq len f args eb, hb, a => by simp only [semv]; rw [@semvArgs_agree ctx s0 n ρ ρ' args hb a]
+  | .inRun _, _, _ => rfl
+  | .put base o v _, hb, a => by
+    simp only [semv]
+    rw [@semv_agree ctx s0 n ρ ρ' base hb.1 a, ev_agree hb.2.1 a, ev_agree hb.2.2 a]
 
 theorem semvArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → semvArgs ctx s0 ρ args = semvArgs ctx s0 ρ' args
@@ -785,6 +818,12 @@ theorem SVal.valid_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → In
       refine ⟨heb, h1.mpr hva, fun k hk => ?_⟩
       obtain ⟨b, hblt, hb'⟩ := hkb k hk
       exact ⟨b, hblt, by rw [hmap k]; exact hb'⟩
+
+  | .inRun _, _, _ => Iff.rfl
+  | .put base o v _, hb, a => by
+    simp only [SVal.valid]
+    rw [ev_agree hb.2.1 a, ev_agree hb.2.2 a]
+    exact and_congr (@SVal.valid_agree ctx s0 n ρ ρ' base hb.1 a) Iff.rfl
 
 theorem SVal.validArgs_agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} : ∀ {args : List (Option SVal)},
     SVal.boundedArgs n args → Agree n ρ ρ' → (SVal.validArgs ctx s0 ρ args ↔ SVal.validArgs ctx s0 ρ' args)
@@ -1012,6 +1051,8 @@ theorem SVal.bounded_mono {n m : Nat} (h : n ≤ m) : ∀ {v : SVal}, v.bounded 
   | .slice _ _ _, hb => ⟨Ode.bounded_mono h hb.1, Ode.bounded_mono h hb.2⟩
   | .bool _, _ => trivial
   | .seq _ _ args _, hb => @SVal.boundedArgs_mono n m h args hb
+  | .inRun _, _ => trivial
+  | .put base _ _ _, hb => ⟨@SVal.bounded_mono n m h base hb.1, Ode.bounded_mono h hb.2.1, Ode.bounded_mono h hb.2.2⟩
 
 theorem SVal.boundedArgs_mono {n m : Nat} (h : n ≤ m) : ∀ {args : List (Option SVal)}, SVal.boundedArgs n args → SVal.boundedArgs m args
   | [], _ => trivial
@@ -1091,6 +1132,15 @@ theorem Holds.agree {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sym} {s
   known k m := Known.holds_mono (wf.known k m) a wf.words.table wf.words.atoms (Ext.refl _) (h.known k m)
   range rg hr := RangeHolds.agree (wf.range rg hr).1 (wf.range rg hr).2 a (h.range rg hr)
   vecIntact := h.vecIntact
+  muts w mv m := by
+    obtain ⟨hmr, nm, r, n, bs, h1, hml, h2, h3, h4, h5⟩ := h.muts w mv m
+    exact ⟨hmr, nm, r, n, bs, h1, hml, (SVal.valid_agree (wf.muts w mv m) a).mp h2,
+      (semv_agree (wf.muts w mv m) a).symm.trans h3, h4, h5⟩
+  inBytes v w o m := by
+    obtain ⟨nm, r, n, h1, h2, h3, h4⟩ := h.inBytes v w o m
+    have e := ev_agree (wf.inBytes v w o m).2 a
+    exact ⟨nm, r, n, h1, by rw [← e]; exact h2, by rw [← e]; exact h3,
+      by rw [← e, ← a v (wf.inBytes v w o m).1]; exact h4⟩
 
 /-- More unknowns in use: the verifier's state still speaks only of unknowns in use. -/
 theorem Flag.bounded_mono {n m : Nat} {f : Flag} (h : n ≤ m) (hb : f.bounded n) : f.bounded m := by
@@ -1565,5 +1615,114 @@ theorem knownValue_mem : ∀ {facts : List SFact} {c : SCall} {v : Row}, knownVa
       subst e' h
       exact List.mem_cons_self ..
     next => exact List.mem_cons_of_mem _ (knownValue_mem h)
+
+/-- Every valid mutable byte-list `SVal` denotes a byte list `.bytes bs` of exact length `n` with bytes `< 256`. -/
+theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : SVal} {n : Nat},
+    mutValLen ctx mv = some n → mv.valid ctx s0 ρ →
+    ∃ bs : List Nat, bs.length = n ∧ (∀ b ∈ bs, b < 256) ∧ semv ctx s0 ρ mv = .bytes bs
+  | .inRun w, n, hl, _ => by
+    simp only [mutValLen] at hl
+    cases ho : ctx.contract.outs[w]? with
+    | none => simp [ho] at hl
+    | some p =>
+      rcases p with ⟨nm, base, n'⟩
+      simp only [ho, Option.map_some, Option.some.injEq] at hl
+      subst hl
+      refine ⟨(List.range n').map fun k => (s0.mem (s0.reg base + k)).val, by simp, ?_, ?_⟩
+      · intro b hb
+        obtain ⟨k, _, rfl⟩ := List.mem_map.mp hb
+        exact (s0.mem _).isLt
+      · simp [semv, ho]
+  | .put base o v _, n, hl, hv => by
+    simp only [mutValLen] at hl
+    simp only [SVal.valid, hl] at hv
+    obtain ⟨hvb, ho0, holt, hv0, hvlt⟩ := hv
+    obtain ⟨bs0, hlen0, hlt0, hsem0⟩ := SVal.mut_bytes hl hvb
+    refine ⟨bs0.set (ev ρ o).toNat (ev ρ v).toNat, by simp [hlen0], ?_, ?_⟩
+    · intro b hb
+      obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hb
+      by_cases hEq : i = (ev ρ o).toNat
+      · subst hEq
+        rw [List.getElem_set_self]
+        omega
+      · rw [List.getElem_set_ne (Ne.symm hEq)]
+        exact hlt0 _ (List.getElem_mem _)
+    · simp only [semv, hsem0, Val.bytes]
+      congr 1
+      rw [List.map_set, Int.toNat_of_nonneg hv0]
+
+theorem Val.bytes_inj {bs1 bs2 : List Nat} (h : Val.bytes bs1 = Val.bytes bs2) : bs1 = bs2 := by
+  simp only [Val.bytes, Val.list.injEq] at h
+  have hlen : bs1.length = bs2.length := by
+    have := congrArg List.length h
+    simpa using this
+  apply List.ext_getElem hlen
+  intro i h1 h2
+  have := congrArg (fun l => l[i]?) h
+  simp only [List.getElem?_map, List.getElem?_eq_getElem h1, List.getElem?_eq_getElem h2,
+             Option.map_some, Option.some.injEq, Val.int.injEq, Int.natCast_inj] at this
+  exact this
+
+theorem mutValLen_eq {ctx : Ctx} : ∀ {mv : SVal} {n1 n2 : Nat},
+    mutValLen ctx mv = some n1 → mutValLen ctx mv = some n2 → n1 = n2 := by
+  intro _ _ _ h1 h2; rw [h1] at h2; exact Option.some.inj h2
+
+/-- Trace-cleanliness semantics of byte `k` in a mutable byte-list `SVal` under valuation `ρ`. -/
+def mutValClean (ctx : Ctx) (ρ : Nat → Int) : SVal → Nat → Bool
+  | .inRun w, _ =>
+    match ctx.contract.outs[w]? with
+    | some (nm, _, _) => !ctx.contract.hidden.contains nm
+    | none => false
+  | .put base o _ cl, k =>
+    if (ev ρ o).toNat == k then cl else mutValClean ctx ρ base k
+  | _, _ => false
+
+theorem mutValClean_agree {ctx : Ctx} {n : Nat} {ρ ρ' : Nat → Int} :
+    ∀ {mv : SVal}, mv.bounded n → Agree n ρ ρ' → ∀ k, mutValClean ctx ρ' mv k = mutValClean ctx ρ mv k
+  | .inRun _, _, _, _ => rfl
+  | .put base o _ _, hb, ag, k => by
+    simp only [mutValClean, ev_agree hb.2.1 ag, mutValClean_agree hb.1 ag k]
+  | .lin _, _, _, _ | .region _, _, _, _ | .slice _ _ _, _, _, _ | .bool _, _, _, _ | .seq _ _ _ _, _, _, _ => rfl
+
+/-- Every mutable byte-list `SVal` in `muts` has clean bytes unmarked in concrete memory marks `m`. -/
+def MutsMarksOk (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (muts : List (Nat × SVal)) (m : Nat → Bool) : Prop :=
+  ∀ w mv, (w, mv) ∈ muts →
+    ∃ nm r n, ctx.contract.outs[w]? = some (nm, r, n) ∧
+      ∀ k, k < n → mutValClean ctx ρ mv k = true → m (s0.reg r + k) = false
+
+theorem MutsMarksOk.nil {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {m : Nat → Bool} :
+    MutsMarksOk ctx s0 ρ [] m := fun _ _ h => nomatch h
+
+theorem MutsMarksOk.agree {ctx : Ctx} {s0 : State} {n : Nat} {ρ ρ' : Nat → Int} {muts : List (Nat × SVal)} {m : Nat → Bool}
+    (hb : ∀ w mv, (w, mv) ∈ muts → mv.bounded n) (ag : Agree n ρ ρ') (Mm : MutsMarksOk ctx s0 ρ muts m) :
+    MutsMarksOk ctx s0 ρ' muts m := by
+  intro w mv hm
+  obtain ⟨nm, r, sz, ho, hk⟩ := Mm w mv hm
+  exact ⟨nm, r, sz, ho, fun k hlt hc => hk k hlt (by rwa [← mutValClean_agree (hb w mv hm) ag k])⟩
+
+theorem MutsMarksOk.disjointStore {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {muts : List (Nat × SVal)} {m : Nat → Bool}
+    {ad sz : Nat} {b : Bool} (Mm : MutsMarksOk ctx s0 ρ muts m)
+    (hdisj : ∀ w mv nm r n, (w, mv) ∈ muts → ctx.contract.outs[w]? = some (nm, r, n) →
+      ad + sz ≤ s0.reg r ∨ s0.reg r + n ≤ ad) :
+    MutsMarksOk ctx s0 ρ muts (markBytes m ad sz b) := by
+  intro w mv hm
+  obtain ⟨nm, r, n, ho, hk⟩ := Mm w mv hm
+  have hd := hdisj w mv nm r n hm ho
+  refine ⟨nm, r, n, ho, fun k hlt hc => ?_⟩
+  unfold markBytes
+  rw [if_neg (by omega)]
+  exact hk k hlt hc
+
+/-- Single-step effect of a verified statement on `muts` and memory marks. -/
+def MutMarkEffect (ctx : Ctx) (s0 : State) (perm : Perm) (bind : Bind) (stmt : Stmt) (storeClean : Bool)
+    (ρ : Nat → Int) (s : Sym) (st : State) (ρ' : Nat → Int) (s' : Sym) : Prop :=
+  (s'.muts = s.muts ∧ ∀ f args v vs sz,
+    stmtParts stmt = some (.call f args, v) → placeWidth stmt = some sz → values perm bind st args = some vs →
+    ∀ w mv nm r n, (w, mv) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) →
+      sumList vs % M64 + sz ≤ s0.reg r ∨ s0.reg r + n ≤ sumList vs % M64) ∨
+  (∃ f args v vs sz,
+    stmt = .set (.call f args) v ∧ memSize f = some sz ∧ values perm bind st args = some vs ∧
+    ∀ m b, (storeClean = true → b = false) → MutsMarksOk ctx s0 ρ s.muts m →
+      MutsMarksOk ctx s0 ρ' s'.muts (markBytes m (sumList vs % M64) sz b))
 
 end Ode

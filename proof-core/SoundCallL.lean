@@ -1403,7 +1403,10 @@ theorem afterCallL_wf {ctx : Ctx} {s : Sym} (wf : WF ctx s) (ct : Contract) (hm 
   refine ⟨Nat.le_trans wf.base le, ?_, trivial, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     ⟨wf.words.table, fun j r h => bounded_mono le (wf.words.atoms j r h), (fun x ids h => by simp [Sym.afterCallL, Sym.afterCall] at h),
      wf.words.rotrs, wf.words.wrote, fun _ _ h => nomatch h⟩,
-    fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), fun _ h => nomatch h⟩
+    fun k m => Known.wf_mono le (Nat.le_refl _) (wf.known k m), (fun _ h => nomatch h),
+    (fun w' mv' hm => SVal.bounded_mono le (wf.muts w' mv' hm)),
+    (fun v w' o' hm => ⟨Nat.lt_of_lt_of_le (wf.inBytes v w' o' hm).1 le, bounded_mono le (wf.inBytes v w' o' hm).2⟩),
+    wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
   · intro r hr
     show bounded (s.nvars + ct.regs) (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     split
@@ -1481,7 +1484,14 @@ theorem afterCallL_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
     fun r hr => by
       obtain ⟨hr1, hr2⟩ := List.mem_filter.mp hr
       rw [hvec r (List.contains_iff_mem.mp hr2)]
-      exact H'.vecIntact r hr1⟩
+      exact H'.vecIntact r hr1,
+    (fun w' mv' hm => by
+      obtain ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', hmem'⟩ := H'.muts w' mv' hm
+      have hout' := (E.outAt (List.mem_of_getElem? ho')).2
+      refine ⟨hmr', nm', r', n', bs', ho', hml', hval', hsem', hblen', fun k hk => ?_⟩
+      rw [hmem (s0.reg r' + k) (by omega) (by omega)]
+      exact hmem' k hk),
+    H'.inBytes⟩
   · intro r hr
     show (s2.reg r : Int) = ev _ (if ct.scratch.contains r = true then Lin.var (s.nvars + r) else s.reg r)
     cases hcs : ct.scratch.contains r with
@@ -2594,6 +2604,7 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symCall ctx s name c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) :
+    s'.muts = [] ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (ctx.selfName = some name → ∀ d r, c.decreases = some d → c.regOf d = some r → (afterCall p q i st).reg r < s0.reg r) ∧
@@ -2602,14 +2613,22 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     ∀ s2, c.post ctx.defs (afterCall p q i st) s2 → s2.data = st.data →
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   unfold symCall at h
-  obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
-  obtain ⟨s', r3, e3, h⟩ := V.bind_ok h
-  obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
-  simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  rcases h with ⟨rfl, _⟩
-  obtain ⟨hex, hdec⟩ := callPreOk_sound E F H e2 e4
-  obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf q hq i F hret hex
-  refine ⟨h8, hw, hpre, hdec, hread, hwrite, fun s2 p2 d2 => ?_⟩
-  exact hpost s2 p2 d2
+  split at h
+  · exact (refuse_ok h).elim
+  · obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
+    obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h
+    obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
+    simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, _⟩
+    obtain ⟨hex, hdec⟩ := callPreOk_sound E F H e2 e4
+    obtain ⟨h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf q hq i F hret hex
+    refine ⟨rfl, h8, hw, hpre, hdec, hread, hwrite, fun s2 p2 d2 => ?_⟩
+    obtain ⟨hrip, ρ', C⟩ := hpost s2 p2 d2
+    refine ⟨hrip, ρ', C.agree, C.mono,
+      ⟨C.holds.entry, C.holds.data, C.holds.reg, C.holds.small, C.holds.zf, C.holds.cf, C.holds.frame, C.holds.frameW, C.holds.frameB, C.holds.frameRuns,
+       C.holds.facts, C.holds.bytes, C.holds.spec, C.holds.mem, C.holds.wrote, C.holds.words, C.holds.known, C.holds.range, C.holds.vecIntact,
+       (fun _ _ m => nomatch m), C.holds.inBytes⟩,
+      ⟨C.wf.base, C.wf.reg, C.wf.zf, C.wf.cf, C.wf.frame, C.wf.frameW, C.wf.frameB, C.wf.frameRuns, C.wf.facts, C.wf.bytes, C.wf.spec, C.wf.wrote,
+       C.wf.words.mono rfl rfl rfl (Nat.le_refl _) (Or.inl rfl), C.wf.known, C.wf.range, (fun _ _ m => nomatch m), C.wf.inBytes, C.wf.noMutWrote, C.wf.noMutWroteW, C.wf.noMutRange⟩⟩
 
 end Ode

@@ -3256,7 +3256,7 @@ theorem envIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : K
   | bytesConst n => exact lookup_ne_cons hne
   | out _ => rfl
   | fixed _ => rfl
-  | inout _ => rfl
+  | inout _ => exact lookup_ne_cons hne
   | valArray _ _ _ => rfl
 
 theorem envWIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : Kind} {r : Nat}

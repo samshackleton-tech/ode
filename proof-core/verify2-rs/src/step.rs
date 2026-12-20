@@ -10,11 +10,11 @@ use crate::arith::{
     r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
 };
 use crate::expr::{
-    entail, get_byte, is_word32_row, quot_rem, r_row_upper, row_word32_upper, run_at,
-    split_terms, sym_low, sym_quot, sym_split, w_known_or, DEEP,
+    entail, get_byte, is_word32_row, quot_rem, r_row_upper, read_mut_bytes, row_word32_upper,
+    run_at, split_terms, sym_low, sym_quot, sym_split, w_known_or, DEEP,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
-use crate::state::{FlagRel, FnCtx, FrameRun, SymState};
+use crate::state::{FlagRel, FnCtx, FrameRun, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -82,7 +82,7 @@ pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
 }
 
 pub fn sym_touch(ctx: &FnCtx<'_>, st: &mut SymState, w: usize) {
-    if !st.intact.contains(&w) {
+    if ctx.mut_run(w) || !st.intact.contains(&w) {
         return;
     }
     let (ref nm, b, n) = ctx.outs_list[w];
@@ -430,6 +430,9 @@ pub fn sym_store_words(
         return Err("vector store width does not match known lanes".to_string());
     }
     if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
+        if ctx.mut_run(w) {
+            return Err("a word or vector store to a byte-mode mutable run is not permitted".to_string());
+        }
         if !off.v.is_empty() {
             return Err("word store at non-constant output buffer offset".to_string());
         }
@@ -683,14 +686,51 @@ pub fn sym_store_bytes(
     Ok(())
 }
 
+pub fn push_mut_bytes(
+    st: &mut SymState,
+    w: usize,
+    cnt: usize,
+    off: &Row,
+    val: &Row,
+    k: usize,
+    clean: bool,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let Some(mut mv) = st.muts.get(&w).cloned() else {
+        return Err("a mutable byte run is not available at this point".to_string());
+    };
+    entail(&st.facts, off, stream)?;
+    entail(&st.facts, &r_sub(&r_const(Int::from(cnt) - Int::from(k)), off), stream)?;
+    entail(&st.facts, val, stream)?;
+    entail(&st.facts, &r_sub(&r_const_u64(M64_U64), val), stream)?;
+    let mut cur_o = off.clone();
+    let mut cur_x = val.clone();
+    for step in 0..k {
+        let (q, r) = sym_div_byte(st, &cur_x);
+        mv = SpecVal::Put(Box::new(mv), cur_o.clone(), r, clean);
+        st.muts.insert(w, mv.clone());
+        st.intact.remove(&w);
+        st.spill.clear();
+        if step + 1 < k {
+            cur_o = r_add(&cur_o, &r_const_i64(1));
+            cur_x = q;
+        }
+    }
+    Ok(())
+}
+
 pub fn sym_store4(
     ctx: &FnCtx<'_>,
     st: &mut SymState,
     addr: &Row,
     val: &Row,
+    clean: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     if let Some((w, off, cnt)) = find_in_runs(addr, &ctx.outs_list) {
+        if ctx.mut_run(w) {
+            return push_mut_bytes(st, w, cnt, &off, val, 4, clean, stream);
+        }
         if store_byte_mode(ctx, w, &ctx.outs_list[w].0, st, &off) {
             return sym_store_bytes(ctx, st, w, cnt, &off, val, 4, stream);
         }
@@ -707,8 +747,12 @@ pub fn sym_store8_out(
     cnt: usize,
     off: &Row,
     val: &Row,
+    clean: bool,
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
+    if ctx.mut_run(w) {
+        return push_mut_bytes(st, w, cnt, off, val, 8, clean, stream);
+    }
     if store_byte_mode(ctx, w, &ctx.outs_list[w].0, st, off) {
         return sym_store_bytes(ctx, st, w, cnt, off, val, 8, stream);
     }
@@ -2274,8 +2318,27 @@ pub fn eval_table_expr(
                     }
                     return Ok((TableVal::Row(acc), !ctx.buf_clean[bnm]));
                 }
-                // 4. Out / in-out word runs
-                if find_in_runs(&addr, &ctx.outs_list).is_some() {
+                // 4. Out / in-out word runs (or byte-mode mutable runs)
+                if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
+                    if ctx.mut_run(w) {
+                        let Some(mv) = st.muts.get(&w).cloned() else {
+                            return Err("a mutable byte run is not available at this point".to_string());
+                        };
+                        if !matches!(msz, 1 | 2 | 4 | 8) {
+                            return Err("a read of a mutable byte run must be one, two, four or eight bytes".to_string());
+                        }
+                        entail(&st.facts, &off, stream)?;
+                        entail(
+                            &st.facts,
+                            &r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off),
+                            stream,
+                        )?;
+                        let val = read_mut_bytes(ctx, st, &mv, &off, msz, stream)?;
+                        let clean = st.facts.plain(&off)
+                            && st.facts.plain(&r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off))
+                            && ctx.mut_clean_span(&st.facts, &mv, &off, msz);
+                        return Ok((TableVal::Row(val), !clean));
+                    }
                     if matches!(msz, 4 | 8) {
                         return Ok((
                             TableVal::Row(sym_load_word_scalar(ctx, st, &addr, msz, stream)?),

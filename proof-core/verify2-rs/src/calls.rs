@@ -615,6 +615,9 @@ fn out_words(
     out_span: Option<(usize, usize, usize)>,
 ) -> Option<(usize, usize)> {
     let (w, off, n0) = find_in_runs(&st.regs[rname], &ctx.outs_list)?;
+    if ctx.mut_run(w) {
+        return None;
+    }
     if !off.v.is_empty() {
         return None;
     }
@@ -1286,6 +1289,7 @@ fn clobber_regs(
     }
     st.low_clean.retain(|r| c_keeps.contains(r));
     st.vec_intact.retain(|vr| c_kv.contains(vr));
+    st.muts.clear();
 }
 
 fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVal> {
@@ -1855,7 +1859,7 @@ fn check_call_quiet_with_hidden(
                     return Err(reason("buffer"));
                 }
             }
-            ArgKind::Fixed(cnt_s) => {
+            ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
                 if !hidden.contains(&a.name) {
                     let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
                     let Some(cf) = frame_at_reg(ctx, st, rn) else {
@@ -2045,6 +2049,11 @@ pub fn do_sym_call(
 
     needs_of(ctx, c, &cruns.rmap, st)?;
     sym_know(st, stream, 200)?;
+    if cruns.outs.iter().any(|(_, r, _)| {
+        find_in_runs(&st.regs[r], &ctx.outs_list).is_some_and(|(w, _, _)| ctx.mut_run(w))
+    }) {
+        return Err("passing a byte-mode mutable run to a callee: not here yet".to_string());
+    }
 
     let cenv_num: HashMap<String, Row> = c
         .args
@@ -2303,6 +2312,9 @@ pub fn do_sym_call(
         let dst = if explicit {
             let (_, r, n, e) = byte_output(c, &cruns).ok_or("expected one complete byte list")?;
             let (w, offset, len) = find_in_runs(&st.regs[r], &ctx.outs_list).ok_or("expected a caller output buffer")?;
+            if ctx.mut_run(w) {
+                return Err("a called function's byte list extends outside the caller's output".to_string());
+            }
             let first = offset.c.to_usize().filter(|_| offset.v.is_empty()).ok_or("expected a fixed output offset")?;
             let end = first.checked_add(n).filter(|&end| end <= len).ok_or("byte list outside output buffer")?;
             Some((w, first, end, e))

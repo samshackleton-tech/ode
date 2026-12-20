@@ -123,6 +123,7 @@ inductive OExpr where
   | slice (e lo hi : OExpr)
   | call (f : String) (args : List OExpr)
   | list (es : List OExpr)
+  | withx (base : OExpr) (puts : List OExpr)
   | comp (body : OExpr) (var : String) (lo hi : OExpr)
   | ifx (c t e : OExpr)
   | letx (v : String) (ty : Option OType) (rhs body : OExpr)
@@ -255,7 +256,25 @@ mutual
           parsePostfix fuel (.slice e first hi) rest
         | .sym "]" :: rest => parsePostfix fuel (.index e first) rest
         | _ => .error "exec-ocl: expected `]` or `..` in index/slice"
+      | .ident "with" :: .sym "[" :: rest => do
+        let (puts, rest) ← parseWithItems fuel rest
+        parsePostfix fuel (.withx e puts) rest
       | _ => .ok (e, toks)
+
+  def parseWithItems (fuel : Nat) (toks : List Tok) : Except String (List OExpr × List Tok) :=
+    match fuel with
+    | 0 => .error "exec-ocl: `with` exceeded parser fuel"
+    | fuel + 1 => do
+      let (idx, rest) ← parseExpr fuel 0 toks
+      let ((), rest) ← expectSym ":" rest
+      let (val, rest) ← parseExpr fuel 0 rest
+      match rest with
+      | .sym "]" :: rest => .ok ([idx, val], rest)
+      | .sym "," :: .sym "]" :: rest => .ok ([idx, val], rest)
+      | .sym "," :: rest => do
+        let (more, rest') ← parseWithItems fuel rest
+        .ok (idx :: val :: more, rest')
+      | _ => .error "exec-ocl: expected `,` or `]` in `with`"
 
   def parseArgs (fuel : Nat) (toks : List Tok) : Except String (List OExpr × List Tok) :=
     match fuel with
@@ -478,6 +497,7 @@ mutual
     | .slice e lo hi | .comp e _ lo hi | .ifx e lo hi => exprCallsAny names e || exprCallsAny names lo || exprCallsAny names hi
     | .letx _ _ rhs body => exprCallsAny names rhs || exprCallsAny names body
     | .list es => exprsCallAny names es
+    | .withx a puts => exprCallsAny names a || exprsCallAny names puts
     | .call f args => names.contains f || exprsCallAny names args
   def exprsCallAny (names : List String) : List OExpr → Bool
     | [] => false
@@ -493,6 +513,7 @@ mutual
     | .slice e lo hi | .comp e _ lo hi | .ifx e lo hi => exprHasRotR e || exprHasRotR lo || exprHasRotR hi
     | .letx _ _ rhs body => exprHasRotR rhs || exprHasRotR body
     | .list es | .call _ es => exprsHaveRotR es
+    | .withx a puts => exprHasRotR a || exprsHaveRotR puts
   def exprsHaveRotR : List OExpr → Bool
     | [] => false
     | e :: es => exprHasRotR e || exprsHaveRotR es
@@ -633,6 +654,10 @@ def lowerExpr (fnParamTys : List (String × List OType)) (wmFns : List String)
   | .list es => do
     let les ← lowerExprList fnParamTys wmFns envTys wbits wm es
     .ok (.list (mkArgs les))
+  | .withx base puts => do
+    let lb ← lowerExpr fnParamTys wmFns envTys wbits wm base
+    let lp ← lowerExprList fnParamTys wmFns envTys 64 false puts
+    .ok (.withx lb (mkArgs lp))
   | .comp body v lo hi => do
     let lb ← lowerExpr fnParamTys wmFns ((v, .prim "u64") :: envTys) wbits wm body
     let llo ← lowerExpr fnParamTys wmFns envTys 64 false lo

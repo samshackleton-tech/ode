@@ -14,7 +14,7 @@ from ode2_parse import (
     Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchStmt, ForStmt, WhileStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr,
+    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
 from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type
@@ -275,6 +275,8 @@ class DirectLowerer:
             return CompExpr(rw(expr.body, scope, slm, fs), expr.var, rw(expr.lo), rw(expr.hi), expr.line)
         if isinstance(expr, ListExpr):
             return ListExpr([rw(x) for x in expr.elems], expr.line)
+        if isinstance(expr, WithExpr):
+            return WithExpr(rw(expr.base), [(rw(k), rw(v)) for k, v in expr.puts], expr.line)
         return expr
 
     def _spec_le_bytes_width(self, expr, _seen=None):
@@ -366,6 +368,9 @@ class DirectLowerer:
             elif isinstance(e, CompExpr): walk(e.lo, b); walk(e.hi, b); walk(e.body, b | {e.var})
             elif isinstance(e, ListExpr):
                 for x in e.elems: walk(x, b)
+            elif isinstance(e, WithExpr):
+                walk(e.base, b)
+                for k, v in e.puts: walk(k, b); walk(v, b)
             elif isinstance(e, (OldExpr, RefExpr)): walk(e.expr, b)
         walk(expr, set(bound))
         return out
@@ -466,6 +471,9 @@ class DirectLowerer:
             elif isinstance(e, FieldExpr): walk_e(e.base)
             elif isinstance(e, ListExpr):
                 for x in e.elems: walk_e(x)
+            elif isinstance(e, WithExpr):
+                walk_e(e.base)
+                for k, v in e.puts: walk_e(k); walk_e(v)
             elif isinstance(e, IfExpr):
                 walk_e(e.cond); walk_b(e.then_blk)
                 if isinstance(e.else_blk, IfExpr): walk_e(e.else_blk)
@@ -761,6 +769,12 @@ class DirectLowerer:
             return CompExpr(body, expr.var, self._rename_var(expr.lo, old, new), self._rename_var(expr.hi, old, new), expr.line)
         if isinstance(expr, ListExpr):
             return ListExpr([self._rename_var(x, old, new) for x in expr.elems], expr.line)
+        if isinstance(expr, WithExpr):
+            return WithExpr(
+                self._rename_var(expr.base, old, new),
+                [(self._rename_var(k, old, new), self._rename_var(v, old, new)) for k, v in expr.puts],
+                expr.line,
+            )
         if isinstance(expr, OldExpr):
             return OldExpr(self._rename_var(expr.expr, old, new), expr.line)
         if isinstance(expr, RefExpr):

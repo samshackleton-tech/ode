@@ -325,6 +325,7 @@ def by_kind(e, kinds, name):
         return ("let", var, by_kind(e[2], kinds, name), by_kind(e[3], inner, name))
     if e[0] == "call": return ("call", e[1], [by_kind(a, kinds, name) for a in e[2]])
     if e[0] == "list": return ("list", [by_kind(a, kinds, name) for a in e[1]])
+    if e[0] == "with": return ("with", by_kind(e[1], kinds, name), [(by_kind(k, kinds, name), by_kind(v, kinds, name)) for k, v in e[2]])
     if e[0] == "index": return ("index", by_kind(e[1], kinds, name), by_kind(e[2], kinds, name))
     if e[0] == "slice":
         if e[1][0] == "name" and e[1][1] in kinds and kinds[e[1][1]] is WORDS:
@@ -561,6 +562,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         if gi in names or gi in kinds:
             raise SystemExit(f"statement: the contract of {name}: `requires {gn}[{gi}] == ...` reuses an argument name")
         given_map[gn] = (geach[1][2][1], geach[1][3][1], g)
+    inout_args = set()
     for arg, kind in c["args"]:
         m = re.fullmatch(r"(\w+) bytes", kind)
         if arg in num_args and arg not in written: out.append(f"arg {arg} number")
@@ -572,17 +574,17 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             )
         elif m and m.group(1).isdigit() and arg in written:
             if modes.get(arg) == "mut":
-                raise SystemExit(
-                    f"statement: {name}: byte-mode `&mut` parameter `{arg}` is not read by the verifier yet "
-                    f"(use `&out` or `[u32; N]`)"
-                )
-            out.append(f"arg {arg} out {int(m.group(1))}")
+                inout_args.add(arg)
+                out.append(f"arg {arg} inout {int(m.group(1))}")
+            else:
+                out.append(f"arg {arg} out {int(m.group(1))}")
         elif m and m.group(1).isdigit() and arg not in written: out.append(f"arg {arg} bytes {int(m.group(1))}")
         elif arg in u32_runs:
             if arg in written:
                 mode = modes.get(arg)
                 if mode == "mut":
                     access = "inout"
+                    inout_args.add(arg)
                 elif mode == "out":
                     access = "out"
                 else:
@@ -598,9 +600,13 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             len_arg, ch, _ = given_map[arg]
             out.append(f"arg {arg} valarray {len_arg} {ch} 32")
         # a run of words: read and written where an `ensures` speaks of it, only read where none does
-        elif kind in KINDS and KINDS[kind][0] is not None: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {KINDS[kind][0]}")
+        elif kind in KINDS and KINDS[kind][0] is not None:
+            if arg in written: inout_args.add(arg)
+            out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {KINDS[kind][0]}")
         # a record in memory: read and written where an `ensures` speaks of it, only read where none does
-        elif arg in laid: out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {laid[arg][0]}")
+        elif arg in laid:
+            if arg in written: inout_args.add(arg)
+            out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {laid[arg][0]}")
         elif kind == "any" and arg not in written: out.append(f"arg {arg} number")
         else: raise SystemExit(f"statement: {name}: an argument of a kind the verifier in Lean does not read yet: {arg}: {kind}")
     for arg, kind in c["args"]:
@@ -747,11 +753,12 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # (An address is never hidden: the function reads or writes there, so it shows. The addresses a table holds
     # are numbers given and read as addresses: a table is never hidden. Of a run that is written nothing is
     # asked: what is read of it is taken as marked.)
+    out_only = set(written) - inout_args
     for arg in c["trace"]:
         if arg not in names: raise SystemExit(f"statement: the contract of {name}: `trace depends on {arg}`, and {arg} is no argument")
-    out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in written and arg not in tables]
+    out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in out_only and arg not in tables]
     out += [f"hidden {arg}" for arg in names if arg in num_args and arg not in c["trace"]]
-    if [arg for arg in written if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
+    if [arg for arg in out_only if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
     def _free_names(e, bound=frozenset()):
         if not isinstance(e, tuple) or not e:
             return set()
@@ -766,6 +773,11 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         if tag == "the":
             # ("the", which, var, among, cond)
             return _free_names(e[3], bound) | _free_names(e[4], bound | {e[2]})
+        if tag == "with":
+            res = _free_names(e[1], bound)
+            for k_e, v_e in e[2]:
+                res |= _free_names(k_e, bound) | _free_names(v_e, bound)
+            return res
         out_n = set()
         for x in e[1:]:
             if isinstance(x, tuple):
@@ -790,7 +802,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             if arg not in names:
                 raise SystemExit(f"statement: the contract of {name}: `result depends on {arg}`, and {arg} is no argument")
         res_allow = set(c["trace"]) | set(c["result_dep"])
-        res_hidden = [arg for arg in addresses if arg not in res_allow and arg not in written and arg not in tables]
+        res_hidden = [arg for arg in addresses if arg not in res_allow and arg not in out_only and arg not in tables]
         res_hidden += [arg for arg in names if arg in num_args and arg not in res_allow]
         out.append("resultdep" + (" " + " ".join(res_hidden) if res_hidden else ""))
     if result is not None: out.append(f"result {result}")

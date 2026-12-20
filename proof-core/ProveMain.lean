@@ -41,7 +41,7 @@ inductive StepTask where
   | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List SExpr) (cont : PlaceCont)
   | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
   | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont) (unfoldStack : List String := [])
-  | specGoalTask (fuel : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : Option String) (after : Sym → Option StepTask) (unfoldStack : List String := [])
+  | specGoalTask (fuel : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : Option String) (after : Sym → Option StepTask) (unfoldStack : List String := []) (retBoundary : Option (Nat × Nat) := none)
   | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (eb : Nat) (useSpec : Bool) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (pc : Nat) (after : Sym → StepTask)
   | rangePoints (paramsR : List String) (xR : String) (bR : SExpr) (rgArgs : List SVal) (paramsE : List String) (xE : String) (bE : SExpr) (vs : List SVal) (eb : Nat) (s : Sym) (k : Nat) (count : Nat) (runName : String) (pc : Nat) (after : Unit → StepTask)
   | retSplit (depth : Nat) (s : Sym) (pc : Nat) (inSplit : Bool)
@@ -432,7 +432,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             | _ => []
           let mline := ctx.advice.specMeta s goal calls
           .err s!"need spec\nc {calls.length}\no {SPEC_FUEL - 1 - (fuel - 1)}\nh {(heldValues s.spec).length}\ny {String.intercalate " " ys}\n{pline}{mline}"
-    | .specGoalTask fuel s goal pc site after unfoldStack =>
+    | .specGoalTask fuel s goal pc site after unfoldStack retBnd =>
       let unfoldNote := if unfoldStack.isEmpty then "" else s!" (while unfolding {String.intercalate " -> " unfoldStack})"
       let finishWith (s' : Sym) (nextPos : Nat) : StepOut :=
         .next { st with next := nextPos, stack := match after s' with | some t => t :: tail | none => tail }
@@ -450,7 +450,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               match openCall ctx s c it1 with
               | .error msg => .err (if msg.startsWith "need " then msg else s!"{msg}{suf'}")
               | .ok (s', it2) =>
-                .next { st with next := it2.next, stack := .specGoalTask (fuel - 1) s' goal pc site after uStack' :: tail }
+                .next { st with next := it2.next, stack := .specGoalTask (fuel - 1) s' goal pc site after uStack' retBnd :: tail }
             | none => .err s!"no such use of a definition to open{unfoldNote}"
           else if name == "carry" then
             match carry ctx s goal n it1 with
@@ -463,7 +463,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               match sameUse ctx s ci cj it1 with
               | .error msg => .err (if msg.startsWith "need " then msg else s!"{msg}{unfoldNote}")
               | .ok ((), it2) =>
-                .next { st with next := it2.next, stack := .specGoalTask (fuel - 1) { s with spec := .same ci cj :: s.spec } goal pc site after unfoldStack :: tail }
+                .next { st with next := it2.next, stack := .specGoalTask (fuel - 1) { s with spec := .same ci cj :: s.spec } goal pc site after unfoldStack retBnd :: tail }
             | _, _ => .err s!"no such pair of uses of a definition{unfoldNote}"
           else .err "open, carry, or same is expected"
         | .ok (some _, _) => .err "open, carry, or same is expected"
@@ -596,12 +596,12 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       match rem with
       | [] => .next { st with stack := .afterRetEnsures s pc inSplit :: tail }
       | e :: more =>
-        if symEnsureBytesW ctx s e then
+        if !mutRunFor ctx e && symEnsureBytesW ctx s e then
           .next { st with stack := .retEnsures env s more pc inSplit :: tail }
         else
         match findOutNamed e.run ctx.contract.outs 0, e.value with
         | some (w, n), .call f _ =>
-          if !isEachDef ctx DEEP f then
+          if mutRun ctx w || !isEachDef ctx DEEP f then
             match symEnsure ctx env s e it with
             | .error msg => .err msg
             | .ok (s', it') =>
@@ -722,7 +722,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | .error msg => .err msg
           | .ok (s', it') =>
             .next { st with next := it'.next, stack := .retEnsures env s' more pc inSplit :: tail }
-    | .afterRetEnsures s pc _ =>
+    | .afterRetEnsures s pc inSplit =>
       let fin : V (Option (SFact × Sym)) := do
         symRetRange ctx s
         symOutBounds ctx s
@@ -744,9 +744,11 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         .next { st with next := it'.next, stack := tail }
       | .ok (some (goal, s1), it') =>
         let uStack := match goal with | .value c _ => [c.f] | _ => []
+        let retBnd := if !inSplit && ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty
+          then some (st.next, s.nvars) else none
         .next { st with
           next := it'.next
-          stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") (fun _ => none) uStack :: tail }
+          stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") (fun _ => none) uStack retBnd :: tail }
     | .finishPlace p s cont =>
       stepFinishPlace ctx st arr p s cont tail
     | .afterRange _p s cont =>
@@ -823,7 +825,7 @@ def curFactsPc (st : DriverState) : Nat × Option Nat :=
 its effects. Carry the origin through every return and place task. -/
 private def questionPc (direct : Option Nat) : List StepTask → Option Nat
   | .retSplit _ _ pc _ :: _ | .retEnsures _ _ _ pc _ :: _ | .afterRetEnsures _ pc _ :: _
-  | .specGoalTask _ _ _ pc _ _ _ :: _
+  | .specGoalTask _ _ _ pc _ _ _ _ :: _
   | .rangePoints _ _ _ _ _ _ _ _ _ _ _ _ _ pc _ :: _
   | .filledBytes _ _ _ _ _ _ _ _ _ _ _ _ pc _ :: _ => some pc
   | .placeFacts p .. :: _ | .specFacts p .. :: _ | .specOne _ _ _ p .. :: _
@@ -860,6 +862,8 @@ partial def advance (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (arr : Array I
               if ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty then
                 s!"{msg}at-return {cur.next} {s.nvars}\n"
               else msg
+            | .specGoalTask _ _ _ _ _ _ _ (some (rNext, rNvars)) :: _ =>
+              s!"{msg}at-return {rNext} {rNvars}\n"
             | _ => msg
           else if msg.startsWith "need " || msg.startsWith "refused: " then msg else "refused: " ++ msg
         -- Give the producer the exact slice, never a verdict about another
@@ -977,7 +981,7 @@ def describeTask (ctx : Ctx) (it : Items) (notes : FrameNotes) (msg : String) : 
       if (msg.splitOn "vector register").length > 1 then "vec-init"
       else "decreases"
     some s!"loop-entry {kind} pc={p'.pc}"
-  | .specGoalTask _ _ _ _ site _ uStack =>
+  | .specGoalTask _ _ _ _ site _ uStack _ =>
     let suf := if uStack.isEmpty then "" else s!" (while unfolding {String.intercalate " -> " uStack})"
     site.map fun s => s!"{s}{suf}"
   | .rangePoints _ _ _ _ _ _ _ _ eb _ k _ runName pc _ =>

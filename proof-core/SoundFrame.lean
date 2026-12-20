@@ -411,7 +411,7 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
       have hH1 : Holds ctx s0 ρ1 { s with nvars := v + 1 } st := by
         have hH0 := H.agree wf hag1
         exact ⟨hH0.entry, hH0.data, hH0.reg, hH0.small, hH0.zf, hH0.cf, hH0.frame, hH0.frameW, hH0.frameB, hH0.frameRuns,
-          hH0.facts, hH0.bytes, hH0.spec, hH0.mem, hH0.wrote, hH0.words, hH0.known, hH0.range, hH0.vecIntact⟩
+          hH0.facts, hH0.bytes, hH0.spec, hH0.mem, hH0.wrote, hH0.words, hH0.known, hH0.range, hH0.vecIntact, hH0.muts, hH0.inBytes⟩
       have le : s.nvars ≤ v + 1 := Nat.le_succ _
       have hwf1 : WF ctx { s with nvars := v + 1 } :=
         ⟨Nat.le_trans wf.base le, fun r hr => bounded_mono le (wf.reg r hr),
@@ -425,7 +425,10 @@ theorem frameFill_sound {ctx : Ctx} {s0 : State} {st : State} (hst : ctx.contrac
          fun w o x hm => ⟨bounded_mono le (wf.wrote w o x hm).1, bounded_mono le (wf.wrote w o x hm).2⟩,
          wf.words.mono rfl rfl rfl le,
          fun k' hm => Known.wf_mono le (Nat.le_refl _) (wf.known k' hm),
-         fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v' hv' => SVal.bounded_mono le ((wf.range rg hr).2 v' hv')⟩⟩
+         fun rg hr => ⟨bounded_mono le (wf.range rg hr).1, fun v' hv' => SVal.bounded_mono le ((wf.range rg hr).2 v' hv')⟩,
+         fun w mv m => SVal.bounded_mono le (wf.muts w mv m),
+         fun u w o m => ⟨Nat.lt_of_lt_of_le (wf.inBytes u w o m).1 le, bounded_mono le (wf.inBytes u w o m).2⟩,
+         wf.noMutWrote, wf.noMutWroteW, wf.noMutRange⟩
       have hbv : bounded (v + 1) (Lin.var v) := bounded_var (Nat.lt_succ_self v)
       obtain ⟨hext1, hok1, hid, hden1⟩ := wAtom_step (inp := inpOf ctx s0) (ρ := ρ1) hwf1.words.ok hbv
       let s1 : Sym := { s with nvars := v + 1, tab := (wAtom (Lin.var v) s.tab).2 }

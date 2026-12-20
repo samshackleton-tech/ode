@@ -268,6 +268,11 @@ class Spec:
         if kind == "index":
             return A.index(self.eval(A, e[1], env), self.eval(A, e[2], env))
         if kind == "slice": return A.slice(self.eval(A, e[1], env), self.eval(A, e[2], env), self.eval(A, e[3], env))
+        if kind == "with":
+            cur = self.eval(A, e[1], env)
+            for idx_e, val_e in e[2]:
+                cur = A.put(cur, self.eval(A, idx_e, env), self.eval(A, val_e, env))
+            return cur
         if kind == "list": return [self.eval(A, x, env) for x in e[1]]
         if kind == "record": return {name: self.eval(A, x, env) for name, x in e[1]}
         if kind == "field":

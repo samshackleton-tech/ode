@@ -12,7 +12,7 @@ use crate::arith::{
     W32_U64,
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
-use crate::state::{FlatKey, FnCtx, RangeState, RecField, RegionLen, SpecVal, SymState, WVal};
+use crate::state::{sexpr_is_num, FlatKey, FnCtx, RangeState, RecField, RegionLen, SpecVal, SymState, WVal};
 use crate::step::{
     and_bit_known, is_bit, known_and, known_xor, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known,
@@ -268,6 +268,156 @@ pub fn get_byte(
     let v = st.fresh_var(0, 255);
     st.byte_cache.insert(key, v.clone());
     Ok(v)
+}
+
+pub fn read_in_run_byte(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    w: usize,
+    off: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    let Some(&(_, _, n)) = ctx.outs_list.get(w) else {
+        return Err("no such mutable run of bytes".to_string());
+    };
+    entail(&st.facts, off, stream)?;
+    entail(&st.facts, &r_sub(&r_const(Int::from(n) - Int::one()), off), stream)?;
+    let key = (w, off.clone());
+    if let Some(v) = st.in_bytes.get(&key).cloned() {
+        return Ok(v);
+    }
+    let idx = st.nvars;
+    st.nvars += 1;
+    let v = r_var(idx);
+    st.in_bytes.insert(key, v.clone());
+    st.facts.push(r_sub(&r_const_u64(255), &v));
+    st.facts.push(v.clone());
+    Ok(v)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CmpOrd {
+    Lt,
+    Eq,
+    Gt,
+}
+
+fn compare_rows(
+    facts: &FactList,
+    a: &Row,
+    b: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<CmpOrd, String> {
+    let diff = r_sub(a, b);
+    if diff.v.is_empty() {
+        return Ok(if diff.c.is_negative() {
+            CmpOrd::Lt
+        } else if diff.c.is_zero() {
+            CmpOrd::Eq
+        } else {
+            CmpOrd::Gt
+        });
+    }
+    let (tag, _) = stream.pop_tag()?;
+    match tag {
+        "eq" => {
+            entail(facts, &r_sub(a, b), stream)?;
+            entail(facts, &r_sub(b, a), stream)?;
+            Ok(CmpOrd::Eq)
+        }
+        "lt" => {
+            entail(facts, &r_sub(&r_sub(b, a), &r_const_i64(1)), stream)?;
+            Ok(CmpOrd::Lt)
+        }
+        "gt" => {
+            entail(facts, &r_sub(&r_sub(a, b), &r_const_i64(1)), stream)?;
+            Ok(CmpOrd::Gt)
+        }
+        _ => Err(format!("expected `lt`/`eq`/`gt`, got `{tag}`")),
+    }
+}
+
+pub fn read_mut_byte(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    mv: &SpecVal,
+    idx: &Row,
+    stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    match mv {
+        SpecVal::InRun(w) => read_in_run_byte(ctx, st, *w, idx, stream),
+        SpecVal::Put(base, p, v, _) => {
+            if st.facts.plain(&r_sub(p, idx)) && st.facts.plain(&r_sub(idx, p)) {
+                return Ok(v.clone());
+            }
+            if st.facts.plain(&r_sub(p, &r_add(idx, &r_const_i64(1))))
+                || st.facts.plain(&r_sub(idx, &r_add(p, &r_const_i64(1))))
+            {
+                return read_mut_byte(ctx, st, base, idx, stream);
+            }
+            match compare_rows(&st.facts, idx, p, stream)? {
+                CmpOrd::Eq => {
+                    st.facts.push(r_sub(idx, p));
+                    st.facts.push(r_sub(p, idx));
+                    Ok(v.clone())
+                }
+                CmpOrd::Lt => {
+                    st.facts.push(r_sub(p, &r_add(idx, &r_const_i64(1))));
+                    read_mut_byte(ctx, st, base, idx, stream)
+                }
+                CmpOrd::Gt => {
+                    st.facts.push(r_sub(idx, &r_add(p, &r_const_i64(1))));
+                    read_mut_byte(ctx, st, base, idx, stream)
+                }
+            }
+        }
+        _ => Err("a byte of what is no mutable run of bytes".to_string()),
+    }
+}
+
+pub fn read_mut_bytes(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    mv: &SpecVal,
+    off: &Row,
+    size: usize,
+    stream: &mut ProofStream<'_>,
+) -> Result<Row, String> {
+    let mut acc = r_const_i64(0);
+    let mut mul = Int::one();
+    let mut cur_o = off.clone();
+    for k in 0..size {
+        let b = read_mut_byte(ctx, st, mv, &cur_o, stream)?;
+        acc = r_add(&acc, &r_scale(&mul, &b));
+        if k + 1 < size {
+            cur_o = r_add(&cur_o, &r_const_i64(1));
+            mul *= 256u32;
+        }
+    }
+    Ok(acc)
+}
+
+fn apply_puts(
+    facts: &FactList,
+    n: usize,
+    mut cur: SpecVal,
+    ps: &[SpecVal],
+    stream: &mut ProofStream<'_>,
+) -> Result<SpecVal, String> {
+    if ps.len() % 2 != 0 {
+        return Err("a list with places replaced expects index-value pairs".to_string());
+    }
+    for pair in ps.chunks_exact(2) {
+        let (SpecVal::Row(io), SpecVal::Row(vo)) = (&pair[0], &pair[1]) else {
+            return Err("a list with places replaced expects index-value pairs".to_string());
+        };
+        entail(facts, io, stream)?;
+        entail(facts, &r_sub(&r_const(Int::from(n) - Int::one()), io), stream)?;
+        entail(facts, vo, stream)?;
+        entail(facts, &r_sub(&r_const_u64(255), vo), stream)?;
+        cur = SpecVal::Put(Box::new(cur), io.clone(), vo.clone(), false);
+    }
+    Ok(cur)
 }
 
 // ---------------------------------------------------------------------------
@@ -768,6 +918,11 @@ fn eval_sexpr_mode(
                         SpecVal::Seq(len, _, _, eb) => {
                             return Ok((SpecVal::Row(r_const_u64((*len * *eb) as u64)), None));
                         }
+                        SpecVal::InRun(_) | SpecVal::Put(_, _, _, _) => {
+                            if let Some(n) = ctx.mut_val_len(&args[0]) {
+                                return Ok((SpecVal::Row(r_const_u64(n as u64)), None));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -880,6 +1035,21 @@ fn eval_sexpr_mode(
                     return Ok((SpecVal::Row(get_byte(buf, &total, st, stream)?), None));
                 }
             }
+            if let SpecVal::InRun(w) = &bv {
+                let strm = stream.ok_or("reading a mutable byte run needs a proof stream")?;
+                let v = read_in_run_byte(ctx, st, *w, &idx, strm)?;
+                return Ok((SpecVal::Row(v), None));
+            }
+            if let SpecVal::Put(base, _, _, _) = &bv {
+                let Some(n) = ctx.mut_val_len(base) else {
+                    return Err("a byte of what is no run of bytes".to_string());
+                };
+                let strm = stream.ok_or("reading a mutable byte run needs a proof stream")?;
+                entail(&st.facts, &idx, strm)?;
+                entail(&st.facts, &r_sub(&r_const(Int::from(n) - Int::one()), &idx), strm)?;
+                let b = read_mut_byte(ctx, st, &bv, &idx, strm)?;
+                return Ok((SpecVal::Row(b), None));
+            }
             let SpecVal::Buf(buf) = &bv else {
                 return Err(format!("index on non-buffer {:?}", items[1]));
             };
@@ -986,6 +1156,19 @@ fn eval_sexpr_mode(
             let mut inner = env.clone();
             inner.insert(nm.to_string(), bound_v);
             eval_sexpr_mode(ctx, &items[3], &inner, st, stream, hold_ok)
+        }
+        "with" => {
+            if items.len() < 2 {
+                return Err(format!("malformed with expr {e:?}"));
+            }
+            let (base, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
+            let ps = eval_arguments(ctx, &items[2..], env, st, stream.as_deref_mut())?;
+            let Some(n) = ctx.mut_val_len(&base) else {
+                return Err("a list with places replaced: expected a mutable byte run".to_string());
+            };
+            let strm = stream.ok_or("`with` requires a proof stream")?;
+            let mv = apply_puts(&st.facts, n, base, &ps, strm)?;
+            Ok((mv, None))
         }
         _ => Err(format!("unsupported spec expr {e:?}")),
     }
@@ -3545,6 +3728,9 @@ pub fn suppose_range(
 ) -> Result<(), String> {
     let Some(pw) = &pl.wrote else { return Ok(()) };
     let (_, lo_val, f_res, vs) = eval_place_wrote_args(ctx, pw, penv, st, stream)?;
+    if ctx.mut_run_for(&pw.run_name).is_some() {
+        return Err("a place `wrote` range on a byte-mode mutable run: not here yet".to_string());
+    }
     let Some((_, _, _, _, eb)) = each_of_strided(ctx, f_res, vs.len()) else {
         return Err(format!("place wrote `{f_res}` is not an `(each ... 0 hi)` list definition"));
     };
@@ -3558,6 +3744,155 @@ pub fn suppose_range(
         bounds: Vec::new(),
     });
     Ok(())
+}
+
+fn peel_puts(mv: &SpecVal) -> (SpecVal, Vec<(Row, Row)>) {
+    let mut cur = mv;
+    let mut puts = Vec::new();
+    while let SpecVal::Put(base, o, v, _) = cur {
+        puts.push((o.clone(), v.clone()));
+        cur = base;
+    }
+    (cur.clone(), puts)
+}
+
+fn eval_mut(
+    ctx: &FnCtx<'_>,
+    fuel: usize,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    e: &SExpr,
+    stream: &mut ProofStream<'_>,
+) -> Result<SpecVal, String> {
+    if fuel == 0 {
+        return Err("mutable byte-list specification exceeded expansion depth".to_string());
+    }
+    let Some(items) = e.as_list() else {
+        return Err("an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
+    };
+    let Some(tag) = items.first().and_then(|x| x.as_atom()) else {
+        return Err("an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string());
+    };
+    match tag {
+        "name" if items.len() == 2 => {
+            let x = items[1].as_atom().ok_or("malformed name")?;
+            let Some(v) = env.get(x) else {
+                return Err(format!("the name {x} stands for nothing here"));
+            };
+            if ctx.mut_val_len(v).is_some() {
+                Ok(v.clone())
+            } else {
+                Err("an `ensures` on a mutable run expects a byte list".to_string())
+            }
+        }
+        "let" if items.len() == 4 => {
+            let x = items[1].as_atom().ok_or("malformed let name")?;
+            let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
+            let bound_v = match raw_v {
+                SpecVal::Call(_, _) => {
+                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 8, false)?)
+                }
+                other => other,
+            };
+            let mut inner = env.clone();
+            inner.insert(x.to_string(), bound_v);
+            eval_mut(ctx, fuel - 1, &inner, st, &items[3], stream)
+        }
+        "ifx" if items.len() == 4 => match eval_cond_val_mode(ctx, &items[1], env, st, stream, false)? {
+            CondVal::Bool(t) => eval_mut(ctx, fuel - 1, env, st, if t { &items[2] } else { &items[3] }, stream),
+            CondVal::Bit(r) => {
+                let lt = is_below(&st.facts, &r, &r_const_i64(1), stream)?;
+                eval_mut(ctx, fuel - 1, env, st, if lt { &items[3] } else { &items[2] }, stream)
+            }
+        },
+        "with" if items.len() >= 2 => {
+            let base = eval_mut(ctx, fuel - 1, env, st, &items[1], stream)?;
+            let ps = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
+            let Some(n) = ctx.mut_val_len(&base) else {
+                return Err("an `ensures` on a mutable run expects a byte list".to_string());
+            };
+            apply_puts(&st.facts, n, base, &ps, stream)
+        }
+        "call" if items.len() >= 2 => {
+            let f = items[1].as_atom().ok_or("malformed call name")?;
+            if f == "len" || is_wown(f) {
+                return Err("an `ensures` on a mutable run expects a byte list".to_string());
+            }
+            let def = ctx.defs.get(f).ok_or_else(|| format!("no definition {f}"))?;
+            let vs = eval_arguments(ctx, &items[2..], env, st, Some(stream))?;
+            if def.params.len() != vs.len() {
+                return Err(format!("{f} takes another number of things"));
+            }
+            let inner: HashMap<String, SpecVal> = def.params.iter().cloned().zip(vs).collect();
+            eval_mut(ctx, fuel - 1, &inner, st, &def.body, stream)
+        }
+        _ => Err("an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call".to_string()),
+    }
+}
+
+fn mut_linear_match(facts: &FactList, ps1: &[(Row, Row)], ps2: &[(Row, Row)]) -> bool {
+    if ps1.len() != ps2.len() {
+        return false;
+    }
+    ps1.iter().zip(ps2.iter()).all(|((o1, _), (o2, _))| {
+        facts.plain(&r_sub(o1, o2)) && facts.plain(&r_sub(o2, o1))
+    })
+}
+
+fn mut_eq(
+    ctx: &FnCtx<'_>,
+    st: &mut SymState,
+    mv1: &SpecVal,
+    mv2: &SpecVal,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    let (b1, ps1) = peel_puts(mv1);
+    let (b2, ps2) = peel_puts(mv2);
+    if b1 != b2 {
+        return Err("mutable byte run postcondition does not share the same entry run base".to_string());
+    }
+    if mut_linear_match(&st.facts, &ps1, &ps2) {
+        for ((_, v1), (_, v2)) in ps1.iter().zip(ps2.iter()) {
+            entail(&st.facts, &r_sub(v1, v2), stream)?;
+            entail(&st.facts, &r_sub(v2, v1), stream)?;
+        }
+        return Ok(());
+    }
+    let mut touched: Vec<Row> = Vec::with_capacity(ps1.len() + ps2.len());
+    for (p, _) in &ps1 {
+        touched.push(p.clone());
+    }
+    for (p, _) in &ps2 {
+        touched.push(p.clone());
+    }
+    for p in touched {
+        let v1 = read_mut_byte(ctx, st, mv1, &p, stream)?;
+        let v2 = read_mut_byte(ctx, st, mv2, &p, stream)?;
+        entail(&st.facts, &r_sub(&v1, &v2), stream)?;
+        entail(&st.facts, &r_sub(&v2, &v1), stream)?;
+    }
+    Ok(())
+}
+
+pub fn check_ensure_mut(
+    ctx: &FnCtx<'_>,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    w: usize,
+    n: usize,
+    lo_e: &SExpr,
+    hi_e: &SExpr,
+    val_e: &SExpr,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    if !sexpr_is_num(lo_e, 0) || !sexpr_is_num(hi_e, n) {
+        return Err("partial-range `ensures` on a mutable byte run: not here yet".to_string());
+    }
+    let Some(mv_act) = st.muts.get(&w).cloned() else {
+        return Err("mutable byte run state is not available at return".to_string());
+    };
+    let mv_spec = eval_mut(ctx, 200, env, st, val_e, stream)?;
+    mut_eq(ctx, st, &mv_act, &mv_spec, stream)
 }
 
 #[cfg(test)]

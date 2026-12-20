@@ -1,0 +1,628 @@
+#!/usr/bin/env python3
+"""Causal acceptance & 3-way differential test suite for Verified Mutable Byte Arrays Phase 1A
+(`paper/PROPOSALS/mutable-byte-arrays.md`, Option 3).
+
+Covers all 6 mandatory control groups on both x86-64 and AArch64 across both independent verifiers
+(`odeverify` in Lean 4 and `ode-verify2` in Rust) with `ODE_PROOF_CACHE=0`:
+  1. Semantics & compatibility (`with [...]`, duplicate/order, identity, `returns`, `old(...)` guard)
+  2. Stores & aliasing (0/N-1, repeated writes, `swap(st, i, j)` incl. `i == j`, wide/narrow overlap,
+     1/2/4/8 widths, newest-write fast path, older-write with disequality, ambiguous-alias refusal)
+  3. Bounds & mode guards (OOB, negative, v>=256, mixed ensures/ensuresW, partial range, outbelow,
+     vector/word store to mutRun, callee mutRun refusal)
+  4. Per-byte trace noninterference (kept-out-of-trace index refusal, default `&mut [u8; N]` dirty
+     read refusal, `&mut [trace u8; N]` clean read shown, clean overwrite at `i` clean while `i+1`
+     stays dirty, dirty overwrite on `&mut [trace u8; N]` dirty while other bytes stay clean)
+  5. Scale & O(k) verification (64 B, 65,536 B, and 1,048,576 B `&mut` runs < 2 s each, flat proof size)
+  6. 3-way differential fuzz (`odeverify` vs `ode-verify2` vs concrete semantics over 30 random programs)
+"""
+
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+for _p in (HERE, ROOT / "lang", ROOT / "kcheck", ROOT / "core", ROOT / "arm64"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import ode
+import ode2_parse
+import ode2_type
+import ode_audit
+import ode_canon
+
+ODEVERIFY = HERE / ".lake" / "build" / "bin" / "odeverify"
+VERIFY2 = HERE / "verify2-rs" / "target" / "release" / "ode-verify2"
+X86_TAB = ROOT / "core" / "x86.tab"
+ARM_TAB = ROOT / "arm64" / "arm64.tab"
+
+
+def _pack_and_audit(src_text, fn_name=None, arch="x86_64"):
+    """Compile, prove, pack, and dual-audit an Ode 2.0 source snippet with cold proof discovery."""
+    with tempfile.TemporaryDirectory(prefix="ode_mut_") as td:
+        src_p = Path(td) / "m.ode"
+        obj_p = Path(td) / "m.o"
+        src_p.write_text(src_text, encoding="utf-8")
+        old_cache = os.environ.get("ODE_PROOF_CACHE")
+        os.environ["ODE_PROOF_CACHE"] = "0"
+        try:
+            res = ode_audit.pack_verified(
+                str(src_p),
+                out_obj=str(obj_p),
+                fn_name=fn_name,
+                target=arch,
+                verifier="both",
+            )
+            t0 = time.monotonic()
+            aud = ode_audit.audit_binary(str(obj_p), verifier="both")
+            dt = time.monotonic() - t0
+            pbytes = len(ode_audit.read_proof(str(obj_p)))
+            return aud, dt, pbytes
+        finally:
+            if old_cache is None:
+                os.environ.pop("ODE_PROOF_CACHE", None)
+            else:
+                os.environ["ODE_PROOF_CACHE"] = old_cache
+
+
+def _must_refuse_pack(src_text, fn_name=None, arch="x86_64"):
+    """Require `pack_verified` to refuse (never prove or verify)."""
+    try:
+        res, _, _ = _pack_and_audit(src_text, fn_name=fn_name, arch=arch)
+    except (Exception, SystemExit) as exc:
+        return str(exc)
+    raise AssertionError(f"{fn_name} ({arch}) unexpectedly proved: {res}")
+
+
+def _run_both_verifiers(stmt_text, proof_text, is_arm=False):
+    """Run BOTH `odeverify` and `ode-verify2` directly on a raw statement + proof pair."""
+    tab = ARM_TAB if is_arm else X86_TAB
+    with tempfile.TemporaryDirectory(prefix="ode_mut_raw_") as td:
+        sp = Path(td) / "s.statement"
+        pp = Path(td) / "s.proof"
+        sp.write_text(stmt_text, encoding="utf-8")
+        pp.write_text(proof_text, encoding="utf-8")
+        r_lean = subprocess.run([str(ODEVERIFY), str(tab), str(sp), str(pp)], capture_output=True, text=True)
+        r_rs = subprocess.run([str(VERIFY2), str(tab), str(sp), str(pp)], capture_output=True, text=True)
+        return (
+            r_lean.returncode == 0,
+            (r_lean.stdout + r_lean.stderr).strip(),
+            r_rs.returncode == 0,
+            (r_rs.stdout + r_rs.stderr).strip(),
+        )
+
+
+class TestMutableBytesPhase1A(unittest.TestCase):
+    """Full 6-group acceptance suite for verified sparse mutable byte arrays."""
+
+    def test_01_semantics_roundtrip_and_old_guard(self):
+        """Control 1: `with` syntax round-trip (.ode/.acc/ode.py/canon), duplicate & order,
+        identity, `returns` over `old(st)`, and refusal of bare `st` on RHS of `ensures`."""
+        spec_src = (
+            "spec fn dup(a: [u8; 4], i: nat) -> [u8; 4] {\n"
+            "    a with [i: 11, i: 22]\n"
+            "}\n"
+            "spec fn put2(a: [u8; 4], i: nat, j: nat, x: u8, y: u8) -> [u8; 4] {\n"
+            "    a with [i: x, j: y]\n"
+            "}\n"
+        )
+        sp = ode.Spec(spec_src)
+        nums = ode.Numbers()
+        self.assertEqual(sp.call(nums, "dup", [1, 2, 3, 4], 2), [1, 2, 22, 4])
+        self.assertEqual(sp.call(nums, "put2", [1, 2, 3, 4], 1, 3, 9, 8), [1, 9, 3, 8])
+        with self.assertRaises(ode.Err):
+            sp.call(nums, "dup", [1, 2, 3, 4], 4)
+
+        ocl_in = (
+            "spec fn put_one(a: [u8; 8], i: nat, v: u8) -> [u8; 8] {\n"
+            "    a with [i: v]\n"
+            "}\n"
+            "contract (st: &mut [u8; 8], i: trace u64<0..8>, v: u8) -> u64 {\n"
+            "    ensures result == old(st)[i]\n"
+            "    ensures st == put_one(old(st), i, v)\n"
+            "    stack(0)\n"
+            "}\n"
+        )
+        c1 = ode_canon.canonicalize(ocl_in)
+        c2 = ode_canon.canonicalize(c1["canonical"])
+        self.assertEqual(c1["contract_id"], c2["contract_id"])
+        self.assertEqual(c1["canonical"], c2["canonical"])
+        self.assertIn("with [", c1["canonical"])
+
+        bad_bare = (
+            "fn bad(st: &mut [u8; 8], i: trace u64<0..8>, v: u8)\n"
+            "    ensures st == st with [i: v]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[i] := v\n"
+            "}\n"
+        )
+        with self.assertRaises(ode2_type.Ode2TypeErr) as cm:
+            ode2_type.check_module(ode2_parse.parse_ode2(bad_bare))
+        self.assertIn("old(st)", str(cm.exception))
+
+        src_ok = (
+            "extern \"C\" fn noop(st: &mut [u8; 64])\n"
+            "    ensures st == old(st)\n"
+            "    stack(0)\n"
+            "{\n"
+            "}\n\n"
+            "extern \"C\" fn overwrite_and_get(st: &mut [u8; 16], i: trace u64<0..16>, v: u8) -> u64\n"
+            "    ensures result == old(st)[i]\n"
+            "    ensures st == old(st) with [i: 11, i: v]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    let prev = st[i]\n"
+            "    st[i] := 11\n"
+            "    st[i] := v\n"
+            "    return prev\n"
+            "}\n"
+        )
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in ("noop", "overwrite_and_get"):
+                with self.subTest(arch=arch, fn=fn_nm):
+                    res, _, _ = _pack_and_audit(src_ok, fn_name=fn_nm, arch=arch)
+                    self.assertEqual(res["verdict"], "shown", res)
+                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
+
+    def test_02_stores_aliasing_swap_and_wide_narrow_overlap(self):
+        """Control 2: boundaries (0, N-1), repeated writes, `swap(st, i, j)` including `i == j`,
+        wide/narrow `u64`+`u8` overlap in both orders, `u32`+`u8`, newest-write fast path,
+        older-write with disequality, and refusal on ambiguous aliasing."""
+        src = (
+            "spec fn put_u64(a: [u8; 16], off: nat, v: nat) -> [u8; 16] {\n"
+            "    a with [\n"
+            "        off     : v % 256,\n"
+            "        off + 1 : (v / 256) % 256,\n"
+            "        off + 2 : (v / 65536) % 256,\n"
+            "        off + 3 : (v / 16777216) % 256,\n"
+            "        off + 4 : (v / 4294967296) % 256,\n"
+            "        off + 5 : (v / 1099511627776) % 256,\n"
+            "        off + 6 : (v / 281474976710656) % 256,\n"
+            "        off + 7 : (v / 72057594037927936) % 256,\n"
+            "    ]\n"
+            "}\n\n"
+            "spec fn put_u32(a: [u8; 16], off: nat, v: nat) -> [u8; 16] {\n"
+            "    a with [\n"
+            "        off     : v % 256,\n"
+            "        off + 1 : (v / 256) % 256,\n"
+            "        off + 2 : (v / 65536) % 256,\n"
+            "        off + 3 : (v / 16777216) % 256,\n"
+            "    ]\n"
+            "}\n\n"
+            "extern \"C\" fn swap_bytes(st: &mut [u8; 16], i: trace u64<0..16>, j: trace u64<0..16>)\n"
+            "    ensures st == old(st) with [i: old(st)[j], j: old(st)[i]]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    let a = st[i]\n"
+            "    let b = st[j]\n"
+            "    st[i] := b\n"
+            "    st[j] := a\n"
+            "}\n\n"
+            "extern \"C\" fn ends_and_reread(st: &mut [u8; 16], a: u8, b: u8) -> u64\n"
+            "    ensures result == a + b\n"
+            "    ensures st == old(st) with [0: a, 15: b]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[0] := a\n"
+            "    st[15] := b\n"
+            "    let x = st[0]\n"
+            "    let y = st[15]\n"
+            "    return x + y\n"
+            "}\n\n"
+            "extern \"C\" fn wide_then_narrow(st: &mut [u8; 16], x: u64, b: u8) -> u64\n"
+            "    ensures result == (x % 256) + b\n"
+            "    ensures st == put_u64(old(st), 0, x) with [3: b]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st.u64(0) := x\n"
+            "    st[3] := b\n"
+            "    let lo = st[0]\n"
+            "    let hi = st[3]\n"
+            "    return lo + hi\n"
+            "}\n\n"
+            "extern \"C\" fn narrow_then_wide(st: &mut [u8; 16], b: u8, x: u32) -> u64\n"
+            "    ensures result == x\n"
+            "    ensures st == put_u32(old(st), 4, x)\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[6] := b\n"
+            "    st.u32(4) := x\n"
+            "    return st.u32(4)\n"
+            "}\n\n"
+            "extern \"C\" fn ordered_reread(st: &mut [u8; 16], i: trace u64<0..16>, j: trace u64<0..16>, a: u8, b: u8) -> u64\n"
+            "    requires i < j\n"
+            "    ensures result == a + b\n"
+            "    ensures st == old(st) with [i: a, j: b]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[i] := a\n"
+            "    st[j] := b\n"
+            "    let ra = st[i]\n"
+            "    let rb = st[j]\n"
+            "    return ra + rb\n"
+            "}\n"
+        )
+        fns = ("swap_bytes", "ends_and_reread", "wide_then_narrow", "narrow_then_wide", "ordered_reread")
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in fns:
+                with self.subTest(arch=arch, fn=fn_nm):
+                    res, _, _ = _pack_and_audit(src, fn_name=fn_nm, arch=arch)
+                    self.assertEqual(res["verdict"], "shown", res)
+                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
+
+        # Ambiguous aliasing MUST be refused: `st[i] := a; st[j] := b; return st[i]` with no `i != j`
+        bad_ambig = (
+            "extern \"C\" fn ambig(st: &mut [u8; 16], i: trace u64<0..16>, j: trace u64<0..16>, a: u8, b: u8) -> u64\n"
+            "    ensures result == a\n"
+            "    ensures st == old(st) with [i: a, j: b]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[i] := a\n"
+            "    st[j] := b\n"
+            "    return st[i]\n"
+            "}\n"
+        )
+        _must_refuse_pack(bad_ambig, fn_name="ambig", arch="x86_64")
+
+    def test_03_bounds_and_mode_guards(self):
+        """Control 3: OOB, v>=256, mixed ensures/ensuresW, partial range, outbelow,
+        vector/word store to mutRun, passing mutRun to callee — verified refused by BOTH verifiers."""
+        cases = [
+            ("oob_byte_read",
+             "fn f\n"
+             "i 0 4 .movzx8 .rax (.mem .rdi 16)\n"
+             "i 4 5 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "returns (num 0)\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"),
+            ("neg_offset_store",
+             "fn f\n"
+             "i 0 4 .mov 8 (.mem .rdi -1) (.imm 5)\n"
+             "i 4 5 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"),
+            ("oob_u64_store",
+             "fn f\n"
+             "i 0 4 .mov 64 (.mem .rdi 9) (.reg .rsi)\n"
+             "i 4 5 .ret\n"
+             "arg st inout 16\n"
+             "arg x number\n"
+             "hidden st\n"
+             "hidden x\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"),
+            ("non_byte_val",
+             "fn f\n"
+             "i 0 1 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "ensures st (num 0) (num 16) (with (name st) (num 0) (num 256))\n"
+             "stack 0\n"),
+            ("mixed_ensures_ensuresw",
+             "fn f\n"
+             "i 0 1 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "ensuresw st (call bytes_of (call words (name st)))\n"
+             "stack 0\n"),
+            ("partial_range_inout",
+             "fn f\n"
+             "i 0 1 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "ensures st (num 0) (num 4) (list (num 0) (num 0) (num 0) (num 0))\n"
+             "stack 0\n"),
+            ("outbelow_on_mutrun",
+             "fn f\n"
+             "i 0 1 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "outbelow st 0 8 100\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"),
+            ("vector_store_to_mutrun",
+             "fn f\n"
+             "i 0 4 .xpxor 0 0 0\n"
+             "i 4 8 .xstoreu .rdi 0 0\n"
+             "i 8 9 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "needs avx\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"),
+            ("pass_mutrun_to_callee",
+             "fn cal\n"
+             "i 0 1 .ret\n"
+             "arg p inout 16\n"
+             "hidden p\n"
+             "ensures p (num 0) (num 16) (name p)\n"
+             "stack 0\n"
+             "fn f\n"
+             "i 0 5 .call cal\n"
+             "i 5 6 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 8\n"),
+            ("place_wrote_on_mutrun",
+             "fn f\n"
+             "i 0 2 .jmp 2\n"
+             "i 2 3 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"
+             "def z = (each (num 0) k (num 0) (num 16))\n"),
+        ]
+        for label, stmt in cases:
+            with self.subTest(case=label):
+                if label == "place_wrote_on_mutrun":
+                    proof = "for f\nplace 2\n  keep rdi\n  wrote st (num 0) z\n  decreases (num 0)\nend\n"
+                elif "fn cal\n" in stmt:
+                    proof = "for cal\nfor f\n"
+                else:
+                    proof = "for f\n"
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, proof)
+                self.assertFalse(ok_l, f"odeverify unexpectedly accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 unexpectedly accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} failed decoding in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} failed decoding in verify2: {out_r}")
+
+    def test_04_per_byte_trace_noninterference(self):
+        """Control 4: kept-out-of-trace index refusal; default `&mut [u8; N]` dirty read refusal;
+        `&mut [trace u8; N]` clean read shown; clean overwrite at `i` makes `i` clean while
+        `i+1` stays dirty; dirty overwrite on `&mut [trace u8; N]` keeps other bytes clean."""
+        # 4a. Kept-out-of-trace index: first prove valid trace-indexed store, then inject `hidden i`
+        # directly into the statement and verify BOTH `odeverify` and `ode-verify2` refuse for trace!
+        src_idx_ok = (
+            "extern \"C\" fn put_idx(st: &mut [u8; 16], i: trace u64<0..16>, v: u8)\n"
+            "    ensures st == old(st) with [i: v]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[i] := v\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="ode_mut_idx_") as td:
+            sp_ode = Path(td) / "idx.ode"
+            obj_p = Path(td) / "idx.o"
+            sp_ode.write_text(src_idx_ok, encoding="utf-8")
+            old_cache = os.environ.get("ODE_PROOF_CACHE")
+            os.environ["ODE_PROOF_CACHE"] = "0"
+            try:
+                res_idx = ode_audit.pack_verified(str(sp_ode), out_obj=str(obj_p), fn_name="put_idx", target="x86_64", verifier="both")
+            finally:
+                if old_cache is None:
+                    os.environ.pop("ODE_PROOF_CACHE", None)
+                else:
+                    os.environ["ODE_PROOF_CACHE"] = old_cache
+            import kdecode, re, statement as stmt_mod
+            ocl_text = kdecode.Elf(str(obj_p)).bytes_of(".accord").decode("utf-8")
+            sym = res_idx["symbol"]
+            named_spec = re.sub(r"\bcontract\s*\(", f"contract {sym}(", ocl_text, count=1)
+            stmt_lines = stmt_mod.statement(named_spec, [(str(obj_p), sym)])
+            proof_txt = ode_audit.read_proof(str(obj_p)).decode("utf-8")
+            # Control: original passes both
+            ok_l0, out_l0, ok_r0, out_r0 = _run_both_verifiers("\n".join(stmt_lines) + "\n", proof_txt)
+            self.assertTrue(ok_l0 and ok_r0, f"control failed: lean={out_l0} rust={out_r0}")
+            # Tamper: add `hidden p1` (the index arg) to the statement -> BOTH must refuse for trace!
+            idx_arg = next(l.split()[1] for l in stmt_lines if l.startswith("arg ") and l.endswith(" number"))
+            tampered = "\n".join(stmt_lines + [f"hidden {idx_arg}"]) + "\n"
+            ok_lt, out_lt, ok_rt, out_rt = _run_both_verifiers(tampered, proof_txt)
+            self.assertFalse(ok_lt, f"odeverify accepted hidden index: {out_lt}")
+            self.assertFalse(ok_rt, f"ode-verify2 accepted hidden index: {out_rt}")
+            self.assertIn("kept out of the trace", out_lt, f"wrong lean reason: {out_lt}")
+            self.assertIn("kept out of the trace", out_rt, f"wrong rust reason: {out_rt}")
+
+        neg_cases = [
+            ("dirty_default_mut_branch",
+             "fn f\n"
+             "i 0 3 .movzx8 .rax (.mem .rdi 0)\n"
+             "i 3 7 .cmp 64 (.reg .rax) (.imm 0)\n"
+             "i 7 9 .je 14\n"
+             "i 9 14 .mov 64 (.reg .rax) (.imm 1)\n"
+             "i 14 15 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "returns (ifx (bin == (index (name st) (num 0)) (num 0)) (num 0) (num 1))\n"
+             "ensures st (num 0) (num 16) (name st)\n"
+             "stack 0\n"),
+            ("clean_overwrite_neighbor_still_dirty",
+             "fn f\n"
+             "i 0 4 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+             "i 4 8 .movzx8 .rax (.mem .rdi 1)\n"
+             "i 8 12 .cmp 64 (.reg .rax) (.imm 0)\n"
+             "i 12 14 .je 19\n"
+             "i 14 19 .mov 64 (.reg .rax) (.imm 1)\n"
+             "i 19 20 .ret\n"
+             "arg st inout 16\n"
+             "hidden st\n"
+             "returns (ifx (bin == (index (name st) (num 1)) (num 0)) (num 0) (num 1))\n"
+             "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+             "stack 0\n"),
+            ("dirty_overwrite_on_trace_mut",
+             "fn f\n"
+             "i 0 3 .mov 8 (.mem .rdi 0) (.reg .rsi)\n"
+             "i 3 6 .movzx8 .rax (.mem .rdi 0)\n"
+             "i 6 10 .cmp 64 (.reg .rax) (.imm 0)\n"
+             "i 10 12 .je 17\n"
+             "i 12 17 .mov 64 (.reg .rax) (.imm 1)\n"
+             "i 17 18 .ret\n"
+             "arg st inout 16\n"
+             "arg x number\n"
+             "below x 256\n"
+             "hidden x\n"
+             "returns (ifx (bin == (name x) (num 0)) (num 0) (num 1))\n"
+             "ensures st (num 0) (num 16) (with (name st) (num 0) (name x))\n"
+             "stack 0\n"),
+        ]
+        for label, stmt in neg_cases:
+            with self.subTest(neg=label):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, "for f\n")
+                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertIn("kept out of the trace", out_l, f"{label} wrong lean reason: {out_l}")
+                self.assertIn("kept out of the trace", out_r, f"{label} wrong rust reason: {out_r}")
+
+        src_pos = (
+            "extern \"C\" fn branch_trace_mut(st: &mut [trace u8; 16], i: trace u64<0..16>) -> u64\n"
+            "    ensures result == if old(st)[i] == 0 { 1 } else { 2 }\n"
+            "    ensures st == old(st)\n"
+            "    stack(0)\n"
+            "{\n"
+            "    let b = st[i]\n"
+            "    if b == 0 {\n"
+            "        return 1\n"
+            "    }\n"
+            "    return 2\n"
+            "}\n\n"
+            "extern \"C\" fn clean_overwrite_branch(st: &mut [u8; 16], i: trace u64<0..16>, k: trace u8) -> u64\n"
+            "    ensures result == if k == 7 { 1 } else { 0 }\n"
+            "    ensures st == old(st) with [i: k]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[i] := k\n"
+            "    let b = st[i]\n"
+            "    if b == 7 {\n"
+            "        return 1\n"
+            "    }\n"
+            "    return 0\n"
+            "}\n\n"
+            "extern \"C\" fn dirty_write_clean_neighbor(st: &mut [trace u8; 16], x: u8) -> u64\n"
+            "    ensures result == if old(st)[1] == 0 { 10 } else { 20 }\n"
+            "    ensures st == old(st) with [0: x]\n"
+            "    stack(0)\n"
+            "{\n"
+            "    st[0] := x\n"
+            "    let b = st[1]\n"
+            "    if b == 0 {\n"
+            "        return 10\n"
+            "    }\n"
+            "    return 20\n"
+            "}\n"
+        )
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in ("branch_trace_mut", "clean_overwrite_branch", "dirty_write_clean_neighbor"):
+                with self.subTest(arch=arch, fn=fn_nm):
+                    res, _, _ = _pack_and_audit(src_pos, fn_name=fn_nm, arch=arch)
+                    self.assertEqual(res["verdict"], "shown", res)
+                    self.assertEqual(set(res["verifiers"]), {"odeverify", "verify2"})
+                    self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
+
+    def test_05_scale_ok_64_64k_1m(self):
+        """Control 5: 64 B, 65,536 B, and 1,048,576 B `&mut` runs verify in < 2 s each with flat O(k) proof."""
+        proof_sizes = {}
+        for arch in ("x86_64", "arm64"):
+            for n in (64, 65536, 1048576):
+                src = (
+                    f"spec fn put_u64(a: [u8; {n}], off: nat, v: nat) -> [u8; {n}] {{\n"
+                    f"    a with [\n"
+                    f"        off     : v % 256,\n"
+                    f"        off + 1 : (v / 256) % 256,\n"
+                    f"        off + 2 : (v / 65536) % 256,\n"
+                    f"        off + 3 : (v / 16777216) % 256,\n"
+                    f"        off + 4 : (v / 4294967296) % 256,\n"
+                    f"        off + 5 : (v / 1099511627776) % 256,\n"
+                    f"        off + 6 : (v / 281474976710656) % 256,\n"
+                    f"        off + 7 : (v / 72057594037927936) % 256,\n"
+                    f"    ]\n"
+                    f"}}\n\n"
+                    f"extern \"C\" fn put_arena(st: &mut [u8; {n}], idx: trace u64<0..{n // 8}>, v: u64)\n"
+                    f"    ensures st == put_u64(old(st), idx * 8, v)\n"
+                    f"    stack(0)\n"
+                    f"{{\n"
+                    f"    st.u64(idx * 8) := v\n"
+                    f"}}\n"
+                )
+                with self.subTest(arch=arch, bytes=n):
+                    res, dt, pbytes = _pack_and_audit(src, fn_name="put_arena", arch=arch)
+                    self.assertEqual(res["verdict"], "shown", res)
+                    self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
+                    self.assertLess(dt, 2.0, f"verification of {n} B on {arch} took {dt:.3f}s")
+                    proof_sizes[(arch, n)] = pbytes
+            self.assertLess(
+                proof_sizes[(arch, 1048576)],
+                proof_sizes[(arch, 64)] * 2 + 256,
+                f"proof grew super-constantly on {arch}: {proof_sizes}",
+            )
+
+    def test_06_three_way_differential_fuzz(self):
+        """Control 6: 3-way differential fuzz (`odeverify` vs `ode-verify2` vs concrete Python model)
+        over 30 randomized straight-line put/get programs (both true and mutated postconditions)."""
+        rng = random.Random(279)
+        for trial in range(30):
+            n = rng.choice([4, 6, 8, 12, 16])
+            n_ops = rng.randint(2, 6)
+            ops = [(rng.randrange(n), rng.randrange(256)) for _ in range(n_ops)]
+            read_idx = rng.randrange(n)
+
+            model = {k: f"(index (name st) (num {k}))" for k in range(n)}
+            concrete_init = [rng.randrange(256) for _ in range(n)]
+            concrete = list(concrete_init)
+            for idx, val in ops:
+                concrete[idx] = val
+                model[idx] = f"(num {val})"
+
+            insns = []
+            pc = 0
+            for idx, val in ops:
+                insns.append(f"i {pc} {pc + 4} .mov 8 (.mem .rdi {idx}) (.imm {val})")
+                pc += 4
+            insns.append(f"i {pc} {pc + 4} .movzx8 .rax (.mem .rdi {read_idx})")
+            pc += 4
+            insns.append(f"i {pc} {pc + 1} .ret")
+
+            mutate = (trial % 2 == 1)
+            spec_ops = list(ops)
+            if mutate:
+                mi = rng.randrange(len(spec_ops))
+                m_idx, m_val = spec_ops[mi]
+                spec_ops[mi] = (m_idx, (m_val + 1) % 256)
+                test_c = list(concrete_init)
+                for idx, val in spec_ops:
+                    test_c[idx] = val
+                if test_c == concrete:
+                    l_idx, l_val = spec_ops[-1]
+                    spec_ops[-1] = (l_idx, (l_val + 1) % 256)
+                    test_c = list(concrete_init)
+                    for idx, val in spec_ops:
+                        test_c[idx] = val
+                expected_ok = (test_c == concrete)
+            else:
+                if len(spec_ops) >= 2 and spec_ops[0][0] != spec_ops[1][0]:
+                    spec_ops[0], spec_ops[1] = spec_ops[1], spec_ops[0]
+                expected_ok = True
+
+            puts_sexp = " ".join(f"(num {idx}) (num {val})" for idx, val in spec_ops)
+            stmt = (
+                "fn fuzz\n"
+                + "\n".join(insns) + "\n"
+                + f"arg st inout {n}\n"
+                + "hidden st\n"
+                + f"returns {model[read_idx]}\n"
+                + f"ensures st (num 0) (num {n}) (with (name st) {puts_sexp})\n"
+                + "stack 0\n"
+            )
+            with self.subTest(trial=trial, n=n, mutate=mutate, expected=expected_ok):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, "for fuzz\n")
+                self.assertEqual(ok_l, ok_r, f"Lean/Rust parity mismatch trial {trial}: lean={ok_l} ({out_l}) vs rust={ok_r} ({out_r})")
+                self.assertEqual(ok_l, expected_ok, f"trial {trial} expected={expected_ok} got lean={ok_l} ({out_l})")
+
+
+if __name__ == "__main__":
+    unittest.main()

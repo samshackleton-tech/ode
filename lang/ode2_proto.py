@@ -20,7 +20,7 @@ from ode2_parse import (
     Block, LetStmt, VarStmt, AssignStmt, ExprStmt, IfStmt, MatchArm, MatchStmt, ForStmt, WhileStmt, UnrollStmt,
     JoinStmt, BreakStmt, ContinueStmt, ReturnStmt, DropStmt, TargetBlockStmt, AsmBlockStmt,
     IntLit, BoolLit, StrLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
-    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, StructLitExpr, RefExpr, OldExpr, LambdaExpr,
+    FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr, LambdaExpr,
 )
 
 
@@ -162,6 +162,8 @@ class _Scope:
             return replace(e, body=self.bind(e.var).expr(e.body), lo=self.expr(e.lo), hi=self.expr(e.hi))
         if isinstance(e, ListExpr):
             return replace(e, elems=[self.expr(x) for x in e.elems])
+        if isinstance(e, WithExpr):
+            return replace(e, base=self.expr(e.base), puts=[(self.expr(k), self.expr(v)) for k, v in e.puts])
         if isinstance(e, StructLitExpr):
             return replace(e, name=self.resolve(e.name, e.line), fields=[(k, self.expr(v)) for k, v in e.fields])
         if isinstance(e, TypeRef):
@@ -544,6 +546,12 @@ def _subst_expr(expr, env, lam_env, counter, src):
         return CompExpr(body=_subst_expr(expr.body, sub_env, lam_env, counter, src), var=expr.var, lo=_subst_expr(expr.lo, env, lam_env, counter, src), hi=_subst_expr(expr.hi, env, lam_env, counter, src), line=expr.line)
     if isinstance(expr, ListExpr):
         return ListExpr(elems=[_subst_expr(e, env, lam_env, counter, src) for e in expr.elems], line=expr.line)
+    if isinstance(expr, WithExpr):
+        return WithExpr(
+            base=_subst_expr(expr.base, env, lam_env, counter, src),
+            puts=[(_subst_expr(k, env, lam_env, counter, src), _subst_expr(v, env, lam_env, counter, src)) for k, v in expr.puts],
+            line=expr.line,
+        )
     if isinstance(expr, StructLitExpr):
         return StructLitExpr(name=expr.name, fields=[(k, _subst_expr(v, env, lam_env, counter, src)) for k, v in expr.fields], line=expr.line)
     if isinstance(expr, RefExpr):

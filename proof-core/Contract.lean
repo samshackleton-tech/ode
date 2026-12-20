@@ -620,7 +620,8 @@ def envIn (c : Contract) (s : State) : List (String × Kind) → List Nat → Li
     (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
   | (_, .out _) :: args, _ :: regs => envIn c s args regs        -- (a run only written has no value at entry)
   | (_, .fixed _) :: args, _ :: regs => envIn c s args regs      -- (a run of a fixed count has its value in `envW`)
-  | (_, .inout _) :: args, _ :: regs => envIn c s args regs
+  | (n, .inout count) :: args, r :: regs =>
+    (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
   | (_, .valArray _ _ _) :: args, _ :: regs => envIn c s args regs
   | _, _ => []
 
@@ -853,6 +854,7 @@ def envArgIn (c : Contract) (x : String) : List (String × Kind) → List Nat �
   | (n, .number) :: args, _ :: regs => if n == x then true else envArgIn c x args regs
   | (n, .bytes len) :: args, _ :: regs => if n == x then (c.regOf len).isSome else envArgIn c x args regs
   | (n, .bytesConst _) :: args, _ :: regs => if n == x then true else envArgIn c x args regs
+  | (n, .inout _) :: args, _ :: regs => if n == x then true else envArgIn c x args regs
   | _ :: args, _ :: regs => envArgIn c x args regs
   | _, _ => false
 
@@ -904,6 +906,7 @@ def Contract.traceAgree (c : Contract) (defs : List Def) (a b : State) : Prop :=
   (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false →
     l.val a = l.val b ∧ ∀ k, k < l.val a → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
   (∀ x r n, (x, r, n) ∈ c.fixeds → x ∉ c.hidden → ∀ k, k < n → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
+  (∀ x r n, (x, r, n) ∈ c.inouts → x ∉ c.hidden → ∀ k, k < n → a.mem (a.reg r + k) = b.mem (b.reg r + k)) ∧
   (∀ e ∈ c.traceExprs, ∀ v, Value defs (c.env a) e v ↔ Value defs (c.env b) e v)
 
 /-- What the caller sees to about marks: the stack pointer is not marked,
@@ -914,7 +917,8 @@ def Contract.quietAt (c : Contract) (s : State) : Prop :=
   (∀ r ∈ c.cleanAtEntry, s.marks.reg r = false) ∧
   c.backQuiet s ∧
   (∀ r l, (r, l) ∈ c.regions → c.hiddenAt r = false → ∀ k, k < l.val s → s.marks.mem (s.reg r + k) = false) ∧
-  ∀ x r n, (x, r, n) ∈ c.fixeds → x ∉ c.hidden → ∀ k, k < n → s.marks.mem (s.reg r + k) = false
+  (∀ x r n, (x, r, n) ∈ c.fixeds → x ∉ c.hidden → ∀ k, k < n → s.marks.mem (s.reg r + k) = false) ∧
+  ∀ x r n, (x, r, n) ∈ c.inouts → x ∉ c.hidden → ∀ k, k < n → s.marks.mem (s.reg r + k) = false
 
 /-- What the function leaves of the marks, `s` being the state at entry: the stack pointer is not marked;
 the number returned, where `resultFollowsTrace` asks for it, is not marked; and outside the function's

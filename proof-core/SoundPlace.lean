@@ -112,7 +112,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     | list _ | bit _ => cases y <;> exact (refuse_ok h).elim
     | val vx =>
       cases vx with
-      | region _ | slice _ _ _ | bool _ | seq _ _ _ => cases y <;> exact (refuse_ok h).elim
+      | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => cases y <;> exact (refuse_ok h).elim
       | lin x =>
         cases y with
         | list _ | bit _ => exact (refuse_ok h).elim
@@ -133,7 +133,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
           next => exact (refuse_ok h).elim
         | val vy =>
           cases vy with
-          | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
+          | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
           | lin y =>
             simp only at h
             simp only [SRes.sem, semv] at sa2 sb
@@ -273,7 +273,7 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         next => exact (refuse_ok h).elim
       | val vy =>
         cases vy with
-        | region _ | slice _ _ _ | bool _ | seq _ _ _ => exact (refuse_ok h).elim
+        | region _ | slice _ _ _ | bool _ | seq _ _ _ | inRun _ | put _ _ _ _ => exact (refuse_ok h).elim
         | lin y =>
           simp only at h
           split at h
@@ -385,10 +385,11 @@ theorem suppose_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   exact ⟨ρ1, c1.agree, c1.mono,
     ⟨H1.entry, H1.data, H1.reg, H1.small, H1.zf, H1.cf, H1.frame, H1.frameW, H1.frameB, H1.frameRuns,
      fun f m => (List.mem_append.mp m).elim (hr f) (H1.facts f), H1.bytes,
-     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.range, H1.vecIntact⟩,
+     fun f m => (List.mem_append.mp m).elim (hf f) (H1.spec f), H1.mem, H1.wrote, H1.words, H1.known, H1.range, H1.vecIntact, H1.muts, H1.inBytes⟩,
     ⟨w1.base, w1.reg, w1.zf, w1.cf, w1.frame, w1.frameW, w1.frameB, w1.frameRuns,
      fun f m => (List.mem_append.mp m).elim (br f) (w1.facts f), w1.bytes,
-     fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.range⟩⟩
+     fun f m => (List.mem_append.mp m).elim (bf f) (w1.spec f), w1.wrote, w1.words.mono rfl rfl rfl (Nat.le_refl _), w1.known, w1.range,
+     w1.muts, w1.inBytes, w1.noMutWrote, w1.noMutWroteW, w1.noMutRange⟩⟩
 
 theorem suppose_all {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
     ∀ (facts : List SExpr) {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st : State},

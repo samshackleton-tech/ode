@@ -269,6 +269,8 @@ inductive SVal where
   | slice (k : Nat) (off len : Row)
   | bool (b : Bool)
   | seq (len : Nat) (f : String) (args : List (Option SVal)) (eb : Nat)
+  | inRun (w : Nat)
+  | put (base : SVal) (o v : Row) (clean : Bool)
   deriving Inhabited
 
 mutual
@@ -289,11 +291,24 @@ mutual
         else isFalse (by intro e; cases e; exact h4 rfl)
         else isFalse (by intro e; cases e; exact h2 rfl)
         else isFalse (by intro e; cases e; exact h1 rfl)
-    | .lin _, .region _ | .lin _, .slice _ _ _ | .lin _, .bool _ | .lin _, .seq _ _ _ _
-    | .region _, .lin _ | .region _, .slice _ _ _ | .region _, .bool _ | .region _, .seq _ _ _ _
-    | .slice _ _ _, .lin _ | .slice _ _ _, .region _ | .slice _ _ _, .bool _ | .slice _ _ _, .seq _ _ _ _
-    | .bool _, .lin _ | .bool _, .region _ | .bool _, .slice _ _ _ | .bool _, .seq _ _ _ _
-    | .seq _ _ _ _, .lin _ | .seq _ _ _ _, .region _ | .seq _ _ _ _, .slice _ _ _ | .seq _ _ _ _, .bool _ =>
+    | .inRun w1, .inRun w2 =>
+      if h : w1 = w2 then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+    | .put b1 o1 v1 c1, .put b2 o2 v2 c2 =>
+      match SVal.decEq b1 b2 with
+      | isTrue hb =>
+        if ho : o1 = o2 then if hv : v1 = v2 then if hc : c1 = c2 then
+          isTrue (by subst hb ho hv hc; rfl)
+        else isFalse (by intro e; cases e; exact hc rfl)
+        else isFalse (by intro e; cases e; exact hv rfl)
+        else isFalse (by intro e; cases e; exact ho rfl)
+      | isFalse hb => isFalse (by intro e; cases e; exact hb rfl)
+    | .lin _, .region _ | .lin _, .slice _ _ _ | .lin _, .bool _ | .lin _, .seq _ _ _ _ | .lin _, .inRun _ | .lin _, .put _ _ _ _
+    | .region _, .lin _ | .region _, .slice _ _ _ | .region _, .bool _ | .region _, .seq _ _ _ _ | .region _, .inRun _ | .region _, .put _ _ _ _
+    | .slice _ _ _, .lin _ | .slice _ _ _, .region _ | .slice _ _ _, .bool _ | .slice _ _ _, .seq _ _ _ _ | .slice _ _ _, .inRun _ | .slice _ _ _, .put _ _ _ _
+    | .bool _, .lin _ | .bool _, .region _ | .bool _, .slice _ _ _ | .bool _, .seq _ _ _ _ | .bool _, .inRun _ | .bool _, .put _ _ _ _
+    | .seq _ _ _ _, .lin _ | .seq _ _ _ _, .region _ | .seq _ _ _ _, .slice _ _ _ | .seq _ _ _ _, .bool _ | .seq _ _ _ _, .inRun _ | .seq _ _ _ _, .put _ _ _ _
+    | .inRun _, .lin _ | .inRun _, .region _ | .inRun _, .slice _ _ _ | .inRun _, .bool _ | .inRun _, .seq _ _ _ _ | .inRun _, .put _ _ _ _
+    | .put _ _ _ _, .lin _ | .put _ _ _ _, .region _ | .put _ _ _ _, .slice _ _ _ | .put _ _ _ _, .bool _ | .put _ _ _ _, .seq _ _ _ _ | .put _ _ _ _, .inRun _ =>
       isFalse (by intro e; cases e)
 
   def SVal.decEqOpt : (a b : Option SVal) → Decidable (a = b)
@@ -627,6 +642,8 @@ structure Sym where
   known : List Known := []        -- what is known of numbers that are no rows
   q : SMarks := {}                -- what is known not to be marked
   range : Option RangeF := none   -- what a place says a loop has written so far, where one says so
+  muts : List (Nat × SVal) := []  -- byte-mode mutable `&mut [u8; N]` runs: (out-run index, current byte-list SVal)
+  inBytes : List (Nat × Nat × Row) := []  -- (unknown, out-run w, offset): entry byte of mutable run `w` at `offset`
   stackAt : Option (Row × List (Int × Row) × List (Row × List Nat)) := none   -- the stack pointer, the frame's cells and the spills as they were when `settle` last showed the stack's facts: advice, and nothing rests on it
   deriving Inhabited
 
@@ -743,21 +760,62 @@ def RegionLen.row : RegionLen → Row
   | .reg r => Lin.var r
   | .const n => Lin.const n
 
-def symEnvIn (c : Contract) : List (String × Kind) → List Nat → Nat → List (String × SVal)
-  | (n, .number) :: args, r :: regs, k => (n, .lin (Lin.var r)) :: symEnvIn c args regs k
-  | (n, .bytes len) :: args, _ :: regs, k =>
+def symEnvIn (c : Contract) : List (String × Kind) → List Nat → Nat → Nat → List (String × SVal)
+  | (n, .number) :: args, r :: regs, k, w => (n, .lin (Lin.var r)) :: symEnvIn c args regs k w
+  | (n, .bytes len) :: args, _ :: regs, k, w =>
     match c.regOf len with
-    | some _ => (n, .region k) :: symEnvIn c args regs (k + 1)
-    | none => symEnvIn c args regs k
-  | (n, .bytesConst _) :: args, _ :: regs, k => (n, .region k) :: symEnvIn c args regs (k + 1)
-  | (_, .out _) :: args, _ :: regs, k => symEnvIn c args regs k
-  | (_, .fixed _) :: args, _ :: regs, k => symEnvIn c args regs k
-  | (_, .inout _) :: args, _ :: regs, k => symEnvIn c args regs k
-  | (_, .valArray _ _ _) :: args, _ :: regs, k => symEnvIn c args regs k
-  | _, _, _ => []
+    | some _ => (n, .region k) :: symEnvIn c args regs (k + 1) w
+    | none => symEnvIn c args regs k w
+  | (n, .bytesConst _) :: args, _ :: regs, k, w => (n, .region k) :: symEnvIn c args regs (k + 1) w
+  | (_, .out _) :: args, _ :: regs, k, w => symEnvIn c args regs k (w + 1)
+  | (_, .fixed _) :: args, _ :: regs, k, w => symEnvIn c args regs k w
+  | (n, .inout _) :: args, _ :: regs, k, w => (n, .inRun w) :: symEnvIn c args regs k (w + 1)
+  | (_, .valArray _ _ _) :: args, _ :: regs, k, w => symEnvIn c args regs k w
+  | _, _, _, _ => []
 
 /-- The contract's names on symbols: a number is its register at entry; a run of bytes is a run by its number. -/
-def symEnv (c : Contract) : List (String × SVal) := symEnvIn c c.args c.argRegs 0
+def symEnv (c : Contract) : List (String × SVal) := symEnvIn c c.args c.argRegs 0 0
+
+/-- Whether output run `w` is tracked as a byte-mode mutable array (`in-out` with full-run byte
+`ensures`, no `ensuresW`, no `outBounds`, and no partial-range `ensures` on that run). -/
+def mutRun (ctx : Ctx) (w : Nat) : Bool :=
+  match ctx.contract.outs[w]? with
+  | some (nm, r, n) =>
+    ctx.contract.inouts.contains (nm, r, n) &&
+    ctx.contract.ensuresW.all (fun e => e.run != nm) &&
+    ctx.contract.outBounds.all (fun b => b.1 != nm) &&
+    ctx.contract.ensures.any (fun e => e.run == nm) &&
+    ctx.contract.ensures.all (fun e => e.run != nm || (e.lo == .num 0 && e.hi == .num (n : Int)))
+  | none => false
+
+/-- Byte length of a mutable byte-list `SVal` (`.inRun` or `.put` chain over `.inRun`). -/
+def mutValLen (ctx : Ctx) : SVal → Option Nat
+  | .inRun w => (ctx.contract.outs[w]?).map fun (_, _, n) => n
+  | .put base _ _ _ => mutValLen ctx base
+  | _ => none
+
+/-- Set or update the tracked byte-list `SVal` for mutable output run `w`. -/
+def setMut (muts : List (Nat × SVal)) (w : Nat) (mv : SVal) : List (Nat × SVal) :=
+  (w, mv) :: muts.filter (·.1 != w)
+
+/-- Pure trace-cleanliness check for byte `idx` of a mutable byte-list `SVal` using only `plain` facts. -/
+def mutCleanAt (ctx : Ctx) (facts : List Row) : SVal → Row → Bool
+  | .inRun w, _ =>
+    match ctx.contract.outs[w]? with
+    | some (nm, _, _) => !ctx.contract.hidden.contains nm
+    | none => false
+  | .put base p _ c, idx =>
+    if plain facts (Lin.sub p idx) && plain facts (Lin.sub idx p) then c
+    else if plain facts (Lin.sub p (Lin.add idx (Lin.const 1))) ||
+            plain facts (Lin.sub idx (Lin.add p (Lin.const 1))) then
+      mutCleanAt ctx facts base idx
+    else false
+  | _, _ => false
+
+/-- Pure trace-cleanliness check for `size` consecutive bytes `[o, o + size)` of a mutable byte run. -/
+def mutCleanSpan (ctx : Ctx) (facts : List Row) (mv : SVal) (o : Row) : Nat → Bool
+  | 0 => true
+  | k + 1 => mutCleanAt ctx facts mv o && mutCleanSpan ctx facts mv (Lin.add o (Lin.const 1)) k
 
 def Sym.put (s : Sym) (r : Nat) (v : Row) : Sym := { s with reg := fun k => if k = r then v else s.reg k }
 
@@ -913,6 +971,47 @@ def readBytes (ctx : Ctx) (s : Sym) (r : Nat) (o : Row) : Nat → V (Row × Sym)
   | n + 1 => do
     let (b, s1) ← readByte ctx s r o
     let (hi, s2) ← readBytes ctx s1 r (Lin.add o (Lin.const 1)) n
+    pure (Lin.add b (Lin.scale 256 hi), s2)
+
+/-- Entry byte at offset `o` of mutable output run `w`: checks bounds and memoizes one unknown per offset. -/
+def readInRunByte (ctx : Ctx) (s : Sym) (w : Nat) (o : Row) : V (Row × Sym) :=
+  match ctx.contract.outs[w]? with
+  | none => refuse "no such mutable run of bytes"
+  | some (_, _, n) => do
+    entail s.facts o
+    entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
+    match lookupByte w o s.inBytes with
+    | some v => pure (Lin.var v, s)
+    | none =>
+      pure (Lin.var s.nvars,
+            { s with nvars := s.nvars + 1,
+                     inBytes := (s.nvars, w, o) :: s.inBytes,
+                     facts := Lin.var s.nvars :: Lin.sub (Lin.const 255) (Lin.var s.nvars) :: s.facts })
+
+/-- Select byte at offset `idx` from a mutable byte-list `SVal` (newest-first `.put` chain over `.inRun`).
+Fast-paths plain equality/disequality; otherwise asks the proof for `compare` (`lt`/`eq`/`gt`) and records
+the proved comparison row in `s.facts`. -/
+def readMutByte (ctx : Ctx) (s : Sym) : SVal → Row → V (Row × Sym)
+  | .inRun w, idx => readInRunByte ctx s w idx
+  | .put base p v _, idx =>
+    if plain s.facts (Lin.sub p idx) && plain s.facts (Lin.sub idx p) then pure (v, s)
+    else if plain s.facts (Lin.sub p (Lin.add idx (Lin.const 1))) ||
+            plain s.facts (Lin.sub idx (Lin.add p (Lin.const 1))) then
+      readMutByte ctx s base idx
+    else do
+      let ord ← compare s.facts idx p
+      match ord with
+      | .eq => pure (v, { s with facts := Lin.sub p idx :: Lin.sub idx p :: s.facts })
+      | .lt => readMutByte ctx { s with facts := Lin.sub p (Lin.add idx (Lin.const 1)) :: s.facts } base idx
+      | .gt => readMutByte ctx { s with facts := Lin.sub idx (Lin.add p (Lin.const 1)) :: s.facts } base idx
+  | _, _ => refuse "a byte of what is no mutable run of bytes"
+
+/-- Read `size` consecutive little-endian bytes from a mutable byte-list `SVal` starting at `o`. -/
+def readMutBytes (ctx : Ctx) (s : Sym) (mv : SVal) (o : Row) : Nat → V (Row × Sym)
+  | 0 => pure (Lin.const 0, s)
+  | k + 1 => do
+    let (b, s1) ← readMutByte ctx s mv o
+    let (hi, s2) ← readMutBytes ctx s1 mv (Lin.add o (Lin.const 1)) k
     pure (Lin.add b (Lin.scale 256 hi), s2)
 
 inductive Where where
@@ -1463,8 +1562,18 @@ def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
       let bf := regBoundFacts ctx r o v size
       pure (.lin v, { s with facts := bf ++ s.facts })
     else refuse "a read of a run of bytes that is not one, two, four or eight bytes: not here yet"
-  | some (.out _ _) =>
-    if size = 4 ∨ size = 8 then symLoadWordScalar ctx s addr size
+  | some (.out w o) =>
+    if mutRun ctx w then
+      match s.muts.lookup w, ctx.contract.outs[w]? with
+      | some mv, some (_, _, n) =>
+        if size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8 then do
+          entail s.facts o
+          entail s.facts (Lin.sub (Lin.const ((n : Int) - (size : Int))) o)
+          let (v, s1) ← readMutBytes ctx s mv o size
+          pure (.lin v, s1)
+        else refuse "a read of a mutable byte run must be one, two, four or eight bytes"
+      | _, _ => refuse "a mutable byte run is not available at this point"
+    else if size = 4 ∨ size = 8 then symLoadWordScalar ctx s addr size
     else refuse "a read of a run given only to write"
   | some (.data c) =>
     -- the file's read-only data: the bytes are the file's, so what is read is a plain number
@@ -2819,7 +2928,7 @@ other run, and a run that is not whole words: the state as it was. -/
 def Sym.touch (ctx : Ctx) (s : Sym) (w : Nat) : Sym :=
   match ctx.contract.outs[w]? with
   | some (x, b, n) =>
-    if s.intact.contains w = true ∧ ctx.contract.inouts.contains (x, b, n) = true ∧ n % 4 = 0 then
+    if !mutRun ctx w ∧ s.intact.contains w = true ∧ ctx.contract.inouts.contains (x, b, n) = true ∧ n % 4 = 0 then
       match runAt b ctx.contract.wordRuns 0 with
       | some j =>
         let made := termsOf intern ((List.range (n / 4)).map fun k => Node.input j k) s.tab
@@ -2839,6 +2948,8 @@ def symStoreWords (ctx : Ctx) (s : Sym) (addr : Row) (l : List Nat) (width : Nat
   let bytes := if width = 1 then "four" else if width = 4 then "sixteen" else "sixty-four"
   match findOut addr ctx.contract.outs 0 with
   | some (.out w off) =>
+    if mutRun ctx w then refuse "a word or vector store to a byte-mode mutable run is not permitted"
+    else
     match Lin.isConst off, ctx.contract.outs[w]? with
     | some c, some (_, _, count) =>
       if !(0 ≤ c ∧ c % 4 = 0 ∧ c + 4 * width ≤ count) then
@@ -2877,6 +2988,8 @@ divisible by four: two words of the run now hold the number's low half and its h
 written with the words it held at entry, so its other words stay known. No single byte of the run may have
 been written. -/
 def symStore8 (ctx : Ctx) (s : Sym) (w n : Nat) (o x : Row) : V Sym :=
+  if mutRun ctx w then refuse "a word store to a byte-mode mutable run is not permitted"
+  else
   match Lin.isConst o with
   | some c =>
     if 0 ≤ c ∧ c % 4 = 0 ∧ c + 8 ≤ n ∧ s.wrote.all (fun e => e.1 != w) = true then
@@ -2969,7 +3082,17 @@ def storeByteMode (ctx : Ctx) (s : Sym) (w : Nat) (o : Row) : Bool :=
               (match s.range with | some rg => rg.w == w | none => false)
   | none => true
 
-def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
+/-- Record `k` little-endian bytes of `x` onto mutable byte-list run `w` at `o, o + 1, ..., o + k - 1`. -/
+def pushMutBytes (s : Sym) (w : Nat) (mv : SVal) (o x : Row) (clean : Bool) : Nat → Sym
+  | 0 => s
+  | k + 1 =>
+    let (q, r, s1) := symDivByte s x
+    let mv1 := .put mv o r clean
+    let s2 := { s1 with muts := setMut s1.muts w mv1, intact := s1.intact.filter (· != w), spill := [] }
+    if k = 0 then s2
+    else pushMutBytes s2 w mv1 (Lin.add o (Lin.const 1)) q clean k
+
+def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) (clean : Bool := false) : V Sym :=
   match locate ctx addr with
   | some (.frame c) =>
     if memSize f = some 8 ∧ inFrame ctx s c = true then
@@ -2989,6 +3112,24 @@ def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
                     frameRuns := s.frameRuns.filter fun fr => decide (fr.off + (fr.byteLen : Int) ≤ c) || decide (c + 1 ≤ fr.off) }
     else refuse "a write that is not eight bytes of the frame in use"
   | some (.out w o) =>
+    if mutRun ctx w then
+      match s.muts.lookup w, ctx.contract.outs[w]? with
+      | some mv, some (_, _, n) =>
+        if memSize f = some 1 then do
+          entail s.facts o
+          entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
+          entail s.facts x
+          entail s.facts (Lin.sub (Lin.const 255) x)
+          pure { s with muts := setMut s.muts w (.put mv o x clean), intact := s.intact.filter (· != w), spill := [] }
+        else if memSize f = some 4 ∨ memSize f = some 8 then do
+          let k : Nat := if memSize f = some 8 then 8 else 4
+          entail s.facts o
+          entail s.facts (Lin.sub (Lin.const ((n : Int) - (k : Int))) o)
+          inRange s.facts x
+          pure (pushMutBytes s w mv o x clean k)
+        else refuse "a write of two bytes to a mutable byte run: not here yet"
+      | _, _ => refuse "a mutable byte run is not available at this point"
+    else
     match ctx.contract.outs[w]? with
     | some (_, _, n) =>
       if memSize f = some 1 then do
@@ -3014,7 +3155,8 @@ def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) : V Sym :=
     else refuse "a write to a run given only to read, or to no run given"
   | _ => refuse "a write to a run given only to read, or to no run given"
 
-def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
+def symStmtC (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) (storeClean : Bool) : V Sym :=
+  match st with
   | .nothing => pure s
   | .touch _ => pure s
   | .vset512 place v =>
@@ -3099,17 +3241,19 @@ def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) : Stmt → V Sym
         let (ea, s) ← symValue ctx bind s a
         let (eb, s) ← symValue ctx bind s b
         match ev, ea, eb with
-        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (signed a) (signed b)) x
+        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (signed a) (signed b)) x storeClean
         | _, _, _ => refuse "a flag's value where a number is expected"
       | .call f [a, b, .number d] => do
         let (ea, s) ← symValue ctx bind s a
         let (eb, s) ← symValue ctx bind s b
         match ev, ea, eb with
-        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (Lin.add (signed a) (signed b)) (Lin.const d)) x
+        | .lin x, .lin a, .lin b => symMemStore ctx s f (Lin.add (Lin.add (signed a) (signed b)) (Lin.const d)) x storeClean
         | _, _, _ => refuse "a flag's value where a number is expected"
       | _ => refuse "a row that sets what is no place"
   | .syscall => refuse "system calls are not allowed in a pure function"
   | _ => refuse "a jump, a call or a return among other statements"
+
+def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) : V Sym := symStmtC ctx bind s st false
 
 /-- After an instruction: the stack pointer is in the frame the contract allows, and nothing is remembered
 below it. -/
@@ -3556,6 +3700,14 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
         pure (.val (.lin slen), s)
       | none => refuse "no such run of bytes"
     | [.seq len _ _ eb] => pure (.val (.lin (Lin.const (len * eb))), s)
+    | [.inRun w] =>
+      match ctx.contract.outs[w]? with
+      | some (_, _, n) => pure (.val (.lin (Lin.const n)), s)
+      | none => refuse "no such mutable run of bytes"
+    | [.put base _ _ _] =>
+      match mutValLen ctx base with
+      | some n => pure (.val (.lin (Lin.const n)), s)
+      | none => refuse "the length of what is no run of bytes"
     | _ => refuse "the length of what is no run of bytes"
   else if own.contains f then refuse s!"{f}, of the language's own: not here yet"
   else match findDef ctx.defs f with
@@ -3580,6 +3732,17 @@ def scall (ctx : Ctx) (f : String) (vs : List SVal) (s : Sym) : V (SRes × Sym) 
 def symByteLane (s : Sym) (v : Row) : Nat → Row × Sym
   | 0 => let (_, r, s') := symDivide s v 256; (r, s')
   | lane + 1 => let (q, _, s1) := symDivide s v 256; symByteLane s1 q lane
+
+/-- Apply `[idx, val, ...]` byte updates onto a mutable byte-list `SVal` of length `n`. -/
+def applyPuts (facts : List Row) (n : Nat) : SVal → List SVal → V SVal
+  | cur, [] => pure cur
+  | cur, .lin io :: .lin vo :: rest => do
+    entail facts io
+    entail facts (Lin.sub (Lin.const ((n : Int) - 1)) io)
+    entail facts vo
+    entail facts (Lin.sub (Lin.const 255) vo)
+    applyPuts facts n (.put cur io vo false) rest
+  | _, _ => refuse "a list with places replaced expects index-value pairs"
 
 /-- An expression of the specification, on symbols. `deeper`: how a use of a definition whose value is
 needed and not held is opened. `holdOk`: true only on the unconditionally evaluated scalar spine of a
@@ -3684,6 +3847,17 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
           else refuse "a byte of a strided local buffer requires a constant byte lane"
         | none => refuse "a byte of a strided local buffer requires a constant byte lane"
       else refuse "a byte of what is no run of bytes"
+    | .val (.inRun w) => do
+      let (v, s) ← readInRunByte ctx s w o
+      pure (.val (.lin v), s)
+    | .val (.put base p v c) =>
+      match mutValLen ctx base with
+      | some n => do
+        entail s.facts o
+        entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
+        let (b, s) ← readMutByte ctx s (.put base p v c) o
+        pure (.val (.lin b), s)
+      | none => refuse "a byte of what is no run of bytes"
     | _ => refuse "a byte of what is no run of bytes"
   | s, .call f args => do
     let (vs, s) ← sevalWith ctx deeper false env s args
@@ -3735,7 +3909,17 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
         pure (.val (.slice r (Lin.add off lo) (Lin.sub hi lo)), s)
       | none => refuse "no such run of bytes"
     | _ => refuse "a part of a list: not here yet"
-  | _, .withx _ _ => refuse "a list with places replaced: not here yet"
+  | s, .withx a puts => do
+    let (av, s) ← sevalWith ctx deeper false env s a
+    let (pv, s) ← sevalWith ctx deeper false env s puts
+    match av, pv with
+    | .val mv, .list ps =>
+      match mutValLen ctx mv with
+      | some n => do
+        let mv' ← applyPuts s.facts n mv ps
+        pure (.val mv', s)
+      | none => refuse "a list with places replaced: expected a mutable byte run"
+    | _, _ => refuse "a list with places replaced: expected a mutable byte run"
   | _, .record _ _ => refuse "a record: not here yet"
   | _, .field _ _ => refuse "a field of a record: not here yet"
   | _, .theNumber _ _ _ _ _ => refuse "`the least number`: not here yet"
@@ -4287,6 +4471,105 @@ def symEnsureList (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensur
   written s.facts s.wrote w lo 0 rows
   pure s
 
+/-- Peel all outer `.put` layers from a mutable byte-list `SVal`, returning `(base, putsNewestFirst)`. -/
+def peelPuts : SVal → SVal × List (Row × Row)
+  | .put base o v _ =>
+    let (b, rest) := peelPuts base
+    (b, (o, v) :: rest)
+  | v => (v, [])
+
+/-- Evaluate a mutable byte-list specification expression (`old(buf)`, `with`, `let`, `if`, or transparent
+non-recursive `spec fn` calls up to `fuel`) to a byte-list `SVal`. -/
+def sevalMut (ctx : Ctx) : Nat → List (String × SVal) → Sym → SExpr → V (SVal × Sym)
+  | 0, _, _, _ => refuse "mutable byte-list specification exceeded expansion depth"
+  | fuel + 1, env, s, e =>
+    match e with
+    | .name x =>
+      match env.lookup x with
+      | some v => if (mutValLen ctx v).isSome then pure (v, s) else refuse "an `ensures` on a mutable run expects a byte list"
+      | none => refuse s!"the name {x} stands for nothing here"
+    | .letx x rhs rest => do
+      let (rv, s1) ← seval ctx env s rhs
+      let (v, s2) ← argumentV ctx (opener ctx DEEP) s1 rv
+      sevalMut ctx fuel ((x, v) :: env) s2 rest
+    | .ifx c a b => do
+      let (cv, s1) ← seval ctx env s c
+      match cv with
+      | .val (.bool t) => sevalMut ctx fuel env s1 (if t then a else b)
+      | .bit r => do
+        let lt ← isBelow s1.facts r (Lin.const 1)
+        sevalMut ctx fuel env s1 (if lt then b else a)
+      | _ => refuse "a condition that is not true or false"
+    | .withx a puts => do
+      let (base, s1) ← sevalMut ctx fuel env s a
+      let (pv, s2) ← seval ctx env s1 puts
+      match pv with
+      | .list ps =>
+        match mutValLen ctx base with
+        | some n => do
+          let mv' ← applyPuts s2.facts n base ps
+          pure (mv', s2)
+        | none => refuse "an `ensures` on a mutable run expects a byte list"
+      | _ => refuse "a list with places replaced expects index-value pairs"
+    | .call f args =>
+      if f == "len" || own.contains f then refuse "an `ensures` on a mutable run expects a byte list"
+      else match findDef ctx.defs f with
+        | some d => do
+          let (vs, s1) ← seval ctx env s args
+          match vs with
+          | .list vs =>
+            if d.params.length == vs.length then
+              sevalMut ctx fuel (d.params.zip vs) s1 d.body
+            else refuse s!"{f} takes another number of things"
+          | _ => refuse "a definition used with what is no list of things"
+        | none => refuse s!"no definition {f}"
+    | _ => refuse "an `ensures` on a mutable run expects `old(...)`, `with`, `let`, `if`, or a definition call"
+
+/-- Fast linear check when actual and spec `.put` histories have the same length and matching offsets newest-first. -/
+def mutLinearMatch (facts : List Row) : List (Row × Row) → List (Row × Row) → Bool
+  | [], [] => true
+  | (o1, _) :: r1, (o2, _) :: r2 =>
+    plain facts (Lin.sub o1 o2) && plain facts (Lin.sub o2 o1) && mutLinearMatch facts r1 r2
+  | _, _ => false
+
+def entailPutPairs (facts : List Row) : List (Row × Row) → List (Row × Row) → V Unit
+  | [], [] => pure ()
+  | (_, v1) :: r1, (_, v2) :: r2 => do
+    entail facts (Lin.sub v1 v2)
+    entail facts (Lin.sub v2 v1)
+    entailPutPairs facts r1 r2
+  | _, _ => refuse "mismatched mutable update history length"
+
+/-- Prove two mutable byte-list `SVal`s over the same entry snapshot equal at all `N` bytes by checking
+either the linear newest-first fast path (`O(k)`) or every touched offset (`O((k+m)^2)`). -/
+def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
+  let (b1, ps1) := peelPuts mv1
+  let (b2, ps2) := peelPuts mv2
+  if b1 != b2 then
+    refuse "mutable byte run postcondition does not share the same entry run base"
+  else if mutLinearMatch s.facts ps1 ps2 then do
+    entailPutPairs s.facts ps1 ps2
+    pure s
+  else
+    let touched := ps1.map Prod.fst ++ ps2.map Prod.fst
+    fold (fun sCur p => do
+      let (v1, s1) ← readMutByte ctx sCur mv1 p
+      let (v2, s2) ← readMutByte ctx s1 mv2 p
+      entail s2.facts (Lin.sub v1 v2)
+      entail s2.facts (Lin.sub v2 v1)
+      pure s2) s touched
+
+/-- Check a full-run `ensures` on a byte-mode mutable `&mut [u8; N]` run via `sevalMut` + `mutEq`. -/
+def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym :=
+  if e.lo != .num 0 || e.hi != .num (n : Int) then
+    refuse "partial-range `ensures` on a mutable byte run: not here yet"
+  else
+    match s.muts.lookup w with
+    | none => refuse "mutable byte run state is not available at return"
+    | some mvAct => do
+      let (mvSpec, s1) ← sevalMut ctx DEEP env s e.value
+      mutEq ctx s1 mvAct mvSpec
+
 /-- One `ensures RUN[lo .. hi] = LIST`, at the return: canonicalizes any forwarding `(each ...)` call
 once before dispatching to range match, range equivalence, or explicit-byte filling; all other list
 expressions go through `symEnsureList`. -/
@@ -4294,6 +4577,8 @@ def symEnsure (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) :
   match findOutNamed e.run ctx.contract.outs 0 with
   | none => refuse "an `ensures` of what is no run given to write"
   | some (w, n) =>
+    if mutRun ctx w then symEnsureMut ctx env s e w n
+    else
     match e.value with
     | .call f _ =>
       if isEachDef ctx DEEP f then do
@@ -5219,10 +5504,15 @@ def symOutBounds (ctx : Ctx) (s : Sym) : V Unit :=
             else refuse "an output field bound (`outbelow`) was not shown at return"
           | none => refuse "an output field bound (`outbelow`) was not shown at return") ctx.contract.outs.zipIdx) ctx.contract.outBounds
 
+def mutRunFor (ctx : Ctx) (e : Ensure) : Bool :=
+  match findOutNamed e.run ctx.contract.outs 0 with
+  | some (w, _) => mutRun ctx w
+  | none => false
+
 def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   each (symEnsureKnown ctx s) ctx.contract.ensuresW
   let env := symEnvAfter ctx.contract s
-  let s ← fold (fun s e => if symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s ctx.contract.ensures
+  let s ← fold (fun s e => if !mutRunFor ctx e && symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s ctx.contract.ensures
   symRetRange ctx s
   symOutBounds ctx s
   match ctx.contract.returns with
@@ -5340,7 +5630,14 @@ def publicLoad (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (a b : Expr) 
         match ctx.contract.regions[r]? with
         | some (base, _) => !ctx.contract.hiddenAt base
         | none => false
-    | some (.out _ _) => false
+    | some (.out w o) =>
+      if mutRun ctx w && (size == 1 || size == 2 || size == 4 || size == 8) then
+        match s.muts.lookup w, ctx.contract.outs[w]? with
+        | some mv, some (_, _, n) =>
+          plain s1.facts o && plain s1.facts (Lin.sub (Lin.const ((n : Int) - (size : Int))) o) &&
+          mutCleanSpan ctx s1.facts mv o size
+        | _, _ => false
+      else false
     | some (.data c) => decide (0 ≤ c) && decide (c + size ≤ ctx.data.length)     -- (the file's data is not marked)
     | none =>
       frqHit ||
@@ -5397,7 +5694,10 @@ def storeTarget (ctx : Ctx) (bind : Bind) (s s1 : Sym) (size : Nat) (args : List
           let wroteOk :=
             s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 o) &&
             s1.wrote.any (fun e => e.1 == w && Lin.same e.2.1 (Lin.add o (Lin.const ((size : Int) - 1))))
-          if constOk || wroteOk then some none else none
+          let mutOk :=
+            mutRun ctx w && plain s1.facts o &&
+            plain s1.facts (Lin.sub (Lin.const ((n : Int) - (size : Int))) o)
+          if constOk || wroteOk || mutOk then some none else none
         | none => none
       | _ => none
     | _, _ => none
@@ -5469,12 +5769,23 @@ def stmtMarks (ctx : Ctx) (bind : Bind) (s s1 : Sym) : Stmt → Option SMarks
 known not to be marked. (So that the state before need not be kept while the statement is gone through:
 its table of words is then changed where it is, not copied.) -/
 def Sym.light (s : Sym) : Sym :=
-  { reg := s.reg, zf := .unknown, cf := .unknown, frame := [], facts := [], bytes := [], spec := [], nvars := 0, wrote := [], q := s.q }
+  { reg := s.reg, zf := .unknown, cf := .unknown, frame := [], facts := [], bytes := [], spec := [], nvars := 0, wrote := [], q := s.q, muts := s.muts }
+
+/-- Whether the value operand of a memory store statement is trace-clean in `s`. -/
+def storeValClean (bind : Bind) (s : Sym) : Stmt → Bool
+  | .set (.call _ _) v =>
+    match v with
+    | .call f args =>
+      match lowOnly bind f args with
+      | some r => s.q.regq.contains r || s.q.lowq.contains r
+      | none => cleanExpr bind s.q.regq v
+    | _ => cleanExpr bind s.q.regq v
+  | _ => false
 
 /-- A statement, with what is known not to be marked brought up to date. -/
 def symStmtQ (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) : V Sym := do
   let before := s.light
-  let s1 ← symStmt ctx bind s st
+  let s1 ← symStmtC ctx bind s st (storeValClean bind s st)
   match stmtMarks ctx bind before s1 st with
   | some q => pure { s1 with q := q }
   | none => refuse "an address may depend on values kept out of the trace: what can be observed of the run would depend on them"
@@ -5729,7 +6040,7 @@ def Sym.afterCall (c : Contract) (s : Sym) (sp : Int) : Sym :=
     bytes := s.bytes, spec := s.spec, nvars := s.nvars + c.regs, wrote := s.wrote,
     tab := s.tab, intact := s.intact, wroteW := s.wroteW, -- output facts until the callee's writes are applied
     vecIntact := s.vecIntact.filter c.keepsVec.contains,
-    known := s.known, range := s.range }
+    known := s.known, range := s.range, muts := s.muts, inBytes := s.inBytes }
 
 /-- The linear row for an entry precondition `(k, ts)` evaluated under register rows `val`. -/
 def preLineRow (c : Contract) (val : Nat → Row) (k : Int) (ts : List (String × Int)) : Row :=
@@ -5894,7 +6205,7 @@ def byteDestination (ctx : Ctx) (s : Sym) (c : Contract) : Except String (Option
       | some (.out w off) =>
         match Lin.isConst off, ctx.contract.outs[w]? with
         | some i, some (_, _, size) =>
-          if 0 ≤ i ∧ i + n ≤ size then .ok (some ⟨w, i.toNat, n, e⟩)
+          if mutRun ctx w = false ∧ 0 ≤ i ∧ i + n ≤ size then .ok (some ⟨w, i.toNat, n, e⟩)
           else .error "a called function's byte list extends outside the caller's output"
         | _, _ => .error "a called function's byte list needs a fixed output offset"
       | _ => .error "a called function's byte list needs a caller output buffer"
@@ -6062,7 +6373,7 @@ def callRun (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat × List Nat) 
   | some (.out w off) =>
     match Lin.isConst off, ctx.contract.outs[w]? with
     | some c, some (x, b, n0) =>
-      if 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ ctx.contract.inouts.contains (x, b, n0) = true ∧
+      if mutRun ctx w = false ∧ 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ ctx.contract.inouts.contains (x, b, n0) = true ∧
           s.wrote.all (fun e => e.1 != w) = true then
         (writtenIds s.wroteW w (n / 4) (c.toNat / 4)).map fun ids => (w, c.toNat / 4, ids)
       else none
@@ -6076,7 +6387,7 @@ def callRunWrite (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × Nat × List 
   | some (.out w off) =>
     match Lin.isConst off, ctx.contract.outs[w]? with
     | some c, some (_, _, n0) =>
-      if 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ s.wrote.all (fun e => e.1 != w) = true then
+      if mutRun ctx w = false ∧ 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ s.wrote.all (fun e => e.1 != w) = true then
         some (w, c.toNat / 4, [])
       else none
     | _, _ => none
@@ -6093,7 +6404,7 @@ def writtenOutRun (ctx : Ctx) (s : Sym) (outSpan : Option (Nat × Nat × Nat)) (
         | none => true
         | some (w0, first0, nw0) =>
           w != w0 || c + (n : Int) ≤ (first0 * 4 : Int) || ((first0 + nw0) * 4 : Int) ≤ c
-      if 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ ctx.contract.inouts.contains (x, b, n0) = true ∧
+      if mutRun ctx w = false ∧ 0 ≤ c ∧ c % 4 = 0 ∧ c + n ≤ n0 ∧ n % 4 = 0 ∧ ctx.contract.inouts.contains (x, b, n0) = true ∧
           apart = true ∧ s.wrote.all (fun e => e.1 != w) = true then
         writtenIds s.wroteW w (n / 4) (c.toNat / 4)
       else none
@@ -7271,10 +7582,16 @@ def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
 
 /-- A call (after `symKnow`): `callPreOk`, `symCall'`, and `callDisjointOk`. -/
 def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
-  callPreOk ctx s name c
-  let s' ← symCall' ctx s c
-  callDisjointOk ctx s c
-  pure s'
+  if c.outs.any (fun (_, r, _) =>
+      match findOut (s.reg r) ctx.contract.outs 0 with
+      | some (.out w _) => mutRun ctx w
+      | _ => false) then
+    refuse "passing a byte-mode mutable run to a callee: not here yet"
+  else do
+    callPreOk ctx s name c
+    let s' ← symCall' ctx s c
+    callDisjointOk ctx s c
+    pure { s' with muts := [] }
 
 /-- Does this function's contract cover processor feature `what` on the current path, using the table's
 declared feature order (either unconditionally via `needs`, or conditionally via `needsIf` where `arg == k`
@@ -7344,6 +7661,7 @@ def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
       else go args regs
     | (n, .bytesConst cnt) :: args, r :: regs =>
       if n == x then runClean ctx s r (.const cnt) else go args regs
+    | (n, .inout _) :: args, _ :: regs => if n == x then false else go args regs
     | _ :: args, _ :: regs => go args regs
     | _, _ => false
   go c.args c.argRegs
@@ -7415,6 +7733,7 @@ def callArgExpr (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Option SExpr
         | some j => (callerRegionName ctx.contract j).map .name
         | none => none
       else go args regs
+    | (n, .inout _) :: args, _ :: regs => if n == x then none else go args regs
     | _ :: args, _ :: regs => go args regs
     | _, _ => none
   go c.args c.argRegs
@@ -7456,6 +7775,10 @@ respect the caller's trace contract and that writes spare the frame facts the ca
 def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
   c.cleanAtEntry.all s.q.regq.contains &&
   c.fixeds.all (fun x => c.hidden.contains x.1 ||
+    match frameAt s x.2.1 with
+    | some o => decide (x.2.2 % 8 = 0) && (List.range (x.2.2 / 8)).all fun (i : Nat) => s.q.fq.contains (o + 8 * (i : Int))
+    | none => false) &&
+  c.inouts.all (fun x => c.hidden.contains x.1 ||
     match frameAt s x.2.1 with
     | some o => decide (x.2.2 % 8 = 0) && (List.range (x.2.2 / 8)).all fun (i : Nat) => s.q.fq.contains (o + 8 * (i : Int))
     | none => false) &&
@@ -7704,11 +8027,16 @@ def addValArrayFacts (s : Sym) : List (String × Nat × Nat × Nat × Nat) → S
     let s1 := { d.2.2 with facts := Lin.sub (Lin.const top) (Lin.add (Lin.var r) (Lin.scale (el : Int) d.1)) :: d.2.2.facts }
     addValArrayFacts s1 more
 
+def initMuts (ctx : Ctx) : List (Nat × SVal) :=
+  (List.range ctx.contract.outs.length).filterMap fun w =>
+    if mutRun ctx w then some (w, .inRun w) else none
+
 def entrySym (ctx : Ctx) : Sym :=
   addValArrayFacts
     { reg := Lin.var, zf := .unknown, cf := .unknown, frame := [], facts := entryFacts ctx ++ dataFacts ctx, bytes := [], spec := [], nvars := ctx.nreg + 1,       -- (the unknown after the registers': where the file's data lies)
       wrote := [], intact := List.range ctx.contract.outs.length,
       vecIntact := ctx.contract.keepsVec,
+      muts := initMuts ctx,
       q := { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } }      -- (and the register that holds the address to return to, where one does)
     ctx.contract.valArrays
 
@@ -7769,6 +8097,8 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
     nvars := fBase + gSlots.length,
     wrote := if p.carriesOutput then s.wrote else [],
     range := if p.carriesOutput then s.range else none,
+    muts := [],
+    inBytes := s.inBytes,
     tab := s.tab,   -- (kept vector registers from `first.vec` survive; other vectors are said by the place's lanes)
     vec := s.vec,
     vecIntact := s.vecIntact,
@@ -7926,6 +8256,9 @@ def supposeRange (ctx : Ctx) (p : Place) (g : Sym) : V Sym :=
   | none => pure g
   | some (run, lo, f, args, fromStart) => do
     let (w, _, lo, f', vs, g) ← evalRangeHeader ctx p g run lo f args
+    if mutRun ctx w then
+      refuse "a place `wrote` range on a byte-mode mutable run: not here yet"
+    else
     match eachOfStrided ctx f' vs.length with
     | none => refuse "a place says what is written by what is no list made thing by thing from 0 on"
     | some (_, _, _, _, eb) => pure { g with range := some ⟨w, lo, f', vs, fromStart, eb, []⟩ }
@@ -8013,7 +8346,7 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (Sym × Row × Sym) :=
         match d with
         | .val (.lin d) => do
           entail g.facts d
-          pure (g, d, first)
+          pure ({ g with muts := [] }, d, first)
         | _ => refuse "a place's number that decreases is no number"
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
@@ -8062,6 +8395,8 @@ def svalScoped (nvars : Nat) : SVal → Bool
   | .slice _ o l => decide (o.coeff.length ≤ nvars) && decide (l.coeff.length ≤ nvars)
   | .bool _ => true
   | .seq _ _ args _ => svalArgsScoped nvars args
+  | .inRun _ => true
+  | .put base o v _ => svalScoped nvars base && decide (o.coeff.length ≤ nvars) && decide (v.coeff.length ≤ nvars)
 
 def svalArgsScoped (nvars : Nat) : List (Option SVal) → Bool
   | [] => true
@@ -8106,19 +8441,20 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
       frameRuns := frRuns,
       wrote := if p.carriesOutput then
         if p.dropWrote then base.wrote.filter s.wrote.contains
-        else (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter (wroteScoped base.nvars)
+        else (s.wrote.map fun (w, o, x) => (w, normRow o, normRow x)).filter fun e => !mutRun ctx e.1 && wroteScoped base.nvars e
       else [],
       range := if p.carriesOutput then
         if p.dropWrote then (if base.range == s.range then base.range else none)
         else match s.range with
           | some rg =>
             let rg' := normRange rg
-            if rangeScoped base.nvars rg' then some rg' else none
+            if !mutRun ctx rg'.w && rangeScoped base.nvars rg' then some rg' else none
           | none => none
       else none,
       tab := firstTab,
       vec := keptVec,
       vecIntact := base.vecIntact.filter s.vecIntact.contains,
+      muts := [],
       q := { regq := regq, fq := fq, frq := frq } }
 
 /-- Check that an arriving state `s` at join place `p` satisfies the shared snapshot `first` and every
@@ -8131,7 +8467,7 @@ def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit := do
 particular arriving path). -/
 def generalizeJoin (ctx : Ctx) (p : Place) (first : Sym) : V Sym := do
   let (_, g) ← buildGeneralPlace ctx "join place" p first
-  pure g
+  pure { g with muts := [] }
 
 /-- Peek for a `clear` item for the current `pc` sitting next in the proof stream. -/
 def popClear (pc : Nat) : V (Option (Nat × SExpr)) := fun items =>
@@ -8289,6 +8625,16 @@ def Contract.decreasesOk (c : Contract) : Bool :=
     | some r => c.cleanAtEntry.contains r
     | none => false
 
+/-- Reject any `in-out` run that mixes byte `ensures` and word `ensuresW`, uses `outbelow` on a byte
+`ensures` inout run, or gives only a partial-range byte `ensures` on an `in-out` run. -/
+def Contract.inoutClausesOk (c : Contract) : Bool :=
+  c.inouts.all fun (nm, _, n) =>
+    let hasB := c.ensures.any (fun e => e.run == nm)
+    let hasW := c.ensuresW.any (fun e => e.run == nm)
+    if !hasB then true
+    else !hasW && c.outBounds.all (fun b => b.1 != nm) &&
+         c.ensures.all (fun e => e.run != nm || (e.lo == .num 0 && e.hi == .num (n : Int)))
+
 /-- Entry conditions on the context, before any instruction is followed. -/
 def passIssue (ctx : Ctx) : Option String :=
   if !ctx.contract.callingOk then
@@ -8297,6 +8643,8 @@ def passIssue (ctx : Ctx) : Option String :=
     some "refused: stack bits argument must be a parameter listed in `trace depends on` with a positive divisor"
   else if !ctx.contract.decreasesOk then
     some "refused: `decreases` argument must be a parameter listed in `trace depends on`"
+  else if !ctx.contract.inoutClausesOk then
+    some "refused: an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds"
   else if hasSelect ctx.code && !ctx.contract.traceExprs.isEmpty then
     some "refused: conditional select cannot be combined with computed `trace depends on` values"
   else none

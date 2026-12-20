@@ -15,11 +15,11 @@ use crate::calls::{
     do_sym_call, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
-    assume_fact, cells_shown, check_ensure_bytes_w, check_ensuresw, check_fact, each_of_strided,
-    entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist, expand_eq,
-    filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, quot_rem, range_shown,
-    refute_dead, resolve_each_call, suppose_lanes_cells, suppose_range, sym_reveal_reg,
-    wrote_at, wrote_at_with, DEEP,
+    assume_fact, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw, check_fact,
+    each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist,
+    expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, quot_rem,
+    range_shown, refute_dead, resolve_each_call, suppose_lanes_cells, suppose_range,
+    sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
@@ -285,6 +285,10 @@ fn spec_val_scoped(nvars: usize, sv: &SpecVal) -> bool {
             .iter()
             .all(|a| a.as_ref().map_or(true, |v| spec_val_scoped(nvars, v))),
         SpecVal::Call(_, args) => args.iter().all(|v| spec_val_scoped(nvars, v)),
+        SpecVal::InRun(_) => true,
+        SpecVal::Put(base, o, v, _) => {
+            spec_val_scoped(nvars, base) && o.max_var() <= nvars && v.max_var() <= nvars
+        }
     }
 }
 
@@ -380,7 +384,9 @@ fn build_join_first(
                         norm_row_const(&st.facts, v),
                     )
                 })
-                .filter(|(_, o, v)| o.max_var() <= bn && v.max_var() <= bn)
+                .filter(|(w, o, v)| {
+                    ctx.mut_run_for(w).is_none() && o.max_var() <= bn && v.max_var() <= bn
+                })
                 .collect()
         }
     } else {
@@ -400,11 +406,12 @@ fn build_join_first(
                     lo_row: norm_row_const(&st.facts, &rg.lo_row),
                     ..rg.clone()
                 })
-                .filter(|rg| range_scoped(bn, rg))
+                .filter(|rg| ctx.mut_run_for(&rg.run_name).is_none() && range_scoped(bn, rg))
         }
     } else {
         None
     };
+    first_j.muts.clear();
     first_j.frame_runs_clean = st
         .frame_runs_clean
         .iter()
@@ -439,6 +446,7 @@ fn generalize_state(ctx: &FnCtx<'_>, pl: &Place, src: &SymState) -> SymState {
     g.spill.clear();
     g.frame_w.clear();
     g.frame_b.clear();
+    g.muts.clear();
     g.clobber_flags();
     g.low_clean.clear();
     let base_v = g.nvars;
@@ -647,6 +655,14 @@ fn check_return_body(
         check_ensuresw(ctx, st_r, run_nm, *part, val_e, stream)?;
     }
     for (run_nm, lo_e, hi_e, val_e) in &ctx.fn_decl.ensures {
+        if let Some((w, n)) = ctx.mut_run_for(run_nm) {
+            let mut ret_env = ctx.env.clone();
+            if let Some(ref rnm) = ctx.fn_decl.result {
+                ret_env.insert(rnm.clone(), SpecVal::Row(st_r.regs[&ctx.ret_reg].clone()));
+            }
+            check_ensure_mut(ctx, &ret_env, st_r, w, n, lo_e, hi_e, val_e, stream)?;
+            continue;
+        }
         if check_ensure_bytes_w(ctx, st_r, run_nm, lo_e, hi_e, val_e) {
             continue;
         }
@@ -1407,7 +1423,7 @@ fn explore(
                         EffExpr::Call(lf, largs) if lf == "mem32" => {
                             let val = val_tv.into_row("mem32 store")?;
                             let addr = eval_store_addr(ctx, largs, &bind, &mut st, stream, "mem32")?;
-                            sym_store4(ctx, &mut st, &addr, &val, stream)?;
+                            sym_store4(ctx, &mut st, &addr, &val, !mk, stream)?;
                         }
                         EffExpr::Call(lf, largs) if lf == "mem64" => {
                             let val = val_tv.into_row("mem64 store")?;
@@ -1420,7 +1436,7 @@ fn explore(
                                 st.invalidate_frame_range(o, 8);
                                 st.stack_mem.insert(o, (val, mk));
                             } else if let Some((w, off, cnt)) = find_in_runs(&addr, &ctx.outs_list) {
-                                sym_store8_out(ctx, &mut st, w, cnt, &off, &val, stream)?;
+                                sym_store8_out(ctx, &mut st, w, cnt, &off, &val, !mk, stream)?;
                             } else {
                                 return Err("mem64 store address does not fall in stack frame or output buffer".to_string());
                             }
@@ -1469,6 +1485,27 @@ fn explore(
                                 return Err("mem8 store address does not fall in any output buffer".to_string());
                             };
                             if let Some(w_idx) = ctx.outs_list.iter().position(|(nm, _, _)| nm == &onm) {
+                                if ctx.mut_run(w_idx) {
+                                    let Some(mv) = st.muts.get(&w_idx).cloned() else {
+                                        return Err("a mutable byte run is not available at this point".to_string());
+                                    };
+                                    let out_sz = ctx.out_len[&onm];
+                                    if out_sz == 0 {
+                                        return Err("mem8 store to zero-length output buffer".to_string());
+                                    }
+                                    entail(&st.facts, &off, stream)?;
+                                    entail(
+                                        &st.facts,
+                                        &r_sub(&r_const(Int::from(out_sz) - Int::one()), &off),
+                                        stream,
+                                    )?;
+                                    entail(&st.facts, &val, stream)?;
+                                    entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
+                                    st.muts.insert(w_idx, SpecVal::Put(Box::new(mv), off, val, !mk));
+                                    st.intact.remove(&w_idx);
+                                    st.spill.clear();
+                                    continue;
+                                }
                                 if st.wrote_w.keys().any(|&(ww, _)| ww == w_idx) {
                                     return Err("mem8 byte store to a run that also has word writes".to_string());
                                 }
@@ -1840,6 +1877,8 @@ fn verify_fn_pass(
             }
             ArgKind::Inout(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
+                let w_idx = outs_list.len();
+                env.insert(a.name.clone(), SpecVal::InRun(w_idx));
                 out_base.insert(a.name.clone(), regs[areg].clone());
                 out_len.insert(a.name.clone(), cnt);
                 outs_list.push((a.name.clone(), ridx, cnt));
@@ -1957,6 +1996,8 @@ fn verify_fn_pass(
         neq: Vec::new(),
         wrote: Vec::new(),
         range: None,
+        muts: HashMap::new(),
+        in_bytes: HashMap::new(),
         byte_cache: HashMap::new(),
         div_cache: HashMap::new(),
         or_cache: HashMap::new(),
@@ -2026,6 +2067,10 @@ fn verify_fn_pass(
         result_pass,
         has_select,
     };
+    if !ctx.inout_clauses_ok() {
+        return Err("an `in-out` run cannot mix byte `ensures` with `ensuresW`, `outbelow`, or partial-range bounds".to_string());
+    }
+    state.muts = ctx.init_muts();
 
     for (aname, bound) in &fn_decl.below {
         if let Some(v) = ctx.entry_arg(aname) {

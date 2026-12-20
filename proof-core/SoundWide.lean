@@ -908,6 +908,8 @@ theorem symSpillStore_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     {bind : Bind} {args : List Expr} {items rest : Items} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (h : symSpillStore ctx bind s args l items = .ok (s', rest)) (len : l.length = 16) (lt : ∀ i ∈ l, i < s.terms.length) :
     ∃ a, addr512 (ctx.contract.perm ctx.pieces s0) bind st "mem512a" args = some a ∧ allowed (ctx.contract.perm ctx.pieces s0).write a 64 = true ∧
+      s'.muts = s.muts ∧
+      (∀ w mv nm r n, (w, mv) ∈ s.muts → ctx.contract.outs[w]? = some (nm, r, n) → a + 64 ≤ s0.reg r ∨ s0.reg r + n ≤ a) ∧
       Carried ctx s0 ρ s ρ s' { st with mem := storeWords st.mem a (l.map (den (inpOf ctx s0) ρ s.terms)) } := by
   unfold symSpillStore at h
   cases ha : symWordAddr ctx bind s args <;> simp only [ha] at h
@@ -924,7 +926,12 @@ theorem symSpillStore_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
     have off := frameOffset_eval H addr
     let lanes := l.map (den (inpOf ctx s0) ρ s.terms)
     have hlen : lanes.length = 16 := by simp [lanes, len]
-    refine ⟨a, va, (frameSpan_perm (ctx := ctx) lo hi).2, ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩⟩
+    refine ⟨a, va, (frameSpan_perm (ctx := ctx) lo hi).2, rfl, ?_, ⟨Agree.refl _ _, Nat.le_refl _, ?_, ?_⟩⟩
+    · intro w' mv nm' r' n' _ hw'
+      have ho := (E.out (List.mem_of_getElem? hw')).2
+      have hst := E.stack
+      have hle := Contract.stack_le_stackAt ctx.contract s0
+      omega
     · refine H.frameSpanWrite E lo hi apart (fun y hy => storeWords_other _ _ _ _ (by rw [hlen]; exact hy)) ?_
       intro o ids hs
       have aa : ((s0.reg RSP : Int) + ev ρ (frameOffset addr)).toNat = a := by rw [off, ← ea]; omega
@@ -958,7 +965,8 @@ theorem symSpillStore_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat 
           · simp only [Prod.mk.injEq] at h
             obtain ⟨rfl, rfl⟩ := h
             exact ⟨ba, len, lt⟩
-          · exact wf.words.spill o ids (List.mem_filter.mp h).1⟩, wf.known, fun _ h => nomatch h⟩
+          · exact wf.words.spill o ids (List.mem_filter.mp h).1⟩, wf.known, (fun _ h => nomatch h),
+          wf.muts, wf.inBytes, wf.noMutWrote, wf.noMutWroteW, fun _ h => nomatch h⟩
   next => exact (refuse_ok h).elim
 
 theorem lanesOf512_of_vecArg {perm : Perm} {bind : Bind} {st : State} {v : Expr} {lanes : List Nat}
@@ -967,19 +975,200 @@ theorem lanesOf512_of_vecArg {perm : Perm} {bind : Bind} {st : State} {v : Expr}
   | name _ => exact h
   | number _ | lane _ _ | call _ _ => simp [vecArg512] at h
 
-theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (bind : Bind) {s s' : Sym} {place v : Expr}
+private theorem symEachOp_muts {s s' : Sym} {op : String} {x y l : List Nat} {items rest : Items}
+    (h : symEachOp s op x y items = .ok ((l, s'), rest)) : s'.muts = s.muts := by
+  unfold symEachOp symLaneTerms at h
+  repeat (first | exact (refuse_ok h).elim | exact withTab_muts h | split at h)
+
+private theorem symMem512_muts {ctx : Ctx} {bind : Bind} {s s' : Sym} {f : String} {args : List Expr} {l : List Nat} {items rest : Items}
+    (h : symMem512 ctx bind s f args items = .ok ((l, s'), rest)) : s'.muts = s.muts := by
+  unfold symMem512 at h
+  split at h
+  · cases h1 : (symWordAddr ctx bind s args).bind fun a => (findLane ctx.contract a s.known).map fun x => (a, x) with
+    | some p =>
+      rw [h1] at h; dsimp only at h; unfold symLoadBlock symLaneTerms at h
+      split at h; · exact (refuse_ok h).elim
+      dsimp only at h; obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
+      have hm := withTab_muts h; exact hm
+    | none =>
+      rw [h1] at h; dsimp only at h
+      cases h2 : (symWordAddr ctx bind s args).bind fun a => (s.spill.find? fun (o, _) => frameOffset a == o).map fun c => (a, c) with
+      | some p =>
+        rw [h2] at h; dsimp only at h; unfold symCellLoad at h
+        obtain ⟨_, _, _, h⟩ := V.bind_ok h
+        have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
+      | none => rw [h2] at h; dsimp only at h; exact symMemWords_muts h
+  · split at h
+    · unfold symSpillLoad at h
+      cases ha : symWordAddr ctx bind s args with
+      | none => simp only [ha] at h; exact (refuse_ok h).elim
+      | some a =>
+        simp only [ha] at h
+        cases hs : s.spill.find? fun (o, _) => frameOffset a == o with
+        | none => simp only [hs] at h; exact (refuse_ok h).elim
+        | some p =>
+          simp only [hs] at h
+          split at h
+          · obtain ⟨_, _, _, h⟩ := V.bind_ok h
+            have := V.pure_ok h; injection this with hp _; injection hp with _ hs2; subst hs2; rfl
+          · exact (refuse_ok h).elim
+    · exact (refuse_ok h).elim
+
+private theorem symSpreadScalar16_muts {ctx : Ctx} {bind : Bind} {s s' : Sym} {a : Expr} {l : List Nat} {items rest : Items}
+    (h : symSpreadScalar16 ctx bind s a items = .ok ((l, s'), rest)) : s'.muts = s.muts := by
+  unfold symSpreadScalar16 at h
+  obtain ⟨⟨v, s1⟩, _, e1, h⟩ := V.bind_ok h
+  cases v with
+  | lin _ => exact (withTab_muts h).trans (symValue_muts a e1)
+  | equal _ _ | below _ _ => exact (refuse_ok h).elim
+
+private theorem symLanes512_muts {ctx : Ctx} {bind : Bind} {s s' : Sym} {e : Expr} {l : List Nat} {items rest : Items}
+    (h : symLanes512 ctx bind s e items = .ok ((l, s'), rest)) : s'.muts = s.muts := by
+  have hpure : ∀ {xs : List Nat} {s1 : Sym} {it : Items},
+      (pure (xs, s1) : V (List Nat × Sym)) it = .ok ((l, s'), rest) → s'.muts = s1.muts := by
+    intro xs s1 it hp; have := V.pure_ok hp; injection this with h1 _; injection h1 with _ hs; subst hs; rfl
+  cases e with
+  | number _ | lane _ _ => simp only [symLanes512] at h; exact (refuse_ok h).elim
+  | name n =>
+    simp only [symLanes512] at h
+    cases hv : symVec512 bind s (.name n) <;> simp only [hv] at h
+    · exact (refuse_ok h).elim
+    · exact hpure h
+  | call f args =>
+    simp only [symLanes512] at h
+    split at h; · exact withTab_muts h
+    split at h
+    · rcases args with _ | ⟨a0, _ | _⟩
+      · dsimp only at h; exact (refuse_ok h).elim
+      · cases a0 with
+        | call g as =>
+          rcases as with _ | ⟨a, _ | _⟩
+          · dsimp only at h; exact (refuse_ok h).elim
+          · dsimp only at h; split at h
+            · cases a with
+              | call g' as' =>
+                unfold symSpread16 at h; dsimp only at h
+                split at h
+                · obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
+                  exact (hpure h).trans (symMemWords_muts e1)
+                · split at h
+                  · rcases as' with _ | ⟨a', _ | _⟩ <;> try (dsimp only at h; exact (refuse_ok h).elim)
+                    exact symSpreadScalar16_muts h
+                  · exact symSpreadScalar16_muts h
+              | _ => unfold symSpread16 at h; exact symSpreadScalar16_muts h
+            · exact (refuse_ok h).elim
+          · dsimp only at h; exact (refuse_ok h).elim
+        | _ => dsimp only at h; exact (refuse_ok h).elim
+      · simp at h; exact (refuse_ok h).elim
+    split at h
+    · rcases args with _ | ⟨op0, _ | ⟨a, _ | ⟨b, _ | _⟩⟩⟩ <;> try (simp at h; exact (refuse_ok h).elim)
+      cases op0 with
+      | name op =>
+        simp only [symEach512, symLaneTerms] at h
+        split at h
+        · cases ha : symVec512 bind s a <;> cases hb : symNumber bind b <;> simp only [ha, hb] at h <;>
+            first | exact (refuse_ok h).elim | exact withTab_muts h
+        · cases b with
+          | call bf bargs =>
+            dsimp only at h
+            split at h
+            · cases ha : symVec512 bind s a <;> cases hw : words16 bind bargs <;> simp only [ha, hw] at h <;> try exact (refuse_ok h).elim
+              split at h
+              · exact withTab_muts h
+              · exact (refuse_ok h).elim
+            · obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
+              cases ha : symVec512 bind s1 a <;> simp only [ha] at h
+              · exact (refuse_ok h).elim
+              · exact (symEachOp_muts h).trans (symMem512_muts e1)
+          | name bn =>
+            dsimp only at h
+            cases ha : symVec512 bind s a <;> cases hb : symVec512 bind s (.name bn) <;> simp only [ha, hb] at h <;>
+              first | exact (refuse_ok h).elim | exact symEachOp_muts h
+          | number bn =>
+            dsimp only at h
+            cases ha : symVec512 bind s a <;> cases hb : symVec512 bind s (.number bn) <;> simp only [ha, hb] at h <;>
+              first | exact (refuse_ok h).elim | exact symEachOp_muts h
+          | lane bn bk =>
+            dsimp only at h
+            cases ha : symVec512 bind s a <;> cases hb : symVec512 bind s (.lane bn bk) <;> simp only [ha, hb] at h <;>
+              first | exact (refuse_ok h).elim | exact symEachOp_muts h
+      | _ => simp at h; exact (refuse_ok h).elim
+    split at h; · exact symMem512_muts h
+    split at h
+    · rcases args with _ | ⟨m, _ | ⟨opE, _ | ⟨c, _ | _⟩⟩⟩ <;> try (simp at h; exact (refuse_ok h).elim)
+      cases opE with
+      | call g as =>
+        rcases as with _ | ⟨op0, _ | ⟨a, _ | ⟨b, _ | _⟩⟩⟩ <;> try (simp at h; exact (refuse_ok h).elim)
+        cases op0 with
+        | name op =>
+          dsimp only at h; split at h
+          · cases hm : symVec512 bind s m <;> cases ha : symVec512 bind s a <;> cases hb : symVec512 bind s b <;> cases hc : symVec512 bind s c <;>
+              simp only [hm, ha, hb, hc] at h <;> try exact (refuse_ok h).elim
+            obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
+            exact (withTab_muts h).trans (symEachOp_muts e1)
+          · exact (refuse_ok h).elim
+        | _ => simp at h; exact (refuse_ok h).elim
+      | _ => simp at h; exact (refuse_ok h).elim
+    · rcases args with _ | ⟨a, _ | ⟨b, _ | ⟨c0, rest0⟩⟩⟩
+      · simp only [symShuffle512] at h; exact (refuse_ok h).elim
+      · simp only [symShuffle512] at h; exact (refuse_ok h).elim
+      · simp only [symShuffle512] at h; exact (refuse_ok h).elim
+      · cases rest0 with
+        | nil =>
+          simp only [symShuffle512, symPair512] at h
+          cases ha : symVec512 bind s a <;> cases hb : symVec512 bind s b <;> simp only [ha, hb] at h <;> try exact (refuse_ok h).elim
+          split at h
+          · cases hc : symNumber bind c0 <;> simp only [hc] at h; · exact (refuse_ok h).elim
+            exact hpure h
+          · exact (refuse_ok h).elim
+        | cons c1 rest1 =>
+          cases rest1 with
+          | nil => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+          | cons c2 rest2 =>
+            cases rest2 with
+            | nil => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+            | cons c3 rest3 =>
+              cases rest3 with
+              | cons _ _ => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+              | nil =>
+                cases c0 with
+                | number _ =>
+                  cases c1 with
+                  | number _ =>
+                    cases c2 with
+                    | number _ =>
+                      cases c3 with
+                      | number _ =>
+                        simp only [symShuffle512, symPair512] at h
+                        cases ha : symVec512 bind s a <;> cases hb : symVec512 bind s b <;> simp only [ha, hb] at h <;> try exact (refuse_ok h).elim
+                        split at h
+                        · exact hpure h
+                        · exact (refuse_ok h).elim
+                      | name _ | lane _ _ | call _ _ => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+                    | name _ | lane _ _ | call _ _ => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+                  | name _ | lane _ _ | call _ _ => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+                | name _ | lane _ _ | call _ _ => simp only [symShuffle512] at h; exact (refuse_ok h).elim
+
+private theorem addr512_sumList {perm : Perm} {bind : Bind} {st : State} {f : String} {args : List Expr} {a : Nat} {vs : List Nat}
+    (va : addr512 perm bind st f args = some a) (hvs : values perm bind st args = some vs) :
+    sumList vs % M64 = a := by
+  simp [addr512, hvs] at va
+  exact va.2
+
+theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (bind : Bind) {s s' : Sym} {place v : Expr} {storeClean : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symStmt ctx bind s (.vset512 place v) items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (base u : Nat) :
+    (h : symStmtC ctx bind s (.vset512 place v) storeClean items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (base u : Nat) :
     ∃ ρ' st', Carried ctx s0 ρ s ρ' s' st' ∧ execStmt (ctx.contract.perm ctx.pieces s0) bind base u st (.vset512 place v) = some st' ∧
-      st'.rip = st.rip := by
+      st'.rip = st.rip ∧
+      MutMarkEffect ctx s0 (ctx.contract.perm ctx.pieces s0) bind (.vset512 place v) storeClean ρ s st ρ' s' := by
   cases place with
-  | number _ => simp only [symStmt] at h; exact (refuse_ok h).elim
-  | lane _ _ => simp only [symStmt] at h; exact (refuse_ok h).elim
+  | number _ => simp only [symStmtC] at h; exact (refuse_ok h).elim
+  | lane _ _ => simp only [symStmtC] at h; exact (refuse_ok h).elim
   | call f args =>
     rcases args with _ | ⟨b, _ | ⟨n, _ | ⟨_, _⟩⟩⟩
-    · simp only [symStmt] at h; exact (refuse_ok h).elim
-    · simp only [symStmt] at h; exact (refuse_ok h).elim
-    · simp only [symStmt] at h
+    · simp only [symStmtC] at h; exact (refuse_ok h).elim
+    · simp only [symStmtC] at h; exact (refuse_ok h).elim
+    · simp only [symStmtC] at h
       split at h
       next hf =>
         simp only [beq_iff_eq] at hf
@@ -993,8 +1182,12 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         have load := lanesOf512_of_vecArg (perm := ctx.contract.perm ctx.pieces s0) src
         have hl : lanes.length = 16 := by simp [lanes, len]
         obtain ⟨a, va, ha⟩ := wideAddress E H wf hx hk
-        obtain ⟨al, c⟩ := symStoreWords_sound E H wf (by decide) h ha hl lt (fun j hj => getD_map_index (by omega) d)
-        refine ⟨ρ, _, c, ?_, rfl⟩
+        obtain ⟨al, hmut, hdisj, c⟩ := symStoreWords_sound E H wf (by decide) h ha hl lt (fun j hj => getD_map_index (by omega) d)
+        refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hmut, fun f' args' v' vs' sz hp hw hvs' w' mv nm' r' n' mm hw' => by
+          simp only [stmtParts, Option.some.injEq, Prod.mk.injEq, Expr.call.injEq] at hp
+          obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
+          simp only [placeWidth, Option.some.injEq] at hw; subst sz
+          rw [addr512_sumList va hvs']; exact hdisj w' mv nm' r' n' mm hw'⟩⟩
         simp [execStmt, execVec512, load, len, va, al, lanes, d]
       next =>
         split at h
@@ -1006,8 +1199,12 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
           obtain ⟨len, lt, src⟩ := symVec512_sound H wf hv
           have load := lanesOf512_of_vecArg (perm := ctx.contract.perm ctx.pieces s0) src
           split at h
-          · obtain ⟨a, va, al, c⟩ := symSpillStore_sound E H wf h len lt
-            refine ⟨ρ, _, c, ?_, rfl⟩
+          · obtain ⟨a, va, al, hmut, hdisj, c⟩ := symSpillStore_sound E H wf h len lt
+            refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hmut, fun f' args' v' vs' sz hp hw hvs' w' mv nm' r' n' mm hw' => by
+              simp only [stmtParts, Option.some.injEq, Prod.mk.injEq, Expr.call.injEq] at hp
+              obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
+              simp only [placeWidth, Option.some.injEq] at hw; subst sz
+              rw [addr512_sumList va hvs']; exact hdisj w' mv nm' r' n' mm hw'⟩⟩
             simp [execStmt, execVec512, load, len, va, al]
           · split at h
             next hal =>
@@ -1017,23 +1214,28 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
               obtain ⟨xb, vs, h64, ha⟩ := wordAddress_align E H wf hx hk hal (Or.inr rfl)
               have va : addr512 (ctx.contract.perm ctx.pieces s0) bind st "mem512a" [b, n] = some ((xb + k.toNat) % M64) := by
                 simp [addr512, vs, sumList, h64]
-              obtain ⟨al, c⟩ := symStoreWords_sound E H wf (by decide) h ha hl lt (fun j hj => getD_map_index (by omega) d)
-              refine ⟨ρ, _, c, ?_, rfl⟩
+              obtain ⟨al, hmut, hdisj, c⟩ := symStoreWords_sound E H wf (by decide) h ha hl lt (fun j hj => getD_map_index (by omega) d)
+              refine ⟨ρ, _, c, ?_, rfl, Or.inl ⟨hmut, fun f' args' v' vs' sz hp hw hvs' w' mv nm' r' n' mm hw' => by
+                simp only [stmtParts, Option.some.injEq, Prod.mk.injEq, Expr.call.injEq] at hp
+                obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hp
+                simp only [placeWidth, Option.some.injEq] at hw; subst sz
+                rw [addr512_sumList va hvs']; exact hdisj w' mv nm' r' n' mm hw'⟩⟩
               simp [execStmt, execVec512, load, len, va, al, lanes, d]
             next => exact (refuse_ok h).elim
         next => exact (refuse_ok h).elim
-    · simp only [symStmt] at h; exact (refuse_ok h).elim
+    · simp only [symStmtC] at h; exact (refuse_ok h).elim
   | name n =>
-    simp only [symStmt] at h
+    simp only [symStmtC] at h
     cases hr : vecOf512 bind n <;> simp only [hr] at h
     · exact (refuse_ok h).elim
     rename_i r
     obtain ⟨⟨l, s1⟩, r1, e1, h⟩ := V.bind_ok h
     obtain ⟨ρ', lanes, c, ev, len, lt, eq⟩ := symLanes512_sound E bind e1 H wf
+    have hmut1 : s1.muts = s.muts := symLanes512_muts e1
     simp only [len, beq_self_eq_true, ite_true] at h
     have he := V.pure_ok h
     injection he with h1 _; subst s'
-    refine ⟨ρ', setVec512 st r lanes, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl⟩
+    refine ⟨ρ', setVec512 st r lanes, ⟨c.agree, c.mono, ?_, ?_⟩, ?_, rfl, Or.inl ⟨hmut1, fun _ _ _ _ _ hp => by cases hp⟩⟩
     · exact ⟨c.holds.entry, c.holds.data, c.holds.reg, c.holds.small, c.holds.zf, c.holds.cf, c.holds.frame, c.holds.frameW, c.holds.frameB, c.holds.frameRuns, c.holds.facts, c.holds.bytes,
         c.holds.spec, c.holds.mem, c.holds.wrote,
         ⟨fun x ids hx k hk => by
@@ -1046,14 +1248,16 @@ theorem symVset512_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
         fun x hx => by
           have hne : x ≠ r := by have := (List.mem_filter.mp hx).2; simpa using this
           funext k; simp only [setVec512, ite_eq_right hne]
-          exact congrFun (c.holds.vecIntact x (List.mem_filter.mp hx).1) k⟩
+          exact congrFun (c.holds.vecIntact x (List.mem_filter.mp hx).1) k,
+        c.holds.muts, c.holds.inBytes⟩
     · exact ⟨c.wf.base, c.wf.reg, c.wf.zf, c.wf.cf, c.wf.frame, c.wf.frameW, c.wf.frameB, c.wf.frameRuns, c.wf.facts, c.wf.bytes, c.wf.spec, c.wf.wrote,
         ⟨c.wf.words.table, c.wf.words.atoms,
          fun x ids hx => by
            rcases lookup_cons_cases hx with ⟨_, rfl⟩ | ⟨_, hx'⟩
            · exact ⟨Or.inr len, lt⟩
            · exact c.wf.words.vec x ids hx',
-         c.wf.words.rotrs, c.wf.words.wrote, c.wf.words.spill⟩, c.wf.known, c.wf.range⟩
+         c.wf.words.rotrs, c.wf.words.wrote, c.wf.words.spill⟩, c.wf.known, c.wf.range,
+        c.wf.muts, c.wf.inBytes, c.wf.noMutWrote, c.wf.noMutWroteW, c.wf.noMutRange⟩
     · have l16 : lanes.length = 16 := by simp [eq, len]
       simp [execStmt, execVec512, ev, l16, hr]
 

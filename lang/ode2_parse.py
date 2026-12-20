@@ -509,6 +509,13 @@ class ListExpr:
 
 
 @dataclass
+class WithExpr:
+    base: object
+    puts: list                 # [(idx_expr, val_expr), ...]
+    line: int = 1
+
+
+@dataclass
 class StructLitExpr:
     name: str
     fields: list               # [(field_name, Expr)]
@@ -1660,6 +1667,20 @@ class Parser:
             elif self.maybe(".", "OP"):
                 ft = self.eat_ident(allow_kw=_DECL_SOFT_KW + ("len", "u8", "u16", "u32", "u64", "u32x4", "u32x16"))
                 e = FieldExpr(base=e, field=ft.val, line=t.line)
+            elif t.kind == "IDENT" and t.val == "with" and self.peek(1).kind == "OP" and self.peek(1).val == "[":
+                self.i += 2  # consume `with` and `[`
+                puts = []
+                if self.at("]", "OP"):
+                    self.err("`with [...]` expects at least one `index: value` update", t)
+                while not self.at("]", "OP"):
+                    idx_e = self.parse_expr()
+                    self.eat(":", "OP")
+                    val_e = self.parse_expr()
+                    puts.append((idx_e, val_e))
+                    if not self.maybe(",", "OP"):
+                        break
+                self.eat("]", "OP")
+                e = WithExpr(base=e, puts=puts, line=t.line)
             else:
                 break
         return e

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::arith::{r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
+use crate::arith::{r_add, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
 use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
 use crate::word::{KnownMap, WordTab};
@@ -33,6 +33,8 @@ pub enum SpecVal {
     Slice(String, Row, Row),
     Seq(usize, String, Vec<Option<SpecVal>>, usize),
     Call(String, Vec<SpecVal>),
+    InRun(usize),
+    Put(Box<SpecVal>, Row, Row, bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +166,8 @@ pub struct SymState {
     pub neq: Vec<Row>,
     pub wrote: Vec<(String, Row, Row)>,
     pub range: Option<RangeState>,
+    pub muts: HashMap<usize, SpecVal>,
+    pub in_bytes: HashMap<(usize, Row), Row>,
     pub byte_cache: HashMap<(String, Row), Row>,
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
     pub or_cache: HashMap<(Row, Row), Row>,
@@ -357,6 +361,111 @@ impl<'a> FnCtx<'a> {
     pub fn trace_clean(&self, e: &SExpr) -> bool {
         fn_trace_clean(self.fn_decl, e)
     }
+
+    pub fn mut_run(&self, w: usize) -> bool {
+        let Some((ref nm, r, n)) = self.outs_list.get(w) else {
+            return false;
+        };
+        let is_inout = self
+            .inouts_list
+            .iter()
+            .any(|(x, br, cnt)| x == nm && *br == *r && *cnt == *n);
+        if !is_inout {
+            return false;
+        }
+        let no_ensuresw = self.fn_decl.ensuresw.iter().all(|(run, _, _)| run != nm);
+        let no_out_bounds = self.fn_decl.out_bounds.iter().all(|(run, _, _, _)| run != nm);
+        let has_ensures = self.fn_decl.ensures.iter().any(|(run, _, _, _)| run == nm);
+        let full_ensures = self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| {
+            run != nm || (sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n))
+        });
+        no_ensuresw && no_out_bounds && has_ensures && full_ensures
+    }
+
+    pub fn mut_run_for(&self, run_nm: &str) -> Option<(usize, usize)> {
+        self.outs_list
+            .iter()
+            .enumerate()
+            .find(|(_, (nm, _, _))| nm == run_nm)
+            .and_then(|(w, (_, _, n))| self.mut_run(w).then_some((w, *n)))
+    }
+
+    pub fn mut_val_len(&self, sv: &SpecVal) -> Option<usize> {
+        match sv {
+            SpecVal::InRun(w) => self.outs_list.get(*w).map(|(_, _, n)| *n),
+            SpecVal::Put(base, _, _, _) => self.mut_val_len(base),
+            _ => None,
+        }
+    }
+
+    pub fn mut_clean_at(&self, facts: &FactList, mv: &SpecVal, idx: &Row) -> bool {
+        match mv {
+            SpecVal::InRun(w) => match self.outs_list.get(*w) {
+                Some((nm, _, _)) => !self.hidden.contains(nm),
+                None => false,
+            },
+            SpecVal::Put(base, p, _, clean) => {
+                if facts.plain(&r_sub(p, idx)) && facts.plain(&r_sub(idx, p)) {
+                    *clean
+                } else if facts.plain(&r_sub(p, &r_add(idx, &r_const_i64(1))))
+                    || facts.plain(&r_sub(idx, &r_add(p, &r_const_i64(1))))
+                {
+                    self.mut_clean_at(facts, base, idx)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub fn mut_clean_span(&self, facts: &FactList, mv: &SpecVal, off: &Row, size: usize) -> bool {
+        let mut cur = off.clone();
+        for k in 0..size {
+            if !self.mut_clean_at(facts, mv, &cur) {
+                return false;
+            }
+            if k + 1 < size {
+                cur = r_add(&cur, &r_const_i64(1));
+            }
+        }
+        true
+    }
+
+    pub fn inout_clauses_ok(&self) -> bool {
+        self.inouts_list.iter().all(|(nm, _, n)| {
+            let has_b = self.fn_decl.ensures.iter().any(|(run, _, _, _)| run == nm);
+            let has_w = self.fn_decl.ensuresw.iter().any(|(run, _, _)| run == nm);
+            if !has_b {
+                true
+            } else {
+                !has_w
+                    && self.fn_decl.out_bounds.iter().all(|(run, _, _, _)| run != nm)
+                    && self.fn_decl.ensures.iter().all(|(run, lo, hi, _)| {
+                        run != nm || (sexpr_is_num(lo, 0) && sexpr_is_num(hi, *n))
+                    })
+            }
+        })
+    }
+
+    pub fn init_muts(&self) -> HashMap<usize, SpecVal> {
+        let mut out = HashMap::new();
+        for w in 0..self.outs_list.len() {
+            if self.mut_run(w) {
+                out.insert(w, SpecVal::InRun(w));
+            }
+        }
+        out
+    }
+}
+
+pub fn sexpr_is_num(e: &SExpr, want: usize) -> bool {
+    let Some(items) = e.as_list() else {
+        return false;
+    };
+    items.len() == 2
+        && items[0].as_atom() == Some("num")
+        && items[1].as_atom().and_then(|s| s.parse::<usize>().ok()) == Some(want)
 }
 
 fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
@@ -368,6 +477,7 @@ fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
                 ArgKind::Number => true,
                 ArgKind::Bytes(len_nm) => reg_names_ok(len_nm),
                 ArgKind::BytesConst(_) => true,
+                ArgKind::Inout(_) => true,
                 _ => false,
             };
         }
