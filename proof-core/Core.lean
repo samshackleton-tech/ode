@@ -4609,19 +4609,33 @@ def mutArgsEq (facts : List Row) : List SVal → List SVal → V Unit
   | _, _ => refuse "mutable byte-list call argument count differs"
 end
 
+mutual
+/-- Search an already-witnessed mutable byte-list `SVal` (`actBase`) for a nested `.mutCall`
+whose function name, length, and plain-equal arguments match `(n, f, args)`. -/
+def findMutCallIn (facts : List Row) (n : Nat) (f : String) (args : List SVal) : SVal → Option SVal
+  | .mutCall n' f' vs' =>
+    if n' == n && f' == f && mutArgsPlainEq facts vs' args then some (.mutCall n' f' vs')
+    else findMutCallInList facts n f args vs'
+  | .put base _ _ _ => findMutCallIn facts n f args base
+  | _ => none
+
+def findMutCallInList (facts : List Row) (n : Nat) (f : String) (args : List SVal) : List SVal → Option SVal
+  | [] => none
+  | v :: more =>
+    match findMutCallIn facts n f args v with
+    | some m => some m
+    | none => findMutCallInList facts n f args more
+end
+
 /-- Resolve a single argument (or `let` RHS) inside a mutable byte-list specification expression:
-accepts values directly, reuses a plain-matching `actBase` `.mutCall` without unfolding, or resolves a scalar call. -/
+accepts values directly, reuses a plain-matching witnessed `.mutCall` inside `actBase` without unfolding,
+or resolves a scalar call. -/
 def evalMutArg (ctx : Ctx) (n : Nat) (actBase : SVal) (s : Sym) : SRes → V (SVal × Sym)
   | .val v => pure (v, s)
   | .tail c hi =>
-    match actBase with
-    | .mutCall n' f' vs' =>
-      if n' == n && f' == c.f && mutArgsPlainEq s.facts vs' c.args then
-        pure (actBase, s)
-      else do
-        let (v, s') ← heldFor ctx (opener ctx DEEP) false hi s c
-        pure (.lin v, s')
-    | _ => do
+    match findMutCallIn s.facts n c.f c.args actBase with
+    | some m => pure (m, s)
+    | none => do
       let (v, s') ← heldFor ctx (opener ctx DEEP) false hi s c
       pure (.lin v, s')
   | .list _ => refuse "a use of a definition inside another, whose value is not held"
@@ -6212,6 +6226,53 @@ def findRunSlice (ctx : Ctx) (s : Sym) (b : Nat) (lenRow : Row) : Option (Nat ×
     | none => none
   | _ => none
 
+/-- Does `c` have the single byte-mode `&mut [u8; N]` helper contract shape?
+Requires `c.inouts = [(run, ro, n)]`, `c.outs = [(run, ro, n)]`, `c.ensures = [e]` covering `0..n`
+of `run`, and empty word/fixed/valArray/lane/table/mbound/outBound/named-result clauses. -/
+def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
+  if c.ensuresW.isEmpty && c.fixeds.isEmpty && c.valArrays.isEmpty && c.mbounds.isEmpty &&
+     c.lanes.isEmpty && c.tables.isEmpty && c.outBounds.isEmpty && c.result.isNone then
+    match c.inouts, c.outs, c.ensures with
+    | [(run, ro, n)], [(run', ro', n')], [e] =>
+      if run == run' && ro == ro' && n == n' &&
+         e.run == run && e.lo == .num 0 && e.hi == .num (n : Int) then
+        some (run, ro, n, e)
+      else none
+    | _, _, _ => none
+  else none
+
+/-- Does register `r` in state `s` hold the exact base (offset `0`) of a caller byte-mode
+`&mut [u8; n]` run `w`, with exact length `n` and a tracked entry `(mv, bc)` in `s.muts`? -/
+def callerMutAt (ctx : Ctx) (s : Sym) (r n : Nat) : Option (Nat × SVal × Bool) :=
+  match findOut (s.reg r) ctx.contract.outs 0 with
+  | some (.out w off) =>
+    if mutRun ctx w && Lin.isConst off == some 0 then
+      match ctx.contract.outs[w]?, s.muts.lookup w with
+      | some (_, _, n0), some (mv, bc) => if n0 == n then some (w, mv, bc) else none
+      | _, _ => none
+    else none
+  | _ => none
+
+/-- Does `c` pass any caller byte-mode mutable run (`mutRun`) as a callee output? -/
+def callPassesMutRun (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
+  c.outs.any fun (_, r, _) =>
+    match findOut (s.reg r) ctx.contract.outs 0 with
+    | some (.out w _) => mutRun ctx w
+    | _ => false
+
+/-- When `c` is a single byte-mode `&mut [u8; N]` helper passed caller `mutRun w` at offset `0` with
+exact length `n`, and its ensures expression `e.value` is trace-clean in `c`, return `some w` so
+`postCallMarks` clears all bytes of `c.inOut` and `symCallMut` marks run `w` clean. -/
+def callCleanMutOut (ctx : Ctx) (s : Sym) (c : Contract) : Option Nat :=
+  match mutCalleeOf c with
+  | some (_, ro, n, e) =>
+    if decide (ro ≠ RSP) && decide (ro < ctx.nreg) && c.traceClean e.value then
+      match callerMutAt ctx s ro n with
+      | some (w, _, _) => some w
+      | none => none
+    else none
+  | none => none
+
 /-- What a called function's names are, on symbols: a number is what its register holds at the call; a run
 of bytes is one of the runs this function was itself given (whole, or a proved in-bounds sub-slice). -/
 def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → List Nat → Option (List (String × SVal))
@@ -6246,7 +6307,10 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
     | _, _ => none
   | (_, .out _) :: args, _ :: regs => calleeEnv ctx c s args regs
   | (_, .fixed _) :: _, _ :: _ => none          -- (a called function given a run of a fixed count: not here yet)
-  | (_, .inout _) :: _, _ :: _ => none
+  | (n, .inout cnt) :: args, r :: regs =>
+    match callerMutAt ctx s r cnt, calleeEnv ctx c s args regs with
+    | some (_, mv, _), some env => some ((n, mv) :: env)
+    | _, _ => none
   | (_, .valArray _ _ _) :: _, _ :: _ => none
   | _, _ => some []
 
@@ -7805,13 +7869,43 @@ def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   else if c.outs.any (fun x => (frameAt s x.2.1).isSome) then symCallF ctx s c
   else symCallW ctx s c
 
-/-- A call (after `symKnow`): `callPreOk`, `symCall'`, and `callDisjointOk`. -/
+/-- A call of a single byte-mode `&mut [u8; N]` helper (`mutCalleeOf c = some (run, ro, n, e)`)
+passed caller `mutRun w` at exact offset `0` and exact length `n`. Evaluates `c.returns` via
+`assumeCallRet` in pre-call `calleeEnv` (binding `run := mvCur`), evaluates `e.value` lazily via
+`evalPlaceMut` (witnessed by `c.post`), and updates `muts[w]` with post-call cleanliness `cleanPost`. -/
+def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (w : Nat) : V Sym :=
+  match s.sp with
+  | none => refuse "at a call the stack pointer is not known"
+  | some sp =>
+    match calleeEnv ctx c s c.args c.argRegs with
+    | none => refuse "a called function is given a run of bytes that is not one this function was given, whole"
+    | some env => do
+      callBoundsOk s c
+      let t0 := { s.afterCall c sp with
+        wrote := s.wrote.filter (·.1 != w),
+        wroteW := s.wroteW.filter (·.1 != w),
+        intact := s.intact.filter (· != w),
+        range := s.range.bind fun rg => if rg.w == w then none else some rg,
+        muts := s.muts.filter (·.1 != w) }
+      let t ← assumeCallRet ctx c s t0
+      let (mvPost, s1) ← evalPlaceMut ctx n true DEEP env t e.value
+      let cleanPost := (callCleanMutOut ctx s c).isSome
+      let mvPost' := setMutPutClean cleanPost mvPost
+      pure { s1 with muts := setMut s1.muts w mvPost' cleanPost }
+
+/-- A call (after `symKnow`): `callPreOk`, `symCall'` or `symCallMut`, and `callDisjointOk`. -/
 def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
-  if c.outs.any (fun (_, r, _) =>
-      match findOut (s.reg r) ctx.contract.outs 0 with
-      | some (.out w _) => mutRun ctx w
-      | _ => false) then
-    refuse "passing a byte-mode mutable run to a callee: not here yet"
+  if callPassesMutRun ctx s c then
+    match mutCalleeOf c with
+    | some (_, ro, n, e) =>
+      match callerMutAt ctx s ro n with
+      | some (w, _, _) =>
+        callPreOk ctx s name c
+        let s' ← symCallMut ctx s c n e w
+        callDisjointOk ctx s c
+        pure s'
+      | none => refuse "passing a byte-mode mutable run to a callee requires exact offset 0 and matching length"
+    | none => refuse "passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract"
   else do
     callPreOk ctx s name c
     let s' ← symCall' ctx s c
@@ -7886,7 +7980,13 @@ def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
       else go args regs
     | (n, .bytesConst cnt) :: args, r :: regs =>
       if n == x then runClean ctx s r (.const cnt) else go args regs
-    | (n, .inout _) :: args, _ :: regs => if n == x then false else go args regs
+    | (n, .inout cnt) :: args, r :: regs =>
+      if n == x then
+        s.q.regq.contains r &&
+        match callerMutAt ctx s r cnt with
+        | some (_, mv, bc) => mutAllClean bc mv
+        | none => false
+      else go args regs
     | _ :: args, _ :: regs => go args regs
     | _, _ => false
   go c.args c.argRegs
@@ -8006,7 +8106,10 @@ def callQuiet (ctx : Ctx) (s : Sym) (c : Contract) : Bool :=
   c.inouts.all (fun x => c.hidden.contains x.1 ||
     match frameAt s x.2.1 with
     | some o => decide (x.2.2 % 8 = 0) && (List.range (x.2.2 / 8)).all fun (i : Nat) => s.q.fq.contains (o + 8 * (i : Int))
-    | none => false) &&
+    | none =>
+      match callerMutAt ctx s x.2.1 x.2.2 with
+      | some (_, mv, bc) => mutAllClean bc mv
+      | none => false) &&
   ((s.q.fq.isEmpty && s.q.frq.isEmpty) || c.outs.all fun (_, r, n) => decide (r ≠ RSP) && decide (r < ctx.nreg) &&
     ((ctx.contract.outs.any fun (_, b, n0) =>
       match Lin.isConst (Lin.sub (s.reg r) (Lin.var b)) with

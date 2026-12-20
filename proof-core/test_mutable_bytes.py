@@ -344,12 +344,11 @@ class TestMutableBytesPhase1A(unittest.TestCase):
              "needs avx\n"
              "ensures st (num 0) (num 16) (name st)\n"
              "stack 0\n"),
-            ("pass_mutrun_to_callee",
+            ("pass_mutrun_to_writeonly_callee",
              "fn cal\n"
              "i 0 1 .ret\n"
-             "arg p inout 16\n"
-             "hidden p\n"
-             "ensures p (num 0) (num 16) (name p)\n"
+             "arg p out 16\n"
+             "ensures p (num 0) (num 16) (each (num 0) k (num 0) (num 16))\n"
              "stack 0\n"
              "fn f\n"
              "i 0 5 .call cal\n"
@@ -1360,6 +1359,574 @@ fn join_mixed_leak(st: &mut [trace u8; 16], cond: trace u64, x: trace u8, hidden
                         any(s in out_r.lower() for s in expect_subs),
                         f"{label} rust msg: {out_r}",
                     )
+
+    def test_10_helper_calls_twice_loop_and_readback(self):
+        """Control 7 (Landing C): `&mut [u8; N]` helper called twice, inside a `for` loop,
+        transparent `with` observation, two-run preservation + per-byte trace marks, and native execution."""
+        # 1. Abstract spec `step_spec`: called twice (`two_steps`) without unfolding `step_spec`,
+        #    and inside a `for` loop (`loop_steps`), plus native Linux x86-64 execution!
+        src_abstract = """
+spec fn step_spec(st: [u8; 64], i: nat, v: nat) -> [u8; 64] {
+    st with [i: v]
+}
+
+spec fn iter_step(st: [u8; 64], k: nat, v: nat) -> [u8; 64]
+    decreases k
+{
+    if k == 0 { st } else { step_spec(iter_step(st, k - 1, v), k - 1, v) }
+}
+
+spec fn last_step(st: [u8; 64], k: nat, v: nat) -> nat {
+    if k == 0 { 0 } else { iter_step(st, k - 1, v)[k - 1] }
+}
+
+fn step_once(st: &mut [u8; 64], i: trace u64, v: u8) -> u8
+    requires i < 64
+    ensures result == old(st)[i]
+    ensures st == step_spec(old(st), i, v)
+    stack(0)
+{
+    let prev: u8 = st[i]
+    st[i] := v
+    return prev
+}
+
+extern "C" fn two_steps(st: &mut [u8; 64], i: trace u64, j: trace u64, a: u8, b: u8) -> u8
+    requires i < 64, j < 64
+    ensures st == step_spec(step_spec(old(st), i, a), j, b)
+    ensures result == step_spec(old(st), i, a)[j]
+    stack(64)
+{
+    let _old1: u8 = step_once(&mut st, i, a)
+    let old2: u8 = step_once(&mut st, j, b)
+    return old2
+}
+
+extern "C" fn loop_steps(st: &mut [u8; 64], n: trace u64, v: u8) -> u8
+    requires n <= 64
+    ensures st == iter_step(old(st), n, v)
+    ensures result == last_step(old(st), n, v)
+    stack(64)
+{
+    var last: u8 := 0
+    for i in 0..n
+        invariant last < 256
+        invariant last == last_step(old(st), i, v)
+        invariant st == iter_step(old(st), i, v)
+    {
+        last := step_once(&mut st, i, v)
+    }
+    return last
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in ("two_steps", "loop_steps"):
+                with self.subTest(abstract=fn_nm, arch=arch):
+                    aud, dt, _ = _pack_and_audit(src_abstract, fn_name=fn_nm, arch=arch)
+                    self.assertEqual(aud["verdict"], "shown", aud)
+                    self.assertLess(dt, 2.0)
+
+        # Native Linux x86-64 execution check for `two_steps` (incl. `i == j` and `i != j`) and `loop_steps`.
+        if sys.platform == "linux" and os.uname().machine == "x86_64":
+            import ctypes
+            with tempfile.TemporaryDirectory(prefix="ode_mut_exec10_") as td:
+                src_p = Path(td) / "s10.ode"
+                src_p.write_text(src_abstract, encoding="utf-8")
+                old_cache = os.environ.get("ODE_PROOF_CACHE")
+                os.environ["ODE_PROOF_CACHE"] = "0"
+                try:
+                    for fn_nm in ("two_steps", "loop_steps"):
+                        obj_p = Path(td) / f"{fn_nm}.o"
+                        so_p = Path(td) / f"{fn_nm}.so"
+                        res = ode_audit.pack_verified(
+                            str(src_p), out_obj=str(obj_p), fn_name=fn_nm, target="x86_64",
+                            c_abi=True, verifier="both",
+                        )
+                        self.assertEqual(res["verdict"], "shown", res)
+                        subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
+                        lib = ctypes.CDLL(str(so_p))
+                        sym = getattr(lib, res["symbol"])
+                        if fn_nm == "two_steps":
+                            sym.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+                            sym.restype = ctypes.c_uint64
+                            for i_val, j_val, a_val, b_val in ((3, 3, 0xAB, 0xCD), (5, 19, 0x11, 0x22)):
+                                buf = (ctypes.c_uint8 * 64)(*[(k * 7 + 3) & 0xFF for k in range(64)])
+                                exp = list(buf)
+                                exp[i_val] = a_val
+                                exp_ret = exp[j_val]
+                                exp[j_val] = b_val
+                                got = sym(ctypes.byref(buf), i_val, j_val, a_val, b_val)
+                                self.assertEqual(got, exp_ret)
+                                self.assertEqual(list(buf), exp)
+                        else:
+                            sym.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
+                            sym.restype = ctypes.c_uint64
+                            for n_val in (0, 1, 7, 64):
+                                buf = (ctypes.c_uint8 * 64)(*[(k * 13 + 5) & 0xFF for k in range(64)])
+                                orig = list(buf)
+                                got = sym(ctypes.byref(buf), n_val, 0x5A)
+                                exp_ret = 0 if n_val == 0 else orig[n_val - 1]
+                                exp_buf = [0x5A if k < n_val else orig[k] for k in range(64)]
+                                self.assertEqual(got, exp_ret)
+                                self.assertEqual(list(buf), exp_buf)
+                finally:
+                    if old_cache is None:
+                        os.environ.pop("ODE_PROOF_CACHE", None)
+                    else:
+                        os.environ["ODE_PROOF_CACHE"] = old_cache
+
+        # 2. Transparent `with` spec: second call at the same index observes first call's write `a`,
+        #    and final postcondition simplifies `with [i: a, i: b]` to `with [i: b]`.
+        src_transparent = """
+fn put_get(st: &mut [u8; 64], i: trace u64, v: u8) -> u8
+    requires i < 64
+    ensures result == old(st)[i]
+    ensures st == old(st) with [i: v]
+    stack(0)
+{
+    let prev: u8 = st[i]
+    st[i] := v
+    return prev
+}
+
+extern "C" fn same_slot_twice(st: &mut [u8; 64], i: trace u64, a: u8, b: u8) -> u8
+    requires i < 64
+    ensures result == a
+    ensures st == old(st) with [i: b]
+    stack(64)
+{
+    let _old1: u8 = put_get(&mut st, i, a)
+    let old2: u8 = put_get(&mut st, i, b)
+    return old2
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(transparent=arch):
+                aud, _, _ = _pack_and_audit(src_transparent, fn_name="same_slot_twice", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+
+        # 3. Clean `&mut [trace u8; 16]` helper updates run `a` cleanly (branching on `a[k]` AND
+        #    returned `old_val` is allowed) while preserving disjoint run `b`'s values & per-byte marks!
+        src_two_runs_clean = """
+fn step_clean(st: &mut [trace u8; 16], i: trace u64, v: trace u8) -> trace u8
+    requires i < 16
+    ensures result == old(st)[i]
+    ensures st == old(st) with [i: v]
+    stack(0)
+{
+    let prev: trace u8 = st[i]
+    st[i] := v
+    return prev
+}
+
+extern "C" fn two_runs_clean(a: &mut [trace u8; 16], b: &mut [trace u8; 16], i: trace u64, v: trace u8, sec: u8) -> u64
+    requires disjoint(a, b, 1), i < 16
+    ensures a == old(a) with [i: v]
+    ensures b == old(b) with [0: sec]
+    ensures result == if old(a)[i] == 0 { 1 } else { 2 }
+    stack(64)
+{
+    b[0] := sec
+    let old_a: trace u8 = step_clean(&mut a, i, v)
+    let check_b1: trace u8 = b[1]
+    if check_b1 == 255 {
+        if old_a == 0 {
+            return 1
+        }
+        return 2
+    }
+    if old_a == 0 {
+        return 1
+    }
+    return 2
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(two_runs_clean=arch):
+                aud, _, _ = _pack_and_audit(src_two_runs_clean, fn_name="two_runs_clean", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+
+    def test_11_bob_before_alice_and_negative_controls(self):
+        """Controls 8 & 9 (Landing C): Bob-before-Alice independent composition against canonical
+        `.acc` + Carol dual-audit, and all negative controls (offset > 0, length mismatch, aliasing,
+        dirty caller passed to `&mut [trace u8; N]`, write-only callee, and missing `old(...)`)."""
+        import ode_lib
+        import ode_unified
+        import prove
+        import statement
+        import odec
+
+        # --- Control 8: Bob-before-Alice independent composition + Carol dual-audit ---
+        spec_hdr = """
+spec fn step_spec(st: [u8; 64], i: nat, v: nat) -> [u8; 64] {
+    st with [i: v]
+}
+"""
+        alice_src = spec_hdr + """
+extern "C" fn step_once(st: &mut [u8; 64], i: trace u64, v: u8) -> u8
+    requires i < 64
+    ensures result == old(st)[i]
+    ensures st == step_spec(old(st), i, v)
+    stack(0)
+{
+    let prev: u8 = st[i]
+    st[i] := v
+    return prev
+}
+"""
+        bob_src = spec_hdr + """
+extern "C" fn bob_caller(st: &mut [u8; 64], i: trace u64, j: trace u64, a: u8, b: u8) -> u8
+    requires i < 64, j < 64
+    ensures st == step_spec(step_spec(old(st), i, a), j, b)
+    ensures result == step_spec(old(st), i, a)[j]
+    stack(64)
+{
+    let _old1: u8 = step_once(&mut st, i, a)
+    let old2: u8 = step_once(&mut st, j, b)
+    return old2
+}
+"""
+        # Pending bodyless header for `step_once` (contract only — ZERO Alice implementation!).
+        hdr_ast = ode2_parse.parse_ode2(
+            'extern "C" fn step_once(st: &mut [u8; 64], i: trace u64, v: u8) -> u8 '
+            'requires i < 64 ensures result == old(st)[i] ensures st == step_spec(old(st), i, v) stack(0) { return 0 }\n'
+        )
+        step_hdr_decl = hdr_ast.items[0]
+        step_hdr_decl.body = None
+
+        with tempfile.TemporaryDirectory(prefix="ode_mut_bob_alice_") as td:
+            td_p = Path(td)
+            old_cache = os.environ.get("ODE_PROOF_CACHE")
+            os.environ["ODE_PROOF_CACHE"] = "0"
+            try:
+                # Step 1 (Carol chooses contract): canonicalize contract-only `step_once` (ZERO Alice code!).
+                carol_contract_src = spec_hdr + """
+contract step_once(st: &mut [u8; 64], i: trace u64, v: u8) -> u8 {
+    requires i < 64
+    ensures result == old(st)[i]
+    ensures st == step_spec(old(st), i, v)
+    stack(0)
+}
+"""
+                c_step = ode_canon.canonicalize(carol_contract_src, contract_name="step_once")
+                step_cid = c_step["contract_id"]
+                step_acc = td_p / f"{step_cid}.acc"
+                step_acc.write_text(c_step["canonical"], encoding="utf-8")
+
+                # Step 2 (Bob proves caller BEFORE Alice delivers ANY code) on BOTH x86_64 and arm64!
+                bob_p = td_p / "bob.ode"
+                bob_p.write_text(bob_src, encoding="utf-8")
+                bob_artifacts = {}
+                for arch in ("x86_64", "arm64"):
+                    with self.subTest(bob_before_alice=arch):
+                        parsed_bob = ode_unified.parse_unified(
+                            bob_src, src=str(bob_p), c_abi_fn="bob_caller", target=arch,
+                            declarations=[step_hdr_decl],
+                        )
+                        info = odec.compile_info(str(bob_p), "bob_caller", target=arch, parsed=parsed_bob)
+                        bob_o = td_p / f"bob_only_{arch}.o"
+                        bob_o.write_bytes(info["elf"])
+                        full_spec, _ = ode_unified.extract_spec(
+                            parsed_bob, target_key=arch, fn_name=None, include_calling=True, src=str(bob_p),
+                        )
+                        stmt_p = td_p / f"bob_{arch}.statement"
+                        prf_p = td_p / f"bob_{arch}.proof"
+                        # Statement contains ONLY `step_once`'s contract (zero instructions) + `bob_caller`'s code!
+                        stmt_lines = statement.statement(full_spec, [(str(bob_o), "bob_caller")], headers=["step_once"])
+                        prove.discover(
+                            full_spec,
+                            [(str(bob_o), "bob_caller", "")],
+                            str(stmt_p),
+                            str(prf_p),
+                            stmt_lines=stmt_lines,
+                            headers=["step_once"],
+                        )
+                        bob_stmt_text = stmt_p.read_text(encoding="utf-8")
+                        bob_prf_text = prf_p.read_text(encoding="utf-8")
+                        self.assertIn("for bob_caller\n", bob_prf_text)
+                        self.assertNotIn("for step_once\n", bob_prf_text)
+                        # Confirm `step_once` had ZERO machine instructions when Bob proved `bob_caller`.
+                        fn_blocks = bob_stmt_text.split("fn ")
+                        step_blk = next(b for b in fn_blocks if b.startswith("step_once\n"))
+                        self.assertFalse(any(ln.startswith("i ") for ln in step_blk.splitlines()))
+                        bob_artifacts[arch] = (bob_o, bob_prf_text, full_spec)
+
+                # Step 3 (Alice independently implements & packs against the EXACT SAME `step_cid`!)
+                alice_p = td_p / "alice.ode"
+                alice_p.write_text(alice_src, encoding="utf-8")
+                for arch in ("x86_64", "arm64"):
+                    with self.subTest(carol_compose=arch):
+                        store_dir = td_p / f"store_{arch}"
+                        store_dir.mkdir()
+                        alice_o = store_dir / f"{step_cid}.o"
+                        res_a = ode_audit.pack_verified(
+                            str(alice_p), out_obj=str(alice_o), fn_name="step_once",
+                            target=arch, c_abi=True, verifier="both",
+                        )
+                        self.assertEqual(res_a["verdict"], "shown", res_a)
+                        self.assertEqual(res_a["contract_b32"], step_cid)
+
+                        # Step 3b (Carol splices Alice's verified `step_once` + Bob's ALREADY-COMPUTED
+                        # `bob_caller` proof WITHOUT re-proving Bob, and runs BOTH independent verifiers!)
+                        bob_o, bob_prf_text, bob_spec = bob_artifacts[arch]
+                        alice_info = odec.compile_info(str(alice_p), "step_once", target=arch)
+                        alice_raw_o = td_p / f"alice_raw_{arch}.o"
+                        alice_raw_o.write_bytes(alice_info["elf"])
+                        alice_prf_raw = ode_audit.split_proof_bundle(ode_audit.read_proof(str(alice_o)))[2].decode("utf-8")
+                        alice_prf_renamed = alice_prf_raw.replace(f"for accord_{step_cid}\n", "for step_once\n", 1)
+                        comb_stmt = "\n".join(statement.statement(
+                            bob_spec, [(str(alice_raw_o), "step_once"), (str(bob_o), "bob_caller")],
+                        )) + "\n"
+                        comb_prf = alice_prf_renamed.rstrip("\n") + "\n" + bob_prf_text
+                        ok_l, out_l, ok_r, out_r = _run_both_verifiers(
+                            comb_stmt, comb_prf, is_arm=(arch == "arm64"),
+                        )
+                        self.assertTrue(ok_l, f"Carol Bob+Alice odeverify ({arch}) failed: {out_l}")
+                        self.assertTrue(ok_r, f"Carol Bob+Alice ode-verify2 ({arch}) failed: {out_r}")
+
+                        # Step 4 (Carol verifies Alice's compiled `.o` via `ode_lib`, composes Bob + Alice
+                        # via `use m = "<alice_file_hash>"` & dual-audits with expected contract!)
+                        lib_a = ode_lib.load_compiled_lib(step_cid, [str(store_dir)], arch, "alice_", verifier="both")
+                        self.assertEqual(lib_a["sym_order"], ["alice_entry"])
+                        alice_file_hash = ode_canon.blake3_b32(alice_src.encode("utf-8"))
+                        (store_dir / "alice_mod.ode").write_text(alice_src, encoding="utf-8")
+                        bob_use_src = f'use m = "{alice_file_hash}"\n' + """
+extern "C" fn bob_composed(st: &mut [u8; 64], i: trace u64, j: trace u64, a: u8, b: u8) -> u8
+    requires i < 64, j < 64
+    ensures st == m.step_spec(m.step_spec(old(st), i, a), j, b)
+    ensures result == m.step_spec(old(st), i, a)[j]
+    stack(64)
+{
+    let _old1: u8 = m.step_once(&mut st, i, a)
+    let old2: u8 = m.step_once(&mut st, j, b)
+    return old2
+}
+"""
+                        bob_use_p = td_p / f"bob_use_{arch}.ode"
+                        bob_use_p.write_text(bob_use_src, encoding="utf-8")
+                        comp_o = td_p / f"composed_{arch}.o"
+                        res_c = ode_audit.pack_verified(
+                            str(bob_use_p), out_obj=str(comp_o), fn_name="bob_composed",
+                            target=arch, c_abi=True, stores=[str(store_dir)], verifier="both",
+                        )
+                        self.assertEqual(res_c["verdict"], "shown", res_c)
+                        aud = ode_audit.audit_binary(
+                            str(comp_o), expect_contract=res_c["contract_b32"], verifier="both",
+                        )
+                        self.assertEqual(aud["verdict"], "shown", aud)
+                        self.assertEqual(aud["coverage"]["functions"], 2)
+                        # Wrong expected contract ID must be refused!
+                        bad_aud = ode_audit.audit_binary(
+                            str(comp_o), expect_contract="a" * 52, verifier="both",
+                        )
+                        self.assertEqual(bad_aud["verdict"], "refused", bad_aud)
+            finally:
+                if old_cache is None:
+                    os.environ.pop("ODE_PROOF_CACHE", None)
+                else:
+                    os.environ["ODE_PROOF_CACHE"] = old_cache
+
+        # --- Control 9: Compile-time & direct-wire negative controls ---
+        # 9c (compile-time): passing `&mut st` aliased with `&st` must be refused.
+        alias_src = """
+fn bad_helper(a: &mut [u8; 16], b: &[u8; 16])
+    requires disjoint(a, b, 1)
+    ensures a == old(a) with [0: b[0]]
+    stack(0)
+{
+    a[0] := b[0]
+}
+
+extern "C" fn aliased(st: &mut [u8; 16])
+    ensures st == old(st) with [0: old(st)[0]]
+    stack(64)
+{
+    bad_helper(&mut st, &st)
+}
+"""
+        _must_refuse_pack(alias_src, fn_name="aliased", arch="x86_64")
+
+        # 9d (compile-time + prover): dirty byte written to `&mut [trace u8; 16]` then passed to `&mut [trace u8; 16]` helper.
+        dirty_trace_src = """
+fn step_trace(st: &mut [trace u8; 16], i: trace u64, v: trace u8)
+    requires i < 16
+    ensures st == old(st) with [i: v]
+    stack(0)
+{
+    st[i] := v
+}
+
+extern "C" fn pass_dirty(st: &mut [trace u8; 16], i: trace u64, sec: u8)
+    requires i < 16
+    ensures st == old(st) with [0: sec, i: 7]
+    stack(64)
+{
+    st[0] := sec
+    step_trace(&mut st, i, 7)
+}
+"""
+        msg_dirty = _must_refuse_pack(dirty_trace_src, fn_name="pass_dirty", arch="x86_64")
+        self.assertTrue("trace" in msg_dirty.lower() or "mutable" in msg_dirty.lower(), msg_dirty)
+
+        # 9f (compile-time): combined return using post-call `st[i]` without `old(...)` must be refused!
+        missing_old_ret_src = """
+extern "C" fn bad_ret_no_old(st: &mut [u8; 16], i: trace u64, v: u8) -> u8
+    requires i < 16
+    ensures result == st[i]
+    ensures st == old(st) with [i: v]
+    stack(0)
+{
+    let prev: u8 = st[i]
+    st[i] := v
+    return prev
+}
+"""
+        msg_old = _must_refuse_pack(missing_old_ret_src, fn_name="bad_ret_no_old", arch="x86_64")
+        self.assertIn("old(", msg_old)
+
+        # Direct-wire negative controls (9a offset > 0, 9b length mismatch, 9c aliased regions,
+        # 9d dirty caller run to trace callee, 9e write-only callee, 9f returns reads pre-call not post-call).
+        helper16 = (
+            "fn h16\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 3 4 .ret\n"
+            "arg st inout 16\n"
+            "hidden st\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+        helper16_trace = (
+            "fn h16t\n"
+            "i 0 3 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 3 4 .ret\n"
+            "arg st inout 16\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+        helper16_ret = (
+            "fn h16r\n"
+            "i 0 3 .movzx8 .rax (.mem .rdi 0)\n"
+            "i 3 6 .mov 8 (.mem .rdi 0) (.imm 7)\n"
+            "i 6 7 .ret\n"
+            "arg st inout 16\n"
+            "hidden st\n"
+            "returns (index (name st) (num 0))\n"
+            "retbelow 256\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+            "stack 0\n"
+        )
+        helper16_alias = (
+            "fn h16a\n"
+            "i 0 3 .movzx8 .rax (.mem .rsi 0)\n"
+            "i 3 5 .mov 8 (.mem .rdi 0) (.reg .rax)\n"
+            "i 5 6 .ret\n"
+            "arg st inout 16\n"
+            "arg ro bytes 16\n"
+            "hidden st\n"
+            "hidden ro\n"
+            "disjoint st ro 1\n"
+            "ensures st (num 0) (num 16) (with (name st) (num 0) (index (name ro) (num 0)))\n"
+            "stack 0\n"
+        )
+        direct_neg_c = [
+            (
+                "9a_offset_gt_0",
+                ("offset 0",),
+                helper16
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 8 .add 64 (.reg .rdi) (.imm 8)\n"
+                "i 8 13 .call h16\n"
+                "i 13 17 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 17 18 .ret\n"
+                "arg st inout 16\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 16) (with (name st) (num 8) (num 7))\n"
+                "stack 16\n",
+                "for h16\nfor caller\n",
+            ),
+            (
+                "9b_length_mismatch",
+                ("length",),
+                helper16
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 9 .call h16\n"
+                "i 9 13 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 13 14 .ret\n"
+                "arg st inout 32\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 32) (with (name st) (num 0) (num 7))\n"
+                "stack 16\n",
+                "for h16\nfor caller\n",
+            ),
+            (
+                "9c_aliased_regions_wire",
+                ("run of bytes", "buffer", "disjoint"),
+                helper16_alias
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
+                "i 7 12 .call h16a\n"
+                "i 12 16 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 16 17 .ret\n"
+                "arg st inout 16\n"
+                "hidden st\n"
+                "ensures st (num 0) (num 16) (with (name st) (num 0) (index (name st) (num 0)))\n"
+                "stack 16\n",
+                "for h16a\nfor caller\n",
+            ),
+            (
+                "9d_dirty_run_to_trace_callee_wire",
+                ("trace", "mutable buffer"),
+                helper16_trace
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 6 .mov 8 (.mem .rdi 1) (.reg .rsi)\n"
+                "i 6 11 .call h16t\n"
+                "i 11 15 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 15 16 .ret\n"
+                "arg st inout 16\n"
+                "arg sec number\n"
+                "hidden sec\n"
+                "below sec 256\n"
+                "ensures st (num 0) (num 16) (with (with (name st) (num 1) (name sec)) (num 0) (num 7))\n"
+                "stack 16\n",
+                "for h16t\nfor caller\n",
+            ),
+            (
+                "9f_returns_binds_old_not_post_wire",
+                ("need", "refused", "not"),
+                helper16_ret
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 9 .call h16r\n"
+                "i 9 13 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 13 14 .ret\n"
+                "arg st inout 16\n"
+                "hidden st\n"
+                "returns (num 7)\n"
+                "retbelow 256\n"
+                "ensures st (num 0) (num 16) (with (name st) (num 0) (num 7))\n"
+                "stack 16\n",
+                "for h16r\nfor caller\n",
+            ),
+        ]
+        for label, expect_subs, stmt, prf in direct_neg_c:
+            with self.subTest(wire_neg_c=label):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
+                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+                self.assertTrue(
+                    any(s in out_l.lower() for s in expect_subs),
+                    f"{label} lean msg: {out_l}",
+                )
+                self.assertTrue(
+                    any(s in out_r.lower() for s in expect_subs),
+                    f"{label} rust msg: {out_r}",
+                )
 
 
 if __name__ == "__main__":

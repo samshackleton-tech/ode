@@ -1665,8 +1665,55 @@ theorem inoutsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x :
   | (_, .valArray _ _ _) :: args, _ :: regs, x, r, n, h => by
     simp only [inoutsIn] at h; exact List.mem_cons_of_mem _ (inoutsIn_mem args regs x r n h)
 
+theorem callerMutAt_spec_marks {ctx : Ctx} {s : Sym} {r n w : Nat} {mv : SVal} {bc : Bool}
+    (h : callerMutAt ctx s r n = some (w, mv, bc)) :
+    ∃ nm r0, ctx.contract.outs[w]? = some (nm, r0, n) ∧ mutRun ctx w = true ∧
+      s.muts.lookup w = some (mv, bc) ∧
+      ∀ {ρ : Nat → Int} {s0 : State}, (∀ r', r' < ctx.nreg → ρ r' = s0.reg r') →
+        ev ρ (s.reg r) = s0.reg r0 := by
+  unfold callerMutAt at h
+  cases hf : findOut (s.reg r) ctx.contract.outs 0 with
+  | none => simp [hf] at h
+  | some wh =>
+    cases wh with
+    | frame _ | region _ _ | data _ => simp [hf] at h
+    | out w' off =>
+      simp only [hf] at h
+      split at h
+      next hcond =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        obtain ⟨hmr, hoff⟩ := hcond
+        cases hout : ctx.contract.outs[w']? with
+        | none => simp [hout] at h
+        | some entry =>
+          rcases entry with ⟨nm, r0, n0⟩
+          cases hlk : s.muts.lookup w' with
+          | none => simp [hout, hlk] at h
+          | some mb =>
+            rcases mb with ⟨mv', bc'⟩
+            simp only [hout, hlk] at h
+            split at h
+            next hne =>
+              simp only [Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl, rfl⟩ := h
+              have hneq : n0 = n := beq_iff_eq.mp hne
+              subst hneq
+              refine ⟨nm, r0, hout, hmr, hlk, fun {ρ} {s0} hentry => ?_⟩
+              obtain ⟨w1, o1, nm1, b1, n1, hwh, _, hout1, hsub⟩ := findOut_spec hf
+              injection hwh with hweq hoeq
+              subst hweq hoeq
+              simp only [Nat.sub_zero] at hout1
+              rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hb1 _
+              subst hb1
+              have hlt : r0 < ctx.nreg := outs_lt (List.mem_of_getElem? hout)
+              have e0 := ev_isConst (ρ := ρ) hoff
+              rw [hsub, ev_sub, ev_var, hentry r0 hlt] at e0
+              omega
+            next => simp at h
+      next => simp at h
+
 theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
-    (M : MarksOk ctx s0 s.q st) (H : Holds ctx s0 ρ s st) {c : Contract} (hq : callQuiet ctx s c = true)
+    (M : MarksOk ctx s0 s.q st) (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem) (H : Holds ctx s0 ρ s st) {c : Contract} (hq : callQuiet ctx s c = true)
     (q : Program) (i : Instr) (F : Fits ctx st i c)
     (hw : allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true)
     (hwrite : ∀ a, (c.perm ctx.pieces (afterCall p q i st)).write a = true → (ctx.contract.perm ctx.pieces s0).write a = true) :
@@ -1770,7 +1817,24 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     · intro k hk
       obtain ⟨r16, rk⟩ := F.arg (inoutsIn_mem c.args c.argRegs x r n hm)
       cases hfr : frameAt s r with
-      | none => simp [hfr] at hframe
+      | none =>
+        simp only [hfr] at hframe
+        cases hcm : callerMutAt ctx s r n with
+        | none => simp [hcm] at hframe
+        | some wmb =>
+          rcases wmb with ⟨w, mv, bc⟩
+          simp only [hcm] at hframe
+          obtain ⟨nm0, r0, hout, _, hlk, hev_r⟩ := callerMutAt_spec_marks hcm
+          obtain ⟨nm1, r1, n1, hout1, hmk⟩ := Mm w mv bc (lookup_mem hlk)
+          rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
+          subst hr1 hn1
+          have vr : st.reg r = s0.reg r0 := by
+            have h1 := H.reg r r16; have h2 := hev_r H.entry; omega
+          rw [hmarks, afterCall_reg F.link rk]
+          unfold markBytes
+          split
+          · rfl
+          · rw [vr]; exact hmk k hk (mutAllClean_sound hframe k)
       | some o =>
         simp only [hfr, Bool.and_eq_true, decide_eq_true_eq] at hframe
         obtain ⟨n8, hcells⟩ := hframe

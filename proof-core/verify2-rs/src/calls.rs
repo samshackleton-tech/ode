@@ -11,14 +11,15 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    each_of_strided, entail, eval_sexpr_assume, eval_slist, flat_key, flat_keys, held_values, is_word32_row,
-    is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row, rec_bound_facts,
-    returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
+    each_of_strided, entail, eval_place_mut, eval_sexpr_assume, eval_slist, flat_key, flat_keys,
+    held_values, is_word32_row, is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row,
+    rec_bound_facts, returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
-    fn_trace_clean, sexpr_all_clean, FlatKey, FnCtx, FrameRun, RangeState, RecField, SpecVal,
-    SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
+    fn_trace_clean, mut_all_clean, set_mut_put_clean, sexpr_all_clean, FlatKey, FnCtx, FrameRun,
+    RangeState, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS,
+    X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -1660,6 +1661,44 @@ fn call_clean_frame_out(
     }
 }
 
+fn caller_mut_at(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    rn: &str,
+    cnt: usize,
+) -> Option<(usize, SpecVal, bool)> {
+    let (w, off, n0) = find_in_runs(&st.regs[rn], &ctx.outs_list)?;
+    if ctx.mut_run(w) && off.v.is_empty() && off.c == Int::from(0) && n0 == cnt {
+        let (mv, bc) = st.muts.get(&w)?;
+        Some((w, mv.clone(), *bc))
+    } else {
+        None
+    }
+}
+
+fn mut_callee_of<'a>(
+    c: &'a FnDecl,
+    cruns: &'a CalleeRuns,
+) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
+    if !(c.ensuresw.is_empty()
+        && cruns.fixeds.is_empty()
+        && cruns.vas.is_empty()
+        && c.mbounds.is_empty()
+        && c.lanes.is_empty()
+        && cruns.tables.is_empty()
+        && c.out_bounds.is_empty())
+    {
+        return None;
+    }
+    let [(r_io, ro_io, n_io)] = cruns.inouts.as_slice() else { return None };
+    let (out, r, n, value) = byte_output(c, cruns)?;
+    if r_io == out && ro_io == r && *n_io == n {
+        Some((out, r, n, value))
+    } else {
+        None
+    }
+}
+
 fn call_arg_clean(
     ctx: &FnCtx<'_>,
     st: &SymState,
@@ -1676,6 +1715,14 @@ fn call_arg_clean(
         return match &a.kind {
             ArgKind::Number => !st.marks[rn],
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => run_clean_bytes(ctx, st, rn, &a.kind, rmap),
+            ArgKind::Inout(cnt_s) => {
+                !st.marks[rn]
+                    && cnt_s
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|cnt| caller_mut_at(ctx, st, rn, cnt))
+                        .is_some_and(|(_, mv, bc)| mut_all_clean(bc, &mv))
+            }
             _ => false,
         };
     }
@@ -1858,7 +1905,7 @@ fn check_call_quiet_with_hidden(
                     return Err(reason("buffer"));
                 }
             }
-            ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
+            ArgKind::Fixed(cnt_s) => {
                 if !hidden.contains(&a.name) {
                     let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
                     let Some(cf) = frame_at_reg(ctx, st, rn) else {
@@ -1871,6 +1918,28 @@ fn check_call_quiet_with_hidden(
                                 .map_or(true, |&(_, mk)| mk)
                         })
                     {
+                        return Err(reason("fixed buffer"));
+                    }
+                }
+            }
+            ArgKind::Inout(cnt_s) => {
+                if !hidden.contains(&a.name) {
+                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
+                    if let Some(cf) = frame_at_reg(ctx, st, rn) {
+                        if (cnt % 8) != 0
+                            || (0..(cnt / 8)).any(|k| {
+                                st.stack_mem
+                                    .get(&(cf + 8 * k as i64))
+                                    .map_or(true, |&(_, mk)| mk)
+                            })
+                        {
+                            return Err(reason("fixed buffer"));
+                        }
+                    } else if let Some((_, mv, bc)) = caller_mut_at(ctx, st, rn, cnt) {
+                        if !mut_all_clean(bc, &mv) {
+                            return Err(reason("mutable buffer"));
+                        }
+                    } else {
                         return Err(reason("fixed buffer"));
                     }
                 }
@@ -1987,6 +2056,13 @@ fn scalar_env(
             ArgKind::Number => SpecVal::Row(st.regs[rn].clone()),
             ArgKind::Bytes(_) | ArgKind::BytesConst(_) => bind_bytes_arg_spec(ctx, st, &a.kind, rn, &runs.rmap, sp)
                 .ok_or_else(|| format!("callee `{}` bytes arg `{}` does not match a caller buffer", c.name, a.name))?,
+            ArgKind::Inout(cnt_s) => {
+                let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
+                let (_, mv, _) = caller_mut_at(ctx, st, rn, cnt).ok_or_else(|| {
+                    format!("callee `{}` inout arg `{}` does not match a caller mutable run", c.name, a.name)
+                })?;
+                mv
+            }
             _ => return Err(format!("callee `{}` return env arg `{}` unsupported", c.name, a.name)),
         };
         env.insert(a.name.clone(), val);
@@ -2048,11 +2124,23 @@ pub fn do_sym_call(
 
     needs_of(ctx, c, &cruns.rmap, st)?;
     sym_know(st, stream, 200)?;
-    if cruns.outs.iter().any(|(_, r, _)| {
+    let passes_mut = cruns.outs.iter().any(|(_, r, _)| {
         find_in_runs(&st.regs[r], &ctx.outs_list).is_some_and(|(w, _, _)| ctx.mut_run(w))
-    }) {
-        return Err("passing a byte-mode mutable run to a callee: not here yet".to_string());
-    }
+    });
+    let mut_call_plan = if passes_mut {
+        if is_tail {
+            return Err("passing a byte-mode mutable run to a tail callee: not here yet".to_string());
+        }
+        let Some((_, ro, n_o, eval_e)) = mut_callee_of(c, &cruns) else {
+            return Err("passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract".to_string());
+        };
+        let Some((w, _, _)) = caller_mut_at(ctx, st, ro, n_o) else {
+            return Err("passing a byte-mode mutable run to a callee requires exact offset 0 and matching length".to_string());
+        };
+        Some((w, ro, n_o, eval_e))
+    } else {
+        None
+    };
 
     let cenv_num: HashMap<String, Row> = c
         .args
@@ -2104,6 +2192,30 @@ pub fn do_sym_call(
     };
     check_call_quiet_with_hidden(ctx, st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
     let clean_ret = call_returns_clean(ctx, st, c, &c_arg_regs, &cruns, callee_nm);
+
+    // Case 0: `symCallMut` (single byte-mode `&mut [u8; N]` helper passed caller `mutRun w` at offset 0)
+    if let Some((w, ro, n_o, eval_e)) = mut_call_plan {
+        let cenv = scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?;
+        let clean_post = ro != ctx.sp_reg && fn_trace_clean(c, eval_e);
+        entail_below(c, &cenv_num, st, stream)?;
+        st.prune_below_sp(sp_c);
+        let w_name = ctx.outs_list[w].0.clone();
+        st.wrote.retain(|(run, _, _)| *run != w_name);
+        st.wrote_w.retain(|&(run, _), _| run != w);
+        st.intact.remove(&w);
+        if st.range.as_ref().is_some_and(|rg| rg.run_name == w_name) {
+            st.range = None;
+        }
+        st.muts.remove(&w);
+        let base_v = st.nvars;
+        st.nvars += ctx.reg_names.len();
+        clobber_regs(ctx, c, &c_keeps, st, base_v, false);
+        assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
+        let mv_post = eval_place_mut(ctx, n_o, true, 200, &cenv, st, eval_e, stream)?;
+        let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
+        st.muts.insert(w, (mv_post_c, clean_post));
+        return Ok(());
+    }
 
     // Case 1: `symCallL` (lane table)
     if !c.lanes.is_empty() {

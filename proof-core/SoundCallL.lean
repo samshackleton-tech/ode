@@ -2785,7 +2785,7 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symCall ctx s name c items = .ok (s', rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (q : Program) (hq : q.fits) (i : Instr) (F : Fits ctx st i c) (hret : p.base + i.next < M64) :
-    s'.muts = s.muts ∧ CallMutDisj ctx s0 c (afterCall p q i st) ∧
+    CallMutPost ctx s0 c (afterCall p q i st) s s' ∧
     c.slot ≤ st.reg RSP ∧ allowed (ctx.contract.perm ctx.pieces s0).write (st.reg RSP - c.slot) c.slot = true ∧
     c.pre q (afterCall p q i st) ∧
     (ctx.selfName = some name → ∀ d r, c.decreases = some d → c.regOf d = some r → (afterCall p q i st).reg r < s0.reg r) ∧
@@ -2795,7 +2795,24 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
       s2.rip = p.base + i.next ∧ ∃ ρ', Carried ctx s0 ρ s ρ' s' s2 := by
   unfold symCall at h
   split at h
-  · exact (refuse_ok h).elim
+  · cases hmc : mutCalleeOf c with
+    | none => simp only [hmc] at h; exact (refuse_ok h).elim
+    | some mc =>
+      rcases mc with ⟨run, ro, n, e⟩
+      simp only [hmc] at h
+      cases hcm : callerMutAt ctx s ro n with
+      | none => simp only [hcm] at h; exact (refuse_ok h).elim
+      | some wmb =>
+        rcases wmb with ⟨w, mvCur, bcCur⟩
+        simp only [hcm] at h
+        obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
+        obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h
+        obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
+        simp only [Pure.pure, V.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨rfl, _⟩
+        obtain ⟨hex, hdec⟩ := callPreOk_sound E F H e2 e4
+        obtain ⟨hmp, h8, hw, hpre, hread, hwrite, hpost⟩ := symCallMut_sound E hmc hcm e3 H wf q hq i F hret hex
+        exact ⟨hmp, h8, hw, hpre, hdec, hread, hwrite, hpost⟩
   · obtain ⟨_, r2, e2, h⟩ := V.bind_ok h
     obtain ⟨s1, r3, e3, h⟩ := V.bind_ok h
     obtain ⟨_, r4, e4, h⟩ := V.bind_ok h
@@ -2803,6 +2820,6 @@ theorem symCall_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
     rcases h with ⟨rfl, _⟩
     obtain ⟨hex, hdec⟩ := callPreOk_sound E F H e2 e4
     obtain ⟨gm, gd, h8, hw, hpre, hread, hwrite, hpost⟩ := symCall'_sound E e3 H wf q hq i F hret hex
-    exact ⟨gm, gd, h8, hw, hpre, hdec, hread, hwrite, hpost⟩
+    exact ⟨Or.inl ⟨gm, gd⟩, h8, hw, hpre, hdec, hread, hwrite, hpost⟩
 
 end Ode

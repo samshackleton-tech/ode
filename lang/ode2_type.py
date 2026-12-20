@@ -437,6 +437,8 @@ def _expr_is_trace_clean(expr, clean_vars, structs, fn_trace_ret, mut_writes=Non
     if expr is None or isinstance(expr, (IntLit, BoolLit)):
         return True
     if isinstance(expr, IdentExpr):
+        if mut_writes is not None and expr.name in mut_writes:
+            return expr.name in clean_vars and all(cl for _, cl in mut_writes[expr.name])
         return expr.name in clean_vars
     if isinstance(expr, UnaryExpr):
         return _expr_is_trace_clean(expr.expr, clean_vars, structs, fn_trace_ret, mut_writes, consts)

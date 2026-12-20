@@ -404,6 +404,8 @@ theorem tailArgs {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p 
         (E.region_notOut hm (Nat.le_add_right _ _) (by omega)))
     H.frameRuns
     (fun _ _ _ _ _ _ _ _ _ => rfl)
+    H.muts
+    (fun _ _ _ _ _ _ _ _ => rfl)
     c.args c.argRegs (fun r m => m) henv
 
 /-- Tail-call soundness of `assumeCallRet`: shared by `symCallPlain` and `symCallB` in `SoundTail`. -/
@@ -1244,7 +1246,7 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     {ρa ρb : Nat → Int} {s : Sym} {name : String} {c : Contract}
     (T : TailOk ctx s name c)
     (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb) :
+    (Ma : MarksOk ctx a0 s.q sta) (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb) :
     ∀ (args : List (String × Kind)) (regs : List Nat) (x : String),
       (∀ r ∈ regs, r ∈ c.argRegs) →
       callArgClean.go ctx s c x args regs = true →
@@ -1266,7 +1268,7 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
         simp only [hnx, Bool.false_eq_true, ite_false] at hv ⊢
-        exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
+        exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A args regs x hregs' h v hv
     | bytes len =>
       cases hrl : c.regOf len with
       | none =>
@@ -1274,7 +1276,7 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         simp only [callArgClean.go] at h
         cases hxn : (n == x) with
         | true => simp [hxn, hrl] at h
-        | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
+        | false => simp only [hxn, Bool.false_eq_true, ite_false] at h; exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A args regs x hregs' h v hv
       | some l =>
         simp only [envIn, hrl, List.lookup_cons] at hv ⊢
         cases hnx : (x == n) with
@@ -1310,7 +1312,7 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         | false =>
           simp only [callArgClean.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
           simp only [hnx, Bool.false_eq_true, ite_false] at hv ⊢
-          exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
+          exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A args regs x hregs' h v hv
     | bytesConst cnt =>
       simp only [envIn, List.lookup_cons] at hv ⊢
       cases hnx : (x == n) with
@@ -1354,19 +1356,39 @@ theorem tailArgClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
         simp only [hnx, Bool.false_eq_true, ite_false] at hv ⊢
-        exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
-    | inout _ =>
+        exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A args regs x hregs' h v hv
+    | inout cnt =>
       simp only [envIn, List.lookup_cons] at hv ⊢
       cases hnx : (x == n) with
-      | true => simp [callArgClean.go, str_beq_comm n x, hnx] at h
+      | true =>
+        simp only [callArgClean.go, str_beq_comm n x, hnx, ite_true, Bool.and_eq_true] at h
+        obtain ⟨hrq, hmut⟩ := h
+        cases hcm : callerMutAt ctx s r cnt with
+        | none => simp [hcm] at hmut
+        | some wmb =>
+          rcases wmb with ⟨w, mv, bc⟩
+          simp only [hcm] at hmut
+          obtain ⟨nm0, r0, hout, _, hlk, hev_r⟩ := callerMutAt_spec_marks hcm
+          obtain ⟨nm1, r1, n1, hout1, hmk⟩ := Mma w mv bc (lookup_mem hlk)
+          rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
+          subst hr1 hn1
+          have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
+          have vra : sta.reg r = a0.reg r0 := by
+            have h1 := Ha.reg r (T.arg_lt hr_in); have h2 := hev_r Ha.entry; omega
+          have hbytes : ((List.range cnt).map fun t => (sta.mem (sta.reg r + t)).val) =
+              (List.range cnt).map fun t => (stb.mem (stb.reg r + t)).val := by
+            apply List.map_congr_left; intro t ht
+            have ht' : t < cnt := List.mem_range.mp ht
+            rw [← hreq, A.mem _ (by rw [vra]; exact hmk t ht' (mutAllClean_sound hmut t))]
+          simp only [hnx, ite_true, afterTail] at hv ⊢; rw [← hbytes]; exact hv
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hnx, Bool.false_eq_true, ite_false] at h
         simp only [hnx, Bool.false_eq_true, ite_false] at hv ⊢
-        exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
+        exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A args regs x hregs' h v hv
     | out _ | fixed _ | valArray _ _ _ =>
       simp only [envIn] at hv ⊢
       simp only [callArgClean.go] at h
-      exact tailArgClean_same Ea Eb ta T Ha Hb Ma A args regs x hregs' h v hv
+      exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A args regs x hregs' h v hv
 
 theorem tailAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
@@ -1374,7 +1396,7 @@ theorem tailAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     {ρa ρb : Nat → Int} {s : Sym} {name : String} {c : Contract}
     (T : TailOk ctx s name c)
     (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb) :
+    (Ma : MarksOk ctx a0 s.q sta) (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb) :
     ∀ (e : SExpr) (ext : List (String × Val)),
     callAllClean ctx s c (ext.map Prod.fst) e = true →
     ExprImp ctx.defs (ext ++ c.env (afterTail q sta)) (ext ++ c.env (afterTail q stb)) e e := by
@@ -1403,7 +1425,7 @@ theorem tailAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         exact ⟨1, by simp only [evalSpec, lookup_append_mem hmem]; exact hf⟩
       | false =>
         rw [lookup_append_not_mem hmem] at hf
-        exact ⟨1, by simp only [evalSpec, lookup_append_not_mem hmem]; exact tailArgClean_same Ea Eb ta T Ha Hb Ma A c.args c.argRegs x (fun _ m => m) harg v hf⟩
+        exact ⟨1, by simp only [evalSpec, lookup_append_not_mem hmem]; exact tailArgClean_same Ea Eb ta T Ha Hb Ma Mma A c.args c.argRegs x (fun _ m => m) harg v hf⟩
   | bin _ _ _ iha ihb => intro ext h; simp only [callAllClean, Bool.and_eq_true] at h; exact ExprImp.bin (iha ext h.1) (ihb ext h.2)
   | ifx _ _ _ ihc iha ihb => intro ext h; simp only [callAllClean, Bool.and_eq_true] at h; exact ExprImp.ifx (ihc ext h.1.1) (iha ext h.1.2) (ihb ext h.2)
   | index _ _ iha ihi => intro ext h; simp only [callAllClean, Bool.and_eq_true] at h; exact ExprImp.index (iha ext h.1) (ihi ext h.2)
@@ -1670,7 +1692,9 @@ theorem tailExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     (ta : ctx.contract.traceAgree ctx.defs a0 b0)
     {ρa ρb : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
     (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (Mb : MarksOk ctx b0 s.q stb) (A : Alike sta stb)
+    (Ma : MarksOk ctx a0 s.q sta) (Mb : MarksOk ctx b0 s.q stb)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (Mmb : MutsMarksOk ctx b0 ρb s.muts stb.marks.mem)
+    (A : Alike sta stb)
     {e : SExpr} (he : callExprClean ctx s c e = true) (v : Val) :
     Value ctx.defs (c.env (afterTail q sta)) e v ↔ Value ctx.defs (c.env (afterTail q stb)) e v := by
   simp only [callExprClean, Bool.or_eq_true] at he
@@ -1679,8 +1703,8 @@ theorem tailExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
       fun r hr => (A.reg r (A.marks ▸ hr)).symm, fun h => (A.zf (A.marks ▸ h)).symm,
       fun h => (A.cf (A.marks ▸ h)).symm, fun a ha => (A.mem a (A.marks ▸ ha)).symm,
       fun r hr => (A.low r (A.marks ▸ hr)).symm⟩
-    exact ⟨(tailAllClean_imp Ea Eb ta T Ha Hb Ma A e [] hall).1 v,
-           (tailAllClean_imp Eb Ea (traceAgree_symm ta) T Hb Ha Mb As e [] hall).1 v⟩
+    exact ⟨(tailAllClean_imp Ea Eb ta T Ha Hb Ma Mma A e [] hall).1 v,
+           (tailAllClean_imp Eb Ea (traceAgree_symm ta) T Hb Ha Mb Mmb As e [] hall).1 v⟩
   · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hsub
     obtain ⟨_, hsub⟩ := hsub
     cases hs : substCallExpr ctx s c [] e with
@@ -1697,7 +1721,9 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     (ta : ctx.contract.traceAgree ctx.defs a0 b0)
     {ρa ρb : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
     (Ha : Holds ctx a0 ρa s sta) (Hb : Holds ctx b0 ρb s stb)
-    (Ma : MarksOk ctx a0 s.q sta) (Mb : MarksOk ctx b0 s.q stb) (A : Alike sta stb)
+    (Ma : MarksOk ctx a0 s.q sta) (Mb : MarksOk ctx b0 s.q stb)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (Mmb : MutsMarksOk ctx b0 ρb s.muts stb.marks.mem)
+    (A : Alike sta stb)
     (hq : callQuiet ctx s c = true) :
     c.traceAgree ctx.defs (afterTail q sta) (afterTail q stb) := by
   simp only [callQuiet, Bool.and_eq_true] at hq
@@ -1708,7 +1734,7 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
   refine ⟨rfl, At.data, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
     fun r hr => At.reg r (regs r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
     fun x r n hm hnh k hk => ?_,
-    fun e he v => tailExprClean_same Ea Eb ta T Ha Hb Ma Mb A (List.all_eq_true.mp htexpr e he) v⟩
+    fun e he v => tailExprClean_same Ea Eb ta T Ha Hb Ma Mb Mma Mmb A (List.all_eq_true.mp htexpr e he) v⟩
   · -- `c.backTo (afterTail q sta) = c.backTo (afterTail q stb)`
     rw [T.backTo_eq Ea Ha q, T.backTo_eq Eb Hb q]
     exact ta.2.2.2.2.1
@@ -1757,12 +1783,28 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     have hff := List.all_eq_true.mp hfix (x, r, n) hm
     simp only [T.noFrameFix (x, r, n) hm, Bool.or_false, List.contains_iff_mem] at hff
     exact absurd hff hnh
-  · -- clean inout-run bytes agree (either in `c.hidden` or clean frame cells)
+  · -- clean inout-run bytes agree (either in `c.hidden`, clean frame cells, or clean caller `mutRun`)
     have hio := List.all_eq_true.mp hinouts (x, r, n) hm
     rcases Bool.or_eq_true_iff.mp hio with hh | hframe
     · exact absurd (List.contains_iff_mem.mp hh) hnh
     · cases hfr : frameAt s r with
-      | none => simp [hfr] at hframe
+      | none =>
+        simp only [hfr] at hframe
+        cases hcm : callerMutAt ctx s r n with
+        | none => simp [hcm] at hframe
+        | some wmb =>
+          rcases wmb with ⟨w, mv, bc⟩
+          simp only [hcm] at hframe
+          obtain ⟨nm0, r0, hout, _, hlk, hev_r⟩ := callerMutAt_spec_marks hcm
+          obtain ⟨nm1, r1, n1, hout1, hmk⟩ := Mma w mv bc (lookup_mem hlk)
+          rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
+          subst hr1 hn1
+          have hr16 := T.arg_lt (inoutsIn_mem c.args c.argRegs x r n hm)
+          have hreq : sta.reg r = stb.reg r := A.reg r (regs r (inout_base_clean c hm))
+          have vra : sta.reg r = a0.reg r0 := by
+            have h1 := Ha.reg r hr16; have h2 := hev_r Ha.entry; omega
+          show sta.mem (sta.reg r + k) = stb.mem (stb.reg r + k)
+          rw [← hreq, A.mem _ (by rw [vra]; exact hmk k hk (mutAllClean_sound hframe k))]
       | some o =>
         simp only [hfr, Bool.and_eq_true, decide_eq_true_eq] at hframe
         obtain ⟨n8, hcells⟩ := hframe
@@ -1783,7 +1825,8 @@ theorem tailQuiet_traceAgree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
 theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
     {ρa : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
-    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb)
+    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb)
     (hclean : c.cleanAtEntry.all s.q.regq.contains = true) :
     ∀ (args : List (String × Kind)) (regs : List Nat) (x : String),
     (∀ r ∈ regs, r ∈ c.argRegs) →
@@ -1808,7 +1851,7 @@ theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
         rw [A.reg r hmk]
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
+        exact tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean args regs x hregs' hcin' h
     | bytes len =>
       cases hl : c.regOf len with
       | none =>
@@ -1818,7 +1861,7 @@ theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
         | true => simp [hnx, hl] at h
         | false =>
           simp only [hnx, Bool.false_eq_true, ite_false] at h
-          exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
+          exact tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean args regs x hregs' hcin' h
       | some l =>
         simp only [envIn, hl, List.lookup_cons]
         cases hxn : (x == n) with
@@ -1849,7 +1892,7 @@ theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           rw [← hreq, ha_eq, A.mem _ hmk_mem]
         | false =>
           simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-          exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
+          exact tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean args regs x hregs' hcin' h
     | bytesConst cnt =>
       simp only [envIn, List.lookup_cons]
       cases hxn : (x == n) with
@@ -1885,30 +1928,51 @@ theorem tailArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           rw [← hreq, A.mem _ (by rw [ha]; exact o3 _ hk2)]
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
-    | inout _ =>
+        exact tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean args regs x hregs' hcin' h
+    | inout cnt =>
       simp only [envIn, List.lookup_cons]
       cases hxn : (x == n) with
-      | true => simp [callArgClean.go, str_beq_comm n x, hxn] at h
+      | true =>
+        simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true, Bool.and_eq_true] at h
+        obtain ⟨hrq, hmut⟩ := h
+        cases hcm : callerMutAt ctx s r cnt with
+        | none => simp [hcm] at hmut
+        | some wmb =>
+          rcases wmb with ⟨w, mv, bc⟩
+          simp only [hcm] at hmut
+          obtain ⟨nm0, r0, hout, _, hlk, hev_r⟩ := callerMutAt_spec_marks hcm
+          obtain ⟨nm1, r1, n1, hout1, hmk⟩ := Mma w mv bc (lookup_mem hlk)
+          rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
+          subst hr1 hn1
+          have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
+          have vra : sta.reg r = a0.reg r0 := by
+            have h1 := Ha.reg r (T.arg_lt hr_in); have h2 := hev_r Ha.entry; omega
+          simp only [hxn, afterTail]
+          congr 2
+          apply List.map_congr_left
+          intro k hk
+          have hk' : k < cnt := List.mem_range.mp hk
+          rw [← hreq, A.mem _ (by rw [vra]; exact hmk k hk' (mutAllClean_sound hmut k))]
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
-        exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
+        exact tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean args regs x hregs' hcin' h
     | out _ | fixed _ | valArray _ _ _ =>
       simp only [envIn]
       simp only [callArgClean.go] at h
-      exact tailArgClean_alike Ea hq0 T Ha Ma A hclean args regs x hregs' hcin' h
+      exact tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean args regs x hregs' hcin' h
 
 theorem tailAllClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
     {ρa : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
-    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb)
+    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb)
     (hclean : c.cleanAtEntry.all s.q.regq.contains = true) :
     ∀ (e : SExpr) (ext : List (String × Val)),
     callAllClean ctx s c (ext.map Prod.fst) e = true →
     ExprImp ctx.defs (ext ++ c.env (afterTail q sta)) (ext ++ c.env (afterTail q stb)) e e := by
   have arg_eq : ∀ x, callArgClean ctx s c x = true →
       (c.env (afterTail q sta)).lookup x = (c.env (afterTail q stb)).lookup x := fun x hx =>
-    tailArgClean_alike Ea hq0 T Ha Ma A hclean c.args c.argRegs x (fun _ hm => hm)
+    tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean c.args c.argRegs x (fun _ hm => hm)
       (fun r hr => List.mem_cons_of_mem _ hr) hx
   intro e
   induction e with
@@ -1984,14 +2048,15 @@ theorem tailAllClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
 theorem tailAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
     {ρa : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
-    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb)
+    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb)
     (hclean : c.cleanAtEntry.all s.q.regq.contains = true) :
     ∀ (e : SExpr) (ext : List (String × Val)),
     callAllClean ctx s c (ext.map Prod.fst) e = true →
     ExprImp ctx.defs (ext ++ c.env (afterTail q stb)) (ext ++ c.env (afterTail q sta)) e e := by
   have arg_eq : ∀ x, callArgClean ctx s c x = true →
       (c.env (afterTail q stb)).lookup x = (c.env (afterTail q sta)).lookup x := fun x hx =>
-    (tailArgClean_alike Ea hq0 T Ha Ma A hclean c.args c.argRegs x (fun _ hm => hm)
+    (tailArgClean_alike Ea hq0 T Ha Ma Mma A hclean c.args c.argRegs x (fun _ hm => hm)
       (fun r hr => List.mem_cons_of_mem _ hr) hx).symm
   intro e
   induction e with
@@ -2067,19 +2132,21 @@ theorem tailAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
 theorem tailExprClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)
     {ρa : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
-    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb)
+    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb)
     (hclean : c.cleanAtEntry.all s.q.regq.contains = true)
     {e : SExpr} (he : callExprClean ctx s c e = true) (v : Val) :
     Value ctx.defs (c.env (afterTail q sta)) e v ↔ Value ctx.defs (c.env (afterTail q stb)) e v := by
   simp only [callExprClean, hsel, Bool.not_true, Bool.false_and, Bool.or_false] at he
-  exact ⟨(tailAllClean_alike Ea hq0 T Ha Ma A hclean e [] he).1 v,
-         (tailAllClean_alike_symm Ea hq0 T Ha Ma A hclean e [] he).1 v⟩
+  exact ⟨(tailAllClean_alike Ea hq0 T Ha Ma Mma A hclean e [] he).1 v,
+         (tailAllClean_alike_symm Ea hq0 T Ha Ma Mma A hclean e [] he).1 v⟩
 
 /-- Single-run-marks version of `tailQuiet_traceAgree` (for functions with `hasSelect = true`). -/
 theorem tailQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)
     {ρa : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c)
-    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta) (A : Alike sta stb)
+    (Ha : Holds ctx a0 ρa s sta) (Ma : MarksOk ctx a0 s.q sta)
+    (Mma : MutsMarksOk ctx a0 ρa s.muts sta.marks.mem) (A : Alike sta stb)
     (hq : callQuiet ctx s c = true) :
     c.traceAgree ctx.defs (afterTail q sta) (afterTail q stb) := by
   simp only [callQuiet, Bool.and_eq_true] at hq
@@ -2090,7 +2157,7 @@ theorem tailQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
   refine ⟨rfl, At.data, At.trace, At.reg RSP (regs RSP (List.mem_cons_self ..)), ?_,
     fun r hr => At.reg r (regs r hr), fun r l hm hnh => ?_, fun x r n hm hnh k hk => ?_,
     fun x r n hm hnh k hk => ?_,
-    fun e he v => tailExprClean_alike Ea hq0 hsel T Ha Ma A hregs (List.all_eq_true.mp htexpr e he) v⟩
+    fun e he v => tailExprClean_alike Ea hq0 hsel T Ha Ma Mma A hregs (List.all_eq_true.mp htexpr e he) v⟩
   · -- `c.backTo (afterTail q sta) = c.backTo (afterTail q stb)`
     unfold Contract.backTo
     rw [T.machine]
@@ -2170,7 +2237,23 @@ theorem tailQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
     rcases Bool.or_eq_true_iff.mp hio with hh | hframe
     · exact absurd (List.contains_iff_mem.mp hh) hnh
     · cases hfr : frameAt s r with
-      | none => simp [hfr] at hframe
+      | none =>
+        simp only [hfr] at hframe
+        cases hcm : callerMutAt ctx s r n with
+        | none => simp [hcm] at hframe
+        | some wmb =>
+          rcases wmb with ⟨w, mv, bc⟩
+          simp only [hcm] at hframe
+          obtain ⟨nm0, r0, hout, _, hlk, hev_r⟩ := callerMutAt_spec_marks hcm
+          obtain ⟨nm1, r1, n1, hout1, hmk⟩ := Mma w mv bc (lookup_mem hlk)
+          rw [hout] at hout1; injection hout1 with h1; injection h1 with _ h2; injection h2 with hr1 hn1
+          subst hr1 hn1
+          have hr16 := T.arg_lt (inoutsIn_mem c.args c.argRegs x r n hm)
+          have hreq : sta.reg r = stb.reg r := A.reg r (regs r (inout_base_clean c hm))
+          have vra : sta.reg r = a0.reg r0 := by
+            have h1 := Ha.reg r hr16; have h2 := hev_r Ha.entry; omega
+          show sta.mem (sta.reg r + k) = stb.mem (stb.reg r + k)
+          rw [← hreq, A.mem _ (by rw [vra]; exact hmk k hk (mutAllClean_sound hframe k))]
       | some o =>
         simp only [hfr, Bool.and_eq_true, decide_eq_true_eq] at hframe
         obtain ⟨n8, hcells⟩ := hframe
