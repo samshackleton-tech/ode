@@ -887,6 +887,69 @@ extern "C" fn zero_verdict(out: &out [trace u8; 2], s: &[trace u8])
                     p = subprocess.run([str(exe_x86)], input=data, capture_output=True)
                     self.assertEqual((p.returncode, p.stdout), (want_rc, want_out), len(data))
 
+    def test_synthesized_spec_strips_trace_and_exec_read_parity(self):
+        """Synthesized `spec fn`s strip `trace` from parameter types, and `ode-verify2 --exec`
+        accepts `trace` in `spec fn` types matching `ExecRead.lean`."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            src = td_p / 'tag1.ode'
+            src.write_text('''
+spec fn first_is_a(s: &[u8]) -> nat {
+    if s.len >= 1 && s[0] == 97 { 1 } else { 0 }
+}
+
+extern "C" fn tag_first(out: &out [trace u8; 1], s: &[trace u8])
+    requires s.len <= 1024
+    ensures out == [first_is_a(s) for i in 0..1]
+    stack(64)
+{
+    if s.len >= 1 {
+        let b: trace u64 = s[0]
+        if b == 97 {
+            out[0] := 1
+            return
+        }
+    }
+    out[0] := 0
+}
+''')
+            orders = td_p / 'orders'
+            r_l = _run('canon', str(src), '--fn', 'tag_first', '--out-dir', str(orders))
+            self.assertEqual(r_l.returncode, 0, r_l.stdout + r_l.stderr)
+            lib_acc = next(orders.glob('*.acc'))
+            lib_txt = lib_acc.read_text()
+            self.assertIn('spec fn f0(a0: &[u8]) -> [u8; 1]', lib_txt)
+            self.assertNotIn('spec fn f0(a0: &[trace u8])', lib_txt)
+
+            carol = td_p / 'carol.acc'
+            r_e = _run('canon', str(lib_acc), '--to-exec', '--out', str(carol))
+            self.assertEqual(r_e.returncode, 0, r_e.stdout + r_e.stderr)
+
+            for tgt, arch in (('x86-64', 'x86_64'), ('arm64', 'arm64')):
+                runner_a = td_p / f'runner_{arch}.a'
+                alice_o = td_p / f'alice_{arch}.o'
+                exe = td_p / f'tag_{arch}'
+                rb = _run('build-runner', '--preset', 'filter', '--requires', str(lib_acc),
+                          '--contract', str(carol), '--target', tgt, '--verifier', 'both', '--out', str(runner_a))
+                self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+                ra = _run('pack', str(src), '--fn', 'tag_first', '--c-abi', '--target', arch,
+                          '--verifier', 'both', '--out', str(alice_o))
+                self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+                rc = _run('link-exec', '--runner', str(runner_a), '--library', str(alice_o),
+                          '--requires', str(lib_acc), '--contract', str(carol), '--verifier', 'both', '--out', str(exe))
+                self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+                self.assertIn('VERDICT:           shown', rc.stdout)
+
+            # Direct ExecRead parity control: both `odeverify --exec` and `ode-verify2 --exec` accept
+            # a contract with `trace` inside a `spec fn` parameter type (matching `ExecRead.lean`).
+            carol_trace = td_p / 'carol_trace.acc'
+            carol_trace.write_text(carol.read_text().replace('spec fn f0(a0: &[u8])', 'spec fn f0(a0: &[trace u8])', 1))
+            exe_x86 = td_p / 'tag_x86_64'
+            r_aud = _run('audit', '--exec', str(exe_x86), '--expect-contract', str(carol_trace), '--verifier', 'both')
+            # The contract ID differs because the text changed, so check `ode-verify2 --exec` parses it cleanly
+            # rather than failing with an `exec-read` syntax error.
+            self.assertNotIn('exec-read:', r_aud.stdout + r_aud.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

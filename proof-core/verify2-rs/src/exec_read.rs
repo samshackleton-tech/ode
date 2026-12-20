@@ -256,6 +256,9 @@ impl Parser {
     }
 
     fn parse_ty(&mut self) -> Result<SpecTy, String> {
+        if self.eat_kw("trace") {
+            return self.parse_ty();
+        }
         if self.eat_sym("&") {
             let _ = self.eat_kw("mut") || self.eat_kw("out");
             return self.parse_ty();

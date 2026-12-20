@@ -129,29 +129,33 @@ class DirectLowerer:
 
     # --- Rewrite Ode 2.0 spec expressions so structs project cleanly onto byte-array `.acc` params ---
 
-    def _rw_spec_type(self, ty):
+    def _rw_spec_type(self, ty, strip_trace=False):
         """Lower struct types in `.acc` signatures to flat `[u8; sizeof(S)]` byte arrays."""
         if ty is None:
             return None
         if isinstance(ty, TypeRef):
-            return TypeRef(base=self._rw_spec_type(ty.base), trace=ty.trace, align=ty.align, line=ty.line)
+            return TypeRef(
+                base=self._rw_spec_type(ty.base, strip_trace=strip_trace),
+                trace=(False if strip_trace else ty.trace),
+                align=ty.align, line=ty.line,
+            )
         if isinstance(ty, RefType):
             ib = ty.inner.base
             if isinstance(ib, NamedType) and ib.name in self.tm.structs:
                 sl = self.tm.structs[ib.name]
-                tr = ty.inner.trace or sl.all_trace
+                tr = False if strip_trace else (ty.inner.trace or sl.all_trace)
                 arr = TypeRef(
                     base=ArrayType(elem=TypeRef(base=IntType("u8", line=ty.line), trace=tr, line=ty.line), length=IntLit(sl.total_bytes, ty.line), line=ty.line),
                     trace=tr, align=max(ty.inner.align, sl.align), line=ty.line,
                 )
                 return RefType(mode=ty.mode, inner=arr, exit_type=None, line=ty.line)
-            return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner), exit_type=None, line=ty.line)
+            return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner, strip_trace=strip_trace), exit_type=None, line=ty.line)
         if isinstance(ty, ArrayType):
             n = eval_const_int(ty.length, self.tm.consts, self.src)
             ln_e = IntLit(n, ty.line) if n is not None else ty.length
-            return ArrayType(elem=self._rw_spec_type(ty.elem), length=ln_e, line=ty.line)
+            return ArrayType(elem=self._rw_spec_type(ty.elem, strip_trace=strip_trace), length=ln_e, line=ty.line)
         if isinstance(ty, SliceType):
-            return SliceType(elem=self._rw_spec_type(ty.elem), line=ty.line)
+            return SliceType(elem=self._rw_spec_type(ty.elem, strip_trace=strip_trace), line=ty.line)
         if isinstance(ty, IntType):
             lo_e = ty.lo
             hi_e = ty.hi
@@ -376,7 +380,7 @@ class DirectLowerer:
 
     def _format_spec_fn(self, sf):
         env_types = {p.name: p.ty for p in sf.params}
-        ps = ", ".join(f"{p.name}: {format_type(self._rw_spec_type(p.ty))}" for p in sf.params)
+        ps = ", ".join(f"{p.name}: {format_type(self._rw_spec_type(p.ty, strip_trace=True))}" for p in sf.params)
         rt = format_type(self._rw_spec_type(sf.ret_ty))
         lines = [f"spec fn {sf.name}({ps}) -> {rt}"]
         for rq in sf.requires:
@@ -784,7 +788,7 @@ class DirectLowerer:
         ename = f"__ode2_elem_{fn_name}_{lnm}_{self._comp_seq}"
         kind = "inv" if prefix and not packed else "seq"
         dname = f"__ode2_{kind}_{fn_name}_{lnm}_{self._comp_seq}"
-        fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+        fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
         eb_v = packed or self._array_elem_bytes(env_types[lnm])
         elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb_v]
         if packed is None:
@@ -1475,7 +1479,7 @@ class DirectLowerer:
                                 self._comp_seq += 1
                                 bname = f"__ode2_bool_{fn.name}_{self._comp_seq}"
                                 free_vs = [v for v in self._free_vars(e.rhs, set()) if v in env_types]
-                                bparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+                                bparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
                                 bargs = ", ".join(free_vs)
                                 cond_s = format_expr(rhs_e)
                                 self.extra_spec_fns.append(
@@ -1521,7 +1525,7 @@ class DirectLowerer:
                             ename = f"__ode2_elem_{fn.name}_{lnm}_{self._comp_seq}"
                             dname = f"__ode2_seq_{fn.name}_{lnm}_{self._comp_seq}"
                             free_vs = [v for v in self._free_vars(e.rhs.args[1], set()) if v in env_types]
-                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+                            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
                             eparams = f"{fparams}, __i: nat" if fparams else "__i: nat"
                             eargs = f"{', '.join(free_vs)}, __i" if free_vs else "__i"
                             rw_elems = [format_expr(self._rw_spec_expr(el, env_types)) for el in elems_e]
@@ -1663,7 +1667,7 @@ class DirectLowerer:
                     if v in env_types and v not in free_vs:
                         free_vs.append(v)
                 exprs_rw.append(self._rw_spec_expr(re_e, env_types))
-            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v]))}" for v in free_vs)
+            fparams = ", ".join(f"{v}: {format_type(self._rw_spec_type(env_types[v], strip_trace=True))}" for v in free_vs)
             # Check if all N field postconditions are calls `h(A..., 0..N-1)` differing only in one `0..N-1` arg:
             # - If every arg is a plain IdentExpr/IntLit, emit `[h(A..., __i) for __i in 0..N]` directly so
             #   Core.lean `frameRunOf` holds `h(A..., k)` with zero wrapper.
