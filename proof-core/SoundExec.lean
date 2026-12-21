@@ -4211,7 +4211,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
   simp only [hclT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
   unfold callClausesOk at hclT
   simp only [Bool.and_eq_true] at hclT
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hlanes0⟩, hvalArr0⟩, hmbounds0⟩, hregBds0⟩, hpreLines0⟩, hatLeast0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hlanes0⟩, hvalArr0⟩, hmbounds0⟩, hregBds0⟩, hpreLines0⟩, hatLeast0⟩, _hpostFacts0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
   have hlanes : c.lanes = [] := List.isEmpty_iff.mp hlanes0
   have hvalArr : c.valArrays = [] := List.isEmpty_iff.mp hvalArr0
   have hmbounds : c.mbounds = [] := List.isEmpty_iff.mp hmbounds0

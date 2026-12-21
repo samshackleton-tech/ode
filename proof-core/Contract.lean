@@ -369,6 +369,7 @@ structure Contract where
   returns : Option SExpr
   retRange : ResultRange := {}
   outBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): at return, load s'.mem (s.reg r + off) sz < n
+  postFacts : List SExpr := []         -- scalar-only return assertions (`postfact EXPR`: atomic, `&&`, `||`)
   stack : Nat
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
   decreases : Option String := none       -- argument that strictly decreases on every direct recursive self-call
@@ -795,6 +796,60 @@ theorem EnsureW.holds_whole {e : EnsureW} (hp : e.part = none) {c : Contract} {d
       ∀ k (h : k < l.length), (s'.mem (s.reg r + k)).val = l[k] := by
   simp only [EnsureW.holds, EnsureW.first, EnsureW.size, hp, Nat.zero_add, Nat.add_zero, Nat.le_refl, true_and]
 
+/-- What an assertion (`fact …` or `postfact …`) says under concrete values `env`:
+conjunction `&&`, disjunction `||`, equality `==` (same value, or neither has one),
+or another comparison (`<=`, `<`, `>=`, `>`) between two numbers. -/
+def Asserts (defs : List Def) (env : List (String × Val)) : SExpr → Prop
+  | .bin op a b =>
+    if op == "&&" then Asserts defs env a ∧ Asserts defs env b
+    else if op == "||" then Asserts defs env a ∨ Asserts defs env b
+    else if op == "==" then ∀ v, Value defs env a v ↔ Value defs env b v
+    else ∃ x y : Int, Value defs env a (.int x) ∧ Value defs env b (.int y) ∧ binop op (.int x) (.int y) = some (.bool true)
+  | _ => False
+
+/-- Whether an assertion contains a disjunction `||`. -/
+def SExpr.hasOr : SExpr → Bool
+  | .bin "||" _ _ => true
+  | .bin "&&" a b => a.hasOr || b.hasOr
+  | _ => false
+
+/-- Check that every free `.name` in `e` satisfies `ok` (respecting `letx`/`each`/`theNumber`/`thePower` binders). -/
+def SExpr.namesOk (ok : String → Bool) (bound : List String) : SExpr → Bool
+  | .num _ | .nil => true
+  | .name x => bound.contains x || ok x
+  | .bin _ a b | .index a b | .cons a b => a.namesOk ok bound && b.namesOk ok bound
+  | .ifx c a b | .slice c a b => c.namesOk ok bound && a.namesOk ok bound && b.namesOk ok bound
+  | .call _ args | .list args | .record _ args | .field args _ => args.namesOk ok bound
+  | .withx a puts => a.namesOk ok bound && puts.namesOk ok bound
+  | .letx x rhs body => rhs.namesOk ok bound && body.namesOk ok (x :: bound)
+  | .each body x a b => a.namesOk ok bound && b.namesOk ok bound && body.namesOk ok (x :: bound)
+  | .theNumber _ x a b cond => a.namesOk ok bound && b.namesOk ok bound && cond.namesOk ok (x :: bound)
+  | .thePower _ x cond => cond.namesOk ok (x :: bound)
+termination_by e => e
+
+/-- Check that `e` is a syntactically valid assertion (`Atom`, `&&`, `||`) whose free names satisfy `ok`. -/
+def SExpr.isAssertOk (ok : String → Bool) : SExpr → Bool
+  | .bin "&&" a b | .bin "||" a b => a.isAssertOk ok && b.isAssertOk ok
+  | .bin op a b =>
+    (op == "==" || op == "<=" || op == "<" || op == ">=" || op == ">") &&
+    a.namesOk ok [] && b.namesOk ok []
+  | _ => false
+
+/-- Scalar-only argument environment at entry `s` (number arguments only — no buffer/region bindings). -/
+def scalarEnvIn : List (String × Kind) → List Nat → State → List (String × Val)
+  | (x, .number) :: args, r :: regs, s => (x, .int (s.reg r)) :: scalarEnvIn args regs s
+  | _ :: args, _ :: regs, s => scalarEnvIn args regs s
+  | _, _, _ => []
+
+/-- Concrete scalar postcondition environment for `postFacts`: entry scalar args plus `result` / `c.result`
+at return `s'` when the contract declares a scalar return (`returns` or `result`). -/
+def Contract.postEnv (c : Contract) (s s' : State) : List (String × Val) :=
+  let base := scalarEnvIn c.args c.argRegs s
+  let withRes := if c.returns.isSome || c.result.isSome then ("result", .int (s'.reg c.retReg)) :: base else base
+  match c.result with
+  | some rn => if rn == "result" then withRes else (rn, .int (s'.reg c.retReg)) :: withRes
+  | none => withRes
+
 /-- What the function leaves, `s` being the state at entry: it has returned to its caller (`backTo`) with the
 stack pointer above the return address (on AArch64: where it was), the registers a callee keeps as they
 were, memory outside its own frame and the runs given to write as it was, in rax (on AArch64: x0) the value
@@ -810,7 +865,8 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
   c.retRange.contains (s'.reg c.retReg) ∧
   (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →
-    ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b)
+    ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b) ∧
+  (∀ e ∈ c.postFacts, Asserts defs (c.postEnv s s') e)
 
 /-- Does scalar parameter `x` name the length of a declared region (`a: x bytes` or `valArray`)? -/
 def Contract.isRegionLen (c : Contract) (x : String) : Bool :=

@@ -11,15 +11,16 @@ use crate::arith::{
     W32_U64,
 };
 use crate::expr::{
-    each_of_strided, entail, eval_place_mut, eval_sexpr_assume, eval_slist, flat_key, flat_keys,
-    held_values, is_word32_row, is_wown, key_ok, linpre_row, nameval, parse_rec_body, r_same_row,
-    rec_bound_facts, returns_record, run_at, same_key, sym_know, w_env, w_high_of, w_id_of, weval,
+    assume_facts_many, each_of_strided, entail, eval_place_mut, eval_sexpr_assume, eval_slist,
+    flat_key, flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row, nameval,
+    parse_rec_body, r_same_row, rec_bound_facts, returns_record, run_at, same_key, sym_know, w_env,
+    w_high_of, w_id_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
-    fn_trace_clean, mut_all_clean, set_mut_put_clean, sexpr_all_clean, FlatKey, FnCtx, FrameRun,
-    MutKey, RangeState, RecField, SpecVal, SymState, WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS,
-    X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
+    fn_trace_clean, mut_all_clean, set_mut_put_clean, sexpr_all_clean, sexpr_has_or,
+    sexpr_names_ok, FlatKey, FnCtx, FrameRun, MutKey, RangeState, RecField, SpecVal, SymState,
+    WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
 use crate::table::vec_reg_index;
@@ -2213,16 +2214,64 @@ fn assume_result(
     Ok(())
 }
 
+pub fn ret_post_env(ctx: &FnCtx<'_>, st: &SymState) -> HashMap<String, SpecVal> {
+    let mut env = HashMap::new();
+    let arg_regs = callee_arg_regs(ctx.is_arm, ctx.fn_decl);
+    for (a, rn) in ctx.fn_decl.args.iter().zip(&arg_regs) {
+        if matches!(a.kind, ArgKind::Number) {
+            env.insert(a.name.clone(), SpecVal::Row(ctx.entry_regs[rn].clone()));
+        }
+    }
+    let has_res = ctx.fn_decl.returns.is_some() || ctx.fn_decl.result.is_some();
+    if has_res {
+        let rv = SpecVal::Row(st.regs[&ctx.ret_reg].clone());
+        env.insert("result".to_string(), rv.clone());
+        if let Some(ref rnm) = ctx.fn_decl.result {
+            if rnm != "result" {
+                env.insert(rnm.clone(), rv);
+            }
+        }
+    }
+    env
+}
+
+fn call_post_env(
+    ctx: &FnCtx<'_>,
+    c: &FnDecl,
+    c_arg_regs: &[String],
+    pre_regs: &HashMap<String, Row>,
+    post_st: &SymState,
+) -> HashMap<String, SpecVal> {
+    let mut env = HashMap::new();
+    for (a, rn) in c.args.iter().zip(c_arg_regs) {
+        if matches!(a.kind, ArgKind::Number) {
+            env.insert(a.name.clone(), SpecVal::Row(pre_regs[rn].clone()));
+        }
+    }
+    let has_res = c.returns.is_some() || c.result.is_some();
+    if has_res {
+        let ret_reg = callee_ret_reg(ctx.is_arm, c);
+        let rv = SpecVal::Row(post_st.regs[&ret_reg].clone());
+        env.insert("result".to_string(), rv.clone());
+        if let Some(ref rnm) = c.result {
+            if rnm != "result" {
+                env.insert(rnm.clone(), rv);
+            }
+        }
+    }
+    env
+}
+
 pub fn do_sym_call(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
     callee_nm: &str,
-    st: &mut SymState,
+    mut st: SymState,
     sp_c: i64,
     extra: i64,
     is_tail: bool,
     stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
+) -> Result<Vec<SymState>, String> {
     let c_arg_regs = callee_arg_regs(ctx.is_arm, c);
     let c_keeps = callee_keeps_set(ctx.is_arm, c);
     let cruns = c_runs(c, &c_arg_regs)?;
@@ -2230,14 +2279,15 @@ pub fn do_sym_call(
         return Err("call with stack pointer depending on values kept out of the trace".to_string());
     }
 
-    needs_of(ctx, c, &cruns.rmap, st)?;
-    sym_know(st, stream, 200)?;
+    needs_of(ctx, c, &cruns.rmap, &st)?;
+    sym_know(&mut st, stream, 200)?;
+    let pre_regs = st.regs.clone();
     let passes_mut = cruns.outs.iter().any(|(_, r, _)| {
         find_in_runs(&st.regs[r], &ctx.outs_list).is_some_and(|(w, _, _)| ctx.mut_run(w))
     });
-    let overlaps_fmut = call_overlaps_frame_mut(ctx, st, &cruns);
+    let overlaps_fmut = call_overlaps_frame_mut(ctx, &st, &cruns);
     let mut_call_plan = if let Some((_, ro, n_o, eval_e)) = mut_callee_of(c, &cruns) {
-        if let Some((tgt, _, _)) = caller_mut_at(ctx, st, ro, n_o) {
+        if let Some((tgt, _, _)) = caller_mut_at(ctx, &st, ro, n_o) {
             if is_tail {
                 return Err("passing a byte-mode mutable run to a tail callee: not here yet".to_string());
             }
@@ -2264,8 +2314,8 @@ pub fn do_sym_call(
         .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
         .collect();
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
-    call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, st, stream)?;
-    call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, st, stream)?;
+    call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, &st, stream)?;
+    call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, &st, stream)?;
     for (anm, bnd) in &c.atleast {
         if let Some(v) = cenv_num.get(anm) {
             entail(&st.facts, &r_sub(v, &r_const(bnd.clone())), stream)?;
@@ -2275,7 +2325,7 @@ pub fn do_sym_call(
         let row = linpre_row(k, terms, |nm| cenv_num.get(nm))?;
         entail(&st.facts, &row, stream)?;
     }
-    check_call_align_ld(ctx, c, &c_arg_regs, st)?;
+    check_call_align_ld(ctx, c, &c_arg_regs, &st)?;
     if !is_tail && callee_nm == ctx.fn_decl.name {
         let Some(ref dnm) = ctx.fn_decl.decreases else {
             return Err("recursive call without `decreases`".to_string());
@@ -2291,7 +2341,7 @@ pub fn do_sym_call(
     let out_frame_spans: Vec<(i64, usize)> = cruns
         .outs
         .iter()
-        .filter_map(|(_, rn, n)| frame_at_reg(ctx, st, rn).map(|o| (o, *n)))
+        .filter_map(|(_, rn, n)| frame_at_reg(ctx, &st, rn).map(|o| (o, *n)))
         .collect();
     st.frame_runs_clean.retain(|&(o, len, eb)| {
         let blen = len * eb;
@@ -2303,10 +2353,36 @@ pub fn do_sym_call(
     let clean_out = if is_tail {
         None
     } else {
-        call_clean_frame_out(ctx, st, c, &cruns, sp_c)
+        call_clean_frame_out(ctx, &st, c, &cruns, sp_c)
     };
-    check_call_quiet_with_hidden(ctx, st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
-    let clean_ret = call_returns_clean(ctx, st, c, &c_arg_regs, &cruns, callee_nm);
+    check_call_quiet_with_hidden(ctx, &st, c, &c_arg_regs, &cruns, &c.hidden, callee_nm)?;
+    let clean_ret = call_returns_clean(ctx, &st, c, &c_arg_regs, &cruns, callee_nm);
+    if !c.post_facts.is_empty() {
+        let has_res = c.returns.is_some() || c.result.is_some();
+        let pre_marks = &st.marks;
+        let clean_name = |x: &str| {
+            if has_res && (x == "result" || c.result.as_deref() == Some(x)) {
+                clean_ret
+            } else {
+                c.args
+                    .iter()
+                    .zip(&c_arg_regs)
+                    .find(|(a, _)| matches!(a.kind, ArgKind::Number) && a.name == x)
+                    .is_some_and(|(_, rn)| !pre_marks[rn])
+            }
+        };
+        for pf in &c.post_facts {
+            if sexpr_has_or(pf) && !sexpr_names_ok(pf, &clean_name) {
+                return Err(
+                    "a disjunctive `postfact` may only depend on values allowed in the trace"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    let st_ref = &mut st;
+    let body_res: Result<(), String> = (|st: &mut SymState| -> Result<(), String> {
 
     // Case 0: `symCallMut` (single byte-mode `&mut [u8; N]` helper on `.out w` or `.frame cw n`)
     if let Some((tgt, ro, n_o, eval_e)) = mut_call_plan {
@@ -2874,4 +2950,11 @@ pub fn do_sym_call(
     };
     after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, g_nm, ks, rec_fields, clean_out);
     Ok(())
+    })(st_ref);
+    body_res?;
+    if c.post_facts.is_empty() {
+        return Ok(vec![st]);
+    }
+    let cpost_env = call_post_env(ctx, c, &c_arg_regs, &pre_regs, &st);
+    assume_facts_many(ctx, &c.post_facts, &cpost_env, vec![st], stream)
 }

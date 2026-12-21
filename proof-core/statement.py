@@ -249,6 +249,14 @@ def sexp(e, seqs={}, scope=None):
     raise SystemExit(f"statement: an expression of a kind the verifier in Lean does not read yet: {e!r}")
 
 
+def sexp_assert(e, seqs={}, scope=None):
+    """Assertion S-expression preserving `(bin && ...)` / `(bin || ...)` for `Core.lean:establish`
+    and `supposeList`, while lowering atomic comparisons via `sexp`."""
+    if isinstance(e, tuple) and len(e) == 4 and e[0] == "bin" and e[1] in ("&&", "||"):
+        return f"(bin {e[1]} {sexp_assert(e[2], seqs, scope)} {sexp_assert(e[3], seqs, scope)})"
+    return sexp(e, seqs, scope)
+
+
 def fresh(name, taken):
     while name in taken: name += "_"
     return name
@@ -468,12 +476,15 @@ def _calling_lines(cc, name, arg_names, ret_expr, result_name, is_arm64):
         out.append("argregs" + (" " + " ".join(regs) if regs else ""))
 
     if cc["out"] is not None:
+        default_ret = "x0" if is_arm64 else "rax"
         if result_name is not None:
-            raise SystemExit(f"statement: the contract of {name}: calling `out` cannot be used with abstract `returns {result_name}`")
-        if ret_expr is None:
-            raise SystemExit(f"statement: the contract of {name}: calling `out` requires a `returns EXPR` clause")
-        check_gpr(cc["out"], "out")
-        out.append(f"retreg {cc['out']}")
+            if cc["out"] != default_ret:
+                raise SystemExit(f"statement: the contract of {name}: calling `out` cannot be used with abstract `returns {result_name}`")
+        else:
+            if ret_expr is None:
+                raise SystemExit(f"statement: the contract of {name}: calling `out` requires a `returns EXPR` clause")
+            check_gpr(cc["out"], "out")
+            out.append(f"retreg {cc['out']}")
 
     if cc["preserves"] is not None:
         seen = set()
@@ -526,7 +537,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     said = sorted({kind for arg, kind in c["args"] if arg in kinds})     # (for messages)
     # `returns r`, r no name of the specification's (LANGUAGE.md): the number returned is called r in `ensures` lines.
     r = c["returns"]
-    result = r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None
+    result = c.get("result_name") or (r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None)
     # A run an `ensures` or `writes` speaks of is written. In the account in Lean the function may write it
     # and never reads it (unless `inout`), and nothing is said of what the run held before.
     leaf_written = [leaf["name"] for leaf in c["leaves"]]
@@ -813,6 +824,11 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         out.append(f"outbelow {ob_run} {ob_off} {ob_sz} {ob_bd}")
     for rb_run, rb_off, rb_sz, rb_bd in c.get("reg_bounds", ()):
         out.append(f"rbelow {rb_run} {rb_off} {rb_sz} {rb_bd}")
+    pf_scope = scope.with_name("result")
+    if result is not None:
+        pf_scope = pf_scope.with_name(result)
+    for pf in c.get("post_facts", ()):
+        out.append("postfact " + sexp_assert(pf, seqs, pf_scope))
     for leaf in c["leaves"]:
         if leaf["name"] in values and leaf["index"] is not None and leaf["cond"] is None and leaf["part"] is None:
             # `ensures NAME[i] = E for i in 0..N`, NAME being N chaining values: for each k from 0 to N - 1, the

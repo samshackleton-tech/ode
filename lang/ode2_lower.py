@@ -18,7 +18,7 @@ from ode2_parse import (
 )
 from ode2_proto import eval_const_int
 from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type
-from ode2_ocl import format_type, format_expr, format_block_inline
+from ode2_ocl import format_type, format_expr, format_block_inline, split_conj_clauses, desugar_prop_expr
 
 
 class Ode2LowerErr(Exception):
@@ -872,6 +872,11 @@ class DirectLowerer:
         env_types = ctx["env_types"]
         param_types = ctx.get("param_types", env_types)
         sl_map = ctx["slice_len_map"]
+        invs = split_conj_clauses(invs)
+        bool_names = {
+            v for v, vt in env_types.items()
+            if isinstance(vt.base, PrimType) and vt.base.name == "bool"
+        }
         for inv in invs:
             if isinstance(inv, BinExpr) and inv.op == "==" and isinstance(inv.lhs, SliceExpr):
                 sl_e = inv.lhs
@@ -1040,18 +1045,6 @@ class DirectLowerer:
                     ))
                     writes.append((buf_nm, "mut", "", rhs_s))
                     continue
-            if isinstance(inv, BinExpr) and inv.op == '!=':
-                raise Ode2LowerErr(
-                    f"{self.src}: line {inv.line}: `invariant` cannot state `!=` (`{format_expr(inv)}`); "
-                    "only for a value known to be 0 or 1, `x != 1` means `x == 0` and `x != 0` means `x == 1`. "
-                    "For other values, state the relation that holds on this path."
-                )
-            if isinstance(inv, BinExpr) and inv.op == '||':
-                raise Ode2LowerErr(
-                    f"{self.src}: line {inv.line}: `invariant` cannot use disjunction `||` (`{format_expr(inv)}`); "
-                    "this proof form accepts a conjunction of facts, not a choice between facts. "
-                    "A conditional value in a `spec fn` can occur in an equality."
-                )
             if isinstance(inv, BinExpr) and inv.op == '==' and any(
                 isinstance(side, (CompExpr, ListExpr)) for side in (inv.lhs, inv.rhs)
             ):
@@ -1077,7 +1070,10 @@ class DirectLowerer:
                     f"If a contracted helper filled `{nm}` before the loop and the loop only reads it, "
                     "its value survives automatically; omit it from the invariant."
                 )
-            maintains.append(format_expr(self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True)))
+            rw_inv = self._rw_spec_expr(inv, env_types, sl_map, fold_consts=True, flat_structs=ctx["flat_structs"], strip_old=True)
+            desugared = desugar_prop_expr(rw_inv, bool_names=bool_names, err_cls=Ode2LowerErr, src=self.src)
+            for part in split_conj_clauses([desugared]):
+                maintains.append(format_expr(part))
         return maintains, writes
 
     @staticmethod
@@ -1323,7 +1319,15 @@ class DirectLowerer:
         }
         ret_var = (fn.ret.name if (fn.ret is not None and fn.ret.name) else "result")
         ret_eq_line = None
+        has_ret_postfact = False
         ret_below_from_ensures = None
+        bool_param_names = {
+            p.name for p in fn.params
+            if isinstance(p.ty.base, PrimType) and p.ty.base.name == "bool"
+        }
+        if fn.ret is not None and isinstance(fn.ret.ty.base, PrimType) and fn.ret.ty.base.name == "bool":
+            bool_param_names.add(ret_var)
+            bool_param_names.add("result")
 
         def _is_scalar_param_or_len(ex):
             if isinstance(ex, IntLit):
@@ -1354,6 +1358,15 @@ class DirectLowerer:
                 if _is_scalar_param_or_len(e.lhs) and _is_scalar_param_or_len(e.rhs):
                     return
                 es = format_expr(e)
+                if e.op == "==" and (
+                    (isinstance(e.lhs, IdentExpr) and e.lhs.name in env_types and isinstance(env_types[e.lhs.name].base, RefType))
+                    or (isinstance(e.rhs, IdentExpr) and e.rhs.name in env_types and isinstance(env_types[e.rhs.name].base, RefType))
+                ):
+                    raise Ode2LowerErr(
+                        f"{self.src}: line {e.line}: unsupported `requires {es}` in `fn {fn.name}`: "
+                        f"whole byte-array equality is not allowed in `requires` (use fixed-offset bounds `buf[i] < B` / `buf.u64(off) < B`, "
+                        f"scalar preconditions, or establish the buffer relation via a helper `ensures`)"
+                    )
                 def _find_bad(x):
                     if isinstance(x, FieldExpr) and x.field != "len":
                         if e.lhs is not x:
@@ -1463,9 +1476,51 @@ class DirectLowerer:
                 )
             return _fmt_buf_bound(kw, nm, off_v, sz_v, eff_bd)
 
+        def _is_scalar_postfact_term(ex, bound):
+            if isinstance(ex, (IntLit, BoolLit)):
+                return True
+            if isinstance(ex, IdentExpr):
+                if ex.name in bound or ex.name in self.tm.consts:
+                    return True
+                if fn.ret is not None and ex.name in (ret_var, "result"):
+                    return True
+                if ex.name in env_types:
+                    return not isinstance(env_types[ex.name].base, RefType)
+                return False
+            if isinstance(ex, FieldExpr):
+                if ex.field == "len" and isinstance(ex.base, IdentExpr) and ex.base.name in env_types:
+                    bt = env_types[ex.base.name].base
+                    if isinstance(bt, RefType) and isinstance(bt.inner.base, (SliceType, ArrayType)):
+                        return True
+                return False
+            if isinstance(ex, UnaryExpr):
+                return ex.op in ("-", "!", "~") and _is_scalar_postfact_term(ex.expr, bound)
+            if isinstance(ex, BinExpr):
+                return _is_scalar_postfact_term(ex.lhs, bound) and _is_scalar_postfact_term(ex.rhs, bound)
+            if isinstance(ex, CallExpr):
+                return all(_is_scalar_postfact_term(a, bound) for a in ex.args)
+            if isinstance(ex, IfExpr):
+                if not _is_scalar_postfact_term(ex.cond, bound):
+                    return False
+                if not (isinstance(ex.then_blk, Block) and not ex.then_blk.stmts and ex.then_blk.tail_expr is not None):
+                    return False
+                if not _is_scalar_postfact_term(ex.then_blk.tail_expr, bound):
+                    return False
+                if ex.else_blk is None:
+                    return True
+                if isinstance(ex.else_blk, IfExpr):
+                    return _is_scalar_postfact_term(ex.else_blk, bound)
+                return (
+                    isinstance(ex.else_blk, Block)
+                    and not ex.else_blk.stmts
+                    and ex.else_blk.tail_expr is not None
+                    and _is_scalar_postfact_term(ex.else_blk.tail_expr, bound)
+                )
+            return False
+
         for cl in fn.contracts:
             if cl.kind == "requires":
-                for e in cl.items:
+                for e in split_conj_clauses(cl.items):
                     cl_b = _try_lower_buf_bound(e, ro_fixed_caps, "requires")
                     if cl_b is not None:
                         if cl_b not in ocl_clauses:
@@ -1488,12 +1543,14 @@ class DirectLowerer:
                 base_needs.update(cl.items)
                 ocl_clauses.append(f"needs({', '.join(cl.items)})")
             elif cl.kind == "ensures":
-                for e in cl.items:
+                for e in split_conj_clauses(cl.items):
                     # Intersect a constant ceiling on the result with its declared interval.
                     if fn.ret is not None and isinstance(e, BinExpr) and e.op in ("<", "<=") and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var:
                         kv = eval_const_int(e.rhs, self.tm.consts, self.src)
                         if kv is not None and kv >= 0:
                             ub = kv if e.op == "<" else kv + 1
+                            if ub == 0:
+                                raise Ode2LowerErr(f"{self.src}: line {e.line}: impossible unsigned result bound `{format_expr(e)}` in `fn {fn.name}`")
                             if 0 < ub < (1 << 64):
                                 if isinstance(fn.ret.ty.base, IntType):
                                     ret_below_from_ensures = ub if ret_below_from_ensures is None else min(ret_below_from_ensures, ub)
@@ -1632,20 +1689,19 @@ class DirectLowerer:
                             f"{self.src}: line {e.line}: `fn {fn.name}` names its return `{ret_var}` "
                             f"(`-> ({ret_var}: ...)`); write `ensures {ret_var} == ...` instead of `result`"
                         )
-                    if (isinstance(e, BinExpr) and e.op in ('<', '<=', '>', '>=')
-                            and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var):
-                        raise Ode2LowerErr(
-                            f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
-                            f"the scalar result contract is an equation `{ret_var} == EXPR`. "
-                            "A return refinement such as `-> u64<0..B>` gives a constant bound only, "
-                            "not a relation to another input."
-                        )
+                    if _is_scalar_postfact_term(e, set()):
+                        e_rw = self._rw_spec_expr(e, env_types, fold_consts=True)
+                        pf_e = desugar_prop_expr(e_rw, bool_names=bool_param_names, err_cls=Ode2LowerErr, src=self.src)
+                        for part in split_conj_clauses([pf_e]):
+                            ocl_clauses.append(f"ensures {format_expr(part)}")
+                            if fn.ret is not None and (set(self._free_vars(part, set())) & {ret_var, "result"}):
+                                has_ret_postfact = True
+                        continue
                     raise Ode2LowerErr(
                         f"{self.src}: line {e.line}: unsupported `ensures {format_expr(e)}` in `fn {fn.name}`: "
-                        f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`) "
-                        f"or constant output field upper bounds (`out.field < B` / `out.u64(off) < B`); "
-                        f"a refinement return type (`-> u64<0..B>`) gives a constant bound only. "
-                        f"To relate the result to another input, give an exact result equation or check the relation in the caller."
+                        f"`ensures` requires exact equalities (`{ret_var} == EXPR`, `out == EXPR`, or field-by-field `out.field == EXPR`), "
+                        f"constant output field upper bounds (`out.field < B` / `out.u64(off) < B`), "
+                        f"or scalar relational/conditional postconditions over scalar parameters, `.len`, and `{ret_var}`."
                     )
 
         # Emit automatic field upper bounds declared via refinements on `&out Struct` (`ensures`)
@@ -1677,7 +1733,11 @@ class DirectLowerer:
                             if cl_s not in ocl_clauses:
                                 ocl_clauses.append(cl_s)
 
-        if fn.ret is not None and ret_eq_line is None:
+        if fn.ret is not None and ret_eq_line is None and not has_ret_postfact and ret_below_from_ensures is not None:
+            ocl_clauses.append(f"ensures {ret_var} < {ret_below_from_ensures}")
+            has_ret_postfact = True
+
+        if fn.ret is not None and ret_eq_line is None and not has_ret_postfact:
             raise Ode2LowerErr(
                 f"{self.src}: line {fn.line}: non-void `fn {fn.name}` must declare `ensures {ret_var} == EXPR` in its contract"
             )

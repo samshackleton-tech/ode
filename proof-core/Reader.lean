@@ -195,7 +195,7 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
+def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
 
 /-- An instruction of a function that takes addresses in its file's read-only data says which file's
 (`pieceOf` reads it). (It stands after what the row's placeholders are, which are looked up far more often.) -/
@@ -433,6 +433,9 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | "linpre" :: c :: more => match readInt c, readLinPairs more with
     | some ci, some ps => onLast fun g => { g with contract := { g.contract with preLines := g.contract.preLines ++ [(ci, ps)] } }
     | _, _ => throw s!"cannot read {line}"
+  | "postfact" :: _ => onLastE fun g => do
+    let e ← readSExpr (rest line 1)
+    pure { g with contract := { g.contract with postFacts := g.contract.postFacts ++ [e] } }
   | "def" :: name :: more =>
     if t.defs.any (fun d => d.name == name) then throw s!"refused: duplicate definition {name}"
     else
@@ -594,6 +597,19 @@ def Job.finishChecked (t : Job) : Except String Job := do
       for (name, _) in terms do
         if (c.regOf name).isNone then
           throw s!"refused: a linear entry condition names no such argument `{name}` in `{f.name}`"
+    if !c.postFacts.isEmpty then
+      let hasRes := c.returns.isSome || c.result.isSome
+      let numNames := c.args.filterMap fun | (n, .number) => some n | _ => none
+      if hasRes && numNames.contains "result" then
+        throw s!"refused: parameter `result` collides with return name in `postfact` of `{f.name}`"
+      if let some rn := c.result then
+        if c.args.any (fun (n, _) => n == rn) then
+          throw s!"refused: parameter `{rn}` collides with return name in `postfact` of `{f.name}`"
+      let allowed := fun x =>
+        numNames.contains x || (hasRes && (x == "result" || c.result == some x))
+      for pf in c.postFacts do
+        if !pf.isAssertOk allowed then
+          throw s!"refused: invalid scalar `postfact` in `{f.name}` (only scalar parameters, `.len`, and `result` allowed)"
   pure t.finish
 
 /-- Files and counted records use the same physical line convention.

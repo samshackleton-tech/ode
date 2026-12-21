@@ -4307,16 +4307,158 @@ def assertion (ctx : Ctx) (env : List (String × SVal)) (s : Sym) : SExpr → V 
     | _, _ => refuse "a fact about what is no number"
   | _ => refuse "a fact that is no comparison"
 
-/-- Show what the assertion says, of the state `s`. -/
-def establish (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
+def MAX_DISJ_BRANCHES : Nat := 8
+
+/-- Show what an atomic assertion says of `s`. -/
+def establishAtom (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
   let (rows, facts, s) ← assertion ctx env s e
   each (entail s.facts) rows
   fold (specGoal ctx SPEC_FUEL) s facts
 
-/-- Take what the assertion says as known, of the state `s`. -/
+def ESTABLISH_SPLIT_DEPTH : Nat := 4
+
+/-- Show what an assertion (`Atom`, `&&`, `||`) says of `s`.
+For `||`, consumes `t left`, `t right`, or (while `fuel > 0`) `t split` + `k ROW`
+which proves the disjunction separately under `ROW ≥ 0` and `-1 - ROW ≥ 0`. -/
+def establishCore (fuel : Nat) (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
+  match e with
+  | .bin op a b =>
+    if op == "&&" then do
+      let s1 ← establishCore fuel ctx env s a
+      establishCore fuel ctx env s1 b
+    else if op == "||" then fun items =>
+      match pop items with
+      | .error msg => .error msg
+      | .ok (some (.tag nm k), items1) =>
+        if k == 0 && nm == "left" then
+          establishCore fuel ctx env s a items1
+        else if k == 0 && nm == "right" then
+          establishCore fuel ctx env s b items1
+        else if nm == "split" then
+          match fuel with
+          | 0 => .error "disjunctive split depth limit exceeded"
+          | fuel' + 1 =>
+            match items1.line items1.next with
+            | some (.know r) =>
+              if r.coeff.length ≤ s.nvars then
+                let items2 := { items1 with next := items1.next + 1 }
+                match establishCore fuel' ctx env { s with facts := r :: s.facts } (.bin op a b) items2 with
+                | .ok (_, items3) =>
+                  match establishCore fuel' ctx env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } (.bin op a b) items3 with
+                  | .ok (_, items4) => .ok (s, items4)
+                  | .error msg => .error msg
+                | .error msg => .error msg
+              else .error "split row references an unknown variable"
+            | _ => .error "split expects a row (`k ...`)"
+        else
+          .error "expected `left`, `right`, or `split` for a disjunctive assertion"
+      | .ok (some _, _) => .error "expected `left`, `right`, or `split` for a disjunctive assertion"
+      | .ok (none, _) => .error "need disj\n"
+    else establishAtom ctx env s (.bin op a b)
+  | e => establishAtom ctx env s e
+termination_by (fuel, sizeOf e)
+
+/-- Show what an assertion says of `s` (allowing up to `ESTABLISH_SPLIT_DEPTH` linear splits at `||`). -/
+def establish (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym :=
+  establishCore ESTABLISH_SPLIT_DEPTH ctx env s e
+
+/-- Take what an atomic assertion says as known, of the state `s`. -/
 def suppose (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V Sym := do
   let (rows, facts, s) ← assertion ctx env s e
   pure { s with facts := rows ++ s.facts, spec := facts ++ s.spec }
+
+/-- Drop a contradictory branch immediately if `-1 >= 0` is plain or certified by `t dead` + `q ...`. -/
+def pruneBranch (s : Sym) : V (List Sym) := fun items =>
+  if plain s.facts (Lin.const (-1)) then .ok ([], items)
+  else match items.line items.next with
+    | some (.tag "dead" 0) =>
+      let items1 := { items with next := items.next + 1 }
+      match entail s.facts (Lin.const (-1)) items1 with
+      | .ok (_, items2) => .ok ([], items2)
+      | .error e => .error e
+    | _ => .ok ([s], items)
+
+/-- Flat-map a state-splitting action across a list of states, preserving left-to-right order and enforcing
+`MAX_DISJ_BRANCHES`. -/
+def flatMapBounded (f : Sym → V (List Sym)) : List Sym → V (List Sym)
+  | [] => pure []
+  | g :: rest => do
+    let g1 ← f g
+    let g2 ← flatMapBounded f rest
+    let out := g1 ++ g2
+    if out.length > MAX_DISJ_BRANCHES then refuse "disjunctive assertions exceeded branch cap (8)"
+    else pure out
+
+/-- Assume an assertion (`Atom`, `&&`, `||`), splitting on `||`, pruning contradictory branches
+immediately, and enforcing `MAX_DISJ_BRANCHES`. -/
+def supposeList (ctx : Ctx) (env : List (String × SVal)) : Sym → SExpr → V (List Sym)
+  | s, .bin op a b =>
+    if op == "&&" then do
+      let ga ← supposeList ctx env s a
+      flatMapBounded (fun g => supposeList ctx env g b) ga
+    else if op == "||" then do
+      let ga ← supposeList ctx env s a
+      let gb ← supposeList ctx env s b
+      let out := ga ++ gb
+      if out.length > MAX_DISJ_BRANCHES then refuse "disjunctive assertions exceeded branch cap (8)"
+      else pure out
+    else do
+      let s1 ← suppose ctx env s (.bin op a b)
+      pruneBranch s1
+  | s, e => do
+    let s1 ← suppose ctx env s e
+    pruneBranch s1
+
+/-- Assume a list of assertions sequentially across a list of states, checking `MAX_DISJ_BRANCHES`. -/
+def supposeMany (ctx : Ctx) (env : List (String × SVal)) : List Sym → List SExpr → V (List Sym)
+  | gs, [] => pure gs
+  | gs, e :: more => do
+    let gs' ← flatMapBounded (fun g => supposeList ctx env g e) gs
+    supposeMany ctx env gs' more
+
+/-- Scalar-only symbolic argument environment (number arguments only). -/
+def symScalarEnvIn (reg : Nat → Row) : List (String × Kind) → List Nat → List (String × SVal)
+  | (x, .number) :: args, r :: regs => (x, .lin (reg r)) :: symScalarEnvIn reg args regs
+  | _ :: args, _ :: regs => symScalarEnvIn reg args regs
+  | _, _ => []
+
+/-- Symbolic environment for checking `c.postFacts` at return `s` (entry scalar params + return value). -/
+def retPostEnv (c : Contract) (s : Sym) : List (String × SVal) :=
+  let base := symScalarEnvIn Lin.var c.args c.argRegs
+  let withRes := if c.returns.isSome || c.result.isSome then ("result", .lin (s.reg c.retReg)) :: base else base
+  match c.result with
+  | some rn => if rn == "result" then withRes else (rn, .lin (s.reg c.retReg)) :: withRes
+  | none => withRes
+
+/-- Symbolic environment for assuming `c.postFacts` after a call (pre-call scalar args + post-call return). -/
+def callPostEnv (c : Contract) (sBefore sAfter : Sym) : List (String × SVal) :=
+  let base := symScalarEnvIn sBefore.reg c.args c.argRegs
+  let withRes := if c.returns.isSome || c.result.isSome then ("result", .lin (sAfter.reg c.retReg)) :: base else base
+  match c.result with
+  | some rn => if rn == "result" then withRes else (rn, .lin (sAfter.reg c.retReg)) :: withRes
+  | none => withRes
+
+/-- Register holding scalar argument `x` (matching `symScalarEnvIn` / `scalarEnvIn` exactly). -/
+def scalarArgReg : List (String × Kind) → List Nat → String → Option Nat
+  | (y, .number) :: args, r :: regs, x => if x == y then some r else scalarArgReg args regs x
+  | _ :: args, _ :: regs, x => scalarArgReg args regs x
+  | _, _, _ => none
+
+/-- Whether name `x` in a disjunctive `postfact` is guaranteed trace-clean at a call site. -/
+def postFactCleanAtCall (c : Contract) (qAtCall : SMarks) (cleanRet : Bool) (x : String) : Bool :=
+  if (c.returns.isSome || c.result.isSome) && (x == "result" || c.result == some x) then cleanRet
+  else match scalarArgReg c.args c.argRegs x with
+    | some r => qAtCall.regq.contains r
+    | none => false
+
+/-- Whether name `x` in a disjunctive place/join `fact` is guaranteed trace-clean under `q`. -/
+def placeCleanName (ctx : Ctx) (p : Place) (q : SMarks) (x : String) : Bool :=
+  match p.names.lookup x with
+  | some r => q.regq.contains r
+  | none =>
+    match p.frameVars.lookup x with
+    | some o => q.fq.contains o
+    | none => ctx.contract.envArg x && !ctx.contract.hidden.contains x
 
 /-! ## A list of the specification, on symbols -/
 
@@ -5906,6 +6048,8 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
       let _ ← specGoal ctx SPEC_FUEL s (.value c (s.reg rr))
       pure ()
     | _ => refuse "a function returns a number"
+  let _ ← fold (establish ctx (retPostEnv ctx.contract s)) s ctx.contract.postFacts
+  pure ()
 
 def RETURN_DEPTH : Nat := 8
 
@@ -8512,6 +8656,8 @@ def tailFits (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : Bool :=
   (ctx.contract.keepsVec.all fun v => s.vecIntact.contains v && c.keepsVec.contains v) &&
   c.lanes.isEmpty &&
   c.valArrays.isEmpty &&
+  c.postFacts.isEmpty &&
+  ctx.contract.postFacts.isEmpty &&
   (c.outs.all fun x => (frameAt s x.2.1).isNone) &&
   (c.fixeds.all fun x => (frameAt s x.2.1).isNone)
 
@@ -8564,7 +8710,12 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
       else
         let cleanRet := callReturnsClean ctx (quietAtCall s c) c
         let cleanOut := callCleanFrameOut ctx (quietAtCall s c) c
-        pure [({ s' with q := afterCallQ cleanRet c (quietAtCall s c) cleanOut }, .at i.next)]
+        if c.postFacts.any (fun e => e.hasOr && !e.namesOk (postFactCleanAtCall c (quietAtCall s c).q cleanRet) []) then
+          refuse "a disjunctive `postfact` may only depend on values allowed in the trace"
+        else do
+          let gs ← supposeMany ctx (callPostEnv c s s') [s'] c.postFacts
+          let q' := afterCallQ cleanRet c (quietAtCall s c) cleanOut
+          pure (gs.map fun g => ({ g with q := q' }, .at i.next))
   | none =>
     match tailTarget i with
     | some name =>
@@ -8928,20 +9079,33 @@ def supposeMut (ctx : Ctx) (p : Place) (g0 g : Sym) (clause : String × SExpr ×
       let (mv, g1) ← evalPlaceMut ctx n true MUT_FUEL (placeEnv ctx p g0) g expr
       pure { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet }
 
-/-- Build a generalized symbolic state from snapshot `first` at loop/join place `p`, returning `(g0, g)`. -/
-def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × Sym) := do
+/-- Apply the non-fact place clauses (lanes, cells, range, muts) to one generalized branch state `g`. -/
+def finishGeneralBranch (ctx : Ctx) (p : Place) (g0 g : Sym) : V Sym := do
+  let g ← fold (supposeLanes ctx p) g p.lanes
+  let g ← fold (supposeCell ctx p) g p.cells
+  let g ← supposeRange ctx p g
+  fold (supposeMut ctx p g0) g p.muts
+
+/-- Monadic map over a list inside `V`, preserving left-to-right order. -/
+def mapV {α β : Type} (f : α → V β) : List α → V (List β)
+  | [] => pure []
+  | a :: rest => do
+    let b ← f a
+    let bs ← mapV f rest
+    pure (b :: bs)
+
+/-- Build generalized symbolic state(s) from snapshot `first` at loop/join place `p`, returning `(g0, gs)`.
+Disjunctive `p.facts` split into up to `MAX_DISJ_BRANCHES` live branches (with contradictory branches pruned). -/
+def buildGeneralPlace (ctx : Ctx) (kind : String) (p : Place) (first : Sym) : V (Sym × List Sym) := do
   let g0 := first.general ctx.nreg p
   if !frameVarsPresent p.frameVars g0 then
     refuse s!"at the {kind} {p.pc} a stack slot is not initialized"
   else if !noDupMutRuns p.muts then
     refuse s!"at the {kind} {p.pc} a mutable run appears twice in `mut` clauses"
   else do
-    let g ← fold (suppose ctx (placeEnv ctx p g0)) g0 p.facts
-    let g ← fold (supposeLanes ctx p) g p.lanes
-    let g ← fold (supposeCell ctx p) g p.cells
-    let g ← supposeRange ctx p g
-    let g ← fold (supposeMut ctx p g0) g p.muts
-    pure (g0, g)
+    let gs ← supposeMany ctx (placeEnv ctx p g0) [g0] p.facts
+    let gs ← mapV (finishGeneralBranch ctx p g0) gs
+    pure (g0, gs)
 
 /-- Whether every written output byte in `firstW` is still held in `curW` (allowing plain-equal rows). -/
 def wroteMatches (facts : List Row) (firstW curW : List (Nat × Row × Row)) : Bool :=
@@ -8988,11 +9152,23 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
       let (_, s1) ← rangeShown ctx p s1
       mutShown ctx kind p (placeEnv ctx p s) s1
 
-/-- On first coming to the place: what holds there is shown of this state; then the state that stands for
-every coming there, of which the place's facts are taken as known, and its number that decreases, which is
+/-- Evaluate and check `decreases >= 0` on every surviving generalized branch. -/
+def evalGeneralDecreases (ctx : Ctx) (p : Place) (g0 : Sym) : List Sym → V (List (Sym × Row))
+  | [] => pure []
+  | g :: rest => do
+    let (d, g1) ← seval ctx (placeEnv ctx p g0) g p.decreases
+    match d with
+    | .val (.lin d) => do
+      entail g1.facts d
+      let more ← evalGeneralDecreases ctx p g0 rest
+      pure ((g1, d) :: more)
+    | _ => refuse "a place's number that decreases is no number"
+
+/-- On first coming to the place: what holds there is shown of this state; then the state(s) that stand for
+every coming there, of which the place's facts are taken as known, and each branch's number that decreases,
 shown to be no less than zero. Given back with them: the state as it first came, with which every later
 coming is compared. -/
-def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (Sym × Row × Sym) :=
+def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) :=
   if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
      !frameVarsPresent p.frameVars s || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
     refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
@@ -9010,13 +9186,9 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (Sym × Row × Sym) :=
         let first : Sym := { s1 with frame := s1.frame.filter fun c => !p.isDroppedFrame c.1,
                                      frameRuns := s1.frameRuns.filter fun fr => !p.isDroppedFrameRun fr,
                                      vec := keptVec }
-        let (g0, g) ← buildGeneralPlace ctx "place" p first
-        let (d, g) ← seval ctx (placeEnv ctx p g0) g p.decreases
-        match d with
-        | .val (.lin d) => do
-          entail g.facts d
-          pure (g, d, first)
-        | _ => refuse "a place's number that decreases is no number"
+        let (g0, gs) ← buildGeneralPlace ctx "place" p first
+        let gds ← evalGeneralDecreases ctx p g0 gs
+        pure (gds, first)
 
 /-- On coming to the place again: this state is one the general state stands for (it keeps what the first
 coming had in the kept registers and the frame, and the place's facts are shown of it), and the number is
@@ -9138,10 +9310,10 @@ def arriveJoin (ctx : Ctx) (p : Place) (first : Sym) (s : Sym) : V Unit := do
   pure ()
 
 /-- Generalize a join place `p` directly from its scope-bounded snapshot `first` (independent of any
-particular arriving path). -/
-def generalizeJoin (ctx : Ctx) (p : Place) (first : Sym) : V Sym := do
-  let (_, g) ← buildGeneralPlace ctx "join place" p first
-  pure g
+particular arriving path), returning all live branches of `p.facts`. -/
+def generalizeJoin (ctx : Ctx) (p : Place) (first : Sym) : V (List Sym) := do
+  let (_, gs) ← buildGeneralPlace ctx "join place" p first
+  pure gs
 
 /-- Peek for a `clear` item for the current `pc` sitting next in the proof stream. -/
 def popClear (pc : Nat) : V (Option (Nat × SExpr)) := fun items =>
@@ -9213,21 +9385,30 @@ def onward (ctx : Ctx) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : 
             match joinFirst ctx base next.1 p with
             | none => refuse (p.joinRefusal ctx.nreg base.nvars next.1)
             | some first => do
-              arriveJoin ctx p first next.1
-              let g ← generalizeJoin ctx p first
-              let jdone' ← go false base seen (pc' :: jstack) jdone { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
-              pure (⟨p, first⟩ :: jdone')
+              if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p first.q) []) then
+                refuse s!"at the join place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
+              else do
+                arriveJoin ctx p first next.1
+                let gs ← generalizeJoin ctx p first
+                let jdone' ← fold (fun jd g =>
+                  go false base seen (pc' :: jstack) jd { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } pc'
+                ) jdone gs
+                pure (⟨p, first⟩ :: jdone')
       else
         match seen.find? (fun e => e.place.pc == pc') with
         | some e => do arrive ctx e.place e.first e.d next.1; pure jdone
         | none => do
-          let (g, d, first) ← generalize ctx p next.1
-          -- (what is known not to be marked at the place: the registers, stack slots, and clean buffers
-          -- that are not on this first coming, minus those the place says may be on a later one)
           let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
-          let g0 := { g with q := q0 }
-          let _ ← go true g0 (⟨p, d, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
-          pure jdone
+          if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p q0) []) then
+            refuse s!"at the place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
+          else do
+            let (gds, first) ← generalize ctx p next.1
+            each (fun gd => do
+              let g0 := { gd.1 with q := q0 }
+              let _ ← go true g0 (⟨p, gd.2, { first with q := q0 }⟩ :: seen) [] [] g0 pc'
+              pure ()
+            ) gds
+            pure jdone
 
 /-- Explore successor states sequentially; while on the straight-line trunk (`trunk = true` and no
 enclosing join entry in `jdone`), advance the join scope `base` to the sole surviving successor so

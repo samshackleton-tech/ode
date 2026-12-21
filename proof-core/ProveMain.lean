@@ -38,9 +38,9 @@ inductive StepTask where
   | instr (fuel : Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (s : Sym) (pc : Nat)
   | afterClears (fuel : Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (s : Sym) (pc : Nat) (i : Instr)
   | onward (fuel : Nat) (trunk : Bool) (base : Sym) (seen : List Seen) (jstack : List Nat) (next : Sym × Next) (isLast : Bool)
-  | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List SExpr) (cont : PlaceCont)
-  | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont)
-  | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List SExpr) (cont : PlaceCont) (unfoldStack : List String := [])
+  | placeFacts (p : Place) (env : List (String × SVal)) (s : Sym) (rem : List (SExpr × Nat)) (cont : PlaceCont)
+  | specFacts (p : Place) (env : List (String × SVal)) (s : Sym) (remFacts : List SFact) (remExprs : List (SExpr × Nat)) (cont : PlaceCont)
+  | specOne (fuel : Nat) (s : Sym) (goal : SFact) (p : Place) (env : List (String × SVal)) (remFacts : List SFact) (remExprs : List (SExpr × Nat)) (cont : PlaceCont) (unfoldStack : List String := [])
   | specGoalTask (fuel : Nat) (s : Sym) (goal : SFact) (pc : Nat) (site : Option String) (after : Sym → Option StepTask) (unfoldStack : List String := []) (retBoundary : Option (Nat × Nat) := none)
   | filledBytes (env : List (String × SVal)) (x : String) (b : SExpr) (w : Nat) (lo : Row) (eb : Nat) (useSpec : Bool) (k : Nat) (count : Nat) (s : Sym) (runName : String) (phase : String) (pc : Nat) (after : Sym → StepTask)
   | rangePoints (paramsR : List String) (xR : String) (bR : SExpr) (rgArgs : List SVal) (paramsE : List String) (xE : String) (bE : SExpr) (vs : List SVal) (eb : Nat) (s : Sym) (k : Nat) (count : Nat) (runName : String) (pc : Nat) (after : Unit → StepTask)
@@ -228,19 +228,25 @@ private def proveSpecGoal (ctx : Ctx) : Nat → Sym → SFact → List String �
 /-- The steps of `buildGeneralPlace`, recording the clause being read on failure.
     The loop guard and measure come after this, as does code following a join. -/
 def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items) :
-    Except (String × String) (Sym × Items) := do
+    Except (String × String) (List Sym × Items) := do
   if !frameVarsPresent p.frameVars g0 then
     throw (s!"refused: at the {kind} {p.pc} a stack slot is not initialized", "frame-init")
   if !noDupMutRuns p.muts then
     throw (s!"refused: at the {kind} {p.pc} a mutable run appears twice in `mut` clauses", "muts")
   let env := placeEnv ctx p g0
-  let mut acc := (g0, it)
+  let mut acc : List Sym × Items := ([g0], it)
   for (e, i) in p.facts.zipIdx do
-    acc ← (suppose ctx env acc.1 e acc.2).mapError fun msg => (msg, s!"assume idx={i}")
-  acc ← (fold (supposeLanes ctx p) acc.1 p.lanes acc.2).mapError fun msg => (msg, "lanes")
-  acc ← (fold (supposeCell ctx p) acc.1 p.cells acc.2).mapError fun msg => (msg, "cells")
-  acc ← (supposeRange ctx p acc.1 acc.2).mapError fun msg => (msg, "writes")
-  (fold (supposeMut ctx p g0) acc.1 p.muts acc.2).mapError fun msg => (msg, "muts")
+    acc ← (supposeMany ctx env acc.1 [e] acc.2).mapError fun msg => (msg, s!"assume idx={i}")
+  let mut out : List Sym := []
+  let mut curIt := acc.2
+  for g in acc.1 do
+    let (gl, it1) ← (fold (supposeLanes ctx p) g p.lanes curIt).mapError fun msg => (msg, "lanes")
+    let (gc, it2) ← (fold (supposeCell ctx p) gl p.cells it1).mapError fun msg => (msg, "cells")
+    let (gr, it3) ← (supposeRange ctx p gc it2).mapError fun msg => (msg, "writes")
+    let (gm, it4) ← (fold (supposeMut ctx p g0) gr p.muts it3).mapError fun msg => (msg, "muts")
+    out := out ++ [gm]
+    curIt := it4
+  pure (out, curIt)
 
 /-- Execute one pure step of the verifier driver, calling `Core` functions directly. -/
 def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (arr : Array Item) : StepOut :=
@@ -272,12 +278,12 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
           | none =>
             let checkTasks := checks.map fun c =>
               StepTask.placeFacts { pc := c.pc, names := c.names, keep := [], facts := c.facts, decreases := .num 0, frameVars := c.frameVars }
-                (checkEnv ctx c s') s' c.facts .checkDone
+                (checkEnv ctx c s') s' (c.facts.map (·, ESTABLISH_SPLIT_DEPTH)) .checkDone
             .next { st with next := it'.next, stack := checkTasks ++ (.afterClears (fuel - 1) trunk base seen jstack s' pc i :: tail) }
     | .afterClears fuel trunk base seen jstack s pc i =>
       let isSplitNext := match it.line it.next with | some (.tag "split" _) => true | _ => false
       let canChunkRet :=
-        (!ctx.contract.ensures.isEmpty || ctx.contract.returns.isSome || isSplitNext) &&
+        (!ctx.contract.ensures.isEmpty || ctx.contract.returns.isSome || !ctx.contract.postFacts.isEmpty || isSplitNext) &&
         (match i.need with | none => true | some w => ctx.contract.needs.contains w) &&
         (match shape i.effect with
           | .ret => !ctx.contract.arm64
@@ -321,7 +327,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               match checkPlaceArrival "join place" e.place e.first s "at the join place a callee-saved vector register was modified" with
               | some msg => .err msg
               | none =>
-                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveJoin e.place) :: tail }
+                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.arriveJoin e.place) :: tail }
             | none =>
               match joinFirst ctx base' next.1 p with
               | none =>
@@ -349,11 +355,14 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
                           s!"at the join place {pc'} vector register {vr} depends on a value not in scope\nall-unkept-vec {vs}"
                         | [] => p.joinRefusal ctx.nreg base'.nvars next.1)
               | some first =>
+                if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p first.q) []) then
+                  .err s!"at the join place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
+                else
                 let s := next.1
                 match checkPlaceArrival "join place" p first s "at the join place a callee-saved vector register was modified" with
                 | some msg => .err msg
                 | none =>
-                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genJoin fuel base' seen jstack p first) :: tail }
+                  .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.genJoin fuel base' seen jstack p first) :: tail }
           else
             match seen.find? (fun e => e.place.pc == pc') with
             | some e =>
@@ -361,26 +370,61 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               match checkPlaceArrival "place" e.place e.first s "at the place a callee-saved vector register was modified in the loop" with
               | some msg => .err msg
               | none =>
-                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s e.place.facts (.arriveLoop e.place e.d) :: tail }
+                .next { st with stack := .placeFacts e.place (placeEnv ctx e.place s) s (e.place.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.arriveLoop e.place e.d) :: tail }
             | none =>
-              if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
+              let q0 : SMarks := { regq := placeQuiet ctx p next.1.q.regq, fq := placeQuietFrame ctx p next.1.q.fq, frq := placeQuietFrq p next.1.q.frq }
+              if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p q0) []) then
+                .err s!"at the place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
+              else if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
                  !frameVarsPresent p.frameVars next.1 || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
                 .err "a place must keep the stack pointer, name registers, and have initialized stack slots"
               else
                 let s := next.1
-                .next { st with stack := .placeFacts p (placeEnv ctx p s) s p.facts (.genLoop fuel seen p s) :: tail }
+                .next { st with stack := .placeFacts p (placeEnv ctx p s) s (p.facts.map (·, ESTABLISH_SPLIT_DEPTH)) (.genLoop fuel seen p s) :: tail }
     | .placeFacts p env s rem cont =>
       match rem with
       | [] => .next { st with stack := .finishPlace p s cont :: tail }
-      | e :: rest =>
-        let stepA : V (List SFact × Sym) := do
-          let (rows, facts, s1) ← assertion ctx env s e
-          each (entail s1.facts) rows
-          pure (facts, s1)
-        match stepA it with
-        | .error msg => .err msg
-        | .ok ((facts, s1), it') =>
-          .next { st with next := it'.next, stack := .specFacts p env s1 facts rest cont :: tail }
+      | (e, splitDepth) :: rest =>
+        match e with
+        | .bin "&&" a b =>
+          .next { st with stack := .placeFacts p env s ((a, splitDepth) :: (b, splitDepth) :: rest) cont :: tail }
+        | .bin "||" a b =>
+          match pop it with
+          | .error msg => .err msg
+          | .ok (some (.tag nm k), it1) =>
+            if k == 0 && nm == "left" then
+              .next { st with next := it1.next, stack := .placeFacts p env s ((a, splitDepth) :: rest) cont :: tail }
+            else if k == 0 && nm == "right" then
+              .next { st with next := it1.next, stack := .placeFacts p env s ((b, splitDepth) :: rest) cont :: tail }
+            else if nm == "split" then
+              match splitDepth with
+              | 0 => .err "disjunctive split depth limit exceeded"
+              | depth + 1 =>
+                match it1.line it1.next with
+                | some (.know r) =>
+                  if r.coeff.length ≤ s.nvars then
+                    let it2 := { it1 with next := it1.next + 1 }
+                    .next { st with
+                      next := it2.next
+                      stack := .placeFacts p env { s with facts := r :: s.facts } [(e, depth)] .checkDone
+                               :: .placeFacts p env { s with facts := Lin.sub (Lin.const (-1)) r :: s.facts } [(e, depth)] .checkDone
+                               :: .placeFacts p env s rest cont
+                               :: tail }
+                  else .err "split row references an unknown variable"
+                | _ => .err "split expects a row (`k ...`)"
+            else
+              .err "expected `left`, `right`, or `split` for a disjunctive assertion"
+          | .ok (some _, _) => .err "expected `left`, `right`, or `split` for a disjunctive assertion"
+          | .ok (none, _) => .err "need disj\n"
+        | _ =>
+          let stepA : V (List SFact × Sym) := do
+            let (rows, facts, s1) ← assertion ctx env s e
+            each (entail s1.facts) rows
+            pure (facts, s1)
+          match stepA it with
+          | .error msg => .err msg
+          | .ok ((facts, s1), it') =>
+            .next { st with next := it'.next, stack := .specFacts p env s1 facts rest cont :: tail }
     | .specFacts p env s remFacts remExprs cont =>
       match remFacts with
       | [] => .next { st with stack := .placeFacts p env s remExprs cont :: tail }
@@ -741,17 +785,22 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
             pure none
           | .tail c _ => pure (some (.value c (s1.reg rr), s1))
           | _ => refuse "a function returns a number"
+      let postTask : List StepTask :=
+        if ctx.contract.postFacts.isEmpty then []
+        else [.placeFacts { pc := pc, names := [], keep := [], facts := ctx.contract.postFacts, decreases := .num 0 }
+                (retPostEnv ctx.contract s) s (ctx.contract.postFacts.map (·, ESTABLISH_SPLIT_DEPTH)) .checkDone]
       match fin it with
       | .error msg => .err msg
       | .ok (none, it') =>
-        .next { st with next := it'.next, stack := tail }
+        .next { st with next := it'.next, stack := postTask ++ tail }
       | .ok (some (goal, s1), it') =>
         let uStack := match goal with | .value c _ => [c.f] | _ => []
-        let retBnd := if !inSplit && ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty
+        let retBnd := if !inSplit && ctx.contract.ensures.isEmpty && ctx.contract.ensuresW.isEmpty && ctx.contract.postFacts.isEmpty
           then some (st.next, s.nvars) else none
+        let afterRet : Sym → Option StepTask := fun _ => postTask.head?
         .next { st with
           next := it'.next
-          stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") (fun _ => none) uStack retBnd :: tail }
+          stack := .specGoalTask SPEC_FUEL s1 goal pc (some "returns") afterRet uStack retBnd :: tail }
     | .finishPlace p s cont =>
       stepFinishPlace ctx st arr p s cont tail
     | .afterRange p s cont =>
@@ -767,11 +816,13 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
       | .genJoin fuel base seen jstack p' first =>
         match assumeAtHead ctx "join place" p' (first.general ctx.nreg p') it with
         | .error (msg, kind) => .err msg (some s!"join-entry {kind} pc={p'.pc}")
-        | .ok (g, it') =>
+        | .ok (gs, it') =>
+          let jq : SMarks := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq }
+          let branchTasks := gs.map fun g =>
+            StepTask.instr fuel false base seen (p'.pc :: jstack) { g with q := jq } p'.pc
           .next { st with
             next := it'.next
-            stack := .instr fuel false base seen (p'.pc :: jstack) { g with q := { regq := first.q.regq, fq := first.q.fq, frq := first.q.frq } } p'.pc
-                     :: .pushJoin p' first :: tail }
+            stack := branchTasks ++ (.pushJoin p' first :: tail) }
       | .arriveLoop p' d =>
         let fin : V Unit := do
           let (d', s2) ← seval ctx (placeEnv ctx p' s) s p'.decreases
@@ -796,23 +847,17 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         let g0 := first.general ctx.nreg p'
         match assumeAtHead ctx "place" p' g0 it with
         | .error (msg, kind) => .err msg (some s!"loop-entry {kind} pc={p'.pc}")
-        | .ok (g, rest) =>
-          let fin : V (Sym × Row) := do
-            let (d, g) ← seval ctx (placeEnv ctx p' g0) g p'.decreases
-            match d with
-            | .val (.lin d) => do
-              entail g.facts d
-              pure (g, d)
-            | _ => refuse "a place's number that decreases is no number"
-          match fin rest with
+        | .ok (gs, rest) =>
+          match evalGeneralDecreases ctx p' g0 gs rest with
           | .error msg => .err msg
-          | .ok ((g, d), it') =>
+          | .ok (gds, it') =>
             let q0 : SMarks := { regq := placeQuiet ctx p' origNext.q.regq, fq := placeQuietFrame ctx p' origNext.q.fq, frq := placeQuietFrq p' origNext.q.frq }
-            let g0' := { g with q := q0 }
             let savedJdone := st.jdone
+            let branchTasks := gds.flatMap fun (g, d) =>
+              let g0' := { g with q := q0 }
+              [StepTask.restoreJdone [], StepTask.instr fuel true g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc]
             .next { next := it'.next, jdone := [],
-                    stack := .instr fuel true g0' (⟨p', d, { first with q := q0 }⟩ :: seen) [] g0' p'.pc
-                             :: .restoreJdone savedJdone :: tail }
+                    stack := branchTasks ++ (.restoreJdone savedJdone :: tail) }
 
 /-- Nearest enclosing instruction PC on the driver stack (used for exact source-line reporting). -/
 def nearestPc : List StepTask → Option Nat

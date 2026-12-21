@@ -81,6 +81,7 @@ pub struct FnDecl {
     pub returns: Option<SExpr>,
     pub ret_range: ResultRange,
     pub out_bounds: Vec<(String, usize, usize, Int)>,
+    pub post_facts: Vec<SExpr>,
     pub result: Option<String>,
     pub ensures: Vec<(String, SExpr, SExpr, SExpr)>,
     pub ensuresw: Vec<(String, Option<(usize, usize)>, SExpr)>,
@@ -414,6 +415,7 @@ enum StmtRecord {
     Keeps(Vec<String>),
     RetReg(String),
     KeepsVec(Vec<String>),
+    PostFact(SExpr),
 }
 
 fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr<'src>> {
@@ -681,18 +683,22 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
     let hidden_rec = kw("hidden").ignore_then(s1.clone()).ignore_then(w.clone()).map(StmtRecord::Hidden);
     let traceexpr_rec = kw("traceexpr")
         .ignore_then(s1.clone())
-        .ignore_then(sx)
+        .ignore_then(sx.clone())
         .map(StmtRecord::TraceExpr);
     let resultdep_rec = kw("resultdep").ignore_then(opt_words.clone()).map(StmtRecord::ResultDep);
     let argregs_rec = kw("argregs").ignore_then(opt_words.clone()).map(StmtRecord::ArgRegs);
     let keeps_rec = kw("keeps").ignore_then(opt_words.clone()).map(StmtRecord::Keeps);
     let retreg_rec = kw("retreg")
-        .ignore_then(s1)
+        .ignore_then(s1.clone())
         .ignore_then(w)
         .map(StmtRecord::RetReg);
     let keepsvec_rec = kw("keepsvec")
         .ignore_then(opt_words)
         .map(StmtRecord::KeepsVec);
+    let postfact_rec = kw("postfact")
+        .ignore_then(s1)
+        .ignore_then(sx)
+        .map(StmtRecord::PostFact);
 
     choice(vec![
         fn_rec.boxed(),
@@ -729,6 +735,7 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         keeps_rec.boxed(),
         retreg_rec.boxed(),
         keepsvec_rec.boxed(),
+        postfact_rec.boxed(),
     ])
     .padded_by(ws0())
     .then_ignore(end())
@@ -851,7 +858,45 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     StmtRecord::Keeps(ks) => cur.keeps = Some(ks),
                     StmtRecord::RetReg(r) => cur.retreg = Some(r),
                     StmtRecord::KeepsVec(kv) => cur.keeps_vec = Some(kv),
+                    StmtRecord::PostFact(e) => cur.post_facts.push(e),
                     StmtRecord::Fn(_) | StmtRecord::Piece(_, _) | StmtRecord::Def(_, _, _) => unreachable!(),
+                }
+            }
+        }
+    }
+
+    for f in &fns {
+        if !f.post_facts.is_empty() {
+            let has_res = f.returns.is_some() || f.result.is_some();
+            let num_names: Vec<&str> = f
+                .args
+                .iter()
+                .filter_map(|a| matches!(a.kind, ArgKind::Number).then_some(a.name.as_str()))
+                .collect();
+            if has_res && num_names.contains(&"result") {
+                return Err(format!(
+                    "parameter `result` collides with return name in `postfact` of `{}`",
+                    f.name
+                ));
+            }
+            if let Some(ref rn) = f.result {
+                if f.args.iter().any(|a| a.name == *rn) {
+                    return Err(format!(
+                        "parameter `{rn}` collides with return name in `postfact` of `{}`",
+                        f.name
+                    ));
+                }
+            }
+            let allowed = |x: &str| {
+                num_names.contains(&x)
+                    || (has_res && (x == "result" || f.result.as_deref() == Some(x)))
+            };
+            for pf in &f.post_facts {
+                if !crate::state::sexpr_is_assert_ok(pf, &allowed) {
+                    return Err(format!(
+                        "invalid scalar `postfact` in `{}` (only scalar parameters, `.len`, and `result` allowed)",
+                        f.name
+                    ));
                 }
             }
         }

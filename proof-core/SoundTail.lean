@@ -42,7 +42,7 @@ theorem tailFits_spec {ctx : Ctx} {s : Sym} {name : String} {c : Contract}
   unfold tailFits at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, beq_iff_eq,
     List.all_eq_true, List.contains_iff_mem, Option.isNone_iff_eq_none, List.isEmpty_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, _hpf1⟩, _hpf2⟩, h10⟩, h11⟩ := h
   refine ⟨h1, h2, h3, h4, ?_, h6, h7, h8, h9, h10, h11⟩
   intro ha
   rcases h5 with h5 | h5
@@ -805,7 +805,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         refine ⟨hpre, hread, hwrite, fun s2 post hdata2 => ?_⟩
         let s2p := setReg s2 RSP (s0.reg RSP)
         obtain ⟨psmall, hkeep, hvec2⟩ := mkPre s2 post
-        obtain ⟨_, _, _, pmem, pret, _, hpost_ens, _, pretb, poutb⟩ := post
+        obtain ⟨_, _, _, pmem, pret, _, hpost_ens, _, pretb, poutb, _hpf⟩ := post
         have hmem2 : ∀ a, a + c.stackAt st < st.reg RSP ∨ st.reg RSP ≤ a →
             a < s0.reg b + 4 * plan.first ∨ s0.reg b + 4 * (plan.first + n / 4) ≤ a → s2p.mem a = st.mem a := fun a ha hb =>
           pmem a (by rw [inFrame_afterTail]; simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega)

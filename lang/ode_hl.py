@@ -2255,21 +2255,10 @@ class HLLower:
                     f"{self.src}: line {line}: `invariant` prefix syntax mismatch (`{mf.strip()}`): "
                     f"write `invariant {m_run.group(1)}[0..j] == f(args)[0..j]`"
                 )
-            if _has_top_level_op(mf, "||"):
-                raise HLErr(
-                    f"{self.src}: line {line}: `invariant` cannot use disjunction `||` (`{mf.strip()}`); "
-                    f"invariants accept conjunctions of `==` and linear bounds (for adjacent integers like `x == 0 || x == 1` write `0 <= x, x <= 1`; "
-                    f"otherwise express the case split via a `spec fn` equality or separate helper boundary)"
-                )
-            for part in _split_top_level_and(mf):
+            parts = [mf.strip()] if _has_top_level_op(mf, "||") else _split_top_level_and(mf)
+            for part in parts:
                 if not part:
                     continue
-                if _has_top_level_op(part, "!="):
-                    raise HLErr(
-                        f"{self.src}: line {line}: `invariant` cannot state `!=` (`{part}`); "
-                        f"for 0/1 flags write `== 0` (instead of `!= 1`) or `>= 1` (instead of `!= 0`); "
-                        f"`invariant` accepts `==`, `<=`, `<`, `>=`, `>` (and `join`/loops already inherit `!=` facts automatically from earlier `if x == c {{ return ... }}` guards)"
-                    )
                 if _has_top_level_single_eq(part):
                     raise HLErr(
                         f"{self.src}: line {line}: `invariant` uses `==` for equality, not single `=` (`{part}`)"

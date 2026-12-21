@@ -5785,7 +5785,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                 omega⟩
           refine ⟨hmp, h8, hwr, hpre, hread, hwrite, ?_⟩
           intro s2 post hdata2
-          obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, pretb, poutb⟩ := post
+          obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, pretb, poutb, _hpf⟩ := post
           have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
             (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
           have hrip : s2.rip = p.base + i.next := by
@@ -6047,7 +6047,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
                   have := V.pure_ok htail; injection this with hs' _; exact htail_plain hs'
           refine ⟨hmp, h8, hwr, hpre, hread, hwrite, ?_⟩
           intro s2 post hdata2
-          obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, pretb, poutb⟩ := post
+          obtain ⟨prip, prsp, psaved, pmem, pret, psmall, hpost_ens, pvec, pretb, poutb, _hpf⟩ := post
           have hvec2 : ∀ r ∈ c.keepsVec, s2.vec r = st.vec r := fun r hr =>
             (pvec r hr).trans (congrFun (afterCall_vec p q i st) r)
           have hrip : s2.rip = p.base + i.next := by

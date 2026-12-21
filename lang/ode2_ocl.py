@@ -350,6 +350,151 @@ def _rename_tuple_var(e, old, new):
     return tuple(_rename_tuple_var(x, old, new) for x in e)
 
 
+def split_conj_clauses(exprs):
+    """Flatten top-level `&&` conjunctions and drop literal `true` clauses."""
+    out = []
+    for e in exprs:
+        if isinstance(e, BoolLit) and e.value:
+            continue
+        if isinstance(e, BinExpr) and e.op == "&&":
+            out.extend(split_conj_clauses([e.lhs, e.rhs]))
+        else:
+            out.append(e)
+    return out
+
+
+def _is_triv_true(e):
+    return (
+        isinstance(e, BinExpr)
+        and e.op == "=="
+        and isinstance(e.lhs, IntLit)
+        and isinstance(e.rhs, IntLit)
+        and e.lhs.value == e.rhs.value
+    )
+
+
+def _mk_and(a, b, line=0):
+    if _is_triv_true(a):
+        return b
+    if _is_triv_true(b):
+        return a
+    return BinExpr("&&", a, b, line=line)
+
+
+def _block_single_expr(blk, err_cls, src, line):
+    if isinstance(blk, IfExpr):
+        return blk
+    if isinstance(blk, Block) and not blk.stmts and blk.tail_expr is not None:
+        return blk.tail_expr
+    raise err_cls(f"{src}: line {line}: conditional assertion branch must be a single boolean expression")
+
+
+def desugar_prop_expr(e, bool_names=(), err_cls=OclErr, src="<ocl>"):
+    """Desugar a boolean assertion (`&&`, `||`, `!`, `!=`, `if c { P } else { Q }`, comparisons,
+    `true`/`false`, bare bool var) into pure `&&`/`||`/(`==`, `<`, `<=`, `>`, `>=`) AST."""
+    ln = getattr(e, "line", 0)
+    if isinstance(e, BoolLit):
+        if e.value:
+            return BinExpr("==", IntLit(0, line=ln), IntLit(0, line=ln), line=ln)
+        return BinExpr("<", IntLit(0, line=ln), IntLit(0, line=ln), line=ln)
+    if isinstance(e, UnaryExpr) and e.op == "!":
+        return negate_prop_expr(e.expr, bool_names=bool_names, err_cls=err_cls, src=src)
+    if isinstance(e, BinExpr):
+        if e.op == "&&":
+            return _mk_and(
+                desugar_prop_expr(e.lhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                desugar_prop_expr(e.rhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                line=ln,
+            )
+        if e.op == "||":
+            return BinExpr(
+                "||",
+                desugar_prop_expr(e.lhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                desugar_prop_expr(e.rhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                line=ln,
+            )
+        if e.op == "!=":
+            return BinExpr(
+                "||",
+                BinExpr("<", e.lhs, e.rhs, line=ln),
+                BinExpr(">", e.lhs, e.rhs, line=ln),
+                line=ln,
+            )
+        if e.op in ("==", "<", "<=", ">", ">="):
+            return e
+        raise err_cls(f"{src}: line {ln}: expected a boolean comparison or logical expression, not `{format_expr(e)}`")
+    if isinstance(e, IfExpr):
+        c_pos = desugar_prop_expr(e.cond, bool_names=bool_names, err_cls=err_cls, src=src)
+        c_neg = negate_prop_expr(e.cond, bool_names=bool_names, err_cls=err_cls, src=src)
+        t_e = desugar_prop_expr(_block_single_expr(e.then_blk, err_cls, src, ln), bool_names=bool_names, err_cls=err_cls, src=src)
+        if e.else_blk is None:
+            e_e = BinExpr("==", IntLit(0, line=ln), IntLit(0, line=ln), line=ln)
+        else:
+            e_e = desugar_prop_expr(_block_single_expr(e.else_blk, err_cls, src, ln), bool_names=bool_names, err_cls=err_cls, src=src)
+        return BinExpr("||", _mk_and(c_pos, t_e, line=ln), _mk_and(c_neg, e_e, line=ln), line=ln)
+    if isinstance(e, IdentExpr) and e.name in bool_names:
+        return BinExpr("==", e, IntLit(1, line=ln), line=ln)
+    raise err_cls(f"{src}: line {ln}: expected a boolean assertion, not `{format_expr(e)}`")
+
+
+def negate_prop_expr(e, bool_names=(), err_cls=OclErr, src="<ocl>"):
+    """Exact logical negation of a boolean assertion into pure `&&`/`||`/comparisons."""
+    ln = getattr(e, "line", 0)
+    if isinstance(e, BoolLit):
+        if e.value:
+            return BinExpr("<", IntLit(0, line=ln), IntLit(0, line=ln), line=ln)
+        return BinExpr("==", IntLit(0, line=ln), IntLit(0, line=ln), line=ln)
+    if isinstance(e, UnaryExpr) and e.op == "!":
+        return desugar_prop_expr(e.expr, bool_names=bool_names, err_cls=err_cls, src=src)
+    if isinstance(e, BinExpr):
+        if e.op == "&&":
+            return BinExpr(
+                "||",
+                negate_prop_expr(e.lhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                negate_prop_expr(e.rhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                line=ln,
+            )
+        if e.op == "||":
+            return _mk_and(
+                negate_prop_expr(e.lhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                negate_prop_expr(e.rhs, bool_names=bool_names, err_cls=err_cls, src=src),
+                line=ln,
+            )
+        if e.op == "==":
+            return BinExpr("||", BinExpr("<", e.lhs, e.rhs, line=ln), BinExpr(">", e.lhs, e.rhs, line=ln), line=ln)
+        if e.op == "!=":
+            return BinExpr("==", e.lhs, e.rhs, line=ln)
+        flip = {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+        if e.op in flip:
+            return BinExpr(flip[e.op], e.lhs, e.rhs, line=ln)
+        raise err_cls(f"{src}: line {ln}: cannot negate `{format_expr(e)}` as a boolean assertion")
+    if isinstance(e, IfExpr):
+        c_pos = desugar_prop_expr(e.cond, bool_names=bool_names, err_cls=err_cls, src=src)
+        c_neg = negate_prop_expr(e.cond, bool_names=bool_names, err_cls=err_cls, src=src)
+        t_n = negate_prop_expr(_block_single_expr(e.then_blk, err_cls, src, ln), bool_names=bool_names, err_cls=err_cls, src=src)
+        if e.else_blk is None:
+            e_n = BinExpr("<", IntLit(0, line=ln), IntLit(0, line=ln), line=ln)
+        else:
+            e_n = negate_prop_expr(_block_single_expr(e.else_blk, err_cls, src, ln), bool_names=bool_names, err_cls=err_cls, src=src)
+        return BinExpr("||", _mk_and(c_pos, t_n, line=ln), _mk_and(c_neg, e_n, line=ln), line=ln)
+    if isinstance(e, IdentExpr) and e.name in bool_names:
+        return BinExpr("==", e, IntLit(0, line=ln), line=ln)
+    raise err_cls(f"{src}: line {ln}: cannot negate `{format_expr(e)}` as a boolean assertion")
+
+
+def _tuple_mentions_any(e, names):
+    if not isinstance(e, tuple) or not e:
+        return False
+    if e[0] == "name":
+        return e[1] in names
+    return any(
+        _tuple_mentions_any(x, names) if isinstance(x, tuple)
+        else any(_tuple_mentions_any(y, names) for y in x) if isinstance(x, list)
+        else False
+        for x in e[1:]
+    )
+
+
 def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     """Translate an Ode 2.0 `ContractDecl` into `kcheck/ode.py`'s internal contract dict."""
     args = []
@@ -359,7 +504,10 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
     leaves = []
     spoils = []
     conditions = []
+    post_facts = []
     returns = None
+    result_name = None
+    result_dep = None
     ret_from, ret_below = contract_interval(cd.ret.ty, consts, 'contract result') if cd.ret else (0, None)
     stack = None
     needs = []
@@ -465,6 +613,13 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
     ret_var = cd.ret.name if (cd.ret and cd.ret.name) else "result"
     ret_wbits = _type_width_bits(cd.ret.ty) if cd.ret else 64
+    bool_names = {
+        p.name for p in cd.params
+        if isinstance(p.ty.base, PrimType) and p.ty.base.name == "bool"
+    }
+    if cd.ret is not None and isinstance(cd.ret.ty.base, PrimType) and cd.ret.ty.base.name == "bool":
+        bool_names.add(ret_var)
+        bool_names.add("result")
 
     def _extract_ocl_buf_bound(e, caps, kw):
         if not (isinstance(e, BinExpr) and e.op in ("<", "<=")):
@@ -506,7 +661,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
     for cl in cd.contracts:
         if cl.kind == "requires":
-            for e in cl.items:
+            for e in split_conj_clauses(cl.items):
                 if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
                     if e.callee.name == "aligned" and len(e.args) == 2 and isinstance(e.args[0], IdentExpr):
                         al = eval_const_int(e.args[1], consts)
@@ -529,7 +684,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
                     continue
                 asks.append(expr_to_tuple(e, env_types, consts, slice_len_map, 64, False))
         elif cl.kind == "ensures":
-            for e in cl.items:
+            for e in split_conj_clauses(cl.items):
                 ob = _extract_ocl_buf_bound(e, out_bytes_caps, "ensures")
                 if ob is not None:
                     if ob not in out_bounds:
@@ -558,7 +713,13 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
                         if word_mode and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr):
                             word_mode_fns.add(e.rhs.callee.name)
                         continue
-                conditions.append((expr_to_tuple(e, env_types, consts, slice_len_map, 64, False), None))
+                pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=OclErr)
+                pf_tup = expr_to_tuple(
+                    pf_ast, env_types, consts, slice_len_map, 64, False,
+                    allow_old=False,
+                    fn_param_types=fn_param_types, word_mode_fns=word_mode_fns,
+                )
+                post_facts.append(pf_tup)
         elif cl.kind == "reveal":
             for e in cl.items:
                 t = expr_to_tuple(e, env_types, consts, slice_len_map, 64, False)
@@ -595,17 +756,24 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
     if stack is None:
         raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare `stack(...)`")
+    if returns is not None and ret_var != "result" and post_facts:
+        post_facts = [_rename_tuple_var(pf, ret_var, "result") for pf in post_facts]
     if cd.ret is not None and returns is None:
-        raise OclErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
-    if not (leaves or spoils or conditions or returns is not None):
+        if any(_tuple_mentions_any(pf, {ret_var, "result"}) for pf in post_facts):
+            result_name = ret_var
+            if not _is_trace_type(cd.ret.ty):
+                result_dep = [a for a, _ in args if a not in out_caps]
+        else:
+            raise OclErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
+    if not (leaves or spoils or conditions or post_facts or returns is not None):
         raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
     return dict(
         args=args, ref_modes=dict(ref_params), asks=asks, given=[], leaves=leaves, spoils=spoils,
-        returns=returns, ret_from=ret_from, ret_below=ret_below,
-        out_bounds=out_bounds, reg_bounds=reg_bounds, stack=stack, calls=[],
+        returns=returns, result_name=result_name, ret_from=ret_from, ret_below=ret_below,
+        out_bounds=out_bounds, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack, calls=[],
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
-        trace=trace, trace_exprs=trace_exprs, result_dep=None,
+        trace=trace, trace_exprs=trace_exprs, result_dep=result_dep,
         conditions=conditions, calling=calling,
     )
 

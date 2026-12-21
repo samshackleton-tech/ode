@@ -522,7 +522,7 @@ pub fn sexpr_is_num(e: &SExpr, want: usize) -> bool {
         && items[1].as_atom().and_then(|s| s.parse::<usize>().ok()) == Some(want)
 }
 
-fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
+pub fn fn_env_arg(c: &FnDecl, x: &str) -> bool {
     use crate::parser::ArgKind;
     let reg_names_ok = |len_nm: &str| c.args.iter().any(|b| b.name == len_nm);
     for a in &c.args {
@@ -618,4 +618,40 @@ pub fn fn_trace_clean(c: &FnDecl, e: &SExpr) -> bool {
         &|b, ex| b.is_empty() && c.trace_exprs.iter().any(|te| te == ex),
         &|x| fn_env_arg(c, x) && !c.hidden.contains(x),
     )
+}
+
+pub fn sexpr_has_or(e: &SExpr) -> bool {
+    let Some([tag, op, a, b]) = e.as_list() else {
+        return false;
+    };
+    if tag.as_atom() != Some("bin") {
+        return false;
+    }
+    match op.as_atom() {
+        Some("||") => true,
+        Some("&&") => sexpr_has_or(a) || sexpr_has_or(b),
+        _ => false,
+    }
+}
+
+pub fn sexpr_names_ok(e: &SExpr, name_ok: &impl Fn(&str) -> bool) -> bool {
+    sexpr_all_clean(e, &[], false, &|_, _| false, name_ok)
+}
+
+pub fn sexpr_is_assert_ok(e: &SExpr, name_ok: &impl Fn(&str) -> bool) -> bool {
+    let Some([tag, op, a, b]) = e.as_list() else {
+        return false;
+    };
+    if tag.as_atom() != Some("bin") {
+        return false;
+    }
+    match op.as_atom() {
+        Some("&&") | Some("||") => {
+            sexpr_is_assert_ok(a, name_ok) && sexpr_is_assert_ok(b, name_ok)
+        }
+        Some("==") | Some("<") | Some("<=") | Some(">") | Some(">=") => {
+            sexpr_names_ok(a, name_ok) && sexpr_names_ok(b, name_ok)
+        }
+        _ => false,
+    }
 }

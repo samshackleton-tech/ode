@@ -1856,7 +1856,9 @@ fn assertion(
     }
 }
 
-pub fn check_fact(
+pub const MAX_DISJ_BRANCHES: usize = 8;
+
+fn check_fact_atom(
     ctx: &FnCtx<'_>,
     fact: &SExpr,
     env: &HashMap<String, SpecVal>,
@@ -1867,6 +1869,75 @@ pub fn check_fact(
         Assertion::Rows(rows) => rows.iter().try_for_each(|r| entail(&st.facts, r, stream)),
         Assertion::Equation(x, y) => expand_eq(ctx, &x, &y, st, stream),
     }
+}
+
+fn check_fact_core(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+    fuel: usize,
+) -> Result<(), String> {
+    if let Some([bin, op, a, b]) = fact.as_list() {
+        if bin.as_atom() == Some("bin") {
+            match op.as_atom() {
+                Some("&&") => {
+                    check_fact_core(ctx, a, env, st, stream, fuel)?;
+                    return check_fact_core(ctx, b, env, st, stream, fuel);
+                }
+                Some("||") => {
+                    let Some(tok) = stream.peek() else {
+                        return Err("need disj\n".to_string());
+                    };
+                    stream.pos += 1;
+                    return match tok {
+                        ProofItem::Tag(nm, 0) if nm == "left" => {
+                            check_fact_core(ctx, a, env, st, stream, fuel)
+                        }
+                        ProofItem::Tag(nm, 0) if nm == "right" => {
+                            check_fact_core(ctx, b, env, st, stream, fuel)
+                        }
+                        ProofItem::Tag(nm, _) if nm == "split" => {
+                            if fuel == 0 {
+                                return Err("disjunctive split depth limit exceeded".to_string());
+                            }
+                            let row = match stream.pop()? {
+                                ProofItem::Know(r) => r.clone(),
+                                _ => return Err("split expects a row (`k ...`)".to_string()),
+                            };
+                            if row.max_var() > st.nvars {
+                                return Err("split row references an unknown variable".to_string());
+                            }
+                            let mut st_pos = st.clone();
+                            st_pos.facts.push(row.clone());
+                            check_fact_core(ctx, fact, env, &mut st_pos, stream, fuel - 1)?;
+                            let mut st_neg = st.clone();
+                            st_neg.facts.push(r_sub(&r_const_i64(-1), &row));
+                            check_fact_core(ctx, fact, env, &mut st_neg, stream, fuel - 1)?;
+                            Ok(())
+                        }
+                        _ => Err(
+                            "expected `left`, `right`, or `split` for a disjunctive assertion"
+                                .to_string(),
+                        ),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+    check_fact_atom(ctx, fact, env, st, stream)
+}
+
+pub fn check_fact(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<(), String> {
+    check_fact_core(ctx, fact, env, st, stream, 4)
 }
 
 pub fn assume_fact(
@@ -1881,6 +1952,87 @@ pub fn assume_fact(
         Assertion::Equation(x, y) => st.eqs.insert(0, (x, y)),
     }
     Ok(())
+}
+
+pub fn prune_branch(
+    st: SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<SymState>, String> {
+    if st.facts.plain(&r_const_i64(-1)) {
+        return Ok(Vec::new());
+    }
+    if matches!(stream.peek(), Some(ProofItem::Tag(nm, 0)) if nm == "dead") {
+        stream.pos += 1;
+        entail(&st.facts, &r_const_i64(-1), stream)?;
+        return Ok(Vec::new());
+    }
+    Ok(vec![st])
+}
+
+pub fn assume_fact_list(
+    ctx: &FnCtx<'_>,
+    fact: &SExpr,
+    env: &HashMap<String, SpecVal>,
+    mut st: SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<SymState>, String> {
+    if let Some([bin, op, a, b]) = fact.as_list() {
+        if bin.as_atom() == Some("bin") {
+            match op.as_atom() {
+                Some("&&") => {
+                    let ga = assume_fact_list(ctx, a, env, st, stream)?;
+                    let mut out = Vec::new();
+                    for g in ga {
+                        let gb = assume_fact_list(ctx, b, env, g, stream)?;
+                        if out.len() + gb.len() > MAX_DISJ_BRANCHES {
+                            return Err(format!(
+                                "disjunctive assertions exceeded branch cap ({MAX_DISJ_BRANCHES})"
+                            ));
+                        }
+                        out.extend(gb);
+                    }
+                    return Ok(out);
+                }
+                Some("||") => {
+                    let mut ga = assume_fact_list(ctx, a, env, st.clone(), stream)?;
+                    let gb = assume_fact_list(ctx, b, env, st, stream)?;
+                    if ga.len() + gb.len() > MAX_DISJ_BRANCHES {
+                        return Err(format!(
+                            "disjunctive assertions exceeded branch cap ({MAX_DISJ_BRANCHES})"
+                        ));
+                    }
+                    ga.extend(gb);
+                    return Ok(ga);
+                }
+                _ => {}
+            }
+        }
+    }
+    assume_fact(ctx, fact, env, &mut st, stream)?;
+    prune_branch(st, stream)
+}
+
+pub fn assume_facts_many(
+    ctx: &FnCtx<'_>,
+    facts: &[SExpr],
+    env: &HashMap<String, SpecVal>,
+    mut states: Vec<SymState>,
+    stream: &mut ProofStream<'_>,
+) -> Result<Vec<SymState>, String> {
+    for fact in facts {
+        let mut next = Vec::new();
+        for g in states {
+            let gs = assume_fact_list(ctx, fact, env, g, stream)?;
+            if next.len() + gs.len() > MAX_DISJ_BRANCHES {
+                return Err(format!(
+                    "disjunctive assertions exceeded branch cap ({MAX_DISJ_BRANCHES})"
+                ));
+            }
+            next.extend(gs);
+        }
+        states = next;
+    }
+    Ok(states)
 }
 
 pub fn sym_reveal_reg(

@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import sexp, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records, encode_proof_lines
+from statement import sexp, sexp_assert, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records, encode_proof_lines
 import built, ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
@@ -177,7 +177,7 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
                 slots.append(int(m[2]))
                 continue
             if line.startswith("fact "):
-                clauses.append("fact " + sexp(of_kinds(_parse_expr(line[5:]), line, kinds, name), seqs))
+                clauses.append("fact " + sexp_assert(of_kinds(_parse_expr(line[5:]), line, kinds, name), seqs))
                 continue
             if line.startswith("decreases "):
                 measure = sexp(_parse_expr(line[10:]), seqs)
@@ -1128,7 +1128,7 @@ def loop_written_regs(raw_ins, at, reg_list):
 # Every `odeprove` reply is parsed ONCE at the boundary by `parse_reply()`.
 NEED_KINDS = frozenset({
     "entail", "branch", "branch_neq", "compare", "below", "shift",
-    "samebyte", "same", "know", "spec", "held", "mut_match",
+    "samebyte", "same", "know", "spec", "held", "mut_match", "disj",
 })
 
 # Subset of SPEC_LOCAL_REFUSALS that specifically mean a `t held k` candidate did not match
@@ -2164,6 +2164,40 @@ class Prover:
                         ok[0] = True
                         return done
                 proof = proof + ["t open 0"]
+            elif what == "disj":                               # disjunctive assertion (`||`): try left arm, right arm, else split on an undecided failed condition
+                fail_cuts = []
+                for arm in ("t left", "t right"):
+                    with self.speculative() as ok:
+                        done = self.solve(proof + [arm], allow_split=allow_split,
+                                          split_depth=split_depth, in_spec=in_spec)
+                        if done is not None:
+                            ok[0] = True
+                            return done
+                        last_r = parse_reply(self.last)
+                        if last_r.is_need("entail") and last_r.raw_goals:
+                            arm_facts = [parse_row(f, last_r.sparse_rows) for f in last_r.raw_facts]
+                            g = parse_row(last_r.raw_goals[0], last_r.sparse_rows)
+                            fail_cuts.append((arm_facts, g))
+                if split_depth < 4:
+                    seen_cuts = set()
+                    for arm_facts, g in fail_cuts:
+                        if not g.c:
+                            continue
+                        row_s = row_text(dict(g.c), g.k)
+                        if row_s in seen_cuts:
+                            continue
+                        seen_cuts.add(row_s)
+                        # Only split on a genuinely undecided linear cut (both g >= 0 and -1 - g >= 0 feasible).
+                        if refutation(arm_facts + [g]) is not None or refutation(arm_facts + [negation(g)]) is not None:
+                            continue
+                        with self.speculative() as ok:
+                            done = self.solve(proof + ["t split", "K " + row_s], allow_split=allow_split,
+                                              split_depth=split_depth + 1, in_spec=in_spec)
+                            if done is not None:
+                                ok[0] = True
+                                return done
+                self.fail(proof, said, in_spec=in_spec)
+                return None
             elif what == "spec":
                 count, opened, held = rep.count, rep.opened, rep.held
                 start_len = len(proof)

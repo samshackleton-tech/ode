@@ -12,22 +12,22 @@ use crate::arith::{
 };
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
-    do_sym_call, tail_frame_operands_ok, validate_calling_conv,
+    do_sym_call, ret_post_env, tail_frame_operands_ok, validate_calling_conv,
 };
 use crate::expr::{
-    assume_fact, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw, check_fact,
-    each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num, eval_slist,
-    expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row, mut_shown,
-    quot_rem, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells, suppose_mut,
-    suppose_range, sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
+    assume_facts_many, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
+    check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
+    eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row,
+    mut_shown, quot_rem, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells,
+    suppose_mut, suppose_range, sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
     ProofStream, Statement,
 };
 use crate::state::{
-    FlagRel, FnCtx, FrameRun, LoopSeen, MutKey, RangeState, RegionLen, SpecVal, SymState,
-    ARM_REGS, X86_REGS,
+    fn_env_arg, sexpr_has_or, sexpr_names_ok, FlagRel, FnCtx, FrameRun, LoopSeen, MutKey,
+    RangeState, RegionLen, SpecVal, SymState, ARM_REGS, X86_REGS,
 };
 use crate::step::{
     aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
@@ -936,6 +936,12 @@ fn check_return_body(
         let rv = SpecVal::Row(st_r.regs[&ctx.ret_reg].clone());
         expand_eq(ctx, &want, &rv, st_r, stream)?;
     }
+    if !ctx.fn_decl.post_facts.is_empty() {
+        let penv = ret_post_env(ctx, st_r);
+        for pf in &ctx.fn_decl.post_facts {
+            check_fact(ctx, pf, &penv, st_r, stream)?;
+        }
+    }
     Ok(())
 }
 
@@ -1067,6 +1073,33 @@ fn settle_stack_at(ctx: &FnCtx<'_>, st: &mut SymState, stream: &mut ProofStream<
     Ok(())
 }
 
+fn check_disj_place_clean(
+    ctx: &FnCtx<'_>,
+    pl: &Place,
+    reg_clean: &dyn Fn(&str) -> bool,
+    frame_clean: &dyn Fn(i64) -> bool,
+    kind: &str,
+) -> Result<(), String> {
+    let clean_name = |x: &str| {
+        if let Some((_, rn)) = pl.names.iter().find(|(nm, _)| nm == x) {
+            reg_clean(rn)
+        } else if let Some((_, o)) = pl.frame_vars.iter().find(|(nm, _)| nm == x) {
+            frame_clean(*o)
+        } else {
+            fn_env_arg(ctx.fn_decl, x) && !ctx.hidden.contains(x)
+        }
+    };
+    for fct in &pl.facts {
+        if sexpr_has_or(fct) && !sexpr_names_ok(fct, &clean_name) {
+            return Err(format!(
+                "at the {kind} {} a disjunctive invariant may only depend on values allowed in the trace",
+                pl.pc
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn onward(
     ctx: &FnCtx<'_>,
@@ -1089,18 +1122,33 @@ fn onward(
                 return check_arrival(ctx, pl, first_j, &mut st, stream, "join place").map(drop);
             }
             let first_j = build_join_first(ctx, base_st, &st, pl)?;
+            check_disj_place_clean(
+                ctx,
+                pl,
+                &|r| !first_j.marks.get(r).copied().unwrap_or(true),
+                &|o| {
+                    !first_j
+                        .gen_slot_marks
+                        .get(&o)
+                        .copied()
+                        .unwrap_or_else(|| first_j.stack_mem.get(&o).map_or(true, |(_, m)| *m))
+                },
+                "join place",
+            )?;
             check_arrival(ctx, pl, &first_j, &mut st, stream, "join place")?;
-            let mut gj = generalize_state(ctx, pl, &first_j);
-            let penv2 = build_place_env(ctx, pl, &gj, "join place")?;
-            for fct in &pl.facts {
-                assume_fact(ctx, fct, &penv2, &mut gj, stream)?;
+            let gj0 = generalize_state(ctx, pl, &first_j);
+            let penv2 = build_place_env(ctx, pl, &gj0, "join place")?;
+            let mut gjs = assume_facts_many(ctx, &pl.facts, &penv2, vec![gj0], stream)?;
+            for gj in &mut gjs {
+                suppose_lanes_cells(ctx, pl, gj)?;
+                suppose_range(ctx, pl, &penv2, gj, stream)?;
+                suppose_mut(ctx, pl, &penv2, gj, stream)?;
             }
-            suppose_lanes_cells(ctx, pl, &mut gj)?;
-            suppose_range(ctx, pl, &penv2, &mut gj, stream)?;
-            suppose_mut(ctx, pl, &penv2, &mut gj, stream)?;
             let mut next_jstack = jstack.clone();
             next_jstack.insert(pc);
-            explore(ctx, false, base_st, seen, &next_jstack, jdone, gj, pc, stream, fuel)?;
+            for gj in gjs {
+                explore(ctx, false, base_st, seen, &next_jstack, jdone, gj, pc, stream, fuel)?;
+            }
             jdone.insert(pc, first_j);
             return Ok(());
         }
@@ -1109,6 +1157,15 @@ fn onward(
             return arrive_loop(ctx, pl, entry, &mut st, stream);
         }
         // First arrival at this loop place: check invariants, generalize, push onto `seen`.
+        let marked = place_marked_set(ctx, pl);
+        let marked_frame = place_marked_frame_set(ctx, pl);
+        check_disj_place_clean(
+            ctx,
+            pl,
+            &|r| !st.marks.get(r).copied().unwrap_or(true) && !marked.contains(r),
+            &|o| !st.stack_mem.get(&o).map_or(true, |(_, m)| *m) && !marked_frame.contains(&o),
+            "place",
+        )?;
         check_place_clauses(ctx, pl, &st, "place")?;
         let penv = build_place_env(ctx, pl, &st, "place")?;
         for fct in &pl.facts {
@@ -1141,29 +1198,35 @@ fn onward(
         }
         first_snap.vec = kept_vec;
 
-        let mut pst = generalize_state(ctx, pl, &first_snap);
-        let penv2 = build_place_env(ctx, pl, &pst, "place")?;
-        for fct in &pl.facts {
-            assume_fact(ctx, fct, &penv2, &mut pst, stream)?;
+        let pst0 = generalize_state(ctx, pl, &first_snap);
+        let penv2 = build_place_env(ctx, pl, &pst0, "place")?;
+        let mut psts = assume_facts_many(ctx, &pl.facts, &penv2, vec![pst0], stream)?;
+        for pst in &mut psts {
+            suppose_lanes_cells(ctx, pl, pst)?;
+            suppose_range(ctx, pl, &penv2, pst, stream)?;
+            suppose_mut(ctx, pl, &penv2, pst, stream)?;
         }
-        suppose_lanes_cells(ctx, pl, &mut pst)?;
-        suppose_range(ctx, pl, &penv2, &mut pst, stream)?;
-        suppose_mut(ctx, pl, &penv2, &mut pst, stream)?;
+        let mut branches = Vec::with_capacity(psts.len());
+        for mut pst in psts {
+            let dec_val = if let Some(ref dec_e) = pl.decreases {
+                let dr = eval_sexpr_num(ctx, dec_e, &penv2, &mut pst, Some(stream))?;
+                entail(&pst.facts, &dr, stream)?;
+                Some(dr)
+            } else {
+                None
+            };
+            branches.push((pst, dec_val));
+        }
 
-        let dec_val = if let Some(ref dec_e) = pl.decreases {
-            let dr = eval_sexpr_num(ctx, dec_e, &penv2, &mut pst, Some(stream))?;
-            entail(&pst.facts, &dr, stream)?;
-            Some(dr)
-        } else {
-            None
-        };
-
-        let mut next_seen = seen.to_vec();
-        next_seen.push(LoopSeen { pc, dec: dec_val, first: first_snap });
-        let inner_base = pst.clone();
-        let empty_jstack = HashSet::new();
-        let mut inner_jdone = HashMap::new();
-        return explore(ctx, true, &inner_base, &next_seen, &empty_jstack, &mut inner_jdone, pst, pc, stream, fuel);
+        for (pst, dec_val) in branches {
+            let mut next_seen = seen.to_vec();
+            next_seen.push(LoopSeen { pc, dec: dec_val, first: first_snap.clone() });
+            let inner_base = pst.clone();
+            let empty_jstack = HashSet::new();
+            let mut inner_jdone = HashMap::new();
+            explore(ctx, true, &inner_base, &next_seen, &empty_jstack, &mut inner_jdone, pst, pc, stream, fuel)?;
+        }
+        return Ok(());
     }
 
     explore(ctx, trunk, base_st, seen, jstack, jdone, st, pc, stream, fuel)
@@ -1588,6 +1651,9 @@ fn explore(
                         if !c.lanes.is_empty() {
                             return Err(format!("tail callee `{tval_str}` with lane table not allowed"));
                         }
+                        if !c.post_facts.is_empty() || !ctx.fn_decl.post_facts.is_empty() {
+                            return Err(format!("tail call with `postfact` not supported"));
+                        }
                         let c_keeps = callee_keeps_set(ctx.is_arm, c);
                         let c_ret_reg = callee_ret_reg(ctx.is_arm, c);
                         if c_ret_reg != ctx.ret_reg {
@@ -1609,7 +1675,8 @@ fn explore(
                         }
                         check_frame_restored(ctx, &st, stream, "tail call")?;
                         tail_frame_operands_ok(ctx, c, &st)?;
-                        do_sym_call(ctx, c, &tval_str, &mut st, 0, 0, true, stream)?;
+                        let mut gs = do_sym_call(ctx, c, &tval_str, st, 0, 0, true, stream)?;
+                        let mut st = gs.pop().ok_or("tail call produced no state")?;
                         if result_follows_trace(ctx) && st.marks[&ctx.ret_reg] {
                             return Err("at a tail call, the returned value may depend on data kept out of the trace".to_string());
                         }
@@ -1684,16 +1751,35 @@ fn explore(
                     if sp_c.rem_euclid(req_al) != 0 {
                         return Err(format!("at a call, the stack offset from entry must be a known multiple of {req_al} bytes"));
                     }
-                    do_sym_call(
+                    let mut gs = do_sym_call(
                         ctx,
                         c,
                         &callee_nm,
-                        &mut st,
+                        st,
                         sp_c,
                         if ctx.is_arm { 0 } else { 8 },
                         false,
                         stream,
                     )?;
+                    let Some(last_g) = gs.pop() else {
+                        return Ok(());
+                    };
+                    if gs.is_empty() {
+                        st = last_g;
+                    } else {
+                        for mut g in gs {
+                            settle_stack_at(ctx, &mut g, stream)?;
+                            onward(ctx, false, &cur_base, seen, jstack, jdone, g, next_pc, stream, fuel)?;
+                        }
+                        let mut g_last = last_g;
+                        settle_stack_at(ctx, &mut g_last, stream)?;
+                        let nxt_base = if trunk && jdone.is_empty() {
+                            g_last.clone()
+                        } else {
+                            cur_base.clone()
+                        };
+                        return onward(ctx, trunk, &nxt_base, seen, jstack, jdone, g_last, next_pc, stream, fuel);
+                    }
                 }
                 EffStmt::Return(link_opt) => {
                     if ctx.is_arm {

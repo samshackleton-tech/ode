@@ -919,7 +919,7 @@ def checkCallAligns (s : ESym) (c : Contract) : Bool :=
 
 def callClausesOk (c : Contract) : Bool :=
   c.needsIf.isEmpty && c.lanes.isEmpty && c.valArrays.isEmpty && c.mbounds.isEmpty &&
-  c.regBounds.isEmpty && c.preLines.isEmpty && c.atLeast.isEmpty &&
+  c.regBounds.isEmpty && c.preLines.isEmpty && c.atLeast.isEmpty && c.postFacts.isEmpty &&
   c.stackBits.isNone && c.inouts.isEmpty && allDistinctStr (c.args.map Prod.fst) &&
   (c.bounds.all fun (x, _) => c.args.any fun (y, k) => y == x && match k with | .number => true | _ => false) &&
   (match c.result with | none => true | some rn => !c.args.any (fun (x, _) => x == rn))

@@ -13,7 +13,7 @@ In Crucible 34B, strong models repeatedly hit four specification-language roadbl
 3. **Scalar relational and conditional helper postconditions (`postFacts`):** `Contract` currently allows only an exact equation `result == EXPR` and a constant `retRange` (`lo <= result < hi`). Helper contracts like `ensures result <= src.len`, `ensures start <= result`, `ensures result == 128 || result < n`, and `ensures result == 0 || result <= src.len` were all rejected — forcing authors to re-derive relational facts in callers.
 4. **Scalar `spec fn` preconditions (`preFacts`):** `Contract.preLines` only accepts pure linear inequalities over parameters; `requires spec.hdr_ok(src, src.len) == 1` was rejected even though `establish` and `suppose` already handle `.value (SCall ...)` facts in `s.spec`.
 
-The goal is to support all four cleanly with **minimal verifier growth** (Meter 2), **zero changes** to the 11 protected theorems in `proof-core/test_sound.py`, **zero changes** to `symCall`'s signature (`symCall_sound` untouched), and **exact 1-to-1 parity** between Lean 4 (`Core.lean` + `Sound*.lean`) and Rust (`verify2-rs/`).
+The goal is to support all four cleanly with **minimal verifier growth** (Meter 2), **zero changes** to the 11 protected theorems in `proof-core/test_sound.py`, **zero changes** to `symCall`'s signature (`symCall_sound` intact), and **exact 1-to-1 parity** between Lean 4 (`Core.lean` + `Sound*.lean`) and Rust (`verify2-rs/`).
 
 ## 2. Design Overview
 
@@ -57,27 +57,25 @@ Assert ::= Atom                                           -- existing `assertion
 - **Loop soundness (`SoundTop.lean`):** One induction on the concrete measure quantified over **all** states satisfying the full `p.facts` disjunction (not per branch): cover lemma gives some live `g_i`, `seval_sound` proves `⟦d_i⟧ = concrete_measure`, and `arrive` establishes the full `p.facts` against the common `first` and checks `d_i - d' - 1 ≥ 0`.
 - **Joins (`isJoin`):** Explore all live generalized branches `g_i` from `pc'` keeping branch-local nested joins local, and publish `⟨p, first⟩` into `jdone` **only after every branch succeeds**.
 
-### 2.3 Helper `preFacts` and `postFacts` on `Contract` (`Contract.lean`, `Reader.lean`, `Core.lean`, `verify2-rs`)
+- **Note on `preFacts` (checked against `proof-core/test_sound.py`):** The protected theorem statements `Ode.verify_all_trace` and `Ode.verify_all_result` assume only `f.contract.pre p a` (which does not take `defs`). Adding a `defs`-dependent `preFacts` assumption on entry would violate those protected statements. We therefore **drop `preFacts`** from `Contract`, keeping `Contract.pre`, `entrySym`, and `callPreOk` 100% intact and focusing the kernel change solely on `Assert` (`&&`/`||`) + scalar-only `postFacts` (inside `Contract.post defs s s'`).
 
-Add two optional fields to `Contract` (default `[]`) with deliberately minimal, distinct scopes:
+### 2.3 Helper `postFacts` on `Contract` (`Contract.lean`, `Reader.lean`, `Core.lean`, `verify2-rs`)
+
+Add ONE optional field to `Contract` (default `[]`):
 ```lean
-preFacts  : List SExpr := []   -- `.statement`: `prefact EXPR` (atomic only — NO `||`, NO entry fan-out!)
 postFacts : List SExpr := []   -- `.statement`: `postfact EXPR` (scalar-only: atomic, `&&`, `||`)
 ```
 
 1. **Syntactic enforcement in BOTH `Reader.lean` and Rust `verify2-rs/src/parser.rs`:**
-   - `preFacts`: atomic only (no `||` — zero entry fan-out!); may name scalar parameters, `.len`, and `spec fn` calls over read-only regions; `result` refused.
    - `postFacts`: scalar-only (`result` / `c.result`, scalar parameters, `.len`, constants, arithmetic — **no buffer/region reads at all**, eliminating all entry-vs-return memory-aliasing hazards!); `result` refused on void functions; parameter names colliding with `result` or `c.result` refused.
-2. **Typed entry-vs-return binding (one rule, four sites):**
-   - Callee entry (`verify`): `fold (suppose ctx (symEnv ctx.contract)) s0 ctx.contract.preFacts` (single state, zero branching).
+2. **Typed entry-vs-return binding (one rule, two sites):**
    - Callee return (`symReturnBody`, inside existing `symReturnSplit`): `fold (establish ctx (retPostEnv ctx s)) s ctx.contract.postFacts`, where `retPostEnv` binds args to entry symbols (`symEnv ctx.contract`) and `result` / `c.result` to `.lin (s.reg ctx.contract.retReg)`.
-   - Caller before call (`callPreOk`): `fold (establish ctx (calleeEnv ...)) s c.preFacts` (reusing existing `calleeEnv`).
-   - Caller after call (`symNext` right after `let s' ← symCall ctx s name c`): `supposeMany ctx (callPostEnv ctx c s s') s' c.postFacts`, freezing caller actual scalar args & `.len` from pre-call `s` (valid in `s'` since `symCall` preserves `s'.nvars >= s.nvars` monotonically) and binding `result` / `c.result` to `.lin (s'.reg c.retReg)`. When `postFacts` yields multiple branches, `trunk` becomes false in `exploreNexts` (documented and tested with a downstream `join place`).
+   - Caller after call (`symNextBody` right after `let s' ← symCall ctx s name c`): `supposeMany ctx (callPostEnv ctx c s s') s' c.postFacts`, freezing caller actual scalar args & `.len` from pre-call `s` (valid in `s'` since `symCall` preserves `s'.nvars >= s.nvars` monotonically) and binding `result` / `c.result` to `.lin (s'.reg c.retReg)`. When `postFacts` yields multiple branches, `trunk` becomes false in `exploreNexts` (documented and tested with a downstream `join place`).
 3. **Tail calls, second trace pass, and `ExecVerify`:**
-   - **Direct tail-call shortcut (`SoundTail.lean`):** gated on **all four** empty (`c.preFacts.isEmpty && c.postFacts.isEmpty && ctx.contract.preFacts.isEmpty && ctx.contract.postFacts.isEmpty`).
-   - **Second trace pass (`forResult` in `SoundTop.lean`):** `(c.forResult rh).preFacts = c.preFacts` and `(c.forResult rh).postFacts = c.postFacts`; both passes run `verify` over the same `Contract`, exploring identical branches in identical order.
-   - **`ExecVerify.lean` & Rust `exec.rs`:** reject non-empty `preFacts` or `postFacts` on executable roots (`ExecVerify` uses Core's `verify` directly for helper proofs).
-   - **Future Meter 2 cleanup noted:** `preFacts` subsumes `preLines` and `postFacts` subsumes `retRange`; keep legacy fields now so all 11 protected theorem statements stay unchanged, and note retiring them in a follow-up once proven out.
+   - **Direct tail-call shortcut (`tailFits`):** gated on `c.postFacts.isEmpty && ctx.contract.postFacts.isEmpty`.
+   - **Second trace pass (`forResult` in `SoundTop.lean`):** `(c.forResult rh).postFacts = c.postFacts`; both passes run `verify` over the same `Contract`, exploring identical branches in identical order.
+   - **`ExecVerify.lean` & Rust `exec.rs`:** reject non-empty `postFacts` on executable roots (`ExecVerify` uses Core's `verify` directly for helper proofs).
+   - **Future Meter 2 cleanup noted:** `postFacts` subsumes `retRange`; keep `retRange` now so all 11 protected theorem statements stay intact.
 
 ### 2.4 Prover Support (`proof-core/prove.py` + `proof-core/ProveMain.lean`)
 - On `need disj`, `prove.py` tries `t left`, restarting cleanly at the saved proof cursor and trying `t right` on failure.
@@ -90,7 +88,7 @@ postFacts : List SExpr := []   -- `.statement`: `postfact EXPR` (scalar-only: at
 ## 3. Meter Impact & Verification Plan
 
 - **Meter 1 (Language Report & EBNF):** Small net simplification — removes artificial bans on `&&` in `ensures`, `||`/`!=` in `invariant`, scalar relational `ensures`, and scalar `spec fn` `requires`.
-- **Meter 2 (`Core.lean`, `Sound*.lean`, `verify2-rs`):** Exact line counts to be measured and reported in the landing commit (expected ~70–90 lines in `Core.lean`, ~180–260 lines in `Sound*.lean` including `AssertHolds` + `symCall_sound` `meets` threading, ~80–100 lines in `verify2-rs`). **All 11 protected theorem statements in `proof-core/test_sound.py` stay unchanged** (proof bodies in `SoundCall.lean`/`SoundTop.lean` are extended to thread `preFacts`/`postFacts`), and all existing `.proof` streams replay byte-for-byte unchanged.
+- **Meter 2 (`Core.lean`, `Sound*.lean`, `verify2-rs`):** Measured line deltas: `Core.lean` net `+181` (`+217/-36`), `Contract`+`Reader`+`ExecVerify` net `+72` (`+75/-3`), `Sound*.lean` net `+1552` (`+1963/-411`), `verify2-rs` net `+403` (`+466/-63`). **All 11 protected theorem statements in `proof-core/test_sound.py` stay intact**, and all existing `.proof` streams replay byte-for-byte identically.
 - **Causal tests (cold `ODE_PROOF_CACHE=0`, `--verifier both`, WH x86-64 + M6 arm64):**
   1. `invariant found == 128 || found < i` + indexing `a[found]` after `if found != 128` (including cross-arm backedge and infeasible-branch pruning before `decreases`).
   2. 3-way disjunctive invariant with nested `&&` (`limit == n || (rle == 0 && ...) || (rle == 1 && ...)`) and `if c { P } else { Q }` lowering.
