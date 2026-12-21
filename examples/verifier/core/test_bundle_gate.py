@@ -1,8 +1,11 @@
-"""Dual-ISA verification and native self-verification tests for Stage 9B M5
-`bundle_gate` (`bundle_gate_spec.ode`, `bundle_gate.ode`): pure-Ode
-`.accord.proof` bundle header, `order:` CID (`accord_<52-char-b32>`), unique
-`=== accord-proof ===` separator, and composed `sp_parse` proof-section
-validator (Route 4 self-check on its own `.accord.proof`!)."""
+"""Dual-ISA verification and native tests for Stage 9B M5 `bundle_gate`
+(`bundle_gate_spec.ode`, `bundle_gate.ode`): the format of a `.accord.proof`
+section (header, `order:` line ending in `accord_<52-char-b32>`, one
+`=== accord-proof ===`, and every proof line as `sp_parse` reads it).
+
+The format says nothing about whether the proof is right. The last part of
+`test_02` shows it: a wrong proof and altered machine code both pass here, and
+`odeverify` and `ode-verify2` refuse both."""
 import ctypes
 import os
 import platform
@@ -118,7 +121,7 @@ class TestBundleGate(unittest.TestCase):
             self.assertEqual(cids["x86_64"], cids["arm64"])
 
     @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64", "native x86-64 Linux only")
-    def test_02_native_self_verify_and_all_stage9b_bundles(self):
+    def test_02_native_formats_and_what_a_format_does_not_say(self):
         with tempfile.TemporaryDirectory(prefix="ode_bundle_nat_") as td:
             tdp = Path(td)
             obj, so = tdp / "bg.o", tdp / "bg.so"
@@ -135,7 +138,7 @@ class TestBundleGate(unittest.TestCase):
                 fn(ctypes.byref(out), ctypes.byref(src), len(buf))
                 return _decode(bytes(out))
 
-            # 1. Self-verification on bundle_gate's OWN `.accord.proof` (Route 4!)
+            # 1. The format of bundle_gate's own `.accord.proof`
             self_b = _extract_bundle(obj)
             sg, sw = run(self_b), _py_verify_bundle(self_b)
             self.assertEqual(sg["ok"], 1, sg)
@@ -180,6 +183,26 @@ class TestBundleGate(unittest.TestCase):
                 self.assertEqual(got["stage"], want_stage, (want_stage, got))
                 self.assertEqual(got["sp_err"], want_sp_err, (want_sp_err, got))
                 self.assertEqual(got, want, (got, want))
+
+            # 4. What a format does not say: each change below leaves the section well formed, so it
+            #    passes here, and each real verifier refuses it.
+            raw = obj.read_bytes()
+            sections = ode_audit.parse_elf64(raw)["by_name"]
+            proof, text = sections[".accord.proof"][0], sections[".text"][0]
+            wrong = self_b.replace(b"\nq 0 1\n", b"\nq 1 1\n", 1)
+            self.assertNotEqual(wrong, self_b)
+            self.assertEqual(len(wrong), proof["size"])
+            wrong_proof = raw[:proof["offset"]] + wrong + raw[proof["offset"] + proof["size"]:]
+            at = text["offset"]
+            other_code = raw[:at] + bytes([raw[at] ^ 1]) + raw[at + 1:]
+            changed = tdp / "changed.o"
+            for name, data in (("wrong proof", wrong_proof), ("altered machine code", other_code)):
+                changed.write_bytes(data)
+                self.assertEqual(run(_extract_bundle(changed))["ok"], 1, name)
+                for verifier in ("odeverify", "verify2"):
+                    res = ode_audit.audit_binary(str(changed), expect_contract=EXPECTED_CID, verifier=verifier)
+                    self.assertNotEqual(res["verdict"], "shown", (name, verifier))
+                    print(f"[bundle_gate] {name}: format accepted, {verifier}: {res['verdict']}")
 
 
 if __name__ == "__main__":

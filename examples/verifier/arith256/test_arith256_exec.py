@@ -17,9 +17,10 @@ Exercises:
    `_start` proof mutated and refused (70/70 controls per ISA = 140/140 total).
 5. On Linux x86-64: live zero-libc execution of standalone `./arith256-verify` on 32
    adversarial 254-bit sparse Report-269 stream controls, 11-byte chunked OS pipe, exact
-   `1,048,576 B` max stdin & `1,048,577 B` fail-stop exit 1, AND **100.000% live
-   self-verification** across ALL proof groups in BOTH `arith256-verify-x86`'s own `.accord.proof`
-   AND `arith256-verify-arm`'s `.accord.proof` plus 100 missing-premise / mutated-step controls.
+   `1,048,576 B` max stdin & `1,048,577 B` fail-stop exit 1, every arithmetic step (`q` line)
+   in the `.accord.proof` of both `arith256-verify-x86` and `arith256-verify-arm`, and 100
+   missing-premise / mutated-step controls. A `q` line says that a row follows from the rows it
+   names; whether those follow from the machine code is not asked here.
 """
 from concurrent.futures import ProcessPoolExecutor
 import os
@@ -273,7 +274,7 @@ class Arith256ExecTests(unittest.TestCase):
         sys.platform == "linux" and platform.machine() in ("x86_64", "amd64"),
         "native Linux x86-64 static execution",
     )
-    def test_live_zero_libc_adversarial_bounds_and_100pct_self_verification(self):
+    def test_live_zero_libc_adversarial_bounds_and_own_arithmetic(self):
         exe = str(self.exes["x86"])
 
         # 1. All 32 adversarial stream controls
@@ -309,9 +310,9 @@ class Arith256ExecTests(unittest.TestCase):
         self.assertEqual(r_over.returncode, 1)
         self.assertEqual(r_over.stdout, b"")
 
-        # 4. 100.000% LIVE SELF-VERIFICATION of BOTH x86-64 and arm64 `.accord.proof`!
+        # 4. Every arithmetic step in the program's own proof, for both x86-64 and arm64
         for tag in ("x86", "arm"):
-            with self.subTest(self_verify_arch=tag):
+            with self.subTest(own_proof_arch=tag):
                 sections = _extract_accord_proof_sections(self.exes[tag])
                 total_groups = sum(len(grps) for _, grps in sections)
                 self.assertGreater(total_groups, 3500, f"too few proof groups for {tag}")

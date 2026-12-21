@@ -2641,7 +2641,7 @@ class Prover:
                             and wanted_fn in callees
                         ):
                             elem_ks.append((i, hc))
-                if draining_row and elem_ks and not inside_opening:
+                if elem_ks and not inside_opening and (draining_row or not held_ks):
                     prev_hist = open_hist
                     saved_fuel_hit = self.spec_fuel_hit
                     self._open_held_hist = open_hist + ((elem_ks[0][1], wanted_call, len(held_calls)),)
@@ -2714,22 +2714,9 @@ class Prover:
                                 ok_e[0] = True
                                 return done
                         self.spec_fuel_hit = saved_fuel_hit
-                    saved_fuel_hit = self.spec_fuel_hit
                     done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                     if done is not None: return done
                     if self.hard_refusal: return None
-                    if not draining_row and elem_ks and not inside_opening and not held_ks and not saved_fuel_hit and len(open_hist) < 4:
-                        self.spec_fuel_hit = saved_fuel_hit
-                        self._open_held_hist = open_hist + ((elem_ks[0][1], wanted_call, len(held_calls)),)
-                        try:
-                            with self.speculative(restore_diag=True, fallback_last=before, fallback_proof=before_proof) as ok_oh:
-                                done = self.solve(proof + [f"t open_held {elem_ks[0][0]}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
-                                if done is not None:
-                                    ok_oh[0] = True
-                                    return done
-                        finally:
-                            self._open_held_hist = prev_outer_hist
-                        self.spec_fuel_hit = saved_fuel_hit
                     if not self.last or (self.last.startswith("refused:") and parse_reply(self.last).is_held_mismatch):
                         self.last = said; self.last_proof = proof
                     self.note(proof, said + ' (no value held fits, and opening the use does not do)')

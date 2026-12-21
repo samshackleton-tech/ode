@@ -47,7 +47,7 @@ class TestStdModules(unittest.TestCase):
         src = ("""\
 use vec = "__H_VEC__"
 
-spec fn vec_spec(ws: &[u32; 4], c0: u64, c1: u64) -> [u32; 4] {
+spec fn vec_spec(ws: [4]u32, c0: u64, c1: u64) -> [4]u32 {
     let r0 = [ws[i] >>> 16 for i in 0..4]
     let r1 = [r0[i] >>> 25 for i in 0..4]
     let p = [lo(c0), hi(c0), lo(c1), hi(c1)]
@@ -55,15 +55,15 @@ spec fn vec_spec(ws: &[u32; 4], c0: u64, c1: u64) -> [u32; 4] {
     [r1[i] ^ p[i] ^ iv[i] for i in 0..4]
 }
 
-extern "C" fn f_vec_all(out: &out [u32; 4], src: &[u32; 4], c0: u64, c1: u64)
-    ensures out == vec_spec(src, c0, c1)
+extern "C" fn f_vec_all(out dst: [4]u32, src: [4]u32, c0: u64, c1: u64)
+    ensures dst == vec_spec(src, c0, c1)
 {
     let v: u32x4 = src.u32x4(0)
     let r0: u32x4 = vec.rotr32(v, 16)
     let r1: u32x4 = vec.rotl32(r0, 7)
     let p: u32x4 = vec.pack_u64x2(c0, c1)
     let iv: u32x4 = vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
-    out.u32x4(0) := r1 ^ p ^ iv
+    dst.u32x4(0) := r1 ^ p ^ iv
 }
 """).replace("__H_VEC__", h_vec)
         p_arm = ode_unified.parse_unified(src, src="test_vec.ode", stores=STORES, target="arm64")
@@ -75,7 +75,7 @@ extern "C" fn f_vec_all(out: &out [u32; 4], src: &[u32; 4], c0: u64, c1: u64)
         src_tr = ("""\
 use vec = "__H_VEC__"
 
-spec fn tr4(ws: &[u32; 16]) -> [u32; 16] {
+spec fn tr4(ws: [16]u32) -> [16]u32 {
     [
         ws[0], ws[4], ws[8],  ws[12],
         ws[1], ws[5], ws[9],  ws[13],
@@ -84,18 +84,18 @@ spec fn tr4(ws: &[u32; 16]) -> [u32; 16] {
     ]
 }
 
-extern "C" fn f_transpose(out: &out [u32; 16], src: &[u32; 16])
-    ensures out == tr4(src)
+extern "C" fn f_transpose(out dst: [16]u32, src: [16]u32)
+    ensures dst == tr4(src)
 {
     var r0: u32x4 := src.u32x4(0)
     var r1: u32x4 := src.u32x4(16)
     var r2: u32x4 := src.u32x4(32)
     var r3: u32x4 := src.u32x4(48)
-    vec.transpose_4x4(&mut r0, &mut r1, &mut r2, &mut r3)
-    out.u32x4(0) := r0
-    out.u32x4(16) := r1
-    out.u32x4(32) := r2
-    out.u32x4(48) := r3
+    vec.transpose_4x4(mut r0, mut r1, mut r2, mut r3)
+    dst.u32x4(0) := r0
+    dst.u32x4(16) := r1
+    dst.u32x4(32) := r2
+    dst.u32x4(48) := r3
 }
 """).replace("__H_VEC__", h_vec)
         for arch in ("x86_64", "arm64"):
@@ -104,18 +104,18 @@ extern "C" fn f_transpose(out: &out [u32; 16], src: &[u32; 16])
         src_rot = ("""\
 use vec = "__H_VEC__"
 
-spec fn rot_spec(ws: &[u32; 4]) -> [u32; 4] {
+spec fn rot_spec(ws: [4]u32) -> [4]u32 {
     let a = [ws[1], ws[2], ws[3], ws[0]]
     let b = [ws[2], ws[3], ws[0], ws[1]]
     let c = [ws[3], ws[0], ws[1], ws[2]]
     [a[i] ^ b[i] ^ c[i] for i in 0..4]
 }
 
-extern "C" fn f_rot_lanes(out: &out [u32; 4], src: &[u32; 4])
-    ensures out == rot_spec(src)
+extern "C" fn f_rot_lanes(out dst: [4]u32, src: [4]u32)
+    ensures dst == rot_spec(src)
 {
     let v: u32x4 = src.u32x4(0)
-    out.u32x4(0) := vec.rot_lanes(v, 1) ^ vec.rot_lanes(v, 2) ^ vec.rot_lanes(v, 3)
+    dst.u32x4(0) := vec.rot_lanes(v, 1) ^ vec.rot_lanes(v, 2) ^ vec.rot_lanes(v, 3)
 }
 """).replace("__H_VEC__", h_vec)
         for arch in ("x86_64", "arm64"):
@@ -124,14 +124,14 @@ extern "C" fn f_rot_lanes(out: &out [u32; 4], src: &[u32; 4])
         src_avx512 = ("""\
 use vec = "__H_VEC__"
 
-spec fn r12(ws: &[u32; 4]) -> [u32; 4] { [ws[i] >>> 12 for i in 0..4] }
+spec fn r12(ws: [4]u32) -> [4]u32 { [ws[i] >>> 12 for i in 0..4] }
 
-extern "C" fn f_rotr_avx512(out: &out [u32; 4], src: &[u32; 4])
-    ensures out == r12(src)
+extern "C" fn f_rotr_avx512(out dst: [4]u32, src: [4]u32)
+    ensures dst == r12(src)
     needs(avx512)
 {
     for x86_64 needs(avx512) {
-        out.u32x4(0) := vec.rotr32(src.u32x4(0), 12)
+        dst.u32x4(0) := vec.rotr32(src.u32x4(0), 12)
     }
 }
 """).replace("__H_VEC__", h_vec)
@@ -145,11 +145,11 @@ extern "C" fn f_rotr_avx512(out: &out [u32; 4], src: &[u32; 4])
         src = ("""\
 use b = "__H_BYTES__"
 
-spec fn sum_u16s(buf: &[u8]) -> nat {
+spec fn sum_u16s(buf: []u8) -> nat {
     (buf[0] + 256 * buf[1]) + (buf[2] * 256 + buf[3])
 }
 
-extern "C" fn f_bytes(buf: &[u8]) -> u64
+extern "C" fn f_bytes(buf: []u8) -> u64
     requires buf.len >= 4
     ensures result == sum_u16s(buf)
     stack(0)

@@ -1,4 +1,4 @@
-"""Dual-ISA verification and live self-verification of Stage 9B Milestone M1
+"""Dual-ISA verification and native runs of Stage 9B Milestone M1
 (`examples/verifier/core/row.ode`: 128 KiB local stack mutable byte arena
 254-bit sparse linear-inequality & `.accord.proof` `q` certificate engine).
 
@@ -11,8 +11,9 @@ Checks:
    and `Core.lean::negation` over the binary arena).
 3. Native Linux x86-64 execution via `ctypes`:
    - 32/32 Report-269 254-bit adversarial stream controls (matching `arith256`),
-   - 100.000% live self-verification on ALL real `.accord.proof` `q` groups
-     extracted from `check_row_stream`'s own packed ELF object,
+   - every `q` line of `check_row_stream`'s own `.accord.proof`: that each follows from
+     the rows it names. Whether those rows follow from the machine code and the contract
+     is not asked here; `odeverify` and `ode-verify2` ask it,
    - 50/50 missing-premise negative controls refused,
    - `row_arena_demo` 100-bit sparse linear combination & contradiction check.
 """
@@ -144,10 +145,10 @@ class TestCoreRowArena(unittest.TestCase):
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertIn("shown:", r.stdout)
 
-    def test_02_check_row_stream_dual_isa_and_self_verify(self):
+    def test_02_check_row_stream_dual_isa_and_its_own_arithmetic(self):
         """Cold dual-ISA pack & audit of `check_row_stream` (`--verifier both`),
-        cross-ISA contract ID identity, 32/32 adversarial controls, and 100% live
-        self-verification on its own `.accord.proof`."""
+        cross-ISA contract ID identity, 32/32 adversarial controls, and every `q` line
+        (arithmetic step) of its own `.accord.proof`."""
         old_cache = os.environ.get("ODE_PROOF_CACHE")
         os.environ["ODE_PROOF_CACHE"] = "0"
         try:
@@ -186,7 +187,7 @@ class TestCoreRowArena(unittest.TestCase):
                         got = fn(payload, len(payload))
                         self.assertEqual(got, exp, f"adversarial case {name}: got {got}, expected {exp}")
 
-                    # 2. 100.000% live self-verification on BOTH x86_64 and arm64 own `.accord.proof`!
+                    # 2. Every arithmetic step of its own proof, for both x86_64 and arm64
                     for arch in ("x86_64", "arm64"):
                         prf = _read_accord_proof(objs[arch].read_bytes())
                         sections = _extract_proof_groups(prf)
@@ -196,11 +197,11 @@ class TestCoreRowArena(unittest.TestCase):
                         t0 = time.monotonic()
                         ok = 0
                         for payload, cnt in batches:
-                            self.assertEqual(fn(payload, len(payload)), 1, f"{arch} self-verify batch failed")
+                            self.assertEqual(fn(payload, len(payload)), 1, f"{arch} own proof: batch refused")
                             ok += cnt
                         self.assertEqual(ok, total_groups)
                         dt_ms = (time.monotonic() - t0) * 1000.0
-                        print(f"[row.ode M1] {arch} self-verified {ok}/{total_groups} proof groups in {dt_ms:.2f} ms")
+                        print(f"[row.ode M1] {arch} own proof: {ok}/{total_groups} arithmetic steps in {dt_ms:.2f} ms")
 
                         # 50 missing-premise negative controls per ISA
                         neg_ok = 0

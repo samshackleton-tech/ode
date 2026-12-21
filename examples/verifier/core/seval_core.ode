@@ -1,5 +1,7 @@
 // Stage 9B M3C: pure-Ode 8 KiB hash-consed `SVal` DAG evaluator, algebraic
-// normalizer, 64-bit constant folder, and iterative `get(put(...))` resolver.
+// normalizer, 64-bit constant folder, and iterative `get(put(...))` resolver,
+// driven by a list of 16-byte commands. It reads no contract text: it is a part for
+// a verifier, not one.
 
 use ev = "seval_core_spec.ode"
 

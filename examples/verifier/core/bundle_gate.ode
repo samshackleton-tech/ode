@@ -1,7 +1,10 @@
-// Stage 9B M5: pure-Ode `.accord.proof` bundle verifier composing
-// `sp_parse.ode` (via `use`) with exact `=== accord-helpers ===\n` header check,
-// `order:` symbol list & `accord_<52-char-b32>` CID validator, and unique
-// `\n=== accord-proof ===\n` separator check.
+// Stage 9B M5: the format of a `.accord.proof` section, read by `sp_parse.ode`
+// (via `use`) with an exact `=== accord-helpers ===\n` header, an `order:` symbol
+// list ending in `accord_<52-char-b32>`, and one `\n=== accord-proof ===\n`.
+//
+// This reads the proof's text only. A section accepted here may still hold a wrong
+// proof: whether the machine code keeps its contract is for `odeverify` and
+// `ode-verify2` to say (`test_bundle_gate.py` shows both cases).
 
 use sp = "sp_parse_spec.ode"
 use spf = "sp_parse.ode"

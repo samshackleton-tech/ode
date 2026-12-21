@@ -1,6 +1,9 @@
-// Stage 9B M4: pure-Ode 4 KiB dual-ISA symbolic executor (16 GPRs, 32 stack
-// slots, flags, snapshot/join widening, wrapping ALU + algebraic folding, and
-// constant-time noninterference gates).
+// Stage 9B M4: a 4 KiB symbolic machine state (16 GPRs, 32 stack slots, flags,
+// snapshot/join widening, wrapping ALU + algebraic folding, and constant-time
+// noninterference gates), driven by a list of 16-byte micro-ops.
+//
+// It decodes no x86-64 or AArch64 instruction and reads no proof: it is a part for
+// a verifier, not one.
 
 use sx = "sym_exec_spec.ode"
 

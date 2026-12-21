@@ -3333,6 +3333,28 @@ extern "C" fn summarize_diff_len(mut dst: [32]vartime u8, src: []vartime u8)
                 self.assertEqual(aud["verdict"], "shown", aud)
                 self.assertLess(dt, 10.0)
 
+    def test_19_record_fields_open_before_the_wanted_use(self):
+        """The fields of an `out` record have to be opened (`t open_held`) before the use that is
+        wanted (`t open`). With the order turned round, `load_q_coef` of `row.ode` has no proof
+        within the search budget; this asks for that one function, in seconds."""
+        core = Path(__file__).resolve().parent.parent / "examples" / "verifier" / "core"
+        src = f"""
+use rs = "{core / 'row_spec.ode'}"
+use r = "{core / 'row.ode'}"
+
+extern "C" fn load_one(mut st: [131072]vartime u8, txt: []vartime u8, q: vartime u64, e: vartime u64, dst_off: vartime u64)
+    requires txt.len <= 1048576
+    ensures st == rs.load_q_coef_spec(old(st), txt, q, e, dst_off)
+    stack(4096)
+{{
+    r.load_q_coef(mut st, txt, q, e, dst_off)
+}}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                aud, _, _ = _pack_and_audit(src, fn_name="load_one", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+
 
 if __name__ == "__main__":
     unittest.main()
