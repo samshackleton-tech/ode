@@ -2816,6 +2816,292 @@ extern "C" fn two_64k_arenas(i: trace u64, v: u64, frame(arm64) k: trace u64) ->
                 self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
                 self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
 
+    def test_15_reborrow_mut_fuel_and_open_held(self):
+        """Report 285: (1) read-only reborrowing `&st` of caller `&mut [u8; N]` across scalar,
+        `&out Struct`, disjoint `&mut`/`&`, and `&[trace u8; N]` calls; (2) `MUT_FUEL = 200` on
+        `> 8`-deep `[u8; N]` spec bodies; (3) `t open_held` draining `&out Struct` `__ode2_elem_*`
+        inside `&mut [u8; N]` functions; and (4) wire-level negative controls on both verifiers."""
+
+        # --- Positive 1 + 2 + 3: read-only reborrow + &out Struct (`t open_held`) + 12-deep `MUT_FUEL` ---
+        src_pos = """
+struct Pair {
+    hi: u64,
+    lo: u64,
+}
+
+spec fn pair_h(x: nat, y: nat) -> nat {
+    (x + y) % 256
+}
+
+spec fn pair_l(x: nat, y: nat) -> nat {
+    (x ^ y) % 256
+}
+
+spec fn deep_step(st: [u8; 64], k: nat, v: nat) -> [u8; 64] {
+    let a0 = pair_h(st[k], st[k + 1])
+    let a1 = pair_l(st[k], st[k + 1])
+    let a2 = (a0 + a1) % 256
+    let a3 = (a2 + v) % 256
+    let a4 = a3 % 256
+    let a5 = a4 % 256
+    let a6 = a5 % 256
+    let a7 = a6 % 256
+    let a8 = a7 % 256
+    let a9 = a8 % 256
+    let a10 = a9 % 256
+    if k < 63 {
+        let s1 = st with [k: a0]
+        let s2 = s1 with [k + 1: a1]
+        s2 with [0: a10]
+    } else {
+        st
+    }
+}
+
+fn read_pair(out: &out Pair, x: u64, y: u64)
+    requires x < 256, y < 256
+    ensures out.hi == pair_h(x, y)
+    ensures out.lo == pair_l(x, y)
+    ensures out.hi < 256
+    ensures out.lo < 256
+    stack(0)
+{
+    out.hi := (x + y) & 255
+    out.lo := (x ^ y) & 255
+}
+
+fn read_sum(b: &[u8; 64], k: trace u64) -> u64
+    requires k < 63
+    ensures result == b[k]
+    stack(0)
+{
+    let v: u64 = b[k]
+    return v
+}
+
+fn read_one(b: &[trace u8; 16], k: trace u64) -> trace u64
+    requires k < 16
+    ensures result == b[k]
+    stack(0)
+{
+    let v: trace u64 = b[k]
+    return v
+}
+
+fn copy_one(dst: &mut [u8; 16], src: &[u8; 16], k: trace u64)
+    requires disjoint(dst, src, 1), k < 16
+    ensures dst == old(dst) with [k: src[k]]
+    stack(0)
+{
+    let v: u8 = src[k]
+    dst[k] := v
+}
+
+extern "C" fn reborrow_open_held(st: &mut [u8; 64], k: trace u64, v: u8) -> u64
+    requires k < 63
+    ensures st == deep_step(old(st), k, v)
+    ensures result == pair_h(old(st)[k], old(st)[k + 1])
+    stack(128)
+{
+    let x: u64 = read_sum(&st, k)
+    let y: u64 = st[k + 1]
+    frame var p: Pair
+    read_pair(&out p, x, y)
+    let h: u64 = p.hi
+    let l: u64 = p.lo
+    let s: u64 = (h + l) & 255
+    let t: u64 = (s + v) & 255
+    st[k] := h
+    st[k + 1] := l
+    st[0] := t
+    return h
+}
+
+extern "C" fn reborrow_disjoint_and_clean(a: &mut [trace u8; 16], b: &mut [trace u8; 16], k: trace u64, x: trace u8) -> trace u64
+    requires disjoint(a, b, 1), k < 16
+    ensures b == old(b) with [k: x]
+    ensures a == old(a) with [k: x]
+    ensures result == if x == 0 { 1 } else { 2 }
+    stack(64)
+{
+    b[k] := x
+    let got: trace u64 = read_one(&b, k)
+    copy_one(&mut a, &b, k)
+    if got == 0 {
+        return 1
+    }
+    return 2
+}
+
+extern "C" fn reborrow_tail(b: &mut [trace u8; 16], k: trace u64, x: trace u8) -> trace u64
+    requires k < 16
+    ensures b == old(b) with [k: x]
+    ensures result == x
+    stack(0)
+{
+    b[k] := x
+    return read_one(&b, k)
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            for fn_nm in ("reborrow_open_held", "reborrow_disjoint_and_clean", "reborrow_tail"):
+                with self.subTest(pos=fn_nm, arch=arch):
+                    aud, dt, _ = _pack_and_audit(src_pos, fn_name=fn_nm, arch=arch)
+                    self.assertEqual(aud["verdict"], "shown", aud)
+                    self.assertLess(dt, 10.0)
+
+        # Native Linux x86-64 execution check for `reborrow_open_held`.
+        if sys.platform == "linux" and os.uname().machine == "x86_64":
+            import ctypes
+            with tempfile.TemporaryDirectory(prefix="ode_mut_exec15_") as td:
+                src_p = Path(td) / "s15.ode"
+                src_p.write_text(src_pos, encoding="utf-8")
+                old_cache = os.environ.get("ODE_PROOF_CACHE")
+                os.environ["ODE_PROOF_CACHE"] = "0"
+                try:
+                    obj_p = Path(td) / "reborrow_open_held.o"
+                    so_p = Path(td) / "reborrow_open_held.so"
+                    res = ode_audit.pack_verified(
+                        str(src_p), out_obj=str(obj_p), fn_name="reborrow_open_held", target="x86_64",
+                        c_abi=True, verifier="both",
+                    )
+                    self.assertEqual(res["verdict"], "shown", res)
+                    subprocess.run(["gcc", "-shared", "-o", str(so_p), str(obj_p)], check=True)
+                    lib = ctypes.CDLL(str(so_p))
+                    sym = getattr(lib, res["symbol"])
+                    sym.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
+                    sym.restype = ctypes.c_uint64
+                    for k_val, v_val in ((0, 7), (5, 19), (62, 200)):
+                        buf = (ctypes.c_uint8 * 64)(*[(i * 11 + 3) & 0xFF for i in range(64)])
+                        orig = list(buf)
+                        h = (orig[k_val] + orig[k_val + 1]) & 0xFF
+                        l = (orig[k_val] ^ orig[k_val + 1]) & 0xFF
+                        t = (((h + l) & 0xFF) + v_val) & 0xFF
+                        exp = list(orig)
+                        exp[k_val] = h
+                        exp[k_val + 1] = l
+                        exp[0] = t
+                        got = sym(ctypes.byref(buf), k_val, v_val)
+                        self.assertEqual(got, h)
+                        self.assertEqual(list(buf), exp)
+                finally:
+                    if old_cache is None:
+                        os.environ.pop("ODE_PROOF_CACHE", None)
+                    else:
+                        os.environ["ODE_PROOF_CACHE"] = old_cache
+
+        # --- Wire-level negative controls (refused by BOTH `odeverify` and `ode-verify2`) ---
+        mut_and_ro_fn = (
+            "fn m_ro\n"
+            "i 0 4 .mov 64 (.reg .rax) (.imm 0)\n"
+            "i 4 5 .ret\n"
+            "arg dst inout 16\n"
+            "arg src bytes 16\n"
+            "ensures dst 0 16 (var dst)\n"
+            "returns (num 0)\n"
+            "retbelow 256\n"
+            "stack 0\n"
+        )
+        out_and_ro_fn = (
+            "fn o_ro\n"
+            "i 0 4 .mov 64 (.reg .rax) (.imm 0)\n"
+            "i 4 5 .ret\n"
+            "arg dst out 16\n"
+            "arg src bytes 16\n"
+            "ensures dst 0 16 (each _ 16 (num 0))\n"
+            "returns (num 0)\n"
+            "retbelow 256\n"
+            "stack 0\n"
+        )
+        ro_trace_fn = (
+            "fn ro_t\n"
+            "i 0 4 .movzx8 .rax (.mem .rdi 0)\n"
+            "i 4 5 .ret\n"
+            "arg src bytes 16\n"
+            "returns (byte (var src) (num 0))\n"
+            "retbelow 256\n"
+            "quiet\n"
+            "stack 0\n"
+        )
+        neg_r = [
+            # R1: aliased `&mut a` + `&a` refused by `outMutReadSafe`
+            (
+                "R1_alias_mut_ro",
+                mut_and_ro_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
+                "i 7 12 .call m_ro\n"
+                "i 12 16 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 16 17 .ret\n"
+                "arg a inout 16\n"
+                "ensures a 0 16 (var a)\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 16\n",
+                "for m_ro\nfor caller\n",
+            ),
+            # R2: aliased `&out a` + `&a` refused by `outMutReadSafe`
+            (
+                "R2_alias_out_ro",
+                out_and_ro_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 7 .mov 64 (.reg .rsi) (.reg .rdi)\n"
+                "i 7 12 .call o_ro\n"
+                "i 12 16 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 16 17 .ret\n"
+                "arg a inout 16\n"
+                "ensures a 0 16 (var a)\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 16\n",
+                "for o_ro\nfor caller\n",
+            ),
+            # R3: dirty `&mut [trace u8; 16]` reborrowed to `&[trace u8; 16]` refused by `runClean`
+            (
+                "R3_dirty_reborrow_ro_trace",
+                ro_trace_fn
+                + "fn caller\n"
+                "i 0 4 .sub 64 (.reg .rsp) (.imm 8)\n"
+                "i 4 7 .mov 8 (.mem .rdi 0) (.reg .rsi)\n"
+                "i 7 12 .call ro_t\n"
+                "i 12 16 .mov 64 (.reg .rax) (.imm 0)\n"
+                "i 16 20 .add 64 (.reg .rsp) (.imm 8)\n"
+                "i 20 21 .ret\n"
+                "arg a inout 16\n"
+                "arg sec number\n"
+                "hidden sec\n"
+                "below sec 256\n"
+                "ensures a 0 16 (put (var a) (num 0) (var sec))\n"
+                "returns (num 0)\n"
+                "retbelow 256\n"
+                "stack 16\n",
+                "for ro_t\nfor caller\n",
+            ),
+            # R4: out-of-range `t open_held 99` refused by both verifiers
+            (
+                "R4_open_held_oob",
+                "def id1 (x) (var x)\n"
+                "fn caller\n"
+                "i 0 3 .mov 64 (.reg .rax) (.reg .rdi)\n"
+                "i 3 4 .ret\n"
+                "arg x number\n"
+                "below x 256\n"
+                "returns (call id1 (var x))\n"
+                "retbelow 256\n"
+                "stack 0\n",
+                "for caller\nt open_held 99\n",
+            ),
+        ]
+        for label, stmt, prf in neg_r:
+            with self.subTest(r285_neg=label):
+                ok_l, out_l, ok_r, out_r = _run_both_verifiers(stmt, prf)
+                self.assertFalse(ok_l, f"odeverify accepted {label}: {out_l}")
+                self.assertFalse(ok_r, f"ode-verify2 accepted {label}: {out_r}")
+                self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
+                self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
+
 
 if __name__ == "__main__":
     unittest.main()

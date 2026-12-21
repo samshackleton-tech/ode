@@ -3774,8 +3774,8 @@ and the proof says `hold`, a fresh non-negative (or 0..255 byte) symbol held for
 where the proof says to open it (`open`), the value its definition then gives it (`deeper` opens it),
 following chained tail-calls up to `fuel` deep. -/
 def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (holdOk : Bool) (hi : Option Nat)
-    (fuel : Nat) (seenF : List String) (s : Sym) (c : SCall) : V (Row × Sym) :=
-  match knownValue s.spec c with
+    (fuel : Nat) (seenF : List String) (s : Sym) (c : SCall) (autoKnown : Bool := true) : V (Row × Sym) :=
+  match (if autoKnown then knownValue s.spec c else none) with
   | some v => pure (v, s)
   | none =>
     match fuel with
@@ -3811,6 +3811,12 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (
                 else refuse "a use of a definition opened where a number is needed, and its value is still no number"
               | _ => refuse "a use of a definition opened where a number is needed, and its value is still no number"
           | none => refuse "no such equal use is known"
+        else if name == "open_held" then
+          match (heldValues s.spec)[k]? with
+          | some (c', _) => do
+            let (s', _) ← deeper s c'
+            heldForWith ctx deeper holdOk hi fuel seenF s' c false
+          | none => refuse "no such held value to open"
         else refuse "a number is expected (or a use of a definition whose value is held)"
       | some _ => refuse "a number is expected (or a use of a definition whose value is held)"
       | none =>
@@ -3826,8 +3832,10 @@ def heldForWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (
         let eqLine := if eqs.isEmpty then "" else s!"e {String.intercalate " " eqs}\n"
         fun _ => .error s!"need held\nc {(heldValues s.spec).length}\nm {String.intercalate " " ms}\n{holdLine}{eqLine}{ctx.advice.heldMeta s c}"
 
+def HELD_FUEL : Nat := 64
+
 def heldFor (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (holdOk : Bool) (hi : Option Nat) (s : Sym) (c : SCall) : V (Row × Sym) :=
-  heldForWith ctx deeper holdOk hi DEEP [] s c
+  heldForWith ctx deeper holdOk hi HELD_FUEL [] s c
 
 /-- A result where a number is needed: a number, or a use of a definition whose value is held or found. -/
 def numberVWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (holdOk : Bool) (s : Sym) : SRes → V (Row × Sym)
@@ -4921,6 +4929,10 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
       entail s2.facts (Lin.sub v2 v1)
       pure s2) s touched
 
+/-- Maximum expression-AST nesting depth (`let`/`if`/`with`/unfold) for `evalMutSpec` and `evalPlaceMut`.
+Matches `verify2-rs` (`200`). -/
+def MUT_FUEL : Nat := 200
+
 /-- Check a full-run `ensures` on a byte-mode mutable `&mut [u8; N]` run via `evalMutSpec` + `mutEq`. -/
 def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym :=
   if e.lo != .num 0 || e.hi != .num (n : Int) then
@@ -4929,7 +4941,7 @@ def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure
     match s.muts.lookup (.out w) with
     | none => refuse "mutable byte run state is not available at return"
     | some (mvAct, _) => do
-      let (mvSpec, s1) ← evalMutSpec ctx n (peelPuts mvAct).1 DEEP env s e.value
+      let (mvSpec, s1) ← evalMutSpec ctx n (peelPuts mvAct).1 MUT_FUEL env s e.value
       mutEq ctx s1 mvAct mvSpec
 
 /-- One `ensures RUN[lo .. hi] = LIST`, at the return: canonicalizes any forwarding `(each ...)` call
@@ -6486,8 +6498,16 @@ def frameBytesVal (s : Sym) (cw : Int) (cnt : Nat) : Option SVal :=
       | some fr => some (.seq fr.len fr.f fr.args fr.elemBytes)
       | none => none
 
+/-- Is external caller mutable run `w` provably disjoint from every output of callee `c`? -/
+def outMutReadSafe (ctx : Ctx) (c : Contract) (s : Sym) (w : Nat) : Bool :=
+  c.outs.all fun (_, ro, _) =>
+    match findOut (s.reg ro) ctx.contract.outs 0 with
+    | some (.out w' _) => w' != w
+    | _ => (frameAt s ro).isSome
+
 /-- What a called function's names are, on symbols: a number is what its register holds at the call; a run
-of bytes is one of the runs this function was itself given (whole, or a proved in-bounds sub-slice). -/
+of bytes is one of the runs this function was itself given (whole, or a proved in-bounds sub-slice), a
+tracked local stack buffer, or a disjoint caller byte-mode mutable run reborrowed read-only. -/
 def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → List Nat → Option (List (String × SVal))
   | (n, .number) :: args, r :: regs => (calleeEnv ctx c s args regs).map fun env => (n, SVal.lin (s.reg r)) :: env
   | (n, .bytes len) :: args, r :: regs =>
@@ -6509,12 +6529,19 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
       match findRunSlice ctx s r lrow with
       | some (j, off, slen) => some ((n, SVal.slice j off slen) :: env)
       | none =>
-        match Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)), s.sp with
-        | some cw, some sp =>
-          if sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt then
-            (frameBytesVal s cw cnt).map fun sv => (n, sv) :: env
-          else none
-        | _, _ => none
+        let frameRes := match Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP)), s.sp with
+          | some cw, some sp =>
+            if sp ≤ cw ∧ cw + (cnt : Int) ≤ 0 ∧ 0 < cnt then
+              (frameBytesVal s cw cnt).map fun sv => (n, sv) :: env
+            else none
+          | _, _ => none
+        match frameRes with
+        | some res => some res
+        | none =>
+          match callerMutAt ctx s r cnt with
+          | some (.out w, mv, _) =>
+            if outMutReadSafe ctx c s w then some ((n, mv) :: env) else none
+          | _ => none
     | _, _ => none
   | (_, .out _) :: args, _ :: regs => calleeEnv ctx c s args regs
   | (_, .fixed _) :: _, _ :: _ => none          -- (a called function given a run of a fixed count: not here yet)
@@ -7497,7 +7524,7 @@ def symCallFrameInit (ctx : Ctx) (s : Sym) (c : Contract) (cw : Int) (n : Nat) (
       callBoundsOk s c
       let t0 := (s.afterCall c sp).killFrameOverlap cw n
       let t ← assumeCallRet ctx c s t0
-      let (mvPost, s1) ← evalPlaceMut ctx n true DEEP env t e.value
+      let (mvPost, s1) ← evalPlaceMut ctx n true MUT_FUEL env t e.value
       let cleanPost := (callCleanFrameOut ctx s c).isSome
       let mvPost' := setMutPutClean cleanPost mvPost
       pure { s1 with muts := setMut s1.muts (.frame cw n) mvPost' cleanPost }
@@ -8156,7 +8183,7 @@ def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (tgt 
             muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) }
         | .frame cw fn => (s.afterCall c sp).killFrameOverlap cw fn
       let t ← assumeCallRet ctx c s t0
-      let (mvPost, s1) ← evalPlaceMut ctx n true DEEP env t e.value
+      let (mvPost, s1) ← evalPlaceMut ctx n true MUT_FUEL env t e.value
       let cleanPost := (callCleanMutOut ctx s c).isSome
       let mvPost' := setMutPutClean cleanPost mvPost
       pure { s1 with muts := setMut s1.muts tgt mvPost' cleanPost }
@@ -8242,14 +8269,18 @@ def runClean (ctx : Ctx) (s : Sym) (r : Nat) (l : RegionLen) : Bool :=
       | some (base, _) => !ctx.contract.hiddenAt base
       | none => false
     | none =>
-      match l, frameAt s r, s.sp with
-      | .const n, some cw, some sp =>
-        decide (sp ≤ cw) &&
-        ((s.q.frq.any fun (o, len, eb) => decide (o ≤ cw) && decide (cw + (n : Int) ≤ o + ((len * eb : Nat) : Int))) ||
-         (match s.muts.lookup (.frame cw n) with
-          | some (mv, bc) => decide (-(ctx.contract.stack : Int) ≤ cw) && decide (cw + (n : Int) ≤ 0) && decide (0 < n) && mutAllClean bc mv
-          | none => false))
-      | _, _, _ => false
+      match l with
+      | .const n =>
+        let frqOk := match frameAt s r, s.sp with
+          | some cw, some sp =>
+            decide (sp ≤ cw) &&
+            (s.q.frq.any fun (o, len, eb) => decide (o ≤ cw) && decide (cw + (n : Int) ≤ o + ((len * eb : Nat) : Int)))
+          | _, _ => false
+        frqOk ||
+        (match callerMutAt ctx s r n with
+         | some (_, mv, bc) => mutAllClean bc mv
+         | none => false)
+      | .reg _ => false
 
 /-- Is `x` a callee argument whose value at the call is already unmarked in `s`? -/
 def callArgClean (ctx : Ctx) (s : Sym) (c : Contract) (x : String) : Bool :=
@@ -8871,7 +8902,7 @@ def mutShownOne (ctx : Ctx) (kind : String) (p : Place) (env : List (String × S
         if quiet && !mutAllClean bcAct mvAct then
           refuse s!"at the {kind} {p.pc} mutable run {runNm} may depend on values kept out of the trace"
         else do
-          let (mvSpec, s1) ← evalMutSpec ctx n (peelPuts mvAct).1 DEEP env s expr
+          let (mvSpec, s1) ← evalMutSpec ctx n (peelPuts mvAct).1 MUT_FUEL env s expr
           mutEq ctx s1 mvAct mvSpec
 
 /-- Check all `mut` clauses of a place on arrival. -/
@@ -8890,7 +8921,7 @@ def supposeMut (ctx : Ctx) (p : Place) (g0 g : Sym) (clause : String × SExpr ×
     if !mutRun ctx w then
       refuse s!"at the place {p.pc} run {runNm} is not a byte-mode mutable run"
     else do
-      let (mv, g1) ← evalPlaceMut ctx n true DEEP (placeEnv ctx p g0) g expr
+      let (mv, g1) ← evalPlaceMut ctx n true MUT_FUEL (placeEnv ctx p g0) g expr
       pure { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet }
 
 /-- Build a generalized symbolic state from snapshot `first` at loop/join place `p`, returning `(g0, g)`. -/

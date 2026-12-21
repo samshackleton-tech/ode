@@ -2174,38 +2174,40 @@ theorem Sym.hold_carry {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
 /-- The value the verifier takes a use of a definition to have is its value (following chained tail-calls). -/
 theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Option Nat)} (D : DeeperSound ctx s0 deeper)
     {holdOk : Bool} {hi : Option Nat} :
-    ∀ {fuel : Nat} {seenF : List String} {ρ : Nat → Int} {s : Sym} {st : State},
+    ∀ {fuel : Nat} {seenF : List String} {autoKnown : Bool} {ρ : Nat → Int} {s : Sym} {st : State},
     Holds ctx s0 ρ s st → WF ctx s →
     ∀ {c : SCall}, c.bounded s.nvars → c.valid ctx s0 ρ →
     ((holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ c (.int n)) ∧
      (∀ b, hi = some b → ∃ n : Nat, n < b ∧ CallValue ctx s0 ρ c (.int n))) →
     ∀ {x : Row} {s' : Sym} {items rest : Items},
-    heldForWith ctx deeper holdOk hi fuel seenF s c items = .ok ((x, s'), rest) →
+    heldForWith ctx deeper holdOk hi fuel seenF s c autoKnown items = .ok ((x, s'), rest) →
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ CallValue ctx s0 ρ' c (.int (ev ρ' x)) ∧ bounded s'.nvars x
-  | 0, _, ρ, s, st, H, wf, c, _, _, _, _, _, _, _, h => by
+  | 0, _, autoKnown, ρ, s, st, H, wf, c, _, _, _, _, _, _, _, h => by
     unfold heldForWith at h
-    cases hk : knownValue s.spec c with
+    cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some v =>
       simp only [hk] at h
+      have hk' : knownValue s.spec c = some v := by cases autoKnown <;> simp at hk; exact hk
+      have m := knownValue_mem hk'
       have := V.pure_ok h
       injection this with h1 _
       injection h1 with h1 h2
       subst h1 h2
-      have m := knownValue_mem hk
       exact ⟨ρ, Carried.here H wf, (H.spec _ m).2, (wf.spec _ m).2⟩
     | none =>
       simp only [hk] at h
       exact (refuse_ok h).elim
-  | fuel + 1, seenF, ρ, s, st, H, wf, c, hc, hcv, hdef, x, s', items, rest, h => by
+  | fuel + 1, seenF, autoKnown, ρ, s, st, H, wf, c, hc, hcv, hdef, x, s', items, rest, h => by
     unfold heldForWith at h
-    cases hk : knownValue s.spec c with
+    cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some v =>
       simp only [hk] at h
+      have hk' : knownValue s.spec c = some v := by cases autoKnown <;> simp at hk; exact hk
+      have m := knownValue_mem hk'
       have := V.pure_ok h
       injection this with h1 _
       injection h1 with h1 h2
       subst h1 h2
-      have m := knownValue_mem hk
       exact ⟨ρ, Carried.here H wf, (H.spec _ m).2, (wf.spec _ m).2⟩
     | none =>
       simp only [hk] at h
@@ -2239,12 +2241,6 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
             next =>
               split at h
               next hok =>
-                unfold holdCallRow at h
-                simp only [hk] at h
-                have := V.pure_ok h
-                injection this with h1 _
-                injection h1 with h1 h2
-                subst h1 h2
                 have heff : ∃ n : Nat,
                     (∀ b, (match knownDefinedNat s.spec c with | some hi' => mergeHi hi hi' | none => hi) = some b → n < b) ∧
                     CallValue ctx s0 ρ c (.int n) := by
@@ -2280,6 +2276,43 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                       obtain ⟨n, hcv'⟩ := hdef.1 hhok
                       exact ⟨n, fun _ hb => by simp at hb, hcv'⟩
                 obtain ⟨n, hlt_eff, hcv_eff⟩ := heff
+                unfold holdCallRow at h
+                cases hk0 : knownValue s.spec c with
+                | some v0 =>
+                  simp only [hk0] at h
+                  have m := knownValue_mem hk0
+                  have hv0_eq : ev ρ v0 = n := by
+                    have := CallValue.unique (H.spec _ m).2 hcv_eff
+                    injection this
+                  have hbf : ∀ g ∈ (match (match knownDefinedNat s.spec c with | some hi' => mergeHi hi hi' | none => hi) with | some (b + 1) => [v0, Lin.sub (Lin.const b) v0] | _ => []),
+                      g.holds ρ ∧ bounded s.nvars g := by
+                    cases heh : (match knownDefinedNat s.spec c with | some hi' => mergeHi hi hi' | none => hi) with
+                    | none => intro g hg; cases hg
+                    | some b =>
+                      cases b with
+                      | zero => intro g hg; cases hg
+                      | succ bm =>
+                        have hltb := hlt_eff (bm + 1) heh
+                        intro g hg; simp only [List.mem_cons, List.mem_nil_iff, or_false] at hg
+                        rcases hg with hg | hg
+                        · rw [hg]; exact ⟨by show 0 ≤ ev ρ v0; omega, (wf.spec _ m).2⟩
+                        · rw [hg]; exact ⟨by show 0 ≤ ev ρ (Lin.sub (Lin.const bm) v0); rw [ev_sub, ev_const]; omega,
+                                 bounded_sub (bounded_const _ _) (wf.spec _ m).2⟩
+                  let hH0 : Holds ctx s0 ρ { s with facts := (match (match knownDefinedNat s.spec c with | some hi' => mergeHi hi hi' | none => hi) with | some (b + 1) => [v0, Lin.sub (Lin.const b) v0] | _ => []) ++ s.facts } st :=
+                    { H with facts := fun g hg => (List.mem_append.mp hg).elim (fun h1 => (hbf g h1).1) (H.facts g) }
+                  let hW0 : WF ctx { s with facts := (match (match knownDefinedNat s.spec c with | some hi' => mergeHi hi hi' | none => hi) with | some (b + 1) => [v0, Lin.sub (Lin.const b) v0] | _ => []) ++ s.facts } :=
+                    { wf with facts := fun g hg => (List.mem_append.mp hg).elim (fun h1 => (hbf g h1).2) (wf.facts g), words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
+                  have := V.pure_ok h
+                  injection this with h1 _
+                  injection h1 with h1 h2
+                  subst h1 h2
+                  exact ⟨ρ, ⟨fun _ _ => rfl, Nat.le_refl _, hH0, hW0⟩, (H.spec _ m).2, (wf.spec _ m).2⟩
+                | none =>
+                simp only [hk0] at h
+                have := V.pure_ok h
+                injection this with h1 _
+                injection h1 with h1 h2
+                subst h1 h2
                 exact Sym.hold_carry H wf hc hcv hcv_eff hlt_eff
               next => exact (refuse_ok h).elim
             next =>
@@ -2373,7 +2406,26 @@ theorem heldForWith_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V
                           have cv_at_2 := (CallValue_agree hbd_c1 c2.agree _).mp cv_at_1
                           exact ⟨ρ2, c1.then c2, cv_at_2, b2⟩
                         next => exact (refuse_ok h2).elim
-              next => exact (refuse_ok h).elim
+              next =>
+                split at h
+                next =>
+                  cases hget : (heldValues s.spec)[k]? with
+                  | none => simp only [hget] at h; exact (refuse_ok h).elim
+                  | some cv =>
+                    rcases cv with ⟨c', v'⟩
+                    simp only [hget] at h
+                    have hmem_hv : SFact.value c' v' ∈ s.spec := heldValues_mem (List.mem_of_getElem? hget)
+                    obtain ⟨⟨s1, _⟩, _, e2, h2⟩ := V.bind_ok h
+                    obtain ⟨ρ1, c1, _⟩ := D e2 H wf (wf.spec _ hmem_hv).1 (H.spec _ hmem_hv).1
+                    have hbd_c1 : c.bounded s1.nvars := SCall.bounded_mono c1.mono hc
+                    have hcv_c1 : c.valid ctx s0 ρ1 := (SCall.valid_agree hc c1.agree).mp hcv
+                    have hdef1 : (holdOk = true → ∃ n : Nat, CallValue ctx s0 ρ1 c (.int n)) ∧
+                        (∀ b, hi = some b → ∃ n : Nat, n < b ∧ CallValue ctx s0 ρ1 c (.int n)) :=
+                      ⟨fun hh => let ⟨n, hn⟩ := hdef.1 hh; ⟨n, (CallValue_agree hc c1.agree _).mp hn⟩,
+                       fun b hb => let ⟨n, hlt, hn⟩ := hdef.2 b hb; ⟨n, hlt, (CallValue_agree hc c1.agree _).mp hn⟩⟩
+                    obtain ⟨ρ2, c2, cv2, b2⟩ := heldForWith_sound D c1.holds c1.wf hbd_c1 hcv_c1 hdef1 h2
+                    exact ⟨ρ2, c1.then c2, cv2, b2⟩
+                next => exact (refuse_ok h).elim
 
 /-- The value the verifier takes a use of a definition to have is its value. -/
 theorem heldFor_sound {ctx : Ctx} {s0 : State} {deeper : Sym → SCall → V (Sym × Option Nat)} (D : DeeperSound ctx s0 deeper)
@@ -4718,16 +4770,16 @@ private theorem heldForWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym 
     (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},
       deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
     {holdOk : Bool} :
-    ∀ (fuel : Nat) {hi : Option Nat} {seenF : List String} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items},
-      heldForWith ctx deeper holdOk hi fuel seenF s c items = .ok ((v, s'), rest) → s'.muts = s.muts
-  | 0, _, _, s, s', c, _, _, _, h => by
+    ∀ (fuel : Nat) {hi : Option Nat} {seenF : List String} {autoKnown : Bool} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items},
+      heldForWith ctx deeper holdOk hi fuel seenF s c autoKnown items = .ok ((v, s'), rest) → s'.muts = s.muts
+  | 0, _, _, autoKnown, s, s', c, _, _, _, h => by
     unfold heldForWith at h
-    cases hk : knownValue s.spec c with
+    cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some _ => simp only [hk] at h; cases V.pure_ok h; rfl
     | none => simp only [hk] at h; exact (refuse_ok h).elim
-  | fuel + 1, hi, seenF, s, s', c, v, items, rest, h => by
+  | fuel + 1, hi, seenF, autoKnown, s, s', c, v, items, rest, h => by
     unfold heldForWith at h
-    cases hk : knownValue s.spec c with
+    cases hk : (if autoKnown then knownValue s.spec c else none) with
     | some _ => simp only [hk] at h; cases V.pure_ok h; rfl
     | none =>
       simp only [hk] at h
@@ -4777,6 +4829,15 @@ private theorem heldForWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym 
                     · simp only [heq, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
                   | _ => exact (refuse_ok h).elim
           simp only [h3, Bool.false_eq_true, ↓reduceIte] at h
+          by_cases h4 : (name == "open_held") = true
+          · simp only [h4, ↓reduceIte] at h
+            cases hget : (heldValues s.spec)[k]? with
+            | none => simp only [hget] at h; exact (refuse_ok h).elim
+            | some cv =>
+              simp only [hget] at h
+              obtain ⟨⟨s1, _⟩, _, hd, h⟩ := V.bind_ok h
+              exact (heldForWith_muts hdeep fuel h).trans (hdeep hd)
+          simp only [h4, Bool.false_eq_true, ↓reduceIte] at h
           exact (refuse_ok h).elim
         | _ => exact (refuse_ok h).elim
 
@@ -4785,7 +4846,7 @@ theorem heldFor_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Na
       deeper s c it = .ok ((s', o), r) → s'.muts = s.muts)
     {holdOk : Bool} {hi : Option Nat} {s s' : Sym} {c : SCall} {v : Row} {items rest : Items}
     (h : heldFor ctx deeper holdOk hi s c items = .ok ((v, s'), rest)) : s'.muts = s.muts :=
-  heldForWith_muts hdeep DEEP h
+  heldForWith_muts hdeep HELD_FUEL h
 
 theorem numberVWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
     (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},

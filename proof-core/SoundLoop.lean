@@ -1167,7 +1167,7 @@ private theorem mutShownOne_sound {p : Program} (E : Setting ctx p s0) (kind : S
         rw [hw] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with hr' hn'; subst hr' hn'
         have hbAct := wf.muts (.out w) mvAct bcAct hmut_mem
         obtain ⟨habB, habV, habL⟩ := peelPuts_base_props hbAct hvAct hmlAct
-        obtain ⟨ρ1, c1, hbSpec, hvSpec, hmlSpec, hvalSpec⟩ := evalMutSpec_sound E DEEP e1 H wf habB habV habL envb envv
+        obtain ⟨ρ1, c1, hbSpec, hvSpec, hmlSpec, hvalSpec⟩ := evalMutSpec_sound E MUT_FUEL e1 H wf habB habV habL envb envv
         have hsemAct1 : semv ctx s0 ρ1 mvAct = .bytes bsAct := by rw [← semv_agree hbAct c1.agree, hsemAct]
         have hvAct1 := (SVal.valid_agree hbAct c1.agree).mp hvAct
         obtain ⟨bsSpec, _, _, hsemSpec⟩ := SVal.mut_bytes hmlSpec hvSpec
@@ -1177,7 +1177,7 @@ private theorem mutShownOne_sound {p : Program} (E : Setting ctx p s0) (kind : S
           refine List.ext_getElem (by simp [hlenAct]) fun k hk1 hk2 => ?_
           rw [List.getElem_map, List.getElem_range]
           exact (hmemAct k (hlenAct ▸ hk1)).symm
-        refine ⟨ρ2, c1.then c2, (mutEq_muts h).trans (evalMutSpec_muts DEEP e1), ?_, ?_⟩
+        refine ⟨ρ2, c1.then c2, (mutEq_muts h).trans (evalMutSpec_muts MUT_FUEL e1), ?_, ?_⟩
         · intro w' r' n' hfo' hw'
           dsimp only at hfo' hw' ⊢
           injection hfo' with hfo'; injection hfo' with hw_eq hn_eq; subst hw_eq hn_eq
@@ -1286,7 +1286,7 @@ private theorem supposeMut_sound {p : Program} (E : Setting ctx p s0) (pl : Plac
         refine ⟨(List.range n).map fun k => (st.mem (s0.reg r + k)).val, by simp, ?_, ?_⟩
         · intro b mb; obtain ⟨k, _, rfl⟩ := List.mem_map.mp mb; exact (st.mem (s0.reg r + k)).isLt
         · rw [henv ρ (Agree.refl _ _)]; exact hve0
-      obtain ⟨ρ1, c1, hbmv, hvmv, hmlmv, hvalmv⟩ := evalPlaceMut_sound E true DEEP e1 H wf envb envv hwit
+      obtain ⟨ρ1, c1, hbmv, hvmv, hmlmv, hvalmv⟩ := evalPlaceMut_sound E true MUT_FUEL e1 H wf envb envv hwit
       rw [henv ρ1 c1.agree] at hvalmv
       have hsem_eq : semv ctx s0 ρ1 mv = .bytes ((List.range n).map fun k => (st.mem (s0.reg r + k)).val) :=
         Value.unique hvalmv hve0
@@ -1328,7 +1328,7 @@ private theorem supposeMut_sound {p : Program} (E : Setting ctx p s0) (pl : Plac
         | false => rw [setMutPutClean_false_clean] at hcl; cases hcl
         | true => exact hqm rfl w r n rfl hw k hk
       · have m1 := (List.mem_filter.mp m').1
-        rw [evalPlaceMut_muts true DEEP e1] at m1
+        rw [evalPlaceMut_muts true MUT_FUEL e1] at m1
         exact (Mm.agree wf.muts c1.agree) k' mv' bc' m1
     · simp only [Bool.eq_false_iff.mpr hmr, Bool.not_false, ↓reduceIte] at h; exact (refuse_ok h).elim
 

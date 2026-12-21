@@ -1557,6 +1557,16 @@ class Prover:
         self.instrs = list(instrs)
         self.reg_list = list(reg_list)
         self.wrap_pcs = set(wrap_pcs)
+        self.def_calls = {}
+        try:
+            with open(statement_path, encoding="utf-8") as _sf:
+                for _ln in _sf:
+                    if _ln.startswith("def "):
+                        _parts = _ln.split(" ", 2)
+                        if len(_parts) >= 3:
+                            self.def_calls[_parts[1]] = set(re.findall(r"\(call\s+([^\s()]+)", _parts[2]))
+        except OSError:
+            pass
         self.tried_clears = set()
         self.saw_undecided_split = False
         self.merged_weighted = False
@@ -2545,6 +2555,64 @@ class Prover:
                 held_ks = list(rep.held_matches) if has_m else list(range(rep.count))
                 start_len = len(proof)
                 before, before_proof = self.last, self.last_proof
+                # Collect any not-yet-opened non-recursive wrapper calls (such as `&out Struct` field
+                # projections, before or after canonicalization) in `s.spec` whose definition body
+                # directly mentions the wanted function.
+                wanted_call = None
+                wanted_fn = None
+                held_calls = []
+                call_counts = {}
+                opened_eq_calls = set()
+                for hl in lines:
+                    if hl.startswith("wanted "):
+                        wanted_call = hl[7:]
+                        wanted_fn = wanted_call.split("(", 1)[0]
+                    elif hl.startswith("held ") or hl.startswith("held_eq "):
+                        parts = hl.split(" ", 2)
+                        if len(parts) == 3 and " = " in parts[2]:
+                            h_idx = int(parts[1])
+                            h_call = parts[2].split(" = ", 1)[0]
+                            if hl.startswith("held_eq "):
+                                opened_eq_calls.add(h_call)
+                            else:
+                                held_calls.append((h_idx, h_call))
+                            call_counts[h_call] = call_counts.get(h_call, 0) + 1
+                open_hist = getattr(self, "_open_held_hist", ())
+                opened_hcs = {hc for hc, _, _ in open_hist}
+                inside_opening = any(
+                    call_counts.get(hc, 0) == 1 and hc not in opened_eq_calls
+                    for hc, _, _ in open_hist
+                )
+                draining_row = any(
+                    call_counts.get(hc, 0) >= 2 and wc == wanted_call
+                    for hc, wc, _ in open_hist
+                )
+                elem_ks = []
+                if wanted_fn is not None:
+                    for i, hc in held_calls:
+                        h_fn = hc.split("(", 1)[0]
+                        callees = self.def_calls.get(h_fn, ())
+                        if (
+                            call_counts[hc] == 1
+                            and hc not in opened_hcs
+                            and h_fn != wanted_fn
+                            and h_fn not in callees
+                            and wanted_fn in callees
+                        ):
+                            elem_ks.append((i, hc))
+                if elem_ks and not inside_opening and (draining_row or not held_ks):
+                    prev_hist = open_hist
+                    saved_fuel_hit = self.spec_fuel_hit
+                    self._open_held_hist = open_hist + ((elem_ks[0][1], wanted_call, len(held_calls)),)
+                    try:
+                        with self.speculative(restore_diag=True, fallback_last=before, fallback_proof=before_proof) as ok_oh:
+                            done = self.solve(proof + [f"t open_held {elem_ks[0][0]}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                            if done is not None:
+                                ok_oh[0] = True
+                                return done
+                    finally:
+                        self._open_held_hist = prev_hist
+                    self.spec_fuel_hit = saved_fuel_hit
                 matched_any = False
                 for trial, trial_rep in self._iter_held_matches(proof, held_ks):
                     if self.hard_refusal or self.furthest_root > start_len:

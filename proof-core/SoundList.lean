@@ -2580,7 +2580,7 @@ theorem symEnsureMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
       rw [hw] at ho'; injection ho' with ho'; injection ho' with _ ho'; injection ho' with hr' hn'; subst hr' hn'
       have hbAct : mvAct.bounded s.nvars := wf.muts (.out w) mvAct bcAct hmut_mem
       obtain ⟨habB, habV, habL⟩ := peelPuts_base_props hbAct hvAct hmlAct
-      obtain ⟨ρ1, c1, hbSpec, hvSpec, hmlSpec, hvalSpec⟩ := evalMutSpec_sound E DEEP e1 H wf habB habV habL hb hv
+      obtain ⟨ρ1, c1, hbSpec, hvSpec, hmlSpec, hvalSpec⟩ := evalMutSpec_sound E MUT_FUEL e1 H wf habB habV habL hb hv
       have hsemAct1 : semv ctx s0 ρ1 mvAct = .bytes bsAct := by
         rw [← semv_agree hbAct c1.agree, hsemAct]
       have hvAct1 : mvAct.valid ctx s0 ρ1 := (SVal.valid_agree hbAct c1.agree).mp hvAct

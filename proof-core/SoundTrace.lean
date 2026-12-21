@@ -1147,7 +1147,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           obtain ⟨lb16, lbk⟩ := Fb.arg hl_in
           obtain ⟨hrq, hlq, hrc⟩ := runClean_spec h
           obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun hbad => by
-            rcases hbad with ⟨_, _, _, _, _, _, hl_eq, _⟩ | ⟨_, _, _, _, _, hl_eq, _⟩ <;> cases hl_eq)
+            rcases hbad with ⟨_, _, _, _, _, _, hl_eq, _⟩ | ⟨_, _, _, _, hl_eq, _⟩ <;> cases hl_eq)
           obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
           obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact lb16)
           have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
@@ -1177,7 +1177,7 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
         simp only [callArgClean.go, str_beq_comm n x, hxn, ite_true] at h
         obtain ⟨hrq, _, hrc⟩ := runClean_spec h
         have hreq : sta.reg r = stb.reg r := A.reg r (Ma.reg r (List.contains_iff_mem.mp hrq))
-        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', cw, sp, mv, bc, hl_eq, hfr, hsp, hle, hcw1, hcw2, hpos, hlk, hall⟩
+        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
         · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
           obtain ⟨hlob, hhib⟩ := hspan Hb rb16 (fun _ hlr => nomatch hlr)
           have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
@@ -1221,32 +1221,14 @@ theorem callArgClean_agree {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
           rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk,
               afterCall_mem Fa.link h8a hnot, afterCall_mem Fb.link h8b hnotb, ← hreq, A.mem _ hmk]
         · injection hl_eq with hn'; subst hn'
-          obtain ⟨base1, n1, hloc1, hmk1⟩ := Mma (.frame cw cnt) mv bc (lookup_mem hlk)
-          obtain ⟨hn1, _, _, _, hbase1⟩ := hloc1
-          rw [hn1] at hmk1; rw [hbase1] at hmk1
-          have hhs := Ea.stack
-          have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
-            have h1 := Ha.reg r ra16; unfold frameAt at hfr
-            have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          have vspa : (sta.reg RSP : Int) = a0.reg RSP + sp := by
-            have h1 := Ha.reg RSP ctx.rsp_lt
-            have h2 := ev_isConst (ρ := ρa) hsp; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          have vspb : (stb.reg RSP : Int) = b0.reg RSP + sp := by
-            have h1 := Hb.reg RSP ctx.rsp_lt
-            have h2 := ev_isConst (ρ := ρb) hsp; rw [ev_sub, ev_var, Hb.entry RSP ctx.rsp_lt] at h2; omega
-          have hrsp_eq : sta.reg RSP = stb.reg RSP := by have := ta.2.2.2.1; omega
+          have Ac := afterCall_alike (p := p) (q := q) (i := i) A (fun _ => hrsp)
           simp only [hxn]
           congr 2
           apply List.map_congr_left
           intro k hk
           have hk' : k < cnt := List.mem_range.mp hk
-          have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
-          have hnotb : stb.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ stb.reg r + k := Or.inr (by omega)
-          have hmk : sta.marks.mem (sta.reg r + k) = false := by
-            have ha : sta.reg r = ((a0.reg RSP : Int) + cw).toNat := by omega
-            rw [ha]; exact hmk1 k hk' (mutAllClean_sound hall k)
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk,
-              afterCall_mem Fa.link h8a hnot, afterCall_mem Fb.link h8b hnotb, ← hreq, A.mem _ hmk]
+          rw [afterCall_reg Fa.link rak, afterCall_reg Fb.link rbk, ← hreq]
+          exact congrArg Fin.val (Ac.mem _ (afterCall_marks_mem_clean (callerMutAt_clean_mem Ea Ha Mma ra16 hcm hall k hk')))
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
         exact callArgClean_agree Ea Eb ta Ha Hb Ma Mma hrsp A Fa Fb h8a h8b hwa hwb args regs x hregs' h
@@ -1897,7 +1879,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           obtain ⟨la16, lak⟩ := Fa.arg hl_in
           obtain ⟨hrq, hlq, hrc⟩ := runClean_spec h
           obtain ⟨b0r, l0r, hmem, hnh0, hspan⟩ := hrc.resolve_right (fun hbad => by
-            rcases hbad with ⟨_, _, _, _, _, _, hl_eq, _⟩ | ⟨_, _, _, _, _, hl_eq, _⟩ <;> cases hl_eq)
+            rcases hbad with ⟨_, _, _, _, _, _, hl_eq, _⟩ | ⟨_, _, _, _, hl_eq, _⟩ <;> cases hl_eq)
           obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => by injection hlr with hlr; subst hlr; exact la16)
           have hhia' : sta.reg r + sta.reg l ≤ a0.reg b0r + l0r.val a0 := hhia
           have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
@@ -1939,7 +1921,7 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
         obtain ⟨hrq, _, hrc⟩ := runClean_spec h
         have hrmk : sta.marks.reg r = false := Ma.reg r (List.contains_iff_mem.mp hrq)
         have hreq : sta.reg r = stb.reg r := A.reg r hrmk
-        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', cw, sp, mv, bc, hl_eq, hfr, hsp, hle, hcw1, hcw2, hpos, hlk, hall⟩
+        rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
         · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun _ hlr => nomatch hlr)
           have hhia' : sta.reg r + cnt ≤ a0.reg b0r + l0r.val a0 := hhia
           simp only [hxn]
@@ -1988,28 +1970,14 @@ theorem callArgClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
           rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
               afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
         · injection hl_eq with hn'; subst hn'
-          obtain ⟨base1, n1, hloc1, hmk1⟩ := Mma (.frame cw cnt) mv bc (lookup_mem hlk)
-          obtain ⟨hn1, _, _, _, hbase1⟩ := hloc1
-          rw [hn1] at hmk1; rw [hbase1] at hmk1
-          have hhs := Ea.stack
-          have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
-            have h1 := Ha.reg r ra16; unfold frameAt at hfr
-            have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-          have vspa : (sta.reg RSP : Int) = a0.reg RSP + sp := by
-            have h1 := Ha.reg RSP ctx.rsp_lt
-            have h2 := ev_isConst (ρ := ρa) hsp; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
+          have Ac := afterCall_alike (p := p) (q := q) (i := i) A (fun _ => hrsp_mk)
           simp only [hxn]
           congr 2
           apply List.map_congr_left
           intro k hk
           have hk' : k < cnt := List.mem_range.mp hk
-          have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
-          have hnotb : sta.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ sta.reg r + k := hrsp_eq ▸ hnot
-          have hmk_mem : sta.marks.mem (sta.reg r + k) = false := by
-            have ha : sta.reg r = ((a0.reg RSP : Int) + cw).toNat := by omega
-            rw [ha]; exact hmk1 k hk' (mutAllClean_sound hall k)
-          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
-              afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
+          rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq]
+          exact congrArg Fin.val (Ac.mem _ (afterCall_marks_mem_clean (callerMutAt_clean_mem Ea Ha Mma ra16 hcm hall k hk')))
       | false =>
         simp only [callArgClean.go, str_beq_comm n x, hxn, Bool.false_eq_true, ite_false] at h
         exact callArgClean_alike Ea hq0 Ha Ma Mma A Fa h8a hwa hclean args regs x hregs' hcin' h
@@ -2304,7 +2272,7 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
       | const _ => exact ⟨rfl, rfl⟩
     refine ⟨hlen_eq.1, fun k hk => ?_⟩
     rw [hlen_eq.2] at hk
-    rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', cw, sp, mv, bc, hl_eq, hfr, hsp, hle, hcw1, hcw2, hpos, hlk, hall⟩
+    rcases hrc with ⟨b0r, l0r, hmem, hnh0, hspan⟩ | ⟨n', cw, sp, o, len, eb, hl_eq, hfr, hsp, hle, hmem, ho1, ho2⟩ | ⟨n', k_m, mv, bc, hl_eq, hcm, hall⟩
     · obtain ⟨hloa, hhia⟩ := hspan Ha ra16 (fun lr hlr => (Fa.arg (la lr hlr)).1)
       have hoff : sta.reg r - a0.reg b0r + k < l0r.val a0 := by omega
       have ha_eq : sta.reg r + k = a0.reg b0r + (sta.reg r - a0.reg b0r + k) := by omega
@@ -2344,23 +2312,8 @@ theorem callQuiet_traceAgree_alike {ctx : Ctx} {p q : Program} {a0 sta stb : Sta
           afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
     · subst hl_eq
       simp only [RegionLen.val] at hk
-      obtain ⟨base1, n1, hloc1, hmk1⟩ := Mma (.frame cw n') mv bc (lookup_mem hlk)
-      obtain ⟨hn1, _, _, _, hbase1⟩ := hloc1
-      rw [hn1] at hmk1; rw [hbase1] at hmk1
-      have hhs := Ea.stack
-      have vra : (sta.reg r : Int) = a0.reg RSP + cw := by
-        have h1 := Ha.reg r ra16; unfold frameAt at hfr
-        have h2 := ev_isConst (ρ := ρa) hfr; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-      have vspa : (sta.reg RSP : Int) = a0.reg RSP + sp := by
-        have h1 := Ha.reg RSP ctx.rsp_lt
-        have h2 := ev_isConst (ρ := ρa) hsp; rw [ev_sub, ev_var, Ha.entry RSP ctx.rsp_lt] at h2; omega
-      have hnot : sta.reg r + k < sta.reg RSP - c.slot ∨ sta.reg RSP ≤ sta.reg r + k := Or.inr (by omega)
-      have hnotb : sta.reg r + k < stb.reg RSP - c.slot ∨ stb.reg RSP ≤ sta.reg r + k := hrsp_eq ▸ hnot
-      have hmk_mem : sta.marks.mem (sta.reg r + k) = false := by
-        have ha : sta.reg r = ((a0.reg RSP : Int) + cw).toNat := by omega
-        rw [ha]; exact hmk1 k hk (mutAllClean_sound hall k)
-      rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq,
-          afterCall_mem Fa.link h8a hnot, afterCall_mem Fa.link (hrsp_eq ▸ h8a) hnotb, A.mem _ hmk_mem]
+      rw [afterCall_reg Fa.link rak, afterCall_reg Fa.link rak, ← hreq]
+      exact Ac.mem _ (afterCall_marks_mem_clean (callerMutAt_clean_mem Ea Ha Mma ra16 hcm hall k hk))
   · have hfa := hqa.2.2.2.1 x r n hm hnh k hk
     have hr_in : r ∈ c.cleanAtEntry := List.mem_cons_of_mem _ (by
       suffices ∀ args regs, (x, r, n) ∈ fixedsIn args regs → r ∈ cleanIn c args regs from this c.args c.argRegs hm

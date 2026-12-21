@@ -1601,9 +1601,7 @@ theorem runClean_spec {ctx : Ctx} {s : Sym} {r : Nat} {l : RegionLen} (h : runCl
         s0.reg b0 ≤ st.reg r ∧ st.reg r + l.val st ≤ s0.reg b0 + l0.val s0) ∨
      (∃ n cw sp o len eb, l = .const n ∧ frameAt s r = some cw ∧ s.sp = some sp ∧ sp ≤ cw ∧
       (o, len, eb) ∈ s.q.frq ∧ o ≤ cw ∧ cw + (n : Int) ≤ o + ((len * eb : Nat) : Int)) ∨
-     (∃ n cw sp mv bc, l = .const n ∧ frameAt s r = some cw ∧ s.sp = some sp ∧ sp ≤ cw ∧
-      -(ctx.contract.stack : Int) ≤ cw ∧ cw + (n : Int) ≤ 0 ∧ 0 < n ∧
-      s.muts.lookup (.frame cw n) = some (mv, bc) ∧ mutAllClean bc mv = true)) := by
+     (∃ n k mv bc, l = .const n ∧ callerMutAt ctx s r n = some (k, mv, bc) ∧ mutAllClean bc mv = true)) := by
   unfold runClean at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨hqr, hql⟩, hmatch⟩ := h
@@ -1664,23 +1662,25 @@ theorem runClean_spec {ctx : Ctx} {s : Sym} {r : Nat} {l : RegionLen} (h : runCl
       cases l with
       | reg _ => simp at hmatch
       | const n =>
-        cases hfr : frameAt s r with
-        | none => simp [hfr] at hmatch
-        | some cw =>
-          cases hsp : s.sp with
-          | none => simp [hfr, hsp] at hmatch
-          | some sp =>
-            simp only [hfr, hsp, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hmatch
-            obtain ⟨hle, hfrq | hmutl⟩ := hmatch
-            · obtain ⟨⟨o, len, eb⟩, hmem, hbd⟩ := List.any_eq_true.mp hfrq
+        simp only [Bool.or_eq_true] at hmatch
+        rcases hmatch with hfrq | hcm
+        · cases hfr : frameAt s r with
+          | none => simp [hfr] at hfrq
+          | some cw =>
+            cases hsp : s.sp with
+            | none => simp [hfr, hsp] at hfrq
+            | some sp =>
+              simp only [hfr, hsp, Bool.and_eq_true, decide_eq_true_eq] at hfrq
+              obtain ⟨hle, hfrq'⟩ := hfrq
+              obtain ⟨⟨o, len, eb⟩, hmem, hbd⟩ := List.any_eq_true.mp hfrq'
               simp only [Bool.and_eq_true, decide_eq_true_eq] at hbd
               exact Or.inr (Or.inl ⟨n, cw, sp, o, len, eb, rfl, rfl, rfl, hle, hmem, hbd.1, hbd.2⟩)
-            · cases hlk : s.muts.lookup (.frame cw n) with
-              | none => simp [hlk] at hmutl
-              | some mb =>
-                rcases mb with ⟨mv, bc⟩
-                simp only [hlk, Bool.and_eq_true, decide_eq_true_eq] at hmutl
-                exact Or.inr (Or.inr ⟨n, cw, sp, mv, bc, rfl, rfl, rfl, hle, hmutl.1.1.1, hmutl.1.1.2, hmutl.1.2, hlk, hmutl.2⟩)
+        · cases hlk : callerMutAt ctx s r n with
+          | none => simp [hlk] at hcm
+          | some kmb =>
+            rcases kmb with ⟨k, mv, bc⟩
+            simp only [hlk] at hcm
+            exact Or.inr (Or.inr ⟨n, k, mv, bc, rfl, hlk, hcm⟩)
 
 theorem inoutsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r n : Nat),
     (x, r, n) ∈ inoutsIn args regs → r ∈ regs
@@ -1789,6 +1789,45 @@ theorem callerMutAt_spec_marks {ctx : Ctx} {s : Sym} {r n : Nat} {k : MutKey} {m
             exact ⟨hlk, rfl, hbd.2, sp, rfl, hbd.1.1.1, hbd.1.1.2, hbd.1.2, hfa⟩
         next => simp at h
 
+/-- Every byte of a clean `callerMutAt` target (`.out w` or `.frame cw n`) is clear of marks in `st.marks.mem`. -/
+theorem callerMutAt_clean_mem {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat → Int} {s : Sym}
+    {r n : Nat} {k : MutKey} {mv : SVal} {bc : Bool}
+    (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem)
+    (hr : r < ctx.nreg) (hcm : callerMutAt ctx s r n = some (k, mv, bc)) (hall : mutAllClean bc mv = true) :
+    ∀ j < n, st.marks.mem (st.reg r + j) = false := by
+  obtain ⟨hlk, hkspec⟩ := callerMutAt_spec_marks hcm
+  obtain ⟨base1, n1, hloc1, hmk⟩ := Mm k mv bc (lookup_mem hlk)
+  cases k with
+  | out w =>
+    obtain ⟨nm, r0, hout, _, hev⟩ := hkspec
+    obtain ⟨_, nm', r0', hout', hbase1⟩ := hloc1
+    rw [hout] at hout'; injection hout' with heq; injection heq with _ heq; injection heq with hr0 hn1
+    subst hr0 hn1 hbase1
+    have vr : st.reg r = s0.reg r0 := by have h1 := H.reg r hr; have h2 := hev H.entry; omega
+    intro j hj; rw [vr]; exact hmk j hj (mutAllClean_sound hall j)
+  | frame cw n' =>
+    obtain ⟨rfl, _, _, _, _, _, _, hfr⟩ := hkspec
+    obtain ⟨rfl, _, _, _, hbase1⟩ := hloc1
+    rw [hbase1] at hmk
+    have hs := E.stack
+    have vr : st.reg r = ((s0.reg RSP : Int) + cw).toNat := by
+      have h1 := H.reg r hr; have h2 := ev_isConst (ρ := ρ) hfr
+      rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2; omega
+    intro j hj; rw [vr]; exact hmk j hj (mutAllClean_sound hall j)
+
+theorem afterCall_marks_mem_clean {p q : Program} {i : Instr} {st : State} {x : Nat}
+    (h : st.marks.mem x = false) : (afterCall p q i st).marks.mem x = false := by
+  cases hl : callLink i with
+  | none =>
+    rw [afterCall_stack hl]
+    show markBytes st.marks.mem (st.reg RSP - 8) 8 false x = false
+    unfold markBytes
+    split
+    · rfl
+    · exact h
+  | some lr =>
+    rw [afterCall_link hl]; exact h
+
 theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (M : MarksOk ctx s0 s.q st) (Mm : MutsMarksOk ctx s0 ρ s.muts st.marks.mem) (H : Holds ctx s0 ρ s st) {c : Contract} (hq : callQuiet ctx s c = true)
     (q : Program) (i : Instr) (F : Fits ctx st i c)
@@ -1843,7 +1882,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
     unfold markBytes
     split
     · rfl
-    · rcases hrc with ⟨b0, l0, hmem, hnh0, hsp_reg⟩ | ⟨n, cw, sp, o, len, eb, hl_eq, hfr, _, _, hmem, ho1, ho2⟩ | ⟨n, cw, sp, mv, bc, hl_eq, hfr, _, _, hcw1, hcw2, hpos, hlk, hall⟩
+    · rcases hrc with ⟨b0, l0, hmem, hnh0, hsp_reg⟩ | ⟨n, cw, sp, o, len, eb, hl_eq, hfr, _, _, hmem, ho1, ho2⟩ | ⟨n, k_m, mv, bc, hl_eq, hcm, hall⟩
       · obtain ⟨hlo, hhi⟩ := hsp_reg H r16 (fun lr hlr => (F.arg (la lr hlr)).1)
         obtain ⟨_, r2⟩ := E.regionAt hmem
         have ha : st.reg r + k = s0.reg b0 + (st.reg r - s0.reg b0 + k) := by omega
@@ -1864,17 +1903,7 @@ theorem callQuiet_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
         rw [ha]; exact o3 _ hk'
       · subst hl_eq
         simp only [RegionLen.val] at hk
-        obtain ⟨base1, n1, hloc1, hmk⟩ := Mm (.frame cw n) mv bc (lookup_mem hlk)
-        obtain ⟨hn1, _, _, _, hbase1⟩ := hloc1
-        rw [hn1] at hmk; rw [hbase1] at hmk
-        have hs := E.stack
-        have vr : st.reg r = ((s0.reg RSP : Int) + cw).toNat := by
-          have h1 := H.reg r r16
-          unfold frameAt at hfr
-          have h2 := ev_isConst (ρ := ρ) hfr
-          rw [ev_sub, ev_var, H.entry RSP ctx.rsp_lt] at h2
-          omega
-        rw [vr]; exact hmk k hk (mutAllClean_sound hall k)
+        exact callerMutAt_clean_mem E H Mm r16 hcm hall k hk
   · have hx := List.all_eq_true.mp hfix (x, r, n) hm
     rcases Bool.or_eq_true_iff.mp hx with hh | hframe
     · exact absurd (List.contains_iff_mem.mp hh) hnot

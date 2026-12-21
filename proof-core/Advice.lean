@@ -316,7 +316,9 @@ def specMetaAtStop (ctx : Ctx) (s : Sym) (goal : SFact) (calls : List SCall) : S
 /-- Show the call at the stopping point and the actual values in `t held` order. -/
 def heldMetaFor (ctx : Ctx) (s : Sym) (needed : SCall) : String :=
   let held := (heldValues s.spec).zipIdx.map fun ((c, v), i) =>
-    s!"held {i} {showCall ctx c} = {heldRow v}\n"
+    let opened := s.spec.any fun | .same a _ => a == c | _ => false
+    let tag := if opened then "held_eq" else "held"
+    s!"{tag} {i} {showCall ctx c} = {heldRow v}\n"
   s!"wanted {showCall ctx needed}\n" ++ String.join held
 
 /-- The frame range is in bounds. Report the first gap in the same order as
@@ -352,7 +354,8 @@ def adviceFor (ctx : Ctx) : Advice :=
     sameByte := fun s r o =>
       s.bytes.any fun (_, r', o') =>
         r' == r && !Lin.sameCoeff o.coeff o'.coeff,
-    specMeta := specMetaFor ctx }
+    specMeta := specMetaFor ctx,
+    heldMeta := heldMetaFor ctx }
 
 /-- Extract variable indices (`>= 16`) mentioned in `gs ...` goal lines of a `need ...` refusal. -/
 private def goalVarsOf (msg : String) : List Nat := Id.run do

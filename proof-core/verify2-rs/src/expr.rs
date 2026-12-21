@@ -763,16 +763,32 @@ fn as_num_with(
     hi: Option<Int>,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
+    stream: Option<&mut ProofStream<'_>>,
+    fuel: usize,
+    hold_ok: bool,
+) -> Result<Row, String> {
+    as_num_with_auto(ctx, v, hi, env, st, stream, fuel, hold_ok, true)
+}
+
+fn as_num_with_auto(
+    ctx: &FnCtx<'_>,
+    v: SpecVal,
+    hi: Option<Int>,
+    env: &HashMap<String, SpecVal>,
+    st: &mut SymState,
     mut stream: Option<&mut ProofStream<'_>>,
     fuel: usize,
     hold_ok: bool,
+    auto_known: bool,
 ) -> Result<Row, String> {
     match v {
         SpecVal::Row(r) => Ok(r),
         SpecVal::Call(_, _) => {
-            for (c0, r0) in held_values(st) {
-                if c0 == v {
-                    return Ok(r0);
+            if auto_known {
+                for (c0, r0) in held_values(st) {
+                    if c0 == v {
+                        return Ok(r0);
+                    }
                 }
             }
             if fuel == 0 {
@@ -850,7 +866,52 @@ fn as_num_with(
                     )),
                 };
             }
-            Err(format!("expected `held`, `hold`, `open`, or `open_eq` for `{v:?}`, got `{tag}`"))
+            if tag == "open_held" {
+                let hv = held_values(st);
+                let (target_call, _) = hv.get(idx).cloned().ok_or_else(|| {
+                    format!("`t open_held {idx}` out of range for {} held value(s)", hv.len())
+                })?;
+                let SpecVal::Call(ref t_fn, ref t_args) = target_call else {
+                    return Err(format!("`t open_held {idx}` target is not a call"));
+                };
+                let def = ctx.defs.get(t_fn).ok_or_else(|| format!("unknown def `{t_fn}`"))?;
+                if def.params.len() != t_args.len() {
+                    return Err(format!("wrong arity for def `{t_fn}`"));
+                }
+                let sub_env: HashMap<String, SpecVal> =
+                    def.params.iter().cloned().zip(t_args.iter().cloned()).collect();
+                let open_hok = open_hold_ok(st, &target_call, t_args);
+                let (val, hi2) = eval_sexpr_mode(ctx, &def.body, &sub_env, st, Some(strm), open_hok)?;
+                match val {
+                    SpecVal::Row(r) => {
+                        let hv2 = held_values(st);
+                        for c0 in reach_calls(&st.eqs, &target_call) {
+                            if let Some((_, r0)) = hv2.iter().find(|(k, _)| *k == c0) {
+                                st.facts.push(r_sub(r0, &r));
+                                st.facts.push(r_sub(&r, r0));
+                            }
+                        }
+                        st.eqs.insert(0, (target_call, SpecVal::Row(r)));
+                    }
+                    SpecVal::Call(_, _) => {
+                        let eff_dn = match known_defined_nat(st, &target_call) {
+                            Some(hi0) => Some(merge_hi(hi0, hi2.clone())),
+                            None => if hi2.is_some() { Some(hi2.clone()) } else { None },
+                        };
+                        if let Some(hi_dn) = eff_dn {
+                            st.defined_nat.insert(0, (val.clone(), hi_dn));
+                        }
+                        st.eqs.insert(0, (target_call, val));
+                    }
+                    other => {
+                        return Err(format!(
+                            "a use of a definition opened where a number is needed, and its value is still no number ({other:?})"
+                        ));
+                    }
+                }
+                return as_num_with_auto(ctx, v, hi, env, st, Some(strm), fuel - 1, hold_ok, false);
+            }
+            Err(format!("expected `held`, `hold`, `open`, `open_eq`, or `open_held` for `{v:?}`, got `{tag}`"))
         }
         other => Err(format!("expected scalar number, got `{other:?}`")),
     }
@@ -884,7 +945,7 @@ pub fn eval_sexpr_num(
     mut stream: Option<&mut ProofStream<'_>>,
 ) -> Result<Row, String> {
     let (v, is_byte) = eval_sexpr_mode(ctx, e, env, st, stream.as_deref_mut(), false)?;
-    as_num_with(ctx, v, is_byte, env, st, stream, 8, false)
+    as_num_with(ctx, v, is_byte, env, st, stream, 64, false)
 }
 
 // Check every lane of the little-endian sum, including the two distinct formals.
@@ -1002,7 +1063,7 @@ fn eval_arguments(
                     found
                 } else {
                     SpecVal::Row(as_num_with(
-                        ctx, v, hi, env, st, stream.as_deref_mut(), 8, false,
+                        ctx, v, hi, env, st, stream.as_deref_mut(), 64, false,
                     )?)
                 }
             }
@@ -1059,8 +1120,8 @@ fn eval_sexpr_mode(
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
             let (raw_r, r_byte) =
                 eval_sexpr_mode(ctx, &items[3], env, st, stream.as_deref_mut(), hold_ok)?;
-            let lv = as_num_with(ctx, raw_l, l_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
-            let rv = as_num_with(ctx, raw_r, r_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
+            let lv = as_num_with(ctx, raw_l, l_byte, env, st, stream.as_deref_mut(), 64, hold_ok)?;
+            let rv = as_num_with(ctx, raw_r, r_byte, env, st, stream.as_deref_mut(), 64, hold_ok)?;
             let out = match bop {
                 "+" => SpecVal::Row(r_add(&lv, &rv)),
                 "-" => {
@@ -1204,7 +1265,7 @@ fn eval_sexpr_mode(
             let (bv, _) = eval_sexpr_mode(ctx, &items[1], env, st, stream.as_deref_mut(), false)?;
             let (idx_raw, idx_byte) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), hold_ok)?;
-            let idx = as_num_with(ctx, idx_raw, idx_byte, env, st, stream.as_deref_mut(), 8, hold_ok)?;
+            let idx = as_num_with(ctx, idx_raw, idx_byte, env, st, stream.as_deref_mut(), 64, hold_ok)?;
             if let SpecVal::Seq(len, f_nm, sargs, eb) = &bv {
                 let total = *len * *eb;
                 if let Some(ref mut strm) = stream {
@@ -1239,7 +1300,7 @@ fn eval_sexpr_mode(
                         env,
                         st,
                         stream.as_deref_mut(),
-                        8,
+                        64,
                         true,
                     )?;
                     let m256 = Int::from(256u32);
@@ -1313,8 +1374,8 @@ fn eval_sexpr_mode(
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
             let (hi_raw, hi_byte) =
                 eval_sexpr_mode(ctx, &items[3], env, st, stream.as_deref_mut(), false)?;
-            let lo = as_num_with(ctx, lo_raw, lo_byte, env, st, stream.as_deref_mut(), 8, false)?;
-            let hi = as_num_with(ctx, hi_raw, hi_byte, env, st, stream.as_deref_mut(), 8, false)?;
+            let lo = as_num_with(ctx, lo_raw, lo_byte, env, st, stream.as_deref_mut(), 64, false)?;
+            let hi = as_num_with(ctx, hi_raw, hi_byte, env, st, stream.as_deref_mut(), 64, false)?;
             match bv {
                 SpecVal::Buf(buf) if ctx.buf_len.contains_key(&buf) => {
                     if let Some(ref mut strm) = stream {
@@ -1354,8 +1415,8 @@ fn eval_sexpr_mode(
                 CondVal::Bit(r) => {
                     let (raw_a, a_byte) = eval_sexpr_mode(ctx, &items[2], env, st, Some(strm), false)?;
                     let (raw_b, b_byte) = eval_sexpr_mode(ctx, &items[3], env, st, Some(strm), false)?;
-                    let xa = as_num_with(ctx, raw_a, a_byte, env, st, Some(strm), 8, false)?;
-                    let xb = as_num_with(ctx, raw_b, b_byte, env, st, Some(strm), 8, false)?;
+                    let xa = as_num_with(ctx, raw_a, a_byte, env, st, Some(strm), 64, false)?;
+                    let xb = as_num_with(ctx, raw_b, b_byte, env, st, Some(strm), 64, false)?;
                     let one = r_const_i64(1);
                     let is_const = |row: &Row, k: i64| row.v.is_empty() && row.c == Int::from(k);
                     let out = if xa.v.is_empty() && xb.v.is_empty() {
@@ -1396,7 +1457,7 @@ fn eval_sexpr_mode(
                             env,
                             st,
                             stream.as_deref_mut(),
-                            8,
+                            64,
                             false,
                         )?)
                     }
@@ -1499,7 +1560,7 @@ fn eval_cond_val_mode(
         let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
         let bound_v = match raw_v {
             SpecVal::Call(_, _) => {
-                SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 8, false)?)
+                SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 64, false)?)
             }
             other => other,
         };
@@ -1555,8 +1616,8 @@ fn eval_cond_val_mode(
     let cop = items[1].as_atom().ok_or("malformed cond op")?;
     let (raw_l, l_byte) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), hold_ok)?;
     let (raw_r, r_byte) = eval_sexpr_mode(ctx, &items[3], env, st, Some(stream), hold_ok)?;
-    let lv = as_num_with(ctx, raw_l, l_byte, env, st, Some(stream), 8, hold_ok)?;
-    let rv = as_num_with(ctx, raw_r, r_byte, env, st, Some(stream), 8, hold_ok)?;
+    let lv = as_num_with(ctx, raw_l, l_byte, env, st, Some(stream), 64, hold_ok)?;
+    let rv = as_num_with(ctx, raw_r, r_byte, env, st, Some(stream), 64, hold_ok)?;
     let diff = r_sub(&lv, &rv);
     let rdiff = r_sub(&rv, &lv);
     if (cop == "==" || cop == "!=") && (st.neq.contains(&r_prim_neq(&diff)) || st.neq.contains(&r_prim_neq(&rdiff))) {
@@ -3721,7 +3782,7 @@ pub fn eval_slist(
             let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
             let bound_v = match raw_v {
                 SpecVal::Call(_, _) => {
-                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 8, false)?)
+                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 64, false)?)
                 }
                 other => other,
             };
@@ -3759,7 +3820,7 @@ pub fn eval_slist(
                 let mut inner = env.clone();
                 inner.insert(x.to_string(), SpecVal::Row(r_const_u64(k as u64)));
                 let (raw_v, hi_v) = eval_sexpr_mode(ctx, &items[1], &inner, st, Some(stream), false)?;
-                let r = as_num_with(ctx, raw_v, hi_v, &inner, st, Some(stream), 8, false)?;
+                let r = as_num_with(ctx, raw_v, hi_v, &inner, st, Some(stream), 64, false)?;
                 entail(&st.facts, &r, stream)?;
                 rows.push(r);
             }
@@ -3892,7 +3953,7 @@ pub fn filled_bytes(
                         &benv,
                         st,
                         Some(stream),
-                        8,
+                        64,
                         false,
                     )?;
                     entail_eq(&st.facts, &ev_row, &b_val, stream)?;
@@ -4046,7 +4107,7 @@ fn eval_mut_arg(
             if let Some(found) = find_mut_call_in(&st.facts, n, f, args, act_base) {
                 return Ok(found);
             }
-            let r = as_num_with(ctx, raw, hi, env, st, Some(stream), 8, false)?;
+            let r = as_num_with(ctx, raw, hi, env, st, Some(stream), 64, false)?;
             Ok(SpecVal::Row(r))
         }
         other => Ok(other),
@@ -4215,7 +4276,7 @@ pub fn eval_place_mut(
             let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
             let bound_v = match raw_v {
                 SpecVal::Call(_, _) => {
-                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 8, false)?)
+                    SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 64, false)?)
                 }
                 other => other,
             };

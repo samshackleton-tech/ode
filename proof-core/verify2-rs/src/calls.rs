@@ -1617,15 +1617,10 @@ fn run_clean_bytes(
                 if in_frq {
                     return true;
                 }
-                if -(ctx.fn_decl.stack as i128) <= (cw as i128)
-                    && (cw as i128) + (*cnt as i128) <= 0
-                    && *cnt > 0
-                {
-                    if let Some((mv, bc)) = st.muts.get(&MutKey::Frame(cw, *cnt)) {
-                        return mut_all_clean(*bc, mv);
-                    }
-                }
             }
+        }
+        if let Some((_, mv, bc)) = caller_mut_at(ctx, st, rn, *cnt) {
+            return mut_all_clean(bc, &mv);
         }
     }
     false
@@ -2061,15 +2056,22 @@ fn call_returns_clean(
     false
 }
 
+fn out_mut_read_safe(ctx: &FnCtx<'_>, st: &SymState, runs: &CalleeRuns, w: usize) -> bool {
+    runs.outs.iter().all(|(_, ro, _)| match find_in_runs(&st.regs[ro], &ctx.outs_list) {
+        Some((w2, _, _)) => w2 != w,
+        None => frame_at_reg(ctx, st, ro).is_some(),
+    })
+}
+
 fn bind_bytes_arg_spec(
     ctx: &FnCtx<'_>,
     st: &SymState,
     kind: &ArgKind,
     rn: &str,
-    rmap: &HashMap<String, String>,
+    runs: &CalleeRuns,
     sp_c: i64,
 ) -> Option<SpecVal> {
-    let (lrow, _) = bytes_len_row(kind, rmap, &st.regs)?;
+    let (lrow, _) = bytes_len_row(kind, &runs.rmap, &st.regs)?;
     if let Some(match_b) = find_run_slice(ctx, st, rn, &lrow) {
         return Some(match_b);
     }
@@ -2093,6 +2095,11 @@ fn bind_bytes_arg_spec(
                 {
                     return Some(SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes));
                 }
+            }
+        }
+        if let Some((MutKey::Out(w), mv, _)) = caller_mut_at(ctx, st, rn, *cnt) {
+            if out_mut_read_safe(ctx, st, runs, w) {
+                return Some(mv.clone());
             }
         }
     }
@@ -2155,7 +2162,7 @@ fn scalar_env(
         let val = match &a.kind {
             ArgKind::Out(_) => continue,
             ArgKind::Number => SpecVal::Row(st.regs[rn].clone()),
-            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => bind_bytes_arg_spec(ctx, st, &a.kind, rn, &runs.rmap, sp)
+            ArgKind::Bytes(_) | ArgKind::BytesConst(_) => bind_bytes_arg_spec(ctx, st, &a.kind, rn, runs, sp)
                 .ok_or_else(|| format!("callee `{}` bytes arg `{}` does not match a caller buffer", c.name, a.name))?,
             ArgKind::Inout(cnt_s) => {
                 let cnt: usize = cnt_s.parse().map_err(|e| format!("bad inout len: {e}"))?;
