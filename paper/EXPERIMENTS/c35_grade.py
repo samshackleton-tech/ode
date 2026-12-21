@@ -300,7 +300,7 @@ def grade_candidate(task_id: str, arm: str, source: str, *, run_native: bool = T
 
         # Stage 1: strict arm-specific parse + Round 2 `mode` elaboration
         try:
-            cur_src = sv.to_ode2_source(source, arm, src=f"{task_id}.ode", base_dir=tdp)
+            sv.parse_variant(source, arm, src=f"{task_id}.ode", base_dir=tdp)
         except ode2_parse.Ode2ParseErr as e:
             raw_err = str(e)
             return {
@@ -314,13 +314,20 @@ def grade_candidate(task_id: str, arm: str, source: str, *, run_native: bool = T
                 "verify_s": round(time.monotonic() - t0, 3),
             }
 
-        # Stage 2: cold compile + prove + dual-verify (Lean odeverify + Rust ode-verify2)
+        # Stage 2: cold compile + prove + dual-verify directly from verbatim source
+        # (preserving exact original line numbers and source snippets on both arms!)
         src_f = tdp / f"{task_id}.ode"
-        src_f.write_text(cur_src, encoding="utf-8")
+        src_f.write_text(source, encoding="utf-8")
         obj_f = tdp / f"{task_id}.o"
+        root_parser = (
+            None
+            if arm == "current"
+            else (lambda txt, src: sv.parse_variant(txt, arm, src=src, base_dir=tdp))
+        )
         try:
             res = ode_audit.pack_verified(
                 str(src_f), str(obj_f), fn_name=entry, target="x86_64", verifier="both",
+                root_parser=root_parser,
             )
         except BaseException as e:
             if isinstance(e, KeyboardInterrupt):

@@ -372,7 +372,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
 
 
 def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify",
-                  helper_names=(), *, declarations=()):
+                  helper_names=(), *, declarations=(), root_parser=None):
     """Parse a pure Ode 2.0 `.ode` file (and content-addressed `use` imports), stage, typecheck, and lower."""
     store_dirs = ode_lib.default_stores(stores)
     dir_cache = {}
@@ -391,7 +391,11 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         visiting.append(key)
         source_lines[path] = raw_text.splitlines()
         try:
-            ast = P.parse_ode2(raw_text, src=path)
+            ast = (
+                root_parser(raw_text, src=path)
+                if key == ROOT_KEY and root_parser is not None
+                else P.parse_ode2(raw_text, src=path)
+            )
             staged, mod_maps = ode2_proto.resolve_prototypes(ast)
         except (P.Ode2ParseErr, ode2_proto.Ode2ProtoErr) as exc:
             raise UnifiedErr(str(exc)) from exc

@@ -1696,6 +1696,7 @@ def pack_verified(
     proof_from=None,
     c_abi=False,
     parsed_override=None,
+    root_parser=None,
     stores=(),
     verifier="odeverify",
     verify2_script=None,
@@ -1715,7 +1716,7 @@ def pack_verified(
     src_text = odec.read_source(source_path)
     parsed = parsed_override if parsed_override is not None else ode_unified.parse_unified(
         src_text, source_path, c_abi_fn=(fn_name if c_abi else None),
-        stores=stores, target=target, verifier=verifier,
+        stores=stores, target=target, verifier=verifier, root_parser=root_parser,
     )
     # Type the module as a whole, but select a machine implementation
     # only for the entry and the functions its instructions actually call.

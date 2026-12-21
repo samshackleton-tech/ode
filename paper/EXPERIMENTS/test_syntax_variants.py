@@ -312,10 +312,6 @@ class TestSyntaxVariants(unittest.TestCase):
             ("mode", 'vartime extern "C" fn f(x: u64) -> u64 ensures result == x stack(0) { return x }'),
             ("mode", "inline vartime fn f(x: u64) -> u64 ensures result == x stack(0) { return x }"),
             ("mode", 'extern "C" inline fn f(x: u64) -> u64 ensures result == x stack(0) { return x }'),
-            # Redundant `vartime` and `reveal` inside `vartime fn`
-            ("mode", "vartime fn f(x: vartime u64) -> u64 ensures result == x stack(0) { return x }"),
-            ("mode", "vartime fn f(x: u64) -> u64 ensures result == x stack(0) { let y: vartime u64 = x\n return y }"),
-            ("mode", "vartime fn f(x: u64) -> u64 reveal x ensures result == x stack(0) { return x }"),
             # Strong update `~>` only (never `->`)
             ("mode", "record Fe[B: nat] { x: u64, }\nfn f(mut a: Fe[1] -> Fe[2]) ensures true stack(0) { }"),
             # `case`: braced `else { ... }`, no `=>` on `else`, no commas between arms
@@ -327,11 +323,11 @@ class TestSyntaxVariants(unittest.TestCase):
             ("mode", "fn f(a: [4]u8) -> u64 ensures result == u64(old(a)[0]) stack(0) { return u64(a[0]) }"),
             # Aliasing disjointness: `f(a, mut a)` rejected
             ("mode", "fn g(x: [4]u8, mut y: [4]u8) ensures y == old(y) stack(0) { }\nfn f(mut a: [4]u8) ensures a == old(a) stack(0) { g(a, mut a) }"),
-            # Directional `vartime` variance: read-only, `out` with KO input, `mut` mismatch, local relabel, return
+            # Directional `vartime` variance: read-only, `out` with KO input, `mut` KO->VT & VT->KO-input, local relabel, return
             ("mode", "vartime fn g(x: u64) -> u64 ensures result == x stack(0) { return x }\nfn f(k: u64) -> u64 ensures result == k stack(0) { return g(k) }"),
             ("mode", "fn fill(out d: [4]u8, key: [4]u8) ensures d == key stack(0) { }\nfn f(out vt: [4]vartime u8, key: [4]u8) ensures vt == key stack(0) { fill(out vt, key) }"),
             ("mode", "vartime fn bump(mut a: [4]u8) ensures a == old(a) stack(0) { }\nfn f(mut a: [4]u8) ensures a == old(a) stack(0) { bump(mut a) }"),
-            ("mode", "fn bump(mut a: [4]u8) ensures a == old(a) stack(0) { }\nvartime fn f(mut a: [4]u8) ensures a == old(a) stack(0) { bump(mut a) }"),
+            ("mode", "fn mix_key(mut a: [4]u8, key: [4]u8) ensures a == old(a) stack(0) { }\nfn f(mut a: [4]vartime u8, key: [4]u8) ensures a == old(a) stack(0) { mix_key(mut a, key) }"),
             ("mode", "fn f(k: u64) -> u64 ensures result == k stack(0) { let x: vartime u64 = k\n return x }"),
             ("mode", "fn f(k: u64) -> vartime u64 ensures result == k stack(0) { return k }"),
             # Nominal `record` field mode preserved inside `vartime fn`
@@ -358,8 +354,13 @@ class TestSyntaxVariants(unittest.TestCase):
             "record Fe[B: nat] { x: u64, }\nfn f(mut a: Fe[1] ~> Fe[2]) ensures true stack(0) { }",
             # Polymorphic `out` callee with zero KO inputs called on `vartime` destination
             "fn zero4(out d: [4]u8, n: vartime u64) ensures true stack(0) { }\nvartime fn f(out d: [4]u8, n: u64) ensures true stack(0) { zero4(out d, n) }",
-            # Nominal `record` with mixed fields: reading `vartime` field inside `vartime fn` OK
+            # Nominal `record` with mixed fields: reading `vartime` field inside `vartime fn` or after `out` init OK (Bug B)
             "record Box { len: vartime u64, key: u64, }\nvartime fn f(b: Box) -> u64 ensures result == b.len stack(0) { return b.len }",
+            "record Hdr { start: vartime u64, raw: u64, }\nvartime fn init_h(out h: Hdr, s: []u8) ensures true stack(0) { }\nvartime fn use_s(x: u64) -> u64 ensures result == x stack(0) { return x }\nfn top(s: []vartime u8) -> vartime u64 ensures result == 0 stack(64) { var h: Hdr\n init_h(out h, s)\n return use_s(h.start) }",
+            # Local `out`-init buffer propagates `vartime`-cleanliness (Bug C)
+            "vartime fn fill4(out d: [4]u8, s: []u8) ensures true stack(0) { }\nvartime fn step4(mut d: [4]u8) ensures d == old(d) stack(0) { }\nfn top(s: []vartime u8) -> vartime u64 ensures result == 0 stack(64) { var work: [4]u8\n fill4(out work, s)\n step4(mut work)\n var r: vartime u64 := u64(work[0])\n return r }",
+            # Idempotent `vartime` inside `vartime fn` (Bug D) & top-level `const` in `vt_vars` (Bug E)
+            "const MAX: u64 = 256\nvartime fn f(x: vartime u64) -> u64 ensures result == MAX stack(0) { let y: vartime u64 = MAX\n return y }",
             # `extern "C" vartime fn` + `vartime inline fn`
             'vartime inline fn add1(x: u64) -> u64 ensures result == x + 1 stack(0) { return x + 1 }\nextern "C" vartime fn top(x: u64 in 0..10) -> u64 ensures result == x + 1 stack(0) { return add1(x) }',
         ]
@@ -374,6 +375,7 @@ class TestSyntaxVariants(unittest.TestCase):
         self.assertIn("out [32]u8", sv.neutralize_diag(m, "mode"))
         self.assertIn("u64 in 0..5", sv.neutralize_diag(m, "mode"))
         self.assertIn("`case`", sv.neutralize_diag(m, "mode"))
+        self.assertNotIn("read-only read-only", sv.neutralize_diag("cannot pass write-only `&out` `x` as read-only `&`", "mode"))
         self.assertIn("mut array[64] trace u8", sv.neutralize_diag(m, "wirth"))
         self.assertIn("out array[32] u8", sv.neutralize_diag(m, "wirth"))
         self.assertIn("u64 in 0..5", sv.neutralize_diag(m, "wirth"))

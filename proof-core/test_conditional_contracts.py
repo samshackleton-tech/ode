@@ -353,6 +353,66 @@ extern "C" fn f(buf: &[u8; 4]) -> u64
             _pack(src, "x86_64")
         self.assertIn("whole byte-array equality is not allowed in `requires`", str(ctx.exception))
 
+    def test_13_conditional_ensures_result_eq_over_buffer_spec(self):
+        src = """
+spec fn is_ok(src: &[u8], n: nat) -> nat {
+    if n >= 2 && src[0] == 7 { 1 } else { 0 }
+}
+spec fn payload(src: &[u8], n: nat) -> nat {
+    if n >= 2 { src[1] + 1 } else { 0 }
+}
+extern "C" fn check_hdr(src: &[trace u8]) -> trace u64<0..257>
+    requires src.len <= 64
+    ensures if is_ok(src, src.len) == 1 { result == payload(src, src.len) } else { result == 0 }
+    stack(0)
+{
+    if src.len < 2 { return 0 }
+    if src[0] != 7 { return 0 }
+    return u64(src[1]) + 1
+}
+"""
+        for arch in TARGETS:
+            with self.subTest(arch=arch):
+                res = _pack(src, arch)
+                self.assertEqual(res["verdict"], "shown")
+
+    def test_14_root_parser_preserves_exact_source_lines(self):
+        exp_dir = str(ROOT / "paper" / "EXPERIMENTS")
+        if exp_dir not in sys.path:
+            sys.path.insert(0, exp_dir)
+        import syntax_variants as sv
+        # Deliberately pad lines 1..10 with comments so any AST re-print would shift line 22 -> line 11.
+        src = (
+            "// line 1\n// line 2\n// line 3\n// line 4\n// line 5\n"
+            "// line 6\n// line 7\n// line 8\n// line 9\n// line 10\n"
+            'extern "C" vartime fn miss_inv(n: u64 in 0..10) -> u64\n'
+            "    ensures result == n\n"
+            "    stack(32)\n"
+            "{\n"
+            "    var acc: u64 := 0\n"
+            "    for i in 0..n\n"
+            "        invariant i <= n\n"
+            "        decreases n - i\n"
+            "    {\n"
+            "        acc := acc + 1\n"
+            "    }\n"
+            "    return acc\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="ode_rparse_") as td:
+            p = Path(td) / "miss_inv.ode"
+            o = Path(td) / "miss_inv.o"
+            p.write_text(src, encoding="utf-8")
+            with self.assertRaises(ode_audit.PackProofError) as ctx:
+                ode_audit.pack_verified(
+                    str(p), str(o), target="x86_64", c_abi=True, verifier="both",
+                    root_parser=lambda txt, src: sv.parse_variant(txt, "mode", src=src),
+                )
+            diag = ctx.exception.format_diagnostic()
+            self.assertIn("miss_inv.ode:20", diag)
+            self.assertIn("acc := acc + 1", diag)
+            self.assertIn("line 16", diag)
+
 
 if __name__ == "__main__":
     unittest.main()

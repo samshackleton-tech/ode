@@ -1518,6 +1518,33 @@ class DirectLowerer:
                 )
             return False
 
+        def _extract_cond_eq(ex, target_var):
+            """Rewrite `if C { target == A } else { target == B }` into `if C { A } else { B }`."""
+            if isinstance(ex, BinExpr) and ex.op == "==" and isinstance(ex.lhs, IdentExpr) and ex.lhs.name == target_var:
+                return ex.rhs
+            if isinstance(ex, IfExpr) and ex.else_blk is not None:
+                if not (isinstance(ex.then_blk, Block) and not ex.then_blk.stmts and ex.then_blk.tail_expr is not None):
+                    return None
+                tv = _extract_cond_eq(ex.then_blk.tail_expr, target_var)
+                if tv is None:
+                    return None
+                if isinstance(ex.else_blk, IfExpr):
+                    ev = _extract_cond_eq(ex.else_blk, target_var)
+                    if ev is None:
+                        return None
+                    return IfExpr(cond=ex.cond, then_blk=Block(stmts=[], tail_expr=tv, line=ex.then_blk.line), else_blk=ev, line=ex.line)
+                if isinstance(ex.else_blk, Block) and not ex.else_blk.stmts and ex.else_blk.tail_expr is not None:
+                    ev = _extract_cond_eq(ex.else_blk.tail_expr, target_var)
+                    if ev is None:
+                        return None
+                    return IfExpr(
+                        cond=ex.cond,
+                        then_blk=Block(stmts=[], tail_expr=tv, line=ex.then_blk.line),
+                        else_blk=Block(stmts=[], tail_expr=ev, line=ex.else_blk.line),
+                        line=ex.line,
+                    )
+            return None
+
         for cl in fn.contracts:
             if cl.kind == "requires":
                 for e in split_conj_clauses(cl.items):
@@ -1544,6 +1571,10 @@ class DirectLowerer:
                 ocl_clauses.append(f"needs({', '.join(cl.items)})")
             elif cl.kind == "ensures":
                 for e in split_conj_clauses(cl.items):
+                    if fn.ret is not None and ret_eq_line is None and isinstance(e, IfExpr) and not _is_scalar_postfact_term(e, set()):
+                        cond_rhs = _extract_cond_eq(e, ret_var)
+                        if cond_rhs is not None:
+                            e = BinExpr(op="==", lhs=IdentExpr(name=ret_var, line=e.line), rhs=cond_rhs, line=e.line)
                     # Intersect a constant ceiling on the result with its declared interval.
                     if fn.ret is not None and isinstance(e, BinExpr) and e.op in ("<", "<=") and isinstance(e.lhs, IdentExpr) and e.lhs.name == ret_var:
                         kv = eval_const_int(e.rhs, self.tm.consts, self.src)

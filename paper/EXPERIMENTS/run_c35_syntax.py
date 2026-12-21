@@ -163,7 +163,7 @@ def guide_for_arm(arm: str) -> str:
             "- Arrays & slices (shape before element type): fixed `[N]T`, dynamic slice `[]T` (`src.len` is always `vartime`)\n"
             "- Integer interval refinements: `u64 in lo..hi` (half-open) or `u64 in lo..=hi` (closed; parenthesize dotted bounds `u64 in 0..(s.MAX)`)\n"
             "- Side-channel permission (`vartime` / `vartime fn`; never `trace`):\n"
-            "  - Pure parser/verifier functions whose params, return, and typed locals are all allowed in the trace can be written `vartime fn f(...)` or `extern \"C\" vartime fn f(...)` (never repeat `vartime` on types or write `reveal` inside a `vartime fn`).\n"
+            "  - Pure parser/verifier functions whose params, return, and typed locals are all allowed in the trace can be written `vartime fn f(...)` or `extern \"C\" vartime fn f(...)` (no need to repeat `vartime` on each type inside a `vartime fn`).\n"
             "  - Mixed functions (touching any value kept out of the trace) stay plain `fn` and mark only allowed scalar/element types `vartime u64`, `[N]vartime u8`, `[]vartime u8` (element-only; never `vartime [N]T`).\n"
             "- Flat constant dispatch (plain local/param scrutinee, no arm commas, no `=>` on `else`): `case x { 0 => { ... } 1, 2 => { ... } else { ... } }`\n"
             "- Stack placement & alignment: `frame(x86_64) var p: Pair`, `frame(x86_64) let v = ...`, `var work: [32]vartime u8 align(16)`"
@@ -288,9 +288,13 @@ def build_task_prompt(task_id: str, arm: str) -> str:
 
 
 def extract_code_block(text: str) -> str:
-    m = re.findall(r"```(?:ode|accord|text)?\s*\n(.*?)```", text, re.S)
+    m = re.findall(r"```(?:ode|accord|text)?[^\n]*\n(.*?)```", text, re.S)
     if m:
         return max(m, key=len).strip() + "\n"
+    # Handle an unclosed opening fence (e.g. truncated completion) cleanly without leaking backticks.
+    m_open = re.search(r"```(?:ode|accord|text)?[^\n]*\n(.*)", text, re.S)
+    if m_open:
+        return m_open.group(1).replace("```", "").strip() + "\n"
     return text.strip() + "\n"
 
 
@@ -304,15 +308,10 @@ def grade_remote_or_local(
     payload = json.dumps({"task_id": task_id, "arm": arm, "source": source, "run_native": True})
     if not grader_cmd:
         return c35_grade.grade_candidate(task_id, arm, source, run_native=True)
-    b64 = base64.b64encode(payload.encode("utf-8")).decode("ascii")
-    remote = (
-        f"cd {remote_workdir} && python3 -c "
-        f"'import base64,json,sys; sys.path.insert(0,\"paper/EXPERIMENTS\"); import c35_grade; "
-        f"r=json.loads(base64.b64decode(\"{b64}\").decode()); "
-        f"print(json.dumps(c35_grade.grade_candidate(r[\"task_id\"],r[\"arm\"],r[\"source\"],run_native=True)))'"
-    )
+    # Pipe JSON over stdin (never on the SSH command line) to avoid OpenSSH ControlMaster `sendmsg: Message too long`.
+    remote = f"cd {remote_workdir} && python3 paper/EXPERIMENTS/c35_grade.py"
     cmd = [grader_cmd, remote] if os.path.isfile(grader_cmd) and os.access(grader_cmd, os.X_OK) else ["python3", grader_cmd, remote]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, input=payload, capture_output=True, text=True)
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
     if proc.returncode != 0 or not lines:
         return {

@@ -1082,8 +1082,7 @@ def _expand_vartime_type(
     fn_name: str,
     src: str,
 ) -> p.TypeRef:
-    if ty.trace:
-        _mode_err(src, ty.line, f"redundant `vartime` inside `vartime fn {fn_name}` (already `vartime`)")
+    # Idempotent inside `vartime fn`: explicit per-type `vartime` is accepted without error.
     b = ty.base
     if isinstance(b, (p.PrimType, p.IntType, p.PredType)):
         return p.TypeRef(base=b, trace=True, align=ty.align, line=ty.line)
@@ -1251,6 +1250,7 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
     """
     structs: dict[str, p.StructDecl] = {it.name: it for it in ast.items if isinstance(it, p.StructDecl)}
     aliases: dict[str, p.TypeDecl] = {it.name: it for it in ast.items if isinstance(it, p.TypeDecl)}
+    const_names: set[str] = {it.name for it in ast.items if isinstance(it, p.ConstDecl)}
     imported_sigs = _load_imported_sigs(ast.uses, base_dir)
     local_sigs: dict[str, p.FnDecl | p.InlineFnDecl] = {}
 
@@ -1258,9 +1258,6 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
     for it in ast.items:
         if isinstance(it, (p.FnDecl, p.InlineFnDecl)):
             is_vt = bool(getattr(it, "_vartime", False))
-            if is_vt and any(c.kind == "reveal" for c in it.contracts):
-                rev = next(c for c in it.contracts if c.kind == "reveal")
-                _mode_err(src, rev.line, f"redundant `reveal` inside `vartime fn {it.name}` (already `vartime`)")
             for pr in it.params:
                 _promote_param_mode(pr, structs, aliases)
                 if is_vt:
@@ -1329,7 +1326,8 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                 return True
             ft = _infer_ty(e, env_ty)
             if ft is not None:
-                return _type_is_vt(ft, structs, aliases) and _expr_vt(e.base, vt_vars, env_ty)
+                # Nominal `record` fields carry their own `vartime` mode independently of other fields on the record.
+                return _type_is_vt(ft, structs, aliases)
             return _expr_vt(e.base, vt_vars, env_ty)
         if isinstance(e, p.IndexExpr):
             return _expr_vt(e.base, vt_vars, env_ty) and _expr_vt(e.idx, vt_vars, env_ty)
@@ -1453,10 +1451,14 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                         if a_vt and not f_vt and (callee_has_ko_in or call_has_ko_in):
                             _mode_err(src, a.line, f"cannot pass `vartime` destination to `out` parameter `{fp.name}` of `{cal.name}` that may receive values kept out of the trace")
                     elif f_mode == "mut":
+                        rt_a = _place_root(a.expr if isinstance(a, p.RefExpr) else a)
                         at = _infer_ty(a.expr if isinstance(a, p.RefExpr) else a, env_ty)
-                        a_vt = _type_is_vt(at, structs, aliases) if at is not None else _expr_vt(a, vt_vars, env_ty)
-                        if f_vt != a_vt:
-                            _mode_err(src, a.line, f"`mut` argument and parameter `{fp.name}` of `{cal.name}` must have matching `vartime` mode")
+                        a_ty_vt = _type_is_vt(at, structs, aliases) if at is not None else False
+                        a_live_vt = (rt_a in vt_vars) if rt_a is not None else _expr_vt(a, vt_vars, env_ty)
+                        if f_vt and not (a_ty_vt or a_live_vt):
+                            _mode_err(src, a.line, f"cannot pass value kept out of the trace to `mut` `vartime` parameter `{fp.name}` of `{cal.name}`")
+                        if not f_vt and a_ty_vt and (callee_has_ko_in or call_has_ko_in):
+                            _mode_err(src, a.line, f"cannot pass `vartime` place to `mut` parameter `{fp.name}` of `{cal.name}` that may receive values kept out of the trace")
         elif isinstance(e, p.BinExpr):
             _elab_expr(e.lhs, env_ty, vt_vars, has_rev)
             _elab_expr(e.rhs, env_ty, vt_vars, has_rev)
@@ -1487,6 +1489,29 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
             elif isinstance(e.else_blk, p.Block):
                 _elab_block(e.else_blk, env_ty, vt_vars, False, "", None, has_rev, set(), set(), set())
 
+    def _update_out_vt(e, cur_ty: dict[str, p.TypeRef], cur_vt: set[str], out_params: set[str], ro_params: set[str]) -> None:
+        """Mirror `ode2_type.py:_update_out_arg_clean`: propagate `vartime`-cleanliness into locals written by `out`/`mut` calls."""
+        if not isinstance(e, p.CallExpr):
+            return
+        cal = _lookup_callee(e.callee)
+        non_out = [a for a in e.args if not (isinstance(a, p.RefExpr) and a.mode == "out")]
+        read_vt = all(_expr_vt(a, cur_vt, cur_ty) for a in non_out)
+        if cal is not None:
+            callee_has_ko_in = any(
+                not (isinstance(fp.ty.base, p.RefType) and fp.ty.base.mode == "out")
+                and not _type_is_vt(fp.ty, structs, aliases)
+                for fp in cal.params
+            )
+            read_vt = read_vt and (not callee_has_ko_in or all(_expr_vt(a, cur_vt, cur_ty) for a in non_out))
+        for a in e.args:
+            if isinstance(a, p.RefExpr) and a.mode in ("out", "mut"):
+                rt = _place_root(a.expr)
+                if rt is not None and rt not in out_params and rt not in ro_params:
+                    if read_vt and a.mode == "out":
+                        cur_vt.add(rt)
+                    elif not read_vt:
+                        cur_vt.discard(rt)
+
     def _elab_block(
         blk: p.Block,
         env_ty: dict[str, p.TypeRef],
@@ -1498,13 +1523,14 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
         mut_params: set[str],
         ro_params: set[str],
         out_params: set[str],
-    ) -> None:
+    ) -> set[str]:
         cur_ty = dict(env_ty)
         cur_vt = set(vt_vars)
         for st in blk.stmts:
             if isinstance(st, p.LetStmt):
                 _elab_expr(st.expr, cur_ty, cur_vt, has_rev)
                 expr_vt = _expr_vt(st.expr, cur_vt, cur_ty)
+                _update_out_vt(st.expr, cur_ty, cur_vt, out_params, ro_params)
                 if st.ty is not None:
                     if is_vt_fn:
                         st.ty = _expand_vartime_type(st.ty, structs, aliases, fn_name, src)
@@ -1529,6 +1555,7 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                     st.ty = _expand_vartime_type(st.ty, structs, aliases, fn_name, src)
                 if st.init is not None:
                     _elab_expr(st.init, cur_ty, cur_vt, has_rev)
+                    _update_out_vt(st.init, cur_ty, cur_vt, out_params, ro_params)
                 ty_vt = _type_is_vt(st.ty, structs, aliases)
                 if st.init is not None and ty_vt and not _expr_vt(st.init, cur_vt, cur_ty) and not has_rev:
                     _mode_err(src, st.line, f"cannot initialize `vartime` variable `{st.name}` from value kept out of the trace")
@@ -1542,6 +1569,7 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                 _elab_expr(st.target, cur_ty, cur_vt, has_rev)
                 _elab_expr(st.expr, cur_ty, cur_vt, has_rev)
                 rhs_vt = _expr_vt(st.expr, cur_vt, cur_ty)
+                _update_out_vt(st.expr, cur_ty, cur_vt, out_params, ro_params)
                 tgt_ty = _infer_ty(st.target, cur_ty)
                 if tgt_ty is not None and _type_is_vt(tgt_ty, structs, aliases) and not rhs_vt and not has_rev:
                     _mode_err(src, st.line, "cannot store value kept out of the trace into `vartime` destination")
@@ -1552,6 +1580,7 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                         cur_vt.discard(st.target.name)
             elif isinstance(st, p.ExprStmt):
                 _elab_expr(st.expr, cur_ty, cur_vt, has_rev)
+                _update_out_vt(st.expr, cur_ty, cur_vt, out_params, ro_params)
             elif isinstance(st, p.ReturnStmt):
                 if st.expr is not None:
                     _elab_expr(st.expr, cur_ty, cur_vt, has_rev)
@@ -1559,15 +1588,23 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                         _mode_err(src, st.line, f"cannot return value kept out of the trace from `vartime` return of `{fn_name}`")
             elif isinstance(st, p.IfStmt):
                 _elab_expr(st.cond, cur_ty, cur_vt, has_rev)
-                _elab_block(st.then_blk, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                then_vt = _elab_block(st.then_blk, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
                 if isinstance(st.else_blk, p.IfStmt):
-                    _elab_block(p.Block(stmts=[st.else_blk], line=st.else_blk.line), cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                    else_vt = _elab_block(p.Block(stmts=[st.else_blk], line=st.else_blk.line), cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
                 elif isinstance(st.else_blk, p.Block):
-                    _elab_block(st.else_blk, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                    else_vt = _elab_block(st.else_blk, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                else:
+                    else_vt = set(cur_vt)
+                # Preserve existing vars that stayed clean in both branches, plus locals newly initialized cleanly in both branches
+                cur_vt = (cur_vt & then_vt & else_vt) | ((then_vt & else_vt) & set(cur_ty))
             elif isinstance(st, p.MatchStmt):
+                arm_vts = []
                 for a in st.arms:
                     if isinstance(a.body, p.Block):
-                        _elab_block(a.body, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                        arm_vts.append(_elab_block(a.body, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params))
+                if arm_vts:
+                    both = set.intersection(*arm_vts)
+                    cur_vt = (cur_vt & both) | (both & set(cur_ty))
             elif isinstance(st, p.ForStmt):
                 _elab_expr(st.lo, cur_ty, cur_vt, has_rev)
                 _elab_expr(st.hi, cur_ty, cur_vt, has_rev)
@@ -1576,24 +1613,29 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
                 sub_ty = dict(cur_ty)
                 sub_ty[st.var] = p.TypeRef(base=p.IntType("u64", line=st.line), trace=True, line=st.line)
                 sub_vt = set(cur_vt) | {st.var}
-                _elab_block(st.body, sub_ty, sub_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                body_vt = _elab_block(st.body, sub_ty, sub_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                cur_vt = cur_vt & body_vt
             elif isinstance(st, p.WhileStmt):
                 _elab_expr(st.cond, cur_ty, cur_vt, has_rev)
                 for iv in st.invariants:
                     _check_old_in_expr(iv, mut_params, ro_params, out_params, src)
-                _elab_block(st.body, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                body_vt = _elab_block(st.body, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                cur_vt = cur_vt & body_vt
             elif isinstance(st, p.UnrollStmt):
                 sub_ty = dict(cur_ty)
                 sub_ty[st.var] = p.TypeRef(base=p.IntType("u64", line=st.line), trace=True, line=st.line)
                 sub_vt = set(cur_vt) | {st.var}
-                _elab_block(st.body, sub_ty, sub_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                body_vt = _elab_block(st.body, sub_ty, sub_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                cur_vt = cur_vt & body_vt
             elif isinstance(st, p.JoinStmt):
                 for iv in st.invariants:
                     _check_old_in_expr(iv, mut_params, ro_params, out_params, src)
             elif isinstance(st, p.Block):
-                _elab_block(st, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                blk_vt = _elab_block(st, cur_ty, cur_vt, is_vt_fn, fn_name, ret_ty, has_rev, mut_params, ro_params, out_params)
+                cur_vt = (cur_vt & blk_vt) | (blk_vt & set(cur_ty))
         if blk.tail_expr is not None:
             _elab_expr(blk.tail_expr, cur_ty, cur_vt, has_rev)
+        return cur_vt
 
     # Pass 2: elaborate bodies & contracts for every executable function.
     for it in ast.items:
@@ -1601,7 +1643,7 @@ def _elaborate_mode_file(ast: p.FileAst, src: str, base_dir: pathlib.Path | None
             is_vt = bool(getattr(it, "_vartime", False))
             has_rev = any(c.kind == "reveal" for c in it.contracts)
             env_ty: dict[str, p.TypeRef] = {}
-            vt_vars: set[str] = set()
+            vt_vars: set[str] = set(const_names)
             mut_params: set[str] = set()
             ro_params: set[str] = set()
             out_params: set[str] = set()
@@ -2421,7 +2463,7 @@ def neutralize_diag(msg: str, arm: str) -> str:
         s = re.sub(r"&\[([^\]]+)\]", r"[]\1", s)
         s = re.sub(r"\btrace\s+(u8|u16|u32|u64|bool|u32x4|u32x16)\b", r"vartime \1", s)
         s = re.sub(r"\b(u8|u16|u32|u64)<([^>]+)>", r"\1 in \2", s)
-        s = s.replace("`&out`", "`out`").replace("`&mut`", "`mut`").replace("`&`", "read-only")
+        s = s.replace("read-only `&`", "read-only").replace("`&out`", "`out`").replace("`&mut`", "`mut`").replace("`&`", "read-only")
         s = s.replace("`trace`", "`vartime`").replace("`trace T`", "`vartime T` (or `vartime fn`)")
         s = s.replace("non-trace", "kept-out (non-vartime)")
         s = s.replace("`struct`", "`record`").replace("`match`", "`case`")
