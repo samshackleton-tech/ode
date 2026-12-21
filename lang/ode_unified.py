@@ -368,7 +368,7 @@ def _lower_all_hl(fns, src, c_abi_fn=None, file_consts=None, spec_def_names=None
                 if res.get("arg_regs"):
                     callee_arg_regs[arch][fn_rec["name"]] = list(res["arg_regs"])
 
-    return ordered
+    return ordered, deps
 
 
 def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=(), target=None, verifier="odeverify",
@@ -472,7 +472,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         raise UnifiedErr(source_names(str(exc))) from exc
 
     spec_def_names = {sf.name: pretty_names.get(sf.name, sf.name) for sf in tm.spec_order}
-    ordered_fns = _lower_all_hl(
+    ordered_fns, deps = _lower_all_hl(
         bundle["fns"], src, c_abi_fn=c_abi_fn,
         file_consts=bundle["consts"], spec_def_names=spec_def_names,
         # Source checks can select a private helper before it has a caller.
@@ -497,6 +497,7 @@ def parse_unified(text, src="<ode>", resolve_uses=True, c_abi_fn=None, stores=()
         "fns_by_name": fns_by_name,
         "root_fns": root_fns,
         "pretty_names": pretty_names,
+        "deps": deps,
     }
 
 

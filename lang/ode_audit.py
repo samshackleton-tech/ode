@@ -1267,6 +1267,7 @@ class PackProofError(SystemExit):
     def __init__(self, message, *, fn_sym=None, pc=None, reason="", info=None,
                  contract=None, spec_text=None, target="x86_64", extra_note="", also_failures=()):
         super().__init__(message)
+        self.raw_message = message
         self.fn_sym = fn_sym
         self.pc = pc
         self.reason = reason
@@ -1276,6 +1277,23 @@ class PackProofError(SystemExit):
         self.target = target
         self.extra_note = extra_note
         self.also_failures = list(also_failures)
+
+    def format_diagnostic(self):
+        """Render the full source-line, source-variable, multi-function proof diagnostic."""
+        try:
+            import ode_tool
+            by_sym = {self.fn_sym: self.info} if (self.fn_sym and self.info) else {}
+            diag, _ = ode_tool._source_stop(
+                str(self), by_sym, self.pc, self.fn_sym, self.reason,
+                self.target, self.contract, self.spec_text,
+            )
+            also_txt = ode_tool.format_also_proof_failures(
+                self.also_failures, target=self.target, spec_text=self.spec_text,
+            )
+            parts = [s for s in (diag, self.extra_note, also_txt) if s]
+            return "\n".join(parts) if parts else str(self)
+        except Exception:
+            return str(self)
 
 
 _PREFILTER_FORK_CTX = None
@@ -1408,7 +1426,7 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
         sym_map.update({k: v for k, v in def_rename.items() if k and v and k != v})
     if inv_rename:
         sym_map.update({k: v for k, v in inv_rename.items() if k and v and k != v})
-    if sym_map and reason:
+    if sym_map:
         def _demangle_syms(txt):
             # Replace canonical helper/export symbols (`h0`, ..., `accord_<52>`) and spec `def` names (`f0`, `f7`, ...).
             keys = sorted(sym_map.keys(), key=len, reverse=True)
@@ -1416,7 +1434,13 @@ def _raise_pack_proof_error(exc, stmt_path, proof_path, inv_rename, compiled_by_
                 return txt
             pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in keys) + r")\b")
             return pat.sub(lambda m: sym_map[m.group(1)], txt)
-        reason = _demangle_syms(reason)
+        if reason:
+            reason = _demangle_syms(reason)
+        if inv_rename:
+            fn_keys = sorted((k for k, v in inv_rename.items() if k and v and k != v), key=len, reverse=True)
+            if fn_keys:
+                fpat = re.compile(r"\b(" + "|".join(re.escape(k) for k in fn_keys) + r")\b")
+                msg = fpat.sub(lambda m: inv_rename[m.group(1)], msg)
     else:
         _demangle_syms = lambda txt: txt
     info = compiled_by_sym.get(orig_sym) if (compiled_by_sym and orig_sym) else None
@@ -1702,6 +1726,45 @@ def pack_verified(
     fn_rec = selected or roots[-1]
     chosen_fn = fn_rec['name']
     use_target = target or ode_unified.target_source_view(parsed, None, source_path, [chosen_fn])[0]
+
+    # Collect all lowering/stack/register errors across every reachable function in one pass
+    # instead of aborting on the first failing helper in a multi-function module.
+    deps_map = parsed.get("deps") or {}
+    reach_order = []
+    reach_seen = set()
+    def _walk_reach(nm):
+        if nm in reach_seen:
+            return
+        reach_seen.add(nm)
+        for d in sorted(deps_map.get(nm, ())):
+            _walk_reach(d)
+        reach_order.append(nm)
+    _walk_reach(chosen_fn)
+    hl_errors = []
+    for rnm in reach_order:
+        rec_r = parsed["fns_by_name"].get(rnm)
+        if not rec_r or rec_r.get("compiled_lib") is not None:
+            continue
+        im_r = (rec_r.get("impls") or {}).get(use_target)
+        if im_r and im_r.get("hl_err"):
+            hl_errors.append((rnm, im_r["hl_err"]))
+    if hl_errors:
+        # Filter out redundant cascading `while calling` wrappers whose callee error is already listed.
+        root_errs = [
+            (rnm, em) for rnm, em in hl_errors
+            if not ("\n  while calling `" in em and any(
+                f"\n  while calling `{cnm}` from `{rnm}`" in em for cnm, _ in hl_errors if cnm != rnm
+            ))
+        ] or hl_errors
+        max_show = 12
+        shown = root_errs[:max_show]
+        combined = shown[0][1]
+        for rnm, em in shown[1:]:
+            combined += f"\n\nalso, in fn `{rnm}`:\n{em}"
+        if len(root_errs) > max_show:
+            combined += f"\n\n(... and {len(root_errs) - max_show} more error(s))"
+        raise ode_unified.UnifiedErr(combined)
+
     impl = ode_unified._select_impl(fn_rec, use_target, source_path)
     if impl is not None and impl["calling_text"] is not None:
         raise ValueError(

@@ -1881,7 +1881,22 @@ class DirectLowerer:
     def lower(self):
         const_ocl = [f"const {nm}: u64 = {val}" for nm, val in self.tm.consts.items()]
         spec_ocl = [self._format_spec_fn(sf) for sf in self.tm.spec_order]
-        fn_recs = [self._lower_fn_record(fn) for fn in self.tm.fn_order]
+        fn_recs = []
+        fn_errors = []
+        for fn in self.tm.fn_order:
+            try:
+                fn_recs.append(self._lower_fn_record(fn))
+            except Ode2LowerErr as exc:
+                fn_errors.append((fn.name, str(exc)))
+        if fn_errors:
+            max_show = 12
+            shown = fn_errors[:max_show]
+            combined = shown[0][1]
+            for fnm, em in shown[1:]:
+                combined += f"\n\nalso, in fn `{fnm}`:\n{em}"
+            if len(fn_errors) > max_show:
+                combined += f"\n\n(... and {len(fn_errors) - max_show} more error(s))"
+            raise Ode2LowerErr(combined)
         rd_ocl = self._emit_rd_helpers()
         return {
             "uses": [(u.alias, u.target, u.line) for u in self.tm.file_ast.uses],

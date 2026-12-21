@@ -3683,6 +3683,116 @@ extern "C" fn use_step(n: trace u64<0..8>) -> trace u64
         with self.assertRaises(Exception):
             ode2_parse.parse_ode2(bad, "bad_step.ode")
 
+    def test_40_multi_error_and_demangled_proof_error(self):
+        # 1. Multi-error HL lowering pass: two reachable helpers exceeding stack(0)
+        # are BOTH reported in a single pass, while an unreachable helper's error is omitted.
+        src_multi_hl = '''
+fn bad_a(n: trace u64<0..8>) -> trace u64
+    ensures result == n
+    stack(0)
+{
+    frame var t: trace u64 := n
+    return t
+}
+
+fn bad_b(n: trace u64<0..8>) -> trace u64
+    ensures result == n
+    stack(0)
+{
+    frame var t: trace u64 := n
+    return t
+}
+
+fn unused_bad(n: trace u64<0..8>) -> trace u64
+    ensures result == n
+    stack(0)
+{
+    frame var t: trace u64 := n
+    return t
+}
+
+extern "C" fn top_multi(n: trace u64<0..8>) -> trace u64
+    ensures result == n + n
+    stack(64)
+{
+    let a = bad_a(n)
+    let b = bad_b(n)
+    return a + b
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "multi_hl.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_multi_hl)
+            with self.assertRaises(Exception) as cm:
+                ode_audit.pack_verified(p, os.path.join(td, "m.o"), fn_name="top_multi", target="x86_64", verifier="both")
+            msg = str(cm.exception)
+            self.assertIn("bad_a", msg)
+            self.assertIn("bad_b", msg)
+            self.assertNotIn("unused_bad", msg)
+
+        # 2. Multi-error DirectLowerer pass: two functions with lowering errors reported together.
+        src_multi_low = '''
+fn low_a(x: trace u64) -> trace u64
+    stack(0)
+{
+    return x
+}
+
+fn low_b(x: trace u64) -> trace u64
+    stack(0)
+{
+    return x
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "multi_low.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_multi_low)
+            with self.assertRaises(Exception) as cm:
+                ode_audit.pack_verified(p, os.path.join(td, "l.o"), fn_name="low_b", target="x86_64", verifier="both")
+            msg = str(cm.exception)
+            self.assertIn("low_a", msg)
+            self.assertIn("low_b", msg)
+
+        # 3. Demangled helper name + rich format_diagnostic() on PackProofError (never raw `h0`).
+        # `helper_fail` is concretely true (passes prefilter) but lacks the loop invariant,
+        # so `odeprove` fails on `h0` and must report `helper_fail` (not `h0`).
+        src_bad_pf = '''
+fn helper_fail(n: trace u64<0..8>) -> trace u64
+    ensures result == n
+    stack(32)
+{
+    var s: trace u64 := 0
+    for i in 0..n
+        invariant i <= n
+        decreases n - i
+    {
+        s := s + 1
+    }
+    return s
+}
+
+extern "C" fn top_pf(n: trace u64<0..8>) -> trace u64
+    ensures result == n
+    stack(64)
+{
+    return helper_fail(n)
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "bad_pf.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src_bad_pf)
+            with self.assertRaises(ode_audit.PackProofError) as cm:
+                ode_audit.pack_verified(p, os.path.join(td, "p.o"), fn_name="top_pf", target="x86_64", verifier="both")
+            raw_str = str(cm.exception)
+            diag_str = cm.exception.format_diagnostic()
+            self.assertIn("helper_fail", raw_str)
+            self.assertNotIn(" h0 ", raw_str)
+            self.assertIn("helper_fail", diag_str)
+            self.assertIn("bad_pf.ode", diag_str)
+
 
 if __name__ == "__main__":
     unittest.main()

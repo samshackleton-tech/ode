@@ -1185,6 +1185,7 @@ def check_module(file_ast, mod_maps=None):
     spec_fns = {}
     fns = {}
     fn_order = []
+    fn_sig_errors = []
     spec_order = []
     use_aliases = {u.alias for u in file_ast.uses}
 
@@ -1254,10 +1255,12 @@ def check_module(file_ast, mod_maps=None):
             if it.name in fns:
                 raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `fn {it.name}`")
             if not any(cl.kind == "ensures" for cl in it.contracts):
-                raise Ode2TypeErr(
+                fn_sig_errors.append((
+                    it.name,
                     f"{src}: line {it.line}: callable `fn {it.name}` must declare an `ensures` contract "
-                    f"(e.g. `ensures result == ...` or `ensures out == ...`, or declare `inline fn {it.name}` for an inlined template)"
-                )
+                    f"(e.g. `ensures result == ...` or `ensures out == ...`, or declare `inline fn {it.name}` for an inlined template)",
+                ))
+                continue
             for p in it.params:
                 p.ty = resolve_type_alias(p.ty, type_aliases, consts, src)
                 if isinstance(p.ty.base, RefType):
@@ -1288,6 +1291,16 @@ def check_module(file_ast, mod_maps=None):
             fns[it.name] = it
             fn_order.append(it)
 
+    if fn_sig_errors:
+        max_show = 12
+        shown = fn_sig_errors[:max_show]
+        combined = shown[0][1]
+        for fnm, em in shown[1:]:
+            combined += f"\n\nalso, in fn `{fnm}`:\n{em}"
+        if len(fn_sig_errors) > max_show:
+            combined += f"\n\n(... and {len(fn_sig_errors) - max_show} more error(s))"
+        raise Ode2TypeErr(combined)
+
     tm = TypedModule(
         file_ast=file_ast, consts=consts, type_aliases=type_aliases, structs=structs,
         spec_fns=spec_fns, fns=fns, fn_order=fn_order, spec_order=spec_order,
@@ -1306,64 +1319,78 @@ def check_module(file_ast, mod_maps=None):
                 tlist.append(p.name)
         tm.fn_trace_params[fn.name] = tlist
 
+    fn_errors = []
     for fn in fn_order:
-        env_types = {}
-        bounds = {}
-        clean_vars = set(consts.keys())
-        ro_caps = set()
-        out_caps = set()
-        mut_caps = set()
+        try:
+            env_types = {}
+            bounds = {}
+            clean_vars = set(consts.keys())
+            ro_caps = set()
+            out_caps = set()
+            mut_caps = set()
 
-        for p in fn.params:
-            clean_vars.discard(p.name)
-            env_types[p.name] = p.ty
-            sb = _scalar_bounds(p.ty, consts, src)
-            if sb:
-                bounds[p.name] = sb
-            b = p.ty.base
-            if isinstance(b, RefType):
-                if b.mode == "ref":
-                    ro_caps.add(p.name)
-                elif b.mode == "out":
-                    out_caps.add(p.name)
-                elif b.mode == "mut":
-                    mut_caps.add(p.name)
-                if isinstance(b.inner.base, SliceType):
-                    clean_vars.add(f"{p.name}_len")
-                if _is_trace_type(p.ty, structs):
+            for p in fn.params:
+                clean_vars.discard(p.name)
+                env_types[p.name] = p.ty
+                sb = _scalar_bounds(p.ty, consts, src)
+                if sb:
+                    bounds[p.name] = sb
+                b = p.ty.base
+                if isinstance(b, RefType):
+                    if b.mode == "ref":
+                        ro_caps.add(p.name)
+                    elif b.mode == "out":
+                        out_caps.add(p.name)
+                    elif b.mode == "mut":
+                        mut_caps.add(p.name)
+                    if isinstance(b.inner.base, SliceType):
+                        clean_vars.add(f"{p.name}_len")
+                    if _is_trace_type(p.ty, structs):
+                        clean_vars.add(p.name)
+                elif _is_trace_type(p.ty, structs):
                     clean_vars.add(p.name)
-            elif _is_trace_type(p.ty, structs):
-                clean_vars.add(p.name)
 
-        has_reveal = any(cl.kind == "reveal" for cl in fn.contracts)
-        for cl in fn.contracts:
-            if cl.kind == "requires":
-                for e in cl.items:
-                    _check_old_usage(e, mut_caps, False, src)
-                    if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "disjoint" and len(e.args) >= 3:
-                        g = eval_const_int(e.args[-1], consts, src)
-                        if g is None or g < 1 or (g & (g - 1)) != 0:
-                            raise Ode2TypeErr(f"{src}: line {e.line}: `requires disjoint(..., G)` requires a power-of-two granule `G >= 1`")
-            elif cl.kind == "ensures":
-                ret_nm = fn.ret.name if (fn.ret is not None and fn.ret.name) else "result"
-                for e in cl.items:
-                    is_eq = isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr)
-                    allows_old_rhs = is_eq and (
-                        e.lhs.name in mut_caps or e.lhs.name in out_caps
-                        or (fn.ret is not None and e.lhs.name == ret_nm and bool(mut_caps))
-                    )
-                    _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, False, src)
-                    if allows_old_rhs:
-                        _check_old_usage(e.rhs, mut_caps, True, src)
-                        _check_mut_requires_old(e.rhs, mut_caps, set(), src)
+            has_reveal = any(cl.kind == "reveal" for cl in fn.contracts)
+            for cl in fn.contracts:
+                if cl.kind == "requires":
+                    for e in cl.items:
+                        _check_old_usage(e, mut_caps, False, src)
+                        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "disjoint" and len(e.args) >= 3:
+                            g = eval_const_int(e.args[-1], consts, src)
+                            if g is None or g < 1 or (g & (g - 1)) != 0:
+                                raise Ode2TypeErr(f"{src}: line {e.line}: `requires disjoint(..., G)` requires a power-of-two granule `G >= 1`")
+                elif cl.kind == "ensures":
+                    ret_nm = fn.ret.name if (fn.ret is not None and fn.ret.name) else "result"
+                    for e in cl.items:
+                        is_eq = isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr)
+                        allows_old_rhs = is_eq and (
+                            e.lhs.name in mut_caps or e.lhs.name in out_caps
+                            or (fn.ret is not None and e.lhs.name == ret_nm and bool(mut_caps))
+                        )
+                        _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, False, src)
+                        if allows_old_rhs:
+                            _check_old_usage(e.rhs, mut_caps, True, src)
+                            _check_mut_requires_old(e.rhs, mut_caps, set(), src)
 
-        if fn.body is None:
-            if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params or fn.is_override:
-                raise Ode2TypeErr(f'{src}: line {fn.line}: a pending header requires a fixed extern "C" interface')
-            continue
-        fn_src = getattr(fn, "_src", src)
-        ltypes, soas = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
-        tm.fn_local_types[fn.name] = ltypes
-        tm.fn_soa_arrays[fn.name] = soas
+            if fn.body is None:
+                if fn.extern_abi != 'C' or fn.calling is not None or fn.idx_params or fn.is_override:
+                    raise Ode2TypeErr(f'{src}: line {fn.line}: a pending header requires a fixed extern "C" interface')
+                continue
+            fn_src = getattr(fn, "_src", src)
+            ltypes, soas = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
+            tm.fn_local_types[fn.name] = ltypes
+            tm.fn_soa_arrays[fn.name] = soas
+        except Ode2TypeErr as exc:
+            fn_errors.append((fn.name, str(exc)))
+
+    if fn_errors:
+        max_show = 12
+        shown = fn_errors[:max_show]
+        combined = shown[0][1]
+        for fnm, em in shown[1:]:
+            combined += f"\n\nalso, in fn `{fnm}`:\n{em}"
+        if len(fn_errors) > max_show:
+            combined += f"\n\n(... and {len(fn_errors) - max_show} more error(s))"
+        raise Ode2TypeErr(combined)
 
     return tm
