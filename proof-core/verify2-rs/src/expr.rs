@@ -4069,32 +4069,31 @@ fn peel_puts(mv: &SpecVal) -> (SpecVal, Vec<(Row, Row)>) {
 
 fn find_mut_call_in(
     facts: &FactList,
-    n: usize,
     f: &str,
     args: &[SpecVal],
     act: &SpecVal,
 ) -> Option<SpecVal> {
     match act {
-        SpecVal::MutCall(n2, f2, vs2) => {
-            if *n2 == n && f2 == f && mut_args_plain_eq(facts, vs2, args) {
+        SpecVal::MutCall(_, f2, vs2) => {
+            if f2 == f && mut_args_plain_eq(facts, vs2, args) {
                 Some(act.clone())
             } else {
                 for v in vs2 {
-                    if let Some(found) = find_mut_call_in(facts, n, f, args, v) {
+                    if let Some(found) = find_mut_call_in(facts, f, args, v) {
                         return Some(found);
                     }
                 }
                 None
             }
         }
-        SpecVal::Put(base, _, _, _) => find_mut_call_in(facts, n, f, args, base),
+        SpecVal::Put(base, _, _, _) => find_mut_call_in(facts, f, args, base),
         _ => None,
     }
 }
 
 fn eval_mut_arg(
     ctx: &FnCtx<'_>,
-    n: usize,
+    _n: usize,
     act_base: &SpecVal,
     env: &HashMap<String, SpecVal>,
     st: &mut SymState,
@@ -4104,7 +4103,7 @@ fn eval_mut_arg(
 ) -> Result<SpecVal, String> {
     match raw {
         SpecVal::Call(ref f, ref args) => {
-            if let Some(found) = find_mut_call_in(&st.facts, n, f, args, act_base) {
+            if let Some(found) = find_mut_call_in(&st.facts, f, args, act_base) {
                 return Ok(found);
             }
             let r = as_num_with(ctx, raw, hi, env, st, Some(stream), 64, false)?;

@@ -2065,20 +2065,20 @@ private theorem mutCall_semv_of_args {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
     exact hval
 
 mutual
-private theorem findMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars n : Nat}
+private theorem findMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
     {facts : List Row} {f : String} {args : List SVal} :
-    ∀ {act m : SVal}, findMutCallIn facts n f args act = some m →
+    ∀ {act m : SVal}, findMutCallIn facts f args act = some m →
       act.bounded nvars → act.valid ctx s0 ρ →
-      ∃ vs', m = .mutCall n f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
+      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
         mutArgsPlainEq facts vs' args = true
   | .mutCall n' f' vs', m, h, hb, hv => by
     unfold findMutCallIn at h
-    by_cases hm : (n' == n && f' == f && mutArgsPlainEq facts vs' args) = true
+    by_cases hm : (f' == f && mutArgsPlainEq facts vs' args) = true
     · simp only [hm, ↓reduceIte, Option.some.injEq] at h
       subst h
       simp only [Bool.and_eq_true, beq_iff_eq] at hm
-      obtain ⟨⟨rfl, rfl⟩, ha⟩ := hm
-      exact ⟨vs', rfl, hb, hv, ha⟩
+      obtain ⟨rfl, ha⟩ := hm
+      exact ⟨n', vs', rfl, hb, hv, ha⟩
     · simp only [hm, Bool.false_eq_true, ↓reduceIte] at h
       have hvb : SVal.validList ctx s0 ρ vs' := by
         simp only [SVal.valid] at hv
@@ -2093,16 +2093,16 @@ private theorem findMutCallIn_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
   | .bool _, _, h, _, _ | .seq _ _ _ _, _, h, _, _ | .inRun _, _, h, _, _ => by
     simp [findMutCallIn] at h
 
-private theorem findMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars n : Nat}
+private theorem findMutCallInList_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nvars : Nat}
     {facts : List Row} {f : String} {args : List SVal} :
-    ∀ {vs : List SVal} {m : SVal}, findMutCallInList facts n f args vs = some m →
+    ∀ {vs : List SVal} {m : SVal}, findMutCallInList facts f args vs = some m →
       SVal.boundedList nvars vs → SVal.validList ctx s0 ρ vs →
-      ∃ vs', m = .mutCall n f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
+      ∃ n' vs', m = .mutCall n' f vs' ∧ m.bounded nvars ∧ m.valid ctx s0 ρ ∧
         mutArgsPlainEq facts vs' args = true
   | [], _, h, _, _ => by simp [findMutCallInList] at h
   | v :: more, m, h, hb, hv => by
     unfold findMutCallInList at h
-    cases hf : findMutCallIn facts n f args v with
+    cases hf : findMutCallIn facts f args v with
     | some m0 =>
       simp only [hf, Option.some.injEq] at h
       subst h
@@ -2135,11 +2135,11 @@ private theorem evalMutArg_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Set
       have hp := V.pure_ok hs; injection hp with hp _; injection hp with hv' hs'; subst hv' hs'
       obtain ⟨ρ1, c1, cv, b⟩ := heldFor_sound (opener_sound E DEEP) H wf bd rv ⟨(fun hf => by cases hf), sem.2⟩ e1
       exact ⟨ρ1, c1, (sem.1 _).mpr ((CallValue_agree bd c1.agree _).mpr cv), b, trivial⟩
-    cases hfm : findMutCallIn s.facts n c.f c.args actBase with
+    cases hfm : findMutCallIn s.facts c.f c.args actBase with
     | some m =>
       simp only [hfm] at h
       have hp := V.pure_ok h; injection hp with hp _; injection hp with hv' hs'; subst hv' hs'
-      obtain ⟨vs', rfl, hmB, hmV, ha⟩ := findMutCallIn_sound hfm habB habV
+      obtain ⟨_, vs', rfl, hmB, hmV, ha⟩ := findMutCallIn_sound hfm habB habV
       have hcv := mutCall_semv_of_args hmV (mutArgsPlainEq_sound H.facts ha)
       exact ⟨ρ, Carried.here H wf, (sem.1 _).mpr hcv, hmB, hmV⟩
     | none =>
@@ -2792,7 +2792,7 @@ private theorem evalMutArg_muts {ctx : Ctx} {n : Nat} {actBase : SVal} {s s' : S
   | tail c hi =>
     have hsc : ∀ {it}, (do let (r, s1) ← heldFor ctx (opener ctx DEEP) false hi s c; pure (SVal.lin r, s1)) it = .ok ((v, s'), rest) → s'.muts = s.muts := by
       intro it hs; obtain ⟨⟨_, s1⟩, _, e1, hs⟩ := V.bind_ok hs; cases V.pure_ok hs; exact heldFor_muts (opener_muts DEEP) e1
-    cases hfm : findMutCallIn s.facts n c.f c.args actBase with
+    cases hfm : findMutCallIn s.facts c.f c.args actBase with
     | some _ => simp only [hfm] at h; cases V.pure_ok h; rfl
     | none => simp only [hfm] at h; exact hsc h
 

@@ -4747,28 +4747,28 @@ end
 mutual
 /-- Search an already-witnessed mutable byte-list `SVal` (`actBase`) for a nested `.mutCall`
 whose function name, length, and plain-equal arguments match `(n, f, args)`. -/
-def findMutCallIn (facts : List Row) (n : Nat) (f : String) (args : List SVal) : SVal → Option SVal
+def findMutCallIn (facts : List Row) (f : String) (args : List SVal) : SVal → Option SVal
   | .mutCall n' f' vs' =>
-    if n' == n && f' == f && mutArgsPlainEq facts vs' args then some (.mutCall n' f' vs')
-    else findMutCallInList facts n f args vs'
-  | .put base _ _ _ => findMutCallIn facts n f args base
+    if f' == f && mutArgsPlainEq facts vs' args then some (.mutCall n' f' vs')
+    else findMutCallInList facts f args vs'
+  | .put base _ _ _ => findMutCallIn facts f args base
   | _ => none
 
-def findMutCallInList (facts : List Row) (n : Nat) (f : String) (args : List SVal) : List SVal → Option SVal
+def findMutCallInList (facts : List Row) (f : String) (args : List SVal) : List SVal → Option SVal
   | [] => none
   | v :: more =>
-    match findMutCallIn facts n f args v with
+    match findMutCallIn facts f args v with
     | some m => some m
-    | none => findMutCallInList facts n f args more
+    | none => findMutCallInList facts f args more
 end
 
 /-- Resolve a single argument (or `let` RHS) inside a mutable byte-list specification expression:
-accepts values directly, reuses a plain-matching witnessed `.mutCall` inside `actBase` without unfolding,
-or resolves a scalar call. -/
+accepts values directly, reuses a plain-matching witnessed `.mutCall` of any length inside `actBase`
+without unfolding, or resolves a scalar call. -/
 def evalMutArg (ctx : Ctx) (n : Nat) (actBase : SVal) (s : Sym) : SRes → V (SVal × Sym)
   | .val v => pure (v, s)
   | .tail c hi =>
-    match findMutCallIn s.facts n c.f c.args actBase with
+    match findMutCallIn s.facts c.f c.args actBase with
     | some m => pure (m, s)
     | none => do
       let (v, s') ← heldFor ctx (opener ctx DEEP) false hi s c

@@ -3234,6 +3234,82 @@ extern "C" fn affine_mut_write_and_read(
                 self.assertEqual(aud["verdict"], "shown", aud)
                 self.assertLess(dt, 10.0)
 
+    def test_18_nested_mut_call_diff_len(self):
+        """Report 292: `findMutCallIn` matches nested `.mutCall` terms regardless of length
+        (`n' != n`), so a 32-byte `&mut` summary over a 4096-byte local mutable arena proves
+        `shown` directly in both Lean 4 `odeverify` and Rust `ode-verify2` without attempting
+        `t open` on the arena-returning `def`."""
+        src = """
+spec fn zero_b(k: nat) -> nat { 0 }
+
+spec fn zero4096() -> [u8; 4096] {
+    [zero_b(k) for k in 0..4096]
+}
+
+spec fn fill4096(st: [u8; 4096], src: &[u8]) -> [u8; 4096] {
+    if src.len == 0 { st with [0: 1] }
+    else { st with [0: src[0], 1: src.len % 256] }
+}
+
+spec fn summarize_n(out: [u8; 32], st: [u8; 4096], k: nat) -> [u8; 32]
+    decreases k
+{
+    if k == 0 { out }
+    else { summarize_n(out, st, k - 1) with [k - 1: st[k - 1]] }
+}
+
+fn init4096(out: &out [trace u8; 4096])
+    ensures out == zero4096()
+    stack(64)
+{
+    for i in 0..4096
+        invariant out[0..i] == [zero_b(k) for k in 0..i]
+    {
+        out[i] := 0
+    }
+}
+
+fn fill4096_fn(st: &mut [trace u8; 4096], src: &[trace u8])
+    ensures st == fill4096(old(st), src)
+    stack(64)
+{
+    if src.len == 0 {
+        st[0] := 1
+        return
+    }
+    st[0] := src[0]
+    st[1] := src.len & 255
+}
+
+fn summarize_fn(out: &mut [trace u8; 32], st: &[trace u8; 4096])
+    requires disjoint(out, st, 1)
+    ensures out == summarize_n(old(out), st, 32)
+    stack(64)
+{
+    for k in 0..32
+        invariant out == summarize_n(old(out), st, k)
+    {
+        out[k] := st[k]
+    }
+}
+
+extern "C" fn summarize_diff_len(out: &mut [trace u8; 32], src: &[trace u8])
+    requires disjoint(out, src, 1)
+    ensures out == summarize_n(old(out), fill4096(zero4096(), src), 32)
+    stack(4352)
+{
+    var st: [trace u8; 4096] align(16)
+    init4096(&out st)
+    fill4096_fn(&mut st, src)
+    summarize_fn(&mut out, &st)
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                aud, dt, _ = _pack_and_audit(src, fn_name="summarize_diff_len", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+                self.assertLess(dt, 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()
