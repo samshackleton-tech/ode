@@ -1,0 +1,52 @@
+spec fn vm_step(a: [u8; 4096], op: u64, arg: u64) -> [u8; 4096] {
+  let idx = arg & 255
+  let nxt = (idx + 1) & 255
+  if op == 0 {
+    a with [idx: 0]
+  } else if op == 1 {
+    a with [idx: (u64(a[idx]) + 1) & 255]
+  } else if op == 2 {
+    a with [idx: a[idx] ^ 90]
+  } else if op == 3 {
+    a with [nxt: a[idx]]
+  } else {
+    a
+  }
+}
+
+spec fn is_valid_op(op: u64) -> u64 {
+  if op == 0 {
+    1
+  } else if op == 1 {
+    1
+  } else if op == 2 {
+    1
+  } else if op == 3 {
+    1
+  } else {
+    0
+  }
+}
+
+spec fn vm_valid(ops: [u8], k: u64) -> u64
+  decreases k
+{
+  if k == 0 {
+    0
+  } else {
+    vm_valid(ops, k - 1) + is_valid_op(u64(ops[(k - 1) * 2]))
+  }
+}
+
+spec fn vm_run(a: [u8; 4096], ops: [u8], k: u64) -> [u8; 4096]
+  decreases k
+{
+  if k == 0 {
+    a
+  } else {
+    let prev = vm_run(a, ops, k - 1)
+    let op = u64(ops[(k - 1) * 2])
+    let arg = u64(ops[(k - 1) * 2 + 1])
+    vm_step(prev, op, arg)
+  }
+}

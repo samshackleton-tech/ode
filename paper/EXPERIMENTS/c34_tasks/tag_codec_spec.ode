@@ -1,0 +1,49 @@
+spec fn zeros8() -> [u8; 8] {
+  [0 for i in 0..8]
+}
+
+spec fn xor8(src: [u8], k: u8) -> [u8; 8] {
+  [src[i + 1] ^ k for i in 0..8]
+}
+
+spec fn rev8(src: [u8]) -> [u8; 8] {
+  [src[8 - i] for i in 0..8]
+}
+
+spec fn tag_status(src: [u8], n: u64) -> u64 {
+  if n == 0 {
+    2
+  } else {
+    let t = u64(src[0])
+    if t == 0 {
+      0
+    } else if t == 1 || t == 2 {
+      if n >= 9 { 0 } else { 3 }
+    } else if t == 7 {
+      if n >= 9 { 0 } else { 3 }
+    } else {
+      4
+    }
+  }
+}
+
+spec fn tag_byte(src: [u8], n: u64, i: u64) -> u8 {
+  if n == 0 {
+    0
+  } else {
+    let t = u64(src[0])
+    if t == 0 {
+      0
+    } else if t == 1 || t == 2 {
+      if n >= 9 { src[i + 1] ^ src[0] } else { 0 }
+    } else if t == 7 {
+      if n >= 9 { src[8 - i] } else { 0 }
+    } else {
+      0
+    }
+  }
+}
+
+spec fn tag_bytes(src: [u8], n: u64) -> [u8; 8] {
+  [tag_byte(src, n, i) for i in 0..8]
+}

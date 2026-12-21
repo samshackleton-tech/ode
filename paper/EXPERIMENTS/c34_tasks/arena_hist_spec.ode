@@ -1,0 +1,27 @@
+spec fn zeros256() -> [u8; 256] {
+  [0 for i in 0..256]
+}
+
+spec fn hist_step(h: [u8; 256], b: u64) -> [u8; 256] {
+  let idx = b & 15
+  h with [idx: (u64(h[idx]) + 1) & 255]
+}
+
+spec fn hist_n(src: [u8], h: [u8; 256], n: u64) -> [u8; 256]
+  decreases n
+{
+  if n == 0 {
+    h
+  } else {
+    let p = hist_n(src, h, n - 1)
+    hist_step(p, u64(src[n - 1]))
+  }
+}
+
+spec fn hist_bucket(src: [u8], n: u64, k: u64) -> u8 {
+  hist_n(src, zeros256(), n)[k]
+}
+
+spec fn hist_out(src: [u8], n: u64) -> [u8; 16] {
+  [hist_bucket(src, n, i) for i in 0..16]
+}

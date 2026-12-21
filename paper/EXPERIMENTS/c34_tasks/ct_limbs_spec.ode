@@ -1,0 +1,50 @@
+const MASK32: u64 = 4294967295
+const BOUND40: u64 = 1099511627776
+
+spec fn norm_l0(a0: u64) -> u64 {
+  a0 & MASK32
+}
+
+spec fn norm_c0(a0: u64) -> u64 {
+  a0 >> 32
+}
+
+spec fn norm_l1(a0: u64, a1: u64) -> u64 {
+  (a1 +% norm_c0(a0)) & MASK32
+}
+
+spec fn norm_c1(a0: u64, a1: u64) -> u64 {
+  (a1 +% norm_c0(a0)) >> 32
+}
+
+spec fn norm_l2(a0: u64, a1: u64, a2: u64) -> u64 {
+  (a2 +% norm_c1(a0, a1)) & MASK32
+}
+
+spec fn norm_c2(a0: u64, a1: u64, a2: u64) -> u64 {
+  (a2 +% norm_c1(a0, a1)) >> 32
+}
+
+spec fn norm_l3(a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+  (a3 +% norm_c2(a0, a1, a2)) & MASK32
+}
+
+spec fn norm_top(a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+  (a3 +% norm_c2(a0, a1, a2)) >> 32
+}
+
+spec fn norm_lane(a0: u64, a1: u64, a2: u64, a3: u64, i: u64) -> u64 {
+  if i == 0 {
+    norm_l0(a0)
+  } else if i == 1 {
+    norm_l1(a0, a1)
+  } else if i == 2 {
+    norm_l2(a0, a1, a2)
+  } else {
+    norm_l3(a0, a1, a2, a3)
+  }
+}
+
+spec fn norm_out(a0: u64, a1: u64, a2: u64, a3: u64) -> [u64; 4] {
+  [norm_lane(a0, a1, a2, a3, i) for i in 0..4]
+}
