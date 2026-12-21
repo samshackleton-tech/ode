@@ -1,0 +1,273 @@
+// Exact mathematical specification of Stage 9B M5 `bundle_gate`:
+// pure-Ode `.accord.proof` bundle header, `order:` CID (`accord_<52-char-b32>`),
+// unique `=== accord-proof ===\n` separator, and composed `sp_parse_spec`
+// proof-section validator.
+//
+// Bundle format:
+//   === accord-helpers ===\n
+//   order: <sym0> <sym1> ... accord_<52 lowercase [a-z2-7]>\n
+//   ... (helper contracts & specs) ...
+//   \n=== accord-proof ===\n
+//   ... (verified via `sp_parse_spec.ode`, mode = 1) ...
+//
+// Output summary (`32` bytes):
+// - `0`      `ok`        (1 = accepted, 0 = refused)
+// - `1`      `err_stage` (0=ok, 1=bad_helpers_hdr, 2=bad_order_or_cid, 3=bad_proof_sep, 4=proof_parse_err)
+// - `2`      `sp_err`    (`sp_parse_spec` err_code if err_stage == 4)
+// - `3`      `max_depth` (max S-expr paren depth in proof section)
+// - `4..8`   `n_lines`   (non-blank lines in proof section)
+// - `8..12`  `n_helpers` (total symbols listed on `order:` line)
+// - `12..16` `n_for`     (`for` lines in proof section)
+// - `16..20` `n_place`   (`place` + `join` lines in proof section)
+// - `20..24` `n_t`       (`t` lines in proof section)
+// - `24..28` `n_q`       (`q` lines in proof section)
+// - `28..32` `n_d`       (`d` lines in proof section)
+
+use sp = "sp_parse_spec.ode"
+
+// "=== accord-helpers ===\n" (23 bytes)
+spec fn hdr_byte(k: nat) -> nat {
+    if k == 0 || k == 1 || k == 2 || k == 19 || k == 20 || k == 21 { 61 } // '='
+    else if k == 3 || k == 18 { 32 }                                      // ' '
+    else if k == 4 { 97 }                                                 // 'a'
+    else if k == 5 || k == 6 { 99 }                                       // 'c'
+    else if k == 7 { 111 }                                                // 'o'
+    else if k == 8 { 114 }                                                // 'r'
+    else if k == 9 { 100 }                                                // 'd'
+    else if k == 10 { 45 }                                                // '-'
+    else if k == 11 { 104 }                                               // 'h'
+    else if k == 12 || k == 15 { 101 }                                    // 'e'
+    else if k == 13 { 108 }                                               // 'l'
+    else if k == 14 { 112 }                                               // 'p'
+    else if k == 16 { 114 }                                               // 'r'
+    else if k == 17 { 115 }                                               // 's'
+    else { 10 }                                                           // '\n'
+}
+
+// "order: " (7 bytes)
+spec fn ord_byte(k: nat) -> nat {
+    if k == 0 { 111 }      // 'o'
+    else if k == 1 { 114 } // 'r'
+    else if k == 2 { 100 } // 'd'
+    else if k == 3 { 101 } // 'e'
+    else if k == 4 { 114 } // 'r'
+    else if k == 5 { 58 }  // ':'
+    else { 32 }            // ' '
+}
+
+// "accord_" (7 bytes)
+spec fn cid_pfx_byte(k: nat) -> nat {
+    if k == 0 { 97 }       // 'a'
+    else if k == 1 || k == 2 { 99 } // 'c'
+    else if k == 3 { 111 } // 'o'
+    else if k == 4 { 114 } // 'r'
+    else if k == 5 { 100 } // 'd'
+    else { 95 }            // '_'
+}
+
+// "\n=== accord-proof ===\n" (22 bytes)
+spec fn sep_byte(k: nat) -> nat {
+    if k == 0 || k == 21 { 10 }                                           // '\n'
+    else if k == 1 || k == 2 || k == 3 || k == 18 || k == 19 || k == 20 { 61 } // '='
+    else if k == 4 || k == 17 { 32 }                                      // ' '
+    else if k == 5 { 97 }                                                 // 'a'
+    else if k == 6 || k == 7 { 99 }                                       // 'c'
+    else if k == 8 { 111 }                                                // 'o'
+    else if k == 9 { 114 }                                                // 'r'
+    else if k == 10 { 100 }                                               // 'd'
+    else if k == 11 { 45 }                                                // '-'
+    else if k == 12 { 112 }                                               // 'p'
+    else if k == 13 { 114 }                                               // 'r'
+    else if k == 14 || k == 15 { 111 }                                    // 'o'
+    else { 102 }                                                          // 'f'
+}
+
+spec fn is_b32(b: nat) -> nat {
+    if (b >= 97 && b <= 122) || (b >= 50 && b <= 55) { 1 } else { 0 }
+}
+
+spec fn is_sym_ch(b: nat) -> nat {
+    if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 { 1 } else { 0 }
+}
+
+spec fn match_hdr(src: [u8], i: nat) -> nat
+    decreases 23 - i
+{
+    if src.len < 23 { 0 }
+    else if i >= 23 { 1 }
+    else if src[i] != hdr_byte(i) { 0 }
+    else { match_hdr(src, i + 1) }
+}
+
+spec fn match_ord(src: [u8], i: nat) -> nat
+    decreases 7 - i
+{
+    if src.len < 30 { 0 }
+    else if i >= 7 { 1 }
+    else if src[23 + i] != ord_byte(i) { 0 }
+    else { match_ord(src, i + 1) }
+}
+
+spec fn match_cid_pfx(src: [u8], pos: nat, i: nat) -> nat
+    decreases 7 - i
+{
+    if pos + 7 > src.len { 0 }
+    else if i >= 7 { 1 }
+    else if src[pos + i] != cid_pfx_byte(i) { 0 }
+    else { match_cid_pfx(src, pos, i + 1) }
+}
+
+spec fn match_b32_52(src: [u8], pos: nat, i: nat) -> nat
+    decreases 52 - i
+{
+    if pos + 52 > src.len { 0 }
+    else if i >= 52 { 1 }
+    else if is_b32(src[pos + i]) == 0 { 0 }
+    else { match_b32_52(src, pos, i + 1) }
+}
+
+spec fn check_last_cid(src: [u8], start: nat, end: nat) -> nat {
+    if end < start || end - start != 59 { 0 }
+    else if match_cid_pfx(src, start, 0) == 0 { 0 }
+    else { match_b32_52(src, start + 7, 0) }
+}
+
+// Encodes `(ok: 1 bit) | (n_helpers: 15 bits << 1) | (end_pos << 16)`.
+spec fn parse_order_loop(src: [u8], pos: nat, tok_start: nat, in_tok: nat, count: nat) -> nat
+    decreases src.len - pos
+{
+    if pos >= src.len {
+        0
+    } else {
+        let b = src[pos]
+        if b == 10 {
+            if in_tok == 0 { 0 }
+            else if check_last_cid(src, tok_start, pos) == 0 { 0 }
+            else { 1 + ((count + 1) % 32768) * 2 + (pos + 1) * 65536 }
+        } else if b == 32 {
+            if in_tok == 0 { 0 }
+            else { parse_order_loop(src, pos + 1, pos + 1, 0, count + 1) }
+        } else if is_sym_ch(b) == 0 {
+            0
+        } else if in_tok == 0 {
+            parse_order_loop(src, pos + 1, pos, 1, count)
+        } else {
+            parse_order_loop(src, pos + 1, tok_start, 1, count)
+        }
+    }
+}
+
+spec fn match_sep_at(src: [u8], pos: nat, i: nat) -> nat
+    decreases 22 - i
+{
+    if pos + 22 > src.len { 0 }
+    else if i >= 22 { 1 }
+    else if src[pos + i] != sep_byte(i) { 0 }
+    else { match_sep_at(src, pos, i + 1) }
+}
+
+// Counts occurrences of "\n=== accord-proof ===\n" in `src[start..]` and keeps
+// the first offset: `hits + first_proof_start * 16` (first_proof_start = pos + 22).
+spec fn scan_sep_loop(src: [u8], pos: nat, hits: nat, first: nat) -> nat
+    decreases src.len - pos
+{
+    if pos + 22 > src.len {
+        hits + first * 16
+    } else if match_sep_at(src, pos, 0) == 1 {
+        let nf = if hits == 0 { pos + 22 } else { first }
+        let nh = if hits >= 2 { 2 } else { hits + 1 }
+        scan_sep_loop(src, pos + 1, nh, nf)
+    } else {
+        scan_sep_loop(src, pos + 1, hits, first)
+    }
+}
+
+spec fn scan_proof_prefix(src: [u8], start: nat, i: nat, s0: [u8; 64]) -> [u8; 64]
+    decreases i
+{
+    if i == 0 { s0 }
+    else {
+        sp.scan_step(src, start + (i - 1), scan_proof_prefix(src, start, i - 1, s0), 1)
+    }
+}
+
+spec fn init_s0() -> [u8; 64] {
+    sp.init_st_ok(sp.zero_st())
+}
+
+spec fn scan_proof_from(src: [u8], start: nat, s0: [u8; 64]) -> [u8; 64] {
+    sp.finish_eof(scan_proof_prefix(src, start, src.len - start, s0), 1)
+}
+
+spec fn put_u32_32(dst: [u8; 32], o: nat, v: nat) -> [u8; 32] {
+    dst with [
+        o: v % 256,
+        o + 1: (v / 256) % 256,
+        o + 2: (v / 65536) % 256,
+        o + 3: (v / 16777216) % 256,
+    ]
+}
+
+spec fn zero_n(dst: [u8; 32], n: nat) -> [u8; 32] {
+    let s1 = put_u32_32(dst, 0, 0)
+    let s2 = put_u32_32(s1, 4, 0)
+    let s3 = put_u32_32(s2, 8, 0)
+    let s4 = put_u32_32(s3, 12, 0)
+    let s5 = put_u32_32(s4, 16, 0)
+    let s6 = put_u32_32(s5, 20, 0)
+    let s7 = put_u32_32(s6, 24, 0)
+    put_u32_32(s7, 28, 0)
+}
+
+spec fn make_err_summary(dst: [u8; 32], stage: nat, nh: nat) -> [u8; 32] {
+    let s1 = put_u32_32(zero_n(dst, 32), 0, stage * 256)
+    put_u32_32(s1, 8, nh)
+}
+
+spec fn make_ok_summary(dst: [u8; 32], ps: [u8; 64], nh: nat) -> [u8; 32] {
+    let ok = ps[28]
+    let est = if ok == 1 { 0 } else { 4 }
+    let w0 = ok + est * 256 + ps[29] * 65536 + ps[36] * 16777216
+    let s1 = put_u32_32(zero_n(dst, 32), 0, w0)
+    let s2 = put_u32_32(s1, 4, sp.get_u32(ps, 0))
+    let s3 = put_u32_32(s2, 8, nh)
+    let s4 = put_u32_32(s3, 12, sp.get_u32(ps, 4))
+    let s5 = put_u32_32(s4, 16, sp.get_u32(ps, 8))
+    let s6 = put_u32_32(s5, 20, sp.get_u32(ps, 12))
+    let s7 = put_u32_32(s6, 24, sp.get_u32(ps, 16))
+    put_u32_32(s7, 28, sp.get_u32(ps, 24))
+}
+
+spec fn verify_proof_tail(dst: [u8; 32], src: [u8], pstart: nat, nh: nat) -> [u8; 32] {
+    make_ok_summary(dst, scan_proof_from(src, pstart, sp.init_st_ok(sp.zero_st())), nh)
+}
+
+spec fn verify_bundle(dst: [u8; 32], src: [u8]) -> [u8; 32] {
+    if match_hdr(src, 0) == 0 {
+        make_err_summary(dst, 1, 0)
+    } else if match_ord(src, 0) == 0 {
+        make_err_summary(dst, 2, 0)
+    } else {
+        let ord = parse_order_loop(src, 30, 30, 0, 0)
+        if ord % 2 == 0 {
+            make_err_summary(dst, 2, 0)
+        } else {
+            let nh = (ord / 2) % 32768
+            let sep_start = ord / 65536
+            if sep_start > src.len {
+                make_err_summary(dst, 2, 0)
+            } else {
+                let sep = scan_sep_loop(src, sep_start, 0, 0)
+                let hits = sep % 16
+                let pstart = sep / 16
+                if hits != 1 {
+                    make_err_summary(dst, 3, nh)
+                } else if pstart > src.len {
+                    make_err_summary(dst, 3, nh)
+                } else {
+                    verify_proof_tail(dst, src, pstart, nh)
+                }
+            }
+        }
+    }
+}

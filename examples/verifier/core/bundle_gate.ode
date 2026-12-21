@@ -1,0 +1,442 @@
+// Stage 9B M5: pure-Ode `.accord.proof` bundle verifier composing
+// `sp_parse.ode` (via `use`) with exact `=== accord-helpers ===\n` header check,
+// `order:` symbol list & `accord_<52-char-b32>` CID validator, and unique
+// `\n=== accord-proof ===\n` separator check.
+
+use sp = "sp_parse_spec.ode"
+use spf = "sp_parse.ode"
+use bg = "bundle_gate_spec.ode"
+
+fn hdr_byte_fn(k: trace u64<0..23>) -> trace u64
+    ensures result == bg.hdr_byte(k)
+    stack(64)
+    calling { preserves_all }
+{
+    if k == 0 || k == 1 || k == 2 || k == 19 || k == 20 || k == 21 { return 61 }
+    if k == 3 || k == 18 { return 32 }
+    if k == 4 { return 97 }
+    if k == 5 || k == 6 { return 99 }
+    if k == 7 { return 111 }
+    if k == 8 { return 114 }
+    if k == 9 { return 100 }
+    if k == 10 { return 45 }
+    if k == 11 { return 104 }
+    if k == 12 || k == 15 { return 101 }
+    if k == 13 { return 108 }
+    if k == 14 { return 112 }
+    if k == 16 { return 114 }
+    if k == 17 { return 115 }
+    return 10
+}
+
+fn ord_byte_fn(k: trace u64<0..7>) -> trace u64
+    ensures result == bg.ord_byte(k)
+    stack(64)
+    calling { preserves_all }
+{
+    if k == 0 { return 111 }
+    if k == 1 { return 114 }
+    if k == 2 { return 100 }
+    if k == 3 { return 101 }
+    if k == 4 { return 114 }
+    if k == 5 { return 58 }
+    return 32
+}
+
+fn cid_pfx_byte_fn(k: trace u64<0..7>) -> trace u64
+    ensures result == bg.cid_pfx_byte(k)
+    stack(64)
+    calling { preserves_all }
+{
+    if k == 0 { return 97 }
+    if k == 1 || k == 2 { return 99 }
+    if k == 3 { return 111 }
+    if k == 4 { return 114 }
+    if k == 5 { return 100 }
+    return 95
+}
+
+fn sep_byte_fn(k: trace u64<0..22>) -> trace u64
+    ensures result == bg.sep_byte(k)
+    stack(64)
+    calling { preserves_all }
+{
+    if k == 0 || k == 21 { return 10 }
+    if k == 1 || k == 2 || k == 3 || k == 18 || k == 19 || k == 20 { return 61 }
+    if k == 4 || k == 17 { return 32 }
+    if k == 5 { return 97 }
+    if k == 6 || k == 7 { return 99 }
+    if k == 8 { return 111 }
+    if k == 9 { return 114 }
+    if k == 10 { return 100 }
+    if k == 11 { return 45 }
+    if k == 12 { return 112 }
+    if k == 13 { return 114 }
+    if k == 14 || k == 15 { return 111 }
+    return 102
+}
+
+fn is_b32_fn(b: trace u64) -> trace u64<0..2>
+    ensures result == bg.is_b32(b)
+    stack(64)
+    calling { preserves_all }
+{
+    if b >= 97 && b <= 122 { return 1 }
+    if b >= 50 && b <= 55 { return 1 }
+    return 0
+}
+
+fn is_sym_ch_fn(b: trace u64) -> trace u64<0..2>
+    ensures result == bg.is_sym_ch(b)
+    stack(64)
+    calling { preserves_all }
+{
+    if b >= 97 && b <= 122 { return 1 }
+    if b >= 65 && b <= 90 { return 1 }
+    if b >= 48 && b <= 57 { return 1 }
+    if b == 95 { return 1 }
+    return 0
+}
+
+fn match_hdr_fn(src: &[trace u8]) -> trace u64<0..2>
+    ensures result == bg.match_hdr(src, 0)
+    stack(128)
+    calling { preserves_all }
+{
+    if src.len < 23 { return 0 }
+    var i: trace u64 := 0
+    while i < 23
+        invariant i <= 23,
+                  bg.match_hdr(src, 0) == bg.match_hdr(src, i)
+        decreases 23 - i
+    {
+        let b = u64(src[i])
+        let want = hdr_byte_fn(i)
+        if b != want { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+fn match_ord_fn(src: &[trace u8]) -> trace u64<0..2>
+    ensures result == bg.match_ord(src, 0)
+    stack(128)
+    calling { preserves_all }
+{
+    if src.len < 30 { return 0 }
+    var i: trace u64 := 0
+    while i < 7
+        invariant i <= 7,
+                  bg.match_ord(src, 0) == bg.match_ord(src, i)
+        decreases 7 - i
+    {
+        let b = u64(src[23 + i])
+        let want = ord_byte_fn(i)
+        if b != want { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+fn match_cid_pfx_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
+    ensures result == bg.match_cid_pfx(src, pos, 0)
+    stack(128)
+    calling { preserves_all }
+{
+    if src.len < 7 { return 0 }
+    if pos > src.len - 7 { return 0 }
+    var i: trace u64 := 0
+    while i < 7
+        invariant i <= 7,
+                  bg.match_cid_pfx(src, pos, 0) == bg.match_cid_pfx(src, pos, i)
+        decreases 7 - i
+    {
+        let b = u64(src[pos + i])
+        let want = cid_pfx_byte_fn(i)
+        if b != want { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+fn match_b32_52_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
+    ensures result == bg.match_b32_52(src, pos, 0)
+    stack(128)
+    calling { preserves_all }
+{
+    if src.len < 52 { return 0 }
+    if pos > src.len - 52 { return 0 }
+    var i: trace u64 := 0
+    while i < 52
+        invariant i <= 52,
+                  bg.match_b32_52(src, pos, 0) == bg.match_b32_52(src, pos, i)
+        decreases 52 - i
+    {
+        let b = u64(src[pos + i])
+        let ok = is_b32_fn(b)
+        if ok == 0 { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+fn check_last_cid_fn(src: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..2>
+    ensures result == bg.check_last_cid(src, start, end)
+    stack(256)
+    calling { preserves_all }
+{
+    if end < start { return 0 }
+    if end - start != 59 { return 0 }
+    let p_ok = match_cid_pfx_fn(src, start)
+    if p_ok == 0 { return 0 }
+    return match_b32_52_fn(src, start + 7)
+}
+
+fn parse_order_fn(src: &[trace u8]) -> trace u64
+    requires src.len <= 1048576
+    ensures result == bg.parse_order_loop(src, 30, 30, 0, 0)
+    stack(384)
+    calling { preserves_all }
+{
+    let n = src.len
+    if n < 30 { return 0 }
+    var pos: trace u64 := 30
+    var tok_start: trace u64 := 30
+    var in_tok: trace u64 := 0
+    var count: trace u64 := 0
+    while pos < n
+        invariant n == src.len,
+                  pos <= n,
+                  tok_start <= pos,
+                  in_tok <= 1,
+                  count <= pos,
+                  bg.parse_order_loop(src, 30, 30, 0, 0) == bg.parse_order_loop(src, pos, tok_start, in_tok, count)
+        decreases n - pos
+    {
+        let b = u64(src[pos])
+        if b == 10 {
+            if in_tok == 0 { return 0 }
+            let ok = check_last_cid_fn(src, tok_start, pos)
+            if ok == 0 { return 0 }
+            let c1 = (count +% 1) & 32767
+            return 1 + c1 * 2 + (pos + 1) * 65536
+        }
+        if b == 32 {
+            if in_tok == 0 { return 0 }
+            tok_start := pos + 1
+            in_tok := 0
+            count := count + 1
+            pos := pos + 1
+        } else {
+            let sc = is_sym_ch_fn(b)
+            if sc == 0 { return 0 }
+            if in_tok == 0 {
+                tok_start := pos
+                in_tok := 1
+            }
+            pos := pos + 1
+        }
+    }
+    return 0
+}
+
+fn match_sep_at_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
+    ensures result == bg.match_sep_at(src, pos, 0)
+    stack(128)
+    calling { preserves_all }
+{
+    if src.len < 22 { return 0 }
+    if pos > src.len - 22 { return 0 }
+    var i: trace u64 := 0
+    while i < 22
+        invariant i <= 22,
+                  bg.match_sep_at(src, pos, 0) == bg.match_sep_at(src, pos, i)
+        decreases 22 - i
+    {
+        let b = u64(src[pos + i])
+        let want = sep_byte_fn(i)
+        if b != want { return 0 }
+        i := i + 1
+    }
+    return 1
+}
+
+fn scan_sep_fn(src: &[trace u8], start: trace u64) -> trace u64
+    requires src.len <= 1048576, start <= src.len
+    ensures result == bg.scan_sep_loop(src, start, 0, 0)
+    stack(256)
+    calling { preserves_all }
+{
+    let n = src.len
+    if n < 22 { return 0 }
+    var pos: trace u64 := start
+    var hits: trace u64 := 0
+    var first: trace u64 := 0
+    while pos + 22 <= n
+        invariant n == src.len,
+                  pos <= n,
+                  hits <= 2,
+                  first <= n,
+                  bg.scan_sep_loop(src, start, 0, 0) == bg.scan_sep_loop(src, pos, hits, first)
+        decreases n - pos
+    {
+        let m = match_sep_at_fn(src, pos)
+        if m == 1 {
+            if hits == 0 { first := pos + 22 }
+            if hits < 2 { hits := hits + 1 }
+        }
+        pos := pos + 1
+    }
+    return hits + first * 16
+}
+
+fn scan_proof_loop(st: &mut [trace u8; 64], src: &[trace u8], start: trace u64)
+    requires start <= src.len
+    ensures st == bg.scan_proof_from(src, start, old(st))
+    stack(1024)
+    calling { preserves_all }
+{
+    let n = src.len
+    let plen = n - start
+    for i in 0..plen
+        invariant i <= plen,
+                  st == bg.scan_proof_prefix(src, start, i, old(st))
+        decreases plen - i
+    {
+        let idx = start + i
+        let b = u64(src[idx])
+        var nlf: trace u64 := 0
+        if idx + 1 < n {
+            let nb = u64(src[idx + 1])
+            if nb == 10 { nlf := 1 }
+        }
+        spf.step_byte_fn(&mut st, 1, b, nlf)
+    }
+    let ok = u64(st[28])
+    if ok == 0 { return }
+    let ph = u64(st[30])
+    if ph == 1 {
+        spf.finish_op_fn(&mut st, 1, 0)
+        return
+    }
+    let d = spf.get_u32(&st, 32)
+    if d != 0 {
+        st[28] := 0
+        st[29] := 3
+    }
+}
+
+fn put_u32_32_fn(out: &mut [trace u8; 32], off: trace u64<0..29>, val: trace u64)
+    ensures out == bg.put_u32_32(old(out), off, val)
+    stack(64)
+    calling { preserves_all }
+{
+    out[off] := u8(val & 255)
+    out[off + 1] := u8((val >> 8) & 255)
+    out[off + 2] := u8((val >> 16) & 255)
+    out[off + 3] := u8((val >> 24) & 255)
+}
+
+fn zero_out32(out: &mut [trace u8; 32])
+    ensures out == bg.zero_n(old(out), 32)
+    stack(128)
+    calling { preserves_all }
+{
+    put_u32_32_fn(&mut out, 0, 0)
+    put_u32_32_fn(&mut out, 4, 0)
+    put_u32_32_fn(&mut out, 8, 0)
+    put_u32_32_fn(&mut out, 12, 0)
+    put_u32_32_fn(&mut out, 16, 0)
+    put_u32_32_fn(&mut out, 20, 0)
+    put_u32_32_fn(&mut out, 24, 0)
+    put_u32_32_fn(&mut out, 28, 0)
+}
+
+fn write_err_fn(out: &mut [trace u8; 32], stage: trace u64<0..256>, nh: trace u64)
+    ensures out == bg.make_err_summary(old(out), stage, nh)
+    stack(192)
+{
+    zero_out32(&mut out)
+    put_u32_32_fn(&mut out, 0, stage * 256)
+    put_u32_32_fn(&mut out, 8, nh)
+}
+
+fn write_ok_fn(out: &mut [trace u8; 32], ps: &[trace u8; 64], nh: trace u64)
+    requires disjoint(out, ps, 1)
+    ensures out == bg.make_ok_summary(old(out), ps, nh)
+    stack(256)
+{
+    zero_out32(&mut out)
+    let ok = u64(ps[28])
+    var est: trace u64 := 4
+    if ok == 1 { est := 0 }
+    let e2 = u64(ps[29])
+    let md = u64(ps[36])
+    let w0 = ok + est * 256 + e2 * 65536 + md * 16777216
+    put_u32_32_fn(&mut out, 0, w0)
+    let nl = spf.get_u32(ps, 0)
+    let nfor = spf.get_u32(ps, 4)
+    let npl = spf.get_u32(ps, 8)
+    let nt = spf.get_u32(ps, 12)
+    let nq = spf.get_u32(ps, 16)
+    let nd = spf.get_u32(ps, 24)
+    put_u32_32_fn(&mut out, 4, nl)
+    put_u32_32_fn(&mut out, 8, nh)
+    put_u32_32_fn(&mut out, 12, nfor)
+    put_u32_32_fn(&mut out, 16, npl)
+    put_u32_32_fn(&mut out, 20, nt)
+    put_u32_32_fn(&mut out, 24, nq)
+    put_u32_32_fn(&mut out, 28, nd)
+}
+
+fn verify_proof_tail_fn(out: &mut [trace u8; 32], src: &[trace u8], pstart: trace u64, nh: trace u64)
+    requires src.len <= 1048576, pstart <= src.len, disjoint(out, src, 1)
+    ensures out == bg.verify_proof_tail(old(out), src, pstart, nh)
+    stack(1408)
+{
+    var st: [trace u8; 64] align(16)
+    spf.init_st(&out st)
+    spf.init_st_ok_fn(&mut st)
+    scan_proof_loop(&mut st, src, pstart)
+    write_ok_fn(&mut out, &st, nh)
+}
+
+extern "C" fn verify_bundle_check(out: &mut [trace u8; 32], src: &[trace u8])
+    requires src.len <= 1048576, disjoint(out, src, 1)
+    ensures out == bg.verify_bundle(old(out), src)
+    stack(1536)
+{
+    let h_ok = match_hdr_fn(src)
+    if h_ok == 0 {
+        write_err_fn(&mut out, 1, 0)
+        return
+    }
+    let o_ok = match_ord_fn(src)
+    if o_ok == 0 {
+        write_err_fn(&mut out, 2, 0)
+        return
+    }
+    let ord = parse_order_fn(src)
+    if (ord & 1) == 0 {
+        write_err_fn(&mut out, 2, 0)
+        return
+    }
+    let nh = (ord >> 1) & 32767
+    let sep_start = ord >> 16
+    if sep_start > src.len {
+        write_err_fn(&mut out, 2, 0)
+        return
+    }
+    let sep = scan_sep_fn(src, sep_start)
+    let hits = sep & 15
+    let pstart = sep >> 4
+    if hits != 1 {
+        write_err_fn(&mut out, 3, nh)
+        return
+    }
+    if pstart > src.len {
+        write_err_fn(&mut out, 3, nh)
+        return
+    }
+    verify_proof_tail_fn(&mut out, src, pstart, nh)
+}
