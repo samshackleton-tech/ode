@@ -2613,69 +2613,75 @@ class Prover:
                     finally:
                         self._open_held_hist = prev_hist
                     self.spec_fuel_hit = saved_fuel_hit
-                matched_any = False
-                for trial, trial_rep in self._iter_held_matches(proof, held_ks):
-                    if self.hard_refusal or self.furthest_root > start_len:
-                        return None
-                    matched_any = True
-                    done = self._solve_from(trial, trial_rep, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                prev_outer_hist = open_hist
+                if not inside_opening:
+                    self._open_held_hist = ()
+                try:
+                    matched_any = False
+                    for trial, trial_rep in self._iter_held_matches(proof, held_ks):
+                        if self.hard_refusal or self.furthest_root > start_len:
+                            return None
+                        matched_any = True
+                        done = self._solve_from(trial, trial_rep, allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                        if done is not None: return done
+                        break                                      # commit to proven `t held k` match (avoids 2^K backtracking into `t open`)
+                    if matched_any:
+                        if self.spec_fuel_hit or in_spec or self.hard_refusal or self.furthest_root > start_len or self.held_fallback_left <= 0:
+                            return None
+                        self.held_fallback_left -= 1               # bounded non-fuel fallback when an outer held value needs unfolding
+                    else:
+                        self.last, self.last_proof = before, before_proof
+                    if self.hard_refusal: return None
+                    if rep.can_hold:
+                        with self.speculative() as ok_h:
+                            done = self.solve(proof + ["t hold"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                            if done is not None:
+                                ok_h[0] = True
+                                return done
+                        if self.spec_fuel_hit or self.hold_fallback_left <= 0:
+                            return None
+                        self.hold_fallback_left -= 1               # bounded fallback to `t open` when a held symbol needs unfolding
+                    if in_spec:
+                        # Bound nested `t open` inside `need held` against the active iterative-deepening
+                        # `spec_max_open` budget so opening a wrapper `def` (e.g. `cc_block_w` -> `cc_state8`)
+                        # cannot unroll a recursive spec `def` for 20+ rounds before backtracking to open the
+                        # loop-exit invariant call first.
+                        tail_opens = 0
+                        tail_branches = 0
+                        for tok in reversed(proof):
+                            if tok == "t open" or tok.startswith("t open_eq "):
+                                tail_opens += 1
+                            elif tok.startswith("t open "):
+                                tail_opens += 1
+                                break
+                            elif tok in ("t lt", "t ge"):
+                                tail_branches += 1
+                            elif tok.startswith(("t eq", "t gt", "Q ", "q ")):
+                                continue
+                            else:
+                                break
+                        if tail_branches >= max(4, 2 * self.spec_max_open) or tail_opens >= max(12, 8 * self.spec_max_open):
+                            self.spec_fuel_hit = True
+                            if len(proof) >= len(self.spec_fuel_proof):
+                                self.spec_fuel_proof = list(proof)
+                            return None
+                    for eq_k in rep.held_eqs:
+                        saved_fuel_hit = self.spec_fuel_hit
+                        with self.speculative(restore_diag=True, fallback_last=before, fallback_proof=before_proof) as ok_e:
+                            done = self.solve(proof + [f"t open_eq {eq_k}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
+                            if done is not None:
+                                ok_e[0] = True
+                                return done
+                        self.spec_fuel_hit = saved_fuel_hit
+                    done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
                     if done is not None: return done
-                    break                                      # commit to proven `t held k` match (avoids 2^K backtracking into `t open`)
-                if matched_any:
-                    if self.spec_fuel_hit or in_spec or self.hard_refusal or self.furthest_root > start_len or self.held_fallback_left <= 0:
-                        return None
-                    self.held_fallback_left -= 1               # bounded non-fuel fallback when an outer held value needs unfolding
-                else:
-                    self.last, self.last_proof = before, before_proof
-                if self.hard_refusal: return None
-                if rep.can_hold:
-                    with self.speculative() as ok_h:
-                        done = self.solve(proof + ["t hold"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
-                        if done is not None:
-                            ok_h[0] = True
-                            return done
-                    if self.spec_fuel_hit or self.hold_fallback_left <= 0:
-                        return None
-                    self.hold_fallback_left -= 1               # bounded fallback to `t open` when a held symbol needs unfolding
-                if in_spec:
-                    # Bound nested `t open` inside `need held` against the active iterative-deepening
-                    # `spec_max_open` budget so opening a wrapper `def` (e.g. `cc_block_w` -> `cc_state8`)
-                    # cannot unroll a recursive spec `def` for 20+ rounds before backtracking to open the
-                    # loop-exit invariant call first.
-                    tail_opens = 0
-                    tail_branches = 0
-                    for tok in reversed(proof):
-                        if tok == "t open" or tok.startswith("t open_eq "):
-                            tail_opens += 1
-                        elif tok.startswith("t open "):
-                            tail_opens += 1
-                            break
-                        elif tok in ("t lt", "t ge"):
-                            tail_branches += 1
-                        elif tok.startswith(("t eq", "t gt", "Q ", "q ")):
-                            continue
-                        else:
-                            break
-                    if tail_branches >= max(4, 2 * self.spec_max_open) or tail_opens >= max(12, 8 * self.spec_max_open):
-                        self.spec_fuel_hit = True
-                        if len(proof) >= len(self.spec_fuel_proof):
-                            self.spec_fuel_proof = list(proof)
-                        return None
-                for eq_k in rep.held_eqs:
-                    saved_fuel_hit = self.spec_fuel_hit
-                    with self.speculative(restore_diag=True, fallback_last=before, fallback_proof=before_proof) as ok_e:
-                        done = self.solve(proof + [f"t open_eq {eq_k}"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec)
-                        if done is not None:
-                            ok_e[0] = True
-                            return done
-                    self.spec_fuel_hit = saved_fuel_hit
-                done = self.solve(proof + ["t open"], allow_split=allow_split, split_depth=split_depth, in_spec=in_spec) # no value held fits: the use is opened where it is met
-                if done is not None: return done
-                if self.hard_refusal: return None
-                if not self.last or (self.last.startswith("refused:") and parse_reply(self.last).is_held_mismatch):
-                    self.last = said; self.last_proof = proof
-                self.note(proof, said + ' (no value held fits, and opening the use does not do)')
-                return None
+                    if self.hard_refusal: return None
+                    if not self.last or (self.last.startswith("refused:") and parse_reply(self.last).is_held_mismatch):
+                        self.last = said; self.last_proof = proof
+                    self.note(proof, said + ' (no value held fits, and opening the use does not do)')
+                    return None
+                finally:
+                    self._open_held_hist = prev_outer_hist
             else: raise SystemExit(f"prove: the verifier needs what this prover does not know: {said}")
 
 

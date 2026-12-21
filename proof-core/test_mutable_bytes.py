@@ -3102,6 +3102,84 @@ extern "C" fn reborrow_tail(b: &mut [trace u8; 16], k: trace u64, x: trace u8) -
                 self.assertNotIn("no row of the table", out_l, f"{label} bad decode in odeverify: {out_l}")
                 self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
 
+    def test_16_open_held_sibling_paths(self):
+        """Report 286: `t open_held` drains `&out Struct` projections cleanly across
+        multiple sibling early-return branches without leaking `_open_held_hist`."""
+        src = """
+struct Wide {
+    hi: trace u64,
+    lo: trace u64,
+}
+
+spec fn w_val(x: nat, y: nat, h: nat) -> nat {
+    if h == 1 { (x + y) % 65536 } else { (x ^ y) % 65536 }
+}
+
+spec fn w_step(st: [u8; 64], x: nat, y: nat) -> [u8; 64] {
+    let vh = w_val(x, y, 1)
+    let vl = w_val(x, y, 0)
+    if vh == 0 {
+        st with [0: 1]
+    } else if vl == 0 {
+        st with [0: 2]
+    } else {
+        st with [0: vh % 256, 1: vl % 256]
+    }
+}
+
+fn make_wide(out: &out Wide, x: trace u64, y: trace u64)
+    requires x < 256, y < 256
+    ensures out.hi == w_val(x, y, 1) / 256
+    ensures out.lo == w_val(x, y, 1) % 256
+    ensures out.hi < 256, out.lo < 256
+    stack(0)
+{
+    let s: trace u64 = (x + y) & 65535
+    out.hi := s >> 8
+    out.lo := s & 255
+}
+
+fn make_wide_lo(out: &out Wide, x: trace u64, y: trace u64)
+    requires x < 256, y < 256
+    ensures out.hi == w_val(x, y, 0) / 256
+    ensures out.lo == w_val(x, y, 0) % 256
+    ensures out.hi < 256, out.lo < 256
+    stack(0)
+{
+    let d: trace u64 = (x ^ y) & 65535
+    out.hi := d >> 8
+    out.lo := d & 255
+}
+
+extern "C" fn sibling_open_held(st: &mut [u8; 64], x: trace u64, y: trace u64)
+    requires x < 256, y < 256
+    ensures st == w_step(old(st), x, y)
+    stack(128)
+{
+    frame var wh: Wide
+    frame var wl: Wide
+    make_wide(&out wh, x, y)
+    make_wide_lo(&out wl, x, y)
+    let vh: trace u64 = wh.hi * 256 + wh.lo
+    let vl: trace u64 = wl.hi * 256 + wl.lo
+    if vh == 0 {
+        st[0] := 1
+        return
+    }
+    if vl == 0 {
+        st[0] := 2
+        return
+    }
+    st[0] := vh & 255
+    st[1] := vl & 255
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                aud, dt, _ = _pack_and_audit(src, fn_name="sibling_open_held", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+                self.assertLess(dt, 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()
