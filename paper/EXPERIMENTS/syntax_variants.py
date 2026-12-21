@@ -1073,7 +1073,7 @@ def _fmt_calling(cc: p.CallingClause | None, ind: int) -> list[str]:
         parts.append("args(" + ", ".join(a) + ")")
     if cc.ret:
         parts.append("ret(" + ", ".join(cc.ret) + ")")
-    return [f"{pad}calling {{ " + ", ".join(parts) + " }}"]
+    return [f"{pad}calling {{ " + ", ".join(parts) + " }"]
 
 
 def _fmt_match(node, arm: str, ind: int, *, is_expr: bool) -> str:
