@@ -1,0 +1,446 @@
+// Exact mathematical specification of Stage 9B M4 `sym_exec`:
+// a 4 KiB local-stack mutable byte arena implementing a dual-ISA symbolic
+// executor (16 GPRs, 32 stack/frame slots, flag state, 16-GPR snapshot/join
+// widening, wrapping ALU + algebraic folding, and constant-time trace gates)
+// matching the 12-byte `[tag: u32, val: u32, clean: u32]` slot layout of
+// `examples/verifier/core/sym_join.ode`.
+//
+// Arena layout (`4,096` bytes):
+// - Header (`0..64`):
+//     * `0..4`   `err: u32`       (0=ok, 1=bad_reg, 2=bad_flag, 3=bad_slot, 4=trace_leak, 5=bad_op, 6=id_ovf)
+//     * `4..8`   `next_id: u32`   (fresh symbolic ID counter, starts at 100)
+//     * `8..12`  `n_steps: u32`   (micro-ops executed)
+//     * `12..16` `sp_off: u32`    (0..32 stack pointer, starts at 32)
+//     * `16..20` `join_mask: u32` (bitmask of GPRs widened by last JOIN)
+//     * `20..24` `flag_valid: u32`
+//     * `24..28` `flag_ta: u32`, `28..32` `flag_va: u32`
+//     * `32..36` `flag_tb: u32`, `36..40` `flag_vb: u32`
+//     * `40..44` `flag_clean: u32` (1 = may show in trace, 0 = kept out of trace)
+// - Live 16 GPRs (`64..256`, `16 * 12 = 192 B`): `[tag, val, clean]`
+//     * tag 0 = concrete 32-bit constant `val`, tag 1 = symbolic id `val`
+// - 32 Stack/frame slots (`256..640`, `32 * 12 = 384 B`): `[tag, val, clean]`
+// - Snapshot 16 GPRs (`640..832`, `16 * 12 = 192 B`): `[tag, val, clean]`
+// - Snapshot flags (`832..856`, `6 * 4 = 24 B`)
+//
+// Micro-ops (`cmds: &[u8]`, 16-byte LE `[op, a, b, c]`):
+// - 1:  SET_CONST(dst=a, imm=b, clean=c&1)
+// - 2:  SET_SYM(dst=a, sym_id=b, clean=c&1)
+// - 3:  MOV(dst=a, src=b)
+// - 4:  ADD_WRAP(dst=a, src=b)
+// - 5:  SUB_WRAP(dst=a, src=b)
+// - 6:  XOR(dst=a, src=b)
+// - 7:  AND(dst=a, src=b)
+// - 8:  OR(dst=a, src=b)
+// - 9:  CMOV(dst=a, src=b, cond_kind=c)   // c in 1..=6 (eq,ne,ult,ule,ugt,uge)
+// - 10: CMP(ra=a, rb=b)
+// - 11: ASSERT_BRANCH(cond_kind=a)        // refuses err=4 if flag_clean == 0
+// - 12: PUSH(src=a)                       // refuses err=3 if sp_off == 0
+// - 13: POP(dst=a)                        // refuses err=3 if sp_off >= 32
+// - 14: STORE_SLOT(base_reg=a, off=b, src=c) // refuses err=4 if base clean == 0
+// - 15: LOAD_SLOT(dst=a, base_reg=b, off=c)  // refuses err=4 if base clean == 0
+// - 16: SNAPSHOT()
+// - 17: JOIN()
+// - 18: RET_CHECK(reg=a, req_clean=b&1, chk_const=c) // if chk_const!=0, requires tag==0
+//
+// Output summary (`32` bytes LE):
+// - `0..4`:   `ok` (1 if err==0 else 0)
+// - `4..8`:   `err`
+// - `8..12`:  `n_steps`
+// - `12..16`: `sp_off`
+// - `16..20`: `next_id`
+// - `20..24`: `join_mask`
+// - `24..28`: `r0_tag | (r0_clean << 16)`
+// - `28..32`: `r0_val`
+
+const SE_ARENA_SZ: usize = 4096
+
+spec fn zero_b(k: nat) -> nat { 0 }
+
+spec fn zero_arena() -> [u8; 4096] {
+    [zero_b(k) for k in 0..4096]
+}
+
+spec fn get_u32(s: [u8; 4096], o: nat) -> nat {
+    s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
+}
+
+spec fn get_u32_sl(b: [u8], o: nat) -> nat {
+    b[o] + b[o + 1] * 256 + b[o + 2] * 65536 + b[o + 3] * 16777216
+}
+
+spec fn put_u32(s: [u8; 4096], o: nat, v: nat) -> [u8; 4096] {
+    s with [
+        o: v % 256,
+        o + 1: (v / 256) % 256,
+        o + 2: (v / 65536) % 256,
+        o + 3: (v / 16777216) % 256,
+    ]
+}
+
+spec fn gpr_off(r: nat) -> nat { 64 + r * 12 }
+spec fn slot_off(i: nat) -> nat { 256 + i * 12 }
+spec fn snap_off(r: nat) -> nat { 640 + r * 12 }
+
+spec fn put_cell(s: [u8; 4096], o: nat, tag: nat, val: nat, clean: nat) -> [u8; 4096] {
+    let s1 = put_u32(s, o, tag)
+    let s2 = put_u32(s1, o + 4, val)
+    put_u32(s2, o + 8, clean)
+}
+
+spec fn set_err(s: [u8; 4096], code: nat) -> [u8; 4096] {
+    put_u32(s, 0, code)
+}
+
+spec fn init_state(s: [u8; 4096]) -> [u8; 4096] {
+    let s1 = put_u32(s, 4, 100)
+    put_u32(s1, 12, 32)
+}
+
+spec fn fresh_sym(s: [u8; 4096], dst: nat, clean: nat) -> [u8; 4096] {
+    let nid = get_u32(s, 4)
+    if nid >= 4294967295 {
+        set_err(s, 6)
+    } else {
+        let s1 = put_cell(s, gpr_off(dst), 1, nid, clean)
+        put_u32(s1, 4, nid + 1)
+    }
+}
+
+spec fn cond_eval_const(kind: nat, va: nat, vb: nat) -> nat {
+    if kind == 1 { if va == vb { 1 } else { 0 } }
+    else if kind == 2 { if va != vb { 1 } else { 0 } }
+    else if kind == 3 { if va < vb { 1 } else { 0 } }
+    else if kind == 4 { if va <= vb { 1 } else { 0 } }
+    else if kind == 5 { if va > vb { 1 } else { 0 } }
+    else if kind == 6 { if va >= vb { 1 } else { 0 } }
+    else { 2 }
+}
+
+spec fn exec_alu(s: [u8; 4096], op: nat, dst: nat, src: nat) -> [u8; 4096] {
+    if dst >= 16 || src >= 16 {
+        set_err(s, 1)
+    } else {
+        let td = get_u32(s, gpr_off(dst))
+        let vd = get_u32(s, gpr_off(dst) + 4)
+        let cd = get_u32(s, gpr_off(dst) + 8)
+        let ts = get_u32(s, gpr_off(src))
+        let vs = get_u32(s, gpr_off(src) + 4)
+        let cs = get_u32(s, gpr_off(src) + 8)
+        let mc = if cd != 0 && cs != 0 { 1 } else { 0 }
+        if op == 4 {
+            if td == 0 && ts == 0 {
+                put_cell(s, gpr_off(dst), 0, (vd + vs) % 4294967296, mc)
+            } else {
+                fresh_sym(s, dst, mc)
+            }
+        } else if op == 5 {
+            if dst == src {
+                put_cell(s, gpr_off(dst), 0, 0, 1)
+            } else if td == 0 && ts == 0 {
+                let d = if vd >= vs { vd - vs } else { (vd + 4294967296) - vs }
+                put_cell(s, gpr_off(dst), 0, d, mc)
+            } else {
+                fresh_sym(s, dst, mc)
+            }
+        } else if op == 6 {
+            if dst == src {
+                put_cell(s, gpr_off(dst), 0, 0, 1)
+            } else if td == 0 && ts == 0 {
+                put_cell(s, gpr_off(dst), 0, vd ^ vs, mc)
+            } else {
+                fresh_sym(s, dst, mc)
+            }
+        } else if op == 7 {
+            if (td == 0 && vd == 0) || (ts == 0 && vs == 0) {
+                put_cell(s, gpr_off(dst), 0, 0, 1)
+            } else if td == 0 && ts == 0 {
+                put_cell(s, gpr_off(dst), 0, vd & vs, mc)
+            } else {
+                fresh_sym(s, dst, mc)
+            }
+        } else {
+            if td == 0 && ts == 0 {
+                put_cell(s, gpr_off(dst), 0, vd | vs, mc)
+            } else {
+                fresh_sym(s, dst, mc)
+            }
+        }
+    }
+}
+
+spec fn exec_cmov(s: [u8; 4096], dst: nat, src: nat, kind: nat) -> [u8; 4096] {
+    if dst >= 16 || src >= 16 {
+        set_err(s, 1)
+    } else if get_u32(s, 20) == 0 || kind < 1 || kind > 6 {
+        set_err(s, 2)
+    } else {
+        let td = get_u32(s, gpr_off(dst))
+        let vd = get_u32(s, gpr_off(dst) + 4)
+        let cd = get_u32(s, gpr_off(dst) + 8)
+        let ts = get_u32(s, gpr_off(src))
+        let vs = get_u32(s, gpr_off(src) + 4)
+        let cs = get_u32(s, gpr_off(src) + 8)
+        let fc = get_u32(s, 40)
+        let mc = if cd != 0 && cs != 0 && fc != 0 { 1 } else { 0 }
+        let ta = get_u32(s, 24)
+        let va = get_u32(s, 28)
+        let tb = get_u32(s, 32)
+        let vb = get_u32(s, 36)
+        if ta == 0 && tb == 0 {
+            let take = cond_eval_const(kind, va, vb)
+            if take == 1 {
+                put_cell(s, gpr_off(dst), ts, vs, mc)
+            } else {
+                put_cell(s, gpr_off(dst), td, vd, mc)
+            }
+        } else if td == ts && vd == vs {
+            put_cell(s, gpr_off(dst), td, vd, mc)
+        } else {
+            fresh_sym(s, dst, mc)
+        }
+    }
+}
+
+spec fn snap_reg(s: [u8; 4096], r: nat) -> [u8; 4096] {
+    let t = get_u32(s, gpr_off(r))
+    let v = get_u32(s, gpr_off(r) + 4)
+    let c = get_u32(s, gpr_off(r) + 8)
+    put_cell(s, snap_off(r), t, v, c)
+}
+
+spec fn exec_snap_loop(s: [u8; 4096], r: nat) -> [u8; 4096]
+    decreases r
+{
+    if r == 0 { s } else { snap_reg(exec_snap_loop(s, r - 1), r - 1) }
+}
+
+spec fn exec_snap(s: [u8; 4096]) -> [u8; 4096] {
+    let s1 = exec_snap_loop(s, 16)
+    let f0 = get_u32(s1, 20)
+    let f1 = get_u32(s1, 24)
+    let f2 = get_u32(s1, 28)
+    let f3 = get_u32(s1, 32)
+    let f4 = get_u32(s1, 36)
+    let f5 = get_u32(s1, 40)
+    let s2 = put_u32(s1, 832, f0)
+    let s3 = put_u32(s2, 836, f1)
+    let s4 = put_u32(s3, 840, f2)
+    let s5 = put_u32(s4, 844, f3)
+    let s6 = put_u32(s5, 848, f4)
+    put_u32(s6, 852, f5)
+}
+
+spec fn reg_bit(r: nat) -> nat {
+    if r == 0 { 1 }
+    else if r == 1 { 2 }
+    else if r == 2 { 4 }
+    else if r == 3 { 8 }
+    else if r == 4 { 16 }
+    else if r == 5 { 32 }
+    else if r == 6 { 64 }
+    else if r == 7 { 128 }
+    else if r == 8 { 256 }
+    else if r == 9 { 512 }
+    else if r == 10 { 1024 }
+    else if r == 11 { 2048 }
+    else if r == 12 { 4096 }
+    else if r == 13 { 8192 }
+    else if r == 14 { 16384 }
+    else { 32768 }
+}
+
+spec fn join_one_reg(s: [u8; 4096], r: nat) -> [u8; 4096] {
+    let ta = get_u32(s, gpr_off(r))
+    let va = get_u32(s, gpr_off(r) + 4)
+    let ca = get_u32(s, gpr_off(r) + 8)
+    let tb = get_u32(s, snap_off(r))
+    let vb = get_u32(s, snap_off(r) + 4)
+    let cb = get_u32(s, snap_off(r) + 8)
+    let mc = if ca != 0 && cb != 0 { 1 } else { 0 }
+    if ta == tb && va == vb {
+        put_u32(s, gpr_off(r) + 8, mc)
+    } else {
+        let nid = get_u32(s, 4)
+        let msk = get_u32(s, 16)
+        let s1 = put_cell(s, gpr_off(r), 1, nid, mc)
+        let s2 = put_u32(s1, 4, (nid + 1) % 4294967296)
+        put_u32(s2, 16, msk | reg_bit(r))
+    }
+}
+
+spec fn exec_join_loop(s: [u8; 4096], r: nat) -> [u8; 4096]
+    decreases r
+{
+    if r == 0 { s } else { join_one_reg(exec_join_loop(s, r - 1), r - 1) }
+}
+
+spec fn exec_join_flags(s: [u8; 4096]) -> [u8; 4096] {
+    let same = if get_u32(s, 20) == 1 && get_u32(s, 832) == 1 &&
+                  get_u32(s, 24) == get_u32(s, 836) && get_u32(s, 28) == get_u32(s, 840) &&
+                  get_u32(s, 32) == get_u32(s, 844) && get_u32(s, 36) == get_u32(s, 848) { 1 } else { 0 }
+    if same == 1 {
+        let fc = if get_u32(s, 40) != 0 && get_u32(s, 852) != 0 { 1 } else { 0 }
+        put_u32(s, 40, fc)
+    } else {
+        put_u32(s, 20, 0)
+    }
+}
+
+spec fn exec_join(s: [u8; 4096]) -> [u8; 4096] {
+    exec_join_flags(exec_join_loop(put_u32(s, 16, 0), 16))
+}
+
+spec fn exec_mem(s: [u8; 4096], op: nat, a: nat, b: nat, c: nat) -> [u8; 4096] {
+    if op == 12 {
+        let sp = get_u32(s, 12)
+        if a >= 16 { set_err(s, 1) }
+        else if sp == 0 || sp > 32 { set_err(s, 3) }
+        else {
+            let nsp = sp - 1
+            let s1 = put_cell(s, slot_off(nsp), get_u32(s, gpr_off(a)), get_u32(s, gpr_off(a) + 4), get_u32(s, gpr_off(a) + 8))
+            put_u32(s1, 12, nsp)
+        }
+    } else if op == 13 {
+        let sp = get_u32(s, 12)
+        if a >= 16 { set_err(s, 1) }
+        else if sp >= 32 { set_err(s, 3) }
+        else {
+            let s1 = put_cell(s, gpr_off(a), get_u32(s, slot_off(sp)), get_u32(s, slot_off(sp) + 4), get_u32(s, slot_off(sp) + 8))
+            put_u32(s1, 12, sp + 1)
+        }
+    } else if op == 14 {
+        if a >= 16 || c >= 16 { set_err(s, 1) }
+        else if get_u32(s, gpr_off(a) + 8) == 0 { set_err(s, 4) }
+        else if get_u32(s, gpr_off(a)) != 0 { set_err(s, 3) }
+        else {
+            let idx = (get_u32(s, gpr_off(a) + 4) + b) % 4294967296
+            if idx >= 32 { set_err(s, 3) }
+            else {
+                put_cell(s, slot_off(idx), get_u32(s, gpr_off(c)), get_u32(s, gpr_off(c) + 4), get_u32(s, gpr_off(c) + 8))
+            }
+        }
+    } else {
+        if a >= 16 || b >= 16 { set_err(s, 1) }
+        else if get_u32(s, gpr_off(b) + 8) == 0 { set_err(s, 4) }
+        else if get_u32(s, gpr_off(b)) != 0 { set_err(s, 3) }
+        else {
+            let idx = (get_u32(s, gpr_off(b) + 4) + c) % 4294967296
+            if idx >= 32 { set_err(s, 3) }
+            else {
+                put_cell(s, gpr_off(a), get_u32(s, slot_off(idx)), get_u32(s, slot_off(idx) + 4), get_u32(s, slot_off(idx) + 8))
+            }
+        }
+    }
+}
+
+spec fn exec_cmp(s: [u8; 4096], a: nat, b: nat) -> [u8; 4096] {
+    if a >= 16 || b >= 16 {
+        set_err(s, 1)
+    } else {
+        let ta = get_u32(s, gpr_off(a))
+        let va = get_u32(s, gpr_off(a) + 4)
+        let ca = get_u32(s, gpr_off(a) + 8)
+        let tb = get_u32(s, gpr_off(b))
+        let vb = get_u32(s, gpr_off(b) + 4)
+        let cb = get_u32(s, gpr_off(b) + 8)
+        let fc = if ca != 0 && cb != 0 { 1 } else { 0 }
+        let s2 = put_u32(s, 20, 1)
+        let s3 = put_u32(s2, 24, ta)
+        let s4 = put_u32(s3, 28, va)
+        let s5 = put_u32(s4, 32, tb)
+        let s6 = put_u32(s5, 36, vb)
+        put_u32(s6, 40, fc)
+    }
+}
+
+spec fn exec_ret_check(s: [u8; 4096], a: nat, b: nat, c: nat) -> [u8; 4096] {
+    if a >= 16 { set_err(s, 1) }
+    else if (b % 2) == 1 && get_u32(s, gpr_off(a) + 8) == 0 { set_err(s, 4) }
+    else if c != 0 && get_u32(s, gpr_off(a)) != 0 { set_err(s, 2) }
+    else { s }
+}
+
+spec fn exec_cmd(s: [u8; 4096], op: nat, a: nat, b: nat, c: nat) -> [u8; 4096] {
+    if get_u32(s, 0) != 0 {
+        s
+    } else {
+        let s1 = put_u32(s, 8, (get_u32(s, 8) + 1) % 4294967296)
+        if op == 1 {
+            if a >= 16 { set_err(s1, 1) } else { put_cell(s1, gpr_off(a), 0, b, c % 2) }
+        } else if op == 2 {
+            if a >= 16 { set_err(s1, 1) } else { put_cell(s1, gpr_off(a), 1, b, c % 2) }
+        } else if op == 3 {
+            if a >= 16 || b >= 16 { set_err(s1, 1) }
+            else { put_cell(s1, gpr_off(a), get_u32(s1, gpr_off(b)), get_u32(s1, gpr_off(b) + 4), get_u32(s1, gpr_off(b) + 8)) }
+        } else if op >= 4 && op <= 8 {
+            exec_alu(s1, op, a, b)
+        } else if op == 9 {
+            exec_cmov(s1, a, b, c)
+        } else if op == 10 {
+            exec_cmp(s1, a, b)
+        } else if op == 11 {
+            if get_u32(s1, 20) == 0 || a < 1 || a > 6 { set_err(s1, 2) }
+            else if get_u32(s1, 40) == 0 { set_err(s1, 4) }
+            else { s1 }
+        } else if op >= 12 && op <= 15 {
+            exec_mem(s1, op, a, b, c)
+        } else if op == 16 {
+            exec_snap(s1)
+        } else if op == 17 {
+            exec_join(s1)
+        } else if op == 18 {
+            exec_ret_check(s1, a, b, c)
+        } else {
+            set_err(s1, 5)
+        }
+    }
+}
+
+spec fn run_cmds_prefix(s0: [u8; 4096], cmds: [u8], k: nat) -> [u8; 4096]
+    decreases k
+{
+    if k == 0 {
+        s0
+    } else {
+        let s = run_cmds_prefix(s0, cmds, k - 1)
+        let o = (k - 1) * 16
+        if o + 16 > cmds.len {
+            s
+        } else {
+            exec_cmd(
+                s,
+                get_u32_sl(cmds, o),
+                get_u32_sl(cmds, o + 4),
+                get_u32_sl(cmds, o + 8),
+                get_u32_sl(cmds, o + 12),
+            )
+        }
+    }
+}
+
+spec fn sum_word(s: [u8; 4096], w: nat) -> nat {
+    if w == 0 { if get_u32(s, 0) == 0 { 1 } else { 0 } }
+    else if w == 1 { get_u32(s, 0) }
+    else if w == 2 { get_u32(s, 8) }
+    else if w == 3 { get_u32(s, 12) }
+    else if w == 4 { get_u32(s, 4) }
+    else if w == 5 { get_u32(s, 16) }
+    else if w == 6 { get_u32(s, 64) + get_u32(s, 72) * 65536 }
+    else { get_u32(s, 68) }
+}
+
+spec fn sum_byte(s: [u8; 4096], k: nat) -> nat {
+    let v = sum_word(s, k / 4)
+    let sh = k % 4
+    if sh == 0 { v % 256 }
+    else if sh == 1 { (v / 256) % 256 }
+    else if sh == 2 { (v / 65536) % 256 }
+    else { (v / 16777216) % 256 }
+}
+
+spec fn write_summary_n(dst: [u8; 32], s: [u8; 4096], n: nat) -> [u8; 32]
+    decreases n
+{
+    if n == 0 { dst }
+    else { write_summary_n(dst, s, n - 1) with [n - 1: sum_byte(s, n - 1)] }
+}
