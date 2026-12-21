@@ -28,28 +28,27 @@ class TestCrucible25Fixes(unittest.TestCase):
     def test_01_join_preserves_u8_type_bound_both_isas(self):
         """A `var v: trace u8` named in `join invariant v == f(...)` automatically retains
         `v <= 255` across `join` so storing `out[i] := v` proves `shown` on both ISAs."""
-        src = """\
-spec fn pick_b(src: &[u8], ok: nat, i: nat) -> nat {
+        src = """spec fn pick_b(src: []u8, ok: nat, i: nat) -> nat {
     if ok == 1 { src[i] } else { 0 }
 }
 
-spec fn pick_all(src: &[u8], ok: nat) -> [u8; 4] {
+spec fn pick_all(src: []u8, ok: nat) -> [4]u8 {
     [pick_b(src, ok, i) for i in 0..4]
 }
 
-extern "C" fn copy_or_zero(out: &out [u8; 4], src: &[u8; 4], ok: trace u64)
-    ensures out == pick_all(src, ok)
+extern "C" fn copy_or_zero(out dst: [4]u8, src: [4]u8, ok: vartime u64)
+    ensures dst == pick_all(src, ok)
     stack(0)
 {
     for i in 0..4
-        invariant out[0..i] == pick_all(src, ok)[0..i]
+        invariant dst[0..i] == pick_all(src, ok)[0..i]
     {
-        var v: trace u8 := 0
+        var v: u8 := 0
         if ok == 1 {
             v := src[i]
         }
         join invariant v == pick_b(src, ok, i)
-        out[i] := v
+        dst[i] := v
     }
 }
 """
@@ -118,8 +117,7 @@ extern "C" fn bad_mul(a: u64, b: u64) -> u64
         self.assertIn("compile-time constant factor", msg)
         self.assertNotIn("neither machine's table", msg)
 
-        src_abi = """\
-extern "C" fn too_many(src: &[u8], a: u64, b: u64, c: u64, d: u64, e: u64) -> u64
+        src_abi = """extern "C" fn too_many(src: []u8, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64
     ensures result == a
     stack(0)
 {
@@ -168,20 +166,19 @@ extern "C" fn too_many(src: &[u8], a: u64, b: u64, c: u64, d: u64, e: u64) -> u6
         """A local `[trace u8; 8]` filled by a helper whose private `spec fn` body is
         `[if ... for i in 0..8]` registers as a `FrameRun` and keeps trace-clean `frq`
         across `join invariant` inside a `for` loop on both x86-64 and AArch64."""
-        src = """\
-spec fn tbl_bytes(src: &[u8]) -> [u8; 8] {
+        src = """spec fn tbl_bytes(src: []u8) -> [8]u8 {
     [if i % 2 == 0 { src[i] } else { 0 } for i in 0..8]
 }
 
-spec fn out_byte(src: &[u8], ok: nat, i: nat) -> nat {
+spec fn out_byte(src: []u8, ok: nat, i: nat) -> nat {
     if ok == 1 { if i % 2 == 0 { src[i] } else { 0 } } else { 0 }
 }
 
-spec fn out_all(src: &[u8], ok: nat) -> [u8; 8] {
+spec fn out_all(src: []u8, ok: nat) -> [8]u8 {
     [out_byte(src, ok, i) for i in 0..8]
 }
 
-fn fill_tbl(t: &out [u8; 8], src: &[trace u8; 8])
+fn fill_tbl(out t: [8]u8, src: [8]vartime u8)
     ensures t == tbl_bytes(src)
     stack(0)
 {
@@ -196,16 +193,16 @@ fn fill_tbl(t: &out [u8; 8], src: &[trace u8; 8])
     }
 }
 
-extern "C" fn use_tbl(out: &out [u8; 8], src: &[trace u8; 8], ok: trace u64)
-    ensures out == out_all(src, ok)
+extern "C" fn use_tbl(out dst: [8]u8, src: [8]vartime u8, ok: vartime u64)
+    ensures dst == out_all(src, ok)
     stack(128)
 {
-    var tbl: [trace u8; 8]
-    fill_tbl(&out tbl, src)
+    var tbl: [8]vartime u8
+    fill_tbl(out tbl, src)
     for i in 0..8
-        invariant out[0..i] == out_all(src, ok)[0..i]
+        invariant dst[0..i] == out_all(src, ok)[0..i]
     {
-        var v: trace u8 := 0
+        var v: vartime u8 := 0
         if ok == 1 {
             if (i & 1) == 0 {
                 v := tbl[i]
@@ -214,7 +211,7 @@ extern "C" fn use_tbl(out: &out [u8; 8], src: &[trace u8; 8], ok: trace u64)
             }
         }
         join invariant v == out_byte(src, ok, i)
-        out[i] := v
+        dst[i] := v
     }
 }
 """

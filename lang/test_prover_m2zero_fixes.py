@@ -26,8 +26,7 @@ class TestProverM2ZeroFixes(unittest.TestCase):
         """Branchless `select(f == 3, 4, f)` proves against chained `if f == 0 ...` equality
         dispatch via proof-only `t split` (M2 = 0) on both x86-64 and AArch64, including when
         `f` is kept out of the trace (zero machine branches)."""
-        src = """\
-spec fn did_size(f: nat) -> nat {
+        src = """spec fn did_size(f: nat) -> nat {
     if f == 0 {
         0
     } else if f == 1 {
@@ -39,7 +38,7 @@ spec fn did_size(f: nat) -> nat {
     }
 }
 
-extern "C" fn dictionary_size(f: u64<0..4>) -> u64
+extern "C" fn dictionary_size(f: u64 in 0..4) -> u64
     ensures result == did_size(f)
     stack(0)
 {
@@ -61,12 +60,11 @@ extern "C" fn dictionary_size(f: u64<0..4>) -> u64
     def test_02_need_compare_upper_bounded_flag_both_isas(self):
         """Upper-bounded `c == 1` (`c: u64<0..2>`, kept out of trace) settles via single
         half-bounded `t split` (`d_le0`) on both x86-64 and AArch64."""
-        src = """\
-spec fn pick_one(c: nat, a: nat, b: nat) -> nat {
+        src = """spec fn pick_one(c: nat, a: nat, b: nat) -> nat {
     if c == 1 { a } else { b }
 }
 
-extern "C" fn pick(c: u64<0..2>, a: u64, b: u64) -> u64
+extern "C" fn pick(c: u64 in 0..2, a: u64, b: u64) -> u64
     ensures result == pick_one(c, a, b)
     stack(0)
 {
@@ -94,7 +92,7 @@ extern "C" fn pick(c: u64<0..2>, a: u64, b: u64) -> u64
     else if c >= 97 && c <= 102 { c - 87 }
     else { 16 }
 }
-extern "C" fn digit(c: trace u64<0..256>) -> trace u64<0..17>
+extern "C" fn digit(c: vartime u64 in 0..256) -> vartime u64 in 0..17
     ensures result == nibble(c)
     stack(0)
 {
@@ -111,7 +109,7 @@ extern "C" fn digit(c: trace u64<0..256>) -> trace u64<0..17>
         # Letters and digits are disjoint. Every early return must prove
         # that this character is in neither interval, at its own offset.
         source = '''use text = "records.ode"
-extern "C" fn spell(s: &[trace u8]) -> trace u64<0..2>
+extern "C" fn spell(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 65535
     ensures result == text.spelling(s)
     stack(256)
@@ -156,7 +154,7 @@ extern "C" fn spell(s: &[trace u8]) -> trace u64<0..2>
         # A mismatch can be in the second word. Follow the suffix at
         # the cursor before spending the search on earlier calls.
         source = '''use spec = "records.ode"
-extern "C" fn cancel(s: &[trace u8]) -> trace u64<0..2>
+extern "C" fn cancel(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 65535
     ensures result == spec.contradiction(s)
     stack(256)
@@ -191,7 +189,7 @@ extern "C" fn cancel(s: &[trace u8]) -> trace u64<0..2>
         self.check_both(source, 'cancel')
 
     def test_two_letters_with_one_bit_cleared(self):
-        self.check_both('''extern "C" fn flag(c: trace u64<0..256>) -> trace u64<0..2>
+        self.check_both('''extern "C" fn flag(c: vartime u64 in 0..256) -> vartime u64 in 0..2
     ensures result == if c == 97 || c == 113 { 1 } else { 0 }
     stack(0)
 {
@@ -200,14 +198,14 @@ extern "C" fn cancel(s: &[trace u8]) -> trace u64<0..2>
 ''', 'flag')
 
     def test_recursive_equation_after_a_packed_comparison(self):
-        source = '''spec fn equal_sums(s: &[u8; 8], i: nat) -> nat
+        source = '''spec fn equal_sums(s: [8]u8, i: nat) -> nat
     decreases 8-i
 {
     if i >= 8 { 1 }
     else if s[i]+s[i+1] != 256 { 0 }
     else { equal_sums(s,i+2) }
 }
-extern "C" fn sums(s: &[trace u8; 8]) -> trace u64<0..2>
+extern "C" fn sums(s: [8]vartime u8) -> vartime u64 in 0..2
     ensures result == equal_sums(s,0)
     stack(0)
 {
@@ -238,8 +236,7 @@ extern "C" fn sums(s: &[trace u8; 8]) -> trace u64<0..2>
         """Multi-field struct `ensures` whose first field (`o.w0`) leaves a `same_pairs` match
         for a recursive spec call still runs deterministic `opened == 0` wrapper collapse for
         subsequent fields (`o.w1`, `o.w2`, `o.w3`) instead of unrolling recursion."""
-        src = """\
-struct Quad {
+        src = """record Quad {
     w0: u64,
     w1: u64,
     w2: u64,
@@ -256,7 +253,7 @@ spec fn rec_mix(x: nat, c: nat, steps: nat, w: nat) -> nat
     }
 }
 
-spec fn wrap_call(x: nat, c: &Quad, steps: nat, w: nat) -> nat {
+spec fn wrap_call(x: nat, c: Quad, steps: nat, w: nat) -> nat {
     rec_mix(x, c.w0, steps, w)
 }
 
@@ -264,7 +261,7 @@ spec fn fixed_mix(x: nat, w: nat) -> nat {
     rec_mix(x, 121665, 17, w)
 }
 
-fn set_quad(o: &out Quad, a: u64, b: u64, c: u64, d: u64)
+fn set_quad(out o: Quad, a: u64, b: u64, c: u64, d: u64)
     ensures o.w0 == a, o.w1 == b, o.w2 == c, o.w3 == d
     stack(0)
 {
@@ -274,7 +271,7 @@ fn set_quad(o: &out Quad, a: u64, b: u64, c: u64, d: u64)
     o.w3 := d
 }
 
-fn step_helper(x: u64, c: &Quad, steps: trace u64<0..18>, w: trace u64<0..4>) -> u64
+fn step_helper(x: u64, c: Quad, steps: vartime u64 in 0..18, w: vartime u64 in 0..4) -> u64
     ensures result == wrap_call(x, c, steps, w)
     stack(0)
 {
@@ -288,7 +285,7 @@ fn step_helper(x: u64, c: &Quad, steps: trace u64<0..18>, w: trace u64<0..4>) ->
     return acc +% cv +% w
 }
 
-extern "C" fn small_quad(o: &out Quad, x: u64)
+extern "C" fn small_quad(out o: Quad, x: u64)
     ensures o.w0 == fixed_mix(x, 0),
             o.w1 == fixed_mix(x, 1),
             o.w2 == fixed_mix(x, 2),
@@ -296,14 +293,14 @@ extern "C" fn small_quad(o: &out Quad, x: u64)
     stack(128)
 {
     frame var c: Quad
-    set_quad(&out c, 121665, 0, 0, 0)
-    let t0 = step_helper(x, &c, 17, 0)
+    set_quad(out c, 121665, 0, 0, 0)
+    let t0 = step_helper(x, c, 17, 0)
     o.w0 := t0
-    let t1 = step_helper(x, &c, 17, 1)
+    let t1 = step_helper(x, c, 17, 1)
     o.w1 := t1
-    let t2 = step_helper(x, &c, 17, 2)
+    let t2 = step_helper(x, c, 17, 2)
     o.w2 := t2
-    let t3 = step_helper(x, &c, 17, 3)
+    let t3 = step_helper(x, c, 17, 3)
     o.w3 := t3
 }
 """

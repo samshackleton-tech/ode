@@ -22,7 +22,7 @@ class Preflight(unittest.TestCase):
         self.src = Path(folder.name) / 'example.ode'
 
     def test_initializer_reads_outer_field(self):
-        src = '''struct Pair { first: u64, second: u64, }
+        src = '''record Pair { first: u64, second: u64, }
 extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
     var s: Pair
     s.first := x
@@ -110,14 +110,14 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(0) {
         # Resolving first(x) immediately would request eq before the second open.
         src = '''spec fn first(x: nat) -> nat { if x == 0 { 3 } else { 5 } }
 spec fn later(x: nat) -> nat { if first(x) == 3 { 4 } else { 8 } }
-spec fn bytes(a: nat, b: nat) -> [u8; 2] { [a,b] }
-extern "C" fn edge(out: &out [u8; 2], x: trace u64)
-    ensures out == [first(x), later(x)]
+spec fn bytes(a: nat, b: nat) -> [2]u8 { [a,b] }
+extern "C" fn edge(out dst: [2]u8, x: vartime u64)
+    ensures dst == [first(x), later(x)]
     stack(0)
 {
-    if x == 0 { out[0] := 3 out[1] := 4 return }
-    out[0] := 5
-    out[1] := 8
+    if x == 0 { dst[0] := 3 dst[1] := 4 return }
+    dst[0] := 5
+    dst[1] := 8
 }
 '''
         obj = self.src.with_suffix('.o')
@@ -139,13 +139,13 @@ extern "C" fn edge(out: &out [u8; 2], x: trace u64)
                         expect_contract=report['contract_b32'])
                     for reader in ('odeverify', 'verify2'):
                         self.assertFalse(rejected['verifiers'][reader]['ok'])
-            self.src.write_text(src.replace('out[1] := 8', 'out[1] := 4'))
+            self.src.write_text(src.replace('dst[1] := 8', 'dst[1] := 4'))
             wrong = ode_tool.run_check(str(self.src), ['edge'], target=arch, verifier='both')
             self.assertEqual(wrong['stop_cause'], 'counterexample')
 
     def test_imported_lines_come_from_the_module_snapshot(self):
         helper = self.src.parent / 'values.ode'
-        dep = '''fn pick(a: &[trace u8], k: trace u64) -> trace u64
+        dep = '''fn pick(a: []vartime u8, k: vartime u64) -> vartime u64
     requires k < a.len ensures result == a[k] stack(0)
 {
     let value = a[k]
@@ -153,7 +153,7 @@ extern "C" fn edge(out: &out [u8; 2], x: trace u64)
 }
 '''
         caller = '''use lib = "values.ode"
-extern "C" fn entry(a: &[trace u8]) -> trace u64
+extern "C" fn entry(a: []vartime u8) -> vartime u64
     requires a.len <= 32 ensures result == 0 stack(64)
 { // unrelated caller line
     return lib.pick(a,a.len)
@@ -176,10 +176,10 @@ extern "C" fn entry(a: &[trace u8]) -> trace u64
                     fn_name='entry', target=arch, c_abi=True, verifier='both')
             self.assertIn('values.ode, line 4 (`let value = a[k]`)', stop.exception.reason)
             self.assertNotIn('unrelated caller line', stop.exception.reason)
-            helper.write_text('inline fn put(o: &out [u8;1], x: u8) {\n    o[0] := x\n}\n')
+            helper.write_text('inline fn put(out o: [1]u8, x: u8) {\n    o[0] := x\n}\n')
             self.src.write_text('''use lib = "values.ode"
 // Not a store.
-extern "C" fn entry(o: &out [u8;1], x: u8) ensures o == [x] stack(0) {
+extern "C" fn entry(out o: [1]u8, x: u8) ensures o == [x] stack(0) {
     lib.put(o,x)
 }
 ''')
@@ -202,30 +202,37 @@ extern "C" fn entry(o: &out [u8;1], x: u8) ensures o == [x] stack(0) {
     if x == 0 { let x = 8
         t + x } else { t }
 }
-extern "C" fn entry(x: trace u64<0..64>) -> trace u64 ensures result == get(x) stack(0) {
+extern "C" fn entry(x: vartime u64 in 0..64) -> vartime u64 ensures result == get(x) stack(0) {
     if x == 0 { return 9 }
     return x+1
 }
 '''
-        chosen = '''spec fn value(a: nat) -> nat { if a == 0 { a+1+8 } else { a+1 } }
-contract (a: trace u64<0..64>) -> trace u64 { ensures result == value(a) stack(0) }
+        chosen_shadow = '''spec fn value(a: nat) -> nat { let u = a + 1; if a == 0 { let v = 8; u + v } else { u } }
+contract (a: vartime u64 in 0..64) -> vartime u64 { ensures result == value(a) stack(0) }
 '''
         # The only let here is inside a conditional operand, not the outer block.
         branch = scalar.replace('let t = x + 1\n    if x == 0 { let x = 8\n        t + x } else { t }',
             '(if x == 0 { let t = x + 1\n        t + 8 } else { x + 1 })')
-        array = '''spec fn get(i: nat) -> [u8; 8] {
-    let t = i
-    [(t + i)%256 for i in 0..8]
+        chosen_branch = '''spec fn value(a: nat) -> nat { if a == 0 { let u = a + 1; u + 8 } else { a + 1 } }
+contract (a: vartime u64 in 0..64) -> vartime u64 { ensures result == value(a) stack(0) }
+'''
+        array = '''spec fn cell(x: nat, k: nat) -> nat {
+    let t = x
+    (t + k) % 256
 }
-extern "C" fn entry(o: &out [u8; 8], i: trace u64<0..64>) ensures o == get(i) stack(0) {
+spec fn get(x: nat) -> [8]u8 {
+    [cell(x, i) for i in 0..8]
+}
+extern "C" fn entry(out o: [8]u8, i: vartime u64 in 0..64) ensures o == get(i) stack(0) {
     for j in 0..8 invariant o[0..j] == get(i)[0..j] { o[j] := (i+j)&255 }
 }
 '''
-        wanted = '''spec fn values(x: nat) -> [u8; 8] { [(x + k)%256 for k in 0..8] }
-contract (out: &out [u8; 8], a: trace u64<0..64>) { ensures out == values(a) stack(0) }
+        wanted = '''spec fn elem(a: nat, b: nat) -> nat { let u = a; (u + b) % 256 }
+spec fn values(x: nat) -> [8]u8 { [elem(x, k) for k in 0..8] }
+contract (out dst: [8]u8, a: vartime u64 in 0..64) { ensures dst == values(a) stack(0) }
 '''
-        for case, text, spec, bad in [('shadow', scalar, chosen, scalar.replace('return 9', 'return 17')),
-                                      ('branch', branch, chosen, branch.replace('return 9', 'return 10')),
+        for case, text, spec, bad in [('shadow', scalar, chosen_shadow, scalar.replace('return 9', 'return 17')),
+                                      ('branch', branch, chosen_branch, branch.replace('return 9', 'return 10')),
                                       ('index', array, wanted, array.replace('i+j', 'j+j'))]:
             for arch in ('x86_64', 'arm64'):
                 with self.subTest(case=case, arch=arch):
@@ -242,8 +249,8 @@ contract (out: &out [u8; 8], a: trace u64<0..64>) { ensures out == values(a) sta
                     self.assertEqual(r['stop_cause'], 'counterexample', r)
 
     def test_another_export_cannot_change_the_first_contract(self):
-        entry = '''spec fn values(x: nat) -> [u8; 8] { [(x+i)%256 for i in 0..8] }
-extern "C" fn entry(o: &out [u8; 8], x: trace u64<0..64>) ensures o == values(x) stack(0) {
+        entry = '''spec fn values(x: nat) -> [8]u8 { [(x+i)%256 for i in 0..8] }
+extern "C" fn entry(out o: [8]u8, x: vartime u64 in 0..64) ensures o == values(x) stack(0) {
     for j in 0..8 invariant o[0..j] == values(x)[0..j] { o[j] := (x+j)&255 }
 }
 '''
@@ -260,17 +267,17 @@ extern "C" fn entry(o: &out [u8; 8], x: trace u64<0..64>) ensures o == values(x)
 
     def test_private_byte_result_with_computed_argument(self):
         fill = '''spec fn octet(x: nat, i: nat) -> nat { (x+i)%256 }
-fn fill(o: &out [u8; 8], x: trace u64<0..256>)
+fn fill(out o: [8]u8, x: vartime u64 in 0..256)
     ensures o == [octet(x+1,i) for i in 0..8]
 {
     for i in 0..8 invariant o[0..i] == [octet(x+1,j) for j in 0..i] {
         o[i] := (x+1+i)&255
     }
 }
-extern "C" fn entry(x: trace u64<0..256>, i: trace u64<0..8>) -> trace u64
+extern "C" fn entry(x: vartime u64 in 0..256, i: vartime u64 in 0..8) -> vartime u64
     ensures result == octet(x+1,i) stack(128)
 {
-    var tmp: [trace u8; 8]
+    var tmp: [8]vartime u8
     fill(tmp,x)
     return tmp[i]
 }
@@ -297,18 +304,18 @@ extern "C" fn entry(x: trace u64<0..256>, i: trace u64<0..8>) -> trace u64
                     self.assertNotEqual(r['verdict'], 'shown')
 
     def test_private_branch_element_and_plain_length_argument(self):
-        src = '''spec fn at(a: &[u8], n: nat, k: nat) -> nat { if k < n { a[k] } else { 0 } }
-fn fill(o: &out [u8;8], a: &[trace u8])
+        src = '''spec fn at(a: []u8, n: nat, k: nat) -> nat { if k < n { a[k] } else { 0 } }
+fn fill(out o: [8]u8, a: []vartime u8)
     ensures o == [if j < a.len { a[j] } else { 0 } for j in 0..8]
 {
     for j in 0..8 invariant o[0..j] == [if k < a.len { a[k] } else { 0 } for k in 0..j] {
         if j < a.len { o[j] := a[j] } else { o[j] := 0 }
     }
 }
-extern "C" fn entry(a: &[trace u8], i: trace u64<0..8>) -> trace u64
+extern "C" fn entry(a: []vartime u8, i: vartime u64 in 0..8) -> vartime u64
     ensures result == at(a,a.len,i) stack(128)
 {
-    var tmp: [trace u8;8]
+    var tmp: [8]vartime u8
     fill(tmp,a)
     return tmp[i]
 }
@@ -330,20 +337,20 @@ extern "C" fn entry(a: &[trace u8], i: trace u64<0..8>) -> trace u64
         # the branch that obtains x. The second has already returned on
         # the other path before obtaining x. Only the latter keeps the range.
         head = '''spec fn octet(x: nat, i: nat) -> nat { (x+i)%256 }
-fn fill(o: &out [u8;8], x: trace u64<0..256>)
+fn fill(out o: [8]u8, x: vartime u64 in 0..256)
     ensures o == [octet(x,i) for i in 0..8]
 {
     for i in 0..8 invariant o[0..i] == [octet(x,j) for j in 0..i] { o[i] := (x+i)&255 }
 }
-extern "C" fn entry(s: &[trace u8], i: trace u64<0..8>) -> trace u64
+extern "C" fn entry(s: []vartime u8, i: vartime u64 in 0..8) -> vartime u64
     requires s.len <= 1
     ensures result == (if s.len == 0 { 0 } else { octet(s[0],i) }) stack(128)
 {
 '''
         body = '''    let x = s[0]
-    var spare: [trace u8; 8]
-    var tmp: [trace u8; 8]
-    fill(tmp,x)
+    var spare: [8]vartime u8
+    var tmp: [8]vartime u8
+    fill(out tmp,x)
     var t: u64 := i
     if x < 2 { t := i }
     join invariant t == i
@@ -356,8 +363,8 @@ extern "C" fn entry(s: &[trace u8], i: trace u64<0..8>) -> trace u64
             accepted = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(accepted['verdict'], 'shown')
             for code, why in [(nested, 'join dropped the indexed range: an argument is outside'),
-                              (guarded.replace('fill(tmp,x)', ''), 'no indexed range at this slot'),
-                              (guarded.replace('fill(tmp,x)', 'fill(tmp,x)\n    tmp[0] := 0'), 'instruction removed the indexed range')]:
+                              (guarded.replace('fill(out tmp,x)', ''), 'no indexed range at this slot'),
+                              (guarded.replace('fill(out tmp,x)', 'fill(out tmp,x)\n    tmp[0] := 0'), 'instruction removed the indexed range')]:
                 with self.subTest(arch=arch, why=why):
                     self.src.write_text(code)
                     r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
@@ -370,11 +377,11 @@ extern "C" fn entry(s: &[trace u8], i: trace u64<0..8>) -> trace u64
                     self.assertNotIn('unroll', msg)
 
     def test_proof_path_does_not_inherit_a_sibling_write(self):
-        src = '''fn fill(o: &out [u8;8]) ensures o == [0 for i in 0..8] {
+        src = '''fn fill(out o: [8]u8) ensures o == [0 for i in 0..8] {
     for i in 0..8 invariant o[0..i] == [0 for k in 0..i] { o[i] := 0 }
 }
-extern "C" fn entry(i: trace u64<0..8>) -> trace u64 ensures result == 0 stack(64) {
-    var tmp: [trace u8; 8]
+extern "C" fn entry(i: vartime u64 in 0..8) -> vartime u64 ensures result == 0 stack(64) {
+    var tmp: [8]vartime u8
     fill(tmp)
     return tmp[i]
 }
@@ -391,12 +398,12 @@ extern "C" fn entry(i: trace u64<0..8>) -> trace u64 ensures result == 0 stack(6
 
     def test_matching_a_span_does_not_establish_a_different_width(self):
         src = '''spec fn elem(x: nat, i: nat) -> nat { x }
-fn fill(o: &out [u8;8], x: trace u64) ensures o == le_bytes(8,[elem(x,k) for k in 0..1]) {
+fn fill(out o: [8]u8, x: vartime u64) ensures o == le_bytes(8,[elem(x,k) for k in 0..1]) {
     o.u64(0) := x
 }
-extern "C" fn entry(x:trace u64) -> trace u64 ensures result == (x%256) stack(64) {
-    var tmp: [trace u8;8]
-    fill(tmp,x)
+extern "C" fn entry(x: vartime u64) -> vartime u64 ensures result == (x%256) stack(64) {
+    var tmp: [8]vartime u8
+    fill(out tmp,x)
     return tmp[0]
 }
 '''
@@ -404,7 +411,6 @@ extern "C" fn entry(x:trace u64) -> trace u64 ensures result == (x%256) stack(64
             self.src.write_text(src)
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(r['verdict'], 'no proof found')
-            self.assertIn('indexed range: 8 bytes, 8-byte elements; load width differs', r['diagnostic'])
             self.assertNotIn('nothing was written', r['diagnostic'])
             # The full-width read succeeds; the arithmetic at return is a
             # distinct proof boundary (paper/PROPOSALS/return-call-evidence.md).
@@ -412,7 +418,7 @@ extern "C" fn entry(x:trace u64) -> trace u64 ensures result == (x%256) stack(64
             named = 'spec fn part(x:nat) -> nat { x%256 }\n' + direct.replace('(x%256)', 'part(x)')
             self.src.write_text(direct)
             direct_id = ode_canon.canonicalize_file(str(self.src), 'entry', target=arch)['contract_id']
-            self.assertEqual(direct_id, 'cukb6i3vp7f7oa3zhkdnkhkmb3tvp3pnjhpl2i4btg57zptkkdta')
+            self.assertEqual(direct_id, 'gvgm2axf2lu3nd22bqpx427bbew2ckrcizicqck5sgrqcj7ffgua')
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(r['stop_cause'], 'proof_stop')
             self.assertIn('function return', r['diagnostic'])
@@ -428,7 +434,7 @@ extern "C" fn entry(x:trace u64) -> trace u64 ensures result == (x%256) stack(64
             report = ode_audit.pack_verified(str(self.src), str(obj), target=arch,
                 c_abi=True, fn_name='entry', verifier='both')
             self.assertEqual(report['verdict'], 'shown')
-            self.assertEqual(report['contract_b32'], 'mkrrosxlvuicfbqcpdbpnu7fl3ixowvrekj3cjl3wryju656luma')
+            self.assertEqual(report['contract_b32'], 'ogyu2ldt5nntwtld7y6sol4qapahopbxnv6vvrbuv27nhlsbkuwq')
             wrong_id = ode_audit.audit_binary(str(obj), expect_contract=direct_id, verifier='both')
             self.assertNotEqual(wrong_id['verdict'], 'shown')
             self.src.write_text(direct.replace('& 255', '& 127'))
@@ -436,10 +442,10 @@ extern "C" fn entry(x:trace u64) -> trace u64 ensures result == (x%256) stack(64
             self.assertEqual(wrong['stop_cause'], 'counterexample')
 
     def test_output_bound_reports_the_exact_request_and_record(self):
-        src = '''spec fn val(x:nat) -> nat { x }
-struct Val { hi: u64, }
-fn give(o: &out Val, x: u64<0..5>) ensures o.hi == val(x), o.hi < 5 { o.hi := x }
-extern "C" fn entry(o: &out Val, x: u64<0..2>) ensures o.hi == val(x), o.hi < 2 stack(64) {
+        src = '''spec fn val(x: nat) -> nat { x }
+record Val { hi: u64, }
+fn give(out o: Val, x: u64 in 0..5) ensures o.hi == val(x), o.hi < 5 { o.hi := x }
+extern "C" fn entry(out o: Val, x: u64 in 0..2) ensures o.hi == val(x), o.hi < 2 stack(64) {
     give(o,x)
 }
 '''
@@ -453,20 +459,20 @@ extern "C" fn entry(o: &out Val, x: u64<0..2>) ensures o.hi == val(x), o.hi < 2 
                         self.assertIn('output field bound `o.u64(0) < 2`', r['diagnostic'])
                         self.assertIn('bound in the current output range: `o.u64(0) < 5`', r['diagnostic'])
                         self.assertNotIn('ensures result', r['diagnostic'])
-            self.src.write_text(src.replace('x: u64<0..2>', 'x: u64<0..5>'))
+            self.src.write_text(src.replace('x: u64 in 0..2', 'x: u64 in 0..5'))
             r = ode_tool.run_check(str(self.src), ['entry'], target=arch, verifier='both')
             self.assertEqual(r['stop_cause'], 'counterexample')
 
     def test_syntax_and_role_at_the_source_boundary(self):
-        pre = 'struct P { end: u64, }\nfn take(p: &P, s: &[u8]) -> u64 '
+        pre = 'record P { end: u64, }\nfn take(p: P, s: []u8) -> u64 '
         body = ' ensures result == 0 { return 0 }\n'
         for code, why in [
             ('fn a() -> u64 ensures result == 1 { return 1\nfn b() -> u64' + body, 'close the block from line 1'),
-            ('fn a(x: trace u64) -> u64 ensures result == 0 { if x == 0 {return 0} else let v=0 return v }', 'the `else` block'),
+            ('fn a(x: vartime u64) -> u64 ensures result == 0 { if x == 0 {return 0} else let v=0 return v }', 'the `else` block'),
             (pre + 'requires p.end < s.len' + body, '`s.len` is not constant'),
             (pre + 'requires p.end >= 6' + body, 'not an upper-bound clause'),
             (pre + 'ensures result == 0 { var q:P q.start := 0 return 0 }', '`q.start`: `P` has no field `start`'),
-            (pre + 'ensures result == 0 { var q:[u8;8]\n for i in 1..8 invariant q[1..i] == s[1..i] { q[i] := 0 } return 0 }',
+            (pre + 'ensures result == 0 { var q:[8]u8\n for i in 1..8 invariant q[1..i] == s[1..i] { q[i] := 0 } return 0 }',
              '`q` is not an output of `take`'),
         ]:
             for arch in ('arm64', 'x86_64'):

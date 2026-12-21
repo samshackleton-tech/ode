@@ -22,23 +22,23 @@ const TOK_TAB_OFF: u64 = 64
 
 spec fn zero_b(k: nat) -> nat { 0 }
 
-spec fn zero_ast() -> [u8; 524288] {
+spec fn zero_ast() -> [524288]u8 {
     [zero_b(k) for k in 0..524288]
 }
 
-spec fn get_u16(s: [u8; 524288], o: nat) -> nat {
+spec fn get_u16(s: [524288]u8, o: nat) -> nat {
     s[o] + s[o + 1] * 256
 }
 
-spec fn put_u16(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
+spec fn put_u16(s: [524288]u8, o: nat, v: nat) -> [524288]u8 {
     s with [o: v % 256, o + 1: (v / 256) % 256]
 }
 
-spec fn get_u32(s: [u8; 524288], o: nat) -> nat {
+spec fn get_u32(s: [524288]u8, o: nat) -> nat {
     s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
 }
 
-spec fn put_u32(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
+spec fn put_u32(s: [524288]u8, o: nat, v: nat) -> [524288]u8 {
     s with [
         o: v % 256,
         o + 1: (v / 256) % 256,
@@ -47,26 +47,26 @@ spec fn put_u32(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
     ]
 }
 
-spec fn get_u64(s: [u8; 524288], o: nat) -> nat {
+spec fn get_u64(s: [524288]u8, o: nat) -> nat {
     get_u32(s, o) + get_u32(s, o + 4) * 4294967296
 }
 
-spec fn put_u64(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
+spec fn put_u64(s: [524288]u8, o: nat, v: nat) -> [524288]u8 {
     let s1 = put_u32(s, o, v % 4294967296)
     put_u32(s1, o + 4, (v / 4294967296) % 4294967296)
 }
 
-spec fn ast_ntoks(s: [u8; 524288]) -> nat { get_u32(s, 0) }
-spec fn ast_nnodes(s: [u8; 524288]) -> nat { get_u32(s, 4) }
-spec fn ast_err(s: [u8; 524288]) -> nat { s[8] }
-spec fn ast_bol(s: [u8; 524288]) -> nat { s[9] }
-spec fn ast_cur(s: [u8; 524288]) -> nat { get_u32(s, 16) }
+spec fn ast_ntoks(s: [524288]u8) -> nat { get_u32(s, 0) }
+spec fn ast_nnodes(s: [524288]u8) -> nat { get_u32(s, 4) }
+spec fn ast_err(s: [524288]u8) -> nat { s[8] }
+spec fn ast_bol(s: [524288]u8) -> nat { s[9] }
+spec fn ast_cur(s: [524288]u8) -> nat { get_u32(s, 16) }
 
 spec fn tok_off(i: nat) -> nat { 64 + i * 8 }
-spec fn tok_kind(s: [u8; 524288], i: nat) -> nat { s[tok_off(i)] }
-spec fn tok_sym(s: [u8; 524288], i: nat) -> nat { s[tok_off(i) + 1] }
-spec fn tok_len(s: [u8; 524288], i: nat) -> nat { get_u16(s, tok_off(i) + 2) }
-spec fn tok_pos(s: [u8; 524288], i: nat) -> nat { get_u32(s, tok_off(i) + 4) }
+spec fn tok_kind(s: [524288]u8, i: nat) -> nat { s[tok_off(i)] }
+spec fn tok_sym(s: [524288]u8, i: nat) -> nat { s[tok_off(i) + 1] }
+spec fn tok_len(s: [524288]u8, i: nat) -> nat { get_u16(s, tok_off(i) + 2) }
+spec fn tok_pos(s: [524288]u8, i: nat) -> nat { get_u32(s, tok_off(i) + 4) }
 
 // --- Character classes ---
 
@@ -134,28 +134,28 @@ spec fn sym2_code(c0: nat, c1: nat) -> nat {
 
 // --- Span scanners (strictly advancing over `src`) ---
 
-spec fn scan_line_end(src: &[u8], p: nat) -> nat
+spec fn scan_line_end(src: []u8, p: nat) -> nat
     decreases src.len - p
 {
     if p >= src.len || src[p] == 10 { p }
     else { scan_line_end(src, p + 1) }
 }
 
-spec fn scan_ident_end(src: &[u8], p: nat) -> nat
+spec fn scan_ident_end(src: []u8, p: nat) -> nat
     decreases src.len - p
 {
     if p >= src.len || is_ident_cont(src[p]) == 0 { p }
     else { scan_ident_end(src, p + 1) }
 }
 
-spec fn scan_dec_end(src: &[u8], p: nat) -> nat
+spec fn scan_dec_end(src: []u8, p: nat) -> nat
     decreases src.len - p
 {
     if p >= src.len || is_digit(src[p]) == 0 { p }
     else { scan_dec_end(src, p + 1) }
 }
 
-spec fn scan_hex_end(src: &[u8], p: nat) -> nat
+spec fn scan_hex_end(src: []u8, p: nat) -> nat
     decreases src.len - p
 {
     if p >= src.len || is_hex(src[p]) == 0 { p }
@@ -165,8 +165,8 @@ spec fn scan_hex_end(src: &[u8], p: nat) -> nat
 // --- Push token & single forward lexer step ---
 
 spec fn push_tok_spec(
-    s: [u8; 524288], kind: nat, sc: nat, off: nat, tlen: nat, next_pos: nat
-) -> [u8; 524288] {
+    s: [524288]u8, kind: nat, sc: nat, off: nat, tlen: nat, next_pos: nat
+) -> [524288]u8 {
     let nt = ast_ntoks(s)
     if nt >= 16384 || tlen == 0 || tlen >= 65536 { s with [8: 1] }
     else {
@@ -179,7 +179,7 @@ spec fn push_tok_spec(
     }
 }
 
-spec fn lex_step_spec(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn lex_step_spec(s: [524288]u8, src: []u8) -> [524288]u8 {
     let er = ast_err(s)
     let p = ast_cur(s)
     if er != 0 || p >= src.len { s }
@@ -223,22 +223,22 @@ spec fn lex_step_spec(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn lex_steps_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+spec fn lex_steps_n(s: [524288]u8, src: []u8, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { lex_step_spec(lex_steps_n(s, src, steps - 1), src) }
 }
 
-spec fn lex_init_spec(s: [u8; 524288]) -> [u8; 524288] {
+spec fn lex_init_spec(s: [524288]u8) -> [524288]u8 {
     s with [9: 1]
 }
 
-spec fn lex_finish_count_spec(s: [u8; 524288]) -> nat {
+spec fn lex_finish_count_spec(s: [524288]u8) -> nat {
     if ast_err(s) != 0 || ast_ntoks(s) > 16384 { 16385 } else { ast_ntoks(s) }
 }
 
-spec fn lex_count_spec(src: &[u8]) -> nat {
+spec fn lex_count_spec(src: []u8) -> nat {
     if src.len > 131072 { 16385 }
     else {
         let s_end = lex_steps_n(lex_init_spec(zero_ast()), src, src.len)

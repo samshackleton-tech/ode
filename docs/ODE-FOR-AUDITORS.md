@@ -17,7 +17,7 @@ contract. Here `ode` stands for `python3 lang/ode_tool.py` from the repository r
 
 ```sh
 ode audit all_zero.o --verifier both \
-    --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
+    --expect-contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
 ```
 
 For an object with an embedded contract, this command:
@@ -37,8 +37,8 @@ BINARY:   all_zero.o
   TARGET:            arm64
   ABI:               AAPCS64 (arm64 C ABI)
   BLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq
-  BLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .accord)
-  SYMBOL:            accord_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
+  BLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa  (embedded .accord)
+  SYMBOL:            accord_zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
   OBLIGATIONS:       requires=0, needs=none, stack=0
   TRACE POLICY:      a0, a0.len
   COVERAGE:          100% of .text (1 function, 13 instructions, 52/52 B;
@@ -76,14 +76,14 @@ conceal a lone carriage return that both would reject. See [proof records](../pr
 
 ### Canonical-Text Contract Identifiers
 
-An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.acc` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, capability permissions (`&`, `&out`, `&mut`), `ensures`, `decreases`, `trace` types, and `reveal` clauses—enters `.accord` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `accord_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
+An Ode contract has **no author-chosen name**; its identifier is the 52-character lowercase base-32 BLAKE3-256 digest of its canonical Ode 2.0 `.acc` text (a canonical-text identifier, not an equivalence test for algebraically distinct formulas). Every caller obligation—including refinement bounds, `requires`, `needs`, `stack`, parameter modes (read-only unmarked, `out`, `mut`), `ensures`, `decreases`, `vartime` types, and `reveal` clauses—enters `.accord` and its digest, while author names, comments, register `calling` clauses, and local `frame(arch)` placement are stripped. Implementations on x86-64 and AArch64 share one identifier whenever their entire canonical contracts match, and receive distinct identifiers whenever any definition, clause, or caller duty differs (such as `stack(8)` vs. `stack(16)`, `needs(avx)`, or different alignment). Every exported linker symbol is `accord_<52-character-hash>`, so a contract mismatch fails at link time as well as during `ode audit`.
 
 When you already know the expected contract hash (for example, from a prior review or registry),
 pass it to `--expect-contract` so the tool checks it:
 
 ```sh
 ode audit path/to/binary \
-    --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra
+    --expect-contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa
 ```
 
 Two contracts can describe the same instructions. Changing a caller duty, such as
@@ -122,23 +122,23 @@ The machine verdict does not establish all these properties.
 ### A complete canonical Ode 2.0 contract example
 
 Below is the exact canonical Ode 2.0 `.acc` contract whose 52-character base-32 BLAKE3 hash is
-`yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra`. Every helper and parameter uses a neutral
+`zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa`. Every helper and parameter uses a neutral
 slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
 ```ocl
-spec fn f1(a0: &[u8], a1: nat) -> bool
+spec fn f1(a0: []u8, a1: nat) -> bool
     requires a1 <= a0.len
     decreases a0.len - a1
 {
     if a1 == a0.len { true } else if a0[a1] != 0 { false } else { f1(a0, a1 + 1) }
 }
 
-spec fn f0(a0: &[u8]) -> bool
+spec fn f0(a0: []u8) -> bool
 {
     f1(a0, 0)
 }
 
-contract (a0: &[trace u8]) -> trace bool {
+contract (a0: []vartime u8) -> vartime bool {
     ensures result == f0(a0)
     stack(0)
 }
@@ -159,11 +159,11 @@ The table pairs common contract clauses with the questions they leave for the ca
 
 | Clause / Type | What the verifier proves | What you need to check |
 |---|---|---|
-| `a0: &[T]` / `&[T; N]` / `&out [T; N]` / `&mut [T; N]` | Capability buffer passed by pointer (`&[T]` adds a trailing `uint64_t` length register); `&` is read-only, `&out` is write-only and disjoint, `&mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
-| `a1: u64<lo..hi>` / `u32` / `u8` / `bool` | Bounded unsigned integer argument (passed in a full-width 64-bit register). | Bounds and sentinel values match what callers expect. |
+| `a0: []T` / `[N]T` / `out a0: [N]T` / `mut a0: [N]T` | Buffer passed by pointer (`[]T` adds a trailing `uint64_t` length register); unmarked is read-only, `out` is write-only and disjoint, `mut` is exclusive in-out. | Buffer sizes, element widths, and aliasing match what callers pass. |
+| `a1: u64 in lo..hi` / `u32` / `u8` / `bool` | Bounded unsigned integer argument (passed in a full-width 64-bit register). | Bounds and sentinel values match what callers expect. |
 | `requires COND` | Assumed true at entry (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds, and the preconditions are not contradictory. |
 | `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
-| `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `&out`/`&mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
+| `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `out`/`mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
 | `stack(N)` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
 | `decreases EXPR` on a recursive machine function | The measure strictly decreases at recursive calls. | Check a recursive `spec fn` separately. A measure in a definition is not a termination proof. |
 | `needs(avx, avx512)` | Binary uses only instructions from the listed CPU features. | Callers check CPU features before calling the function. |
@@ -174,7 +174,7 @@ To evaluate any `spec fn` inside a `.acc` contract on RFC vectors, boundary inpu
 cases:
 
 ```sh
-order=yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra.acc
+order=zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa.acc
 ode spec-test "$order" --call f0 --arg "[0, 0]"   # -> 1 (true)
 ode spec-test "$order" --call f0 --arg "[0, 7]"   # -> 0 (false)
 ```
@@ -198,11 +198,11 @@ hashes from `ode audit`:
 must be kept out of timing side channels.*
 
 Ode 2.0 contracts govern which inputs may affect **instructions executed** and **memory addresses
-read or written** through `trace`-qualified types and optional `reveal` clauses:
+read or written** through `vartime`-qualified types and optional `reveal` clauses:
 
-- **Default (no `trace` qualifier and no `reveal` clause):** No scalar parameter and no buffer byte
+- **Default (no `vartime` qualifier and no `reveal` clause):** No scalar parameter and no buffer byte
   may influence control flow or memory addresses. For example, our `std/xxh64.ode` avalanche
-  contract omits `trace` everywhere:
+  contract omits `vartime` everywhere:
   ```ocl
   contract (a0: u64) -> u64 {
       ensures result == f0(a0)
@@ -211,9 +211,9 @@ read or written** through `trace`-qualified types and optional `reveal` clauses:
   ```
   A `shown` verdict proves that `a0` never affects which instructions run or which memory addresses
   are touched.
-- **Explicit `trace` types and `reveal` clauses:** Marking `a0: &[trace u8]` or `a1: trace u64`, or
+- **Explicit `vartime` types and `reveal` clauses:** Marking `a0: []vartime u8` or `a1: vartime u64`, or
   adding `reveal f1(a0, a1)` for a tag comparison, permits trace dependence only on the listed
-  values. Every parameter without `trace` is kept out of the timing trace (for `&[u8]`, only the
+  values. Every parameter without `vartime` is kept out of the timing trace (for `[]u8`, only the
   slice length `a0.len` may appear in the trace).
 
 **Scope of the trace theorem:** `Ode.verify_all_trace` guarantees identical instruction streams and

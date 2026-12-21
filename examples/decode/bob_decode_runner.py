@@ -29,7 +29,7 @@ INP_OFF = 16
 FRAME = 1769504          # 16 + 1769488 = 1769504 (covers READ_LIM = 1769473; arm64: 433 * 4080 + 2864)
 READ_LIM = MAX_STDIN + 1 # 1769473 = 32 * 55296 + 1
 
-TEXT_GATE_CID = "icx2i3dwlezu6zetmjw4vwrhlqip7hnfs2aafzshxiqvdeehj4pq"
+TEXT_GATE_CID = "eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq"
 REQUIRED_CIDS = (TEXT_GATE_CID,)
 OUT_SEXPR = "(call f0 (name stdin))"
 

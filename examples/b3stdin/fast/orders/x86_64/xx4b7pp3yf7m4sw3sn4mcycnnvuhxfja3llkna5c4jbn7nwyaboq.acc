@@ -1,0 +1,9 @@
+spec fn f0() -> [1792]u8
+{
+    [u8(0) for v0 in 0..1792]
+}
+
+contract (out a0: [1792]u8) {
+    ensures a0 == f0()
+    stack(0)
+}

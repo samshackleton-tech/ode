@@ -1,0 +1,5 @@
+contract (out a0: [1792]u8, a1: [1792]u8) {
+    ensures a0 == a1
+    needs(avx512)
+    stack(0)
+}

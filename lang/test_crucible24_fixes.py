@@ -29,8 +29,7 @@ class TestCrucible24Fixes(unittest.TestCase):
     def test_01_preserves_all_return_tail_call_both_isas(self):
         """A `preserves_all` function whose only call is a syntactic tail call (`return helper(...)`)
         must reserve `x30` (arm64) and call alignment (x86_64) when lowering to a non-tail call."""
-        src = """\
-spec fn pick(a: nat, b: nat, k: nat) -> nat {
+        src = """spec fn pick(a: nat, b: nat, k: nat) -> nat {
     if k == 4 { (a + b) % 18446744073709551616 } else { a }
 }
 
@@ -41,7 +40,7 @@ fn add_pair(a: u64, b: u64) -> u64
     return a +% b
 }
 
-fn dispatch(a: u64, b: u64, k: trace u64) -> u64
+fn dispatch(a: u64, b: u64, k: vartime u64) -> u64
     ensures result == pick(a, b, k)
     calling { preserves_all }
 {
@@ -51,7 +50,7 @@ fn dispatch(a: u64, b: u64, k: trace u64) -> u64
     return a
 }
 
-extern "C" fn top_dispatch(a: u64, b: u64, k: trace u64) -> u64
+extern "C" fn top_dispatch(a: u64, b: u64, k: vartime u64) -> u64
     ensures result == pick(a, b, k)
     stack(128)
 {
@@ -73,21 +72,20 @@ extern "C" fn top_dispatch(a: u64, b: u64, k: trace u64) -> u64
     def test_02_void_inline_tail_call_statement_both_isas(self):
         """Standalone void `inline fn` call on the last line of an `inline fn` body expands
         as a statement (not as a value), while genuine value-position use still refuses."""
-        src = """\
-inline fn bump(out: &out [u8; 2], v: u8) {
-    out[1] := v +% 1
+        src = """inline fn bump(out dst: [2]u8, v: u8) {
+    dst[1] := v +% 1
 }
 
-inline fn fill_pair(out: &out [u8; 2], v: u8) {
-    out[0] := v
-    bump(out, v)
+inline fn fill_pair(out dst: [2]u8, v: u8) {
+    dst[0] := v
+    bump(dst, v)
 }
 
-extern "C" fn write_pair(out: &out [u8; 2], v: u8)
-    ensures out == [v, (v + 1) % 256]
+extern "C" fn write_pair(out dst: [2]u8, v: u8)
+    ensures dst == [v, (v + 1) % 256]
     stack(0)
 {
-    fill_pair(out, v)
+    fill_pair(dst, v)
 }
 """
         with tempfile.TemporaryDirectory(prefix="ode_c24_void_") as td:
@@ -102,15 +100,14 @@ extern "C" fn write_pair(out: &out [u8; 2], v: u8)
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
-        bad_val = """\
-inline fn bump(out: &out [u64; 2], v: u64) {
-    out[1] := v +% 1
+        bad_val = """inline fn bump(out dst: [2]u64, v: u64) {
+    dst[1] := v +% 1
 }
-extern "C" fn bad_use(out: &out [u64; 2], v: u64) -> u64
+extern "C" fn bad_use(out dst: [2]u64, v: u64) -> u64
     ensures result == 0
     stack(0)
 {
-    let x = bump(out, v)
+    let x = bump(dst, v)
     return x
 }
 """
@@ -121,8 +118,7 @@ extern "C" fn bad_use(out: &out [u64; 2], v: u64) -> u64
     def test_03_void_preserves_all_loop_keeps_rax_both_isas(self):
         """A void `preserves_all` caller invoking a void `preserves_all` callee in a loop keeps
         `rax` across the loop header on x86-64 (instead of assuming `.call` clobbers `rax`)."""
-        src = """\
-struct Box1 {
+        src = """record Box1 {
     w0: u64,
 }
 
@@ -132,14 +128,14 @@ spec fn step_n(x: nat, n: nat) -> nat
     if n == 0 { x % 18446744073709551616 } else { step_n((x + 1) % 18446744073709551616, n - 1) }
 }
 
-fn inc_box(o: &out Box1, x: u64)
+fn inc_box(out o: Box1, x: u64)
     ensures o.w0 == (x + 1) % 18446744073709551616
     calling { preserves_all }
 {
     o.w0 := x +% 1
 }
 
-fn repeat_inc(o: &out Box1, x: u64)
+fn repeat_inc(out o: Box1, x: u64)
     ensures o.w0 == step_n(x, 4)
     calling { preserves_all }
 {
@@ -149,13 +145,13 @@ fn repeat_inc(o: &out Box1, x: u64)
     for i in 0..4
         invariant step_n(x, 4) == step_n(cur.w0, 4 - i)
     {
-        inc_box(&out tmp, cur.w0)
+        inc_box(out tmp, cur.w0)
         cur.w0 := tmp.w0
     }
     o.w0 := cur.w0
 }
 
-extern "C" fn top_repeat(o: &out Box1, x: u64)
+extern "C" fn top_repeat(out o: Box1, x: u64)
     ensures o.w0 == step_n(x, 4)
     stack(256)
 {
@@ -177,27 +173,26 @@ extern "C" fn top_repeat(o: &out Box1, x: u64)
     def test_04_byte_prefix_le_bytes_strided_spec_both_isas(self):
         """Byte-indexed prefix `out[0..off] == f(...)[0..off]` on `out: &out [u8; 32]` against
         `le_bytes(8, [...])` normalizes cleanly to element units; misaligned bounds are refused."""
-        src = """\
-spec fn seq4(base: nat) -> [u8; 32] {
+        src = """spec fn seq4(base: nat) -> [32]u8 {
     le_bytes(8, [base + j for j in 0..4])
 }
 
-spec fn wrap_seq4(base: nat) -> [u8; 32] {
+spec fn wrap_seq4(base: nat) -> [32]u8 {
     seq4(base)
 }
 
-extern "C" fn fill_seq4(out: &out [u8; 32], base: u64<0..1000>)
-    ensures out == wrap_seq4(base)
+extern "C" fn fill_seq4(out dst: [32]u8, base: u64 in 0..1000)
+    ensures dst == wrap_seq4(base)
     stack(0)
 {
-    out.u64(0) := base
-    out.u64(8) := base + 1
-    var rank: trace u64 := 1
+    dst.u64(0) := base
+    dst.u64(8) := base + 1
+    var rank: vartime u64 := 1
     for off in 16..32 step 8
         invariant off == (rank * 2) * 4 + 8, rank >= 1, rank <= 3,
-                  out[0..off] == wrap_seq4(base)[0..off]
+                  dst[0..off] == wrap_seq4(base)[0..off]
     {
-        out.u64(off) := base + rank + 1
+        dst.u64(off) := base + rank + 1
         rank := rank + 1
     }
 }
@@ -214,18 +209,17 @@ extern "C" fn fill_seq4(out: &out [u8; 32], base: u64<0..1000>)
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
-        bad_align = """\
-spec fn seq4(base: nat) -> [u8; 32] {
+        bad_align = """spec fn seq4(base: nat) -> [32]u8 {
     le_bytes(8, [base + j for j in 0..4])
 }
-extern "C" fn bad_seq4(out: &out [u8; 32], base: u64<0..1000>)
-    ensures out == seq4(base)
+extern "C" fn bad_seq4(out dst: [32]u8, base: u64 in 0..1000)
+    ensures dst == seq4(base)
     stack(0)
 {
     for off in 1..32
-        invariant out[0..off] == seq4(base)[0..off]
+        invariant dst[0..off] == seq4(base)[0..off]
     {
-        out[off] := 0
+        dst[off] := 0
     }
 }
 """

@@ -3,7 +3,7 @@
 
 use ev = "seval_core_spec.ode"
 
-fn get_u32(st: &[trace u8; 8192], off: trace u64<0..8189>) -> trace u64<0..4294967296>
+fn get_u32(st: [8192]vartime u8, off: vartime u64 in 0..8189) -> vartime u64 in 0..4294967296
     ensures result == ev.get_u32(st, off)
     stack(64)
     calling { preserves_all }
@@ -15,7 +15,7 @@ fn get_u32(st: &[trace u8; 8192], off: trace u64<0..8189>) -> trace u64<0..42949
     return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 }
 
-fn get_u32_sl(b: &[trace u8], off: trace u64) -> trace u64<0..4294967296>
+fn get_u32_sl(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
     requires off + 4 <= b.len
     ensures result == ev.get_u32_sl(b, off)
     stack(64)
@@ -28,7 +28,7 @@ fn get_u32_sl(b: &[trace u8], off: trace u64) -> trace u64<0..4294967296>
     return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 }
 
-fn put_u32(st: &mut [trace u8; 8192], off: trace u64<0..8189>, val: trace u64)
+fn put_u32(mut st: [8192]vartime u8, off: vartime u64 in 0..8189, val: vartime u64)
     ensures st == ev.put_u32(old(st), off, val)
     stack(64)
     calling { preserves_all }
@@ -39,7 +39,7 @@ fn put_u32(st: &mut [trace u8; 8192], off: trace u64<0..8189>, val: trace u64)
     st[off + 3] := u8((val >> 24) & 255)
 }
 
-fn init_arena(st: &out [trace u8; 8192])
+fn init_arena(out st: [8192]vartime u8)
     ensures st == ev.zero_arena()
     stack(32)
     calling { preserves_all }
@@ -53,45 +53,45 @@ fn init_arena(st: &out [trace u8; 8192])
     }
 }
 
-fn inc_rewrites_fn(st: &mut [trace u8; 8192])
+fn inc_rewrites_fn(mut st: [8192]vartime u8)
     ensures st == ev.inc_rewrites(old(st))
     stack(192)
     calling { preserves_all }
 {
-    let v = get_u32(&st, 16)
-    put_u32(&mut st, 16, (v +% 1) & 4294967295)
+    let v = get_u32(st, 16)
+    put_u32(mut st, 16, (v +% 1) & 4294967295)
 }
 
-fn set_err_fn(st: &mut [trace u8; 8192], code: trace u64)
+fn set_err_fn(mut st: [8192]vartime u8, code: vartime u64)
     ensures st == ev.set_err(old(st), code)
     stack(192)
     calling { preserves_all }
 {
-    put_u32(&mut st, 4, code)
-    put_u32(&mut st, 8, 256)
+    put_u32(mut st, 4, code)
+    put_u32(mut st, 8, 256)
 }
 
-fn ret_existing_fn(st: &mut [trace u8; 8192], id: trace u64)
+fn ret_existing_fn(mut st: [8192]vartime u8, id: vartime u64)
     ensures st == ev.ret_existing(old(st), id)
     stack(256)
     calling { preserves_all }
 {
-    inc_rewrites_fn(&mut st)
-    put_u32(&mut st, 8, id)
+    inc_rewrites_fn(mut st)
+    put_u32(mut st, 8, id)
 }
 
-fn find_node_fn(st: &[trace u8; 8192], n: trace u64<0..257>, tag: trace u64, a: trace u64, b: trace u64, c: trace u64) -> trace u64<0..257>
+fn find_node_fn(st: [8192]vartime u8, n: vartime u64 in 0..257, tag: vartime u64, a: vartime u64, b: vartime u64, c: vartime u64) -> vartime u64 in 0..257
     ensures result == ev.find_node_from(st, 0, n, tag, a, b, c)
     stack(192)
     calling { preserves_all }
 {
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < n
         invariant i <= n,
                   ev.find_node_from(st, 0, n, tag, a, b, c) == ev.find_node_from(st, i, n, tag, a, b, c)
         decreases n - i
     {
-        let o: trace u64 = 64 + i * 16
+        let o: vartime u64 = 64 + i * 16
         let t0 = get_u32(st, o)
         let a0 = get_u32(st, o + 4)
         let b0 = get_u32(st, o + 8)
@@ -104,35 +104,35 @@ fn find_node_fn(st: &[trace u8; 8192], n: trace u64<0..257>, tag: trace u64, a: 
     return 256
 }
 
-fn intern_node_fn(st: &mut [trace u8; 8192], tag: trace u64, a: trace u64, b: trace u64, c: trace u64)
+fn intern_node_fn(mut st: [8192]vartime u8, tag: vartime u64, a: vartime u64, b: vartime u64, c: vartime u64)
     ensures st == ev.intern_node(old(st), tag, a, b, c)
     stack(384)
     calling { preserves_all }
 {
-    let n = get_u32(&st, 0)
+    let n = get_u32(st, 0)
     if n > 256 {
-        set_err_fn(&mut st, 1)
+        set_err_fn(mut st, 1)
         return
     }
-    let hit = find_node_fn(&st, n, tag, a, b, c)
+    let hit = find_node_fn(st, n, tag, a, b, c)
     if hit < n {
-        put_u32(&mut st, 8, hit)
+        put_u32(mut st, 8, hit)
         return
     }
     if n >= 256 {
-        set_err_fn(&mut st, 1)
+        set_err_fn(mut st, 1)
         return
     }
-    let o: trace u64 = 64 + n * 16
-    put_u32(&mut st, o, tag)
-    put_u32(&mut st, o + 4, a)
-    put_u32(&mut st, o + 8, b)
-    put_u32(&mut st, o + 12, c)
-    put_u32(&mut st, 0, n + 1)
-    put_u32(&mut st, 8, n)
+    let o: vartime u64 = 64 + n * 16
+    put_u32(mut st, o, tag)
+    put_u32(mut st, o + 4, a)
+    put_u32(mut st, o + 8, b)
+    put_u32(mut st, o + 12, c)
+    put_u32(mut st, 0, n + 1)
+    put_u32(mut st, 8, n)
 }
 
-fn is_const_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
+fn is_const_fn(st: [8192]vartime u8, id: vartime u64) -> vartime u64 in 0..2
     ensures result == ev.is_const_u64(st, id)
     stack(128)
     calling { preserves_all }
@@ -145,7 +145,7 @@ fn is_const_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
     return 0
 }
 
-fn val_u64_fn(st: &[trace u8; 8192], id: trace u64<0..256>) -> trace u64
+fn val_u64_fn(st: [8192]vartime u8, id: vartime u64 in 0..256) -> vartime u64
     ensures result == ev.val_u64(st, id)
     stack(128)
     calling { preserves_all }
@@ -155,7 +155,7 @@ fn val_u64_fn(st: &[trace u8; 8192], id: trace u64<0..256>) -> trace u64
     return lo + hi * 4294967296
 }
 
-fn is_zero_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
+fn is_zero_fn(st: [8192]vartime u8, id: vartime u64) -> vartime u64 in 0..2
     ensures result == ev.is_const_zero(st, id)
     stack(256)
     calling { preserves_all }
@@ -169,7 +169,7 @@ fn is_zero_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
     return 0
 }
 
-fn is_one_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
+fn is_one_fn(st: [8192]vartime u8, id: vartime u64) -> vartime u64 in 0..2
     ensures result == ev.is_const_one(st, id)
     stack(256)
     calling { preserves_all }
@@ -183,7 +183,7 @@ fn is_one_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
     return 0
 }
 
-fn valid_id_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
+fn valid_id_fn(st: [8192]vartime u8, id: vartime u64) -> vartime u64 in 0..2
     ensures result == ev.valid_id(st, id)
     stack(128)
     calling { preserves_all }
@@ -194,248 +194,248 @@ fn valid_id_fn(st: &[trace u8; 8192], id: trace u64) -> trace u64<0..2>
     return 0
 }
 
-fn intern_u64_fn(st: &mut [trace u8; 8192], v: trace u64)
+fn intern_u64_fn(mut st: [8192]vartime u8, v: vartime u64)
     ensures st == ev.intern_u64(old(st), v)
     stack(512)
     calling { preserves_all }
 {
     let lo = v & 4294967295
     let hi = (v >> 32) & 4294967295
-    intern_node_fn(&mut st, 0, lo, hi, 0)
+    intern_node_fn(mut st, 0, lo, hi, 0)
 }
 
-fn eval_add_sub_fn(st: &mut [trace u8; 8192], op: trace u64, a: trace u64, b: trace u64)
+fn eval_add_sub_fn(mut st: [8192]vartime u8, op: vartime u64, a: vartime u64, b: vartime u64)
     ensures st == ev.eval_add_sub(old(st), op, a, b)
     stack(768)
     calling { preserves_all }
 {
     if a >= 256 || b >= 256 {
-        set_err_fn(&mut st, 2)
+        set_err_fn(mut st, 2)
         return
     }
-    let va_ok = valid_id_fn(&st, a)
-    let vb_ok = valid_id_fn(&st, b)
+    let va_ok = valid_id_fn(st, a)
+    let vb_ok = valid_id_fn(st, b)
     if va_ok == 0 || vb_ok == 0 {
-        set_err_fn(&mut st, 2)
+        set_err_fn(mut st, 2)
         return
     }
-    let ca = is_const_fn(&st, a)
-    let cb = is_const_fn(&st, b)
+    let ca = is_const_fn(st, a)
+    let cb = is_const_fn(st, b)
     if op == 8 || op == 11 {
         if ca == 1 && cb == 1 {
-            let va = val_u64_fn(&st, a)
-            let vb = val_u64_fn(&st, b)
+            let va = val_u64_fn(st, a)
+            let vb = val_u64_fn(st, b)
             let sum = va +% vb
-            inc_rewrites_fn(&mut st)
-            intern_u64_fn(&mut st, sum)
+            inc_rewrites_fn(mut st)
+            intern_u64_fn(mut st, sum)
             return
         }
-        let zb = is_zero_fn(&st, b)
-        if zb == 1 { ret_existing_fn(&mut st, a); return }
-        let za = is_zero_fn(&st, a)
-        if za == 1 { ret_existing_fn(&mut st, b); return }
-        intern_node_fn(&mut st, op, a, b, 0)
+        let zb = is_zero_fn(st, b)
+        if zb == 1 { ret_existing_fn(mut st, a); return }
+        let za = is_zero_fn(st, a)
+        if za == 1 { ret_existing_fn(mut st, b); return }
+        intern_node_fn(mut st, op, a, b, 0)
         return
     }
     if ca == 1 && cb == 1 {
-        let va = val_u64_fn(&st, a)
-        let vb = val_u64_fn(&st, b)
+        let va = val_u64_fn(st, a)
+        let vb = val_u64_fn(st, b)
         let diff = va -% vb
-        inc_rewrites_fn(&mut st)
-        intern_u64_fn(&mut st, diff)
+        inc_rewrites_fn(mut st)
+        intern_u64_fn(mut st, diff)
         return
     }
-    let zb = is_zero_fn(&st, b)
-    if zb == 1 { ret_existing_fn(&mut st, a); return }
+    let zb = is_zero_fn(st, b)
+    if zb == 1 { ret_existing_fn(mut st, a); return }
     if a == b {
-        inc_rewrites_fn(&mut st)
-        intern_node_fn(&mut st, 0, 0, 0, 0)
+        inc_rewrites_fn(mut st)
+        intern_node_fn(mut st, 0, 0, 0, 0)
         return
     }
-    intern_node_fn(&mut st, op, a, b, 0)
+    intern_node_fn(mut st, op, a, b, 0)
 }
 
-fn eval_mul_fn(st: &mut [trace u8; 8192], a: trace u64, b: trace u64)
+fn eval_mul_fn(mut st: [8192]vartime u8, a: vartime u64, b: vartime u64)
     ensures st == ev.eval_mul(old(st), a, b)
     stack(640)
     calling { preserves_all }
 {
-    if a >= 256 || b >= 256 { set_err_fn(&mut st, 2); return }
-    let va_ok = valid_id_fn(&st, a)
-    let vb_ok = valid_id_fn(&st, b)
+    if a >= 256 || b >= 256 { set_err_fn(mut st, 2); return }
+    let va_ok = valid_id_fn(st, a)
+    let vb_ok = valid_id_fn(st, b)
     if va_ok == 0 || vb_ok == 0 {
-        set_err_fn(&mut st, 2)
+        set_err_fn(mut st, 2)
         return
     }
-    let za = is_zero_fn(&st, a)
-    let zb = is_zero_fn(&st, b)
+    let za = is_zero_fn(st, a)
+    let zb = is_zero_fn(st, b)
     if za == 1 || zb == 1 {
-        inc_rewrites_fn(&mut st)
-        intern_node_fn(&mut st, 0, 0, 0, 0)
+        inc_rewrites_fn(mut st)
+        intern_node_fn(mut st, 0, 0, 0, 0)
         return
     }
-    let ob = is_one_fn(&st, b)
-    if ob == 1 { ret_existing_fn(&mut st, a); return }
-    let oa = is_one_fn(&st, a)
-    if oa == 1 { ret_existing_fn(&mut st, b); return }
-    intern_node_fn(&mut st, 10, a, b, 0)
+    let ob = is_one_fn(st, b)
+    if ob == 1 { ret_existing_fn(mut st, a); return }
+    let oa = is_one_fn(st, a)
+    if oa == 1 { ret_existing_fn(mut st, b); return }
+    intern_node_fn(mut st, 10, a, b, 0)
 }
 
-fn eval_cmp_fn(st: &mut [trace u8; 8192], op: trace u64, a: trace u64, b: trace u64)
+fn eval_cmp_fn(mut st: [8192]vartime u8, op: vartime u64, a: vartime u64, b: vartime u64)
     ensures st == ev.eval_cmp(old(st), op, a, b)
     stack(640)
     calling { preserves_all }
 {
-    if a >= 256 || b >= 256 { set_err_fn(&mut st, 2); return }
-    let va_ok = valid_id_fn(&st, a)
-    let vb_ok = valid_id_fn(&st, b)
+    if a >= 256 || b >= 256 { set_err_fn(mut st, 2); return }
+    let va_ok = valid_id_fn(st, a)
+    let vb_ok = valid_id_fn(st, b)
     if va_ok == 0 || vb_ok == 0 {
-        set_err_fn(&mut st, 2)
+        set_err_fn(mut st, 2)
         return
     }
     if op == 13 {
         if a == b {
-            inc_rewrites_fn(&mut st)
-            intern_node_fn(&mut st, 2, 1, 0, 0)
+            inc_rewrites_fn(mut st)
+            intern_node_fn(mut st, 2, 1, 0, 0)
             return
         }
-        let ca = is_const_fn(&st, a)
-        let cb = is_const_fn(&st, b)
+        let ca = is_const_fn(st, a)
+        let cb = is_const_fn(st, b)
         if ca == 1 && cb == 1 {
-            inc_rewrites_fn(&mut st)
-            intern_node_fn(&mut st, 2, 0, 0, 0)
+            inc_rewrites_fn(mut st)
+            intern_node_fn(mut st, 2, 0, 0, 0)
             return
         }
-        intern_node_fn(&mut st, 13, a, b, 0)
+        intern_node_fn(mut st, 13, a, b, 0)
         return
     }
     if a == b {
-        inc_rewrites_fn(&mut st)
-        intern_node_fn(&mut st, 2, 0, 0, 0)
+        inc_rewrites_fn(mut st)
+        intern_node_fn(mut st, 2, 0, 0, 0)
         return
     }
-    let ca = is_const_fn(&st, a)
-    let cb = is_const_fn(&st, b)
+    let ca = is_const_fn(st, a)
+    let cb = is_const_fn(st, b)
     if ca == 1 && cb == 1 {
-        let va = val_u64_fn(&st, a)
-        let vb = val_u64_fn(&st, b)
-        var bv: trace u64 := 0
+        let va = val_u64_fn(st, a)
+        let vb = val_u64_fn(st, b)
+        var bv: vartime u64 := 0
         if va < vb { bv := 1 }
-        inc_rewrites_fn(&mut st)
-        intern_node_fn(&mut st, 2, bv, 0, 0)
+        inc_rewrites_fn(mut st)
+        intern_node_fn(mut st, 2, bv, 0, 0)
         return
     }
-    intern_node_fn(&mut st, 14, a, b, 0)
+    intern_node_fn(mut st, 14, a, b, 0)
 }
 
-fn eval_bool_fn(st: &mut [trace u8; 8192], op: trace u64, a: trace u64, b: trace u64)
+fn eval_bool_fn(mut st: [8192]vartime u8, op: vartime u64, a: vartime u64, b: vartime u64)
     ensures st == ev.eval_bool_op(old(st), op, a, b)
     stack(640)
     calling { preserves_all }
 {
-    if a >= 256 { set_err_fn(&mut st, 2); return }
-    let va_ok = valid_id_fn(&st, a)
-    if va_ok == 0 { set_err_fn(&mut st, 2); return }
-    let ta = get_u32(&st, 64 + a * 16)
-    let aa = get_u32(&st, 64 + a * 16 + 4)
+    if a >= 256 { set_err_fn(mut st, 2); return }
+    let va_ok = valid_id_fn(st, a)
+    if va_ok == 0 { set_err_fn(mut st, 2); return }
+    let ta = get_u32(st, 64 + a * 16)
+    let aa = get_u32(st, 64 + a * 16 + 4)
     if op == 17 {
         if ta == 2 {
-            var bv: trace u64 := 0
+            var bv: vartime u64 := 0
             if aa == 0 { bv := 1 }
-            inc_rewrites_fn(&mut st)
-            intern_node_fn(&mut st, 2, bv, 0, 0)
+            inc_rewrites_fn(mut st)
+            intern_node_fn(mut st, 2, bv, 0, 0)
             return
         }
-        if ta == 17 { ret_existing_fn(&mut st, aa); return }
-        intern_node_fn(&mut st, 17, a, 0, 0)
+        if ta == 17 { ret_existing_fn(mut st, aa); return }
+        intern_node_fn(mut st, 17, a, 0, 0)
         return
     }
-    if b >= 256 { set_err_fn(&mut st, 2); return }
-    let vb_ok = valid_id_fn(&st, b)
-    if vb_ok == 0 { set_err_fn(&mut st, 2); return }
-    let tb = get_u32(&st, 64 + b * 16)
-    let ab = get_u32(&st, 64 + b * 16 + 4)
+    if b >= 256 { set_err_fn(mut st, 2); return }
+    let vb_ok = valid_id_fn(st, b)
+    if vb_ok == 0 { set_err_fn(mut st, 2); return }
+    let tb = get_u32(st, 64 + b * 16)
+    let ab = get_u32(st, 64 + b * 16 + 4)
     if op == 15 {
-        if ta == 2 && aa == 0 { ret_existing_fn(&mut st, a); return }
-        if tb == 2 && ab == 0 { ret_existing_fn(&mut st, b); return }
-        if ta == 2 && aa == 1 { ret_existing_fn(&mut st, b); return }
-        if tb == 2 && ab == 1 { ret_existing_fn(&mut st, a); return }
-        if a == b { ret_existing_fn(&mut st, a); return }
-        intern_node_fn(&mut st, 15, a, b, 0)
+        if ta == 2 && aa == 0 { ret_existing_fn(mut st, a); return }
+        if tb == 2 && ab == 0 { ret_existing_fn(mut st, b); return }
+        if ta == 2 && aa == 1 { ret_existing_fn(mut st, b); return }
+        if tb == 2 && ab == 1 { ret_existing_fn(mut st, a); return }
+        if a == b { ret_existing_fn(mut st, a); return }
+        intern_node_fn(mut st, 15, a, b, 0)
         return
     }
-    if ta == 2 && aa == 1 { ret_existing_fn(&mut st, a); return }
-    if tb == 2 && ab == 1 { ret_existing_fn(&mut st, b); return }
-    if ta == 2 && aa == 0 { ret_existing_fn(&mut st, b); return }
-    if tb == 2 && ab == 0 { ret_existing_fn(&mut st, a); return }
-    if a == b { ret_existing_fn(&mut st, a); return }
-    intern_node_fn(&mut st, 16, a, b, 0)
+    if ta == 2 && aa == 1 { ret_existing_fn(mut st, a); return }
+    if tb == 2 && ab == 1 { ret_existing_fn(mut st, b); return }
+    if ta == 2 && aa == 0 { ret_existing_fn(mut st, b); return }
+    if tb == 2 && ab == 0 { ret_existing_fn(mut st, a); return }
+    if a == b { ret_existing_fn(mut st, a); return }
+    intern_node_fn(mut st, 16, a, b, 0)
 }
 
-fn eval_ite_fn(st: &mut [trace u8; 8192], c: trace u64, t: trace u64, e: trace u64)
+fn eval_ite_fn(mut st: [8192]vartime u8, c: vartime u64, t: vartime u64, e: vartime u64)
     ensures st == ev.eval_ite(old(st), c, t, e)
     stack(640)
     calling { preserves_all }
 {
-    if c >= 256 || t >= 256 || e >= 256 { set_err_fn(&mut st, 2); return }
-    let vc = valid_id_fn(&st, c)
-    let vt = valid_id_fn(&st, t)
-    let ve = valid_id_fn(&st, e)
-    if vc == 0 || vt == 0 || ve == 0 { set_err_fn(&mut st, 2); return }
-    let tc = get_u32(&st, 64 + c * 16)
-    let ac = get_u32(&st, 64 + c * 16 + 4)
-    if tc == 2 && ac == 1 { ret_existing_fn(&mut st, t); return }
-    if tc == 2 && ac == 0 { ret_existing_fn(&mut st, e); return }
-    if t == e { ret_existing_fn(&mut st, t); return }
-    intern_node_fn(&mut st, 18, c, t, e)
+    if c >= 256 || t >= 256 || e >= 256 { set_err_fn(mut st, 2); return }
+    let vc = valid_id_fn(st, c)
+    let vt = valid_id_fn(st, t)
+    let ve = valid_id_fn(st, e)
+    if vc == 0 || vt == 0 || ve == 0 { set_err_fn(mut st, 2); return }
+    let tc = get_u32(st, 64 + c * 16)
+    let ac = get_u32(st, 64 + c * 16 + 4)
+    if tc == 2 && ac == 1 { ret_existing_fn(mut st, t); return }
+    if tc == 2 && ac == 0 { ret_existing_fn(mut st, e); return }
+    if t == e { ret_existing_fn(mut st, t); return }
+    intern_node_fn(mut st, 18, c, t, e)
 }
 
-fn eval_bit_fn(st: &mut [trace u8; 8192], op: trace u64, a: trace u64, b: trace u64)
+fn eval_bit_fn(mut st: [8192]vartime u8, op: vartime u64, a: vartime u64, b: vartime u64)
     ensures st == ev.eval_bit(old(st), op, a, b)
     stack(640)
     calling { preserves_all }
 {
-    if a >= 256 || b >= 256 { set_err_fn(&mut st, 2); return }
-    let va_ok = valid_id_fn(&st, a)
-    let vb_ok = valid_id_fn(&st, b)
-    if va_ok == 0 || vb_ok == 0 { set_err_fn(&mut st, 2); return }
-    let za = is_zero_fn(&st, a)
-    let zb = is_zero_fn(&st, b)
+    if a >= 256 || b >= 256 { set_err_fn(mut st, 2); return }
+    let va_ok = valid_id_fn(st, a)
+    let vb_ok = valid_id_fn(st, b)
+    if va_ok == 0 || vb_ok == 0 { set_err_fn(mut st, 2); return }
+    let za = is_zero_fn(st, a)
+    let zb = is_zero_fn(st, b)
     if op == 19 {
         if za == 1 || zb == 1 {
-            inc_rewrites_fn(&mut st)
-            intern_node_fn(&mut st, 0, 0, 0, 0)
+            inc_rewrites_fn(mut st)
+            intern_node_fn(mut st, 0, 0, 0, 0)
             return
         }
-        if a == b { ret_existing_fn(&mut st, a); return }
-        intern_node_fn(&mut st, 19, a, b, 0)
+        if a == b { ret_existing_fn(mut st, a); return }
+        intern_node_fn(mut st, 19, a, b, 0)
         return
     }
     if op == 20 {
-        if zb == 1 { ret_existing_fn(&mut st, a); return }
-        if za == 1 { ret_existing_fn(&mut st, b); return }
-        if a == b { ret_existing_fn(&mut st, a); return }
-        intern_node_fn(&mut st, 20, a, b, 0)
+        if zb == 1 { ret_existing_fn(mut st, a); return }
+        if za == 1 { ret_existing_fn(mut st, b); return }
+        if a == b { ret_existing_fn(mut st, a); return }
+        intern_node_fn(mut st, 20, a, b, 0)
         return
     }
-    if zb == 1 { ret_existing_fn(&mut st, a); return }
-    if za == 1 { ret_existing_fn(&mut st, b); return }
+    if zb == 1 { ret_existing_fn(mut st, a); return }
+    if za == 1 { ret_existing_fn(mut st, b); return }
     if a == b {
-        inc_rewrites_fn(&mut st)
-        intern_node_fn(&mut st, 0, 0, 0, 0)
+        inc_rewrites_fn(mut st)
+        intern_node_fn(mut st, 0, 0, 0, 0)
         return
     }
-    intern_node_fn(&mut st, 21, a, b, 0)
+    intern_node_fn(mut st, 21, a, b, 0)
 }
 
-fn resolve_scan_fn(st: &[trace u8; 8192], base: trace u64, idx: trace u64) -> trace u64
+fn resolve_scan_fn(st: [8192]vartime u8, base: vartime u64, idx: vartime u64) -> vartime u64
     ensures result == ev.resolve_scan(st, base, idx, 64, 0)
     stack(384)
     calling { preserves_all }
 {
-    var cur: trace u64 := base
-    var fuel: trace u64 := 64
-    var steps: trace u64 := 0
+    var cur: vartime u64 := base
+    var fuel: vartime u64 := 64
+    var steps: vartime u64 := 0
     while fuel > 0
         invariant fuel <= 64,
                   steps <= 64 - fuel,
@@ -446,7 +446,7 @@ fn resolve_scan_fn(st: &[trace u8; 8192], base: trace u64, idx: trace u64) -> tr
         if cur >= n || cur >= 256 {
             return 2 + steps * 4096
         }
-        let o: trace u64 = 64 + cur * 16
+        let o: vartime u64 = 64 + cur * 16
         let t = get_u32(st, o)
         if t != 6 && t != 7 {
             return 1 + cur * 4 + steps * 4096
@@ -470,85 +470,85 @@ fn resolve_scan_fn(st: &[trace u8; 8192], base: trace u64, idx: trace u64) -> tr
     return 3 + steps * 4096
 }
 
-fn add_rewrites_fn(st: &mut [trace u8; 8192], delta: trace u64)
+fn add_rewrites_fn(mut st: [8192]vartime u8, delta: vartime u64)
     ensures st == ev.add_rewrites(old(st), delta)
     stack(192)
     calling { preserves_all }
 {
-    let v = get_u32(&st, 16)
-    put_u32(&mut st, 16, (v +% delta) & 4294967295)
+    let v = get_u32(st, 16)
+    put_u32(mut st, 16, (v +% delta) & 4294967295)
 }
 
-fn eval_get_fn(st: &mut [trace u8; 8192], base: trace u64, idx: trace u64)
+fn eval_get_fn(mut st: [8192]vartime u8, base: vartime u64, idx: vartime u64)
     ensures st == ev.eval_get(old(st), base, idx)
     stack(768)
     calling { preserves_all }
 {
-    if base >= 256 || idx >= 256 { set_err_fn(&mut st, 2); return }
-    let vb = valid_id_fn(&st, base)
-    let vi = valid_id_fn(&st, idx)
+    if base >= 256 || idx >= 256 { set_err_fn(mut st, 2); return }
+    let vb = valid_id_fn(st, base)
+    let vi = valid_id_fn(st, idx)
     if vb == 0 || vi == 0 {
-        set_err_fn(&mut st, 2)
+        set_err_fn(mut st, 2)
         return
     }
-    let res = resolve_scan_fn(&st, base, idx)
+    let res = resolve_scan_fn(st, base, idx)
     let kind = res & 3
     let target = (res >> 2) & 1023
     let steps = res >> 12
-    add_rewrites_fn(&mut st, steps)
-    if kind == 0 { ret_existing_fn(&mut st, target); return }
-    if kind == 1 { intern_node_fn(&mut st, 22, target, idx, 0); return }
-    if kind == 2 { set_err_fn(&mut st, 2); return }
-    set_err_fn(&mut st, 4)
+    add_rewrites_fn(mut st, steps)
+    if kind == 0 { ret_existing_fn(mut st, target); return }
+    if kind == 1 { intern_node_fn(mut st, 22, target, idx, 0); return }
+    if kind == 2 { set_err_fn(mut st, 2); return }
+    set_err_fn(mut st, 4)
 }
 
-fn exec_cmd_fn(st: &mut [trace u8; 8192], op: trace u64, x: trace u64, y: trace u64, z: trace u64)
+fn exec_cmd_fn(mut st: [8192]vartime u8, op: vartime u64, x: vartime u64, y: vartime u64, z: vartime u64)
     ensures st == ev.exec_cmd(old(st), op, x, y, z)
     stack(1024)
     calling { preserves_all }
 {
-    let er = get_u32(&st, 4)
+    let er = get_u32(st, 4)
     if er != 0 { return }
-    let nc = get_u32(&st, 12)
-    put_u32(&mut st, 12, (nc +% 1) & 4294967295)
-    if op == 1 { intern_node_fn(&mut st, 0, x, y, 0); return }
-    if op == 2 { intern_node_fn(&mut st, 1, x, 0, 0); return }
-    if op == 3 { intern_node_fn(&mut st, 2, x & 1, 0, 0); return }
-    if op == 4 { intern_node_fn(&mut st, 3, x, 0, 0); return }
+    let nc = get_u32(st, 12)
+    put_u32(mut st, 12, (nc +% 1) & 4294967295)
+    if op == 1 { intern_node_fn(mut st, 0, x, y, 0); return }
+    if op == 2 { intern_node_fn(mut st, 1, x, 0, 0); return }
+    if op == 3 { intern_node_fn(mut st, 2, x & 1, 0, 0); return }
+    if op == 4 { intern_node_fn(mut st, 3, x, 0, 0); return }
     if op == 5 {
-        let vy = valid_id_fn(&st, y)
-        let vz = valid_id_fn(&st, z)
-        if vy == 0 || vz == 0 { set_err_fn(&mut st, 2); return }
-        intern_node_fn(&mut st, 4, x, y, z)
+        let vy = valid_id_fn(st, y)
+        let vz = valid_id_fn(st, z)
+        if vy == 0 || vz == 0 { set_err_fn(mut st, 2); return }
+        intern_node_fn(mut st, 4, x, y, z)
         return
     }
     if op == 6 || op == 7 {
-        let vx = valid_id_fn(&st, x)
-        let vy = valid_id_fn(&st, y)
-        let vz = valid_id_fn(&st, z)
-        if vx == 0 || vy == 0 || vz == 0 { set_err_fn(&mut st, 2); return }
-        intern_node_fn(&mut st, op, x, y, z)
+        let vx = valid_id_fn(st, x)
+        let vy = valid_id_fn(st, y)
+        let vz = valid_id_fn(st, z)
+        if vx == 0 || vy == 0 || vz == 0 { set_err_fn(mut st, 2); return }
+        intern_node_fn(mut st, op, x, y, z)
         return
     }
-    if op == 8 || op == 9 || op == 11 || op == 12 { eval_add_sub_fn(&mut st, op, x, y); return }
-    if op == 10 { eval_mul_fn(&mut st, x, y); return }
-    if op == 13 || op == 14 { eval_cmp_fn(&mut st, op, x, y); return }
-    if op == 15 || op == 16 || op == 17 { eval_bool_fn(&mut st, op, x, y); return }
-    if op == 18 { eval_ite_fn(&mut st, x, y, z); return }
-    if op == 19 || op == 20 || op == 21 { eval_bit_fn(&mut st, op, x, y); return }
-    if op == 22 { eval_get_fn(&mut st, x, y); return }
-    set_err_fn(&mut st, 3)
+    if op == 8 || op == 9 || op == 11 || op == 12 { eval_add_sub_fn(mut st, op, x, y); return }
+    if op == 10 { eval_mul_fn(mut st, x, y); return }
+    if op == 13 || op == 14 { eval_cmp_fn(mut st, op, x, y); return }
+    if op == 15 || op == 16 || op == 17 { eval_bool_fn(mut st, op, x, y); return }
+    if op == 18 { eval_ite_fn(mut st, x, y, z); return }
+    if op == 19 || op == 20 || op == 21 { eval_bit_fn(mut st, op, x, y); return }
+    if op == 22 { eval_get_fn(mut st, x, y); return }
+    set_err_fn(mut st, 3)
 }
 
-fn set_init_last_fn(st: &mut [trace u8; 8192])
+fn set_init_last_fn(mut st: [8192]vartime u8)
     ensures st == ev.put_u32(old(st), 8, 256)
     stack(128)
     calling { preserves_all }
 {
-    put_u32(&mut st, 8, 256)
+    put_u32(mut st, 8, 256)
 }
 
-fn run_cmds_loop(st: &mut [trace u8; 8192], cmds: &[trace u8])
+fn run_cmds_loop(mut st: [8192]vartime u8, cmds: []vartime u8)
     ensures st == ev.run_cmds_prefix(old(st), cmds, cmds.len / 16)
     stack(1280)
     calling { preserves_all }
@@ -564,11 +564,11 @@ fn run_cmds_loop(st: &mut [trace u8; 8192], cmds: &[trace u8])
         let x = get_u32_sl(cmds, o + 4)
         let y = get_u32_sl(cmds, o + 8)
         let z = get_u32_sl(cmds, o + 12)
-        exec_cmd_fn(&mut st, op, x, y, z)
+        exec_cmd_fn(mut st, op, x, y, z)
     }
 }
 
-fn sum_byte_fn(st: &[trace u8; 8192], k: trace u64<0..32>) -> trace u64<0..256>
+fn sum_byte_fn(st: [8192]vartime u8, k: vartime u64 in 0..32) -> vartime u64 in 0..256
     ensures result == ev.sum_byte(st, k)
     stack(192)
     calling { preserves_all }
@@ -577,7 +577,7 @@ fn sum_byte_fn(st: &[trace u8; 8192], k: trace u64<0..32>) -> trace u64<0..256>
     let sh = k & 3
     let lid = get_u32(st, 8)
     let nv = get_u32(st, 0)
-    var v: trace u64 := 0
+    var v: vartime u64 := 0
     if w == 0 {
         let er = get_u32(st, 4)
         if er == 0 { v := 1 }
@@ -602,27 +602,27 @@ fn sum_byte_fn(st: &[trace u8; 8192], k: trace u64<0..32>) -> trace u64<0..256>
     return (v >> 24) & 255
 }
 
-fn write_summary_fn(out: &mut [trace u8; 32], st: &[trace u8; 8192])
-    requires disjoint(out, st, 1)
-    ensures out == ev.write_summary_n(old(out), st, 32)
+fn write_summary_fn(mut dst: [32]vartime u8, st: [8192]vartime u8)
+    requires disjoint(dst, st, 1)
+    ensures dst == ev.write_summary_n(old(dst), st, 32)
     stack(320)
 {
     for k in 0..32
-        invariant out == ev.write_summary_n(old(out), st, k)
+        invariant dst == ev.write_summary_n(old(dst), st, k)
     {
         let b = sum_byte_fn(st, k)
-        out[k] := b & 255
+        dst[k] := b & 255
     }
 }
 
-extern "C" fn seval_run(out: &mut [trace u8; 32], cmds: &[trace u8])
-    requires disjoint(out, cmds, 1)
-    ensures out == ev.write_summary_n(old(out), ev.run_cmds_prefix(ev.put_u32(ev.zero_arena(), 8, 256), cmds, cmds.len / 16), 32)
+extern "C" fn seval_run(mut dst: [32]vartime u8, cmds: []vartime u8)
+    requires disjoint(dst, cmds, 1)
+    ensures dst == ev.write_summary_n(old(dst), ev.run_cmds_prefix(ev.put_u32(ev.zero_arena(), 8, 256), cmds, cmds.len / 16), 32)
     stack(9600)
 {
-    var st: [trace u8; 8192] align(16)
-    init_arena(&out st)
-    set_init_last_fn(&mut st)
-    run_cmds_loop(&mut st, cmds)
-    write_summary_fn(&mut out, &st)
+    var st: [8192]vartime u8 align(16)
+    init_arena(out st)
+    set_init_last_fn(mut st)
+    run_cmds_loop(mut st, cmds)
+    write_summary_fn(mut dst, st)
 }

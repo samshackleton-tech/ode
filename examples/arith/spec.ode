@@ -17,7 +17,7 @@
 // --- Line and token scanning (matches proof-core/Reader.lean) ---
 
 // Index of the next LF (byte 10) at or after p, or s.len.
-spec fn lf_at(s: &[u8], p: nat) -> nat
+spec fn lf_at(s: []u8, p: nat) -> nat
     decreases s.len - p
 {
     if p >= s.len { s.len }
@@ -26,21 +26,21 @@ spec fn lf_at(s: &[u8], p: nat) -> nat
 }
 
 // End of line content (strips one CR immediately before LF, matching String.lines).
-spec fn line_cend(s: &[u8], p: nat) -> nat {
+spec fn line_cend(s: []u8, p: nat) -> nat {
     let lf = lf_at(s, p)
     if lf < s.len && lf > p && s[lf - 1] == 13 { lf - 1 }
     else { lf }
 }
 
 // Start of the next line after the line beginning at p.
-spec fn line_next(s: &[u8], p: nat) -> nat {
+spec fn line_next(s: []u8, p: nat) -> nat {
     let lf = lf_at(s, p)
     if lf < s.len { lf + 1 } else { s.len }
 }
 
 // Every byte in s[p..cend) is printable ASCII (32..=126), rejecting lone CR,
 // tabs, control bytes, DEL, and non-ASCII bytes.
-spec fn line_ascii_ok(s: &[u8], p: nat, cend: nat) -> nat
+spec fn line_ascii_ok(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     if p >= cend || p >= s.len { 1 }
@@ -49,7 +49,7 @@ spec fn line_ascii_ok(s: &[u8], p: nat, cend: nat) -> nat
 }
 
 // Skip ASCII spaces (byte 32) inside [p..cend).
-spec fn skip_sp(s: &[u8], p: nat, cend: nat) -> nat
+spec fn skip_sp(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     if p >= cend || p >= s.len { cend }
@@ -58,7 +58,7 @@ spec fn skip_sp(s: &[u8], p: nat, cend: nat) -> nat
 }
 
 // End of a non-space token inside [p..cend).
-spec fn tok_end(s: &[u8], p: nat, cend: nat) -> nat
+spec fn tok_end(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     if p >= cend || p >= s.len { cend }
@@ -80,7 +80,7 @@ spec fn hex_digit(c: nat) -> nat {
 }
 
 // Parse non-negative decimal digits in s[p..end) into nat < 2^126, or 2^126 on error/overflow.
-spec fn dec_mag(s: &[u8], p: nat, end: nat, acc: nat) -> nat
+spec fn dec_mag(s: []u8, p: nat, end: nat, acc: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= s.len { acc }
@@ -93,7 +93,7 @@ spec fn dec_mag(s: &[u8], p: nat, end: nat, acc: nat) -> nat
 }
 
 // Parse non-negative hex digits in s[p..end) into nat < 2^126, or 2^126 on error/overflow.
-spec fn hex_mag(s: &[u8], p: nat, end: nat, acc: nat) -> nat
+spec fn hex_mag(s: []u8, p: nat, end: nat, acc: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= s.len { acc }
@@ -106,13 +106,13 @@ spec fn hex_mag(s: &[u8], p: nat, end: nat, acc: nat) -> nat
 }
 
 // Unsigned decimal natural (for `s` step fields): < 2^126 if valid, else 2^126.
-spec fn parse_nat126(s: &[u8], p: nat, end: nat) -> nat {
+spec fn parse_nat126(s: []u8, p: nat, end: nat) -> nat {
     if p >= end || end > s.len { 85070591730234615865843651857942052864 }
     else { dec_mag(s, p, end, 0) }
 }
 
 // Unsigned magnitude in an `r` row integer: decimal or lowercase `0x` + 1+ hex digits.
-spec fn parse_rmag(s: &[u8], p: nat, end: nat) -> nat {
+spec fn parse_rmag(s: []u8, p: nat, end: nat) -> nat {
     if p >= end || end > s.len { 85070591730234615865843651857942052864 }
     else if p + 2 < end && s[p] == 48 && s[p + 1] == 120 {
         hex_mag(s, p + 2, end, 0)
@@ -123,7 +123,7 @@ spec fn parse_rmag(s: &[u8], p: nat, end: nat) -> nat {
 
 // Biased S126 integer in an `r` row (0 = invalid/overflow, 1..2^127-1 = val + 2^126).
 // Canonicalizes `-0` and `-0x0` to 2^126 (= +0).
-spec fn parse_s126(s: &[u8], p: nat, end: nat) -> nat {
+spec fn parse_s126(s: []u8, p: nat, end: nat) -> nat {
     if p >= end || end > s.len { 0 }
     else if s[p] == 45 {
         let m = parse_rmag(s, p + 1, end)
@@ -269,7 +269,7 @@ spec fn s126_div(x: nat, d: nat, floor_mode: nat) -> nat {
 // Returns the count of fields (>= 1) if every token parses as a valid S126
 // and there is no trailing zero coefficient; returns 0 otherwise.
 // `seen` = count of integer fields seen so far, `last_zero` = 1 iff last field was 0.
-spec fn r_fields_count(s: &[u8], p: nat, cend: nat, seen: nat, last_zero: nat) -> nat
+spec fn r_fields_count(s: []u8, p: nat, cend: nat, seen: nat, last_zero: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -292,7 +292,7 @@ spec fn r_fields_count(s: &[u8], p: nat, cend: nat, seen: nat, last_zero: nat) -
 }
 
 // Validate a non-blank `r` line s[p..cend): returns field count (>= 1), or 0 if invalid.
-spec fn r_line_cols(s: &[u8], p: nat, cend: nat) -> nat {
+spec fn r_line_cols(s: []u8, p: nat, cend: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 0 }
     else {
@@ -305,7 +305,7 @@ spec fn r_line_cols(s: &[u8], p: nat, cend: nat) -> nat {
 
 // Read column `col` (0 = constant, 1 = x0, ...) from a valid `r` line after the `r` token.
 // Past the end of the row, returns 2^126 (mathematical 0).
-spec fn r_field_scan(s: &[u8], p: nat, cend: nat, col: nat) -> nat
+spec fn r_field_scan(s: []u8, p: nat, cend: nat, col: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -318,7 +318,7 @@ spec fn r_field_scan(s: &[u8], p: nat, cend: nat, col: nat) -> nat
     }
 }
 
-spec fn r_line_col(s: &[u8], p: nat, cend: nat, col: nat) -> nat {
+spec fn r_line_col(s: []u8, p: nat, cend: nat, col: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 0 }
     else {
@@ -330,7 +330,7 @@ spec fn r_line_col(s: &[u8], p: nat, cend: nat, col: nat) -> nat {
 }
 
 // Compare two integer token streams (starting after their `r` tokens) for exact S126 equality.
-spec fn r_fields_eq(s1: &[u8], p1: nat, e1: nat, s2: &[u8], p2: nat, e2: nat) -> nat
+spec fn r_fields_eq(s1: []u8, p1: nat, e1: nat, s2: []u8, p2: nat, e2: nat) -> nat
     decreases e1 - p1
 {
     let q1 = skip_sp(s1, p1, e1)
@@ -351,7 +351,7 @@ spec fn r_fields_eq(s1: &[u8], p1: nat, e1: nat, s2: &[u8], p2: nat, e2: nat) ->
     }
 }
 
-spec fn r_lines_eq(s1: &[u8], p1: nat, e1: nat, s2: &[u8], p2: nat, e2: nat) -> nat {
+spec fn r_lines_eq(s1: []u8, p1: nat, e1: nat, s2: []u8, p2: nat, e2: nat) -> nat {
     let q1 = skip_sp(s1, p1, e1)
     let q2 = skip_sp(s2, p2, e2)
     if q1 < p1 || q1 >= e1 || q1 >= s1.len || q2 < p2 || q2 >= e2 || q2 >= s2.len { 0 }
@@ -365,7 +365,7 @@ spec fn r_lines_eq(s1: &[u8], p1: nat, e1: nat, s2: &[u8], p2: nat, e2: nat) -> 
 }
 
 // Validate every line in `given`: ASCII-clean, blank or valid `r` line.
-spec fn given_valid(g: &[u8], p: nat) -> nat
+spec fn given_valid(g: []u8, p: nat) -> nat
     decreases g.len - p
 {
     if p >= g.len { 1 }
@@ -384,7 +384,7 @@ spec fn given_valid(g: &[u8], p: nat) -> nat
 }
 
 // Is the `r` row `proof[rp..re)` among the lines of `given` starting at `gp`?
-spec fn row_in_given(g: &[u8], gp: nat, proof: &[u8], rp: nat, re: nat) -> nat
+spec fn row_in_given(g: []u8, gp: nat, proof: []u8, rp: nat, re: nat) -> nat
     decreases g.len - gp
 {
     if gp >= g.len { 0 }
@@ -404,7 +404,7 @@ spec fn row_in_given(g: &[u8], gp: nat, proof: &[u8], rp: nat, re: nat) -> nat
 
 // Read the k-th natural field (0..4: i, a, j, b, d) of an `s` line after the `s` token.
 // Returns < 2^126 if present and valid, else 2^126.
-spec fn s_field_scan(s: &[u8], p: nat, cend: nat, k: nat) -> nat
+spec fn s_field_scan(s: []u8, p: nat, cend: nat, k: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -418,7 +418,7 @@ spec fn s_field_scan(s: &[u8], p: nat, cend: nat, k: nat) -> nat
 }
 
 // Count natural tokens after `s`, ensuring all are valid < 2^126; returns count (or 0 on error).
-spec fn s_fields_count(s: &[u8], p: nat, cend: nat, seen: nat) -> nat
+spec fn s_fields_count(s: []u8, p: nat, cend: nat, seen: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -431,7 +431,7 @@ spec fn s_fields_count(s: &[u8], p: nat, cend: nat, seen: nat) -> nat
     }
 }
 
-spec fn s_line_field(s: &[u8], p: nat, cend: nat, k: nat) -> nat {
+spec fn s_line_field(s: []u8, p: nat, cend: nat, k: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 85070591730234615865843651857942052864 }
     else {
@@ -442,7 +442,7 @@ spec fn s_line_field(s: &[u8], p: nat, cend: nat, k: nat) -> nat {
 }
 
 // Validate an `s` line for step index at total row `row_limit` (`i, j < row_limit`, `a, b, d >= 1`).
-spec fn s_line_valid(s: &[u8], p: nat, cend: nat, row_limit: nat) -> nat {
+spec fn s_line_valid(s: []u8, p: nat, cend: nat, row_limit: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 0 }
     else {
@@ -472,7 +472,7 @@ spec fn s_line_valid(s: &[u8], p: nat, cend: nat, row_limit: nat) -> nat {
     }
 }
 
-spec fn q_line_valid(s: &[u8], p: nat, cend: nat) -> nat {
+spec fn q_line_valid(s: []u8, p: nat, cend: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 0 }
     else {
@@ -492,7 +492,7 @@ spec fn q_line_valid(s: &[u8], p: nat, cend: nat) -> nat {
 // `want`: 0 = ok (0/1), 1 = n_starts, 2 = n_steps, 3 = max_cols.
 // Enforces: `n_starts >= 1`, `n_starts + n_steps <= 256`, every `r` row is in `given`,
 // every `s` step has valid `i, j < n_starts + t` and `a, b, d >= 1`, and `q` closes the item.
-spec fn proof_scan(g: &[u8], s: &[u8], p: nat, phase: nat, n_starts: nat, n_steps: nat, max_cols: nat, want: nat) -> nat
+spec fn proof_scan(g: []u8, s: []u8, p: nat, phase: nat, n_starts: nat, n_steps: nat, max_cols: nat, want: nat) -> nat
     decreases s.len - p
 {
     if p >= s.len {
@@ -547,7 +547,7 @@ spec fn proof_scan(g: &[u8], s: &[u8], p: nat, phase: nat, n_starts: nat, n_step
 // --- Indexed line lookup & column-by-column refutation evaluation ---
 
 // Byte offset of the `k`-th non-blank line in `s` starting at `p` (or `s.len` if absent).
-spec fn nth_nb_line(s: &[u8], p: nat, k: nat) -> nat
+spec fn nth_nb_line(s: []u8, p: nat, k: nat) -> nat
     decreases s.len - p
 {
     if p >= s.len { s.len }
@@ -566,7 +566,7 @@ spec fn nth_nb_line(s: &[u8], p: nat, k: nat) -> nat
 
 // Evaluate column `col` (0 = constant, >=1 = variable coeff) at row index `row`
 // (`0 <= row < n_starts + n_steps`), returning biased S126 code (0 on any error/overflow/inexact div).
-spec fn eval_col_w(s: &[u8], n_starts: nat, col: nat, row: nat, w: nat) -> nat
+spec fn eval_col_w(s: []u8, n_starts: nat, col: nat, row: nat, w: nat) -> nat
     decreases row
 {
     let lp = nth_nb_line(s, 0, row)
@@ -609,12 +609,12 @@ spec fn eval_col_w(s: &[u8], n_starts: nat, col: nat, row: nat, w: nat) -> nat
     }
 }
 
-spec fn eval_col(s: &[u8], n_starts: nat, col: nat, row: nat) -> nat {
+spec fn eval_col(s: []u8, n_starts: nat, col: nat, row: nat) -> nat {
     eval_col_w(s, n_starts, col, row, 0) * 18446744073709551616 + eval_col_w(s, n_starts, col, row, 1)
 }
 
 // Is derived row `target` referenced as `i` or `j` by any step in `step_row .. total_rows`?
-spec fn row_used_after(s: &[u8], target: nat, step_row: nat, total_rows: nat) -> nat
+spec fn row_used_after(s: []u8, target: nat, step_row: nat, total_rows: nat) -> nat
     decreases total_rows - step_row
 {
     if step_row >= total_rows { 0 }
@@ -639,7 +639,7 @@ spec fn row_used_after(s: &[u8], target: nat, step_row: nat, total_rows: nat) ->
 
 // Check all unused (sink) steps `r` in `r .. total_rows - 1` succeed at column `col`.
 // (Any step referenced by a later step is checked recursively by its consumer!)
-spec fn check_sinks_col(s: &[u8], n_starts: nat, col: nat, r: nat, total_rows: nat) -> nat
+spec fn check_sinks_col(s: []u8, n_starts: nat, col: nat, r: nat, total_rows: nat) -> nat
     decreases total_rows - r
 {
     if r + 1 >= total_rows { 1 }
@@ -654,7 +654,7 @@ spec fn check_sinks_col(s: &[u8], n_starts: nat, col: nat, r: nat, total_rows: n
 // - final row `total_rows - 1` succeeds at `col`, and:
 //   * for `col == 0`: constant < 0 (code in 1 .. 2^126 - 1),
 //   * for `col >= 1`: coefficient == 0 (code == 2^126).
-spec fn check_cols(s: &[u8], n_starts: nat, total_rows: nat, col: nat, max_cols: nat) -> nat
+spec fn check_cols(s: []u8, n_starts: nat, total_rows: nat, col: nat, max_cols: nat) -> nat
     decreases max_cols - col
 {
     if col >= max_cols { 1 }
@@ -677,7 +677,7 @@ spec fn check_cols(s: &[u8], n_starts: nat, total_rows: nat, col: nat, max_cols:
 // returns 1 iff `given` is valid, `proof` is a valid `r+ s* q` refutation whose
 // starting rows all appear in `given` and whose steps derive a contradiction
 // within the 126-bit / 256-row domain; returns 0 otherwise.
-spec fn refutes_bytes(g: &[u8], s: &[u8]) -> nat {
+spec fn refutes_bytes(g: []u8, s: []u8) -> nat {
     if given_valid(g, 0) == 0 { 0 }
     else if proof_scan(g, s, 0, 0, 0, 0, 0, 0) == 0 { 0 }
     else {

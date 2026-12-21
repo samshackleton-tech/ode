@@ -332,7 +332,7 @@ class TestNeedsEndToEnd(unittest.TestCase):
         n_cl = f"    {needs_clause}\n" if needs_clause else ""
         body = "\n".join("        " + ln for ln in body_lines)
         return f"""\
-extern "C" fn f(a: &[u8; 16]) -> u64
+extern "C" fn f(a: [16]u8) -> u64
     ensures result == 7
 {n_cl}    stack(0)
 {{
@@ -348,7 +348,7 @@ extern "C" fn f(a: &[u8; 16]) -> u64
         n_cl = f"    {needs_clause}\n" if needs_clause else ""
         body = "\n".join("        " + ln for ln in body_lines)
         return f"""\
-extern "C" fn f(a: &[u8; 16]) -> u64
+extern "C" fn f(a: [16]u8) -> u64
     ensures result == 7
 {n_cl}    stack(0)
 {{
@@ -635,16 +635,15 @@ extern "C" fn caller(x: u64) -> u64
 
     def test_08_hl_auto_inferred_needs_from_table_ways(self):
         # 1. HL x86_64 using blend32 -> auto-infers `needs(avx2)` (no redundant `avx`).
-        src_blend = """\
-spec fn b(a: &[u32; 4], c: &[u32; 4]) -> [u32; 4] { [c[0], a[1], c[2], a[3]] }
+        src_blend = """spec fn b(a: [4]u32, c: [4]u32) -> [4]u32 { [c[0], a[1], c[2], a[3]] }
 
-extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], c: &[u32; 4])
-    ensures out == b(a, c)
+extern "C" fn f(out dst: [4]u32, a: [4]u32, c: [4]u32)
+    ensures dst == b(a, c)
 {
     for x86_64 {
         let va: u32x4 = a.u32x4(0)
         let vc: u32x4 = c.u32x4(0)
-        out.u32x4(0) := blend32(va, vc, 5)
+        dst.u32x4(0) := blend32(va, vc, 5)
     }
 }
 """
@@ -656,20 +655,19 @@ extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], c: &[u32; 4])
         self.assertTrue(ok, diag)
 
         # 2. HL arm64 using sha256su0 -> auto-infers `needs(sha2)`.
-        src_arm_sha = """\
-spec fn sm_s0(x: u32) -> u32 { (x >>> 7) ^ (x >>> 18) ^ (x >> 3) }
-spec fn su0(x: &[u32; 4], y: &[u32; 4]) -> [u32; 4] {
+        src_arm_sha = """spec fn sm_s0(x: u32) -> u32 { (x >>> 7) ^ (x >>> 18) ^ (x >> 3) }
+spec fn su0(x: [4]u32, y: [4]u32) -> [4]u32 {
     [x[0] +% sm_s0(x[1]), x[1] +% sm_s0(x[2]), x[2] +% sm_s0(x[3]), x[3] +% sm_s0(y[0])]
 }
 
-extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
-    ensures out == su0(a, b)
+extern "C" fn f(out dst: [4]u32, a: [4]u32, b: [4]u32)
+    ensures dst == su0(a, b)
 {
     for arm64 {
         var x: u32x4 := a.u32x4(0)
         let y: u32x4 = b.u32x4(0)
         x := sha256su0(x, y)
-        out.u32x4(0) := x
+        dst.u32x4(0) := x
     }
 }
 """
@@ -680,7 +678,7 @@ extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
         self.assertTrue(ok, diag)
 
         # 3. Explicit `needs(avx512)` using blend32 keeps `needs(avx512)` without adding redundant `needs(avx2)`.
-        src_keep = src_blend.replace("ensures out == b(a, c)", "ensures out == b(a, c)\n    needs(avx512)")
+        src_keep = src_blend.replace("ensures dst == b(a, c)", "ensures dst == b(a, c)\n    needs(avx512)")
         parsed_k = ode_unified.parse_unified(src_keep, src="<keep>", c_abi_fn="f", target="x86_64")
         spec_k, _ = ode_unified.extract_spec(parsed_k, target_key="x86_64", src="<keep>")
         self.assertIn("needs(avx512)", spec_k)
@@ -712,26 +710,25 @@ extern "C" fn f(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
             arm64_word.Way(a_row, "1 01 01010 00 0 SSSSS 000000 11111 DDDDD ; needs=quantum")
 
         # HL caller calling HL helper inherits helper's auto-inferred `needs`
-        src_prop = """\
-spec fn add4_w(a: &[u32; 4], b: &[u32; 4]) -> [u32; 4] {
+        src_prop = """spec fn add4_w(a: [4]u32, b: [4]u32) -> [4]u32 {
     [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3]]
 }
 
-fn h(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
-    ensures out == add4_w(a, b)
+fn h(out dst: [4]u32, a: [4]u32, b: [4]u32)
+    ensures dst == add4_w(a, b)
 {
     for x86_64 {
         let va: u32x4 = a.u32x4(0)
         let vb: u32x4 = b.u32x4(0)
-        out.u32x4(0) := va +% vb
+        dst.u32x4(0) := va +% vb
     }
 }
 
-extern "C" fn caller(out: &out [u32; 4], a: &[u32; 4], b: &[u32; 4])
-    ensures out == add4_w(a, b)
+extern "C" fn caller(out dst: [4]u32, a: [4]u32, b: [4]u32)
+    ensures dst == add4_w(a, b)
 {
     for x86_64 {
-        h(out, a, b)
+        h(dst, a, b)
     }
 }
 """

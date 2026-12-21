@@ -31,7 +31,7 @@ deriving instance DecidableEq for Ode.ExecSpec
 
 /-! ## Component 1: Standalone word decoder `arm64_decode_word` (`xnm6bewo...`) -/
 
-def wordCid : String := "xzgksctipdev4glhyadsgoz5pv2x64yrj7ewe4vyzxiase5fhtbq"
+def wordCid : String := "eb3fhwr2kv3zvj32xx665msn67ijr7rxrrukefwb3r5ne5p3o4ca"
 def wordSym : String := "accord_" ++ wordCid
 
 def wordOrder (arm : Bool) : Contract :=

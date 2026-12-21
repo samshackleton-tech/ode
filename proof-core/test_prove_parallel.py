@@ -34,11 +34,11 @@ spec fn fill_step(x: nat, i: nat) -> nat {
     else { (x + 7) % 256 }
 }
 
-spec fn fill_vec(x: nat) -> [u8; 4] {
+spec fn fill_vec(x: nat) -> [4]u8 {
     [fill_step(x, i) for i in 0..4]
 }
 
-fn step_one(x: trace u64<0..256>, lim: trace u64<0..255>) -> trace u64<0..256>
+fn step_one(x: vartime u64 in 0..256, lim: vartime u64 in 0..255) -> vartime u64 in 0..256
     ensures result == clamp_step(x, lim)
     stack(0)
 {
@@ -49,7 +49,7 @@ fn step_one(x: trace u64<0..256>, lim: trace u64<0..255>) -> trace u64<0..256>
     return r
 }
 
-fn step_two(x: trace u64<0..256>, lim: trace u64<0..255>) -> trace u64<0..256>
+fn step_two(x: vartime u64 in 0..256, lim: vartime u64 in 0..255) -> vartime u64 in 0..256
     ensures result == two_step(x, lim)
     stack(64)
 {
@@ -57,38 +57,38 @@ fn step_two(x: trace u64<0..256>, lim: trace u64<0..255>) -> trace u64<0..256>
     return step_one(m, lim)
 }
 
-fn step_add3(x: trace u64<0..256>) -> trace u64<0..256>
+fn step_add3(x: vartime u64 in 0..256) -> vartime u64 in 0..256
     ensures result == (x + 3) % 256
     stack(0)
 {
     return (x + 3) & 255
 }
 
-fn step_add7(x: trace u64<0..256>) -> trace u64<0..256>
+fn step_add7(x: vartime u64 in 0..256) -> vartime u64 in 0..256
     ensures result == (x + 7) % 256
     stack(0)
 {
     return (x + 7) & 255
 }
 
-extern "C" fn fill4(out: &out [u8; 4], x: trace u64<0..256>) -> trace u64<0..256>
-    ensures out == fill_vec(x), result == two_step(x, 200)
+extern "C" fn fill4(out dst: [4]u8, x: vartime u64 in 0..256) -> vartime u64 in 0..256
+    ensures dst == fill_vec(x), result == two_step(x, 200)
     stack(128)
 {
     let b0: u64 = step_one(x, 200)
     let b1: u64 = step_two(x, 200)
     let b2: u64 = step_add3(x)
     let b3: u64 = step_add7(x)
-    out[0] := b0
-    out[1] := b1
-    out[2] := b2
-    out[3] := b3
+    dst[0] := b0
+    dst[1] := b1
+    dst[2] := b2
+    dst[3] := b3
     return b1
 }
 """
 
 TWO_SYM_FAIL_SRC = """
-fn echo(x: trace u64) -> u64 ensures result == x stack(0) { return x }
+fn echo(x: u64) -> u64 requires x <= 10 ensures result == x stack(0) { return x }
 fn bad_first(x: u64) -> u64 ensures result == x stack(32) { return echo(x) }
 fn ok_mid(x: u64) -> u64 ensures result == x stack(0) { return x }
 fn bad_second(x: u64) -> u64 ensures result == x stack(32) { return echo(x) }
@@ -100,11 +100,11 @@ extern "C" fn top(x: u64) -> u64 ensures result == x stack(128) {
 """
 
 TWO_CONC_FAIL_SRC = """
-fn c1(x: trace u64<0..100>) -> trace u64 ensures result == x + 1 stack(0) { return x + 2 }
-fn c2(x: trace u64<0..100>) -> trace u64 ensures result == x + 1 stack(0) { return x + 1 }
-fn c3(x: trace u64<0..100>) -> trace u64 ensures result == x + 3 stack(0) { return x + 4 }
-fn c4(x: trace u64<0..100>) -> trace u64 ensures result == x + 5 stack(0) { return x + 5 }
-extern "C" fn top(x: trace u64<0..100>) -> trace u64 ensures result == x + 10 stack(128) {
+fn c1(x: vartime u64 in 0..100) -> vartime u64 ensures result == x + 1 stack(0) { return x + 2 }
+fn c2(x: vartime u64 in 0..100) -> vartime u64 ensures result == x + 1 stack(0) { return x + 1 }
+fn c3(x: vartime u64 in 0..100) -> vartime u64 ensures result == x + 3 stack(0) { return x + 4 }
+fn c4(x: vartime u64 in 0..100) -> vartime u64 ensures result == x + 5 stack(0) { return x + 5 }
+extern "C" fn top(x: vartime u64 in 0..100) -> vartime u64 ensures result == x + 10 stack(128) {
     let a = c1(x)
     let b = c2(x)
     let d = c3(x)
@@ -125,11 +125,11 @@ spec fn hi_val(x: nat, i: nat) -> nat {
     else { (x + 3) % 256 }
 }
 
-spec fn loop_vec(x: nat) -> [u8; 4] {
+spec fn loop_vec(x: nat) -> [4]u8 {
     [lo_val(x, i) for i in 0..4]
 }
 
-spec fn spec_vec(x: nat) -> [u8; 4] {
+spec fn spec_vec(x: nat) -> [4]u8 {
     [hi_val(x, i) for i in 0..4]
 }
 
@@ -137,20 +137,20 @@ spec fn clip(x: nat) -> nat {
     if x < 10 { x } else { 10 }
 }
 
-fn loop_each(out: &out [u8; 4], x: trace u64<0..200>)
-    ensures out == spec_vec(x)
+fn loop_each(out dst: [4]u8, x: vartime u64 in 0..200)
+    ensures dst == spec_vec(x)
     stack(0)
 {
-    for i in 0..4 invariant out[0..i] == loop_vec(x)[0..i] {
-        out[i] := (x + i) & 255
+    for i in 0..4 invariant dst[0..i] == loop_vec(x)[0..i] {
+        dst[i] := (x + i) & 255
     }
 }
 
-extern "C" fn entry(out: &out [u8; 4], x: trace u64<0..200>) -> trace u64<0..11>
-    ensures out == spec_vec(x), result == clip(x)
+extern "C" fn entry(out dst: [4]u8, x: vartime u64 in 0..200) -> vartime u64 in 0..11
+    ensures dst == spec_vec(x), result == clip(x)
     stack(128)
 {
-    loop_each(out, x)
+    loop_each(dst, x)
     var r: u64 := 10
     if x < 10 {
         r := x
@@ -240,7 +240,7 @@ class ParallelProveTests(unittest.TestCase):
 spec fn clamp_step(x: nat, lim: nat) -> nat {
     if x < lim { x + 1 } else { lim }
 }
-extern "C" fn step_one(x: trace u64<0..256>, lim: trace u64<0..255>) -> trace u64<0..256>
+extern "C" fn step_one(x: vartime u64 in 0..256, lim: vartime u64 in 0..255) -> vartime u64 in 0..256
     ensures result == clamp_step(x, lim)
     stack(0)
 {

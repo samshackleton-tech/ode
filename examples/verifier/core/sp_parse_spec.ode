@@ -39,15 +39,15 @@ const SP_ST_SZ: usize = 64
 
 spec fn zero_b(k: nat) -> nat { 0 }
 
-spec fn zero_st() -> [u8; 64] {
+spec fn zero_st() -> [64]u8 {
     [zero_b(k) for k in 0..64]
 }
 
-spec fn get_u32(s: [u8; 64], o: nat) -> nat {
+spec fn get_u32(s: [64]u8, o: nat) -> nat {
     s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
 }
 
-spec fn put_u32(s: [u8; 64], o: nat, v: nat) -> [u8; 64] {
+spec fn put_u32(s: [64]u8, o: nat, v: nat) -> [64]u8 {
     s with [
         o: v % 256,
         o + 1: (v / 256) % 256,
@@ -56,11 +56,11 @@ spec fn put_u32(s: [u8; 64], o: nat, v: nat) -> [u8; 64] {
     ]
 }
 
-spec fn get_u64(s: [u8; 64], o: nat) -> nat {
+spec fn get_u64(s: [64]u8, o: nat) -> nat {
     get_u32(s, o) + get_u32(s, o + 4) * 4294967296
 }
 
-spec fn clear_op(s: [u8; 64]) -> [u8; 64] {
+spec fn clear_op(s: [64]u8) -> [64]u8 {
     let s1 = put_u32(s, 40, 0)
     let s2 = put_u32(s1, 44, 0)
     let s3 = put_u32(s2, 48, 0)
@@ -69,11 +69,11 @@ spec fn clear_op(s: [u8; 64]) -> [u8; 64] {
     put_u32(s5, 60, 0)
 }
 
-spec fn inc_u32(s: [u8; 64], o: nat) -> [u8; 64] {
+spec fn inc_u32(s: [64]u8, o: nat) -> [64]u8 {
     put_u32(s, o, (get_u32(s, o) + 1) % 4294967296)
 }
 
-spec fn set_err(s: [u8; 64], code: nat) -> [u8; 64] {
+spec fn set_err(s: [64]u8, code: nat) -> [64]u8 {
     s with [28: 0, 29: code]
 }
 
@@ -213,7 +213,7 @@ spec fn proof_op_cls(olen: nat, w0: nat, w1: nat, w2: nat) -> nat {
     else { proof_cls_ge5(olen, w0, w1, w2) }
 }
 
-spec fn finish_op(s: [u8; 64], mode: nat, next_phase: nat) -> [u8; 64] {
+spec fn finish_op(s: [64]u8, mode: nat, next_phase: nat) -> [64]u8 {
     let olen = s[31]
     let w0 = get_u64(s, 40)
     let w1 = get_u64(s, 48)
@@ -237,7 +237,7 @@ spec fn finish_op(s: [u8; 64], mode: nat, next_phase: nat) -> [u8; 64] {
     }
 }
 
-spec fn bump_open(s: [u8; 64]) -> [u8; 64] {
+spec fn bump_open(s: [64]u8) -> [64]u8 {
     let d = get_u32(s, 32)
     let nd = (d + 1) % 4294967296
     let md = s[36]
@@ -247,7 +247,7 @@ spec fn bump_open(s: [u8; 64]) -> [u8; 64] {
     s2 with [30: 2, 36: nmd]
 }
 
-spec fn bump_close(s: [u8; 64]) -> [u8; 64] {
+spec fn bump_close(s: [64]u8) -> [64]u8 {
     let d = get_u32(s, 32)
     if d == 0 {
         set_err(s, 3)
@@ -257,7 +257,7 @@ spec fn bump_close(s: [u8; 64]) -> [u8; 64] {
     }
 }
 
-spec fn step_byte(s: [u8; 64], mode: nat, b: nat, next_is_lf: nat) -> [u8; 64] {
+spec fn step_byte(s: [64]u8, mode: nat, b: nat, next_is_lf: nat) -> [64]u8 {
     if s[28] == 0 {
         s
     } else if b == 13 {
@@ -322,12 +322,12 @@ spec fn step_byte(s: [u8; 64], mode: nat, b: nat, next_is_lf: nat) -> [u8; 64] {
     }
 }
 
-spec fn scan_step(src: [u8], i: nat, s: [u8; 64], mode: nat) -> [u8; 64] {
+spec fn scan_step(src: []u8, i: nat, s: [64]u8, mode: nat) -> [64]u8 {
     let nlf = if i + 1 < src.len && src[i + 1] == 10 { 1 } else { 0 }
     step_byte(s, mode, src[i], nlf)
 }
 
-spec fn scan_prefix(src: [u8], i: nat, s0: [u8; 64], mode: nat) -> [u8; 64]
+spec fn scan_prefix(src: []u8, i: nat, s0: [64]u8, mode: nat) -> [64]u8
     decreases i
 {
     if i == 0 {
@@ -337,7 +337,7 @@ spec fn scan_prefix(src: [u8], i: nat, s0: [u8; 64], mode: nat) -> [u8; 64]
     }
 }
 
-spec fn finish_eof(s: [u8; 64], mode: nat) -> [u8; 64] {
+spec fn finish_eof(s: [64]u8, mode: nat) -> [64]u8 {
     let ph = s[30]
     if s[28] == 0 {
         s
@@ -350,19 +350,19 @@ spec fn finish_eof(s: [u8; 64], mode: nat) -> [u8; 64] {
     }
 }
 
-spec fn scan_all(src: [u8], s0: [u8; 64], mode: nat) -> [u8; 64] {
+spec fn scan_all(src: []u8, s0: [64]u8, mode: nat) -> [64]u8 {
     finish_eof(scan_prefix(src, src.len, s0, mode), mode)
 }
 
-spec fn init_st_ok(s: [u8; 64]) -> [u8; 64] {
+spec fn init_st_ok(s: [64]u8) -> [64]u8 {
     s with [28: 1]
 }
 
-spec fn parse_sp(src: [u8], mode: nat) -> [u8; 64] {
+spec fn parse_sp(src: []u8, mode: nat) -> [64]u8 {
     scan_all(src, init_st_ok(zero_st()), mode)
 }
 
-spec fn sum_byte(st: [u8; 64], mode: nat, k: nat) -> nat {
+spec fn sum_byte(st: [64]u8, mode: nat, k: nat) -> nat {
     if k == 0 { st[28] }
     else if k == 1 { mode }
     else if k == 2 { st[29] }
@@ -370,7 +370,7 @@ spec fn sum_byte(st: [u8; 64], mode: nat, k: nat) -> nat {
     else { st[k - 4] }
 }
 
-spec fn write_summary_n(dst: [u8; 32], st: [u8; 64], mode: nat, n: nat) -> [u8; 32]
+spec fn write_summary_n(dst: [32]u8, st: [64]u8, mode: nat, n: nat) -> [32]u8
     decreases n
 {
     if n == 0 {

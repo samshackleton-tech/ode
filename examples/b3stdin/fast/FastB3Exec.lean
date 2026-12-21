@@ -8,9 +8,9 @@ import FastB3X86
 
 Anchors BOTH proof-carrying static Linux ELF64 executables directly to the pure mathematical
 BLAKE3-256 specification (`FastBlakeModel.digest` & `FastBlakeModel.b3stdinOutput`) inside Lean 4:
-1. `carol_b3stdin_fast_x86_64.acc` (`6l4zejqnoty5sbcspi4ogqn42qvkhgtbebrmmd3dgvwnk6qskqia`,
+1. `carol_b3stdin_fast_x86_64.acc` (`h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq`,
    56 defs, `stack(163840)`, `stdin.len <= 2^64 - 1`, `needs(avx512)`).
-2. `carol_b3stdin_fast_arm64.acc` (`oc7kcixqyskrd6v54jaajrobvh4gksrj4iwmgodhqff5qoyjpywa`,
+2. `carol_b3stdin_fast_arm64.acc` (`6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq`,
    49 defs, `stack(163840)`, `stdin.len <= 2^64 - 1`, `needs=none`).
 
 For EVERY finite stdin byte list `input` with `input.length ≤ 2^64 - 1`:

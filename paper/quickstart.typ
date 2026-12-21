@@ -134,12 +134,12 @@
 
 = A First Program: `all_zero`
 
-The first nonzero byte settles the question. The trace records the instructions run and the memory addresses used. Here `trace` permits them to depend on the bytes, so the loop can exit early. For `[0, 0]` the answer is `true`, for `[0, 7]` it is `false`, and for `[]` it is `true`. The same source gives 13 instructions on each target (48 bytes on x86-64, 52 on AArch64).
+The first nonzero byte settles the question. The trace records the instructions run and the memory addresses used. Here `vartime` permits them to depend on the bytes, so the loop can exit early. For `[0, 0]` the answer is `true`, for `[0, 7]` it is `false`, and for `[]` it is `true`. The same source gives 13 instructions on each target (48 bytes on x86-64, 52 on AArch64).
 
 #codebox("paper/examples/all_zero_hl.ode", az_hl, size: 9.3pt)
 
 #with_note([
-  *Read-only by default.* The contract names no `&out` or `&mut` parameter. The machine may read the slice but may not write caller memory. `stack(0)` permits no local frame.
+  *Read-only by default.* The contract names no `out` or `mut` parameter. The machine may read the slice but may not write caller memory. `stack(0)` permits no local frame.
 ])[
   *Why the loop works.* At `i == 0` the invariant reads `zeros(a) == zero_from(a, 0)` by definition. A zero byte leaves the same question about the rest of the slice, so advancing `i` preserves the equality. At the end, `zero_from(a, a.len)` is `true`: no bytes remain.
 
@@ -148,7 +148,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 
   #v(4pt)
   *Contract ID (both targets).* In §2, give the auditor this BLAKE3 digest of the canonical contract:
-  #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra]]
+  #block(inset: (left: 5pt, y: 5pt), above: 2pt, below: 4pt)[#text(font: "Menlo", size: 9.0pt)[zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa]]
 
   A different stack bound, feature requirement or reachable definition changes the ID. Check target and calling convention separately.
 ]
@@ -170,7 +170,7 @@ The first nonzero byte settles the question. The trace records the instructions 
 
 You want the exact contract you chose in §1, not just a proof of some contract. The author uses `check` and `advise` to develop the code, then `pack` to ship it with its contract and proof. You run `audit` with your ID. From the repository root, `./ode` runs `python3 lang/ode_tool.py`.
 
-#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --expect-contract yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra", size: 8pt)
+#codebox("Development, release, and dual-verifier audit commands", "python3 lang/ode_tool.py check paper/examples/all_zero_hl.ode --target arm64\npython3 lang/ode_tool.py advise --asm paper/examples/all_zero_hl.ode --target arm64 --all-archs\n\npython3 lang/ode_tool.py pack paper/examples/all_zero_hl.ode --c-abi --target arm64 \\\n  --verifier both --out /tmp/all_zero.o\n\npython3 lang/ode_tool.py audit /tmp/all_zero.o --verifier both \\\n  --expect-contract zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa", size: 8pt)
 
 #with_note([
   *Audit mode selection:*
@@ -183,7 +183,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   Check for match mode, your contract ID, the target and ABI you need, and coverage of all instructions.
 ]
 
-#codebox("AArch64 audit — selected fields from the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq\nBLAKE3(contract):  yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra  (embedded .accord)\nSYMBOL:            accord_yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra\nOBLIGATIONS:       requires=0, needs=none, stack=0\nTRACE POLICY:      a0, a0.len\nCOVERAGE:          100% of .text (1 fn, 13 insns, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\nPROOF:             1467 B in .accord.proof\nFRONT END:         ELF64 + decoder (Python)\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
+#codebox("AArch64 audit — selected fields from the example above", "BINARY:            /tmp/all_zero.o\nAUDIT MODE:        match independently expected contract\nTARGET:            arm64\nABI:               AAPCS64 (arm64 C ABI)\nBLAKE3(binary):    i55jndng5tudp7wbmy6vroa7jpupmjnghrcivaeael7u3jbedzjq\nBLAKE3(contract):  zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa  (embedded .accord)\nSYMBOL:            accord_zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa\nOBLIGATIONS:       requires=0, needs=none, stack=0\nTRACE POLICY:      a0, a0.len\nCOVERAGE:          100% of .text (1 fn, 13 insns, 52/52 B; 1 export, 0 extra exec, 0 hooks, 0 undefs)\nPROOF:             1467 B in .accord.proof\nFRONT END:         ELF64 + decoder (Python)\nVERIFIERS:         odeverify (shown), verify2 (shown)\nVERDICT:           shown", size: 7.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[Use the outcome and exit status to decide what to check next.]
@@ -237,35 +237,35 @@ You want the exact contract you chose in §1, not just a proof of some contract.
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Construct*], [*Example*], [*Effect and proof obligations*]),
     [Bindings & blocks], [`let x = e`, `var i: u64 := 0`, `{ ... }`], [`=` binds once; `:=` stores; `==` tests equality. The initializer of `let x` can refer to an outer `x`. Blocks and `drop x` release registers.],
-    [Refinements & capabilities], [`u64<lo..hi>`, `&[T]`, `&[T; N]`, `&out [T; N]`, `&mut T ~> U`, `&Struct`, `old(x)`], [A parameter `u64<1..9>` accepts 1 to 8; a result of that type promises 1 to 8. Result bounds must be constants. Fields allow only a constant upper bound. `&out` writes disjoint memory. `&mut T ~> U` reads a `T` and leaves a `U`.],
-    [Explicit stack frames], [`frame var st: S`, `frame(x86_64) var st: S`, `var tmp: [u8; 64] align(16)`], [`frame(x86_64)` selects stack storage only on x86-64. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`.],
+    [Refinements & parameter modes], [`u64 in lo..hi`, `a: []T`, `a: [N]T`, `out dst: [N]T`, `mut x: T ~> U`, `r: Rec`, `old(x)`], [A parameter `u64 in 1..9` accepts 1 to 8; a result of that type promises 1 to 8. Result bounds must be constants. Fields allow only a constant upper bound. Unmarked aggregates are read-only; `out` writes disjoint memory; `mut x: T ~> U` reads a `T` and leaves a `U`.],
+    [Explicit stack frames], [`frame var st: S`, `frame(x86_64) var st: S`, `var tmp: [64]u8 align(16)`], [`frame(x86_64)` selects stack storage only on x86-64. Frame buffers support alignment of 1, 2, 4, 8 or 16 bytes. For more, use a parameter and `requires aligned(p, 64)`.],
     [Exact & wrapping arithmetic], [`+`, `-`, `a * K` (constant `K`); `+%`, `-%`, `*%`], [The proof must show that exact results fit. The three operators ending in `%` wrap modulo $2^w$ at width `w`.],
     [Bitwise & shifts], [`a & b`, `a | b`, `a ^ b`, `a << k`, `a >> k`, `a >>> k`], [Use constant counts `0..=63` for scalar shifts `<<` and `>>`. In specifications `>>>` rotates `u32` right by 0 to 32 bits.],
     [Branchless select], [`select(cmp, t, f)`], [Both arms run before the comparison. Then `cmov` or `csel` picks one. Bind calls separately.],
-    [Constant dispatch], [`match x { 0 => ..., 1 | 2 => ..., _ => ... }`], [Distinct constant labels plus final `_` on an integer local or parameter; expands in order to `if`/`||` (no jump table).],
-    [Scalar & strided memory], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `out[i] := v`, `out.u32(i) := v`, `[Struct; N]`], [Read-only `&[u8]` accepts dynamic `a.len`; writable outputs take fixed `N`. `std/bytes.ode` loads 16-bit values. Arrays of structures use strided byte runs.],
+    [Constant dispatch], [`case x { 0 => { ... } 1, 2 => { ... } else { ... } }`], [Distinct constant labels plus final `else { ... }` on an integer local or parameter; expands in order to `if`/`||` (no jump table).],
+    [Scalar & strided memory], [`a[i]`, `a.u32(i)`, `a.u64(i)`, `dst[i] := v`, `dst.u32(i) := v`, `[N]Rec`], [Read-only `[]u8` accepts dynamic `a.len`; writable outputs take fixed `N`. `std/bytes.ode` loads 16-bit values. Arrays of records use strided byte runs.],
     [Preconditions, prefetch, streams], [`requires aligned(x, A)`, `disjoint(a, b, G)`, `prefetch_l1`/`nta`, `stream_u32x4`/`u32x16`], [`requires` accepts linear comparisons, `aligned(x, A)` ($A >= 2$ power of two), and `disjoint(a, b, G)` ($G > 0$). Prefetches are trace-checked; `vmovntdq` needs 16/64 B alignment.],
-    [Runtime loops], [`for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E`], [Counted `for` proves `lo <= hi` and `(hi - lo) % k == 0` when nonempty, auto-tracks `lo <= i <= hi` and `decreases hi - i`. Output prefixes use `invariant out[0..i] == [...]`.],
+    [Runtime loops], [`for i in lo..hi [step k] invariant ...`, `while cond invariant ... decreases E`], [Counted `for` proves `lo <= hi` and `(hi - lo) % k == 0` when nonempty, auto-tracks `lo <= i <= hi` and `decreases hi - i`. Output prefixes use `invariant dst[0..i] == [...]`.],
     [Compile-time staging], [`unroll i in lo..hi { ... }`, `proto`/`mixin`/`fix`, `inline fn`], [Expansion precedes lowering. Long straight paths can reach `ODE_PROVE_MAX_FACTS` (default `1600`). The prover identifies the source line.],
     [Acyclic branch merge], [`join invariant fact1, fact2`], [Both arms must establish both facts. Retained ranges must agree and refer to values in the shared scope.],
-    [Calls & tail calls], [`let r = helper(a, b)`\ `out[i] := r`\ `return helper(a, b)`], [Bind a call before storing its result. A helper can fill `&out` and return a scalar. `return helper(...)` makes a tail jump when the frame and calling convention permit it.],
+    [Calls & tail calls], [`let r = helper(a, b)`\ `dst[i] := r`\ `return helper(a, b)`], [Bind a call before storing its result. A helper can fill `out` and return a scalar. `return helper(...)` makes a tail jump when the frame and calling convention permit it.],
   )
 ]
 
 #fullwidth[
   #v(4pt)
-  For a loop that writes `out`, specify the whole result with `ensures out == [e for i in 0..N]`. The prefix starts at byte zero of a contract output. A helper can fill a local array such as `var tmp: [u64; 4] align(8)` for another call.
+  For a loop that writes `dst`, specify the whole result with `ensures dst == [e for i in 0..N]`. The prefix starts at byte zero of a contract output. A helper can fill a local array such as `var tmp: [4]u64 align(8)` for another call.
 ]
 
 = Multi-File Namespaces (`use`) and Trace Policies
 
 #with_note([
-  *The trace* records instruction addresses and memory addresses, including prefetches. It does not model speculation, power or variable latency. Add `trace` or `reveal` only for intended dependencies.
+  *The trace* records instruction addresses and memory addresses, including prefetches. It does not model speculation, power or variable latency. Add `vartime`, `vartime fn`, or `reveal` only for intended dependencies.
 ])[
-  To reuse a module from any location, pin its contents with `ode hash file.ode`. The example imports `std/xxh64.ode` as `xxh`. The contracts of `xxh64_mix_lane` and `xxh64_avalanche` connect the two calls to the result `h`. With no `trace` or `reveal`, neither `seed` nor `lane` may affect the trace. For the same entry addresses, lengths and other permitted inputs, changing either number must leave the sequence of instruction and memory addresses the same.
+  To reuse a module from any location, pin its contents with `ode hash file.ode`. The example imports `std/xxh64.ode` as `xxh`. The contracts of `xxh64_mix_lane` and `xxh64_avalanche` connect the two calls to the result `h`. With no `vartime` or `reveal`, neither `seed` nor `lane` may affect the trace. For the same entry addresses, lengths and other permitted inputs, changing either number must leave the sequence of instruction and memory addresses the same.
 ]
 
-#codebox("Caller importing std/xxh64.ode (a local frame, an output and a scalar result)", "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"\n\nstruct MixState { acc: u64, }\n\nextern \"C\" fn xxh_pack(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u64)\n    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),\n            out == [u8((seed +% i) & 255) for i in 0..8]\n    stack(192)\n{\n    frame(x86_64) var st: MixState\n    let m = xxh.xxh64_mix_lane(seed, lane)\n    st.acc := xxh.xxh64_avalanche(m)\n    for i in 0..8\n        invariant out[0..i] == [u8((seed +% j) & 255) for j in 0..i]\n    {\n        out[i] := u8(seed +% i)\n    }\n    return st.acc\n}", size: 8.3pt)
+#codebox("Caller importing std/xxh64.ode (a local frame, an output and a scalar result)", "use xxh = \"cglbp4jzo2nh57oz6xmauss2j7r42nc2zzmidijrxurjnmtnfzya\"\n\nrecord MixState { acc: u64, }\n\nextern \"C\" fn xxh_pack(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)\n    ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),\n            dst == [u8((seed +% i) & 255) for i in 0..8]\n    stack(192)\n{\n    frame(x86_64) var st: MixState\n    let m = xxh.xxh64_mix_lane(seed, lane)\n    st.acc := xxh.xxh64_avalanche(m)\n    for i in 0..8\n        invariant dst[0..i] == [u8((seed +% j) & 255) for j in 0..i]\n    {\n        dst[i] := u8(seed +% i)\n    }\n    return st.acc\n}", size: 8.3pt)
 
 #pagebreak()
 = Helper Functions, Calling Conventions, and Direct Recursion
@@ -297,13 +297,13 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
   *Calling from C or Rust.* Pass even a narrow integer in a full 64-bit register, with its upper bits zero.
   - Use `uint64_t` or `u64` for scalar parameters and returns. Supply values that fit the declared width. A void function returns `void` or `()`.
-  - Pass buffers by pointer. A slice `&[T]` adds a 64-bit length. Match access rights with `const` or writable pointers.
+  - Pass buffers by pointer. A slice `[]T` adds a 64-bit length. Match access rights with `const` or writable pointers.
 
 ]
 
 #block(breakable: false)[
-  A directly self-recursive `fn` declares `decreases d` (`d` must be `trace`-typed) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to `call` or `bl` followed by `ret`:
-  #codebox("Recursion in the definition and in the machine function", "spec fn zero_prefix(a: &[u8], d: nat) -> bool\n    requires d <= a.len\n    decreases d\n{\n    if d == 0 { true }\n    else if a[d - 1] != 0 { false }\n    else { zero_prefix(a, d - 1) }\n}\n\nextern \"C\" fn rec_all_zero(a: &[trace u8], d: trace u64) -> trace bool\n    requires d <= a.len, a.len <= 65536\n    ensures result == zero_prefix(a, d)\n    decreases d\n    stack(32 + 32 * d)\n{\n    if d == 0 { return true }\n    if a[d - 1] != 0 { return false }\n    return rec_all_zero(a, d - 1)\n}", size: 8.5pt)
+  A directly self-recursive `fn` declares `decreases d` (`d` must be `vartime`) and a linear (`C + D * d`) or logarithmic (`C + D * bits(d / K)`) stack bound; `return rec_all_zero(...)` lowers to `call` or `bl` followed by `ret`:
+  #codebox("Recursion in the definition and in the machine function", "spec fn zero_prefix(a: []u8, d: nat) -> bool\n    requires d <= a.len\n    decreases d\n{\n    if d == 0 { true }\n    else if a[d - 1] != 0 { false }\n    else { zero_prefix(a, d - 1) }\n}\n\nextern \"C\" fn rec_all_zero(a: []vartime u8, d: vartime u64) -> vartime bool\n    requires d <= a.len, a.len <= 65536\n    ensures result == zero_prefix(a, d)\n    decreases d\n    stack(32 + 32 * d)\n{\n    if d == 0 { return true }\n    if a[d - 1] != 0 { return false }\n    return rec_all_zero(a, d - 1)\n}", size: 8.5pt)
 ]
 
 #pagebreak()
@@ -311,7 +311,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
 
 #par(justify: false)[To mix four words in parallel, write one operation on `u32x4`. Here `+%` adds each pair of 32-bit words modulo $2^32$, and `comptime` fixes the rotation distance when the template expands. The compiler infers the width of `t` from the two operands.]
 
-#codebox("Typed SIMD inline fn importing std/vec.ode", "use vec = \"iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa\"  // std/vec.ode\n\ninline fn mix_step(a: u32x4, b: u32x4, c: u32x4, comptime r: u64) -> u32x4 {\n    let t = a +% b\n    return vec.rotr32(b ^ t, r) +% c\n}", size: 8.7pt)
+#codebox("Typed SIMD inline fn importing std/vec.ode", "use vec = \"josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla\"  // std/vec.ode\n\ninline fn mix_step(a: u32x4, b: u32x4, c: u32x4, comptime r: u64) -> u32x4 {\n    let t = a +% b\n    return vec.rotr32(b ^ t, r) +% c\n}", size: 8.7pt)
 
 #fullwidth[
   #block(sticky: true, below: 0.30em)[The table pairs vector operations with machine instructions. When targets need different operations, give each its own block: `for x86_64 needs(avx) { ... }` and `for arm64 { ... }`. To write instructions directly, put `asm` before the opening brace.]
@@ -324,7 +324,7 @@ A helper can make the caller's proof shorter. Consider a sum that stops at the f
     stroke: (x: none, y: 0.4pt + rulecol),
     fill: (x, y) => if y == 0 { sand } else if calc.rem(y, 2) == 0 { ivory } else { white },
     table.header([*Operation*], [*Syntax*], [*Representative lowering (`x86_64` / `arm64`)*]),
-    [Load / store], [`inp.u32x4(off)`, `out.u32x4(off) := v` (also `.u32x16`)], [`vmovdqu` (128 bits) or `vmovdqu32` (512 bits); `ldr qN` or `str qN` (128 bits). Offsets count bytes.],
+    [Load / store], [`inp.u32x4(off)`, `dst.u32x4(off) := v` (also `.u32x16`)], [`vmovdqu` (128 bits) or `vmovdqu32` (512 bits); `ldr qN` or `str qN` (128 bits). Offsets count bytes.],
     [Lane arithmetic and shifts], [`a +% b`, `a ^ b`; on `u32x4` also `a << k`, `a >> k`], [For example, addition uses `vpaddd` or `add.4s`; left shift uses `vpslld` or `shl`.],
     [Indexed add (`u32x16`)], [`vpaddd(a, inp.u32x16(i + k))`], [One `vpaddd` adds from memory. `a` and `i` occupy registers; `k` is a constant byte offset.],
     [Shuffles], [`shuf32`, `ext4`, `uzp1_32`, `uzp2_32`], [Examples: `vpshufd` on x86-64; `ext` or `uzp1` on AArch64.],
@@ -349,7 +349,7 @@ Which variant should you measure? `ode advise SRC --asm --target T --all-archs` 
   #set text(size: 9.0pt)
   #set par(justify: false, leading: 0.54em, spacing: 0.50em)
   #set enum(spacing: 5pt)
-  + *Contract:* Check the argument and result types, definedness and termination of each reachable `spec fn`. Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`trace`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
+  + *Contract:* Check the argument and result types, definedness and termination of each reachable `spec fn`. Check caller duties (`requires`, bounds, alignment, disjointness), trace permissions (`vartime`, `reveal`) and concrete vectors with `ode spec-test` (`run`).
   + *Pack with dual verification:* Run `ode pack SRC --c-abi --target T --verifier both --out OBJ` (adding `--store DIR` for custom `use` stores) and confirm `VERDICT: shown`.
   + *Audit the object:* Run `ode audit OBJ --verifier both --expect-contract EXPECTED_ID` with the ID of a contract you reviewed independently. Confirm full coverage and `shown` for that contract. Match the target and calling convention to your caller.
   + *Check the link:* Check placement, relocations, entry point and page permissions separately.

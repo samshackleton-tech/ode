@@ -1067,7 +1067,7 @@ def _fixed_count_hint(contract, name):
     nm = found[0][0] if len(found) == 1 else "buf"
     return (
         f"hint: read the words of `{nm}` at constant byte offsets divisible by four. "
-        f"For individual bytes or offsets not divisible by four, use `{nm}: &[u8; N]` or `{nm}: &[u8]`."
+        f"For individual bytes or offsets not divisible by four, use `{nm}: [N]u8` or `{nm}: []u8`."
     )
 
 
@@ -1307,7 +1307,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                              if m and re.search(r"\b%s\b" % re.escape(m.group(1)), goals)), None)
                 if held:
                     return (f"Here the operand is held from a call as `{held}`. Exact subtraction needs the lower bound "
-                            "above. The result type `u64<lo..hi>` promises `lo <= result < hi`.")
+                            "above. The result type `u64 in lo..hi` promises `lo <= result < hi`.")
                 return hint
             return (
                 "hint: unsigned `sub` requires operand >= subtrahend (no underflow); guard before subtracting or, "
@@ -1325,7 +1325,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 )
             return (
                 "hint: exact `+` requires sum <= 2^64 - 1; for modular/masked arithmetic (e.g. `(a + b) & 4294967295`) "
-                "use wrapping `+%`, annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `-> u64<0..N>`) "
+                "use wrapping `+%`, annotate helper `fn`s with a bounded return (`-> u32`, `-> u8`, or `-> u64 in 0..N`) "
                 "so callers know their return range, or guard/bound operands explicitly"
             )
         if is_hl and re.match(r"^lea\b", asm_s):
@@ -1366,7 +1366,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         trace = _cget(contract, 'trace') or ()
         used = {i for g in (arith or {}).get('raw_goals', ()) for i, x in enumerate(g[1:]) if x}
         if is_hl and used and all(i < len(regs) and names.get(regs[i]) in trace for i in used):
-            return ("hint: the comparison row names only inputs marked `trace`. "
+            return ("hint: the comparison row names only inputs marked `vartime`. "
                     "A machine `if ... { ... } else { ... }` still needs a condition the trace may depend on.")
         return ("hint: this is a proof question; never add a machine branch on data kept out of the trace.")
     if re.search(r"reached \d+ specification definition opens", reason):

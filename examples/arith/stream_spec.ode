@@ -8,7 +8,7 @@
 // and each `(given, proof)` pair matches `core.refutes_bytes` on its exact sub-slices.
 use core = "spec.ode"
 
-spec fn lf_at_r(s: &[u8], p: nat, end: nat) -> nat
+spec fn lf_at_r(s: []u8, p: nat, end: nat) -> nat
     decreases end - p
 {
     if p >= end { end }
@@ -16,17 +16,17 @@ spec fn lf_at_r(s: &[u8], p: nat, end: nat) -> nat
     else { lf_at_r(s, p + 1, end) }
 }
 
-spec fn line_cend_r(s: &[u8], p: nat, end: nat) -> nat {
+spec fn line_cend_r(s: []u8, p: nat, end: nat) -> nat {
     let lf = lf_at_r(s, p, end)
     if lf < end && lf > p && s[lf - 1] == 13 { lf - 1 } else { lf }
 }
 
-spec fn line_next_r(s: &[u8], p: nat, end: nat) -> nat {
+spec fn line_next_r(s: []u8, p: nat, end: nat) -> nat {
     let lf = lf_at_r(s, p, end)
     if lf < end { lf + 1 } else { end }
 }
 
-spec fn given_valid_r(s: &[u8], p: nat, g_hi: nat) -> nat
+spec fn given_valid_r(s: []u8, p: nat, g_hi: nat) -> nat
     decreases g_hi - p
 {
     if p >= g_hi { 1 }
@@ -44,7 +44,7 @@ spec fn given_valid_r(s: &[u8], p: nat, g_hi: nat) -> nat
     }
 }
 
-spec fn row_in_given_r(s: &[u8], gp: nat, g_hi: nat, rp: nat, re: nat) -> nat
+spec fn row_in_given_r(s: []u8, gp: nat, g_hi: nat, rp: nat, re: nat) -> nat
     decreases g_hi - gp
 {
     if gp >= g_hi { 0 }
@@ -60,7 +60,7 @@ spec fn row_in_given_r(s: &[u8], gp: nat, g_hi: nat, rp: nat, re: nat) -> nat
     }
 }
 
-spec fn proof_scan_r(s: &[u8], g_lo: nat, g_hi: nat, p: nat, p_hi: nat, phase: nat, n_starts: nat, n_steps: nat, max_cols: nat, want: nat) -> nat
+spec fn proof_scan_r(s: []u8, g_lo: nat, g_hi: nat, p: nat, p_hi: nat, phase: nat, n_starts: nat, n_steps: nat, max_cols: nat, want: nat) -> nat
     decreases p_hi - p
 {
     if p >= p_hi {
@@ -112,7 +112,7 @@ spec fn proof_scan_r(s: &[u8], g_lo: nat, g_hi: nat, p: nat, p_hi: nat, phase: n
     }
 }
 
-spec fn nth_nb_line_r(s: &[u8], p: nat, p_hi: nat, k: nat) -> nat
+spec fn nth_nb_line_r(s: []u8, p: nat, p_hi: nat, k: nat) -> nat
     decreases p_hi - p
 {
     if p >= p_hi { p_hi }
@@ -129,7 +129,7 @@ spec fn nth_nb_line_r(s: &[u8], p: nat, p_hi: nat, k: nat) -> nat
     }
 }
 
-spec fn eval_col_w_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, col: nat, row: nat, w: nat) -> nat
+spec fn eval_col_w_r(s: []u8, p_lo: nat, p_hi: nat, n_starts: nat, col: nat, row: nat, w: nat) -> nat
     decreases row
 {
     let lp = nth_nb_line_r(s, p_lo, p_hi, row)
@@ -172,7 +172,7 @@ spec fn eval_col_w_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, col: nat, ro
     }
 }
 
-spec fn row_used_after_r(s: &[u8], p_lo: nat, p_hi: nat, target: nat, step_row: nat, total_rows: nat) -> nat
+spec fn row_used_after_r(s: []u8, p_lo: nat, p_hi: nat, target: nat, step_row: nat, total_rows: nat) -> nat
     decreases total_rows - step_row
 {
     if step_row >= total_rows { 0 }
@@ -195,7 +195,7 @@ spec fn row_used_after_r(s: &[u8], p_lo: nat, p_hi: nat, target: nat, step_row: 
     }
 }
 
-spec fn check_sinks_col_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, col: nat, r: nat, total_rows: nat) -> nat
+spec fn check_sinks_col_r(s: []u8, p_lo: nat, p_hi: nat, n_starts: nat, col: nat, r: nat, total_rows: nat) -> nat
     decreases total_rows - r
 {
     if r + 1 >= total_rows { 1 }
@@ -208,7 +208,7 @@ spec fn check_sinks_col_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, col: na
     }
 }
 
-spec fn check_cols_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, total_rows: nat, col: nat, max_cols: nat) -> nat
+spec fn check_cols_r(s: []u8, p_lo: nat, p_hi: nat, n_starts: nat, total_rows: nat, col: nat, max_cols: nat) -> nat
     decreases max_cols - col
 {
     if col >= max_cols { 1 }
@@ -227,7 +227,7 @@ spec fn check_cols_r(s: &[u8], p_lo: nat, p_hi: nat, n_starts: nat, total_rows: 
     }
 }
 
-spec fn refutes_range(s: &[u8], g_lo: nat, g_hi: nat, p_lo: nat, p_hi: nat) -> nat {
+spec fn refutes_range(s: []u8, g_lo: nat, g_hi: nat, p_lo: nat, p_hi: nat) -> nat {
     if given_valid_r(s, g_lo, g_hi) == 0 { 0 }
     else if proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 0) == 0 { 0 }
     else {
@@ -239,11 +239,11 @@ spec fn refutes_range(s: &[u8], g_lo: nat, g_hi: nat, p_lo: nat, p_hi: nat) -> n
     }
 }
 
-spec fn is_sep_line(s: &[u8], p: nat, cend: nat, ch: nat) -> nat {
+spec fn is_sep_line(s: []u8, p: nat, cend: nat, ch: nat) -> nat {
     if cend == p + 3 && p + 3 <= s.len && s[p] == ch && s[p + 1] == ch && s[p + 2] == ch { 1 } else { 0 }
 }
 
-spec fn find_sep_r(s: &[u8], p: nat, end: nat, ch: nat) -> nat
+spec fn find_sep_r(s: []u8, p: nat, end: nat, ch: nat) -> nat
     decreases end - p
 {
     if p >= end { end }
@@ -256,7 +256,7 @@ spec fn find_sep_r(s: &[u8], p: nat, end: nat, ch: nat) -> nat
     }
 }
 
-spec fn stream_refutes_at(s: &[u8], pos: nat) -> nat
+spec fn stream_refutes_at(s: []u8, pos: nat) -> nat
     decreases s.len - pos
 {
     if pos >= s.len { 0 }
@@ -281,6 +281,6 @@ spec fn stream_refutes_at(s: &[u8], pos: nat) -> nat
     }
 }
 
-spec fn stream_tag(s: &[u8]) -> [u8; 1] {
+spec fn stream_tag(s: []u8) -> [1]u8 {
     [if stream_refutes_at(s, 0) == 1 { 1 } else { 0 }]
 }

@@ -19,7 +19,7 @@ import prove
 import session
 import statement
 
-SOURCE = '''extern "C" fn twice(x: u64<0..8>) -> u64<0..15>
+SOURCE = '''extern "C" fn twice(x: u64 in 0..8) -> u64 in 0..15
     ensures result == x + x
     stack(0)
 {
@@ -53,7 +53,7 @@ def sample(arch, d):
     r = audit.pack_verified(src, str(obj), target=arch, c_abi=True, verifier='both')
     if r['verdict'] != 'shown':
         raise AssertionError(r['errors'])
-    cid = '2d3pfqhx4re56l5rg3w2u4pcgbg36pxi57thfjyflp26vmp3vh6q'
+    cid = 'je3hblo3rjjgmzb7b6hsfg2y3xpxda3hmlrz6h5dfkpkz43r2wmq'
     name = 'accord_'+cid
     if r['symbol'] != name:
         raise AssertionError(r['symbol'])

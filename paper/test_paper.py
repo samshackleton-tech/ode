@@ -161,7 +161,7 @@ class PaperTests(unittest.TestCase):
         stores = [os.path.join(ROOT, "std")]
         for idx, blk in enumerate(blocks):
             if "inline fn " in blk and "\nfn " not in blk and "\nextern " not in blk:
-                test_src = blk + '\nextern "C" fn _probe(out: &out [u8; 16], a: &[u8; 16]) ensures out == a stack(0) { return }\n'
+                test_src = blk + '\nextern "C" fn _probe(out dst: [16]u8, a: [16]u8) ensures dst == a stack(0) { return }\n'
                 ode_unified.parse_unified(test_src, src=f"quickstart_blk_{idx}.ode", stores=stores)
             else:
                 ode_unified.parse_unified(blk, src=f"quickstart_blk_{idx}.ode", stores=stores)

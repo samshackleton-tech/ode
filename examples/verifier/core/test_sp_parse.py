@@ -17,7 +17,7 @@ if str(ROOT / "lang") not in sys.path:
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "jrummnisuv6efpzc3rgn6i6wk4kuvnk36rlnh6ernlzzxfgf6gxq"
+EXPECTED_CID = "5cz3v3agrxtyavnbm53ifzyvbellbtihxln65f3jy6bc36pc2z7a"
 
 STMT_OPS = {
     "fn", "piece", "def", "machine", "data", "i", "arg", "valspec", "ensures", "ensuresw",

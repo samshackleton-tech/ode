@@ -99,7 +99,7 @@ def expr_to_tuple(expr, env_types=None, consts=None, slice_len_map=None, width_b
     if isinstance(expr, OldExpr):
         if not allow_old:
             raise OclErr(
-                "`old(...)` is only permitted on the right-hand side of a whole `&mut` buffer postcondition "
+                "`old(...)` is only permitted on the right-hand side of a whole `mut` buffer postcondition "
                 "(`ensures buf == f(old(buf))`)"
             )
         return expr_to_tuple(expr.expr, env_types, consts, slice_len_map, width_bits, word_mode, allow_old=True, **kw)
@@ -546,6 +546,9 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
 
     for p in cd.params:
         b = p.ty.base
+        if not isinstance(b, RefType) and isinstance(b, (ArrayType, SliceType)):
+            p.ty = TypeRef(base=RefType(mode="ref", inner=p.ty, exit_type=None, line=p.line), align=p.ty.align, line=p.line)
+            b = p.ty.base
         if isinstance(b, RefType):
             check_element_type(b, f'contract parameter `{p.name}`')
             al = max(p.ty.align, b.inner.align)
@@ -556,8 +559,8 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, fn_param_types=None):
                 eb = _array_elem_bytes(b.inner)
                 if eb != 1:
                     raise OclErr(
-                        f"contract param `{p.name}`: dynamic slice `&[T]` only supports 1-byte `u8` elements "
-                        f"(use fixed-size `&[T; N]` for multi-byte elements)"
+                        f"contract param `{p.name}`: dynamic slice `[]T` only supports 1-byte `u8` elements "
+                        f"(use fixed-size `[N]T` for multi-byte elements)"
                     )
                 ln_nm = f"{p.name}_len"
                 slice_len_map[p.name] = ln_nm
@@ -810,9 +813,7 @@ def parse_ocl_file(text, src="<ocl>", default_name=NAMELESS):
     # The built-in words(bytes) produces word values even with no word parameters.
     word_mode_fns = {'words'} - fn_param_types.keys()
     for sf in spec_decls:
-        if _is_word_array_type(sf.ret_ty) and any(
-            isinstance(p.ty.base, RefType) and _is_word_array_type(p.ty.base.inner) for p in sf.params
-        ):
+        if _is_word_array_type(sf.ret_ty) and any(_is_word_array_type(p.ty) for p in sf.params):
             word_mode_fns.add(sf.name)
         elif isinstance(sf.ret_ty.base, IntType) and sf.ret_ty.base.name == "u32" and any(
             isinstance(p.ty.base, IntType) and p.ty.base.name == "u32" for p in sf.params
@@ -866,42 +867,70 @@ def parse_ocl_expr(text, src="<expr>"):
 
 # --- Pure Ode 2.0 `.acc` Pretty-Printer (Deterministic Canonical Formatting) ---
 
-def format_type(ty):
-    """Format an Ode 2.0 `TypeRef` or `BaseType` canonically."""
+def _format_bound(e):
+    s = format_expr(e)
+    if not isinstance(e, (IntLit, IdentExpr)):
+        return f"({s})"
+    return s
+
+
+def format_type(ty, *, leading_vt=False):
+    """Format an Ode 2.0 `TypeRef` or `BaseType` canonically in Round 2 `mode` syntax (per-type `vartime`)."""
     if isinstance(ty, TypeRef):
+        is_vt = bool(ty.trace or leading_vt)
+        al = f" align({ty.align})" if ty.align >= 2 else ""
+        b = ty.base
+        if isinstance(b, (ArrayType, SliceType, RefType)):
+            return format_type(b, leading_vt=is_vt) + al
         parts = []
-        if ty.trace:
-            parts.append("trace")
+        if is_vt:
+            parts.append("vartime")
         if ty.align >= 2:
             parts.append(f"align({ty.align})")
-        parts.append(format_type(ty.base))
+        parts.append(format_type(b))
         return " ".join(parts)
     if isinstance(ty, PrimType):
-        return ty.name
+        return f"vartime {ty.name}" if leading_vt else ty.name
     if isinstance(ty, IntType):
+        pref = "vartime " if leading_vt else ""
         if ty.lo is None and ty.hi is None:
-            return ty.name
-        lo_s = format_expr(ty.lo) if ty.lo is not None else ""
-        hi_s = format_expr(ty.hi) if ty.hi is not None else ""
+            return f"{pref}{ty.name}"
+        lo_s = _format_bound(ty.lo) if ty.lo is not None else ""
+        hi_s = _format_bound(ty.hi) if ty.hi is not None else ""
         dots = "..=" if ty.inclusive else ".."
-        return f"{ty.name}<{lo_s}{dots}{hi_s}>"
+        return f"{pref}{ty.name} in {lo_s}{dots}{hi_s}"
     if isinstance(ty, ArrayType):
-        return f"[{format_type(ty.elem)}; {format_expr(ty.length)}]"
+        return f"[{format_expr(ty.length)}]{format_type(ty.elem, leading_vt=leading_vt)}"
     if isinstance(ty, SliceType):
-        return f"[{format_type(ty.elem)}]"
+        return f"[]{format_type(ty.elem, leading_vt=leading_vt)}"
     if isinstance(ty, RefType):
-        pfx = {"ref": "&", "out": "&out ", "mut": "&mut "}[ty.mode]
-        s = f"{pfx}{format_type(ty.inner)}"
-        if ty.exit_type is not None:
-            s += f" ~> {format_type(ty.exit_type)}"
-        return s
+        inner = format_type(ty.inner, leading_vt=leading_vt)
+        ext = f" ~> {format_type(ty.exit_type)}" if ty.exit_type is not None else ""
+        if ty.mode == "ref":
+            return f"{inner}{ext}"
+        return f"{ty.mode} {inner}{ext}"
     if isinstance(ty, NamedType):
+        pref = "vartime " if (leading_vt and ty.name == "usize") else ""
         if ty.idx_args:
-            return f"{ty.name}[{', '.join(format_expr(a) for a in ty.idx_args)}]"
-        return ty.name
+            return f"{pref}{ty.name}[{', '.join(format_expr(a) for a in ty.idx_args)}]"
+        return f"{pref}{ty.name}"
     if isinstance(ty, PredType):
-        return f"{{ {ty.var}: {format_type(ty.base)} | {format_expr(ty.pred)} }}"
+        pref = "vartime " if leading_vt else ""
+        return f"{pref}{{ {ty.var}: {format_type(ty.base)} | {format_expr(ty.pred)} }}"
     raise OclErr(f"cannot format type `{ty}`")
+
+
+def format_param(name, ty):
+    """Format a contract/function parameter `name: ty` canonically (`out x: T`, `mut x: T ~> U`, or `x: T`)."""
+    if isinstance(ty, TypeRef) and isinstance(ty.base, RefType):
+        rb = ty.base
+        al = f" align({ty.align})" if ty.align >= 2 else ""
+        inner = format_type(rb.inner, leading_vt=ty.trace)
+        ext = f" ~> {format_type(rb.exit_type)}" if rb.exit_type is not None else ""
+        if rb.mode == "ref":
+            return f"{name}: {inner}{ext}{al}"
+        return f"{rb.mode} {name}: {inner}{ext}{al}"
+    return f"{name}: {format_type(ty)}"
 
 
 _PREC = {
@@ -924,7 +953,9 @@ def format_expr(expr, parent_prec=0):
     if isinstance(expr, OldExpr):
         return f"old({format_expr(expr.expr)})"
     if isinstance(expr, RefExpr):
-        pfx = {"ref": "&", "out": "&out ", "mut": "&mut "}[expr.mode]
+        if expr.mode == "ref":
+            return format_expr(expr.expr, 11)
+        pfx = {"out": "out ", "mut": "mut "}[expr.mode]
         return f"{pfx}{format_expr(expr.expr, 11)}"
     if isinstance(expr, UnaryExpr):
         return f"{expr.op}{format_expr(expr.expr, 11)}"

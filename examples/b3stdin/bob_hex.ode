@@ -5,27 +5,27 @@ spec fn hex_digit(n: nat) -> u8 {
     if n < 10 { u8(48 + n) } else { u8(87 + n) }
 }
 
-spec fn hex_byte(d: &[u8; 32], i: nat) -> u8 {
+spec fn hex_byte(d: [32]u8, i: nat) -> u8 {
     if i == 64 { 10 }
     else if i % 2 == 0 { hex_digit(d[i / 2] / 16) }
     else { hex_digit(d[i / 2] % 16) }
 }
 
-extern "C" fn hex64_nl(out: &out [u8; 65], digest: &[u8; 32])
-    ensures out == [hex_byte(digest, i) for i in 0..65]
+extern "C" fn hex64_nl(out dst: [65]u8, digest: [32]u8)
+    ensures dst == [hex_byte(digest, i) for i in 0..65]
     stack(0)
 {
     for i in 0..65
-        invariant out[0..i] == [hex_byte(digest, j) for j in 0..i]
+        invariant dst[0..i] == [hex_byte(digest, j) for j in 0..i]
     {
         if i == 64 {
-            out[64] := 10
+            dst[64] := 10
         } else {
             let b: u64 = digest[i >> 1]
             let hi: u64 = b >> 4
             let lo: u64 = b & 15
             let nib: u64 = select((i & 1) == 0, hi, lo)
-            out[i] := select(nib < 10, nib + 48, nib + 87)
+            dst[i] := select(nib < 10, nib + 48, nib + 87)
         }
     }
 }

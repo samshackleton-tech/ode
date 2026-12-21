@@ -171,25 +171,17 @@ def parseType : Nat → P OType
   | 0, _ => .error "exec-ocl: type exceeded parser fuel"
   | fuel + 1, toks =>
     match toks with
-    | .ident "trace" :: rest => parseType fuel rest
-    | .sym "&" :: .ident "out" :: rest => do
-      let (inner, rest) ← parseType fuel rest
-      .ok (.ref "out" inner, rest)
-    | .sym "&" :: .ident "mut" :: rest => do
-      let (inner, rest) ← parseType fuel rest
-      .ok (.ref "mut" inner, rest)
-    | .sym "&" :: rest => do
-      let (inner, rest) ← parseType fuel rest
-      .ok (.ref "ref" inner, rest)
-    | .sym "[" :: rest | .lbrackNl :: rest => do
+    | .ident "vartime" :: _ => .error "exec-ocl: `vartime` is not allowed inside mode-neutral `spec fn`"
+    | .ident "trace" :: _ => .error "exec-ocl: legacy `trace` syntax is not accepted; use `vartime`"
+    | .sym "&" :: _ => .error "exec-ocl: legacy `&` syntax is not accepted in mode syntax"
+    | .sym "[" :: .sym "]" :: rest | .lbrackNl :: .sym "]" :: rest => do
       let (elem, rest) ← parseType fuel rest
-      match rest with
-      | .sym ";" :: rest => do
-        let (n, rest) ← parseNat rest
-        let ((), rest) ← expectSym "]" rest
-        .ok (.array elem n, rest)
-      | .sym "]" :: rest => .ok (.slice elem, rest)
-      | _ => .error "exec-ocl: expected `;` or `]` in array/slice type"
+      .ok (.slice elem, rest)
+    | .sym "[" :: rest | .lbrackNl :: rest => do
+      let (n, rest) ← parseNat rest
+      let ((), rest) ← expectSym "]" rest
+      let (elem, rest) ← parseType fuel rest
+      .ok (.array elem n, rest)
     | .ident nm :: rest => .ok (.prim nm, rest)
     | _ => .error "exec-ocl: expected type"
 
@@ -523,7 +515,7 @@ def computeWordModeFns (fns : List OSpecFn) : List String :=
   -- Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_ocl.py`).
   let seed := if fns.any (fun sf => sf.name == "words") then [] else ["words"]
   let init := seed ++ fns.filterMap fun sf =>
-    if sf.retTy.isWordArray && sf.params.any (fun p => match p.2 with | .ref _ inner => inner.isWordArray | _ => false) then
+    if sf.retTy.isWordArray && sf.params.any (fun p => p.2.isWordArray) then
       some sf.name
     else if sf.retTy == .prim "u32" && sf.params.any (fun p => p.2 == .prim "u32") && exprHasRotR sf.body then
       some sf.name

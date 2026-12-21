@@ -24,7 +24,7 @@ if str(HERE) not in sys.path:
 import ode_audit  # noqa: E402
 from test_sp_parse import _py_oracle as _sp_oracle  # noqa: E402
 
-EXPECTED_CID = "oxqdqnhc3seo35kwlrze4rp6tkvitxetwy3447bo64dpuvccueza"
+EXPECTED_CID = "hctz5uvifveq7aunh2n4pd7e3s5gjkvdx6sopqxyaaeh666grxhq"
 HDR = b"=== accord-helpers ===\n"
 ORD = b"order: "
 SEP = b"\n=== accord-proof ===\n"

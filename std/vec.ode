@@ -58,7 +58,7 @@ inline fn rot_lanes(v: u32x4, comptime k: u64) -> u32x4 {
     }
 }
 
-inline fn transpose_4x4(r0: &mut u32x4, r1: &mut u32x4, r2: &mut u32x4, r3: &mut u32x4) {
+inline fn transpose_4x4(mut r0: u32x4, mut r1: u32x4, mut r2: u32x4, mut r3: u32x4) {
     let t0: u32x4 = unpacklo32(r0, r1)
     r1 := unpackhi32(r0, r1)
     r0 := unpacklo32(r2, r3)

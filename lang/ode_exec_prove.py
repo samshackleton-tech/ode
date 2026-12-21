@@ -1734,21 +1734,21 @@ def build_b3stdin_stream_start(target, syms=None, hex_sym="hex64_nl"):
 # Bob's imports. The preset chooses call targets by contract, not by a
 # supplier's function names, source filenames or order of delivery.
 _ONE = {
-    'x86-64': 'zaehzr7pccrsi772czy4e2ih7tsonqy3kq2yaewbsy5pgb52j6ma',
-    'arm64': 'kurlbbll3omj3hdyp2rayhyc4xhqcb2wdalhqnydxz2uztry4qla',
+    'x86-64': 'nnhclfcn5m6dtckeflxe6wix4nlspdaiydcbhn2z6lmaiv6omjca',
+    'arm64': 'e4wedop5qwifp5sci5trh3zfkcfjxmzc67m4jjwmqgwcphuw3mcq',
 }
 _STREAM = {
-    'b3_init': '5zk63emzv474v5notycvyf44f4k2lctbq3ygenweiordz2atkyzq',
-    'b3_copy_st': 'fegq6cyo4vvucptbz5hcnzzo75dsjfj5wtfsrlcjojpqg5tqc7oq',
-    'b3_store_cv': 'xait43hl6mrb7dkex7axqrfqp2evmf25h5tfy6at2h4dolk7xevq',
+    'b3_init': 'lufcnxyx5lhqdifzl3z4f34ytzewk233leiftmg4fsyqduri3dfq',
+    'b3_copy_st': 'rh2ir5v25xm2pbgk3paqlgarpi42mzfbef6pa3pa5rzhlkpkhdpa',
+    'b3_store_cv': 'tpeyrosoyrceux6iuamgoxlwuswqiop2tx5ef4p622egoc2neyoq',
 }
 _CARRY = {
-    'x86-64': '2gcfjgcdzbt5wbz4inxcrqy4bnc2pjnzh2lmdmb6ztvwqzbwsiba',
-    'arm64': '5s5gmjfukhxay376inxbfn34d3ploginz54xjx7ggqwi6wus4qbq',
+    'x86-64': 'afukx25v2gskbguygjrb5ft5bb6bx3ujd377q2a4oiym3c6yo2cq',
+    'arm64': 'xmoridqda4fwnoipvjxvg2a4qyisn5hv2xj5jv6zu4gtapn6ve5a',
 }
 _FINAL = {
-    'x86-64': 'x4aifa4kqehjieietbbrymmypoplvh27ntbawbcvq732gqprt4ja',
-    'arm64': 'h6tbp2st26txh7ow6jzjkccw7xlx64f34kyqyk5rhiump5xpamzq',
+    'x86-64': 'pyzvjqjhpmg5skcdzknbn2ace4kx3akxznpum56bj2x47y5vsmcq',
+    'arm64': 'fqyubvjga6anviydrnqavzpur4fnglja4v4i7sd2ggmwrkn5jy6a',
 }
 
 
@@ -1852,7 +1852,7 @@ def _expr_to_sexpr(expr_text):
 
 def build_filter_start(target, callee_sym, max_stdin, out_len, out_sexpr):
     """Assemble and annotate a zero-libc Linux `_start` buffered stdin-to-stdout filter calling
-    one C-ABI library function `f(out: &out [u8; out_len], inp: &[u8])` with `inp.len <= max_stdin`."""
+    one C-ABI library function `f(out out: [out_len]u8, inp: []u8)` with `inp.len <= max_stdin`."""
     if max_stdin < 0 or max_stdin >= (1 << 30):
         raise ValueError(f"filter runner: max_stdin out of range: {max_stdin}")
     if out_len <= 0 or out_len >= (1 << 24):
@@ -2032,7 +2032,7 @@ def filter_runner(target, needs, order):
     args = cinfo["args"]
     if not (len(args) == 3 and args[0][1] == "out" and args[1][1] == "bytes" and args[2][1] == "number"):
         raise ValueError(
-            "filter preset requires library signature `(out: &out [u8; K], inp: &[u8])`, "
+            "filter preset requires library signature `(out out: [K]u8, inp: []u8)`, "
             f"got {args!r}"
         )
     out_len = args[0][2]

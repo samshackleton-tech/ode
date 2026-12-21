@@ -16,8 +16,8 @@ replace either verifier or claim proof authority over `ode audit`.
 Both `x86_64` and `arm64` objects carry the exact same content-addressed
 contract:
 
-- Contract ID: `fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq`
-- Exported C-ABI symbol: `accord_fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq`
+- Contract ID: `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`
+- Exported C-ABI symbol: `accord_fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`
 - Signature: `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`
 - Stack budget: `106496` bytes (`needs=none`, `100%` of `.text` covered)
 
@@ -70,7 +70,7 @@ The table below summarizes each source file in this directory and its role.
 | `test_arith_verifier.py` | Full end-to-end pack, receive, negative-control, native adversarial, and shadow test suite for `refute_check` |
 | `stream_spec.ode`, `stream.ode` | Alice's multi-group framed stream verifier (`check_stream`, `<= 32768` B, `---` / `===` framing) |
 | `bob_fmt.ode`, `bob_runner.py` | Bob's independent formatter (`fmt_verdict`) and zero-libc Linux `_start` runner builder (uses only Carol's Orders A and B) |
-| `orders/m7cxchrsc5t2oowt4to23pqk3hfljyjxxpko3emgsnvmocjwcpia.acc` | Carol's cross-ISA Library Order A (`check_stream`, `stack(110592)`, `needs=none`) |
+| `orders/p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza.acc` | Carol's cross-ISA Library Order A (`check_stream`, `stack(110592)`, `needs=none`) |
 | `carol_arith_verify.acc` | Carol's cross-ISA Executable Contract B (`stdin.len <= 32768`, `stdout == verdict_line(f0(stdin))`, `stack(147456)`, `needs=none`) |
 | `ArithStream.lean` | Lean sub-slice shift-invariance proof (`refutesRange_eq_refutesBytes`) and multi-group `verdictLine_sound` |
 | `ArithExecDefs.lean`, `ArithExecBridge1..3.lean` | The 51 canonical `Def` equations of `carol_arith_verify.acc` (`Shape`) and proof of `verdict_gives` |
@@ -85,11 +85,11 @@ independent three-party composition (`ode_link.link`), the same 126-bit
 verifier also composes into a standalone static Linux ELF64 executable on both
 `x86-64` and `arm64`:
 
-- **Library Order A** (`orders/m7cxchrsc5t2oowt4to23pqk3hfljyjxxpko3emgsnvmocjwcpia.acc`):
-  identical cross-ISA contract ID `m7cxchrsc5t2oowt4to23pqk3hfljyjxxpko3emgsnvmocjwcpia`,
+- **Library Order A** (`orders/p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza.acc`):
+  identical cross-ISA contract ID `p4pmfn4ghn4arfkzdy5d477mu6ydpz72ru463to4pxgcrcui5cza`,
   `requires a1.len <= 32768`, `needs=none`, `stack(110592)`.
 - **Executable Contract B** (`carol_arith_verify.acc`):
-  identical cross-ISA contract ID `mgcgl4xftpn74ykfo42zdyidosl5zmbvjjumcd6o6nsolhj6x5la`,
+  identical cross-ISA contract ID `rr2sydhldqwadx3cijlot6lgs4dy3i3l6tpw6w2y2ld5me7atypa`,
   `requires stdin.len <= 32768`, `ensures stdout == verdict_line(f0(stdin))`,
   `needs=none`, `stack(147456)`.
 - **Stream grammar on `stdin`**: one or more `(given, proof)` groups separated

@@ -15,7 +15,7 @@ HELPER = '''spec fn bump(word: nat) -> nat { (word+7) % 256 }
 spec fn total(word: nat, count: nat) -> nat decreases count {
     if count == 0 { 0 } else { total(word,count-1) + bump((word+count-1)%256) }
 }
-fn sum(x: u8, n: trace u64<0..17>) -> u64<0..10000>
+fn sum(x: u8, n: vartime u64 in 0..17) -> u64 in 0..10000
     ensures result == total(x,n)
 {
     var acc: u64 := 0
@@ -25,7 +25,7 @@ fn sum(x: u8, n: trace u64<0..17>) -> u64<0..10000>
     return acc
 }
 '''
-ENTRY = '''extern "C" fn entry(x: u8, n: trace u64<0..17>) -> u64<0..10000>
+ENTRY = '''extern "C" fn entry(x: u8, n: vartime u64 in 0..17) -> u64 in 0..10000
     ensures result == total(x,n) stack(128)
 { return sum(x,n) }
 '''
@@ -34,8 +34,8 @@ ENTRY = '''extern "C" fn entry(x: u8, n: trace u64<0..17>) -> u64<0..10000>
 class Transfer(unittest.TestCase):
     def test_parameter_names_cannot_relabel_the_output_or_loop_proof(self):
         program = '''spec fn single(x: nat, i: nat) -> nat { x }
-spec fn repeat(x: nat) -> [u8; 8] { [single(x,i) for i in 0..8] }
-extern "C" fn fill(DEST: &out [u8; 8], BYTE: trace u64<0..256>) -> trace u64
+spec fn repeat(x: nat) -> [8]u8 { [single(x,i) for i in 0..8] }
+extern "C" fn fill(out DEST: [8]u8, BYTE: vartime u64 in 0..256) -> vartime u64
     ensures DEST == repeat(BYTE), result == BYTE
     stack(0)
 {
@@ -47,9 +47,9 @@ extern "C" fn fill(DEST: &out [u8; 8], BYTE: trace u64<0..256>) -> trace u64
 '''
         for target in ('arm64', 'x86_64'):
             baseline = None
-            for dest, byte in [('dst', 'v'), ('out', 'v'), ('arg', 'number'),
+            for dest, byte in [('dst', 'v'), ('buf', 'v'), ('arg', 'number'),
                                ('dst', 'name'), ('dst', 'call'), ('dst', 'bin'),
-                               ('dst', 'place'), ('out', 'fact'), ('out', 'wrote'),
+                               ('dst', 'place'), ('buf', 'fact'), ('buf', 'wrote'),
                                ('dst', 'wrote_pre'), ('dst', 'repeat'), ('repeat', 'n'),
                                ('dst', 'fill'), ('dst', 'x8'), ('dst', 'r9')]:
                 with self.subTest(target=target, dest=dest, byte=byte), tempfile.TemporaryDirectory() as td:

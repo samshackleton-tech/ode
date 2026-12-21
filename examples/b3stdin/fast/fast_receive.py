@@ -41,8 +41,8 @@ CAROL_OCL = {
     "arm64": HERE / "carol_b3stdin_fast_arm64.acc",
 }
 CAROL_CID = {
-    "x86_64": "6l4zejqnoty5sbcspi4ogqn42qvkhgtbebrmmd3dgvwnk6qskqia",
-    "arm64": "oc7kcixqyskrd6v54jaajrobvh4gksrj4iwmgodhqff5qoyjpywa",
+    "x86_64": "h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq",
+    "arm64": "6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq",
 }
 
 LEAN_MODULES = (

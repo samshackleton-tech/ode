@@ -6,16 +6,16 @@ spec fn short_byte(i: nat) -> u8 {
     if i == 0 { 48 } else { 10 }
 }
 
-spec fn short_verdict() -> [u8; 2] {
+spec fn short_verdict() -> [2]u8 {
     [short_byte(i) for i in 0..2]
 }
 
 extern "C" fn emit_short(
-    out: &out [trace u8; 2],
+    out dst: [2]vartime u8,
 )
-    ensures out == short_verdict()
+    ensures dst == short_verdict()
     stack(0)
 {
-    out[0] := 48
-    out[1] := 10
+    dst[0] := 48
+    dst[1] := 10
 }

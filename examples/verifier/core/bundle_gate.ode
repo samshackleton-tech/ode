@@ -7,7 +7,7 @@ use sp = "sp_parse_spec.ode"
 use spf = "sp_parse.ode"
 use bg = "bundle_gate_spec.ode"
 
-fn hdr_byte_fn(k: trace u64<0..23>) -> trace u64
+fn hdr_byte_fn(k: vartime u64 in 0..23) -> vartime u64
     ensures result == bg.hdr_byte(k)
     stack(64)
     calling { preserves_all }
@@ -29,7 +29,7 @@ fn hdr_byte_fn(k: trace u64<0..23>) -> trace u64
     return 10
 }
 
-fn ord_byte_fn(k: trace u64<0..7>) -> trace u64
+fn ord_byte_fn(k: vartime u64 in 0..7) -> vartime u64
     ensures result == bg.ord_byte(k)
     stack(64)
     calling { preserves_all }
@@ -43,7 +43,7 @@ fn ord_byte_fn(k: trace u64<0..7>) -> trace u64
     return 32
 }
 
-fn cid_pfx_byte_fn(k: trace u64<0..7>) -> trace u64
+fn cid_pfx_byte_fn(k: vartime u64 in 0..7) -> vartime u64
     ensures result == bg.cid_pfx_byte(k)
     stack(64)
     calling { preserves_all }
@@ -56,7 +56,7 @@ fn cid_pfx_byte_fn(k: trace u64<0..7>) -> trace u64
     return 95
 }
 
-fn sep_byte_fn(k: trace u64<0..22>) -> trace u64
+fn sep_byte_fn(k: vartime u64 in 0..22) -> vartime u64
     ensures result == bg.sep_byte(k)
     stack(64)
     calling { preserves_all }
@@ -76,7 +76,7 @@ fn sep_byte_fn(k: trace u64<0..22>) -> trace u64
     return 102
 }
 
-fn is_b32_fn(b: trace u64) -> trace u64<0..2>
+fn is_b32_fn(b: vartime u64) -> vartime u64 in 0..2
     ensures result == bg.is_b32(b)
     stack(64)
     calling { preserves_all }
@@ -86,7 +86,7 @@ fn is_b32_fn(b: trace u64) -> trace u64<0..2>
     return 0
 }
 
-fn is_sym_ch_fn(b: trace u64) -> trace u64<0..2>
+fn is_sym_ch_fn(b: vartime u64) -> vartime u64 in 0..2
     ensures result == bg.is_sym_ch(b)
     stack(64)
     calling { preserves_all }
@@ -98,13 +98,13 @@ fn is_sym_ch_fn(b: trace u64) -> trace u64<0..2>
     return 0
 }
 
-fn match_hdr_fn(src: &[trace u8]) -> trace u64<0..2>
+fn match_hdr_fn(src: []vartime u8) -> vartime u64 in 0..2
     ensures result == bg.match_hdr(src, 0)
     stack(128)
     calling { preserves_all }
 {
     if src.len < 23 { return 0 }
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < 23
         invariant i <= 23,
                   bg.match_hdr(src, 0) == bg.match_hdr(src, i)
@@ -118,13 +118,13 @@ fn match_hdr_fn(src: &[trace u8]) -> trace u64<0..2>
     return 1
 }
 
-fn match_ord_fn(src: &[trace u8]) -> trace u64<0..2>
+fn match_ord_fn(src: []vartime u8) -> vartime u64 in 0..2
     ensures result == bg.match_ord(src, 0)
     stack(128)
     calling { preserves_all }
 {
     if src.len < 30 { return 0 }
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < 7
         invariant i <= 7,
                   bg.match_ord(src, 0) == bg.match_ord(src, i)
@@ -138,14 +138,14 @@ fn match_ord_fn(src: &[trace u8]) -> trace u64<0..2>
     return 1
 }
 
-fn match_cid_pfx_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
+fn match_cid_pfx_fn(src: []vartime u8, pos: vartime u64) -> vartime u64 in 0..2
     ensures result == bg.match_cid_pfx(src, pos, 0)
     stack(128)
     calling { preserves_all }
 {
     if src.len < 7 { return 0 }
     if pos > src.len - 7 { return 0 }
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < 7
         invariant i <= 7,
                   bg.match_cid_pfx(src, pos, 0) == bg.match_cid_pfx(src, pos, i)
@@ -159,14 +159,14 @@ fn match_cid_pfx_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
     return 1
 }
 
-fn match_b32_52_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
+fn match_b32_52_fn(src: []vartime u8, pos: vartime u64) -> vartime u64 in 0..2
     ensures result == bg.match_b32_52(src, pos, 0)
     stack(128)
     calling { preserves_all }
 {
     if src.len < 52 { return 0 }
     if pos > src.len - 52 { return 0 }
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < 52
         invariant i <= 52,
                   bg.match_b32_52(src, pos, 0) == bg.match_b32_52(src, pos, i)
@@ -180,7 +180,7 @@ fn match_b32_52_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
     return 1
 }
 
-fn check_last_cid_fn(src: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..2>
+fn check_last_cid_fn(src: []vartime u8, start: vartime u64, end: vartime u64) -> vartime u64 in 0..2
     ensures result == bg.check_last_cid(src, start, end)
     stack(256)
     calling { preserves_all }
@@ -192,7 +192,7 @@ fn check_last_cid_fn(src: &[trace u8], start: trace u64, end: trace u64) -> trac
     return match_b32_52_fn(src, start + 7)
 }
 
-fn parse_order_fn(src: &[trace u8]) -> trace u64
+fn parse_order_fn(src: []vartime u8) -> vartime u64
     requires src.len <= 1048576
     ensures result == bg.parse_order_loop(src, 30, 30, 0, 0)
     stack(384)
@@ -200,10 +200,10 @@ fn parse_order_fn(src: &[trace u8]) -> trace u64
 {
     let n = src.len
     if n < 30 { return 0 }
-    var pos: trace u64 := 30
-    var tok_start: trace u64 := 30
-    var in_tok: trace u64 := 0
-    var count: trace u64 := 0
+    var pos: vartime u64 := 30
+    var tok_start: vartime u64 := 30
+    var in_tok: vartime u64 := 0
+    var count: vartime u64 := 0
     while pos < n
         invariant n == src.len,
                   pos <= n,
@@ -240,14 +240,14 @@ fn parse_order_fn(src: &[trace u8]) -> trace u64
     return 0
 }
 
-fn match_sep_at_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
+fn match_sep_at_fn(src: []vartime u8, pos: vartime u64) -> vartime u64 in 0..2
     ensures result == bg.match_sep_at(src, pos, 0)
     stack(128)
     calling { preserves_all }
 {
     if src.len < 22 { return 0 }
     if pos > src.len - 22 { return 0 }
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < 22
         invariant i <= 22,
                   bg.match_sep_at(src, pos, 0) == bg.match_sep_at(src, pos, i)
@@ -261,7 +261,7 @@ fn match_sep_at_fn(src: &[trace u8], pos: trace u64) -> trace u64<0..2>
     return 1
 }
 
-fn scan_sep_fn(src: &[trace u8], start: trace u64) -> trace u64
+fn scan_sep_fn(src: []vartime u8, start: vartime u64) -> vartime u64
     requires src.len <= 1048576, start <= src.len
     ensures result == bg.scan_sep_loop(src, start, 0, 0)
     stack(256)
@@ -269,9 +269,9 @@ fn scan_sep_fn(src: &[trace u8], start: trace u64) -> trace u64
 {
     let n = src.len
     if n < 22 { return 0 }
-    var pos: trace u64 := start
-    var hits: trace u64 := 0
-    var first: trace u64 := 0
+    var pos: vartime u64 := start
+    var hits: vartime u64 := 0
+    var first: vartime u64 := 0
     while pos + 22 <= n
         invariant n == src.len,
                   pos <= n,
@@ -290,7 +290,7 @@ fn scan_sep_fn(src: &[trace u8], start: trace u64) -> trace u64
     return hits + first * 16
 }
 
-fn scan_proof_loop(st: &mut [trace u8; 64], src: &[trace u8], start: trace u64)
+fn scan_proof_loop(mut st: [64]vartime u8, src: []vartime u8, start: vartime u64)
     requires start <= src.len
     ensures st == bg.scan_proof_from(src, start, old(st))
     stack(1024)
@@ -305,138 +305,138 @@ fn scan_proof_loop(st: &mut [trace u8; 64], src: &[trace u8], start: trace u64)
     {
         let idx = start + i
         let b = u64(src[idx])
-        var nlf: trace u64 := 0
+        var nlf: vartime u64 := 0
         if idx + 1 < n {
             let nb = u64(src[idx + 1])
             if nb == 10 { nlf := 1 }
         }
-        spf.step_byte_fn(&mut st, 1, b, nlf)
+        spf.step_byte_fn(mut st, 1, b, nlf)
     }
     let ok = u64(st[28])
     if ok == 0 { return }
     let ph = u64(st[30])
     if ph == 1 {
-        spf.finish_op_fn(&mut st, 1, 0)
+        spf.finish_op_fn(mut st, 1, 0)
         return
     }
-    let d = spf.get_u32(&st, 32)
+    let d = spf.get_u32(st, 32)
     if d != 0 {
         st[28] := 0
         st[29] := 3
     }
 }
 
-fn put_u32_32_fn(out: &mut [trace u8; 32], off: trace u64<0..29>, val: trace u64)
-    ensures out == bg.put_u32_32(old(out), off, val)
+fn put_u32_32_fn(mut dst: [32]vartime u8, off: vartime u64 in 0..29, val: vartime u64)
+    ensures dst == bg.put_u32_32(old(dst), off, val)
     stack(64)
     calling { preserves_all }
 {
-    out[off] := u8(val & 255)
-    out[off + 1] := u8((val >> 8) & 255)
-    out[off + 2] := u8((val >> 16) & 255)
-    out[off + 3] := u8((val >> 24) & 255)
+    dst[off] := u8(val & 255)
+    dst[off + 1] := u8((val >> 8) & 255)
+    dst[off + 2] := u8((val >> 16) & 255)
+    dst[off + 3] := u8((val >> 24) & 255)
 }
 
-fn zero_out32(out: &mut [trace u8; 32])
-    ensures out == bg.zero_n(old(out), 32)
+fn zero_out32(mut dst: [32]vartime u8)
+    ensures dst == bg.zero_n(old(dst), 32)
     stack(128)
     calling { preserves_all }
 {
-    put_u32_32_fn(&mut out, 0, 0)
-    put_u32_32_fn(&mut out, 4, 0)
-    put_u32_32_fn(&mut out, 8, 0)
-    put_u32_32_fn(&mut out, 12, 0)
-    put_u32_32_fn(&mut out, 16, 0)
-    put_u32_32_fn(&mut out, 20, 0)
-    put_u32_32_fn(&mut out, 24, 0)
-    put_u32_32_fn(&mut out, 28, 0)
+    put_u32_32_fn(mut dst, 0, 0)
+    put_u32_32_fn(mut dst, 4, 0)
+    put_u32_32_fn(mut dst, 8, 0)
+    put_u32_32_fn(mut dst, 12, 0)
+    put_u32_32_fn(mut dst, 16, 0)
+    put_u32_32_fn(mut dst, 20, 0)
+    put_u32_32_fn(mut dst, 24, 0)
+    put_u32_32_fn(mut dst, 28, 0)
 }
 
-fn write_err_fn(out: &mut [trace u8; 32], stage: trace u64<0..256>, nh: trace u64)
-    ensures out == bg.make_err_summary(old(out), stage, nh)
+fn write_err_fn(mut dst: [32]vartime u8, stage: vartime u64 in 0..256, nh: vartime u64)
+    ensures dst == bg.make_err_summary(old(dst), stage, nh)
     stack(192)
 {
-    zero_out32(&mut out)
-    put_u32_32_fn(&mut out, 0, stage * 256)
-    put_u32_32_fn(&mut out, 8, nh)
+    zero_out32(mut dst)
+    put_u32_32_fn(mut dst, 0, stage * 256)
+    put_u32_32_fn(mut dst, 8, nh)
 }
 
-fn write_ok_fn(out: &mut [trace u8; 32], ps: &[trace u8; 64], nh: trace u64)
-    requires disjoint(out, ps, 1)
-    ensures out == bg.make_ok_summary(old(out), ps, nh)
+fn write_ok_fn(mut dst: [32]vartime u8, ps: [64]vartime u8, nh: vartime u64)
+    requires disjoint(dst, ps, 1)
+    ensures dst == bg.make_ok_summary(old(dst), ps, nh)
     stack(256)
 {
-    zero_out32(&mut out)
+    zero_out32(mut dst)
     let ok = u64(ps[28])
-    var est: trace u64 := 4
+    var est: vartime u64 := 4
     if ok == 1 { est := 0 }
     let e2 = u64(ps[29])
     let md = u64(ps[36])
     let w0 = ok + est * 256 + e2 * 65536 + md * 16777216
-    put_u32_32_fn(&mut out, 0, w0)
+    put_u32_32_fn(mut dst, 0, w0)
     let nl = spf.get_u32(ps, 0)
     let nfor = spf.get_u32(ps, 4)
     let npl = spf.get_u32(ps, 8)
     let nt = spf.get_u32(ps, 12)
     let nq = spf.get_u32(ps, 16)
     let nd = spf.get_u32(ps, 24)
-    put_u32_32_fn(&mut out, 4, nl)
-    put_u32_32_fn(&mut out, 8, nh)
-    put_u32_32_fn(&mut out, 12, nfor)
-    put_u32_32_fn(&mut out, 16, npl)
-    put_u32_32_fn(&mut out, 20, nt)
-    put_u32_32_fn(&mut out, 24, nq)
-    put_u32_32_fn(&mut out, 28, nd)
+    put_u32_32_fn(mut dst, 4, nl)
+    put_u32_32_fn(mut dst, 8, nh)
+    put_u32_32_fn(mut dst, 12, nfor)
+    put_u32_32_fn(mut dst, 16, npl)
+    put_u32_32_fn(mut dst, 20, nt)
+    put_u32_32_fn(mut dst, 24, nq)
+    put_u32_32_fn(mut dst, 28, nd)
 }
 
-fn verify_proof_tail_fn(out: &mut [trace u8; 32], src: &[trace u8], pstart: trace u64, nh: trace u64)
-    requires src.len <= 1048576, pstart <= src.len, disjoint(out, src, 1)
-    ensures out == bg.verify_proof_tail(old(out), src, pstart, nh)
+fn verify_proof_tail_fn(mut dst: [32]vartime u8, src: []vartime u8, pstart: vartime u64, nh: vartime u64)
+    requires src.len <= 1048576, pstart <= src.len, disjoint(dst, src, 1)
+    ensures dst == bg.verify_proof_tail(old(dst), src, pstart, nh)
     stack(1408)
 {
-    var st: [trace u8; 64] align(16)
-    spf.init_st(&out st)
-    spf.init_st_ok_fn(&mut st)
-    scan_proof_loop(&mut st, src, pstart)
-    write_ok_fn(&mut out, &st, nh)
+    var st: [64]vartime u8 align(16)
+    spf.init_st(out st)
+    spf.init_st_ok_fn(mut st)
+    scan_proof_loop(mut st, src, pstart)
+    write_ok_fn(mut dst, st, nh)
 }
 
-extern "C" fn verify_bundle_check(out: &mut [trace u8; 32], src: &[trace u8])
-    requires src.len <= 1048576, disjoint(out, src, 1)
-    ensures out == bg.verify_bundle(old(out), src)
+extern "C" fn verify_bundle_check(mut dst: [32]vartime u8, src: []vartime u8)
+    requires src.len <= 1048576, disjoint(dst, src, 1)
+    ensures dst == bg.verify_bundle(old(dst), src)
     stack(1536)
 {
     let h_ok = match_hdr_fn(src)
     if h_ok == 0 {
-        write_err_fn(&mut out, 1, 0)
+        write_err_fn(mut dst, 1, 0)
         return
     }
     let o_ok = match_ord_fn(src)
     if o_ok == 0 {
-        write_err_fn(&mut out, 2, 0)
+        write_err_fn(mut dst, 2, 0)
         return
     }
     let ord = parse_order_fn(src)
     if (ord & 1) == 0 {
-        write_err_fn(&mut out, 2, 0)
+        write_err_fn(mut dst, 2, 0)
         return
     }
     let nh = (ord >> 1) & 32767
     let sep_start = ord >> 16
     if sep_start > src.len {
-        write_err_fn(&mut out, 2, 0)
+        write_err_fn(mut dst, 2, 0)
         return
     }
     let sep = scan_sep_fn(src, sep_start)
     let hits = sep & 15
     let pstart = sep >> 4
     if hits != 1 {
-        write_err_fn(&mut out, 3, nh)
+        write_err_fn(mut dst, 3, nh)
         return
     }
     if pstart > src.len {
-        write_err_fn(&mut out, 3, nh)
+        write_err_fn(mut dst, 3, nh)
         return
     }
-    verify_proof_tail_fn(&mut out, src, pstart, nh)
+    verify_proof_tail_fn(mut dst, src, pstart, nh)
 }

@@ -51,14 +51,14 @@ def _pack_refused(src, fn_name, target="x86_64"):
 class TestFramedOutputLoops(unittest.TestCase):
     def test_01_read_only_inner_loop_preserves_outer_range(self):
         src = """
-spec fn acc_double(src: &[u8; 8], i: nat, k: nat, acc: nat) -> nat
+spec fn acc_double(src: [8]u8, i: nat, k: nat, acc: nat) -> nat
     decreases 2 - k
 {
     if k == 2 { acc } else { acc_double(src, i, k + 1, (acc + src[i]) % 256) }
 }
-spec fn dbl_bytes(src: &[u8; 8]) -> [u8; 8] { [u8(acc_double(src, i, 0, 0)) for i in 0..8] }
+spec fn dbl_bytes(src: [8]u8) -> [8]u8 { [u8(acc_double(src, i, 0, 0)) for i in 0..8] }
 
-extern "C" fn dbl_copy(dst: &out [u8; 8], src: &[trace u8; 8])
+extern "C" fn dbl_copy(out dst: [8]u8, src: [8]vartime u8)
     ensures dst == dbl_bytes(src)
 {
     for i in 0..8
@@ -82,14 +82,14 @@ extern "C" fn dbl_copy(dst: &out [u8; 8], src: &[trace u8; 8])
 
     def test_02_read_only_loop_preserves_explicit_wrote_byte(self):
         src = """
-spec fn sum4_step(src: &[u8; 4], k: nat, acc: nat) -> nat
+spec fn sum4_step(src: [4]u8, k: nat, acc: nat) -> nat
     decreases 4 - k
 {
     if k >= 4 { acc } else { sum4_step(src, k + 1, (acc + src[k]) % 256) }
 }
-spec fn hdr_and_sum(src: &[u8; 4]) -> [u8; 2] { [42, u8(sum4_step(src, 0, 0))] }
+spec fn hdr_and_sum(src: [4]u8) -> [2]u8 { [42, u8(sum4_step(src, 0, 0))] }
 
-extern "C" fn write_hdr_sum(dst: &out [u8; 2], src: &[trace u8; 4])
+extern "C" fn write_hdr_sum(out dst: [2]u8, src: [4]vartime u8)
     ensures dst == hdr_and_sum(src)
 {
     dst[0] := 42
@@ -115,11 +115,11 @@ spec fn add_k(b: nat, k: nat) -> nat
 {
     if k >= 2 { b } else { add_k((b + 1) % 256, k + 1) }
 }
-spec fn pick_row(src: &[u8; 8], flag: u64) -> [u8; 8] {
+spec fn pick_row(src: [8]u8, flag: u64) -> [8]u8 {
     [if flag != 0 { src[i] } else { u8((src[i] + 1) % 256) } for i in 0..8]
 }
 
-extern "C" fn store_branch_then_loop(dst: &out [u8; 8], src: &[trace u8; 8], flag: trace u64) -> u64
+extern "C" fn store_branch_then_loop(out dst: [8]u8, src: [8]vartime u8, flag: vartime u64) -> u64
     ensures dst == pick_row(src, flag), result == add_k(0, 0)
 {
     var r: u64 := 2
@@ -151,11 +151,11 @@ extern "C" fn store_branch_then_loop(dst: &out [u8; 8], src: &[trace u8; 8], fla
 
     def test_04_read_only_join_inside_writes_loop_preserves_range_and_asymmetric_join_works(self):
         src = """
-spec fn masked_el(src: &[u8; 8], i: nat, flag: u64) -> u8 { if flag != 0 { src[i] } else { 0 } }
-spec fn masked_bytes(src: &[u8; 8], flag: u64) -> [u8; 8] { [masked_el(src, i, flag) for i in 0..8] }
-spec fn pair_1_5() -> [u8; 2] { [1, 5] }
+spec fn masked_el(src: [8]u8, i: nat, flag: u64) -> u8 { if flag != 0 { src[i] } else { 0 } }
+spec fn masked_bytes(src: [8]u8, flag: u64) -> [8]u8 { [masked_el(src, i, flag) for i in 0..8] }
+spec fn pair_1_5() -> [2]u8 { [1, 5] }
 
-extern "C" fn masked_copy(dst: &out [u8; 8], src: &[trace u8; 8], flag: trace u64)
+extern "C" fn masked_copy(out dst: [8]u8, src: [8]vartime u8, flag: vartime u64)
     ensures dst == masked_bytes(src, flag)
 {
     for i in 0..8
@@ -172,7 +172,7 @@ extern "C" fn masked_copy(dst: &out [u8; 8], src: &[trace u8; 8], flag: trace u6
     }
 }
 
-extern "C" fn write_after_asymmetric_join(dst: &out [u8; 2], flag: trace u64)
+extern "C" fn write_after_asymmetric_join(out dst: [2]u8, flag: vartime u64)
     ensures dst == pair_1_5()
 {
     if flag != 0 {
@@ -192,9 +192,9 @@ extern "C" fn write_after_asymmetric_join(dst: &out [u8; 2], flag: trace u64)
 
     def test_05_negative_loop_without_writes_clobbering_wrote_refused_by_both_verifiers(self):
         src = """
-spec fn pair_42_7() -> [u8; 2] { [42, 7] }
+spec fn pair_42_7() -> [2]u8 { [42, 7] }
 
-extern "C" fn bad_clobber_wrote(dst: &out [u8; 2])
+extern "C" fn bad_clobber_wrote(out dst: [2]u8)
     ensures dst == pair_42_7()
 {
     dst[0] := 42
@@ -211,9 +211,9 @@ extern "C" fn bad_clobber_wrote(dst: &out [u8; 2])
 
     def test_06_negative_inner_loop_without_writes_clobbering_outer_range_refused(self):
         src = """
-spec fn id_bytes(src: &[u8; 8]) -> [u8; 8] { [src[i] for i in 0..8] }
+spec fn id_bytes(src: [8]u8) -> [8]u8 { [src[i] for i in 0..8] }
 
-extern "C" fn bad_clobber_range(dst: &out [u8; 8], src: &[trace u8; 8])
+extern "C" fn bad_clobber_range(out dst: [8]u8, src: [8]vartime u8)
     ensures dst == id_bytes(src)
 {
     for i in 0..8
@@ -234,14 +234,14 @@ extern "C" fn bad_clobber_range(dst: &out [u8; 8], src: &[trace u8; 8])
 
     def test_07_direct_verifier_parity_lean_and_rust(self):
         src = """
-spec fn sum2(src: &[u8; 2], k: nat, acc: nat) -> nat
+spec fn sum2(src: [2]u8, k: nat, acc: nat) -> nat
     decreases 2 - k
 {
     if k >= 2 { acc } else { sum2(src, k + 1, (acc + src[k]) % 256) }
 }
-spec fn hdr_sum2(src: &[u8; 2]) -> [u8; 2] { [99, u8(sum2(src, 0, 0))] }
+spec fn hdr_sum2(src: [2]u8) -> [2]u8 { [99, u8(sum2(src, 0, 0))] }
 
-extern "C" fn hdr_and_loop(dst: &out [u8; 2], src: &[trace u8; 2])
+extern "C" fn hdr_and_loop(out dst: [2]u8, src: [2]vartime u8)
     ensures dst == hdr_sum2(src)
 {
     dst[0] := 99
@@ -273,9 +273,9 @@ extern "C" fn hdr_and_loop(dst: &out [u8; 2], src: &[trace u8; 2])
 
     def test_08_odeverify_alone_refuses_clobbered_wrote(self):
         src = """
-spec fn pair_42_7() -> [u8; 2] { [42, 7] }
+spec fn pair_42_7() -> [2]u8 { [42, 7] }
 
-extern "C" fn sneaky_clobber_wrote(dst: &out [u8; 2], x: trace u64)
+extern "C" fn sneaky_clobber_wrote(out dst: [2]u8, x: vartime u64)
     ensures dst == pair_42_7()
 {
     dst[0] := 42
@@ -306,10 +306,10 @@ extern "C" fn sneaky_clobber_wrote(dst: &out [u8; 2], x: trace u64)
 
     def test_09_second_output_explicit_bytes_not_blocked_by_first_output_same_leaf_range(self):
         src = """
-spec fn leaf(v: u8) -> [u8; 2] { [v for i in 0..2] }
-spec fn wrap(v: u8) -> [u8; 2] { leaf(v) }
+spec fn leaf(v: u8) -> [2]u8 { [v for i in 0..2] }
+spec fn wrap(v: u8) -> [2]u8 { leaf(v) }
 
-extern "C" fn two_outs(a: &out [u8; 2], b: &out [u8; 2], v: trace u8)
+extern "C" fn two_outs(out a: [2]u8, out b: [2]u8, v: vartime u8)
     ensures a == leaf(v), b == wrap(v)
 {
     for i in 0..2
@@ -327,16 +327,16 @@ extern "C" fn two_outs(a: &out [u8; 2], b: &out [u8; 2], v: trace u8)
 
     def test_10_inner_loop_keeps_outer_invariant_reg(self):
         src = """
-spec fn sum4(src: &[u8; 4], k: nat, acc: nat) -> nat
+spec fn sum4(src: [4]u8, k: nat, acc: nat) -> nat
     decreases 4 - k
 {
     if k >= 4 { acc } else { sum4(src, k + 1, (acc + src[k]) & 255) }
 }
-spec fn tbl(src: &[u8; 4]) -> [u8; 8] {
+spec fn tbl(src: [4]u8) -> [8]u8 {
     [u8((sum4(src, 0, 0) + i / 2) & 255) for i in 0..8]
 }
 
-extern "C" fn fill_counts(dst: &out [u8; 8], src: &[trace u8; 4])
+extern "C" fn fill_counts(out dst: [8]u8, src: [4]vartime u8)
     ensures dst == tbl(src)
 {
     var w: u64 := 0
@@ -365,11 +365,11 @@ extern "C" fn fill_counts(dst: &out [u8; 8], src: &[trace u8; 4])
     def test_11_pre_join_wrote_and_range_preserved_and_asymmetric_missing_write_refused(self):
         src_ok = """
 spec fn byte_val(flag: u64, i: nat) -> u8 { if i == 0 { 42 } else if flag != 0 { 7 } else { 9 } }
-spec fn out2(flag: u64) -> [u8; 2] { [byte_val(flag, i) for i in 0..2] }
+spec fn out2(flag: u64) -> [2]u8 { [byte_val(flag, i) for i in 0..2] }
 spec fn last_byte(flag: u64) -> u8 { if flag != 0 { 1 } else { 2 } }
-spec fn out5(v: u8, flag: u64) -> [u8; 5] { [if i < 4 { v } else { last_byte(flag) } for i in 0..5] }
+spec fn out5(v: u8, flag: u64) -> [5]u8 { [if i < 4 { v } else { last_byte(flag) } for i in 0..5] }
 
-extern "C" fn store_then_join(dst: &out [u8; 2], flag: trace u64)
+extern "C" fn store_then_join(out dst: [2]u8, flag: vartime u64)
     ensures dst == out2(flag)
 {
     dst[0] := 42
@@ -383,7 +383,7 @@ extern "C" fn store_then_join(dst: &out [u8; 2], flag: trace u64)
     dst[1] := b
 }
 
-extern "C" fn loop_then_join(dst: &out [u8; 5], v: trace u8, flag: trace u64)
+extern "C" fn loop_then_join(out dst: [5]u8, v: vartime u8, flag: vartime u64)
     ensures dst == out5(v, flag)
 {
     for i in 0..4
@@ -402,9 +402,9 @@ extern "C" fn loop_then_join(dst: &out [u8; 5], v: trace u8, flag: trace u64)
 }
 """
         src_bad = """
-spec fn pair_42_7() -> [u8; 2] { [42, 7] }
+spec fn pair_42_7() -> [2]u8 { [42, 7] }
 
-extern "C" fn bad_one_branch_writes(dst: &out [u8; 2], flag: trace u64)
+extern "C" fn bad_one_branch_writes(out dst: [2]u8, flag: vartime u64)
     ensures dst == pair_42_7()
 {
     if flag != 0 {

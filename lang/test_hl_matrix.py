@@ -53,9 +53,9 @@ class TestHighLevelMatrix(unittest.TestCase):
     def test_01_every_intrinsic_registered_and_no_invalid_table_emission(self):
         matrix = {
             "load_u32x4": ("u32x4", "load_u32x4(src, 0)", ("x86_64", "arm64"), ""),
-            "store_u32x4": ("stmt", "store_u32x4(out, 0, a)", ("x86_64", "arm64"), ""),
+            "store_u32x4": ("stmt", "store_u32x4(dst, 0, a)", ("x86_64", "arm64"), ""),
             "load_u32x16": ("u32x16", "load_u32x16(src, 0)", ("x86_64",), "needs(avx512)"),
-            "store_u32x16": ("stmt16", "store_u32x16(out, 0, z0)", ("x86_64",), "needs(avx512)"),
+            "store_u32x16": ("stmt16", "store_u32x16(dst, 0, z0)", ("x86_64",), "needs(avx512)"),
             "broadcast_u32x16": ("u32x16", "broadcast_u32x16(k)", ("x86_64",), "needs(avx512)"),
             "zeros_u32x16": ("u32x16", "zeros_u32x16()", ("x86_64",), "needs(avx512)"),
             "shl32": ("u32x4", "shl32(a, 3)", ("x86_64", "arm64"), ""),
@@ -80,10 +80,10 @@ class TestHighLevelMatrix(unittest.TestCase):
             "vpaddd": ("u32x16", "vpaddd(z0, src.u32x16(i))", ("x86_64",), "needs(avx512)"),
             "prefetch_l1": ("stmt", "prefetch_l1(src, 0)", ("x86_64", "arm64"), ""),
             "prefetch_nta": ("stmt", "prefetch_nta(src, 64)", ("x86_64", "arm64"), ""),
-            "stream_u32x4": ("stmt", "stream_u32x4(out, 0, a)", ("x86_64",), ""),
-            "stream_u32x16": ("stmt16", "stream_u32x16(out, 0, z0)", ("x86_64",), "needs(avx512)"),
-            "stream_u64x2": ("stmt_s2", "stream_u64x2(out, 0, k, k)", ("arm64",), ""),
-            "stream_u32x4x2": ("stmt_v2", "stream_u32x4x2(out, 0, a, b)", ("arm64",), ""),
+            "stream_u32x4": ("stmt", "stream_u32x4(dst, 0, a)", ("x86_64",), ""),
+            "stream_u32x16": ("stmt16", "stream_u32x16(dst, 0, z0)", ("x86_64",), "needs(avx512)"),
+            "stream_u64x2": ("stmt_s2", "stream_u64x2(dst, 0, k, k)", ("arm64",), ""),
+            "stream_u32x4x2": ("stmt_v2", "stream_u32x4x2(dst, 0, a, b)", ("arm64",), ""),
             "sha256h": ("in_place", "a := sha256h(a, b, b)", ("arm64",), ""),
             "sha256h2": ("in_place", "a := sha256h2(a, b, b)", ("arm64",), ""),
             "sha256su0": ("in_place", "a := sha256su0(a, b)", ("arm64",), ""),
@@ -94,25 +94,25 @@ class TestHighLevelMatrix(unittest.TestCase):
         for intr, (kind, expr, ok_arches, extra_needs) in sorted(matrix.items()):
             for arch in ("x86_64", "arm64"):
                 if kind == "u32x4":
-                    body = f"let a: u32x4 = src.u32x4(0)\n    let b: u32x4 = src.u32x4(16)\n    let r: u32x4 = {expr}\n    out.u32x4(0) := r"
+                    body = f"let a: u32x4 = src.u32x4(0)\n    let b: u32x4 = src.u32x4(16)\n    let r: u32x4 = {expr}\n    dst.u32x4(0) := r"
                 elif kind == "stmt":
                     body = f"let a: u32x4 = src.u32x4(0)\n    {expr}"
                 elif kind == "in_place":
-                    body = f"var a: u32x4 := src.u32x4(0)\n    let b: u32x4 = src.u32x4(16)\n    {expr}\n    out.u32x4(0) := a"
+                    body = f"var a: u32x4 := src.u32x4(0)\n    let b: u32x4 = src.u32x4(16)\n    {expr}\n    dst.u32x4(0) := a"
                 elif kind == "stmt_s2":
                     body = f"{expr}"
                 elif kind == "stmt_v2":
                     body = f"let a: u32x4 = src.u32x4(0)\n    let b: u32x4 = src.u32x4(16)\n    {expr}"
                 elif kind == "u32x16":
-                    body = f"let z0: u32x16 = src.u32x16(0)\n    let r: u32x16 = {expr}\n    out.u32x16(0) := r"
+                    body = f"let z0: u32x16 = src.u32x16(0)\n    let r: u32x16 = {expr}\n    dst.u32x16(0) := r"
                 elif kind == "stmt16":
                     body = f"let z0: u32x16 = src.u32x16(0)\n    {expr}"
                 if intr == 'vpaddd':
                     body = 'var i: u64 := 0\n    ' + body
                 needs_line = f"    {extra_needs}\n" if (extra_needs and arch == "x86_64") else ""
                 src = (
-                    f'extern "C" fn test_intr(out: &out [u8; 64], src: &[u8; 64], k: u64)\n'
-                    f"    ensures out == out\n"
+                    f'extern "C" fn test_intr(out dst: [64]u8, src: [64]u8, k: u64)\n'
+                    f"    ensures dst == dst\n"
                     f"{needs_line}"
                     f"{{\n    {body}\n}}\n"
                 )
@@ -147,8 +147,7 @@ class TestHighLevelMatrix(unittest.TestCase):
                             pass
 
     def test_02_vector_shifts_and_1to1_ops_verify_both_arches(self):
-        src = """\
-spec fn vec_test(ws: &[u32; 8]) -> [u32; 4] {
+        src = """spec fn vec_test(ws: [8]u32) -> [4]u32 {
     let x = [ws[0], ws[1], ws[2], ws[3]]
     let y = [ws[4], ws[5], ws[6], ws[7]]
     let s1 = [x[0] >> 10, x[1] >> 10, x[2] >> 10, x[3] >> 10]
@@ -159,8 +158,8 @@ spec fn vec_test(ws: &[u32; 8]) -> [u32; 4] {
     [s1[i] ^ s2[i] ^ hi[i] ^ rot[i] ^ e2[i] for i in 0..4]
 }
 
-extern "C" fn vec_ops(out: &out [u32; 4], src: &[u32; 8])
-    ensures out == vec_test(src)
+extern "C" fn vec_ops(out dst: [4]u32, src: [8]u32)
+    ensures dst == vec_test(src)
 {
     let x: u32x4 = src.u32x4(0)
     let y: u32x4 = src.u32x4(16)
@@ -169,7 +168,7 @@ extern "C" fn vec_ops(out: &out [u32; 4], src: &[u32; 8])
     let hi: u32x4 = unpackhi64(x, y)
     let rot: u32x4 = ext4(x, x)
     let e2: u32x4 = uzp1_32(x, y)
-    out.u32x4(0) := s1 ^ s2 ^ hi ^ rot ^ e2
+    dst.u32x4(0) := s1 ^ s2 ^ hi ^ rot ^ e2
 }
 """
         for arch in ("x86_64", "arm64"):
@@ -177,13 +176,12 @@ extern "C" fn vec_ops(out: &out [u32; 4], src: &[u32; 8])
             inferred = _pack_and_verify(src.replace(': u32x4 =', ' ='), "vec_ops", arch)
             self.assertEqual(typed['binary_b32'], inferred['binary_b32'])
 
-        src_shuf = """\
-spec fn rot1(ws: &[u32; 4]) -> [u32; 4] { [ws[1], ws[2], ws[3], ws[0]] }
-extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
-    ensures out == rot1(src)
+        src_shuf = """spec fn rot1(ws: [4]u32) -> [4]u32 { [ws[1], ws[2], ws[3], ws[0]] }
+extern "C" fn shuf_only_x86(out dst: [4]u32, src: [4]u32)
+    ensures dst == rot1(src)
 {
     let x: u32x4 = src.u32x4(0)
-    out.u32x4(0) := shuf32(x, 0x39)
+    dst.u32x4(0) := shuf32(x, 0x39)
 }
 """
         _pack_and_verify(src_shuf, "shuf_only_x86", "x86_64")
@@ -201,14 +199,14 @@ extern "C" fn shuf_only_x86(out: &out [u32; 4], src: &[u32; 4])
                                  for j in range(16))
                     words = ', '.join(hex(int.from_bytes(mask[i:i+4],'little')) for i in range(0,16,4))
                     expr = 'src[i]' if not shift else f'src[i] >>> {shift*8}'
-                    source = f'''use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
-extern "C" fn rotate(out: &out [u32; 4], src: &[u32; 4])
-    ensures out == [{expr} for i in 0..4]
+                    source = f'''use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+extern "C" fn rotate(out dst: [4]u32, src: [4]u32)
+    ensures dst == [{expr} for i in 0..4]
     stack(0)
 {{
     let v = src.u32x4(0)
     let picks = vec.const_u32x4({words})
-    out.u32x4(0) := pshufb(v, picks)
+    dst.u32x4(0) := pshufb(v, picks)
 }}
 '''
                     path, obj = Path(td)/'rotate.ode', Path(td)/'rotate.o'
@@ -234,11 +232,11 @@ extern "C" fn rotate(out: &out [u32; 4], src: &[u32; 4])
         for arch in ('x86_64', 'arm64'):
             for offset, promise in [(0, 'src'), (16, 'src[16..32]')]:
                 with self.subTest(arch=arch, promise=promise), tempfile.TemporaryDirectory() as td:
-                    source = f'''extern "C" fn copy(out: &out [u8; 16], src: &[u8; {16+offset}], other: &[u8; 16])
-    ensures out == {promise}
+                    source = f'''extern "C" fn copy(out dst: [16]u8, src: [{16+offset}]u8, other: [16]u8)
+    ensures dst == {promise}
     stack(0)
 {{
-    out.u32x4(0) := src.u32x4({offset})
+    dst.u32x4(0) := src.u32x4({offset})
 }}
 '''
                     path, obj = Path(td)/'copy.ode', Path(td)/'copy.o'
@@ -268,14 +266,14 @@ extern "C" fn rotate(out: &out [u32; 4], src: &[u32; 4])
             ('src.u32x4(16) ^ src.u32x4(32)', 'v ^ src.u32x4(48)',
              'src[4] ^ src[8], src[5] ^ src[9], src[0] ^ src[12], src[1] ^ src[13]'),
         ]:
-            source = f'''spec fn picks(src: &[u32; 16]) -> [u32; 4] {{ [{expected}] }}
-extern "C" fn nested(out: &out [u32; 4], src: &[u32; 16])
-    ensures out == picks(src)
+            source = f'''spec fn picks(src: [16]u32) -> [4]u32 {{ [{expected}] }}
+extern "C" fn nested(out dst: [4]u32, src: [16]u32)
+    ensures dst == picks(src)
     stack(0)
 {{
     var v: u32x4 := src.u32x4(0)
     v := unpacklo64({first}, {second})
-    out.u32x4(0) := v
+    dst.u32x4(0) := v
 }}
 '''
             for arch in ('x86_64','arm64'):
@@ -289,12 +287,12 @@ extern "C" fn nested(out: &out [u32; 4], src: &[u32; 16])
 
     def test_shuffle_operands(self):
         def code(expr, width='u32x4', arch='x86_64'):
-            s = f'''fn copy(out: &out [u8; 64], src: &[u8; 64])
-    ensures out == src
+            s = f'''fn copy(out dst: [64]u8, src: [64]u8)
+    ensures dst == src
 {{
     let a = src.{width}(0)
     let b = src.u32x4(16)
-    out.{width}(0) := {expr}
+    dst.{width}(0) := {expr}
 }}
 '''
             return odec.source(s, '<shuffle>', target=arch)[3][0][2]
@@ -321,7 +319,7 @@ extern "C" fn nested(out: &out [u32; 4], src: &[u32; 16])
             size = count * 64
             loads = ''.join(f'    let a{i} = src.u32x16({i * 64})\n' for i in range(count))
             stores = ''.join(f'    dst.u32x16({i * 64}) := a{i}\n' for i in range(count))
-            return f'''extern "C" fn copy(dst: &out [u8; {size}], src: &[u8; {size}])
+            return f'''extern "C" fn copy(out dst: [{size}]u8, src: [{size}]u8)
     ensures dst == bytes_of(words(src))
     needs(avx512)
     stack(0)
@@ -343,7 +341,7 @@ extern "C" fn nested(out: &out [u32; 4], src: &[u32; 16])
         # A temporary before the first load or after the last use does
         # not compete with the 32 registers needed in the middle.
         for width, size in [('u32x4', 2064), ('u32x16', 2112)]:
-            base = columns(32).replace('[u8; 2048]', f'[u8; {size}]')
+            base = columns(32).replace('[2048]u8', f'[{size}]u8')
             use = f'    dst.{width}(2048) := src.{width}(2048)\n'
             for before in (True, False):
                 where = '    let a0' if before else '}\n'
@@ -368,10 +366,10 @@ extern "C" fn nested(out: &out [u32; 4], src: &[u32; 16])
             instructions(columns(33))
 
     def test_indexed_vector_add_is_one_instruction(self):
-        program = '''spec fn add(src: &[u32; 48]) -> [u32; 16] {
+        program = '''spec fn add(src: [48]u32) -> [16]u32 {
     [src[i] +% src[i + 32] for i in 0..16]
 }
-extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
+extern "C" fn f(out dst: [16]u32, src: [48]u32)
     ensures dst == add(src)
     needs(avx512)
     stack(0)
@@ -395,7 +393,7 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
         _pack_and_verify(backward, 'f', 'x86_64')
 
         # The indexed add imposes no extra alignment on its buffer.
-        frame = program.replace('    let r = vpaddd(a, src.u32x16(i + 64))', '''    var t: align(8) [u8; 128]
+        frame = program.replace('    let r = vpaddd(a, src.u32x16(i + 64))', '''    var t: align(8) [128]u8
     t.u32x16(64) := src.u32x16(128)
     let r = vpaddd(a, t.u32x16(i))''')
         for align, size in [(8, 128), (16, 136)]:
@@ -418,7 +416,7 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
         for arch in ('x86_64', 'arm64'):
             for align in (1, 2, 4, 8, 16, 3, 24, 32, 64):
                 src = f'''fn f() -> u64 ensures result == 0 {{
-    var tmp: [u8; 64] align({align})
+    var tmp: [64]u8 align({align})
     tmp[0] := 0
     return 0
 }}
@@ -436,11 +434,11 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
                                    ('x86_64', 'u32x16', 'u32x4')]:
             for expr in (f'src.{wrong}(0)', f'load_{wrong}(src, 0)', 'src.u32(0)', 'src[0]'):
                 with self.subTest(arch=arch, width=width, expr=expr):
-                    src = f'''extern "C" fn f(out: &out [u8; 64], src: &[u8; 64])
-    ensures out == out
+                    src = f'''extern "C" fn f(out dst: [64]u8, src: [64]u8)
+    ensures dst == dst
 {{
     let x: {width} = {expr}
-    out.{width}(0) := x
+    dst.{width}(0) := x
 }}
 '''
                     with self.assertRaisesRegex((ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), 'width mismatch'):
@@ -450,7 +448,7 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
                               ('u32x4', 'load_u32x4(src)', 'byte offset')]:
             with self.subTest(ty=ty, expr=expr), self.assertRaisesRegex(
                     (ode_unified.UnifiedErr, ode_hl.HLErr, SystemExit), why):
-                odec.source(f'fn f(src: &[u8; 64]) -> u64 ensures result == 0 {{\n'
+                odec.source(f'fn f(src: [64]u8) -> u64 ensures result == 0 {{\n'
                             f'    let x: {ty} = {expr}\n    return 0\n}}', '<width>', target='x86_64')
 
     def test_03_error_hints_never_recommend_nonexistent_intrinsics(self):
@@ -500,13 +498,13 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
         ]
         for op_name, expr, arches in vec_probes:
             src = (
-                'extern "C" fn p(out: &out [u8; 64], inp: &[u8; 64], w0: u64, w1: u64)\n'
-                "    ensures out == out\n"
+                'extern "C" fn p(out dst: [64]u8, inp: [64]u8, w0: u64, w1: u64)\n'
+                "    ensures dst == dst\n"
                 "{\n"
                 "    let x: u32x4 = inp.u32x4(0)\n"
                 "    let y: u32x4 = inp.u32x4(16)\n"
                 f"    let r: u32x4 = {expr}\n"
-                "    out.u32x4(0) := r\n"
+                "    dst.u32x4(0) := r\n"
                 "}\n"
             )
             for arch in arches:
@@ -527,14 +525,14 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
         self.assertEqual({nm for nm, _ in in_place_probes}, set(ode_hl._IN_PLACE_VEC4))
         for op_name, stmt in in_place_probes:
             src = (
-                'extern "C" fn p(out: &out [u8; 64], inp: &[u8; 64])\n'
-                "    ensures out == out\n"
+                'extern "C" fn p(out dst: [64]u8, inp: [64]u8)\n'
+                "    ensures dst == dst\n"
                 "{\n"
                 "    for arm64 {\n"
                 "        var x: u32x4 := inp.u32x4(0)\n"
                 "        let y: u32x4 = inp.u32x4(16)\n"
                 f"        {stmt}\n"
-                "        out.u32x4(0) := x\n"
+                "        dst.u32x4(0) := x\n"
                 "    }\n"
                 "}\n"
             )
@@ -545,9 +543,9 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
         # 2. Immediate uniformity for `shuf32`
         for imm in (0x00, 0x06, 0x39, 0x4E, 0x55, 0x93, 0xAA, 0xE4, 0xFF):
             src_s = (
-                'extern "C" fn s(out: &out [u8; 16], inp: &[u8; 16])\n'
-                "    ensures out == out\n"
-                f"{{\n    let x: u32x4 = inp.u32x4(0)\n    out.u32x4(0) := shuf32(x, {imm})\n}}\n"
+                'extern "C" fn s(out dst: [16]u8, inp: [16]u8)\n'
+                "    ensures dst == dst\n"
+                f"{{\n    let x: u32x4 = inp.u32x4(0)\n    dst.u32x4(0) := shuf32(x, {imm})\n}}\n"
             )
             _, _, _, fx = odec.source(src_s, "<shuf>", target="x86_64")
             body_x = [x for x in fx[0][2] if x not in ("ret", "vzeroupper") and not x.endswith(":")][1:-1]
@@ -559,8 +557,7 @@ extern "C" fn f(dst: &out [u32; 16], src: &[u32; 48])
             )
 
         # 3. Statement-order monotonicity in straight-line code
-        src_mono = """\
-extern "C" fn mono(a: trace u64<0..=1000>, b: trace u64<0..=1000>, c: trace u64<0..=1000>) -> trace u64
+        src_mono = """extern "C" fn mono(a: vartime u64 in 0..=1000, b: vartime u64 in 0..=1000, c: vartime u64 in 0..=1000) -> vartime u64
     ensures result == a + b + c + a
 {
     let x = a + b
@@ -604,22 +601,20 @@ extern "C" fn mono(a: trace u64<0..=1000>, b: trace u64<0..=1000>, c: trace u64<
         """Word-mode `&out [u32; N]` emits `out`, `&mut [u32; N]` emits `inout`, missing
         output clauses and byte-mode `&mut` are refused, and an object that reads `&out`
         before overwriting it is refused by both verifiers on both architectures."""
-        spec_def = "spec fn id4(ws: &[u32; 4]) -> [u32; 4] { [ws[0], ws[1], ws[2], ws[3]] }\n"
-        src_clean = spec_def + """\
-extern "C" fn copy4(out: &out [u32; 4], src: &[u32; 4])
-    ensures out == id4(src)
+        spec_def = 'spec fn id4(ws: [4]u32) -> [4]u32 { [ws[0], ws[1], ws[2], ws[3]] }\n'
+        src_clean = spec_def + """extern "C" fn copy4(out dst: [4]u32, src: [4]u32)
+    ensures dst == id4(src)
 {
     let x: u32x4 = src.u32x4(0)
-    out.u32x4(0) := x
+    dst.u32x4(0) := x
 }
 """
-        src_sneaky = spec_def + """\
-extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
-    ensures out == id4(src)
+        src_sneaky = spec_def + """extern "C" fn sneaky4(mut dst: [4]u32, src: [4]u32)
+    ensures dst == id4(src)
 {
-    let _peek: u32x4 = out.u32x4(0)
+    let _peek: u32x4 = dst.u32x4(0)
     let x: u32x4 = src.u32x4(0)
-    out.u32x4(0) := x
+    dst.u32x4(0) := x
 }
 """
         for arch in ("x86_64", "arm64"):
@@ -681,10 +676,10 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
         # Missing output clauses must stop loudly instead of silently changing permissions,
         # while byte-mode `&mut [u8; N]` emits `inout` with `hidden` by default unless marked `trace`.
         for bad_ocl, want in (
-            ("contract (a0: &out [u8; 8]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&out` parameter `a0`"),
-            ("contract (a0: &mut [u8; 8]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&mut` parameter `a0`"),
-            ("contract (a0: &out [u32; 4]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&out` parameter `a0`"),
-            ("contract (a0: &mut [u32; 4]) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n", "`&mut` parameter `a0`"),
+            ('contract (out a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&out` parameter `a0`"),
+            ('contract (mut a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&mut` parameter `a0`"),
+            ('contract (out a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&out` parameter `a0`"),
+            ('contract (mut a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&mut` parameter `a0`"),
         ):
             with self.subTest(bad_ocl=want):
                 sp = statement.ode.Spec(ode_canon.bind_symbol(bad_ocl, "f"))
@@ -692,13 +687,13 @@ extern "C" fn sneaky4(out: &mut [u32; 4], src: &[u32; 4])
                     statement.contract_lines(sp.contracts["f"], "f", {}, sp.consts, sp.layouts, is_arm64=False)
                 self.assertIn(want, str(cm.exception))
         sp_mut_priv = statement.ode.Spec(ode_canon.bind_symbol(
-            "contract (a0: &mut [u8; 8]) {\n    ensures a0 == old(a0) with [0: 1]\n    stack(0)\n}\n", "f"
+            'contract (mut a0: [8]u8) {\n    ensures a0 == old(a0) with [0: 1]\n    stack(0)\n}\n', "f"
         ))
         lines_priv = statement.contract_lines(sp_mut_priv.contracts["f"], "f", {}, sp_mut_priv.consts, sp_mut_priv.layouts, is_arm64=False)
         self.assertIn("arg a0 inout 8", lines_priv)
         self.assertIn("hidden a0", lines_priv)
         sp_mut_tr = statement.ode.Spec(ode_canon.bind_symbol(
-            "contract (a0: &mut [trace u8; 8]) {\n    ensures a0 == old(a0) with [0: 1]\n    stack(0)\n}\n", "f"
+            'contract (mut a0: [8]vartime u8) {\n    ensures a0 == old(a0) with [0: 1]\n    stack(0)\n}\n', "f"
         ))
         lines_tr = statement.contract_lines(sp_mut_tr.contracts["f"], "f", {}, sp_mut_tr.consts, sp_mut_tr.layouts, is_arm64=False)
         self.assertIn("arg a0 inout 8", lines_tr)

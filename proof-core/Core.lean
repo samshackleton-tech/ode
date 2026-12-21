@@ -4367,16 +4367,9 @@ def suppose (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : SExpr) : V 
   let (rows, facts, s) ← assertion ctx env s e
   pure { s with facts := rows ++ s.facts, spec := facts ++ s.spec }
 
-/-- Drop a contradictory branch immediately if `-1 >= 0` is plain or certified by `t dead` + `q ...`. -/
+/-- Drop a contradictory branch immediately if `-1 >= 0` is plain. -/
 def pruneBranch (s : Sym) : V (List Sym) := fun items =>
-  if plain s.facts (Lin.const (-1)) then .ok ([], items)
-  else match items.line items.next with
-    | some (.tag "dead" 0) =>
-      let items1 := { items with next := items.next + 1 }
-      match entail s.facts (Lin.const (-1)) items1 with
-      | .ok (_, items2) => .ok ([], items2)
-      | .error e => .error e
-    | _ => .ok ([s], items)
+  if plain s.facts (Lin.const (-1)) then .ok ([], items) else .ok ([s], items)
 
 /-- Flat-map a state-splitting action across a list of states, preserving left-to-right order and enforcing
 `MAX_DISJ_BRANCHES`. -/
@@ -8359,7 +8352,7 @@ def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
   | none =>
     if callPassesMutRun ctx s c then
       refuse "passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract"
-    else if !c.inouts.isEmpty && callOverlapsFrameMut s c then
+    else if !c.inouts.isEmpty && c.ensuresW.isEmpty && callOverlapsFrameMut s c then
       refuse "passing a local mutable byte arena to an inout callee requires a single byte-mode &mut [u8; N] contract"
     else do
       callPreOk ctx s name c

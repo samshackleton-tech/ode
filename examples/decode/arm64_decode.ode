@@ -4,17 +4,17 @@
 
 use spec = "arm64_decode_spec.ode"
 
-fn decode_fixed_branch(w: trace u64) -> (res: trace u64<0..78>)
+fn decode_fixed_branch(w: vartime u64) -> (res: vartime u64 in 0..78)
     requires w < 4294967296
     ensures res == spec.dec_fixed_branch(w)
     stack(0)
 {
-    let hi16: trace u64 = w >> 16
-    let lo16: trace u64 = w - (hi16 << 16)
-    let top6: trace u64 = w >> 26
-    let top8: trace u64 = w >> 24
-    let top9: trace u64 = w >> 23
-    let rd: trace u64 = w & 31
+    let hi16: vartime u64 = w >> 16
+    let lo16: vartime u64 = w - (hi16 << 16)
+    let top6: vartime u64 = w >> 26
+    let top8: vartime u64 = w >> 24
+    let top9: vartime u64 = w >> 23
+    let rd: vartime u64 = w & 31
     if hi16 == 54879 && lo16 == 960 { return 46 }
     if hi16 == 54272 && lo16 == 1 { return 47 }
     if hi16 == 54531 && lo16 == 8223 { return 48 }
@@ -22,7 +22,7 @@ fn decode_fixed_branch(w: trace u64) -> (res: trace u64<0..78>)
     if top6 == 37 { return 45 }
     if top8 == 84 {
         if ((w >> 4) & 1) == 0 {
-            let cc: trace u64 = w & 15
+            let cc: vartime u64 = w & 15
             if cc == 0 { return 39 }
             if cc == 1 { return 40 }
             if cc == 2 { return 41 }
@@ -39,14 +39,14 @@ fn decode_fixed_branch(w: trace u64) -> (res: trace u64<0..78>)
     return 0
 }
 
-fn decode_top10(w: trace u64) -> (res: trace u64<0..78>)
+fn decode_top10(w: vartime u64) -> (res: vartime u64 in 0..78)
     requires w < 4294967296
     ensures res == spec.dec_top10(w)
     stack(0)
 {
-    let top10: trace u64 = w >> 22
-    let rd: trace u64 = w & 31
-    let rn: trace u64 = (w >> 5) & 31
+    let top10: vartime u64 = w >> 22
+    let rd: vartime u64 = w & 31
+    let rn: vartime u64 = (w >> 5) & 31
     if top10 == 580 {
         if rn < 31 && rd < 31 { return 9 }
         if rn == 31 && rd == 31 { return 16 }
@@ -60,8 +60,8 @@ fn decode_top10(w: trace u64) -> (res: trace u64<0..78>)
     }
     if top10 == 845 {
         if rn < 31 && rd < 31 {
-            let r: trace u64 = (w >> 16) & 63
-            let s: trace u64 = (w >> 10) & 63
+            let r: vartime u64 = (w >> 16) & 63
+            let s: vartime u64 = (w >> 10) & 63
             if s == 63 { return 12 }
             if r == s + 1 { return 11 }
         }
@@ -119,17 +119,17 @@ fn decode_top10(w: trace u64) -> (res: trace u64<0..78>)
     return 0
 }
 
-fn decode_top11_gpr(w: trace u64) -> (res: trace u64<0..78>)
+fn decode_top11_gpr(w: vartime u64) -> (res: vartime u64 in 0..78)
     requires w < 4294967296
     ensures res == spec.dec_top11_gpr(w)
     stack(0)
 {
-    let top11: trace u64 = w >> 21
-    let rd: trace u64 = w & 31
-    let rn: trace u64 = (w >> 5) & 31
-    let rm: trace u64 = (w >> 16) & 31
-    let ra: trace u64 = (w >> 10) & 31
-    let op6: trace u64 = (w >> 10) & 63
+    let top11: vartime u64 = w >> 21
+    let rd: vartime u64 = w & 31
+    let rn: vartime u64 = (w >> 5) & 31
+    let rm: vartime u64 = (w >> 16) & 31
+    let ra: vartime u64 = (w >> 10) & 31
+    let op6: vartime u64 = (w >> 10) & 63
     if top11 == 1684 {
         if rd < 31 { return 3 }
         return 0
@@ -179,7 +179,7 @@ fn decode_top11_gpr(w: trace u64) -> (res: trace u64<0..78>)
     }
     if top11 == 1236 {
         if rd < 31 && rn < 31 && rm < 31 && (op6 & 3) == 0 {
-            let cc: trace u64 = op6 >> 2
+            let cc: vartime u64 = op6 >> 2
             if cc == 0 { return 32 }
             if cc == 1 { return 33 }
             if cc == 2 { return 34 }
@@ -192,15 +192,15 @@ fn decode_top11_gpr(w: trace u64) -> (res: trace u64<0..78>)
     return 0
 }
 
-fn decode_top11_vec(w: trace u64) -> (res: trace u64<0..78>)
+fn decode_top11_vec(w: vartime u64) -> (res: vartime u64 in 0..78)
     requires w < 4294967296
     ensures res == spec.dec_top11_vec(w)
     stack(0)
 {
-    let top11: trace u64 = w >> 21
-    let rn: trace u64 = (w >> 5) & 31
-    let rm: trace u64 = (w >> 16) & 31
-    let op6: trace u64 = (w >> 10) & 63
+    let top11: vartime u64 = w >> 21
+    let rn: vartime u64 = (w >> 5) & 31
+    let rm: vartime u64 = (w >> 16) & 31
+    let op6: vartime u64 = (w >> 10) & 63
     if top11 == 610 {
         if rm == 0 && op6 == 30 && rn < 31 { return 49 }
         return 0
@@ -274,21 +274,21 @@ fn decode_top11_vec(w: trace u64) -> (res: trace u64<0..78>)
     return 0
 }
 
-fn decode_opcode(w: trace u64) -> (res: trace u64<0..78>)
+fn decode_opcode(w: vartime u64) -> (res: vartime u64 in 0..78)
     requires w < 4294967296
     ensures res == spec.dec_opcode(w)
     stack(128)
 {
-    let a: trace u64 = decode_fixed_branch(w)
+    let a: vartime u64 = decode_fixed_branch(w)
     if a != 0 { return a }
-    let b: trace u64 = decode_top10(w)
+    let b: vartime u64 = decode_top10(w)
     if b != 0 { return b }
-    let c: trace u64 = decode_top11_gpr(w)
+    let c: vartime u64 = decode_top11_gpr(w)
     if c != 0 { return c }
     return decode_top11_vec(w)
 }
 
-fn decode_needs(op: trace u64) -> (res: trace u64<0..4>)
+fn decode_needs(op: vartime u64) -> (res: vartime u64 in 0..4)
     requires op < 78
     ensures res == spec.dec_needs(op)
     stack(0)
@@ -298,7 +298,7 @@ fn decode_needs(op: trace u64) -> (res: trace u64<0..4>)
     return 0
 }
 
-fn decode_flags(op: trace u64) -> (res: trace u64<0..32>)
+fn decode_flags(op: vartime u64) -> (res: vartime u64 in 0..32)
     requires op < 78
     ensures res == spec.dec_flags(op)
     stack(0)
@@ -311,7 +311,7 @@ fn decode_flags(op: trace u64) -> (res: trace u64<0..32>)
     return 0
 }
 
-fn decode_nops(op: trace u64) -> (res: trace u64<0..5>)
+fn decode_nops(op: vartime u64) -> (res: vartime u64 in 0..5)
     requires op < 78
     ensures res == spec.dec_nops(op)
     stack(0)
@@ -328,7 +328,7 @@ fn decode_nops(op: trace u64) -> (res: trace u64<0..5>)
     return 3
 }
 
-fn decode_op0(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+fn decode_op0(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
     requires w < 4294967296, op < 78
     ensures res == spec.dec_op0(w, op)
     stack(0)
@@ -337,26 +337,26 @@ fn decode_op0(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
     if op == 16 || op == 17 { return (w >> 10) & 4095 }
     if op == 25 || op == 26 || op == 30 || op == 31 { return (w >> 5) & 31 }
     if op == 38 {
-        let raw: trace u64 = w - ((w >> 26) << 26)
-        let one: trace u64 = 1
-        let half: trace u64 = one << 25
+        let raw: vartime u64 = w - ((w >> 26) << 26)
+        let one: vartime u64 = 1
+        let half: vartime u64 = one << 25
         if raw >= half {
-            let full26: trace u64 = one << 26
-            let full32: trace u64 = one << 32
-            let mag: trace u64 = full26 - raw
+            let full26: vartime u64 = one << 26
+            let full32: vartime u64 = one << 32
+            let mag: vartime u64 = full26 - raw
             return full32 - (mag << 2)
         }
         return raw << 2
     }
     if op >= 39 && op <= 44 {
-        let sh5: trace u64 = w >> 5
-        let raw: trace u64 = sh5 - ((w >> 24) << 19)
-        let one: trace u64 = 1
-        let half: trace u64 = one << 18
+        let sh5: vartime u64 = w >> 5
+        let raw: vartime u64 = sh5 - ((w >> 24) << 19)
+        let one: vartime u64 = 1
+        let half: vartime u64 = one << 18
         if raw >= half {
-            let full19: trace u64 = one << 19
-            let full32: trace u64 = one << 32
-            let mag: trace u64 = full19 - raw
+            let full19: vartime u64 = one << 19
+            let full32: vartime u64 = one << 32
+            let mag: vartime u64 = full19 - raw
             return full32 - (mag << 2)
         }
         return raw << 2
@@ -367,7 +367,7 @@ fn decode_op0(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
     return w & 31
 }
 
-fn decode_op1(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+fn decode_op1(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
     requires w < 4294967296, op < 78
     ensures res == spec.dec_op1(w, op)
     stack(0)
@@ -375,29 +375,29 @@ fn decode_op1(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
     if op == 0 || op == 16 || op == 17 || (op >= 38 && op <= 48) { return 0 }
     if op == 1 || op == 2 || op == 30 { return (w >> 16) & 31 }
     if op >= 3 && op <= 5 {
-        let sh5: trace u64 = w >> 5
+        let sh5: vartime u64 = w >> 5
         return sh5 - ((w >> 21) << 16)
     }
     if op == 18 || op == 31 { return (w >> 10) & 4095 }
     if op == 25 || op == 26 || op == 28 || op == 29 {
-        let n: trace u64 = (w >> 10) & 4095
+        let n: vartime u64 = (w >> 10) & 4095
         return n << 3
     }
     if op == 27 || op == 53 { return (w >> 10) & 31 }
     if op == 54 || op == 55 {
-        let n: trace u64 = (w >> 10) & 4095
+        let n: vartime u64 = (w >> 10) & 4095
         return n << 4
     }
     return (w >> 5) & 31
 }
 
-fn decode_op2(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+fn decode_op2(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
     requires w < 4294967296, op < 78
     ensures res == spec.dec_op2(w, op)
     stack(0)
 {
     if op == 5 {
-        let k: trace u64 = (w >> 21) & 3
+        let k: vartime u64 = (w >> 21) & 3
         return k << 4
     }
     if (op >= 6 && op <= 8) || (op >= 13 && op <= 15) || (op >= 32 && op <= 37)
@@ -407,41 +407,41 @@ fn decode_op2(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
     }
     if op == 9 || op == 10 || op == 23 || op == 24 { return (w >> 10) & 4095 }
     if op == 11 {
-        let r: trace u64 = (w >> 16) & 63
+        let r: vartime u64 = (w >> 16) & 63
         return 64 - r
     }
     if op == 12 { return (w >> 16) & 63 }
     if op == 19 || op == 20 {
-        let n: trace u64 = (w >> 10) & 4095
+        let n: vartime u64 = (w >> 10) & 4095
         return n << 3
     }
     if op == 21 || op == 22 {
-        let n: trace u64 = (w >> 10) & 4095
+        let n: vartime u64 = (w >> 10) & 4095
         return n << 2
     }
     if op == 27 || op == 53 { return (w >> 5) & 31 }
     if op == 51 || op == 52 {
-        let n: trace u64 = (w >> 10) & 4095
+        let n: vartime u64 = (w >> 10) & 4095
         return n << 4
     }
     if op == 61 {
-        let i: trace u64 = (w >> 16) & 31
+        let i: vartime u64 = (w >> 16) & 31
         return 32 - i
     }
     return 0
 }
 
-fn decode_op3(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
+fn decode_op3(w: vartime u64, op: vartime u64) -> (res: vartime u64 in 0..4294967296)
     requires w < 4294967296, op < 78
     ensures res == spec.dec_op3(w, op)
     stack(0)
 {
     if op == 27 {
-        let n: trace u64 = (w >> 15) & 63
+        let n: vartime u64 = (w >> 15) & 63
         return n << 3
     }
     if op == 53 {
-        let n: trace u64 = (w >> 15) & 63
+        let n: vartime u64 = (w >> 15) & 63
         return n << 4
     }
     if op == 77 { return (w >> 10) & 63 }
@@ -449,28 +449,28 @@ fn decode_op3(w: trace u64, op: trace u64) -> (res: trace u64<0..4294967296>)
 }
 
 extern "C" fn arm64_decode_word(
-    out: &out [trace u8; 32],
-    w: trace u64,
+    out dst: [32]vartime u8,
+    w: vartime u64,
 )
     requires w < 4294967296
-    ensures out == spec.dec_word_out(w)
+    ensures dst == spec.dec_word_out(w)
     stack(256)
 {
-    frame let wf: trace u64 = w
-    frame let op: trace u64 = decode_opcode(wf)
-    out[0] := u8(op & 255); out[1] := u8((op >> 8) & 255); out[2] := u8((op >> 16) & 255); out[3] := u8((op >> 24) & 255)
-    let nd: trace u64 = decode_needs(op)
-    out[4] := u8(nd & 255); out[5] := u8((nd >> 8) & 255); out[6] := u8((nd >> 16) & 255); out[7] := u8((nd >> 24) & 255)
-    let fl: trace u64 = decode_flags(op)
-    out[8] := u8(fl & 255); out[9] := u8((fl >> 8) & 255); out[10] := u8((fl >> 16) & 255); out[11] := u8((fl >> 24) & 255)
-    let no: trace u64 = decode_nops(op)
-    out[12] := u8(no & 255); out[13] := u8((no >> 8) & 255); out[14] := u8((no >> 16) & 255); out[15] := u8((no >> 24) & 255)
-    let v0: trace u64 = decode_op0(wf, op)
-    out[16] := u8(v0 & 255); out[17] := u8((v0 >> 8) & 255); out[18] := u8((v0 >> 16) & 255); out[19] := u8((v0 >> 24) & 255)
-    let v1: trace u64 = decode_op1(wf, op)
-    out[20] := u8(v1 & 255); out[21] := u8((v1 >> 8) & 255); out[22] := u8((v1 >> 16) & 255); out[23] := u8((v1 >> 24) & 255)
-    let v2: trace u64 = decode_op2(wf, op)
-    out[24] := u8(v2 & 255); out[25] := u8((v2 >> 8) & 255); out[26] := u8((v2 >> 16) & 255); out[27] := u8((v2 >> 24) & 255)
-    let v3: trace u64 = decode_op3(wf, op)
-    out[28] := u8(v3 & 255); out[29] := u8((v3 >> 8) & 255); out[30] := u8((v3 >> 16) & 255); out[31] := u8((v3 >> 24) & 255)
+    frame let wf: vartime u64 = w
+    frame let op: vartime u64 = decode_opcode(wf)
+    dst[0] := u8(op & 255); dst[1] := u8((op >> 8) & 255); dst[2] := u8((op >> 16) & 255); dst[3] := u8((op >> 24) & 255)
+    let nd: vartime u64 = decode_needs(op)
+    dst[4] := u8(nd & 255); dst[5] := u8((nd >> 8) & 255); dst[6] := u8((nd >> 16) & 255); dst[7] := u8((nd >> 24) & 255)
+    let fl: vartime u64 = decode_flags(op)
+    dst[8] := u8(fl & 255); dst[9] := u8((fl >> 8) & 255); dst[10] := u8((fl >> 16) & 255); dst[11] := u8((fl >> 24) & 255)
+    let no: vartime u64 = decode_nops(op)
+    dst[12] := u8(no & 255); dst[13] := u8((no >> 8) & 255); dst[14] := u8((no >> 16) & 255); dst[15] := u8((no >> 24) & 255)
+    let v0: vartime u64 = decode_op0(wf, op)
+    dst[16] := u8(v0 & 255); dst[17] := u8((v0 >> 8) & 255); dst[18] := u8((v0 >> 16) & 255); dst[19] := u8((v0 >> 24) & 255)
+    let v1: vartime u64 = decode_op1(wf, op)
+    dst[20] := u8(v1 & 255); dst[21] := u8((v1 >> 8) & 255); dst[22] := u8((v1 >> 16) & 255); dst[23] := u8((v1 >> 24) & 255)
+    let v2: vartime u64 = decode_op2(wf, op)
+    dst[24] := u8(v2 & 255); dst[25] := u8((v2 >> 8) & 255); dst[26] := u8((v2 >> 16) & 255); dst[27] := u8((v2 >> 24) & 255)
+    let v3: vartime u64 = decode_op3(wf, op)
+    dst[28] := u8(v3 & 255); dst[29] := u8((v3 >> 8) & 255); dst[30] := u8((v3 >> 16) & 255); dst[31] := u8((v3 >> 24) & 255)
 }

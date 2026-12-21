@@ -17,11 +17,11 @@ const NODE_TAB_OFF: u64 = 64
 const NODE_SZ: u64 = 16
 const MAX_NODES: u64 = 128
 
-spec fn get_u32(s: [u8; 4096], o: nat) -> nat {
+spec fn get_u32(s: [4096]u8, o: nat) -> nat {
   s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
 }
 
-spec fn put_u32(s: [u8; 4096], o: nat, v: nat) -> [u8; 4096] {
+spec fn put_u32(s: [4096]u8, o: nat, v: nat) -> [4096]u8 {
   s with [
     o: v % 256,
     o + 1: (v / 256) % 256,
@@ -30,7 +30,7 @@ spec fn put_u32(s: [u8; 4096], o: nat, v: nat) -> [u8; 4096] {
   ]
 }
 
-spec fn node_eq(s: [u8; 4096], i: u64, tag: u64, a: u64, b: u64, c: u64) -> nat {
+spec fn node_eq(s: [4096]u8, i: u64, tag: u64, a: u64, b: u64, c: u64) -> nat {
   let o = NODE_TAB_OFF + i * NODE_SZ
   if get_u32(s, o) == tag && get_u32(s, o + 4) == a && get_u32(s, o + 8) == b && get_u32(s, o + 12) == c {
     1
@@ -39,7 +39,7 @@ spec fn node_eq(s: [u8; 4096], i: u64, tag: u64, a: u64, b: u64, c: u64) -> nat 
   }
 }
 
-spec fn find_prefix(s: [u8; 4096], k: u64, tag: u64, a: u64, b: u64, c: u64) -> u64
+spec fn find_prefix(s: [4096]u8, k: u64, tag: u64, a: u64, b: u64, c: u64) -> u64
   decreases k
 {
   if k == 0 {
@@ -56,7 +56,7 @@ spec fn find_prefix(s: [u8; 4096], k: u64, tag: u64, a: u64, b: u64, c: u64) -> 
   }
 }
 
-spec fn intern_id(s: [u8; 4096], tag: u64, a: u64, b: u64, c: u64) -> nat {
+spec fn intern_id(s: [4096]u8, tag: u64, a: u64, b: u64, c: u64) -> nat {
   let n = get_u32(s, 0)
   if n > MAX_NODES {
     MAX_NODES
@@ -66,7 +66,7 @@ spec fn intern_id(s: [u8; 4096], tag: u64, a: u64, b: u64, c: u64) -> nat {
   }
 }
 
-spec fn intern_arena(s: [u8; 4096], tag: u64, a: u64, b: u64, c: u64) -> [u8; 4096] {
+spec fn intern_arena(s: [4096]u8, tag: u64, a: u64, b: u64, c: u64) -> [4096]u8 {
   let n = get_u32(s, 0)
   if n > MAX_NODES {
     s

@@ -33,14 +33,13 @@ class TestCrucible23Fixes(unittest.TestCase):
         """Redundant `join invariant` immediately before a loop whose invariant covers the
         join's facts coalesces cleanly and verifies `shown` on both x86-64 and AArch64;
         non-covered collisions still refuse and name both constructs."""
-        src_ok = """\
-spec fn sum_to(n: nat) -> nat
+        src_ok = """spec fn sum_to(n: nat) -> nat
     decreases n
 {
     if n == 0 { 0 } else { sum_to(n - 1) + 1 }
 }
 
-extern "C" fn count_up(flag: trace u64, n: trace u64<0..100>) -> u64
+extern "C" fn count_up(flag: vartime u64, n: vartime u64 in 0..100) -> u64
     ensures result == sum_to(n)
     stack(0)
 {
@@ -61,10 +60,9 @@ extern "C" fn count_up(flag: trace u64, n: trace u64<0..100>) -> u64
 }
 """
         # Exact identical-PC collision (zero instructions between `join invariant` and `while`!).
-        src_same_pc = """\
-spec fn id_n(n: nat) -> nat { n }
+        src_same_pc = """spec fn id_n(n: nat) -> nat { n }
 
-extern "C" fn loop_after_join(flag: trace u64, n: trace u64<0..100>) -> u64
+extern "C" fn loop_after_join(flag: vartime u64, n: vartime u64 in 0..100) -> u64
     ensures result == id_n(n)
     stack(0)
 {
@@ -96,8 +94,7 @@ extern "C" fn loop_after_join(flag: trace u64, n: trace u64<0..100>) -> u64
                 )
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
-        src_conflict = """\
-extern "C" fn bad_join(flag: trace u64, n: trace u64<0..100>) -> u64
+        src_conflict = """extern "C" fn bad_join(flag: vartime u64, n: vartime u64 in 0..100) -> u64
     ensures result == n
     stack(0)
 {
@@ -129,18 +126,17 @@ extern "C" fn bad_join(flag: trace u64, n: trace u64<0..100>) -> u64
 
     def test_02_local_buffer_prefix_rejected_at_lowering(self):
         """`out[0..i] == buf[0..i]` for local array `buf` fails at the invariant source line."""
-        src = """\
-spec fn id4(a: &[u8; 4]) -> [u8; 4] { [a[i] for i in 0..4] }
+        src = """spec fn id4(a: [4]u8) -> [4]u8 { [a[i] for i in 0..4] }
 
-extern "C" fn copy_bad(out: &out [u8; 4], src: &[u8; 4])
-    ensures out == id4(src)
+extern "C" fn copy_bad(out dst: [4]u8, src: [4]u8)
+    ensures dst == id4(src)
     stack(64)
 {
-    var buf: [u8; 4]
+    var buf: [4]u8
     for i in 0..4
-        invariant out[0..i] == buf[0..i]
+        invariant dst[0..i] == buf[0..i]
     {
-        out[i] := src[i]
+        dst[i] := src[i]
     }
 }
 """
@@ -150,8 +146,7 @@ extern "C" fn copy_bad(out: &out [u8; 4], src: &[u8; 4])
 
     def test_03_decreases_join_cites_actual_measure(self):
         """Upward-counting measure `256 - s` reports `256 - s`, not `s < s_entry`."""
-        src = """\
-extern "C" fn up_join(n: trace u64<0..256>) -> u64
+        src = """extern "C" fn up_join(n: vartime u64 in 0..256) -> u64
     ensures result == 256
     stack(0)
 {
@@ -189,9 +184,8 @@ extern "C" fn up_join(n: trace u64<0..256>) -> u64
         )
         self.assertEqual([it.name for it in mod.items], ["mix", "mix"])
 
-        src_field = """\
-struct Pair { ss: u64, se: u64, }
-extern "C" fn bad_req(d: &Pair) -> u64
+        src_field = """record Pair { ss: u64, se: u64, }
+extern "C" fn bad_req(d: Pair) -> u64
     requires d.ss <= d.se
     ensures result == 0
     stack(0)

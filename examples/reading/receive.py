@@ -22,11 +22,11 @@ import ode_canon
 import statement
 
 ORDERS = {
-    'line_end': '2b2tr2v72a6cmzr3nrpecy2zu5dhp3ahbjirgybyvyxaqst6gn3q',
-    'decimal_word': 'e77dynin5slf5gx3aiikcd263i223qij2mvpvw4xreeq4fb3fy6q',
-    'hex_chunk': 'ssocq3lb57zu6oypfndf45xqyqke3e5fffkpe4cmjik4p6cwurda',
-    'contract_spelling': 'wghfepzfq4gjz6bger4imh4apagz3ud35cso53nrz6azrd3ahchq',
-    'cancel_pair': 's3xeqviywdeppqmcbbjlmuj3wqlmtwficwxndxhkkyroagouub3q',
+    'line_end': 'vbzoc5kr5f5kvpzpfdvdpp6ro4z5fihtjz63kz5atoeolvtu5wja',
+    'decimal_word': 'degdjywjpuw42pied7ir3pgbolaks4ma6ygwly7c3klhuryw625q',
+    'hex_chunk': 'gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa',
+    'contract_spelling': 'o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q',
+    'cancel_pair': 'aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta',
     'blake3_block': {
         'x86_64': 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a',
         'arm64': 'uupg6t5g2mm3elt5v4no4dnxnk6fs3kkowr7i2ul7tv5bswo376a',

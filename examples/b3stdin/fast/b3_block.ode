@@ -1,7 +1,7 @@
 // Portable single-block BLAKE3 compression in pure Ode 2.0 (x86-64 AVX/AVX-512 & AArch64 NEON).
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn g(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+spec fn g(q: [4]u32, x: u32, y: u32) -> [4]u32 {
     let a1 = q[0] +% q[1] +% x
     let d1 = (q[3] ^ a1) >>> 16
     let c1 = q[2] +% d1
@@ -13,7 +13,7 @@ spec fn g(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
     [a2, b2, c2, d2]
 }
 
-spec fn round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+spec fn round(v: [16]u32, m: [16]u32) -> [16]u32 {
     let c0 = g([v[0], v[4], v[8],  v[12]], m[0],  m[1])
     let c1 = g([v[1], v[5], v[9],  v[13]], m[2],  m[3])
     let c2 = g([v[2], v[6], v[10], v[14]], m[4],  m[5])
@@ -30,14 +30,14 @@ spec fn round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
     ]
 }
 
-spec fn permute(m: &[u32; 16]) -> [u32; 16] {
+spec fn permute(m: [16]u32) -> [16]u32 {
     [
         m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
         m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
     ]
 }
 
-spec fn compress16(h: &[u32; 8], m: &[u32; 16], t: u64, control: u64) -> [u32; 16] {
+spec fn compress16(h: [8]u32, m: [16]u32, t: u64, control: u64) -> [16]u32 {
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
@@ -64,7 +64,7 @@ spec fn compress16(h: &[u32; 8], m: &[u32; 16], t: u64, control: u64) -> [u32; 1
     ]
 }
 
-inline fn g_half(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx: u32x4, my: u32x4) {
+inline fn g_half(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4, mx: u32x4, my: u32x4) {
     a := a +% mx
     a := a +% b
     d := vec.rotr32(d ^ a, 16)
@@ -77,7 +77,7 @@ inline fn g_half(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx:
     b := vec.rotr32(b ^ c, 7)
 }
 
-inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u32x4) {
+inline fn permute_msg(mut m0: u32x4, mut m1: u32x4, mut m2: u32x4, mut m3: u32x4) {
     for x86_64 {
         let ab = shufps(m0, m1, 0xd9)
         let ac = unpackhi32(m0, m2)
@@ -109,7 +109,7 @@ inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u
     }
 }
 
-inline fn rounds(v0: &mut u32x4, v1: &mut u32x4, v2: &mut u32x4, v3: &mut u32x4,
+inline fn rounds(mut v0: u32x4, mut v1: u32x4, mut v2: u32x4, mut v3: u32x4,
                  b0: u32x4, b1: u32x4, b2: u32x4, b3_v: u32x4) {
     var m0: u32x4 := uzp1_32(b0, b1)
     var m1: u32x4 := uzp2_32(b0, b1)

@@ -36,9 +36,9 @@ ELF_OFF = 208
 FRAME = 1048784          # 208 + 1048576 = 1048784 (16-byte aligned; arm64: 257 * 4080 + 224)
 READ_LIM_ELF = MAX_STDIN - WANT_LEN + 1  # 1048525 = 16 * 65533 - 3
 
-ELF_GATE_CID = "jykkniea2e6hlo7gtllnb4tw3h2aw4ve2h6kkys6pdnhb4lqrm5q"
-B3_HDR_CID = "vmjeadegal6dtgr54r7syvy5h6i2322vn37ymqdrtmkwjlbmhyoa"
-B32_VERDICT_CID = "kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q"
+ELF_GATE_CID = "qmbgpheqe6sshwibfxj4farrot4jqomljy5mcx576cexdedlngkq"
+B3_HDR_CID = "55aoqyakr6itzsv2cqlw5xxm6lnzwp6m2showtdwuxloge5cleba"
+B32_VERDICT_CID = "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
 REQUIRED_CIDS = (ELF_GATE_CID, B3_HDR_CID, B32_VERDICT_CID)
 
 OUT_SEXPR = "(call gate_exec_verdict (name stdin))"

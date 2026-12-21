@@ -21,24 +21,24 @@ class TestOdeCanon(unittest.TestCase):
 // First author's names and comments
 const SCALE: u64 = 3
 spec fn unused_helper(z: nat) -> nat { z + 99 }
-spec fn scaled_sum(xs: &[u8], i: nat) -> nat
+spec fn scaled_sum(xs: []u8, i: nat) -> nat
     decreases xs.len - i
 {
     if i == xs.len { 0 } else { xs[i] * SCALE + scaled_sum(xs, i + 1) }
 }
-contract my_sum(buf: &[trace u8]) -> trace u64 {
+contract my_sum(buf: []vartime u8) -> vartime u64 {
     ensures result == scaled_sum(buf, 0)
     stack(0)
 }
 """
         s2 = """
 const K: u64 = 3
-spec fn g(p: &[u8], k: nat) -> nat
+spec fn g(p: []u8, k: nat) -> nat
     decreases p.len - k
 {
     if k == p.len { 0 } else { p[k] * K + g(p, k + 1) }
 }
-contract other_name(input: &[trace u8]) -> trace u64 {
+contract other_name(input: []vartime u8) -> vartime u64 {
     ensures result == g(input, 0)
     stack(0)
 }
@@ -68,14 +68,14 @@ contract other_name(input: &[trace u8]) -> trace u64 {
 
     def test_02_canonical_ocl_roundtrips_through_spec_evaluator(self):
         s = """
-spec fn zeros(a: &[u8], i: nat) -> bool
+spec fn zeros(a: []u8, i: nat) -> bool
     decreases a.len - i
 {
     if i == a.len { true }
     else if a[i] != 0 { false }
     else { zeros(a, i + 1) }
 }
-contract az(a: &[trace u8]) -> trace bool {
+contract az(a: []vartime u8) -> vartime bool {
     ensures result == zeros(a, 0)
     stack(0)
 }
@@ -133,7 +133,7 @@ contract f(a: u64) -> u64 {
         for name, clauses in [('stack', 'stack(0) stack(8)'),
                               ('stack', 'stack(8 + 8 * n); stack(0)'),
                               ('decreases', 'decreases n; stack(0) decreases n')]:
-            src = 'contract (n: trace u64) -> u64 { ensures result == n ' + clauses + ' }'
+            src = 'contract (n: vartime u64) -> u64 { ensures result == n ' + clauses + ' }'
             with self.subTest(clauses=clauses), self.assertRaisesRegex(ValueError, name):
                 ode_canon.canonicalize(src)
             with self.subTest(clauses=clauses), self.assertRaisesRegex(kcheck_ode.Err, name):

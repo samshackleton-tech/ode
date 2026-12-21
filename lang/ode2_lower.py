@@ -18,7 +18,7 @@ from ode2_parse import (
 )
 from ode2_proto import eval_const_int
 from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type
-from ode2_ocl import format_type, format_expr, format_block_inline, split_conj_clauses, desugar_prop_expr
+from ode2_ocl import format_type, format_param, format_expr, format_block_inline, split_conj_clauses, desugar_prop_expr
 
 
 class Ode2LowerErr(Exception):
@@ -84,15 +84,15 @@ class DirectLowerer:
     def _emit_rd_helpers(self):
         out = []
         if 2 in self._rd_helpers:
-            out.append("spec fn __ode2_rd_u16(b: &[u8], o: nat) -> u16 {\n    b[o] + 256 * b[o + 1]\n}")
+            out.append("spec fn __ode2_rd_u16(b: []u8, o: nat) -> u16 {\n    b[o] + 256 * b[o + 1]\n}")
         if 4 in self._rd_helpers:
             out.append(
-                "spec fn __ode2_rd_u32(b: &[u8], o: nat) -> u32 {\n"
+                "spec fn __ode2_rd_u32(b: []u8, o: nat) -> u32 {\n"
                 "    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]\n}"
             )
         if 8 in self._rd_helpers:
             out.append(
-                "spec fn __ode2_rd_u64(b: &[u8], o: nat) -> u64 {\n"
+                "spec fn __ode2_rd_u64(b: []u8, o: nat) -> u64 {\n"
                 "    b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]"
                 " + 4294967296 * b[o + 4] + 1099511627776 * b[o + 5]"
                 " + 281474976710656 * b[o + 6] + 72057594037927936 * b[o + 7]\n}"
@@ -144,12 +144,14 @@ class DirectLowerer:
             if isinstance(ib, NamedType) and ib.name in self.tm.structs:
                 sl = self.tm.structs[ib.name]
                 tr = False if strip_trace else (ty.inner.trace or sl.all_trace)
-                arr = TypeRef(
-                    base=ArrayType(elem=TypeRef(base=IntType("u8", line=ty.line), trace=tr, line=ty.line), length=IntLit(sl.total_bytes, ty.line), line=ty.line),
-                    trace=tr, align=max(ty.inner.align, sl.align), line=ty.line,
-                )
+                arr_base = ArrayType(elem=TypeRef(base=IntType("u8", line=ty.line), trace=tr, line=ty.line), length=IntLit(sl.total_bytes, ty.line), line=ty.line)
+                if strip_trace:
+                    return arr_base
+                arr = TypeRef(base=arr_base, trace=False, align=max(ty.inner.align, sl.align), line=ty.line)
                 return RefType(mode=ty.mode, inner=arr, exit_type=None, line=ty.line)
-            return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner, strip_trace=strip_trace), exit_type=None, line=ty.line)
+            if strip_trace:
+                return self._rw_spec_type(ty.inner.base, strip_trace=True)
+            return RefType(mode=ty.mode, inner=self._rw_spec_type(ty.inner, strip_trace=False), exit_type=None, line=ty.line)
         if isinstance(ty, ArrayType):
             n = eval_const_int(ty.length, self.tm.consts, self.src)
             ln_e = IntLit(n, ty.line) if n is not None else ty.length
@@ -203,10 +205,8 @@ class DirectLowerer:
             return rw(expr.expr)
         if isinstance(expr, FieldExpr):
             base = rw(expr.base)
-            if expr.field == 'len':
-                if isinstance(base, IdentExpr) and base.name in (slice_len_map or {}):
-                    return IdentExpr(slice_len_map[base.name], expr.line)
-                return FieldExpr(base, 'len', expr.line)
+            if expr.field == 'len' and isinstance(base, IdentExpr) and base.name in (slice_len_map or {}):
+                return IdentExpr(slice_len_map[base.name], expr.line)
             inner = base.expr if isinstance(base, OldExpr) else base
             if isinstance(inner, IdentExpr):
                 sn = _base_struct_name(env_types.get(inner.name))
@@ -688,7 +688,7 @@ class DirectLowerer:
         if isinstance(expr, IfExpr):
             raise Ode2LowerErr(
                 f"{self.src}: line {ln}: conditional `if ... {{ ... }} else {{ ... }}` cannot be used as a runtime value expression; "
-                f"use a statement `if`/`else` (when the condition is `trace`-authorized) or branchless `select(cond, a, b)` (when both arms are safe to evaluate)"
+                f"use a statement `if`/`else` (when the condition is `vartime`) or branchless `select(cond, a, b)` (when both arms are safe to evaluate)"
             )
         if isinstance(expr, SliceExpr):
             raise Ode2LowerErr(f"{self.src}: line {ln}: `{format_expr(expr)}` is a slice expression for a specification. "
@@ -817,7 +817,7 @@ class DirectLowerer:
                 comp_rw = self._name_byte_element(lowered, ename, fparams, free_vs)
             else:
                 comp_rw = format_expr(lowered)
-            self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {n_el}] {{\n    {comp_rw}\n}}")
+            self.extra_spec_fns.append(f"spec fn {dname}({fparams}) -> [{n_el}]{elem_ty_nm} {{\n    {comp_rw}\n}}")
             return dname, ", ".join(free_vs)
         eparams = f"{fparams}, {comp_e.var}: nat" if fparams else f"{comp_e.var}: nat"
         index = comp_e.var if "__i" in free_vs else "__i"
@@ -827,7 +827,7 @@ class DirectLowerer:
             f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
         )
         self.extra_spec_fns.append(
-            f"spec fn {dname}({fparams}) -> [u8; {n_el * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for {index} in 0..{n_el}])\n}}"
+            f"spec fn {dname}({fparams}) -> [{n_el * eb_v}]u8 {{\n    le_bytes({eb_v}, [{ename}({eargs}) for {index} in 0..{n_el}])\n}}"
         )
         cargs = ", ".join(free_vs)
         return dname, cargs
@@ -1267,7 +1267,7 @@ class DirectLowerer:
 
         for p in fn.params:
             b = p.ty.base
-            ocl_params.append(f"{p.name}: {format_type(self._rw_spec_type(p.ty))}")
+            ocl_params.append(format_param(p.name, self._rw_spec_type(p.ty)))
             if isinstance(b, RefType):
                 ib = b.inner.base
                 if isinstance(ib, SliceType):
@@ -1301,8 +1301,8 @@ class DirectLowerer:
         if fn.extern_abi is None and len(out_caps) > 1:
             names = ", ".join(p.name for p in fn.params if p.name in out_caps)
             raise Ode2LowerErr(
-                f"{self.src}: line {fn.line}: callable `fn {fn.name}` has {len(out_caps)} `&out` parameters ({names}), "
-                f"but a callable `fn` may write at most one `&out` buffer/struct; pack multiple outputs into one `struct` "
+                f"{self.src}: line {fn.line}: callable `fn {fn.name}` has {len(out_caps)} `out` parameters ({names}), "
+                f"but a callable `fn` may write at most one `out` buffer/record; pack multiple outputs into one `record` "
                 f"(e.g. `struct Pair {{ ... }}`), split into one helper per output, or use `inline fn`"
             )
 
@@ -1669,7 +1669,7 @@ class DirectLowerer:
                                 f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
                             )
                             self.extra_spec_fns.append(
-                                f"spec fn {dname}({fparams}) -> [u8; {len(rw_elems) * eb_v}] {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{len(rw_elems)}])\n}}"
+                                f"spec fn {dname}({fparams}) -> [{len(rw_elems) * eb_v}]u8 {{\n    le_bytes({eb_v}, [{ename}({eargs}) for __i in 0..{len(rw_elems)}])\n}}"
                             )
                             cargs = ", ".join(free_vs)
                             ocl_clauses.append(f"ensures {lnm} == {dname}({cargs})")
@@ -1788,7 +1788,7 @@ class DirectLowerer:
             if len(widths) != 1 or next(iter(widths)) not in (1, 2, 4, 8):
                 raise Ode2LowerErr(
                     f"{self.src}: line {fn.line}: field-by-field `ensures` on `{snm}` (`{sn}`) requires uniform scalar field width "
-                    f"(all `u64`, `u32`, `u16`, or `u8`); for small bounded flags/counts, return them from a scalar helper `-> u64<0..N>` so callers keep the tight bound"
+                    f"(all `u64`, `u32`, `u16`, or `u8`); for small bounded flags/counts, return them from a scalar helper `-> u64 in 0..N` so callers keep the tight bound"
                 )
             eb = next(iter(widths))
             elem_ty_nm = {1: "u8", 2: "u16", 4: "u32", 8: "u64"}[eb]
@@ -1836,7 +1836,7 @@ class DirectLowerer:
                             )
             if direct_body is not None and direct_all_simple:
                 self.extra_spec_fns.append(
-                    f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_rw)}] {{\n    [{direct_body} for __i in 0..{len(exprs_rw)}]\n}}"
+                    f"spec fn {dname}({fparams}) -> [{len(exprs_rw)}]{elem_ty_nm} {{\n    [{direct_body} for __i in 0..{len(exprs_rw)}]\n}}"
                 )
             else:
                 ename = f"__ode2_elem_{fn.name}_{snm}_{self._comp_seq}"
@@ -1853,7 +1853,7 @@ class DirectLowerer:
                     f"spec fn {ename}({eparams}) -> {elem_ty_nm} {{\n    {ebody}\n}}"
                 )
                 self.extra_spec_fns.append(
-                    f"spec fn {dname}({fparams}) -> [{elem_ty_nm}; {len(exprs_rw)}] {{\n    [{ename}({eargs}) for __i in 0..{len(exprs_rw)}]\n}}"
+                    f"spec fn {dname}({fparams}) -> [{len(exprs_rw)}]{elem_ty_nm} {{\n    [{ename}({eargs}) for __i in 0..{len(exprs_rw)}]\n}}"
                 )
             ocl_clauses.append(f"ensures {snm} == {dname}({', '.join(free_vs)})")
 

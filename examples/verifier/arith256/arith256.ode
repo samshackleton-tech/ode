@@ -17,34 +17,34 @@ const M62_MASK: u64 = 4611686018427387903
 const M63: u64 = 9223372036854775807
 const M63_HI: u64 = 9223372036854775808
 
-struct U128 { hi: trace u64, lo: trace u64 }
-struct U256 { w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64 }
-struct QR256 {
-    q3: trace u64, q2: trace u64, q1: trace u64, q0: trace u64,
-    r3: trace u64, r2: trace u64, r1: trace u64, r0: trace u64,
+record U128 { hi: vartime u64, lo: vartime u64 }
+record U256 { w3: vartime u64, w2: vartime u64, w1: vartime u64, w0: vartime u64 }
+record QR256 {
+    q3: vartime u64, q2: vartime u64, q1: vartime u64, q0: vartime u64,
+    r3: vartime u64, r2: vartime u64, r1: vartime u64, r0: vartime u64,
 }
 
 // --- Part 1: Line, token, and small-nat scanners ---
 
-fn find_lf(s: &[trace u8], start: trace u64) -> trace u64<0..1048577>
+fn find_lf(s: []vartime u8, start: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= s.len
     ensures result == spec.lf_at(s, start)
     stack(64)
 {
-    var p: trace u64 := start
+    var p: vartime u64 := start
     while p < s.len
         invariant start <= p, p <= s.len
         invariant spec.lf_at(s, start) == spec.lf_at(s, p)
         decreases s.len - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         if b == 10 { return p }
         p := p + 1
     }
     return s.len
 }
 
-fn find_cend(s: &[trace u8], start: trace u64) -> trace u64<0..1048577>
+fn find_cend(s: []vartime u8, start: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= s.len
     ensures result == spec.line_cend(s, start)
     stack(128)
@@ -52,14 +52,14 @@ fn find_cend(s: &[trace u8], start: trace u64) -> trace u64<0..1048577>
     let lf = find_lf(s, start)
     if lf < s.len {
         if lf > start {
-            let b: trace u64 = s[lf - 1]
+            let b: vartime u64 = s[lf - 1]
             if b == 13 { return lf - 1 }
         }
     }
     return lf
 }
 
-fn find_next(s: &[trace u8], start: trace u64) -> trace u64<0..1048577>
+fn find_next(s: []vartime u8, start: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= s.len
     ensures result == spec.line_next(s, start)
     stack(128)
@@ -69,18 +69,18 @@ fn find_next(s: &[trace u8], start: trace u64) -> trace u64<0..1048577>
     return s.len
 }
 
-fn check_ascii(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0..2>
+fn check_ascii(s: []vartime u8, start: vartime u64, cend: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.line_ascii_ok(s, start, cend)
     stack(64)
 {
-    var p: trace u64 := start
+    var p: vartime u64 := start
     while p < cend
         invariant start <= p, p <= cend
         invariant spec.line_ascii_ok(s, start, cend) == spec.line_ascii_ok(s, p, cend)
         decreases cend - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         if b < 32 { return 0 }
         if b >= 127 { return 0 }
         p := p + 1
@@ -88,74 +88,74 @@ fn check_ascii(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0
     return 1
 }
 
-fn adv_sp(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn adv_sp(s: []vartime u8, start: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.skip_sp(s, start, cend)
     stack(64)
 {
-    var p: trace u64 := start
+    var p: vartime u64 := start
     while p < cend
         invariant start <= p, p <= cend
         invariant spec.skip_sp(s, start, cend) == spec.skip_sp(s, p, cend)
         decreases cend - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         if b != 32 { return p }
         p := p + 1
     }
     return cend
 }
 
-fn adv_tok(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn adv_tok(s: []vartime u8, start: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.tok_end(s, start, cend)
     stack(64)
 {
-    var p: trace u64 := start
+    var p: vartime u64 := start
     while p < cend
         invariant start <= p, p <= cend
         invariant spec.tok_end(s, start, cend) == spec.tok_end(s, p, cend)
         decreases cend - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         if b == 32 { return p }
         p := p + 1
     }
     return cend
 }
 
-fn find_colon(s: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..1048577>
+fn find_colon(s: []vartime u8, start: vartime u64, end: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= end, end <= s.len
     ensures result == spec.colon_at(s, start, end)
     stack(64)
 {
-    var p: trace u64 := start
+    var p: vartime u64 := start
     while p < end
         invariant start <= p, p <= end
         invariant spec.colon_at(s, start, end) == spec.colon_at(s, p, end)
         decreases end - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         if b == 58 { return p }
         p := p + 1
     }
     return end
 }
 
-fn read_small_nat(s: &[trace u8], start: trace u64, end: trace u64, lim: trace u64<1..1000000>) -> trace u64
+fn read_small_nat(s: []vartime u8, start: vartime u64, end: vartime u64, lim: vartime u64 in 1..1000000) -> vartime u64
     requires s.len <= 1048576, end <= s.len
     ensures result == spec.parse_small_nat(s, start, end, lim)
     stack(64)
 {
     if start >= end { return lim }
-    var p: trace u64 := start
-    var acc: trace u64 := 0
+    var p: vartime u64 := start
+    var acc: vartime u64 := 0
     while p < end
         invariant start <= p, p <= end, acc < lim
         invariant spec.small_dec(s, start, end, 0, lim) == spec.small_dec(s, p, end, acc, lim)
         decreases end - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         if b < 48 { return lim }
         if b > 57 { return lim }
         let d = b - 48
@@ -169,84 +169,84 @@ fn read_small_nat(s: &[trace u8], start: trace u64, end: trace u64, lim: trace u
 
 // --- Part 2: 128-bit and 254-bit arithmetic & decimal/hex decoders ---
 
-fn add128_lo(out: &out U128, a1: trace u64, a0: trace u64, b1: trace u64, b0: trace u64) -> trace u64<0..2>
-    ensures out.hi == ((a1 * 18446744073709551616 + a0) + (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 / 18446744073709551616,
-            out.lo == ((a1 * 18446744073709551616 + a0) + (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 % 18446744073709551616,
+fn add128_lo(out dst: U128, a1: vartime u64, a0: vartime u64, b1: vartime u64, b0: vartime u64) -> vartime u64 in 0..2
+    ensures dst.hi == ((a1 * 18446744073709551616 + a0) + (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 / 18446744073709551616,
+            dst.lo == ((a1 * 18446744073709551616 + a0) + (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 % 18446744073709551616,
             result == ((a1 * 18446744073709551616 + a0) + (b1 * 18446744073709551616 + b0)) / 340282366920938463463374607431768211456
     stack(64)
 {
     let s0 = a0 +% b0
-    var c0: trace u64 := 0
+    var c0: vartime u64 := 0
     if s0 < a0 { c0 := 1 }
     let t1 = a1 +% b1
-    var c1: trace u64 := 0
+    var c1: vartime u64 := 0
     if t1 < a1 { c1 := 1 }
     let s1 = t1 +% c0
     if s1 < t1 { c1 := c1 + 1 }
-    out.hi := s1; out.lo := s0
+    dst.hi := s1; dst.lo := s0
     return c1
 }
 
-fn add126_hi(out: &out U128, a3: trace u64<0..4611686018427387904>, a2: trace u64, b3: trace u64<0..4611686018427387904>, b2: trace u64, c: trace u64<0..2>) -> trace u64<0..2>
-    ensures out.hi < 4611686018427387904,
-            out.hi == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) % 85070591730234615865843651857942052864 / 18446744073709551616,
-            out.lo == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) % 85070591730234615865843651857942052864 % 18446744073709551616,
+fn add126_hi(out dst: U128, a3: vartime u64 in 0..4611686018427387904, a2: vartime u64, b3: vartime u64 in 0..4611686018427387904, b2: vartime u64, c: vartime u64 in 0..2) -> vartime u64 in 0..2
+    ensures dst.hi < 4611686018427387904,
+            dst.hi == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) % 85070591730234615865843651857942052864 / 18446744073709551616,
+            dst.lo == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) % 85070591730234615865843651857942052864 % 18446744073709551616,
             result == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) / 85070591730234615865843651857942052864
     stack(64)
 {
     let t2 = a2 +% b2
-    var c2: trace u64 := 0
+    var c2: vartime u64 := 0
     if t2 < a2 { c2 := 1 }
     let s2 = t2 +% c
     if s2 < t2 { c2 := c2 + 1 }
     let s3 = a3 + b3 + c2
     if s3 >= M62 {
-        out.hi := s3 - M62; out.lo := s2
+        dst.hi := s3 - M62; dst.lo := s2
         return 1
     }
-    out.hi := s3; out.lo := s2
+    dst.hi := s3; dst.lo := s2
     return 0
 }
 
-fn sub128_lo(out: &out U128, a1: trace u64, a0: trace u64, b1: trace u64, b0: trace u64) -> trace u64<0..2>
-    ensures out.hi == (340282366920938463463374607431768211456 + (a1 * 18446744073709551616 + a0) - (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 / 18446744073709551616,
-            out.lo == (340282366920938463463374607431768211456 + (a1 * 18446744073709551616 + a0) - (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 % 18446744073709551616,
+fn sub128_lo(out dst: U128, a1: vartime u64, a0: vartime u64, b1: vartime u64, b0: vartime u64) -> vartime u64 in 0..2
+    ensures dst.hi == (340282366920938463463374607431768211456 + (a1 * 18446744073709551616 + a0) - (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 / 18446744073709551616,
+            dst.lo == (340282366920938463463374607431768211456 + (a1 * 18446744073709551616 + a0) - (b1 * 18446744073709551616 + b0)) % 340282366920938463463374607431768211456 % 18446744073709551616,
             result == 1 - (340282366920938463463374607431768211456 + (a1 * 18446744073709551616 + a0) - (b1 * 18446744073709551616 + b0)) / 340282366920938463463374607431768211456
     stack(64)
 {
     let d0 = a0 -% b0
-    var bw0: trace u64 := 0
+    var bw0: vartime u64 := 0
     if a0 < b0 { bw0 := 1 }
     let t1 = a1 -% b1
-    var bw1: trace u64 := 0
+    var bw1: vartime u64 := 0
     if a1 < b1 { bw1 := 1 }
     let d1 = t1 -% bw0
     if t1 < bw0 { bw1 := 1 }
-    out.hi := d1; out.lo := d0
+    dst.hi := d1; dst.lo := d0
     return bw1
 }
 
-fn sub126_hi_mod(out: &out U128, a3: trace u64<0..9223372036854775808>, a2: trace u64, b3: trace u64<0..4611686018427387904>, b2: trace u64, bw: trace u64<0..2>)
-    ensures out.hi < 4611686018427387904,
-            out.hi == (((a3 * 18446744073709551616 + a2) + 85070591730234615865843651857942052864 - (b3 * 18446744073709551616 + b2) - bw) % 85070591730234615865843651857942052864) / 18446744073709551616,
-            out.lo == (((a3 * 18446744073709551616 + a2) + 85070591730234615865843651857942052864 - (b3 * 18446744073709551616 + b2) - bw) % 85070591730234615865843651857942052864) % 18446744073709551616
+fn sub126_hi_mod(out dst: U128, a3: vartime u64 in 0..9223372036854775808, a2: vartime u64, b3: vartime u64 in 0..4611686018427387904, b2: vartime u64, bw: vartime u64 in 0..2)
+    ensures dst.hi < 4611686018427387904,
+            dst.hi == (((a3 * 18446744073709551616 + a2) + 85070591730234615865843651857942052864 - (b3 * 18446744073709551616 + b2) - bw) % 85070591730234615865843651857942052864) / 18446744073709551616,
+            dst.lo == (((a3 * 18446744073709551616 + a2) + 85070591730234615865843651857942052864 - (b3 * 18446744073709551616 + b2) - bw) % 85070591730234615865843651857942052864) % 18446744073709551616
     stack(64)
 {
     let t2 = a2 -% b2
-    var bw2: trace u64 := 0
+    var bw2: vartime u64 := 0
     if a2 < b2 { bw2 := 1 }
     let d2 = t2 -% bw
     if t2 < bw { bw2 := bw2 + 1 }
-    var d3: trace u64 := a3 + M62 - b3 - bw2
+    var d3: vartime u64 := a3 + M62 - b3 - bw2
     if d3 >= M63_HI { d3 := d3 - M63_HI }
     else if d3 >= M62 { d3 := d3 - M62 }
-    out.hi := d3; out.lo := d2
+    dst.hi := d3; dst.lo := d2
 }
 
-fn mul10_u64(out: &out U128, a: trace u64, c: trace u64<0..10>)
-    ensures out.hi < 10,
-            out.hi == (a * 10 + c) / 18446744073709551616,
-            out.lo == (a * 10 + c) % 18446744073709551616
+fn mul10_u64(out dst: U128, a: vartime u64, c: vartime u64 in 0..10)
+    ensures dst.hi < 10,
+            dst.hi == (a * 10 + c) / 18446744073709551616,
+            dst.lo == (a * 10 + c) % 18446744073709551616
     stack(64)
 {
     let c8 = a >> 61
@@ -254,81 +254,81 @@ fn mul10_u64(out: &out U128, a: trace u64, c: trace u64<0..10>)
     let c2 = a >> 63
     let a2 = (a & M63) << 1
     let s0 = a8 +% a2
-    var k0: trace u64 := 0
+    var k0: vartime u64 := 0
     if s0 < a8 { k0 := 1 }
     let s1 = s0 +% c
-    var k1: trace u64 := 0
+    var k1: vartime u64 := 0
     if s1 < s0 { k1 := 1 }
-    out.hi := c8 + c2 + k0 + k1
-    out.lo := s1
+    dst.hi := c8 + c2 + k0 + k1
+    dst.lo := s1
 }
 
-fn mul10_u128_add(out: &out U128, a1: trace u64, a0: trace u64, d: trace u64<0..10>) -> trace u64<0..10>
-    ensures out.hi == ((a1 * 18446744073709551616 + a0) * 10 + d) % 340282366920938463463374607431768211456 / 18446744073709551616,
-            out.lo == ((a1 * 18446744073709551616 + a0) * 10 + d) % 340282366920938463463374607431768211456 % 18446744073709551616,
+fn mul10_u128_add(out dst: U128, a1: vartime u64, a0: vartime u64, d: vartime u64 in 0..10) -> vartime u64 in 0..10
+    ensures dst.hi == ((a1 * 18446744073709551616 + a0) * 10 + d) % 340282366920938463463374607431768211456 / 18446744073709551616,
+            dst.lo == ((a1 * 18446744073709551616 + a0) * 10 + d) % 340282366920938463463374607431768211456 % 18446744073709551616,
             result == ((a1 * 18446744073709551616 + a0) * 10 + d) / 340282366920938463463374607431768211456
     stack(192)
 {
     frame var t0: U128
     frame var t1: U128
-    mul10_u64(&t0, a0, d)
-    mul10_u64(&t1, a1, t0.hi)
-    out.lo := t0.lo
-    out.hi := t1.lo
+    mul10_u64(t0, a0, d)
+    mul10_u64(t1, a1, t0.hi)
+    dst.lo := t0.lo
+    dst.hi := t1.lo
     return t1.hi
 }
 
-fn mul10_u62(out: &out U128, a: trace u64<0..4611686018427387904>, c: trace u64<0..10>)
-    ensures out.hi < 10, out.lo < 4611686018427387904,
-            out.hi == (a * 10 + c) / 4611686018427387904,
-            out.lo == (a * 10 + c) % 4611686018427387904
+fn mul10_u62(out dst: U128, a: vartime u64 in 0..4611686018427387904, c: vartime u64 in 0..10)
+    ensures dst.hi < 10, dst.lo < 4611686018427387904,
+            dst.hi == (a * 10 + c) / 4611686018427387904,
+            dst.lo == (a * 10 + c) % 4611686018427387904
     stack(64)
 {
     let q8 = a >> 59
     let r8 = (a & 576460752303423487) << 3
     let q2 = a >> 61
     let r2 = (a & M61) << 1
-    var s: trace u64 := r8 + r2 + c
-    var k: trace u64 := q8 + q2
+    var s: vartime u64 := r8 + r2 + c
+    var k: vartime u64 := q8 + q2
     if s >= M62 { s := s - M62; k := k + 1 }
     if s >= M62 { s := s - M62; k := k + 1 }
-    out.hi := k
-    out.lo := s
+    dst.hi := k
+    dst.lo := s
 }
 
-fn mul10_u126_add(out: &out U128, a3: trace u64<0..4611686018427387904>, a2: trace u64, c: trace u64<0..10>) -> trace u64<0..10>
-    ensures out.hi < 4611686018427387904,
-            out.hi == (a3 * 10 + (a2 * 10 + c) / 18446744073709551616) % 4611686018427387904,
-            out.lo == (a2 * 10 + c) % 18446744073709551616,
+fn mul10_u126_add(out dst: U128, a3: vartime u64 in 0..4611686018427387904, a2: vartime u64, c: vartime u64 in 0..10) -> vartime u64 in 0..10
+    ensures dst.hi < 4611686018427387904,
+            dst.hi == (a3 * 10 + (a2 * 10 + c) / 18446744073709551616) % 4611686018427387904,
+            dst.lo == (a2 * 10 + c) % 18446744073709551616,
             result == (a3 * 10 + (a2 * 10 + c) / 18446744073709551616) / 4611686018427387904
     stack(192)
 {
     frame var t2: U128
     frame var t3: U128
-    mul10_u64(&t2, a2, c)
-    mul10_u62(&t3, a3, t2.hi)
-    out.hi := t3.lo
-    out.lo := t2.lo
+    mul10_u64(t2, a2, c)
+    mul10_u62(t3, a3, t2.hi)
+    dst.hi := t3.lo
+    dst.lo := t2.lo
     return t3.hi
 }
 
-fn mul16_u128_add(out: &out U128, a1: trace u64, a0: trace u64, d: trace u64<0..16>) -> trace u64<0..16>
-    ensures out.hi == ((a1 * 18446744073709551616 + a0) * 16 + d) % 340282366920938463463374607431768211456 / 18446744073709551616,
-            out.lo == ((a1 * 18446744073709551616 + a0) * 16 + d) % 340282366920938463463374607431768211456 % 18446744073709551616,
+fn mul16_u128_add(out dst: U128, a1: vartime u64, a0: vartime u64, d: vartime u64 in 0..16) -> vartime u64 in 0..16
+    ensures dst.hi == ((a1 * 18446744073709551616 + a0) * 16 + d) % 340282366920938463463374607431768211456 / 18446744073709551616,
+            dst.lo == ((a1 * 18446744073709551616 + a0) * 16 + d) % 340282366920938463463374607431768211456 % 18446744073709551616,
             result == ((a1 * 18446744073709551616 + a0) * 16 + d) / 340282366920938463463374607431768211456
     stack(64)
 {
     let c0 = a0 >> 60
     let c1 = a1 >> 60
-    out.lo := ((a0 & M60) << 4) + d
-    out.hi := ((a1 & M60) << 4) + c0
+    dst.lo := ((a0 & M60) << 4) + d
+    dst.hi := ((a1 & M60) << 4) + c0
     return c1
 }
 
-fn mul16_u126_add(out: &out U128, a3: trace u64<0..4611686018427387904>, a2: trace u64, c: trace u64<0..16>) -> trace u64<0..16>
-    ensures out.hi < 4611686018427387904,
-            out.hi == ((a3 * 18446744073709551616 + a2) * 16 + c) % 85070591730234615865843651857942052864 / 18446744073709551616,
-            out.lo == ((a3 * 18446744073709551616 + a2) * 16 + c) % 85070591730234615865843651857942052864 % 18446744073709551616,
+fn mul16_u126_add(out dst: U128, a3: vartime u64 in 0..4611686018427387904, a2: vartime u64, c: vartime u64 in 0..16) -> vartime u64 in 0..16
+    ensures dst.hi < 4611686018427387904,
+            dst.hi == ((a3 * 18446744073709551616 + a2) * 16 + c) % 85070591730234615865843651857942052864 / 18446744073709551616,
+            dst.lo == ((a3 * 18446744073709551616 + a2) * 16 + c) % 85070591730234615865843651857942052864 % 18446744073709551616,
             result == ((a3 * 18446744073709551616 + a2) * 16 + c) / 85070591730234615865843651857942052864
     stack(64)
 {
@@ -336,23 +336,23 @@ fn mul16_u126_add(out: &out U128, a3: trace u64<0..4611686018427387904>, a2: tra
     let lo_out = ((a2 & M60) << 4) + c
     let top = a3 >> 58
     let hi_mod = ((a3 & 288230376151711743) << 4) + c2
-    out.hi := hi_mod; out.lo := lo_out
+    dst.hi := hi_mod; dst.lo := lo_out
     return top
 }
 
-fn read_dec254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
+fn read_dec254(out dst: U256, s: []vartime u8, start: vartime u64, end: vartime u64)
     requires s.len <= 1048576, start <= end, end <= s.len
-    ensures out.w3 == spec.dec254_half(s, start, end, 0, 0, 1) / 18446744073709551616,
-            out.w2 == spec.dec254_half(s, start, end, 0, 0, 1) % 18446744073709551616,
-            out.w1 == spec.dec254_half(s, start, end, 0, 0, 0) / 18446744073709551616,
-            out.w0 == spec.dec254_half(s, start, end, 0, 0, 0) % 18446744073709551616
+    ensures dst.w3 == spec.dec254_half(s, start, end, 0, 0, 1) / 18446744073709551616,
+            dst.w2 == spec.dec254_half(s, start, end, 0, 0, 1) % 18446744073709551616,
+            dst.w1 == spec.dec254_half(s, start, end, 0, 0, 0) / 18446744073709551616,
+            dst.w0 == spec.dec254_half(s, start, end, 0, 0, 0) % 18446744073709551616
     stack(448)
 {
-    frame var p: trace u64 := start
-    frame var a3: trace u64 := 0
-    frame var a2: trace u64 := 0
-    frame var a1: trace u64 := 0
-    frame var a0: trace u64 := 0
+    frame var p: vartime u64 := start
+    frame var a3: vartime u64 := 0
+    frame var a2: vartime u64 := 0
+    frame var a1: vartime u64 := 0
+    frame var a0: vartime u64 := 0
     frame var tlo: U128
     frame var thi: U128
     while p < end
@@ -361,20 +361,20 @@ fn read_dec254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
         invariant spec.dec254_half(s, start, end, 0, 0, 0) == spec.dec254_half(s, p, end, a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, 0)
         decreases end - p
     {
-        let b: trace u64 = s[p]
-        if b < 48 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        if b > 57 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        let b: vartime u64 = s[p]
+        if b < 48 { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        if b > 57 { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         let d = b - 48
-        let c = mul10_u128_add(&tlo, a1, a0, d)
-        let ov = mul10_u126_add(&thi, a3, a2, c)
-        if ov > 0 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        let c = mul10_u128_add(tlo, a1, a0, d)
+        let ov = mul10_u126_add(thi, a3, a2, c)
+        if ov > 0 { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         a3 := thi.hi; a2 := thi.lo; a1 := tlo.hi; a0 := tlo.lo
         p := p + 1
     }
-    out.w3 := a3; out.w2 := a2; out.w1 := a1; out.w0 := a0
+    dst.w3 := a3; dst.w2 := a2; dst.w1 := a1; dst.w0 := a0
 }
 
-fn hex_d(c: trace u64<0..256>) -> trace u64<0..17>
+fn hex_d(c: vartime u64 in 0..256) -> vartime u64 in 0..17
     ensures result == spec.hex_digit(c)
     stack(32)
 {
@@ -384,19 +384,19 @@ fn hex_d(c: trace u64<0..256>) -> trace u64<0..17>
     return 16
 }
 
-fn read_hex254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
+fn read_hex254(out dst: U256, s: []vartime u8, start: vartime u64, end: vartime u64)
     requires s.len <= 1048576, start <= end, end <= s.len
-    ensures out.w3 == spec.hex254_half(s, start, end, 0, 0, 1) / 18446744073709551616,
-            out.w2 == spec.hex254_half(s, start, end, 0, 0, 1) % 18446744073709551616,
-            out.w1 == spec.hex254_half(s, start, end, 0, 0, 0) / 18446744073709551616,
-            out.w0 == spec.hex254_half(s, start, end, 0, 0, 0) % 18446744073709551616
+    ensures dst.w3 == spec.hex254_half(s, start, end, 0, 0, 1) / 18446744073709551616,
+            dst.w2 == spec.hex254_half(s, start, end, 0, 0, 1) % 18446744073709551616,
+            dst.w1 == spec.hex254_half(s, start, end, 0, 0, 0) / 18446744073709551616,
+            dst.w0 == spec.hex254_half(s, start, end, 0, 0, 0) % 18446744073709551616
     stack(256)
 {
-    frame var p: trace u64 := start
-    frame var a3: trace u64 := 0
-    frame var a2: trace u64 := 0
-    frame var a1: trace u64 := 0
-    frame var a0: trace u64 := 0
+    frame var p: vartime u64 := start
+    frame var a3: vartime u64 := 0
+    frame var a2: vartime u64 := 0
+    frame var a1: vartime u64 := 0
+    frame var a0: vartime u64 := 0
     frame var tlo: U128
     frame var thi: U128
     while p < end
@@ -405,113 +405,113 @@ fn read_hex254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
         invariant spec.hex254_half(s, start, end, 0, 0, 0) == spec.hex254_half(s, p, end, a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, 0)
         decreases end - p
     {
-        let b: trace u64 = s[p]
+        let b: vartime u64 = s[p]
         let d = hex_d(b)
-        if d >= 16 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        let c = mul16_u128_add(&tlo, a1, a0, d)
-        let ov = mul16_u126_add(&thi, a3, a2, c)
-        if ov > 0 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        if d >= 16 { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        let c = mul16_u128_add(tlo, a1, a0, d)
+        let ov = mul16_u126_add(thi, a3, a2, c)
+        if ov > 0 { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         a3 := thi.hi; a2 := thi.lo; a1 := tlo.hi; a0 := tlo.lo
         p := p + 1
     }
-    out.w3 := a3; out.w2 := a2; out.w1 := a1; out.w0 := a0
+    dst.w3 := a3; dst.w2 := a2; dst.w1 := a1; dst.w0 := a0
 }
 
-fn read_u254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
+fn read_u254(out dst: U256, s: []vartime u8, start: vartime u64, end: vartime u64)
     requires s.len <= 1048576, end <= s.len
-    ensures out.w3 == spec.parse_u254_h(s, start, end, 1) / 18446744073709551616,
-            out.w2 == spec.parse_u254_h(s, start, end, 1) % 18446744073709551616,
-            out.w1 == spec.parse_u254_h(s, start, end, 0) / 18446744073709551616,
-            out.w0 == spec.parse_u254_h(s, start, end, 0) % 18446744073709551616
+    ensures dst.w3 == spec.parse_u254_h(s, start, end, 1) / 18446744073709551616,
+            dst.w2 == spec.parse_u254_h(s, start, end, 1) % 18446744073709551616,
+            dst.w1 == spec.parse_u254_h(s, start, end, 0) / 18446744073709551616,
+            dst.w0 == spec.parse_u254_h(s, start, end, 0) % 18446744073709551616
     stack(512)
 {
-    if start >= end { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    read_dec254(out, s, start, end)
+    if start >= end { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    read_dec254(dst, s, start, end)
 }
 
-fn read_rmag254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
+fn read_rmag254(out dst: U256, s: []vartime u8, start: vartime u64, end: vartime u64)
     requires s.len <= 1048576, end <= s.len
-    ensures out.w3 == spec.parse_rmag_h(s, start, end, 1) / 18446744073709551616,
-            out.w2 == spec.parse_rmag_h(s, start, end, 1) % 18446744073709551616,
-            out.w1 == spec.parse_rmag_h(s, start, end, 0) / 18446744073709551616,
-            out.w0 == spec.parse_rmag_h(s, start, end, 0) % 18446744073709551616
+    ensures dst.w3 == spec.parse_rmag_h(s, start, end, 1) / 18446744073709551616,
+            dst.w2 == spec.parse_rmag_h(s, start, end, 1) % 18446744073709551616,
+            dst.w1 == spec.parse_rmag_h(s, start, end, 0) / 18446744073709551616,
+            dst.w0 == spec.parse_rmag_h(s, start, end, 0) % 18446744073709551616
     stack(512)
 {
-    if start >= end { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if start >= end { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     if start + 2 <= end {
-        let b0: trace u64 = s[start]
+        let b0: vartime u64 = s[start]
         if b0 == 48 {
-            let b1: trace u64 = s[start + 1]
+            let b1: vartime u64 = s[start + 1]
             if b1 == 120 {
-                if start + 2 >= end { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-                read_hex254(out, s, start + 2, end)
+                if start + 2 >= end { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+                read_hex254(dst, s, start + 2, end)
                 return
             }
             if b1 == 88 {
-                if start + 2 >= end { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-                read_hex254(out, s, start + 2, end)
+                if start + 2 >= end { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+                read_hex254(dst, s, start + 2, end)
                 return
             }
         }
     }
-    read_dec254(out, s, start, end)
+    read_dec254(dst, s, start, end)
 }
 
-fn bias_s254(out: &out U256, frame neg: trace u64<0..2>, frame m3: trace u64, frame m2: trace u64, frame m1: trace u64, frame m0: trace u64)
-    ensures out.w3 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) / 18446744073709551616,
-            out.w2 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) % 18446744073709551616,
-            out.w1 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) / 18446744073709551616,
-            out.w0 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) % 18446744073709551616
+fn bias_s254(out dst: U256, frame neg: vartime u64 in 0..2, frame m3: vartime u64, frame m2: vartime u64, frame m1: vartime u64, frame m0: vartime u64)
+    ensures dst.w3 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) / 18446744073709551616,
+            dst.w2 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) % 18446744073709551616,
+            dst.w1 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) / 18446744073709551616,
+            dst.w0 == spec.bias_s254_h(neg, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) % 18446744073709551616
     stack(96)
 {
     if m3 >= M62 {
-        out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0
+        dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
         return
     }
     if neg == 0 {
-        out.w3 := M62 + m3; out.w2 := m2; out.w1 := m1; out.w0 := m0
+        dst.w3 := M62 + m3; dst.w2 := m2; dst.w1 := m1; dst.w0 := m0
         return
     }
     if m1 == 0 {
         if m0 == 0 {
             if m2 == 0 {
-                out.w3 := M62 - m3; out.w2 := 0; out.w1 := 0; out.w0 := 0
+                dst.w3 := M62 - m3; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
                 return
             }
-            out.w3 := M62_MASK - m3; out.w2 := 0 -% m2; out.w1 := 0; out.w0 := 0
+            dst.w3 := M62_MASK - m3; dst.w2 := 0 -% m2; dst.w1 := 0; dst.w0 := 0
             return
         }
     }
     let lo0 = 0 -% m0
-    var bw0: trace u64 := 0
+    var bw0: vartime u64 := 0
     if m0 > 0 { bw0 := 1 }
     let lo1 = (0 -% m1) -% bw0
     let hi2 = 18446744073709551615 - m2
     let hi3 = M62_MASK - m3
-    out.w3 := hi3; out.w2 := hi2; out.w1 := lo1; out.w0 := lo0
+    dst.w3 := hi3; dst.w2 := hi2; dst.w1 := lo1; dst.w0 := lo0
 }
 
-fn read_s254(out: &out U256, s: &[trace u8], start: trace u64, end: trace u64)
+fn read_s254(out dst: U256, s: []vartime u8, start: vartime u64, end: vartime u64)
     requires s.len <= 1048576, end <= s.len
-    ensures out.w3 == spec.parse_s254_h(s, start, end, 1) / 18446744073709551616,
-            out.w2 == spec.parse_s254_h(s, start, end, 1) % 18446744073709551616,
-            out.w1 == spec.parse_s254_h(s, start, end, 0) / 18446744073709551616,
-            out.w0 == spec.parse_s254_h(s, start, end, 0) % 18446744073709551616
+    ensures dst.w3 == spec.parse_s254_h(s, start, end, 1) / 18446744073709551616,
+            dst.w2 == spec.parse_s254_h(s, start, end, 1) % 18446744073709551616,
+            dst.w1 == spec.parse_s254_h(s, start, end, 0) / 18446744073709551616,
+            dst.w0 == spec.parse_s254_h(s, start, end, 0) % 18446744073709551616
     stack(640)
 {
-    if start >= end { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if start >= end { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     frame var m: U256
-    let b0: trace u64 = s[start]
+    let b0: vartime u64 = s[start]
     if b0 == 45 {
-        read_rmag254(&m, s, start + 1, end)
-        bias_s254(out, 1, m.w3, m.w2, m.w1, m.w0)
+        read_rmag254(m, s, start + 1, end)
+        bias_s254(dst, 1, m.w3, m.w2, m.w1, m.w0)
         return
     }
-    read_rmag254(&m, s, start, end)
-    bias_s254(out, 0, m.w3, m.w2, m.w1, m.w0)
+    read_rmag254(m, s, start, end)
+    bias_s254(dst, 0, m.w3, m.w2, m.w1, m.w0)
 }
 
-fn check_zero_256(w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64) -> trace u64<0..2>
+fn check_zero_256(w3: vartime u64, w2: vartime u64, w1: vartime u64, w0: vartime u64) -> vartime u64 in 0..2
     ensures result == spec.is_zero_256(w3 * 18446744073709551616 + w2, w1 * 18446744073709551616 + w0)
     stack(32)
 {
@@ -522,7 +522,7 @@ fn check_zero_256(w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64) ->
     return 1
 }
 
-fn check_one_256(w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64) -> trace u64<0..2>
+fn check_one_256(w3: vartime u64, w2: vartime u64, w1: vartime u64, w0: vartime u64) -> vartime u64 in 0..2
     ensures result == spec.is_one_256(w3 * 18446744073709551616 + w2, w1 * 18446744073709551616 + w0)
     stack(32)
 {
@@ -533,91 +533,91 @@ fn check_one_256(w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64) -> 
     return 1
 }
 
-fn add128_hi(out: &out U128, a3: trace u64<0..9223372036854775808>, a2: trace u64, b3: trace u64<0..9223372036854775808>, b2: trace u64, c: trace u64<0..2>)
-    ensures out.hi == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) / 18446744073709551616,
-            out.lo == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) % 18446744073709551616
+fn add128_hi(out dst: U128, a3: vartime u64 in 0..9223372036854775808, a2: vartime u64, b3: vartime u64 in 0..9223372036854775808, b2: vartime u64, c: vartime u64 in 0..2)
+    ensures dst.hi == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) / 18446744073709551616,
+            dst.lo == ((a3 * 18446744073709551616 + a2) + (b3 * 18446744073709551616 + b2) + c) % 18446744073709551616
     stack(64)
 {
     let t2 = a2 +% b2
-    var c2: trace u64 := 0
+    var c2: vartime u64 := 0
     if t2 < a2 { c2 := 1 }
     let s2 = t2 +% c
     if s2 < t2 { c2 := c2 + 1 }
-    out.hi := a3 + b3 + c2
-    out.lo := s2
+    dst.hi := a3 + b3 + c2
+    dst.lo := s2
 }
 
-fn add_s254_chk(out: &out U256, frame s3: trace u64, frame s2: trace u64, frame s1: trace u64, frame s0: trace u64)
-    ensures out.w3 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 1) / 18446744073709551616,
-            out.w2 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 1) % 18446744073709551616,
-            out.w1 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 0) / 18446744073709551616,
-            out.w0 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 0) % 18446744073709551616
+fn add_s254_chk(out dst: U256, frame s3: vartime u64, frame s2: vartime u64, frame s1: vartime u64, frame s0: vartime u64)
+    ensures dst.w3 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_add_chk_h(s3 * 18446744073709551616 + s2, s1 * 18446744073709551616 + s0, 0) % 18446744073709551616
     stack(64)
 {
-    if s3 < M62 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if s3 < M62 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     if s3 == M62 {
         if s2 == 0 {
             if s1 == 0 {
-                if s0 == 0 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+                if s0 == 0 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
             }
         }
     }
-    if s3 >= 13835058055282163712 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    out.w3 := s3 - M62; out.w2 := s2; out.w1 := s1; out.w0 := s0
+    if s3 >= 13835058055282163712 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    dst.w3 := s3 - M62; dst.w2 := s2; dst.w1 := s1; dst.w0 := s0
 }
 
-fn add_s254(out: &out U256,
-            frame x3: trace u64, frame x2: trace u64, frame x1: trace u64, frame x0: trace u64,
-            frame y3: trace u64, frame y2: trace u64, frame y1: trace u64, frame y0: trace u64)
-    ensures out.w3 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 1) / 18446744073709551616,
-            out.w2 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 1) % 18446744073709551616,
-            out.w1 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 0) / 18446744073709551616,
-            out.w0 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 0) % 18446744073709551616
+fn add_s254(out dst: U256,
+            frame x3: vartime u64, frame x2: vartime u64, frame x1: vartime u64, frame x0: vartime u64,
+            frame y3: vartime u64, frame y2: vartime u64, frame y1: vartime u64, frame y0: vartime u64)
+    ensures dst.w3 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_add_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, y3 * 18446744073709551616 + y2, y1 * 18446744073709551616 + y0, 0) % 18446744073709551616
     stack(256)
 {
-    if x3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if y3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if x3 >= M63_HI { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if y3 >= M63_HI { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let xz = check_zero_256(x3, x2, x1, x0)
-    if xz == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if xz == 1 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let yz = check_zero_256(y3, y2, y1, y0)
-    if yz == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if yz == 1 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     frame var slo: U128
     frame var shi: U128
-    let c1 = add128_lo(&slo, x1, x0, y1, y0)
-    add128_hi(&shi, x3, x2, y3, y2, c1)
-    add_s254_chk(out, shi.hi, shi.lo, slo.hi, slo.lo)
+    let c1 = add128_lo(slo, x1, x0, y1, y0)
+    add128_hi(shi, x3, x2, y3, y2, c1)
+    add_s254_chk(dst, shi.hi, shi.lo, slo.hi, slo.lo)
 }
 
-fn shl1_u128(out: &out U128, a1: trace u64, a0: trace u64, bit: trace u64<0..2>) -> trace u64<0..2>
-    ensures out.hi == ((a1 * 18446744073709551616 + a0) % 170141183460469231731687303715884105728 * 2 + bit) / 18446744073709551616,
-            out.lo == ((a1 * 18446744073709551616 + a0) % 170141183460469231731687303715884105728 * 2 + bit) % 18446744073709551616,
+fn shl1_u128(out dst: U128, a1: vartime u64, a0: vartime u64, bit: vartime u64 in 0..2) -> vartime u64 in 0..2
+    ensures dst.hi == ((a1 * 18446744073709551616 + a0) % 170141183460469231731687303715884105728 * 2 + bit) / 18446744073709551616,
+            dst.lo == ((a1 * 18446744073709551616 + a0) % 170141183460469231731687303715884105728 * 2 + bit) % 18446744073709551616,
             result == (a1 * 18446744073709551616 + a0) / 170141183460469231731687303715884105728
     stack(64)
 {
     let c1 = a1 >> 63
     let c0 = a0 >> 63
-    out.hi := ((a1 & M63) << 1) + c0
-    out.lo := ((a0 & M63) << 1) + bit
+    dst.hi := ((a1 & M63) << 1) + c0
+    dst.lo := ((a0 & M63) << 1) + bit
     return c1
 }
 
-fn mul_u254_loop(out: &out U256,
-                 frame a3: trace u64<0..4611686018427387904>, frame a2: trace u64, frame a1: trace u64, frame a0: trace u64,
-                 frame b3: trace u64<0..4611686018427387904>, frame b2: trace u64, frame b1: trace u64, frame b0: trace u64)
-    ensures out.w3 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 1) / 18446744073709551616,
-            out.w2 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 1) % 18446744073709551616,
-            out.w1 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 0) / 18446744073709551616,
-            out.w0 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 0) % 18446744073709551616
+fn mul_u254_loop(out dst: U256,
+                 frame a3: vartime u64 in 0..4611686018427387904, frame a2: vartime u64, frame a1: vartime u64, frame a0: vartime u64,
+                 frame b3: vartime u64 in 0..4611686018427387904, frame b2: vartime u64, frame b1: vartime u64, frame b0: vartime u64)
+    ensures dst.w3 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 1) / 18446744073709551616,
+            dst.w2 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 1) % 18446744073709551616,
+            dst.w1 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 0) / 18446744073709551616,
+            dst.w0 == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0, 0, 254, 0) % 18446744073709551616
     stack(512)
 {
-    frame var ac3: trace u64 := 0
-    frame var ac2: trace u64 := 0
-    frame var ac1: trace u64 := 0
-    frame var ac0: trace u64 := 0
-    frame var x3: trace u64 := b3
-    frame var x2: trace u64 := b2
-    frame var x1: trace u64 := b1
-    frame var x0: trace u64 := b0
+    frame var ac3: vartime u64 := 0
+    frame var ac2: vartime u64 := 0
+    frame var ac1: vartime u64 := 0
+    frame var ac0: vartime u64 := 0
+    frame var x3: vartime u64 := b3
+    frame var x2: vartime u64 := b2
+    frame var x1: vartime u64 := b1
+    frame var x0: vartime u64 := b0
     frame var tlo: U128
     frame var thi: U128
     frame var nxl: U128
@@ -630,32 +630,32 @@ fn mul_u254_loop(out: &out U256,
                   == spec.mul254_half(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, ac3 * 18446744073709551616 + ac2, ac1 * 18446744073709551616 + ac0, 254 - i, 0)
     {
         let bit = x3 >> 61
-        let xc1 = shl1_u128(&nxl, x1, x0, 0)
+        let xc1 = shl1_u128(nxl, x1, x0, 0)
         let xc2 = x2 >> 63
         x3 := ((x3 & M61) << 1) + xc2
         x2 := ((x2 & M63) << 1) + xc1
         x1 := nxl.hi
         x0 := nxl.lo
         if ac3 >= 2305843009213693952 {
-            out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0
+            dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
             return
         }
-        let ac_c1 = shl1_u128(&ndl, ac1, ac0, 0)
+        let ac_c1 = shl1_u128(ndl, ac1, ac0, 0)
         let ac_c2 = ac2 >> 63
         let d3 = (ac3 << 1) + ac_c2
         let d2 = ((ac2 & M63) << 1) + ac_c1
         let d1 = ndl.hi
         let d0 = ndl.lo
         if bit == 1 {
-            let c = add128_lo(&tlo, d1, d0, a1, a0)
-            var ov: trace u64 := 0
+            let c = add128_lo(tlo, d1, d0, a1, a0)
+            var ov: vartime u64 := 0
             if c == 0 {
-                ov := add126_hi(&thi, d3, d2, a3, a2, 0)
+                ov := add126_hi(thi, d3, d2, a3, a2, 0)
             } else {
-                ov := add126_hi(&thi, d3, d2, a3, a2, 1)
+                ov := add126_hi(thi, d3, d2, a3, a2, 1)
             }
             if ov == 1 {
-                out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0
+                dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
                 return
             }
             ac3 := thi.hi; ac2 := thi.lo; ac1 := tlo.hi; ac0 := tlo.lo
@@ -663,27 +663,27 @@ fn mul_u254_loop(out: &out U256,
             ac3 := d3; ac2 := d2; ac1 := d1; ac0 := d0
         }
     }
-    out.w3 := ac3; out.w2 := ac2; out.w1 := ac1; out.w0 := ac0
+    dst.w3 := ac3; dst.w2 := ac2; dst.w1 := ac1; dst.w0 := ac0
 }
 
-fn mul_u254_fast(out: &out U256,
-                 frame a3: trace u64<0..4611686018427387904>, frame a2: trace u64, frame a1: trace u64, frame a0: trace u64,
-                 frame b3: trace u64, frame b2: trace u64, frame b1: trace u64, frame b0: trace u64)
-    ensures out.w3 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 1) / 18446744073709551616,
-            out.w2 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 1) % 18446744073709551616,
-            out.w1 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0) / 18446744073709551616,
-            out.w0 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0) % 18446744073709551616
+fn mul_u254_fast(out dst: U256,
+                 frame a3: vartime u64 in 0..4611686018427387904, frame a2: vartime u64, frame a1: vartime u64, frame a0: vartime u64,
+                 frame b3: vartime u64, frame b2: vartime u64, frame b1: vartime u64, frame b0: vartime u64)
+    ensures dst.w3 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 1) / 18446744073709551616,
+            dst.w2 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 1) % 18446744073709551616,
+            dst.w1 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0) / 18446744073709551616,
+            dst.w0 == spec.mul254_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, b3 * 18446744073709551616 + b2, b1 * 18446744073709551616 + b0, 0) % 18446744073709551616
     stack(640)
 {
     if b3 >= M62 {
-        out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0
+        dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
         return
     }
     if a3 == 0 {
         if a2 == 0 {
             if a1 == 0 {
                 if a0 == 1 {
-                    out.w3 := b3; out.w2 := b2; out.w1 := b1; out.w0 := b0
+                    dst.w3 := b3; dst.w2 := b2; dst.w1 := b1; dst.w0 := b0
                     return
                 }
             }
@@ -693,71 +693,71 @@ fn mul_u254_fast(out: &out U256,
         if b2 == 0 {
             if b1 == 0 {
                 if b0 == 0 {
-                    out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0
+                    dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
                     return
                 }
             }
         }
     }
-    mul_u254_loop(out, a3, a2, a1, a0, b3, b2, b1, b0)
+    mul_u254_loop(dst, a3, a2, a1, a0, b3, b2, b1, b0)
 }
 
-fn mul_s254_neg(out: &out U256,
-                frame a3: trace u64<0..4611686018427387904>, frame a2: trace u64, frame a1: trace u64, frame a0: trace u64,
-                frame m3: trace u64, frame m2: trace u64, frame m1: trace u64, frame m0: trace u64)
-    ensures out.w3 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) / 18446744073709551616,
-            out.w2 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) % 18446744073709551616,
-            out.w1 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) / 18446744073709551616,
-            out.w0 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) % 18446744073709551616
+fn mul_s254_neg(out dst: U256,
+                frame a3: vartime u64 in 0..4611686018427387904, frame a2: vartime u64, frame a1: vartime u64, frame a0: vartime u64,
+                frame m3: vartime u64, frame m2: vartime u64, frame m1: vartime u64, frame m0: vartime u64)
+    ensures dst.w3 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_mul_neg_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, 0) % 18446744073709551616
     stack(832)
 {
     frame var prod: U256
-    mul_u254_fast(&prod, a3, a2, a1, a0, m3, m2, m1, m0)
-    bias_s254(out, 1, prod.w3, prod.w2, prod.w1, prod.w0)
+    mul_u254_fast(prod, a3, a2, a1, a0, m3, m2, m1, m0)
+    bias_s254(dst, 1, prod.w3, prod.w2, prod.w1, prod.w0)
 }
 
-fn mul_s254(out: &out U256,
-            frame a3: trace u64, frame a2: trace u64, frame a1: trace u64, frame a0: trace u64,
-            frame x3: trace u64, frame x2: trace u64, frame x1: trace u64, frame x0: trace u64)
-    ensures out.w3 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) / 18446744073709551616,
-            out.w2 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) % 18446744073709551616,
-            out.w1 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) / 18446744073709551616,
-            out.w0 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) % 18446744073709551616
+fn mul_s254(out dst: U256,
+            frame a3: vartime u64, frame a2: vartime u64, frame a1: vartime u64, frame a0: vartime u64,
+            frame x3: vartime u64, frame x2: vartime u64, frame x1: vartime u64, frame x0: vartime u64)
+    ensures dst.w3 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_mul_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) % 18446744073709551616
     stack(1024)
 {
-    if a3 >= M62 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if x3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if a3 >= M62 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if x3 >= M63_HI { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let a_or = (a3 | a2) | (a1 | a0)
-    if a_or == 0 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if a_or == 0 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let x_or = (x3 | x2) | (x1 | x0)
-    if x_or == 0 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if x_or == 0 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     frame var prod: U256
     if x3 >= M62 {
-        mul_u254_fast(&prod, a3, a2, a1, a0, x3 - M62, x2, x1, x0)
-        bias_s254(&prod, 0, prod.w3, prod.w2, prod.w1, prod.w0)
-        out.w3 := prod.w3; out.w2 := prod.w2; out.w1 := prod.w1; out.w0 := prod.w0
+        mul_u254_fast(prod, a3, a2, a1, a0, x3 - M62, x2, x1, x0)
+        bias_s254(prod, 0, prod.w3, prod.w2, prod.w1, prod.w0)
+        dst.w3 := prod.w3; dst.w2 := prod.w2; dst.w1 := prod.w1; dst.w0 := prod.w0
         return
     }
     frame var mag: U256
-    bias_s254(&mag, 1, x3, x2, x1, x0)
-    mul_s254_neg(&prod, a3, a2, a1, a0, mag.w3, mag.w2, mag.w1, mag.w0)
-    out.w3 := prod.w3; out.w2 := prod.w2; out.w1 := prod.w1; out.w0 := prod.w0
+    bias_s254(mag, 1, x3, x2, x1, x0)
+    mul_s254_neg(prod, a3, a2, a1, a0, mag.w3, mag.w2, mag.w1, mag.w0)
+    dst.w3 := prod.w3; dst.w2 := prod.w2; dst.w1 := prod.w1; dst.w0 := prod.w0
 }
 
-fn dstep_r(out: &out U256,
-           frame nr3: trace u64<0..9223372036854775808>, frame nr2: trace u64, frame nr1: trace u64, frame nr0: trace u64,
-           frame d3: trace u64<0..4611686018427387904>, frame d2: trace u64, frame d1: trace u64, frame d0: trace u64) -> trace u64<0..2>
-    ensures out.w3 < 4611686018427387904,
-            out.w3 == spec.dstep_rh(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
-            out.w2 == spec.dstep_rh(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
-            out.w1 == spec.dstep_rl(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
-            out.w0 == spec.dstep_rl(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
+fn dstep_r(out dst: U256,
+           frame nr3: vartime u64 in 0..9223372036854775808, frame nr2: vartime u64, frame nr1: vartime u64, frame nr0: vartime u64,
+           frame d3: vartime u64 in 0..4611686018427387904, frame d2: vartime u64, frame d1: vartime u64, frame d0: vartime u64) -> vartime u64 in 0..2
+    ensures dst.w3 < 4611686018427387904,
+            dst.w3 == spec.dstep_rh(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
+            dst.w2 == spec.dstep_rh(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
+            dst.w1 == spec.dstep_rl(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
+            dst.w0 == spec.dstep_rl(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
             result == spec.dstep_qb(nr3 * 18446744073709551616 + nr2, nr1 * 18446744073709551616 + nr0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0)
     stack(256)
 {
     frame var tlo: U128
     frame var thi: U128
-    var ge: trace u64 := 0
+    var ge: vartime u64 := 0
     if nr3 > d3 { ge := 1 }
     else if nr3 == d3 {
         if nr2 > d2 { ge := 1 }
@@ -769,65 +769,65 @@ fn dstep_r(out: &out U256,
         }
     }
     if ge == 1 {
-        let bw = sub128_lo(&tlo, nr1, nr0, d1, d0)
-        sub126_hi_mod(&thi, nr3, nr2, d3, d2, bw)
-        out.w3 := thi.hi; out.w2 := thi.lo; out.w1 := tlo.hi; out.w0 := tlo.lo
+        let bw = sub128_lo(tlo, nr1, nr0, d1, d0)
+        sub126_hi_mod(thi, nr3, nr2, d3, d2, bw)
+        dst.w3 := thi.hi; dst.w2 := thi.lo; dst.w1 := tlo.hi; dst.w0 := tlo.lo
         return 1
     }
     if nr3 >= M62 {
-        out.w3 := nr3 - M62; out.w2 := nr2; out.w1 := nr1; out.w0 := nr0
+        dst.w3 := nr3 - M62; dst.w2 := nr2; dst.w1 := nr1; dst.w0 := nr0
         return 0
     }
-    out.w3 := nr3; out.w2 := nr2; out.w1 := nr1; out.w0 := nr0
+    dst.w3 := nr3; dst.w2 := nr2; dst.w1 := nr1; dst.w0 := nr0
     return 0
 }
 
-fn div_step_r(out: &out U256,
-              frame r3: trace u64<0..4611686018427387904>, frame r2: trace u64, frame r1: trace u64, frame r0: trace u64,
-              frame bit: trace u64<0..2>,
-              frame d3: trace u64<0..4611686018427387904>, frame d2: trace u64, frame d1: trace u64, frame d0: trace u64) -> trace u64<0..2>
-    ensures out.w3 < 4611686018427387904,
-            out.w3 == spec.div_step_rh(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
-            out.w2 == spec.div_step_rh(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
-            out.w1 == spec.div_step_rl(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
-            out.w0 == spec.div_step_rl(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
+fn div_step_r(out dst: U256,
+              frame r3: vartime u64 in 0..4611686018427387904, frame r2: vartime u64, frame r1: vartime u64, frame r0: vartime u64,
+              frame bit: vartime u64 in 0..2,
+              frame d3: vartime u64 in 0..4611686018427387904, frame d2: vartime u64, frame d1: vartime u64, frame d0: vartime u64) -> vartime u64 in 0..2
+    ensures dst.w3 < 4611686018427387904,
+            dst.w3 == spec.div_step_rh(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
+            dst.w2 == spec.div_step_rh(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
+            dst.w1 == spec.div_step_rl(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) / 18446744073709551616,
+            dst.w0 == spec.div_step_rl(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0) % 18446744073709551616,
             result == spec.div_step_qb(r3 * 18446744073709551616 + r2, r1 * 18446744073709551616 + r0, bit, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0)
     stack(384)
 {
     frame var nrl: U128
-    let rc1 = shl1_u128(&nrl, r1, r0, bit)
+    let rc1 = shl1_u128(nrl, r1, r0, bit)
     let rc2 = r2 >> 63
     let nr3 = (r3 << 1) + rc2
     let nr2 = ((r2 & M63) << 1) + rc1
-    return dstep_r(out, nr3, nr2, nrl.hi, nrl.lo, d3, d2, d1, d0)
+    return dstep_r(dst, nr3, nr2, nrl.hi, nrl.lo, d3, d2, d1, d0)
 }
 
-fn div_u254_core(out: &out QR256,
-                 frame n3: trace u64<0..4611686018427387904>, frame n2: trace u64, frame n1: trace u64, frame n0: trace u64,
-                 frame d3: trace u64<0..4611686018427387904>, frame d2: trace u64, frame d1: trace u64, frame d0: trace u64)
-    ensures out.q3 < 4611686018427387904,
-            out.q3 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 3) / 18446744073709551616,
-            out.q2 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 3) % 18446744073709551616,
-            out.q1 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 2) / 18446744073709551616,
-            out.q0 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 2) % 18446744073709551616,
-            out.r3 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 1) / 18446744073709551616,
-            out.r2 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 1) % 18446744073709551616,
-            out.r1 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 0) / 18446744073709551616,
-            out.r0 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 0) % 18446744073709551616
+fn div_u254_core(out dst: QR256,
+                 frame n3: vartime u64 in 0..4611686018427387904, frame n2: vartime u64, frame n1: vartime u64, frame n0: vartime u64,
+                 frame d3: vartime u64 in 0..4611686018427387904, frame d2: vartime u64, frame d1: vartime u64, frame d0: vartime u64)
+    ensures dst.q3 < 4611686018427387904,
+            dst.q3 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 3) / 18446744073709551616,
+            dst.q2 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 3) % 18446744073709551616,
+            dst.q1 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 2) / 18446744073709551616,
+            dst.q0 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 2) % 18446744073709551616,
+            dst.r3 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 1) / 18446744073709551616,
+            dst.r2 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 1) % 18446744073709551616,
+            dst.r1 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 0) / 18446744073709551616,
+            dst.r0 == spec.div254_half(n3 * 18446744073709551616 + n2, n1 * 18446744073709551616 + n0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, 0, 0, 0, 0, 254, 0) % 18446744073709551616
     stack(768)
 {
-    frame var x3: trace u64 := n3
-    frame var x2: trace u64 := n2
-    frame var x1: trace u64 := n1
-    frame var x0: trace u64 := n0
-    frame var q3: trace u64 := 0
-    frame var q2: trace u64 := 0
-    frame var q1: trace u64 := 0
-    frame var q0: trace u64 := 0
-    frame var r3: trace u64 := 0
-    frame var r2: trace u64 := 0
-    frame var r1: trace u64 := 0
-    frame var r0: trace u64 := 0
+    frame var x3: vartime u64 := n3
+    frame var x2: vartime u64 := n2
+    frame var x1: vartime u64 := n1
+    frame var x0: vartime u64 := n0
+    frame var q3: vartime u64 := 0
+    frame var q2: vartime u64 := 0
+    frame var q1: vartime u64 := 0
+    frame var q0: vartime u64 := 0
+    frame var r3: vartime u64 := 0
+    frame var r2: vartime u64 := 0
+    frame var r1: vartime u64 := 0
+    frame var r0: vartime u64 := 0
     frame var nr: U256
     for i in 0..254
         invariant x3 < M62, q3 < M62, r3 < M62
@@ -848,7 +848,7 @@ fn div_u254_core(out: &out QR256,
         x2 := ((x2 & M63) << 1) + xc1
         x1 := ((x1 & M63) << 1) + xc0
         x0 := (x0 & M63) << 1
-        let qb = div_step_r(&nr, r3, r2, r1, r0, bit, d3, d2, d1, d0)
+        let qb = div_step_r(nr, r3, r2, r1, r0, bit, d3, d2, d1, d0)
         r3 := nr.w3; r2 := nr.w2; r1 := nr.w1; r0 := nr.w0
         let qc2 = q2 >> 63
         let qc1 = q1 >> 63
@@ -858,114 +858,114 @@ fn div_u254_core(out: &out QR256,
         q1 := ((q1 & M63) << 1) + qc0
         q0 := ((q0 & M63) << 1) + qb
     }
-    out.q3 := q3; out.q2 := q2; out.q1 := q1; out.q0 := q0
-    out.r3 := r3; out.r2 := r2; out.r1 := r1; out.r0 := r0
+    dst.q3 := q3; dst.q2 := q2; dst.q1 := q1; dst.q0 := q0
+    dst.r3 := r3; dst.r2 := r2; dst.r1 := r1; dst.r0 := r0
 }
 
-fn bias_neg_inc(out: &out U256, frame q3: trace u64<0..4611686018427387904>, frame q2: trace u64, frame q1: trace u64, frame q0: trace u64)
-    ensures out.w3 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 1) / 18446744073709551616,
-            out.w2 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 1) % 18446744073709551616,
-            out.w1 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 0) / 18446744073709551616,
-            out.w0 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 0) % 18446744073709551616
+fn bias_neg_inc(out dst: U256, frame q3: vartime u64 in 0..4611686018427387904, frame q2: vartime u64, frame q1: vartime u64, frame q0: vartime u64)
+    ensures dst.w3 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 1) / 18446744073709551616,
+            dst.w2 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 1) % 18446744073709551616,
+            dst.w1 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 0) / 18446744073709551616,
+            dst.w0 == spec.bias_neg_inc_h(q3 * 18446744073709551616 + q2, q1 * 18446744073709551616 + q0, 0) % 18446744073709551616
     stack(256)
 {
     frame var qlo: U128
     frame var qhi: U128
     frame var res: U256
-    let c = add128_lo(&qlo, q1, q0, 0, 1)
-    add128_hi(&qhi, q3, q2, 0, 0, c)
-    bias_s254(&res, 1, qhi.hi, qhi.lo, qlo.hi, qlo.lo)
-    out.w3 := res.w3; out.w2 := res.w2; out.w1 := res.w1; out.w0 := res.w0
+    let c = add128_lo(qlo, q1, q0, 0, 1)
+    add128_hi(qhi, q3, q2, 0, 0, c)
+    bias_s254(res, 1, qhi.hi, qhi.lo, qlo.hi, qlo.lo)
+    dst.w3 := res.w3; dst.w2 := res.w2; dst.w1 := res.w1; dst.w0 := res.w0
 }
 
-fn div_s254_neg(out: &out U256,
-                frame m3: trace u64, frame m2: trace u64, frame m1: trace u64, frame m0: trace u64,
-                frame d3: trace u64<0..4611686018427387904>, frame d2: trace u64, frame d1: trace u64, frame d0: trace u64,
-                frame floor_mode: trace u64<0..2>)
-    ensures out.w3 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) / 18446744073709551616,
-            out.w2 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) % 18446744073709551616,
-            out.w1 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) / 18446744073709551616,
-            out.w0 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) % 18446744073709551616
+fn div_s254_neg(out dst: U256,
+                frame m3: vartime u64, frame m2: vartime u64, frame m1: vartime u64, frame m0: vartime u64,
+                frame d3: vartime u64 in 0..4611686018427387904, frame d2: vartime u64, frame d1: vartime u64, frame d0: vartime u64,
+                frame floor_mode: vartime u64 in 0..2)
+    ensures dst.w3 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_div_neg_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) % 18446744073709551616
     stack(1152)
 {
-    if m3 >= M62 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if m3 >= M62 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     frame var qr: QR256
     frame var res: U256
-    div_u254_core(&qr, m3, m2, m1, m0, d3, d2, d1, d0)
+    div_u254_core(qr, m3, m2, m1, m0, d3, d2, d1, d0)
     frame let q3 = qr.q3; frame let q2 = qr.q2; frame let q1 = qr.q1; frame let q0 = qr.q0
     let rz = check_zero_256(qr.r3, qr.r2, qr.r1, qr.r0)
     if rz == 1 {
-        bias_s254(&res, 1, q3, q2, q1, q0)
-        out.w3 := res.w3; out.w2 := res.w2; out.w1 := res.w1; out.w0 := res.w0
+        bias_s254(res, 1, q3, q2, q1, q0)
+        dst.w3 := res.w3; dst.w2 := res.w2; dst.w1 := res.w1; dst.w0 := res.w0
         return
     }
-    if floor_mode == 0 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    bias_neg_inc(&res, q3, q2, q1, q0)
-    out.w3 := res.w3; out.w2 := res.w2; out.w1 := res.w1; out.w0 := res.w0
+    if floor_mode == 0 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    bias_neg_inc(res, q3, q2, q1, q0)
+    dst.w3 := res.w3; dst.w2 := res.w2; dst.w1 := res.w1; dst.w0 := res.w0
 }
 
-fn div_s254_pos(out: &out U256,
-                frame m3: trace u64<0..4611686018427387904>, frame m2: trace u64, frame m1: trace u64, frame m0: trace u64,
-                frame d3: trace u64<0..4611686018427387904>, frame d2: trace u64, frame d1: trace u64, frame d0: trace u64,
-                frame floor_mode: trace u64<0..2>)
-    ensures out.w3 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) / 18446744073709551616,
-            out.w2 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) % 18446744073709551616,
-            out.w1 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) / 18446744073709551616,
-            out.w0 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) % 18446744073709551616
+fn div_s254_pos(out dst: U256,
+                frame m3: vartime u64 in 0..4611686018427387904, frame m2: vartime u64, frame m1: vartime u64, frame m0: vartime u64,
+                frame d3: vartime u64 in 0..4611686018427387904, frame d2: vartime u64, frame d1: vartime u64, frame d0: vartime u64,
+                frame floor_mode: vartime u64 in 0..2)
+    ensures dst.w3 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_div_pos_h(m3 * 18446744073709551616 + m2, m1 * 18446744073709551616 + m0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) % 18446744073709551616
     stack(1152)
 {
     let mz = check_zero_256(m3, m2, m1, m0)
-    if mz == 1 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if mz == 1 { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     frame var qr: QR256
-    div_u254_core(&qr, m3, m2, m1, m0, d3, d2, d1, d0)
+    div_u254_core(qr, m3, m2, m1, m0, d3, d2, d1, d0)
     frame let q3 = qr.q3; frame let q2 = qr.q2; frame let q1 = qr.q1; frame let q0 = qr.q0
     let rz = check_zero_256(qr.r3, qr.r2, qr.r1, qr.r0)
     if floor_mode == 0 {
-        if rz == 0 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        if rz == 0 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     }
-    out.w3 := M62 + q3; out.w2 := q2; out.w1 := q1; out.w0 := q0
+    dst.w3 := M62 + q3; dst.w2 := q2; dst.w1 := q1; dst.w0 := q0
 }
 
-fn div_s254(out: &out U256,
-            frame x3: trace u64, frame x2: trace u64, frame x1: trace u64, frame x0: trace u64,
-            frame d3: trace u64, frame d2: trace u64, frame d1: trace u64, frame d0: trace u64,
-            frame floor_mode: trace u64<0..2>)
-    ensures out.w3 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) / 18446744073709551616,
-            out.w2 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) % 18446744073709551616,
-            out.w1 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) / 18446744073709551616,
-            out.w0 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) % 18446744073709551616
+fn div_s254(out dst: U256,
+            frame x3: vartime u64, frame x2: vartime u64, frame x1: vartime u64, frame x0: vartime u64,
+            frame d3: vartime u64, frame d2: vartime u64, frame d1: vartime u64, frame d0: vartime u64,
+            frame floor_mode: vartime u64 in 0..2)
+    ensures dst.w3 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) / 18446744073709551616,
+            dst.w2 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 1) % 18446744073709551616,
+            dst.w1 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) / 18446744073709551616,
+            dst.w0 == spec.s254_div_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, d3 * 18446744073709551616 + d2, d1 * 18446744073709551616 + d0, floor_mode, 0) % 18446744073709551616
     stack(1408)
 {
-    if d3 >= M62 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if x3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if d3 >= M62 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if x3 >= M63_HI { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let dz = check_zero_256(d3, d2, d1, d0)
-    if dz == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if dz == 1 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let xz = check_zero_256(x3, x2, x1, x0)
-    if xz == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if xz == 1 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let d1f = check_one_256(d3, d2, d1, d0)
-    if d1f == 1 { out.w3 := x3; out.w2 := x2; out.w1 := x1; out.w0 := x0; return }
+    if d1f == 1 { dst.w3 := x3; dst.w2 := x2; dst.w1 := x1; dst.w0 := x0; return }
     frame var res: U256
     if x3 >= M62 {
-        div_s254_pos(&res, x3 - M62, x2, x1, x0, d3, d2, d1, d0, floor_mode)
-        out.w3 := res.w3; out.w2 := res.w2; out.w1 := res.w1; out.w0 := res.w0
+        div_s254_pos(res, x3 - M62, x2, x1, x0, d3, d2, d1, d0, floor_mode)
+        dst.w3 := res.w3; dst.w2 := res.w2; dst.w1 := res.w1; dst.w0 := res.w0
         return
     }
     frame var mag: U256
-    bias_s254(&mag, 1, x3, x2, x1, x0)
-    div_s254_neg(&res, mag.w3, mag.w2, mag.w1, mag.w0, d3, d2, d1, d0, floor_mode)
-    out.w3 := res.w3; out.w2 := res.w2; out.w1 := res.w1; out.w0 := res.w0
+    bias_s254(mag, 1, x3, x2, x1, x0)
+    div_s254_neg(res, mag.w3, mag.w2, mag.w1, mag.w0, d3, d2, d1, d0, floor_mode)
+    dst.w3 := res.w3; dst.w2 := res.w2; dst.w1 := res.w1; dst.w0 := res.w0
 }
 
 // --- Part 3: Sparse row validation, lookup, equality, and section/group search ---
 
-fn check_sparse_pairs(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0..2>
+fn check_sparse_pairs(s: []vartime u8, start: vartime u64, cend: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.sparse_pairs_ok(s, start, cend, 0, 0)
     stack(768)
 {
-    frame var p: trace u64 := start
-    frame var has_prev: trace u64 := 0
-    frame var prev_col: trace u64 := 0
+    frame var p: vartime u64 := start
+    frame var has_prev: vartime u64 := 0
+    frame var prev_col: vartime u64 := 0
     frame var val: U256
     while p < cend
         invariant start <= p, p <= cend, has_prev < 2
@@ -986,7 +986,7 @@ fn check_sparse_pairs(s: &[trace u8], start: trace u64, cend: trace u64) -> trac
         if has_prev == 1 {
             if col <= prev_col { return 0 }
         }
-        read_s254(&val, s, cp + 1, te)
+        read_s254(val, s, cp + 1, te)
         let w3 = val.w3
         let w2 = val.w2
         let w1 = val.w1
@@ -1012,7 +1012,7 @@ fn check_sparse_pairs(s: &[trace u8], start: trace u64, cend: trace u64) -> trac
     return 1
 }
 
-fn check_sparse_row(s: &[trace u8], start: trace u64, cend: trace u64, tag: trace u64<0..256>) -> trace u64<0..2>
+fn check_sparse_row(s: []vartime u8, start: vartime u64, cend: vartime u64, tag: vartime u64 in 0..256) -> vartime u64 in 0..2
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.sparse_row_ok(s, start, cend, tag)
     stack(896)
@@ -1020,10 +1020,10 @@ fn check_sparse_row(s: &[trace u8], start: trace u64, cend: trace u64, tag: trac
     let q = adv_sp(s, start, cend)
     if q < start { return 0 }
     if q >= cend { return 0 }
-    let b0: trace u64 = s[q]
+    let b0: vartime u64 = s[q]
     if b0 != tag { return 0 }
     if q + 1 >= cend { return 0 }
-    let b1: trace u64 = s[q + 1]
+    let b1: vartime u64 = s[q + 1]
     if b1 != 32 { return 0 }
     let k0 = adv_sp(s, q + 1, cend)
     if k0 < q + 1 { return 0 }
@@ -1032,7 +1032,7 @@ fn check_sparse_row(s: &[trace u8], start: trace u64, cend: trace u64, tag: trac
     if ke < k0 { return 0 }
     if ke > cend { return 0 }
     frame var kv: U256
-    read_s254(&kv, s, k0, ke)
+    read_s254(kv, s, k0, ke)
     let w3 = kv.w3
     let w2 = kv.w2
     let w1 = kv.w1
@@ -1047,15 +1047,15 @@ fn check_sparse_row(s: &[trace u8], start: trace u64, cend: trace u64, tag: trac
     return check_sparse_pairs(s, ke, cend)
 }
 
-fn lookup_sparse_pair(out: &out U256, s: &[trace u8], start: trace u64, cend: trace u64, col: trace u64)
+fn lookup_sparse_pair(out dst: U256, s: []vartime u8, start: vartime u64, cend: vartime u64, col: vartime u64)
     requires s.len <= 1048576, start <= cend, cend <= s.len
-    ensures out.w3 == spec.sparse_pair_lookup_h(s, start, cend, col, 1) / 18446744073709551616,
-            out.w2 == spec.sparse_pair_lookup_h(s, start, cend, col, 1) % 18446744073709551616,
-            out.w1 == spec.sparse_pair_lookup_h(s, start, cend, col, 0) / 18446744073709551616,
-            out.w0 == spec.sparse_pair_lookup_h(s, start, cend, col, 0) % 18446744073709551616
+    ensures dst.w3 == spec.sparse_pair_lookup_h(s, start, cend, col, 1) / 18446744073709551616,
+            dst.w2 == spec.sparse_pair_lookup_h(s, start, cend, col, 1) % 18446744073709551616,
+            dst.w1 == spec.sparse_pair_lookup_h(s, start, cend, col, 0) / 18446744073709551616,
+            dst.w0 == spec.sparse_pair_lookup_h(s, start, cend, col, 0) % 18446744073709551616
     stack(768)
 {
-    frame var p: trace u64 := start
+    frame var p: vartime u64 := start
     while p < cend
         invariant start <= p, p <= cend
         invariant spec.sparse_pair_lookup_h(s, start, cend, col, 1) == spec.sparse_pair_lookup_h(s, p, cend, col, 1)
@@ -1063,57 +1063,57 @@ fn lookup_sparse_pair(out: &out U256, s: &[trace u8], start: trace u64, cend: tr
         decreases cend - p
     {
         let q = adv_sp(s, p, cend)
-        if q >= cend { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        if q < p { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        if q >= cend { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        if q < p { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         frame let te = adv_tok(s, q, cend)
-        if te <= q { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        if te > cend { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        if te <= q { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        if te > cend { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         frame let cp = find_colon(s, q, te)
-        if cp < q { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        if cp >= te { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        if cp < q { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        if cp >= te { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         let c = read_small_nat(s, q, cp, 65536)
         if c == col {
-            read_s254(out, s, cp + 1, te)
+            read_s254(dst, s, cp + 1, te)
             return
         }
         p := te
     }
-    out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0
+    dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0
 }
 
-fn get_sparse_row_val(out: &out U256, s: &[trace u8], start: trace u64, cend: trace u64, is_const: trace u64<0..2>, col: trace u64)
+fn get_sparse_row_val(out dst: U256, s: []vartime u8, start: vartime u64, cend: vartime u64, is_const: vartime u64 in 0..2, col: vartime u64)
     requires s.len <= 1048576, start <= cend, cend <= s.len
-    ensures out.w3 == spec.sparse_row_val_h(s, start, cend, is_const, col, 1) / 18446744073709551616,
-            out.w2 == spec.sparse_row_val_h(s, start, cend, is_const, col, 1) % 18446744073709551616,
-            out.w1 == spec.sparse_row_val_h(s, start, cend, is_const, col, 0) / 18446744073709551616,
-            out.w0 == spec.sparse_row_val_h(s, start, cend, is_const, col, 0) % 18446744073709551616
+    ensures dst.w3 == spec.sparse_row_val_h(s, start, cend, is_const, col, 1) / 18446744073709551616,
+            dst.w2 == spec.sparse_row_val_h(s, start, cend, is_const, col, 1) % 18446744073709551616,
+            dst.w1 == spec.sparse_row_val_h(s, start, cend, is_const, col, 0) / 18446744073709551616,
+            dst.w0 == spec.sparse_row_val_h(s, start, cend, is_const, col, 0) % 18446744073709551616
     stack(896)
 {
     let q = adv_sp(s, start, cend)
-    if q < start { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if q >= cend { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if q < start { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if q >= cend { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let k0 = adv_sp(s, q + 1, cend)
-    if k0 < q + 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if k0 > cend { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if k0 < q + 1 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if k0 > cend { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let ke = adv_tok(s, k0, cend)
-    if ke < k0 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if ke > cend { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if ke < k0 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if ke > cend { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     if is_const == 1 {
-        read_s254(out, s, k0, ke)
+        read_s254(dst, s, k0, ke)
         return
     }
-    lookup_sparse_pair(out, s, ke, cend, col)
+    lookup_sparse_pair(dst, s, ke, cend, col)
 }
 
-fn eq_s254(s: &[trace u8], frame(x86_64) s1: trace u64, frame(x86_64) e1: trace u64, frame(x86_64) s2: trace u64, frame(x86_64) e2: trace u64) -> trace u64<0..2>
+fn eq_s254(s: []vartime u8, frame(x86_64) s1: vartime u64, frame(x86_64) e1: vartime u64, frame(x86_64) s2: vartime u64, frame(x86_64) e2: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, e1 <= s.len, e2 <= s.len
     ensures result == spec.s254_tok_eq(s, s1, e1, s2, e2)
     stack(832)
 {
     frame var v1: U256
     frame var v2: U256
-    read_s254(&v1, s, s1, e1)
-    read_s254(&v2, s, s2, e2)
+    read_s254(v1, s, s1, e1)
+    read_s254(v2, s, s2, e2)
     let a3 = v1.w3; let a2 = v1.w2; let a1 = v1.w1; let a0 = v1.w0
     let b3 = v2.w3; let b2 = v2.w2; let b1 = v2.w1; let b0 = v2.w0
     if a3 != b3 { return 0 }
@@ -1123,13 +1123,13 @@ fn eq_s254(s: &[trace u8], frame(x86_64) s1: trace u64, frame(x86_64) e1: trace 
     return 1
 }
 
-fn eq_sparse_pairs(s: &[trace u8], frame(x86_64) s1: trace u64, frame(x86_64) c1: trace u64, frame(x86_64) s2: trace u64, frame(x86_64) c2: trace u64) -> trace u64<0..2>
+fn eq_sparse_pairs(s: []vartime u8, frame(x86_64) s1: vartime u64, frame(x86_64) c1: vartime u64, frame(x86_64) s2: vartime u64, frame(x86_64) c2: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, s1 <= c1, c1 <= s.len, s2 <= c2, c2 <= s.len
     ensures result == spec.sparse_pairs_eq(s, s1, c1, s2, c2)
     stack(1024)
 {
-    frame var p1: trace u64 := s1
-    frame var p2: trace u64 := s2
+    frame var p1: vartime u64 := s1
+    frame var p2: vartime u64 := s2
     while p1 <= c1
         invariant s1 <= p1, p1 <= c1, s2 <= p2, p2 <= c2
         invariant spec.sparse_pairs_eq(s, s1, c1, s2, c2) == spec.sparse_pairs_eq(s, p1, c1, p2, c2)
@@ -1167,7 +1167,7 @@ fn eq_sparse_pairs(s: &[trace u8], frame(x86_64) s1: trace u64, frame(x86_64) c1
     return 0
 }
 
-fn eq_sparse_rows(s: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) c1: trace u64, frame(x86_64) p2: trace u64, frame(x86_64) c2: trace u64) -> trace u64<0..2>
+fn eq_sparse_rows(s: []vartime u8, frame(x86_64) p1: vartime u64, frame(x86_64) c1: vartime u64, frame(x86_64) p2: vartime u64, frame(x86_64) c2: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, p1 <= c1, c1 <= s.len, p2 <= c2, c2 <= s.len
     ensures result == spec.sparse_rows_eq(s, p1, c1, p2, c2)
     stack(1280)
@@ -1195,13 +1195,13 @@ fn eq_sparse_rows(s: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) c1:
     return eq_sparse_pairs(s, e1, c1, e2, c2)
 }
 
-fn find_nth_d(s: &[trace u8], start: trace u64, limit: trace u64, target: trace u64) -> trace u64<0..1048577>
+fn find_nth_d(s: []vartime u8, start: vartime u64, limit: vartime u64, target: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= limit, limit <= s.len
     ensures result == spec.nth_d_pos(s, start, limit, target)
     stack(256)
 {
-    frame var p: trace u64 := start
-    frame var rem: trace u64 := target
+    frame var p: vartime u64 := start
+    frame var rem: vartime u64 := target
     while p < limit
         invariant start <= p, p <= limit
         invariant spec.nth_d_pos(s, start, limit, target) == spec.nth_d_pos(s, p, limit, rem)
@@ -1216,10 +1216,10 @@ fn find_nth_d(s: &[trace u8], start: trace u64, limit: trace u64, target: trace 
         let q = adv_sp(s, p, cend)
         if q >= p {
             if q < cend {
-                let b0: trace u64 = s[q]
+                let b0: vartime u64 = s[q]
                 if b0 == 100 {
                     if q + 1 < cend {
-                        let b1: trace u64 = s[q + 1]
+                        let b1: vartime u64 = s[q + 1]
                         if b1 == 32 {
                             if rem == 0 { return p }
                             rem := rem - 1
@@ -1234,12 +1234,12 @@ fn find_nth_d(s: &[trace u8], start: trace u64, limit: trace u64, target: trace 
     return limit
 }
 
-fn check_row_in_given(s: &[trace u8], frame(x86_64) start: trace u64, frame(x86_64) limit: trace u64, frame(x86_64) rp: trace u64, frame(x86_64) rc: trace u64) -> trace u64<0..2>
+fn check_row_in_given(s: []vartime u8, frame(x86_64) start: vartime u64, frame(x86_64) limit: vartime u64, frame(x86_64) rp: vartime u64, frame(x86_64) rc: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, start <= limit, limit <= s.len, rp <= rc, rc <= s.len
     ensures result == spec.row_in_given(s, start, limit, rp, rc)
     stack(1536)
 {
-    frame var p: trace u64 := start
+    frame var p: vartime u64 := start
     while p < limit
         invariant start <= p, p <= limit
         invariant spec.row_in_given(s, start, limit, rp, rc) == spec.row_in_given(s, p, limit, rp, rc)
@@ -1254,10 +1254,10 @@ fn check_row_in_given(s: &[trace u8], frame(x86_64) start: trace u64, frame(x86_
         let q = adv_sp(s, p, cend)
         if q >= p {
             if q < cend {
-                let b0: trace u64 = s[q]
+                let b0: vartime u64 = s[q]
                 if b0 == 103 {
                     if q + 1 < cend {
-                        let b1: trace u64 = s[q + 1]
+                        let b1: vartime u64 = s[q + 1]
                         if b1 == 32 {
                             let eq = eq_sparse_rows(s, p, cend, rp, rc)
                             if eq == 1 { return 1 }
@@ -1274,12 +1274,12 @@ fn check_row_in_given(s: &[trace u8], frame(x86_64) start: trace u64, frame(x86_
 
 // --- Part 4: Atomic `q` parsing, derivation evaluation, and stream loop ---
 
-fn find_q_pipe(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn find_q_pipe(s: []vartime u8, start: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.q_pipe_pos(s, start, cend)
     stack(192)
 {
-    var p: trace u64 := start
+    var p: vartime u64 := start
     while p < cend
         invariant start <= p, p <= cend
         invariant spec.q_pipe_pos(s, start, cend) == spec.q_pipe_pos(s, p, cend)
@@ -1292,7 +1292,7 @@ fn find_q_pipe(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0
         if te <= q { return cend }
         if te > cend { return cend }
         if te == q + 1 {
-            let b: trace u64 = s[q]
+            let b: vartime u64 = s[q]
             if b == 124 { return q }
         }
         p := te
@@ -1300,13 +1300,13 @@ fn find_q_pipe(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0
     return cend
 }
 
-fn count_q_ids(s: &[trace u8], start: trace u64, id_end: trace u64, n_dict: trace u64<0..1025>) -> trace u64<0..257>
+fn count_q_ids(s: []vartime u8, start: vartime u64, id_end: vartime u64, n_dict: vartime u64 in 0..1025) -> vartime u64 in 0..257
     requires s.len <= 1048576, start <= id_end, id_end <= s.len
     ensures result == spec.q_ids_count(s, start, id_end, n_dict, 0)
     stack(192)
 {
-    frame var p: trace u64 := start
-    frame var acc: trace u64 := 0
+    frame var p: vartime u64 := start
+    frame var acc: vartime u64 := 0
     while p < id_end
         invariant start <= p, p <= id_end, acc <= 256
         invariant spec.q_ids_count(s, start, id_end, n_dict, 0) == spec.q_ids_count(s, p, id_end, n_dict, acc)
@@ -1327,13 +1327,13 @@ fn count_q_ids(s: &[trace u8], start: trace u64, id_end: trace u64, n_dict: trac
     return acc
 }
 
-fn check_pos_u254(s: &[trace u8], start: trace u64, end: trace u64) -> trace u64<0..2>
+fn check_pos_u254(s: []vartime u8, start: vartime u64, end: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, end <= s.len
     ensures result == spec.pos_u254_ok(s, start, end)
     stack(640)
 {
     frame var coef: U256
-    read_u254(&coef, s, start, end)
+    read_u254(coef, s, start, end)
     let w3 = coef.w3; let w2 = coef.w2; let w1 = coef.w1; let w0 = coef.w0
     if w3 >= M62 { return 0 }
     if w3 == 0 {
@@ -1346,13 +1346,13 @@ fn check_pos_u254(s: &[trace u8], start: trace u64, end: trace u64) -> trace u64
     return 1
 }
 
-fn count_q_steps(s: &[trace u8], start: trace u64, cend: trace u64, nr: trace u64<1..257>) -> trace u64<0..257>
+fn count_q_steps(s: []vartime u8, start: vartime u64, cend: vartime u64, nr: vartime u64 in 1..257) -> vartime u64 in 0..257
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.q_steps_count(s, start, cend, nr, 0)
     stack(896)
 {
-    frame var p: trace u64 := start
-    frame var ns: trace u64 := 0
+    frame var p: vartime u64 := start
+    frame var ns: vartime u64 := 0
     while p < cend
         invariant start <= p, p <= cend, nr + ns <= 256
         invariant spec.q_steps_count(s, start, cend, nr, 0) == spec.q_steps_count(s, p, cend, nr, ns)
@@ -1405,13 +1405,13 @@ fn count_q_steps(s: &[trace u8], start: trace u64, cend: trace u64, nr: trace u6
     return ns
 }
 
-fn get_q_nth_id(s: &[trace u8], start: trace u64, id_end: trace u64, idx: trace u64) -> trace u64
+fn get_q_nth_id(s: []vartime u8, start: vartime u64, id_end: vartime u64, idx: vartime u64) -> vartime u64
     requires s.len <= 1048576, start <= id_end, id_end <= s.len
     ensures result == spec.q_nth_id(s, start, id_end, idx)
     stack(192)
 {
-    frame var p: trace u64 := start
-    frame var rem: trace u64 := idx
+    frame var p: vartime u64 := start
+    frame var rem: vartime u64 := idx
     while p < id_end
         invariant start <= p, p <= id_end
         invariant spec.q_nth_id(s, start, id_end, idx) == spec.q_nth_id(s, p, id_end, rem)
@@ -1430,13 +1430,13 @@ fn get_q_nth_id(s: &[trace u8], start: trace u64, id_end: trace u64, idx: trace 
     return 1024
 }
 
-fn find_nth_tok(s: &[trace u8], start: trace u64, cend: trace u64, idx: trace u64) -> trace u64<0..1048577>
+fn find_nth_tok(s: []vartime u8, start: vartime u64, cend: vartime u64, idx: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.nth_tok_pos(s, start, cend, idx)
     stack(192)
 {
-    frame var p: trace u64 := start
-    frame var rem: trace u64 := idx
+    frame var p: vartime u64 := start
+    frame var rem: vartime u64 := idx
     while p < cend
         invariant start <= p, p <= cend
         invariant spec.nth_tok_pos(s, start, cend, idx) == spec.nth_tok_pos(s, p, cend, rem)
@@ -1455,7 +1455,7 @@ fn find_nth_tok(s: &[trace u8], start: trace u64, cend: trace u64, idx: trace u6
     return cend
 }
 
-fn get_q_step_idx(s: &[trace u8], frame(x86_64) q_pos: trace u64, frame(x86_64) cend: trace u64, frame(x86_64) nr: trace u64<1..257>, frame(x86_64) k: trace u64<0..256>, frame(x86_64) which_j: trace u64<0..2>) -> trace u64
+fn get_q_step_idx(s: []vartime u8, frame(x86_64) q_pos: vartime u64, frame(x86_64) cend: vartime u64, frame(x86_64) nr: vartime u64 in 1..257, frame(x86_64) k: vartime u64 in 0..256, frame(x86_64) which_j: vartime u64 in 0..2) -> vartime u64
     requires s.len <= 1048576, q_pos <= cend, cend <= s.len
     ensures result == spec.q_step_idx(s, q_pos, cend, nr, k, which_j)
     stack(320)
@@ -1471,7 +1471,7 @@ fn get_q_step_idx(s: &[trace u8], frame(x86_64) q_pos: trace u64, frame(x86_64) 
         }
         return k + 1
     }
-    var tok_idx: trace u64 := k * 5
+    var tok_idx: vartime u64 := k * 5
     if which_j != 0 { tok_idx := tok_idx + 2 }
     let tp = find_nth_tok(s, pipe + 1, cend, tok_idx)
     if tp > cend { return 256 }
@@ -1480,35 +1480,35 @@ fn get_q_step_idx(s: &[trace u8], frame(x86_64) q_pos: trace u64, frame(x86_64) 
     return read_small_nat(s, tp, te, 256)
 }
 
-fn get_q_step_coef(out: &out U256, s: &[trace u8], frame(x86_64) q_pos: trace u64, frame(x86_64) cend: trace u64, frame(x86_64) k: trace u64<0..256>, frame(x86_64) field: trace u64<0..5>)
+fn get_q_step_coef(out dst: U256, s: []vartime u8, frame(x86_64) q_pos: vartime u64, frame(x86_64) cend: vartime u64, frame(x86_64) k: vartime u64 in 0..256, frame(x86_64) field: vartime u64 in 0..5)
     requires s.len <= 1048576, q_pos <= cend, cend <= s.len
-    ensures out.w3 == spec.q_step_coef_h(s, q_pos, cend, k, field, 1) / 18446744073709551616,
-            out.w2 == spec.q_step_coef_h(s, q_pos, cend, k, field, 1) % 18446744073709551616,
-            out.w1 == spec.q_step_coef_h(s, q_pos, cend, k, field, 0) / 18446744073709551616,
-            out.w0 == spec.q_step_coef_h(s, q_pos, cend, k, field, 0) % 18446744073709551616
+    ensures dst.w3 == spec.q_step_coef_h(s, q_pos, cend, k, field, 1) / 18446744073709551616,
+            dst.w2 == spec.q_step_coef_h(s, q_pos, cend, k, field, 1) % 18446744073709551616,
+            dst.w1 == spec.q_step_coef_h(s, q_pos, cend, k, field, 0) / 18446744073709551616,
+            dst.w0 == spec.q_step_coef_h(s, q_pos, cend, k, field, 0) % 18446744073709551616
     stack(640)
 {
     let q0 = adv_sp(s, q_pos, cend)
-    if q0 < q_pos { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if q0 >= cend { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if q0 < q_pos { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if q0 >= cend { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let pipe = find_q_pipe(s, q0 + 1, cend)
     if pipe >= cend {
-        out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 1
+        dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 1
         return
     }
     let tp = find_nth_tok(s, pipe + 1, cend, k * 5 + field)
-    if tp > cend { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if tp > cend { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let te = adv_tok(s, tp, cend)
-    if te > cend { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    read_u254(out, s, tp, te)
+    if te > cend { dst.w3 := M62; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    read_u254(dst, s, tp, te)
 }
 
-fn check_q_premises(s: &[trace u8], frame(x86_64) sec_start: trace u64, frame(x86_64) grp_start: trace u64, frame(x86_64) q_pos: trace u64, frame(x86_64) id_start: trace u64, frame(x86_64) id_end: trace u64, frame(x86_64) nr: trace u64<1..257>) -> trace u64<0..2>
+fn check_q_premises(s: []vartime u8, frame(x86_64) sec_start: vartime u64, frame(x86_64) grp_start: vartime u64, frame(x86_64) q_pos: vartime u64, frame(x86_64) id_start: vartime u64, frame(x86_64) id_end: vartime u64, frame(x86_64) nr: vartime u64 in 1..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, sec_start <= q_pos, grp_start <= q_pos, q_pos <= s.len, id_start <= id_end, id_end <= s.len
     ensures result == spec.q_premises_ok(s, sec_start, grp_start, q_pos, id_start, id_end, nr, 0)
     stack(1792)
 {
-    frame var idx: trace u64 := 0
+    frame var idx: vartime u64 := 0
     while idx < nr
         invariant idx <= nr
         invariant spec.q_premises_ok(s, sec_start, grp_start, q_pos, id_start, id_end, nr, 0) == spec.q_premises_ok(s, sec_start, grp_start, q_pos, id_start, id_end, nr, idx)
@@ -1527,66 +1527,66 @@ fn check_q_premises(s: &[trace u8], frame(x86_64) sec_start: trace u64, frame(x8
     return 1
 }
 
-fn eval_row_fn(frame(x86_64) out: &out U256, s: &[trace u8],
-               frame sec_start: trace u64, frame q_pos: trace u64, frame q_cend: trace u64,
-               frame nr: trace u64<1..257>, frame is_const: trace u64<0..2>, frame col: trace u64,
-               frame row: trace u64<0..256>)
+fn eval_row_fn(frame(x86_64) out dst: U256, s: []vartime u8,
+               frame sec_start: vartime u64, frame q_pos: vartime u64, frame q_cend: vartime u64,
+               frame nr: vartime u64 in 1..257, frame is_const: vartime u64 in 0..2, frame col: vartime u64,
+               frame row: vartime u64 in 0..256)
     requires s.len <= 1048576, sec_start <= q_pos, q_pos <= q_cend, q_cend <= s.len
     decreases row
-    ensures out.w3 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 1) / 18446744073709551616,
-            out.w2 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 1) % 18446744073709551616,
-            out.w1 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 0) / 18446744073709551616,
-            out.w0 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 0) % 18446744073709551616
+    ensures dst.w3 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 1) / 18446744073709551616,
+            dst.w2 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 1) % 18446744073709551616,
+            dst.w1 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 0) / 18446744073709551616,
+            dst.w0 == spec.eval_row_h(s, sec_start, q_pos, q_cend, nr, is_const, col, row, 0) % 18446744073709551616
     stack(2048 + 512 * row)
 {
     let q0 = adv_sp(s, q_pos, q_cend)
-    if q0 < q_pos { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if q0 >= q_cend { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if q0 < q_pos { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if q0 >= q_cend { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     let pipe = find_q_pipe(s, q0 + 1, q_cend)
-    if pipe < q0 + 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if pipe > q_cend { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if pipe < q0 + 1 { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if pipe > q_cend { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     if row < nr {
         let id = get_q_nth_id(s, q0 + 1, pipe, row)
         frame let dp = find_nth_d(s, sec_start, q_pos, id)
-        if dp >= q_pos { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+        if dp >= q_pos { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
         let dc = find_cend(s, dp)
-        if dc < dp { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        if dc > s.len { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-        get_sparse_row_val(out, s, dp, dc, is_const, col)
+        if dc < dp { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        if dc > s.len { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+        get_sparse_row_val(dst, s, dp, dc, is_const, col)
         return
     }
     frame let k = row - nr
     frame let fi = get_q_step_idx(s, q_pos, q_cend, nr, k, 0)
     frame let fj = get_q_step_idx(s, q_pos, q_cend, nr, k, 1)
-    if fi >= row { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
-    if fj >= row { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if fi >= row { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
+    if fj >= row { dst.w3 := 0; dst.w2 := 0; dst.w1 := 0; dst.w0 := 0; return }
     frame var vi: U256
     frame var vj: U256
-    eval_row_fn(&vi, s, sec_start, q_pos, q_cend, nr, is_const, col, fi)
-    eval_row_fn(&vj, s, sec_start, q_pos, q_cend, nr, is_const, col, fj)
+    eval_row_fn(vi, s, sec_start, q_pos, q_cend, nr, is_const, col, fi)
+    eval_row_fn(vj, s, sec_start, q_pos, q_cend, nr, is_const, col, fj)
     frame var fa: U256
     frame var fb: U256
     frame var fd: U256
-    get_q_step_coef(&fa, s, q_pos, q_cend, k, 1)
-    get_q_step_coef(&fb, s, q_pos, q_cend, k, 3)
-    get_q_step_coef(&fd, s, q_pos, q_cend, k, 4)
+    get_q_step_coef(fa, s, q_pos, q_cend, k, 1)
+    get_q_step_coef(fb, s, q_pos, q_cend, k, 3)
+    get_q_step_coef(fd, s, q_pos, q_cend, k, 4)
     frame var mi: U256
     frame var mj: U256
     frame var sm: U256
-    mul_s254(&mi, fa.w3, fa.w2, fa.w1, fa.w0, vi.w3, vi.w2, vi.w1, vi.w0)
-    mul_s254(&mj, fb.w3, fb.w2, fb.w1, fb.w0, vj.w3, vj.w2, vj.w1, vj.w0)
-    add_s254(&sm, mi.w3, mi.w2, mi.w1, mi.w0, mj.w3, mj.w2, mj.w1, mj.w0)
-    div_s254(&mi, sm.w3, sm.w2, sm.w1, sm.w0, fd.w3, fd.w2, fd.w1, fd.w0, is_const)
-    out.w3 := mi.w3; out.w2 := mi.w2; out.w1 := mi.w1; out.w0 := mi.w0
+    mul_s254(mi, fa.w3, fa.w2, fa.w1, fa.w0, vi.w3, vi.w2, vi.w1, vi.w0)
+    mul_s254(mj, fb.w3, fb.w2, fb.w1, fb.w0, vj.w3, vj.w2, vj.w1, vj.w0)
+    add_s254(sm, mi.w3, mi.w2, mi.w1, mi.w0, mj.w3, mj.w2, mj.w1, mj.w0)
+    div_s254(mi, sm.w3, sm.w2, sm.w1, sm.w0, fd.w3, fd.w2, fd.w1, fd.w0, is_const)
+    dst.w3 := mi.w3; dst.w2 := mi.w2; dst.w1 := mi.w1; dst.w0 := mi.w0
 }
 
-fn is_row_used_after(s: &[trace u8], frame(x86_64) q_pos: trace u64, frame(x86_64) q_cend: trace u64, frame(x86_64) nr: trace u64<1..257>,
-                     frame(x86_64) target: trace u64<0..256>, frame(x86_64) start_row: trace u64<0..257>, frame(x86_64) total_rows: trace u64<0..257>) -> trace u64<0..2>
+fn is_row_used_after(s: []vartime u8, frame(x86_64) q_pos: vartime u64, frame(x86_64) q_cend: vartime u64, frame(x86_64) nr: vartime u64 in 1..257,
+                     frame(x86_64) target: vartime u64 in 0..256, frame(x86_64) start_row: vartime u64 in 0..257, frame(x86_64) total_rows: vartime u64 in 0..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, q_pos <= q_cend, q_cend <= s.len, nr <= start_row, start_row <= total_rows
     ensures result == spec.row_used_after(s, q_pos, q_cend, nr, target, start_row, total_rows)
     stack(512)
 {
-    frame var r: trace u64 := start_row
+    frame var r: vartime u64 := start_row
     while r < total_rows
         invariant start_row <= r, r <= total_rows
         invariant spec.row_used_after(s, q_pos, q_cend, nr, target, start_row, total_rows) == spec.row_used_after(s, q_pos, q_cend, nr, target, r, total_rows)
@@ -1602,15 +1602,15 @@ fn is_row_used_after(s: &[trace u8], frame(x86_64) q_pos: trace u64, frame(x86_6
     return 0
 }
 
-fn check_sinks_col_fn(s: &[trace u8],
-                      frame sec_start: trace u64, frame q_pos: trace u64, frame q_cend: trace u64,
-                      frame nr: trace u64<1..257>, frame is_const: trace u64<0..2>, frame col: trace u64,
-                      frame start_r: trace u64<0..257>, frame total_rows: trace u64<1..257>) -> trace u64<0..2>
+fn check_sinks_col_fn(s: []vartime u8,
+                      frame sec_start: vartime u64, frame q_pos: vartime u64, frame q_cend: vartime u64,
+                      frame nr: vartime u64 in 1..257, frame is_const: vartime u64 in 0..2, frame col: vartime u64,
+                      frame start_r: vartime u64 in 0..257, frame total_rows: vartime u64 in 1..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, sec_start <= q_pos, q_pos <= q_cend, q_cend <= s.len, start_r <= total_rows, nr <= total_rows, nr <= start_r + 1
     ensures result == spec.check_sinks_col(s, sec_start, q_pos, q_cend, nr, is_const, col, start_r, total_rows)
     stack(135168)
 {
-    frame var r: trace u64 := start_r
+    frame var r: vartime u64 := start_r
     frame var val: U256
     while r < total_rows
         invariant start_r <= r, r <= total_rows
@@ -1618,7 +1618,7 @@ fn check_sinks_col_fn(s: &[trace u8],
         decreases total_rows - r
     {
         if r + 1 == total_rows {
-            eval_row_fn(&val, s, sec_start, q_pos, q_cend, nr, is_const, col, r)
+            eval_row_fn(val, s, sec_start, q_pos, q_cend, nr, is_const, col, r)
             let w3 = val.w3; let w2 = val.w2; let w1 = val.w1; let w0 = val.w0
             if is_const == 1 {
                 if w3 >= M62 { return 0 }
@@ -1640,7 +1640,7 @@ fn check_sinks_col_fn(s: &[trace u8],
         }
         let used = is_row_used_after(s, q_pos, q_cend, nr, r, r + 1, total_rows)
         if used == 0 {
-            eval_row_fn(&val, s, sec_start, q_pos, q_cend, nr, is_const, col, r)
+            eval_row_fn(val, s, sec_start, q_pos, q_cend, nr, is_const, col, r)
             let u3 = val.w3; let u2 = val.w2; let u1 = val.w1; let u0 = val.w0
             if u3 == 0 {
                 if u2 == 0 {
@@ -1655,15 +1655,15 @@ fn check_sinks_col_fn(s: &[trace u8],
     return 1
 }
 
-fn check_row_active_cols_fn(s: &[trace u8],
-                            frame sec_start: trace u64, frame q_pos: trace u64, frame q_cend: trace u64,
-                            frame nr: trace u64<1..257>, frame start_r: trace u64<0..257>, frame total_rows: trace u64<1..257>,
-                            frame start_tp: trace u64, frame dc: trace u64) -> trace u64<0..2>
+fn check_row_active_cols_fn(s: []vartime u8,
+                            frame sec_start: vartime u64, frame q_pos: vartime u64, frame q_cend: vartime u64,
+                            frame nr: vartime u64 in 1..257, frame start_r: vartime u64 in 0..257, frame total_rows: vartime u64 in 1..257,
+                            frame start_tp: vartime u64, frame dc: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, sec_start <= q_pos, q_pos <= q_cend, q_cend <= s.len, start_r <= total_rows, nr <= total_rows, nr <= start_r + 1, start_tp <= dc, dc <= s.len
     ensures result == spec.check_row_active_cols(s, sec_start, q_pos, q_cend, nr, start_r, total_rows, start_tp, dc)
     stack(136192)
 {
-    frame var tp: trace u64 := start_tp
+    frame var tp: vartime u64 := start_tp
     while tp < dc
         invariant start_tp <= tp, tp <= dc
         invariant spec.check_row_active_cols(s, sec_start, q_pos, q_cend, nr, start_r, total_rows, start_tp, dc)
@@ -1688,15 +1688,15 @@ fn check_row_active_cols_fn(s: &[trace u8],
     return 1
 }
 
-fn check_all_active_cols_fn(s: &[trace u8],
-                            frame sec_start: trace u64, frame q_pos: trace u64, frame q_cend: trace u64,
-                            frame id_start: trace u64, frame id_end: trace u64,
-                            frame nr: trace u64<1..257>, frame start_r: trace u64<0..257>, frame total_rows: trace u64<1..257>) -> trace u64<0..2>
+fn check_all_active_cols_fn(s: []vartime u8,
+                            frame sec_start: vartime u64, frame q_pos: vartime u64, frame q_cend: vartime u64,
+                            frame id_start: vartime u64, frame id_end: vartime u64,
+                            frame nr: vartime u64 in 1..257, frame start_r: vartime u64 in 0..257, frame total_rows: vartime u64 in 1..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, sec_start <= q_pos, q_pos <= q_cend, q_cend <= s.len, id_start <= id_end, id_end <= s.len, start_r <= total_rows, nr <= total_rows, nr <= start_r + 1
     ensures result == spec.check_all_active_cols(s, sec_start, q_pos, q_cend, id_start, id_end, nr, start_r, total_rows, 0)
     stack(137216)
 {
-    frame var idx: trace u64 := 0
+    frame var idx: vartime u64 := 0
     while idx < nr
         invariant idx <= nr
         invariant spec.check_all_active_cols(s, sec_start, q_pos, q_cend, id_start, id_end, nr, start_r, total_rows, 0)
@@ -1725,9 +1725,9 @@ fn check_all_active_cols_fn(s: &[trace u8],
     return 1
 }
 
-fn check_q_group_fn(s: &[trace u8],
-                    frame sec_start: trace u64, frame grp_start: trace u64,
-                    frame q_pos: trace u64, frame q_cend: trace u64, frame n_dict: trace u64<0..1025>) -> trace u64<0..2>
+fn check_q_group_fn(s: []vartime u8,
+                    frame sec_start: vartime u64, frame grp_start: vartime u64,
+                    frame q_pos: vartime u64, frame q_cend: vartime u64, frame n_dict: vartime u64 in 0..1025) -> vartime u64 in 0..2
     requires s.len <= 1048576, sec_start <= q_pos, grp_start <= q_pos, q_pos <= q_cend, q_cend <= s.len
     ensures result == spec.check_q_group(s, sec_start, grp_start, q_pos, q_cend, n_dict)
     stack(138240)
@@ -1735,17 +1735,17 @@ fn check_q_group_fn(s: &[trace u8],
     frame let q0 = adv_sp(s, q_pos, q_cend)
     if q0 < q_pos { return 0 }
     if q0 >= q_cend { return 0 }
-    let b0: trace u64 = s[q0]
+    let b0: vartime u64 = s[q0]
     if b0 != 113 { return 0 }
     if q0 + 1 >= q_cend { return 0 }
-    let b1: trace u64 = s[q0 + 1]
+    let b1: vartime u64 = s[q0 + 1]
     if b1 != 32 { return 0 }
     frame let pipe = find_q_pipe(s, q0 + 1, q_cend)
     if pipe < q0 + 1 { return 0 }
     if pipe > q_cend { return 0 }
     frame let nr = count_q_ids(s, q0 + 1, pipe, n_dict)
     if nr == 0 { return 0 }
-    frame var ns: trace u64 := 0
+    frame var ns: vartime u64 := 0
     if pipe >= q_cend {
         ns := nr - 1
     } else {
@@ -1753,7 +1753,7 @@ fn check_q_group_fn(s: &[trace u8],
         if ns == 0 { return 0 }
     }
     if nr + ns > 256 { return 0 }
-    frame var start_r: trace u64 := nr
+    frame var start_r: vartime u64 := nr
     if ns == 0 { start_r := 0 }
     let pok = check_q_premises(s, sec_start, grp_start, q_pos, q0 + 1, pipe, nr)
     if pok == 0 { return 0 }
@@ -1762,7 +1762,7 @@ fn check_q_group_fn(s: &[trace u8],
     return check_all_active_cols_fn(s, sec_start, q_pos, q_cend, q0 + 1, pipe, nr, start_r, nr + ns)
 }
 
-fn check_is_sep(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<0..2>
+fn check_is_sep(s: []vartime u8, start: vartime u64, cend: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, start <= cend, cend <= s.len
     ensures result == spec.is_sep_line(s, start, cend)
     stack(128)
@@ -1770,27 +1770,27 @@ fn check_is_sep(s: &[trace u8], start: trace u64, cend: trace u64) -> trace u64<
     let q = adv_sp(s, start, cend)
     if q < start { return 0 }
     if q + 3 > cend { return 0 }
-    let b0: trace u64 = s[q]
+    let b0: vartime u64 = s[q]
     if b0 != 45 { return 0 }
-    let b1: trace u64 = s[q + 1]
+    let b1: vartime u64 = s[q + 1]
     if b1 != 45 { return 0 }
-    let b2: trace u64 = s[q + 2]
+    let b2: vartime u64 = s[q + 2]
     if b2 != 45 { return 0 }
     let after = adv_sp(s, q + 3, cend)
     if after >= cend { return 1 }
     return 0
 }
 
-fn check_stream_inner(s: &[trace u8]) -> trace u64<0..2>
+fn check_stream_inner(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 1048576
     ensures result == spec.check_stream_rec(s, 0, 0, 0, 0, 0)
     stack(146432)
 {
-    frame var p: trace u64 := 0
-    frame var sec_start: trace u64 := 0
-    frame var grp_start: trace u64 := 0
-    frame var n_dict: trace u64 := 0
-    frame var has_group: trace u64 := 0
+    frame var p: vartime u64 := 0
+    frame var sec_start: vartime u64 := 0
+    frame var grp_start: vartime u64 := 0
+    frame var n_dict: vartime u64 := 0
+    frame var has_group: vartime u64 := 0
     while p < s.len
         invariant p <= s.len, sec_start <= p, grp_start <= p, n_dict <= 1024, has_group < 2
         invariant spec.check_stream_rec(s, 0, 0, 0, 0, 0) == spec.check_stream_rec(s, p, sec_start, grp_start, n_dict, has_group)
@@ -1816,9 +1816,9 @@ fn check_stream_inner(s: &[trace u8]) -> trace u64<0..2>
                 n_dict := 0
                 p := nxt
             } else {
-                let b0: trace u64 = s[q]
+                let b0: vartime u64 = s[q]
                 if q + 1 >= cend { return 0 }
-                let b1: trace u64 = s[q + 1]
+                let b1: vartime u64 = s[q + 1]
                 if b1 != 32 { return 0 }
                 if b0 == 100 {
                     if n_dict >= 1024 { return 0 }
@@ -1846,11 +1846,11 @@ fn check_stream_inner(s: &[trace u8]) -> trace u64<0..2>
     return 0
 }
 
-extern "C" fn check_arith256_stream(out: &out [trace u8; 1], s: &[trace u8])
+extern "C" fn check_arith256_stream(out dst: [1]vartime u8, s: []vartime u8)
     requires s.len <= 1048576
-    ensures out == [spec.check_arith256_stream(s) for i in 0..1]
+    ensures dst == [spec.check_arith256_stream(s) for i in 0..1]
     stack(147456)
 {
     let v = check_stream_inner(s)
-    out[0] := v
+    dst[0] := v
 }

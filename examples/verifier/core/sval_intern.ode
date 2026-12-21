@@ -2,7 +2,7 @@
 
 use s = "sval_intern_spec.ode"
 
-fn read_u32(st: &[trace u8; 4096], off: trace u64<0..4093>) -> trace u64
+fn read_u32(st: [4096]vartime u8, off: vartime u64 in 0..4093) -> vartime u64
   ensures result == s.get_u32(st, off)
   stack(64)
   calling { preserves_all }
@@ -14,7 +14,7 @@ fn read_u32(st: &[trace u8; 4096], off: trace u64<0..4093>) -> trace u64
   return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 }
 
-fn write_u32(st: &mut [trace u8; 4096], off: trace u64<0..4093>, v: trace u64)
+fn write_u32(mut st: [4096]vartime u8, off: vartime u64 in 0..4093, v: vartime u64)
   ensures st == s.put_u32(old(st), off, v)
   stack(64)
   calling { preserves_all }
@@ -25,15 +25,15 @@ fn write_u32(st: &mut [trace u8; 4096], off: trace u64<0..4093>, v: trace u64)
   st[off + 3] := u8(v >> 24 & 255)
 }
 
-extern "C" fn sval_intern(st: &mut [trace u8; 4096], tag: trace u64, a: trace u64, b: trace u64, c: trace u64) -> trace u64<0..129>
+extern "C" fn sval_intern(mut st: [4096]vartime u8, tag: vartime u64, a: vartime u64, b: vartime u64, c: vartime u64) -> vartime u64 in 0..129
   ensures result == s.intern_id(old(st), tag, a, b, c), st == s.intern_arena(old(st), tag, a, b, c)
   stack(512)
 {
-  let n = read_u32(&st, 0)
+  let n = read_u32(st, 0)
   if n > 128 {
     return 128
   }
-  var found: trace u64 := 128
+  var found: vartime u64 := 128
   for i in 0..n
     invariant i <= n
     invariant found <= 128
@@ -43,10 +43,10 @@ extern "C" fn sval_intern(st: &mut [trace u8; 4096], tag: trace u64, a: trace u6
   {
     if found == 128 {
       let o = 64 + i * 16
-      let w0 = read_u32(&st, o)
-      let w1 = read_u32(&st, o + 4)
-      let w2 = read_u32(&st, o + 8)
-      let w3 = read_u32(&st, o + 12)
+      let w0 = read_u32(st, o)
+      let w1 = read_u32(st, o + 4)
+      let w2 = read_u32(st, o + 8)
+      let w3 = read_u32(st, o + 12)
       if w0 == tag && w1 == a && w2 == b && w3 == c {
         found := i
       }
@@ -59,10 +59,10 @@ extern "C" fn sval_intern(st: &mut [trace u8; 4096], tag: trace u64, a: trace u6
     return 128
   }
   let o = 64 + n * 16
-  write_u32(&mut st, o, tag)
-  write_u32(&mut st, o + 4, a)
-  write_u32(&mut st, o + 8, b)
-  write_u32(&mut st, o + 12, c)
-  write_u32(&mut st, 0, n + 1)
+  write_u32(mut st, o, tag)
+  write_u32(mut st, o + 4, a)
+  write_u32(mut st, o + 8, b)
+  write_u32(mut st, o + 12, c)
+  write_u32(mut st, 0, n + 1)
   return n
 }

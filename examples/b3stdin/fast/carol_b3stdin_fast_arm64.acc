@@ -1,4 +1,4 @@
-spec fn m2__g(q: &[u32; 4], x: u32, y: u32) -> [u32; 4]
+spec fn m2__g(q: [4]u32, x: u32, y: u32) -> [4]u32
 {
     let a1 = q[0] +% q[1] +% x
     let d1 = (q[3] ^ a1) >>> 16
@@ -11,7 +11,7 @@ spec fn m2__g(q: &[u32; 4], x: u32, y: u32) -> [u32; 4]
     [a2, b2, c2, d2]
 }
 
-spec fn m2__round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16]
+spec fn m2__round(v: [16]u32, m: [16]u32) -> [16]u32
 {
     let c0 = m2__g([v[0], v[4], v[8], v[12]], m[0], m[1])
     let c1 = m2__g([v[1], v[5], v[9], v[13]], m[2], m[3])
@@ -24,12 +24,12 @@ spec fn m2__round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16]
     [d0[0], d1[0], d2[0], d3[0], d3[1], d0[1], d1[1], d2[1], d2[2], d3[2], d0[2], d1[2], d1[3], d2[3], d3[3], d0[3]]
 }
 
-spec fn m2__permute(m: &[u32; 16]) -> [u32; 16]
+spec fn m2__permute(m: [16]u32) -> [16]u32
 {
     [m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13], m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8]]
 }
 
-spec fn m2__compress16(h: &[u32; 8], m: &[u32; 16], t: u64, control: u64) -> [u32; 16]
+spec fn m2__compress16(h: [8]u32, m: [16]u32, t: u64, control: u64) -> [16]u32
 {
     let s0 = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1779033703, 3144134277, 1013904242, 2773480762, lo(t), hi(t), lo(control), hi(control)]
     let s1 = m2__round(s0, m)
@@ -48,7 +48,7 @@ spec fn m2__compress16(h: &[u32; 8], m: &[u32; 16], t: u64, control: u64) -> [u3
     [s7[0] ^ s7[8], s7[1] ^ s7[9], s7[2] ^ s7[10], s7[3] ^ s7[11], s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15], s7[8] ^ h[0], s7[9] ^ h[1], s7[10] ^ h[2], s7[11] ^ h[3], s7[12] ^ h[4], s7[13] ^ h[5], s7[14] ^ h[6], s7[15] ^ h[7]]
 }
 
-spec fn m3__lane4(cv: &[u32; 32], msg: &[u32; 64], meta: &[u32; 16], i: nat) -> [u32; 8]
+spec fn m3__lane4(cv: [32]u32, msg: [64]u32, meta: [16]u32, i: nat) -> [8]u32
     requires i < 4
 {
     let s0 = [cv[i], cv[i + 4], cv[i + 8], cv[i + 12], cv[i + 16], cv[i + 20], cv[i + 24], cv[i + 28], 1779033703, 3144134277, 1013904242, 2773480762, meta[i], meta[i + 4], meta[i + 8], meta[i + 12]]
@@ -69,25 +69,25 @@ spec fn m3__lane4(cv: &[u32; 32], msg: &[u32; 64], meta: &[u32; 16], i: nat) -> 
     [s7[0] ^ s7[8], s7[1] ^ s7[9], s7[2] ^ s7[10], s7[3] ^ s7[11], s7[4] ^ s7[12], s7[5] ^ s7[13], s7[6] ^ s7[14], s7[7] ^ s7[15]]
 }
 
-spec fn m3__group4_block(cv: &[u32; 32], msg: &[u32; 64], meta: &[u32; 16]) -> [u32; 32]
+spec fn m3__group4_block(cv: [32]u32, msg: [64]u32, meta: [16]u32) -> [32]u32
 {
     let hs = [m3__lane4(cv, msg, meta, i) for i in 0..4]
     [hs[k % 4][k / 4] for k in 0..32]
 }
 
-spec fn m3__cols4(src: &[u8; 3136]) -> [u32; 64]
+spec fn m3__cols4(src: [3136]u8) -> [64]u32
 {
     let w = words(src)
     [w[256 * (k % 4) + k / 4] for k in 0..64]
 }
 
-spec fn m3__step4(cv: &[u32; 32], src: &[u8; 3136], ct: &[u32; 8], flag: nat) -> [u32; 32]
+spec fn m3__step4(cv: [32]u32, src: [3136]u8, ct: [8]u32, flag: nat) -> [32]u32
 {
     let meta = [if i < 8 { ct[i] } else if i < 12 { 64 } else { u32(flag) } for i in 0..16]
     m3__group4_block(cv, m3__cols4(src), meta)
 }
 
-spec fn m3__four_blocks(cv: &[u32; 32], src: &[u8; 3328], ct: &[u32; 8], first: nat, last: nat) -> [u32; 32]
+spec fn m3__four_blocks(cv: [32]u32, src: [3328]u8, ct: [8]u32, first: nat, last: nat) -> [32]u32
 {
     let c1 = m3__step4(cv, src[0..3136], ct, first)
     let c2 = m3__step4(c1, src[64..3200], ct, 0)
@@ -95,7 +95,7 @@ spec fn m3__four_blocks(cv: &[u32; 32], src: &[u8; 3328], ct: &[u32; 8], first: 
     m3__step4(c3, src[192..3328], ct, last)
 }
 
-spec fn m3__leaves4(src: &[u8; 4096], first: nat) -> [u32; 32]
+spec fn m3__leaves4(src: [4096]u8, first: nat) -> [32]u32
 {
     let iv8 = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
     let c0 = [iv8[k / 4] for k in 0..32]
@@ -107,45 +107,45 @@ spec fn m3__leaves4(src: &[u8; 4096], first: nat) -> [u32; 32]
     m3__four_blocks(c3, src[768..4096], ct, 0, 2)
 }
 
-spec fn m3__untranspose4(cv: &[u32; 32]) -> [u32; 32]
+spec fn m3__untranspose4(cv: [32]u32) -> [32]u32
 {
     [cv[4 * (k % 8) + k / 8] for k in 0..32]
 }
 
-spec fn m3__leaves4_flat(src: &[u8; 4096], first: nat) -> [u32; 32]
+spec fn m3__leaves4_flat(src: [4096]u8, first: nat) -> [32]u32
 {
     m3__untranspose4(m3__leaves4(src, first))
 }
 
-spec fn chaining_value(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8]
+spec fn chaining_value(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32
 {
     let r = m2__compress16(h, m, t, counter(length + 4294967296 * flags))
     [r[i] for i in 0..8]
 }
 
-spec fn block_cv(h: &[u32; 8], msg: &[u8; 64], t: u64, n: nat, fl: nat) -> [u32; 8]
+spec fn block_cv(h: [8]u32, msg: [64]u8, t: u64, n: nat, fl: nat) -> [8]u32
 {
     chaining_value(h, words(msg), t, n, fl)
 }
 
-spec fn parent_value(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8]
+spec fn parent_value(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32
 {
     let iv = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
     let blk = [left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7], right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7]]
     block_cv(iv, bytes_of(blk), counter(0), 64, fl)
 }
 
-spec fn byte_at(src: &[u8], pos: nat, n: nat, j: nat) -> u8
+spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8
 {
     if j < n { src[pos + j] } else { 0 }
 }
 
-spec fn padded(src: &[u8], pos: nat, n: nat) -> [u8; 64]
+spec fn padded(src: []u8, pos: nat, n: nat) -> [64]u8
 {
     [byte_at(src, pos, n, j) for j in 0..64]
 }
 
-spec fn chain(h: &[u32; 8], src: &[u8], pos: nat, n: nat, t: nat, start: nat, root: nat) -> [u32; 8]
+spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: nat) -> [8]u32
     requires pos + n <= src.len
     requires n <= 1024
     decreases n
@@ -153,7 +153,7 @@ spec fn chain(h: &[u32; 8], src: &[u8], pos: nat, n: nat, t: nat, start: nat, ro
     if n < 64 { block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2) } else if n == 64 { block_cv(h, src[pos..pos + 64], counter(t), 64, start + root + 2) } else { let x = block_cv(h, src[pos..pos + 64], counter(t), 64, start); chain(x, src, pos + 64, n - 64, t, 0, root) }
 }
 
-spec fn leaf_at(src: &[u8], pos: nat, n: nat, base_c: nat, root: nat) -> [u32; 8]
+spec fn leaf_at(src: []u8, pos: nat, n: nat, base_c: nat, root: nat) -> [8]u32
     requires pos + n <= src.len
     requires n <= 1024
 {
@@ -161,7 +161,7 @@ spec fn leaf_at(src: &[u8], pos: nat, n: nat, base_c: nat, root: nat) -> [u32; 8
     chain(iv, src, pos, n, base_c + pos / 1024, 1, root)
 }
 
-spec fn merge4_leaves(ls: &[u32; 32], root: nat) -> [u32; 8]
+spec fn merge4_leaves(ls: [32]u32, root: nat) -> [8]u32
 {
     let c0 = [ls[i] for i in 0..8]
     let c1 = [ls[8 + i] for i in 0..8]
@@ -170,27 +170,27 @@ spec fn merge4_leaves(ls: &[u32; 32], root: nat) -> [u32; 8]
     parent_value(parent_value(c0, c1, 4), parent_value(c2, c3, 4), root + 4)
 }
 
-spec fn group4(src: &[u8; 4096], first: nat, root: nat) -> [u32; 8]
+spec fn group4(src: [4096]u8, first: nat, root: nat) -> [8]u32
 {
     merge4_leaves(m3__leaves4_flat(src, first), root)
 }
 
-spec fn group8_arm(src: &[u8; 8192], first: nat) -> [u32; 8]
+spec fn group8_arm(src: [8192]u8, first: nat) -> [8]u32
 {
     parent_value(group4(src[0..4096], first, 0), group4(src[4096..8192], first + 4, 0), 4)
 }
 
-spec fn group16_arm(src: &[u8; 16384], first: nat) -> [u32; 8]
+spec fn group16_arm(src: [16384]u8, first: nat) -> [8]u32
 {
     parent_value(group8_arm(src[0..8192], first), group8_arm(src[8192..16384], first + 8), 4)
 }
 
-spec fn group32_arm(src: &[u8; 32768], first: nat) -> [u32; 8]
+spec fn group32_arm(src: [32768]u8, first: nat) -> [8]u32
 {
     parent_value(group16_arm(src[0..16384], first), group16_arm(src[16384..32768], first + 16), 4)
 }
 
-spec fn arm_tree_at(src: &[u8], pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [u32; 8]
+spec fn arm_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [8]u32
     requires pos + n <= src.len
     requires n <= limit + 1
     decreases limit
@@ -198,7 +198,7 @@ spec fn arm_tree_at(src: &[u8], pos: nat, n: nat, limit: nat, base_c: nat, root:
     if n <= 1024 { leaf_at(src, pos, n, base_c, root) } else if n == 4096 { group4(src[pos..pos + 4096], base_c + pos / 1024, root) } else { let half: nat = limit / 2; let cut: nat = half + 1; if n <= cut { arm_tree_at(src, pos, n, half, base_c, root) } else { let l = arm_tree_at(src, pos, cut, half, base_c, 0); let r = arm_tree_at(src, pos + cut, n - cut, half, base_c, 0); parent_value(l, r, root + 4) } }
 }
 
-spec fn small(src: &[u8]) -> [u32; 8]
+spec fn small(src: []u8) -> [8]u32
     requires src.len <= 64
 {
     let iv = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
@@ -206,27 +206,27 @@ spec fn small(src: &[u8]) -> [u32; 8]
     chaining_value(iv, m, counter(0), src.len, 11)
 }
 
-spec fn empty_state() -> [u8; 1792]
+spec fn empty_state() -> [1792]u8
 {
     [u8(0) for j in 0..1792]
 }
 
-spec fn slot_byte(st: &[u8; 1792], s: nat, i: nat) -> u8
+spec fn slot_byte(st: [1792]u8, s: nat, i: nat) -> u8
 {
     st[32 * s + i]
 }
 
-spec fn slot_bytes(st: &[u8; 1792], s: nat) -> [u8; 32]
+spec fn slot_bytes(st: [1792]u8, s: nat) -> [32]u8
 {
     [slot_byte(st, s, i) for i in 0..32]
 }
 
-spec fn slot_parent(st: &[u8; 1792], s: nat, right: &[u32; 8], fl: nat) -> [u32; 8]
+spec fn slot_parent(st: [1792]u8, s: nat, right: [8]u32, fl: nat) -> [8]u32
 {
     parent_value(words(slot_bytes(st, s)), right, fl)
 }
 
-spec fn carry_cv(cv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 8]
+spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
     requires lvl <= 54
     decreases 54 - lvl
 {
@@ -240,19 +240,19 @@ spec fn target_lvl(rem: nat, lvl: nat) -> nat
     if lvl == 54 { 54 } else if rem % 2 == 0 { lvl } else { target_lvl(rem / 2, lvl + 1) }
 }
 
-spec fn merge_root(cv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 8]
+spec fn merge_root(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
     requires lvl <= 54
     decreases 54 - lvl
 {
     if lvl == 54 { cv } else if rem == 0 { cv } else if rem % 2 == 0 { merge_root(cv, st, rem / 2, lvl + 1) } else if rem == 1 { slot_parent(st, lvl, cv, 12) } else { merge_root(slot_parent(st, lvl, cv, 4), st, rem / 2, lvl + 1) }
 }
 
-spec fn put_state_byte(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32], tgt: nat, j: nat) -> u8
+spec fn put_state_byte(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, tgt: nat, j: nat) -> u8
 {
     if j < 1728 { if j < tgt * 32 { 0 } else if j < tgt * 32 + 32 { car[j - tgt * 32] } else { st[j] } } else if j < 1760 { lb[j - 1728] } else { rb[j - 1760] }
 }
 
-spec fn put_state(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32], tgt: nat) -> [u8; 1792]
+spec fn put_state(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, tgt: nat) -> [1792]u8
 {
     [put_state_byte(st, car, lb, rb, tgt, j) for j in 0..1792]
 }
@@ -262,51 +262,51 @@ spec fn step128_tgt(k: nat) -> nat
     if k == 0 { 54 } else { target_lvl(k - 1, 7) }
 }
 
-spec fn block128_l64(buf: &[u8; 131072], k: nat) -> [u32; 8]
+spec fn block128_l64(buf: [131072]u8, k: nat) -> [8]u32
 {
     parent_value(group32_arm(buf[0..32768], 128 * k), group32_arm(buf[32768..65536], 128 * k + 32), 4)
 }
 
-spec fn block128_r64(buf: &[u8; 131072], k: nat) -> [u32; 8]
+spec fn block128_r64(buf: [131072]u8, k: nat) -> [8]u32
 {
     parent_value(group32_arm(buf[65536..98304], 128 * k + 64), group32_arm(buf[98304..131072], 128 * k + 96), 4)
 }
 
-spec fn side64_spec(buf: &[u8; 131072], k: nat, side: nat) -> [u32; 8]
+spec fn side64_spec(buf: [131072]u8, k: nat, side: nat) -> [8]u32
 {
     if side == 0 { block128_l64(buf, k) } else { block128_r64(buf, k) }
 }
 
-spec fn carry_prev_spec(st: &[u8; 1792], k: nat) -> [u32; 8]
+spec fn carry_prev_spec(st: [1792]u8, k: nat) -> [8]u32
 {
     if k == 0 { [0, 0, 0, 0, 0, 0, 0, 0] } else { carry_cv(slot_parent(st, 54, words(slot_bytes(st, 55)), 4), st, k - 1, 7) }
 }
 
-spec fn store128_spec(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32], k: nat) -> [u8; 1792]
+spec fn store128_spec(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, k: nat) -> [1792]u8
 {
     put_state(st, car, lb, rb, step128_tgt(k))
 }
 
-spec fn tail_cv_spec(buf: &[u8], base_c: nat, root: nat) -> [u32; 8]
+spec fn tail_cv_spec(buf: []u8, base_c: nat, root: nat) -> [8]u32
     requires buf.len < 131072
 {
     if buf.len <= 1024 { leaf_at(buf, 0, buf.len, base_c, root) } else { arm_tree_at(buf, 0, buf.len, 131071, base_c, root) }
 }
 
-spec fn finish_carry_merge(prev: &[u32; 8], tcv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 8]
+spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
     requires lvl <= 54
     decreases 54 - lvl
 {
     if lvl == 54 { tcv } else if rem % 2 == 0 { if rem == 0 { parent_value(prev, tcv, 12) } else { merge_root(parent_value(prev, tcv, 4), st, rem / 2, lvl + 1) } } else { finish_carry_merge(slot_parent(st, lvl, prev, 4), tcv, st, rem / 2, lvl + 1) }
 }
 
-spec fn finish128_spec(st: &[u8; 1792], buf: &[u8], k: nat) -> [u32; 8]
+spec fn finish128_spec(st: [1792]u8, buf: []u8, k: nat) -> [8]u32
     requires buf.len < 131072
 {
     if k == 0 { if buf.len <= 64 { small(buf) } else { tail_cv_spec(buf, 0, 8) } } else if buf.len == 0 { if k == 1 { slot_parent(st, 54, words(slot_bytes(st, 55)), 12) } else { let prev = slot_parent(st, 54, words(slot_bytes(st, 55)), 4); merge_root(prev, st, k - 1, 7) } } else { let prev = slot_parent(st, 54, words(slot_bytes(st, 55)), 4); let tcv = tail_cv_spec(buf, 128 * k, 0); finish_carry_merge(prev, tcv, st, k - 1, 7) }
 }
 
-spec fn b3_state128(msg: &[u8], k: nat) -> [u8; 1792]
+spec fn b3_state128(msg: []u8, k: nat) -> [1792]u8
     requires k * 131072 <= msg.len
     decreases k
 {
@@ -323,7 +323,7 @@ spec fn b3_state128(msg: &[u8], k: nat) -> [u8; 1792]
     }
 }
 
-spec fn b3_hash(msg: &[u8]) -> [u32; 8] {
+spec fn b3_hash(msg: []u8) -> [8]u32 {
     if msg.len < 131072 {
         finish128_spec(b3_state128(msg, 0), msg[0 .. msg.len], 0)
     } else {
@@ -336,7 +336,7 @@ spec fn hex_digit(n: nat) -> u8 {
     if n < 10 { u8(48 + n) } else { u8(87 + n) }
 }
 
-spec fn hex64_byte(d: &[u8; 32], i: nat) -> u8 {
+spec fn hex64_byte(d: [32]u8, i: nat) -> u8 {
     if i == 64 {
         10
     } else if i % 2 == 0 {
@@ -346,7 +346,7 @@ spec fn hex64_byte(d: &[u8; 32], i: nat) -> u8 {
     }
 }
 
-spec fn hex64_nl(d: &[u8; 32]) -> [u8; 65] {
+spec fn hex64_nl(d: [32]u8) -> [65]u8 {
     [hex64_byte(d, i) for i in 0..65]
 }
 

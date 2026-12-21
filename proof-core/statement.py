@@ -599,7 +599,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 elif mode == "out":
                     access = "out"
                 else:
-                    raise SystemExit(f"statement: {name}: written `[u32; N]` parameter `{arg}` must be `&out` or `&mut`")
+                    raise SystemExit(f"statement: {name}: written `[N]u32` parameter `{arg}` must be `out` or `mut`")
             else:
                 access = "fixed"
             out.append(f"arg {arg} {access} {4 * u32_runs[arg]}")

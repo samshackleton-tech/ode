@@ -1,12 +1,12 @@
 // Paired 32-chunk AVX-512 BLAKE3 leaf compression & first-level 16-parent reduction.
 use v = "b3_wide.ode"
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
 spec fn reverse(i: nat) -> nat requires i < 16 {
     (i % 2) * 8 + (i / 2 % 2) * 4 + (i / 4 % 2) * 2 + i / 8
 }
 
-spec fn side(cv: &[u32; 256], data: &[u8; 31808], ct: &[u32; 64], flags: nat, parity: nat) -> [u32; 256]
+spec fn side(cv: [256]u32, data: [31808]u8, ct: [64]u32, flags: nat, parity: nat) -> [256]u32
     requires parity <= 1
 {
     let w = words(data)
@@ -16,28 +16,28 @@ spec fn side(cv: &[u32; 256], data: &[u8; 31808], ct: &[u32; 64], flags: nat, pa
     v.group(h, m, ctl)
 }
 
-spec fn dual(cv: &[u32; 256], data: &[u8; 31808], ct: &[u32; 64], flags: nat) -> [u32; 256] {
+spec fn dual(cv: [256]u32, data: [31808]u8, ct: [64]u32, flags: nat) -> [256]u32 {
     let even = side(cv, data, ct, flags, 0)
     let odd = side(cv, data, ct, flags, 1)
     [if i < 128 { even[i] } else { odd[i-128] } for i in 0..256]
 }
 
-spec fn chain2(h: &[u32; 256], src: &[u8; 31872], ct: &[u32; 64], start: nat, end: nat) -> [u32; 256] {
+spec fn chain2(h: [256]u32, src: [31872]u8, ct: [64]u32, start: nat, end: nat) -> [256]u32 {
     let x = dual(h, src[0..31808], ct, start)
     dual(x, src[64..31872], ct, end)
 }
 
-spec fn chain4(h: &[u32; 256], src: &[u8; 32000], ct: &[u32; 64], start: nat, end: nat) -> [u32; 256] {
+spec fn chain4(h: [256]u32, src: [32000]u8, ct: [64]u32, start: nat, end: nat) -> [256]u32 {
     let x = chain2(h, src[0..31872], ct, start, 0)
     chain2(x, src[128..32000], ct, 0, end)
 }
 
-spec fn chain8(h: &[u32; 256], src: &[u8; 32256], ct: &[u32; 64], start: nat, end: nat) -> [u32; 256] {
+spec fn chain8(h: [256]u32, src: [32256]u8, ct: [64]u32, start: nat, end: nat) -> [256]u32 {
     let x = chain4(h, src[0..32000], ct, start, 0)
     chain4(x, src[256..32256], ct, 0, end)
 }
 
-spec fn leaves(src: &[u8; 32768], first: nat) -> [u32; 256] {
+spec fn leaves(src: [32768]u8, first: nat) -> [256]u32 {
     let init = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
                 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let h = [init[i / 16 % 8] for i in 0..256]
@@ -48,7 +48,7 @@ spec fn leaves(src: &[u8; 32768], first: nat) -> [u32; 256] {
     chain8(half, src[512..32768], ct, 0, 2)
 }
 
-spec fn parents(h: &[u32; 256]) -> [u32; 128] {
+spec fn parents(h: [256]u32) -> [128]u32 {
     let iv = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
               0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let key = [iv[i / 16] for i in 0..128]
@@ -57,11 +57,11 @@ spec fn parents(h: &[u32; 256]) -> [u32; 128] {
     [hs[i] for i in 0..128]
 }
 
-spec fn pairs(src: &[u8; 32768], first: nat) -> [u32; 128] {
+spec fn pairs(src: [32768]u8, first: nat) -> [128]u32 {
     parents(leaves(src, first))
 }
 
-inline fn stripes(m: &out [u8; 2048], left: &[u8], right: &[u8],
+inline fn stripes(out m: [2048]u8, left: []u8, right: []u8,
                   comptime extra: u64, comptime side: u64) {
     var r0: u32x16 := left.u32x16(0 + side * 1024)
     var r1: u32x16 := right.u32x16(extra + 0 + side * 1024)
@@ -100,11 +100,11 @@ inline fn stripes(m: &out [u8; 2048], left: &[u8], right: &[u8],
     m.u32x16(side * 1024 + 960) := r15
 }
 
-inline fn both(cv: &mut [u32; 256], left: &[u8], right: &[u8], comptime extra: u64,
-               ct: &[u32; 64], flags: u32) {
-    var m: align(8) [u8; 2048]
-    stripes(&out m, left, right, extra, 0)
-    stripes(&out m, left, right, extra, 1)
+inline fn both(mut cv: [256]u32, left: []u8, right: []u8, comptime extra: u64,
+               ct: [64]u32, flags: u32) {
+    var m: [2048]u8 align(8)
+    stripes(out m, left, right, extra, 0)
+    stripes(out m, left, right, extra, 1)
     var a0: u32x16 := cv.u32x16(0)
     var a1: u32x16 := cv.u32x16(64)
     var a2: u32x16 := cv.u32x16(128)
@@ -121,7 +121,7 @@ inline fn both(cv: &mut [u32; 256], left: &[u8], right: &[u8], comptime extra: u
     var b5: u32x16 := cv.u32x16(832)
     var b6: u32x16 := cv.u32x16(896)
     var b7: u32x16 := cv.u32x16(960)
-    v.compress32(&m, ct, flags, 16, 64,
+    v.compress32(m, ct, flags, 16, 64,
         a0, a1, a2, a3, a4, a5, a6, a7,
         b0, b1, b2, b3, b4, b5, b6, b7)
     cv.u32x16(0) := a0
@@ -142,7 +142,7 @@ inline fn both(cv: &mut [u32; 256], left: &[u8], right: &[u8], comptime extra: u
     cv.u32x16(960) := b7
 }
 
-fn stripe32(cv: &mut [u32; 256] ~> [u32; 256], data: &[u8; 31808], ct: &[u32; 64], flags: u32)
+fn stripe32(mut cv: [256]u32 ~> [256]u32, data: [31808]u8, ct: [64]u32, flags: u32)
     ensures cv == dual(old(cv), data, ct, flags)
     stack(2048)
     needs(avx512)
@@ -150,7 +150,7 @@ fn stripe32(cv: &mut [u32; 256] ~> [u32; 256], data: &[u8; 31808], ct: &[u32; 64
     both(cv, data, data, 16384, ct, flags)
 }
 
-fn apply2(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 31872], ct: &[u32; 64],
+fn apply2(mut cv: [256]u32 ~> [256]u32, src: [31872]u8, ct: [64]u32,
           start: u32, end: u32)
     ensures cv == chain2(old(cv), src, ct, start, end)
     needs(avx512)
@@ -160,8 +160,8 @@ fn apply2(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 31872], ct: &[u32; 64],
     stripe32(cv, src + 64, ct, end)
 }
 
-fn apply4(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 32000], ct: &[u32; 64],
-          start: trace u32, end: trace u32)
+fn apply4(mut cv: [256]u32 ~> [256]u32, src: [32000]u8, ct: [64]u32,
+          start: vartime u32, end: vartime u32)
     ensures cv == chain4(old(cv), src, ct, start, end)
     needs(avx512)
     stack(2144)
@@ -170,8 +170,8 @@ fn apply4(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 32000], ct: &[u32; 64],
     apply2(cv, src + 128, ct, 0, end)
 }
 
-fn apply8(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 32256], ct: &[u32; 64],
-          start: trace u32, end: trace u32)
+fn apply8(mut cv: [256]u32 ~> [256]u32, src: [32256]u8, ct: [64]u32,
+          start: vartime u32, end: vartime u32)
     ensures cv == chain8(old(cv), src, ct, start, end)
     needs(avx512)
     stack(2192)
@@ -180,8 +180,8 @@ fn apply8(cv: &mut [u32; 256] ~> [u32; 256], src: &[u8; 32256], ct: &[u32; 64],
     apply4(cv, src + 256, ct, 0, end)
 }
 
-fn pair32(out: &out [u32; 128], message: &[u32; 256])
-    ensures out == parents(message)
+fn pair32(out dst: [128]u32, message: [256]u32)
+    ensures dst == parents(message)
     needs(avx512)
     stack(0)
 {
@@ -219,28 +219,28 @@ fn pair32(out: &out [u32; 128], message: &[u32; 256])
         16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
-        m0, m1, m2, m3, m4, m5, &message.u32x16(384), m7,
-        m8, m9, m10, &message.u32x16(704), m12, &message.u32x16(832), &message.u32x16(896), m15
+        m0, m1, m2, m3, m4, m5, message.u32x16(384), m7,
+        m8, m9, m10, message.u32x16(704), m12, message.u32x16(832), message.u32x16(896), m15
     )
 
-    out.u32x16(0) := v0 ^ v8
-    out.u32x16(64) := v1 ^ v9
-    out.u32x16(128) := v2 ^ v10
-    out.u32x16(192) := v3 ^ v11
-    out.u32x16(256) := v4 ^ v12
-    out.u32x16(320) := v5 ^ v13
-    out.u32x16(384) := v6 ^ v14
-    out.u32x16(448) := v7 ^ v15
+    dst.u32x16(0) := v0 ^ v8
+    dst.u32x16(64) := v1 ^ v9
+    dst.u32x16(128) := v2 ^ v10
+    dst.u32x16(192) := v3 ^ v11
+    dst.u32x16(256) := v4 ^ v12
+    dst.u32x16(320) := v5 ^ v13
+    dst.u32x16(384) := v6 ^ v14
+    dst.u32x16(448) := v7 ^ v15
 }
 
-inline fn put4(ct: &out [u32], comptime offset: u64, a: usize, b: usize, c: usize, d: usize) {
+inline fn put4(out ct: []u32, comptime offset: u64, a: usize, b: usize, c: usize, d: usize) {
     let x = vec.pack_u64x2(a, b)
     let y = vec.pack_u64x2(c, d)
     ct.u32x4(offset) := uzp1_32(x, y)
     ct.u32x4(offset + 64) := uzp2_32(x, y)
 }
 
-inline fn counts32(ct: &out [u32; 64], first: usize) {
+inline fn counts32(out ct: [64]u32, first: usize) {
     put4(ct, 0, first, first + 16, first + 8, first + 24)
     put4(ct, 16, first + 4, first + 20, first + 12, first + 28)
     put4(ct, 32, first + 2, first + 18, first + 10, first + 26)
@@ -251,21 +251,21 @@ inline fn counts32(ct: &out [u32; 64], first: usize) {
     put4(ct, 176, first + 7, first + 23, first + 15, first + 31)
 }
 
-inline fn counts16(ct: &out [u32; 32], a: usize, b: usize, c: usize, d: usize) {
+inline fn counts16(out ct: [32]u32, a: usize, b: usize, c: usize, d: usize) {
     put4(ct, 0, a, c, b, d)
     put4(ct, 16, a + 2, c + 2, b + 2, d + 2)
     put4(ct, 32, a + 1, c + 1, b + 1, d + 1)
     put4(ct, 48, a + 3, c + 3, b + 3, d + 3)
 }
 
-fn reduce32(out: &out [u32; 128], src: &[u8; 32768], first: trace usize)
+fn reduce32(out dst: [128]u32, src: [32768]u8, first: vartime usize)
     requires first <= 18446744073709551584
-    ensures out == pairs(src, first)
+    ensures dst == pairs(src, first)
     needs(avx512)
     stack(3584)
 {
-    var cv: align(8) [u32; 256]
-    var ct: align(8) [u32; 64]
+    var cv: [256]u32 align(8)
+    var ct: [64]u32 align(8)
     let c0 = broadcast_u32x16(0x6A09E667)
     cv.u32x16(0) := c0
     cv.u32x16(512) := c0
@@ -290,8 +290,8 @@ fn reduce32(out: &out [u32; 128], src: &[u8; 32768], first: trace usize)
     let c7 = broadcast_u32x16(0x5BE0CD19)
     cv.u32x16(448) := c7
     cv.u32x16(960) := c7
-    counts32(&out ct, first)
-    apply8(&mut cv, src, &ct, 1, 0)
-    apply8(&mut cv, src + 512, &ct, 0, 2)
-    pair32(out, &cv)
+    counts32(out ct, first)
+    apply8(mut cv, src, ct, 1, 0)
+    apply8(mut cv, src + 512, ct, 0, 2)
+    pair32(dst, cv)
 }

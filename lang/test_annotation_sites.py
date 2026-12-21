@@ -20,15 +20,15 @@ import ode_unified
 import prove
 
 ARCHES = ('x86_64', 'arm64')
-SCALAR = '''extern "C" fn same(x: trace u64) -> trace u64
+SCALAR = '''extern "C" fn same(x: vartime u64) -> vartime u64
     ensures result == x
     stack(0)
 {
     BODY
 }
 '''
-OUTPUT = '''spec fn wish(k: nat) -> [u8; 2] { [k for i in 0..2] }
-extern "C" fn same(dst: &out [u8; 2])
+OUTPUT = '''spec fn wish(k: nat) -> [2]u8 { [k for i in 0..2] }
+extern "C" fn same(out dst: [2]u8)
     ensures dst == wish(1)
     stack(0)
 {
@@ -226,7 +226,7 @@ class TestSites(TestCase):
             self.compile('arm64', loop)
         inv = 'dst[0..1] == wish(1)[0..1]'
         for first, expected in ((inv+', '+inv, 'one output range'), (inv.replace('dst', 'tmp'), 'not an output')):
-            body = f'var tmp: [u8; 2]\n    dst[0] := 1\n    join invariant {first}\n    dst[1] := 1'
+            body = f'var tmp: [2]u8\n    dst[0] := 1\n    join invariant {first}\n    dst[1] := 1'
             with self.subTest(first=first), self.assertRaisesRegex(ode_unified.UnifiedErr, expected):
                 ode_unified.parse_unified(OUTPUT.replace('BODY', body), src='ranges.ode')
 
@@ -256,7 +256,7 @@ class TestSites(TestCase):
     def test_actual_back_edge_to_zero(self):
         code = {'x86_64': ('rdi', ['cmp rdi, 0', 'je @stop', 'sub rdi, 1', 'jmp @again', '@stop:', 'mov rax, rdi']),
                 'arm64': ('x0', ['cmp x0, 0', 'b.eq @stop', 'sub x0, x0, 1', 'b @again', '@stop:'])}
-        signature = SCALAR.replace('x: trace u64', 'x: trace u64<0..4>').replace('result == x', 'result == 0')
+        signature = SCALAR.replace('x: vartime u64', 'x: vartime u64 in 0..4').replace('result == x', 'result == 0')
         for a, (arg, lines) in code.items():
             with self.subTest(a=a):
                 body = raw(a, ['@again:', 'place {', f'name n = {arg}', 'fact n <= 3', 'decreases n', '}', *lines, 'ret'])

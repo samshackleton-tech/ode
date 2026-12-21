@@ -12,11 +12,11 @@ spec fn rotr12(x: nat) -> nat { (x / 4096) + (x % 4096) * 1048576 }
 spec fn rotr8(x: nat) -> nat { (x / 256) + (x % 256) * 16777216 }
 spec fn rotr7(x: nat) -> nat { (x / 128) + (x % 128) * 33554432 }
 
-spec fn rd32_le(b: &[u8], o: nat) -> nat {
+spec fn rd32_le(b: []u8, o: nat) -> nat {
     b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3]
 }
 
-spec fn rd64_24(b: &[u8; 24], o: nat) -> nat {
+spec fn rd64_24(b: [24]u8, o: nat) -> nat {
     rd32_le(b, o) + 4294967296 * rd32_le(b, o + 4)
 }
 
@@ -30,7 +30,7 @@ spec fn iv_w(i: nat) -> nat {
     }
 }
 
-spec fn iv32_bytes() -> [u8; 32] {
+spec fn iv32_bytes() -> [32]u8 {
     le_bytes(4, [iv_w(i) for i in 0..8])
 }
 
@@ -38,15 +38,15 @@ spec fn zero_w(i: nat) -> nat {
     0
 }
 
-spec fn zero32_bytes() -> [u8; 32] {
+spec fn zero32_bytes() -> [32]u8 {
     le_bytes(4, [zero_w(i) for i in 0..8])
 }
 
-spec fn cat_w(l: &[u8; 32], r: &[u8; 32], i: nat) -> nat {
+spec fn cat_w(l: [32]u8, r: [32]u8, i: nat) -> nat {
     if i < 8 { rd32_le(l, 4 * i) } else { rd32_le(r, 4 * (i - 8)) }
 }
 
-spec fn cat64_bytes(l: &[u8; 32], r: &[u8; 32]) -> [u8; 64] {
+spec fn cat64_bytes(l: [32]u8, r: [32]u8) -> [64]u8 {
     le_bytes(4, [cat_w(l, r, i) for i in 0..16])
 }
 
@@ -60,22 +60,22 @@ spec fn pack4_w(p01: nat, p23: nat, p45: nat, p67: nat, i: nat) -> nat {
     }
 }
 
-spec fn pack4_bytes(p01: nat, p23: nat, p45: nat, p67: nat) -> [u8; 32] {
+spec fn pack4_bytes(p01: nat, p23: nat, p45: nat, p67: nat) -> [32]u8 {
     le_bytes(4, [pack4_w(p01, p23, p45, p67, i) for i in 0..8])
 }
 
-spec fn slice_byte(buf: &[u8], off: nat, rem: nat, k: nat) -> nat {
+spec fn slice_byte(buf: []u8, off: nat, rem: nat, k: nat) -> nat {
     if k < rem { buf[off + k] } else { 0 }
 }
 
-spec fn blk_w(buf: &[u8], off: nat, rem: nat, i: nat) -> nat {
+spec fn blk_w(buf: []u8, off: nat, rem: nat, i: nat) -> nat {
     slice_byte(buf, off, rem, 4 * i)
     + 256 * slice_byte(buf, off, rem, 4 * i + 1)
     + 65536 * slice_byte(buf, off, rem, 4 * i + 2)
     + 16777216 * slice_byte(buf, off, rem, 4 * i + 3)
 }
 
-spec fn block64_bytes(buf: &[u8], off: nat, rem: nat) -> [u8; 64] {
+spec fn block64_bytes(buf: []u8, off: nat, rem: nat) -> [64]u8 {
     le_bytes(4, [blk_w(buf, off, rem, i) for i in 0..16])
 }
 
@@ -122,7 +122,7 @@ spec fn g_word(ab: nat, cd: nat, mxy: nat, k: nat) -> u32 {
     else { u32(d2) }
 }
 
-spec fn g_words(ab: nat, cd: nat, mxy: nat) -> [u32; 4] {
+spec fn g_words(ab: nat, cd: nat, mxy: nat) -> [4]u32 {
     [g_word(ab, cd, mxy, k) for k in 0..4]
 }
 
@@ -143,7 +143,7 @@ spec fn pick16(
     else { pick8(m8, m9, m10, m11, m12, m13, m14, m15, i - 8) }
 }
 
-spec fn pick16_buf(b: &[u8; 64], i: nat) -> nat {
+spec fn pick16_buf(b: [64]u8, i: nat) -> nat {
     pick16(
         rd32_le(b, 0), rd32_le(b, 4), rd32_le(b, 8), rd32_le(b, 12),
         rd32_le(b, 16), rd32_le(b, 20), rd32_le(b, 24), rd32_le(b, 28),
@@ -231,7 +231,7 @@ spec fn comp_raw(
     ^ round_raw(c0, c1, c2, c3, c4, c5, c6, c7, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, t, blen, fl, 7, i + 8)
 }
 
-spec fn comp_buf_w(cv: &[u8; 32], blk: &[u8; 64], t: nat, blen: nat, fl: nat, i: nat) -> nat {
+spec fn comp_buf_w(cv: [32]u8, blk: [64]u8, t: nat, blen: nat, fl: nat, i: nat) -> nat {
     comp_raw(
         rd32_le(cv, 0), rd32_le(cv, 4), rd32_le(cv, 8), rd32_le(cv, 12),
         rd32_le(cv, 16), rd32_le(cv, 20), rd32_le(cv, 24), rd32_le(cv, 28),
@@ -243,11 +243,11 @@ spec fn comp_buf_w(cv: &[u8; 32], blk: &[u8; 64], t: nat, blen: nat, fl: nat, i:
     )
 }
 
-spec fn comp_buf_bytes(cv: &[u8; 32], blk: &[u8; 64], t: nat, blen: nat, fl: nat) -> [u8; 32] {
+spec fn comp_buf_bytes(cv: [32]u8, blk: [64]u8, t: nat, blen: nat, fl: nat) -> [32]u8 {
     le_bytes(4, [comp_buf_w(cv, blk, t, blen, fl, i) for i in 0..8])
 }
 
-spec fn parent_w(l: &[u8; 32], r: &[u8; 32], fl: nat, i: nat) -> nat {
+spec fn parent_w(l: [32]u8, r: [32]u8, fl: nat, i: nat) -> nat {
     comp_raw(
         iv_w(0), iv_w(1), iv_w(2), iv_w(3),
         iv_w(4), iv_w(5), iv_w(6), iv_w(7),
@@ -259,7 +259,7 @@ spec fn parent_w(l: &[u8; 32], r: &[u8; 32], fl: nat, i: nat) -> nat {
     )
 }
 
-spec fn parent_bytes(l: &[u8; 32], r: &[u8; 32], fl: nat) -> [u8; 32] {
+spec fn parent_bytes(l: [32]u8, r: [32]u8, fl: nat) -> [32]u8 {
     le_bytes(4, [parent_w(l, r, fl, i) for i in 0..8])
 }
 
@@ -272,7 +272,7 @@ spec fn chunk_fl(st: nat, rem: nat, is_root: nat) -> nat {
     + (if rem <= 64 { 2 + (if is_root == 1 { 8 } else { 0 }) } else { 0 })
 }
 
-spec fn chunk_step_w(buf: &[u8], base: nat, n: nat, t: nat, is_root: nat, st: nat, i: nat) -> nat
+spec fn chunk_step_w(buf: []u8, base: nat, n: nat, t: nat, is_root: nat, st: nat, i: nat) -> nat
     decreases st
 {
     if st == 0 {
@@ -306,15 +306,15 @@ spec fn chunk_nblocks(n: nat) -> nat {
     if n == 0 { 1 } else { (n + 63) / 64 }
 }
 
-spec fn chunk_final_w(buf: &[u8], base: nat, n: nat, t: nat, is_root: nat, i: nat) -> nat {
+spec fn chunk_final_w(buf: []u8, base: nat, n: nat, t: nat, is_root: nat, i: nat) -> nat {
     chunk_step_w(buf, base, n, t, is_root, chunk_nblocks(n), i)
 }
 
-spec fn chunk_tr_w(buf: &[u8], base: nat, n: nat, tr: nat, i: nat) -> nat {
+spec fn chunk_tr_w(buf: []u8, base: nat, n: nat, tr: nat, i: nat) -> nat {
     chunk_final_w(buf, base, n, tr / 2, tr % 2, i)
 }
 
-spec fn chunk_tr_bytes(buf: &[u8], base: nat, n: nat, tr: nat) -> [u8; 32] {
+spec fn chunk_tr_bytes(buf: []u8, base: nat, n: nat, tr: nat) -> [32]u8 {
     le_bytes(4, [chunk_tr_w(buf, base, n, tr, i) for i in 0..8])
 }
 
@@ -331,7 +331,7 @@ spec fn split_chunks(n: nat) -> nat {
     else { 1 }
 }
 
-spec fn node_w(buf: &[u8], off: nat, n: nat, td: nat, i: nat) -> nat
+spec fn node_w(buf: []u8, off: nat, n: nat, td: nat, i: nat) -> nat
     decreases td
 {
     if n <= 1024 {
@@ -360,11 +360,11 @@ spec fn node_w(buf: &[u8], off: nat, n: nat, td: nat, i: nat) -> nat
     }
 }
 
-spec fn node_bytes(buf: &[u8], off: nat, n: nat, td: nat) -> [u8; 32] {
+spec fn node_bytes(buf: []u8, off: nat, n: nat, td: nat) -> [32]u8 {
     le_bytes(4, [node_w(buf, off, n, td, i) for i in 0..8])
 }
 
-spec fn root_w(buf: &[u8], off: nat, n: nat, i: nat) -> nat {
+spec fn root_w(buf: []u8, off: nat, n: nat, i: nat) -> nat {
     if n <= 1024 {
         chunk_final_w(buf, off, n, 0, 1, i)
     } else {
@@ -387,11 +387,11 @@ spec fn root_w(buf: &[u8], off: nat, n: nat, i: nat) -> nat {
     }
 }
 
-spec fn root_bytes(buf: &[u8], off: nat, n: nat) -> [u8; 32] {
+spec fn root_bytes(buf: []u8, off: nat, n: nat) -> [32]u8 {
     le_bytes(4, [root_w(buf, off, n, i) for i in 0..8])
 }
 
-spec fn b3_hdr_w(elf: &[u8], hdr: &[u8; 24], i: nat) -> nat {
+spec fn b3_hdr_w(elf: []u8, hdr: [24]u8, i: nat) -> nat {
     let off = rd64_24(hdr, 8)
     let n = rd64_24(hdr, 16)
     if off <= elf.len && n <= elf.len - off && n <= 1048576 {
@@ -401,6 +401,6 @@ spec fn b3_hdr_w(elf: &[u8], hdr: &[u8; 24], i: nat) -> nat {
     }
 }
 
-spec fn b3_hdr_bytes(elf: &[u8], hdr: &[u8; 24]) -> [u8; 32] {
+spec fn b3_hdr_bytes(elf: []u8, hdr: [24]u8) -> [32]u8 {
     le_bytes(4, [b3_hdr_w(elf, hdr, i) for i in 0..8])
 }

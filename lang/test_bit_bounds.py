@@ -20,13 +20,13 @@ class BitBounds(unittest.TestCase):
                     hi = 1 << bits
                     for op in ('^', '|'):
                         with self.subTest(arch=arch,bits=bits,op=op):
-                            text = f'''extern "C" fn combine(x:u64, y:u64<0..{hi}>) -> u64<0..{hi}>
+                            text = f'''extern "C" fn combine(x:u64, y:u64 in 0..{hi}) -> u64 in 0..{hi}
     ensures result == (x % {hi}) {op} y
     stack(0)
 {{ return (x & {hi-1}) {op} y }}
 '''
                             def pack(upper):
-                                src.write_text(text.replace('y:u64<0..'+str(hi), 'y:u64<0..'+str(upper)))
+                                src.write_text(text.replace('y:u64 in 0..'+str(hi), 'y:u64 in 0..'+str(upper)))
                                 return ode_audit.pack_verified(str(src),str(obj),fn_name='combine',
                                     c_abi=True,target=arch,verifier='both')
                             # x=0 and y=hi shows why both operands matter.
@@ -35,7 +35,7 @@ class BitBounds(unittest.TestCase):
                             self.assertEqual(pack(hi)['verdict'],'shown')
                 # The recorded shape: a masked value and a constant of the same width.
                 with self.subTest(arch=arch,shape='constant'):
-                    src.write_text('''extern "C" fn step(x:u64) -> u64<0..16777216>
+                    src.write_text('''extern "C" fn step(x: u64) -> u64 in 0..16777216
     ensures result == (x % 16777216) ^ 8801531
     stack(0)
 { return (x & 16777215) ^ 8801531 }

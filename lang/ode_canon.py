@@ -22,7 +22,7 @@ from ode2_parse import (
     IntLit, BoolLit, IdentExpr, UnaryExpr, BinExpr, CallExpr, IndexExpr, SliceExpr,
     FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
-from ode2_ocl import format_type, format_expr, format_block_inline
+from ode2_ocl import format_type, format_param, format_expr, format_block_inline
 
 B32_RE = re.compile(r"^[a-z2-7]{52}$")
 HASH_ACC_RE = re.compile(r"^([a-z2-7]{52})\.acc$")
@@ -390,7 +390,7 @@ class _Canon2:
             ap = f"a{idx}"
             env[p.name] = ap
             self.glossary[ap] = p.name
-            cparams.append(f"{ap}: {format_type(self.rw_type(p.ty, env, vcount))}")
+            cparams.append(format_param(ap, self.rw_type(p.ty, env, vcount)))
         ret_s = ""
         if cd.ret is not None:
             rty = format_type(self.rw_type(cd.ret.ty, env, vcount))
@@ -499,21 +499,21 @@ def canonicalize_exec(ocl_text):
 
 def exec_contract_from_lib(lib_acc_text, *, max_stdin=None, stack=None):
     """Derive a canonical `executable { ... }` `.acc` contract directly from a filter library `.acc`
-    contract of shape `contract (a0: &out [u8; K], a1: &[u8]) { requires a1.len <= M; ensures a0 == E(a1); stack(L) }`."""
+    contract of shape `contract (out a0: [K]u8, a1: []u8) { requires a1.len <= M; ensures a0 == E(a1); stack(L) }`."""
     lib = canonicalize(lib_acc_text)
     consts, spec_fns, contracts = _parse_ocl_ast(lib["canonical"])
     cd = next(iter(contracts.values()))
     if len(cd.params) != 2:
-        raise ValueError(f"--to-exec requires a 2-parameter filter library `(out: &out [u8; K], inp: &[u8])`, got {len(cd.params)} params")
+        raise ValueError(f"--to-exec requires a 2-parameter filter library `(out dst: [K]u8, inp: []u8)`, got {len(cd.params)} params")
     p0, p1 = cd.params
     unwrap = lambda t: t.base if isinstance(t, TypeRef) else t
     t0, t1 = unwrap(p0.ty), unwrap(p1.ty)
     i0 = unwrap(t0.inner) if isinstance(t0, RefType) else None
-    i1 = unwrap(t1.inner) if isinstance(t1, RefType) else None
+    i1 = unwrap(t1.inner) if isinstance(t1, RefType) else t1
+    is_ro_slice = (isinstance(t1, RefType) and t1.mode == "ref" and isinstance(i1, SliceType)) or isinstance(t1, SliceType)
     if not (isinstance(t0, RefType) and t0.mode == "out" and isinstance(i0, ArrayType)
-            and isinstance(i0.length, IntLit) and isinstance(t1, RefType) and t1.mode == "ref"
-            and isinstance(i1, SliceType)):
-        raise ValueError("--to-exec requires signature `(a0: &out [u8; K], a1: &[u8])`")
+            and isinstance(i0.length, IntLit) and is_ro_slice):
+        raise ValueError("--to-exec requires signature `(out a0: [K]u8, a1: []u8)`")
     out_len = i0.length.value
     lib_max, lib_stack, ens_rhs, needs = None, 0, None, []
     for cl in cd.contracts:
@@ -747,7 +747,7 @@ def _format_decl_ode2(it, new_name=None, top_map=None):
         bound = {p.name for p in it.params}
         if it.ret and it.ret.name:
             bound.add(it.ret.name)
-        ps = ", ".join(f"{p.name}: {format_type(_rename_ast_names(p.ty, top_map, bound))}" for p in it.params)
+        ps = ", ".join(format_param(p.name, _rename_ast_names(p.ty, top_map, bound)) for p in it.params)
         ret_s = ""
         if it.ret is not None:
             rty = format_type(_rename_ast_names(it.ret.ty, top_map, bound))

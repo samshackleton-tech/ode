@@ -46,12 +46,12 @@ import ode_audit
 import ode_exec
 import ode_link
 
-EXEC_GATE_CID = "zcwgovveud66rguz2fgxpgz56zai2622nfkmljmxdyqfsb6cmh6q"
-B3_HDR_CID = "vmjeadegal6dtgr54r7syvy5h6i2322vn37ymqdrtmkwjlbmhyoa"
-B32_VERDICT_CID = "kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q"
-BOB_COPY_CID = "elsqeu5mvlzv25dgdaudij7ktzlfebgkebqxuhagahlrbgbx64fa"
-BOB_SHORT_CID = "3zu77msrznq5hzu33b6cqhkqvlvbc7ezhojy4lztz6j4yxcxg57a"
-ORDER_B_CID = "76abke2ixsfdmcw3bsyt3zu6zjenrjpfofby2nh7hqkt65gzausa"
+EXEC_GATE_CID = "rfxlvuqqgmqnjfn3m6ub2o5ugfp3z7dtqxxkdvvmvpgxonlvw3fq"
+B3_HDR_CID = "55aoqyakr6itzsv2cqlw5xxm6lnzwp6m2showtdwuxloge5cleba"
+B32_VERDICT_CID = "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
+BOB_COPY_CID = "ylxvmnwy3eamx74mp53chzoa3jc6w7aamigzoqnvfpr7bt4ml2hq"
+BOB_SHORT_CID = "vo5zhb2t7fauvvcpipzn73d7botkon6qsd2eqtkgylwzdexx5siq"
+ORDER_B_CID = "jfapgsslbkr3pv6fduoxiaw2ec5opwmod6ypfb32lzopx4hon6ea"
 
 ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_exec_gate_check.acc"

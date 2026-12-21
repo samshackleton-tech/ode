@@ -1,6 +1,6 @@
-use spec = "unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq"
+use spec = "tae7jhrmfww3hnwo7svgcxc2cww32un6pgf5ft36frxzwtmd5cpq"
 
-extern "C" fn cancel_pair(s: &[trace u8]) -> trace u64<0..2>
+extern "C" fn cancel_pair(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 65535
     ensures result == spec.contradiction(s)
     stack(256)

@@ -1,8 +1,8 @@
 // Read several bytes between loop tests. Each invariant relates the
 // remaining input to the original question, including the first error.
-use spec = "unlqakuxnsbitw2ej5plscz5uh7lu3cjbcsqm2dlb2noqlawz5nq"
+use spec = "tae7jhrmfww3hnwo7svgcxc2cww32un6pgf5ft36frxzwtmd5cpq"
 
-extern "C" fn line_end(s: &[trace u8]) -> trace u64<0..65536>
+extern "C" fn line_end(s: []vartime u8) -> vartime u64 in 0..65536
     requires s.len <= 65535
     ensures result == spec.end_from(s,0)
     stack(256)
@@ -36,7 +36,7 @@ extern "C" fn line_end(s: &[trace u8]) -> trace u64<0..65536>
 
 // Nine decimal digits always fit. Ten digits need one final bound
 // test. Longer inputs can have leading zeros, so read those in a loop.
-extern "C" fn decimal_word(s: &[trace u8]) -> trace u64<0..4294967297>
+extern "C" fn decimal_word(s: []vartime u8) -> vartime u64 in 0..4294967297
     requires s.len <= 65535
     ensures result == spec.number(s)
     stack(256)
@@ -74,7 +74,7 @@ extern "C" fn decimal_word(s: &[trace u8]) -> trace u64<0..4294967297>
 }
 
 // Classify a whole byte before admitting its four bits to the value.
-fn digit(c: trace u64<0..256>) -> trace u64<0..17>
+fn digit(c: vartime u64 in 0..256) -> vartime u64 in 0..17
     ensures result == spec.nibble(c)
 {
     for x86_64 {
@@ -93,7 +93,7 @@ fn digit(c: trace u64<0..256>) -> trace u64<0..17>
     }
 }
 
-extern "C" fn hex_chunk(s: &[trace u8]) -> trace u64<0..4294967297>
+extern "C" fn hex_chunk(s: []vartime u8) -> vartime u64 in 0..4294967297
     requires s.len <= 65535
     ensures result == spec.octets(s)
     stack(256)
@@ -120,7 +120,7 @@ extern "C" fn hex_chunk(s: &[trace u8]) -> trace u64<0..4294967297>
 }
 
 // The first 51 characters carry five bits apiece. The last carries one.
-extern "C" fn contract_spelling(s: &[trace u8]) -> trace u64<0..2>
+extern "C" fn contract_spelling(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 65535
     ensures result == spec.spelling(s)
     stack(256)
@@ -158,7 +158,7 @@ extern "C" fn contract_spelling(s: &[trace u8]) -> trace u64<0..2>
 
 // One pair of constants, then four pairs of coefficients at a time.
 // A single trailing byte is a missing coefficient, not a zero.
-extern "C" fn cancel_pair(s: &[trace u8]) -> trace u64<0..2>
+extern "C" fn cancel_pair(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 65535
     ensures result == spec.contradiction(s)
     stack(256)

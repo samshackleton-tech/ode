@@ -20,7 +20,7 @@
 
 // --- Line and token scanning (matches proof-core/Reader.lean) ---
 
-spec fn lf_at(s: &[u8], p: nat) -> nat
+spec fn lf_at(s: []u8, p: nat) -> nat
     decreases s.len - p
 {
     if p >= s.len { s.len }
@@ -28,18 +28,18 @@ spec fn lf_at(s: &[u8], p: nat) -> nat
     else { lf_at(s, p + 1) }
 }
 
-spec fn line_cend(s: &[u8], p: nat) -> nat {
+spec fn line_cend(s: []u8, p: nat) -> nat {
     let lf = lf_at(s, p)
     if lf < s.len && lf > p && s[lf - 1] == 13 { lf - 1 }
     else { lf }
 }
 
-spec fn line_next(s: &[u8], p: nat) -> nat {
+spec fn line_next(s: []u8, p: nat) -> nat {
     let lf = lf_at(s, p)
     if lf < s.len { lf + 1 } else { s.len }
 }
 
-spec fn line_ascii_ok(s: &[u8], p: nat, cend: nat) -> nat
+spec fn line_ascii_ok(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     if p >= cend || p >= s.len { 1 }
@@ -47,7 +47,7 @@ spec fn line_ascii_ok(s: &[u8], p: nat, cend: nat) -> nat
     else { line_ascii_ok(s, p + 1, cend) }
 }
 
-spec fn skip_sp(s: &[u8], p: nat, cend: nat) -> nat
+spec fn skip_sp(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     if p >= cend || p >= s.len { cend }
@@ -55,7 +55,7 @@ spec fn skip_sp(s: &[u8], p: nat, cend: nat) -> nat
     else { p }
 }
 
-spec fn tok_end(s: &[u8], p: nat, cend: nat) -> nat
+spec fn tok_end(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     if p >= cend || p >= s.len { cend }
@@ -63,7 +63,7 @@ spec fn tok_end(s: &[u8], p: nat, cend: nat) -> nat
     else { tok_end(s, p + 1, cend) }
 }
 
-spec fn colon_at(s: &[u8], p: nat, end: nat) -> nat
+spec fn colon_at(s: []u8, p: nat, end: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= s.len { end }
@@ -85,7 +85,7 @@ spec fn hex_digit(c: nat) -> nat {
 }
 
 // Small unsigned decimal nat in `0..lim-1`, returning `lim` on error/overflow.
-spec fn small_dec(s: &[u8], p: nat, end: nat, acc: nat, lim: nat) -> nat
+spec fn small_dec(s: []u8, p: nat, end: nat, acc: nat, lim: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= s.len { acc }
@@ -97,14 +97,14 @@ spec fn small_dec(s: &[u8], p: nat, end: nat, acc: nat, lim: nat) -> nat
     }
 }
 
-spec fn parse_small_nat(s: &[u8], p: nat, end: nat, lim: nat) -> nat {
+spec fn parse_small_nat(s: []u8, p: nat, end: nat, lim: nat) -> nat {
     if p >= end || end > s.len { lim }
     else { small_dec(s, p, end, 0, lim) }
 }
 
 // Unsigned 254-bit decimal magnitude in 2 halves `(hi, lo)` < 2^254;
 // error/overflow sentinel is `(2^126, 0)`.
-spec fn dec254_half(s: &[u8], p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
+spec fn dec254_half(s: []u8, p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= s.len {
@@ -126,7 +126,7 @@ spec fn dec254_half(s: &[u8], p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
     }
 }
 
-spec fn hex254_half(s: &[u8], p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
+spec fn hex254_half(s: []u8, p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= s.len {
@@ -148,7 +148,7 @@ spec fn hex254_half(s: &[u8], p: nat, end: nat, ah: nat, al: nat, h: nat) -> nat
     }
 }
 
-spec fn parse_u254_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
+spec fn parse_u254_h(s: []u8, p: nat, end: nat, h: nat) -> nat {
     if p >= end || end > s.len {
         if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
     } else {
@@ -156,7 +156,7 @@ spec fn parse_u254_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
     }
 }
 
-spec fn parse_rmag_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
+spec fn parse_rmag_h(s: []u8, p: nat, end: nat, h: nat) -> nat {
     if p >= end || end > s.len {
         if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
     } else if p + 2 <= end && s[p] == 48 && (s[p + 1] == 120 || s[p + 1] == 88) {
@@ -185,7 +185,7 @@ spec fn bias_s254_h(neg: nat, mh: nat, ml: nat, h: nat) -> nat {
 }
 
 // Signed 254-bit biased code `(hi, lo)` = `val + 2^254`, or `(0, 0)` on error.
-spec fn parse_s254_h(s: &[u8], p: nat, end: nat, h: nat) -> nat {
+spec fn parse_s254_h(s: []u8, p: nat, end: nat, h: nat) -> nat {
     if p >= end || end > s.len { 0 }
     else if s[p] == 45 {
         bias_s254_h(1, parse_rmag_h(s, p + 1, end, 1), parse_rmag_h(s, p + 1, end, 0), h)
@@ -401,7 +401,7 @@ spec fn s254_div_h(xh: nat, xl: nat, dh: nat, dl: nat, floor_mode: nat, h: nat) 
 
 // --- Sparse row syntax, lookup, and equality (`d CONST [COL:COEF ...]`, `g ...`) ---
 
-spec fn sparse_pairs_ok(s: &[u8], p: nat, cend: nat, has_prev: nat, prev_col: nat) -> nat
+spec fn sparse_pairs_ok(s: []u8, p: nat, cend: nat, has_prev: nat, prev_col: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -429,7 +429,7 @@ spec fn sparse_pairs_ok(s: &[u8], p: nat, cend: nat, has_prev: nat, prev_col: na
     }
 }
 
-spec fn sparse_row_ok(s: &[u8], p: nat, cend: nat, tag: nat) -> nat {
+spec fn sparse_row_ok(s: []u8, p: nat, cend: nat, tag: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 0 }
     else if s[q] != tag { 0 }
@@ -450,7 +450,7 @@ spec fn sparse_row_ok(s: &[u8], p: nat, cend: nat, tag: nat) -> nat {
     }
 }
 
-spec fn sparse_pair_lookup_h(s: &[u8], p: nat, cend: nat, col: nat, h: nat) -> nat
+spec fn sparse_pair_lookup_h(s: []u8, p: nat, cend: nat, col: nat, h: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -473,7 +473,7 @@ spec fn sparse_pair_lookup_h(s: &[u8], p: nat, cend: nat, col: nat, h: nat) -> n
 }
 
 // Evaluate constant (`is_const == 1`) or coefficient `col` (`is_const == 0`) on a valid `d`/`g` line.
-spec fn sparse_row_val_h(s: &[u8], p: nat, cend: nat, is_const: nat, col: nat, h: nat) -> nat {
+spec fn sparse_row_val_h(s: []u8, p: nat, cend: nat, is_const: nat, col: nat, h: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q < p || q >= cend || q >= s.len { 0 }
     else {
@@ -488,13 +488,13 @@ spec fn sparse_row_val_h(s: &[u8], p: nat, cend: nat, is_const: nat, col: nat, h
     }
 }
 
-spec fn s254_tok_eq(s: &[u8], s1: nat, e1: nat, s2: nat, e2: nat) -> nat {
+spec fn s254_tok_eq(s: []u8, s1: nat, e1: nat, s2: nat, e2: nat) -> nat {
     if parse_s254_h(s, s1, e1, 1) != parse_s254_h(s, s2, e2, 1) { 0 }
     else if parse_s254_h(s, s1, e1, 0) != parse_s254_h(s, s2, e2, 0) { 0 }
     else { 1 }
 }
 
-spec fn sparse_pairs_eq(s: &[u8], p1: nat, c1: nat, p2: nat, c2: nat) -> nat
+spec fn sparse_pairs_eq(s: []u8, p1: nat, c1: nat, p2: nat, c2: nat) -> nat
     decreases c1 - p1
 {
     let q1 = skip_sp(s, p1, c1)
@@ -516,7 +516,7 @@ spec fn sparse_pairs_eq(s: &[u8], p1: nat, c1: nat, p2: nat, c2: nat) -> nat
     }
 }
 
-spec fn sparse_rows_eq(s: &[u8], p1: nat, c1: nat, p2: nat, c2: nat) -> nat {
+spec fn sparse_rows_eq(s: []u8, p1: nat, c1: nat, p2: nat, c2: nat) -> nat {
     let q1 = skip_sp(s, p1, c1)
     let q2 = skip_sp(s, p2, c2)
     if q1 < p1 || q2 < p2 || q1 >= c1 || q2 >= c2 || q1 >= s.len || q2 >= s.len { 0 }
@@ -536,7 +536,7 @@ spec fn sparse_rows_eq(s: &[u8], p1: nat, c1: nat, p2: nat, c2: nat) -> nat {
 
 // --- Section dictionary (`d`) and group premise (`g`) lookup ---
 
-spec fn nth_d_pos(s: &[u8], p: nat, limit: nat, rem: nat) -> nat
+spec fn nth_d_pos(s: []u8, p: nat, limit: nat, rem: nat) -> nat
     decreases limit - p
 {
     if p >= limit || p >= s.len { limit }
@@ -556,7 +556,7 @@ spec fn nth_d_pos(s: &[u8], p: nat, limit: nat, rem: nat) -> nat
     }
 }
 
-spec fn row_in_given(s: &[u8], p: nat, limit: nat, rp: nat, rc: nat) -> nat
+spec fn row_in_given(s: []u8, p: nat, limit: nat, rp: nat, rc: nat) -> nat
     decreases limit - p
 {
     if p >= limit || p >= s.len { 0 }
@@ -578,7 +578,7 @@ spec fn row_in_given(s: &[u8], p: nat, limit: nat, rp: nat, rc: nat) -> nat
 
 // --- Atomic `q ID0 [ID1 ...] [| I A J B D ...]` parsing ---
 
-spec fn q_pipe_pos(s: &[u8], p: nat, cend: nat) -> nat
+spec fn q_pipe_pos(s: []u8, p: nat, cend: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -592,7 +592,7 @@ spec fn q_pipe_pos(s: &[u8], p: nat, cend: nat) -> nat
 }
 
 // Count and validate premise IDs before `id_end` (`nr` in `1..256`, or 0 on error).
-spec fn q_ids_count(s: &[u8], p: nat, id_end: nat, n_dict: nat, acc: nat) -> nat
+spec fn q_ids_count(s: []u8, p: nat, id_end: nat, n_dict: nat, acc: nat) -> nat
     decreases id_end - p
 {
     let q = skip_sp(s, p, id_end)
@@ -609,14 +609,14 @@ spec fn q_ids_count(s: &[u8], p: nat, id_end: nat, n_dict: nat, acc: nat) -> nat
     }
 }
 
-spec fn pos_u254_ok(s: &[u8], p: nat, end: nat) -> nat {
+spec fn pos_u254_ok(s: []u8, p: nat, end: nat) -> nat {
     let h = parse_u254_h(s, p, end, 1)
     let l = parse_u254_h(s, p, end, 0)
     if (h == 0 && l == 0) || h >= 85070591730234615865843651857942052864 { 0 } else { 1 }
 }
 
 // Count and validate explicit 5-tuples `(i, a, j, b, d)` after `|`, returning `ns` (`>= 1`) or `0` on error.
-spec fn q_steps_count(s: &[u8], p: nat, cend: nat, nr: nat, ns: nat) -> nat
+spec fn q_steps_count(s: []u8, p: nat, cend: nat, nr: nat, ns: nat) -> nat
     decreases cend - p
 {
     let p0 = skip_sp(s, p, cend)
@@ -669,7 +669,7 @@ spec fn q_steps_count(s: &[u8], p: nat, cend: nat, nr: nat, ns: nat) -> nat
     }
 }
 
-spec fn q_nth_id(s: &[u8], p: nat, id_end: nat, rem: nat) -> nat
+spec fn q_nth_id(s: []u8, p: nat, id_end: nat, rem: nat) -> nat
     decreases id_end - p
 {
     let q = skip_sp(s, p, id_end)
@@ -682,7 +682,7 @@ spec fn q_nth_id(s: &[u8], p: nat, id_end: nat, rem: nat) -> nat
     }
 }
 
-spec fn nth_tok_pos(s: &[u8], p: nat, cend: nat, rem: nat) -> nat
+spec fn nth_tok_pos(s: []u8, p: nat, cend: nat, rem: nat) -> nat
     decreases cend - p
 {
     let q = skip_sp(s, p, cend)
@@ -695,7 +695,7 @@ spec fn nth_tok_pos(s: &[u8], p: nat, cend: nat, rem: nat) -> nat
     }
 }
 
-spec fn q_step_idx(s: &[u8], q_pos: nat, cend: nat, nr: nat, k: nat, which_j: nat) -> nat {
+spec fn q_step_idx(s: []u8, q_pos: nat, cend: nat, nr: nat, k: nat, which_j: nat) -> nat {
     let q0 = skip_sp(s, q_pos, cend)
     if q0 < q_pos || q0 >= cend || q0 >= s.len { 256 }
     else {
@@ -719,7 +719,7 @@ spec fn q_step_idx(s: &[u8], q_pos: nat, cend: nat, nr: nat, k: nat, which_j: na
     }
 }
 
-spec fn q_step_coef_h(s: &[u8], q_pos: nat, cend: nat, k: nat, field: nat, h: nat) -> nat {
+spec fn q_step_coef_h(s: []u8, q_pos: nat, cend: nat, k: nat, field: nat, h: nat) -> nat {
     let q0 = skip_sp(s, q_pos, cend)
     if q0 < q_pos || q0 >= cend || q0 >= s.len {
         if h == 1 { 85070591730234615865843651857942052864 } else { 0 }
@@ -745,7 +745,7 @@ spec fn q_step_coef_h(s: &[u8], q_pos: nat, cend: nat, k: nat, field: nat, h: na
 
 // --- Derivation evaluation & active-column refutation ---
 
-spec fn q_premises_ok(s: &[u8], sec_start: nat, grp_start: nat, q_pos: nat, id_start: nat, id_end: nat, nr: nat, idx: nat) -> nat
+spec fn q_premises_ok(s: []u8, sec_start: nat, grp_start: nat, q_pos: nat, id_start: nat, id_end: nat, nr: nat, idx: nat) -> nat
     decreases nr - idx
 {
     if idx >= nr { 1 }
@@ -762,7 +762,7 @@ spec fn q_premises_ok(s: &[u8], sec_start: nat, grp_start: nat, q_pos: nat, id_s
     }
 }
 
-spec fn eval_row_h(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, is_const: nat, col: nat, row: nat, h: nat) -> nat
+spec fn eval_row_h(s: []u8, sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, is_const: nat, col: nat, row: nat, h: nat) -> nat
     decreases row
 {
     let q0 = skip_sp(s, q_pos, q_cend)
@@ -807,7 +807,7 @@ spec fn eval_row_h(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, i
     }
 }
 
-spec fn row_used_after(s: &[u8], q_pos: nat, q_cend: nat, nr: nat, target: nat, start_row: nat, total_rows: nat) -> nat
+spec fn row_used_after(s: []u8, q_pos: nat, q_cend: nat, nr: nat, target: nat, start_row: nat, total_rows: nat) -> nat
     decreases total_rows - start_row
 {
     if start_row >= total_rows { 0 }
@@ -823,7 +823,7 @@ spec fn row_used_after(s: &[u8], q_pos: nat, q_cend: nat, nr: nat, target: nat, 
     }
 }
 
-spec fn check_sinks_col(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, is_const: nat, col: nat, row: nat, total_rows: nat) -> nat
+spec fn check_sinks_col(s: []u8, sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, is_const: nat, col: nat, row: nat, total_rows: nat) -> nat
     decreases total_rows - row
 {
     if row >= total_rows { 1 }
@@ -845,7 +845,7 @@ spec fn check_sinks_col(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: n
     }
 }
 
-spec fn check_row_active_cols(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, start_r: nat, total_rows: nat, tp: nat, dc: nat) -> nat
+spec fn check_row_active_cols(s: []u8, sec_start: nat, q_pos: nat, q_cend: nat, nr: nat, start_r: nat, total_rows: nat, tp: nat, dc: nat) -> nat
     decreases dc - tp
 {
     let q = skip_sp(s, tp, dc)
@@ -867,7 +867,7 @@ spec fn check_row_active_cols(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat,
     }
 }
 
-spec fn check_all_active_cols(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat, id_start: nat, id_end: nat, nr: nat, start_r: nat, total_rows: nat, idx: nat) -> nat
+spec fn check_all_active_cols(s: []u8, sec_start: nat, q_pos: nat, q_cend: nat, id_start: nat, id_end: nat, nr: nat, start_r: nat, total_rows: nat, idx: nat) -> nat
     decreases nr - idx
 {
     if idx >= nr { 1 }
@@ -896,7 +896,7 @@ spec fn check_all_active_cols(s: &[u8], sec_start: nat, q_pos: nat, q_cend: nat,
     }
 }
 
-spec fn check_q_group(s: &[u8], sec_start: nat, grp_start: nat, q_pos: nat, q_cend: nat, n_dict: nat) -> nat {
+spec fn check_q_group(s: []u8, sec_start: nat, grp_start: nat, q_pos: nat, q_cend: nat, n_dict: nat) -> nat {
     let q0 = skip_sp(s, q_pos, q_cend)
     if q0 < q_pos || q0 >= q_cend || s[q0] != 113 || q0 + 1 >= q_cend || s[q0 + 1] != 32 { 0 }
     else {
@@ -919,14 +919,14 @@ spec fn check_q_group(s: &[u8], sec_start: nat, grp_start: nat, q_pos: nat, q_ce
     }
 }
 
-spec fn is_sep_line(s: &[u8], p: nat, cend: nat) -> nat {
+spec fn is_sep_line(s: []u8, p: nat, cend: nat) -> nat {
     let q = skip_sp(s, p, cend)
     if q >= p && q + 3 <= cend && s[q] == 45 && s[q + 1] == 45 && s[q + 2] == 45 {
         if skip_sp(s, q + 3, cend) >= cend { 1 } else { 0 }
     } else { 0 }
 }
 
-spec fn check_stream_rec(s: &[u8], p: nat, sec_start: nat, grp_start: nat, n_dict: nat, has_group: nat) -> nat
+spec fn check_stream_rec(s: []u8, p: nat, sec_start: nat, grp_start: nat, n_dict: nat, has_group: nat) -> nat
     decreases s.len - p
 {
     if p >= s.len {
@@ -961,6 +961,6 @@ spec fn check_stream_rec(s: &[u8], p: nat, sec_start: nat, grp_start: nat, n_dic
     }
 }
 
-spec fn check_arith256_stream(s: &[u8]) -> nat {
+spec fn check_arith256_stream(s: []u8) -> nat {
     check_stream_rec(s, 0, 0, 0, 0, 0)
 }

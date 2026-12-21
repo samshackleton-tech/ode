@@ -711,33 +711,21 @@ theorem pruneBranch_sound {ctx : Ctx} {s0 : State} {s : Sym} {gs : List Sym} {it
     (h : pruneBranch s items = .ok (gs, rest)) (H : Holds ctx s0 ρ s st) :
     s ∈ gs := by
   unfold pruneBranch at h
-  dsimp only at h
   by_cases hp : plain s.facts (Lin.const (-1)) = true
   · have hcontra := plain_sound hp ρ H.facts
     rw [ev_const] at hcontra; omega
   · have hpf : plain s.facts (Lin.const (-1)) = false := Bool.eq_false_iff.mpr hp
     simp only [hpf, Bool.false_eq_true, ↓reduceIte] at h
-    split at h
-    · cases he : entail s.facts (Lin.const (-1)) { items with next := items.next + 1 } with
-      | error _ => simp [he] at h
-      | ok _ =>
-        have hcontra := entail_sound he ρ H.facts
-        rw [ev_const] at hcontra; omega
-    · injection h with h1; injection h1 with h1 _; subst h1; exact List.mem_singleton_self s
+    injection h with h1; injection h1 with h1 _; subst h1; exact List.mem_singleton_self s
 
 theorem pruneBranch_mem {s g : Sym} {gs : List Sym} {items rest : Items}
     (h : pruneBranch s items = .ok (gs, rest)) (hg : g ∈ gs) : g = s := by
   unfold pruneBranch at h
-  dsimp only at h
   by_cases hp : plain s.facts (Lin.const (-1)) = true
   · simp only [hp, ↓reduceIte] at h; injection h with h1; injection h1 with h1 _; subst h1; cases hg
   · have hpf : plain s.facts (Lin.const (-1)) = false := Bool.eq_false_iff.mpr hp
     simp only [hpf, Bool.false_eq_true, ↓reduceIte] at h
-    split at h
-    · cases he : entail s.facts (Lin.const (-1)) { items with next := items.next + 1 } with
-      | error _ => simp [he] at h
-      | ok _ => simp only [he] at h; injection h with h1; injection h1 with h1 _; subst h1; cases hg
-    · injection h with h1; injection h1 with h1 _; subst h1; exact List.mem_singleton.mp hg
+    injection h with h1; injection h1 with h1 _; subst h1; exact List.mem_singleton.mp hg
 
 theorem flatMapBounded_mem {f : Sym → V (List Sym)} :
     ∀ {gs out : List Sym} {items rest : Items} {g' : Sym},

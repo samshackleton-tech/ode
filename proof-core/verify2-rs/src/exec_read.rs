@@ -256,27 +256,29 @@ impl Parser {
     }
 
     fn parse_ty(&mut self) -> Result<SpecTy, String> {
+        if self.eat_kw("vartime") {
+            return Err("exec-read: `vartime` is not allowed inside mode-neutral `spec fn`".to_string());
+        }
         if self.eat_kw("trace") {
-            return self.parse_ty();
+            return Err("exec-read: legacy `trace` syntax is not accepted; use `vartime`".to_string());
         }
         if self.eat_sym("&") {
-            let _ = self.eat_kw("mut") || self.eat_kw("out");
-            return self.parse_ty();
+            return Err("exec-read: legacy `&` syntax is not accepted in mode syntax".to_string());
         }
         if self.eat_sym("[") {
-            let elem = self.parse_ty()?;
-            if self.eat_sym(";") {
-                let n = self.expect_int()?;
-                self.expect_sym("]")?;
+            if self.eat_sym("]") {
+                let elem = self.parse_ty()?;
                 return Ok(match elem {
-                    SpecTy::U32 => SpecTy::WordArr(Some(n)),
-                    other => SpecTy::Arr(other.elem_bytes(), n),
+                    SpecTy::U32 => SpecTy::WordArr(None),
+                    _ => SpecTy::ByteSlice,
                 });
             }
+            let n = self.expect_int()?;
             self.expect_sym("]")?;
+            let elem = self.parse_ty()?;
             return Ok(match elem {
-                SpecTy::U32 => SpecTy::WordArr(None),
-                _ => SpecTy::ByteSlice,
+                SpecTy::U32 => SpecTy::WordArr(Some(n)),
+                other => SpecTy::Arr(other.elem_bytes(), n),
             });
         }
         let nm = self.expect_ident()?;

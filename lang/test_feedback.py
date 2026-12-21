@@ -21,7 +21,7 @@ TARGETS = ('x86_64', 'arm64')
 DIGIT = '''spec fn digit(c: nat) -> nat {
     if c < 48 { 0 } else if c <= 57 { 1 } else { 0 }
 }
-extern "C" fn classify(c: trace u64<0..256>) -> trace u64<0..2>
+extern "C" fn classify(c: vartime u64 in 0..256) -> vartime u64 in 0..2
     ensures result == digit(c)
     stack(0)
 {
@@ -96,17 +96,17 @@ class StopReports(unittest.TestCase):
                         act()
 
     def test_report_the_construct_in_the_source(self):
-        part = '''extern "C" fn end(s: &[trace u8]) -> trace u64
+        part = '''extern "C" fn end(s: []vartime u8) -> vartime u64
     ensures result == s.len
     stack(0)
 { let part = s[1..s.len] return s.len }
 '''
         for text, why in [(part, r's\[1\.\.s\.len\].*offset'),
-                          ('const T: [u8; 8] = [i for i in 0..8]\n'+DIGIT, 'const T.*table'),
-                          ('const T: [u8; 8] = [1 if i == 0 else 0 for i in 0..8]\n'+DIGIT,
+                          ('const T: [8]u8 = [i for i in 0..8]\n'+DIGIT, 'const T.*table'),
+                          ('const T: [8]u8 = [1 if i == 0 else 0 for i in 0..8]\n'+DIGIT,
                            'conditional value starts with `if`'),
                           (DIGIT.replace('return n', 'return 10 ** n'), r'\*\*.*power'),
-                          (DIGIT.replace('trace u64<0..2>', 'void'), 'void.*omit')]:
+                          (DIGIT.replace('vartime u64 in 0..2', 'void'), 'void.*omit')]:
             for target in TARGETS:
                 with self.subTest(arch=target, why=why), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
                     ode_unified.parse_unified(text, str(self.src), target=target)
@@ -139,7 +139,7 @@ class StopReports(unittest.TestCase):
                 self.assertEqual(len(facts), 52)
 
     def test_repeated_join_is_identified_by_instruction_not_source_line(self):
-        self.src.write_text('''extern "C" fn count(n: u64<0..10>) -> u64
+        self.src.write_text('''extern "C" fn count(n: u64 in 0..10) -> u64
     ensures result == n*3
     stack(0)
 {
@@ -190,7 +190,7 @@ class StopReports(unittest.TestCase):
 
     def test_loop_boundary_is_not_a_second_join(self):
         body = '''use score = "ops.ode"
-extern "C" fn count(n: trace u64<0..10>) -> trace u64
+extern "C" fn count(n: vartime u64 in 0..10) -> vartime u64
     ensures result == n
     stack(0)
 {
@@ -254,7 +254,7 @@ extern "C" fn count(n: trace u64<0..10>) -> trace u64
         import ode_audit, ode_canon, odec
         # Put the equation before an addition, not just before a return.
         addition = DIGIT.split('extern')[0]+'''spec fn count(c: nat, d: nat) -> nat { digit(c) + d }
-extern "C" fn classify(c: trace u64<0..256>, d: trace u64<0..256>) -> trace u64<0..257>
+extern "C" fn classify(c: vartime u64 in 0..256, d: vartime u64 in 0..256) -> vartime u64 in 0..257
     ensures result == count(c,d)
     stack(0)
 {
@@ -263,7 +263,7 @@ extern "C" fn classify(c: trace u64<0..256>, d: trace u64<0..256>) -> trace u64<
 }
 '''
         equations = (HERE.parent/'examples/reading/records.ode').read_text()
-        hexdigit = equations[equations.index('spec fn nibble'):equations.index('spec fn digits')]+'''extern "C" fn classify(c: trace u64<0..256>) -> trace u64<0..17>
+        hexdigit = equations[equations.index('spec fn nibble'):equations.index('spec fn digits')]+'''extern "C" fn classify(c: vartime u64 in 0..256) -> vartime u64 in 0..17
     ensures result == nibble(c)
     stack(0)
 {
@@ -340,12 +340,12 @@ extern "C" fn classify(c: trace u64<0..256>, d: trace u64<0..256>) -> trace u64<
     def test_probe_respects_an_offset_and_its_read_width(self):
         # The natural edge patterns start with a length of three. Pick
         # a compatible length AND offset before allocating the input.
-        src = '''spec fn first(s: &[u8], p: nat) -> nat
+        src = '''spec fn first(s: []u8, p: nat) -> nat
     requires p + 4 <= s.len
 {
     if s[p] == 48 { 48 } else { s[p] }
 }
-extern "C" fn peek(s: &[trace u8], p: trace u64) -> trace u64
+extern "C" fn peek(s: []vartime u8, p: vartime u64) -> vartime u64
     requires p + 4 <= s.len
     ensures result == first(s,p)
     stack(0)

@@ -5,7 +5,7 @@ import RefuteBridge3
 
 Connects:
 1. The 46 canonical contract equations (`RefuteBridge.Shape`, `RefuteBridge.f0_gives`)
-   of contract `fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq`,
+   of contract `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`,
 2. Exact agreement of our byte integer decoders with `proof-core/Machine.lean`'s
    `Ode.readDigits` and `Ode.readInt` (`readNatBytes_matches_reader`,
    `readIntBytes_matches_reader`),
@@ -219,7 +219,7 @@ deriving instance DecidableEq for Ode.StackBits
 deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 
-def contractId : String := "fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq"
+def contractId : String := "fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca"
 def entrySymbol : String := "accord_" ++ contractId
 
 /-- Exact contract of `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`. -/

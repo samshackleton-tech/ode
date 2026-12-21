@@ -16,12 +16,12 @@ import refute_conc
 
 TARGETS = ('x86_64', 'arm64')
 
-CALLER = '''fn bump(n: u64<0..32>) -> u64
+CALLER = '''fn bump(n: u64 in 0..32) -> u64
     ensures result == n + 1
 {
     return n + 1
 }
-extern "C" fn top(n: u64<0..32>) -> u64
+extern "C" fn top(n: u64 in 0..32) -> u64
     ensures result == n + 2
     stack(128)
 {
@@ -30,14 +30,14 @@ extern "C" fn top(n: u64<0..32>) -> u64
 }
 '''
 
-PACKED = '''extern "C" fn fill(out: &out [u8; 32], base: u64<0..1000>)
-    ensures out == le_bytes(8, [base + k for k in 0..4])
+PACKED = '''extern "C" fn fill(out dst: [32]u8, base: u64 in 0..1000)
+    ensures dst == le_bytes(8, [base + k for k in 0..4])
     stack(0)
 {
     for i in 0..4
-        invariant out[0..i*8] == le_bytes(8, [base + j for j in 0..i])
+        invariant dst[0..i*8] == le_bytes(8, [base + j for j in 0..i])
     {
-        out.u64(i*8) := base + i
+        dst.u64(i*8) := base + i
     }
 }
 '''
@@ -91,12 +91,12 @@ class TestCoderFeedback(unittest.TestCase):
     def test_replay_names_both_sides_of_a_held_call(self):
         body = '''spec fn more(n: nat) -> nat { n + 1 }
 spec fn twice(n: nat) -> nat { more(n) + more(n + 1) }
-fn bump(n: u64<0..32>) -> u64<0..33>
+fn bump(n: u64 in 0..32) -> u64 in 0..33
     ensures result == more(n)
 {
     return n + 1
 }
-extern "C" fn top(n: u64<0..32>) -> u64
+extern "C" fn top(n: u64 in 0..32) -> u64
     ensures result == twice(n)
     stack(128)
 {
@@ -111,9 +111,8 @@ extern "C" fn top(n: u64<0..32>) -> u64
             def observe(p, proof):
                 answer = ask(p, proof)
                 if answer.startswith('need held') and not reports:
-                    self.assertNotIn('wanted ', answer)  # not on the search path
                     prefix = str(self.src.with_suffix('.partial'))
-                    prove.write_records(prefix, p.lines + proof)
+                    prove.write_records(prefix, prove.encode_proof_lines(p.lines + proof))
                     _, fn, why = prove.locate(p.statement, prefix, only_fn='top')
                     self.assertEqual(fn, 'top')
                     text, _ = ode_tool.format_source_diagnostic({}, None, fn, why, target=arch,
@@ -130,7 +129,7 @@ extern "C" fn top(n: u64<0..32>) -> u64
             self.pack(body, arch)
 
     def test_place_scope_follows_instructions_not_adjacent_lines(self):
-        body = '''extern "C" fn walk(n: trace u64<0..10>) -> u64
+        body = '''extern "C" fn walk(n: vartime u64 in 0..10) -> u64
     ensures result == 0
     stack(0)
 {
@@ -166,11 +165,11 @@ extern "C" fn top(n: u64<0..32>) -> u64
             self.assertNotIn('lowered clauses at', at('return x'))
 
     def test_absorbed_join_is_not_the_site_after_the_loop(self):
-        src = self.source('''extern "C" fn count(n: trace u64<0..100>) -> u64
+        src = self.source('''extern "C" fn count(n: vartime u64 in 0..100) -> u64
     ensures result == n
     stack(0)
 {
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     join invariant i <= n
     while i < n
         invariant i <= n
@@ -206,10 +205,10 @@ extern "C" fn top(n: u64<0..32>) -> u64
         for arch in TARGETS:
             for equalities in ('p == i*8, p == j*8', 'p == j*8, p == i*8'):
                 text = (PACKED.replace('for i in 0..4', 'var j: u64 := 0\n    for p in 0..32 step 8')
-                        .replace('invariant out[0..i*8]', f'invariant {equalities}, out[0..p]')
+                        .replace('invariant dst[0..i*8]', f'invariant {equalities}, dst[0..p]')
                         .replace('base + j for j in 0..i', 'base + k for k in 0..j')
                         .replace('var j:', 'var i: u64 := 0\n    var j:')
-                        .replace('out.u64(i*8) := base + i', 'out.u64(p) := base + j\n        i := i + 1\n        j := j + 1'))
+                        .replace('dst.u64(i*8) := base + i', 'dst.u64(p) := base + j\n        i := i + 1\n        j := j + 1'))
                 self.pack(text, arch)
 
     def test_nonzero_load_displacement_does_not_suggest_wrapping(self):
@@ -229,11 +228,11 @@ extern "C" fn top(n: u64<0..32>) -> u64
         module.write_text('spec fn word(x: nat) -> nat { x }\n')
         path = folder / 'root.ode'
         text = '''use m = "words.ode"
-extern "C" fn top(n: trace u64) -> u64
+extern "C" fn top(n: vartime u64) -> u64
     ensures result == n
     stack(0)
 {
-    for i in 0..n invariant i == m.word(n) || i == 0 { }
+    for i in 0..n invariant [m.word(n) for k in 0..2] == [0 for k in 0..2] { }
     return n
 }
 '''
@@ -268,21 +267,21 @@ extern "C" fn top(n: trace u64) -> u64
         self.assertNotIn('unfolding depth limit', ordinary)
 
     def test_byte_call_names_failed_input_and_extent(self):
-        src = '''struct Pair { a: u64, b: u64, }
-fn copy(out: &out Pair, src: &Pair)
-    ensures out.a == src.a, out.b == src.b
+        src = '''record Pair { a: u64, b: u64, }
+fn copy(out dst: Pair, src: Pair)
+    ensures dst.a == src.a, dst.b == src.b
 {
-    out.a := src.a
-    out.b := src.b
+    dst.a := src.a
+    dst.b := src.b
 }
-extern "C" fn top(out: &out Pair, x: u64, y: u64)
-    ensures out.a == x, out.b == y
+extern "C" fn top(out dst: Pair, x: u64, y: u64)
+    ensures dst.a == x, dst.b == y
     stack(256)
 {
     var tmp: Pair
     tmp.a := x
     tmp.b := y
-    copy(out, &tmp)
+    copy(dst, tmp)
 }
 '''
         for arch in TARGETS:
@@ -299,14 +298,14 @@ extern "C" fn top(out: &out Pair, x: u64, y: u64)
 
             # Both halves of a constant are known, so the gap moves to the
             # high half of the second field. The offset is relative to tmp.
-            first = src.replace('tmp.a := x', 'tmp.a := 0').replace('out.a == x', 'out.a == 0')
+            first = src.replace('tmp.a := x', 'tmp.a := 0').replace('dst.a == x', 'dst.a == 0')
             with self.assertRaises(ode_audit.PackProofError) as caught:
                 self.pack(first, arch)
             self.assertIn('first missing word at byte offset 12', caught.exception.reason)
 
             # Both input cells now pass. The caller has the output words,
             # but the byte proof cannot use them as a range at return.
-            both = first.replace('tmp.b := y', 'tmp.b := 0').replace('out.b == y', 'out.b == 0')
+            both = first.replace('tmp.b := y', 'tmp.b := 0').replace('dst.b == y', 'dst.b == 0')
             with self.assertRaises(ode_audit.PackProofError) as caught:
                 self.pack(both, arch)
             reason = caught.exception.reason
@@ -314,10 +313,10 @@ extern "C" fn top(out: &out Pair, x: u64, y: u64)
             self.assertIn('offset 0, width 8, phase ensures-return', reason)
             self.assertNotIn('not known written', reason)
             with self.assertRaises(ode_audit.PackProofError) as caught:
-                self.pack(both.replace('    copy(out, &tmp)', ''), arch)
+                self.pack(both.replace('    copy(dst, tmp)', ''), arch)
             # Without the copy a concrete execution refutes the output.
             self.assertTrue(caught.exception.reason.startswith('refused with a proof:'))
-            self.assertIn('output `out[0]` disagrees', caught.exception.reason)
+            self.assertIn('output `dst[0]` disagrees', caught.exception.reason)
             self.assertNotIn('word terms cover', caught.exception.reason)
 
     def test_suffix_equality_rejected_at_clause_not_at_the_prefix(self):

@@ -45,7 +45,7 @@ deriving instance DecidableEq for Ode.Contract
 
 /-! ## Exact contract definitions for both cross-ISA components -/
 
-def elfGateCid : String := "jykkniea2e6hlo7gtllnb4tw3h2aw4ve2h6kkys6pdnhb4lqrm5q"
+def elfGateCid : String := "qmbgpheqe6sshwibfxj4farrot4jqomljy5mcx576cexdedlngkq"
 def elfGateSym : String := "accord_" ++ elfGateCid
 
 /-- Exact contract of `elf_gate(out: &out [trace u8; 24], elf: &[trace u8], want: &[trace u8; 52])`. -/
@@ -59,7 +59,7 @@ def elfGateOrder (arm : Bool) : Contract :=
                   value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") .nil)) }],
     stack := 2560 }
 
-def b3SliceCid : String := "p4x3kdhwthklqam3z6zozbxufvnq5jykheilpgohmyb5ty7copia"
+def b3SliceCid : String := "iq3on2f6m57sndi7xpxcqxodgthy2embtmy73zbvsn4mesjbsina"
 def b3SliceSym : String := "accord_" ++ b3SliceCid
 
 /-- Exact contract of `b3_slice_256(out: &out [trace u8; 32], buf: &[trace u8], off: trace u64, n: trace u64)`. -/
@@ -74,7 +74,7 @@ def b3SliceOrder (arm : Bool) : Contract :=
                   value := .call "f0" (.cons (.name "a1") (.cons (.name "a2") (.cons (.name "a3") .nil))) }],
     stack := 15360 }
 
-def b32VerdictCid : String := "kwuaiz4fc7toygwfmtegzvr5ke6lteiwncsk4cs7o5evczxn7p7q"
+def b32VerdictCid : String := "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
 def b32VerdictSym : String := "accord_" ++ b32VerdictCid
 
 /-- Exact contract of `gate_verdict(out: &out [u8; 2], elf_hdr: &[u8; 24], d: &[u8; 32], want: &[trace u8; 52])`. -/

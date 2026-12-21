@@ -1,22 +1,22 @@
 {
   "all_zero": {
     "canonical_lines": 16,
-    "id": "yxweman3yfmy4c5jsrwog5ipwi7px4lmmzse4admez72yn2zrcra"
+    "id": "zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa"
   },
   "frontend": {
     "files": 17,
-    "lines": 14632
+    "lines": 15583
   },
   "lean": {
-    "core_lines": 8367,
+    "core_lines": 9563,
     "model_files": 13,
-    "model_lines": 16372,
+    "model_lines": 17676,
     "sound_files": 23,
-    "sound_lines": 61320
+    "sound_lines": 72380
   },
   "quad": {
-    "arm64_id": "zxsgvhngszzby7rb6g4rv5aczmjb57lns6h3mc546ifcup25riuq",
-    "x86_64_id": "txassmkzyyupjbzt2s5bd3fd7dqrsx6ph7553kjpbe7h3hkncvhq"
+    "arm64_id": "khgjjdnjwhd35n25lta5ef4kl6bfmxoawy6hryrbh55ag6c3b3hq",
+    "x86_64_id": "jexn4lln366gg3sen5mmotl3i26h6snztpc3ryqggjy4u7bt6xla"
   },
   "tables": {
     "arm64_rows": 77,
@@ -27,6 +27,6 @@
   },
   "verify2": {
     "files": 12,
-    "lines": 19205
+    "lines": 21169
   }
 }

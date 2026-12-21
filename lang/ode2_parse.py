@@ -95,10 +95,11 @@ class PredType:
 
 @dataclass
 class FnType:
-    """Higher-order `inline fn(params) -> RetSpec {contracts}` parameter type."""
+    """Higher-order `[vartime] [inline] fn(params) -> RetSpec {contracts}` parameter type."""
     params: list               # [Param]
     ret: object = None         # RetSpec or None
     contracts: list = field(default_factory=list)
+    vartime: bool = False
     line: int = 1
 
 
@@ -215,6 +216,7 @@ class InlineFnDecl:
     ret: object                # RetSpec or None
     contracts: list            # [ContractClause]
     body: object               # Block
+    vartime: bool = False
     line: int = 1
 
 
@@ -229,6 +231,7 @@ class FnDecl:
     body: object               # Block
     extern_abi: object = None  # "C" or None
     is_override: bool = False
+    vartime: bool = False
     line: int = 1
 
 
@@ -562,19 +565,20 @@ def call_targets(node):
 # --- Lexer ---
 
 KEYWORDS = frozenset({
-    "use", "const", "type", "struct", "spec", "fn", "inline", "extern", "override", "contract",
+    "use", "const", "type", "record", "spec", "fn", "inline", "extern", "override", "contract",
     "proto", "mixin", "on", "module", "fix", "mix", "comptime",
-    "let", "var", "frame", "if", "else", "match", "for", "in", "while", "unroll",
+    "let", "var", "frame", "if", "else", "case", "for", "in", "while", "unroll",
     "join", "break", "continue", "return", "drop", "asm",
     "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs",
     "calling", "preserves", "preserves_all", "preserves_vec", "args", "ret",
-    "trace", "align", "out", "mut", "old", "true", "false",
+    "vartime", "align", "out", "mut", "old", "true", "false",
     "bool", "nat", "u8", "u16", "u32", "u64", "u32x4", "u32x16",
 })
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
-_DECL_SOFT_KW = ("out", "ret", "args", "in", "on", "align", "stack", "mix")
+_DECL_SOFT_KW = ("ret", "args", "on", "align", "stack", "mix")
+_HARD_RESERVED = frozenset({"out", "mut", "in"})
 
 TWO_CHAR_OPS = (
     "..=", ">>>", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
@@ -750,6 +754,7 @@ class Parser:
         self.allow_match = allow_match
         self.toks = tokenize(text, src)
         self.i = 0
+        self._in_spec = False
 
     def cur(self):
         return self.toks[self.i]
@@ -785,6 +790,8 @@ class Parser:
 
     def eat_ident(self, allow_kw=()):
         t = self.cur()
+        if t.kind == "KW" and t.val in _HARD_RESERVED and t.val not in allow_kw:
+            self.err(f"`{t.val}` is a reserved keyword and cannot be used as an identifier (use e.g. `dst`, `acc`, or `src`)")
         if t.kind == "IDENT" or (t.kind == "KW" and t.val in allow_kw):
             self.i += 1
             return t
@@ -831,17 +838,38 @@ class Parser:
 
     def parse_top_item(self):
         t = self.cur()
+        if t.kind == "IDENT" and t.val == "struct":
+            self.err("declare records with `record Name { ... }` (not `struct`)")
         if t.kind == "KW" and t.val == "const":
             return self.parse_const()
         if t.kind == "KW" and t.val == "type":
             return self.parse_type_decl()
-        if t.kind == "KW" and t.val == "struct":
+        if t.kind == "KW" and t.val == "record":
             return self.parse_struct()
         if t.kind == "KW" and t.val == "spec":
+            if self.peek(1).kind == "KW" and self.peek(1).val == "vartime":
+                self.err("`vartime` is not allowed on `spec fn` (spec functions are mathematical and mode-neutral)", self.peek(1))
             return self.parse_spec_fn()
+        if t.kind == "KW" and t.val == "vartime":
+            nxt = self.peek(1)
+            if nxt.kind == "KW" and nxt.val == "extern":
+                self.err('write `extern "C" vartime fn ...` (put `extern "C"` before `vartime`)', t)
+            if nxt.kind == "KW" and nxt.val == "spec":
+                self.err("`vartime` is not allowed on `spec fn` (spec functions are mathematical and mode-neutral)", t)
+            if nxt.kind == "KW" and nxt.val == "inline":
+                return self.parse_inline_fn()
+            if nxt.kind == "KW" and nxt.val == "fn":
+                return self.parse_fn()
+            self.err(f"expected `fn` or `inline fn` after `vartime`, got {nxt.val!r}", nxt)
         if t.kind == "KW" and t.val == "inline":
+            if self.peek(1).kind == "KW" and self.peek(1).val == "vartime":
+                self.err("write `vartime inline fn ...` (put `vartime` before `inline`)", self.peek(1))
             return self.parse_inline_fn()
-        if t.kind == "KW" and t.val in ("extern", "override", "fn"):
+        if t.kind == "KW" and t.val == "extern":
+            if self.peek(1).kind == "STR" and self.peek(2).kind == "KW" and self.peek(2).val == "inline":
+                self.err('`extern "C"` cannot be combined with `inline fn`', self.peek(2))
+            return self.parse_fn()
+        if t.kind == "KW" and t.val in ("override", "fn"):
             return self.parse_fn()
         if t.kind == "KW" and t.val == "proto":
             return self.parse_proto()
@@ -897,7 +925,7 @@ class Parser:
         return TypeDecl(name=name, idx_params=idx_params, ty=ty, line=t.line)
 
     def parse_struct(self):
-        t = self.eat("struct", "KW")
+        t = self.eat("record", "KW")
         name = self.eat_ident().val
         idx_params = self.parse_idx_params()
         self.eat("{", "OP")
@@ -910,15 +938,15 @@ class Parser:
                 invariants.extend(self.parse_expr_list())
                 self.maybe(",", "OP")
                 self.maybe(";", "OP")
-            elif self.cur().kind == "KW" and self.cur().val in ("spec", "inline", "fn", "override", "extern"):
+            elif self.cur().kind == "KW" and self.cur().val in ("spec", "inline", "fn", "override", "extern", "vartime"):
                 if self.at("spec", "KW"):
                     methods.append(self.parse_spec_fn())
-                elif self.at("inline", "KW"):
+                elif self.at("inline", "KW") or (self.at("vartime", "KW") and self.peek(1).val == "inline"):
                     methods.append(self.parse_inline_fn())
                 else:
                     methods.append(self.parse_fn())
             else:
-                ft = self.eat_ident(allow_kw=("out", "args", "ret", "in", "align", "stack"))
+                ft = self.eat_ident(allow_kw=_DECL_SOFT_KW)
                 self.eat(":", "OP")
                 fty = self.parse_type()
                 fields.append(FieldDecl(name=ft.val, ty=fty, line=ft.line))
@@ -930,13 +958,42 @@ class Parser:
 
     # --- Types ---
 
-    def parse_type(self):
+    def _parse_interval_bound(self):
+        """Parse `Bound = IntLit | Ident | "(" Expr ")"` in integer interval refinements."""
+        t = self.cur()
+        if t.kind == "OP" and t.val == "(":
+            self.i += 1
+            e = self.parse_expr()
+            self.eat(")", "OP")
+            return e
+        if t.kind == "INT":
+            self.i += 1
+            return IntLit(value=self.parse_int_val(t.val, t), line=t.line)
+        if t.kind == "OP" and t.val == "-" and self.peek(1).kind == "INT":
+            self.i += 1
+            nt = self.eat(kind="INT")
+            return UnaryExpr(op="-", expr=IntLit(value=self.parse_int_val(nt.val, nt), line=nt.line), line=t.line)
+        if t.kind == "IDENT" or (t.kind == "KW" and t.val in _DECL_SOFT_KW):
+            self.i += 1
+            if self.at(".", "OP"):
+                self.err(f"parenthesize dotted interval bounds, e.g. `({t.val}.{self.peek(1).val})`", t)
+            return IdentExpr(name=t.val, line=t.line)
+        self.err(f"interval bound must be an integer literal, identifier, or parenthesized expression `(expr)`, got {t.val!r}", t)
+
+    def parse_type(self, allow_trailing_align=True):
         t = self.cur()
         is_trace = False
         align_val = 0
         while True:
-            if self.at("trace", "KW"):
-                self.eat("trace", "KW")
+            if self.cur().kind == "IDENT" and self.cur().val == "trace":
+                nxt = self.peek(1)
+                if (nxt.kind == "KW" and nxt.val in INT_TYPES | PRIM_TYPES) or nxt.val in ("[", "{") or nxt.kind == "IDENT":
+                    self.err("write `vartime` (on scalar/element types or `vartime fn`), not `trace`")
+            if self.at("vartime", "KW"):
+                vt_tok = self.cur()
+                if self._in_spec:
+                    self.err("`vartime` is not allowed in `spec fn` (spec functions are mathematical and mode-neutral)", vt_tok)
+                self.eat("vartime", "KW")
                 is_trace = True
             elif self.at("align", "KW"):
                 self.eat("align", "KW")
@@ -946,8 +1003,14 @@ class Parser:
                 self.eat(")", "OP")
             else:
                 break
+        if is_trace:
+            nt = self.cur()
+            if nt.kind == "OP" and nt.val == "[":
+                self.err("`vartime` marks the element type (write `[N]vartime T` or `[]vartime T`, not `vartime [N]T`)", nt)
+            if nt.kind == "IDENT" and nt.val != "usize":
+                self.err(f"mark scalar/element fields inside `record {nt.val}` rather than writing `vartime {nt.val}`", nt)
         base = self.parse_base_type()
-        if self.at("align", "KW"):
+        if allow_trailing_align and self.at("align", "KW"):
             self.eat("align", "KW")
             self.eat("(", "OP")
             at = self.eat(kind="INT")
@@ -957,42 +1020,43 @@ class Parser:
 
     def parse_base_type(self):
         t = self.cur()
+        if t.kind == "OP" and t.val == "&":
+            self.err("do not use `&` pointer sigils; leave read-only parameters unmarked and write `out` or `mut` before write-authority parameter names")
         if t.kind == "KW" and t.val in PRIM_TYPES:
             self.i += 1
             return PrimType(name=t.val, line=t.line)
         if t.kind == "KW" and t.val in INT_TYPES:
             self.i += 1
             lo, hi, incl = None, None, False
-            if self.maybe("<", "OP"):
+            if self.at("<", "OP"):
+                self.err(f"write `{t.val} in lo..hi` (not `{t.val}<lo..hi>`)")
+            if self.maybe("in", "KW"):
                 if not self.at("..", "OP") and not self.at("..=", "OP"):
-                    lo = self.parse_expr(stop_gt=True)
+                    lo = self._parse_interval_bound()
                 if self.maybe("..=", "OP"):
                     incl = True
                 else:
                     self.eat("..", "OP")
-                if not self.at(">", "OP"):
-                    hi = self.parse_expr(stop_gt=True)
-                self.eat(">", "OP")
+                nxt = self.cur()
+                if (
+                    nxt.kind in ("INT", "IDENT")
+                    or (nxt.kind == "OP" and nxt.val == "(")
+                    or (nxt.kind == "OP" and nxt.val == "-" and self.peek(1).kind == "INT")
+                ):
+                    hi = self._parse_interval_bound()
+                elif incl:
+                    self.err("inclusive interval `..=` requires an upper bound", nxt)
             return IntType(name=t.val, lo=lo, hi=hi, inclusive=incl, line=t.line)
         if self.maybe("[", "OP"):
-            elem = self.parse_type()
-            if self.maybe(";", "OP"):
-                length = self.parse_expr()
-                self.eat("]", "OP")
-                return ArrayType(elem=elem, length=length, line=t.line)
+            if self.maybe("]", "OP"):
+                elem = self.parse_type(allow_trailing_align=False)
+                return SliceType(elem=elem, line=t.line)
+            length = self.parse_expr()
+            if self.at(";", "OP"):
+                self.err("write `[N]T` (length before element type, not `[T; N]`)")
             self.eat("]", "OP")
-            return SliceType(elem=elem, line=t.line)
-        if self.maybe("&", "OP"):
-            mode = "ref"
-            if self.maybe("out", "KW"):
-                mode = "out"
-            elif self.maybe("mut", "KW"):
-                mode = "mut"
-            inner = self.parse_type()
-            exit_ty = None
-            if mode == "mut" and self.maybe("~>", "OP"):
-                exit_ty = self.parse_type()
-            return RefType(mode=mode, inner=inner, exit_type=exit_ty, line=t.line)
+            elem = self.parse_type(allow_trailing_align=False)
+            return ArrayType(elem=elem, length=length, line=t.line)
         if self.at("{", "OP"):
             self.eat("{", "OP")
             vt = self.eat_ident()
@@ -1002,13 +1066,20 @@ class Parser:
             pred = self.parse_expr()
             self.eat("}", "OP")
             return PredType(var=vt.val, base=bty, pred=pred, line=t.line)
-        if self.at("inline", "KW") and self.peek(1).val == "fn":
-            self.eat("inline", "KW")
+        if (self.at("inline", "KW") and self.peek(1).val == "fn") or (
+            self.at("fn", "KW") and self.peek(1).val == "("
+        ) or (
+            self.at("vartime", "KW") and self.peek(1).val == "fn" and self.peek(2).val == "("
+        ) or (
+            self.at("vartime", "KW") and self.peek(1).val == "inline" and self.peek(2).val == "fn"
+        ):
+            fn_vt = self.maybe("vartime", "KW")
+            self.maybe("inline", "KW")
             self.eat("fn", "KW")
             params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
             ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
             contracts = self.parse_contract_clauses(in_signature=True)
-            return FnType(params=params, ret=ret, contracts=contracts, line=t.line)
+            return FnType(params=params, ret=ret, contracts=contracts, vartime=fn_vt, line=t.line)
         if t.kind == "IDENT":
             self.i += 1
             if self.at('.', 'OP'):
@@ -1035,12 +1106,28 @@ class Parser:
             elif self.at("stack", "KW") and not (self.peek(1).kind == "OP" and self.peek(1).val == ":"):
                 self.err("use `frame` or `frame(x86_64)` / `frame(arm64)` (not `stack`) to place a parameter on the stack")
             is_ct = allow_comptime and self.maybe("comptime", "KW")
-            pt = self.eat_ident(allow_kw=("out", "args", "ret", "align", "stack", "in", "on"))
+            mode = None
+            if self.at("in", "KW"):
+                self.err("read-only parameters are unmarked (write `x: []T`, not `in x: []T`; `in` is only for intervals and loops)")
+            if self.cur().kind == "KW" and self.cur().val in ("out", "mut"):
+                if self._in_spec:
+                    self.err(f"`{self.cur().val}` parameter mode is not allowed in `spec fn`")
+                mode = self.cur().val
+                self.i += 1
+            pt = self.eat_ident(allow_kw=_DECL_SOFT_KW)
             if pt.val in seen:
                 self.err(f'duplicate parameter `{pt.val}`', pt)
             seen.add(pt.val)
             self.eat(":", "OP")
             ty = self.parse_type()
+            exit_ty = None
+            if mode == "mut":
+                if self.at("->", "OP"):
+                    self.err("strong refinement updates use `~>` (write `mut x: T ~> U`, not `->`)")
+                if self.maybe("~>", "OP"):
+                    exit_ty = self.parse_type()
+            if mode is not None:
+                ty = TypeRef(base=RefType(mode=mode, inner=ty, exit_type=exit_ty, line=pt.line), line=pt.line)
             params.append(Param(name=pt.val, ty=ty, comptime=is_ct, storage=st_qual, line=pt.line))
             if not self.maybe(",", "OP"):
                 break
@@ -1053,7 +1140,7 @@ class Parser:
             self.err("omit `-> ()` for a function with no return value")
         if self.at("(", "OP") and self.peek(1).kind in ("IDENT", "KW") and self.peek(2).val == ":":
             self.eat("(", "OP")
-            nt = self.eat_ident(allow_kw=("out", "ret", "in"))
+            nt = self.eat_ident(allow_kw=_DECL_SOFT_KW)
             self.eat(":", "OP")
             ty = self.parse_type()
             self.eat(")", "OP")
@@ -1064,7 +1151,7 @@ class Parser:
     def parse_ident_list(self):
         out = []
         while not self.at(")", "OP") and self.cur().kind != "EOF":
-            out.append(self.eat_ident(allow_kw=("out", "ret", "args", "in")).val)
+            out.append(self.eat_ident(allow_kw=_DECL_SOFT_KW).val)
             if not self.maybe(",", "OP"):
                 break
         return out
@@ -1112,7 +1199,7 @@ class Parser:
             elif self.maybe("args", "KW"):
                 self.eat("(", "OP")
                 while not self.at(")", "OP") and self.cur().kind != "EOF":
-                    nm = self.eat_ident(allow_kw=("out", "ret", "args", "in")).val
+                    nm = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
                     if self.maybe("=", "OP"):
                         rg = self.eat_ident().val
                         cc.args.append((nm, rg))
@@ -1157,23 +1244,30 @@ class Parser:
 
     def parse_spec_fn(self):
         t = self.eat("spec", "KW")
+        if self.at("vartime", "KW"):
+            self.err("`vartime` is not allowed on `spec fn` (spec functions are mathematical and mode-neutral)")
         self.eat("fn", "KW")
-        name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
-        idx_params = self.parse_idx_params()
-        params = self.parse_params()
-        self.eat("->", "OP")
-        ret_ty = self.parse_type()
-        reqs = []
-        dec = None
-        while self.cur().kind == "KW" and self.cur().val in ("requires", "decreases"):
-            if self.maybe("requires", "KW"):
-                reqs.extend(self.parse_expr_list())
-            elif self.maybe("decreases", "KW"):
-                if dec is not None:
-                    self.err("a specification function has one `decreases` measure", self.peek(-1))
-                dec = self.parse_expr()
-        body = self.parse_block(allow_tail=True)
-        return SpecFnDecl(name=name, idx_params=idx_params, params=params, ret_ty=ret_ty, requires=reqs, decreases=dec, body=body, line=t.line)
+        prev_spec = self._in_spec
+        self._in_spec = True
+        try:
+            name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
+            idx_params = self.parse_idx_params()
+            params = self.parse_params()
+            self.eat("->", "OP")
+            ret_ty = self.parse_type()
+            reqs = []
+            dec = None
+            while self.cur().kind == "KW" and self.cur().val in ("requires", "decreases"):
+                if self.maybe("requires", "KW"):
+                    reqs.extend(self.parse_expr_list())
+                elif self.maybe("decreases", "KW"):
+                    if dec is not None:
+                        self.err("a specification function has one `decreases` measure", self.peek(-1))
+                    dec = self.parse_expr()
+            body = self.parse_block(allow_tail=True)
+            return SpecFnDecl(name=name, idx_params=idx_params, params=params, ret_ty=ret_ty, requires=reqs, decreases=dec, body=body, line=t.line)
+        finally:
+            self._in_spec = prev_spec
 
     def parse_gen_params(self):
         if not self.maybe("<", "OP"):
@@ -1194,7 +1288,11 @@ class Parser:
         return out
 
     def parse_inline_fn(self):
-        t = self.eat("inline", "KW")
+        t = self.cur()
+        is_vt = self.maybe("vartime", "KW")
+        self.eat("inline", "KW")
+        if self.at("vartime", "KW"):
+            self.err("write `vartime inline fn ...` (put `vartime` before `inline`)")
         self.eat("fn", "KW")
         name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
         gparams = self.parse_gen_params()
@@ -1202,7 +1300,7 @@ class Parser:
         ret = self.parse_ret_spec() if self.maybe("->", "OP") else None
         contracts = self.parse_contract_clauses()
         body = self.parse_block(allow_tail=ret is not None)
-        return InlineFnDecl(name=name, gen_params=gparams, params=params, ret=ret, contracts=contracts, body=body, line=t.line)
+        return InlineFnDecl(name=name, gen_params=gparams, params=params, ret=ret, contracts=contracts, body=body, vartime=is_vt, line=t.line)
 
     def parse_fn(self):
         t = self.cur()
@@ -1212,6 +1310,9 @@ class Parser:
             ext = self.eat(kind="STR").val
         if self.maybe("override", "KW"):
             is_ovr = True
+        is_vt = self.maybe("vartime", "KW")
+        if self.at("inline", "KW"):
+            self.err('`extern "C"` cannot be combined with `inline fn`')
         self.eat("fn", "KW")
         name = self.eat_ident(allow_kw=_DECL_SOFT_KW).val
         idx_params = self.parse_idx_params()
@@ -1222,7 +1323,7 @@ class Parser:
         if self.at("for", "KW"):
             self.err("expected `{` to start function body (place `for x86_64 { ... }` / `for arm64 asm { ... }` inside `{ ... }`)")
         body = self.parse_block(context=f'the body of `fn {name}`')
-        return FnDecl(name=name, idx_params=idx_params, params=params, ret=ret, contracts=contracts, calling=calling, body=body, extern_abi=ext, is_override=is_ovr, line=t.line)
+        return FnDecl(name=name, idx_params=idx_params, params=params, ret=ret, contracts=contracts, calling=calling, body=body, extern_abi=ext, is_override=is_ovr, vartime=is_vt, line=t.line)
 
     def parse_proto(self):
         t = self.eat("proto", "KW")
@@ -1368,7 +1469,9 @@ class Parser:
                     self.err("expected `else` after value-producing `if` expression")
                 return IfStmt(cond=cond, then_blk=then_b, else_blk=None, line=t.line)
             return self.parse_if_stmt()
-        if self.at("match", "KW"):
+        if self.cur().kind == "IDENT" and self.cur().val == "match":
+            self.err("write `case x { 0 => { ... } else { ... } }` (not `match`)")
+        if self.at("case", "KW"):
             if allow_tail:
                 m = self._parse_match(is_expr=None)
                 if isinstance(m, MatchExpr):
@@ -1498,57 +1601,51 @@ class Parser:
         return IfExpr(cond=cond, then_blk=then_b, else_blk=else_b, line=t.line)
 
     def _parse_match(self, is_expr):
-        t = self.eat("match", "KW")
+        t = self.eat("case", "KW")
         if not self.allow_match:
-            self.err("`match` is a source construct and does not appear in canonical `.acc` contracts", t)
+            self.err("`case` is a source construct and does not appear in canonical `.acc` contracts", t)
         st = self.cur()
         if st.kind == "IDENT" or (st.kind == "KW" and st.val in _DECL_SOFT_KW):
             self.i += 1
             if not self.at("{", "OP"):
-                self.err("a `match` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
+                self.err("a `case` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
             scrut = IdentExpr(name=st.val, line=st.line)
         else:
-            self.err("a `match` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
+            self.err("a `case` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
         self.eat("{", "OP")
         arms = []
         seen_default = False
         while not self.at("}", "OP"):
             if self.cur().kind == "EOF":
-                self.err("unclosed `match` block", t)
+                self.err("unclosed `case` block", t)
             if seen_default:
-                self.err("`_` default arm must be the last arm of `match`")
+                self.err("`else` fallback arm must be the last arm of `case`")
             arm_tok = self.cur()
-            if arm_tok.kind == "IDENT" and arm_tok.val == "_":
-                self.i += 1
-                if self.at("|", "OP"):
-                    self.err("`_` cannot be combined with `|` in a `match` arm", arm_tok)
+            if self.maybe("else", "KW"):
                 pats = []
                 seen_default = True
+                if self.at("=>", "OP"):
+                    self.err("write `else { ... }` (no `=>` on `else`)")
             else:
+                if arm_tok.kind == "IDENT" and arm_tok.val == "_":
+                    self.err("write `else { ... }` (not `_ => ...`) for the fallback arm", arm_tok)
                 pats = [self._parse_match_atom()]
-                while self.maybe("|", "OP"):
-                    if self.cur().kind == "IDENT" and self.cur().val == "_":
-                        self.err("`_` cannot be combined with `|` in a `match` arm")
+                while self.maybe(",", "OP"):
+                    if self.at("else", "KW"):
+                        self.err("`else` cannot be combined with constant labels in a `case` arm")
                     pats.append(self._parse_match_atom())
-            self.eat("=>", "OP")
-            if is_expr is True:
-                body = self.parse_block(allow_tail=True) if self.at("{", "OP") else self.parse_expr()
-            elif is_expr is None:
-                body = self.parse_block(allow_tail=True) if self.at("{", "OP") else self.parse_expr()
-            else:
-                if not self.at("{", "OP"):
-                    self.err("each `match` arm in `fn` must have a `{ ... }` block body")
-                body = self.parse_block(allow_tail=False)
+                self.eat("=>", "OP")
+            if not self.at("{", "OP"):
+                self.err("each `case` arm must have a `{ ... }` block body")
+            body = self.parse_block(allow_tail=(is_expr is True or is_expr is None))
             arms.append(MatchArm(pats=pats, body=body, line=arm_tok.line))
-            if not self.at("}", "OP"):
-                self.eat(",", "OP")
-            else:
-                break
+            if self.at(",", "OP"):
+                self.err("omit commas between `case` arms")
         self.eat("}", "OP")
         if not seen_default:
-            self.err("`match` requires a final `_ => ...` default arm", t)
+            self.err("`case` requires a final `else { ... }` fallback arm", t)
         if len(arms) < 2:
-            self.err("`match` requires at least one constant arm before `_`", t)
+            self.err("`case` requires at least one constant arm before `else`", t)
         if is_expr is None:
             as_stmt = all(isinstance(a.body, Block) and a.body.tail_expr is None for a in arms)
             return (MatchStmt if as_stmt else MatchExpr)(scrutinee=scrut, arms=arms, line=t.line)
@@ -1564,7 +1661,7 @@ class Parser:
                 self.err("`_` cannot be used as a constant label", pt)
             self.i += 1
             return IdentExpr(name=pt.val, line=pt.line)
-        self.err(f"expected integer literal or constant name in `match` arm, got {pt.val!r}", pt)
+        self.err(f"expected integer literal or constant name in `case` arm, got {pt.val!r}", pt)
 
     def parse_match_stmt(self):
         return self._parse_match(is_expr=False)
@@ -1629,14 +1726,17 @@ class Parser:
             self.i += 1
             return UnaryExpr(op=t.val, expr=self._parse_unary(), line=t.line)
         if t.kind == "OP" and t.val == "&":
-            self.i += 1
-            mode = "ref"
-            if self.maybe("out", "KW"):
-                mode = "out"
-            elif self.maybe("mut", "KW"):
-                mode = "mut"
-            return RefExpr(mode=mode, expr=self._parse_unary(), line=t.line)
+            self.err("do not use `&` at call sites; write `out x`, `mut x`, or bare `x` for read-only")
         return self._parse_postfix()
+
+    def _parse_call_arg(self):
+        t = self.cur()
+        if t.kind == "KW" and t.val == "in":
+            self.err("read-only call arguments are unmarked (write `f(x)`, not `f(in x)`)")
+        if t.kind == "KW" and t.val in ("out", "mut"):
+            self.i += 1
+            return RefExpr(mode=t.val, expr=self.parse_expr(), line=t.line)
+        return self.parse_expr()
 
     def _parse_postfix(self):
         e = self._parse_primary()
@@ -1646,7 +1746,7 @@ class Parser:
             if t.line == prev_ln and self.maybe("(", "OP"):
                 args = []
                 while not self.at(")", "OP"):
-                    args.append(self.parse_expr())
+                    args.append(self._parse_call_arg())
                     if not self.maybe(",", "OP"):
                         break
                 self.eat(")", "OP")
@@ -1715,11 +1815,18 @@ class Parser:
             inner = self.parse_expr()
             self.eat(")", "OP")
             return OldExpr(expr=inner, line=t.line)
+        if t.kind == "KW" and t.val in _HARD_RESERVED:
+            self.err(f"`{t.val}` is a reserved keyword and cannot be used as a variable name")
         if t.kind == "KW" and t.val == "if":
             return self.parse_if_expr()
-        if t.kind == "KW" and t.val == "match":
+        if t.kind == "KW" and t.val == "case":
             return self.parse_match_expr()
-        if t.kind == "KW" and t.val == "inline" and self.peek(1).val == "fn":
+        if t.kind == "IDENT" and t.val == "match":
+            self.err("write `case x { 0 => { ... } else { ... } }` (not `match`)")
+        if (t.kind == "KW" and t.val == "inline" and self.peek(1).val == "fn") or (
+            t.kind == "KW" and t.val == "vartime" and self.peek(1).val == "inline" and self.peek(2).val == "fn"
+        ):
+            self.maybe("vartime", "KW")
             self.eat("inline", "KW")
             self.eat("fn", "KW")
             params = self.parse_params(allow_comptime=True, allow_fn_ty=True)
@@ -1740,7 +1847,7 @@ class Parser:
                 self.eat("{", "OP")
                 flds = []
                 while not self.at("}", "OP"):
-                    ft = self.eat_ident(allow_kw=("out", "ret", "args", "in", "align", "stack"))
+                    ft = self.eat_ident(allow_kw=_DECL_SOFT_KW)
                     self.eat(":", "OP")
                     fe = self.parse_expr()
                     flds.append((ft.val, fe))

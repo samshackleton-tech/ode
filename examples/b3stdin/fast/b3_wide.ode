@@ -1,7 +1,7 @@
 // 16-lane AVX-512 BLAKE3 group compression, paired 32-lane compress32, and 16x16 word transpose.
 use base = "b3_block.ode"
 
-spec fn lane(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64], i: nat) -> [u32; 16]
+spec fn lane(cv: [128]u32, msg: [256]u32, meta: [64]u32, i: nat) -> [16]u32
     requires i < 16
 {
     let s0 = [
@@ -31,12 +31,12 @@ spec fn lane(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64], i: nat) -> [u3
     ]
 }
 
-spec fn group(cv: &[u32; 128], msg: &[u32; 256], meta: &[u32; 64]) -> [u32; 256] {
+spec fn group(cv: [128]u32, msg: [256]u32, meta: [64]u32) -> [256]u32 {
     let hashes = [lane(cv, msg, meta, i) for i in 0..16]
     [hashes[k % 16][k / 16] for k in 0..256]
 }
 
-inline fn mix(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16,
+inline fn mix(mut a: u32x16, mut b: u32x16, mut c: u32x16, mut d: u32x16,
               comptime r: u64, comptime s: u64) {
     a := a +% b
     d := d ^ a
@@ -46,7 +46,7 @@ inline fn mix(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16,
     b := vprord(b, s)
 }
 
-inline fn g(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16,
+inline fn g(mut a: u32x16, mut b: u32x16, mut c: u32x16, mut d: u32x16,
             comptime count: u64, comptime i: u64, x: u32x16, comptime j: u64, y: u32x16) {
     if i < count { a := a +% x }
     mix(a, b, c, d, 16, 12)
@@ -56,14 +56,14 @@ inline fn g(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16,
 
 inline fn rounds(
     comptime n: u64,
-    v0: &mut u32x16, v1: &mut u32x16, v2: &mut u32x16, v3: &mut u32x16,
-    v4: &mut u32x16, v5: &mut u32x16, v6: &mut u32x16, v7: &mut u32x16,
-    v8: &mut u32x16, v9: &mut u32x16, v10: &mut u32x16, v11: &mut u32x16,
-    v12: &mut u32x16, v13: &mut u32x16, v14: &mut u32x16, v15: &mut u32x16,
+    mut v0: u32x16, mut v1: u32x16, mut v2: u32x16, mut v3: u32x16,
+    mut v4: u32x16, mut v5: u32x16, mut v6: u32x16, mut v7: u32x16,
+    mut v8: u32x16, mut v9: u32x16, mut v10: u32x16, mut v11: u32x16,
+    mut v12: u32x16, mut v13: u32x16, mut v14: u32x16, mut v15: u32x16,
     m0: u32x16, m1: u32x16, m2: u32x16, m3: u32x16,
-    m4: u32x16, m5: u32x16, m6: &u32x16, m7: u32x16,
-    m8: u32x16, m9: u32x16, m10: u32x16, m11: &u32x16,
-    m12: u32x16, m13: &u32x16, m14: &u32x16, m15: u32x16
+    m4: u32x16, m5: u32x16, m6: u32x16, m7: u32x16,
+    m8: u32x16, m9: u32x16, m10: u32x16, m11: u32x16,
+    m12: u32x16, m13: u32x16, m14: u32x16, m15: u32x16
 ) {
     // Round 1
     g(v0, v4, v8, v12, n, 0, m0, 1, m1)
@@ -136,21 +136,21 @@ inline fn rounds(
     g(v3, v4, v9, v14, n, 7, m7, 13, m13)
 }
 
-inline fn inject(x: &mut u32x16, m: &[u8], base: u64,
+inline fn inject(mut x: u32x16, m: []u8, base: u64,
                  comptime n: u64, comptime side: u64, comptime pos: u64) {
     if pos < n { x := vpaddd(x, m.u32x16(base + 64 * (n * side + pos))) }
 }
 
 inline fn eight(
-    m: &[u8], base: u64, comptime n: u64,
-    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
-    a4: &mut u32x16, a5: &mut u32x16, a6: &mut u32x16, a7: &mut u32x16,
-    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
-    b4: &mut u32x16, b5: &mut u32x16, b6: &mut u32x16, b7: &mut u32x16,
-    c0: &mut u32x16, c1: &mut u32x16, c2: &mut u32x16, c3: &mut u32x16,
-    c4: &mut u32x16, c5: &mut u32x16, c6: &mut u32x16, c7: &mut u32x16,
-    d0: &mut u32x16, d1: &mut u32x16, d2: &mut u32x16, d3: &mut u32x16,
-    d4: &mut u32x16, d5: &mut u32x16, d6: &mut u32x16, d7: &mut u32x16,
+    m: []u8, base: u64, comptime n: u64,
+    mut a0: u32x16, mut a1: u32x16, mut a2: u32x16, mut a3: u32x16,
+    mut a4: u32x16, mut a5: u32x16, mut a6: u32x16, mut a7: u32x16,
+    mut b0: u32x16, mut b1: u32x16, mut b2: u32x16, mut b3: u32x16,
+    mut b4: u32x16, mut b5: u32x16, mut b6: u32x16, mut b7: u32x16,
+    mut c0: u32x16, mut c1: u32x16, mut c2: u32x16, mut c3: u32x16,
+    mut c4: u32x16, mut c5: u32x16, mut c6: u32x16, mut c7: u32x16,
+    mut d0: u32x16, mut d1: u32x16, mut d2: u32x16, mut d3: u32x16,
+    mut d4: u32x16, mut d5: u32x16, mut d6: u32x16, mut d7: u32x16,
     comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
     comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64
 ) {
@@ -189,15 +189,15 @@ inline fn eight(
 }
 
 inline fn round(
-    m: &[u8], base: u64, comptime n: u64,
-    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
-    a4: &mut u32x16, a5: &mut u32x16, a6: &mut u32x16, a7: &mut u32x16,
-    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
-    b4: &mut u32x16, b5: &mut u32x16, b6: &mut u32x16, b7: &mut u32x16,
-    c0: &mut u32x16, c1: &mut u32x16, c2: &mut u32x16, c3: &mut u32x16,
-    c4: &mut u32x16, c5: &mut u32x16, c6: &mut u32x16, c7: &mut u32x16,
-    d0: &mut u32x16, d1: &mut u32x16, d2: &mut u32x16, d3: &mut u32x16,
-    d4: &mut u32x16, d5: &mut u32x16, d6: &mut u32x16, d7: &mut u32x16,
+    m: []u8, base: u64, comptime n: u64,
+    mut a0: u32x16, mut a1: u32x16, mut a2: u32x16, mut a3: u32x16,
+    mut a4: u32x16, mut a5: u32x16, mut a6: u32x16, mut a7: u32x16,
+    mut b0: u32x16, mut b1: u32x16, mut b2: u32x16, mut b3: u32x16,
+    mut b4: u32x16, mut b5: u32x16, mut b6: u32x16, mut b7: u32x16,
+    mut c0: u32x16, mut c1: u32x16, mut c2: u32x16, mut c3: u32x16,
+    mut c4: u32x16, mut c5: u32x16, mut c6: u32x16, mut c7: u32x16,
+    mut d0: u32x16, mut d1: u32x16, mut d2: u32x16, mut d3: u32x16,
+    mut d4: u32x16, mut d5: u32x16, mut d6: u32x16, mut d7: u32x16,
     comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
     comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64,
     comptime p8: u64, comptime p9: u64, comptime p10: u64, comptime p11: u64,
@@ -218,11 +218,11 @@ inline fn round(
 }
 
 inline fn compress32(
-    m: &[u8], ct: &[u32; 64], flags: u32, comptime n: u64, comptime hi: u64,
-    a0: &mut u32x16, a1: &mut u32x16, a2: &mut u32x16, a3: &mut u32x16,
-    a4: &mut u32x16, a5: &mut u32x16, a6: &mut u32x16, a7: &mut u32x16,
-    b0: &mut u32x16, b1: &mut u32x16, b2: &mut u32x16, b3: &mut u32x16,
-    b4: &mut u32x16, b5: &mut u32x16, b6: &mut u32x16, b7: &mut u32x16
+    m: []u8, ct: [64]u32, flags: u32, comptime n: u64, comptime hi: u64,
+    mut a0: u32x16, mut a1: u32x16, mut a2: u32x16, mut a3: u32x16,
+    mut a4: u32x16, mut a5: u32x16, mut a6: u32x16, mut a7: u32x16,
+    mut b0: u32x16, mut b1: u32x16, mut b2: u32x16, mut b3: u32x16,
+    mut b4: u32x16, mut b5: u32x16, mut b6: u32x16, mut b7: u32x16
 ) {
     var k0: u64 := 0x6A09E667
     var c0: u32x16 := broadcast_u32x16(k0)
@@ -310,7 +310,7 @@ inline fn compress32(
     }
 }
 
-inline fn words4(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16) {
+inline fn words4(mut a: u32x16, mut b: u32x16, mut c: u32x16, mut d: u32x16) {
     let lo = unpacklo32(a, b)
     b := unpackhi32(a, b)
     a := unpacklo32(c, d)
@@ -321,7 +321,7 @@ inline fn words4(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16)
     a := unpacklo64(lo, a)
 }
 
-inline fn quarters(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x16) {
+inline fn quarters(mut a: u32x16, mut b: u32x16, mut c: u32x16, mut d: u32x16) {
     let lo = shufi32x4(a, b, 0x44)
     b := shufi32x4(a, b, 0xee)
     a := shufi32x4(c, d, 0x44)
@@ -333,10 +333,10 @@ inline fn quarters(a: &mut u32x16, b: &mut u32x16, c: &mut u32x16, d: &mut u32x1
 }
 
 inline fn square(
-    r0: &mut u32x16, r1: &mut u32x16, r2: &mut u32x16, r3: &mut u32x16,
-    r4: &mut u32x16, r5: &mut u32x16, r6: &mut u32x16, r7: &mut u32x16,
-    r8: &mut u32x16, r9: &mut u32x16, r10: &mut u32x16, r11: &mut u32x16,
-    r12: &mut u32x16, r13: &mut u32x16, r14: &mut u32x16, r15: &mut u32x16
+    mut r0: u32x16, mut r1: u32x16, mut r2: u32x16, mut r3: u32x16,
+    mut r4: u32x16, mut r5: u32x16, mut r6: u32x16, mut r7: u32x16,
+    mut r8: u32x16, mut r9: u32x16, mut r10: u32x16, mut r11: u32x16,
+    mut r12: u32x16, mut r13: u32x16, mut r14: u32x16, mut r15: u32x16
 ) {
     words4(r0, r1, r2, r3)
     words4(r4, r5, r6, r7)

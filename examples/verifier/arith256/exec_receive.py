@@ -37,8 +37,8 @@ import ode_audit
 import ode_exec
 import statement
 
-CONTRACT_ID = "bbhcnwyg4dlfe4oecolale3xwwg4yjxb52lrb5rcbgcc3sp43oha"
-ORDER_A_ID = "7kcksnkeezdroj32ah5qvmvz2ia5eawcdstyldbdifnganctma6q"
+CONTRACT_ID = "rcg5rkwzoy6pvr3dxkm343xilu3runau4nagdojrkgcf5qfybntq"
+ORDER_A_ID = "4vct6gjmoswj6kroxugbticc6efondsjjspaq42wnkqj7tpts4nq"
 CAROL_OCL = HERE / "carol_arith256_verify.acc"
 
 LEAN_MODULES = (

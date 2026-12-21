@@ -57,30 +57,28 @@ const OP_ADD: u64 = 1
 const OP_SUB: u64 = 2
 const OP_MUL: u64 = 16
 """
-        match_src = common + """\
-spec fn stride(op: u64) -> u64 {
-    match op {
-        0 => 1,
-        OP_ADD | OP_SUB => 4,
-        OP_MUL | 0x20 => 8,
-        _ => 0,
+        match_src = common + """spec fn stride(op: u64) -> u64 {
+    case op {
+        0 => { 1 }
+        OP_ADD, OP_SUB => { 4 }
+        OP_MUL, 0x20 => { 8 }
+        else { 0 }
     }
 }
 
-extern "C" fn stride_impl(op: trace u64) -> trace u64
+extern "C" fn stride_impl(op: vartime u64) -> vartime u64
     requires op < 64
     ensures result == stride(op)
 {
-    match op {
-        0 => { return 1 },
-        OP_ADD | OP_SUB => { return 4 },
-        OP_MUL | 0x20 => { return 8 },
-        _ => { return 0 },
+    case op {
+        0 => { return 1 }
+        OP_ADD, OP_SUB => { return 4 }
+        OP_MUL, 0x20 => { return 8 }
+        else { return 0 }
     }
 }
 """
-        if_src = common + """\
-spec fn stride(op: u64) -> u64 {
+        if_src = common + """spec fn stride(op: u64) -> u64 {
     if op == 0 {
         1
     } else if op == OP_ADD || op == OP_SUB {
@@ -92,7 +90,7 @@ spec fn stride(op: u64) -> u64 {
     }
 }
 
-extern "C" fn stride_impl(op: trace u64) -> trace u64
+extern "C" fn stride_impl(op: vartime u64) -> vartime u64
     requires op < 64
     ensures result == stride(op)
 {
@@ -120,48 +118,48 @@ extern "C" fn stride_impl(op: trace u64) -> trace u64
 
     def test_02_16_arm_table_fallthrough_join_and_nested_match_both_isas(self):
         """16-arm constant dispatch + fall-through `join` + nested `match` + loop `break` dual-verified."""
-        arms_spec = ",\n        ".join(f"{i} => {(i * 3 + 1) & 15}" for i in range(15))
-        arms_fn = ",\n        ".join(f"{i} => {{ acc := {(i * 3 + 1) & 15} }}" for i in range(15))
+        arms_spec = "\n        ".join(f"{i} => {{ {(i * 3 + 1) & 15} }}" for i in range(15))
+        arms_fn = "\n                ".join(f"{i} => {{ acc := {(i * 3 + 1) & 15} }}" for i in range(15))
         src = f"""\
 spec fn tbl16(k: u64) -> u64 {{
-    match k {{
-        {arms_spec},
-        _ => 7,
+    case k {{
+        {arms_spec}
+        else {{ 7 }}
     }}
 }}
 
 spec fn nested_spec(a: u64, b: u64) -> u64 {{
-    match a {{
-        0 => match b {{
-            0 => 10,
-            1 => 20,
-            _ => 30,
-        }},
-        1 => tbl16(b),
-        _ => 99,
+    case a {{
+        0 => {{ case b {{
+            0 => {{ 10 }}
+            1 => {{ 20 }}
+            else {{ 30 }}
+        }} }}
+        1 => {{ tbl16(b) }}
+        else {{ 99 }}
     }}
 }}
 
-extern "C" fn eval_nested(a: trace u64, b: trace u64) -> trace u64
+extern "C" fn eval_nested(a: vartime u64, b: vartime u64) -> vartime u64
     requires a < 4, b < 16
     ensures result == nested_spec(a, b)
 {{
-    var acc: trace u64 := 0
-    match a {{
+    var acc: vartime u64 := 0
+    case a {{
         0 => {{
-            match b {{
-                0 => {{ acc := 10 }},
-                1 => {{ acc := 20 }},
-                _ => {{ acc := 30 }},
+            case b {{
+                0 => {{ acc := 10 }}
+                1 => {{ acc := 20 }}
+                else {{ acc := 30 }}
             }}
-        }},
+        }}
         1 => {{
-            match b {{
-                {arms_fn},
-                _ => {{ acc := 7 }},
+            case b {{
+                {arms_fn}
+                else {{ acc := 7 }}
             }}
-        }},
-        _ => {{ acc := 99 }},
+        }}
+        else {{ acc := 99 }}
     }}
     join invariant acc == nested_spec(a, b), acc < 100
     return acc
@@ -174,49 +172,48 @@ extern "C" fn eval_nested(a: trace u64, b: trace u64) -> trace u64
 
     def test_03_loop_break_and_staging_unroll_inline_both_isas(self):
         """`match` inside a loop with `break`, inside `unroll`, and inside `inline fn` with `comptime` label."""
-        src = """\
-inline fn map_tag(comptime HIT: u64, x: trace u64) -> trace u64 {
-    var r: trace u64 := 0
-    match x {
-        HIT => { r := 1 },
-        _ => { r := 0 },
+        src = """inline fn map_tag(comptime HIT: u64, x: vartime u64) -> vartime u64 {
+    var r: vartime u64 := 0
+    case x {
+        HIT => { r := 1 }
+        else { r := 0 }
     }
     return r
 }
 
-spec fn find_first_2(buf: &[u8], i: nat) -> nat
+spec fn find_first_2(buf: []u8, i: nat) -> nat
     decreases buf.len - i
 {
     if i >= buf.len {
         buf.len
     } else {
         let b: u8 = buf[i]
-        match b {
-            2 => i,
-            _ => find_first_2(buf, i + 1),
+        case b {
+            2 => { i }
+            else { find_first_2(buf, i + 1) }
         }
     }
 }
 
-extern "C" fn scan_and_tag(buf: &[trace u8], tag: trace u64) -> trace u64
+extern "C" fn scan_and_tag(buf: []vartime u8, tag: vartime u64) -> vartime u64
     requires buf.len <= 64, tag < 10
     ensures result == find_first_2(buf, 0) + (if tag == 3 { 1 } else { 0 })
 {
-    var found: trace u64 := buf.len
+    var found: vartime u64 := buf.len
     for i in 0..buf.len
         invariant found == buf.len, find_first_2(buf, 0) == find_first_2(buf, i)
     {
-        let b: trace u8 = buf[i]
-        match b {
+        let b: vartime u8 = buf[i]
+        case b {
             2 => {
                 found := i
                 break
-            },
-            _ => {},
+            }
+            else {}
         }
     }
     join invariant found == find_first_2(buf, 0), found <= buf.len
-    let bonus: trace u64 = map_tag(3, tag)
+    let bonus: vartime u64 = map_tag(3, tag)
     return found + bonus
 }
 """
@@ -227,11 +224,10 @@ extern "C" fn scan_and_tag(buf: &[trace u8], tag: trace u64) -> trace u64
 
     def test_04_trace_policy_refuses_undisclosed_scrutinee(self):
         """Matching on a parameter kept out of the trace is refused just like `if`."""
-        bad_src = """\
-spec fn pick(x: u64) -> u64 {
-    match x {
-        0 => 1,
-        _ => 2,
+        bad_src = """spec fn pick(x: u64) -> u64 {
+    case x {
+        0 => { 1 }
+        else { 2 }
     }
 }
 
@@ -239,9 +235,9 @@ extern "C" fn bad_trace(x: u64) -> u64
     requires x < 10
     ensures result == pick(x)
 {
-    match x {
-        0 => { return 1 },
-        _ => { return 2 },
+    case x {
+        0 => { return 1 }
+        else { return 2 }
     }
 }
 """
@@ -252,40 +248,40 @@ extern "C" fn bad_trace(x: u64) -> u64
     def test_05_parse_type_duplicate_width_shadow_and_acc_rejections(self):
         """Exhaustive static error controls for malformed/duplicate/out-of-range/shadowed `match`."""
         parse_bad = [
-            ("non_ident_scrut_fn", "extern \"C\" fn f(x: trace u64) -> trace u64 ensures result == 0 { match x + 1 { 0 => { return 0 }, _ => { return 0 } } }"),
-            ("paren_scrut_spec", "spec fn g(x: u64) -> u64 { match (x) { 0 => 1, _ => 2 } }"),
-            ("missing_default", "spec fn g(x: u64) -> u64 { match x { 0 => 1, 1 => 2 } }"),
-            ("early_default", "spec fn g(x: u64) -> u64 { match x { _ => 0, 1 => 2 } }"),
-            ("double_default", "spec fn g(x: u64) -> u64 { match x { 0 => 1, _ => 2, _ => 3 } }"),
-            ("default_only", "spec fn g(x: u64) -> u64 { match x { _ => 0 } }"),
-            ("default_in_or_l", "spec fn g(x: u64) -> u64 { match x { _ | 1 => 0, _ => 2 } }"),
-            ("default_in_or_r", "spec fn g(x: u64) -> u64 { match x { 1 | _ => 0, _ => 2 } }"),
-            ("missing_comma_fn", "extern \"C\" fn f(x: trace u64) -> trace u64 ensures result == 0 { match x { 0 => { return 0 } _ => { return 0 } } }"),
-            ("non_block_arm_fn", "extern \"C\" fn f(x: trace u64) -> trace u64 ensures result == 0 { match x { 0 => return 0, _ => { return 0 } } }"),
+            ("non_ident_scrut_fn", 'extern "C" fn f(x: vartime u64) -> vartime u64 ensures result == 0 { case x + 1 { 0 => { return 0 } else { return 0 } } }'),
+            ("paren_scrut_spec", "spec fn g(x: u64) -> u64 { case (x) { 0 => { 1 } else { 2 } } }"),
+            ("missing_default", 'spec fn g(x: u64) -> u64 { case x { 0 => { 1 } 1 => { 2 } } }'),
+            ("early_default", 'spec fn g(x: u64) -> u64 { case x { else { 0 } 1 => { 2 } } }'),
+            ("double_default", 'spec fn g(x: u64) -> u64 { case x { 0 => { 1 } else { 2 } else { 3 } } }'),
+            ("default_only", 'spec fn g(x: u64) -> u64 { case x { else { 0 } } }'),
+            ("legacy_match", "spec fn g(x: u64) -> u64 { match x { 0 => 1, _ => 2 } }"),
+            ("legacy_or_bar", "spec fn g(x: u64) -> u64 { case x { 0 | 1 => { 0 } else { 2 } } }"),
+            ("legacy_comma_fn", 'extern "C" fn f(x: vartime u64) -> vartime u64 ensures result == 0 { case x { 0 => { return 0 }, else { return 0 } } }'),
+            ("non_block_arm_fn", 'extern "C" fn f(x: vartime u64) -> vartime u64 ensures result == 0 { case x { 0 => return 0 else { return 0 } } }'),
         ]
         for label, src in parse_bad:
             with self.subTest(parse_bad=label):
                 with self.assertRaises(P.Ode2ParseErr, msg=f"{label} should fail parsing"):
                     P.parse_ode2(src, src=f"{label}.ode")
 
-        # `.acc` parser MUST reject `match` so Bob's contract grammar never accepts it.
-        acc_with_match = "spec fn f0(v0: u64) -> u64 { match v0 { 0 => 1, _ => 2 } }\ncontract (a0: u64) -> u64 ensures result == f0(a0)\n"
+        # `.acc` parser MUST reject `case` so Bob's contract grammar never accepts it.
+        acc_with_match = "spec fn f0(v0: u64) -> u64 { case v0 { 0 => { 1 } else { 2 } } }\ncontract (a0: u64) -> u64 ensures result == f0(a0)\n"
         with self.assertRaises(P.Ode2ParseErr):
             P.parse_ocl(acc_with_match, src="bad.acc")
 
         type_bad = [
-            ("dup_literal", "spec fn g(x: u64) -> u64 { match x { 1 => 10, 1 => 20, _ => 0 } }", "duplicate `match` label 1"),
-            ("dup_hex_dec", "spec fn g(x: u64) -> u64 { match x { 16 => 10, 0x10 => 20, _ => 0 } }", "duplicate `match` label 16"),
-            ("dup_const_alias", "const A: u64 = 7\nconst B: u64 = 7\nspec fn g(x: u64) -> u64 { match x { A => 1, B => 2, _ => 0 } }", "duplicate `match` label 7"),
-            ("dup_inside_or", "spec fn g(x: u64) -> u64 { match x { 3 | 3 => 1, _ => 0 } }", "duplicate `match` label 3"),
-            ("u8_overflow", "spec fn g(x: u8) -> u64 { match x { 256 => 1, _ => 0 } }", "does not fit in scrutinee type `u8`"),
-            ("bool_scrut", "spec fn g(x: bool) -> u64 { match x { 0 => 1, _ => 0 } }", "must have an integer type"),
-            ("inferred_bool_scrut", "spec fn g(x: u64) -> u64 { let b = x == 0; match b { 0 => 1, _ => 0 } }", "must have an integer type"),
-            ("slice_scrut", "spec fn g(s: &[u8]) -> u64 { match s { 0 => 1, _ => 0 } }", "must have an integer type"),
-            ("const_scrut", "const K: u64 = 3\nspec fn g(x: u64) -> u64 { match K { 3 => 1, _ => 0 } }", "not a local or parameter"),
-            ("local_as_label", "spec fn g(x: u64, y: u64) -> u64 { match x { y => 1, _ => 0 } }", "names a local variable"),
-            ("shadowed_const_label", "const K: u64 = 3\nspec fn g(x: u64) -> u64 { let K: u64 = 5; match x { K => 1, _ => 0 } }", "names a local variable"),
-            ("unknown_const_label", "spec fn g(x: u64) -> u64 { match x { NOPE => 1, _ => 0 } }", "unknown constant `NOPE`"),
+            ("dup_literal", 'spec fn g(x: u64) -> u64 { case x { 1 => { 10 } 1 => { 20 } else { 0 } } }', "duplicate `match` label 1"),
+            ("dup_hex_dec", 'spec fn g(x: u64) -> u64 { case x { 16 => { 10 } 0x10 => { 20 } else { 0 } } }', "duplicate `match` label 16"),
+            ("dup_const_alias", 'const A: u64 = 7\nconst B: u64 = 7\nspec fn g(x: u64) -> u64 { case x { A => { 1 } B => { 2 } else { 0 } } }', "duplicate `match` label 7"),
+            ("dup_inside_or", 'spec fn g(x: u64) -> u64 { case x { 3, 3 => { 1 } else { 0 } } }', "duplicate `match` label 3"),
+            ("u8_overflow", 'spec fn g(x: u8) -> u64 { case x { 256 => { 1 } else { 0 } } }', "does not fit in scrutinee type `u8`"),
+            ("bool_scrut", 'spec fn g(x: bool) -> u64 { case x { 0 => { 1 } else { 0 } } }', "must have an integer type"),
+            ("inferred_bool_scrut", 'spec fn g(x: u64) -> u64 { let b = x == 0; case b { 0 => { 1 } else { 0 } } }', "must have an integer type"),
+            ("slice_scrut", 'spec fn g(s: []u8) -> u64 { case s { 0 => { 1 } else { 0 } } }', "must have an integer type"),
+            ("const_scrut", 'const K: u64 = 3\nspec fn g(x: u64) -> u64 { case K { 3 => { 1 } else { 0 } } }', "not a local or parameter"),
+            ("local_as_label", 'spec fn g(x: u64, y: u64) -> u64 { case x { y => { 1 } else { 0 } } }', "names a local variable"),
+            ("shadowed_const_label", 'const K: u64 = 3\nspec fn g(x: u64) -> u64 { let K: u64 = 5; case x { K => { 1 } else { 0 } } }', "names a local variable"),
+            ("unknown_const_label", 'spec fn g(x: u64) -> u64 { case x { NOPE => { 1 } else { 0 } } }', "unknown constant `NOPE`"),
         ]
         for label, src, want in type_bad:
             with self.subTest(type_bad=label):
@@ -294,10 +290,9 @@ extern "C" fn bad_trace(x: u64) -> u64
                 self.assertIn(want, str(cm.exception))
 
         # No-leak invariant: zero `MatchStmt` / `MatchExpr` survive past `check_module`.
-        ok_src = """\
-spec fn f(x: u64) -> u64 { match x { 0 => 1, _ => 2 } }
-extern "C" fn g(x: trace u64) -> trace u64 requires x < 4 ensures result == f(x) {
-    match x { 0 => { return 1 }, _ => { return 2 } }
+        ok_src = """spec fn f(x: u64) -> u64 { case x { 0 => { 1 } else { 2 } } }
+extern "C" fn g(x: vartime u64) -> vartime u64 requires x < 4 ensures result == f(x) {
+    case x { 0 => { return 1 } else { return 2 } }
 }
 """
         ast = P.parse_ode2(ok_src, src="ok.ode")

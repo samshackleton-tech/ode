@@ -65,22 +65,21 @@ ARM_TAB = os.path.join(ROOT, "arm64", "arm64.tab")
 class Verify2SoundnessTests(unittest.TestCase):
     def test_01_tailcall_with_caller_ensures_dual_verified(self):
         """Caller with stride-5 `ensures out == ...` and scalar return ending in a tail call."""
-        src = """\
-spec fn dbl(buf: &[u8]) -> [u8; 20] {
+        src = """spec fn dbl(buf: []u8) -> [20]u8 {
     [u8(buf[j] % 128) for j in 0..20]
 }
 
-spec fn sum20_from(buf: &[u8], i: nat, acc: nat) -> nat
+spec fn sum20_from(buf: []u8, i: nat, acc: nat) -> nat
     decreases 20 - i
 {
     if i >= 20 { acc } else { sum20_from(buf, i + 1, acc + (buf[i] % 128)) }
 }
 
-spec fn sum20(buf: &[u8]) -> nat {
+spec fn sum20(buf: []u8) -> nat {
     sum20_from(buf, 0, 0)
 }
 
-fn calc_sum(src: &[u8]) -> u64
+fn calc_sum(src: []u8) -> u64
     requires src.len == 20
     ensures result == sum20(src)
 {
@@ -93,19 +92,19 @@ fn calc_sum(src: &[u8]) -> u64
     return acc
 }
 
-extern "C" fn fill_and_sum(out: &out [u8; 20], src: &[u8]) -> u64
+extern "C" fn fill_and_sum(out dst: [20]u8, src: []u8) -> u64
     requires src.len == 20
-    ensures out == dbl(src), result == sum20(src)
+    ensures dst == dbl(src), result == sum20(src)
     stack(128)
 {
     for g in 0..4
-        invariant out[..5 * g] == dbl(src)[..5 * g]
+        invariant dst[..5 * g] == dbl(src)[..5 * g]
     {
-        out[5 * g] := src[5 * g] & 127
-        out[5 * g + 1] := src[5 * g + 1] & 127
-        out[5 * g + 2] := src[5 * g + 2] & 127
-        out[5 * g + 3] := src[5 * g + 3] & 127
-        out[5 * g + 4] := src[5 * g + 4] & 127
+        dst[5 * g] := src[5 * g] & 127
+        dst[5 * g + 1] := src[5 * g + 1] & 127
+        dst[5 * g + 2] := src[5 * g + 2] & 127
+        dst[5 * g + 3] := src[5 * g + 3] & 127
+        dst[5 * g + 4] := src[5 * g + 4] & 127
     }
     return calc_sum(src)
 }
@@ -277,15 +276,14 @@ stack 0
 
     def test_07_differential_mutation_sweep_lean_vs_verify2(self):
         """Every deterministic proof/statement mutation must yield identical verdicts in `odeverify` and `ode-verify2`."""
-        src = """\
-spec fn sum_u8_from(buf: &[u8], i: nat, acc: nat) -> nat
+        src = """spec fn sum_u8_from(buf: []u8, i: nat, acc: nat) -> nat
     requires i <= buf.len
     decreases buf.len - i
 {
     if i >= buf.len { acc } else { sum_u8_from(buf, i + 1, acc + buf[i]) }
 }
 
-fn helper_sum(buf: &[u8]) -> u64
+fn helper_sum(buf: []u8) -> u64
     requires buf.len <= 16
     ensures result == sum_u8_from(buf, 0, 0)
 {
@@ -298,7 +296,7 @@ fn helper_sum(buf: &[u8]) -> u64
     return acc
 }
 
-extern "C" fn top_sum(buf: &[u8]) -> u64
+extern "C" fn top_sum(buf: []u8) -> u64
     requires buf.len <= 16
     ensures result == sum_u8_from(buf, 0, 0)
 {

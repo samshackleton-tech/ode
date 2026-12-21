@@ -38,7 +38,7 @@ class TestRepairReports(unittest.TestCase):
 
     def test_replay_preserves_spec_call_arguments(self):
         src = '''spec fn plus(n: nat) -> nat { n + 1 }
-extern "C" fn result_of(n: u64<0..32>) -> u64
+extern "C" fn result_of(n: u64 in 0..32) -> u64
     ensures result == plus(n)
     stack(0)
 {
@@ -76,12 +76,12 @@ extern "C" fn result_of(n: u64<0..32>) -> u64
                 root = Path(td)
                 (root/'helper.ode').write_text('spec fn flag(n: nat) -> nat { n }\n')
                 src = '''use spec = "helper.ode"
-extern "C" fn f(n: trace u64<0..2>) -> u64
+extern "C" fn f(n: vartime u64 in 0..2) -> u64
     ensures result == n
     stack(0)
 {
     for i in 0..n
-        invariant spec.flag(n) != 1
+        invariant [spec.flag(n) for k in 0..2] == [0 for k in 0..2]
     { }
     return n
 }
@@ -91,13 +91,12 @@ extern "C" fn f(n: trace u64<0..2>) -> u64
                 with self.assertRaises(ode_unified.UnifiedErr) as err:
                     ode_unified.parse_unified(src, str(path), target=arch)
                 self.assertIn('line 7:', str(err.exception))
-                self.assertIn('spec.flag(n) != 1', str(err.exception))
-                self.assertIn('only for a value known to be 0 or 1', str(err.exception))
+                self.assertIn('spec.flag(n)', str(err.exception))
                 self.assertNotIn('m1__', str(err.exception))
 
     def test_implication_example_names_the_conditional_fact(self):
         example = '''spec fn agree(p: nat, x: nat, y: nat) -> nat { if p == 1 { x } else { y } }
-extern "C" fn flag(p: trace u64<0..2>, x: u64) -> u64
+extern "C" fn flag(p: vartime u64 in 0..2, x: u64) -> u64
     ensures result == x
     stack(0)
 {

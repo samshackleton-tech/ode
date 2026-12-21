@@ -3,9 +3,9 @@
 // 54-level binary-carry Merkle CV table (1,728 bytes). Portable across x86-64 (AVX) and AArch64
 // (baseline NEON), constant-time on message bytes, dual-verified (Lean + Rust).
 
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn b3_g4(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+spec fn b3_g4(q: [4]u32, x: u32, y: u32) -> [4]u32 {
     let a1 = q[0] +% q[1] +% x
     let d1 = (q[3] ^ a1) >>> 16
     let c1 = q[2] +% d1
@@ -17,7 +17,7 @@ spec fn b3_g4(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
     [a2, b2, c2, d2]
 }
 
-spec fn b3_round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+spec fn b3_round(v: [16]u32, m: [16]u32) -> [16]u32 {
     let c0 = b3_g4([v[0], v[4], v[8],  v[12]], m[0],  m[1])
     let c1 = b3_g4([v[1], v[5], v[9],  v[13]], m[2],  m[3])
     let c2 = b3_g4([v[2], v[6], v[10], v[14]], m[4],  m[5])
@@ -34,14 +34,14 @@ spec fn b3_round(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
     ]
 }
 
-spec fn b3_perm(m: &[u32; 16]) -> [u32; 16] {
+spec fn b3_perm(m: [16]u32) -> [16]u32 {
     [
         m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
         m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
     ]
 }
 
-spec fn b3_compress(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+spec fn b3_compress(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
@@ -66,15 +66,15 @@ spec fn b3_compress(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat
     ]
 }
 
-spec fn b3_block_byte(msg: &[u8], off: nat, i: nat) -> u8 {
+spec fn b3_block_byte(msg: []u8, off: nat, i: nat) -> u8 {
     if off + i < msg.len { msg[off + i] } else { 0 }
 }
 
-spec fn b3_block64(msg: &[u8], off: nat) -> [u8; 64] {
+spec fn b3_block64(msg: []u8, off: nat) -> [64]u8 {
     [b3_block_byte(msg, off, i) for i in 0..64]
 }
 
-spec fn b3_chunk_at_nonroot(cv: &[u32; 8], msg: &[u8], off: nat, t: u64) -> [u32; 8]
+spec fn b3_chunk_at_nonroot(cv: [8]u32, msg: []u8, off: nat, t: u64) -> [8]u32
     requires off <= msg.len
     decreases msg.len - off
 {
@@ -94,7 +94,7 @@ spec fn b3_chunk_at_nonroot(cv: &[u32; 8], msg: &[u8], off: nat, t: u64) -> [u32
     }
 }
 
-spec fn b3_chunk_at_root(cv: &[u32; 8], msg: &[u8], off: nat) -> [u32; 8]
+spec fn b3_chunk_at_root(cv: [8]u32, msg: []u8, off: nat) -> [8]u32
     requires off <= msg.len
     decreases msg.len - off
 {
@@ -114,7 +114,7 @@ spec fn b3_chunk_at_root(cv: &[u32; 8], msg: &[u8], off: nat) -> [u32; 8]
     }
 }
 
-spec fn b3_chunk_cv_nonroot(msg: &[u8], t: u64) -> [u32; 8] {
+spec fn b3_chunk_cv_nonroot(msg: []u8, t: u64) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -122,7 +122,7 @@ spec fn b3_chunk_cv_nonroot(msg: &[u8], t: u64) -> [u32; 8] {
     b3_chunk_at_nonroot(iv, msg, 0, t)
 }
 
-spec fn b3_chunk_cv_root(msg: &[u8]) -> [u32; 8] {
+spec fn b3_chunk_cv_root(msg: []u8) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -130,15 +130,15 @@ spec fn b3_chunk_cv_root(msg: &[u8]) -> [u32; 8] {
     b3_chunk_at_root(iv, msg, 0)
 }
 
-spec fn b3_slot_byte(st: &[u8; 1728], k: nat, i: nat) -> u8 {
+spec fn b3_slot_byte(st: [1728]u8, k: nat, i: nat) -> u8 {
     st[32 * k + i]
 }
 
-spec fn b3_slot_bytes(st: &[u8; 1728], k: nat) -> [u8; 32] {
+spec fn b3_slot_bytes(st: [1728]u8, k: nat) -> [32]u8 {
     [b3_slot_byte(st, k, i) for i in 0..32]
 }
 
-spec fn b3_parent_merge(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] {
+spec fn b3_parent_merge(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -150,11 +150,11 @@ spec fn b3_parent_merge(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] 
     b3_compress(iv, blk, counter(0), 64, fl)
 }
 
-spec fn b3_parent_cv(st: &[u8; 1728], k: nat, right: &[u32; 8], fl: nat) -> [u32; 8] {
+spec fn b3_parent_cv(st: [1728]u8, k: nat, right: [8]u32, fl: nat) -> [8]u32 {
     b3_parent_merge(words(b3_slot_bytes(st, k)), right, fl)
 }
 
-spec fn b3_carry_cv(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32; 8]
+spec fn b3_carry_cv(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
     requires k <= 54
     decreases 54 - k
 {
@@ -180,7 +180,7 @@ spec fn b3_target_lvl(rem: nat, k: nat) -> nat
     }
 }
 
-spec fn b3_push_byte(st: &[u8; 1728], cvb: &[u8; 32], target: nat, j: nat) -> u8 {
+spec fn b3_push_byte(st: [1728]u8, cvb: [32]u8, target: nat, j: nat) -> u8 {
     if j < target * 32 {
         0
     } else if j < target * 32 + 32 {
@@ -190,24 +190,24 @@ spec fn b3_push_byte(st: &[u8; 1728], cvb: &[u8; 32], target: nat, j: nat) -> u8
     }
 }
 
-spec fn b3_carried_cv(st: &[u8; 1728], chunk: &[u8; 1024], n_chunks: nat) -> [u32; 8] {
+spec fn b3_carried_cv(st: [1728]u8, chunk: [1024]u8, n_chunks: nat) -> [8]u32 {
     let cv0 = b3_chunk_cv_nonroot(chunk, counter(n_chunks))
     b3_carry_cv(cv0, st, n_chunks, 0)
 }
 
-spec fn b3_push_table(st: &[u8; 1728], cvb: &[u8; 32], target: nat) -> [u8; 1728] {
+spec fn b3_push_table(st: [1728]u8, cvb: [32]u8, target: nat) -> [1728]u8 {
     [b3_push_byte(st, cvb, target, j) for j in 0..1728]
 }
 
-spec fn b3_store_spec(st: &[u8; 1728], cvb: &[u8; 32], n_chunks: nat) -> [u8; 1728] {
+spec fn b3_store_spec(st: [1728]u8, cvb: [32]u8, n_chunks: nat) -> [1728]u8 {
     b3_push_table(st, cvb, b3_target_lvl(n_chunks, 0))
 }
 
-spec fn b3_push_spec(st: &[u8; 1728], chunk: &[u8; 1024], n_chunks: nat) -> [u8; 1728] {
+spec fn b3_push_spec(st: [1728]u8, chunk: [1024]u8, n_chunks: nat) -> [1728]u8 {
     b3_store_spec(st, bytes_of(b3_carried_cv(st, chunk, n_chunks)), n_chunks)
 }
 
-spec fn b3_merge_root(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32; 8]
+spec fn b3_merge_root(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
     requires k <= 54
     decreases 54 - k
 {
@@ -224,7 +224,7 @@ spec fn b3_merge_root(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32;
     }
 }
 
-spec fn b3_finish_spec(st: &[u8; 1728], last: &[u8], n_chunks: nat) -> [u32; 8] {
+spec fn b3_finish_spec(st: [1728]u8, last: []u8, n_chunks: nat) -> [8]u32 {
     if n_chunks == 0 {
         b3_chunk_cv_root(last)
     } else {
@@ -233,19 +233,19 @@ spec fn b3_finish_spec(st: &[u8; 1728], last: &[u8], n_chunks: nat) -> [u32; 8] 
     }
 }
 
-spec fn b3_empty_spec() -> [u8; 1728] {
+spec fn b3_empty_spec() -> [1728]u8 {
     [u8(0) for j in 0..1728]
 }
 
-spec fn b3_st_byte(s: &[u8; 1728], i: nat) -> u8 {
+spec fn b3_st_byte(s: [1728]u8, i: nat) -> u8 {
     s[i]
 }
 
-spec fn b3_st_copy(s: &[u8; 1728]) -> [u8; 1728] {
+spec fn b3_st_copy(s: [1728]u8) -> [1728]u8 {
     [b3_st_byte(s, i) for i in 0..1728]
 }
 
-inline fn g_half(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx: u32x4, my: u32x4) {
+inline fn g_half(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4, mx: u32x4, my: u32x4) {
     a := a +% mx
     a := a +% b
     d := vec.rotr32(d ^ a, 16)
@@ -258,7 +258,7 @@ inline fn g_half(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx:
     b := vec.rotr32(b ^ c, 7)
 }
 
-inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u32x4) {
+inline fn permute_msg(mut m0: u32x4, mut m1: u32x4, mut m2: u32x4, mut m3: u32x4) {
     var t0: u32x4 := uzp2_32(m1, m0)
     var t1: u32x4 := unpacklo64(m0, t0)
     var t2: u32x4 := ext8(m0, m0)
@@ -277,11 +277,11 @@ inline fn permute_msg(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u
 }
 
 fn b3_compress1(
-    h: &mut [u32; 8] ~> [u32; 8],
-    m: &[u32; 16],
+    mut h: [8]u32 ~> [8]u32,
+    m: [16]u32,
     t: u64,
     length: u32,
-    flags: trace u32,
+    flags: vartime u32,
 )
     ensures h == b3_compress(old(h), m, t, length, flags)
     stack(0)
@@ -321,7 +321,7 @@ fn b3_compress1(
     h.u32x4(16) := v1 ^ v3
 }
 
-fn b3_load_block(blk: &out [u8; 64], msg: &[u8], off: trace u32)
+fn b3_load_block(out blk: [64]u8, msg: []u8, off: vartime u32)
     requires off <= msg.len
     ensures blk == b3_block64(msg, off)
     stack(0)
@@ -338,65 +338,65 @@ fn b3_load_block(blk: &out [u8; 64], msg: &[u8], off: trace u32)
 }
 
 fn b3_chunk_step_nonroot(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    msg: &[u8],
-    off: trace u32,
-    rem: trace u32,
-    t: trace u64,
+    mut cv: [8]u32 ~> [8]u32,
+    msg: []u8,
+    off: vartime u32,
+    rem: vartime u32,
+    t: vartime u64,
 )
     requires off + rem == msg.len, msg.len <= 1024
     ensures cv == b3_chunk_at_nonroot(old(cv), msg, off, t)
     decreases rem
     stack(192 + 192 * (rem / 64))
 {
-    var blk: align(8) [u8; 64]
-    b3_load_block(&out blk, msg, off)
+    var blk: [64]u8 align(8)
+    b3_load_block(out blk, msg, off)
     if rem <= 64 {
         if off == 0 {
-            b3_compress1(cv, &blk, t, rem, 3)
+            b3_compress1(cv, blk, t, rem, 3)
         } else {
-            b3_compress1(cv, &blk, t, rem, 2)
+            b3_compress1(cv, blk, t, rem, 2)
         }
     } else {
         if off == 0 {
-            b3_compress1(cv, &blk, t, 64, 1)
+            b3_compress1(cv, blk, t, 64, 1)
         } else {
-            b3_compress1(cv, &blk, t, 64, 0)
+            b3_compress1(cv, blk, t, 64, 0)
         }
         b3_chunk_step_nonroot(cv, msg, off + 64, rem - 64, t)
     }
 }
 
 fn b3_chunk_step_root(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    msg: &[u8],
-    off: trace u32,
-    rem: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    msg: []u8,
+    off: vartime u32,
+    rem: vartime u32,
 )
     requires off + rem == msg.len, msg.len <= 1024
     ensures cv == b3_chunk_at_root(old(cv), msg, off)
     decreases rem
     stack(192 + 192 * (rem / 64))
 {
-    var blk: align(8) [u8; 64]
-    b3_load_block(&out blk, msg, off)
+    var blk: [64]u8 align(8)
+    b3_load_block(out blk, msg, off)
     if rem <= 64 {
         if off == 0 {
-            b3_compress1(cv, &blk, 0, rem, 11)
+            b3_compress1(cv, blk, 0, rem, 11)
         } else {
-            b3_compress1(cv, &blk, 0, rem, 10)
+            b3_compress1(cv, blk, 0, rem, 10)
         }
     } else {
         if off == 0 {
-            b3_compress1(cv, &blk, 0, 64, 1)
+            b3_compress1(cv, blk, 0, 64, 1)
         } else {
-            b3_compress1(cv, &blk, 0, 64, 0)
+            b3_compress1(cv, blk, 0, 64, 0)
         }
         b3_chunk_step_root(cv, msg, off + 64, rem - 64)
     }
 }
 
-fn b3_load_slot(slot: &out [u8; 32], st: &[u8; 1728], k: trace u32)
+fn b3_load_slot(out slot: [32]u8, st: [1728]u8, k: vartime u32)
     requires k < 54
     ensures slot == b3_slot_bytes(st, k)
     stack(0)
@@ -410,43 +410,43 @@ fn b3_load_slot(slot: &out [u8; 32], st: &[u8; 1728], k: trace u32)
 }
 
 fn b3_parent_compress(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    left: &[u32; 8],
-    fl: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    left: [8]u32,
+    fl: vartime u32,
 )
     requires fl <= 12
     ensures cv == b3_parent_merge(left, old(cv), fl)
     stack(192)
 {
-    var pblk: align(8) [u32; 16]
-    var pcv: align(8) [u32; 8]
+    var pblk: [16]u32 align(8)
+    var pcv: [8]u32 align(8)
     pblk.u32x4(0) := left.u32x4(0)
     pblk.u32x4(16) := left.u32x4(16)
     pblk.u32x4(32) := cv.u32x4(0)
     pblk.u32x4(48) := cv.u32x4(16)
     pcv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     pcv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
-    b3_compress1(&mut pcv, &pblk, 0, 64, fl)
+    b3_compress1(mut pcv, pblk, 0, 64, fl)
     cv.u32x4(0) := pcv.u32x4(0)
     cv.u32x4(16) := pcv.u32x4(16)
 }
 
-fn b3_parent_step(cv: &mut [u32; 8] ~> [u32; 8], st: &[u8; 1728], k: trace u32, fl: trace u32)
+fn b3_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1728]u8, k: vartime u32, fl: vartime u32)
     requires k < 54, fl <= 12
     ensures cv == b3_parent_cv(st, k, old(cv), fl)
     stack(512)
 {
-    var left: align(8) [u8; 32]
-    b3_load_slot(&out left, st, k)
-    b3_parent_compress(cv, &left, fl)
+    var left: [32]u8 align(8)
+    b3_load_slot(out left, st, k)
+    b3_parent_compress(cv, left, fl)
 }
 
 fn b3_carry_walk(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    st: &[u8; 1728],
-    rem: trace usize,
-    k: trace u32,
-    left: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    st: [1728]u8,
+    rem: vartime usize,
+    k: vartime u32,
+    left: vartime u32,
 )
     requires k + left == 54
     ensures cv == b3_carry_cv(old(cv), st, rem, k)
@@ -471,7 +471,7 @@ fn b3_carry_walk(
     b3_carry_walk(cv, st, rem >> 1, k + 1, left - 1)
 }
 
-fn b3_target_walk(rem: trace usize, k: trace u32, left: trace u32) -> (res: trace u32)
+fn b3_target_walk(rem: vartime usize, k: vartime u32, left: vartime u32) -> (res: vartime u32)
     requires k + left == 54
     ensures res == b3_target_lvl(rem, k), res <= 54
     decreases left
@@ -486,7 +486,7 @@ fn b3_target_walk(rem: trace usize, k: trace u32, left: trace u32) -> (res: trac
     return b3_target_walk(rem >> 1, k + 1, left - 1)
 }
 
-fn b3_write_pushed(out_st: &out [u8; 1728], st: &[u8; 1728], cvb: &[u8; 32], target: trace u32)
+fn b3_write_pushed(out out_st: [1728]u8, st: [1728]u8, cvb: [32]u8, target: vartime u32)
     requires target <= 54
     ensures out_st == b3_push_table(st, cvb, target)
     stack(0)
@@ -507,11 +507,11 @@ fn b3_write_pushed(out_st: &out [u8; 1728], st: &[u8; 1728], cvb: &[u8; 32], tar
 }
 
 fn b3_merge_walk(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    st: &[u8; 1728],
-    rem: trace usize,
-    k: trace u32,
-    left: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    st: [1728]u8,
+    rem: vartime usize,
+    k: vartime u32,
+    left: vartime u32,
 )
     requires k + left == 54
     ensures cv == b3_merge_root(old(cv), st, rem, k)
@@ -542,7 +542,7 @@ fn b3_merge_walk(
     b3_merge_walk(cv, st, rem >> 1, k + 1, left - 1)
 }
 
-extern "C" fn b3_init(out_st: &out [u8; 1728])
+extern "C" fn b3_init(out out_st: [1728]u8)
     ensures out_st == b3_empty_spec()
     stack(0)
 {
@@ -553,7 +553,7 @@ extern "C" fn b3_init(out_st: &out [u8; 1728])
     }
 }
 
-extern "C" fn b3_copy_st(dst: &out [u8; 1728], src: &[u8; 1728])
+extern "C" fn b3_copy_st(out dst: [1728]u8, src: [1728]u8)
     ensures dst == b3_st_copy(src)
     stack(0)
 {
@@ -565,28 +565,28 @@ extern "C" fn b3_copy_st(dst: &out [u8; 1728], src: &[u8; 1728])
 }
 
 extern "C" fn b3_compute_carried_cv(
-    out_cv: &out [u32; 8],
-    st: &[u8; 1728],
-    chunk: &[u8; 1024],
-    n_chunks: trace usize,
+    out out_cv: [8]u32,
+    st: [1728]u8,
+    chunk: [1024]u8,
+    n_chunks: vartime usize,
 )
     ensures out_cv == b3_carried_cv(st, chunk, n_chunks)
     stack(12288)
 {
-    var cv: align(8) [u32; 8]
+    var cv: [8]u32 align(8)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
-    b3_chunk_step_nonroot(&mut cv, chunk, 0, 1024, n_chunks)
-    b3_carry_walk(&mut cv, st, n_chunks, 0, 54)
+    b3_chunk_step_nonroot(mut cv, chunk, 0, 1024, n_chunks)
+    b3_carry_walk(mut cv, st, n_chunks, 0, 54)
     out_cv.u32x4(0) := cv.u32x4(0)
     out_cv.u32x4(16) := cv.u32x4(16)
 }
 
 extern "C" fn b3_store_cv(
-    out_st: &out [u8; 1728],
-    st: &[u8; 1728],
-    cvb: &[u8; 32],
-    n_chunks: trace usize,
+    out out_st: [1728]u8,
+    st: [1728]u8,
+    cvb: [32]u8,
+    n_chunks: vartime usize,
 )
     ensures out_st == b3_store_spec(st, cvb, n_chunks)
     stack(4096)
@@ -596,24 +596,24 @@ extern "C" fn b3_store_cv(
 }
 
 extern "C" fn b3_finalize(
-    out: &out [u32; 8],
-    st: &[u8; 1728],
-    last: &[u8],
-    n_chunks: trace usize,
+    out dst: [8]u32,
+    st: [1728]u8,
+    last: []u8,
+    n_chunks: vartime usize,
 )
     requires last.len <= 1024
-    ensures out == b3_finish_spec(st, last, n_chunks)
+    ensures dst == b3_finish_spec(st, last, n_chunks)
     stack(16384)
 {
-    var cv: align(8) [u32; 8]
+    var cv: [8]u32 align(8)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
     if n_chunks == 0 {
-        b3_chunk_step_root(&mut cv, last, 0, last.len)
+        b3_chunk_step_root(mut cv, last, 0, last.len)
     } else {
-        b3_chunk_step_nonroot(&mut cv, last, 0, last.len, n_chunks)
-        b3_merge_walk(&mut cv, st, n_chunks, 0, 54)
+        b3_chunk_step_nonroot(mut cv, last, 0, last.len, n_chunks)
+        b3_merge_walk(mut cv, st, n_chunks, 0, 54)
     }
-    out.u32x4(0) := cv.u32x4(0)
-    out.u32x4(16) := cv.u32x4(16)
+    dst.u32x4(0) := cv.u32x4(0)
+    dst.u32x4(16) := cv.u32x4(16)
 }

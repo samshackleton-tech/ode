@@ -43,8 +43,8 @@ import ode_exec
 import ode_exec_prove
 import ode_link
 
-ORDER_A_CID = "7kcksnkeezdroj32ah5qvmvz2ia5eawcdstyldbdifnganctma6q"
-ORDER_B_CID = "bbhcnwyg4dlfe4oecolale3xwwg4yjxb52lrb5rcbgcc3sp43oha"
+ORDER_A_CID = "4vct6gjmoswj6kroxugbticc6efondsjjspaq42wnkqj7tpts4nq"
+ORDER_B_CID = "rcg5rkwzoy6pvr3dxkm343xilu3runau4nagdojrkgcf5qfybntq"
 ORDERS_DIR = HERE / "orders"
 CAROL_OCL = HERE / "carol_arith256_verify.acc"
 MAX_STDIN = 1048576

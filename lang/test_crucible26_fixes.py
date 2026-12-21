@@ -105,8 +105,7 @@ class TestCrucible26Fixes(unittest.TestCase):
 
     def test_03_runtime_u16_local_prefix_and_return_depth_diagnostics(self):
         """Runtime `.u16`, local-buffer prefix RHS, `||` invariant, and return-site depth hint."""
-        src_u16 = """\
-extern "C" fn rd16(src: &[u8; 4]) -> u64
+        src_u16 = """extern "C" fn rd16(src: [4]u8) -> u64
     ensures result == src[0] + src[1] * 256
     stack(0)
 {
@@ -118,17 +117,16 @@ extern "C" fn rd16(src: &[u8; 4]) -> u64
         self.assertIn("load_u16_le", str(c1.exception))
         self.assertIn("std/bytes.ode", str(c1.exception))
 
-        src_lp = """\
-spec fn id4(a: &[u8; 4]) -> [u8; 4] { [a[i] for i in 0..4] }
-extern "C" fn cp(out: &out [u8; 4], src: &[u8; 4])
-    ensures out == id4(src)
+        src_lp = """spec fn id4(a: [4]u8) -> [4]u8 { [a[i] for i in 0..4] }
+extern "C" fn cp(out dst: [4]u8, src: [4]u8)
+    ensures dst == id4(src)
     stack(64)
 {
-    var buf: [u8; 4]
+    var buf: [4]u8
     for i in 0..4
-        invariant out[0..i] == buf[0..i]
+        invariant dst[0..i] == buf[0..i]
     {
-        out[i] := src[i]
+        dst[i] := src[i]
     }
 }
 """

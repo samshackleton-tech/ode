@@ -90,10 +90,10 @@ contract (x: u8) -> u64 { ensures result == combine(x) stack(0) }'''
             compose(CLAIM.replace('next(x)', 'x'), binding, read)
         # A buyer's local definition may not intercept a built-in inside
         # the selected equation.
-        take = 'contract (d:&out [u8;4],x:&[u8;4]) { ensures d == bytes_of(next(x)) stack(0) }'
-        cast = order('spec fn next(x:&[u8;4]) -> [u32;1] { words(x) }\n' + take)
+        take = 'contract (out d: [4]u8,x: [4]u8) { ensures d == bytes_of(next(x)) stack(0) }'
+        cast = order('spec fn next(x: [4]u8) -> [1]u32 { words(x) }\n' + take)
         with self.assertRaisesRegex(ValueError, 'change an equation'):
-            compose('spec fn words(x:&[u8;4]) -> [u32;1] { [0] }\n' + take,
+            compose('spec fn words(x: [4]u8) -> [1]u32 { [0] }\n' + take,
                     {'next': (cast[0], 'f0')}, lambda _: cast[1])
 
     def test_exact_snapshot_before_selection(self):

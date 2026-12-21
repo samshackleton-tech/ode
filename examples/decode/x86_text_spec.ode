@@ -16,19 +16,19 @@
 
 use dec = "x86_decode_spec.ode"
 
-spec fn rd_u16(b: &[u8], off: nat) -> nat {
+spec fn rd_u16(b: []u8, off: nat) -> nat {
     b[off] + 256 * b[off + 1]
 }
 
-spec fn rd_u32(b: &[u8], off: nat) -> nat {
+spec fn rd_u32(b: []u8, off: nat) -> nat {
     rd_u16(b, off) + 65536 * rd_u16(b, off + 2)
 }
 
-spec fn rd_u64(b: &[u8], off: nat) -> nat {
+spec fn rd_u64(b: []u8, off: nat) -> nat {
     rd_u32(b, off) + 4294967296 * rd_u32(b, off + 4)
 }
 
-spec fn cstr_end(b: &[u8], pos: nat, lim: nat) -> nat
+spec fn cstr_end(b: []u8, pos: nat, lim: nat) -> nat
     requires pos <= lim
     decreases lim - pos
 {
@@ -41,11 +41,11 @@ spec fn cstr_end(b: &[u8], pos: nat, lim: nat) -> nat
     }
 }
 
-spec fn is_text_name(b: &[u8], p: nat, e: nat) -> nat {
+spec fn is_text_name(b: []u8, p: nat, e: nat) -> nat {
     if e - p == 5 && b[p] == 46 && b[p + 1] == 116 && b[p + 2] == 101 && b[p + 3] == 120 && b[p + 4] == 116 { 1 } else { 0 }
 }
 
-spec fn sec_is_text(inp: &[u8], base: nat, shoff: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat {
+spec fn sec_is_text(inp: []u8, base: nat, shoff: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat {
     let h = base + shoff + 64 * i
     let sh_name = rd_u32(inp, h)
     if sh_name >= shstr_end - shstr_off {
@@ -57,7 +57,7 @@ spec fn sec_is_text(inp: &[u8], base: nat, shoff: nat, shstr_off: nat, shstr_end
     }
 }
 
-spec fn sec_exec_ok_one(inp: &[u8], base: nat, shoff: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat {
+spec fn sec_exec_ok_one(inp: []u8, base: nat, shoff: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat {
     let h = base + shoff + 64 * i
     let sh_flags = rd_u64(inp, h + 8)
     if (sh_flags / 4) % 2 == 1 {
@@ -67,7 +67,7 @@ spec fn sec_exec_ok_one(inp: &[u8], base: nat, shoff: nat, shstr_off: nat, shstr
     }
 }
 
-spec fn all_sec_exec_ok(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
+spec fn all_sec_exec_ok(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
     requires i <= shnum
     decreases shnum - i
 {
@@ -80,7 +80,7 @@ spec fn all_sec_exec_ok(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off
     }
 }
 
-spec fn count_text_secs(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
+spec fn count_text_secs(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
     requires i <= shnum
     decreases shnum - i
 {
@@ -92,7 +92,7 @@ spec fn count_text_secs(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off
     }
 }
 
-spec fn find_text_sec(inp: &[u8], base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
+spec fn find_text_sec(inp: []u8, base: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat, i: nat) -> nat
     requires i <= shnum
     decreases shnum - i
 {
@@ -131,7 +131,7 @@ spec fn rel32_target_ok(d32: nat, nxt: nat, text_base: nat, text_end: nat) -> na
     }
 }
 
-spec fn branch_ok(inp: &[u8], pos: nat, n: nat, wid: nat, text_base: nat, text_end: nat, is_exec: nat) -> nat {
+spec fn branch_ok(inp: []u8, pos: nat, n: nat, wid: nat, text_base: nat, text_end: nat, is_exec: nat) -> nat {
     let nxt = pos + n
     if wid == 76 || wid == 78 || wid == 80 || wid == 82 || wid == 84 || wid == 86 || wid == 88 {
         if n >= 1 { rel8_target_ok(inp[nxt - 1], nxt, text_base, text_end) } else { 0 }
@@ -144,7 +144,7 @@ spec fn branch_ok(inp: &[u8], pos: nat, n: nat, wid: nat, text_base: nat, text_e
     }
 }
 
-spec fn all_insns_ok(inp: &[u8], pos: nat, text_base: nat, text_end: nat, allow: nat, is_exec: nat) -> nat
+spec fn all_insns_ok(inp: []u8, pos: nat, text_base: nat, text_end: nat, allow: nat, is_exec: nat) -> nat
     requires text_base <= pos, pos <= text_end, text_end <= inp.len
     decreases text_end - pos
 {
@@ -168,7 +168,7 @@ spec fn all_insns_ok(inp: &[u8], pos: nat, text_base: nat, text_end: nat, allow:
 }
 
 spec fn scan_text_stage(
-    inp: &[u8], elf_len: nat, allow: nat, is_exec: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat,
+    inp: []u8, elf_len: nat, allow: nat, is_exec: nat, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat,
 ) -> nat {
     if all_sec_exec_ok(inp, 1, shoff, shnum, shstr_off, shstr_end, 1) == 0 {
         0
@@ -193,7 +193,7 @@ spec fn scan_text_stage(
     }
 }
 
-spec fn hdr_stage(inp: &[u8], elf_len: nat, allow: nat, is_exec: nat, shoff: nat, shnum: nat, shstr: nat) -> nat {
+spec fn hdr_stage(inp: []u8, elf_len: nat, allow: nat, is_exec: nat, shoff: nat, shnum: nat, shstr: nat) -> nat {
     if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf_len
         || 64 * shnum > elf_len - shoff || shstr == 0 || shstr >= shnum
     {
@@ -216,7 +216,7 @@ spec fn hdr_stage(inp: &[u8], elf_len: nat, allow: nat, is_exec: nat, shoff: nat
     }
 }
 
-spec fn x86_decode_ok(inp: &[u8]) -> nat {
+spec fn x86_decode_ok(inp: []u8) -> nat {
     if inp.len < 65 || inp[0] < 48 || inp[0] > 57 {
         0
     } else if inp[1] != 127 || inp[2] != 69 || inp[3] != 76 || inp[4] != 70 {
@@ -238,7 +238,7 @@ spec fn x86_decode_ok(inp: &[u8]) -> nat {
     }
 }
 
-spec fn x86_decode_byte(inp: &[u8], j: nat) -> u8 {
+spec fn x86_decode_byte(inp: []u8, j: nat) -> u8 {
     if j == 1 {
         10
     } else if x86_decode_ok(inp) == 1 {
@@ -248,6 +248,6 @@ spec fn x86_decode_byte(inp: &[u8], j: nat) -> u8 {
     }
 }
 
-spec fn x86_decode_verdict(inp: &[u8]) -> [u8; 2] {
+spec fn x86_decode_verdict(inp: []u8) -> [2]u8 {
     [x86_decode_byte(inp, j) for j in 0..2]
 }

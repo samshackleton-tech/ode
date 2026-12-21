@@ -50,8 +50,8 @@ requirements, stack bound, verified `.text` coverage, and negative controls refu
 
 | Target | Carol `.acc` Contract ID (BLAKE3-256 base-32) | `needs` | `stack` | Verified `.text` (100%) | Lean Receipt Controls |
 |---|---|---|---|---|---|
-| `x86-64` | `6l4zejqnoty5sbcspi4ogqn42qvkhgtbebrmmd3dgvwnk6qskqia` | `avx512` | `163840` B | 49 fns, 11,835 insns, 70,897 / 70,897 B | 62 / 62 refused |
-| `arm64` | `oc7kcixqyskrd6v54jaajrobvh4gksrj4iwmgodhqff5qoyjpywa` | `none` | `163840` B | 40 fns, 6,525 insns, 26,316 / 26,316 B | 55 / 55 refused |
+| `x86-64` | `h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq` | `avx512` | `163840` B | 49 fns, 11,835 insns, 70,897 / 70,897 B | 62 / 62 refused |
+| `arm64` | `6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq` | `none` | `163840` B | 40 fns, 6,525 insns, 26,316 / 26,316 B | 55 / 55 refused |
 
 ## Lean 4 Mathematical-BLAKE3 Soundness Receipt
 

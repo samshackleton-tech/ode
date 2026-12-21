@@ -9,7 +9,7 @@ import RefuteVerify
    bodies parameterized by an `Oracle` for callees, and proves `evalBody_sound`
    directly into `Ode.Value`.
 2. Records the 46 canonical `Def` equations `def_f6 .. def_f0` of contract
-   `fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq` and the decidable
+   `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca` and the decidable
    predicate `Shape (ds : List Def)`.
 3. Defines `specFn`, the pure-Lean oracle mapping each `f0 .. f45` to its
    corresponding `RefuteMath` function.

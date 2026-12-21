@@ -90,7 +90,7 @@ spec fn is_sym_ch(b: nat) -> nat {
     if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 { 1 } else { 0 }
 }
 
-spec fn match_hdr(src: [u8], i: nat) -> nat
+spec fn match_hdr(src: []u8, i: nat) -> nat
     decreases 23 - i
 {
     if src.len < 23 { 0 }
@@ -99,7 +99,7 @@ spec fn match_hdr(src: [u8], i: nat) -> nat
     else { match_hdr(src, i + 1) }
 }
 
-spec fn match_ord(src: [u8], i: nat) -> nat
+spec fn match_ord(src: []u8, i: nat) -> nat
     decreases 7 - i
 {
     if src.len < 30 { 0 }
@@ -108,7 +108,7 @@ spec fn match_ord(src: [u8], i: nat) -> nat
     else { match_ord(src, i + 1) }
 }
 
-spec fn match_cid_pfx(src: [u8], pos: nat, i: nat) -> nat
+spec fn match_cid_pfx(src: []u8, pos: nat, i: nat) -> nat
     decreases 7 - i
 {
     if pos + 7 > src.len { 0 }
@@ -117,7 +117,7 @@ spec fn match_cid_pfx(src: [u8], pos: nat, i: nat) -> nat
     else { match_cid_pfx(src, pos, i + 1) }
 }
 
-spec fn match_b32_52(src: [u8], pos: nat, i: nat) -> nat
+spec fn match_b32_52(src: []u8, pos: nat, i: nat) -> nat
     decreases 52 - i
 {
     if pos + 52 > src.len { 0 }
@@ -126,14 +126,14 @@ spec fn match_b32_52(src: [u8], pos: nat, i: nat) -> nat
     else { match_b32_52(src, pos, i + 1) }
 }
 
-spec fn check_last_cid(src: [u8], start: nat, end: nat) -> nat {
+spec fn check_last_cid(src: []u8, start: nat, end: nat) -> nat {
     if end < start || end - start != 59 { 0 }
     else if match_cid_pfx(src, start, 0) == 0 { 0 }
     else { match_b32_52(src, start + 7, 0) }
 }
 
 // Encodes `(ok: 1 bit) | (n_helpers: 15 bits << 1) | (end_pos << 16)`.
-spec fn parse_order_loop(src: [u8], pos: nat, tok_start: nat, in_tok: nat, count: nat) -> nat
+spec fn parse_order_loop(src: []u8, pos: nat, tok_start: nat, in_tok: nat, count: nat) -> nat
     decreases src.len - pos
 {
     if pos >= src.len {
@@ -157,7 +157,7 @@ spec fn parse_order_loop(src: [u8], pos: nat, tok_start: nat, in_tok: nat, count
     }
 }
 
-spec fn match_sep_at(src: [u8], pos: nat, i: nat) -> nat
+spec fn match_sep_at(src: []u8, pos: nat, i: nat) -> nat
     decreases 22 - i
 {
     if pos + 22 > src.len { 0 }
@@ -168,7 +168,7 @@ spec fn match_sep_at(src: [u8], pos: nat, i: nat) -> nat
 
 // Counts occurrences of "\n=== accord-proof ===\n" in `src[start..]` and keeps
 // the first offset: `hits + first_proof_start * 16` (first_proof_start = pos + 22).
-spec fn scan_sep_loop(src: [u8], pos: nat, hits: nat, first: nat) -> nat
+spec fn scan_sep_loop(src: []u8, pos: nat, hits: nat, first: nat) -> nat
     decreases src.len - pos
 {
     if pos + 22 > src.len {
@@ -182,7 +182,7 @@ spec fn scan_sep_loop(src: [u8], pos: nat, hits: nat, first: nat) -> nat
     }
 }
 
-spec fn scan_proof_prefix(src: [u8], start: nat, i: nat, s0: [u8; 64]) -> [u8; 64]
+spec fn scan_proof_prefix(src: []u8, start: nat, i: nat, s0: [64]u8) -> [64]u8
     decreases i
 {
     if i == 0 { s0 }
@@ -191,15 +191,15 @@ spec fn scan_proof_prefix(src: [u8], start: nat, i: nat, s0: [u8; 64]) -> [u8; 6
     }
 }
 
-spec fn init_s0() -> [u8; 64] {
+spec fn init_s0() -> [64]u8 {
     sp.init_st_ok(sp.zero_st())
 }
 
-spec fn scan_proof_from(src: [u8], start: nat, s0: [u8; 64]) -> [u8; 64] {
+spec fn scan_proof_from(src: []u8, start: nat, s0: [64]u8) -> [64]u8 {
     sp.finish_eof(scan_proof_prefix(src, start, src.len - start, s0), 1)
 }
 
-spec fn put_u32_32(dst: [u8; 32], o: nat, v: nat) -> [u8; 32] {
+spec fn put_u32_32(dst: [32]u8, o: nat, v: nat) -> [32]u8 {
     dst with [
         o: v % 256,
         o + 1: (v / 256) % 256,
@@ -208,7 +208,7 @@ spec fn put_u32_32(dst: [u8; 32], o: nat, v: nat) -> [u8; 32] {
     ]
 }
 
-spec fn zero_n(dst: [u8; 32], n: nat) -> [u8; 32] {
+spec fn zero_n(dst: [32]u8, n: nat) -> [32]u8 {
     let s1 = put_u32_32(dst, 0, 0)
     let s2 = put_u32_32(s1, 4, 0)
     let s3 = put_u32_32(s2, 8, 0)
@@ -219,12 +219,12 @@ spec fn zero_n(dst: [u8; 32], n: nat) -> [u8; 32] {
     put_u32_32(s7, 28, 0)
 }
 
-spec fn make_err_summary(dst: [u8; 32], stage: nat, nh: nat) -> [u8; 32] {
+spec fn make_err_summary(dst: [32]u8, stage: nat, nh: nat) -> [32]u8 {
     let s1 = put_u32_32(zero_n(dst, 32), 0, stage * 256)
     put_u32_32(s1, 8, nh)
 }
 
-spec fn make_ok_summary(dst: [u8; 32], ps: [u8; 64], nh: nat) -> [u8; 32] {
+spec fn make_ok_summary(dst: [32]u8, ps: [64]u8, nh: nat) -> [32]u8 {
     let ok = ps[28]
     let est = if ok == 1 { 0 } else { 4 }
     let w0 = ok + est * 256 + ps[29] * 65536 + ps[36] * 16777216
@@ -238,11 +238,11 @@ spec fn make_ok_summary(dst: [u8; 32], ps: [u8; 64], nh: nat) -> [u8; 32] {
     put_u32_32(s7, 28, sp.get_u32(ps, 24))
 }
 
-spec fn verify_proof_tail(dst: [u8; 32], src: [u8], pstart: nat, nh: nat) -> [u8; 32] {
+spec fn verify_proof_tail(dst: [32]u8, src: []u8, pstart: nat, nh: nat) -> [32]u8 {
     make_ok_summary(dst, scan_proof_from(src, pstart, sp.init_st_ok(sp.zero_st())), nh)
 }
 
-spec fn verify_bundle(dst: [u8; 32], src: [u8]) -> [u8; 32] {
+spec fn verify_bundle(dst: [32]u8, src: []u8) -> [32]u8 {
     if match_hdr(src, 0) == 0 {
         make_err_summary(dst, 1, 0)
     } else if match_ord(src, 0) == 0 {

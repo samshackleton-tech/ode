@@ -727,18 +727,30 @@ def _expand_inline_call(inl, args, inlines, counter, src, line, depth, consts=No
             # The argument names a function. Preserve the target through
             # staging; a named template expands at the call like any other.
             lam_env[p.name] = a
-        elif isinstance(p.ty.base, RefType) and isinstance(a, RefExpr):
+        elif isinstance(p.ty.base, RefType):
             want_m = p.ty.base.mode
-            got_m = a.mode
-            if want_m in ("out", "mut") and got_m == "ref":
-                raise Ode2ProtoErr(
-                    f"{src}: line {a.line}: cannot pass read-only `&` argument to `&{want_m}` parameter `{p.name}` of `inline fn {inl.name}`"
-                )
-            if want_m == "ref" and got_m == "out":
-                raise Ode2ProtoErr(
-                    f"{src}: line {a.line}: cannot pass write-only `&out` argument to read-only `&` parameter `{p.name}` of `inline fn {inl.name}`"
-                )
-            val_env[p.name] = a.expr
+            if isinstance(a, RefExpr):
+                got_m = a.mode
+                if want_m in ("out", "mut") and got_m != want_m:
+                    raise Ode2ProtoErr(
+                        f"{src}: line {a.line}: cannot pass `{got_m}` argument to `{want_m}` parameter `{p.name}` of `inline fn {inl.name}`"
+                    )
+                if want_m == "ref" and got_m == "out":
+                    raise Ode2ProtoErr(
+                        f"{src}: line {a.line}: cannot pass write-only `out` argument to read-only parameter `{p.name}` of `inline fn {inl.name}`"
+                    )
+                val_env[p.name] = a.expr
+            else:
+                val_env[p.name] = a
+        elif isinstance(p.ty.base, (ArrayType, SliceType)):
+            if isinstance(a, RefExpr):
+                if a.mode == "out":
+                    raise Ode2ProtoErr(
+                        f"{src}: line {a.line}: cannot pass write-only `out` argument to read-only parameter `{p.name}` of `inline fn {inl.name}`"
+                    )
+                val_env[p.name] = a.expr
+            else:
+                val_env[p.name] = a
         elif p.comptime:
             cv = eval_const_int(a, consts, src)
             val_env[p.name] = IntLit(value=cv, line=a.line) if cv is not None else a

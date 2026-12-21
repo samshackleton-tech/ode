@@ -16,8 +16,7 @@ import ode_audit as audit
 from elf_fixture import put_proof
 VERIFY2_BIN = os.path.join(ROOT, "proof-core", "verify2-rs", "target", "release", "ode-verify2")
 
-ALL_ZERO_SRC = """\
-spec fn zeros_from(a: &[u8], i: nat) -> bool
+ALL_ZERO_SRC = """spec fn zeros_from(a: []u8, i: nat) -> bool
     requires i <= a.len
     decreases a.len - i
 {
@@ -26,7 +25,7 @@ spec fn zeros_from(a: &[u8], i: nat) -> bool
     else { zeros_from(a, i + 1) }
 }
 
-extern "C" fn all_zero(a: &[trace u8]) -> trace bool
+extern "C" fn all_zero(a: []vartime u8) -> vartime bool
     ensures result == zeros_from(a, 0)
     stack(0)
 {
@@ -97,16 +96,16 @@ class TestOdeToolCLI(unittest.TestCase):
 
     def test_stops_about_a_called_result_say_where_they_come_from(self):
         # Reduced from the tar header task: the end of a field that starts at byte 345.
-        spec = ('spec fn terminator(s: &[u8], p: nat, end: nat) -> nat\n'
+        spec = ('spec fn terminator(s: []u8, p: nat, end: nat) -> nat\n'
                 '    requires p <= end, end <= s.len\n    decreases end - p\n'
                 '{ if p == end || s[p] == 0 { p } else { terminator(s,p+1,end) } }\n')
         scan = ('    for j in 345..500\n        invariant terminator(s,345,500) == terminator(s,j,500)\n'
                 '    {\n        if s[j] == 0 { return %s }\n    }\n    return %s\n}\n')
-        entry = ('extern "C" fn plen(s: &[trace u8]) -> trace u64<0..156>\n    requires s.len == 512\n'
+        entry = ('extern "C" fn plen(s: []vartime u8) -> vartime u64 in 0..156\n    requires s.len == 512\n'
                  '    ensures result == %s\n{\n%s}\n')
-        helper = 'fn prelen(s: &[trace u8]) -> trace u64<0..%s>\n    requires s.len == 512\n    ensures result == %s\n{\n'
+        helper = 'fn prelen(s: []vartime u8) -> vartime u64 in 0..%s\n    requires s.len == 512\n    ensures result == %s\n{\n'
         offset = 'terminator(s,345,500)-345'
-        named = 'spec fn offset(s: &[u8]) -> nat\n    requires s.len == 512\n{ terminator(s,345,500)-345 }\n'
+        named = 'spec fn offset(s: []u8) -> nat\n    requires s.len == 512\n{ terminator(s,345,500)-345 }\n'
         cases = {
             # The callee states the offset with arithmetic around the call: the caller must open it.
             'inside': (spec + helper % ('156', offset) + scan % ('j-345', '155')
@@ -214,11 +213,11 @@ class TestOdeToolCLI(unittest.TestCase):
 
     def _audit_trace_permission(self, path, site):
         # Vary only the permission in the embedded helper contract.
-        cid = 'vgybx6kxkovtbdhxg43cuayqs2t5ds4lkbbkrmccinc7oqabhvwa'
+        cid = audit.ode_canon.canonicalize_ode(path.read_text(), fn_name='pass')['contract_id']
         obj = path.with_suffix('.o')
         evidence = audit.read_proof(obj)
         self.assertEqual(evidence.count(b'item: u64'), 1)
-        for rc, data in enumerate((evidence, evidence.replace(b'item: u64', b'item: trace u64'))):
+        for rc, data in enumerate((evidence, evidence.replace(b'item: u64', b'item: vartime u64'))):
             put_proof(obj, data)
             r = _run('audit', str(obj), '--json',
                      '--expect-contract', cid, '--verifier', 'both')
@@ -255,9 +254,8 @@ class TestOdeToolCLI(unittest.TestCase):
 
     def test_secondary_probe_limit_is_not_a_refusal(self):
         from unittest.mock import patch
-        # All functions return x. Only keep passes x to a function that
-        # may show it in the trace. The caller gets a shorter probe.
-        source = '''fn echo(x: trace u64) -> u64 ensures result == x stack(0) { return x }
+        # Only keep violates echo's precondition; the caller gets a shorter probe.
+        source = '''fn echo(x: u64) -> u64 requires x <= 10 ensures result == x stack(0) { return x }
 fn keep(x: u64) -> u64 ensures result == x stack(32) {
     return echo(x)
 }
@@ -278,7 +276,7 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(128) {
                         run(source)
                     self.assertEqual(stopped.exception.fn_sym, 'keep')
                     self.assertEqual(stopped.exception.also_failures, [])
-                    self.assertEqual(run(source.replace('x: trace u64', 'x: u64'))['verdict'], 'shown')
+                    self.assertEqual(run(source.replace('requires x <= 10 ', ''))['verdict'], 'shown')
                 # An actual refusal in the caller must still be reported.
                 both = source.replace('return y', 'return echo(y)')
                 with self.assertRaises(audit.PackProofError) as stopped:
@@ -288,14 +286,14 @@ extern "C" fn entry(x: u64) -> u64 ensures result == x stack(128) {
     def test_call_trace_hint(self):
         # Only the second argument conflicts, even though both allow
         # a trace dependence in the helper. Its body uses no branch.
-        src = '''fn copy(first: trace u64, item: trace u64) -> u64
+        src = '''fn copy(first: vartime u64, item: vartime u64) -> u64
     ensures result == item
     stack(0)
 {
     return item
 }
 
-extern "C" fn pass(other: trace u64, value: u64) -> u64
+extern "C" fn pass(other: vartime u64, value: u64) -> u64
     ensures result == value
     stack(16)
 {
@@ -307,8 +305,8 @@ extern "C" fn pass(other: trace u64, value: u64) -> u64
                                ('tail call', 'return copy(other, value)')]:
                 program = src.replace('BODY', body)
                 for change, text in [('conflict', program),
-                                     ('helper', program.replace('item: trace u64', 'item: u64')),
-                                     ('caller', program.replace('value: u64', 'value: trace u64'))]:
+                                     ('helper', program.replace('item: vartime u64', 'item: u64')),
+                                     ('caller', program.replace('value: u64', 'value: vartime u64'))]:
                     with self.subTest(arch=arch, site=site, change=change), tempfile.TemporaryDirectory() as td:
                         path = Path(td) / 'pass.ode'
                         with path.open('w') as f:
@@ -321,21 +319,18 @@ extern "C" fn pass(other: trace u64, value: u64) -> u64
                             if change == 'helper':
                                 self._audit_trace_permission(path, site)
                             continue
-                        self.assertEqual(r.returncode, 1, msg)
-                        self.assertIn(f'at a {site},', msg)
-                        self.assertIn('hint: `copy` marks `item` as `trace`', msg)
-                        self.assertIn('Pass only a value the caller allows to affect the trace', msg)
+                        self.assertEqual(r.returncode, 2, msg)
+                        self.assertIn('cannot pass value kept out of the trace to `vartime` parameter `item` of `copy`', msg)
                         self.assertNotIn('`first`', msg)
-                        self.assertNotIn('shows in the trace', msg)
 
     def test_loop_assumption_is_not_the_measure(self):
-        src = """extern "C" fn head_case(n: trace u64) -> trace u64
+        src = """extern "C" fn head_case(n: vartime u64) -> vartime u64
     requires n <= 8
     ensures result == (if n == 0 { 0 } else { 1 })
     stack(0)
 {
-    var i: trace u64 := 0
-    var j: trace u64 := 0
+    var i: vartime u64 := 0
+    var j: vartime u64 := 0
     while i < n
         invariant i <= n, j == (if i == 0 { 0 } else { 1 })
         decreases n - i
@@ -346,11 +341,11 @@ extern "C" fn pass(other: trace u64, value: u64) -> u64
     return j
 }
 """
-        joined = """extern "C" fn head_case(n: trace u64) -> trace u64
+        joined = """extern "C" fn head_case(n: vartime u64) -> vartime u64
     ensures result == (if n == 0 { 0 } else { 1 })
     stack(0)
 {
-    var j: trace u64 := 0
+    var j: vartime u64 := 0
     if n != 0 { j := 1 }
     join invariant j <= 1, j == (if n == 0 { 0 } else { 1 })
     return j
@@ -385,14 +380,14 @@ extern "C" fn pass(other: trace u64, value: u64) -> u64
         src = '''spec fn bump(x: nat, c: nat) -> nat {
     if c == 0 { x } else { x + 19 }
 }
-extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
+extern "C" fn adjust(x: u64 in 0..2251799813685248, c: u64 in 0..2) -> u64
     ensures result == bump(x, c)
     stack(0)
 {
     return x + c * 19
 }
 '''
-        cid = '3hijdakng7wwqpplkc2q75pkksnc3ttyb7cgtirtjbvu33tcjr3q'
+        cid = 'mmwcm22uha5wbb3xglervncijufe7lsv3zch52hoxdkez5ncimfa'
         for arch in ('x86_64', 'arm64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as td:
                 path = Path(td) / 'adjust.ode'
@@ -639,34 +634,32 @@ extern "C" fn adjust(x: u64<0..2251799813685248>, c: u64<0..2>) -> u64
                 self.assertEqual([entry['arch'] for entry in models], ['apple_m', 'ampere1'])
 
     def test_path_condition_attribution_on_proof_failure(self):
-        match_src = '''\
-spec fn pick_spec(tag: nat, x: nat) -> nat {
+        match_src = '''spec fn pick_spec(tag: nat, x: nat) -> nat {
     if tag == 10 { 1 } else if tag == 20 { 2 } else if tag == 30 { if x < 60 { x } else { 0 } } else { 3 }
 }
-extern "C" fn pick(tag: trace u64<0..100>, x: trace u64<0..100>) -> trace u64<0..51>
+extern "C" fn pick(tag: vartime u64 in 0..100, x: vartime u64 in 0..100) -> vartime u64 in 0..51
     ensures result == pick_spec(tag, x)
     stack(0)
 {
-    match tag {
-        10 => { return 1 },
-        20 => { return 2 },
+    case tag {
+        10 => { return 1 }
+        20 => { return 2 }
         30 => {
             if x < 60 { return x }
             return 0
-        },
-        _ => { return 3 },
+        }
+        else { return 3 }
     }
 }
 '''
-        loop_src = '''\
-spec fn want(n: nat) -> nat { n }
-extern "C" fn scan(a: &[trace u8], n: trace u64<0..100>) -> trace u64<0..100>
+        loop_src = '''spec fn want(n: nat) -> nat { n }
+extern "C" fn scan(a: []vartime u8, n: vartime u64 in 0..100) -> vartime u64 in 0..100
     requires n <= a.len
     ensures result == want(n)
     stack(0)
 {
     if n == 0 { return 0 }
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < n
         invariant i <= n
         decreases n - i
@@ -679,13 +672,12 @@ extern "C" fn scan(a: &[trace u8], n: trace u64<0..100>) -> trace u64<0..100>
     return i
 }
 '''
-        join_merge_src = '''\
-spec fn want(tag: nat, x: nat) -> nat { if tag == 0 { 1 } else if tag == 1 { x + 20 } else { 2 } }
-extern "C" fn merge_bad(tag: trace u64<0..10>, x: trace u64<0..50>) -> trace u64<0..51>
+        join_merge_src = '''spec fn want(tag: nat, x: nat) -> nat { if tag == 0 { 1 } else if tag == 1 { x + 20 } else { 2 } }
+extern "C" fn merge_bad(tag: vartime u64 in 0..10, x: vartime u64 in 0..50) -> vartime u64 in 0..51
     ensures result == want(tag, x)
     stack(0)
 {
-    var acc: trace u64 := 0
+    var acc: vartime u64 := 0
     if tag == 0 {
         acc := 1
     } else if tag == 1 {
@@ -697,9 +689,8 @@ extern "C" fn merge_bad(tag: trace u64<0..10>, x: trace u64<0..50>) -> trace u64
     return acc
 }
 '''
-        straight_src = '''\
-spec fn want(x: nat) -> nat { x }
-extern "C" fn flat_bad(x: trace u64<0..100>) -> trace u64<0..51>
+        straight_src = '''spec fn want(x: nat) -> nat { x }
+extern "C" fn flat_bad(x: vartime u64 in 0..100) -> vartime u64 in 0..51
     ensures result == want(x)
     stack(0)
 {
@@ -766,7 +757,7 @@ extern "C" fn flat_bad(x: trace u64<0..100>) -> trace u64<0..51>
 
     def test_declarative_filter_exec_and_canon_to_exec(self):
         # 1. Exact reproduction of real executable .acc contract + canon on `executable { ... }`.
-        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'icx2i3dwlezu6zetmjw4vwrhlqip7hnfs2aafzshxiqvdeehj4pq.acc'
+        decode_lib = Path(ROOT) / 'examples' / 'decode' / 'orders' / 'eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq.acc'
         decode_exec = Path(ROOT) / 'examples' / 'decode' / 'carol_arm64_decode.acc'
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
@@ -781,8 +772,7 @@ extern "C" fn flat_bad(x: trace u64<0..100>) -> trace u64<0..51>
 
             # 2. Pure helper `fn` canonicalization + full 3-party CLI filter executable on both ISAs.
             src = td_p / 'zero_filter.ode'
-            src.write_text('''\
-spec fn all_zero_from(s: &[u8], i: nat) -> nat
+            src.write_text('''spec fn all_zero_from(s: []u8, i: nat) -> nat
     requires i <= s.len
     decreases s.len - i
 {
@@ -791,20 +781,20 @@ spec fn all_zero_from(s: &[u8], i: nat) -> nat
     else { all_zero_from(s, i + 1) }
 }
 
-spec fn verdict_byte(s: &[u8], k: nat) -> u8 {
+spec fn verdict_byte(s: []u8, k: nat) -> u8 {
     if k == 1 { 10 } else if all_zero_from(s, 0) == 1 { 49 } else { 48 }
 }
 
-spec fn verdict_out(s: &[u8]) -> [u8; 2] {
+spec fn verdict_out(s: []u8) -> [2]u8 {
     [verdict_byte(s, j) for j in 0..2]
 }
 
-fn helper_is_zero(s: &[trace u8]) -> trace u64<0..2>
+fn helper_is_zero(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 70000
     ensures result == all_zero_from(s, 0)
     stack(0)
 {
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < s.len
         invariant i <= s.len
         invariant all_zero_from(s, 0) == all_zero_from(s, i)
@@ -816,25 +806,25 @@ fn helper_is_zero(s: &[trace u8]) -> trace u64<0..2>
     return 1
 }
 
-extern "C" fn zero_verdict(out: &out [trace u8; 2], s: &[trace u8])
+extern "C" fn zero_verdict(out dst: [2]vartime u8, s: []vartime u8)
     requires s.len <= 70000
-    ensures out == verdict_out(s)
+    ensures dst == verdict_out(s)
     stack(64)
 {
     let ok = helper_is_zero(s)
     if ok == 1 {
-        out[0] := 49
-        out[1] := 10
+        dst[0] := 49
+        dst[1] := 10
     } else {
-        out[0] := 48
-        out[1] := 10
+        dst[0] := 48
+        dst[1] := 10
     }
 }
 ''')
             # Derive standalone .acc from private helper `fn`.
             r_h = _run('canon', str(src), '--fn', 'helper_is_zero', '--json')
             self.assertEqual(r_h.returncode, 0, r_h.stdout + r_h.stderr)
-            self.assertIn('contract (a0: &[trace u8]) -> trace u64<0..2>', json.loads(r_h.stdout)['canonical'])
+            self.assertIn('contract (a0: []vartime u8) -> vartime u64 in 0..2', json.loads(r_h.stdout)['canonical'])
 
             # Derive library .acc and executable .acc.
             orders = td_p / 'orders'
@@ -894,23 +884,23 @@ extern "C" fn zero_verdict(out: &out [trace u8; 2], s: &[trace u8])
             td_p = Path(td)
             src = td_p / 'tag1.ode'
             src.write_text('''
-spec fn first_is_a(s: &[u8]) -> nat {
+spec fn first_is_a(s: []u8) -> nat {
     if s.len >= 1 && s[0] == 97 { 1 } else { 0 }
 }
 
-extern "C" fn tag_first(out: &out [trace u8; 1], s: &[trace u8])
+extern "C" fn tag_first(out dst: [1]vartime u8, s: []vartime u8)
     requires s.len <= 1024
-    ensures out == [first_is_a(s) for i in 0..1]
+    ensures dst == [first_is_a(s) for i in 0..1]
     stack(64)
 {
     if s.len >= 1 {
-        let b: trace u64 = s[0]
+        let b: vartime u64 = s[0]
         if b == 97 {
-            out[0] := 1
+            dst[0] := 1
             return
         }
     }
-    out[0] := 0
+    dst[0] := 0
 }
 ''')
             orders = td_p / 'orders'
@@ -918,8 +908,8 @@ extern "C" fn tag_first(out: &out [trace u8; 1], s: &[trace u8])
             self.assertEqual(r_l.returncode, 0, r_l.stdout + r_l.stderr)
             lib_acc = next(orders.glob('*.acc'))
             lib_txt = lib_acc.read_text()
-            self.assertIn('spec fn f0(a0: &[u8]) -> [u8; 1]', lib_txt)
-            self.assertNotIn('spec fn f0(a0: &[trace u8])', lib_txt)
+            self.assertIn('spec fn f0(a0: []u8) -> [1]u8', lib_txt)
+            self.assertNotIn('spec fn f0(a0: []vartime u8)', lib_txt)
 
             carol = td_p / 'carol.acc'
             r_e = _run('canon', str(lib_acc), '--to-exec', '--out', str(carol))
@@ -940,15 +930,14 @@ extern "C" fn tag_first(out: &out [trace u8; 1], s: &[trace u8])
                 self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
                 self.assertIn('VERDICT:           shown', rc.stdout)
 
-            # Direct ExecRead parity control: both `odeverify --exec` and `ode-verify2 --exec` accept
-            # a contract with `trace` inside a `spec fn` parameter type (matching `ExecRead.lean`).
-            carol_trace = td_p / 'carol_trace.acc'
-            carol_trace.write_text(carol.read_text().replace('spec fn f0(a0: &[u8])', 'spec fn f0(a0: &[trace u8])', 1))
-            exe_x86 = td_p / 'tag_x86_64'
-            r_aud = _run('audit', '--exec', str(exe_x86), '--expect-contract', str(carol_trace), '--verifier', 'both')
-            # The contract ID differs because the text changed, so check `ode-verify2 --exec` parses it cleanly
-            # rather than failing with an `exec-read` syntax error.
-            self.assertNotIn('exec-read:', r_aud.stdout + r_aud.stderr)
+            # Direct ExecRead parity control: both `odeverify --exec` and `ode-verify2 --exec` reject
+            # `vartime` inside a mode-neutral `spec fn` parameter type.
+            import ode_exec
+            carol_vt_bytes = carol.read_text().replace('spec fn f0(a0: []u8)', 'spec fn f0(a0: []vartime u8)', 1).encode()
+            v_res = ode_exec.replay_entry(str(td_p), 'x86-64', carol_vt_bytes, carol_vt_bytes, ['fn _start', 'i 0 1 .ret'], b'', 'both')
+            for vn in ('odeverify', 'verify2'):
+                self.assertFalse(v_res[vn]['ok'], v_res)
+                self.assertIn('vartime', v_res[vn]['output'], v_res)
 
 
 if __name__ == "__main__":

@@ -94,70 +94,70 @@ class TestOde2Regularizations(unittest.TestCase):
     def test_01_strided_u16_u32_u64_loops_and_frame_runs(self):
         src = """
 spec fn elem16(k: u64, i: nat) -> u16 { u16((k + i) % 0x10000) }
-spec fn tbl16(k: u64) -> [u16; 8] { [elem16(k, i) for i in 0..8] }
+spec fn tbl16(k: u64) -> [8]u16 { [elem16(k, i) for i in 0..8] }
 
-fn fill_u16(out: &out [u16; 8], k: u64)
+fn fill_u16(out dst: [8]u16, k: u64)
     requires k < 0x10000
-    ensures out == tbl16(k)
+    ensures dst == tbl16(k)
 {
     for i in 0..8
-        invariant out[..i] == tbl16(k)[..i]
+        invariant dst[..i] == tbl16(k)[..i]
     {
-        out[i] := (k + i) & 0xffff
+        dst[i] := (k + i) & 0xffff
     }
 }
 
 spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
-spec fn tbl32(k: u64) -> [u32; 8] { [elem32(k, i) for i in 0..8] }
+spec fn tbl32(k: u64) -> [8]u32 { [elem32(k, i) for i in 0..8] }
 
-fn fill_u32(out: &out [u32; 8], k: u64)
+fn fill_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
-    ensures out == tbl32(k)
+    ensures dst == tbl32(k)
 {
     for i in 0..8
-        invariant out[..i] == tbl32(k)[..i]
+        invariant dst[..i] == tbl32(k)[..i]
     {
-        out[i] := (k + i) & 0xffffffff
+        dst[i] := (k + i) & 0xffffffff
     }
 }
 
-fn copy_frame_u32(out: &out [u32; 8], k: u64)
+fn copy_frame_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
-    ensures out == tbl32(k)
+    ensures dst == tbl32(k)
 {
-    var tmp: [u32; 8]
-    fill_u32(&out tmp, k)
+    var tmp: [8]u32
+    fill_u32(out tmp, k)
     for i in 0..8
-        invariant out[..i] == tbl32(k)[..i]
+        invariant dst[..i] == tbl32(k)[..i]
     {
         let v: u32 = tmp[i]
-        out[i] := v
+        dst[i] := v
     }
 }
 
 spec fn elem64(k: u64, i: nat) -> u64 { k *% (i + 1) }
-spec fn tbl64(k: u64) -> [u64; 4] { [elem64(k, i) for i in 0..4] }
+spec fn tbl64(k: u64) -> [4]u64 { [elem64(k, i) for i in 0..4] }
 
-fn fill_u64(out: &out [u64; 4], k: u64)
-    ensures out == tbl64(k)
+fn fill_u64(out dst: [4]u64, k: u64)
+    ensures dst == tbl64(k)
 {
     for i in 0..4
-        invariant out[..i] == tbl64(k)[..i]
+        invariant dst[..i] == tbl64(k)[..i]
     {
-        out[i] := k *% (i + 1)
+        dst[i] := k *% (i + 1)
     }
 }
 
-fn copy_frame_u64(out: &out [u64; 4], k: u64)
-    ensures out == tbl64(k)
+fn copy_frame_u64(out dst: [4]u64, k: u64)
+    ensures dst == tbl64(k)
 {
-    var tmp: [u64; 4]
-    fill_u64(&out tmp, k)
+    var tmp: [4]u64
+    fill_u64(out tmp, k)
     for i in 0..4
-        invariant out[..i] == tbl64(k)[..i]
+        invariant dst[..i] == tbl64(k)[..i]
     {
         let v: u64 = tmp[i]
-        out[i] := v
+        dst[i] := v
     }
 }
 """
@@ -169,16 +169,16 @@ fn copy_frame_u64(out: &out [u64; 4], k: u64)
         # 1. Wrong element expression in strided loop must be refused on both ISAs.
         bad_elem = """
 spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
-spec fn tbl32(k: u64) -> [u32; 8] { [elem32(k, i) for i in 0..8] }
+spec fn tbl32(k: u64) -> [8]u32 { [elem32(k, i) for i in 0..8] }
 
-fn bad_fill_u32(out: &out [u32; 8], k: u64)
+fn bad_fill_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
-    ensures out == tbl32(k)
+    ensures dst == tbl32(k)
 {
     for i in 0..8
-        invariant out[..i] == tbl32(k)[..i]
+        invariant dst[..i] == tbl32(k)[..i]
     {
-        out[i] := (k + i + 1) & 0xffffffff
+        dst[i] := (k + i + 1) & 0xffffffff
     }
 }
 """
@@ -190,16 +190,16 @@ fn bad_fill_u32(out: &out [u32; 8], k: u64)
         # and confirm BOTH Lean `odeverify` and Rust `ode-verify2` refuse it directly.
         ok_src = """
 spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
-spec fn tbl32(k: u64) -> [u32; 8] { [elem32(k, i) for i in 0..8] }
+spec fn tbl32(k: u64) -> [8]u32 { [elem32(k, i) for i in 0..8] }
 
-fn fill_u32(out: &out [u32; 8], k: u64)
+fn fill_u32(out dst: [8]u32, k: u64)
     requires k < 0x100000000
-    ensures out == tbl32(k)
+    ensures dst == tbl32(k)
 {
     for i in 0..8
-        invariant out[..i] == tbl32(k)[..i]
+        invariant dst[..i] == tbl32(k)[..i]
     {
-        out[i] := (k + i) & 0xffffffff
+        dst[i] := (k + i) & 0xffffffff
     }
 }
 """
@@ -218,26 +218,26 @@ fn fill_u32(out: &out [u32; 8], k: u64)
     def test_03_strided_trace_cleanliness_frame_run(self):
         clean_src = """
 spec fn elem32(k: u64, i: nat) -> u32 { u32((k + i) % 0x100000000) }
-spec fn tbl32(k: u64) -> [u32; 4] { [elem32(k, i) for i in 0..4] }
+spec fn tbl32(k: u64) -> [4]u32 { [elem32(k, i) for i in 0..4] }
 
-fn fill_clean(out: &out [trace u32; 4], k: trace u64)
+fn fill_clean(out dst: [4]vartime u32, k: vartime u64)
     requires k < 0x100000000
-    ensures out == tbl32(k)
+    ensures dst == tbl32(k)
 {
     for i in 0..4
-        invariant out[..i] == tbl32(k)[..i]
+        invariant dst[..i] == tbl32(k)[..i]
     {
-        out[i] := (k + i) & 0xffffffff
+        dst[i] := (k + i) & 0xffffffff
     }
 }
 
-fn use_clean_strided(k: trace u64, hidden_v: u64) -> trace u64
+fn use_clean_strided(k: vartime u64, hidden_v: u64) -> vartime u64
     requires k < 0x100000000
     ensures result == if elem32(k, 2) == 5 { 1 } else { 0 }
 {
-    var tmp: [trace u32; 4]
-    fill_clean(&out tmp, k)
-    let x: trace u32 = tmp[2]
+    var tmp: [4]vartime u32
+    fill_clean(out tmp, k)
+    let x: vartime u32 = tmp[2]
     if x == 5 {
         return 1
     }
@@ -245,7 +245,7 @@ fn use_clean_strided(k: trace u64, hidden_v: u64) -> trace u64
 }
 """
         leaky_src = clean_src.replace(
-            "fill_clean(&out tmp, k)", "fill_clean(&out tmp, hidden_v)"
+            "fill_clean(out tmp, k)", "fill_clean(out tmp, hidden_v)"
         ).replace(
             "requires k < 0x100000000\n    ensures result == if elem32(k, 2)",
             "requires k < 0x100000000, hidden_v < 0x100000000\n    ensures result == if elem32(hidden_v, 2)",
@@ -260,21 +260,21 @@ fn use_clean_strided(k: trace u64, hidden_v: u64) -> trace u64
     def test_04_combined_out_and_scalar_return(self):
         src = """
 spec fn byte_at(k: u64, i: nat) -> u8 { u8((k + i) % 256) }
-spec fn seq8(k: u64) -> [u8; 8] { [byte_at(k, i) for i in 0..8] }
+spec fn seq8(k: u64) -> [8]u8 { [byte_at(k, i) for i in 0..8] }
 
-fn fill_and_tag(out: &out [u8; 8], k: u64) -> u64
+fn fill_and_tag(out dst: [8]u8, k: u64) -> u64
     requires k < 1000
-    ensures out == seq8(k), result == k + 8
+    ensures dst == seq8(k), result == k + 8
 {
     for i in 0..8
-        invariant out[..i] == seq8(k)[..i]
+        invariant dst[..i] == seq8(k)[..i]
     {
-        out[i] := (k + i) & 255
+        dst[i] := (k + i) & 255
     }
     return k + 8
 }
 
-fn caller_out(dst: &out [u8; 8], k: u64) -> u64
+fn caller_out(out dst: [8]u8, k: u64) -> u64
     requires k < 1000
     ensures dst == seq8(k), result == k + 9
 {
@@ -286,8 +286,8 @@ fn caller_frame(k: u64) -> u64
     requires k < 1000
     ensures result == byte_at(k, 3) + (k + 8)
 {
-    var tmp: [u8; 8]
-    let r: u64 = fill_and_tag(&out tmp, k)
+    var tmp: [8]u8
+    let r: u64 = fill_and_tag(out tmp, k)
     let b: u8 = tmp[3]
     return b + r
 }
@@ -353,7 +353,7 @@ spec fn inner_fn(x: nat) -> nat
 }
 spec fn outer_fn(x: nat) -> nat { inner_fn(x) }
 
-fn id_small(x: trace u64) -> trace u64
+fn id_small(x: vartime u64) -> vartime u64
     requires x < 2
     ensures result == outer_fn(x)
 {

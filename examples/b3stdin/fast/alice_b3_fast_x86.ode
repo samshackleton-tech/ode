@@ -6,18 +6,18 @@
 use twins = "b3_twins.ode"
 use base = "b3_block.ode"
 use v = "b3_wide.ode"
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn chaining_value(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+spec fn chaining_value(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
     let r = base.compress16(h, m, t, counter(length + 4294967296 * flags))
     [r[i] for i in 0..8]
 }
 
-spec fn block_cv(h: &[u32; 8], msg: &[u8; 64], t: u64, n: nat, fl: nat) -> [u32; 8] {
+spec fn block_cv(h: [8]u32, msg: [64]u8, t: u64, n: nat, fl: nat) -> [8]u32 {
     chaining_value(h, words(msg), t, n, fl)
 }
 
-spec fn parent_value(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] {
+spec fn parent_value(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -29,15 +29,15 @@ spec fn parent_value(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] {
     block_cv(iv, bytes_of(blk), counter(0), 64, fl)
 }
 
-spec fn byte_at(src: &[u8], pos: nat, n: nat, j: nat) -> u8 {
+spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8 {
     if j < n { src[pos + j] } else { 0 }
 }
 
-spec fn padded(src: &[u8], pos: nat, n: nat) -> [u8; 64] {
+spec fn padded(src: []u8, pos: nat, n: nat) -> [64]u8 {
     [byte_at(src, pos, n, j) for j in 0..64]
 }
 
-spec fn chain(h: &[u32; 8], src: &[u8], pos: nat, n: nat, t: nat, start: nat, root: nat) -> [u32; 8]
+spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: nat) -> [8]u32
     requires pos + n <= src.len, n <= 1024
     decreases n
 {
@@ -51,7 +51,7 @@ spec fn chain(h: &[u32; 8], src: &[u8], pos: nat, n: nat, t: nat, start: nat, ro
     }
 }
 
-spec fn leaf_at(src: &[u8], pos: nat, n: nat, base_c: nat, root: nat) -> [u32; 8]
+spec fn leaf_at(src: []u8, pos: nat, n: nat, base_c: nat, root: nat) -> [8]u32
     requires pos + n <= src.len, n <= 1024
 {
     let iv = [
@@ -61,23 +61,23 @@ spec fn leaf_at(src: &[u8], pos: nat, n: nat, base_c: nat, root: nat) -> [u32; 8
     chain(iv, src, pos, n, base_c + pos / 1024, 1, root)
 }
 
-spec fn columns(q0: &[u8; 3136], q1: &[u8; 3136], q2: &[u8; 3136], q3: &[u8; 3136]) -> [u32; 256] {
+spec fn columns(q0: [3136]u8, q1: [3136]u8, q2: [3136]u8, q3: [3136]u8) -> [256]u32 {
     let rows = [words(q0), words(q1), words(q2), words(q3)]
     [rows[twins.reverse(k % 16) / 4][256 * (twins.reverse(k % 16) % 4) + k / 16] for k in 0..256]
 }
 
-spec fn compress_group(cv: &[u32; 128], q0: &[u8; 3136], q1: &[u8; 3136],
-                       q2: &[u8; 3136], q3: &[u8; 3136], ct: &[u32; 32], flag: nat) -> [u32; 128] {
+spec fn compress_group(cv: [128]u32, q0: [3136]u8, q1: [3136]u8,
+                       q2: [3136]u8, q3: [3136]u8, ct: [32]u32, flag: nat) -> [128]u32 {
     let meta = [if i < 32 { ct[i] } else if i < 48 { 64 } else { u32(flag) } for i in 0..64]
     let result = v.group(cv, columns(q0, q1, q2, q3), meta)
     [result[i] for i in 0..128]
 }
 
 spec fn four_steps(
-    cv: &[u32; 128],
-    q0: &[u8; 3328], q1: &[u8; 3328], q2: &[u8; 3328], q3: &[u8; 3328],
-    ct: &[u32; 32], first: nat, last: nat,
-) -> [u32; 128] {
+    cv: [128]u32,
+    q0: [3328]u8, q1: [3328]u8, q2: [3328]u8, q3: [3328]u8,
+    ct: [32]u32, first: nat, last: nat,
+) -> [128]u32 {
     let c1 = compress_group(cv, q0[0..3136], q1[0..3136], q2[0..3136], q3[0..3136], ct, first)
     let c2 = compress_group(c1, q0[64..3200], q1[64..3200], q2[64..3200], q3[64..3200], ct, 0)
     let c3 = compress_group(c2, q0[128..3264], q1[128..3264], q2[128..3264], q3[128..3264], ct, 0)
@@ -85,9 +85,9 @@ spec fn four_steps(
 }
 
 spec fn leaves(
-    q0: &[u8; 4096], q1: &[u8; 4096], q2: &[u8; 4096], q3: &[u8; 4096],
+    q0: [4096]u8, q1: [4096]u8, q2: [4096]u8, q3: [4096]u8,
     t0: nat, t1: nat, t2: nat, t3: nat,
-) -> [u32; 128] {
+) -> [128]u32 {
     let iv8 = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
                0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let c0 = [iv8[k / 16] for k in 0..128]
@@ -100,7 +100,7 @@ spec fn leaves(
     four_steps(c3, q0[768..4096], q1[768..4096], q2[768..4096], q3[768..4096], ct, 0, 2)
 }
 
-spec fn parent_lane(h: &[u32; 128], width: nat, i: nat) -> [u32; 8]
+spec fn parent_lane(h: [128]u32, width: nat, i: nat) -> [8]u32
     requires i < 16
 {
     let l: nat = if width >= 8 { i % 8 } else if width >= 4 { i % 4 } else { (i / 4) * 4 + i % 2 }
@@ -108,12 +108,12 @@ spec fn parent_lane(h: &[u32; 128], width: nat, i: nat) -> [u32; 8]
     parent_value([h[16*j + l] for j in 0..8], [h[16*j + r] for j in 0..8], 4)
 }
 
-spec fn parent_row(cv: &[u32; 128], width: nat) -> [u32; 128] {
+spec fn parent_row(cv: [128]u32, width: nat) -> [128]u32 {
     let hs = [parent_lane(cv, width, i) for i in 0..16]
     [hs[k % 16][k / 16] for k in 0..128]
 }
 
-spec fn end_pair(h: &[u32; 128], root: nat, gap: nat) -> [u32; 8] {
+spec fn end_pair(h: [128]u32, root: nat, gap: nat) -> [8]u32 {
     let l = [h[i * 16] for i in 0..8]
     let r = if gap >= 4 { [h[i * 16 + 4] for i in 0..8] }
         else if gap >= 2 { [h[i * 16 + 2] for i in 0..8] }
@@ -121,12 +121,12 @@ spec fn end_pair(h: &[u32; 128], root: nat, gap: nat) -> [u32; 8] {
     parent_value(l, r, root + 4)
 }
 
-spec fn group32(src: &[u8; 32768], first: nat, root: nat) -> [u32; 8] {
+spec fn group32(src: [32768]u8, first: nat, root: nat) -> [8]u32 {
     let x = twins.pairs(src, first)
     end_pair(parent_row(parent_row(parent_row(x, 8), 4), 2), root, 1)
 }
 
-spec fn group_value_at(src: &[u8], pos: nat, n: nat, base_c: nat, root: nat) -> [u32; 8]
+spec fn group_value_at(src: []u8, pos: nat, n: nat, base_c: nat, root: nat) -> [8]u32
     requires pos + n <= src.len, n >= 4096
 {
     let first: nat = base_c + pos / 1024
@@ -147,7 +147,7 @@ spec fn group_value_at(src: &[u8], pos: nat, n: nat, base_c: nat, root: nat) -> 
     }
 }
 
-spec fn wide_tree_at(src: &[u8], pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [u32; 8]
+spec fn wide_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [8]u32
     requires pos + n <= src.len, n <= limit + 1
     decreases limit
 {
@@ -174,7 +174,7 @@ spec fn wide_tree_at(src: &[u8], pos: nat, n: nat, limit: nat, base_c: nat, root
     }
 }
 
-spec fn small(src: &[u8]) -> [u32; 8]
+spec fn small(src: []u8) -> [8]u32
     requires src.len <= 64
 {
     let iv = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
@@ -202,23 +202,23 @@ spec fn small(src: &[u8]) -> [u32; 8]
 //   slots[0..53] (bytes 0..1728): binary-carry subtrees for completed 128 KiB blocks 0..k-2
 //   slot 54 (bytes 1728..1760): left 64 KiB CV of block k-1
 //   slot 55 (bytes 1760..1792): right 64 KiB CV of block k-1
-spec fn empty_state() -> [u8; 1792] {
+spec fn empty_state() -> [1792]u8 {
     [u8(0) for j in 0..1792]
 }
 
-spec fn slot_byte(st: &[u8; 1792], s: nat, i: nat) -> u8 {
+spec fn slot_byte(st: [1792]u8, s: nat, i: nat) -> u8 {
     st[32 * s + i]
 }
 
-spec fn slot_bytes(st: &[u8; 1792], s: nat) -> [u8; 32] {
+spec fn slot_bytes(st: [1792]u8, s: nat) -> [32]u8 {
     [slot_byte(st, s, i) for i in 0..32]
 }
 
-spec fn slot_parent(st: &[u8; 1792], s: nat, right: &[u32; 8], fl: nat) -> [u32; 8] {
+spec fn slot_parent(st: [1792]u8, s: nat, right: [8]u32, fl: nat) -> [8]u32 {
     parent_value(words(slot_bytes(st, s)), right, fl)
 }
 
-spec fn carry_cv(cv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 8]
+spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
     requires lvl <= 54
     decreases 54 - lvl
 {
@@ -244,7 +244,7 @@ spec fn target_lvl(rem: nat, lvl: nat) -> nat
     }
 }
 
-spec fn merge_root(cv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 8]
+spec fn merge_root(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
     requires lvl <= 54
     decreases 54 - lvl
 {
@@ -261,7 +261,7 @@ spec fn merge_root(cv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 
     }
 }
 
-spec fn put_state_byte(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32], tgt: nat, j: nat) -> u8 {
+spec fn put_state_byte(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, tgt: nat, j: nat) -> u8 {
     if j < 1728 {
         if j < tgt * 32 {
             0
@@ -277,7 +277,7 @@ spec fn put_state_byte(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8;
     }
 }
 
-spec fn put_state(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32], tgt: nat) -> [u8; 1792] {
+spec fn put_state(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, tgt: nat) -> [1792]u8 {
     [put_state_byte(st, car, lb, rb, tgt, j) for j in 0..1792]
 }
 
@@ -285,15 +285,15 @@ spec fn step128_tgt(k: nat) -> nat {
     if k == 0 { 54 } else { target_lvl(k - 1, 7) }
 }
 
-spec fn block128_l64(buf: &[u8; 131072], k: nat) -> [u32; 8] {
+spec fn block128_l64(buf: [131072]u8, k: nat) -> [8]u32 {
     parent_value(group32(buf[0..32768], 128 * k, 0), group32(buf[32768..65536], 128 * k + 32, 0), 4)
 }
 
-spec fn block128_r64(buf: &[u8; 131072], k: nat) -> [u32; 8] {
+spec fn block128_r64(buf: [131072]u8, k: nat) -> [8]u32 {
     parent_value(group32(buf[65536..98304], 128 * k + 64, 0), group32(buf[98304..131072], 128 * k + 96, 0), 4)
 }
 
-spec fn side64_spec(buf: &[u8; 131072], k: nat, side: nat) -> [u32; 8] {
+spec fn side64_spec(buf: [131072]u8, k: nat, side: nat) -> [8]u32 {
     if side == 0 {
         block128_l64(buf, k)
     } else {
@@ -301,7 +301,7 @@ spec fn side64_spec(buf: &[u8; 131072], k: nat, side: nat) -> [u32; 8] {
     }
 }
 
-spec fn carry_prev_spec(st: &[u8; 1792], k: nat) -> [u32; 8] {
+spec fn carry_prev_spec(st: [1792]u8, k: nat) -> [8]u32 {
     if k == 0 {
         [0, 0, 0, 0, 0, 0, 0, 0]
     } else {
@@ -309,11 +309,11 @@ spec fn carry_prev_spec(st: &[u8; 1792], k: nat) -> [u32; 8] {
     }
 }
 
-spec fn store128_spec(st: &[u8; 1792], car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32], k: nat) -> [u8; 1792] {
+spec fn store128_spec(st: [1792]u8, car: [32]u8, lb: [32]u8, rb: [32]u8, k: nat) -> [1792]u8 {
     put_state(st, car, lb, rb, step128_tgt(k))
 }
 
-spec fn tail_cv_spec(buf: &[u8], base_c: nat, root: nat) -> [u32; 8]
+spec fn tail_cv_spec(buf: []u8, base_c: nat, root: nat) -> [8]u32
     requires buf.len < 131072
 {
     if buf.len <= 1024 {
@@ -323,7 +323,7 @@ spec fn tail_cv_spec(buf: &[u8], base_c: nat, root: nat) -> [u32; 8]
     }
 }
 
-spec fn finish_carry_merge(prev: &[u32; 8], tcv: &[u32; 8], st: &[u8; 1792], rem: nat, lvl: nat) -> [u32; 8]
+spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
     requires lvl <= 54
     decreases 54 - lvl
 {
@@ -340,7 +340,7 @@ spec fn finish_carry_merge(prev: &[u32; 8], tcv: &[u32; 8], st: &[u8; 1792], rem
     }
 }
 
-spec fn finish128_spec(st: &[u8; 1792], buf: &[u8], k: nat) -> [u32; 8]
+spec fn finish128_spec(st: [1792]u8, buf: []u8, k: nat) -> [8]u32
     requires buf.len < 131072
 {
     if k == 0 {
@@ -368,11 +368,11 @@ spec fn finish128_spec(st: &[u8; 1792], buf: &[u8], k: nat) -> [u32; 8]
 // =========================================================================
 
 inline fn absorb(
-    h: &mut [u32; 8] ~> [u32; 8],
-    m: &[u8; 64],
+    mut h: [8]u32 ~> [8]u32,
+    m: [64]u8,
     t: u64,
     length: u32,
-    flags: trace u32,
+    flags: vartime u32,
 ) {
     var v0: u32x4 := h.u32x4(0)
     var v1: u32x4 := h.u32x4(16)
@@ -389,24 +389,24 @@ inline fn absorb(
     h.u32x4(16) := v1 ^ v3
 }
 
-fn pad(out: &out [u8; 64], src: &[u8], pos: trace usize, n: trace u32)
+fn pad(out dst: [64]u8, src: []u8, pos: vartime usize, n: vartime u32)
     requires pos + n <= src.len, n <= 64
-    ensures out == padded(src, pos, n)
+    ensures dst == padded(src, pos, n)
     stack(0)
 {
     for i in 0..64
-        invariant out[0..i] == [byte_at(src, pos, n, j) for j in 0..i]
+        invariant dst[0..i] == [byte_at(src, pos, n, j) for j in 0..i]
     {
-        if i < n { out[i] := src[pos + i] } else { out[i] := 0 }
+        if i < n { dst[i] := src[pos + i] } else { dst[i] := 0 }
     }
 }
 
 fn direct(
-    h: &mut [u32; 8] ~> [u32; 8],
-    m: &[u8; 64],
+    mut h: [8]u32 ~> [8]u32,
+    m: [64]u8,
     t: u64,
     length: u32,
-    flags: trace u32,
+    flags: vartime u32,
 )
     ensures h == block_cv(old(h), m, t, length, flags)
     needs(avx512)
@@ -416,32 +416,32 @@ fn direct(
 }
 
 fn parent(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    left: &[u32; 8],
-    fl: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    left: [8]u32,
+    fl: vartime u32,
 )
     requires fl <= 12
     ensures cv == parent_value(left, old(cv), fl)
     needs(avx512)
     stack(192)
 {
-    var pblk: align(8) [u8; 64]
-    var pcv: align(8) [u32; 8]
+    var pblk: [64]u8 align(8)
+    var pcv: [8]u32 align(8)
     pblk.u32x4(0) := left.u32x4(0)
     pblk.u32x4(16) := left.u32x4(16)
     pblk.u32x4(32) := cv.u32x4(0)
     pblk.u32x4(48) := cv.u32x4(16)
     pcv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     pcv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
-    direct(&mut pcv, &pblk, 0, 64, fl)
+    direct(mut pcv, pblk, 0, 64, fl)
     cv.u32x4(0) := pcv.u32x4(0)
     cv.u32x4(16) := pcv.u32x4(16)
 }
 
 fn blocks(
-    h: &mut [u32; 8] ~> [u32; 8], src: &[u8],
-    frame(x86_64) pos: trace usize, frame(x86_64) n: trace u32, t: trace usize,
-    start: trace u32, root: trace u32,
+    mut h: [8]u32 ~> [8]u32, src: []u8,
+    frame(x86_64) pos: vartime usize, frame(x86_64) n: vartime u32, t: vartime usize,
+    start: vartime u32, root: vartime u32,
 )
     requires pos + n <= src.len, n <= 1024, start <= 1, root <= 8
     ensures h == chain(old(h), src, pos, n, t, start, root)
@@ -449,10 +449,10 @@ fn blocks(
     needs(avx512)
     stack(192 + 192 * (n / 64))
 {
-    var block: align(8) [u8; 64]
+    var block: [64]u8 align(8)
     if n < 64 {
-        pad(&out block, src, pos, n)
-        direct(h, &block, t, n, start + root + 2)
+        pad(out block, src, pos, n)
+        direct(h, block, t, n, start + root + 2)
     } else if n == 64 {
         direct(h, src + pos, t, 64, start + root + 2)
     } else {
@@ -461,24 +461,24 @@ fn blocks(
     }
 }
 
-fn chunk_at(out: &out [u32; 8], src: &[u8], pos: trace usize, n: trace u32, base_c: trace usize, root: trace u32)
+fn chunk_at(out dst: [8]u32, src: []u8, pos: vartime usize, n: vartime u32, base_c: vartime usize, root: vartime u32)
     requires pos < 131072, pos + n <= src.len, n <= 1024, base_c <= 18014398509481856, root <= 8
-    ensures out == leaf_at(src, pos, n, base_c, root)
+    ensures dst == leaf_at(src, pos, n, base_c, root)
     needs(avx512)
     stack(3584)
 {
-    var cv: align(8) [u32; 8]
+    var cv: [8]u32 align(8)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
-    blocks(&mut cv, src, pos, n, base_c + (pos >> 10), 1, root)
-    out.u32x4(0) := cv.u32x4(0)
-    out.u32x4(16) := cv.u32x4(16)
+    blocks(mut cv, src, pos, n, base_c + (pos >> 10), 1, root)
+    dst.u32x4(0) := cv.u32x4(0)
+    dst.u32x4(16) := cv.u32x4(16)
 }
 
 fn process(
-    cv: &mut [u32; 128] ~> [u32; 128],
-    q0: &[u8; 3136], q1: &[u8; 3136], q2: &[u8; 3136], q3: &[u8; 3136],
-    ct: &[u32; 32], flag: u32,
+    mut cv: [128]u32 ~> [128]u32,
+    q0: [3136]u8, q1: [3136]u8, q2: [3136]u8, q3: [3136]u8,
+    ct: [32]u32, flag: u32,
 )
     ensures cv == compress_group(old(cv), q0, q1, q2, q3, ct, flag)
     needs(avx512)
@@ -529,8 +529,8 @@ fn process(
         16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
-        m0, m1, m2, m3, m4, m5, &b6, m7,
-        m8, m9, m10, &b11, m12, &b13, &b14, m15
+        m0, m1, m2, m3, m4, m5, b6, m7,
+        m8, m9, m10, b11, m12, b13, b14, m15
     )
 
     cv.u32x16(0) := v0 ^ v8
@@ -544,33 +544,33 @@ fn process(
 }
 
 fn four(
-    cv: &mut [u32; 128] ~> [u32; 128],
-    q0: &[u8; 3328], q1: &[u8; 3328], q2: &[u8; 3328], q3: &[u8; 3328],
-    ct: &[u32; 32], first: trace u32, last: trace u32,
+    mut cv: [128]u32 ~> [128]u32,
+    q0: [3328]u8, q1: [3328]u8, q2: [3328]u8, q3: [3328]u8,
+    ct: [32]u32, first: vartime u32, last: vartime u32,
 )
     ensures cv == four_steps(old(cv), q0, q1, q2, q3, ct, first, last)
     needs(avx512)
     stack(384)
 {
-    process(cv, q0, q1, q2, q3, &ct, first)
-    process(cv, q0 + 64, q1 + 64, q2 + 64, q3 + 64, &ct, 0)
-    process(cv, q0 + 128, q1 + 128, q2 + 128, q3 + 128, &ct, 0)
-    process(cv, q0 + 192, q1 + 192, q2 + 192, q3 + 192, &ct, last)
+    process(cv, q0, q1, q2, q3, ct, first)
+    process(cv, q0 + 64, q1 + 64, q2 + 64, q3 + 64, ct, 0)
+    process(cv, q0 + 128, q1 + 128, q2 + 128, q3 + 128, ct, 0)
+    process(cv, q0 + 192, q1 + 192, q2 + 192, q3 + 192, ct, last)
 }
 
 fn sixteen(
-    frame(x86_64) out: &out [u32; 128],
-    q0: &[u8; 4096], q1: &[u8; 4096], q2: &[u8; 4096], q3: &[u8; 4096],
-    t0: trace usize, t1: trace usize, t2: trace usize, t3: trace usize,
+    frame(x86_64) out dst: [128]u32,
+    q0: [4096]u8, q1: [4096]u8, q2: [4096]u8, q3: [4096]u8,
+    t0: vartime usize, t1: vartime usize, t2: vartime usize, t3: vartime usize,
 )
     requires t0 <= 18446744073709551612, t1 <= 18446744073709551612,
              t2 <= 18446744073709551612, t3 <= 18446744073709551612
-    ensures out == leaves(q0, q1, q2, q3, t0, t1, t2, t3)
+    ensures dst == leaves(q0, q1, q2, q3, t0, t1, t2, t3)
     needs(avx512)
     stack(1152)
 {
-    var cv: align(8) [u32; 128]
-    var ct: align(8) [u32; 32]
+    var cv: [128]u32 align(8)
+    var ct: [32]u32 align(8)
     cv.u32x16(0) := broadcast_u32x16(0x6A09E667)
     cv.u32x16(64) := broadcast_u32x16(0xBB67AE85)
     cv.u32x16(128) := broadcast_u32x16(0x3C6EF372)
@@ -579,22 +579,22 @@ fn sixteen(
     cv.u32x16(320) := broadcast_u32x16(0x9B05688C)
     cv.u32x16(384) := broadcast_u32x16(0x1F83D9AB)
     cv.u32x16(448) := broadcast_u32x16(0x5BE0CD19)
-    twins.counts16(&out ct, t0, t1, t2, t3)
-    four(&mut cv, q0, q1, q2, q3, &ct, 1, 0)
-    four(&mut cv, q0 + 256, q1 + 256, q2 + 256, q3 + 256, &ct, 0, 0)
-    four(&mut cv, q0 + 512, q1 + 512, q2 + 512, q3 + 512, &ct, 0, 0)
-    four(&mut cv, q0 + 768, q1 + 768, q2 + 768, q3 + 768, &ct, 0, 2)
+    twins.counts16(out ct, t0, t1, t2, t3)
+    four(mut cv, q0, q1, q2, q3, ct, 1, 0)
+    four(mut cv, q0 + 256, q1 + 256, q2 + 256, q3 + 256, ct, 0, 0)
+    four(mut cv, q0 + 512, q1 + 512, q2 + 512, q3 + 512, ct, 0, 0)
+    four(mut cv, q0 + 768, q1 + 768, q2 + 768, q3 + 768, ct, 0, 2)
     unroll i in 0..8 {
-        out.u32x16(64 * i) := cv.u32x16(64 * i)
+        dst.u32x16(64 * i) := cv.u32x16(64 * i)
     }
 }
 
 inline fn separate(
-    m0: &mut u32x16, m1: &mut u32x16, m2: &mut u32x16, m3: &mut u32x16,
-    m4: &mut u32x16, m5: &mut u32x16, m6: &mut u32x16, m7: &mut u32x16,
-    m8: &mut u32x16, m9: &mut u32x16, m10: &mut u32x16, m11: &mut u32x16,
-    m12: &mut u32x16, m13: &mut u32x16, m14: &mut u32x16, m15: &mut u32x16,
-    width: trace u32,
+    mut m0: u32x16, mut m1: u32x16, mut m2: u32x16, mut m3: u32x16,
+    mut m4: u32x16, mut m5: u32x16, mut m6: u32x16, mut m7: u32x16,
+    mut m8: u32x16, mut m9: u32x16, mut m10: u32x16, mut m11: u32x16,
+    mut m12: u32x16, mut m13: u32x16, mut m14: u32x16, mut m15: u32x16,
+    width: vartime u32,
 ) {
     if width >= 8 {
         m8 := shufi32x4(m0, 0xee)
@@ -650,7 +650,7 @@ inline fn separate(
     }
 }
 
-fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
+fn pair(mut cv: [128]u32 ~> [128]u32, width: vartime u32)
     ensures cv == parent_row(old(cv), width)
     needs(avx512)
     stack(320)
@@ -698,8 +698,8 @@ fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
         16,
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
-        m0, m1, m2, m3, m4, m5, &b6, m7,
-        m8, m9, m10, &b11, m12, &b13, &b14, m15
+        m0, m1, m2, m3, m4, m5, b6, m7,
+        m8, m9, m10, b11, m12, b13, b14, m15
     )
 
     cv.u32x16(0) := v0 ^ v8
@@ -712,7 +712,7 @@ fn pair(cv: &mut [u32; 128] ~> [u32; 128], width: trace u32)
     cv.u32x16(448) := v7 ^ v15
 }
 
-inline fn collect(pblk: &out [u8; 64], h: &[u32; 128], comptime gap: u64) {
+inline fn collect(out pblk: [64]u8, h: [128]u32, comptime gap: u64) {
     unroll k in 0..2 {
         let a = unpacklo32(h.u32x4(k * 256), h.u32x4(k * 256 + 64))
         let b = unpacklo32(h.u32x4(k * 256 + 128), h.u32x4(k * 256 + 192))
@@ -727,113 +727,113 @@ inline fn collect(pblk: &out [u8; 64], h: &[u32; 128], comptime gap: u64) {
     }
 }
 
-fn finish16(out: &out [u32; 8], h: &[u32; 128], root: trace u32, gap: trace u32)
+fn finish16(out dst: [8]u32, h: [128]u32, root: vartime u32, gap: vartime u32)
     requires root <= 8
-    ensures out == end_pair(h, root, gap)
+    ensures dst == end_pair(h, root, gap)
     needs(avx512)
     stack(256)
 {
-    var pblk: align(8) [u8; 64]
-    var pcv: align(8) [u32; 8]
-    if gap >= 4 { collect(&out pblk, h, 4) }
-    else if gap >= 2 { collect(&out pblk, h, 2) }
-    else { collect(&out pblk, h, 1) }
+    var pblk: [64]u8 align(8)
+    var pcv: [8]u32 align(8)
+    if gap >= 4 { collect(out pblk, h, 4) }
+    else if gap >= 2 { collect(out pblk, h, 2) }
+    else { collect(out pblk, h, 1) }
     pcv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     pcv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
-    direct(&mut pcv, &pblk, 0, 64, root + 4)
-    out.u32x4(0) := pcv.u32x4(0)
-    out.u32x4(16) := pcv.u32x4(16)
+    direct(mut pcv, pblk, 0, 64, root + 4)
+    dst.u32x4(0) := pcv.u32x4(0)
+    dst.u32x4(16) := pcv.u32x4(16)
 }
 
-fn subtree32(out: &out [u32; 8], src: &[u8; 32768], first: trace usize, root: trace u32)
+fn subtree32(out dst: [8]u32, src: [32768]u8, first: vartime usize, root: vartime u32)
     requires first <= 18446744073709551584, root <= 8
-    ensures out == group32(src, first, root)
+    ensures dst == group32(src, first, root)
     needs(avx512)
     stack(4160)
 {
-    var cv: align(8) [u32; 128]
-    twins.reduce32(&out cv, src, first)
-    pair(&mut cv, 8)
-    pair(&mut cv, 4)
-    pair(&mut cv, 2)
-    finish16(out, &cv, root, 1)
+    var cv: [128]u32 align(8)
+    twins.reduce32(out cv, src, first)
+    pair(mut cv, 8)
+    pair(mut cv, 4)
+    pair(mut cv, 2)
+    finish16(dst, cv, root, 1)
 }
 
-fn subtree_at(out: &out [u32; 8], src: &[u8], pos: trace usize, n: trace usize, base_c: trace usize, root: trace u32)
+fn subtree_at(out dst: [8]u32, src: []u8, pos: vartime usize, n: vartime usize, base_c: vartime usize, root: vartime u32)
     requires pos < 131072, pos + n <= src.len, n >= 4096, base_c <= 18014398509481856, root <= 8
-    ensures out == group_value_at(src, pos, n, base_c, root)
+    ensures dst == group_value_at(src, pos, n, base_c, root)
     needs(avx512)
     stack(2048)
 {
-    var cv: align(8) [u32; 128]
+    var cv: [128]u32 align(8)
     let first = base_c + (pos >> 10)
     let addr = src + pos
     if n >= 16384 {
-        sixteen(&out cv, addr, addr + 4096, addr + 8192, addr + 12288,
+        sixteen(out cv, addr, addr + 4096, addr + 8192, addr + 12288,
                 first, first + 4, first + 8, first + 12)
-        pair(&mut cv, 8)
-        pair(&mut cv, 4)
-        pair(&mut cv, 2)
-        finish16(out, &cv, root, 1)
+        pair(mut cv, 8)
+        pair(mut cv, 4)
+        pair(mut cv, 2)
+        finish16(dst, cv, root, 1)
     } else if n >= 8192 {
-        sixteen(&out cv, addr, addr + 4096, addr, addr + 4096, first, first + 4, first, first + 4)
-        pair(&mut cv, 8)
-        pair(&mut cv, 4)
-        finish16(out, &cv, root, 2)
+        sixteen(out cv, addr, addr + 4096, addr, addr + 4096, first, first + 4, first, first + 4)
+        pair(mut cv, 8)
+        pair(mut cv, 4)
+        finish16(dst, cv, root, 2)
     } else {
-        sixteen(&out cv, addr, addr, addr, addr, first, first, first, first)
-        pair(&mut cv, 8)
-        finish16(out, &cv, root, 4)
+        sixteen(out cv, addr, addr, addr, addr, first, first, first, first)
+        pair(mut cv, 8)
+        finish16(dst, cv, root, 4)
     }
 }
 
 fn build_wide_at(
-    out: &out [u32; 8], src: &[u8],
-    frame(x86_64) pos: trace usize, frame(x86_64) n: trace usize,
-    limit: trace usize, frame(x86_64) base_c: trace usize, frame(x86_64) root: trace u32,
+    out dst: [8]u32, src: []u8,
+    frame(x86_64) pos: vartime usize, frame(x86_64) n: vartime usize,
+    limit: vartime usize, frame(x86_64) base_c: vartime usize, frame(x86_64) root: vartime u32,
 )
     requires pos + n <= src.len, src.len < 131072, n <= limit + 1, limit <= 131071, base_c <= 18014398509481856, root <= 8
-    ensures out == wide_tree_at(src, pos, n, limit, base_c, root)
+    ensures dst == wide_tree_at(src, pos, n, limit, base_c, root)
     decreases limit
     needs(avx512)
     stack(4352 + 256 * bits(limit / 1024))
 {
     if n <= 1024 {
-        chunk_at(out, src, pos, n, base_c, root)
+        chunk_at(dst, src, pos, n, base_c, root)
         return
     }
     if n == 32768 {
-        subtree32(out, src + pos, base_c + (pos >> 10), root)
+        subtree32(dst, src + pos, base_c + (pos >> 10), root)
         return
     }
     if n == 16384 {
-        subtree_at(out, src, pos, n, base_c, root)
+        subtree_at(dst, src, pos, n, base_c, root)
         return
     }
     if n == 8192 {
-        subtree_at(out, src, pos, n, base_c, root)
+        subtree_at(dst, src, pos, n, base_c, root)
         return
     }
     if n == 4096 {
-        subtree_at(out, src, pos, n, base_c, root)
+        subtree_at(dst, src, pos, n, base_c, root)
         return
     }
     let half = limit >> 1
     frame(x86_64) let cut: u64 = half + 1
     if n <= cut {
-        build_wide_at(out, src, pos, n, half, base_c, root)
+        build_wide_at(dst, src, pos, n, half, base_c, root)
         return
     }
-    var left: align(8) [u32; 8]
-    var right: align(8) [u32; 8]
-    build_wide_at(&out left, src, pos, cut, half, base_c, 0)
-    build_wide_at(&out right, src, pos + cut, n - cut, half, base_c, 0)
-    parent(&mut right, &left, root + 4)
-    out.u32x4(0) := right.u32x4(0)
-    out.u32x4(16) := right.u32x4(16)
+    var left: [8]u32 align(8)
+    var right: [8]u32 align(8)
+    build_wide_at(out left, src, pos, cut, half, base_c, 0)
+    build_wide_at(out right, src, pos + cut, n - cut, half, base_c, 0)
+    parent(mut right, left, root + 4)
+    dst.u32x4(0) := right.u32x4(0)
+    dst.u32x4(16) := right.u32x4(16)
 }
 
-inline fn read_short(src: &[u8], a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4) {
+inline fn read_short(src: []u8, mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4) {
     if src.len == 64 {
         a := src.u32x4(0)
         b := src.u32x4(16)
@@ -849,8 +849,8 @@ inline fn read_short(src: &[u8], a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d:
     } else if src.len == 16 {
         a := src.u32x4(0)
     } else if src.len != 0 {
-        var temp: align(8) [u8; 64]
-        pad(&out temp, src, 0, src.len)
+        var temp: [64]u8 align(8)
+        pad(out temp, src, 0, src.len)
         a := temp.u32x4(0)
         b := temp.u32x4(16)
         c := temp.u32x4(32)
@@ -858,7 +858,7 @@ inline fn read_short(src: &[u8], a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d:
     }
 }
 
-inline fn small_hash(out: &out [u8; 32], src: &[u8]) {
+inline fn small_hash(out dst: [32]u8, src: []u8) {
     let zero: u32x4 = u64_to_vec(0)
     var a: u32x4 := zero
     var b: u32x4 := zero
@@ -870,11 +870,11 @@ inline fn small_hash(out: &out [u8; 32], src: &[u8]) {
     var v2: u32x4 := v0
     var v3: u32x4 := vec.pack_u64x2(0, src.len + (11 << 32))
     base.rounds(v0, v1, v2, v3, a, b, c, d)
-    out.u32x4(0) := v0 ^ v2
-    out.u32x4(16) := v1 ^ v3
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
 }
 
-fn load_slot(slot: &out [u8; 32], st: &[u8; 1792], s: trace u64)
+fn load_slot(out slot: [32]u8, st: [1792]u8, s: vartime u64)
     requires s < 56
     ensures slot == slot_bytes(st, s)
     stack(0)
@@ -887,23 +887,23 @@ fn load_slot(slot: &out [u8; 32], st: &[u8; 1792], s: trace u64)
     }
 }
 
-fn slot_parent_step(cv: &mut [u32; 8] ~> [u32; 8], st: &[u8; 1792], s: trace u32, fl: trace u32)
+fn slot_parent_step(mut cv: [8]u32 ~> [8]u32, st: [1792]u8, s: vartime u32, fl: vartime u32)
     requires s < 56, fl <= 12
     ensures cv == slot_parent(st, s, old(cv), fl)
     needs(avx512)
     stack(384)
 {
-    var lslot: align(8) [u8; 32]
-    load_slot(&out lslot, st, s)
-    parent(cv, &lslot, fl)
+    var lslot: [32]u8 align(8)
+    load_slot(out lslot, st, s)
+    parent(cv, lslot, fl)
 }
 
 fn do_carry(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    st: &[u8; 1792],
-    rem: trace usize,
-    lvl: trace u32,
-    left: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    st: [1792]u8,
+    rem: vartime usize,
+    lvl: vartime u32,
+    left: vartime u32,
 )
     requires lvl + left == 54
     ensures cv == carry_cv(old(cv), st, rem, lvl)
@@ -929,7 +929,7 @@ fn do_carry(
     do_carry(cv, st, rem >> 1, lvl + 1, left - 1)
 }
 
-fn do_target(rem: trace usize, lvl: trace u32, left: trace u32) -> (res: trace u32)
+fn do_target(rem: vartime usize, lvl: vartime u32, left: vartime u32) -> (res: vartime u32)
     requires lvl + left == 54
     ensures res == target_lvl(rem, lvl), res <= 54
     decreases left
@@ -945,11 +945,11 @@ fn do_target(rem: trace usize, lvl: trace u32, left: trace u32) -> (res: trace u
 }
 
 fn do_merge_root(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    st: &[u8; 1792],
-    rem: trace usize,
-    lvl: trace u32,
-    left: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    st: [1792]u8,
+    rem: vartime usize,
+    lvl: vartime u32,
+    left: vartime u32,
 )
     requires lvl + left == 54
     ensures cv == merge_root(old(cv), st, rem, lvl)
@@ -984,32 +984,32 @@ fn do_merge_root(
 }
 
 fn write_state(
-    out: &out [u8; 1792], st: &[u8; 1792],
-    car: &[u8; 32], lb: &[u8; 32], rb: &[u8; 32],
-    tgt: trace u32,
+    out dst: [1792]u8, st: [1792]u8,
+    car: [32]u8, lb: [32]u8, rb: [32]u8,
+    tgt: vartime u32,
 )
     requires tgt <= 54
-    ensures out == put_state(st, car, lb, rb, tgt)
+    ensures dst == put_state(st, car, lb, rb, tgt)
     stack(64)
 {
     let lo: u64 = tgt << 2
     let hi: u64 = lo + 4
     for q in 0..224
-        invariant out[0 .. 8 * q] == [put_state_byte(st, car, lb, rb, tgt, i) for i in 0 .. 8 * q]
+        invariant dst[0 .. 8 * q] == [put_state_byte(st, car, lb, rb, tgt, i) for i in 0 .. 8 * q]
     {
         let off = q << 3
         if q < 216 {
             if q < lo {
-                out.u64(off) := 0
+                dst.u64(off) := 0
             } else if q < hi {
-                out.u64(off) := car.u64((q - lo) << 3)
+                dst.u64(off) := car.u64((q - lo) << 3)
             } else {
-                out.u64(off) := st.u64(off)
+                dst.u64(off) := st.u64(off)
             }
         } else if q < 220 {
-            out.u64(off) := lb.u64((q - 216) << 3)
+            dst.u64(off) := lb.u64((q - 216) << 3)
         } else {
-            out.u64(off) := rb.u64((q - 220) << 3)
+            dst.u64(off) := rb.u64((q - 220) << 3)
         }
     }
 }
@@ -1018,105 +1018,105 @@ fn write_state(
 // Carol's 5 exported streaming library entries
 // =========================================================================
 
-extern "C" fn b3_init(out: &out [u8; 1792])
-    ensures out == empty_state()
+extern "C" fn b3_init(out dst: [1792]u8)
+    ensures dst == empty_state()
     stack(0)
 {
     for i in 0..224
-        invariant out[0 .. 8 * i] == [u8(0) for j in 0 .. 8 * i]
+        invariant dst[0 .. 8 * i] == [u8(0) for j in 0 .. 8 * i]
     {
-        out.u64(i << 3) := 0
+        dst.u64(i << 3) := 0
     }
 }
 
-extern "C" fn b3_copy_state(out: &out [u8; 1792], src: &[u8; 1792])
-    ensures out == src
+extern "C" fn b3_copy_state(out dst: [1792]u8, src: [1792]u8)
+    ensures dst == src
     needs(avx512)
     stack(0)
 {
     unroll i in 0..28 {
-        out.u32x16(64 * i) := src.u32x16(64 * i)
+        dst.u32x16(64 * i) := src.u32x16(64 * i)
     }
 }
 
 extern "C" fn b3_side64(
-    out: &out [u8; 32],
-    buf: &[u8; 131072],
-    k: trace usize,
-    side: trace u32,
+    out dst: [32]u8,
+    buf: [131072]u8,
+    k: vartime usize,
+    side: vartime u32,
 )
     requires k <= 140737488355327, side <= 1
-    ensures out == bytes_of(side64_spec(buf, k, side))
+    ensures dst == bytes_of(side64_spec(buf, k, side))
     needs(avx512)
     stack(8192)
 {
     let base_c = k << 7
-    var c0: align(8) [u32; 8]
-    var c1: align(8) [u32; 8]
+    var c0: [8]u32 align(8)
+    var c1: [8]u32 align(8)
     if side == 0 {
-        subtree32(&out c0, buf, base_c, 0)
-        subtree32(&out c1, buf + 32768, base_c + 32, 0)
-        parent(&mut c1, &c0, 4)
-        out.u32x4(0) := c1.u32x4(0)
-        out.u32x4(16) := c1.u32x4(16)
+        subtree32(out c0, buf, base_c, 0)
+        subtree32(out c1, buf + 32768, base_c + 32, 0)
+        parent(mut c1, c0, 4)
+        dst.u32x4(0) := c1.u32x4(0)
+        dst.u32x4(16) := c1.u32x4(16)
         return
     }
-    subtree32(&out c0, buf + 65536, base_c + 64, 0)
-    subtree32(&out c1, buf + 98304, base_c + 96, 0)
-    parent(&mut c1, &c0, 4)
-    out.u32x4(0) := c1.u32x4(0)
-    out.u32x4(16) := c1.u32x4(16)
+    subtree32(out c0, buf + 65536, base_c + 64, 0)
+    subtree32(out c1, buf + 98304, base_c + 96, 0)
+    parent(mut c1, c0, 4)
+    dst.u32x4(0) := c1.u32x4(0)
+    dst.u32x4(16) := c1.u32x4(16)
 }
 
 extern "C" fn b3_carry_prev(
-    out: &out [u8; 32],
-    st: &[u8; 1792],
-    k: trace usize,
+    out dst: [32]u8,
+    st: [1792]u8,
+    k: vartime usize,
 )
-    ensures out == bytes_of(carry_prev_spec(st, k))
+    ensures dst == bytes_of(carry_prev_spec(st, k))
     needs(avx512)
     stack(8192)
 {
     if k == 0 {
         let z: u32x4 = u64_to_vec(0)
-        out.u32x4(0) := z
-        out.u32x4(16) := z
+        dst.u32x4(0) := z
+        dst.u32x4(16) := z
         return
     }
-    var prev: align(8) [u8; 32]
-    load_slot(&out prev, st, 55)
-    slot_parent_step(&mut prev, st, 54, 4)
-    do_carry(&mut prev, st, k - 1, 7, 47)
-    out.u32x4(0) := prev.u32x4(0)
-    out.u32x4(16) := prev.u32x4(16)
+    var prev: [32]u8 align(8)
+    load_slot(out prev, st, 55)
+    slot_parent_step(mut prev, st, 54, 4)
+    do_carry(mut prev, st, k - 1, 7, 47)
+    dst.u32x4(0) := prev.u32x4(0)
+    dst.u32x4(16) := prev.u32x4(16)
 }
 
 extern "C" fn b3_store128(
-    out: &out [u8; 1792],
-    st: &[u8; 1792],
-    car: &[u8; 32],
-    lb: &[u8; 32],
-    rb: &[u8; 32],
-    k: trace usize,
+    out dst: [1792]u8,
+    st: [1792]u8,
+    car: [32]u8,
+    lb: [32]u8,
+    rb: [32]u8,
+    k: vartime usize,
 )
-    ensures out == store128_spec(st, car, lb, rb, k)
+    ensures dst == store128_spec(st, car, lb, rb, k)
     stack(4096)
 {
     if k == 0 {
-        write_state(out, st, car, lb, rb, 54)
+        write_state(dst, st, car, lb, rb, 54)
         return
     }
     let tgt = do_target(k - 1, 7, 47)
-    write_state(out, st, car, lb, rb, tgt)
+    write_state(dst, st, car, lb, rb, tgt)
 }
 
 fn do_finish_carry_merge(
-    tcv: &mut [u32; 8] ~> [u32; 8],
-    prev: &[u32; 8],
-    st: &[u8; 1792],
-    rem: trace usize,
-    lvl: trace u32,
-    left: trace u32,
+    mut tcv: [8]u32 ~> [8]u32,
+    prev: [8]u32,
+    st: [1792]u8,
+    rem: vartime usize,
+    lvl: vartime u32,
+    left: vartime u32,
 )
     requires lvl + left == 54
     ensures tcv == finish_carry_merge(prev, old(tcv), st, rem, lvl)
@@ -1140,60 +1140,60 @@ fn do_finish_carry_merge(
         do_merge_root(tcv, st, rem >> 1, lvl + 1, left - 1)
         return
     }
-    var cur: align(8) [u32; 8]
+    var cur: [8]u32 align(8)
     cur.u32x4(0) := prev.u32x4(0)
     cur.u32x4(16) := prev.u32x4(16)
-    slot_parent_step(&mut cur, st, lvl, 4)
-    do_finish_carry_merge(tcv, &cur, st, rem >> 1, lvl + 1, left - 1)
+    slot_parent_step(mut cur, st, lvl, 4)
+    do_finish_carry_merge(tcv, cur, st, rem >> 1, lvl + 1, left - 1)
 }
 
-extern "C" fn b3_finish128(out: &out [u8; 32], st: &[u8; 1792], buf: &[u8], k: trace usize)
+extern "C" fn b3_finish128(out dst: [32]u8, st: [1792]u8, buf: []u8, k: vartime usize)
     requires buf.len < 131072, k <= 140737488355327
-    ensures out == bytes_of(finish128_spec(st, buf, k))
+    ensures dst == bytes_of(finish128_spec(st, buf, k))
     needs(avx512)
     stack(16384)
 {
     if k == 0 {
         if buf.len <= 64 {
-            small_hash(out, buf)
+            small_hash(dst, buf)
             return
         }
-        var res0: align(8) [u32; 8]
+        var res0: [8]u32 align(8)
         if buf.len <= 1024 {
-            chunk_at(&out res0, buf, 0, buf.len, 0, 8)
+            chunk_at(out res0, buf, 0, buf.len, 0, 8)
         } else {
-            build_wide_at(&out res0, buf, 0, buf.len, 131071, 0, 8)
+            build_wide_at(out res0, buf, 0, buf.len, 131071, 0, 8)
         }
-        out.u32x4(0) := res0.u32x4(0)
-        out.u32x4(16) := res0.u32x4(16)
+        dst.u32x4(0) := res0.u32x4(0)
+        dst.u32x4(16) := res0.u32x4(16)
         return
     }
     if buf.len == 0 {
-        var prev: align(8) [u8; 32]
-        load_slot(&out prev, st, 55)
+        var prev: [32]u8 align(8)
+        load_slot(out prev, st, 55)
         if k == 1 {
-            slot_parent_step(&mut prev, st, 54, 12)
-            out.u32x4(0) := prev.u32x4(0)
-            out.u32x4(16) := prev.u32x4(16)
+            slot_parent_step(mut prev, st, 54, 12)
+            dst.u32x4(0) := prev.u32x4(0)
+            dst.u32x4(16) := prev.u32x4(16)
             return
         }
-        slot_parent_step(&mut prev, st, 54, 4)
-        do_merge_root(&mut prev, st, k - 1, 7, 47)
-        out.u32x4(0) := prev.u32x4(0)
-        out.u32x4(16) := prev.u32x4(16)
+        slot_parent_step(mut prev, st, 54, 4)
+        do_merge_root(mut prev, st, k - 1, 7, 47)
+        dst.u32x4(0) := prev.u32x4(0)
+        dst.u32x4(16) := prev.u32x4(16)
         return
     }
-    var prev: align(8) [u8; 32]
-    load_slot(&out prev, st, 55)
-    slot_parent_step(&mut prev, st, 54, 4)
-    var tcv: align(8) [u32; 8]
+    var prev: [32]u8 align(8)
+    load_slot(out prev, st, 55)
+    slot_parent_step(mut prev, st, 54, 4)
+    var tcv: [8]u32 align(8)
     let base_c = k << 7
     if buf.len <= 1024 {
-        chunk_at(&out tcv, buf, 0, buf.len, base_c, 0)
+        chunk_at(out tcv, buf, 0, buf.len, base_c, 0)
     } else {
-        build_wide_at(&out tcv, buf, 0, buf.len, 131071, base_c, 0)
+        build_wide_at(out tcv, buf, 0, buf.len, 131071, base_c, 0)
     }
-    do_finish_carry_merge(&mut tcv, &prev, st, k - 1, 7, 47)
-    out.u32x4(0) := tcv.u32x4(0)
-    out.u32x4(16) := tcv.u32x4(16)
+    do_finish_carry_merge(mut tcv, prev, st, k - 1, 7, 47)
+    dst.u32x4(0) := tcv.u32x4(0)
+    dst.u32x4(16) := tcv.u32x4(16)
 }

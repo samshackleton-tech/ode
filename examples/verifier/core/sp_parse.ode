@@ -6,7 +6,7 @@
 
 use sp = "sp_parse_spec.ode"
 
-fn get_u32(st: &[trace u8; 64], off: trace u64<0..61>) -> trace u64<0..4294967296>
+fn get_u32(st: [64]vartime u8, off: vartime u64 in 0..61) -> vartime u64 in 0..4294967296
     ensures result == sp.get_u32(st, off)
     stack(64)
     calling { preserves_all }
@@ -18,7 +18,7 @@ fn get_u32(st: &[trace u8; 64], off: trace u64<0..61>) -> trace u64<0..429496729
     return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 }
 
-fn put_u32(st: &mut [trace u8; 64], off: trace u64<0..61>, val: trace u64)
+fn put_u32(mut st: [64]vartime u8, off: vartime u64 in 0..61, val: vartime u64)
     ensures st == sp.put_u32(old(st), off, val)
     stack(64)
     calling { preserves_all }
@@ -29,7 +29,7 @@ fn put_u32(st: &mut [trace u8; 64], off: trace u64<0..61>, val: trace u64)
     st[off + 3] := u8((val >> 24) & 255)
 }
 
-fn get_u64(st: &[trace u8; 64], off: trace u64<0..57>) -> trace u64
+fn get_u64(st: [64]vartime u8, off: vartime u64 in 0..57) -> vartime u64
     ensures result == sp.get_u64(st, off)
     stack(128)
     calling { preserves_all }
@@ -39,7 +39,7 @@ fn get_u64(st: &[trace u8; 64], off: trace u64<0..57>) -> trace u64
     return lo + hi * 4294967296
 }
 
-fn init_st(st: &out [trace u8; 64])
+fn init_st(out st: [64]vartime u8)
     ensures st == sp.zero_st()
     stack(32)
     calling { preserves_all }
@@ -53,30 +53,30 @@ fn init_st(st: &out [trace u8; 64])
     }
 }
 
-fn clear_op(st: &mut [trace u8; 64])
+fn clear_op(mut st: [64]vartime u8)
     ensures st == sp.clear_op(old(st))
     stack(128)
     calling { preserves_all }
 {
-    put_u32(&mut st, 40, 0)
-    put_u32(&mut st, 44, 0)
-    put_u32(&mut st, 48, 0)
-    put_u32(&mut st, 52, 0)
-    put_u32(&mut st, 56, 0)
-    put_u32(&mut st, 60, 0)
+    put_u32(mut st, 40, 0)
+    put_u32(mut st, 44, 0)
+    put_u32(mut st, 48, 0)
+    put_u32(mut st, 52, 0)
+    put_u32(mut st, 56, 0)
+    put_u32(mut st, 60, 0)
 }
 
-fn inc_u32(st: &mut [trace u8; 64], off: trace u64<0..61>)
+fn inc_u32(mut st: [64]vartime u8, off: vartime u64 in 0..61)
     ensures st == sp.inc_u32(old(st), off)
     stack(192)
     calling { preserves_all }
 {
-    let v = get_u32(&st, off)
+    let v = get_u32(st, off)
     let nv = (v +% 1) & 4294967295
-    put_u32(&mut st, off, nv)
+    put_u32(mut st, off, nv)
 }
 
-fn stmt_cls_le5_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+fn stmt_cls_le5_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64) -> vartime u64
     ensures result == sp.stmt_cls_le5(olen, w0, w1)
     stack(64)
     calling { preserves_all }
@@ -111,7 +111,7 @@ fn stmt_cls_le5_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
     return 0
 }
 
-fn stmt_cls_6_7_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+fn stmt_cls_6_7_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64) -> vartime u64
     ensures result == sp.stmt_cls_6_7(olen, w0, w1)
     stack(64)
     calling { preserves_all }
@@ -139,7 +139,7 @@ fn stmt_cls_6_7_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
     return 0
 }
 
-fn stmt_cls_ge8_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+fn stmt_cls_ge8_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64) -> vartime u64
     ensures result == sp.stmt_cls_ge8(olen, w0, w1)
     stack(64)
     calling { preserves_all }
@@ -166,7 +166,7 @@ fn stmt_cls_ge8_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
     return 0
 }
 
-fn stmt_op_cls_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+fn stmt_op_cls_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64) -> vartime u64
     ensures result == sp.stmt_op_cls(olen, w0, w1)
     stack(128)
     calling { preserves_all }
@@ -176,7 +176,7 @@ fn stmt_op_cls_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
     return stmt_cls_ge8_fn(olen, w0, w1)
 }
 
-fn proof_cls_le4_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64) -> trace u64
+fn proof_cls_le4_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64, w2: vartime u64) -> vartime u64
     ensures result == sp.proof_cls_le4(olen, w0, w1, w2)
     stack(64)
     calling { preserves_all }
@@ -212,7 +212,7 @@ fn proof_cls_le4_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64
     return 0
 }
 
-fn proof_cls_ge5_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64) -> trace u64
+fn proof_cls_ge5_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64, w2: vartime u64) -> vartime u64
     ensures result == sp.proof_cls_ge5(olen, w0, w1, w2)
     stack(64)
     calling { preserves_all }
@@ -261,7 +261,7 @@ fn proof_cls_ge5_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64
     return 0
 }
 
-fn proof_op_cls_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64) -> trace u64
+fn proof_op_cls_fn(olen: vartime u64, w0: vartime u64, w1: vartime u64, w2: vartime u64) -> vartime u64
     ensures result == sp.proof_op_cls(olen, w0, w1, w2)
     stack(128)
     calling { preserves_all }
@@ -270,16 +270,16 @@ fn proof_op_cls_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64)
     return proof_cls_ge5_fn(olen, w0, w1, w2)
 }
 
-fn finish_op_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, next_phase: trace u64<0..4>)
+fn finish_op_fn(mut st: [64]vartime u8, mode: vartime u64 in 0..2, next_phase: vartime u64 in 0..4)
     ensures st == sp.finish_op(old(st), mode, next_phase)
     stack(512)
     calling { preserves_all }
 {
     let olen = u64(st[31])
-    let w0 = get_u64(&st, 40)
-    let w1 = get_u64(&st, 48)
-    let w2 = get_u64(&st, 56)
-    var cls: trace u64 := 0
+    let w0 = get_u64(st, 40)
+    let w1 = get_u64(st, 48)
+    let w2 = get_u64(st, 56)
+    var cls: vartime u64 := 0
     if mode == 0 {
         if w2 == 0 {
             cls := stmt_op_cls_fn(olen, w0, w1)
@@ -292,31 +292,31 @@ fn finish_op_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, next_phase: trac
         st[29] := 2
         return
     }
-    inc_u32(&mut st, 0)
+    inc_u32(mut st, 0)
     if cls == 2 {
-        inc_u32(&mut st, 4)
+        inc_u32(mut st, 4)
     } else if cls == 3 {
-        inc_u32(&mut st, 8)
+        inc_u32(mut st, 8)
     } else if cls == 4 {
-        inc_u32(&mut st, 12)
+        inc_u32(mut st, 12)
     } else if cls == 5 {
-        inc_u32(&mut st, 16)
+        inc_u32(mut st, 16)
     } else if cls == 6 {
-        inc_u32(&mut st, 24)
+        inc_u32(mut st, 24)
     }
     st[30] := u8(next_phase)
     st[31] := 0
 }
 
-fn bump_open_fn(st: &mut [trace u8; 64])
+fn bump_open_fn(mut st: [64]vartime u8)
     ensures st == sp.bump_open(old(st))
     stack(384)
     calling { preserves_all }
 {
-    let d = get_u32(&st, 32)
+    let d = get_u32(st, 32)
     let nd = (d +% 1) & 4294967295
     let md = u64(st[36])
-    var nmd: trace u64 := md
+    var nmd: vartime u64 := md
     if nd > md {
         if nd > 255 {
             nmd := 255
@@ -324,28 +324,28 @@ fn bump_open_fn(st: &mut [trace u8; 64])
             nmd := nd
         }
     }
-    put_u32(&mut st, 32, nd)
-    inc_u32(&mut st, 20)
+    put_u32(mut st, 32, nd)
+    inc_u32(mut st, 20)
     st[30] := 2
     st[36] := u8(nmd)
 }
 
-fn bump_close_fn(st: &mut [trace u8; 64])
+fn bump_close_fn(mut st: [64]vartime u8)
     ensures st == sp.bump_close(old(st))
     stack(256)
     calling { preserves_all }
 {
-    let d = get_u32(&st, 32)
+    let d = get_u32(st, 32)
     if d == 0 {
         st[28] := 0
         st[29] := 3
         return
     }
-    put_u32(&mut st, 32, d - 1)
+    put_u32(mut st, 32, d - 1)
     st[30] := 2
 }
 
-fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..256>, next_is_lf: trace u64<0..2>)
+fn step_byte_fn(mut st: [64]vartime u8, mode: vartime u64 in 0..2, b: vartime u64 in 0..256, next_is_lf: vartime u64 in 0..2)
     ensures st == sp.step_byte(old(st), mode, b, next_is_lf)
     stack(768)
     calling { preserves_all }
@@ -362,10 +362,10 @@ fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..
         let ph = u64(st[30])
         if ph == 0 { return }
         if ph == 1 {
-            finish_op_fn(&mut st, mode, 0)
+            finish_op_fn(mut st, mode, 0)
             return
         }
-        let d = get_u32(&st, 32)
+        let d = get_u32(st, 32)
         if d != 0 {
             st[28] := 0
             st[29] := 3
@@ -387,7 +387,7 @@ fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..
     let ph = u64(st[30])
     if ph == 0 {
         if b == 32 { return }
-        clear_op(&mut st)
+        clear_op(mut st)
         st[30] := 1
         st[31] := 1
         st[40] := u8(b)
@@ -395,7 +395,7 @@ fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..
     }
     if ph == 1 {
         if b == 32 {
-            finish_op_fn(&mut st, mode, 2)
+            finish_op_fn(mut st, mode, 2)
             return
         }
         if b == 40 {
@@ -421,14 +421,14 @@ fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..
     if ph == 2 {
         if b == 32 { return }
         if b == 40 {
-            bump_open_fn(&mut st)
+            bump_open_fn(mut st)
             return
         }
         if b == 41 {
-            bump_close_fn(&mut st)
+            bump_close_fn(mut st)
             return
         }
-        inc_u32(&mut st, 20)
+        inc_u32(mut st, 20)
         st[30] := 3
         return
     }
@@ -437,16 +437,16 @@ fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..
         return
     }
     if b == 40 {
-        bump_open_fn(&mut st)
+        bump_open_fn(mut st)
         return
     }
     if b == 41 {
-        bump_close_fn(&mut st)
+        bump_close_fn(mut st)
         return
     }
 }
 
-fn scan_loop(st: &mut [trace u8; 64], src: &[trace u8], mode: trace u64<0..2>)
+fn scan_loop(mut st: [64]vartime u8, src: []vartime u8, mode: vartime u64 in 0..2)
     ensures st == sp.scan_all(src, old(st), mode)
     stack(1024)
     calling { preserves_all }
@@ -458,30 +458,30 @@ fn scan_loop(st: &mut [trace u8; 64], src: &[trace u8], mode: trace u64<0..2>)
         decreases n - i
     {
         let b = u64(src[i])
-        var nlf: trace u64 := 0
+        var nlf: vartime u64 := 0
         if i + 1 < n {
             let nb = u64(src[i + 1])
             if nb == 10 {
                 nlf := 1
             }
         }
-        step_byte_fn(&mut st, mode, b, nlf)
+        step_byte_fn(mut st, mode, b, nlf)
     }
     let ok = u64(st[28])
     if ok == 0 { return }
     let ph = u64(st[30])
     if ph == 1 {
-        finish_op_fn(&mut st, mode, 0)
+        finish_op_fn(mut st, mode, 0)
         return
     }
-    let d = get_u32(&st, 32)
+    let d = get_u32(st, 32)
     if d != 0 {
         st[28] := 0
         st[29] := 3
     }
 }
 
-fn init_st_ok_fn(st: &mut [trace u8; 64])
+fn init_st_ok_fn(mut st: [64]vartime u8)
     ensures st == sp.init_st_ok(old(st))
     stack(32)
     calling { preserves_all }
@@ -489,40 +489,40 @@ fn init_st_ok_fn(st: &mut [trace u8; 64])
     st[28] := 1
 }
 
-fn sum_byte_fn(st: &[trace u8; 64], mode: trace u64<0..2>, k: trace u64<0..32>) -> trace u64<0..256>
+fn sum_byte_fn(st: [64]vartime u8, mode: vartime u64 in 0..2, k: vartime u64 in 0..32) -> vartime u64 in 0..256
     ensures result == sp.sum_byte(st, mode, k)
     stack(64)
     calling { preserves_all }
 {
-    if k == 0 { let v: trace u64 = st[28]; return v }
+    if k == 0 { let v: vartime u64 = st[28]; return v }
     if k == 1 { return mode }
-    if k == 2 { let v: trace u64 = st[29]; return v }
-    if k == 3 { let v: trace u64 = st[36]; return v }
-    let v: trace u64 = st[k - 4]
+    if k == 2 { let v: vartime u64 = st[29]; return v }
+    if k == 3 { let v: vartime u64 = st[36]; return v }
+    let v: vartime u64 = st[k - 4]
     return v
 }
 
-fn write_summary_fn(out: &mut [trace u8; 32], st: &[trace u8; 64], mode: trace u64<0..2>)
-    requires disjoint(out, st, 1)
-    ensures out == sp.write_summary_n(old(out), st, mode, 32)
+fn write_summary_fn(mut dst: [32]vartime u8, st: [64]vartime u8, mode: vartime u64 in 0..2)
+    requires disjoint(dst, st, 1)
+    ensures dst == sp.write_summary_n(old(dst), st, mode, 32)
     stack(192)
 {
     for k in 0..32
-        invariant out == sp.write_summary_n(old(out), st, mode, k)
+        invariant dst == sp.write_summary_n(old(dst), st, mode, k)
     {
         let b = sum_byte_fn(st, mode, k)
-        out[k] := b & 255
+        dst[k] := b & 255
     }
 }
 
-extern "C" fn sp_parse_check(out: &mut [trace u8; 32], src: &[trace u8], mode: trace u64<0..2>)
-    requires disjoint(out, src, 1)
-    ensures out == sp.write_summary_n(old(out), sp.scan_all(src, sp.init_st_ok(sp.zero_st()), mode), mode, 32)
+extern "C" fn sp_parse_check(mut dst: [32]vartime u8, src: []vartime u8, mode: vartime u64 in 0..2)
+    requires disjoint(dst, src, 1)
+    ensures dst == sp.write_summary_n(old(dst), sp.scan_all(src, sp.init_st_ok(sp.zero_st()), mode), mode, 32)
     stack(1280)
 {
-    var st: [trace u8; 64] align(16)
-    init_st(&out st)
-    init_st_ok_fn(&mut st)
-    scan_loop(&mut st, src, mode)
-    write_summary_fn(&mut out, &st, mode)
+    var st: [64]vartime u8 align(16)
+    init_st(out st)
+    init_st_ok_fn(mut st)
+    scan_loop(mut st, src, mode)
+    write_summary_fn(mut dst, st, mode)
 }

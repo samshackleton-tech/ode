@@ -1954,16 +1954,8 @@ pub fn assume_fact(
     Ok(())
 }
 
-pub fn prune_branch(
-    st: SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<Vec<SymState>, String> {
+pub fn prune_branch(st: SymState) -> Result<Vec<SymState>, String> {
     if st.facts.plain(&r_const_i64(-1)) {
-        return Ok(Vec::new());
-    }
-    if matches!(stream.peek(), Some(ProofItem::Tag(nm, 0)) if nm == "dead") {
-        stream.pos += 1;
-        entail(&st.facts, &r_const_i64(-1), stream)?;
         return Ok(Vec::new());
     }
     Ok(vec![st])
@@ -2009,7 +2001,7 @@ pub fn assume_fact_list(
         }
     }
     assume_fact(ctx, fact, env, &mut st, stream)?;
-    prune_branch(st, stream)
+    prune_branch(st)
 }
 
 pub fn assume_facts_many(

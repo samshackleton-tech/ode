@@ -13,10 +13,10 @@ from elf_fixture import rebound
 
 
 PROGRAM = '''
-spec fn pick(src: &[u32; 12]) -> [u32; 4] {
+spec fn pick(src: [12]u32) -> [4]u32 {
     [src[4], src[5], src[6], src[7]]
 }
-extern "C" fn middle(dst: &out [u32; 4], src: &[u32; 12])
+extern "C" fn middle(out dst: [4]u32, src: [12]u32)
     ensures dst == pick(src)
     stack(0)
 {
@@ -43,10 +43,10 @@ class WordViews(unittest.TestCase):
         self.assertEqual([got['verifiers'][k]['returncode'] for k in ('odeverify', 'verify2')], answers, got)
 
     def test_indexed_add_reads_the_selected_column(self):
-        text = '''spec fn add(src: &[u32; 48]) -> [u32; 16] {
+        text = '''spec fn add(src: [48]u32) -> [16]u32 {
     [src[i] +% src[i + 32] for i in 0..16]
 }
-extern "C" fn copy(dst: &out [u32; 16], src: &[u32; 48])
+extern "C" fn copy(out dst: [16]u32, src: [48]u32)
     ensures dst == add(src) needs(avx512) stack(0)
 {
     var offset: u64 := 64
@@ -72,10 +72,10 @@ extern "C" fn copy(dst: &out [u32; 16], src: &[u32; 48])
     def test_zero_in_word_sums(self):
         # Independently choose whether the equation or the code adds
         # zero. A copy need not put zero in the machine's term table.
-        text = '''spec fn sum(s: &[u32; 4]) -> [u32; 4] {
+        text = '''spec fn sum(s: [4]u32) -> [4]u32 {
     [EXPR for i in 0..4]
 }
-extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == sum(src) stack(0) {
+extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == sum(src) stack(0) {
     let x: u32x4 = src.u32x4(0)
     dst.u32x4(0) := VALUE
 }
@@ -105,18 +105,18 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == sum(src) s
                             self.straight_line(root, src, arch, answers)
                 # Word four is now in bounds, but the machine never reads
                 # it. Absence of a term is not evidence that it is zero.
-                unseen = text.replace('&[u32; 4]', '&[u32; 8]').replace('EXPR', 's[i] +% s[4]')
+                unseen = text.replace('[4]u32', '[8]u32').replace('EXPR', 's[i] +% s[4]')
                 self.straight_line(root, unseen.replace('VALUE', 'x'), arch, [1, 1])
 
     def test_selecting_a_prefix_does_not_require_the_extra_words(self):
-        text = '''spec fn expanded(s: &[u32; 4]) -> [u32; 5] {
+        text = '''spec fn expanded(s: [4]u32) -> [5]u32 {
     [s[0], s[1], s[2], s[3], EXTRA]
 }
-spec fn prefix(s: &[u32; 4]) -> [u32; 4] {
+spec fn prefix(s: [4]u32) -> [4]u32 {
     let w = expanded(s)
     [w[0], w[1], w[2], w[3]]
 }
-extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == prefix(src) stack(0) {
+extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == prefix(src) stack(0) {
     dst.u32x4(0) := src.u32x4(0)
 }
 '''
@@ -134,8 +134,8 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == prefix(src
                         self.straight_line(root, text.replace('EXTRA', expr), arch, [1, 1])
 
     def test_word_bytes_can_be_the_argument_of_another_definition(self):
-        text = '''spec fn view(s: &[u8; 16]) -> [u32; 4] { words(s) }
-extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
+        text = '''spec fn view(s: [16]u8) -> [4]u32 { words(s) }
+extern "C" fn copy(out dst: [4]u32, src: [4]u32)
     ensures dst == view(bytes_of(src))
     stack(0)
 {
@@ -164,18 +164,18 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
             self.assertEqual(st.by_kind(expr, {'x': st.WORDS}, 'copy'), result)
 
     def test_same_byte_input_for_local_and_external_destinations(self):
-        text = '''spec fn view(s: &[u8; 16]) -> [u32; 4] { words(s) }
-fn get(out: &out [u32; 4], s: &[u8; 16])
-    ensures out == view(s)
+        text = '''spec fn view(s: [16]u8) -> [4]u32 { words(s) }
+fn get(out dst: [4]u32, s: [16]u8)
+    ensures dst == view(s)
     stack(0)
 {
-    out.u32x4(0) := s.u32x4(0)
+    dst.u32x4(0) := s.u32x4(0)
 }
-extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
+extern "C" fn copy(out dst: [4]u32, src: [4]u32)
     ensures dst == view(bytes_of(src))
     stack(96)
 {
-    var local: align(8) [u8; 16]
+    var local: align(8) [16]u8
     local.u32x4(0) := src.u32x4(0)
     BODY
 }
@@ -183,8 +183,8 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
         with tempfile.TemporaryDirectory() as root:
             path, obj = Path(root) / 'frame.ode', Path(root) / 'frame.o'
             for arch in ('x86_64', 'arm64'):
-                for target, body in [('caller', 'get(dst, &local)'),
-                                     ('frame', 'var tmp: align(8) [u32; 4]\n    get(&out tmp, &local)\n    dst.u32x4(0) := tmp.u32x4(0)')]:
+                for target, body in [('caller', 'get(out dst, local)'),
+                                     ('frame', 'var tmp: align(8) [4]u32\n    get(out tmp, local)\n    dst.u32x4(0) := tmp.u32x4(0)')]:
                     with self.subTest(arch=arch, output=target):
                         path.write_text(text.replace('BODY', body))
                         got = audit.pack_verified(str(path), str(obj), target=arch, fn_name='copy', c_abi=True, verifier='both')
@@ -221,10 +221,10 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4])
     def test_wide_store_preserves_only_separate_saved_addresses(self):
         # The saved pointer borders a 64-byte store on either side. Change
         # the displacement by one byte to overwrite part of the pointer.
-        text = '''spec fn twice(s: &[u32; 16]) -> [u32; 32] {
+        text = '''spec fn twice(s: [16]u32) -> [32]u32 {
     [s[i % 16] for i in 0..32]
 }
-extern "C" fn copy(dst: &out [u32; 32], src: &[u32; 16])
+extern "C" fn copy(out dst: [32]u32, src: [16]u32)
     ensures dst == twice(src)
     needs(avx512)
     stack(136)
@@ -250,16 +250,16 @@ extern "C" fn copy(dst: &out [u32; 32], src: &[u32; 16])
                     self.straight_line(root, text.replace('OFF', str(off)), 'x86_64', [want, want])
 
     def test_pair_of_bounded_arguments_as_one_counter(self):
-        source = '''spec fn fields(s: &[u32; 4], a: nat, b: nat) -> [u32; 4] {
+        source = '''spec fn fields(s: [4]u32, a: nat, b: nat) -> [4]u32 {
     let t = counter(a + 4294967296 * b)
     [lo(t), hi(t), s[0], s[1]]
 }
-extern "C" fn copy(out: &out [u32; 4], src: &[u32; 4], x: u32, y: u32)
-    ensures out == fields(src, x, y)
+extern "C" fn copy(out dst: [4]u32, src: [4]u32, x: u32, y: u32)
+    ensures dst == fields(src, x, y)
     stack(0)
 {
     let p = u64_to_vec(x + (y << 32))
-    out.u32x4(0) := unpacklo64(p, src.u32x4(0))
+    dst.u32x4(0) := unpacklo64(p, src.u32x4(0))
 }
 '''
         with tempfile.TemporaryDirectory() as root:
@@ -278,8 +278,8 @@ extern "C" fn copy(out: &out [u32; 4], src: &[u32; 4], x: u32, y: u32)
                     self.reject_other_order(root, arch, got, out.read_bytes(), shifted)
 
     def test_only_defined_word_shifts_can_prove_results(self):
-        text = '''spec fn shifted(s: &[u32; 4]) -> [u32; 4] { [s[i] OP 2 for i in 0..4] }
-extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == shifted(src) stack(0) {
+        text = '''spec fn shifted(s: [4]u32) -> [4]u32 { [s[i] OP 2 for i in 0..4] }
+extern "C" fn copy(out dst: [4]u32, src: [4]u32) ensures dst == shifted(src) stack(0) {
     dst.u32x4(0) := src.u32x4(0) OP 2
 }
 '''
@@ -293,7 +293,7 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == shifted(sr
                 for op in ('>>', '<<'):
                     # An integer expression that survives translation cannot
                     # borrow the word-shift rule either.
-                    bad = text.replace('OP', '>>').replace('s: &[u32; 4])', 's: &[u32; 4], k: nat)')
+                    bad = text.replace('OP', '>>').replace('s: [4]u32)', 's: [4]u32, k: nat)')
                     bad = bad.replace('shifted(src)', 'shifted(src, 1)').replace('{ [s[i]', '{ let z: nat = 2 ' + op + ' k; [s[i]')
                     self.straight_line(root, bad, arch, [1, 1])
 
@@ -309,10 +309,10 @@ extern "C" fn copy(dst: &out [u32; 4], src: &[u32; 4]) ensures dst == shifted(sr
                         self.assertIn(condition, audit.format_audit_report(got))
 
     def test_explicit_alignment_reaches_the_verifiers(self):
-        for arg, detail in (('&align(16) [u32; 12]', 'align a1 16'), ('&align(32) [u8]', 'align a1 32')):
+        for arg, detail in (('align(16) [12]u32', 'align a1 16'), ('align(32) []u8', 'align a1 32')):
             with self.subTest(arg=arg):
-                src = f'''spec fn read(a: &[u32; 12]) -> [u32; 4] {{ [a[i] for i in 0..4] }}
-contract (o: &out [u32; 4], s: {arg}) {{
+                src = f'''spec fn read(a: [12]u32) -> [4]u32 {{ [a[i] for i in 0..4] }}
+contract (out o: [4]u32, s: {arg}) {{
     ensures o == read(s)
     stack(0)
 }}
@@ -326,7 +326,7 @@ contract (o: &out [u32; 4], s: {arg}) {{
     def test_byte_and_word_contracts_cover_the_same_instructions(self):
         # A caller with arbitrary byte addresses must demand the byte order.
         # Keep the same word equation, and convert at the interface.
-        byte = PROGRAM.replace('dst: &out [u32; 4], src: &[u32; 12]', 'dst: &out [u8; 16], src: &[u8; 48]')
+        byte = PROGRAM.replace('out dst: [4]u32, src: [12]u32', 'out dst: [16]u8, src: [48]u8')
         byte = byte.replace('ensures dst == pick(src)', 'ensures dst == bytes_of(pick(words(src)))')
         with tempfile.TemporaryDirectory() as root:
             path, out = Path(root) / 'middle.ode', Path(root) / 'middle.o'
@@ -352,7 +352,7 @@ contract (o: &out [u32; 4], s: {arg}) {{
     def test_byte_destination_does_not_reinterpret_a_word_input(self):
         # The same middle four words, now serialized into a byte buffer.
         # An index of 4 still asks for byte offset 16, not byte offset 4.
-        source = PROGRAM.replace('dst: &out [u32; 4]', 'dst: &out [u8; 16]')
+        source = PROGRAM.replace('out dst: [4]u32', 'out dst: [16]u8')
         source = source.replace('ensures dst == pick(src)', 'ensures dst == bytes_of(pick(src))')
         with tempfile.TemporaryDirectory() as root:
             path, obj = Path(root) / 'middle.ode', Path(root) / 'middle.o'
@@ -373,12 +373,12 @@ contract (o: &out [u32; 4], s: {arg}) {{
     def test_numeric_index_does_not_become_a_word(self):
         # The enclosing result contains words. The start of the selection
         # is an ordinary number, including the literal in its initializer.
-        text = '''spec fn pick(s: &[u8; 48], start: nat) -> [u32; 4] {
+        text = '''spec fn pick(s: [48]u8, start: nat) -> [4]u32 {
     let offset: nat = start + 1
     let w = words(s)
     [w[offset + j] for j in 0..4]
 }
-extern "C" fn copy(dst: &out [u8; 16], src: &[u8; 48])
+extern "C" fn copy(out dst: [16]u8, src: [48]u8)
     ensures dst == bytes_of(pick(src, 3))
     stack(0)
 {
@@ -399,13 +399,13 @@ extern "C" fn copy(dst: &out [u8; 16], src: &[u8; 48])
     def test_words_of_bytes_use_the_same_output_order(self):
         # No word-typed parameters: the call to words supplies the word view.
         # A second definition selects from it before the result is serialized.
-        defs = '''spec fn pick(src: &[u8; 48]) -> [u32; 4] {
+        defs = '''spec fn pick(src: [48]u8) -> [4]u32 {
     let w = words(src)
     [w[i+4] for i in 0..4]
 }
-spec fn selected(src: &[u8; 48]) -> [u32; 4] { pick(src) }
+spec fn selected(src: [48]u8) -> [4]u32 { pick(src) }
 '''
-        body = PROGRAM[PROGRAM.index('extern'):].replace('u32; 12', 'u8; 48').replace('pick(src)', 'selected(src)')
+        body = PROGRAM[PROGRAM.index('extern'):].replace('[12]u32', '[48]u8').replace('pick(src)', 'selected(src)')
         with tempfile.TemporaryDirectory() as root:
             path, out = Path(root) / 'middle.ode', Path(root) / 'middle.o'
             for arch in ('x86_64', 'arm64'):

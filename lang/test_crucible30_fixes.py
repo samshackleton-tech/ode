@@ -37,24 +37,24 @@ class TestWorkshopFindings(unittest.TestCase):
 
     def test_a_later_layout_cannot_change_a_local_field_offset(self):
         # The two fields have the same spelling but different offsets.
-        src = '''struct A { l0: u64, other: u64, }
-struct B { other: u64, l0: u64, }
-fn fill_a(o: &out A) ensures o.l0 == 11, o.other == 17 {
+        src = '''record A { l0: u64, other: u64, }
+record B { other: u64, l0: u64, }
+fn fill_a(out o: A) ensures o.l0 == 11, o.other == 17 {
     o.l0 := 11
     o.other := 17
 }
-fn fill_b(o: &out B) ensures o.l0 == 11, o.other == 17 {
+fn fill_b(out o: B) ensures o.l0 == 11, o.other == 17 {
     o.other := 17
     o.l0 := 11
 }
-extern "C" fn entry(flag: trace u64) -> u64 ensures result == 11 stack(128) {
+extern "C" fn entry(flag: vartime u64) -> u64 ensures result == 11 stack(128) {
     if flag == 0 {
         var r: A
-        fill_a(&out r)
+        fill_a(out r)
         return r.l0
     }
     var r: B
-    fill_b(&out r)
+    fill_b(out r)
     return r.l0
 }
 '''
@@ -74,16 +74,16 @@ extern "C" fn entry(flag: trace u64) -> u64 ensures result == 11 stack(128) {
             self.assertIn('refused with a proof', caught.exception.reason)
 
     def test_field_assignment_after_a_call_in_a_loop(self):
-        src = '''struct Limbs { l0: u64, }
-struct Other { x: u64, }
-fn advance(o: &out Limbs) ensures o.l0 == 7 {
+        src = '''record Limbs { l0: u64, }
+record Other { x: u64, }
+fn advance(out o: Limbs) ensures o.l0 == 7 {
     o.l0 := 7
 }
-extern "C" fn entry(n: trace u64<0..9>) -> u64 ensures result == 7 stack(128) {
+extern "C" fn entry(n: vartime u64 in 0..9) -> u64 ensures result == 7 stack(128) {
     var v: u64 := 7
     for i in 0..n invariant v == 7 {
         var r: Limbs
-        advance(&out r)
+        advance(out r)
         v := r.l0
     }
     var r: Other
@@ -124,7 +124,7 @@ fn draft(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i: u64) -> u64
             self.assertIn('disagree', mismatch['diagnostic'])
 
     def test_search_summary_is_only_a_projection(self):
-        self.path.write_text('''extern "C" fn entry(x: trace u64) -> u64 ensures result == x stack(0) {
+        self.path.write_text('''extern "C" fn entry(x: vartime u64) -> u64 ensures result == x stack(0) {
     if x == 0 { return 0 }
     return x
 }

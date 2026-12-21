@@ -36,10 +36,10 @@ import ode_audit
 import ode_exec
 import statement
 
-WORD_CID = "xzgksctipdev4glhyadsgoz5pv2x64yrj7ewe4vyzxiase5fhtbq"
+WORD_CID = "eb3fhwr2kv3zvj32xx665msn67ijr7rxrrukefwb3r5ne5p3o4ca"
 WORD_SYM = "accord_" + WORD_CID
 WORD_OCL = HERE / "orders" / f"{WORD_CID}.acc"
-EXEC_CID = "t7f7dz2t2sldgyzxyicf4slkrfe7tel566ekgu4mc55nbtje7peq"
+EXEC_CID = "mdmzznj7cerk65mlcqwqz54qinezria43dsnhvwdv3ihi7har57q"
 CAROL_EXEC_OCL = HERE / "carol_arm64_decode.acc"
 ARM64_TAB = ROOT / "arm64" / "arm64.tab"
 

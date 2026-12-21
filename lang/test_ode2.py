@@ -84,7 +84,7 @@ def _pack_both(src, fn_name, check_same_id=True, *, require_each=False):
 class TestOde2EndToEnd(unittest.TestCase):
     def test_01_all_zero_showcase_dual_isa_dual_verified(self):
         src = """
-spec fn zeros_from(a: &[u8], i: nat) -> bool
+spec fn zeros_from(a: []u8, i: nat) -> bool
     requires i <= a.len
     decreases a.len - i
 {
@@ -93,7 +93,7 @@ spec fn zeros_from(a: &[u8], i: nat) -> bool
     else { zeros_from(a, i + 1) }
 }
 
-extern "C" fn all_zero(a: &[trace u8]) -> trace bool
+extern "C" fn all_zero(a: []vartime u8) -> vartime bool
     ensures result == zeros_from(a, 0)
     stack(0)
 {
@@ -109,52 +109,52 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
 
     def test_02_soa_rank_entries_and_multi_strided_frameruns(self):
         src = """
-struct RankEntry {
-    start: trace u32,
-    sym_off: trace u32,
+record RankEntry {
+    start: vartime u32,
+    sym_off: vartime u32,
 }
 
 spec fn rank_start(k: u64, i: nat) -> u32 { u32((k + i) & 0xffffffff) }
 spec fn rank_off(k: u64, i: nat) -> u32 { u32((k + i + 10) & 0xffffffff) }
-spec fn expected_out(k: u64) -> [u32; 4] {
+spec fn expected_out(k: u64) -> [4]u32 {
     [u32((rank_start(k, i) + rank_off(k, i)) & 0xffffffff) for i in 0..4]
 }
 
-fn fill_u32s(out: &out [u32; 4], k: trace u64)
+fn fill_u32s(out dst: [4]u32, k: vartime u64)
     requires k < 1000
-    ensures out == [rank_start(k, i) for i in 0..4]
+    ensures dst == [rank_start(k, i) for i in 0..4]
 {
     for i in 0..4
-        invariant out[0..i] == [rank_start(k, j) for j in 0..i]
+        invariant dst[0..i] == [rank_start(k, j) for j in 0..i]
     {
-        out[i] := u32(k + i)
+        dst[i] := u32(k + i)
     }
 }
 
-fn fill_offs(out: &out [u32; 4], k: trace u64)
+fn fill_offs(out dst: [4]u32, k: vartime u64)
     requires k < 1000
-    ensures out == [rank_off(k, i) for i in 0..4]
+    ensures dst == [rank_off(k, i) for i in 0..4]
 {
     for i in 0..4
-        invariant out[0..i] == [rank_off(k, j) for j in 0..i]
+        invariant dst[0..i] == [rank_off(k, j) for j in 0..i]
     {
-        out[i] := u32(k + i + 10)
+        dst[i] := u32(k + i + 10)
     }
 }
 
-extern "C" fn soa_rank_sum(out: &out [u32; 4], k: trace u64)
+extern "C" fn soa_rank_sum(out dst: [4]u32, k: vartime u64)
     requires k < 1000
-    ensures out == expected_out(k)
+    ensures dst == expected_out(k)
 {
-    var ranks: [RankEntry; 4]
-    fill_u32s(&out ranks__start, k)
-    fill_offs(&out ranks__sym_off, k)
+    var ranks: [4]RankEntry
+    fill_u32s(out ranks__start, k)
+    fill_offs(out ranks__sym_off, k)
     for i in 0..4
-        invariant out[0..i] == expected_out(k)[0..i]
+        invariant dst[0..i] == expected_out(k)[0..i]
     {
         let a = ranks[i].start
         let b = ranks[i].sym_off
-        out[i] := u32(a + b)
+        dst[i] := u32(a + b)
     }
 }
 """
@@ -164,26 +164,26 @@ extern "C" fn soa_rank_sum(out: &out [u32; 4], k: trace u64)
         src_fe = """
 const MASK51: u64 = 0x7ffffffffffff
 
-struct Fe[B: nat] {
-    l0: u64<0..B>,
-    l1: u64<0..B>,
+record Fe[B: nat] {
+    l0: u64 in 0..B,
+    l1: u64 in 0..B,
 }
 
-fn fe_add(out: &out Fe[1 << 54], a: &Fe[1 << 51], b: &Fe[1 << 51])
-    ensures out.l0 == (a.l0 +% b.l0),
-            out.l1 == (a.l1 +% b.l1)
+fn fe_add(out dst: Fe[(1 << 54)], a: Fe[(1 << 51)], b: Fe[(1 << 51)])
+    ensures dst.l0 == (a.l0 +% b.l0),
+            dst.l1 == (a.l1 +% b.l1)
 {
-    out.l0 := a.l0 +% b.l0
-    out.l1 := a.l1 +% b.l1
+    dst.l0 := a.l0 +% b.l0
+    dst.l1 := a.l1 +% b.l1
 }
 
-fn fe_carry_out(out: &out Fe[1 << 51], x: &Fe[1 << 54])
-    ensures out.l0 == (x.l0 & MASK51),
-            out.l1 == ((x.l1 +% (x.l0 >> 51)) & MASK51)
+fn fe_carry_out(out dst: Fe[(1 << 51)], x: Fe[(1 << 54)])
+    ensures dst.l0 == (x.l0 & MASK51),
+            dst.l1 == ((x.l1 +% (x.l0 >> 51)) & MASK51)
 {
     let c0 = x.l0 >> 51
-    out.l0 := x.l0 & MASK51
-    out.l1 := (x.l1 +% c0) & MASK51
+    dst.l0 := x.l0 & MASK51
+    dst.l1 := (x.l1 +% c0) & MASK51
 }
 """
         _pack_both(src_fe, "fe_add", check_same_id=True)
@@ -191,11 +191,11 @@ fn fe_carry_out(out: &out Fe[1 << 51], x: &Fe[1 << 54])
 
         # In-place `&mut [u32; 4] ~> [u32; 4]` with `old(x)` and `u32x4` SIMD vector ops!
         src_mut = """
-spec fn add4_spec(x: &[u32; 4], y: &[u32; 4]) -> [u32; 4] {
+spec fn add4_spec(x: [4]u32, y: [4]u32) -> [4]u32 {
     [x[0] +% y[0], x[1] +% y[1], x[2] +% y[2], x[3] +% y[3]]
 }
 
-extern "C" fn add4_inplace(x: &mut [u32; 4] ~> [u32; 4], y: &[u32; 4])
+extern "C" fn add4_inplace(mut x: [4]u32 ~> [4]u32, y: [4]u32)
     ensures x == add4_spec(old(x), y)
 {
     let vx: u32x4 = x.u32x4(0)
@@ -218,9 +218,9 @@ spec fn out_byte(k: u64, i: nat) -> u8 {
     u8((k +% i) & 255)
 }
 
-struct DecodeState {
+record DecodeState {
     acc: u64,
-    cnt: trace u64<0..=8>,
+    cnt: vartime u64 in 0..=8,
 }
 
 fn xxh_round(acc: u64, lane: u64) -> u64
@@ -231,18 +231,18 @@ fn xxh_round(acc: u64, lane: u64) -> u64
     return acc +% prod
 }
 
-extern "C" fn frame_decode_mini(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u64)
+extern "C" fn frame_decode_mini(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
     ensures h == xxh_step(seed, lane),
-            out == [out_byte(seed, i) for i in 0..8]
+            dst == [out_byte(seed, i) for i in 0..8]
     stack(128)
 {
     frame(x86_64) var st: DecodeState
     st.acc := xxh_round(seed, lane)
     st.cnt := 0
     for i in 0..8
-        invariant out[0..i] == [out_byte(seed, j) for j in 0..i]
+        invariant dst[0..i] == [out_byte(seed, j) for j in 0..i]
     {
-        out[i] := u8(seed +% i)
+        dst[i] := u8(seed +% i)
     }
     return st.acc
 }
@@ -330,7 +330,7 @@ module M = fix(Sneaky mix Base)
 
         # 3. `return` inside runtime loop in `inline fn`
         bad_inl = """
-inline fn bad(n: trace u64) -> u64 {
+inline fn bad(n: vartime u64) -> u64 {
     for i in 0..n { if i == 1 { return i } }
     return 0
 }
@@ -341,13 +341,13 @@ inline fn bad(n: trace u64) -> u64 {
         # 4. Type / capability / refinement / trace refusals
         bad_typed = [
             ("rec_spec_no_dec", "spec fn r(n: nat) -> nat { if n == 0 { 0 } else { r(n - 1) } }"),
-            ("while_no_dec", "fn f(n: trace u64) -> u64 ensures result == 0 { var i: trace u64 := 0\n while i < n { i := i +% 1 }\n return 0 }"),
+            ("while_no_dec", 'fn f(n: vartime u64) -> u64 ensures result == 0 { var i: vartime u64 := 0\n while i < n { i := i +% 1 }\n return 0 }'),
             ("silent_narrow", "fn f(x: u64) -> u8 ensures result == u8(x) { let b: u8 = x\n return b }"),
             ("oblivious_branch", "fn f(x: u64) -> u64 ensures result == 1 { if x == 0 { return 1 }\n return 1 }"),
-            ("read_out", "fn f(o: &out [u8; 4]) ensures o == [0 for i in 0..4] { let b = o[0]\n o[0] := b }"),
-            ("write_ro", "fn f(a: &[u8; 4]) -> u64 ensures result == 0 { a[0] := 1\n return 0 }"),
-            ("alias_mut", "fn g(a: &mut [u8; 4], b: &mut [u8; 4]) ensures a == b { a[0] := 0 }\nfn f(x: &mut [u8; 4]) ensures x == old(x) { g(&mut x, &mut x) }"),
-            ("old_on_ro", "fn f(a: &[u8; 4]) -> u64 ensures result == old(a)[0] { return a[0] }"),
+            ("read_out", 'fn f(out o: [4]u8) ensures o == [0 for i in 0..4] { let b = o[0]\n o[0] := b }'),
+            ("write_ro", 'fn f(a: [4]u8) -> u64 ensures result == 0 { a[0] := 1\n return 0 }'),
+            ("alias_mut", 'fn g(mut a: [4]u8, mut b: [4]u8) ensures a == b { a[0] := 0 }\nfn f(mut x: [4]u8) ensures x == old(x) { g(mut x, mut x) }'),
+            ("old_on_ro", 'fn f(a: [4]u8) -> u64 ensures result == old(a)[0] { return a[0] }'),
             ("no_ensures", "fn f(x: u64) -> u64 { return x }"),
         ]
         for label, code in bad_typed:
@@ -387,14 +387,14 @@ spec fn out_byte(seed: u64, i: nat) -> u8 {{
     u8((seed +% i) & 255)
 }}
 
-struct DecodeState {{
+record DecodeState {{
     acc: u64,
-    cnt: trace u64<0..=8>,
+    cnt: vartime u64 in 0..=8,
 }}
 
-extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u64)
+extern "C" fn decode_with_xxh(out dst: [8]u8, seed: u64, lane: u64) -> (h: u64)
     ensures h == xxh.xxh64_avalanche_spec(xxh.xxh64_step(seed, lane)),
-            out == [out_byte(seed, i) for i in 0..8]
+            dst == [out_byte(seed, i) for i in 0..8]
     stack(192)
 {{
     frame(x86_64) var st: DecodeState
@@ -402,9 +402,9 @@ extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u6
     st.acc := xxh.xxh64_avalanche(mixed)
     st.cnt := 0
     for i in 0..8
-        invariant out[0..i] == [out_byte(seed, j) for j in 0..i]
+        invariant dst[0..i] == [out_byte(seed, j) for j in 0..i]
     {{
-        out[i] := u8(seed +% i)
+        dst[i] := u8(seed +% i)
     }}
     return st.acc
 }}
@@ -471,7 +471,7 @@ extern "C" fn decode_with_xxh(out: &out [u8; 8], seed: u64, lane: u64) -> (h: u6
 
         # Verify canonical `.acc` produced for Ode 2.0 contains ZERO pre-2.0 keywords!
         az = """
-spec fn zeros_from(a: &[u8], i: nat) -> bool
+spec fn zeros_from(a: []u8, i: nat) -> bool
     requires i <= a.len
     decreases a.len - i
 {
@@ -479,7 +479,7 @@ spec fn zeros_from(a: &[u8], i: nat) -> bool
     else if a[i] != 0 { false }
     else { zeros_from(a, i + 1) }
 }
-extern "C" fn all_zero(a: &[trace u8]) -> trace bool
+extern "C" fn all_zero(a: []vartime u8) -> vartime bool
     ensures result == zeros_from(a, 0)
     stack(0)
 {
@@ -494,7 +494,7 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
         c = ode_canon.canonicalize_ode(az, fn_name="all_zero", target="x86_64")
         txt = c["canonical"]
         self.assertIn("spec fn f0(", txt)
-        self.assertIn("contract (a0: &[trace u8]) -> trace bool", txt)
+        self.assertIn("contract (a0: []vartime u8) -> vartime bool", txt)
         self.assertIn("ensures result == f0(a0, 0)", txt)
         self.assertIn("stack(0)", txt)
         for banned in ("def ", "returns ", "trace depends on", ": number", " then "):
@@ -538,40 +538,45 @@ extern "C" fn all_zero(a: &[trace u8]) -> trace bool
         # 5. All illegal / silent-drop Ode 2.0 programs refused loudly
         bad_cases = [
             ("partial_struct_ensures", """
-struct Pair { x: u64, y: u64, }
-fn f(out: &out Pair) ensures out.x == 1 stack(0) { out.x := 1\n out.y := 2 }
+record Pair { x: u64, y: u64, }
+fn f(out dst: Pair) ensures dst.x == 1 stack(0) { dst.x := 1
+ dst.y := 2 }
 """),
             ("mixed_width_struct_ensures", """
-struct Mix { a: u8, b: u64, }
-fn f(out: &out Mix) ensures out.a == 1, out.b == 2 stack(0) { out.a := 1\n out.b := 2 }
+record Mix { a: u8, b: u64, }
+fn f(out dst: Mix) ensures dst.a == 1, dst.b == 2 stack(0) { dst.a := 1
+ dst.b := 2 }
 """),
             ("dup_struct_field_ensures", """
-struct Pair { x: u64, y: u64, }
-fn f(out: &out Pair) ensures out.x == 1, out.x == 2, out.y == 3 stack(0) { out.x := 1\n out.y := 3 }
+record Pair { x: u64, y: u64, }
+fn f(out dst: Pair) ensures dst.x == 1, dst.x == 2, dst.y == 3 stack(0) { dst.x := 1
+ dst.y := 3 }
 """),
             ("old_in_scalar_condition", """
-fn f(b: &mut [u8; 4]) ensures b[0] == old(b[0]) stack(0) { return }
+fn f(mut b: [4]u8) ensures b[0] == old(b[0]) stack(0) { return }
 """),
             ("nonzero_rhs_slice_inv", """
-fn f(out: &out [u8; 4], src: &[u8; 8]) ensures out == [src[i] for i in 0..4] stack(0) {
-    for i in 0..4 invariant out[0..i] == src[1..i + 1] { out[i] := src[i] }
+fn f(out dst: [4]u8, src: [8]u8) ensures dst == [src[i] for i in 0..4] stack(0) {
+    for i in 0..4 invariant dst[0..i] == src[1..i + 1] { dst[i] := src[i] }
 }
 """),
             ("multibyte_dynamic_slice", """
-fn f(a: &[u16]) -> u64 ensures result == 0 stack(0) { return 0 }
+fn f(a: []u16) -> u64 ensures result == 0 stack(0) { return 0 }
 """),
             ("reserved_ode2_prefix", """
-spec fn __ode2_rd_u16(a: &[u8], o: nat) -> u64 { 0 }
+spec fn __ode2_rd_u16(a: []u8, o: nat) -> u64 { 0 }
 fn f(x: u64) -> u64 ensures result == x stack(0) { return x }
 """),
             ("u32_read_on_writeonly_out", """
-fn f(out: &out [u8; 4]) -> u64 ensures result == 0 stack(0) { let v = out.u32(0)\n return v }
+fn f(out dst: [4]u8) -> u64 ensures result == 0 stack(0) { let v = dst.u32(0)
+ return v }
 """),
             ("u32_store_on_readonly_ref", """
-fn f(inp: &[u8; 4]) -> u64 ensures result == 0 stack(0) { inp.u32(0) := 1\n return 0 }
+fn f(inp: [4]u8) -> u64 ensures result == 0 stack(0) { inp.u32(0) := 1
+ return 0 }
 """),
             ("branch_local_trace_taint", """
-fn f(c: trace u64, k: u64) -> u64 ensures result == 0 stack(0) {
+fn f(c: vartime u64, k: u64) -> u64 ensures result == 0 stack(0) {
     var i: u64 := 0
     if c == 1 { i := k }
     if i == 0 { return 0 }
@@ -579,17 +584,18 @@ fn f(c: trace u64, k: u64) -> u64 ensures result == 0 stack(0) {
 }
 """),
             ("non_struct_strong_update", """
-fn f(p: &mut [u8; 4] ~> [u8; 8]) ensures p == old(p) stack(0) { return }
+fn f(mut p: [4]u8 ~> [8]u8) ensures p == old(p) stack(0) { return }
 """),
             ("select_call_arm", """
 fn g(x: u64) -> u64 ensures result == x stack(0) { return x }
 fn f(c: u64, x: u64) -> u64 ensures result == x stack(0) { return select(c == 0, g(x), x) }
 """),
             ("array_local_aggregate_init", """
-fn f() -> u64 ensures result == 0 stack(0) { var a: [u8; 2] := [17, 23]\n return a[0] }
+fn f() -> u64 ensures result == 0 stack(0) { var a: [2]u8 := [17, 23]
+ return a[0] }
 """),
             ("non_pow2_disjoint", """
-fn f(a: &[u8; 4], b: &out [u8; 4]) requires disjoint(a, b, 3) ensures b == a stack(0) {
+fn f(a: [4]u8, out b: [4]u8) requires disjoint(a, b, 3) ensures b == a stack(0) {
     for i in 0..4 invariant b[0..i] == a[0..i] { b[i] := a[i] }
 }
 """),
@@ -601,11 +607,11 @@ fn f(a: &[u8; 4], b: &out [u8; 4]) requires disjoint(a, b, 3) ensures b == a sta
 
         # 6. u16 self-update evaluates RHS once into a temporary before low/high byte stores
         u16_src = """
-fn bump(out: &mut [u16; 2])
-    ensures out == [u16(0) for i in 0..2]
+fn bump(mut dst: [2]u16)
+    ensures dst == [u16(0) for i in 0..2]
     stack(0)
 {
-    out[0] := out[0] +% 1
+    dst[0] := dst[0] +% 1
 }
 """
         low = ode2_lower.lower_ode2_source(u16_src, src="u16_bump.ode")
@@ -620,29 +626,29 @@ fn bump(out: &mut [u16; 2])
         # 1-5. Suffix `align(N)`, `frame(x86_64)` param, distinct local `buf` stack slots across loops,
         #      struct `&out` callee (`sf_groups` direct + compound arg), and 9-arg private helper on x86_64/arm64.
         src = """
-struct Pair { a: u64, b: u64, }
+record Pair { a: u64, b: u64, }
 
 spec fn pair_w(x: nat, y: nat, k: nat) -> nat {
     if k == 0 { x + y } else { x * 2 + y }
 }
 
 spec fn zero_b(k: nat) -> nat { 0 }
-spec fn z16() -> [u8; 16] { [zero_b(k) for k in 0..16] }
+spec fn z16() -> [16]u8 { [zero_b(k) for k in 0..16] }
 
 spec fn sum9(a0: nat, a1: nat, a2: nat, a3: nat, a4: nat, a5: nat, a6: nat, a7: nat, a8: nat) -> nat {
     a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
 }
 
-fn fill_pair(out: &out Pair, frame(x86_64) x: u64, y: u64)
+fn fill_pair(out dst: Pair, frame(x86_64) x: u64, y: u64)
     requires x < 1000, y < 1000
-    ensures out.a == pair_w(x, y, 0), out.b == pair_w(x, y, 1)
+    ensures dst.a == pair_w(x, y, 0), dst.b == pair_w(x, y, 1)
     stack(128)
 {
-    out.a := x + y
-    out.b := x * 2 + y
+    dst.a := x + y
+    dst.b := x * 2 + y
 }
 
-fn add9(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64) -> u64<0..9000>
+fn add9(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64) -> u64 in 0..9000
     requires a0 < 1000, a1 < 1000, a2 < 1000, a3 < 1000, a4 < 1000, a5 < 1000, a6 < 1000, a7 < 1000, a8 < 1000
     ensures result == sum9(a0, a1, a2, a3, a4, a5, a6, a7, a8)
     stack(128)
@@ -650,14 +656,14 @@ fn add9(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, 
     return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
 }
 
-fn fill_z16(out: &out [u8; 16])
-    ensures out == z16()
+fn fill_z16(out dst: [16]u8)
+    ensures dst == z16()
     stack(64)
 {
     for i in 0..16
-        invariant out[0..i] == z16()[0..i]
+        invariant dst[0..i] == z16()[0..i]
     {
-        out[i] := 0
+        dst[i] := 0
     }
 }
 
@@ -667,16 +673,16 @@ extern "C" fn dogfood_entry(x: u64, y: u64) -> u64
     stack(512)
 {
     var p: Pair
-    fill_pair(&out p, x, y)
-    var b1: [u8; 16] align(16)
-    fill_z16(&out b1)
+    fill_pair(out p, x, y)
+    var b1: [16]u8 align(16)
+    fill_z16(out b1)
     var acc: u64 := b1[1]
     for k in 0..2
         invariant acc <= 255
         invariant acc == zero_b(1)
     {
-        var b2: [u8; 16] align(16)
-        fill_z16(&out b2)
+        var b2: [16]u8 align(16)
+        fill_z16(out b2)
         acc := b2[1]
     }
     let s: u64 = add9(x, y, 1, 2, 3, 4, 5, 6, 7)
@@ -712,29 +718,29 @@ extern "C" fn dogfood_entry(x: u64, y: u64) -> u64
         #    and `ensures result < K` refinement folding — dual-ISA, dual-verifier `shown`.
         src = """
 const LIM: u64 = 100
-struct Pair { a: u64, b: u64, }
+record Pair { a: u64, b: u64, }
 
 spec fn pair_w(x: nat, k: nat) -> nat { if k == 0 { x + 1 } else { x + 2 } }
 spec fn zbyte(i: nat) -> nat { 0 }
-spec fn zeros16() -> [u8; 16] { [zbyte(i) for i in 0..16] }
-spec fn first_byte(b: &[u8]) -> nat { b[0] }
+spec fn zeros16() -> [16]u8 { [zbyte(i) for i in 0..16] }
+spec fn first_byte(b: []u8) -> nat { b[0] }
 
-inline fn copy_pair(dst: &out Pair, src: &Pair) {
+inline fn copy_pair(out dst: Pair, src: Pair) {
     dst.a := src.a
     dst.b := src.b
 }
 
-fn fill_pair(out: &out Pair, x: trace u64) -> trace u64
+fn fill_pair(out dst: Pair, x: vartime u64) -> vartime u64
     requires x <= LIM
-    ensures out.a == pair_w(x, 0), out.b == pair_w(x, 1), result == 1, result < 4
+    ensures dst.a == pair_w(x, 0), dst.b == pair_w(x, 1), result == 1, result < 4
     stack(64)
 {
-    out.a := x + 1
-    out.b := x + 2
+    dst.a := x + 1
+    dst.b := x + 2
     return 1
 }
 
-fn read_first(buf: &[trace u8]) -> trace u64<0..256>
+fn read_first(buf: []vartime u8) -> vartime u64 in 0..256
     requires buf.len >= 1
     ensures result == first_byte(buf)
     stack(32)
@@ -750,38 +756,38 @@ fn nested_sel(c: u64, x: u64) -> u64
     return select(c == 0, x, select(c == 1, x + 1, x + 2))
 }
 
-fn fill_zeros16(out: &out [u8; 16])
-    ensures out == zeros16()
+fn fill_zeros16(out dst: [16]u8)
+    ensures dst == zeros16()
     stack(64)
 {
     for i in 0..16
-        invariant out[0..i] == [0 for j in 0..i]
+        invariant dst[0..i] == [0 for j in 0..i]
     {
-        out[i] := 0
+        dst[i] := 0
     }
 }
 
-extern "C" fn c19_all_fixes(out: &out [u8; 16], fixed_in: &[trace u8; 16], x: trace u64) -> trace u64
+extern "C" fn c19_all_fixes(out dst: [16]u8, fixed_in: [16]vartime u8, x: vartime u64) -> vartime u64
     requires x <= LIM
-    ensures out == zeros16(), result == (pair_w(x, 0) % 4096) + (pair_w(x, 1) % 4096) + 1
+    ensures dst == zeros16(), result == (pair_w(x, 0) % 4096) + (pair_w(x, 1) % 4096) + 1
     stack(512)
 {
     frame(x86_64) var p: Pair
-    let ok = fill_pair(&out p, x)
+    let ok = fill_pair(out p, x)
     var q: Pair
-    copy_pair(&out q, &p)
-    var scratch: [trace u8; 16] align(16)
-    fill_zeros16(&out scratch)
+    copy_pair(out q, p)
+    var scratch: [16]vartime u8 align(16)
+    fill_zeros16(out scratch)
     for i in 0..16
-        invariant out[0..i] == [0 for j in 0..i]
+        invariant dst[0..i] == [0 for j in 0..i]
     {
-        out[i] := 0
+        dst[i] := 0
     }
-    let fb: trace u64 = read_first(fixed_in)
-    let sb: trace u64 = scratch[0]
+    let fb: vartime u64 = read_first(fixed_in)
+    let sb: vartime u64 = scratch[0]
     let nv: u64 = nested_sel(0, x)
-    let qa: trace u64 = q.a & 4095
-    let qb: trace u64 = q.b & 4095
+    let qa: vartime u64 = q.a & 4095
+    let qb: vartime u64 = q.b & 4095
     if ok == 1 && qa >= 1 && nv <= LIM && fb < 256 && sb < 256 {
         return qa + qb + ok
     }
@@ -797,9 +803,9 @@ extern "C" fn c19_all_fixes(out: &out [u8; 16], fixed_in: &[trace u8; 16], x: tr
             (
                 "mismatched_prefix_bound",
                 """
-spec fn zeros16() -> [u8; 16] { [0 for i in 0..16] }
-fn f(out: &out [u8; 16]) ensures out == zeros16() stack(0) {
-    for i in 0..16 invariant out[0..i] == [0 for j in 0..16] { out[i] := 0 }
+spec fn zeros16() -> [16]u8 { [0 for i in 0..16] }
+fn f(out dst: [16]u8) ensures dst == zeros16() stack(0) {
+    for i in 0..16 invariant dst[0..i] == [0 for j in 0..16] { dst[i] := 0 }
 }
 """,
                 "must match left slice bound",
@@ -807,16 +813,17 @@ fn f(out: &out [u8; 16]) ensures out == zeros16() stack(0) {
             (
                 "residual_ensures_ineq",
                 """
-struct Pair { a: u64, b: u64, }
-fn f(out: &out Pair) ensures out.a == 1, out.b == 2, out.a > 10 stack(0) { out.a := 1\n out.b := 2 }
+record Pair { a: u64, b: u64, }
+fn f(out dst: Pair) ensures dst.a == 1, dst.b == 2, dst.a > 10 stack(0) { dst.a := 1
+ dst.b := 2 }
 """,
-                "unsupported `ensures out.a > 10`",
+                "unsupported `ensures dst.a > 10`",
             ),
             (
                 "field_read_in_requires",
                 """
-struct Pair { a: u64, b: u64, }
-fn f(p: &Pair, q: &Pair) -> u64 requires p.a < q.a ensures result == 0 stack(0) { return 0 }
+record Pair { a: u64, b: u64, }
+fn f(p: Pair, q: Pair) -> u64 requires p.a < q.a ensures result == 0 stack(0) { return 0 }
 """,
                 "struct field read `p.a` is not allowed in `requires`",
             ),
@@ -831,8 +838,8 @@ fn f(x: u64) -> u64 requires g(x) < 10 ensures result == 0 stack(0) { return 0 }
             (
                 "missing_ret_ensures",
                 """
-fn f(out: &out [u8; 8]) -> u64 ensures out == [0 for i in 0..8] stack(0) {
-    for i in 0..8 invariant out[0..i] == [0 for j in 0..i] { out[i] := 0 }
+fn f(out dst: [8]u8) -> u64 ensures dst == [0 for i in 0..8] stack(0) {
+    for i in 0..8 invariant dst[0..i] == [0 for j in 0..i] { dst[i] := 0 }
     return 0
 }
 """,
@@ -870,12 +877,13 @@ fn f() -> u64 ensures result == 0 stack(0) for arm64 { return 0 }
             (
                 "oblivious_out_struct_stays_oblivious",
                 """
-struct Pair { a: u64, b: u64, }
+record Pair { a: u64, b: u64, }
 spec fn pw(x: nat, k: nat) -> nat { x }
-fn mk(out: &out Pair, k: u64) ensures out.a == pw(k, 0), out.b == pw(k, 1) stack(0) { out.a := k\n out.b := k }
+fn mk(out dst: Pair, k: u64) ensures dst.a == pw(k, 0), dst.b == pw(k, 1) stack(0) { dst.a := k
+ dst.b := k }
 fn f(k: u64) -> u64 ensures result == 0 stack(64) {
     var p: Pair
-    mk(&out p, k)
+    mk(out p, k)
     if p.a == 0 { return 0 }
     return 0
 }
@@ -904,17 +912,17 @@ fn f(c: u64, x: u64) -> u64 ensures result == x stack(0) { return select(c == 0,
         #    `if n == 0 { for ... }`, boolean comparison in `ensures result == (A == B)` + `return a[0] == 0`,
         #    and stable scalar local capture in loop prefix comprehension — dual-ISA, dual-verifier `shown`.
         src = """
-struct Hdr { ok: u64, off: u64, }
+record Hdr { ok: u64, off: u64, }
 
-spec fn u24_le(a: &[u8], p: nat) -> nat {
+spec fn u24_le(a: []u8, p: nat) -> nat {
     a[p] + a[p + 1] * 256 + a[p + 2] * 65536
 }
 
-spec fn hdr_ok(a: &[u8], n: nat) -> nat { if n >= 3 { 1 } else { 0 } }
-spec fn hdr_off(a: &[u8], n: nat) -> nat { if n >= 3 { 3 } else { 0 } }
-spec fn is_zero0(a: &[u8]) -> nat { if a[0] == 0 { 1 } else { 0 } }
+spec fn hdr_ok(a: []u8, n: nat) -> nat { if n >= 3 { 1 } else { 0 } }
+spec fn hdr_off(a: []u8, n: nat) -> nat { if n >= 3 { 3 } else { 0 } }
+spec fn is_zero0(a: []u8) -> nat { if a[0] == 0 { 1 } else { 0 } }
 
-spec fn walk_spec(a: &[u8], n: nat, p: nat) -> nat
+spec fn walk_spec(a: []u8, n: nat, p: nat) -> nat
     decreases n - p
 {
     if p + 3 > n { 0 }
@@ -924,12 +932,12 @@ spec fn walk_spec(a: &[u8], n: nat, p: nat) -> nat
     } else { 0 }
 }
 
-spec fn top_want(a: &[u8], n: nat) -> nat {
+spec fn top_want(a: []u8, n: nat) -> nat {
     if hdr_ok(a, n) == 0 { 999 }
     else { walk_spec(a, n, hdr_off(a, n)) }
 }
 
-fn read24(a: &[trace u8], p: trace u64) -> trace u64<0..16777216>
+fn read24(a: []vartime u8, p: vartime u64) -> vartime u64 in 0..16777216
     requires a.len <= 64, p + 3 <= a.len
     ensures result == u24_le(a, p)
     stack(64)
@@ -937,7 +945,7 @@ fn read24(a: &[trace u8], p: trace u64) -> trace u64<0..16777216>
     return a[p] + a[p + 1] * 256 + a[p + 2] * 65536
 }
 
-fn parse_hdr(h: &out Hdr, a: &[trace u8])
+fn parse_hdr(out h: Hdr, a: []vartime u8)
     requires a.len <= 64
     ensures h.ok == hdr_ok(a, a.len), h.off == hdr_off(a, a.len)
     stack(64)
@@ -951,7 +959,7 @@ fn parse_hdr(h: &out Hdr, a: &[trace u8])
     h.off := 0
 }
 
-fn first_is_zero(a: &[trace u8]) -> trace bool
+fn first_is_zero(a: []vartime u8) -> vartime bool
     requires a.len >= 1, a.len <= 64
     ensures result == (is_zero0(a) == 1)
     stack(64)
@@ -959,7 +967,7 @@ fn first_is_zero(a: &[trace u8]) -> trace bool
     return a[0] == 0
 }
 
-fn walk_fn(a: &[trace u8], start: trace u64) -> trace u64<0..2097153>
+fn walk_fn(a: []vartime u8, start: vartime u64) -> vartime u64 in 0..2097153
     requires a.len <= 64
     ensures result == walk_spec(a, a.len, start)
     stack(256)
@@ -983,43 +991,43 @@ fn walk_fn(a: &[trace u8], start: trace u64) -> trace u64<0..2097153>
     return 0
 }
 
-fn fill_const(out: &out [u8; 8], a: &[trace u8]) -> trace u64
+fn fill_const(out dst: [8]u8, a: []vartime u8) -> vartime u64
     requires a.len >= 1, a.len <= 64
-    ensures out == [3 for j in 0..8], result == top_want(a, a.len)
+    ensures dst == [3 for j in 0..8], result == top_want(a, a.len)
     stack(512)
 {
     var h: Hdr
-    parse_hdr(&out h, a)
-    let k: trace u64 = 3
+    parse_hdr(out h, a)
+    let k: vartime u64 = 3
     for i in 0..8
-        invariant out[0..i] == [k for j in 0..i]
+        invariant dst[0..i] == [k for j in 0..i]
     {
-        out[i] := k
+        dst[i] := k
     }
     if h.ok == 0 { return 999 }
-    let z: trace bool = first_is_zero(a)
+    let z: vartime bool = first_is_zero(a)
     let _z: u64 = select(z == true, 1, 0)
-    let ans: trace u64 = walk_fn(a, h.off)
+    let ans: vartime u64 = walk_fn(a, h.off)
     return ans
 }
 
-extern "C" fn c20_entry(out: &out [u8; 8], a: &[trace u8]) -> trace u64
+extern "C" fn c20_entry(out dst: [8]u8, a: []vartime u8) -> vartime u64
     requires a.len >= 1, a.len <= 64
-    ensures out == [3 for j in 0..8], result == top_want(a, a.len)
+    ensures dst == [3 for j in 0..8], result == top_want(a, a.len)
     stack(1024)
 {
-    return fill_const(out, a)
+    return fill_const(dst, a)
 }
 """
         _pack_both(src, "c20_entry")
 
         # 2. Inline `if` statement without `else` parses cleanly inside `inline fn`
         inl_src = """
-inline fn early_zero(x: trace u64) -> trace u64 {
+inline fn early_zero(x: vartime u64) -> vartime u64 {
     if x == 0 { return 0 }
     return x
 }
-fn use_inl(x: trace u64) -> trace u64 ensures result == x stack(0) {
+fn use_inl(x: vartime u64) -> vartime u64 ensures result == x stack(0) {
     if x == 0 { return 0 }
     return x
 }
@@ -1046,7 +1054,7 @@ fn f(x: u64) -> u64
             (
                 "runtime_if_expr_msg",
                 """
-fn f(c: trace u64) -> trace u64
+fn f(c: vartime u64) -> u64
     ensures result == if c == 0 { 1 } else { 2 }
     stack(0)
 {
@@ -1072,54 +1080,54 @@ fn f(c: trace u64) -> trace u64
         src = """
 const LIM: u64 = 10
 
-struct Pair { a: u64, b: u64, }
+record Pair { a: u64, b: u64, }
 
 spec fn part2(x: nat, y: nat, i: nat) -> nat { if i == 0 { x } else { y } }
-spec fn byte_at(s: &[u8], n: nat, j: nat) -> nat { if j < n { s[j] } else { 0 } }
-spec fn copy8_spec(s: &[u8]) -> [u8; 8] { [byte_at(s, s.len, j) for j in 0..8] }
-spec fn c21_want(s: &[u8], n: nat, idx: nat) -> nat { (byte_at(s, n, idx) + 5) +% part2(2, 3, 0) }
+spec fn byte_at(s: []u8, n: nat, j: nat) -> nat { if j < n { s[j] } else { 0 } }
+spec fn copy8_spec(s: []u8) -> [8]u8 { [byte_at(s, s.len, j) for j in 0..8] }
+spec fn c21_want(s: []u8, n: nat, idx: nat) -> nat { (byte_at(s, n, idx) + 5) +% part2(2, 3, 0) }
 
-inline fn set_first(dst: &mut [u8; 8], v: u64) {
+inline fn set_first(mut dst: [8]u8, v: u64) {
     dst[0] := v & 255
 }
 
-fn pack_le(out: &out [u8; 16], x: trace u64, y: trace u64)
+fn pack_le(out dst: [16]u8, x: vartime u64, y: vartime u64)
     requires x <= LIM, y <= LIM
-    ensures out == le_bytes(8, [part2(x, y, i) for i in 0..2])
+    ensures dst == le_bytes(8, [part2(x, y, i) for i in 0..2])
     stack(64)
 {
-    out.u64(0) := x
-    out.u64(8) := y
+    dst.u64(0) := x
+    dst.u64(8) := y
 }
 
-fn fill_copy8(out: &out [u8; 8], s: &[trace u8])
+fn fill_copy8(out dst: [8]u8, s: []vartime u8)
     requires s.len <= 8
-    ensures out == copy8_spec(s)
+    ensures dst == copy8_spec(s)
     stack(64)
 {
     for j in 0..8
-        invariant out[0..j] == copy8_spec(s)[0..j]
+        invariant dst[0..j] == copy8_spec(s)[0..j]
     {
-        if j < s.len { out[j] := s[j] } else { out[j] := 0 }
+        if j < s.len { dst[j] := s[j] } else { dst[j] := 0 }
     }
 }
 
-fn get_p0(x: trace u64, y: trace u64) -> trace u64
+fn get_p0(x: vartime u64, y: vartime u64) -> vartime u64
     requires x <= LIM, y <= LIM
     ensures result == part2(x, y, 0)
     stack(128)
 {
-    var packed: [trace u8; 16] align(8)
-    pack_le(&out packed, x, y)
+    var packed: [16]vartime u8 align(8)
+    pack_le(out packed, x, y)
     return packed.u64(0)
 }
 
-extern "C" fn c21_entry(s: &[trace u8], idx: trace u64) -> trace u64
+extern "C" fn c21_entry(s: []vartime u8, idx: vartime u64) -> vartime u64
     requires s.len >= 1, s.len <= 8, idx < 8
     ensures result == c21_want(s, s.len, idx)
     stack(512)
 {
-    let mix: trace u64 = get_p0(2, 3)
+    let mix: vartime u64 = get_p0(2, 3)
     frame(x86_64) var st: Pair
     st.a := 5
     st.b := 0
@@ -1128,11 +1136,11 @@ extern "C" fn c21_entry(s: &[trace u8], idx: trace u64) -> trace u64
     {
         st.b := st.b + 1
     }
-    var tmp: [trace u8; 8] align(8)
-    fill_copy8(&out tmp, s)
-    let b: trace u64 = tmp[idx]
-    var scratch: [trace u8; 8] align(8)
-    set_first(&mut scratch, b)
+    var tmp: [8]vartime u8 align(8)
+    fill_copy8(out tmp, s)
+    let b: vartime u64 = tmp[idx]
+    var scratch: [8]vartime u8 align(8)
+    set_first(mut scratch, b)
     return (b + st.a) +% mix
 }
 """
@@ -1143,9 +1151,9 @@ extern "C" fn c21_entry(s: &[trace u8], idx: trace u64) -> trace u64
             (
                 "local_buf_in_prefix_comp",
                 """
-fn f(out: &out [u8; 8]) ensures out == [0 for i in 0..8] stack(64) {
-    var buf: [u8; 8]
-    for i in 0..8 invariant out[0..i] == [buf[j] for j in 0..i] { out[i] := 0 }
+fn f(out dst: [8]u8) ensures dst == [0 for i in 0..8] stack(64) {
+    var buf: [8]u8
+    for i in 0..8 invariant dst[0..i] == [buf[j] for j in 0..i] { dst[i] := 0 }
 }
 """,
                 "captures local buffer/struct buf",
@@ -1160,10 +1168,11 @@ fn f() -> () ensures result == 0 stack(0) { return }
             (
                 "inline_ro_to_out",
                 """
-inline fn wr(d: &out [u8; 8]) { d[0] := 0 }
-fn f(s: &[u8; 8]) -> u64 ensures result == 0 stack(0) { wr(&s)\n return 0 }
+inline fn wr(out d: [8]u8) { d[0] := 0 }
+fn f(s: [8]u8) -> u64 ensures result == 0 stack(0) { wr(s)
+ return 0 }
 """,
-                "cannot pass read-only `&` argument to `&out`",
+                "cannot mutate read-only parameter `s`",
             ),
         ]
         for label, bad_src, want_sub in neg_cases:
@@ -1185,13 +1194,13 @@ spec fn let_mask(x: nat, y: nat, c: nat) -> nat {
     if c == 1 { a + b } else { a }
 }
 
-extern "C" fn c22_entry(out: &out [u8; 8], x: u64, y: u64, c: u64) -> u64
-    ensures out == le_bytes(8, [let_mask(x, y, c) for i in 0..1]),
+extern "C" fn c22_entry(out dst: [8]u8, x: u64, y: u64, c: u64) -> u64
+    ensures dst == le_bytes(8, [let_mask(x, y, c) for i in 0..1]),
             result == let_mask(x, y, c)
     stack(64)
 {
     let r: u64 = select(c == 1, (x & M51) + (y & M51), x & M51)
-    out.u64(0) := r
+    dst.u64(0) := r
     return r
 }
 """
@@ -1206,12 +1215,12 @@ extern "C" fn c22_entry(out: &out [u8; 8], x: u64, y: u64, c: u64) -> u64
             ),
             (
                 "dot_u8_method",
-                "fn f(s: &[u8; 4]) -> u64 ensures result == s[0] stack(0) { return s.u8(0) }",
+                'fn f(s: [4]u8) -> u64 ensures result == s[0] stack(0) { return s.u8(0) }',
                 "use byte indexing `s[0]`",
             ),
             (
                 "for_nonlinear_hi",
-                "fn f(s: &[trace u8; 4]) -> u64 ensures result == 0 stack(0) { for i in 0..s[0] { } return 0 }",
+                'fn f(s: [4]vartime u8) -> u64 ensures result == 0 stack(0) { for i in 0..s[0] { } return 0 }',
                 "upper bound is not a loop-invariant linear expression",
             ),
         ]
@@ -1231,9 +1240,9 @@ extern "C" fn c22_entry(out: &out [u8; 8], x: u64, y: u64, c: u64) -> u64
         `symEnsureRangeEquiv`), and local-frame -> scalar callee (`calleeEnv`), verified in BOTH
         Lean (`odeverify`) and Rust (`ode-verify2`) on x86-64 and arm64."""
         src = """
-struct Pair { w0: u64, w1: u64 }
+record Pair { w0: u64, w1: u64 }
 
-spec fn pair_raw(u: &[u8; 16], i: nat) -> nat {
+spec fn pair_raw(u: [16]u8, i: nat) -> nat {
     if i == 0 {
         u[0] + 256 * u[1] + 65536 * u[2] + 16777216 * u[3]
         + 4294967296 * u[4] + 1099511627776 * u[5] + 281474976710656 * u[6] + 72057594037927936 * u[7]
@@ -1247,11 +1256,11 @@ spec fn pair_mix(a0: nat, a1: nat, b0: nat, b1: nat, i: nat) -> nat {
     if i == 0 { (a0 % 65536) + (b0 % 65536) } else { (a1 % 65536) + (b1 % 65536) }
 }
 
-spec fn pair_decode(u: &[u8; 16], i: nat) -> nat {
+spec fn pair_decode(u: [16]u8, i: nat) -> nat {
     pair_mix(pair_raw(u, 0), pair_raw(u, 1), 0, 0, i)
 }
 
-fn load_pair(o: &out Pair, u: &[u8; 16])
+fn load_pair(out o: Pair, u: [16]u8)
     ensures o.w0 == pair_raw(u, 0), o.w1 == pair_raw(u, 1)
     stack(32)
 {
@@ -1259,7 +1268,7 @@ fn load_pair(o: &out Pair, u: &[u8; 16])
     o.w1 := u.u64(8)
 }
 
-fn zero_pair(o: &out Pair)
+fn zero_pair(out o: Pair)
     ensures o.w0 == 0, o.w1 == 0
     stack(32)
 {
@@ -1267,7 +1276,7 @@ fn zero_pair(o: &out Pair)
     o.w1 := 0
 }
 
-fn mix_pair(o: &out Pair, a: &Pair, b: &Pair)
+fn mix_pair(out o: Pair, a: Pair, b: Pair)
     ensures o.w0 == pair_mix(a.w0, a.w1, b.w0, b.w1, 0),
             o.w1 == pair_mix(a.w0, a.w1, b.w0, b.w1, 1)
     stack(32)
@@ -1276,7 +1285,7 @@ fn mix_pair(o: &out Pair, a: &Pair, b: &Pair)
     o.w1 := (a.w1 & 65535) + (b.w1 & 65535)
 }
 
-fn sum_pair_low(a: &Pair) -> u64
+fn sum_pair_low(a: Pair) -> u64
     ensures result == (a.w0 % 65536) + (a.w1 % 65536)
     stack(32)
 {
@@ -1284,43 +1293,43 @@ fn sum_pair_low(a: &Pair) -> u64
 }
 
 // Path 1: local frame -> local frame -> copy out (`frameRunOf` + `filled` `hasSeqHeld` + `specGoal`)
-extern "C" fn chain_via_local(o: &out Pair, u: &[u8; 16])
+extern "C" fn chain_via_local(out o: Pair, u: [16]u8)
     ensures o.w0 == pair_decode(u, 0), o.w1 == pair_decode(u, 1)
     stack(128)
 {
     frame var a: Pair
     frame var z: Pair
     frame var t: Pair
-    load_pair(&a, u)
-    zero_pair(&z)
-    mix_pair(&t, &a, &z)
+    load_pair(a, u)
+    zero_pair(z)
+    mix_pair(t, a, z)
     o.w0 := t.w0
     o.w1 := t.w1
 }
 
 // Path 2: local frame -> caller output directly (`outRangeOf` + `symEnsureRangeEquiv` with `.seq`)
-extern "C" fn chain_direct_out(o: &out Pair, u: &[u8; 16])
+extern "C" fn chain_direct_out(out o: Pair, u: [16]u8)
     ensures o.w0 == pair_decode(u, 0), o.w1 == pair_decode(u, 1)
     stack(128)
 {
     frame var a: Pair
     frame var z: Pair
-    load_pair(&a, u)
-    zero_pair(&z)
-    mix_pair(o, &a, &z)
+    load_pair(a, u)
+    zero_pair(z)
+    mix_pair(o, a, z)
 }
 
 // Path 3: local frame -> scalar callee (`calleeEnv` with strided `.seq`)
-extern "C" fn chain_scalar(u: &[u8; 16]) -> u64
+extern "C" fn chain_scalar(u: [16]u8) -> u64
     ensures result == (pair_raw(u, 0) % 65536) + (pair_raw(u, 1) % 65536)
     stack(128)
 {
     frame var a: Pair
-    load_pair(&a, u)
-    return sum_pair_low(&a)
+    load_pair(a, u)
+    return sum_pair_low(a)
 }
 
-spec fn pair_iter(u: &[u8; 16], w0: nat, w1: nat, i: nat, slot: nat) -> nat
+spec fn pair_iter(u: [16]u8, w0: nat, w1: nat, i: nat, slot: nat) -> nat
     decreases 4 - i
 {
     if i >= 4 {
@@ -1336,7 +1345,7 @@ spec fn pair_iter(u: &[u8; 16], w0: nat, w1: nat, i: nat, slot: nat) -> nat
     }
 }
 
-fn from_words(o: &out Pair, a: u64, b: u64)
+fn from_words(out o: Pair, a: u64, b: u64)
     ensures o.w0 == a, o.w1 == b
     stack(32)
 {
@@ -1345,42 +1354,42 @@ fn from_words(o: &out Pair, a: u64, b: u64)
 }
 
 // Path 4: read-only pre-loop `frame var base: Pair` surviving a runtime `for` loop automatically
-extern "C" fn chain_loop(u: &[u8; 16]) -> u64
+extern "C" fn chain_loop(u: [16]u8) -> u64
     ensures result == pair_iter(u, 0, 0, 0, 0)
     stack(192)
 {
     frame var base: Pair
     frame var cur: Pair
     frame var nxt: Pair
-    load_pair(&base, u)
+    load_pair(base, u)
     frame var x0: u64 := 0
     frame var x1: u64 := 0
     for i in 0..4
         invariant pair_iter(u, 0, 0, 0, 0) == pair_iter(u, x0, x1, i, 0)
     {
-        from_words(&cur, x0, x1)
-        mix_pair(&nxt, &base, &cur)
+        from_words(cur, x0, x1)
+        mix_pair(nxt, base, cur)
         x0 := nxt.w0
         x1 := nxt.w1
     }
     return x0
 }
 // Path 5: 1-field `struct Status` with `ensures out.ok == status_fn(src, src.len)` (`frameArgOf` `len(y)` + zero wrapper!)
-struct Status { ok: trace u64 }
+record Status { ok: vartime u64 }
 
-spec fn status_ok(s: &[u8], n: nat) -> nat {
+spec fn status_ok(s: []u8, n: nat) -> nat {
     if n >= 4 && s[0] == 7 { 1 } else { 0 }
 }
 
-spec fn status_byte(s: &[u8], n: nat, i: nat) -> nat {
+spec fn status_byte(s: []u8, n: nat, i: nat) -> nat {
     if status_ok(s, n) == 1 { 7 } else { 0 }
 }
 
-spec fn status_out(s: &[u8], n: nat) -> [u8; 8] {
+spec fn status_out(s: []u8, n: nat) -> [8]u8 {
     [status_byte(s, n, i) for i in 0..8]
 }
 
-fn check_status(st: &out Status, s: &[trace u8]) -> trace u64
+fn check_status(out st: Status, s: []vartime u8) -> vartime u64
     ensures st.ok == status_ok(s, s.len), result == status_ok(s, s.len)
     stack(32)
 {
@@ -1394,29 +1403,29 @@ fn check_status(st: &out Status, s: &[trace u8]) -> trace u64
     return 0
 }
 
-extern "C" fn chain_status_len(out: &out [u8; 8], s: &[trace u8]) -> trace u64
-    ensures out == status_out(s, s.len), result == status_ok(s, s.len)
+extern "C" fn chain_status_len(out dst: [8]u8, s: []vartime u8) -> vartime u64
+    ensures dst == status_out(s, s.len), result == status_ok(s, s.len)
     stack(128)
 {
     frame var st: Status
-    let r = check_status(&out st, s)
+    let r = check_status(out st, s)
     if st.ok == 1 {
         for i in 0..8
-            invariant out[0..i] == status_out(s, s.len)[0..i]
+            invariant dst[0..i] == status_out(s, s.len)[0..i]
         {
-            out[i] := 7
+            dst[i] := 7
         }
         return r
     }
     for i in 0..8
-        invariant out[0..i] == status_out(s, s.len)[0..i]
+        invariant dst[0..i] == status_out(s, s.len)[0..i]
     {
-        out[i] := 0
+        dst[i] := 0
     }
     return r
 }
 // Path 6: `symEnsureRangeEquiv` (`t each`) — loop with concrete per-field invariants ending in helper call (`norm(out, ...)`)
-struct Pair2 { lo: u64, hi: u64 }
+record Pair2 { lo: u64, hi: u64 }
 
 spec fn pair_step(a: nat, b: nat, i: nat, n: nat, w: nat) -> nat
     decreases n - i
@@ -1436,17 +1445,17 @@ spec fn pair_word(a: nat, b: nat, w: nat) -> nat {
     if w == 0 { a } else { b }
 }
 
-fn write_pair(out: &out Pair2, a: u64, b: u64)
-    ensures out.lo == pair_word(a, b, 0), out.hi == pair_word(a, b, 1)
+fn write_pair(out dst: Pair2, a: u64, b: u64)
+    ensures dst.lo == pair_word(a, b, 0), dst.hi == pair_word(a, b, 1)
     stack(32)
 {
-    out.lo := a
-    out.hi := b
+    dst.lo := a
+    dst.hi := b
 }
 
-extern "C" fn range_equiv_per_field_loop(out: &out Pair2, a: u64, b: u64, n: trace u64)
+extern "C" fn range_equiv_per_field_loop(out dst: Pair2, a: u64, b: u64, n: vartime u64)
     requires a <= 1000, b <= 1000, n <= 16
-    ensures out.lo == pair_total(a, b, n, 0), out.hi == pair_total(a, b, n, 1)
+    ensures dst.lo == pair_total(a, b, n, 0), dst.hi == pair_total(a, b, n, 1)
     stack(128)
 {
     var x: u64 := a
@@ -1459,42 +1468,42 @@ extern "C" fn range_equiv_per_field_loop(out: &out Pair2, a: u64, b: u64, n: tra
         x := x + 1
         y := y + 2
     }
-    write_pair(out, x, y)
+    write_pair(dst, x, y)
 }
 
 // Path 7: `symEnsureRangeEquiv` (`t each`) — heterogeneous per-field `ensures` (`__ode2_elem_*`) filled by helper call
 spec fn hetero_lo(x: nat) -> nat { x + 3 }
 spec fn hetero_hi(x: nat) -> nat { x + 7 }
 
-extern "C" fn range_equiv_hetero_struct(out: &out Pair2, x: u64)
+extern "C" fn range_equiv_hetero_struct(out dst: Pair2, x: u64)
     requires x <= 1000
-    ensures out.lo == hetero_lo(x), out.hi == hetero_hi(x)
+    ensures dst.lo == hetero_lo(x), dst.hi == hetero_hi(x)
     stack(128)
 {
     let a = x + 3
     let b = x + 7
-    write_pair(out, a, b)
+    write_pair(dst, a, b)
 }
 // Path 8: 2-hop user-defined forwarding `spec fn` aliases pre-collapsed by `fwd_wraps`
-spec fn real_a(s: &[u8], n: nat) -> nat { if n >= 8 && s[0] == 9 { 1 } else { 0 } }
-spec fn real_b(s: &[u8], n: nat) -> nat { if n >= 8 && s[1] == 8 { 1 } else { 0 } }
-spec fn real_c(s: &[u8], n: nat) -> nat { if n >= 8 && s[2] == 7 { 1 } else { 0 } }
-spec fn real_d(s: &[u8], n: nat) -> nat { if n >= 8 && s[3] == 6 { 1 } else { 0 } }
+spec fn real_a(s: []u8, n: nat) -> nat { if n >= 8 && s[0] == 9 { 1 } else { 0 } }
+spec fn real_b(s: []u8, n: nat) -> nat { if n >= 8 && s[1] == 8 { 1 } else { 0 } }
+spec fn real_c(s: []u8, n: nat) -> nat { if n >= 8 && s[2] == 7 { 1 } else { 0 } }
+spec fn real_d(s: []u8, n: nat) -> nat { if n >= 8 && s[3] == 6 { 1 } else { 0 } }
 
-spec fn alias_a(s: &[u8]) -> nat { real_a(s, s.len) }
-spec fn alias_b(s: &[u8]) -> nat { real_b(s, s.len) }
-spec fn alias_c(s: &[u8]) -> nat { real_c(s, s.len) }
-spec fn alias_d(s: &[u8]) -> nat { real_d(s, s.len) }
+spec fn alias_a(s: []u8) -> nat { real_a(s, s.len) }
+spec fn alias_b(s: []u8) -> nat { real_b(s, s.len) }
+spec fn alias_c(s: []u8) -> nat { real_c(s, s.len) }
+spec fn alias_d(s: []u8) -> nat { real_d(s, s.len) }
 
-spec fn deep_check(s: &[u8], n: nat) -> nat {
+spec fn deep_check(s: []u8, n: nat) -> nat {
     if real_a(s, n) == 1 && real_b(s, n) == 1 && real_c(s, n) == 1 && real_d(s, n) == 1 { 11 } else { 22 }
 }
 
-spec fn outer_check(s: &[u8], n: nat) -> nat {
+spec fn outer_check(s: []u8, n: nat) -> nat {
     deep_check(s, n)
 }
 
-fn find_a(s: &[trace u8]) -> trace u64<0..2>
+fn find_a(s: []vartime u8) -> vartime u64 in 0..2
     ensures result == alias_a(s)
     stack(32)
 {
@@ -1502,7 +1511,7 @@ fn find_a(s: &[trace u8]) -> trace u64<0..2>
     return 0
 }
 
-fn find_b(s: &[trace u8]) -> trace u64<0..2>
+fn find_b(s: []vartime u8) -> vartime u64 in 0..2
     ensures result == alias_b(s)
     stack(32)
 {
@@ -1510,7 +1519,7 @@ fn find_b(s: &[trace u8]) -> trace u64<0..2>
     return 0
 }
 
-fn find_c(s: &[trace u8]) -> trace u64<0..2>
+fn find_c(s: []vartime u8) -> vartime u64 in 0..2
     ensures result == alias_c(s)
     stack(32)
 {
@@ -1518,7 +1527,7 @@ fn find_c(s: &[trace u8]) -> trace u64<0..2>
     return 0
 }
 
-fn find_d(s: &[trace u8]) -> trace u64<0..2>
+fn find_d(s: []vartime u8) -> vartime u64 in 0..2
     ensures result == alias_d(s)
     stack(32)
 {
@@ -1526,7 +1535,7 @@ fn find_d(s: &[trace u8]) -> trace u64<0..2>
     return 0
 }
 
-extern "C" fn fwd_alias_wrapper(s: &[trace u8]) -> trace u64
+extern "C" fn fwd_alias_wrapper(s: []vartime u8) -> vartime u64
     ensures result == outer_check(s, s.len)
     stack(128)
 {
@@ -1545,30 +1554,30 @@ extern "C" fn fwd_alias_wrapper(s: &[trace u8]) -> trace u64
 }
 // Path 9: trunk-allocated `FrameRun` (whose args include post-entry local `start` after an early return)
 // surviving across a downstream `join invariant` diamond (Lean `Core.lean:exploreNexts` + Rust `verify.rs`).
-spec fn pick_off(s: &[u8], n: nat) -> nat {
+spec fn pick_off(s: []u8, n: nat) -> nat {
     if n >= 8 && s[0] == 1 { 2 } else { 0 }
 }
 
-spec fn buf_elem(s: &[u8], n: nat, off: nat, i: nat) -> nat {
+spec fn buf_elem(s: []u8, n: nat, off: nat, i: nat) -> nat {
     if off + i < n { s[off + i] } else { 0 }
 }
 
-spec fn buf_seq(s: &[u8], n: nat, off: nat) -> [u8; 8] {
+spec fn buf_seq(s: []u8, n: nat, off: nat) -> [8]u8 {
     [buf_elem(s, n, off, i) for i in 0..8]
 }
 
-spec fn join_base(s: &[u8]) -> nat {
+spec fn join_base(s: []u8) -> nat {
     if s[1] == 5 { 10 } else { 20 }
 }
 
-spec fn join_buf_ans(s: &[u8], n: nat) -> nat {
+spec fn join_buf_ans(s: []u8, n: nat) -> nat {
     if n < 8 { 0 }
     else {
         join_base(s) + buf_elem(s, n, pick_off(s, n), 0)
     }
 }
 
-fn get_off(s: &[trace u8]) -> trace u64<0..4>
+fn get_off(s: []vartime u8) -> vartime u64 in 0..4
     ensures result == pick_off(s, s.len)
     stack(32)
 {
@@ -1578,33 +1587,33 @@ fn get_off(s: &[trace u8]) -> trace u64<0..4>
     return 0
 }
 
-fn fill_buf4(out: &out [trace u8; 8], s: &[trace u8], off: trace u64)
+fn fill_buf4(out dst: [8]vartime u8, s: []vartime u8, off: vartime u64)
     requires off <= 4
-    ensures out == buf_seq(s, s.len, off)
+    ensures dst == buf_seq(s, s.len, off)
     stack(64)
 {
     for i in 0..8
-        invariant out[0..i] == buf_seq(s, s.len, off)[0..i]
+        invariant dst[0..i] == buf_seq(s, s.len, off)[0..i]
     {
-        var b: trace u8 := 0
+        var b: vartime u8 := 0
         if off + i < s.len { b := s[off + i] }
-        out[i] := b
+        dst[i] := b
     }
 }
 
-extern "C" fn trunk_frame_run_across_join(s: &[trace u8]) -> trace u64
+extern "C" fn trunk_frame_run_across_join(s: []vartime u8) -> vartime u64
     requires s.len <= 256
     ensures result == join_buf_ans(s, s.len)
     stack(256)
 {
     if s.len < 8 { return 0 }
     let off = get_off(s)
-    var buf: [trace u8; 8]
-    fill_buf4(&out buf, s, off)
-    var base: trace u64 := 20
+    var buf: [8]vartime u8
+    fill_buf4(out buf, s, off)
+    var base: vartime u64 := 20
     if s[1] == 5 { base := 10 }
     join invariant base <= 20, base == join_base(s)
-    let v: trace u64 = buf[0]
+    let v: vartime u64 = buf[0]
     return base + v
 }
 """
@@ -1617,13 +1626,13 @@ extern "C" fn trunk_frame_run_across_join(s: &[trace u8]) -> trace u64
         `ensures out == le_bytes(eb, [e0, e1, ...])` list literal lifting, and bare struct capability
         argument address-taking without `&out`), verified across x86-64 and arm64 in both verifiers."""
         src = """
-struct Hdr { a: u32, b: u32 }
+record Hdr { a: u32, b: u32 }
 
-spec fn rd_sum(x: &[u8; 16]) -> nat {
+spec fn rd_sum(x: [16]u8) -> nat {
     (x.u64(0) % 65536) + (x.u32(8) % 65536) + x.u16(12)
 }
 
-fn fill_hdr(h: &out Hdr, x: &[u8; 16])
+fn fill_hdr(out h: Hdr, x: [16]u8)
     ensures h.a == x.u64(0) % 65536, h.b == (x.u32(8) % 65536) + x.u16(12)
     stack(32)
 {
@@ -1635,16 +1644,16 @@ fn fill_hdr(h: &out Hdr, x: &[u8; 16])
     h.b := u32(w + s)
 }
 
-fn fill_le_list(out: &out [u8; 16], a: u64, b: u64)
-    ensures out == le_bytes(8, [a, b])
+fn fill_le_list(out dst: [16]u8, a: u64, b: u64)
+    ensures dst == le_bytes(8, [a, b])
     stack(32)
 {
-    out.u64(0) := a
-    out.u64(8) := b
+    dst.u64(0) := a
+    dst.u64(8) := b
 }
 
-extern "C" fn c318_entry(out: &out [u8; 16], x: &[u8; 16]) -> u64
-    ensures out == le_bytes(8, [x.u64(0) % 65536, (x.u32(8) % 65536) + x.u16(12)]),
+extern "C" fn c318_entry(out dst: [16]u8, x: [16]u8) -> u64
+    ensures dst == le_bytes(8, [x.u64(0) % 65536, (x.u32(8) % 65536) + x.u16(12)]),
             result == rd_sum(x)
     stack(128)
 {
@@ -1652,7 +1661,7 @@ extern "C" fn c318_entry(out: &out [u8; 16], x: &[u8; 16]) -> u64
     fill_hdr(hd, x)
     let a: u64 = u64(hd.a)
     let b: u64 = u64(hd.b)
-    fill_le_list(out, a, b)
+    fill_le_list(dst, a, b)
     return a + b
 }
 """
@@ -1665,19 +1674,19 @@ extern "C" fn c318_entry(out: &out [u8; 16], x: &[u8; 16]) -> u64
         #    the fixed 3-register scratch pool (`r10, r11, rax`) with zero spills.
         src_ok = """
 const M: u64 = 2251799813685247
-struct Five { a: u64, b: u64, c: u64, d: u64, e: u64 }
+record Five { a: u64, b: u64, c: u64, d: u64, e: u64 }
 
 spec fn carry_top(a: nat, b: nat, c: nat, d: nat, e: nat, f: nat) -> nat {
     (a % 2251799813685248) + (e / 2251799813685248) * 19 + b + c + d + f
 }
 
 extern "C" fn frame_carry(
-    a: u64<0..9007199254740992>,
-    b: u64<0..100>,
-    c: u64<0..100>,
-    d: u64<0..100>,
-    e: u64<0..9007199254740992>,
-    f: u64<0..100>,
+    a: u64 in 0..9007199254740992,
+    b: u64 in 0..100,
+    c: u64 in 0..100,
+    d: u64 in 0..100,
+    e: u64 in 0..9007199254740992,
+    f: u64 in 0..100,
 ) -> u64
     ensures result == carry_top(a, b, c, d, e, f)
     stack(128)
@@ -1701,8 +1710,8 @@ extern "C" fn frame_carry(
 
         # 2. Callable `fn` with >1 `&out` parameter is diagnosed at compile time with actionable guidance.
         src_two_out = """
-struct Fe { w0: u64, w1: u64 }
-fn bad_pair(a: &out Fe, b: &out Fe, v: u64)
+record Fe { w0: u64, w1: u64 }
+fn bad_pair(out a: Fe, out b: Fe, v: u64)
     ensures a.w0 == v, a.w1 == v, b.w0 == v, b.w1 == v
     stack(32)
 {
@@ -1714,25 +1723,25 @@ fn bad_pair(a: &out Fe, b: &out Fe, v: u64)
 """
         with self.assertRaises(Ode2LowerErr) as ctx1:
             lower_ode2_source(src_two_out, src="two_out.ode")
-        self.assertIn("at most one `&out`", str(ctx1.exception))
-        self.assertIn("struct Pair", str(ctx1.exception))
+        self.assertIn("at most one `out`", str(ctx1.exception))
+        self.assertIn("one `record`", str(ctx1.exception))
 
         # 3. Non-scalarized local struct (passed via `&out`) named in `invariant` is diagnosed at compile time.
         src_bad_inv = """
-struct Fe { w0: u64, w1: u64 }
-fn init_fe(o: &out Fe, v: u64)
+record Fe { w0: u64, w1: u64 }
+fn init_fe(out o: Fe, v: u64)
     ensures o.w0 == v, o.w1 == v
     stack(32)
 {
     o.w0 := v
     o.w1 := v
 }
-extern "C" fn bad_inv(v: u64<0..100>) -> u64
+extern "C" fn bad_inv(v: u64 in 0..100) -> u64
     ensures result == v
     stack(128)
 {
     frame var g: Fe
-    init_fe(&out g, v)
+    init_fe(out g, v)
     var acc: u64 := 0
     for i in 0..4
         invariant g.w0 == v, acc == 0
@@ -1752,9 +1761,9 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
         # for OR and twice for XOR. Exercise the instruction and the order.
         from elf_fixture import rebound
         for args, expr, answer in [
-            ('x: u32, d: u64<0..10>', '(x *% 10) + d', 'x * 10 + d'),
+            ('x: u32, d: u64 in 0..10', '(x *% 10) + d', 'x * 10 + d'),
             ('x: u64', 'x *% 2', '2 * (x % 9223372036854775808)'),
-            ('x: u64, k: u64<3..4>', 'k *% x', '(3 * x) % 18446744073709551616'),
+            ('x: u64, k: u64 in 3..4', 'k *% x', '(3 * x) % 18446744073709551616'),
             ('x: u8', 'x | 32', 'x + 32 - 32 * ((x / 32) % 2)'),
             ('x: u8', '32 | x', 'x + 32 - 32 * ((x / 32) % 2)'),
             ('x: u64', 'x | 9223372036854775809', 'x + 9223372036854775809 - (x & 9223372036854775809)'),
@@ -1789,7 +1798,7 @@ extern "C" fn bad_inv(v: u64<0..100>) -> u64
     else if c >= 97 && c <= 102 { c - 87 }
     else { 16 }
 }
-extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
+extern "C" fn nibble(c: vartime u64 in 0..256) -> vartime u64 in 0..17
     ensures result == digit(c)
     stack(0)
 {
@@ -1814,7 +1823,7 @@ extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
         # A set bit in each position of the mask excludes LF from the
         # whole word. A clear bit only says to examine the bytes in order.
         from elf_fixture import rebound
-        src = '''spec fn line(s: &[u8], i: nat) -> nat
+        src = '''spec fn line(s: []u8, i: nat) -> nat
     requires i <= s.len
     decreases s.len - i
 {
@@ -1822,7 +1831,7 @@ extern "C" fn nibble(c: trace u64<0..256>) -> trace u64<0..17>
     else if s[i] == 10 { i }
     else { line(s, i+1) }
 }
-extern "C" fn scan(s: &[trace u8]) -> trace u64<0..65536>
+extern "C" fn scan(s: []vartime u8) -> vartime u64 in 0..65536
     requires s.len <= 65535
     ensures result == line(s,0)
     stack(256)
@@ -1873,7 +1882,7 @@ extern "C" fn scan(s: &[trace u8]) -> trace u64<0..65536>
                     self.assertFalse(audit['verifiers'][name]['ok'])
 
     def test_masked_union_of_separate_inputs(self):
-        src = '''extern "C" fn flag(x: trace u8, y: trace u8) -> trace u64<0..2>
+        src = '''extern "C" fn flag(x: vartime u8, y: vartime u8) -> vartime u64 in 0..2
     ensures result == 1
     stack(0)
 {
@@ -1893,7 +1902,7 @@ extern "C" fn scan(s: &[trace u8]) -> trace u64<0..65536>
                 self.assertTrue(r['verifiers']['verify2']['ok'])
 
     def test_zero_union_implies_each_difference_is_zero(self):
-        src = '''extern "C" fn matches(x: trace u32, y: trace u32, z: trace u32) -> trace u64<0..2>
+        src = '''extern "C" fn matches(x: vartime u32, y: vartime u32, z: vartime u32) -> vartime u64 in 0..2
     ensures result == 1
     stack(0)
 {
@@ -1918,11 +1927,11 @@ extern "C" fn scan(s: &[trace u8]) -> trace u64<0..65536>
         # A byte in every other position, two separated bit fields in one
         # byte, and the highest and lowest bits of a full machine word.
         cases = [
-            ('s: &[u8; 8]', 's.u64(0)', 0x00ff00ff00ff00ff,
+            ('s: [8]u8', 's.u64(0)', 0x00ff00ff00ff00ff,
              's[0] + 65536*s[2] + 4294967296*s[4] + 281474976710656*s[6]'),
             ('x: u8', 'x', 0xdf, 'x%32 + 64*(x/64)'),
             ('x: u64', 'x', 0x8000000000000001, 'x%2 + 9223372036854775808*(x/9223372036854775808)'),
-            ('s: &[u8; 8]', 's.u64(0)', 0x8080808080808080,
+            ('s: [8]u8', 's.u64(0)', 0x8080808080808080,
              ' + '.join(f'{128 << (8*i)}*(s[{i}]/128)' for i in range(8))),
             ('x: u64', 'x', 0x5555555555555555,
              ' + '.join(f'{1 << k}*((x/{1 << k})%2)' for k in range(0,64,2))),
@@ -2021,7 +2030,7 @@ extern "C" fn scan(s: &[trace u8]) -> trace u64<0..65536>
                     elif i==1 and bad==pair-1:
                         # Lowering pair zero from 256 to 0 permits 257 in pair one.
                         self.assertIsNone(proof)
-        src='''extern "C" fn pairs(s: &[trace u8; 8]) -> trace u64<0..2>
+        src='''extern "C" fn pairs(s: [8]vartime u8) -> vartime u64 in 0..2
     ensures result == if s[0]+s[1] == 256 && s[2]+s[3] == 256 &&
                          s[4]+s[5] == 256 && s[6]+s[7] == 256 { 1 } else { 0 }
     stack(0)
@@ -2047,7 +2056,7 @@ spec fn check_flags(x: nat) -> nat {
     else { 3 }
 }
 
-extern "C" fn bitmask_branch(x: trace u64<0..256>) -> trace u64<0..4>
+extern "C" fn bitmask_branch(x: vartime u64 in 0..256) -> vartime u64 in 0..4
     ensures result == check_flags(x)
     stack(0)
 {
@@ -2080,11 +2089,11 @@ extern "C" fn bitmask_branch(x: trace u64<0..256>) -> trace u64<0..4>
         # arithmetic failure (`r + inc <= 2^64 - 1`), backtracking into a shallower `need spec`
         # retry must NOT overwrite `best_last` with the shallower inner spec failure.
         src = """
-spec fn item_val(s: &[u8], n: nat, i: nat) -> nat {
+spec fn item_val(s: []u8, n: nat, i: nat) -> nat {
     if i < n { s[i] } else { 0 }
 }
 
-spec fn cnt_eq(s: &[u8], n: nat, w: nat, i: nat, acc: nat) -> nat
+spec fn cnt_eq(s: []u8, n: nat, w: nat, i: nat, acc: nat) -> nat
     decreases 8 - i
 {
     if i >= 8 { acc }
@@ -2093,19 +2102,19 @@ spec fn cnt_eq(s: &[u8], n: nat, w: nat, i: nat, acc: nat) -> nat
 
 spec fn dbl(x: nat) -> nat { x * 2 }
 
-spec fn acc_loop(s: &[u8], n: nat, w: nat) -> nat
+spec fn acc_loop(s: []u8, n: nat, w: nat) -> nat
     decreases w
 {
     if w <= 1 { 0 } else { acc_loop(s, n, w - 1) + dbl(cnt_eq(s, n, w - 1, 0, 0)) }
 }
 
-spec fn out_byte(s: &[u8], n: nat, col: nat, w: nat) -> nat {
+spec fn out_byte(s: []u8, n: nat, col: nat, w: nat) -> nat {
     if w == 0 || w >= 3 { 0 }
     else if col == 0 { acc_loop(s, n, w) % 256 }
     else { 0 }
 }
 
-fn fill_items(buf: &out [u8; 8], s: &[trace u8], n: trace u64)
+fn fill_items(out buf: [8]u8, s: []vartime u8, n: vartime u64)
     requires s.len <= 8, n <= s.len
     ensures buf == [item_val(s, n, i) for i in 0..8]
     stack(32)
@@ -2117,7 +2126,7 @@ fn fill_items(buf: &out [u8; 8], s: &[trace u8], n: trace u64)
     }
 }
 
-fn unbounded_dbl(x: trace u64) -> trace u64
+fn unbounded_dbl(x: vartime u64) -> vartime u64
     requires x <= 8
     ensures result == dbl(x)
     stack(32)
@@ -2125,21 +2134,21 @@ fn unbounded_dbl(x: trace u64) -> trace u64
     return x * 2
 }
 
-extern "C" fn count_and_add(a: &out [u8; 4], s: &[trace u8], n: trace u64, col: trace u64)
+extern "C" fn count_and_add(out a: [4]u8, s: []vartime u8, n: vartime u64, col: vartime u64)
     requires s.len <= 8, n <= s.len
     ensures a == [out_byte(s, n, col, j) for j in 0..4]
     stack(256)
 {
-    var buf: [trace u8; 8]
-    fill_items(&out buf, s, n)
+    var buf: [8]vartime u8
+    fill_items(out buf, s, n)
     a[0] := 0
-    var r: trace u64 := 0
+    var r: vartime u64 := 0
     for w in 1..3
         invariant r <= w * 100, r == acc_loop(s, n, w),
                   a[0..w] == [out_byte(s, n, col, j) for j in 0..w]
     {
         if col == 0 { a[w] := u8(r) } else { a[w] := 0 }
-        var c: trace u64 := 0
+        var c: vartime u64 := 0
         for i in 0..8
             invariant c <= i, cnt_eq(s, n, w, 0, 0) == cnt_eq(s, n, w, i, c)
         {
@@ -2173,16 +2182,16 @@ extern "C" fn count_and_add(a: &out [u8; 4], s: &[trace u8], n: trace u64, col: 
         # 3. `&PairB[16]` -> `&PairB[16]` forwarding (`bytesConstPart`)
         # 4. manual `frame var` initialization -> `&PairB[16]` (`callRegBoundsOk` via `s.frame`)
         src_ok = """
-struct Hdr {
-    ok: u64<0..2>,
-    chk: u64<0..2>,
-    sz: u64<0..9>,
+record Hdr {
+    ok: u64 in 0..2,
+    chk: u64 in 0..2,
+    sz: u64 in 0..9,
     val: u64,
 }
 
-struct PairB[B: nat] {
-    x: u64<0..B>,
-    y: u64<0..B>,
+record PairB[B: nat] {
+    x: u64 in 0..B,
+    y: u64 in 0..B,
 }
 
 spec fn h_ok(x: nat) -> nat { if x >= 10 { 1 } else { 0 } }
@@ -2191,7 +2200,7 @@ spec fn h_sz(x: nat) -> nat { if x >= 10 { x % 8 } else { 0 } }
 spec fn h_val(x: nat) -> nat { if x >= 10 { x } else { 0 } }
 spec fn combo(x: nat) -> nat { h_chk(x) * 4 + h_sz(x) + (x % 16) + 1 }
 
-fn empty_hdr(o: &out Hdr)
+fn empty_hdr(out o: Hdr)
     ensures o.ok == 0, o.chk == 0, o.sz == 0, o.val == 0
     stack(32)
 {
@@ -2201,7 +2210,7 @@ fn empty_hdr(o: &out Hdr)
     o.val := 0
 }
 
-fn parse_hdr(o: &out Hdr, x: trace u64<0..256>)
+fn parse_hdr(out o: Hdr, x: vartime u64 in 0..256)
     ensures o.ok == h_ok(x), o.chk == h_chk(x), o.sz == h_sz(x), o.val == h_val(x)
     stack(128)
 {
@@ -2215,7 +2224,7 @@ fn parse_hdr(o: &out Hdr, x: trace u64<0..256>)
     o.val := x
 }
 
-fn fill_pair(p: &out PairB[16], x: trace u64<0..256>)
+fn fill_pair(out p: PairB[16], x: vartime u64 in 0..256)
     ensures p.x == x % 16, p.y == 1
     stack(32)
 {
@@ -2223,36 +2232,36 @@ fn fill_pair(p: &out PairB[16], x: trace u64<0..256>)
     p.y := 1
 }
 
-fn sum_pair_inner(p: &PairB[16]) -> u64<0..32>
+fn sum_pair_inner(p: PairB[16]) -> u64 in 0..32
     ensures result == p.x + p.y
     stack(32)
 {
     return p.x + p.y
 }
 
-fn sum_pair(p: &PairB[16]) -> u64<0..32>
+fn sum_pair(p: PairB[16]) -> u64 in 0..32
     ensures result == p.x + p.y
     stack(64)
 {
     return sum_pair_inner(p)
 }
 
-fn use_bounds(chk: trace u64<0..2>, sz: trace u64<0..9>, ps: u64<0..32>) -> u64<0..60>
+fn use_bounds(chk: vartime u64 in 0..2, sz: vartime u64 in 0..9, ps: u64 in 0..32) -> u64 in 0..60
     ensures result == chk * 4 + sz + ps
     stack(32)
 {
     return chk * 4 + sz + ps
 }
 
-extern "C" fn test_out_bounds(x: trace u64<0..256>) -> u64<0..60>
+extern "C" fn test_out_bounds(x: vartime u64 in 0..256) -> u64 in 0..60
     ensures result == combo(x)
     stack(256)
 {
     frame var hd: Hdr
     frame var pr: PairB[16]
-    parse_hdr(&out hd, x)
-    fill_pair(&out pr, x)
-    let ps = sum_pair(&pr)
+    parse_hdr(out hd, x)
+    fill_pair(out pr, x)
+    let ps = sum_pair(pr)
     return use_bounds(hd.chk, hd.sz, ps)
 }
 """
@@ -2261,36 +2270,36 @@ extern "C" fn test_out_bounds(x: trace u64<0..256>) -> u64<0..60>
         # Explicit `requires p.a < 10, p.b < 10` on plain `&Struct` (forwarding via `bytesConstPart`)
         # plus `&out Raw` (`ensures o.a < 10`) -> `&Raw` (`requires p.a < 10`) chaining!
         src_manual = """
-struct Raw { a: u64, b: u64 }
-fn init_raw(o: &out Raw, x: trace u64<0..8>)
+record Raw { a: u64, b: u64 }
+fn init_raw(out o: Raw, x: vartime u64 in 0..8)
     ensures o.a == x, o.b == 3, o.a < 10, o.b < 10
     stack(32)
 {
     o.a := x
     o.b := 3
 }
-fn read_raw(p: &Raw) -> u64<0..20>
+fn read_raw(p: Raw) -> u64 in 0..20
     requires p.a < 10, p.b < 10
     ensures result == p.a + p.b
     stack(32)
 {
     return p.a + p.b
 }
-extern "C" fn test_manual_rbelow(x: trace u64<0..8>) -> u64<0..20>
+extern "C" fn test_manual_rbelow(x: vartime u64 in 0..8) -> u64 in 0..20
     ensures result == x + 3
     stack(128)
 {
     frame var r: Raw
-    init_raw(&out r, x)
-    return read_raw(&r)
+    init_raw(out r, x)
+    return read_raw(r)
 }
 """
         _pack_both(src_manual, "test_manual_rbelow")
 
         # Negative 1: violating an `&out Struct` field refinement bound (`chk := 5` with `u64<0..2>`) must be refused.
         src_bad_out = """
-struct Tiny { chk: u64<0..2>, v: u64 }
-extern "C" fn bad_bound(o: &out Tiny)
+record Tiny { chk: u64 in 0..2, v: u64 }
+extern "C" fn bad_bound(out o: Tiny)
     ensures o.chk == 5, o.v == 0
     stack(32)
 {
@@ -2300,15 +2309,15 @@ extern "C" fn bad_bound(o: &out Tiny)
 """
         # Negative 2: passing `&Raw` with weaker bound (`p.a < 20`) to a callee requiring `p.a < 10` must be refused.
         src_bad_in = """
-struct Raw { a: u64, b: u64 }
-fn read_raw(p: &Raw) -> u64<0..20>
+record Raw { a: u64, b: u64 }
+fn read_raw(p: Raw) -> u64 in 0..20
     requires p.a < 10, p.b < 10
     ensures result == p.a + p.b
     stack(32)
 {
     return p.a + p.b
 }
-extern "C" fn bad_caller(r: &Raw) -> u64<0..30>
+extern "C" fn bad_caller(r: Raw) -> u64 in 0..30
     requires r.a < 20, r.b < 10
     ensures result == r.a + r.b
     stack(128)
@@ -2329,7 +2338,7 @@ extern "C" fn bad_caller(r: &Raw) -> u64<0..30>
 
         # Typed array indexing (`p[1] < 16` on `&[u64; 2]` -> byte offset +8, width 8, NOT byte +1 width 1)
         src_arr = """
-extern "C" fn read_u64_idx1(p: &[u64; 2]) -> u64<0..16>
+extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
     requires p[1] < 16
     ensures result == p.u64(8)
     stack(32)
@@ -2341,8 +2350,8 @@ extern "C" fn read_u64_idx1(p: &[u64; 2]) -> u64<0..16>
 
         # Out-of-range offset and non-positive upper bound rejected at lowering time (never silently skipped)
         for bad_clause, want_err in [
-            ("extern \"C\" fn f(p: &[u64; 2]) -> u64 requires p.u64(16) < 10 ensures result == 0 stack(0) { return 0 }", "outside `p`"),
-            ("extern \"C\" fn f(p: &[u64; 2]) -> u64 requires p[0] < 0 ensures result == 0 stack(0) { return 0 }", "positive exclusive upper bound"),
+            ('extern "C" fn f(p: [2]u64) -> u64 requires p.u64(16) < 10 ensures result == 0 stack(0) { return 0 }', "outside `p`"),
+            ('extern "C" fn f(p: [2]u64) -> u64 requires p[0] < 0 ensures result == 0 stack(0) { return 0 }', "positive exclusive upper bound"),
         ]:
             with self.assertRaises(ode2_lower.Ode2LowerErr) as cm:
                 ode2_lower.lower_ode2_source(bad_clause, "bad.ode")
@@ -2377,12 +2386,12 @@ const B: u64 = 2251799813685248
 const M: u64 = 2251799813685247
 const L: u64 = 6755399441055744
 
-struct Five {
-    w0: u64<0..B>,
-    w1: u64<0..B>,
-    w2: u64<0..B>,
-    w3: u64<0..B>,
-    w4: u64<0..=B>,
+record Five {
+    w0: u64 in 0..B,
+    w1: u64 in 0..B,
+    w2: u64 in 0..B,
+    w3: u64 in 0..B,
+    w4: u64 in 0..=B,
 }
 
 spec fn step51_w(s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, k: nat) -> nat {
@@ -2402,13 +2411,13 @@ spec fn step51_w(s0: nat, s1: nat, s2: nat, s3: nat, s4: nat, k: nat) -> nat {
     else { r4 }
 }
 
-extern "C" fn carry_step(out: &out Five, s0: u64, s1: u64, s2: u64, s3: u64, s4: u64)
+extern "C" fn carry_step(out dst: Five, s0: u64, s1: u64, s2: u64, s3: u64, s4: u64)
     requires s0 < L, s1 < L, s2 < L, s3 < L, s4 < L
-    ensures out.w0 == step51_w(s0, s1, s2, s3, s4, 0),
-            out.w1 == step51_w(s0, s1, s2, s3, s4, 1),
-            out.w2 == step51_w(s0, s1, s2, s3, s4, 2),
-            out.w3 == step51_w(s0, s1, s2, s3, s4, 3),
-            out.w4 == step51_w(s0, s1, s2, s3, s4, 4)
+    ensures dst.w0 == step51_w(s0, s1, s2, s3, s4, 0),
+            dst.w1 == step51_w(s0, s1, s2, s3, s4, 1),
+            dst.w2 == step51_w(s0, s1, s2, s3, s4, 2),
+            dst.w3 == step51_w(s0, s1, s2, s3, s4, 3),
+            dst.w4 == step51_w(s0, s1, s2, s3, s4, 4)
     stack(128)
 {
     let t1 = s1 + (s0 >> 51)
@@ -2420,11 +2429,11 @@ extern "C" fn carry_step(out: &out Five, s0: u64, s1: u64, s2: u64, s3: u64, s4:
     let r2 = (t2 & M) + (r1 >> 51)
     let r3 = (t3 & M) + (r2 >> 51)
     let r4 = (t4 & M) + (r3 >> 51)
-    out.w0 := r0 & M
-    out.w1 := r1 & M
-    out.w2 := r2 & M
-    out.w3 := r3 & M
-    out.w4 := r4
+    dst.w0 := r0 & M
+    dst.w1 := r1 & M
+    dst.w2 := r2 & M
+    dst.w3 := r3 & M
+    dst.w4 := r4
 }
 """
         _pack_both(src, "carry_step")
@@ -2437,7 +2446,7 @@ extern "C" fn carry_step(out: &out Five, s0: u64, s1: u64, s2: u64, s3: u64, s4:
         #    on `hl_meta["local_stack"]` (which `hl_alloc.total_stack` already includes) when
         #    diagnosing a callee `requires` failure on an auto-stack caller.
         src = """
-struct Pair { w0: u64, w1: u64, }
+record Pair { w0: u64, w1: u64, }
 
 spec fn mix_a(x: nat, y: nat) -> nat { (x % 1024) + (y % 1024) + ((x / 1024) % 512) }
 spec fn mix_b(x: nat, y: nat) -> nat { ((x + y) % 2048) + ((y / 2048) % 256) }
@@ -2456,7 +2465,7 @@ spec fn comp_w(a0: nat, a1: nat, b0: nat, b1: nat, k: nat) -> nat {
     s2_w(b0, b1, s1_w(a0, a1, b0, b1, 0), s1_w(a0, a1, b0, b1, 1), k)
 }
 
-fn leaf_a(x: u64, y: u64) -> u64<0..4096>
+fn leaf_a(x: u64, y: u64) -> u64 in 0..4096
     ensures result == mix_a(x, y)
 {
     frame(x86_64) var t0: u64 := x & 1023
@@ -2464,14 +2473,14 @@ fn leaf_a(x: u64, y: u64) -> u64<0..4096>
     return t0 + t1 + ((x >> 10) & 511)
 }
 
-fn leaf_b(x: u64, y: u64) -> u64<0..4096>
+fn leaf_b(x: u64, y: u64) -> u64 in 0..4096
     ensures result == mix_b(x, y)
 {
     frame(x86_64) var t: u64 := (x & 2047) + (y & 2047)
     return (t & 2047) + ((y >> 11) & 255)
 }
 
-fn stage1(o: &out Pair, a: &Pair, b: &Pair)
+fn stage1(out o: Pair, a: Pair, b: Pair)
     ensures o == le_bytes(8, [s1_w(a.w0, a.w1, b.w0, b.w1, i) for i in 0..2])
 {
     let p0 = leaf_a(a.w0, b.w0)
@@ -2482,19 +2491,19 @@ fn stage1(o: &out Pair, a: &Pair, b: &Pair)
     o.w1 := p1 + q1
 }
 
-fn stage2(o: &out Pair, x: &Pair, y: &Pair)
+fn stage2(out o: Pair, x: Pair, y: Pair)
     ensures o == le_bytes(8, [s2_w(x.w0, x.w1, y.w0, y.w1, i) for i in 0..2])
 {
     o.w0 := (x.w0 & 4095) + (y.w0 & 4095) + (x.w1 & 255) + (y.w1 & 255)
     o.w1 := (x.w1 & 4095) + (y.w1 & 4095) + (x.w0 & 255) + (y.w0 & 255)
 }
 
-extern "C" fn compose_pairs(o: &out Pair, a: &Pair, b: &Pair)
+extern "C" fn compose_pairs(out o: Pair, a: Pair, b: Pair)
     ensures o == le_bytes(8, [comp_w(a.w0, a.w1, b.w0, b.w1, i) for i in 0..2])
 {
     frame var mid: Pair
-    stage1(&out mid, a, b)
-    stage2(o, b, &mid)
+    stage1(out mid, a, b)
+    stage2(o, b, mid)
 }
 """
         old_asks = os.environ.get("ODE_PROVE_MAX_ASKS")
@@ -2549,15 +2558,15 @@ extern "C" fn caller_bad_req(x: u64) -> u64
         # 8 consecutive `select(bit == 1, ...)` on an arbitrary `u64` split only once (2 paths,
         # 0 proof items on selects #2..#8) and verify in <= 80 queries on both ISAs and verifiers.
         src = """
-struct Fe { w0: u64, w1: u64, w2: u64, w3: u64, }
-inline fn choose(o: &out Fe, a: &Fe, b: &Fe, bit: u64) {
+record Fe { w0: u64, w1: u64, w2: u64, w3: u64, }
+inline fn choose(out o: Fe, a: Fe, b: Fe, bit: u64) {
     o.w0 := select(bit == 1, b.w0, a.w0)
     o.w1 := select(bit == 1, b.w1, a.w1)
     o.w2 := select(bit == 1, b.w2, a.w2)
     o.w3 := select(bit == 1, b.w3, a.w3)
 }
 spec fn csel_w(a: nat, b: nat, bit: nat) -> nat { if bit == 1 { b } else { a } }
-extern "C" fn swap8(o: &out Fe, a: &Fe, b: &Fe, bit: u64)
+extern "C" fn swap8(out o: Fe, a: Fe, b: Fe, bit: u64)
     ensures o.w0 == csel_w(a.w0, b.w0, bit),
             o.w1 == csel_w(a.w1, b.w1, bit),
             o.w2 == csel_w(a.w2, b.w2, bit),
@@ -2565,8 +2574,8 @@ extern "C" fn swap8(o: &out Fe, a: &Fe, b: &Fe, bit: u64)
     stack(128)
 {
     frame var t: Fe
-    choose(&out t, a, b, bit)
-    choose(o, a, &t, bit)
+    choose(out t, a, b, bit)
+    choose(o, a, t, bit)
 }
 """
         old_asks = os.environ.get("ODE_PROVE_MAX_ASKS")
@@ -2585,7 +2594,7 @@ extern "C" fn swap8(o: &out Fe, a: &Fe, b: &Fe, bit: u64)
         # not only `.seq`-carrying calls: storing 4 scalar helper results whose contract names a local
         # alias for a recursive `spec fn` matches the target `spec fn` without unrolling the recursion.
         src = """
-struct Pair { w0: u64, w1: u64, }
+record Pair { w0: u64, w1: u64, }
 
 spec fn rec_mix(x: nat, n: nat) -> nat
     decreases n
@@ -2601,13 +2610,13 @@ spec fn target_mix(x: nat, k: nat) -> nat {
     rec_mix(x + k, 40)
 }
 
-fn compute_one(x: u64, k: trace u64<0..2>) -> u64
+fn compute_one(x: u64, k: vartime u64 in 0..2) -> u64
     requires x < 500
     ensures result == alias_mix(x, k)
     stack(32)
 {
     var acc: u64 := x + k
-    var i: trace u64 := 0
+    var i: vartime u64 := 0
     while i < 40
         invariant i <= 40, acc < 1024, rec_mix(x + k, 40) == rec_mix(acc, 40 - i)
         decreases 40 - i
@@ -2618,7 +2627,7 @@ fn compute_one(x: u64, k: trace u64<0..2>) -> u64
     return acc
 }
 
-extern "C" fn fill_pair_from_scalar_alias(o: &out Pair, x: u64)
+extern "C" fn fill_pair_from_scalar_alias(out o: Pair, x: u64)
     requires x < 500
     ensures o.w0 == target_mix(x, 0),
             o.w1 == target_mix(x, 1)
@@ -2641,9 +2650,9 @@ extern "C" fn fill_pair_from_scalar_alias(o: &out Pair, x: u64)
 const M: u64 = 2251799813685247
 const B: u64 = 2251799813685248
 
-struct Fold {
-    x0: u64<0..B>, x1: u64<0..B>, x2: u64<0..B>, x3: u64<0..B>, x4: u64<0..B>,
-    c: u64<0..8>,
+record Fold {
+    x0: u64 in 0..B, x1: u64 in 0..B, x2: u64 in 0..B, x3: u64 in 0..B, x4: u64 in 0..B,
+    c: u64 in 0..8,
 }
 
 spec fn c51(x: nat) -> nat { x / B }
@@ -2665,14 +2674,14 @@ spec fn red_pack0(y0: nat, y1: nat, y2: nat, y3: nat, y4: nat) -> nat {
     }
 }
 
-fn packword0(a: u64<0..B>, b: u64<0..B>, c: u64<0..B>, d: u64<0..B>, e: u64<0..B>) -> u64
+fn packword0(a: u64 in 0..B, b: u64 in 0..B, c: u64 in 0..B, d: u64 in 0..B, e: u64 in 0..B) -> u64
     ensures result == pack0(a, b, c, d, e)
     stack(32)
 {
     return a + ((b & 8191) << 51)
 }
 
-extern "C" fn red0_from_struct(f: &Fold) -> u64
+extern "C" fn red0_from_struct(f: Fold) -> u64
     ensures result == red_pack0(f.x0, f.x1, f.x2, f.x3, f.x4)
     stack(128)
 {
@@ -2694,10 +2703,10 @@ extern "C" fn red0_from_struct(f: &Fold) -> u64
         # Both a nonzero offset and offset zero must recover the defining
         # call. A byte-by-byte reconstruction asks for a different proof.
         src = """
-struct Quad { a: u16, b: u16, c: u16, d: u16, }
+record Quad { a: u16, b: u16, c: u16, d: u16, }
 spec fn piece(x: nat, i: nat) -> nat { if i == 0 { x % 256 } else { (x / 256) % 256 } }
 spec fn chain(x: nat) -> nat { piece(piece(piece(x, 1), 0), 0) }
-fn make(o: &out Quad, x: u64)
+fn make(out o: Quad, x: u64)
     ensures o.a == piece(x, 0), o.b == piece(x, 1), o.c == 0, o.d == 0
 {
     o.a := x & 255
@@ -2705,7 +2714,7 @@ fn make(o: &out Quad, x: u64)
     o.c := 0
     o.d := 0
 }
-fn next(o: &out Quad, p: &Quad)
+fn next(out o: Quad, p: Quad)
     ensures o.a == piece(p.b, 0), o.b == piece(p.b, 1), o.c == 0, o.d == 0
 {
     o.a := p.b & 255
@@ -2713,13 +2722,13 @@ fn next(o: &out Quad, p: &Quad)
     o.c := 0
     o.d := 0
 }
-fn last(p: &Quad) -> u64 ensures result == piece(p.a, 0) { return p.a & 255 }
+fn last(p: Quad) -> u64 ensures result == piece(p.a, 0) { return p.a & 255 }
 extern "C" fn read_chain(x: u64) -> u64 ensures result == chain(x) {
     frame var p: Quad
     frame var q: Quad
-    make(&out p, x)
-    next(&out q, &p)
-    let v = last(&q)
+    make(out p, x)
+    next(out q, p)
+    let v = last(q)
     return v
 }
 """
@@ -2728,14 +2737,14 @@ extern "C" fn read_chain(x: u64) -> u64 ensures result == chain(x) {
                 _pack_both(src.replace("u16", f"u{bits}"), "read_chain")
 
         partial = """
-struct Pair { a: u16, b: u16, }
-fn make(o: &out Pair) ensures o.a == 0, o.b == 1 {
+record Pair { a: u16, b: u16, }
+fn make(out o: Pair) ensures o.a == 0, o.b == 1 {
     o.a := 0
     o.b := 1
 }
 extern "C" fn partial_cell() -> u64 ensures result == 1 {
     frame var p: Pair
-    make(&out p)
+    make(out p)
     return p.b
 }
 """
@@ -2777,8 +2786,8 @@ extern "C" fn partial_cell() -> u64 ensures result == 1 {
         # Opening each limb instead of using the three intermediate results
         # forces a comparison that the caller has no reason to decide.
         src = """
-struct Vec { a0: u64, a1: u64, a2: u64, }
-struct Final { v: u64, }
+record Vec { a0: u64, a1: u64, a2: u64, }
+record Final { v: u64, }
 spec fn limb(x: nat) -> nat { x % 256 }
 spec fn part(a0: nat, a1: nat, a2: nat, i: nat) -> nat {
     if i == 0 { limb(a0) } else if i == 1 { limb(a1) } else { limb(a2) }
@@ -2792,34 +2801,34 @@ spec fn middle(a0: nat, a1: nat, a2: nat) -> nat {
 spec fn composed(a0: nat, a1: nat, a2: nat) -> nat {
     middle(part(a0,a1,a2,0), part(a0,a1,a2,1), part(a0,a1,a2,2))
 }
-fn first(o: &out Vec, a0: u64, a1: u64, a2: u64)
+fn first(out o: Vec, a0: u64, a1: u64, a2: u64)
     ensures o.a0 == part(a0,a1,a2,0), o.a1 == part(a0,a1,a2,1), o.a2 == part(a0,a1,a2,2)
 {
     o.a0 := a0 & 255
     o.a1 := a1 & 255
     o.a2 := a2 & 255
 }
-fn again(o: &out Vec, p: &Vec)
+fn again(out o: Vec, p: Vec)
     ensures o.a0 == part(p.a0,p.a1,p.a2,0), o.a1 == part(p.a0,p.a1,p.a2,1), o.a2 == part(p.a0,p.a1,p.a2,2)
 {
     o.a0 := p.a0 & 255
     o.a1 := p.a1 & 255
     o.a2 := p.a2 & 255
 }
-fn last(o: &out Final, p: &Vec) ensures o.v == finish(p.a0,p.a1,p.a2) {
+fn last(out o: Final, p: Vec) ensures o.v == finish(p.a0,p.a1,p.a2) {
     o.v := select((p.a0 & 255) == 1, p.a1, p.a0)
 }
-extern "C" fn pipeline(o: &out Final, a0: u64, a1: u64, a2: u64)
+extern "C" fn pipeline(out o: Final, a0: u64, a1: u64, a2: u64)
     ensures o.v == composed(a0,a1,a2) stack(512)
 {
     frame var f: Vec
     frame var g: Vec
     frame var h: Vec
     frame var r: Final
-    first(&out f, a0, a1, a2)
-    again(&out g, &f)
-    again(&out h, &g)
-    last(&out r, &h)
+    first(out f, a0, a1, a2)
+    again(out g, f)
+    again(out h, g)
+    last(out r, h)
     o.v := r.v
 }
 """
@@ -2830,32 +2839,32 @@ extern "C" fn pipeline(o: &out Final, a0: u64, a1: u64, a2: u64)
         # The producer promises from_pair(p); the caller asks for inner(a,b).
         # Both forward to calc. The caller need not decide its conditional.
         src = """
-struct Pair { a: u64, b: u64, }
-struct Word { v: u64, }
+record Pair { a: u64, b: u64, }
+record Word { v: u64, }
 spec fn part(x: nat, i: nat) -> nat { if i == 0 { x % 256 } else { (x / 256) % 256 } }
 spec fn calc(a: nat, b: nat) -> nat { if a == 1 { b } else { a } }
-spec fn from_pair(p: &Pair) -> nat { calc(p.a,p.b) }
+spec fn from_pair(p: Pair) -> nat { calc(p.a,p.b) }
 spec fn inner(a: nat, b: nat) -> nat { calc(a,b) }
 spec fn final(x: nat, a: nat, b: nat) -> nat { (x % 2) + (a % 2) + (b % 2) }
 spec fn mixpair(a: nat, b: nat) -> nat { final(inner(a,b),a,b) }
 spec fn direct(x: nat) -> nat { mixpair(part(x,0),part(x,1)) }
-fn start(o: &out Pair, x: u64) ensures o.a == part(x,0), o.b == part(x,1) {
+fn start(out o: Pair, x: u64) ensures o.a == part(x,0), o.b == part(x,1) {
     o.a := x & 255
     o.b := (x >> 8) & 255
 }
-fn aux(o: &out Word, p: &Pair) ensures o.v == from_pair(p) {
+fn aux(out o: Word, p: Pair) ensures o.v == from_pair(p) {
     o.v := select(p.a == 1,p.b,p.a)
 }
-fn finish(o: &out Word, p: &Word, f: &Pair) ensures o.v == final(p.v,f.a,f.b) {
+fn finish(out o: Word, p: Word, f: Pair) ensures o.v == final(p.v,f.a,f.b) {
     o.v := (p.v & 1) + (f.a & 1) + (f.b & 1)
 }
-extern "C" fn pipeline(o: &out Word, x: u64) ensures o.v == direct(x) stack(256) {
+extern "C" fn pipeline(out o: Word, x: u64) ensures o.v == direct(x) stack(256) {
     frame var p: Pair
     frame var q: Word
     frame var r: Word
-    start(&out p, x)
-    aux(&out q, &p)
-    finish(&out r, &q, &p)
+    start(out p, x)
+    aux(out q, p)
+    finish(out r, q, p)
     o.v := r.v
 }
 """
@@ -2866,22 +2875,22 @@ extern "C" fn pipeline(o: &out Word, x: u64) ensures o.v == direct(x) stack(256)
         # After the conditional blocks the shortcut, try the ordinary
         # proof instead of retrying the chain after every scalar step.
         src = """
-struct Pair { a: u64, b: u64, }
+record Pair { a: u64, b: u64, }
 spec fn part(x: nat, w: nat) -> nat { if w == 0 { x % 256 } else { x / 256 } }
 spec fn choose(x: nat, y: nat, k: nat, w: nat) -> nat {
     if k == 1 { part(x,w) } else { part(y,w) }
 }
-fn split(o: &out Pair, x: u64) ensures o == le_bytes(8, [part(x,i) for i in 0..2]) {
+fn split(out o: Pair, x: u64) ensures o == le_bytes(8, [part(x,i) for i in 0..2]) {
     o.a := x & 255
     o.b := x >> 8
 }
-extern "C" fn pipeline(o: &out Pair, x: u64, y: u64, k: u64<0..2>)
+extern "C" fn pipeline(out o: Pair, x: u64, y: u64, k: u64 in 0..2)
     ensures o == le_bytes(8, [choose(x,y,k,i) for i in 0..2]) stack(128)
 {
     frame var a: Pair
     frame var b: Pair
-    split(&out a, x)
-    split(&out b, y)
+    split(out a, x)
+    split(out b, y)
     o.a := select(k == 1,a.a,b.a)
     o.b := select(k == 1,a.b,b.b)
 }
@@ -2893,32 +2902,32 @@ extern "C" fn pipeline(o: &out Pair, x: u64, y: u64, k: u64<0..2>)
         # Expanding with_pair first reads both fields of the frame argument.
         # This moves the goal index. The final open closes the proof directly.
         src = """
-struct Pair { x: u64, y: u64, }
+record Pair { x: u64, y: u64, }
 spec fn combine(a: nat, b: nat, c: nat, d: nat, i: nat) -> nat {
     if i == 0 { (a % 256) + (c % 256) } else { (b % 256) + (d % 256) }
 }
-spec fn with_pair(a: &Pair, b: &Pair, i: nat) -> nat {
+spec fn with_pair(a: Pair, b: Pair, i: nat) -> nat {
     combine(a.x, a.y, b.x, b.y, i)
 }
 spec fn with_constants(x: nat, y: nat, i: nat) -> nat {
     combine(x, y, 7, 3, i)
 }
-fn init(o: &out Pair, x: u64, y: u64) ensures o.x == x, o.y == y {
+fn init(out o: Pair, x: u64, y: u64) ensures o.x == x, o.y == y {
     o.x := x
     o.y := y
 }
-fn add(o: &out Pair, a: &Pair, b: &Pair)
+fn add(out o: Pair, a: Pair, b: Pair)
     ensures o == le_bytes(8, [with_pair(a,b,i) for i in 0..2])
 {
     o.x := (a.x & 255) + (b.x & 255)
     o.y := (a.y & 255) + (b.y & 255)
 }
-extern "C" fn pipeline(o: &out Pair, a: &Pair)
+extern "C" fn pipeline(out o: Pair, a: Pair)
     ensures o == le_bytes(8, [with_constants(a.x,a.y,i) for i in 0..2]) stack(128)
 {
     frame var b: Pair
-    init(&out b, 7, 3)
-    add(o, a, &b)
+    init(out b, 7, 3)
+    add(o, a, b)
 }
 """
         with patch.dict(os.environ, ODE_PROVE_MAX_ASKS="32"):
@@ -2957,7 +2966,7 @@ spec fn outer(i: nat) -> nat { guard(i) }
 spec fn guard(i: nat) -> nat {
     if i == K { 1 } else { 0 }
 }
-fn outside(i: trace u64) -> trace u64 ensures result == 0 {
+fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
     if i == K { return 0 }
     return 0
 }
@@ -2970,14 +2979,14 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
         self.assertIn("invariant dst[0..i] == f(args)[0..i]", hint)
         self.assertEqual(ode_hl._fmt_write_clause(("dst", "prefix", "j", "bytes(x)")),
                          "dst[0..j] == bytes(x)[0..j]")
-        self.assertIn("&[u8; N]", ode_tool._fixed_count_hint(None, None))
+        self.assertIn("[N]u8", ode_tool._fixed_count_hint(None, None))
         reason = ("refused: the 3-byte call output must cover whole 4-byte words "
                   "of a writable run or whole 8-byte cells of the caller's frame")
         for target in ("arm64", "x86_64"):
             self.assertIn("return the scalar", ode_tool._diagnostic_hint(reason, target) or "")
 
     def test_33_pack_checks_the_supplied_proof_even_for_one_function(self):
-        src = """extern "C" fn twice(x: u64<0..8>) -> u64<0..15>
+        src = """extern "C" fn twice(x: u64 in 0..8) -> u64 in 0..15
     ensures result == x + x
     stack(0)
 {
@@ -3047,7 +3056,7 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
         import subprocess
         # The specification advice channel still reports candidate pairs.
         self.assertEqual(prove.parse_reply("need spec\np 1 3 2 4").same_pairs, ((1, 3), (2, 4)))
-        src = '''extern "C" fn twice(x: u64<0..8>) -> u64<0..15>
+        src = '''extern "C" fn twice(x: u64 in 0..8) -> u64 in 0..15
     ensures result == x + x
     stack(0)
 {
@@ -3264,7 +3273,7 @@ fn outside(i: trace u64) -> trace u64 ensures result == 0 {
         src_ok = """
 spec fn bump(x: nat) -> nat { x + 1 }
 
-spec fn quad_let(buf: &[u8], i: nat) -> nat
+spec fn quad_let(buf: []u8, i: nat) -> nat
 {
     let a = bump(i)
     let a = a + a
@@ -3276,56 +3285,56 @@ spec fn quad_let(buf: &[u8], i: nat) -> nat
     }
 }
 
-spec fn comp_shadow(x: nat) -> [u8; 4]
+spec fn comp_shadow(x: nat) -> [4]u8
 {
     let i = x + 3
     [(i + j) % 256 for j in 0..4]
 }
 
-extern "C" fn eval_quad(buf: &[trace u8], i: trace u64<0..1000000>) -> trace u64
+extern "C" fn eval_quad(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vartime u64
     requires buf.len <= 1000000
     ensures result == quad_let(buf, i)
 {
     let a = i + 1
     let a = a + a
     if i < buf.len {
-        let b: trace u64 = buf[i]
+        let b: vartime u64 = buf[i]
         return a + b
     }
     return a
 }
 """
         src_comp = """
-spec fn comp_outer_i(x: nat) -> [u8; 4]
+spec fn comp_outer_i(x: nat) -> [4]u8
 {
     let i = x + 3
     let base = i
     [(base + i) % 256 for i in 0..4]
 }
 
-extern "C" fn eval_comp(out: &out [trace u8; 4], x: trace u64<0..100>)
-    ensures out == comp_outer_i(x)
+extern "C" fn eval_comp(out dst: [4]vartime u8, x: vartime u64 in 0..100)
+    ensures dst == comp_outer_i(x)
 {
     let base = x + 3
-    out[0] := base
-    out[1] := base + 1
-    out[2] := base + 2
-    out[3] := base + 3
+    dst[0] := base
+    dst[1] := base + 1
+    dst[2] := base + 2
+    dst[3] := base + 3
 }
 """
         src_oob_let = """
-spec fn oob_before_guard(buf: &[u8], i: nat) -> nat
+spec fn oob_before_guard(buf: []u8, i: nat) -> nat
 {
     let v = buf[i]
     if i < buf.len { v } else { 0 }
 }
 
-extern "C" fn read_safe(buf: &[trace u8], i: trace u64<0..1000000>) -> trace u64
+extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vartime u64
     requires buf.len <= 1000000
     ensures result == oob_before_guard(buf, i)
 {
     if i < buf.len {
-        let b: trace u64 = buf[i]
+        let b: vartime u64 = buf[i]
         return b
     }
     return 0
@@ -3369,11 +3378,11 @@ extern "C" fn read_safe(buf: &[trace u8], i: trace u64<0..1000000>) -> trace u64
         3. `_drain_need_same(..., allow_full=True)` on `t same` settles multi-quotient argument equalities (e.g. 254-bit shift-and-add)."""
         # 1. `&[u64; 2]` and `&[u16; 4]` indexing in `spec fn` & `ensures` (const & dynamic index)
         src_u64 = """
-spec fn sum_u64_2(a: &[u64; 2]) -> nat {
+spec fn sum_u64_2(a: [2]u64) -> nat {
     a[0] + a[1]
 }
 
-extern "C" fn add_u64_arr(p: &[trace u64; 2]) -> trace u64
+extern "C" fn add_u64_arr(p: [2]vartime u64) -> vartime u64
     requires p[0] < 1000000, p[1] < 1000000
     ensures result == sum_u64_2(p)
     stack(32)
@@ -3384,16 +3393,16 @@ extern "C" fn add_u64_arr(p: &[trace u64; 2]) -> trace u64
 }
 """
         src_u16 = """
-extern "C" fn pick_u16(p: &[trace u16; 4], k: trace u64<0..4>) -> trace u64
+extern "C" fn pick_u16(p: [4]vartime u16, k: vartime u64 in 0..4) -> vartime u64
     ensures result == p[k]
     stack(32)
 {
-    let v: trace u64 = p[k]
+    let v: vartime u64 = p[k]
     return v
 }
 """
         src_u64_wrong = """
-extern "C" fn bad_u64_idx(p: &[trace u64; 2]) -> trace u64
+extern "C" fn bad_u64_idx(p: [2]vartime u64) -> vartime u64
     ensures result == p[1]
     stack(32)
 {
@@ -3402,9 +3411,9 @@ extern "C" fn bad_u64_idx(p: &[trace u64; 2]) -> trace u64
 """
         # 2. All-trace struct parameter propagation + mixed-trace struct stays oblivious
         src_trace_struct = """
-struct TracePair { hi: trace u64, lo: trace u64 }
+record TracePair { hi: vartime u64, lo: vartime u64 }
 
-extern "C" fn cmp_pair(a: &TracePair, b: &TracePair) -> trace u64<0..2>
+extern "C" fn cmp_pair(a: TracePair, b: TracePair) -> vartime u64 in 0..2
     ensures result == (if a.hi > b.hi { 1 } else { 0 })
     stack(32)
 {
@@ -3415,9 +3424,9 @@ extern "C" fn cmp_pair(a: &TracePair, b: &TracePair) -> trace u64<0..2>
 }
 """
         src_mixed_struct = """
-struct MixedPair { pub_x: trace u64, sec_y: u64 }
+record MixedPair { pub_x: vartime u64, sec_y: u64 }
 
-extern "C" fn leak_mixed(m: &MixedPair) -> trace u64<0..2>
+extern "C" fn leak_mixed(m: MixedPair) -> vartime u64 in 0..2
     ensures result == (if m.sec_y == 0 { 1 } else { 0 })
     stack(32)
 {
@@ -3431,7 +3440,7 @@ extern "C" fn leak_mixed(m: &MixedPair) -> trace u64<0..2>
         P64, B125, B127 = 1 << 64, 1 << 125, 1 << 127
         M61, M62, M63 = (1 << 61) - 1, 1 << 62, (1 << 63) - 1
         src_same_q = f"""
-struct U256 {{ w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64 }}
+record U256 {{ w3: vartime u64, w2: vartime u64, w1: vartime u64, w0: vartime u64 }}
 
 spec fn shl_steps(bh: nat, bl: nat, rem: nat) -> nat
     decreases rem
@@ -3444,15 +3453,15 @@ spec fn shl_steps(bh: nat, bl: nat, rem: nat) -> nat
     }}
 }}
 
-extern "C" fn run_shl_steps(x: &U256, n: trace u64<0..255>) -> trace u64
+extern "C" fn run_shl_steps(x: U256, n: vartime u64 in 0..255) -> vartime u64
     requires x.w3 < {M62}
     ensures result == shl_steps(x.w3 * {P64} + x.w2, x.w1 * {P64} + x.w0, n) / {P64}
     stack(128)
 {{
-    var x3: trace u64 := x.w3
-    var x2: trace u64 := x.w2
-    var x1: trace u64 := x.w1
-    var x0: trace u64 := x.w0
+    var x3: vartime u64 := x.w3
+    var x2: vartime u64 := x.w2
+    var x1: vartime u64 := x.w1
+    var x0: vartime u64 := x.w0
     for i in 0..n
         invariant x3 < {M62}
         invariant shl_steps(x.w3 * {P64} + x.w2, x.w1 * {P64} + x.w0, n)
@@ -3503,14 +3512,14 @@ extern "C" fn run_shl_steps(x: &U256, n: trace u64<0..255>) -> trace u64
     def test_sub64_high_minuend_dual_isa(self):
         """`sub64` keeps minuends >= 3*2^62 as non-negative u64 (not negative), matching `add64`."""
         src_ok = """
-extern "C" fn sub_max(m: trace u64) -> trace u64
+extern "C" fn sub_max(m: vartime u64) -> vartime u64
     ensures result == 18446744073709551615 - m
     stack(32)
 {
     return 18446744073709551615 - m
 }
 
-extern "C" fn sub_hi_bound(a: trace u64, b: trace u64) -> trace u64
+extern "C" fn sub_hi_bound(a: vartime u64, b: vartime u64) -> vartime u64
     requires a + b < 100
     ensures result == 13835058055282163712 - a
     stack(32)
@@ -3519,7 +3528,7 @@ extern "C" fn sub_hi_bound(a: trace u64, b: trace u64) -> trace u64
 }
 """
         src_bad = """
-extern "C" fn sub_hi_underflow(a: trace u64) -> trace u64
+extern "C" fn sub_hi_underflow(a: vartime u64) -> vartime u64
     ensures result == 13835058055282163712 - a
     stack(32)
 {
@@ -3555,7 +3564,7 @@ extern "C" fn sub_hi_underflow(a: trace u64) -> trace u64
         """A private recursive helper that calls another wide private helper must treat clobbered private arg
         registers as clobbered across self-calls rather than leaving call-live parameters not saved."""
         src_ok = """
-spec fn fsum(s: &[u8], a: nat, b: nat, c: nat, d: nat, e: nat, f: nat, g: nat, n: nat) -> nat
+spec fn fsum(s: []u8, a: nat, b: nat, c: nat, d: nat, e: nat, f: nat, g: nat, n: nat) -> nat
     decreases n
 {
     if n == 0 {
@@ -3565,19 +3574,19 @@ spec fn fsum(s: &[u8], a: nat, b: nat, c: nat, d: nat, e: nat, f: nat, g: nat, n
     }
 }
 
-fn wide_add_mod(x0: trace u64<0..1000000>, x1: trace u64<0..1000000>, x2: trace u64<0..1000000>, x3: trace u64<0..1000000>,
-                x4: trace u64<0..1000000>, x5: trace u64<0..1000000>, x6: trace u64<0..1000000>, x7: trace u64<0..1000000>,
-                x8: trace u64<0..1000000>, x9: trace u64<0..1000000>) -> trace u64<0..1024>
+fn wide_add_mod(x0: vartime u64 in 0..1000000, x1: vartime u64 in 0..1000000, x2: vartime u64 in 0..1000000, x3: vartime u64 in 0..1000000,
+                x4: vartime u64 in 0..1000000, x5: vartime u64 in 0..1000000, x6: vartime u64 in 0..1000000, x7: vartime u64 in 0..1000000,
+                x8: vartime u64 in 0..1000000, x9: vartime u64 in 0..1000000) -> vartime u64 in 0..1024
     ensures result == (x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9) % 1024
     stack(64)
 {
     return (x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9) & 1023
 }
 
-fn rec_sum(s: &[trace u8],
-           frame a: trace u64<0..1000>, frame b: trace u64<0..1000>, frame c: trace u64<0..1000>,
-           frame d: trace u64<0..1000>, frame e: trace u64<0..1000>, frame f: trace u64<0..1000>,
-           frame g: trace u64<0..1000>, frame n: trace u64<0..8>) -> trace u64<0..1024>
+fn rec_sum(s: []vartime u8,
+           frame a: vartime u64 in 0..1000, frame b: vartime u64 in 0..1000, frame c: vartime u64 in 0..1000,
+           frame d: vartime u64 in 0..1000, frame e: vartime u64 in 0..1000, frame f: vartime u64 in 0..1000,
+           frame g: vartime u64 in 0..1000, frame n: vartime u64 in 0..8) -> vartime u64 in 0..1024
     requires s.len <= 1000
     decreases n
     ensures result == fsum(s, a, b, c, d, e, f, g, n)
@@ -3585,7 +3594,7 @@ fn rec_sum(s: &[trace u8],
 {
     if n == 0 {
         if a < s.len {
-            let v: trace u64 = s[a]
+            let v: vartime u64 = s[a]
             return wide_add_mod(v, b, c, d, e, f, g, 0, 0, 0)
         }
         return 0
@@ -3595,7 +3604,7 @@ fn rec_sum(s: &[trace u8],
     return wide_add_mod(r1, r2, 0, 0, 0, 0, 0, 0, 0, 0)
 }
 
-extern "C" fn top_rec(s: &[trace u8], n: trace u64<0..8>) -> trace u64<0..1024>
+extern "C" fn top_rec(s: []vartime u8, n: vartime u64 in 0..8) -> vartime u64 in 0..1024
     requires s.len <= 1000
     ensures result == fsum(s, 0, 1, 2, 3, 4, 5, 6, n)
     stack(4096)
@@ -3623,17 +3632,17 @@ extern "C" fn top_rec(s: &[trace u8], n: trace u64<0..8>) -> trace u64<0..1024>
             # non-arg callee-saved registers remain on x86_64 must fail at compile time with HLErr,
             # never emit code that leaves `s_len` in a self-clobbered private argument register.
             src_overflow = src_ok.replace(
-                "fn rec_sum(s: &[trace u8],",
-                "fn rec_sum(out: &out [trace u8; 1], s: &[trace u8],",
+                "fn rec_sum(s: []vartime u8,",
+                "fn rec_sum(out dst: [1]vartime u8, s: []vartime u8,",
             ).replace(
                 "return rec_sum(s,",
-                "frame var tmp: [trace u8; 1]\n    return rec_sum(&tmp, s,",
+                "frame var tmp: [1]vartime u8\n    return rec_sum(out tmp, s,",
             ).replace(
                 "rec_sum(s, a, b, c, d, e, f, g, n - 1)",
-                "rec_sum(out, s, a, b, c, d, e, f, g, n - 1)",
+                "rec_sum(out dst, s, a, b, c, d, e, f, g, n - 1)",
             ).replace(
                 "    frame let r1 = rec_sum(",
-                "    out[0] := 0\n    frame let r1 = rec_sum(",
+                "    dst[0] := 0\n    frame let r1 = rec_sum(",
             )
             p_ov = os.path.join(td, "rec_ov.ode")
             with open(p_ov, "w", encoding="utf-8") as f:
@@ -3646,11 +3655,11 @@ extern "C" fn top_rec(s: &[trace u8], n: trace u64<0..8>) -> trace u64<0..1024>
         # `step` is contextual only in `for i in lo..hi step K`, so identifiers named
         # `step` work cleanly in functions, parameters, locals, and loop upper bounds.
         src = '''
-fn step(step: trace u64<0..16>) -> trace u64
+fn step(step: vartime u64 in 0..16) -> vartime u64
     ensures result == step
     stack(16)
 {
-    var acc: trace u64 := 0
+    var acc: vartime u64 := 0
     for i in 0..step step 1
         invariant i <= step, acc == i
         decreases step - i
@@ -3660,7 +3669,7 @@ fn step(step: trace u64<0..16>) -> trace u64
     return acc
 }
 
-extern "C" fn use_step(n: trace u64<0..8>) -> trace u64
+extern "C" fn use_step(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n * 2
     stack(32)
 {
@@ -3687,31 +3696,31 @@ extern "C" fn use_step(n: trace u64<0..8>) -> trace u64
         # 1. Multi-error HL lowering pass: two reachable helpers exceeding stack(0)
         # are BOTH reported in a single pass, while an unreachable helper's error is omitted.
         src_multi_hl = '''
-fn bad_a(n: trace u64<0..8>) -> trace u64
+fn bad_a(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n
     stack(0)
 {
-    frame var t: trace u64 := n
+    frame var t: vartime u64 := n
     return t
 }
 
-fn bad_b(n: trace u64<0..8>) -> trace u64
+fn bad_b(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n
     stack(0)
 {
-    frame var t: trace u64 := n
+    frame var t: vartime u64 := n
     return t
 }
 
-fn unused_bad(n: trace u64<0..8>) -> trace u64
+fn unused_bad(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n
     stack(0)
 {
-    frame var t: trace u64 := n
+    frame var t: vartime u64 := n
     return t
 }
 
-extern "C" fn top_multi(n: trace u64<0..8>) -> trace u64
+extern "C" fn top_multi(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n + n
     stack(64)
 {
@@ -3733,13 +3742,13 @@ extern "C" fn top_multi(n: trace u64<0..8>) -> trace u64
 
         # 2. Multi-error DirectLowerer pass: two functions with lowering errors reported together.
         src_multi_low = '''
-fn low_a(x: trace u64) -> trace u64
+fn low_a(x: vartime u64) -> vartime u64
     stack(0)
 {
     return x
 }
 
-fn low_b(x: trace u64) -> trace u64
+fn low_b(x: vartime u64) -> vartime u64
     stack(0)
 {
     return x
@@ -3759,11 +3768,11 @@ fn low_b(x: trace u64) -> trace u64
         # `helper_fail` is concretely true (passes prefilter) but lacks the loop invariant,
         # so `odeprove` fails on `h0` and must report `helper_fail` (not `h0`).
         src_bad_pf = '''
-fn helper_fail(n: trace u64<0..8>) -> trace u64
+fn helper_fail(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n
     stack(32)
 {
-    var s: trace u64 := 0
+    var s: vartime u64 := 0
     for i in 0..n
         invariant i <= n
         decreases n - i
@@ -3773,7 +3782,7 @@ fn helper_fail(n: trace u64<0..8>) -> trace u64
     return s
 }
 
-extern "C" fn top_pf(n: trace u64<0..8>) -> trace u64
+extern "C" fn top_pf(n: vartime u64 in 0..8) -> vartime u64
     ensures result == n
     stack(64)
 {
@@ -3792,6 +3801,193 @@ extern "C" fn top_pf(n: trace u64<0..8>) -> trace u64
             self.assertNotIn(" h0 ", raw_str)
             self.assertIn("helper_fail", diag_str)
             self.assertIn("bad_pf.ode", diag_str)
+
+    def test_41_round2_mode_syntax_gates(self):
+        """Causal equivalence and negative gates from `paper/PROPOSALS/ode-mode-syntax.md`."""
+        import ode_exec
+
+        # 1. `vartime fn` expands scalars/elements/locals and canonicalizes to per-type `vartime` only.
+        src_vt = '''
+extern "C" vartime fn pick_max(a: []u8, k: u64 in 0..8) -> u64
+    requires a.len >= 8
+    ensures result == if a[k] > 5 { a[k] } else { 5 }
+    stack(0)
+{
+    let v: u64 = a[k]
+    if v > 5 { return v }
+    return 5
+}
+'''
+        res_map = _pack_both(src_vt, "pick_max")
+        for arch, res in res_map.items():
+            with self.subTest(gate="vartime_fn", arch=arch):
+                self.assertNotIn("vartime fn", res["canonical_ocl"])
+                self.assertIn("contract (a0: []vartime u8, a1: vartime u64 in 0..8) -> vartime u64", res["canonical_ocl"])
+                # Canonical idempotence
+                self.assertEqual(ode_canon.canonicalize(res["canonical_ocl"])["canonical"], res["canonical_ocl"])
+
+        # 2. Disjointness: `f(a, mut a)` rejected; `f(a[0], mut a)` accepted (scalar element is pre-evaluated).
+        src_disj_ok = '''
+fn put0(v: u8, mut dst: [4]u8)
+    ensures dst == old(dst) with [0: v]
+    stack(0)
+{
+    dst[0] := v
+}
+extern "C" fn top_ok(mut a: [4]u8)
+    ensures a == old(a) with [0: old(a)[1]]
+    stack(64)
+{
+    put0(a[1], mut a)
+}
+'''
+        _pack_both(src_disj_ok, "top_ok")
+
+        src_disj_bad = '''
+fn copy_ro(src: [4]u8, mut dst: [4]u8)
+    requires disjoint(src, dst, 1)
+    ensures dst == old(dst) with [0: src[0]]
+    stack(0)
+{
+    dst[0] := src[0]
+}
+extern "C" fn top_bad(mut a: [4]u8)
+    ensures a == old(a)
+    stack(64)
+{
+    copy_ro(a, mut a)
+}
+'''
+        with self.assertRaisesRegex(ode_unified.UnifiedErr, "aliasing"):
+            ode_unified.parse_unified(src_disj_bad, src="disj_bad.ode")
+
+        # 3. Directional `vartime` (`fill(out vt_buf)` rejected) & nominal `record` fields inside `vartime fn`.
+        neg_mode = [
+            (
+                "out_contravariant",
+                '''
+fn fill_ko(out dst: [4]u8, k: u8)
+    ensures dst == [k for i in 0..4]
+    stack(0)
+{
+    for i in 0..4 invariant dst[0..i] == [k for j in 0..i] { dst[i] := k }
+}
+fn caller(k: u8) -> u64 ensures result == 0 stack(64) {
+    var vt_buf: [4]vartime u8
+    fill_ko(out vt_buf, k)
+    return 0
+}
+''',
+                "vartime` destination to `out` parameter",
+            ),
+            (
+                "nominal_record_ko_field_in_vartime_fn",
+                '''
+record Pair { len: vartime u64, key: [4]u8 }
+vartime fn bad_rec(r: Pair) -> u64
+    ensures result == 0
+    stack(0)
+{
+    if r.key[0] == 1 { return 0 }
+    return 0
+}
+''',
+                "kept out of the trace",
+            ),
+            (
+                "vartime_record_type_rejected",
+                '''
+record Pair { a: u64 }
+fn bad(r: vartime Pair) -> u64 ensures result == 0 stack(0) { return 0 }
+''',
+                "mark scalar/element fields inside `record Pair`",
+            ),
+            (
+                "bound_dotted_hint",
+                'fn f(x: u64 in 0..s.MAX) -> u64 ensures result == x stack(0) { return x }',
+                "(s.MAX)",
+            ),
+            (
+                "spec_fn_vartime_rejected",
+                'spec fn g(x: vartime u64) -> nat { x }',
+                "spec fn",
+            ),
+            (
+                "reserved_out_param",
+                'fn f(out: u64) -> u64 ensures result == out stack(0) { return out }',
+                "reserved",
+            ),
+            (
+                "legacy_amp",
+                'fn f(a: &[u8]) -> u64 ensures result == 0 stack(0) { return 0 }',
+                "&",
+            ),
+            (
+                "legacy_array",
+                'fn f(a: [u8; 4]) -> u64 ensures result == 0 stack(0) { return 0 }',
+                "[N]T",
+            ),
+            (
+                "legacy_angle_bound",
+                'fn f(x: u64<0..4>) -> u64 ensures result == x stack(0) { return x }',
+                "u64 in lo..hi",
+            ),
+            (
+                "legacy_trace",
+                'fn f(x: trace u64) -> u64 ensures result == x stack(0) { return x }',
+                "vartime",
+            ),
+            (
+                "legacy_struct",
+                'struct S { a: u64 }',
+                "record",
+            ),
+            (
+                "legacy_match",
+                'fn f(x: vartime u64) -> u64 ensures result == 0 stack(0) { match x { 0 => { return 0 }, _ => { return 0 } } }',
+                "case",
+            ),
+            (
+                "explicit_in_call_arg",
+                'fn g(a: [4]u8) -> u64 ensures result == 0 stack(0) { return 0 }\nfn f(a: [4]u8) -> u64 ensures result == 0 stack(64) { return g(in a) }',
+                "unmarked",
+            ),
+            (
+                "reveal_inside_vartime_fn",
+                'vartime fn f(x: u64) -> u64 ensures result == x reveal x stack(0) { return x }',
+                "vartime",
+            ),
+        ]
+        for label, bad_src, want in neg_mode:
+            with self.subTest(neg_mode=label):
+                with self.assertRaises((ode2_parse.Ode2ParseErr, ode2_type.Ode2TypeErr, ode_unified.UnifiedErr)) as cm:
+                    ode_unified.parse_unified(bad_src, src=f"neg_{label}.ode")
+                self.assertIn(want, str(cm.exception))
+
+        # 4. Nominal all-`vartime` record (including a field literally named `len`) works inside `vartime fn`.
+        src_rec_ok = '''
+record AllVt { len: vartime u64 in 0..5, tag: vartime u64 }
+extern "C" vartime fn ok_rec(r: AllVt) -> u64
+    ensures result == if r.len == 2 { 1 } else { 0 }
+    stack(0)
+{
+    if r.len == 2 { return 1 }
+    return 0
+}
+'''
+        _pack_both(src_rec_ok, "ok_rec")
+
+        # 5. Lean `ExecRead.lean` and Rust `exec_read.rs` BOTH reject legacy `.acc` syntax (`&`, `[u8; N]`, `trace`).
+        with tempfile.TemporaryDirectory() as td:
+            for tag, bad_acc in (
+                ("legacy_amp", b"spec fn f0(a0: &[u8]) -> [1]u8 { [0 for v0 in 0..1] }\nexecutable { requires stdin.len <= 1\n ensures stdout == f0(stdin)\n stack(0) }\n"),
+                ("legacy_arr", b"spec fn f0(a0: []u8) -> [u8; 1] { [0 for v0 in 0..1] }\nexecutable { requires stdin.len <= 1\n ensures stdout == f0(stdin)\n stack(0) }\n"),
+                ("legacy_trace", b"spec fn f0(a0: []trace u8) -> [1]u8 { [0 for v0 in 0..1] }\nexecutable { requires stdin.len <= 1\n ensures stdout == f0(stdin)\n stack(0) }\n"),
+            ):
+                with self.subTest(exec_read_neg=tag):
+                    vr = ode_exec.replay_entry(td, "x86-64", bad_acc, bad_acc, ["fn _start", "i 0 1 .ret"], b"", "both")
+                    for vn in ("odeverify", "verify2"):
+                        self.assertFalse(vr[vn]["ok"], (tag, vn, vr))
 
 
 if __name__ == "__main__":

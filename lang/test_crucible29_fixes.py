@@ -11,12 +11,12 @@ import ode_tool as tool
 class TestProofQuestions(unittest.TestCase):
     def test_source_rejections_distinguish_constant_from_relative_bounds(self):
         import ode_unified
-        field = '''struct Header { block: u64, }
-fn header(out: &out Header, s: &[u8])
-    ensures out.block == 0, out.block <= s.len
+        field = '''record Header { block: u64, }
+fn header(out dst: Header, s: []u8)
+    ensures dst.block == 0, dst.block <= s.len
     stack(0)
 {
-    out.block := 0
+    dst.block := 0
 }
 '''
         result = '''fn left_w(x: u64) -> u64
@@ -27,8 +27,8 @@ fn header(out: &out Header, s: &[u8])
 }
 '''
         nested = '''fn sym_of(x: u64) -> u64 ensures result == x stack(0) { return x }
-fn write(out: &out [u8; 1]) ensures out == [0] stack(32) {
-    out[0] := u8(sym_of(0))
+fn write(out dst: [1]u8) ensures dst == [0] stack(32) {
+    dst[0] := u8(sym_of(0))
 }
 '''
         for target in ('arm64', 'x86_64'):
@@ -46,22 +46,22 @@ fn write(out: &out [u8; 1]) ensures out == [0] stack(32) {
 
     def test_loop_can_overwrite_a_dropped_local_run(self):
         import ode_audit
-        src = '''struct Box { a: u64, }
-fn set_box(out: &out Box, a: u64)
-    ensures out.a == a
+        src = '''record Box { a: u64, }
+fn set_box(out dst: Box, a: u64)
+    ensures dst.a == a
 {
-    out.a := a
+    dst.a := a
 }
-extern "C" fn change(n: trace u64<0..9>) -> u64
+extern "C" fn change(n: vartime u64 in 0..9) -> u64
     ensures result == n
     stack(128)
 {
     var b: Box
-    set_box(&out b,0)
+    set_box(out b,0)
     for i in 0..n
         invariant i <= n
     {
-        set_box(&out b,i)
+        set_box(out b,i)
     }
     return n
 }

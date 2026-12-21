@@ -4,9 +4,9 @@
 // satisfies the exact same five canonical `.acc` Contract IDs as `alice_blake3_stream.ode` on both
 // x86-64 and AArch64, so Bob links either library into his pre-proved `_start` without re-proving.
 
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn g4_v2(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+spec fn g4_v2(q: [4]u32, x: u32, y: u32) -> [4]u32 {
     let a1 = q[0] +% q[1] +% x
     let d1 = (q[3] ^ a1) >>> 16
     let c1 = q[2] +% d1
@@ -18,7 +18,7 @@ spec fn g4_v2(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
     [a2, b2, c2, d2]
 }
 
-spec fn round_v2(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+spec fn round_v2(v: [16]u32, m: [16]u32) -> [16]u32 {
     let c0 = g4_v2([v[0], v[4], v[8],  v[12]], m[0],  m[1])
     let c1 = g4_v2([v[1], v[5], v[9],  v[13]], m[2],  m[3])
     let c2 = g4_v2([v[2], v[6], v[10], v[14]], m[4],  m[5])
@@ -35,14 +35,14 @@ spec fn round_v2(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
     ]
 }
 
-spec fn perm_v2(m: &[u32; 16]) -> [u32; 16] {
+spec fn perm_v2(m: [16]u32) -> [16]u32 {
     [
         m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
         m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
     ]
 }
 
-spec fn comp_v2(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+spec fn comp_v2(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
@@ -67,15 +67,15 @@ spec fn comp_v2(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) ->
     ]
 }
 
-spec fn byte_at_v2(msg: &[u8], off: nat, i: nat) -> u8 {
+spec fn byte_at_v2(msg: []u8, off: nat, i: nat) -> u8 {
     if off + i < msg.len { msg[off + i] } else { 0 }
 }
 
-spec fn blk_at_v2(msg: &[u8], off: nat) -> [u8; 64] {
+spec fn blk_at_v2(msg: []u8, off: nat) -> [64]u8 {
     [byte_at_v2(msg, off, i) for i in 0..64]
 }
 
-spec fn chunk_nonroot_v2(cv: &[u32; 8], msg: &[u8], off: nat, t: u64) -> [u32; 8]
+spec fn chunk_nonroot_v2(cv: [8]u32, msg: []u8, off: nat, t: u64) -> [8]u32
     requires off <= msg.len
     decreases msg.len - off
 {
@@ -95,7 +95,7 @@ spec fn chunk_nonroot_v2(cv: &[u32; 8], msg: &[u8], off: nat, t: u64) -> [u32; 8
     }
 }
 
-spec fn chunk_root_v2(cv: &[u32; 8], msg: &[u8], off: nat) -> [u32; 8]
+spec fn chunk_root_v2(cv: [8]u32, msg: []u8, off: nat) -> [8]u32
     requires off <= msg.len
     decreases msg.len - off
 {
@@ -115,7 +115,7 @@ spec fn chunk_root_v2(cv: &[u32; 8], msg: &[u8], off: nat) -> [u32; 8]
     }
 }
 
-spec fn cv_nonroot_v2(msg: &[u8], t: u64) -> [u32; 8] {
+spec fn cv_nonroot_v2(msg: []u8, t: u64) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -123,7 +123,7 @@ spec fn cv_nonroot_v2(msg: &[u8], t: u64) -> [u32; 8] {
     chunk_nonroot_v2(iv, msg, 0, t)
 }
 
-spec fn cv_root_v2(msg: &[u8]) -> [u32; 8] {
+spec fn cv_root_v2(msg: []u8) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -131,15 +131,15 @@ spec fn cv_root_v2(msg: &[u8]) -> [u32; 8] {
     chunk_root_v2(iv, msg, 0)
 }
 
-spec fn slot_byte_v2(st: &[u8; 1728], k: nat, i: nat) -> u8 {
+spec fn slot_byte_v2(st: [1728]u8, k: nat, i: nat) -> u8 {
     st[32 * k + i]
 }
 
-spec fn slot_bytes_v2(st: &[u8; 1728], k: nat) -> [u8; 32] {
+spec fn slot_bytes_v2(st: [1728]u8, k: nat) -> [32]u8 {
     [slot_byte_v2(st, k, i) for i in 0..32]
 }
 
-spec fn parent_merge_v2(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] {
+spec fn parent_merge_v2(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -151,11 +151,11 @@ spec fn parent_merge_v2(left: &[u32; 8], right: &[u32; 8], fl: nat) -> [u32; 8] 
     comp_v2(iv, blk, counter(0), 64, fl)
 }
 
-spec fn parent_cv_v2(st: &[u8; 1728], k: nat, right: &[u32; 8], fl: nat) -> [u32; 8] {
+spec fn parent_cv_v2(st: [1728]u8, k: nat, right: [8]u32, fl: nat) -> [8]u32 {
     parent_merge_v2(words(slot_bytes_v2(st, k)), right, fl)
 }
 
-spec fn carry_cv_v2(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32; 8]
+spec fn carry_cv_v2(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
     requires k <= 54
     decreases 54 - k
 {
@@ -181,7 +181,7 @@ spec fn target_lvl_v2(rem: nat, k: nat) -> nat
     }
 }
 
-spec fn push_byte_v2(st: &[u8; 1728], cvb: &[u8; 32], target: nat, j: nat) -> u8 {
+spec fn push_byte_v2(st: [1728]u8, cvb: [32]u8, target: nat, j: nat) -> u8 {
     if j < target * 32 {
         0
     } else if j < target * 32 + 32 {
@@ -191,20 +191,20 @@ spec fn push_byte_v2(st: &[u8; 1728], cvb: &[u8; 32], target: nat, j: nat) -> u8
     }
 }
 
-spec fn carried_cv_v2(st: &[u8; 1728], chunk: &[u8; 1024], n_chunks: nat) -> [u32; 8] {
+spec fn carried_cv_v2(st: [1728]u8, chunk: [1024]u8, n_chunks: nat) -> [8]u32 {
     let cv0 = cv_nonroot_v2(chunk, counter(n_chunks))
     carry_cv_v2(cv0, st, n_chunks, 0)
 }
 
-spec fn push_table_v2(st: &[u8; 1728], cvb: &[u8; 32], target: nat) -> [u8; 1728] {
+spec fn push_table_v2(st: [1728]u8, cvb: [32]u8, target: nat) -> [1728]u8 {
     [push_byte_v2(st, cvb, target, j) for j in 0..1728]
 }
 
-spec fn store_spec_v2(st: &[u8; 1728], cvb: &[u8; 32], n_chunks: nat) -> [u8; 1728] {
+spec fn store_spec_v2(st: [1728]u8, cvb: [32]u8, n_chunks: nat) -> [1728]u8 {
     push_table_v2(st, cvb, target_lvl_v2(n_chunks, 0))
 }
 
-spec fn merge_root_v2(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32; 8]
+spec fn merge_root_v2(cv: [8]u32, st: [1728]u8, rem: nat, k: nat) -> [8]u32
     requires k <= 54
     decreases 54 - k
 {
@@ -221,7 +221,7 @@ spec fn merge_root_v2(cv: &[u32; 8], st: &[u8; 1728], rem: nat, k: nat) -> [u32;
     }
 }
 
-spec fn finish_spec_v2(st: &[u8; 1728], last: &[u8], n_chunks: nat) -> [u32; 8] {
+spec fn finish_spec_v2(st: [1728]u8, last: []u8, n_chunks: nat) -> [8]u32 {
     if n_chunks == 0 {
         cv_root_v2(last)
     } else {
@@ -230,19 +230,19 @@ spec fn finish_spec_v2(st: &[u8; 1728], last: &[u8], n_chunks: nat) -> [u32; 8] 
     }
 }
 
-spec fn empty_spec_v2() -> [u8; 1728] {
+spec fn empty_spec_v2() -> [1728]u8 {
     [u8(0) for j in 0..1728]
 }
 
-spec fn st_byte_v2(s: &[u8; 1728], i: nat) -> u8 {
+spec fn st_byte_v2(s: [1728]u8, i: nat) -> u8 {
     s[i]
 }
 
-spec fn st_copy_v2(s: &[u8; 1728]) -> [u8; 1728] {
+spec fn st_copy_v2(s: [1728]u8) -> [1728]u8 {
     [st_byte_v2(s, i) for i in 0..1728]
 }
 
-inline fn g_step_alt(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx: u32x4, my: u32x4) {
+inline fn g_step_alt(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4, mx: u32x4, my: u32x4) {
     a := (a +% b) +% mx
     d := vec.rotr32(d ^ a, 16)
     c := c +% d
@@ -253,7 +253,7 @@ inline fn g_step_alt(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4,
     b := vec.rotr32(b ^ c, 7)
 }
 
-inline fn permute_alt(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u32x4) {
+inline fn permute_alt(mut m0: u32x4, mut m1: u32x4, mut m2: u32x4, mut m3: u32x4) {
     let t0: u32x4 = unpacklo32(m0, m1)
     let t1: u32x4 = unpackhi32(m0, m1)
     let t3: u32x4 = unpackhi32(m2, m3)
@@ -274,11 +274,11 @@ inline fn permute_alt(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u
 }
 
 fn compress_v2(
-    h: &mut [u32; 8] ~> [u32; 8],
-    m: &[u32; 16],
+    mut h: [8]u32 ~> [8]u32,
+    m: [16]u32,
     t: u64,
     length: u32,
-    flags: trace u32,
+    flags: vartime u32,
 )
     ensures h == comp_v2(old(h), m, t, length, flags)
     stack(0)
@@ -316,7 +316,7 @@ fn compress_v2(
     h.u32x4(16) := v1 ^ v3
 }
 
-fn fill_block_v2(blk: &out [u8; 64], msg: &[u8], off: trace u32)
+fn fill_block_v2(out blk: [64]u8, msg: []u8, off: vartime u32)
     requires off <= msg.len
     ensures blk == blk_at_v2(msg, off)
     stack(0)
@@ -333,65 +333,65 @@ fn fill_block_v2(blk: &out [u8; 64], msg: &[u8], off: trace u32)
 }
 
 fn walk_chunk_nonroot_v2(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    msg: &[u8],
-    off: trace u32,
-    rem: trace u32,
-    t: trace u64,
+    mut cv: [8]u32 ~> [8]u32,
+    msg: []u8,
+    off: vartime u32,
+    rem: vartime u32,
+    t: vartime u64,
 )
     requires off + rem == msg.len, msg.len <= 1024
     ensures cv == chunk_nonroot_v2(old(cv), msg, off, t)
     decreases rem
     stack(192 + 192 * (rem / 64))
 {
-    var blk: align(8) [u8; 64]
-    fill_block_v2(&out blk, msg, off)
+    var blk: [64]u8 align(8)
+    fill_block_v2(out blk, msg, off)
     if rem > 64 {
         if off != 0 {
-            compress_v2(cv, &blk, t, 64, 0)
+            compress_v2(cv, blk, t, 64, 0)
         } else {
-            compress_v2(cv, &blk, t, 64, 1)
+            compress_v2(cv, blk, t, 64, 1)
         }
         walk_chunk_nonroot_v2(cv, msg, off + 64, rem - 64, t)
     } else {
         if off != 0 {
-            compress_v2(cv, &blk, t, rem, 2)
+            compress_v2(cv, blk, t, rem, 2)
         } else {
-            compress_v2(cv, &blk, t, rem, 3)
+            compress_v2(cv, blk, t, rem, 3)
         }
     }
 }
 
 fn walk_chunk_root_v2(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    msg: &[u8],
-    off: trace u32,
-    rem: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    msg: []u8,
+    off: vartime u32,
+    rem: vartime u32,
 )
     requires off + rem == msg.len, msg.len <= 1024
     ensures cv == chunk_root_v2(old(cv), msg, off)
     decreases rem
     stack(192 + 192 * (rem / 64))
 {
-    var blk: align(8) [u8; 64]
-    fill_block_v2(&out blk, msg, off)
+    var blk: [64]u8 align(8)
+    fill_block_v2(out blk, msg, off)
     if rem > 64 {
         if off != 0 {
-            compress_v2(cv, &blk, 0, 64, 0)
+            compress_v2(cv, blk, 0, 64, 0)
         } else {
-            compress_v2(cv, &blk, 0, 64, 1)
+            compress_v2(cv, blk, 0, 64, 1)
         }
         walk_chunk_root_v2(cv, msg, off + 64, rem - 64)
     } else {
         if off != 0 {
-            compress_v2(cv, &blk, 0, rem, 10)
+            compress_v2(cv, blk, 0, rem, 10)
         } else {
-            compress_v2(cv, &blk, 0, rem, 11)
+            compress_v2(cv, blk, 0, rem, 11)
         }
     }
 }
 
-fn read_slot_v2(slot: &out [u8; 32], st: &[u8; 1728], k: trace u32)
+fn read_slot_v2(out slot: [32]u8, st: [1728]u8, k: vartime u32)
     requires k < 54
     ensures slot == slot_bytes_v2(st, k)
     stack(0)
@@ -405,43 +405,43 @@ fn read_slot_v2(slot: &out [u8; 32], st: &[u8; 1728], k: trace u32)
 }
 
 fn parent_comp_v2(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    left: &[u32; 8],
-    fl: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    left: [8]u32,
+    fl: vartime u32,
 )
     requires fl <= 12
     ensures cv == parent_merge_v2(left, old(cv), fl)
     stack(192)
 {
-    var pblk: align(8) [u32; 16]
-    var pcv: align(8) [u32; 8]
+    var pblk: [16]u32 align(8)
+    var pcv: [8]u32 align(8)
     pblk.u32x4(32) := cv.u32x4(0)
     pblk.u32x4(48) := cv.u32x4(16)
     pblk.u32x4(0) := left.u32x4(0)
     pblk.u32x4(16) := left.u32x4(16)
     pcv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
     pcv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
-    compress_v2(&mut pcv, &pblk, 0, 64, fl)
+    compress_v2(mut pcv, pblk, 0, 64, fl)
     cv.u32x4(16) := pcv.u32x4(16)
     cv.u32x4(0) := pcv.u32x4(0)
 }
 
-fn parent_step_v2(cv: &mut [u32; 8] ~> [u32; 8], st: &[u8; 1728], k: trace u32, fl: trace u32)
+fn parent_step_v2(mut cv: [8]u32 ~> [8]u32, st: [1728]u8, k: vartime u32, fl: vartime u32)
     requires k < 54, fl <= 12
     ensures cv == parent_cv_v2(st, k, old(cv), fl)
     stack(512)
 {
-    var left: align(8) [u8; 32]
-    read_slot_v2(&out left, st, k)
-    parent_comp_v2(cv, &left, fl)
+    var left: [32]u8 align(8)
+    read_slot_v2(out left, st, k)
+    parent_comp_v2(cv, left, fl)
 }
 
 fn carry_walk_v2(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    st: &[u8; 1728],
-    rem: trace usize,
-    k: trace u32,
-    left: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    st: [1728]u8,
+    rem: vartime usize,
+    k: vartime u32,
+    left: vartime u32,
 )
     requires k + left == 54
     ensures cv == carry_cv_v2(old(cv), st, rem, k)
@@ -466,7 +466,7 @@ fn carry_walk_v2(
     carry_walk_v2(cv, st, rem >> 1, k + 1, left - 1)
 }
 
-fn target_walk_v2(rem: trace usize, k: trace u32, left: trace u32) -> (res: trace u32)
+fn target_walk_v2(rem: vartime usize, k: vartime u32, left: vartime u32) -> (res: vartime u32)
     requires k + left == 54
     ensures res == target_lvl_v2(rem, k), res <= 54
     decreases left
@@ -481,7 +481,7 @@ fn target_walk_v2(rem: trace usize, k: trace u32, left: trace u32) -> (res: trac
     return k
 }
 
-fn write_pushed_v2(out_st: &out [u8; 1728], st: &[u8; 1728], cvb: &[u8; 32], target: trace u32)
+fn write_pushed_v2(out out_st: [1728]u8, st: [1728]u8, cvb: [32]u8, target: vartime u32)
     requires target <= 54
     ensures out_st == push_table_v2(st, cvb, target)
     stack(0)
@@ -502,11 +502,11 @@ fn write_pushed_v2(out_st: &out [u8; 1728], st: &[u8; 1728], cvb: &[u8; 32], tar
 }
 
 fn merge_walk_v2(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    st: &[u8; 1728],
-    rem: trace usize,
-    k: trace u32,
-    left: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    st: [1728]u8,
+    rem: vartime usize,
+    k: vartime u32,
+    left: vartime u32,
 )
     requires k + left == 54
     ensures cv == merge_root_v2(old(cv), st, rem, k)
@@ -539,7 +539,7 @@ fn merge_walk_v2(
     merge_walk_v2(cv, st, rem >> 1, k + 1, left - 1)
 }
 
-extern "C" fn b3_init_v2(out_st: &out [u8; 1728])
+extern "C" fn b3_init_v2(out out_st: [1728]u8)
     ensures out_st == empty_spec_v2()
     stack(0)
 {
@@ -550,7 +550,7 @@ extern "C" fn b3_init_v2(out_st: &out [u8; 1728])
     }
 }
 
-extern "C" fn b3_copy_st_v2(dst: &out [u8; 1728], src: &[u8; 1728])
+extern "C" fn b3_copy_st_v2(out dst: [1728]u8, src: [1728]u8)
     ensures dst == st_copy_v2(src)
     stack(0)
 {
@@ -562,28 +562,28 @@ extern "C" fn b3_copy_st_v2(dst: &out [u8; 1728], src: &[u8; 1728])
 }
 
 extern "C" fn b3_compute_carried_cv_v2(
-    out_cv: &out [u32; 8],
-    st: &[u8; 1728],
-    chunk: &[u8; 1024],
-    n_chunks: trace usize,
+    out out_cv: [8]u32,
+    st: [1728]u8,
+    chunk: [1024]u8,
+    n_chunks: vartime usize,
 )
     ensures out_cv == carried_cv_v2(st, chunk, n_chunks)
     stack(12288)
 {
-    var cv: align(8) [u32; 8]
+    var cv: [8]u32 align(8)
     cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
-    walk_chunk_nonroot_v2(&mut cv, chunk, 0, 1024, n_chunks)
-    carry_walk_v2(&mut cv, st, n_chunks, 0, 54)
+    walk_chunk_nonroot_v2(mut cv, chunk, 0, 1024, n_chunks)
+    carry_walk_v2(mut cv, st, n_chunks, 0, 54)
     out_cv.u32x4(16) := cv.u32x4(16)
     out_cv.u32x4(0) := cv.u32x4(0)
 }
 
 extern "C" fn b3_store_cv_v2(
-    out_st: &out [u8; 1728],
-    st: &[u8; 1728],
-    cvb: &[u8; 32],
-    n_chunks: trace usize,
+    out out_st: [1728]u8,
+    st: [1728]u8,
+    cvb: [32]u8,
+    n_chunks: vartime usize,
 )
     ensures out_st == store_spec_v2(st, cvb, n_chunks)
     stack(4096)
@@ -593,24 +593,24 @@ extern "C" fn b3_store_cv_v2(
 }
 
 extern "C" fn b3_finalize_v2(
-    out: &out [u32; 8],
-    st: &[u8; 1728],
-    last: &[u8],
-    n_chunks: trace usize,
+    out dst: [8]u32,
+    st: [1728]u8,
+    last: []u8,
+    n_chunks: vartime usize,
 )
     requires last.len <= 1024
-    ensures out == finish_spec_v2(st, last, n_chunks)
+    ensures dst == finish_spec_v2(st, last, n_chunks)
     stack(16384)
 {
-    var cv: align(8) [u32; 8]
+    var cv: [8]u32 align(8)
     cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     if n_chunks != 0 {
-        walk_chunk_nonroot_v2(&mut cv, last, 0, last.len, n_chunks)
-        merge_walk_v2(&mut cv, st, n_chunks, 0, 54)
+        walk_chunk_nonroot_v2(mut cv, last, 0, last.len, n_chunks)
+        merge_walk_v2(mut cv, st, n_chunks, 0, 54)
     } else {
-        walk_chunk_root_v2(&mut cv, last, 0, last.len)
+        walk_chunk_root_v2(mut cv, last, 0, last.len)
     }
-    out.u32x4(16) := cv.u32x4(16)
-    out.u32x4(0) := cv.u32x4(0)
+    dst.u32x4(16) := cv.u32x4(16)
+    dst.u32x4(0) := cv.u32x4(0)
 }

@@ -1,6 +1,6 @@
 // true if every byte of a is zero, else false (portable Ode 2.0).
 
-spec fn zero_from(a: &[u8], at: nat) -> bool
+spec fn zero_from(a: []u8, at: nat) -> bool
     requires at <= a.len
     decreases a.len - at
 {
@@ -9,9 +9,9 @@ spec fn zero_from(a: &[u8], at: nat) -> bool
     else { zero_from(a, at + 1) }
 }
 
-spec fn zeros(a: &[u8]) -> bool { zero_from(a, 0) }
+spec fn zeros(a: []u8) -> bool { zero_from(a, 0) }
 
-extern "C" fn all_zero(a: &[trace u8]) -> trace bool
+extern "C" fn all_zero(a: []vartime u8) -> vartime bool
     ensures result == zeros(a)
     stack(0)
 {

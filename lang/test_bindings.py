@@ -104,13 +104,13 @@ extern "C" fn apply(b: u8) -> u64 ensures result == plus(b) stack(0) { return st
     def test_a_value_field_is_not_an_import(self):
         self.math.write_text('const len: u64 = 7\n')
         self.entry.write_text('''use lib = "math.ode"
-extern "C" fn apply(lib: &[trace u8]) -> trace u64
+extern "C" fn apply(lib: []vartime u8) -> vartime u64
     requires lib.len <= 64
     ensures result == lib.len
     stack(0)
 { return lib.len }
 ''')
-        wanted = ode_canon.canonicalize('''contract (s: &[trace u8]) -> trace u64 {
+        wanted = ode_canon.canonicalize('''contract (s: []vartime u8) -> vartime u64 {
     requires s.len <= 64
     ensures result == s.len
     stack(0)
@@ -135,14 +135,14 @@ extern "C" fn apply(x: u8) -> u64 ensures result == lib.{spec}(x) stack(0) {{
                     self.assertEqual(self.pack(target)['verdict'], 'shown')
 
     def test_template_and_loop_indices_reach_local_types(self):
-        self.math.write_text('''type Row[k: nat] = [u8; k * 8]
+        self.math.write_text('''type Row[k: nat] = [(k * 8)]u8
 inline fn size(comptime n: u64) -> u64 {
     var tmp: Row[n]
     return tmp.len
 }
-inline fn sizes(dst: &out [u8; 2], comptime n: u64) {
+inline fn sizes(out dst: [2]u8, comptime n: u64) {
     unroll j in 0..2 {
-        var tmp: [u8; n * (1 + j)]
+        var tmp: [(n * (1 + j))]u8
         dst[j] := tmp.len
     }
 }
@@ -150,10 +150,10 @@ inline fn sizes(dst: &out [u8; 2], comptime n: u64) {
         # A type name belongs to the file where the template is defined.
         # A qualified call is legal. A field expression is not a type.
         direct = '''use lib = "math.ode"
-type Row[n: nat] = [u8; n * 4]
+type Row[n: nat] = [(n * 4)]u8
 extern "C" fn apply() -> u64 ensures result == 40 stack(48) {
     var left: Row[4]
-    var right: [u8; 24]
+    var right: [24]u8
     return left.len + right.len
 }
 '''
@@ -164,7 +164,7 @@ extern "C" fn apply() -> u64 ensures result == 40 stack(48) {
             with self.subTest(arch=arch, expansion='indexed alias'):
                 self.entry.write_text(direct)
                 expected = self.pack(arch)['binary_b32']
-                self.entry.write_text(direct.replace('Row[4]', '[u8; 2 * 8]'))
+                self.entry.write_text(direct.replace('Row[4]', '[2 * 8]u8'))
                 self.assertEqual(self.pack(arch)['binary_b32'], expected)
                 self.entry.write_text(direct.split('    var left:', 1)[0] + '''    let a = lib.size(2)
     let b = lib.size(1 + 2)
@@ -177,16 +177,16 @@ extern "C" fn apply() -> u64 ensures result == 40 stack(48) {
                     self.pack(arch)
             with self.subTest(arch=arch, expansion='loop'):
                 self.entry.write_text('''use lib = "math.ode"
-extern "C" fn apply(dst: &out [u8; 2]) ensures dst == [8, 16] stack(32) {
+extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
     lib.sizes(dst, 8)
 }
 ''')
                 expected = self.pack(arch)['binary_b32']
                 # The same index in a function body used to reach the
                 # allocator too late to determine the buffer length.
-                self.entry.write_text('''extern "C" fn apply(dst: &out [u8; 2]) ensures dst == [8, 16] stack(32) {
+                self.entry.write_text('''extern "C" fn apply(out dst: [2]u8) ensures dst == [8, 16] stack(32) {
     unroll j in 0..2 {
-        var tmp: [u8; 8 * (1 + j)]
+        var tmp: [(8 * (1 + j))]u8
         dst[j] := tmp.len
     }
 }
@@ -217,13 +217,13 @@ extern "C" fn apply(x: u8) -> u64 ensures result == x + 5 stack(0) {
         import odec
         # A target block followed by portable code is not the whole body.
         # Its local result supplies n. Only the caller returns from apply.
-        text = '''inline fn choose(x: trace u8, comptime k: u64) -> trace u64 {
+        text = '''inline fn choose(x: vartime u8, comptime k: u64) -> vartime u64 {
     for TARGET {
         if k == 1 { let v = x + 1 return v }
     }
     return x
 }
-extern "C" fn apply(x: trace u8) -> trace u64
+extern "C" fn apply(x: vartime u8) -> vartime u64
     ensures result == x + DELTA
     stack(0)
 {
@@ -272,11 +272,11 @@ extern "C" fn apply(x: trace u8) -> trace u64
     def test_runtime_branch_in_a_template_cannot_return_from_the_caller(self):
         # The template returns 7 or 3, so the caller should add one to
         # either. A return that survives expansion could skip the add.
-        text = '''inline fn choose(x: trace u8) -> trace u64 {
+        text = '''inline fn choose(x: vartime u8) -> vartime u64 {
     if x == 1 { return 7 }
     return 3
 }
-extern "C" fn apply(x: trace u8) -> trace u64
+extern "C" fn apply(x: vartime u8) -> vartime u64
     ensures result == if x == 1 { 8 } else { 4 }
     stack(64)
 {
@@ -299,8 +299,8 @@ extern "C" fn apply(x: trace u8) -> trace u64
                 # Separate proof boundary: a callable helper verifies on
                 # its own. Reading its conditional equation at an ordinary
                 # call still asks for a comparison before the return split.
-                helper = text.replace('inline fn', 'fn').replace('-> trace u64 {',
-                    '-> trace u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
+                helper = text.replace('inline fn', 'fn').replace('-> vartime u64 {',
+                    '-> vartime u64 ensures result == if x == 1 { 7 } else { 3 } stack(0) {')
                 self.entry.write_text(helper)
                 self.assertEqual(ode_audit.pack_verified(str(self.entry), str(self.obj), fn_name='choose',
                                                         target=arch, c_abi=True, verifier='both')['verdict'], 'shown')
@@ -317,7 +317,7 @@ extern "C" fn apply(x: trace u8) -> trace u64
                 self.assertIn('case split at return', message)
 
     def test_expansion_is_bounded_and_runtime_counts_stay_in_loops(self):
-        src = '''extern "C" fn apply(n: trace u64) -> u64 ensures result == 0 {
+        src = '''extern "C" fn apply(n: vartime u64) -> u64 ensures result == 0 {
     unroll i in 0..LIMIT { unroll j in 0..100 { let n = i + j } }
     return 0
 }
@@ -348,19 +348,19 @@ extern "C" fn apply(x: trace u8) -> trace u64
     def test_void_template_branches_end_in_calls(self):
         # The call at the end of each arm is a statement. A compile-time
         # choice must emit just the same code as the selected arm alone.
-        body = '''inline fn put(dst: &out [u8; 1], n: u8) {
+        body = '''inline fn put(out dst: [1]u8, n: u8) {
     dst[0] := n
 }
-inline fn choose(dst: &out [u8; 1], n: u8, comptime side: u64) {
+inline fn choose(out dst: [1]u8, n: u8, comptime side: u64) {
     BRANCH
 }
-extern "C" fn apply(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(96) {
+extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
     choose(dst, n, 0)
 }
 '''
         arm = 'put(dst, n)'
-        call = body.replace('inline fn put(dst: &out [u8; 1], n: u8) {',
-                            'fn put(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(0) {')
+        call = body.replace('inline fn put(out dst: [1]u8, n: u8) {',
+                            'fn put(out dst: [1]u8, n: u8) ensures dst == [n] stack(0) {')
         for arch in ('x86_64', 'arm64'):
             for code in (body, call):
                 self.entry.write_text(code.replace('BRANCH', arm))
@@ -383,10 +383,10 @@ extern "C" fn apply(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(96) {
                          {'odeverify': 1, 'verify2': 1}, bad)
 
     def test_scalar_bytes_across_a_call(self):
-        body = '''fn put(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(0) {
+        body = '''fn put(out dst: [1]u8, n: u8) ensures dst == [n] stack(0) {
     dst[0] := n
 }
-extern "C" fn apply(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(96) {
+extern "C" fn apply(out dst: [1]u8, n: u8) ensures dst == [n] stack(96) {
     put(dst, n)
 }
 '''
@@ -402,12 +402,12 @@ extern "C" fn apply(dst: &out [u8; 1], n: u8) ensures dst == [n] stack(96) {
                         self.pack(arch)
 
     def test_overlapping_output_intervals_replace_only_the_written_bytes(self):
-        body = '''fn three(d: &out [u8; 3], a: u8, b: u8) ensures d == [a, b, 3] stack(0) {
+        body = '''fn three(out d: [3]u8, a: u8, b: u8) ensures d == [a, b, 3] stack(0) {
     d[0] := a
     d[1] := b
     d[2] := 3
 }
-extern "C" fn apply(dst: &out [u8; 6], n: u8) ensures dst == [8, n, 2, 5, n, 3] stack(128) {
+extern "C" fn apply(out dst: [6]u8, n: u8) ensures dst == [8, n, 2, 5, n, 3] stack(128) {
     dst[0] := 8
     three(dst + 1, n, 2)
     three(dst + 3, 5, n)
@@ -427,9 +427,9 @@ extern "C" fn apply(dst: &out [u8; 6], n: u8) ensures dst == [8, n, 2, 5, n, 3] 
                         self.pack(arch)
 
     def test_output_words_survive_only_calls_that_leave_them_alone(self):
-        text = '''spec fn copy(src: &[u32; 4]) -> [u32; 4] { [src[i] for i in 0..4] }
+        text = '''spec fn copy(src: [4]u32) -> [4]u32 { [src[i] for i in 0..4] }
 fn keep(x: u8) -> u8 ensures result == x stack(0) { return x }
-extern "C" fn apply(dst: &out [u32; 4], src: &[u32; 4], n: u8) -> u8
+extern "C" fn apply(out dst: [4]u32, src: [4]u32, n: u8) -> u8
     ensures dst == copy(src)
     ensures result == n
     stack(96)
@@ -445,9 +445,9 @@ extern "C" fn apply(dst: &out [u32; 4], src: &[u32; 4], n: u8) -> u8
                     code = text.replace('let x = keep(n)\n    return x', call)
                     self.entry.write_text(code)
                     self.assertEqual(self.pack(arch)['verdict'], 'shown')
-            overlap = '''spec fn copy(s: &[u32; 4]) -> [u32; 4] { [s[i] for i in 0..4] }
-fn put(d: &out [u8; 1]) ensures d == [0] stack(0) { d[0] := 0 }
-extern "C" fn apply(dst: &out [u8; 16], src: &[u32; 4])
+            overlap = '''spec fn copy(s: [4]u32) -> [4]u32 { [s[i] for i in 0..4] }
+fn put(out d: [1]u8) ensures d == [0] stack(0) { d[0] := 0 }
+extern "C" fn apply(out dst: [16]u8, src: [4]u32)
     ensures dst == bytes_of(copy(src)) stack(96) {
     dst.u32x4(0) := src.u32x4(0)
     put(dst + 1)
@@ -487,7 +487,7 @@ extern "C" fn apply(x: u64) -> u64 ensures result == x stack(32) {
                 self.assertEqual(self.pack(other)['verdict'], 'shown')
 
     def test_wide_neighbor_does_not_force_a_vector_isa_on_the_entry(self):
-        self.entry.write_text('''fn columns(dst: &out [u32; 16], src: &[u32; 16])
+        self.entry.write_text('''fn columns(out dst: [16]u32, src: [16]u32)
     ensures dst == src
     needs(avx512)
     stack(0)
@@ -533,7 +533,7 @@ extern "C" fn apply(x:u64) -> u64 ensures result == x / 3 {
         text = '''spec fn answer(x: nat, n: nat) -> nat decreases n {
     if n == 0 { x } else { answer(x + 1, n - 1) }
 }
-fn count(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, x: trace u64, n: trace u64) -> trace u64
+fn count(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, x: vartime u64, n: vartime u64) -> vartime u64
     requires x + n <= 255
     ensures result == answer(x, n)
     decreases n
@@ -542,7 +542,7 @@ fn count(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, x: trace u64, n
     if n == 0 { return x }
     return count(a, b, c, d, e, f, g, x + 1, n - 1)
 }
-extern "C" fn apply(x: trace u64, n: trace u64) -> trace u64
+extern "C" fn apply(x: vartime u64, n: vartime u64) -> vartime u64
     requires x + n <= 255
     ensures result == answer(x, n)
     stack(8256)

@@ -19,7 +19,7 @@ if str(ROOT / "lang") not in sys.path:
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "wv4tvxgf55p2muq64yh4spgnn2rb7e3vrm4oszahgqlxean3qraq"
+EXPECTED_CID = "oroni5diil7sfpkgpvjg7fymfnjiyw2c3s3ghfpjjucsek3kmgxa"
 MASK64 = (1 << 64) - 1
 
 

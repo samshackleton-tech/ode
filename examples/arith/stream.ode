@@ -5,18 +5,18 @@
 use spec = "spec.ode"
 use sspec = "stream_spec.ode"
 
-struct U128 { hi: trace u64, lo: trace u64 }
-struct QR128 { q_hi: trace u64, q_lo: trace u64, r_hi: trace u64, r_lo: trace u64 }
-struct ScanRes { ok: trace u64, n_starts: trace u64, n_steps: trace u64, max_cols: trace u64 }
+record U128 { hi: vartime u64, lo: vartime u64 }
+record QR128 { q_hi: vartime u64, q_lo: vartime u64, r_hi: vartime u64, r_lo: vartime u64 }
+record ScanRes { ok: vartime u64, n_starts: vartime u64, n_steps: vartime u64, max_cols: vartime u64 }
 
 // --- Reused range-bounded arithmetic and line-parsing helpers (from refute.ode) ---
 
-fn check_ascii(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..2>
+fn check_ascii(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.line_ascii_ok(s, p, cend)
     stack(64)
 {
-    var i: trace u64 := p
+    var i: vartime u64 := p
     while i < cend
         invariant p <= i, i <= cend
         invariant spec.line_ascii_ok(s, p, cend) == spec.line_ascii_ok(s, i, cend)
@@ -30,12 +30,12 @@ fn check_ascii(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..2>
     return 1
 }
 
-fn skip_spaces(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn skip_spaces(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.skip_sp(s, p, cend)
     stack(64)
 {
-    var i: trace u64 := p
+    var i: vartime u64 := p
     while i < cend
         invariant p <= i, i <= cend
         invariant spec.skip_sp(s, p, cend) == spec.skip_sp(s, i, cend)
@@ -47,12 +47,12 @@ fn skip_spaces(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..10
     return cend
 }
 
-fn scan_tok_end(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn scan_tok_end(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.tok_end(s, p, cend)
     stack(64)
 {
-    var i: trace u64 := p
+    var i: vartime u64 := p
     while i < cend
         invariant p <= i, i <= cend
         invariant spec.tok_end(s, p, cend) == spec.tok_end(s, i, cend)
@@ -66,7 +66,7 @@ fn scan_tok_end(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1
 
 // --- Part 2: Exact 126-bit decimal/hex/signed token decoders ---
 
-fn dec_d(c: trace u64<0..256>) -> trace u64<0..11>
+fn dec_d(c: vartime u64 in 0..256) -> vartime u64 in 0..11
     ensures result == spec.dec_digit(c)
     stack(32)
 {
@@ -74,7 +74,7 @@ fn dec_d(c: trace u64<0..256>) -> trace u64<0..11>
     return 10
 }
 
-fn hex_d(c: trace u64<0..256>) -> trace u64<0..17>
+fn hex_d(c: vartime u64 in 0..256) -> vartime u64 in 0..17
     ensures result == spec.hex_digit(c)
     stack(32)
 {
@@ -84,23 +84,23 @@ fn hex_d(c: trace u64<0..256>) -> trace u64<0..17>
     return 16
 }
 
-fn read_dec_mag(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
+fn read_dec_mag(out dst: U128, s: []vartime u8, p: vartime u64, end: vartime u64)
     requires s.len <= 1048576, p <= end, end <= s.len
-    ensures out.hi == spec.dec_mag(s, p, end, 0) / 18446744073709551616,
-            out.lo == spec.dec_mag(s, p, end, 0) % 18446744073709551616
+    ensures dst.hi == spec.dec_mag(s, p, end, 0) / 18446744073709551616,
+            dst.lo == spec.dec_mag(s, p, end, 0) % 18446744073709551616
     stack(128)
 {
-    var hi: trace u64 := 0
-    var lo: trace u64 := 0
-    var i: trace u64 := p
+    var hi: vartime u64 := 0
+    var lo: vartime u64 := 0
+    var i: vartime u64 := p
     while i < end
         invariant p <= i, i <= end, hi < 4611686018427387904
         invariant spec.dec_mag(s, p, end, 0) == spec.dec_mag(s, i, end, hi * 18446744073709551616 + lo)
         decreases end - i
     {
         let d = dec_d(s[i])
-        if d >= 10 { out.hi := 4611686018427387904; out.lo := 0; return }
-        if hi >= 461168601842738791 { out.hi := 4611686018427387904; out.lo := 0; return }
+        if d >= 10 { dst.hi := 4611686018427387904; dst.lo := 0; return }
+        if hi >= 461168601842738791 { dst.hi := 4611686018427387904; dst.lo := 0; return }
         let lo_hi = lo >> 60
         let lo_lo = lo & 1152921504606846975
         let t_lo = (lo_lo << 3) + (lo_lo << 1) + d
@@ -110,32 +110,32 @@ fn read_dec_mag(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
         let nl_hi = t_mid & 15
         let c_hi = t_mid >> 4
         let nh = (hi << 3) + (hi << 1) + c_hi
-        if nh >= 4611686018427387904 { out.hi := 4611686018427387904; out.lo := 0; return }
+        if nh >= 4611686018427387904 { dst.hi := 4611686018427387904; dst.lo := 0; return }
         hi := nh
         lo := (nl_hi << 60) + nl_lo
         i := i + 1
     }
-    out.hi := hi
-    out.lo := lo
+    dst.hi := hi
+    dst.lo := lo
 }
 
-fn read_hex_mag(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
+fn read_hex_mag(out dst: U128, s: []vartime u8, p: vartime u64, end: vartime u64)
     requires s.len <= 1048576, p <= end, end <= s.len
-    ensures out.hi == spec.hex_mag(s, p, end, 0) / 18446744073709551616,
-            out.lo == spec.hex_mag(s, p, end, 0) % 18446744073709551616
+    ensures dst.hi == spec.hex_mag(s, p, end, 0) / 18446744073709551616,
+            dst.lo == spec.hex_mag(s, p, end, 0) % 18446744073709551616
     stack(128)
 {
-    var hi: trace u64 := 0
-    var lo: trace u64 := 0
-    var i: trace u64 := p
+    var hi: vartime u64 := 0
+    var lo: vartime u64 := 0
+    var i: vartime u64 := p
     while i < end
         invariant p <= i, i <= end, hi < 4611686018427387904
         invariant spec.hex_mag(s, p, end, 0) == spec.hex_mag(s, i, end, hi * 18446744073709551616 + lo)
         decreases end - i
     {
         let d = hex_d(s[i])
-        if d >= 16 { out.hi := 4611686018427387904; out.lo := 0; return }
-        if hi >= 288230376151711744 { out.hi := 4611686018427387904; out.lo := 0; return }
+        if d >= 16 { dst.hi := 4611686018427387904; dst.lo := 0; return }
+        if hi >= 288230376151711744 { dst.hi := 4611686018427387904; dst.lo := 0; return }
         let c4 = lo >> 60
         let nh = (hi << 4) + c4
         let nl = ((lo & 1152921504606846975) << 4) + d
@@ -143,107 +143,107 @@ fn read_hex_mag(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
         lo := nl
         i := i + 1
     }
-    out.hi := hi
-    out.lo := lo
+    dst.hi := hi
+    dst.lo := lo
 }
 
-fn read_nat126(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
+fn read_nat126(out dst: U128, s: []vartime u8, p: vartime u64, end: vartime u64)
     requires s.len <= 1048576, p <= end, end <= s.len
-    ensures out.hi == spec.parse_nat126(s, p, end) / 18446744073709551616,
-            out.lo == spec.parse_nat126(s, p, end) % 18446744073709551616
+    ensures dst.hi == spec.parse_nat126(s, p, end) / 18446744073709551616,
+            dst.lo == spec.parse_nat126(s, p, end) % 18446744073709551616
     stack(192)
 {
-    if p >= end { out.hi := 4611686018427387904; out.lo := 0; return }
-    read_dec_mag(out, s, p, end)
+    if p >= end { dst.hi := 4611686018427387904; dst.lo := 0; return }
+    read_dec_mag(dst, s, p, end)
 }
 
-fn read_rmag(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
+fn read_rmag(out dst: U128, s: []vartime u8, p: vartime u64, end: vartime u64)
     requires s.len <= 1048576, p <= end, end <= s.len
-    ensures out.hi == spec.parse_rmag(s, p, end) / 18446744073709551616,
-            out.lo == spec.parse_rmag(s, p, end) % 18446744073709551616
+    ensures dst.hi == spec.parse_rmag(s, p, end) / 18446744073709551616,
+            dst.lo == spec.parse_rmag(s, p, end) % 18446744073709551616
     stack(192)
 {
-    if p >= end { out.hi := 4611686018427387904; out.lo := 0; return }
+    if p >= end { dst.hi := 4611686018427387904; dst.lo := 0; return }
     if p + 2 < end {
         if s[p] == 48 {
             if s[p + 1] == 120 {
-                read_hex_mag(out, s, p + 2, end)
+                read_hex_mag(dst, s, p + 2, end)
                 return
             }
         }
     }
-    read_dec_mag(out, s, p, end)
+    read_dec_mag(dst, s, p, end)
 }
 
-fn read_s126(out: &out U128, s: &[trace u8], p: trace u64, end: trace u64)
+fn read_s126(out dst: U128, s: []vartime u8, p: vartime u64, end: vartime u64)
     requires s.len <= 1048576, p <= end, end <= s.len
-    ensures out.hi == spec.parse_s126(s, p, end) / 18446744073709551616,
-            out.lo == spec.parse_s126(s, p, end) % 18446744073709551616
+    ensures dst.hi == spec.parse_s126(s, p, end) / 18446744073709551616,
+            dst.lo == spec.parse_s126(s, p, end) % 18446744073709551616
     stack(256)
 {
-    if p >= end { out.hi := 0; out.lo := 0; return }
+    if p >= end { dst.hi := 0; dst.lo := 0; return }
     frame var m: U128
     if s[p] == 45 {
-        read_rmag(&m, s, p + 1, end)
+        read_rmag(m, s, p + 1, end)
         let mh = m.hi
         let ml = m.lo
-        if mh >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
+        if mh >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
         if ml == 0 {
-            out.hi := 4611686018427387904 - mh
-            out.lo := 0
+            dst.hi := 4611686018427387904 - mh
+            dst.lo := 0
         } else {
-            out.hi := 4611686018427387903 - mh
-            out.lo := 0 -% ml
+            dst.hi := 4611686018427387903 - mh
+            dst.lo := 0 -% ml
         }
     } else {
-        read_rmag(&m, s, p, end)
+        read_rmag(m, s, p, end)
         let mh = m.hi
         let ml = m.lo
-        if mh >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
-        out.hi := 4611686018427387904 + mh
-        out.lo := ml
+        if mh >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
+        dst.hi := 4611686018427387904 + mh
+        dst.lo := ml
     }
 }
 
 // --- Part 3: Exact 126-bit biased signed arithmetic ---
 
-fn add_s126(out: &out U128, xh: trace u64, xl: trace u64, yh: trace u64, yl: trace u64)
-    ensures out.hi == spec.s126_add_w(xh * 18446744073709551616 + xl, yh * 18446744073709551616 + yl, 0),
-            out.lo == spec.s126_add_w(xh * 18446744073709551616 + xl, yh * 18446744073709551616 + yl, 1)
+fn add_s126(out dst: U128, xh: vartime u64, xl: vartime u64, yh: vartime u64, yl: vartime u64)
+    ensures dst.hi == spec.s126_add_w(xh * 18446744073709551616 + xl, yh * 18446744073709551616 + yl, 0),
+            dst.lo == spec.s126_add_w(xh * 18446744073709551616 + xl, yh * 18446744073709551616 + yl, 1)
     stack(64)
 {
-    if xh >= 9223372036854775808 { out.hi := 0; out.lo := 0; return }
-    if yh >= 9223372036854775808 { out.hi := 0; out.lo := 0; return }
-    if xh == 0 { if xl == 0 { out.hi := 0; out.lo := 0; return } }
-    if yh == 0 { if yl == 0 { out.hi := 0; out.lo := 0; return } }
+    if xh >= 9223372036854775808 { dst.hi := 0; dst.lo := 0; return }
+    if yh >= 9223372036854775808 { dst.hi := 0; dst.lo := 0; return }
+    if xh == 0 { if xl == 0 { dst.hi := 0; dst.lo := 0; return } }
+    if yh == 0 { if yl == 0 { dst.hi := 0; dst.lo := 0; return } }
     let slo = xl +% yl
     if slo < xl {
         let shi = xh + yh + 1
-        if shi < 4611686018427387904 { out.hi := 0; out.lo := 0; return }
-        if shi == 4611686018427387904 { if slo == 0 { out.hi := 0; out.lo := 0; return } }
-        if shi >= 13835058055282163712 { out.hi := 0; out.lo := 0; return }
-        out.hi := shi - 4611686018427387904
-        out.lo := slo
+        if shi < 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
+        if shi == 4611686018427387904 { if slo == 0 { dst.hi := 0; dst.lo := 0; return } }
+        if shi >= 13835058055282163712 { dst.hi := 0; dst.lo := 0; return }
+        dst.hi := shi - 4611686018427387904
+        dst.lo := slo
     } else {
         let shi = xh + yh
-        if shi < 4611686018427387904 { out.hi := 0; out.lo := 0; return }
-        if shi == 4611686018427387904 { if slo == 0 { out.hi := 0; out.lo := 0; return } }
-        if shi >= 13835058055282163712 { out.hi := 0; out.lo := 0; return }
-        out.hi := shi - 4611686018427387904
-        out.lo := slo
+        if shi < 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
+        if shi == 4611686018427387904 { if slo == 0 { dst.hi := 0; dst.lo := 0; return } }
+        if shi >= 13835058055282163712 { dst.hi := 0; dst.lo := 0; return }
+        dst.hi := shi - 4611686018427387904
+        dst.lo := slo
     }
 }
 
-fn mul_u126(out: &out U128, ah: trace u64, al: trace u64, bh: trace u64, bl: trace u64)
+fn mul_u126(out dst: U128, ah: vartime u64, al: vartime u64, bh: vartime u64, bl: vartime u64)
     requires ah < 4611686018427387904, bh < 4611686018427387904
-    ensures out.hi == spec.mul126_hi(ah * 18446744073709551616 + al, bh * 18446744073709551616 + bl),
-            out.lo == spec.mul126_lo(ah * 18446744073709551616 + al, bh * 18446744073709551616 + bl)
+    ensures dst.hi == spec.mul126_hi(ah * 18446744073709551616 + al, bh * 18446744073709551616 + bl),
+            dst.lo == spec.mul126_lo(ah * 18446744073709551616 + al, bh * 18446744073709551616 + bl)
     stack(128)
 {
-    var xh: trace u64 := bh
-    var xl: trace u64 := bl
-    var acch: trace u64 := 0
-    var accl: trace u64 := 0
+    var xh: vartime u64 := bh
+    var xl: vartime u64 := bl
+    var acch: vartime u64 := 0
+    var accl: vartime u64 := 0
     for i in 0..126
         invariant xh < 4611686018427387904, acch < 4611686018427387904
         invariant spec.mul126_loop(ah * 18446744073709551616 + al, bh * 18446744073709551616 + bl, 0, 126)
@@ -254,8 +254,8 @@ fn mul_u126(out: &out U128, ah: trace u64, al: trace u64, bh: trace u64, bl: tra
         xh := ((xh & 2305843009213693951) << 1) + cx
         xl := (xl & 9223372036854775807) << 1
         if acch >= 2305843009213693952 {
-            out.hi := 4611686018427387904
-            out.lo := 0
+            dst.hi := 4611686018427387904
+            dst.lo := 0
             return
         }
         let ca = accl >> 63
@@ -265,81 +265,81 @@ fn mul_u126(out: &out U128, ah: trace u64, al: trace u64, bh: trace u64, bl: tra
             let sl = dl +% al
             if sl < dl {
                 let sh = dh + ah + 1
-                if sh >= 4611686018427387904 { out.hi := 4611686018427387904; out.lo := 0; return }
+                if sh >= 4611686018427387904 { dst.hi := 4611686018427387904; dst.lo := 0; return }
                 acch := sh; accl := sl
             } else {
                 let sh = dh + ah
-                if sh >= 4611686018427387904 { out.hi := 4611686018427387904; out.lo := 0; return }
+                if sh >= 4611686018427387904 { dst.hi := 4611686018427387904; dst.lo := 0; return }
                 acch := sh; accl := sl
             }
         } else {
             acch := dh; accl := dl
         }
     }
-    out.hi := acch
-    out.lo := accl
+    dst.hi := acch
+    dst.lo := accl
 }
 
-fn mul_s126(out: &out U128, ah: trace u64, al: trace u64, xh: trace u64, xl: trace u64)
-    ensures out.hi == spec.s126_mul_w(ah * 18446744073709551616 + al, xh * 18446744073709551616 + xl, 0),
-            out.lo == spec.s126_mul_w(ah * 18446744073709551616 + al, xh * 18446744073709551616 + xl, 1)
+fn mul_s126(out dst: U128, ah: vartime u64, al: vartime u64, xh: vartime u64, xl: vartime u64)
+    ensures dst.hi == spec.s126_mul_w(ah * 18446744073709551616 + al, xh * 18446744073709551616 + xl, 0),
+            dst.lo == spec.s126_mul_w(ah * 18446744073709551616 + al, xh * 18446744073709551616 + xl, 1)
     stack(256)
 {
-    if ah >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
-    if ah == 0 { if al == 0 { out.hi := 0; out.lo := 0; return } }
-    if xh >= 9223372036854775808 { out.hi := 0; out.lo := 0; return }
-    if xh == 0 { if xl == 0 { out.hi := 0; out.lo := 0; return } }
+    if ah >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
+    if ah == 0 { if al == 0 { dst.hi := 0; dst.lo := 0; return } }
+    if xh >= 9223372036854775808 { dst.hi := 0; dst.lo := 0; return }
+    if xh == 0 { if xl == 0 { dst.hi := 0; dst.lo := 0; return } }
     frame var prod: U128
     if xh >= 4611686018427387904 {
-        mul_u126(&prod, ah, al, xh - 4611686018427387904, xl)
+        mul_u126(prod, ah, al, xh - 4611686018427387904, xl)
         let ph = prod.hi
         let pl = prod.lo
-        if ph >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
-        out.hi := 4611686018427387904 + ph
-        out.lo := pl
+        if ph >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
+        dst.hi := 4611686018427387904 + ph
+        dst.lo := pl
     } else {
         if xl == 0 {
-            mul_u126(&prod, ah, al, 4611686018427387904 - xh, 0)
+            mul_u126(prod, ah, al, 4611686018427387904 - xh, 0)
             let ph = prod.hi
             let pl = prod.lo
-            if ph >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
+            if ph >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
             if pl == 0 {
-                out.hi := 4611686018427387904 - ph
-                out.lo := 0
+                dst.hi := 4611686018427387904 - ph
+                dst.lo := 0
             } else {
-                out.hi := 4611686018427387903 - ph
-                out.lo := 0 -% pl
+                dst.hi := 4611686018427387903 - ph
+                dst.lo := 0 -% pl
             }
         } else {
-            mul_u126(&prod, ah, al, 4611686018427387903 - xh, 0 -% xl)
+            mul_u126(prod, ah, al, 4611686018427387903 - xh, 0 -% xl)
             let ph = prod.hi
             let pl = prod.lo
-            if ph >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
+            if ph >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
             if pl == 0 {
-                out.hi := 4611686018427387904 - ph
-                out.lo := 0
+                dst.hi := 4611686018427387904 - ph
+                dst.lo := 0
             } else {
-                out.hi := 4611686018427387903 - ph
-                out.lo := 0 -% pl
+                dst.hi := 4611686018427387903 - ph
+                dst.lo := 0 -% pl
             }
         }
     }
 }
 
-fn div_u126(out: &out QR128, nh: trace u64, nl: trace u64, dh: trace u64, dl: trace u64)
+fn div_u126(out dst: QR128, nh: vartime u64, nl: vartime u64, dh: vartime u64, dl: vartime u64)
     requires nh < 4611686018427387904, dh < 4611686018427387904, dh * 18446744073709551616 + dl >= 1
-    ensures out.q_hi == spec.div126_q_hi(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl),
-            out.q_lo == spec.div126_q_lo(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl),
-            out.r_hi == spec.div126_r_hi(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl),
-            out.r_lo == spec.div126_r_lo(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl)
+    ensures dst.q_hi == spec.div126_q_hi(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl),
+            dst.q_lo == spec.div126_q_lo(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl),
+            dst.r_hi == spec.div126_r_hi(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl),
+            dst.r_lo == spec.div126_r_lo(nh * 18446744073709551616 + nl, dh * 18446744073709551616 + dl)
     stack(192)
 {
-    var xh: trace u64 := nh
-    var xl: trace u64 := nl
-    var qh: trace u64 := 0
-    var ql: trace u64 := 0
-    var rh: trace u64 := 0
-    var rl: trace u64 := 0
+    var xh: vartime u64 := nh
+    var xl: vartime u64 := nl
+    var qh: vartime u64 := 0
+    var ql: vartime u64 := 0
+    var rh: vartime u64 := 0
+    var rl: vartime u64 := 0
     for i in 0..126
         invariant xh < 4611686018427387904, qh < 4611686018427387904
         invariant rh * 18446744073709551616 + rl < dh * 18446744073709551616 + dl
@@ -387,79 +387,79 @@ fn div_u126(out: &out QR128, nh: trace u64, nl: trace u64, dh: trace u64, dl: tr
             ql := nql
         }
     }
-    out.q_hi := qh
-    out.q_lo := ql
-    out.r_hi := rh
-    out.r_lo := rl
+    dst.q_hi := qh
+    dst.q_lo := ql
+    dst.r_hi := rh
+    dst.r_lo := rl
 }
 
-fn div_s126_neg(out: &out U128, mh: trace u64, ml: trace u64, dh: trace u64, dl: trace u64, floor_mode: trace u64<0..2>)
+fn div_s126_neg(out dst: U128, mh: vartime u64, ml: vartime u64, dh: vartime u64, dl: vartime u64, floor_mode: vartime u64 in 0..2)
     requires mh < 4611686018427387904, dh < 4611686018427387904, dh * 18446744073709551616 + dl >= 1
-    ensures out.hi == spec.s126_div_neg_w(mh * 18446744073709551616 + ml, dh * 18446744073709551616 + dl, floor_mode, 0),
-            out.lo == spec.s126_div_neg_w(mh * 18446744073709551616 + ml, dh * 18446744073709551616 + dl, floor_mode, 1)
+    ensures dst.hi == spec.s126_div_neg_w(mh * 18446744073709551616 + ml, dh * 18446744073709551616 + dl, floor_mode, 0),
+            dst.lo == spec.s126_div_neg_w(mh * 18446744073709551616 + ml, dh * 18446744073709551616 + dl, floor_mode, 1)
     stack(320)
 {
     frame var qr: QR128
-    div_u126(&qr, mh, ml, dh, dl)
+    div_u126(qr, mh, ml, dh, dl)
     let qh = qr.q_hi
     let ql = qr.q_lo
     let rh = qr.r_hi
     let rl = qr.r_lo
-    if qh >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
+    if qh >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
     if rh == 0 {
         if rl == 0 {
-            if ql == 0 { out.hi := 4611686018427387904 - qh; out.lo := 0; return }
-            out.hi := 4611686018427387903 - qh; out.lo := 0 -% ql; return
+            if ql == 0 { dst.hi := 4611686018427387904 - qh; dst.lo := 0; return }
+            dst.hi := 4611686018427387903 - qh; dst.lo := 0 -% ql; return
         }
     }
-    if floor_mode == 0 { out.hi := 0; out.lo := 0; return }
-    if qh == 4611686018427387903 { if ql == 18446744073709551615 { out.hi := 0; out.lo := 0; return } }
-    out.hi := 4611686018427387903 - qh
-    out.lo := 18446744073709551615 -% ql
+    if floor_mode == 0 { dst.hi := 0; dst.lo := 0; return }
+    if qh == 4611686018427387903 { if ql == 18446744073709551615 { dst.hi := 0; dst.lo := 0; return } }
+    dst.hi := 4611686018427387903 - qh
+    dst.lo := 18446744073709551615 -% ql
 }
 
-fn div_s126(out: &out U128, xh: trace u64, xl: trace u64, dh: trace u64, dl: trace u64, floor_mode: trace u64<0..2>)
-    ensures out.hi == spec.s126_div_w(xh * 18446744073709551616 + xl, dh * 18446744073709551616 + dl, floor_mode, 0),
-            out.lo == spec.s126_div_w(xh * 18446744073709551616 + xl, dh * 18446744073709551616 + dl, floor_mode, 1)
+fn div_s126(out dst: U128, xh: vartime u64, xl: vartime u64, dh: vartime u64, dl: vartime u64, floor_mode: vartime u64 in 0..2)
+    ensures dst.hi == spec.s126_div_w(xh * 18446744073709551616 + xl, dh * 18446744073709551616 + dl, floor_mode, 0),
+            dst.lo == spec.s126_div_w(xh * 18446744073709551616 + xl, dh * 18446744073709551616 + dl, floor_mode, 1)
     stack(384)
 {
-    if xh >= 9223372036854775808 { out.hi := 0; out.lo := 0; return }
-    if xh == 0 { if xl == 0 { out.hi := 0; out.lo := 0; return } }
-    if dh >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
-    if dh == 0 { if dl == 0 { out.hi := 0; out.lo := 0; return } }
+    if xh >= 9223372036854775808 { dst.hi := 0; dst.lo := 0; return }
+    if xh == 0 { if xl == 0 { dst.hi := 0; dst.lo := 0; return } }
+    if dh >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
+    if dh == 0 { if dl == 0 { dst.hi := 0; dst.lo := 0; return } }
     if xh >= 4611686018427387904 {
         frame var qr: QR128
-        div_u126(&qr, xh - 4611686018427387904, xl, dh, dl)
+        div_u126(qr, xh - 4611686018427387904, xl, dh, dl)
         let qh = qr.q_hi
         let ql = qr.q_lo
         let rh = qr.r_hi
         let rl = qr.r_lo
-        if qh >= 4611686018427387904 { out.hi := 0; out.lo := 0; return }
+        if qh >= 4611686018427387904 { dst.hi := 0; dst.lo := 0; return }
         if floor_mode == 0 {
-            if rh != 0 { out.hi := 0; out.lo := 0; return }
-            if rl != 0 { out.hi := 0; out.lo := 0; return }
+            if rh != 0 { dst.hi := 0; dst.lo := 0; return }
+            if rl != 0 { dst.hi := 0; dst.lo := 0; return }
         }
-        out.hi := 4611686018427387904 + qh
-        out.lo := ql
+        dst.hi := 4611686018427387904 + qh
+        dst.lo := ql
     } else {
         if xl == 0 {
-            div_s126_neg(out, 4611686018427387904 - xh, 0, dh, dl, floor_mode)
+            div_s126_neg(dst, 4611686018427387904 - xh, 0, dh, dl, floor_mode)
         } else {
-            div_s126_neg(out, 4611686018427387903 - xh, 0 -% xl, dh, dl, floor_mode)
+            div_s126_neg(dst, 4611686018427387903 - xh, 0 -% xl, dh, dl, floor_mode)
         }
     }
 }
 
 // --- Part 4: Row validation, field access, premise membership, step validation, structure scan ---
 
-fn check_r_fields(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn check_r_fields(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.r_fields_count(s, p, cend, 0, 0)
     stack(384)
 {
-    var cur: trace u64 := p
-    var seen: trace u64 := 0
-    var lz: trace u64 := 0
+    var cur: vartime u64 := p
+    var seen: vartime u64 := 0
+    var lz: vartime u64 := 0
     frame var val: U128
     while cur < cend
         invariant p <= cur, cur <= cend, seen <= cur - p, lz <= 1
@@ -472,7 +472,7 @@ fn check_r_fields(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0.
         let te = scan_tok_end(s, q, cend)
         if te <= q { return 0 }
         if te > cend { return 0 }
-        read_s126(&val, s, q, te)
+        read_s126(val, s, q, te)
         let vh = val.hi
         let vl = val.lo
         if vh == 0 { if vl == 0 { return 0 } }
@@ -489,7 +489,7 @@ fn check_r_fields(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0.
     return seen
 }
 
-fn check_r_line(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn check_r_line(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.r_line_cols(s, p, cend)
     stack(448)
@@ -503,14 +503,14 @@ fn check_r_line(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1
     return check_r_fields(s, te, cend)
 }
 
-fn get_r_field(out: &out U128, s: &[trace u8], p: trace u64, cend: trace u64, col: trace u64)
+fn get_r_field(out dst: U128, s: []vartime u8, p: vartime u64, cend: vartime u64, col: vartime u64)
     requires s.len <= 1048576, p <= cend, cend <= s.len
-    ensures out.hi == spec.r_field_scan(s, p, cend, col) / 18446744073709551616,
-            out.lo == spec.r_field_scan(s, p, cend, col) % 18446744073709551616
+    ensures dst.hi == spec.r_field_scan(s, p, cend, col) / 18446744073709551616,
+            dst.lo == spec.r_field_scan(s, p, cend, col) % 18446744073709551616
     stack(384)
 {
-    var cur: trace u64 := p
-    var rem: trace u64 := col
+    var cur: vartime u64 := p
+    var rem: vartime u64 := col
     while cur < cend
         invariant p <= cur, cur <= cend
         invariant spec.r_field_scan(s, p, cend, col) == spec.r_field_scan(s, cur, cend, rem)
@@ -520,41 +520,41 @@ fn get_r_field(out: &out U128, s: &[trace u8], p: trace u64, cend: trace u64, co
         if q < cur { break }
         if q >= cend { break }
         let te = scan_tok_end(s, q, cend)
-        if te <= q { out.hi := 0; out.lo := 0; return }
-        if te > cend { out.hi := 0; out.lo := 0; return }
+        if te <= q { dst.hi := 0; dst.lo := 0; return }
+        if te > cend { dst.hi := 0; dst.lo := 0; return }
         if rem == 0 {
-            read_s126(out, s, q, te)
+            read_s126(dst, s, q, te)
             return
         }
         rem := rem - 1
         cur := te
     }
-    out.hi := 4611686018427387904
-    out.lo := 0
+    dst.hi := 4611686018427387904
+    dst.lo := 0
 }
 
-fn get_r_line_col(out: &out U128, s: &[trace u8], p: trace u64, cend: trace u64, col: trace u64)
+fn get_r_line_col(out dst: U128, s: []vartime u8, p: vartime u64, cend: vartime u64, col: vartime u64)
     requires s.len <= 1048576, p <= cend, cend <= s.len
-    ensures out.hi == spec.r_line_col(s, p, cend, col) / 18446744073709551616,
-            out.lo == spec.r_line_col(s, p, cend, col) % 18446744073709551616
+    ensures dst.hi == spec.r_line_col(s, p, cend, col) / 18446744073709551616,
+            dst.lo == spec.r_line_col(s, p, cend, col) % 18446744073709551616
     stack(448)
 {
     let q = skip_spaces(s, p, cend)
-    if q < p { out.hi := 0; out.lo := 0; return }
-    if q >= cend { out.hi := 0; out.lo := 0; return }
+    if q < p { dst.hi := 0; dst.lo := 0; return }
+    if q >= cend { dst.hi := 0; dst.lo := 0; return }
     let te = scan_tok_end(s, q, cend)
-    if te != q + 1 { out.hi := 0; out.lo := 0; return }
-    if s[q] != 114 { out.hi := 0; out.lo := 0; return }
-    get_r_field(out, s, te, cend, col)
+    if te != q + 1 { dst.hi := 0; dst.lo := 0; return }
+    if s[q] != 114 { dst.hi := 0; dst.lo := 0; return }
+    get_r_field(dst, s, te, cend, col)
 }
 
-fn eq_r_fields(s1: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) e1: trace u64, s2: &[trace u8], frame(x86_64) p2: trace u64, frame(x86_64) e2: trace u64) -> trace u64<0..2>
+fn eq_r_fields(s1: []vartime u8, frame(x86_64) p1: vartime u64, frame(x86_64) e1: vartime u64, s2: []vartime u8, frame(x86_64) p2: vartime u64, frame(x86_64) e2: vartime u64) -> vartime u64 in 0..2
     requires s1.len <= 1048576, p1 <= e1, e1 <= s1.len, s2.len <= 1048576, p2 <= e2, e2 <= s2.len
     ensures result == spec.r_fields_eq(s1, p1, e1, s2, p2, e2)
     stack(512)
 {
-    frame(x86_64) var c1: trace u64 := p1
-    frame(x86_64) var c2: trace u64 := p2
+    frame(x86_64) var c1: vartime u64 := p1
+    frame(x86_64) var c2: vartime u64 := p2
     frame var v1: U128
     frame var v2: U128
     while c1 < e1
@@ -582,8 +582,8 @@ fn eq_r_fields(s1: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) e1: t
         if t1 > e1 { return 0 }
         if t2 <= q2 { return 0 }
         if t2 > e2 { return 0 }
-        read_s126(&v1, s1, q1, t1)
-        read_s126(&v2, s2, q2, t2)
+        read_s126(v1, s1, q1, t1)
+        read_s126(v2, s2, q2, t2)
         let h1 = v1.hi
         let l1 = v1.lo
         let h2 = v2.hi
@@ -600,7 +600,7 @@ fn eq_r_fields(s1: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) e1: t
     return 0
 }
 
-fn eq_r_lines(s1: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) e1: trace u64, s2: &[trace u8], frame(x86_64) p2: trace u64, frame(x86_64) e2: trace u64) -> trace u64<0..2>
+fn eq_r_lines(s1: []vartime u8, frame(x86_64) p1: vartime u64, frame(x86_64) e1: vartime u64, s2: []vartime u8, frame(x86_64) p2: vartime u64, frame(x86_64) e2: vartime u64) -> vartime u64 in 0..2
     requires s1.len <= 1048576, p1 <= e1, e1 <= s1.len, s2.len <= 1048576, p2 <= e2, e2 <= s2.len
     ensures result == spec.r_lines_eq(s1, p1, e1, s2, p2, e2)
     stack(640)
@@ -620,14 +620,14 @@ fn eq_r_lines(s1: &[trace u8], frame(x86_64) p1: trace u64, frame(x86_64) e1: tr
     return eq_r_fields(s1, t1, e1, s2, t2, e2)
 }
 
-fn get_s_field(out: &out U128, s: &[trace u8], p: trace u64, cend: trace u64, k: trace u64)
+fn get_s_field(out dst: U128, s: []vartime u8, p: vartime u64, cend: vartime u64, k: vartime u64)
     requires s.len <= 1048576, p <= cend, cend <= s.len
-    ensures out.hi == spec.s_field_scan(s, p, cend, k) / 18446744073709551616,
-            out.lo == spec.s_field_scan(s, p, cend, k) % 18446744073709551616
+    ensures dst.hi == spec.s_field_scan(s, p, cend, k) / 18446744073709551616,
+            dst.lo == spec.s_field_scan(s, p, cend, k) % 18446744073709551616
     stack(320)
 {
-    var cur: trace u64 := p
-    var rem: trace u64 := k
+    var cur: vartime u64 := p
+    var rem: vartime u64 := k
     while cur < cend
         invariant p <= cur, cur <= cend
         invariant spec.s_field_scan(s, p, cend, k) == spec.s_field_scan(s, cur, cend, rem)
@@ -637,26 +637,26 @@ fn get_s_field(out: &out U128, s: &[trace u8], p: trace u64, cend: trace u64, k:
         if q < cur { break }
         if q >= cend { break }
         let te = scan_tok_end(s, q, cend)
-        if te <= q { out.hi := 4611686018427387904; out.lo := 0; return }
-        if te > cend { out.hi := 4611686018427387904; out.lo := 0; return }
+        if te <= q { dst.hi := 4611686018427387904; dst.lo := 0; return }
+        if te > cend { dst.hi := 4611686018427387904; dst.lo := 0; return }
         if rem == 0 {
-            read_nat126(out, s, q, te)
+            read_nat126(dst, s, q, te)
             return
         }
         rem := rem - 1
         cur := te
     }
-    out.hi := 4611686018427387904
-    out.lo := 0
+    dst.hi := 4611686018427387904
+    dst.lo := 0
 }
 
-fn count_s_fields(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..1048577>
+fn count_s_fields(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.s_fields_count(s, p, cend, 0)
     stack(320)
 {
-    var cur: trace u64 := p
-    var seen: trace u64 := 0
+    var cur: vartime u64 := p
+    var seen: vartime u64 := 0
     frame var val: U128
     while cur < cend
         invariant p <= cur, cur <= cend, seen <= cur - p
@@ -669,7 +669,7 @@ fn count_s_fields(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0.
         let te = scan_tok_end(s, q, cend)
         if te <= q { return 0 }
         if te > cend { return 0 }
-        read_nat126(&val, s, q, te)
+        read_nat126(val, s, q, te)
         if val.hi >= 4611686018427387904 { return 0 }
         seen := seen + 1
         cur := te
@@ -677,22 +677,22 @@ fn count_s_fields(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0.
     return seen
 }
 
-fn get_s_line_field(out: &out U128, s: &[trace u8], p: trace u64, cend: trace u64, k: trace u64)
+fn get_s_line_field(out dst: U128, s: []vartime u8, p: vartime u64, cend: vartime u64, k: vartime u64)
     requires s.len <= 1048576, p <= cend, cend <= s.len
-    ensures out.hi == spec.s_line_field(s, p, cend, k) / 18446744073709551616,
-            out.lo == spec.s_line_field(s, p, cend, k) % 18446744073709551616
+    ensures dst.hi == spec.s_line_field(s, p, cend, k) / 18446744073709551616,
+            dst.lo == spec.s_line_field(s, p, cend, k) % 18446744073709551616
     stack(384)
 {
     let q = skip_spaces(s, p, cend)
-    if q < p { out.hi := 4611686018427387904; out.lo := 0; return }
-    if q >= cend { out.hi := 4611686018427387904; out.lo := 0; return }
+    if q < p { dst.hi := 4611686018427387904; dst.lo := 0; return }
+    if q >= cend { dst.hi := 4611686018427387904; dst.lo := 0; return }
     let te = scan_tok_end(s, q, cend)
-    if te != q + 1 { out.hi := 4611686018427387904; out.lo := 0; return }
-    if s[q] != 115 { out.hi := 4611686018427387904; out.lo := 0; return }
-    get_s_field(out, s, te, cend, k)
+    if te != q + 1 { dst.hi := 4611686018427387904; dst.lo := 0; return }
+    if s[q] != 115 { dst.hi := 4611686018427387904; dst.lo := 0; return }
+    get_s_field(dst, s, te, cend, k)
 }
 
-fn check_s_line(s: &[trace u8], p: trace u64, cend: trace u64, row_limit: trace u64<0..257>) -> trace u64<0..2>
+fn check_s_line(s: []vartime u8, p: vartime u64, cend: vartime u64, row_limit: vartime u64 in 0..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.s_line_valid(s, p, cend, row_limit)
     stack(512)
@@ -706,22 +706,22 @@ fn check_s_line(s: &[trace u8], p: trace u64, cend: trace u64, row_limit: trace 
     let cnt = count_s_fields(s, te, cend)
     if cnt != 5 { return 0 }
     frame var f: U128
-    get_s_field(&f, s, te, cend, 0)
+    get_s_field(f, s, te, cend, 0)
     if f.hi != 0 { return 0 }
     if f.lo >= row_limit { return 0 }
-    get_s_field(&f, s, te, cend, 1)
+    get_s_field(f, s, te, cend, 1)
     if f.hi == 0 { if f.lo == 0 { return 0 } }
-    get_s_field(&f, s, te, cend, 2)
+    get_s_field(f, s, te, cend, 2)
     if f.hi != 0 { return 0 }
     if f.lo >= row_limit { return 0 }
-    get_s_field(&f, s, te, cend, 3)
+    get_s_field(f, s, te, cend, 3)
     if f.hi == 0 { if f.lo == 0 { return 0 } }
-    get_s_field(&f, s, te, cend, 4)
+    get_s_field(f, s, te, cend, 4)
     if f.hi == 0 { if f.lo == 0 { return 0 } }
     return 1
 }
 
-fn check_q_line(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..2>
+fn check_q_line(s: []vartime u8, p: vartime u64, cend: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == spec.q_line_valid(s, p, cend)
     stack(192)
@@ -739,12 +739,12 @@ fn check_q_line(s: &[trace u8], p: trace u64, cend: trace u64) -> trace u64<0..2
 
 // --- Range-bounded line scanning, proof validation, and multi-group stream framing ---
 
-fn find_lf_r(s: &[trace u8], p: trace u64, end: trace u64) -> trace u64<0..1048577>
+fn find_lf_r(s: []vartime u8, p: vartime u64, end: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= end, end <= s.len
     ensures result == sspec.lf_at_r(s, p, end)
     stack(64)
 {
-    var i: trace u64 := p
+    var i: vartime u64 := p
     while i < end
         invariant p <= i, i <= end
         invariant sspec.lf_at_r(s, p, end) == sspec.lf_at_r(s, i, end)
@@ -756,7 +756,7 @@ fn find_lf_r(s: &[trace u8], p: trace u64, end: trace u64) -> trace u64<0..10485
     return end
 }
 
-fn find_cend_r(s: &[trace u8], p: trace u64, end: trace u64) -> trace u64<0..1048577>
+fn find_cend_r(s: []vartime u8, p: vartime u64, end: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= end, end <= s.len
     ensures result == sspec.line_cend_r(s, p, end)
     stack(128)
@@ -770,7 +770,7 @@ fn find_cend_r(s: &[trace u8], p: trace u64, end: trace u64) -> trace u64<0..104
     return lf
 }
 
-fn find_next_r(s: &[trace u8], p: trace u64, end: trace u64) -> trace u64<0..1048577>
+fn find_next_r(s: []vartime u8, p: vartime u64, end: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= end, end <= s.len
     ensures result == sspec.line_next_r(s, p, end)
     stack(128)
@@ -780,12 +780,12 @@ fn find_next_r(s: &[trace u8], p: trace u64, end: trace u64) -> trace u64<0..104
     return end
 }
 
-fn check_given_r(s: &[trace u8], g_lo: trace u64, g_hi: trace u64) -> trace u64<0..2>
+fn check_given_r(s: []vartime u8, g_lo: vartime u64, g_hi: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, g_lo <= g_hi, g_hi <= s.len
     ensures result == sspec.given_valid_r(s, g_lo, g_hi)
     stack(640)
 {
-    var p: trace u64 := g_lo
+    var p: vartime u64 := g_lo
     while p < g_hi
         invariant g_lo <= p, p <= g_hi
         invariant sspec.given_valid_r(s, g_lo, g_hi) == sspec.given_valid_r(s, p, g_hi)
@@ -809,12 +809,12 @@ fn check_given_r(s: &[trace u8], g_lo: trace u64, g_hi: trace u64) -> trace u64<
     return 1
 }
 
-fn find_in_given_r(s: &[trace u8], g_lo: trace u64, frame(x86_64) g_hi: trace u64, frame(x86_64) rp: trace u64, frame(x86_64) re: trace u64) -> trace u64<0..2>
+fn find_in_given_r(s: []vartime u8, g_lo: vartime u64, frame(x86_64) g_hi: vartime u64, frame(x86_64) rp: vartime u64, frame(x86_64) re: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, g_lo <= g_hi, g_hi <= s.len, rp <= re, re <= s.len
     ensures result == sspec.row_in_given_r(s, g_lo, g_hi, rp, re)
     stack(832)
 {
-    frame(x86_64) var gp: trace u64 := g_lo
+    frame(x86_64) var gp: vartime u64 := g_lo
     while gp < g_hi
         invariant g_lo <= gp, gp <= g_hi
         invariant sspec.row_in_given_r(s, g_lo, g_hi, rp, re) == sspec.row_in_given_r(s, gp, g_hi, rp, re)
@@ -836,19 +836,19 @@ fn find_in_given_r(s: &[trace u8], g_lo: trace u64, frame(x86_64) g_hi: trace u6
     return 0
 }
 
-fn scan_proof_r(out: &out ScanRes, s: &[trace u8], frame(x86_64) g_lo: trace u64, frame(x86_64) g_hi: trace u64, frame(x86_64) p_lo: trace u64, frame(x86_64) p_hi: trace u64)
+fn scan_proof_r(out dst: ScanRes, s: []vartime u8, frame(x86_64) g_lo: vartime u64, frame(x86_64) g_hi: vartime u64, frame(x86_64) p_lo: vartime u64, frame(x86_64) p_hi: vartime u64)
     requires s.len <= 1048576, g_lo <= g_hi, g_hi <= s.len, p_lo <= p_hi, p_hi <= s.len
-    ensures out.ok == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 0),
-            out.n_starts == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 1),
-            out.n_steps == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 2),
-            out.max_cols == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 3)
+    ensures dst.ok == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 0),
+            dst.n_starts == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 1),
+            dst.n_steps == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 2),
+            dst.max_cols == sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 3)
     stack(1152)
 {
-    frame var p: trace u64 := p_lo
-    frame var phase: trace u64 := 0
-    frame var ns: trace u64 := 0
-    frame var nt: trace u64 := 0
-    frame var mc: trace u64 := 0
+    frame var p: vartime u64 := p_lo
+    frame var phase: vartime u64 := 0
+    frame var ns: vartime u64 := 0
+    frame var nt: vartime u64 := 0
+    frame var mc: vartime u64 := 0
     while p < p_hi
         invariant p_lo <= p, p <= p_hi, phase <= 2, ns + nt <= 256, mc <= 1048576
         invariant sspec.proof_scan_r(s, g_lo, g_hi, p_lo, p_hi, 0, 0, 0, 0, 0) == sspec.proof_scan_r(s, g_lo, g_hi, p, p_hi, phase, ns, nt, mc, 0)
@@ -859,69 +859,69 @@ fn scan_proof_r(out: &out ScanRes, s: &[trace u8], frame(x86_64) g_lo: trace u64
     {
         frame let cend = find_cend_r(s, p, p_hi)
         frame let nxt = find_next_r(s, p, p_hi)
-        if nxt <= p { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
-        if nxt > p_hi { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
-        if cend < p { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
-        if cend > nxt { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+        if nxt <= p { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
+        if nxt > p_hi { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
+        if cend < p { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
+        if cend > nxt { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
         let ok_a = check_ascii(s, p, cend)
-        if ok_a == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+        if ok_a == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
         let q = skip_spaces(s, p, cend)
         if q < p { p := nxt; continue }
         if q >= cend { p := nxt; continue }
-        if phase == 2 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+        if phase == 2 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
         let te = scan_tok_end(s, q, cend)
-        if te != q + 1 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+        if te != q + 1 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
         let tag = s[q]
         if tag == 114 {
-            if phase != 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
-            if ns + nt >= 256 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if phase != 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
+            if ns + nt >= 256 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             let cols = check_r_line(s, p, cend)
-            if cols == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if cols == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             let ing = find_in_given_r(s, g_lo, g_hi, p, cend)
-            if ing == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if ing == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             if cols > mc { mc := cols }
             ns := ns + 1
             p := nxt
         } else if tag == 115 {
-            if ns == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
-            if ns + nt >= 256 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if ns == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
+            if ns + nt >= 256 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             let sv = check_s_line(s, p, cend, ns + nt)
-            if sv == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if sv == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             phase := 1
             nt := nt + 1
             p := nxt
         } else if tag == 113 {
-            if ns == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if ns == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             let qv = check_q_line(s, p, cend)
-            if qv == 0 { out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return }
+            if qv == 0 { dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return }
             phase := 2
             p := nxt
         } else {
-            out.ok := 0; out.n_starts := 0; out.n_steps := 0; out.max_cols := 0; return
+            dst.ok := 0; dst.n_starts := 0; dst.n_steps := 0; dst.max_cols := 0; return
         }
     }
     if phase == 2 {
         if ns >= 1 {
-            out.ok := 1
-            out.n_starts := ns
-            out.n_steps := nt
-            out.max_cols := mc
+            dst.ok := 1
+            dst.n_starts := ns
+            dst.n_steps := nt
+            dst.max_cols := mc
             return
         }
     }
-    out.ok := 0
-    out.n_starts := 0
-    out.n_steps := 0
-    out.max_cols := 0
+    dst.ok := 0
+    dst.n_starts := 0
+    dst.n_steps := 0
+    dst.max_cols := 0
 }
 
-fn find_nth_nb_r(s: &[trace u8], p_lo: trace u64, p_hi: trace u64, k: trace u64) -> trace u64<0..1048577>
+fn find_nth_nb_r(s: []vartime u8, p_lo: vartime u64, p_hi: vartime u64, k: vartime u64) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p_lo <= p_hi, p_hi <= s.len
     ensures result == sspec.nth_nb_line_r(s, p_lo, p_hi, k)
     stack(320)
 {
-    var p: trace u64 := p_lo
-    var rem: trace u64 := k
+    var p: vartime u64 := p_lo
+    var rem: vartime u64 := k
     while p < p_hi
         invariant p_lo <= p, p <= p_hi
         invariant sspec.nth_nb_line_r(s, p_lo, p_hi, k) == sspec.nth_nb_line_r(s, p, p_hi, rem)
@@ -943,62 +943,62 @@ fn find_nth_nb_r(s: &[trace u8], p_lo: trace u64, p_hi: trace u64, k: trace u64)
     return p_hi
 }
 
-fn eval_col_r(out: &out U128, s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64) p_hi: trace u64, frame(x86_64) n_starts: trace u64<0..257>, frame(x86_64) col: trace u64, frame(x86_64) row: trace u64<0..256>)
+fn eval_col_r(out dst: U128, s: []vartime u8, frame(x86_64) p_lo: vartime u64, frame(x86_64) p_hi: vartime u64, frame(x86_64) n_starts: vartime u64 in 0..257, frame(x86_64) col: vartime u64, frame(x86_64) row: vartime u64 in 0..256)
     requires s.len <= 1048576, p_lo <= p_hi, p_hi <= s.len
     decreases row
-    ensures out.hi == sspec.eval_col_w_r(s, p_lo, p_hi, n_starts, col, row, 0),
-            out.lo == sspec.eval_col_w_r(s, p_lo, p_hi, n_starts, col, row, 1)
+    ensures dst.hi == sspec.eval_col_w_r(s, p_lo, p_hi, n_starts, col, row, 0),
+            dst.lo == sspec.eval_col_w_r(s, p_lo, p_hi, n_starts, col, row, 1)
     stack(832 + 384 * row)
 {
     frame let lp = find_nth_nb_r(s, p_lo, p_hi, row)
-    if lp >= p_hi { out.hi := 0; out.lo := 0; return }
+    if lp >= p_hi { dst.hi := 0; dst.lo := 0; return }
     frame let cend = find_cend_r(s, lp, p_hi)
-    if cend < lp { out.hi := 0; out.lo := 0; return }
-    if cend > p_hi { out.hi := 0; out.lo := 0; return }
+    if cend < lp { dst.hi := 0; dst.lo := 0; return }
+    if cend > p_hi { dst.hi := 0; dst.lo := 0; return }
     if row < n_starts {
-        get_r_line_col(out, s, lp, cend, col)
+        get_r_line_col(dst, s, lp, cend, col)
         return
     }
     frame var f_i: U128
-    get_s_line_field(&f_i, s, lp, cend, 0)
-    if f_i.hi != 0 { out.hi := 0; out.lo := 0; return }
-    if f_i.lo >= row { out.hi := 0; out.lo := 0; return }
+    get_s_line_field(f_i, s, lp, cend, 0)
+    if f_i.hi != 0 { dst.hi := 0; dst.lo := 0; return }
+    if f_i.lo >= row { dst.hi := 0; dst.lo := 0; return }
     frame var f_a: U128
-    get_s_line_field(&f_a, s, lp, cend, 1)
-    if f_a.hi == 0 { if f_a.lo == 0 { out.hi := 0; out.lo := 0; return } }
+    get_s_line_field(f_a, s, lp, cend, 1)
+    if f_a.hi == 0 { if f_a.lo == 0 { dst.hi := 0; dst.lo := 0; return } }
     frame var f_j: U128
-    get_s_line_field(&f_j, s, lp, cend, 2)
-    if f_j.hi != 0 { out.hi := 0; out.lo := 0; return }
-    if f_j.lo >= row { out.hi := 0; out.lo := 0; return }
+    get_s_line_field(f_j, s, lp, cend, 2)
+    if f_j.hi != 0 { dst.hi := 0; dst.lo := 0; return }
+    if f_j.lo >= row { dst.hi := 0; dst.lo := 0; return }
     frame var f_b: U128
-    get_s_line_field(&f_b, s, lp, cend, 3)
-    if f_b.hi == 0 { if f_b.lo == 0 { out.hi := 0; out.lo := 0; return } }
+    get_s_line_field(f_b, s, lp, cend, 3)
+    if f_b.hi == 0 { if f_b.lo == 0 { dst.hi := 0; dst.lo := 0; return } }
     frame var f_d: U128
-    get_s_line_field(&f_d, s, lp, cend, 4)
-    if f_d.hi == 0 { if f_d.lo == 0 { out.hi := 0; out.lo := 0; return } }
+    get_s_line_field(f_d, s, lp, cend, 4)
+    if f_d.hi == 0 { if f_d.lo == 0 { dst.hi := 0; dst.lo := 0; return } }
     frame var vi: U128
     frame var vj: U128
-    eval_col_r(&vi, s, p_lo, p_hi, n_starts, col, f_i.lo)
-    eval_col_r(&vj, s, p_lo, p_hi, n_starts, col, f_j.lo)
+    eval_col_r(vi, s, p_lo, p_hi, n_starts, col, f_i.lo)
+    eval_col_r(vj, s, p_lo, p_hi, n_starts, col, f_j.lo)
     frame var mi: U128
     frame var mj: U128
     frame var sm: U128
-    mul_s126(&mi, f_a.hi, f_a.lo, vi.hi, vi.lo)
-    mul_s126(&mj, f_b.hi, f_b.lo, vj.hi, vj.lo)
-    add_s126(&sm, mi.hi, mi.lo, mj.hi, mj.lo)
+    mul_s126(mi, f_a.hi, f_a.lo, vi.hi, vi.lo)
+    mul_s126(mj, f_b.hi, f_b.lo, vj.hi, vj.lo)
+    add_s126(sm, mi.hi, mi.lo, mj.hi, mj.lo)
     if col == 0 {
-        div_s126(out, sm.hi, sm.lo, f_d.hi, f_d.lo, 1)
+        div_s126(dst, sm.hi, sm.lo, f_d.hi, f_d.lo, 1)
     } else {
-        div_s126(out, sm.hi, sm.lo, f_d.hi, f_d.lo, 0)
+        div_s126(dst, sm.hi, sm.lo, f_d.hi, f_d.lo, 0)
     }
 }
 
-fn is_row_used_after_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64) p_hi: trace u64, frame(x86_64) target: trace u64<0..256>, start_row: trace u64<0..257>, total_rows: trace u64<0..257>) -> trace u64<0..2>
+fn is_row_used_after_r(s: []vartime u8, frame(x86_64) p_lo: vartime u64, frame(x86_64) p_hi: vartime u64, frame(x86_64) target: vartime u64 in 0..256, start_row: vartime u64 in 0..257, total_rows: vartime u64 in 0..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, p_lo <= p_hi, p_hi <= s.len, start_row <= total_rows
     ensures result == sspec.row_used_after_r(s, p_lo, p_hi, target, start_row, total_rows)
     stack(576)
 {
-    frame(x86_64) var r: trace u64 := start_row
+    frame(x86_64) var r: vartime u64 := start_row
     frame var f: U128
     while r < total_rows
         invariant start_row <= r, r <= total_rows
@@ -1010,21 +1010,21 @@ fn is_row_used_after_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_
         frame(x86_64) let cend = find_cend_r(s, lp, p_hi)
         if cend < lp { return 0 }
         if cend > p_hi { return 0 }
-        get_s_line_field(&f, s, lp, cend, 0)
+        get_s_line_field(f, s, lp, cend, 0)
         if f.hi == 0 { if f.lo == target { return 1 } }
-        get_s_line_field(&f, s, lp, cend, 2)
+        get_s_line_field(f, s, lp, cend, 2)
         if f.hi == 0 { if f.lo == target { return 1 } }
         r := r + 1
     }
     return 0
 }
 
-fn check_sinks_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64) p_hi: trace u64, n_starts: trace u64<0..257>, frame(x86_64) col: trace u64, total_rows: trace u64<0..257>) -> trace u64<0..2>
+fn check_sinks_r(s: []vartime u8, frame(x86_64) p_lo: vartime u64, frame(x86_64) p_hi: vartime u64, n_starts: vartime u64 in 0..257, frame(x86_64) col: vartime u64, total_rows: vartime u64 in 0..257) -> vartime u64 in 0..2
     requires s.len <= 1048576, p_lo <= p_hi, p_hi <= s.len, n_starts <= total_rows
     ensures result == sspec.check_sinks_col_r(s, p_lo, p_hi, n_starts, col, n_starts, total_rows)
     stack(102400)
 {
-    frame(x86_64) var r: trace u64 := n_starts
+    frame(x86_64) var r: vartime u64 := n_starts
     frame var val: U128
     while r + 1 < total_rows
         invariant n_starts <= r, r <= total_rows
@@ -1033,7 +1033,7 @@ fn check_sinks_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64) p_
     {
         let used = is_row_used_after_r(s, p_lo, p_hi, r, r + 1, total_rows)
         if used == 0 {
-            eval_col_r(&val, s, p_lo, p_hi, n_starts, col, r)
+            eval_col_r(val, s, p_lo, p_hi, n_starts, col, r)
             if val.hi == 0 { if val.lo == 0 { return 0 } }
         }
         r := r + 1
@@ -1041,12 +1041,12 @@ fn check_sinks_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64) p_
     return 1
 }
 
-fn check_all_cols_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64) p_hi: trace u64, n_starts: trace u64<0..257>, total_rows: trace u64<0..257>, frame(x86_64) max_cols: trace u64) -> trace u64<0..2>
+fn check_all_cols_r(s: []vartime u8, frame(x86_64) p_lo: vartime u64, frame(x86_64) p_hi: vartime u64, n_starts: vartime u64 in 0..257, total_rows: vartime u64 in 0..257, frame(x86_64) max_cols: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, p_lo <= p_hi, p_hi <= s.len, n_starts <= total_rows, max_cols <= 1048576
     ensures result == sspec.check_cols_r(s, p_lo, p_hi, n_starts, total_rows, 0, max_cols)
     stack(104448)
 {
-    frame(x86_64) var col: trace u64 := 0
+    frame(x86_64) var col: vartime u64 := 0
     frame var val: U128
     while col < max_cols
         invariant col <= max_cols
@@ -1056,7 +1056,7 @@ fn check_all_cols_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64)
         if total_rows == 0 { return 0 }
         let sk = check_sinks_r(s, p_lo, p_hi, n_starts, col, total_rows)
         if sk == 0 { return 0 }
-        eval_col_r(&val, s, p_lo, p_hi, n_starts, col, total_rows - 1)
+        eval_col_r(val, s, p_lo, p_hi, n_starts, col, total_rows - 1)
         let vh = val.hi
         let vl = val.lo
         if col == 0 {
@@ -1071,7 +1071,7 @@ fn check_all_cols_r(s: &[trace u8], frame(x86_64) p_lo: trace u64, frame(x86_64)
     return 1
 }
 
-fn check_group_r(s: &[trace u8], g_lo: trace u64, g_hi: trace u64, frame(x86_64) p_lo: trace u64, frame(x86_64) p_hi: trace u64) -> trace u64<0..2>
+fn check_group_r(s: []vartime u8, g_lo: vartime u64, g_hi: vartime u64, frame(x86_64) p_lo: vartime u64, frame(x86_64) p_hi: vartime u64) -> vartime u64 in 0..2
     requires s.len <= 1048576, g_lo <= g_hi, g_hi <= s.len, p_lo <= p_hi, p_hi <= s.len
     ensures result == sspec.refutes_range(s, g_lo, g_hi, p_lo, p_hi)
     stack(106496)
@@ -1079,7 +1079,7 @@ fn check_group_r(s: &[trace u8], g_lo: trace u64, g_hi: trace u64, frame(x86_64)
     let gv = check_given_r(s, g_lo, g_hi)
     if gv == 0 { return 0 }
     frame var sc: ScanRes
-    scan_proof_r(&sc, s, g_lo, g_hi, p_lo, p_hi)
+    scan_proof_r(sc, s, g_lo, g_hi, p_lo, p_hi)
     if sc.ok == 0 { return 0 }
     let ns = sc.n_starts
     let nt = sc.n_steps
@@ -1092,7 +1092,7 @@ fn check_group_r(s: &[trace u8], g_lo: trace u64, g_hi: trace u64, frame(x86_64)
     return ok
 }
 
-fn check_sep_line(s: &[trace u8], p: trace u64, cend: trace u64, ch: trace u64<0..256>) -> trace u64<0..2>
+fn check_sep_line(s: []vartime u8, p: vartime u64, cend: vartime u64, ch: vartime u64 in 0..256) -> vartime u64 in 0..2
     requires s.len <= 1048576, p <= cend, cend <= s.len
     ensures result == sspec.is_sep_line(s, p, cend, ch)
     stack(64)
@@ -1105,12 +1105,12 @@ fn check_sep_line(s: &[trace u8], p: trace u64, cend: trace u64, ch: trace u64<0
     return 1
 }
 
-fn find_sep_r_fn(s: &[trace u8], p: trace u64, end: trace u64, ch: trace u64<0..256>) -> trace u64<0..1048577>
+fn find_sep_r_fn(s: []vartime u8, p: vartime u64, end: vartime u64, ch: vartime u64 in 0..256) -> vartime u64 in 0..1048577
     requires s.len <= 1048576, p <= end, end <= s.len
     ensures result == sspec.find_sep_r(s, p, end, ch)
     stack(256)
 {
-    var cur: trace u64 := p
+    var cur: vartime u64 := p
     while cur < end
         invariant p <= cur, cur <= end
         invariant sspec.find_sep_r(s, p, end, ch) == sspec.find_sep_r(s, cur, end, ch)
@@ -1129,12 +1129,12 @@ fn find_sep_r_fn(s: &[trace u8], p: trace u64, end: trace u64, ch: trace u64<0..
     return end
 }
 
-fn check_stream_at(s: &[trace u8]) -> trace u64<0..2>
+fn check_stream_at(s: []vartime u8) -> vartime u64 in 0..2
     requires s.len <= 32768
     ensures result == sspec.stream_refutes_at(s, 0)
     stack(108544)
 {
-    var pos: trace u64 := 0
+    var pos: vartime u64 := 0
     while pos < s.len
         invariant pos <= s.len
         invariant sspec.stream_refutes_at(s, 0) == sspec.stream_refutes_at(s, pos)
@@ -1160,15 +1160,15 @@ fn check_stream_at(s: &[trace u8]) -> trace u64<0..2>
     return 0
 }
 
-extern "C" fn check_stream(out: &out [trace u8; 1], s: &[trace u8])
+extern "C" fn check_stream(out dst: [1]vartime u8, s: []vartime u8)
     requires s.len <= 32768
-    ensures out == sspec.stream_tag(s)
+    ensures dst == sspec.stream_tag(s)
     stack(110592)
 {
     let ok = check_stream_at(s)
     if ok == 1 {
-        out[0] := 1
+        dst[0] := 1
     } else {
-        out[0] := 0
+        dst[0] := 0
     }
 }

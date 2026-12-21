@@ -15,7 +15,7 @@ The recipient can take just the object and check its embedded proof against the 
 
 ```sh
 ./ode audit hex_chunk.o --verifier both \
-  --expect-contract ssocq3lb57zu6oypfndf45xqyqke3e5fffkpe4cmjik4p6cwurda
+  --expect-contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
 ```
 
 The five reader functions read at most 65,535 bytes and use at most 256 bytes of stack below the return slot. The caller must allow instruction and memory addresses to depend on the input length and contents. Each row explains a return value. The [equations](records.ode) define the answers.
@@ -60,7 +60,7 @@ Try the other hex decoder with the same expected ID. It checks pairs of characte
 ./ode pack examples/reading/blocks.ode --fn hex_chunk --c-abi \
   --target x86_64 --verifier both --out pairs.o
 ./ode audit pairs.o --verifier both \
-  --expect-contract ssocq3lb57zu6oypfndf45xqyqke3e5fffkpe4cmjik4p6cwurda
+  --expect-contract gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa
 ```
 
 ## What does a successful audit mean?

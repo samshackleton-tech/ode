@@ -49,9 +49,15 @@ class ContractBounds(unittest.TestCase):
         # Exercise the example verbatim, including the helper boundary and
         # the caller's subtraction under the original specification.
         proposal = Path(__file__).resolve().parents[1]/'paper/PROPOSALS/result-intervals.md'
-        example = proposal.read_text().split('```ode\n', 1)[1].split('```', 1)[0]
-        # Chosen before the change, for the caller that subtracts 345.
-        cid = 'viuncmw5envcq2huibambqqdckw7i5lder27uz5kfdtjslx4iwgq'
+        example = (
+            proposal.read_text().split('```ode\n', 1)[1].split('```', 1)[0]
+            .replace('&[trace u8]', '[]vartime u8')
+            .replace('&[u8]', '[]u8')
+            .replace('trace u64<345..501>', 'vartime u64 in 345..501')
+            .replace('trace u64<0..156>', 'vartime u64 in 0..156')
+        )
+        # Chosen for the caller that subtracts 345 (Round 2 `mode` syntax).
+        cid = 'zhkmqh7vjghyq4bta65qndbqjukjjy5zbzq4ictpjyi3kvs6igzq'
         for arch in TARGETS:
             with self.subTest(arch=arch):
                 receipt = self.pack(example, arch, 'plen')
@@ -76,7 +82,7 @@ class ContractBounds(unittest.TestCase):
     def test_result_bound_cannot_vanish_at_either_boundary(self):
         # A true equation and a false range. Exercise the producer's
         # counterexample and both receipt engines separately.
-        for ty in ('u64<1..3>', 'u64<1..>'):
+        for ty in ('u64 in 1..3', 'u64 in 1..'):
             order = 'contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }'
             _, _, decls = ode2_ocl.parse_ocl_file(order)
             self.assertEqual(next(iter(decls.values()))['ret_from'], 1)
@@ -86,7 +92,7 @@ class ContractBounds(unittest.TestCase):
                 with self.subTest(ty=ty, arch=arch):
                     with self.assertRaisesRegex(ode_audit.PackProofError, 'result >= 1'):
                         self.pack(source, arch)
-                    weak = self.pack(source.replace('<1..', '<0..'), arch)
+                    weak = self.pack(source.replace('in 1..', 'in 0..'), arch)
                     self.assertEqual(weak['verdict'], 'shown')
                     self.assertNotEqual(weak['symbol'], expected['symbol'])
                     # Keep the code and arithmetic evidence. Change the
@@ -96,8 +102,8 @@ class ContractBounds(unittest.TestCase):
                                      expected['contract_id'], expected['symbol'])
 
     def test_bad_ranges_stop_at_either_boundary(self):
-        for ty in ('u64<0..n>', 'u64<n..>', 'u64<-1..2>', 'u64<3..3>', 'u64<4..=2>',
-                   'u8<256..300>', 'u64<18446744073709551616..>', '{ y: u64 | y > 0 }'):
+        for ty in ('u64 in 0..n', 'u64 in n..', 'u64 in -1..2', 'u64 in 3..3', 'u64 in 4..=2',
+                   'u8 in 256..300', 'u64 in 18446744073709551616..', '{ y: u64 | y > 0 }'):
             with self.subTest(ty=ty, step='receipt'):
                 with self.assertRaisesRegex(ode2_ocl.OclErr, 'result'):
                     ode2_ocl.parse_ocl_file('contract (n:u64) -> '+ty+' { ensures result == 0 stack(0) }')
@@ -111,34 +117,34 @@ class ContractBounds(unittest.TestCase):
             contract = f'contract f() -> {ty} {{ ensures result == 1 stack(0) }}'
             c = ode2_ocl.parse_ocl_file(contract)[2]['f']
             return statement.contract_lines(c, 'f')
-        self.assertEqual(translation('u64<..4>'), translation('u64<0..4>'))
-        self.assertEqual(translation('u64'), translation('u64<0..>'))
-        self.assertEqual(translation('u8<1..=1>'), translation('u8<1..2>'))
+        self.assertEqual(translation('u64 in ..4'), translation('u64 in 0..4'))
+        self.assertEqual(translation('u64'), translation('u64 in 0..'))
+        self.assertEqual(translation('u8 in 1..=1'), translation('u8 in 1..2'))
         for bits in (8, 16, 32, 64):
             limit = 1 << bits
-            bounds = translation(f'u{bits}<{limit-1}..= {limit-1}>')
+            bounds = translation(f'u{bits} in {limit-1}..= {limit-1}')
             self.assertIn(f'retfrom {limit-1}', bounds)
             self.assertEqual(f'retbelow {limit}' in bounds, bits < 64)
         for arch in TARGETS:
             with self.subTest(arch=arch):
                 r = self.pack('''const HIGH: u64 = 18446744073709551615
-extern "C" fn count(x:u64<HIGH..>) -> (r:u64<HIGH..=HIGH>)
+extern "C" fn count(x: u64 in HIGH..) -> (r:u64 in HIGH..=HIGH)
     ensures r == x stack(0) { return x }''', arch)
                 self.assertEqual(r['verdict'], 'shown')
                 self.assertIn('retfrom 18446744073709551615', self.rows(r))
                 self.assertFalse(any(s.startswith('retbelow ') for s in self.rows(r)))
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, 'empty'):
-                    self.pack('extern "C" fn count() -> u8<5..9> ensures result == 5, result < 5 { return 5 }', arch)
+                    self.pack('extern "C" fn count() -> u8 in 5..9 ensures result == 5, result < 5 { return 5 }', arch)
 
     def test_word_counter_is_a_number_at_the_call_boundary(self):
         # The helper consumes a pair of 32-bit words, but the caller
         # must establish a bound on the whole 64-bit argument.
         limit = 2**64 - 32
-        example = '''spec fn plus(x: &[u32; 4], n: u64) -> [u32; 4] {
+        example = '''spec fn plus(x: [4]u32, n: u64) -> [4]u32 {
     let t = counter(n)
     [x[0] +% lo(t), x[1] +% hi(t), x[2], x[3]]
 }
-fn put(dst: &out [u32; 4], x: &[u32; 4], n: u64)
+fn put(out dst: [4]u32, x: [4]u32, n: u64)
     requires n <= 18446744073709551584
     ensures dst == plus(x, n)
     stack(0)
@@ -146,7 +152,7 @@ fn put(dst: &out [u32; 4], x: &[u32; 4], n: u64)
     let v = x.u32x4(0)
     dst.u32x4(0) := v +% u64_to_vec(n)
 }
-extern "C" fn count(dst: &out [u32; 4], x: &[u32; 4], n: u64)
+extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
     requires n + 31 <= 18446744073709551615
     ensures dst == plus(x, n)
     stack(64)
@@ -187,8 +193,8 @@ extern "C" fn count(dst: &out [u32; 4], x: &[u32; 4], n: u64)
         import odec
         # x already occupies the result register on AArch64. A call can
         # also leave a value there on either target. Neither is a return.
-        head = 'extern "C" fn count(x: trace u64) -> trace u64 ensures result == x stack(32) { '
-        echo = 'fn echo(x: trace u64) -> (y: trace u64) ensures y == x stack(0) { return x }\n'
+        head = 'extern "C" fn count(x: vartime u64) -> vartime u64 ensures result == x stack(32) { '
+        echo = 'fn echo(x: vartime u64) -> (y: vartime u64) ensures y == x stack(0) { return x }\n'
         for arch, other in (('x86_64', 'arm64'), ('arm64', 'x86_64')):
             for body in ('', 'return', 'if x == 0 { return 0 }', 'if x == 0 { return } return x',
                          'for p in 0..x { return x }', 'echo(x)',
@@ -207,16 +213,16 @@ extern "C" fn count(dst: &out [u32; 4], x: &[u32; 4], n: u64)
 
     def test_call_result_matches_its_use_even_on_a_tail_jump(self):
         import odec
-        helper = 'fn emit(out: &out [u8; 1], x: u8) ensures out == [x] stack(0) { out[0] := x }\n'
-        head = helper + 'extern "C" fn count(out: &out [u8; 1], x: u8) '
-        end = 'ensures out == [x] stack(32) { '
+        helper = 'fn emit(out dst: [1]u8, x: u8) ensures dst == [x] stack(0) { dst[0] := x }\n'
+        head = helper + 'extern "C" fn count(out dst: [1]u8, x: u8) '
+        end = 'ensures dst == [x] stack(32) { '
         scalar = head + '-> u64 ensures result == x ' + end
         writer = head + end
-        call = 'emit(&out out, x)'
+        call = 'emit(out dst, x)'
         for arch in TARGETS:
             for prefix, body, why in ((scalar, 'return '+call, 'emit.*no scalar result'),
                                       (scalar, 'let n = '+call+' return n', 'emit.*no scalar result'),
-                                      (writer, 'out[0] := x return x', 'count.*no scalar result')):
+                                      (writer, 'dst[0] := x return x', 'count.*no scalar result')):
                 with self.subTest(arch=arch, body=body), self.assertRaisesRegex(ode_unified.UnifiedErr, why):
                     self.src.write_text(prefix + body + ' }')
                     odec.compile_info(str(self.src), 'count', target=arch)
@@ -238,8 +244,8 @@ extern "C" fn count(dst: &out [u32; 4], x: &[u32; 4], n: u64)
 
     def test_else_if_keeps_the_entire_template_expansion_in_its_arm(self):
         src = '''spec fn pick(x: nat) -> nat { if x == 2 { 99 } else { x } }
-inline fn read(x: trace u64) -> trace u64 { let a = x let b = a return b }
-extern "C" fn count(n: trace u64) -> trace u64 ensures result == pick(n) stack(0) {
+inline fn read(x: vartime u64) -> vartime u64 { let a = x let b = a return b }
+extern "C" fn count(n: vartime u64) -> vartime u64 ensures result == pick(n) stack(0) {
     if n == 1 { return 1 }
     else if read(n) == 2 { return 99 }
     return n
@@ -256,11 +262,11 @@ extern "C" fn count(n: trace u64) -> trace u64 ensures result == pick(n) stack(0
                     self.pack(src.replace('result == pick(n)', 'result == n'), arch)
 
     def test_loop_initial_call_contributes_frame_and_features(self):
-        src = '''fn first(n: trace u64<0..3>) -> trace u64<0..3> ensures result == n stack(64) {
+        src = '''fn first(n: vartime u64 in 0..3) -> vartime u64 in 0..3 ensures result == n stack(64) {
     for x86_64 needs(avx) { return n }
     for arm64 needs(sha2) { return n }
 }
-extern "C" fn count(n: trace u64<0..3>) -> trace u64 ensures result == n {
+extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n {
     for i in first(n)..2 { }
     return n
 }'''
@@ -273,16 +279,16 @@ extern "C" fn count(n: trace u64<0..3>) -> trace u64 ensures result == n {
                 self.assertEqual(direct['obligations']['stack'], '80')
                 self.assertEqual(direct['contract_b32'], written['contract_b32'])
             with self.subTest(arch=arch, void=True), self.assertRaisesRegex(ode_unified.UnifiedErr, 'emit.*no scalar result'):
-                self.pack('''fn emit(x: trace u8, out: &out [u8;1]) ensures out == [x] { out[0] := x }
-extern "C" fn count(x: trace u8, out: &out [u8;1]) ensures out == [x] {
-    for i in emit(x, &out out)..2 { }
+                self.pack('''fn emit(x: vartime u8, out dst: [1]u8) ensures dst == [x] { dst[0] := x }
+extern "C" fn count(x: vartime u8, out dst: [1]u8) ensures dst == [x] {
+    for i in emit(x, out dst)..2 { }
 }''', arch)
 
     def test_repeated_tests_cannot_move_template_statements_before_the_loop(self):
         import odec
-        src = '''inline fn start(x: trace u64) -> trace u64 { let y = x return y }
-inline fn end(x: trace u64) -> trace u64 { return x }
-extern "C" fn count(n: trace u64<0..3>) -> trace u64 ensures result == n {
+        src = '''inline fn start(x: vartime u64) -> vartime u64 { let y = x return y }
+inline fn end(x: vartime u64) -> vartime u64 { return x }
+extern "C" fn count(n: vartime u64 in 0..3) -> vartime u64 ensures result == n {
     for i in start(0)..end(n) { }
     var p: u64 := 0
     while p < end(n) invariant p <= n decreases n - p { p := p + 1 }
@@ -305,9 +311,9 @@ extern "C" fn count(n: trace u64<0..3>) -> trace u64 ensures result == n {
 
     def test_tail_transfer_checks_the_caller_not_just_the_callee(self):
         def source(arg, echo, caller):
-            return f'''fn echo(x:trace u64<{arg}..501>) -> trace u64<{echo}..501>
+            return f'''fn echo(x:vartime u64 in {arg}..501) -> vartime u64 in {echo}..501
     ensures result == x stack(0) {{ return x }}
-extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
+extern "C" fn count(x:vartime u64 in {arg}..501) -> vartime u64 in {caller}..501
     ensures result == x stack(64) {{ return echo(x) }}
 '''
         for arch in TARGETS:
@@ -319,20 +325,20 @@ extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
                     self.assertEqual(r['verdict'], 'shown')
                     jump = 'i 0 4 .b h0' if arch == 'arm64' else 'i 0 5 .jmp h0'
                     self.assertIn(jump, self.rows(r))
-                    self.assertIn(f'RESULT TYPE:       trace u64<{wanted}..501>', ode_audit.format_audit_report(r))
+                    self.assertIn(f'RESULT TYPE:       vartime u64 in {wanted}..501', ode_audit.format_audit_report(r))
                 with self.assertRaises(ode_audit.PackProofError):
                     self.pack(source(344, 0, 345), arch)
                 # Now let both sides return 344, prove that, and strengthen
                 # only the caller. This reaches the readers' tail-exit path.
                 r = self.pack(source(344, 0, 344), arch)
-                new = r['canonical_ocl'].replace('-> trace u64<344..501>', '-> trace u64<345..501>')
+                new = r['canonical_ocl'].replace('-> vartime u64 in 344..501', '-> vartime u64 in 345..501')
                 cid = ode_canon.blake3_b32(new.encode())
                 self.assertNotEqual(cid, r['contract_b32'])
                 blob = self.obj.read_bytes().replace(r['canonical_ocl'].encode(), new.encode())
                 self.both_refuse(blob.replace(r['symbol'].encode(), ('accord_'+cid).encode()), cid, 'accord_'+cid)
 
     def test_stack_must_reach_the_selected_implementation(self):
-        head = 'extern "C" fn count(n: trace u64) -> u64 ensures result == n '
+        head = 'extern "C" fn count(n: vartime u64) -> u64 ensures result == n '
         for where, body in (
                 ('stack', 'stack(0) stack(8) { return n }'),
                 ('decreases', 'decreases n decreases n stack(0) { return n }'),
@@ -347,7 +353,7 @@ extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
     def test_target_stack_and_features_reach_the_caller(self):
         # No vector instruction in the caller or helper. Only the chosen
         # target's declared duties can account for the feature and size.
-        src = '''fn seven(n: trace u64) -> trace u64 ensures result == 7 {
+        src = '''fn seven(n: vartime u64) -> vartime u64 ensures result == 7 {
     for x86_64 needs(avx) stack(64) asm {
         mov rax, 7
         ret
@@ -357,7 +363,7 @@ extern "C" fn count(x:trace u64<{arg}..501>) -> trace u64<{caller}..501>
         ret
     }
 }
-extern "C" fn count(n: trace u64) -> trace u64 ensures result == 8 {
+extern "C" fn count(n: vartime u64) -> vartime u64 ensures result == 8 {
     let x = seven(n)
     return x + 1
 }
@@ -414,8 +420,8 @@ extern "C" fn count(n: u64) -> u64 ensures result == n {
                         self.assertTrue(receipt['verifiers'][v]['ok'])
 
     def test_module_member_does_not_capture_a_field(self):
-        src = '''struct Point { value: u64, }
-extern "C" fn count(M: &Point) -> u64 ensures result == M.value { return M.value }
+        src = '''record Point { value: u64, }
+extern "C" fn count(M: Point) -> u64 ensures result == M.value { return M.value }
 '''
         fixed = 'proto P { const value: u64 = 7 }\nmodule M = fix(P)\n' + src
         for target in TARGETS:
@@ -451,9 +457,9 @@ extern "C" fn count(n: u64) -> u64 ensures result == n {{ return M.f(n) }}
                     q = '((n - 3) / 5)'
                     units = q if linear else 'bits' + q
                     threshold = 3 + 5 * (slots if linear else 2**(slots-1))
-                    source = f'''fn seven(x: trace usize) -> trace u64
+                    source = f'''fn seven(x: vartime usize) -> vartime u64
     ensures result == 7 stack(64) {{ return 7 }}
-extern "C" fn count(n: trace usize) -> trace u64
+extern "C" fn count(n: vartime usize) -> vartime u64
     requires n >= {threshold}
     ensures result == {7 if tail else 8}
     stack(16 + 16 * {units})
@@ -481,14 +487,14 @@ extern "C" fn count(n: trace usize) -> trace u64
                                 self.pack(short, arch)
 
     def test_interval_at_a_join_and_a_loop(self):
-        source = '''spec fn pos(s: &[u8]) -> nat requires s.len == 1 { if s[0] == 0 { 345 } else { 500 } }
-fn pick(s: &[trace u8]) -> trace u64<345..=500>
+        source = '''spec fn pos(s: []u8) -> nat requires s.len == 1 { if s[0] == 0 { 345 } else { 500 } }
+fn pick(s: []vartime u8) -> vartime u64 in 345..=500
     requires s.len == 1 ensures result == pos(s)
 {
     if s[0] == 0 { return 345 }
     return 500
 }
-extern "C" fn count(s: &[trace u8], x: trace u8) -> trace u64<0..156>
+extern "C" fn count(s: []vartime u8, x: vartime u8) -> vartime u64 in 0..156
     requires s.len == 1 ensures result == pos(s)-345 stack(64)
 {
     let p = pick(s)
@@ -507,22 +513,22 @@ extern "C" fn count(s: &[trace u8], x: trace u8) -> trace u64<0..156>
                         self.pack((source % place).replace('345..=500', '344..=500'), arch)
 
     def test_ordinary_call_with_output_and_direct_recursion(self):
-        fill = '''spec fn ys(x:nat) -> [u8;8] { [x for i in 0..8] }
-spec fn pos(x:nat) -> nat { x+345 }
-fn fill(o: &out [u8;8], x: trace u8) -> trace u64<345..601>
+        fill = '''spec fn ys(x: nat) -> [8]u8 { [x for i in 0..8] }
+spec fn pos(x: nat) -> nat { x+345 }
+fn fill(out o: [8]u8, x: vartime u8) -> vartime u64 in 345..601
     ensures o == ys(x), result == pos(x)
 {
     for i in 0..8 invariant o[0..i] == ys(x)[0..i] { o[i] := x }
     return x+345
 }
-extern "C" fn count(o: &out [u8;8], x: trace u8) -> trace u64<0..256>
+extern "C" fn count(out o: [8]u8, x: vartime u8) -> vartime u64 in 0..256
     ensures o == ys(x), result == pos(x) - 345 stack(128)
 {
     let v = fill(o,x)
     return v - 345
 }
 '''
-        recursive = '''extern "C" fn count(n: trace u64<0..9>) -> trace u64<345..346>
+        recursive = '''extern "C" fn count(n: vartime u64 in 0..9) -> vartime u64 in 345..346
     decreases n ensures result == 345 stack(64 + 64 * n)
 {
     if n == 0 { return 345 }
@@ -543,23 +549,23 @@ extern "C" fn count(o: &out [u8;8], x: trace u8) -> trace u64<0..256>
 
     def test_fields_and_elements_do_not_lose_promises(self):
         for source in (
-            '''struct Pair { x: u64<1..3>, y: u64 }
-extern "C" fn count(o: &out Pair) ensures o.x == 0, o.y == 1 stack(0) {
+            '''record Pair { x: u64 in 1..3, y: u64 }
+extern "C" fn count(out o: Pair) ensures o.x == 0, o.y == 1 stack(0) {
     o.x := 0
     o.y := 1
 }''',
-            '''extern "C" fn count(o: &out [u8<1..3>; 1]) ensures o == [0] stack(0) { o[0] := 0 }''',
-            '''extern "C" fn count(o: &mut [u8; 1] ~> [u8<1..3>; 1]) ensures o == [0] stack(0) { o[0] := 0 }''',
+            '''extern "C" fn count(out o: [1]u8 in 1..3) ensures o == [0] stack(0) { o[0] := 0 }''',
+            '''extern "C" fn count(mut o: [1]u8 ~> [1]u8 in 1..3) ensures o == [0] stack(0) { o[0] := 0 }''',
         ):
             for arch in TARGETS:
                 with self.subTest(source=source,arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'field|element'):
                     self.pack(source,arch)
         with self.assertRaisesRegex(ode2_ocl.OclErr, 'element'):
-            ode2_ocl.parse_ocl_file('contract (o: &out [u8<1..3>; 1]) { ensures o == [0] stack(0) }')
+            ode2_ocl.parse_ocl_file('contract (out o: [1]u8 in 1..3) { ensures o == [0] stack(0) }')
 
     def test_zero_based_range_and_input_lower_bound_survive(self):
         for arch in TARGETS:
-            source = '''extern "C" fn count(x: u64<1..4>) -> u64<0..=2>
+            source = '''extern "C" fn count(x: u64 in 1..4) -> u64 in 0..=2
     ensures result == x - 1 stack(0) { return x - 1 }'''
             with self.subTest(arch=arch):
                 self.assertEqual(self.pack(source,arch)['verdict'], 'shown')
@@ -571,18 +577,18 @@ extern "C" fn count(o: &out Pair) ensures o.x == 0, o.y == 1 stack(0) {
 
     def test_result_equation_and_range_are_separate(self):
         with self.assertRaisesRegex(ode2_ocl.OclErr, 'equation'):
-            ode2_ocl.parse_ocl_file('contract (x:u64) -> u64<0..3> { ensures x == x stack(0) }')
+            ode2_ocl.parse_ocl_file('contract (x: u64) -> u64 in 0..3 { ensures x == x stack(0) }')
         for arch in TARGETS:
             with self.subTest(arch=arch), self.assertRaisesRegex(ode_unified.UnifiedErr, 'bool result'):
                 self.pack('extern "C" fn count() -> bool ensures result == 1, result < 1 stack(0) { return 1 }',arch)
 
     def test_a_refinement_cannot_widen_a_byte(self):
-        _,_,decls = ode2_ocl.parse_ocl_file('contract f(x: u8<0..300>) -> u8<0..300> { ensures result == x stack(0) }')
+        _,_,decls = ode2_ocl.parse_ocl_file('contract f(x: u8 in 0..300) -> u8 in 0..300 { ensures result == x stack(0) }')
         self.assertEqual(decls['f']['ret_below'],256)
         self.assertIn(('bin','<',('name','x'),('num',256)),decls['f']['asks'])
         for arch in TARGETS:
             with self.subTest(arch=arch), self.assertRaises(ode_audit.PackProofError):
-                self.pack('extern "C" fn count() -> u8<0..300> ensures result == 299 stack(0) { return 299 }',arch)
+                self.pack('extern "C" fn count() -> u8 in 0..300 ensures result == 299 stack(0) { return 299 }',arch)
 
 
 if __name__ == '__main__':

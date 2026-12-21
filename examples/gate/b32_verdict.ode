@@ -15,7 +15,7 @@ spec fn b32_idx(pair: nat, bo: nat) -> nat {
     else { (pair / 16) % 32 }
 }
 
-spec fn b32_char(d: &[u8; 32], i: nat) -> u8 {
+spec fn b32_char(d: [32]u8, i: nat) -> u8 {
     let bp = 5 * i
     let bi = bp / 8
     let bo = bp % 8
@@ -25,11 +25,11 @@ spec fn b32_char(d: &[u8; 32], i: nat) -> u8 {
     if idx < 26 { u8(97 + idx) } else { u8(24 + idx) }
 }
 
-spec fn b32_char_eq(d: &[u8; 32], want: &[u8; 52], i: nat) -> nat {
+spec fn b32_char_eq(d: [32]u8, want: [52]u8, i: nat) -> nat {
     if b32_char(d, i) == want[i] { 1 } else { 0 }
 }
 
-spec fn b32_chunk4(d: &[u8; 32], want: &[u8; 52], off: nat) -> nat {
+spec fn b32_chunk4(d: [32]u8, want: [52]u8, off: nat) -> nat {
     if b32_char_eq(d, want, off) == 1
         && b32_char_eq(d, want, off + 1) == 1
         && b32_char_eq(d, want, off + 2) == 1
@@ -37,7 +37,7 @@ spec fn b32_chunk4(d: &[u8; 32], want: &[u8; 52], off: nat) -> nat {
     { 1 } else { 0 }
 }
 
-spec fn b32_chunks_ok(d: &[u8; 32], want: &[u8; 52], k: nat) -> nat
+spec fn b32_chunks_ok(d: [32]u8, want: [52]u8, k: nat) -> nat
     requires k <= 13
     decreases k
 {
@@ -46,7 +46,7 @@ spec fn b32_chunks_ok(d: &[u8; 32], want: &[u8; 52], k: nat) -> nat
     else { 0 }
 }
 
-spec fn verdict_byte(elf_hdr: &[u8; 24], d: &[u8; 32], want: &[u8; 52], j: nat) -> u8 {
+spec fn verdict_byte(elf_hdr: [24]u8, d: [32]u8, want: [52]u8, j: nat) -> u8 {
     if j == 1 {
         10
     } else if elf_hdr[0] == 1 && b32_chunks_ok(d, want, 13) == 1 {
@@ -56,18 +56,18 @@ spec fn verdict_byte(elf_hdr: &[u8; 24], d: &[u8; 32], want: &[u8; 52], j: nat) 
     }
 }
 
-spec fn verdict_line(elf_hdr: &[u8; 24], d: &[u8; 32], want: &[u8; 52]) -> [u8; 2] {
+spec fn verdict_line(elf_hdr: [24]u8, d: [32]u8, want: [52]u8) -> [2]u8 {
     [verdict_byte(elf_hdr, d, want, j) for j in 0..2]
 }
 
-fn b32_one_eq(d: &[u8; 32], want: &[trace u8; 52], i: trace usize) -> (res: u64<0..2>)
+fn b32_one_eq(d: [32]u8, want: [52]vartime u8, i: vartime usize) -> (res: u64 in 0..2)
     requires i < 52
     ensures res == b32_char_eq(d, want, i)
     stack(32)
 {
-    let bp: trace u64 = 5 * i
-    let bi: trace u64 = bp >> 3
-    let bo: trace u64 = bp & 7
+    let bp: vartime u64 = 5 * i
+    let bi: vartime u64 = bp >> 3
+    let bo: vartime u64 = bp & 7
     let b0: u64 = d[bi]
     var b1: u64 := 0
     if bi + 1 < 32 {
@@ -84,24 +84,24 @@ fn b32_one_eq(d: &[u8; 32], want: &[trace u8; 52], i: trace usize) -> (res: u64<
     else if bo == 6 { idx := (pair >> 5) & 31 }
     else { idx := (pair >> 4) & 31 }
     let ch: u64 = select(idx < 26, idx + 97, idx + 24)
-    let wch: trace u64 = want[i]
+    let wch: vartime u64 = want[i]
     return select(ch == wch, 1, 0)
 }
 
 extern "C" fn gate_verdict(
-    out: &out [u8; 2],
-    frame(x86_64) elf_hdr: &[u8; 24],
-    d: &[u8; 32],
-    want: &[trace u8; 52],
+    out dst: [2]u8,
+    frame(x86_64) elf_hdr: [24]u8,
+    d: [32]u8,
+    want: [52]vartime u8,
 )
-    ensures out == verdict_line(elf_hdr, d, want)
+    ensures dst == verdict_line(elf_hdr, d, want)
     stack(128)
 {
     var ok: u64 := 1
     for k in 0..13
         invariant ok <= 1, ok == b32_chunks_ok(d, want, k)
     {
-        let off: trace usize = k << 2
+        let off: vartime usize = k << 2
         let e0: u64 = b32_one_eq(d, want, off)
         ok := select(e0 == 1, ok, 0)
         let e1: u64 = b32_one_eq(d, want, off + 1)
@@ -113,6 +113,6 @@ extern "C" fn gate_verdict(
     }
     let eh: u64 = elf_hdr[0]
     let both: u64 = select(eh == 1, ok, 0)
-    out[0] := select(both == 1, 49, 48)
-    out[1] := 10
+    dst[0] := select(both == 1, 49, 48)
+    dst[1] := 10
 }

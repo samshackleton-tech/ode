@@ -633,6 +633,13 @@ def _extract_ocl_obligations(canonical_ocl):
         elif isinstance(b, o2p.PrimType) and b.name == "bool":
             if _is_trace_type(p.ty):
                 trace_items.append(p.name)
+        elif isinstance(b, o2p.SliceType):
+            if _is_trace_type(p.ty):
+                trace_items.append(p.name)
+            trace_items.append(f"{p.name}.len")
+        elif isinstance(b, o2p.ArrayType):
+            if _is_trace_type(p.ty):
+                trace_items.append(p.name)
         elif isinstance(b, o2p.RefType):
             ib = b.inner.base
             if isinstance(ib, o2p.SliceType):

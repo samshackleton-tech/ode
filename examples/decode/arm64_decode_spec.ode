@@ -317,6 +317,6 @@ spec fn dec_word_field(w: nat, j: nat) -> nat {
     else { dec_op3(w, op) }
 }
 
-spec fn dec_word_out(w: nat) -> [u8; 32] {
+spec fn dec_word_out(w: nat) -> [32]u8 {
     le_bytes(4, [dec_word_field(w, j) for j in 0..8])
 }

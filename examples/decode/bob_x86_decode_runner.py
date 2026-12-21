@@ -25,7 +25,7 @@ import ode_link
 
 MAX_STDIN = base_runner.MAX_STDIN
 OUT_SEXPR = base_runner.OUT_SEXPR
-TEXT_GATE_CID = "jrgdwggetseogptgho2tlmhuda2i4nelbxqs7s2tbrddbcqokdra"
+TEXT_GATE_CID = "eamhlj4vl5xey6empgjxl5wsxpkql3a4h3a7xduayuy5ipgc5bba"
 REQUIRED_CIDS = (TEXT_GATE_CID,)
 
 

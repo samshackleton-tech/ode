@@ -33,7 +33,7 @@ if str(ROOT / "lang") not in sys.path:
 import ode_audit  # noqa: E402
 
 ACC_PARSE_ODE = HERE / "acc_parse.ode"
-EXPECTED_CID = "slvwyh5n3me454ilvqp7jpvt6fibhkhqplebqg74wjrufj5ehm2q"
+EXPECTED_CID = "yusv5chgljui5wcsc5ahypewkbzwasqwrmj5ac3qcfmo7t62v7na"
 
 
 def _decode_summary(raw: bytes) -> dict:

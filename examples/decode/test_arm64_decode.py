@@ -47,7 +47,7 @@ import table as isa_table
 import word as arm64_word
 
 WORD_CID = decode_receive.WORD_CID
-GATE_CID = "icx2i3dwlezu6zetmjw4vwrhlqip7hnfs2aafzshxiqvdeehj4pq"
+GATE_CID = "eczztbw6vfbckglw454j7yujmkupn57ebapx5jnrrsvgiz4l3gbq"
 EXEC_CID = decode_receive.EXEC_CID
 MAX_STDIN = 1769472
 

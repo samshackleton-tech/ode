@@ -61,11 +61,11 @@ def _run_both_raw(tab, stmt_text, proof_text):
 class TestConditionalContracts(unittest.TestCase):
     def test_01_disjunctive_loop_invariant_and_neq(self):
         src = """
-extern "C" fn count_flag(n: trace u64<0..100>) -> trace u64
+extern "C" fn count_flag(n: vartime u64 in 0..100) -> vartime u64
     ensures result == 0 || result == 1
     stack(0)
 {
-    var flag: trace u64 := 0
+    var flag: vartime u64 := 0
     for i in 0..n
         invariant i <= n, flag == 0 || flag == 1, i != 1000
     {
@@ -83,12 +83,12 @@ extern "C" fn count_flag(n: trace u64<0..100>) -> trace u64
 
     def test_02_conditional_if_else_invariant_join_and_conj_split(self):
         src = """
-extern "C" fn mode_acc(mode: trace u64<0..2>, n: trace u64<0..100>) -> trace u64
+extern "C" fn mode_acc(mode: vartime u64 in 0..2, n: vartime u64 in 0..100) -> vartime u64
     requires n < 100 && true
     ensures if mode == 0 { result == 0 } else { result <= n }
     stack(0)
 {
-    var acc: trace u64 := 0
+    var acc: vartime u64 := 0
     for i in 0..n
         invariant true && i <= n && (if mode == 0 { acc == 0 } else { acc <= i })
     {
@@ -96,12 +96,12 @@ extern "C" fn mode_acc(mode: trace u64<0..2>, n: trace u64<0..100>) -> trace u64
             acc := acc + 1
         }
     }
-    var out: trace u64 := acc
+    var res: vartime u64 := acc
     if mode == 0 {
-        out := 0
+        res := 0
     }
-    join invariant if mode == 0 { out == 0 } else { out <= n }
-    return out
+    join invariant if mode == 0 { res == 0 } else { res <= n }
+    return res
 }
 """
         for arch in TARGETS:
@@ -111,7 +111,7 @@ extern "C" fn mode_acc(mode: trace u64<0..2>, n: trace u64<0..100>) -> trace u64
 
     def test_03_scalar_relational_postfact_across_calls(self):
         src = """
-fn clamp_len(x: trace u64, lim: trace u64) -> trace u64
+fn clamp_len(x: vartime u64, lim: vartime u64) -> vartime u64
     ensures result <= lim, result <= x
     stack(0)
 {
@@ -121,14 +121,14 @@ fn clamp_len(x: trace u64, lim: trace u64) -> trace u64
     return lim
 }
 
-extern "C" fn safe_read(buf: &[trace u8], want: trace u64) -> trace u64
+extern "C" fn safe_read(buf: []vartime u8, want: vartime u64) -> vartime u64
     requires buf.len > 0
     ensures result <= 255
     stack(64)
 {
-    let n: trace u64 = buf.len - 1
-    let idx: trace u64 = clamp_len(want, n)
-    let b: trace u64 = buf[idx]
+    let n: vartime u64 = buf.len - 1
+    let idx: vartime u64 = clamp_len(want, n)
+    let b: vartime u64 = buf[idx]
     return b
 }
 """
@@ -139,7 +139,7 @@ extern "C" fn safe_read(buf: &[trace u8], want: trace u64) -> trace u64
 
     def test_04_conditional_if_else_postfact_across_calls(self):
         src = """
-fn tag_nonzero(n: trace u64) -> trace u64
+fn tag_nonzero(n: vartime u64) -> vartime u64
     ensures if n == 0 { result == 0 } else { result == 1 }
     stack(0)
 {
@@ -149,11 +149,11 @@ fn tag_nonzero(n: trace u64) -> trace u64
     return 1
 }
 
-extern "C" fn use_tag(n: trace u64) -> trace u64
+extern "C" fn use_tag(n: vartime u64) -> vartime u64
     ensures if n == 0 { result == 10 } else { result == 11 }
     stack(64)
 {
-    let t: trace u64 = tag_nonzero(n)
+    let t: vartime u64 = tag_nonzero(n)
     return 10 + t
 }
 """
@@ -187,7 +187,7 @@ extern "C" fn caller_min(a: u64, b: u64) -> u64
 
     def test_06_named_return_with_equation_and_postfact(self):
         src = """
-extern "C" fn inc_bounded(x: trace u64<0..100>) -> (ans: trace u64)
+extern "C" fn inc_bounded(x: vartime u64 in 0..100) -> (ans: vartime u64)
     ensures ans == x + 1, ans <= 100, ans >= 1
     stack(0)
 {
@@ -201,7 +201,7 @@ extern "C" fn inc_bounded(x: trace u64<0..100>) -> (ans: trace u64)
 
     def test_07_neg_disjunctive_invariant_trace_leak_refused(self):
         src = """
-extern "C" fn bad_loop(n: trace u64<0..10>, s: u64<0..2>) -> u64
+extern "C" fn bad_loop(n: vartime u64 in 0..10, s: u64 in 0..2) -> u64
     ensures result == s
     stack(0)
 {
@@ -222,14 +222,14 @@ extern "C" fn bad_loop(n: trace u64<0..10>, s: u64<0..2>) -> u64
 
     def test_08_neg_disjunctive_postfact_trace_leak_refused(self):
         src = """
-fn bit_of(x: u64<0..2>) -> u64
+fn bit_of(x: u64 in 0..2) -> u64
     ensures result == 0 || result == 1
     stack(0)
 {
     return x
 }
 
-extern "C" fn call_blind_disj(x: u64<0..2>) -> u64
+extern "C" fn call_blind_disj(x: u64 in 0..2) -> u64
     ensures result <= 1
     stack(64)
 {
@@ -245,7 +245,7 @@ extern "C" fn call_blind_disj(x: u64<0..2>) -> u64
 
     def test_09_neg_false_postfact_refused(self):
         src_bad_rel = """
-extern "C" fn bad_rel(n: trace u64<0..100>) -> trace u64
+extern "C" fn bad_rel(n: vartime u64 in 0..100) -> vartime u64
     ensures result <= n
     stack(0)
 {
@@ -253,7 +253,7 @@ extern "C" fn bad_rel(n: trace u64<0..100>) -> trace u64
 }
 """
         src_bad_disj = """
-extern "C" fn bad_disj(n: trace u64<0..10>) -> trace u64
+extern "C" fn bad_disj(n: vartime u64 in 0..10) -> vartime u64
     ensures result == 0 || result == 1
     stack(0)
 {
@@ -340,8 +340,8 @@ extern "C" fn bad_disj(n: trace u64<0..10>) -> trace u64
 
     def test_12_requires_whole_buffer_eq_error_hint(self):
         src = """
-spec fn zeros() -> [u8; 4] { [0, 0, 0, 0] }
-extern "C" fn f(buf: &[u8; 4]) -> u64
+spec fn zeros() -> [4]u8 { [0, 0, 0, 0] }
+extern "C" fn f(buf: [4]u8) -> u64
     requires buf == zeros()
     ensures result == 0
     stack(0)
@@ -355,13 +355,13 @@ extern "C" fn f(buf: &[u8; 4]) -> u64
 
     def test_13_conditional_ensures_result_eq_over_buffer_spec(self):
         src = """
-spec fn is_ok(src: &[u8], n: nat) -> nat {
+spec fn is_ok(src: []u8, n: nat) -> nat {
     if n >= 2 && src[0] == 7 { 1 } else { 0 }
 }
-spec fn payload(src: &[u8], n: nat) -> nat {
+spec fn payload(src: []u8, n: nat) -> nat {
     if n >= 2 { src[1] + 1 } else { 0 }
 }
-extern "C" fn check_hdr(src: &[trace u8]) -> trace u64<0..257>
+extern "C" fn check_hdr(src: []vartime u8) -> vartime u64 in 0..257
     requires src.len <= 64
     ensures if is_ok(src, src.len) == 1 { result == payload(src, src.len) } else { result == 0 }
     stack(0)

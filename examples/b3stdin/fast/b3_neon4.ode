@@ -2,9 +2,9 @@
 // Compresses 4 independent 1 KiB chunks simultaneously across the 4 u32 lanes of 128-bit NEON
 // registers (v0..v27 live, zero spills), using `rev32.8h` for 16-bit rotates and 4x4 word transpose.
 use base = "b3_block.ode"
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn lane4(cv: &[u32; 32], msg: &[u32; 64], meta: &[u32; 16], i: nat) -> [u32; 8]
+spec fn lane4(cv: [32]u32, msg: [64]u32, meta: [16]u32, i: nat) -> [8]u32
     requires i < 4
 {
     let s0 = [
@@ -32,29 +32,29 @@ spec fn lane4(cv: &[u32; 32], msg: &[u32; 64], meta: &[u32; 16], i: nat) -> [u32
     ]
 }
 
-spec fn group4_block(cv: &[u32; 32], msg: &[u32; 64], meta: &[u32; 16]) -> [u32; 32] {
+spec fn group4_block(cv: [32]u32, msg: [64]u32, meta: [16]u32) -> [32]u32 {
     let hs = [lane4(cv, msg, meta, i) for i in 0..4]
     [hs[k % 4][k / 4] for k in 0..32]
 }
 
-spec fn cols4(src: &[u8; 3136]) -> [u32; 64] {
+spec fn cols4(src: [3136]u8) -> [64]u32 {
     let w = words(src)
     [w[256 * (k % 4) + k / 4] for k in 0..64]
 }
 
-spec fn step4(cv: &[u32; 32], src: &[u8; 3136], ct: &[u32; 8], flag: nat) -> [u32; 32] {
+spec fn step4(cv: [32]u32, src: [3136]u8, ct: [8]u32, flag: nat) -> [32]u32 {
     let meta = [if i < 8 { ct[i] } else if i < 12 { 64 } else { u32(flag) } for i in 0..16]
     group4_block(cv, cols4(src), meta)
 }
 
-spec fn four_blocks(cv: &[u32; 32], src: &[u8; 3328], ct: &[u32; 8], first: nat, last: nat) -> [u32; 32] {
+spec fn four_blocks(cv: [32]u32, src: [3328]u8, ct: [8]u32, first: nat, last: nat) -> [32]u32 {
     let c1 = step4(cv, src[0..3136], ct, first)
     let c2 = step4(c1, src[64..3200], ct, 0)
     let c3 = step4(c2, src[128..3264], ct, 0)
     step4(c3, src[192..3328], ct, last)
 }
 
-spec fn leaves4(src: &[u8; 4096], first: nat) -> [u32; 32] {
+spec fn leaves4(src: [4096]u8, first: nat) -> [32]u32 {
     let iv8 = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
                0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
     let c0 = [iv8[k / 4] for k in 0..32]
@@ -66,15 +66,15 @@ spec fn leaves4(src: &[u8; 4096], first: nat) -> [u32; 32] {
     four_blocks(c3, src[768..4096], ct, 0, 2)
 }
 
-spec fn untranspose4(cv: &[u32; 32]) -> [u32; 32] {
+spec fn untranspose4(cv: [32]u32) -> [32]u32 {
     [cv[4 * (k % 8) + k / 8] for k in 0..32]
 }
 
-spec fn leaves4_flat(src: &[u8; 4096], first: nat) -> [u32; 32] {
+spec fn leaves4_flat(src: [4096]u8, first: nat) -> [32]u32 {
     untranspose4(leaves4(src, first))
 }
 
-inline fn mix4(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4,
+inline fn mix4(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4,
                comptime r: u64, comptime s: u64) {
     a := a +% b
     d := vec.rotr32(d ^ a, r)
@@ -82,7 +82,7 @@ inline fn mix4(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4,
     b := vec.rotr32(b ^ c, s)
 }
 
-inline fn g4(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4,
+inline fn g4(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4,
              x: u32x4, y: u32x4) {
     a := a +% x
     mix4(a, b, c, d, 16, 12)
@@ -90,7 +90,7 @@ inline fn g4(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4,
     mix4(a, b, c, d, 8, 7)
 }
 
-inline fn transpose4(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4) {
+inline fn transpose4(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4) {
     let lo = unpacklo32(a, b)
     b := unpackhi32(a, b)
     a := unpacklo32(c, d)
@@ -102,14 +102,14 @@ inline fn transpose4(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4)
 }
 
 inline fn rounds4(
-    v0: &mut u32x4, v1: &mut u32x4, v2: &mut u32x4, v3: &mut u32x4,
-    v4: &mut u32x4, v5: &mut u32x4, v6: &mut u32x4, v7: &mut u32x4,
-    v8: &mut u32x4, v9: &mut u32x4, v10: &mut u32x4, v11: &mut u32x4,
-    v12: &mut u32x4, v13: &mut u32x4, v14: &mut u32x4, v15: &mut u32x4,
+    mut v0: u32x4, mut v1: u32x4, mut v2: u32x4, mut v3: u32x4,
+    mut v4: u32x4, mut v5: u32x4, mut v6: u32x4, mut v7: u32x4,
+    mut v8: u32x4, mut v9: u32x4, mut v10: u32x4, mut v11: u32x4,
+    mut v12: u32x4, mut v13: u32x4, mut v14: u32x4, mut v15: u32x4,
     m0: u32x4, m1: u32x4, m2: u32x4, m3: u32x4,
-    m4: u32x4, m5: &u32x4, m6: &u32x4, m7: &u32x4,
-    m8: &u32x4, m9: &u32x4, m10: &u32x4, m11: &u32x4,
-    m12: &u32x4, m13: &u32x4, m14: &u32x4, m15: &u32x4,
+    m4: u32x4, m5: u32x4, m6: u32x4, m7: u32x4,
+    m8: u32x4, m9: u32x4, m10: u32x4, m11: u32x4,
+    m12: u32x4, m13: u32x4, m14: u32x4, m15: u32x4,
 ) {
     // Round 1
     g4(v0, v4, v8, v12, m0, m1)
@@ -187,7 +187,7 @@ inline fn bcast32(val: u32) -> u32x4 {
     return p
 }
 
-fn process4(cv: &mut [u32; 32] ~> [u32; 32], src: &[u8; 3136], ct: &[u32; 8], flag: u32)
+fn process4(mut cv: [32]u32 ~> [32]u32, src: [3136]u8, ct: [8]u32, flag: u32)
     ensures cv == step4(old(cv), src, ct, flag)
     stack(320)
 {
@@ -247,8 +247,8 @@ fn process4(cv: &mut [u32; 32] ~> [u32; 32], src: &[u8; 3136], ct: &[u32; 8], fl
     rounds4(
         v0, v1, v2, v3, v4, v5, v6, v7,
         v8, v9, v10, v11, v12, v13, v14, v15,
-        m0, m1, m2, m3, m4, &b5, &b6, &b7,
-        &b8, &b9, &b10, &b11, &b12, &b13, &b14, &b15
+        m0, m1, m2, m3, m4, b5, b6, b7,
+        b8, b9, b10, b11, b12, b13, b14, b15
     )
 
     cv.u32x4(0) := v0 ^ v8
@@ -261,7 +261,7 @@ fn process4(cv: &mut [u32; 32] ~> [u32; 32], src: &[u8; 3136], ct: &[u32; 8], fl
     cv.u32x4(112) := v7 ^ v15
 }
 
-fn blocks4(cv: &mut [u32; 32] ~> [u32; 32], src: &[u8; 3328], ct: &[u32; 8], first: trace u32, last: trace u32)
+fn blocks4(mut cv: [32]u32 ~> [32]u32, src: [3328]u8, ct: [8]u32, first: vartime u32, last: vartime u32)
     ensures cv == four_blocks(old(cv), src, ct, first, last)
     stack(384)
 {
@@ -271,13 +271,13 @@ fn blocks4(cv: &mut [u32; 32] ~> [u32; 32], src: &[u8; 3328], ct: &[u32; 8], fir
     process4(cv, src + 192, ct, last)
 }
 
-fn compress4_leaves(out: &out [u32; 32], src: &[u8; 4096], first: trace usize)
+fn compress4_leaves(out dst: [32]u32, src: [4096]u8, first: vartime usize)
     requires first <= 18446744073709551612
-    ensures out == leaves4_flat(src, first)
+    ensures dst == leaves4_flat(src, first)
     stack(768)
 {
-    var cv: align(8) [u32; 32]
-    var ct: align(8) [u32; 8]
+    var cv: [32]u32 align(8)
+    var ct: [8]u32 align(8)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667)
     cv.u32x4(16) := vec.const_u32x4(0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85)
     cv.u32x4(32) := vec.const_u32x4(0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372)
@@ -292,10 +292,10 @@ fn compress4_leaves(out: &out [u32; 32], src: &[u8; 4096], first: trace usize)
     ct.u32x4(0) := uzp1_32(x, y)
     ct.u32x4(16) := uzp2_32(x, y)
 
-    blocks4(&mut cv, src, &ct, 1, 0)
-    blocks4(&mut cv, src + 256, &ct, 0, 0)
-    blocks4(&mut cv, src + 512, &ct, 0, 0)
-    blocks4(&mut cv, src + 768, &ct, 0, 2)
+    blocks4(mut cv, src, ct, 1, 0)
+    blocks4(mut cv, src + 256, ct, 0, 0)
+    blocks4(mut cv, src + 512, ct, 0, 0)
+    blocks4(mut cv, src + 768, ct, 0, 2)
 
     var a0: u32x4 := cv.u32x4(0)
     var a1: u32x4 := cv.u32x4(16)
@@ -308,12 +308,12 @@ fn compress4_leaves(out: &out [u32; 32], src: &[u8; 4096], first: trace usize)
     var b3: u32x4 := cv.u32x4(112)
     transpose4(b0, b1, b2, b3)
 
-    out.u32x4(0) := a0
-    out.u32x4(16) := b0
-    out.u32x4(32) := a1
-    out.u32x4(48) := b1
-    out.u32x4(64) := a2
-    out.u32x4(80) := b2
-    out.u32x4(96) := a3
-    out.u32x4(112) := b3
+    dst.u32x4(0) := a0
+    dst.u32x4(16) := b0
+    dst.u32x4(32) := a1
+    dst.u32x4(48) := b1
+    dst.u32x4(64) := a2
+    dst.u32x4(80) := b2
+    dst.u32x4(96) := a3
+    dst.u32x4(112) := b3
 }

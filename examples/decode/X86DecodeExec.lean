@@ -31,7 +31,7 @@ deriving instance DecidableEq for Ode.ExecSpec
 
 /-! ## Component 1: Standalone variable-length x86-64 instruction decoder `x86_decode_one` -/
 
-def oneCid : String := "uheqa7lbamain3kzrauujuc5idvqig3l5xqravsmwzmw7cltqika"
+def oneCid : String := "wfvb7bn2kri35gjmh6hozu4cwj7pkyvxdwjvvfdvr62t6vlqmx7a"
 def oneSym : String := "accord_" ++ oneCid
 
 def oneOrder (arm : Bool) : Contract :=
@@ -158,7 +158,7 @@ def one_receive (tabText : String) (job : Job) (name : String) (arm : Bool) :
 
 /-! ## Component 2: Standalone zero-libc `x86-decode-check` executable (`r3vatnat...`) -/
 
-def execCid : String := "2l3lvcnznc2eyhnaokeofm7hw6wpifaczgw2jxhshxujfx2vdama"
+def execCid : String := "q22pdj7skqwbq34imth6hd4qzrmumf3z6iaaa3l4wgqye65nbata"
 
 def execOrder (arm : Bool) : ExecSpec :=
   { arm64 := arm,

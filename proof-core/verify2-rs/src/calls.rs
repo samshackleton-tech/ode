@@ -2301,7 +2301,7 @@ pub fn do_sym_call(
         }
     } else if passes_mut {
         return Err("passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract".to_string());
-    } else if !cruns.inouts.is_empty() && overlaps_fmut {
+    } else if !cruns.inouts.is_empty() && c.ensuresw.is_empty() && overlaps_fmut {
         return Err("passing a local mutable byte arena to an inout callee requires a single byte-mode &mut [u8; N] contract".to_string());
     } else {
         None

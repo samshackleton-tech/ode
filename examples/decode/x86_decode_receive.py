@@ -39,10 +39,10 @@ import ode_audit
 import ode_exec
 import statement
 
-ONE_CID = "uheqa7lbamain3kzrauujuc5idvqig3l5xqravsmwzmw7cltqika"
+ONE_CID = "wfvb7bn2kri35gjmh6hozu4cwj7pkyvxdwjvvfdvr62t6vlqmx7a"
 ONE_SYM = "accord_" + ONE_CID
 ONE_OCL = HERE / "orders" / f"{ONE_CID}.acc"
-EXEC_CID = "2l3lvcnznc2eyhnaokeofm7hw6wpifaczgw2jxhshxujfx2vdama"
+EXEC_CID = "q22pdj7skqwbq34imth6hd4qzrmumf3z6iaaa3l4wgqye65nbata"
 CAROL_EXEC_OCL = HERE / "carol_x86_decode.acc"
 X86_TAB = ROOT / "core" / "x86.tab"
 

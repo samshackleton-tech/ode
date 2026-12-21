@@ -21,7 +21,7 @@ import ode_audit
 import ode_canon
 import statement
 
-CONTRACT_ID = 'fxznh3ggpob6baeomcutxvbjfuq5ojtprhhz7qzxkoydxwng67oq'
+CONTRACT_ID = 'fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca'
 MODULES = (
     'RefuteArith',
     'RefuteParse',

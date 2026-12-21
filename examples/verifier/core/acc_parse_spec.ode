@@ -39,10 +39,10 @@ spec fn node_off(i: nat) -> nat { 131136 + i * 16 }
 spec fn frame_off(i: nat) -> nat { 393280 + i * 16 }
 spec fn val_off(i: nat) -> nat { 405568 + i * 4 }
 
-spec fn ast_sp(s: [u8; 524288]) -> nat { ls.get_u32(s, 28) }
-spec fn ast_vt(s: [u8; 524288]) -> nat { ls.get_u32(s, 60) }
-spec fn ast_ndefs(s: [u8; 524288]) -> nat { ls.get_u32(s, 12) }
-spec fn ast_ncons(s: [u8; 524288]) -> nat { ls.get_u32(s, 20) }
+spec fn ast_sp(s: [524288]u8) -> nat { ls.get_u32(s, 28) }
+spec fn ast_vt(s: [524288]u8) -> nat { ls.get_u32(s, 60) }
+spec fn ast_ndefs(s: [524288]u8) -> nat { ls.get_u32(s, 12) }
+spec fn ast_ncons(s: [524288]u8) -> nat { ls.get_u32(s, 20) }
 
 // --- Operator precedence (exact match to `ExecRead.lean::opPrec`) ---
 
@@ -62,7 +62,7 @@ spec fn op_prec(sc: nat) -> nat {
 // --- Keyword classifier on identifier slice `src[off .. off + len]` ---
 // Returns 1..25 for recognized keywords, 0 for ordinary identifiers.
 
-spec fn kw_id(src: &[u8], off: nat, len: nat) -> nat {
+spec fn kw_id(src: []u8, off: nat, len: nat) -> nat {
     if off + len > src.len { 0 }
     else if len == 2 {
         if src[off] == 102 && src[off + 1] == 110 { 2 }         // fn
@@ -85,7 +85,6 @@ spec fn kw_id(src: &[u8], off: nat, len: nat) -> nat {
     } else if len == 5 {
         if src[off] == 115 && src[off + 1] == 116 && src[off + 2] == 97 && src[off + 3] == 99 && src[off + 4] == 107 { 8 }        // stack
         else if src[off] == 110 && src[off + 1] == 101 && src[off + 2] == 101 && src[off + 3] == 100 && src[off + 4] == 115 { 9 } // needs
-        else if src[off] == 116 && src[off + 1] == 114 && src[off + 2] == 97 && src[off + 3] == 99 && src[off + 4] == 101 { 18 }  // trace
         else if src[off] == 102 && src[off + 1] == 97 && src[off + 2] == 108 && src[off + 3] == 115 && src[off + 4] == 101 { 20 } // false
         else if src[off] == 115 && src[off + 1] == 116 && src[off + 2] == 100 && src[off + 3] == 105 && src[off + 4] == 110 { 21 } // stdin
         else if src[off] == 97 && src[off + 1] == 108 && src[off + 2] == 105 && src[off + 3] == 103 && src[off + 4] == 110 { 23 }  // align
@@ -95,6 +94,7 @@ spec fn kw_id(src: &[u8], off: nat, len: nat) -> nat {
         else { 0 }
     } else if len == 7 {
         if src[off] == 101 && src[off + 1] == 110 && src[off + 2] == 115 && src[off + 3] == 117 && src[off + 4] == 114 && src[off + 5] == 101 && src[off + 6] == 115 { 6 }      // ensures
+        else if src[off] == 118 && src[off + 1] == 97 && src[off + 2] == 114 && src[off + 3] == 116 && src[off + 4] == 105 && src[off + 5] == 109 && src[off + 6] == 101 { 18 } // vartime
         else if src[off] == 99 && src[off + 1] == 97 && src[off + 2] == 108 && src[off + 3] == 108 && src[off + 4] == 105 && src[off + 5] == 110 && src[off + 6] == 103 { 24 } // calling
         else { 0 }
     } else if len == 8 {
@@ -110,13 +110,13 @@ spec fn kw_id(src: &[u8], off: nat, len: nat) -> nat {
     } else { 0 }
 }
 
-spec fn tok_kw(s: [u8; 524288], src: &[u8], idx: nat) -> nat {
+spec fn tok_kw(s: [524288]u8, src: []u8, idx: nat) -> nat {
     if idx >= ls.ast_ntoks(s) || idx >= 16384 { 0 }
     else if ls.tok_kind(s, idx) != 1 { 0 }
     else { kw_id(src, ls.tok_pos(s, idx), ls.tok_len(s, idx)) }
 }
 
-spec fn needs_bit(src: &[u8], off: nat, len: nat) -> nat {
+spec fn needs_bit(src: []u8, off: nat, len: nat) -> nat {
     if off + len > src.len { 0 }
     else if len == 3 && src[off] == 97 && src[off + 1] == 118 && src[off + 2] == 120 { 1 }
     else if len == 4 {
@@ -129,7 +129,7 @@ spec fn needs_bit(src: &[u8], off: nat, len: nat) -> nat {
     else { 0 }
 }
 
-spec fn dec_u64_ok(src: &[u8], p: nat, end: nat, acc: nat) -> nat
+spec fn dec_u64_ok(src: []u8, p: nat, end: nat, acc: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= src.len { 1 }
@@ -141,7 +141,7 @@ spec fn dec_u64_ok(src: &[u8], p: nat, end: nat, acc: nat) -> nat
     }
 }
 
-spec fn dec_u64_val(src: &[u8], p: nat, end: nat, acc: nat) -> nat
+spec fn dec_u64_val(src: []u8, p: nat, end: nat, acc: nat) -> nat
     decreases end - p
 {
     if p >= end || p >= src.len { acc }
@@ -156,8 +156,8 @@ spec fn dec_u64_val(src: &[u8], p: nat, end: nat, acc: nat) -> nat
 // --- Arena allocators: AST nodes, frame stack, value stack ---
 
 spec fn push_node_spec(
-    s: [u8; 524288], tag: nat, op: nat, a: nat, b: nat, c: nat
-) -> [u8; 524288] {
+    s: [524288]u8, tag: nat, op: nat, a: nat, b: nat, c: nat
+) -> [524288]u8 {
     let nn = ls.ast_nnodes(s)
     if nn >= 16384 { s with [8: 1] }
     else {
@@ -170,7 +170,7 @@ spec fn push_node_spec(
     }
 }
 
-spec fn push_val_spec(s: [u8; 524288], nid: nat) -> [u8; 524288] {
+spec fn push_val_spec(s: [524288]u8, nid: nat) -> [524288]u8 {
     let vt = ast_vt(s)
     if vt >= 1008 { s with [8: 1] }
     else {
@@ -180,8 +180,8 @@ spec fn push_val_spec(s: [u8; 524288], nid: nat) -> [u8; 524288] {
 }
 
 spec fn push_frame_spec(
-    s: [u8; 524288], st_id: nat, prec: nat, d0: nat, d1: nat, d2: nat
-) -> [u8; 524288] {
+    s: [524288]u8, st_id: nat, prec: nat, d0: nat, d1: nat, d2: nat
+) -> [524288]u8 {
     let sp = ast_sp(s)
     if sp >= 768 { s with [8: 1] }
     else {
@@ -194,14 +194,25 @@ spec fn push_frame_spec(
     }
 }
 
-spec fn push_expr_frames(s: [u8; 524288], min_prec: nat) -> [u8; 524288] {
+spec fn push_expr_frames(s: [524288]u8, min_prec: nat) -> [524288]u8 {
     let s1 = push_frame_spec(s, 2, min_prec, 0, 0, 0)
     push_frame_spec(s1, 1, 0, 0, 0, 0)
 }
 
 // --- Iterative type parser ---
 
-spec fn parse_type_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_bracket_prefix(s: [524288]u8, cur: nat, nt: nat) -> [524288]u8 {
+    if cur + 1 < nt && cur + 1 < 16384
+        && ls.tok_kind(s, cur + 1) == 3 && ls.tok_sym(s, cur + 1) == 6
+    { ls.put_u32(s, 16, cur + 2) }
+    else if cur + 2 < nt && cur + 2 < 16384
+        && ls.tok_kind(s, cur + 1) == 2
+        && ls.tok_kind(s, cur + 2) == 3 && ls.tok_sym(s, cur + 2) == 6
+    { ls.put_u32(s, 16, cur + 3) }
+    else { s with [8: 1] }
+}
+
+spec fn parse_type_step(s: [524288]u8, src: []u8) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
@@ -211,11 +222,7 @@ spec fn parse_type_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
         let kd = ls.tok_kind(s, cur)
         let sc = ls.tok_sym(s, cur)
         if kw == 18 { ls.put_u32(s, 16, cur + 1) }
-        else if kd == 3 && sc == 19 {
-            let kw1 = tok_kw(s, src, cur + 1)
-            let nxt = if kw1 == 16 || kw1 == 17 { cur + 2 } else { cur + 1 }
-            ls.put_u32(s, 16, nxt)
-        } else if kw == 23 {
+        else if kw == 23 {
             if cur + 3 < nt && cur + 3 < 16384
                 && ls.tok_kind(s, cur + 1) == 3 && ls.tok_sym(s, cur + 1) == 1
                 && ls.tok_kind(s, cur + 2) == 2
@@ -223,17 +230,15 @@ spec fn parse_type_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
             { ls.put_u32(s, 16, cur + 4) }
             else { s with [8: 1] }
         } else if sc == 5 && (kd == 3 || kd == 4) {
-            let s1 = push_frame_spec(s, 99, 0, 0, 0, 0)
-            ls.put_u32(s1, 16, cur + 1)
+            parse_bracket_prefix(s, cur, nt)
         } else if kd == 1 {
             let c1 = cur + 1
-            let c2 = if c1 + 4 < nt && c1 + 4 < 16384
-                && ls.tok_kind(s, c1) == 3 && ls.tok_sym(s, c1) == 22
+            let c2 = if c1 + 3 < nt && c1 + 3 < 16384
+                && tok_kw(s, src, c1) == 14
                 && ls.tok_kind(s, c1 + 1) == 2
                 && ls.tok_kind(s, c1 + 2) == 3 && ls.tok_sym(s, c1 + 2) == 38
                 && ls.tok_kind(s, c1 + 3) == 2
-                && ls.tok_kind(s, c1 + 4) == 3 && ls.tok_sym(s, c1 + 4) == 23
-            { c1 + 5 } else { c1 }
+            { c1 + 4 } else { c1 }
             let nid = ls.ast_nnodes(s)
             let s1 = push_node_spec(s, 16, 0, cur, 0, 0)
             let s2 = push_val_spec(s1, nid)
@@ -242,7 +247,7 @@ spec fn parse_type_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_type_close_step(s: [u8; 524288], base_sp: nat) -> [u8; 524288] {
+spec fn parse_type_close_step(s: [524288]u8, base_sp: nat) -> [524288]u8 {
     let er = ls.ast_err(s)
     let sp = ast_sp(s)
     let cur = ls.ast_cur(s)
@@ -262,21 +267,21 @@ spec fn parse_type_close_step(s: [u8; 524288], base_sp: nat) -> [u8; 524288] {
     } else { s with [8: 1] }
 }
 
-spec fn parse_type_loop_step(s: [u8; 524288], src: &[u8], base_sp: nat, base_vt: nat) -> [u8; 524288] {
+spec fn parse_type_loop_step(s: [524288]u8, src: []u8, base_sp: nat, base_vt: nat) -> [524288]u8 {
     if ls.ast_err(s) != 0 { s }
     else if ast_vt(s) <= base_vt { parse_type_step(s, src) }
     else if ast_sp(s) > base_sp { parse_type_close_step(s, base_sp) }
     else { s }
 }
 
-spec fn parse_type_n(s: [u8; 524288], src: &[u8], base_sp: nat, base_vt: nat, steps: nat) -> [u8; 524288]
+spec fn parse_type_n(s: [524288]u8, src: []u8, base_sp: nat, base_vt: nat, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { parse_type_loop_step(parse_type_n(s, src, base_sp, base_vt, steps - 1), src, base_sp, base_vt) }
 }
 
-spec fn parse_type_full(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_type_full(s: [524288]u8, src: []u8) -> [524288]u8 {
     let bsp = ast_sp(s)
     let bvt = ast_vt(s)
     let s1 = parse_type_n(s, src, bsp, bvt, 16)
@@ -286,7 +291,7 @@ spec fn parse_type_full(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
 
 // --- Iterative expression parser (`ST_PRIMARY`, `ST_POSTFIX`, and continuations) ---
 
-spec fn expr_step_primary(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn expr_step_primary(s: [524288]u8, src: []u8) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     if cur >= nt || cur >= 16384 { s with [8: 1] }
@@ -372,7 +377,7 @@ spec fn expr_step_primary(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn expr_step_postfix(s: [u8; 524288], src: &[u8], min_prec: nat) -> [u8; 524288] {
+spec fn expr_step_postfix(s: [524288]u8, src: []u8, min_prec: nat) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     let vt = ast_vt(s)
@@ -419,7 +424,7 @@ spec fn expr_step_postfix(s: [u8; 524288], src: &[u8], min_prec: nat) -> [u8; 52
     }
 }
 
-spec fn expr_step_cont_a(s: [u8; 524288], src: &[u8], st_id: nat, prec: nat, d0: nat, d1: nat) -> [u8; 524288] {
+spec fn expr_step_cont_a(s: [524288]u8, src: []u8, st_id: nat, prec: nat, d0: nat, d1: nat) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     let vt = ast_vt(s)
@@ -497,7 +502,7 @@ spec fn expr_step_cont_a(s: [u8; 524288], src: &[u8], st_id: nat, prec: nat, d0:
     } else { s with [8: 1] }
 }
 
-spec fn expr_step_cont_b(s: [u8; 524288], src: &[u8], st_id: nat, d0: nat, d1: nat, d2: nat) -> [u8; 524288] {
+spec fn expr_step_cont_b(s: [524288]u8, src: []u8, st_id: nat, d0: nat, d1: nat, d2: nat) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     let vt = ast_vt(s)
@@ -702,7 +707,7 @@ spec fn expr_step_cont_b(s: [u8; 524288], src: &[u8], st_id: nat, d0: nat, d1: n
     } else { s with [8: 1] }
 }
 
-spec fn expr_step_spec(s: [u8; 524288], src: &[u8], base_sp: nat) -> [u8; 524288] {
+spec fn expr_step_spec(s: [524288]u8, src: []u8, base_sp: nat) -> [524288]u8 {
     let er = ls.ast_err(s)
     let sp = ast_sp(s)
     if er != 0 || sp <= base_sp || sp > 768 { s }
@@ -718,14 +723,14 @@ spec fn expr_step_spec(s: [u8; 524288], src: &[u8], base_sp: nat) -> [u8; 524288
     }
 }
 
-spec fn expr_steps_n(s: [u8; 524288], src: &[u8], base_sp: nat, steps: nat) -> [u8; 524288]
+spec fn expr_steps_n(s: [524288]u8, src: []u8, base_sp: nat, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { expr_step_spec(expr_steps_n(s, src, base_sp, steps - 1), src, base_sp) }
 }
 
-spec fn parse_expr_full(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_expr_full(s: [524288]u8, src: []u8) -> [524288]u8 {
     let bsp = ast_sp(s)
     let bvt = ast_vt(s)
     let nt = ls.ast_ntoks(s)
@@ -738,14 +743,16 @@ spec fn parse_expr_full(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
 
 // --- Top-level declarations (`spec fn`, `contract`, `executable`) ---
 
-spec fn parse_one_param(s: [u8; 524288], src: &[u8], c0: nat) -> [u8; 524288] {
+spec fn parse_one_param(s: [524288]u8, src: []u8, c0: nat) -> [524288]u8 {
     let nt = ls.ast_ntoks(s)
-    if c0 + 2 >= nt || c0 + 2 >= 16384
-        || ls.tok_kind(s, c0) != 1
-        || ls.tok_kind(s, c0 + 1) != 3 || ls.tok_sym(s, c0 + 1) != 8
+    let kw0 = tok_kw(s, src, c0)
+    let c1 = if kw0 == 16 || kw0 == 17 { c0 + 1 } else { c0 }
+    if c1 + 2 >= nt || c1 + 2 >= 16384
+        || ls.tok_kind(s, c1) != 1
+        || ls.tok_kind(s, c1 + 1) != 3 || ls.tok_sym(s, c1 + 1) != 8
     { s with [8: 1] }
     else {
-        let s1 = ls.put_u32(s, 16, c0 + 2)
+        let s1 = ls.put_u32(s, 16, c1 + 2)
         let s2 = parse_type_full(s1, src)
         let vt2 = ast_vt(s2)
         if ls.ast_err(s2) != 0 || vt2 == 0 { s2 with [8: 1] }
@@ -753,7 +760,7 @@ spec fn parse_one_param(s: [u8; 524288], src: &[u8], c0: nat) -> [u8; 524288] {
     }
 }
 
-spec fn parse_param_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_param_step(s: [524288]u8, src: []u8) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
@@ -763,14 +770,14 @@ spec fn parse_param_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     else { parse_one_param(s, src, cur) }
 }
 
-spec fn parse_params_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+spec fn parse_params_n(s: [524288]u8, src: []u8, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { parse_param_step(parse_params_n(s, src, steps - 1), src) }
 }
 
-spec fn parse_spec_clause_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_spec_clause_step(s: [524288]u8, src: []u8) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
@@ -788,14 +795,14 @@ spec fn parse_spec_clause_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_spec_clauses_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+spec fn parse_spec_clauses_n(s: [524288]u8, src: []u8, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { parse_spec_clause_step(parse_spec_clauses_n(s, src, steps - 1), src) }
 }
 
-spec fn parse_one_need(s: [u8; 524288], src: &[u8], is_exec: nat, c0: nat) -> [u8; 524288] {
+spec fn parse_one_need(s: [524288]u8, src: []u8, is_exec: nat, c0: nat) -> [524288]u8 {
     let nt = ls.ast_ntoks(s)
     if c0 >= nt || c0 >= 16384 || ls.tok_kind(s, c0) != 1 { s with [8: 1] }
     else {
@@ -810,7 +817,7 @@ spec fn parse_one_need(s: [u8; 524288], src: &[u8], is_exec: nat, c0: nat) -> [u
     }
 }
 
-spec fn parse_needs_step(s: [u8; 524288], src: &[u8], is_exec: nat) -> [u8; 524288] {
+spec fn parse_needs_step(s: [524288]u8, src: []u8, is_exec: nat) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
@@ -820,14 +827,14 @@ spec fn parse_needs_step(s: [u8; 524288], src: &[u8], is_exec: nat) -> [u8; 5242
     else { parse_one_need(s, src, is_exec, cur) }
 }
 
-spec fn parse_needs_n(s: [u8; 524288], src: &[u8], is_exec: nat, steps: nat) -> [u8; 524288]
+spec fn parse_needs_n(s: [524288]u8, src: []u8, is_exec: nat, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { parse_needs_step(parse_needs_n(s, src, is_exec, steps - 1), src, is_exec) }
 }
 
-spec fn parse_clause_stack(s: [u8; 524288], src: &[u8], is_exec: nat, cur: nat, nt: nat) -> [u8; 524288] {
+spec fn parse_clause_stack(s: [524288]u8, src: []u8, is_exec: nat, cur: nat, nt: nat) -> [524288]u8 {
     if cur + 3 >= nt || cur + 3 >= 16384
         || ls.tok_kind(s, cur + 1) != 3 || ls.tok_sym(s, cur + 1) != 1
         || ls.tok_kind(s, cur + 2) != 2
@@ -850,7 +857,7 @@ spec fn parse_clause_stack(s: [u8; 524288], src: &[u8], is_exec: nat, cur: nat, 
     }
 }
 
-spec fn parse_clause_needs(s: [u8; 524288], src: &[u8], is_exec: nat, cur: nat, nt: nat) -> [u8; 524288] {
+spec fn parse_clause_needs(s: [524288]u8, src: []u8, is_exec: nat, cur: nat, nt: nat) -> [524288]u8 {
     if cur + 1 >= nt || cur + 1 >= 16384
         || ls.tok_kind(s, cur + 1) != 3 || ls.tok_sym(s, cur + 1) != 1
     { s with [8: 1] }
@@ -865,7 +872,7 @@ spec fn parse_clause_needs(s: [u8; 524288], src: &[u8], is_exec: nat, cur: nat, 
     }
 }
 
-spec fn parse_clause_exec_max(s: [u8; 524288], src: &[u8], cur: nat, nt: nat) -> [u8; 524288] {
+spec fn parse_clause_exec_max(s: [524288]u8, src: []u8, cur: nat, nt: nat) -> [524288]u8 {
     if s[11] != 0 || cur + 5 >= nt || cur + 5 >= 16384
         || tok_kw(s, src, cur + 1) != 21
         || ls.tok_kind(s, cur + 2) != 3 || ls.tok_sym(s, cur + 2) != 10
@@ -886,7 +893,7 @@ spec fn parse_clause_exec_max(s: [u8; 524288], src: &[u8], cur: nat, nt: nat) ->
     }
 }
 
-spec fn parse_clause_exec_out(s: [u8; 524288], src: &[u8], cur: nat, nt: nat) -> [u8; 524288] {
+spec fn parse_clause_exec_out(s: [524288]u8, src: []u8, cur: nat, nt: nat) -> [524288]u8 {
     if s[49] != 0 || cur + 2 >= nt || cur + 2 >= 16384
         || tok_kw(s, src, cur + 1) != 22
         || ls.tok_kind(s, cur + 2) != 3 || ls.tok_sym(s, cur + 2) != 26
@@ -905,7 +912,7 @@ spec fn parse_clause_exec_out(s: [u8; 524288], src: &[u8], cur: nat, nt: nat) ->
     }
 }
 
-spec fn parse_clause_drop_expr(s: [u8; 524288], src: &[u8], cur: nat) -> [u8; 524288] {
+spec fn parse_clause_drop_expr(s: [524288]u8, src: []u8, cur: nat) -> [524288]u8 {
     let s1 = ls.put_u32(s, 16, cur + 1)
     let s2 = parse_expr_full(s1, src)
     let vt2 = ast_vt(s2)
@@ -913,7 +920,7 @@ spec fn parse_clause_drop_expr(s: [u8; 524288], src: &[u8], cur: nat) -> [u8; 52
     else { ls.put_u32(s2, 60, vt2 - 1) }
 }
 
-spec fn parse_block_clause_step(s: [u8; 524288], src: &[u8], is_exec: nat) -> [u8; 524288] {
+spec fn parse_block_clause_step(s: [524288]u8, src: []u8, is_exec: nat) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
@@ -930,14 +937,14 @@ spec fn parse_block_clause_step(s: [u8; 524288], src: &[u8], is_exec: nat) -> [u
     }
 }
 
-spec fn parse_block_clauses_n(s: [u8; 524288], src: &[u8], is_exec: nat, steps: nat) -> [u8; 524288]
+spec fn parse_block_clauses_n(s: [524288]u8, src: []u8, is_exec: nat, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { parse_block_clause_step(parse_block_clauses_n(s, src, is_exec, steps - 1), src, is_exec) }
 }
 
-spec fn parse_spec_fn_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_spec_fn_decl(s: [524288]u8, src: []u8) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     if cur + 3 >= nt || cur + 3 >= 16384
@@ -989,7 +996,7 @@ spec fn parse_spec_fn_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_contract_body(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_contract_body(s: [524288]u8, src: []u8) -> [524288]u8 {
     let c3 = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     if ls.ast_err(s) != 0 || c3 >= nt || c3 >= 16384
@@ -1009,7 +1016,7 @@ spec fn parse_contract_body(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_contract_ret(s: [u8; 524288], src: &[u8], c2: nat, nt: nat) -> [u8; 524288] {
+spec fn parse_contract_ret(s: [524288]u8, src: []u8, c2: nat, nt: nat) -> [524288]u8 {
     if c2 + 1 < nt && c2 + 1 < 16384 && ls.tok_kind(s, c2 + 1) == 3 && ls.tok_sym(s, c2 + 1) == 37 {
         let sa = ls.put_u32(s, 16, c2 + 2)
         let sb = parse_type_full(sa, src)
@@ -1021,7 +1028,7 @@ spec fn parse_contract_ret(s: [u8; 524288], src: &[u8], c2: nat, nt: nat) -> [u8
     }
 }
 
-spec fn parse_contract_at_lp(s: [u8; 524288], src: &[u8], c_lp: nat, nt: nat) -> [u8; 524288] {
+spec fn parse_contract_at_lp(s: [524288]u8, src: []u8, c_lp: nat, nt: nat) -> [524288]u8 {
     if c_lp >= nt || c_lp >= 16384
         || ls.tok_kind(s, c_lp) != 3 || ls.tok_sym(s, c_lp) != 1
     { s with [8: 1] }
@@ -1036,7 +1043,7 @@ spec fn parse_contract_at_lp(s: [u8; 524288], src: &[u8], c_lp: nat, nt: nat) ->
     }
 }
 
-spec fn parse_contract_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_contract_decl(s: [524288]u8, src: []u8) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     if cur + 1 < nt && cur + 1 < 16384 && ls.tok_kind(s, cur + 1) == 1 {
@@ -1046,7 +1053,7 @@ spec fn parse_contract_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_exec_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_exec_decl(s: [524288]u8, src: []u8) -> [524288]u8 {
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
     if s[10] != 0 || cur + 1 >= nt || cur + 1 >= 16384
@@ -1067,7 +1074,7 @@ spec fn parse_exec_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_top_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_top_step(s: [524288]u8, src: []u8) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
     let nt = ls.ast_ntoks(s)
@@ -1081,14 +1088,14 @@ spec fn parse_top_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_top_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+spec fn parse_top_n(s: [524288]u8, src: []u8, steps: nat) -> [524288]u8
     decreases steps
 {
     if steps == 0 { s }
     else { parse_top_step(parse_top_n(s, src, steps - 1), src) }
 }
 
-spec fn parse_acc_arena_from(s_init: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+spec fn parse_acc_arena_from(s_init: [524288]u8, src: []u8) -> [524288]u8 {
     if src.len > 131072 { s_init with [8: 1] }
     else {
         let s_lex = ls.lex_steps_n(ls.lex_init_spec(s_init), src, src.len)
@@ -1103,11 +1110,11 @@ spec fn parse_acc_arena_from(s_init: [u8; 524288], src: &[u8]) -> [u8; 524288] {
     }
 }
 
-spec fn parse_acc_arena(src: &[u8]) -> [u8; 524288] {
+spec fn parse_acc_arena(src: []u8) -> [524288]u8 {
     parse_acc_arena_from(ls.zero_ast(), src)
 }
 
-spec fn acc_summary_byte(s: [u8; 524288], k: nat) -> nat {
+spec fn acc_summary_byte(s: [524288]u8, k: nat) -> nat {
     if k == 0 {
         if ls.ast_err(s) == 0 && (s[10] == 1 || ast_ncons(s) > 0) { 1 } else { 0 }
     }
@@ -1122,13 +1129,13 @@ spec fn acc_summary_byte(s: [u8; 524288], k: nat) -> nat {
     else { s[32 + (k - 24)] }
 }
 
-spec fn write_summary_n(out: [u8; 32], s: [u8; 524288], k: nat) -> [u8; 32]
+spec fn write_summary_n(dst: [32]u8, s: [524288]u8, k: nat) -> [32]u8
     decreases k
 {
-    if k == 0 { out }
-    else { write_summary_n(out, s, k - 1) with [k - 1: acc_summary_byte(s, k - 1)] }
+    if k == 0 { dst }
+    else { write_summary_n(dst, s, k - 1) with [k - 1: acc_summary_byte(s, k - 1)] }
 }
 
-spec fn parse_acc_summary_mut(out: [u8; 32], src: &[u8]) -> [u8; 32] {
-    write_summary_n(out, parse_acc_arena(src), 32)
+spec fn parse_acc_summary_mut(dst: [32]u8, src: []u8) -> [32]u8 {
+    write_summary_n(dst, parse_acc_arena(src), 32)
 }

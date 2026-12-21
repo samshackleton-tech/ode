@@ -17,8 +17,7 @@ import proof_cache
 import prove
 
 
-MOD_A_SRC = """\
-spec fn step_val(x: nat) -> nat { (x + 7) % 256 }
+MOD_A_SRC = """spec fn step_val(x: nat) -> nat { (x + 7) % 256 }
 spec fn two_step(x: nat) -> nat { step_val(step_val(x)) }
 spec fn sum_steps(x: nat, n: nat) -> nat
     decreases n
@@ -39,7 +38,7 @@ fn two_step_fn(x: u8) -> u8
     return step_fn(t)
 }
 
-fn sum_steps_fn(x: u8, n: trace u64<0..=16>) -> u64<0..10000>
+fn sum_steps_fn(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..10000
     ensures result == sum_steps(x, n)
 {
     var acc: u64 := 0
@@ -80,7 +79,7 @@ fn bump3(y: u8) -> u8
     return (y + 3) & 255
 }}
 
-extern "C" fn entry_b(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
+extern "C" fn entry_b(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
     ensures result == combined(x, n)
 {{
     let t: u8 = a.two_step_fn(x)
@@ -96,7 +95,7 @@ spec fn pad1(z: nat) -> nat {{ (z + 1) % 256 }}
 spec fn pad2(z: nat) -> nat {{ pad1(z) + 2 }}
 spec fn combined_c(x: nat, n: nat) -> nat {{ pad2(a.two_step(x)) + a.sum_steps(x, n) }}
 
-extern "C" fn entry_c(x: u8, n: trace u64<0..=16>) -> u64<0..20000>
+extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
     ensures result == combined_c(x, n)
 {{
     let t: u8 = a.two_step_fn(x)

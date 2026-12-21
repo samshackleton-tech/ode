@@ -63,19 +63,19 @@ const NODE_BASE: u64 = 64
 
 spec fn zero_b(k: nat) -> nat { 0 }
 
-spec fn zero_arena() -> [u8; 8192] {
+spec fn zero_arena() -> [8192]u8 {
     [zero_b(k) for k in 0..8192]
 }
 
-spec fn get_u32(s: [u8; 8192], o: nat) -> nat {
+spec fn get_u32(s: [8192]u8, o: nat) -> nat {
     s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
 }
 
-spec fn get_u32_sl(b: [u8], o: nat) -> nat {
+spec fn get_u32_sl(b: []u8, o: nat) -> nat {
     b[o] + b[o + 1] * 256 + b[o + 2] * 65536 + b[o + 3] * 16777216
 }
 
-spec fn put_u32(s: [u8; 8192], o: nat, v: nat) -> [u8; 8192] {
+spec fn put_u32(s: [8192]u8, o: nat, v: nat) -> [8192]u8 {
     s with [
         o: v % 256,
         o + 1: (v / 256) % 256,
@@ -88,16 +88,16 @@ spec fn node_off(id: nat) -> nat {
     64 + id * 16
 }
 
-spec fn n_tag(s: [u8; 8192], id: nat) -> nat { get_u32(s, node_off(id)) }
-spec fn n_a(s: [u8; 8192], id: nat) -> nat { get_u32(s, node_off(id) + 4) }
-spec fn n_b(s: [u8; 8192], id: nat) -> nat { get_u32(s, node_off(id) + 8) }
-spec fn n_c(s: [u8; 8192], id: nat) -> nat { get_u32(s, node_off(id) + 12) }
+spec fn n_tag(s: [8192]u8, id: nat) -> nat { get_u32(s, node_off(id)) }
+spec fn n_a(s: [8192]u8, id: nat) -> nat { get_u32(s, node_off(id) + 4) }
+spec fn n_b(s: [8192]u8, id: nat) -> nat { get_u32(s, node_off(id) + 8) }
+spec fn n_c(s: [8192]u8, id: nat) -> nat { get_u32(s, node_off(id) + 12) }
 
-spec fn node_eq(s: [u8; 8192], id: nat, tag: nat, a: nat, b: nat, c: nat) -> nat {
+spec fn node_eq(s: [8192]u8, id: nat, tag: nat, a: nat, b: nat, c: nat) -> nat {
     if n_tag(s, id) == tag && n_a(s, id) == a && n_b(s, id) == b && n_c(s, id) == c { 1 } else { 0 }
 }
 
-spec fn find_node_from(s: [u8; 8192], i: nat, n: nat, tag: nat, a: nat, b: nat, c: nat) -> nat
+spec fn find_node_from(s: [8192]u8, i: nat, n: nat, tag: nat, a: nat, b: nat, c: nat) -> nat
     decreases n - i
 {
     if i >= n { 256 }
@@ -105,16 +105,16 @@ spec fn find_node_from(s: [u8; 8192], i: nat, n: nat, tag: nat, a: nat, b: nat, 
     else { find_node_from(s, i + 1, n, tag, a, b, c) }
 }
 
-spec fn inc_rewrites(s: [u8; 8192]) -> [u8; 8192] {
+spec fn inc_rewrites(s: [8192]u8) -> [8192]u8 {
     put_u32(s, 16, (get_u32(s, 16) + 1) % 4294967296)
 }
 
-spec fn set_err(s: [u8; 8192], code: nat) -> [u8; 8192] {
+spec fn set_err(s: [8192]u8, code: nat) -> [8192]u8 {
     let s1 = put_u32(s, 4, code)
     put_u32(s1, 8, 256)
 }
 
-spec fn intern_node(s: [u8; 8192], tag: nat, a: nat, b: nat, c: nat) -> [u8; 8192] {
+spec fn intern_node(s: [8192]u8, tag: nat, a: nat, b: nat, c: nat) -> [8192]u8 {
     let n = get_u32(s, 0)
     if n > 256 {
         set_err(s, 1)
@@ -136,37 +136,37 @@ spec fn intern_node(s: [u8; 8192], tag: nat, a: nat, b: nat, c: nat) -> [u8; 819
     }
 }
 
-spec fn is_const_u64(s: [u8; 8192], id: nat) -> nat {
+spec fn is_const_u64(s: [8192]u8, id: nat) -> nat {
     if id < 256 && id < get_u32(s, 0) && n_tag(s, id) == 0 { 1 } else { 0 }
 }
 
-spec fn is_const_zero(s: [u8; 8192], id: nat) -> nat {
+spec fn is_const_zero(s: [8192]u8, id: nat) -> nat {
     if is_const_u64(s, id) == 1 && n_a(s, id) == 0 && n_b(s, id) == 0 { 1 } else { 0 }
 }
 
-spec fn is_const_one(s: [u8; 8192], id: nat) -> nat {
+spec fn is_const_one(s: [8192]u8, id: nat) -> nat {
     if is_const_u64(s, id) == 1 && n_a(s, id) == 1 && n_b(s, id) == 0 { 1 } else { 0 }
 }
 
-spec fn val_u64(s: [u8; 8192], id: nat) -> nat {
+spec fn val_u64(s: [8192]u8, id: nat) -> nat {
     n_a(s, id) + n_b(s, id) * 4294967296
 }
 
-spec fn intern_u64(s: [u8; 8192], v: nat) -> [u8; 8192] {
+spec fn intern_u64(s: [8192]u8, v: nat) -> [8192]u8 {
     intern_node(s, 0, v % 4294967296, (v / 4294967296) % 4294967296, 0)
 }
 
-spec fn ret_existing(s: [u8; 8192], id: nat) -> [u8; 8192] {
+spec fn ret_existing(s: [8192]u8, id: nat) -> [8192]u8 {
     let s1 = inc_rewrites(s)
     put_u32(s1, 8, id)
 }
 
-spec fn valid_id(s: [u8; 8192], id: nat) -> nat {
+spec fn valid_id(s: [8192]u8, id: nat) -> nat {
     let n = get_u32(s, 0)
     if id < 256 && n <= 256 && id < n { 1 } else { 0 }
 }
 
-spec fn valid_pair(s: [u8; 8192], a: nat, b: nat) -> nat {
+spec fn valid_pair(s: [8192]u8, a: nat, b: nat) -> nat {
     if a >= 256 || b >= 256 { 0 }
     else {
         let n = get_u32(s, 0)
@@ -174,7 +174,7 @@ spec fn valid_pair(s: [u8; 8192], a: nat, b: nat) -> nat {
     }
 }
 
-spec fn eval_add_sub(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
+spec fn eval_add_sub(s: [8192]u8, op: nat, a: nat, b: nat) -> [8192]u8 {
     if a >= 256 || b >= 256 {
         set_err(s, 2)
     } else if valid_id(s, a) == 0 || valid_id(s, b) == 0 {
@@ -206,7 +206,7 @@ spec fn eval_add_sub(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
     }
 }
 
-spec fn eval_mul(s: [u8; 8192], a: nat, b: nat) -> [u8; 8192] {
+spec fn eval_mul(s: [8192]u8, a: nat, b: nat) -> [8192]u8 {
     if a >= 256 || b >= 256 {
         set_err(s, 2)
     } else if valid_id(s, a) == 0 || valid_id(s, b) == 0 {
@@ -222,7 +222,7 @@ spec fn eval_mul(s: [u8; 8192], a: nat, b: nat) -> [u8; 8192] {
     }
 }
 
-spec fn eval_cmp(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
+spec fn eval_cmp(s: [8192]u8, op: nat, a: nat, b: nat) -> [8192]u8 {
     if a >= 256 || b >= 256 {
         set_err(s, 2)
     } else if valid_id(s, a) == 0 || valid_id(s, b) == 0 {
@@ -247,7 +247,7 @@ spec fn eval_cmp(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
     }
 }
 
-spec fn eval_bool_op(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
+spec fn eval_bool_op(s: [8192]u8, op: nat, a: nat, b: nat) -> [8192]u8 {
     if a >= 256 {
         set_err(s, 2)
     } else if valid_id(s, a) == 0 {
@@ -282,7 +282,7 @@ spec fn eval_bool_op(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
     }
 }
 
-spec fn eval_ite(s: [u8; 8192], c: nat, t: nat, e: nat) -> [u8; 8192] {
+spec fn eval_ite(s: [8192]u8, c: nat, t: nat, e: nat) -> [8192]u8 {
     if c >= 256 || t >= 256 || e >= 256 {
         set_err(s, 2)
     } else if valid_id(s, c) == 0 || valid_id(s, t) == 0 || valid_id(s, e) == 0 {
@@ -298,7 +298,7 @@ spec fn eval_ite(s: [u8; 8192], c: nat, t: nat, e: nat) -> [u8; 8192] {
     }
 }
 
-spec fn eval_bit(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
+spec fn eval_bit(s: [8192]u8, op: nat, a: nat, b: nat) -> [8192]u8 {
     if a >= 256 || b >= 256 {
         set_err(s, 2)
     } else if valid_id(s, a) == 0 || valid_id(s, b) == 0 {
@@ -331,7 +331,7 @@ spec fn eval_bit(s: [u8; 8192], op: nat, a: nat, b: nat) -> [u8; 8192] {
 // - kind 1: stopped at non-const/non-put node `target` (intern `get(target, idx)`)
 // - kind 2: bad id (`set_err(2)`)
 // - kind 3: fuel exhausted (`set_err(4)`)
-spec fn resolve_scan(s: [u8; 8192], cur: nat, idx: nat, fuel: nat, steps: nat) -> nat
+spec fn resolve_scan(s: [8192]u8, cur: nat, idx: nat, fuel: nat, steps: nat) -> nat
     decreases fuel
 {
     if fuel == 0 {
@@ -358,11 +358,11 @@ spec fn resolve_scan(s: [u8; 8192], cur: nat, idx: nat, fuel: nat, steps: nat) -
     }
 }
 
-spec fn add_rewrites(s: [u8; 8192], delta: nat) -> [u8; 8192] {
+spec fn add_rewrites(s: [8192]u8, delta: nat) -> [8192]u8 {
     put_u32(s, 16, (get_u32(s, 16) + delta) % 4294967296)
 }
 
-spec fn eval_get(s: [u8; 8192], base: nat, idx: nat) -> [u8; 8192] {
+spec fn eval_get(s: [8192]u8, base: nat, idx: nat) -> [8192]u8 {
     if base >= 256 || idx >= 256 {
         set_err(s, 2)
     } else if valid_id(s, base) == 0 || valid_id(s, idx) == 0 {
@@ -380,7 +380,7 @@ spec fn eval_get(s: [u8; 8192], base: nat, idx: nat) -> [u8; 8192] {
     }
 }
 
-spec fn exec_cmd(s: [u8; 8192], op: nat, x: nat, y: nat, z: nat) -> [u8; 8192] {
+spec fn exec_cmd(s: [8192]u8, op: nat, x: nat, y: nat, z: nat) -> [8192]u8 {
     if get_u32(s, 4) != 0 {
         s
     } else {
@@ -408,7 +408,7 @@ spec fn exec_cmd(s: [u8; 8192], op: nat, x: nat, y: nat, z: nat) -> [u8; 8192] {
     }
 }
 
-spec fn run_cmds_prefix(s0: [u8; 8192], cmds: [u8], k: nat) -> [u8; 8192]
+spec fn run_cmds_prefix(s0: [8192]u8, cmds: []u8, k: nat) -> [8192]u8
     decreases k
 {
     if k == 0 {
@@ -430,13 +430,13 @@ spec fn run_cmds_prefix(s0: [u8; 8192], cmds: [u8], k: nat) -> [u8; 8192]
     }
 }
 
-spec fn run_all(cmds: [u8]) -> [u8; 8192] {
+spec fn run_all(cmds: []u8) -> [8192]u8 {
     let n_cmds = cmds.len / 16
     let s0 = put_u32(zero_arena(), 8, 256)
     run_cmds_prefix(s0, cmds, n_cmds)
 }
 
-spec fn sum_word(s: [u8; 8192], w: nat) -> nat {
+spec fn sum_word(s: [8192]u8, w: nat) -> nat {
     let lid = get_u32(s, 8)
     let nv = get_u32(s, 0)
     if w == 0 { if get_u32(s, 4) == 0 { 1 } else { 0 } }
@@ -449,7 +449,7 @@ spec fn sum_word(s: [u8; 8192], w: nat) -> nat {
     else { if lid < nv && lid < 256 { n_a(s, lid) } else { 0 } }
 }
 
-spec fn sum_byte(s: [u8; 8192], k: nat) -> nat {
+spec fn sum_byte(s: [8192]u8, k: nat) -> nat {
     let v = sum_word(s, k / 4)
     let sh = k % 4
     if sh == 0 { v % 256 }
@@ -458,7 +458,7 @@ spec fn sum_byte(s: [u8; 8192], k: nat) -> nat {
     else { (v / 16777216) % 256 }
 }
 
-spec fn write_summary_n(dst: [u8; 32], s: [u8; 8192], n: nat) -> [u8; 32]
+spec fn write_summary_n(dst: [32]u8, s: [8192]u8, n: nat) -> [32]u8
     decreases n
 {
     if n == 0 { dst }

@@ -3,7 +3,7 @@
 spec fn step_fn(a: nat, b: nat) -> nat { a + b + 3 }
 spec fn quad_fn(x: nat, y: nat) -> nat { step_fn(x, y) + step_fn(y, x) + x + y }
 
-fn step(a: u64<0..1000000>, b: u64<0..1000000>) -> u64
+fn step(a: u64 in 0..1000000, b: u64 in 0..1000000) -> u64
     ensures result == a + b + 3
     stack(0)
 {
@@ -28,7 +28,7 @@ fn step(a: u64<0..1000000>, b: u64<0..1000000>) -> u64
     }
 }
 
-extern "C" fn quad(x: u64<0..100000>, y: u64<0..100000>) -> u64
+extern "C" fn quad(x: u64 in 0..100000, y: u64 in 0..100000) -> u64
     ensures result == quad_fn(x, y)
 {
     for x86_64 stack(8) asm {

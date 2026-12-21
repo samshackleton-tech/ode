@@ -4,9 +4,9 @@
 // inlined block loading (2 local helpers instead of 3), and different author names --
 // yet produces the EXACT SAME 52-char canonical `.acc` contract ID as `alice_blake3.ode`.
 
-use vec = "iezlfxtua3vrjr4qolftf352l5tib24uzusoykw5cwe4aqjgujqa"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn g_alt(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
+spec fn g_alt(q: [4]u32, x: u32, y: u32) -> [4]u32 {
     let a1 = q[0] +% q[1] +% x
     let d1 = (q[3] ^ a1) >>> 16
     let c1 = q[2] +% d1
@@ -18,7 +18,7 @@ spec fn g_alt(q: &[u32; 4], x: u32, y: u32) -> [u32; 4] {
     [a2, b2, c2, d2]
 }
 
-spec fn round_alt(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
+spec fn round_alt(v: [16]u32, m: [16]u32) -> [16]u32 {
     let c0 = g_alt([v[0], v[4], v[8],  v[12]], m[0],  m[1])
     let c1 = g_alt([v[1], v[5], v[9],  v[13]], m[2],  m[3])
     let c2 = g_alt([v[2], v[6], v[10], v[14]], m[4],  m[5])
@@ -35,14 +35,14 @@ spec fn round_alt(v: &[u32; 16], m: &[u32; 16]) -> [u32; 16] {
     ]
 }
 
-spec fn perm_alt(m: &[u32; 16]) -> [u32; 16] {
+spec fn perm_alt(m: [16]u32) -> [16]u32 {
     [
         m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
         m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
     ]
 }
 
-spec fn comp_alt(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -> [u32; 8] {
+spec fn comp_alt(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
     let s0 = [
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
@@ -67,15 +67,15 @@ spec fn comp_alt(h: &[u32; 8], m: &[u32; 16], t: u64, length: nat, flags: nat) -
     ]
 }
 
-spec fn byte_at(msg: &[u8], off: nat, i: nat) -> u8 {
+spec fn byte_at(msg: []u8, off: nat, i: nat) -> u8 {
     if off + i < msg.len { msg[off + i] } else { 0 }
 }
 
-spec fn blk_at(msg: &[u8], off: nat) -> [u8; 64] {
+spec fn blk_at(msg: []u8, off: nat) -> [64]u8 {
     [byte_at(msg, off, i) for i in 0..64]
 }
 
-spec fn chunk_rec(cv: &[u32; 8], msg: &[u8], off: nat, fl: nat) -> [u32; 8]
+spec fn chunk_rec(cv: [8]u32, msg: []u8, off: nat, fl: nat) -> [8]u32
     requires off <= msg.len
     decreases msg.len - off
 {
@@ -87,7 +87,7 @@ spec fn chunk_rec(cv: &[u32; 8], msg: &[u8], off: nat, fl: nat) -> [u32; 8]
     }
 }
 
-spec fn hash_chunk(msg: &[u8]) -> [u32; 8] {
+spec fn hash_chunk(msg: []u8) -> [8]u32 {
     let iv = [
         0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
         0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -95,7 +95,7 @@ spec fn hash_chunk(msg: &[u8]) -> [u32; 8] {
     chunk_rec(iv, msg, 0, 1)
 }
 
-inline fn g_step_alt(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4, mx: u32x4, my: u32x4) {
+inline fn g_step_alt(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4, mx: u32x4, my: u32x4) {
     a := (a +% b) +% mx
     d := vec.rotr32(d ^ a, 16)
     c := c +% d
@@ -106,7 +106,7 @@ inline fn g_step_alt(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4,
     b := vec.rotr32(b ^ c, 7)
 }
 
-inline fn permute_alt(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u32x4) {
+inline fn permute_alt(mut m0: u32x4, mut m1: u32x4, mut m2: u32x4, mut m3: u32x4) {
     let t0: u32x4 = unpacklo32(m0, m1)
     let t1: u32x4 = unpackhi32(m0, m1)
     let t3: u32x4 = unpackhi32(m2, m3)
@@ -127,11 +127,11 @@ inline fn permute_alt(m0: &mut u32x4, m1: &mut u32x4, m2: &mut u32x4, m3: &mut u
 }
 
 fn compress_v2(
-    h: &mut [u32; 8] ~> [u32; 8],
-    m: &[u32; 16],
+    mut h: [8]u32 ~> [8]u32,
+    m: [16]u32,
     t: u64,
     length: u32,
-    flags: trace u32,
+    flags: vartime u32,
 )
     ensures h == comp_alt(old(h), m, t, length, flags)
     stack(0)
@@ -169,7 +169,7 @@ fn compress_v2(
     h.u32x4(16) := v1 ^ v3
 }
 
-fn fill_block_v2(blk: &out [u8; 64], msg: &[u8], off: trace u32)
+fn fill_block_v2(out blk: [64]u8, msg: []u8, off: vartime u32)
     requires off <= msg.len
     ensures blk == blk_at(msg, off)
     stack(0)
@@ -186,36 +186,36 @@ fn fill_block_v2(blk: &out [u8; 64], msg: &[u8], off: trace u32)
 }
 
 fn chunk_walk(
-    cv: &mut [u32; 8] ~> [u32; 8],
-    msg: &[u8],
-    off: trace u32,
-    rem: trace u32,
-    fl: trace u32,
+    mut cv: [8]u32 ~> [8]u32,
+    msg: []u8,
+    off: vartime u32,
+    rem: vartime u32,
+    fl: vartime u32,
 )
     requires off + rem == msg.len, msg.len <= 1024, fl <= 1
     ensures cv == chunk_rec(old(cv), msg, off, fl)
     decreases rem
     stack(192 + 192 * (rem / 64))
 {
-    var blk: align(8) [u8; 64]
-    fill_block_v2(&out blk, msg, off)
+    var blk: [64]u8 align(8)
+    fill_block_v2(out blk, msg, off)
     if rem <= 64 {
-        compress_v2(cv, &blk, 0, rem, fl + 10)
+        compress_v2(cv, blk, 0, rem, fl + 10)
     } else {
-        compress_v2(cv, &blk, 0, 64, fl)
+        compress_v2(cv, blk, 0, 64, fl)
         chunk_walk(cv, msg, off + 64, rem - 64, 0)
     }
 }
 
-extern "C" fn blake3_one_chunk_v2(out: &out [u32; 8], msg: &[u8])
+extern "C" fn blake3_one_chunk_v2(out dst: [8]u32, msg: []u8)
     requires msg.len <= 1024
-    ensures out == hash_chunk(msg)
+    ensures dst == hash_chunk(msg)
     stack(4096)
 {
-    var cv: align(8) [u32; 8]
+    var cv: [8]u32 align(8)
     cv.u32x4(0) := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
     cv.u32x4(16) := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
-    chunk_walk(&mut cv, msg, 0, msg.len, 1)
-    out.u32x4(0) := cv.u32x4(0)
-    out.u32x4(16) := cv.u32x4(16)
+    chunk_walk(mut cv, msg, 0, msg.len, 1)
+    dst.u32x4(0) := cv.u32x4(0)
+    dst.u32x4(16) := cv.u32x4(16)
 }

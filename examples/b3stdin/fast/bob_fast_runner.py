@@ -43,21 +43,21 @@ FRAME = 134912          # 64-byte aligned (134912 = 33 * 4080 + 272 on arm64)
 OUT_SEXPR = "(call hex64_nl (call bytes_of (call b3_hash (name stdin))))"
 
 ROLES_X86 = {
-    "b3_init": "6g6khv2omhbs2vejsupqf36nngwsd3u3bmm3x7ou23vrhquqvdka",
-    "b3_copy_state": "kbxfnww72tztd26ttmumxv7ry4vei6jkoq4du63cog6ltp3vsdtq",
-    "b3_side64": "pns67zjprstvi4h2fz4dh5yks6gecgc3jsaqbvavf4ueon3hpuva",
-    "b3_carry_prev": "3ylfi2dpjqbtjfcc7pq4tgrcv2uaftqhpatajalnpgrv32r7gawa",
-    "b3_store128": "hosz6wtkklrbr7fkyjtqvd4yb5gj73c7qdwkqgx3efdqq3a6yizq",
-    "b3_finish128": "f7zx6v7btfraimcvpfbh5uebazxgu7od5zk6gapsbjwruldamzga",
+    "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
+    "b3_copy_state": "vd6lvqg4d5pzls4g4kxuet3q5lttwpkxnkjdoxfbjmy73cpscqxa",
+    "b3_side64": "6cwc37wube3x4fgfjml3xd6kq2cm76g5v5pe2pesqp6gqdwe3weq",
+    "b3_carry_prev": "p5kg6fu52axk7msdekakygcoemzxofmanswhqghdr3onu4y4okcq",
+    "b3_store128": "t5r5zy527yi6mawug7xyj6cz2iuytocgumctze2dekyq27wlqbqq",
+    "b3_finish128": "azt3pkimqahsgxw4mq75rfq4izr4rdzb77tyidcheenom4ahfm7q",
 }
 
 ROLES_ARM = {
-    "b3_init": "6g6khv2omhbs2vejsupqf36nngwsd3u3bmm3x7ou23vrhquqvdka",
-    "b3_copy_state": "kri4vacqemjtqbdtn744mwrfa57ac4wfszaekgzauy7kl2lg4lba",
-    "b3_side64": "dgcqlghkvyaonyjgucnl6nn2a2byu7blbrvr7nibhc6vtsnbld7a",
-    "b3_carry_prev": "xyj6vjpdyt4zgaufphkrfoxwrwwzifsignqm6s34fqbp6nd7ezcq",
-    "b3_store128": "hosz6wtkklrbr7fkyjtqvd4yb5gj73c7qdwkqgx3efdqq3a6yizq",
-    "b3_finish128": "zokivq3bwcshcmhleacblggwv2dsuxorh6hy5vm2bryrssvst6dq",
+    "b3_init": "xx4b7pp3yf7m4sw3sn4mcycnnvuhxfja3llkna5c4jbn7nwyaboq",
+    "b3_copy_state": "qoqa7cei64iwqs3o54ssiapbhvjipa7vdw7kuovle5aawxzouioq",
+    "b3_side64": "qv7jifamhtsxvd4vjezrxo3yzi63zkgkuhtoc4b3hwgki54ym2ja",
+    "b3_carry_prev": "zspua5lcqhtigptfzdfmw55ekhpdrag4gfectxjvy3vz4es25byq",
+    "b3_store128": "t5r5zy527yi6mawug7xyj6cz2iuytocgumctze2dekyq27wlqbqq",
+    "b3_finish128": "2istfik22uyymstlbkb2adskt5kflc5ntzgvzcnanfwfvcaae6na",
 }
 
 
