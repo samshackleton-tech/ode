@@ -1,0 +1,1267 @@
+// Pure-Ode verified 254-bit sparse linear-row mutable byte arena (`128 KiB`).
+//
+// Portable across x86-64 and AArch64 (`needs=none`), reusing the Lean-anchored
+// 254-bit arithmetic primitives from `examples/verifier/arith256/arith256.ode`.
+//
+// Provides:
+// - Compact byte-arena `u32` / `u64` / `s254` read & write helpers
+// - Signed 254-bit negation (`neg_s254`), signed-by-signed multiply (`mul_s254_signed`),
+//   and 2-term linear combination + exact/floor division (`lin2_div_s254`)
+// - Arena init (`row_init`), O(1) rollback (`row_restore`), `push_term`, `push_row`
+// - Canonical sparse row equality (`row_same`), contradiction check (`row_is_contra`),
+//   and range membership (`row_in_range`)
+// - Unified `O(|r1| + |r2|)` sorted-merge linear combination + division (`row_comb_div`)
+// - Direct Report-269 `d` / `g` line parser into the binary arena (`parse_row_line`)
+
+use a256 = "../arith256/spec.ode"
+use a = "../arith256/arith256.ode"
+use rs = "row_spec.ode"
+
+const M62: u64 = 4611686018427387904
+const M63_HI: u64 = 9223372036854775808
+const M32: u64 = 4294967295
+const P32: u64 = 4294967296
+
+struct U256 { w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64 }
+
+// --- Part 1: Arena byte-level scalar accessors ---
+
+fn row_init(out: &out [trace u8; 131072])
+    ensures out == rs.zero_arena()
+    stack(64)
+{
+    for i in 0..131072
+        invariant out[0..i] == rs.zero_arena()[0..i]
+    {
+        out[i] := 0
+    }
+}
+
+fn get_u32(st: &[trace u8; 131072], o: trace u64) -> trace u64<0..4294967296>
+    requires o + 4 <= 131072
+    ensures result == rs.get_u32(st, o)
+    stack(64)
+{
+    let b0: trace u64 = st[o]
+    let b1: trace u64 = st[o + 1]
+    let b2: trace u64 = st[o + 2]
+    let b3: trace u64 = st[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn put_u32(st: &mut [trace u8; 131072], o: trace u64, v: trace u64)
+    requires o + 4 <= 131072
+    ensures st == rs.put_u32(old(st), o, v)
+    stack(64)
+{
+    let b0: trace u8 = v & 255
+    let b1: trace u8 = (v >> 8) & 255
+    let b2: trace u8 = (v >> 16) & 255
+    let b3: trace u8 = (v >> 24) & 255
+    st[o] := b0
+    st[o + 1] := b1
+    st[o + 2] := b2
+    st[o + 3] := b3
+}
+
+fn get_u64(st: &[trace u8; 131072], o: trace u64) -> trace u64
+    requires o + 8 <= 131072
+    ensures result == rs.get_u64(st, o)
+    stack(128)
+{
+    let lo = get_u32(st, o)
+    let hi = get_u32(st, o + 4)
+    return lo + hi * P32
+}
+
+fn put_u64(st: &mut [trace u8; 131072], o: trace u64, v: trace u64)
+    requires o + 8 <= 131072
+    ensures st == rs.put_u64(old(st), o, v)
+    stack(128)
+{
+    let lo: trace u64 = v & M32
+    let hi: trace u64 = v >> 32
+    put_u32(&mut st, o, lo)
+    put_u32(&mut st, o + 4, hi)
+}
+
+inline fn load_s254(out: &out U256, st: &[trace u8; 131072], o: trace u64)
+{
+    let lw0 = get_u64(st, o)
+    out.w0 := lw0
+    let lw1 = get_u64(st, o + 8)
+    out.w1 := lw1
+    let lw2 = get_u64(st, o + 16)
+    out.w2 := lw2
+    let lw3 = get_u64(st, o + 24)
+    out.w3 := lw3
+}
+
+fn put_s254(
+    st: &mut [trace u8; 131072], o: trace u64,
+    frame(x86_64) w3: trace u64, frame(x86_64) w2: trace u64,
+    frame(x86_64) w1: trace u64, frame(x86_64) w0: trace u64
+)
+    requires o + 32 <= 131072
+    ensures st == rs.put_s254(old(st), o, w3, w2, w1, w0)
+    stack(256)
+{
+    put_u64(&mut st, o, w0)
+    put_u64(&mut st, o + 8, w1)
+    put_u64(&mut st, o + 16, w2)
+    put_u64(&mut st, o + 24, w3)
+}
+
+// --- Part 2: Signed 254-bit negation, signed multiply, and 2-term linear-div ---
+
+fn is_zero_val_254(w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64) -> trace u64<0..2>
+    ensures result == rs.s254_is_zero_val(w3 * 18446744073709551616 + w2, w1 * 18446744073709551616 + w0)
+    stack(64)
+{
+    if w3 == M62 {
+        if w2 == 0 {
+            if w1 == 0 {
+                if w0 == 0 { return 1 }
+            }
+        }
+    }
+    return 0
+}
+
+fn is_neg_val_254(w3: trace u64, w2: trace u64, w1: trace u64, w0: trace u64) -> trace u64<0..2>
+    ensures result == rs.s254_is_neg_val(w3 * 18446744073709551616 + w2, w1 * 18446744073709551616 + w0)
+    stack(128)
+{
+    if w3 >= M62 { return 0 }
+    let z = a.check_zero_256(w3, w2, w1, w0)
+    if z == 1 { return 0 }
+    return 1
+}
+
+fn neg_s254(
+    out: &out U256,
+    frame x3: trace u64, frame x2: trace u64, frame x1: trace u64, frame x0: trace u64
+)
+    ensures out.w3 == rs.s254_neg_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) / 18446744073709551616,
+            out.w2 == rs.s254_neg_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) % 18446744073709551616,
+            out.w1 == rs.s254_neg_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) / 18446744073709551616,
+            out.w0 == rs.s254_neg_h(x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) % 18446744073709551616
+    stack(256)
+{
+    if x3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    let z = a.check_zero_256(x3, x2, x1, x0)
+    if z == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if x3 >= M62 {
+        a.bias_s254(out, 1, x3 - M62, x2, x1, x0)
+        return
+    }
+    frame var mag: U256
+    a.bias_s254(&out mag, 1, x3, x2, x1, x0)
+    a.bias_s254(out, 0, mag.w3, mag.w2, mag.w1, mag.w0)
+}
+
+fn mul_s254_signed(
+    out: &out U256,
+    frame a3: trace u64, frame a2: trace u64, frame a1: trace u64, frame a0: trace u64,
+    frame x3: trace u64, frame x2: trace u64, frame x1: trace u64, frame x0: trace u64
+)
+    ensures out.w3 == rs.s254_mul_signed_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) / 18446744073709551616,
+            out.w2 == rs.s254_mul_signed_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 1) % 18446744073709551616,
+            out.w1 == rs.s254_mul_signed_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) / 18446744073709551616,
+            out.w0 == rs.s254_mul_signed_h(a3 * 18446744073709551616 + a2, a1 * 18446744073709551616 + a0, x3 * 18446744073709551616 + x2, x1 * 18446744073709551616 + x0, 0) % 18446744073709551616
+    stack(1536)
+{
+    if a3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    let az = a.check_zero_256(a3, a2, a1, a0)
+    if az == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if x3 >= M63_HI { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    let xz = a.check_zero_256(x3, x2, x1, x0)
+    if xz == 1 { out.w3 := 0; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    let a0v = is_zero_val_254(a3, a2, a1, a0)
+    if a0v == 1 { out.w3 := M62; out.w2 := 0; out.w1 := 0; out.w0 := 0; return }
+    if a3 >= M62 {
+        a.mul_s254(out, a3 - M62, a2, a1, a0, x3, x2, x1, x0)
+        return
+    }
+    frame var mag: U256
+    frame var nx: U256
+    a.bias_s254(&out mag, 1, a3, a2, a1, a0)
+    neg_s254(&out nx, x3, x2, x1, x0)
+    a.mul_s254(out, mag.w3, mag.w2, mag.w1, mag.w0, nx.w3, nx.w2, nx.w1, nx.w0)
+}
+
+inline fn lin2_div_s254(
+    out: &out U256,
+    av: &U256, xv: &U256, bv: &U256, yv: &U256, dv: &U256,
+    floor_mode: trace u64
+)
+{
+    frame var p1: U256
+    frame var p2: U256
+    frame var sm: U256
+    mul_s254_signed(&out p1, av.w3, av.w2, av.w1, av.w0, xv.w3, xv.w2, xv.w1, xv.w0)
+    mul_s254_signed(&out p2, bv.w3, bv.w2, bv.w1, bv.w0, yv.w3, yv.w2, yv.w1, yv.w0)
+    a.add_s254(&out sm, p1.w3, p1.w2, p1.w1, p1.w0, p2.w3, p2.w2, p2.w1, p2.w0)
+    a.div_s254(out, sm.w3, sm.w2, sm.w1, sm.w0, dv.w3, dv.w2, dv.w1, dv.w0, floor_mode)
+}
+
+// --- Part 3: Row header, cursor, push, equality, and contradiction helpers ---
+
+fn row_restore(st: &mut [trace u8; 131072], nr: trace u64, nt: trace u64)
+    ensures st == rs.arena_restore(old(st), nr, nt)
+    stack(128)
+{
+    put_u32(&mut st, 0, nr)
+    put_u32(&mut st, 4, nt)
+    st[8] := 0
+}
+
+fn set_cursors(st: &mut [trace u8; 131072], c1: trace u64, c2: trace u64, fl: trace u8, er: trace u8)
+    ensures st == rs.set_cursors(old(st), c1, c2, fl, er)
+    stack(128)
+{
+    put_u32(&mut st, 16, c1)
+    put_u32(&mut st, 20, c2)
+    st[24] := fl
+    st[8] := er
+}
+
+fn push_term(
+    st: &mut [trace u8; 131072], col: trace u64,
+    frame(x86_64) w3: trace u64, frame(x86_64) w2: trace u64,
+    frame(x86_64) w1: trace u64, frame(x86_64) w0: trace u64
+)
+    ensures st == rs.push_term_arena(old(st), col, w3, w2, w1, w0)
+    stack(384)
+{
+    let nt = get_u32(&st, 4)
+    if nt >= 2400 {
+        st[8] := 1
+        return
+    }
+    let o: trace u64 = 41088 + nt * 36
+    put_u32(&mut st, o, col)
+    put_s254(&mut st, o + 4, w3, w2, w1, w0)
+    put_u32(&mut st, 4, nt + 1)
+}
+
+fn push_row(
+    st: &mut [trace u8; 131072],
+    frame w3: trace u64, frame w2: trace u64, frame w1: trace u64, frame w0: trace u64,
+    frame ts: trace u64, frame tl: trace u64
+)
+    ensures st == rs.push_row_arena(old(st), w3, w2, w1, w0, ts, tl)
+    stack(384)
+{
+    let nr = get_u32(&st, 0)
+    if nr >= 1024 {
+        st[8] := 1
+        return
+    }
+    let o: trace u64 = 128 + nr * 40
+    put_s254(&mut st, o, w3, w2, w1, w0)
+    put_u32(&mut st, o + 32, ts)
+    put_u32(&mut st, o + 36, tl)
+    put_u32(&mut st, 0, nr + 1)
+}
+
+fn s254_eq_at_fn(st: &[trace u8; 131072], o1: trace u64, o2: trace u64) -> trace u64<0..2>
+    requires o1 + 32 <= 131072, o2 + 32 <= 131072
+    ensures result == rs.s254_eq_at(st, o1, o2)
+    stack(192)
+{
+    let a0 = get_u64(st, o1)
+    let b0 = get_u64(st, o2)
+    if a0 != b0 { return 0 }
+    let a1 = get_u64(st, o1 + 8)
+    let b1 = get_u64(st, o2 + 8)
+    if a1 != b1 { return 0 }
+    let a2 = get_u64(st, o1 + 16)
+    let b2 = get_u64(st, o2 + 16)
+    if a2 != b2 { return 0 }
+    let a3 = get_u64(st, o1 + 24)
+    let b3 = get_u64(st, o2 + 24)
+    if a3 != b3 { return 0 }
+    return 1
+}
+
+fn check_terms_same(st: &[trace u8; 131072], t1: trace u64, t2: trace u64, rem: trace u64) -> trace u64<0..2>
+    requires rem <= 2400
+    ensures result == rs.terms_same(st, t1, t2, rem)
+    stack(384)
+{
+    var p1: trace u64 := t1
+    var p2: trace u64 := t2
+    var r: trace u64 := rem
+    while r > 0
+        invariant r <= rem
+        invariant rs.terms_same(st, t1, t2, rem) == rs.terms_same(st, p1, p2, r)
+        decreases r
+    {
+        if p1 >= 2400 { return 0 }
+        if p2 >= 2400 { return 0 }
+        let o1: trace u64 = 41088 + p1 * 36
+        let o2: trace u64 = 41088 + p2 * 36
+        let c1 = get_u32(st, o1)
+        let c2 = get_u32(st, o2)
+        if c1 != c2 { return 0 }
+        let eq = s254_eq_at_fn(st, o1 + 4, o2 + 4)
+        if eq == 0 { return 0 }
+        p1 := p1 + 1
+        p2 := p2 + 1
+        r := r - 1
+    }
+    return 1
+}
+
+fn row_same(st: &[trace u8; 131072], r1: trace u64, r2: trace u64) -> trace u64<0..2>
+    ensures result == rs.row_same_spec(st, r1, r2)
+    stack(512)
+{
+    if r1 >= 1024 { return 0 }
+    if r2 >= 1024 { return 0 }
+    let o1: trace u64 = 128 + r1 * 40
+    let o2: trace u64 = 128 + r2 * 40
+    let tl1 = get_u32(st, o1 + 36)
+    let tl2 = get_u32(st, o2 + 36)
+    if tl1 != tl2 { return 0 }
+    let ceq = s254_eq_at_fn(st, o1, o2)
+    if ceq == 0 { return 0 }
+    let ts1 = get_u32(st, o1 + 32)
+    let ts2 = get_u32(st, o2 + 32)
+    if tl1 > 2400 { return 0 }
+    return check_terms_same(st, ts1, ts2, tl1)
+}
+
+fn row_is_contra(st: &[trace u8; 131072], r: trace u64) -> trace u64<0..2>
+    ensures result == rs.row_is_contra_spec(st, r)
+    stack(384)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return 0 }
+    let nr = get_u32(st, 0)
+    if r >= nr { return 0 }
+    if r >= 1024 { return 0 }
+    let o: trace u64 = 128 + r * 40
+    let tl = get_u32(st, o + 36)
+    if tl != 0 { return 0 }
+    frame var c: U256
+    load_s254(&out c, st, o)
+    return is_neg_val_254(c.w3, c.w2, c.w1, c.w0)
+}
+
+fn s254_le_at_fn(st: &[trace u8; 131072], o1: trace u64, o2: trace u64) -> trace u64<0..2>
+    requires o1 + 32 <= 131072, o2 + 32 <= 131072
+    ensures result == rs.s254_le_at(st, o1, o2)
+    stack(192)
+{
+    let x3 = get_u64(st, o1 + 24)
+    let y3 = get_u64(st, o2 + 24)
+    if x3 < y3 { return 1 }
+    if x3 > y3 { return 0 }
+    let x2 = get_u64(st, o1 + 16)
+    let y2 = get_u64(st, o2 + 16)
+    if x2 < y2 { return 1 }
+    if x2 > y2 { return 0 }
+    let x1 = get_u64(st, o1 + 8)
+    let y1 = get_u64(st, o2 + 8)
+    if x1 < y1 { return 1 }
+    if x1 > y1 { return 0 }
+    let x0 = get_u64(st, o1)
+    let y0 = get_u64(st, o2)
+    if x0 <= y0 { return 1 }
+    return 0
+}
+
+fn row_plain_hit_fn(st: &[trace u8; 131072], p: trace u64, g: trace u64) -> trace u64<0..2>
+    ensures result == rs.row_plain_hit(st, p, g)
+    stack(512)
+{
+    if p >= 1024 { return 0 }
+    if g >= 1024 { return 0 }
+    let po: trace u64 = 128 + p * 40
+    let go: trace u64 = 128 + g * 40
+    let ptl = get_u32(st, po + 36)
+    let gtl = get_u32(st, go + 36)
+    if ptl != gtl { return 0 }
+    if gtl > 2400 { return 0 }
+    let le = s254_le_at_fn(st, po, go)
+    if le == 0 { return 0 }
+    let pts = get_u32(st, po + 32)
+    let gts = get_u32(st, go + 32)
+    return check_terms_same(st, pts, gts, gtl)
+}
+
+fn row_plain_scan_fn(st: &[trace u8; 131072], g: trace u64, lo: trace u64, hi: trace u64) -> trace u64<0..2>
+    requires lo <= hi, hi <= 1024, g < 1024
+    ensures result == rs.row_plain_scan(st, g, lo, hi)
+    stack(640)
+{
+    var p: trace u64 := lo
+    while p < hi
+        invariant lo <= p, p <= hi
+        invariant rs.row_plain_scan(st, g, lo, hi) == rs.row_plain_scan(st, g, p, hi)
+        decreases hi - p
+    {
+        let hit = row_plain_hit_fn(st, p, g)
+        if hit == 1 { return 1 }
+        p := p + 1
+    }
+    return 0
+}
+
+fn row_plain(st: &[trace u8; 131072], lo: trace u64, hi: trace u64, g: trace u64) -> trace u64<0..2>
+    requires lo <= hi, hi <= 1024
+    ensures result == rs.row_plain_spec(st, lo, hi, g)
+    stack(768)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return 0 }
+    let nr = get_u32(st, 0)
+    if g >= nr { return 0 }
+    if g >= 1024 { return 0 }
+    let go: trace u64 = 128 + g * 40
+    let gtl = get_u32(st, go + 36)
+    if gtl == 0 {
+        frame var c: U256
+        load_s254(&out c, st, go)
+        let neg = is_neg_val_254(c.w3, c.w2, c.w1, c.w0)
+        if neg == 0 { return 1 }
+        return 0
+    }
+    return row_plain_scan_fn(st, g, lo, hi)
+}
+
+fn push_neg_term_step_fn(st: &mut [trace u8; 131072], frame(x86_64) end_t: trace u64)
+    ensures st == rs.push_neg_term_step(old(st), end_t)
+    stack(640)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    frame(x86_64) let i = get_u32(&st, 16)
+    if i >= end_t { return }
+    if i >= 2400 { return }
+    let o: trace u64 = 41088 + i * 36
+    frame(x86_64) let col = get_u32(&st, o)
+    frame var v: U256
+    frame var nv: U256
+    load_s254(&out v, &st, o + 4)
+    neg_s254(&out nv, v.w3, v.w2, v.w1, v.w0)
+    let is_err = a.check_zero_256(nv.w3, nv.w2, nv.w1, nv.w0)
+    if is_err == 1 { st[8] := 1; return }
+    push_term(&mut st, col, nv.w3, nv.w2, nv.w1, nv.w0)
+    let er1: trace u8 = st[8]
+    set_cursors(&mut st, i + 1, 0, 0, er1)
+}
+
+fn push_neg_terms_loop(st: &mut [trace u8; 131072], frame(x86_64) end_t: trace u64, steps: trace u64)
+    ensures st == rs.push_neg_terms_n(old(st), end_t, steps)
+    stack(768)
+{
+    for it in 0..steps
+        invariant st == rs.push_neg_terms_n(old(st), end_t, it)
+    {
+        push_neg_term_step_fn(&mut st, end_t)
+    }
+}
+
+fn push_neg_row(st: &mut [trace u8; 131072], g: trace u64)
+    ensures st == rs.push_neg_row_spec(old(st), g)
+    stack(1280)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { st[8] := 1; return }
+    let nr = get_u32(&st, 0)
+    frame(x86_64) let nt0 = get_u32(&st, 4)
+    if g >= nr { st[8] := 1; return }
+    if nr >= 1024 { st[8] := 1; return }
+    if nt0 > 2400 { st[8] := 1; return }
+    let go: trace u64 = 128 + g * 40
+    frame(x86_64) let ts = get_u32(&st, go + 32)
+    frame(x86_64) let tl = get_u32(&st, go + 36)
+    if ts + tl > nt0 { st[8] := 1; return }
+    frame var c: U256
+    frame var nc: U256
+    frame var rc: U256
+    load_s254(&out c, &st, go)
+    neg_s254(&out nc, c.w3, c.w2, c.w1, c.w0)
+    let m1_w3: trace u64 = 4611686018427387903
+    let m1_ff: trace u64 = 18446744073709551615
+    a.add_s254(&out rc, nc.w3, nc.w2, nc.w1, nc.w0, m1_w3, m1_ff, m1_ff, m1_ff)
+    let r_err = a.check_zero_256(rc.w3, rc.w2, rc.w1, rc.w0)
+    if r_err == 1 { st[8] := 1; return }
+    set_cursors(&mut st, ts, 0, 0, 0)
+    push_neg_terms_loop(&mut st, ts + tl, tl)
+    let er2: trace u64 = st[8]
+    if er2 != 0 { return }
+    let nt1 = get_u32(&st, 4)
+    if nt1 < nt0 { st[8] := 1; return }
+    push_row(&mut st, rc.w3, rc.w2, rc.w1, rc.w0, nt0, nt1 - nt0)
+}
+
+fn row_in_range(st: &[trace u8; 131072], rid: trace u64, lo: trace u64, hi: trace u64) -> trace u64<0..2>
+    requires lo <= hi, hi <= 1024
+    ensures result == rs.row_in_range_spec(st, rid, lo, hi)
+    stack(640)
+{
+    var p: trace u64 := lo
+    while p < hi
+        invariant lo <= p, p <= hi
+        invariant rs.row_in_range_spec(st, rid, lo, hi) == rs.row_in_range_spec(st, rid, p, hi)
+        decreases hi - p
+    {
+        let eq = row_same(st, rid, p)
+        if eq == 1 { return 1 }
+        p := p + 1
+    }
+    return 0
+}
+
+// --- Part 4: Sorted-merge `floor((a * r1 + b * r2) / d)` ---
+
+fn emit_lin_term_at(
+    st: &mut [trace u8; 131072],
+    frame(x86_64) col: trace u64,
+    x_off: trace u64, y_off: trace u64,
+    frame(x86_64) ni1: trace u64, frame(x86_64) ni2: trace u64
+)
+    ensures st == rs.emit_lin_term_at_spec(old(st), col, x_off, y_off, ni1, ni2)
+    stack(2688)
+{
+    frame var av: U256
+    frame var bv: U256
+    frame var dv: U256
+    frame var xv: U256
+    frame var yv: U256
+    load_s254(&out av, &st, 32)
+    load_s254(&out bv, &st, 64)
+    load_s254(&out dv, &st, 96)
+    xv.w3 := M62; xv.w2 := 0; xv.w1 := 0; xv.w0 := 0
+    yv.w3 := M62; yv.w2 := 0; yv.w1 := 0; yv.w0 := 0
+    if x_off > 0 {
+        if x_off <= 131040 {
+            load_s254(&out xv, &st, x_off)
+        }
+    }
+    if y_off > 0 {
+        if y_off <= 131040 {
+            load_s254(&out yv, &st, y_off)
+        }
+    }
+    frame var res: U256
+    lin2_div_s254(&out res, &av, &xv, &bv, &yv, &dv, 0)
+    let is_err = a.check_zero_256(res.w3, res.w2, res.w1, res.w0)
+    if is_err == 1 {
+        st[8] := 1
+        return
+    }
+    let is_zv = is_zero_val_254(res.w3, res.w2, res.w1, res.w0)
+    if is_zv == 1 {
+        set_cursors(&mut st, ni1, ni2, 0, 0)
+        return
+    }
+    push_term(&mut st, col, res.w3, res.w2, res.w1, res.w0)
+    let er1: trace u8 = st[8]
+    set_cursors(&mut st, ni1, ni2, 0, er1)
+}
+
+fn merge_step_fn(st: &mut [trace u8; 131072], frame(x86_64) e1: trace u64, frame(x86_64) e2: trace u64)
+    ensures st == rs.merge_step(old(st), e1, e2)
+    stack(2944)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    frame(x86_64) let i1 = get_u32(&st, 16)
+    frame(x86_64) let i2 = get_u32(&st, 20)
+    if i1 >= e1 {
+        if i2 >= e2 { return }
+    }
+    if i1 > e1 { return }
+    if i2 > e2 { return }
+    if e1 > 2400 { return }
+    if e2 > 2400 { return }
+    frame(x86_64) var take1: trace u64 := 0
+    frame(x86_64) var take2: trace u64 := 0
+    frame(x86_64) var col: trace u64 := 0
+    if i1 < e1 {
+        let c1 = get_u32(&st, 41088 + i1 * 36)
+        if i2 >= e2 {
+            take1 := 1
+            col := c1
+        } else {
+            let c2 = get_u32(&st, 41088 + i2 * 36)
+            if c1 <= c2 {
+                take1 := 1
+                col := c1
+            }
+            if c2 <= c1 {
+                take2 := 1
+                if c2 < c1 { col := c2 }
+            }
+        }
+    } else {
+        let c2 = get_u32(&st, 41088 + i2 * 36)
+        take2 := 1
+        col := c2
+    }
+    var x_off: trace u64 := 0
+    var y_off: trace u64 := 0
+    if take1 == 1 { x_off := 41088 + i1 * 36 + 4 }
+    if take2 == 1 { y_off := 41088 + i2 * 36 + 4 }
+    emit_lin_term_at(&mut st, col, x_off, y_off, i1 + take1, i2 + take2)
+}
+
+fn merge_loop(st: &mut [trace u8; 131072], frame(x86_64) e1: trace u64, frame(x86_64) e2: trace u64, total: trace u64)
+    ensures st == rs.merge_n(old(st), e1, e2, total)
+    stack(3072)
+{
+    for it in 0..total
+        invariant st == rs.merge_n(old(st), e1, e2, it)
+    {
+        merge_step_fn(&mut st, e1, e2)
+    }
+}
+
+fn row_comb_div(st: &mut [trace u8; 131072], r1: trace u64, r2: trace u64)
+    ensures st == rs.row_comb_div_spec(old(st), r1, r2)
+    stack(3584)
+{
+    let nr = get_u32(&st, 0)
+    if r1 >= nr { st[8] := 1; return }
+    if r2 >= nr { st[8] := 1; return }
+    if nr >= 1024 { st[8] := 1; return }
+    frame(x86_64) let o1: trace u64 = 128 + r1 * 40
+    frame(x86_64) let o2: trace u64 = 128 + r2 * 40
+    frame(x86_64) let ts1 = get_u32(&st, o1 + 32)
+    frame(x86_64) let tl1 = get_u32(&st, o1 + 36)
+    frame(x86_64) let ts2 = get_u32(&st, o2 + 32)
+    frame(x86_64) let tl2 = get_u32(&st, o2 + 36)
+    frame(x86_64) let nt0 = get_u32(&st, 4)
+    if ts1 + tl1 > nt0 { st[8] := 1; return }
+    if ts2 + tl2 > nt0 { st[8] := 1; return }
+    if nt0 > 2400 { st[8] := 1; return }
+    frame var av: U256
+    frame var bv: U256
+    frame var dv: U256
+    frame var c1: U256
+    frame var c2: U256
+    frame var c_out: U256
+    load_s254(&out av, &st, 32)
+    load_s254(&out bv, &st, 64)
+    load_s254(&out dv, &st, 96)
+    load_s254(&out c1, &st, o1)
+    load_s254(&out c2, &st, o2)
+    lin2_div_s254(&out c_out, &av, &c1, &bv, &c2, &dv, 1)
+    let c_err = a.check_zero_256(c_out.w3, c_out.w2, c_out.w1, c_out.w0)
+    if c_err == 1 { st[8] := 1; return }
+    set_cursors(&mut st, ts1, ts2, 0, 0)
+    let e1: trace u64 = ts1 + tl1
+    let e2: trace u64 = ts2 + tl2
+    let total: trace u64 = tl1 + tl2
+    merge_loop(&mut st, e1, e2, total)
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    let nt1 = get_u32(&st, 4)
+    if nt1 < nt0 { st[8] := 1; return }
+    push_row(&mut st, c_out.w3, c_out.w2, c_out.w1, c_out.w0, nt0, nt1 - nt0)
+}
+
+// --- Part 5: Direct Report-269 `d` / `g` text parser into binary arena ---
+
+fn parse_pair_step_fn(st: &mut [trace u8; 131072], txt: &[trace u8], frame(x86_64) cend: trace u64)
+    requires txt.len <= 1048576
+    ensures st == rs.parse_pair_step(old(st), txt, cend)
+    stack(1280)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    if cend > txt.len { return }
+    frame(x86_64) let p = get_u32(&st, 16)
+    if p >= cend { return }
+    frame(x86_64) let prev_col = get_u32(&st, 20)
+    frame(x86_64) let has_prev: trace u8 = st[24]
+    frame(x86_64) let q = a.adv_sp(txt, p, cend)
+    if q >= cend {
+        set_cursors(&mut st, cend, prev_col, has_prev, 0)
+        return
+    }
+    frame(x86_64) let te = a.adv_tok(txt, q, cend)
+    if te <= q { st[8] := 1; return }
+    if te > cend { st[8] := 1; return }
+    frame(x86_64) let col_pos = a.find_colon(txt, q, te)
+    if col_pos <= q { st[8] := 1; return }
+    if col_pos + 1 >= te { st[8] := 1; return }
+    frame(x86_64) let col = a.read_small_nat(txt, q, col_pos, 65536)
+    if col >= 65536 { st[8] := 1; return }
+    if has_prev == 1 {
+        if col <= prev_col { st[8] := 1; return }
+    }
+    frame var val: U256
+    a.read_s254(&out val, txt, col_pos + 1, te)
+    let vw3 = val.w3
+    let vw2 = val.w2
+    let vw1 = val.w1
+    let vw0 = val.w0
+    let verr = a.check_zero_256(vw3, vw2, vw1, vw0)
+    if verr == 1 { st[8] := 1; return }
+    let vzv = is_zero_val_254(vw3, vw2, vw1, vw0)
+    if vzv == 1 { st[8] := 1; return }
+    push_term(&mut st, col, vw3, vw2, vw1, vw0)
+    let er1: trace u8 = st[8]
+    set_cursors(&mut st, te, col, 1, er1)
+}
+
+fn parse_pairs_loop(st: &mut [trace u8; 131072], txt: &[trace u8], frame(x86_64) cend: trace u64, nsteps: trace u64)
+    requires txt.len <= 1048576
+    ensures st == rs.parse_pairs_n(old(st), txt, cend, nsteps)
+    stack(1536)
+{
+    for it in 0..nsteps
+        invariant st == rs.parse_pairs_n(old(st), txt, cend, it)
+    {
+        parse_pair_step_fn(&mut st, txt, cend)
+    }
+}
+
+fn parse_row_line(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) pos: trace u64, cend: trace u64, frame(x86_64) tag: trace u64<0..256>
+)
+    requires txt.len <= 1048576
+    ensures st == rs.parse_row_line_spec(old(st), txt, pos, cend, tag)
+    stack(1792)
+{
+    let nr = get_u32(&st, 0)
+    if nr >= 1024 { st[8] := 1; return }
+    frame(x86_64) let nt0 = get_u32(&st, 4)
+    if nt0 > 2400 { st[8] := 1; return }
+    if pos >= cend { st[8] := 1; return }
+    if cend > txt.len { st[8] := 1; return }
+    let p0 = a.adv_sp(txt, pos, cend)
+    if p0 >= cend { st[8] := 1; return }
+    let t0 = a.adv_tok(txt, p0, cend)
+    if t0 != p0 + 1 { st[8] := 1; return }
+    if t0 > cend { st[8] := 1; return }
+    let ch0: trace u64 = txt[p0]
+    if ch0 != tag { st[8] := 1; return }
+    let p1 = a.adv_sp(txt, t0, cend)
+    if p1 >= cend { st[8] := 1; return }
+    frame(x86_64) let t1 = a.adv_tok(txt, p1, cend)
+    if t1 <= p1 { st[8] := 1; return }
+    if t1 > cend { st[8] := 1; return }
+    frame var cval: U256
+    a.read_s254(&out cval, txt, p1, t1)
+    let cw3 = cval.w3
+    let cw2 = cval.w2
+    let cw1 = cval.w1
+    let cw0 = cval.w0
+    let cerr = a.check_zero_256(cw3, cw2, cw1, cw0)
+    if cerr == 1 { st[8] := 1; return }
+    set_cursors(&mut st, t1, 0, 0, 0)
+    let nsteps: trace u64 = cend - t1
+    parse_pairs_loop(&mut st, txt, cend, nsteps)
+    let er: trace u64 = st[8]
+    if er != 0 { st[8] := 1; return }
+    let cur_p = get_u32(&st, 16)
+    if cur_p < cend { st[8] := 1; return }
+    let nt1 = get_u32(&st, 4)
+    if nt1 < nt0 { st[8] := 1; return }
+    push_row(&mut st, cval.w3, cval.w2, cval.w1, cval.w0, nt0, nt1 - nt0)
+}
+
+// --- Part 6: `.accord.proof` `q` group verifier on the binary arena ---
+
+fn reset_work(st: &mut [trace u8; 131072], nr: trace u64, nt: trace u64)
+    ensures st == rs.reset_work_spec(old(st), nr, nt)
+    stack(256)
+{
+    put_u32(&mut st, 0, nr)
+    put_u32(&mut st, 4, nt)
+}
+
+fn copy_row_desc(st: &mut [trace u8; 131072], id: trace u64)
+    ensures st == rs.copy_row_desc_spec(old(st), id)
+    stack(512)
+{
+    let nr = get_u32(&st, 0)
+    if id >= nr { st[8] := 1; return }
+    if nr >= 1024 { st[8] := 1; return }
+    let o: trace u64 = 128 + id * 40
+    frame var c: U256
+    load_s254(&out c, &st, o)
+    let ts = get_u32(&st, o + 32)
+    let tl = get_u32(&st, o + 36)
+    push_row(&mut st, c.w3, c.w2, c.w1, c.w0, ts, tl)
+}
+
+fn parse_q_id_step_fn(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) cend: trace u64, frame(x86_64) given_hi: trace u64
+)
+    requires txt.len <= 1048576
+    ensures st == rs.parse_q_id_step(old(st), txt, cend, given_hi)
+    stack(1024)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    let fl: trace u64 = st[24]
+    if fl != 0 { return }
+    if cend > txt.len { return }
+    let p = get_u32(&st, 16)
+    if p >= cend { return }
+    frame(x86_64) let dict_rows = get_u32(&st, 12)
+    frame(x86_64) let given_lo = get_u32(&st, 28)
+    frame(x86_64) let q = a.adv_sp(txt, p, cend)
+    if q >= cend {
+        set_cursors(&mut st, cend, 0, 0, 0)
+        return
+    }
+    frame(x86_64) let te = a.adv_tok(txt, q, cend)
+    if te <= q { st[8] := 1; return }
+    if te > cend { st[8] := 1; return }
+    if te == q + 1 {
+        let ch: trace u64 = txt[q]
+        if ch == 124 {
+            set_cursors(&mut st, te, 0, 1, 0)
+            return
+        }
+    }
+    let id = a.read_small_nat(txt, q, te, 1024)
+    if id >= dict_rows { st[8] := 1; return }
+    if dict_rows > 1024 { st[8] := 1; return }
+    if given_lo > given_hi { st[8] := 1; return }
+    if given_hi > 1024 { st[8] := 1; return }
+    let ok = row_in_range(&st, id, given_lo, given_hi)
+    if ok == 0 { st[8] := 1; return }
+    copy_row_desc(&mut st, id)
+    let er1: trace u8 = st[8]
+    set_cursors(&mut st, te, 0, 0, er1)
+}
+
+fn parse_q_ids_loop(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) cend: trace u64, frame(x86_64) given_hi: trace u64, steps: trace u64
+)
+    requires txt.len <= 1048576
+    ensures st == rs.parse_q_ids_n(old(st), txt, cend, given_hi, steps)
+    stack(1280)
+{
+    for it in 0..steps
+        invariant st == rs.parse_q_ids_n(old(st), txt, cend, given_hi, it)
+    {
+        parse_q_id_step_fn(&mut st, txt, cend, given_hi)
+    }
+}
+
+fn unit_step_one_fn(
+    st: &mut [trace u8; 131072],
+    frame(x86_64) work_base: trace u64, frame(x86_64) n_starts: trace u64
+)
+    requires work_base <= 1024, n_starts <= 1024
+    ensures st == rs.unit_step_one(old(st), work_base, n_starts)
+    stack(3712)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    if n_starts <= 1 { return }
+    frame(x86_64) let m = get_u32(&st, 16)
+    if m + 1 >= n_starts { return }
+    var r1: trace u64 := work_base
+    if m != 0 {
+        r1 := work_base + n_starts + m - 1
+    }
+    let r2: trace u64 = work_base + m + 1
+    row_comb_div(&mut st, r1, r2)
+    let er1: trace u8 = st[8]
+    set_cursors(&mut st, m + 1, 0, 0, er1)
+}
+
+fn unit_steps_loop(
+    st: &mut [trace u8; 131072],
+    frame(x86_64) work_base: trace u64, frame(x86_64) n_starts: trace u64, steps: trace u64
+)
+    requires work_base <= 1024, n_starts <= 1024
+    ensures st == rs.unit_steps_n(old(st), work_base, n_starts, steps)
+    stack(3840)
+{
+    for it in 0..steps
+        invariant st == rs.unit_steps_n(old(st), work_base, n_starts, it)
+    {
+        unit_step_one_fn(&mut st, work_base, n_starts)
+    }
+}
+
+fn load_q_coef(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    q: trace u64, e: trace u64, frame(x86_64) dst_off: trace u64
+)
+    requires txt.len <= 1048576
+    ensures st == rs.load_q_coef_spec(old(st), txt, q, e, dst_off)
+    stack(1024)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { st[8] := 1; return }
+    if q >= e { st[8] := 1; return }
+    if e > txt.len { st[8] := 1; return }
+    if dst_off > 131040 { st[8] := 1; return }
+    frame var u: U256
+    a.read_u254(&out u, txt, q, e)
+    let uw3 = u.w3
+    let uw2 = u.w2
+    let uw1 = u.w1
+    let uw0 = u.w0
+    if uw3 >= M62 { st[8] := 1; return }
+    let uz = a.check_zero_256(uw3, uw2, uw1, uw0)
+    if uz == 1 { st[8] := 1; return }
+    if dst_off == 96 {
+        put_s254(&mut st, 96, uw3, uw2, uw1, uw0)
+        return
+    }
+    frame var b: U256
+    a.bias_s254(&out b, 0, uw3, uw2, uw1, uw0)
+    put_s254(&mut st, dst_off, b.w3, b.w2, b.w1, b.w0)
+}
+
+fn parse_q_step_fn(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) cend: trace u64, frame(x86_64) work_base: trace u64
+)
+    requires txt.len <= 1048576, work_base <= 1024
+    ensures st == rs.parse_q_step(old(st), txt, cend, work_base)
+    stack(4096)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    if cend > txt.len { return }
+    let p = get_u32(&st, 16)
+    if p >= cend { return }
+    frame(x86_64) let q0 = a.adv_sp(txt, p, cend)
+    if q0 >= cend {
+        set_cursors(&mut st, cend, 0, 1, 0)
+        return
+    }
+    frame(x86_64) let e0 = a.adv_tok(txt, q0, cend)
+    if e0 <= q0 { st[8] := 1; return }
+    if e0 > cend { st[8] := 1; return }
+    frame let q1 = a.adv_sp(txt, e0, cend)
+    if q1 >= cend { st[8] := 1; return }
+    frame let e1 = a.adv_tok(txt, q1, cend)
+    if e1 <= q1 { st[8] := 1; return }
+    if e1 > cend { st[8] := 1; return }
+    frame let q2 = a.adv_sp(txt, e1, cend)
+    if q2 >= cend { st[8] := 1; return }
+    frame let e2 = a.adv_tok(txt, q2, cend)
+    if e2 <= q2 { st[8] := 1; return }
+    if e2 > cend { st[8] := 1; return }
+    frame let q3 = a.adv_sp(txt, e2, cend)
+    if q3 >= cend { st[8] := 1; return }
+    frame let e3 = a.adv_tok(txt, q3, cend)
+    if e3 <= q3 { st[8] := 1; return }
+    if e3 > cend { st[8] := 1; return }
+    frame let q4 = a.adv_sp(txt, e3, cend)
+    if q4 >= cend { st[8] := 1; return }
+    frame let e4 = a.adv_tok(txt, q4, cend)
+    if e4 <= q4 { st[8] := 1; return }
+    if e4 > cend { st[8] := 1; return }
+    frame(x86_64) let nr = get_u32(&st, 0)
+    frame(x86_64) let i_idx = a.read_small_nat(txt, q0, e0, 1024)
+    if i_idx >= 1024 { st[8] := 1; return }
+    if work_base + i_idx >= nr { st[8] := 1; return }
+    frame(x86_64) let j_idx = a.read_small_nat(txt, q2, e2, 1024)
+    if j_idx >= 1024 { st[8] := 1; return }
+    if work_base + j_idx >= nr { st[8] := 1; return }
+    load_q_coef(&mut st, txt, q1, e1, 32)
+    load_q_coef(&mut st, txt, q3, e3, 64)
+    load_q_coef(&mut st, txt, q4, e4, 96)
+    let er_c: trace u64 = st[8]
+    if er_c != 0 { return }
+    row_comb_div(&mut st, work_base + i_idx, work_base + j_idx)
+    let er1: trace u8 = st[8]
+    set_cursors(&mut st, e4, 0, 1, er1)
+}
+
+fn parse_q_steps_loop(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) cend: trace u64, frame(x86_64) work_base: trace u64, steps: trace u64
+)
+    requires txt.len <= 1048576, work_base <= 1024
+    ensures st == rs.parse_q_steps_n(old(st), txt, cend, work_base, steps)
+    stack(4352)
+{
+    for it in 0..steps
+        invariant st == rs.parse_q_steps_n(old(st), txt, cend, work_base, it)
+    {
+        parse_q_step_fn(&mut st, txt, cend, work_base)
+    }
+}
+
+fn check_q_line(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) pos: trace u64, frame(x86_64) cend: trace u64, frame(x86_64) given_hi: trace u64
+)
+    requires txt.len <= 1048576
+    ensures st == rs.check_q_line_spec(old(st), txt, pos, cend, given_hi)
+    stack(4864)
+{
+    frame(x86_64) let work_base = get_u32(&st, 0)
+    let dict_rows = get_u32(&st, 12)
+    let given_lo = get_u32(&st, 28)
+    let er0: trace u64 = st[8]
+    if er0 != 0 { st[8] := 1; return }
+    if pos >= cend { st[8] := 1; return }
+    if cend > txt.len { st[8] := 1; return }
+    if dict_rows > work_base { st[8] := 1; return }
+    if given_lo > given_hi { st[8] := 1; return }
+    if given_hi > work_base { st[8] := 1; return }
+    if work_base > 1024 { st[8] := 1; return }
+    let p0 = a.adv_sp(txt, pos, cend)
+    if p0 >= cend { st[8] := 1; return }
+    frame(x86_64) let t0 = a.adv_tok(txt, p0, cend)
+    if t0 != p0 + 1 { st[8] := 1; return }
+    if t0 > cend { st[8] := 1; return }
+    let ch0: trace u64 = txt[p0]
+    if ch0 != 113 { st[8] := 1; return }
+    set_cursors(&mut st, t0, 0, 0, 0)
+    parse_q_ids_loop(&mut st, txt, cend, given_hi, cend - t0)
+    let er1: trace u64 = st[8]
+    let nr1 = get_u32(&st, 0)
+    if er1 != 0 { st[8] := 1; return }
+    if nr1 <= work_base { st[8] := 1; return }
+    if nr1 > 1024 { st[8] := 1; return }
+    let fl: trace u64 = st[24]
+    if fl == 0 {
+        let n_starts: trace u64 = nr1 - work_base
+        put_s254(&mut st, 32, M62, 0, 0, 1)
+        put_s254(&mut st, 64, M62, 0, 0, 1)
+        put_s254(&mut st, 96, 0, 0, 0, 1)
+        set_cursors(&mut st, 0, 0, 0, 0)
+        unit_steps_loop(&mut st, work_base, n_starts, n_starts - 1)
+        let er3: trace u64 = st[8]
+        let nr3 = get_u32(&st, 0)
+        if er3 != 0 { st[8] := 1; return }
+        if nr3 <= work_base { st[8] := 1; return }
+        let ok = row_is_contra(&st, nr3 - 1)
+        if ok == 0 { st[8] := 1; return }
+        return
+    }
+    let p_step = get_u32(&st, 16)
+    if p_step >= cend { st[8] := 1; return }
+    let ns = a.adv_sp(txt, p_step, cend)
+    if ns >= cend { st[8] := 1; return }
+    parse_q_steps_loop(&mut st, txt, cend, work_base, cend - p_step)
+    let er3: trace u64 = st[8]
+    let cur3 = get_u32(&st, 16)
+    let nr3 = get_u32(&st, 0)
+    if er3 != 0 { st[8] := 1; return }
+    if cur3 < cend { st[8] := 1; return }
+    if nr3 <= work_base { st[8] := 1; return }
+    let ok = row_is_contra(&st, nr3 - 1)
+    if ok == 0 { st[8] := 1; return }
+}
+
+// --- Part 7: Complete Report-269 / `.accord.proof` stream verifier on 128 KiB stack arena ---
+
+fn get_u16(st: &[trace u8; 131072], o: trace u64) -> trace u64<0..65536>
+    requires o + 2 <= 131072
+    ensures result == rs.get_u16(st, o)
+    stack(0)
+{
+    let b0: trace u64 = st[o]
+    let b1: trace u64 = st[o + 1]
+    return b0 + b1 * 256
+}
+
+fn put_u16(st: &mut [trace u8; 131072], o: trace u64, v: trace u64)
+    requires o + 2 <= 131072
+    ensures st == rs.put_u16(old(st), o, v)
+    stack(0)
+{
+    st[o] := v & 255
+    st[o + 1] := (v >> 8) & 255
+}
+
+fn reset_section(st: &mut [trace u8; 131072], next_pos: trace u64)
+    ensures st == rs.reset_section_spec(old(st), next_pos)
+    stack(384)
+{
+    reset_work(&mut st, 0, 0)
+    put_u32(&mut st, 12, 0)
+    put_u16(&mut st, 10, 0)
+    put_u32(&mut st, 28, 0)
+    st[9] := 0
+    st[25] := 0
+    put_u32(&mut st, 127488, next_pos)
+}
+
+fn stream_line_fn(
+    st: &mut [trace u8; 131072], txt: &[trace u8],
+    frame(x86_64) pos: trace u64, frame(x86_64) cend: trace u64, frame(x86_64) next_pos: trace u64
+)
+    requires txt.len <= 1048576
+    ensures st == rs.stream_line_spec(old(st), txt, pos, cend, next_pos)
+    stack(5120)
+{
+    let er0: trace u64 = st[8]
+    if er0 != 0 { st[8] := 1; return }
+    if pos > cend { st[8] := 1; return }
+    if cend > txt.len { st[8] := 1; return }
+    frame(x86_64) let q = a.adv_sp(txt, pos, cend)
+    if q >= cend {
+        put_u32(&mut st, 127488, next_pos)
+        return
+    }
+    frame(x86_64) let te = a.adv_tok(txt, q, cend)
+    if te <= q { st[8] := 1; return }
+    if te > cend { st[8] := 1; return }
+    let ch0: trace u64 = txt[q]
+    if te == q + 3 {
+        if ch0 == 45 {
+            let ch1: trace u64 = txt[q + 1]
+            let ch2: trace u64 = txt[q + 2]
+            if ch1 == 45 {
+                if ch2 == 45 {
+                    let rem = a.adv_sp(txt, te, cend)
+                    let sq: trace u64 = st[9]
+                    let ig: trace u64 = st[25]
+                    if rem < cend { st[8] := 1; return }
+                    if sq != 1 { st[8] := 1; return }
+                    if ig != 0 { st[8] := 1; return }
+                    reset_section(&mut st, next_pos)
+                    return
+                }
+            }
+        }
+    }
+    if te != q + 1 { st[8] := 1; return }
+    if ch0 == 100 {
+        let ig: trace u64 = st[25]
+        let sq: trace u64 = st[9]
+        if ig != 0 { st[8] := 1; return }
+        if sq != 0 { st[8] := 1; return }
+        parse_row_line(&mut st, txt, pos, cend, 100)
+        let er1: trace u64 = st[8]
+        if er1 != 0 { return }
+        frame(x86_64) let nr1 = get_u32(&st, 0)
+        let nt1 = get_u32(&st, 4)
+        put_u32(&mut st, 12, nr1)
+        put_u16(&mut st, 10, nt1)
+        put_u32(&mut st, 28, nr1)
+        put_u32(&mut st, 127488, next_pos)
+        return
+    }
+    if ch0 == 103 {
+        parse_row_line(&mut st, txt, pos, cend, 103)
+        let er1: trace u64 = st[8]
+        if er1 != 0 { return }
+        st[25] := 1
+        put_u32(&mut st, 127488, next_pos)
+        return
+    }
+    if ch0 == 113 {
+        let ig: trace u64 = st[25]
+        if ig != 1 { st[8] := 1; return }
+        let g_hi = get_u32(&st, 0)
+        check_q_line(&mut st, txt, pos, cend, g_hi)
+        let er1: trace u64 = st[8]
+        if er1 != 0 { return }
+        let dr = get_u32(&st, 12)
+        let dt = get_u16(&st, 10)
+        reset_work(&mut st, dr, dt)
+        st[9] := 1
+        st[25] := 0
+        put_u32(&mut st, 127488, next_pos)
+        return
+    }
+    st[8] := 1
+}
+
+fn stream_step_fn(st: &mut [trace u8; 131072], txt: &[trace u8])
+    requires txt.len <= 1048576
+    ensures st == rs.stream_step_spec(old(st), txt)
+    stack(5376)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return }
+    frame(x86_64) let pos = get_u32(&st, 127488)
+    if pos >= txt.len { return }
+    frame(x86_64) let cend = a.find_cend(txt, pos)
+    frame(x86_64) let next_pos = a.find_next(txt, pos)
+    if cend < pos { st[8] := 1; return }
+    if cend > txt.len { st[8] := 1; return }
+    let aok = a.check_ascii(txt, pos, cend)
+    if aok == 0 { st[8] := 1; return }
+    stream_line_fn(&mut st, txt, pos, cend, next_pos)
+}
+
+fn stream_loop(st: &mut [trace u8; 131072], txt: &[trace u8], steps: trace u64)
+    requires txt.len <= 1048576
+    ensures st == rs.stream_steps_n(old(st), txt, steps)
+    stack(5632)
+{
+    for it in 0..steps
+        invariant st == rs.stream_steps_n(old(st), txt, it)
+    {
+        stream_step_fn(&mut st, txt)
+    }
+}
+
+fn row_stream_ok_fn(st: &[trace u8; 131072]) -> trace u64<0..2>
+    ensures result == rs.row_stream_ok(st)
+    stack(0)
+{
+    let er: trace u64 = st[8]
+    if er != 0 { return 0 }
+    let sq: trace u64 = st[9]
+    if sq != 1 { return 0 }
+    let ig: trace u64 = st[25]
+    if ig != 0 { return 0 }
+    return 1
+}
+
+extern "C" fn check_row_stream(txt: &[trace u8]) -> trace u64<0..2>
+    ensures result == rs.check_row_stream_spec(txt)
+    stack(140000)
+{
+    if txt.len == 0 { return 0 }
+    if txt.len > 1048576 { return 0 }
+    var st: [trace u8; 131072] align(16)
+    row_init(&out st)
+    stream_loop(&mut st, txt, txt.len)
+    return row_stream_ok_fn(&st)
+}
+
+// Exported smoke entry: parse two `d` lines and compute their combination `(r0 + r1) / 1`
+// on a local 128 KiB stack arena (zero caller `&mut` args!).
+extern "C" fn row_arena_demo(txt: &[trace u8], cend1: trace u64, pos2: trace u64, cend2: trace u64) -> trace u64<0..2>
+    requires txt.len <= 1048576, cend1 <= txt.len, pos2 <= cend2, cend2 <= txt.len
+    ensures result == rs.row_is_contra_spec(
+        rs.row_comb_div_spec(
+            rs.put_s254(
+                rs.put_s254(
+                    rs.put_s254(
+                        rs.parse_row_line_spec(
+                            rs.parse_row_line_spec(rs.zero_arena(), txt, 0, cend1, 100),
+                            txt, pos2, cend2, 100
+                        ),
+                        32, 4611686018427387904, 0, 0, 1
+                    ),
+                    64, 4611686018427387904, 0, 0, 1
+                ),
+                96, 0, 0, 0, 1
+            ),
+            0, 1
+        ),
+        2
+    )
+    stack(140000)
+{
+    var st: [trace u8; 131072] align(16)
+    row_init(&out st)
+    parse_row_line(&mut st, txt, 0, cend1, 100)
+    parse_row_line(&mut st, txt, pos2, cend2, 100)
+    put_s254(&mut st, 32, M62, 0, 0, 1)
+    put_s254(&mut st, 64, M62, 0, 0, 1)
+    put_s254(&mut st, 96, 0, 0, 0, 1)
+    row_comb_div(&mut st, 0, 1)
+    return row_is_contra(&st, 2)
+}
