@@ -1,0 +1,381 @@
+// Exact mathematical specification of the pure-Ode `.statement` and `.proof`
+// streaming record & S-expression parser (`SP_ST_SZ = 64`).
+//
+// Validates:
+// - Strict ASCII record framing (printable ASCII 32..=126 inside lines; LF or CRLF
+//   between lines; bare CR, NUL, TAB, DEL, and non-ASCII rejected with err_code = 1).
+// - Complete opcode tables from `proof-core/verify2-rs/src/parser.rs`:
+//     * mode 0 (`.statement`): all 36 record opcodes
+//     * mode 1 (`.proof`):     all 27 record opcodes
+//   (unknown opcode -> err_code = 2; opcode >= 24 bytes -> err_code = 3).
+// - Balanced S-expression parentheses across every record body, counting every
+//   atom and list node (`n_sexpr_nodes`) and tracking `max_depth` (saturated 255);
+//   unbalanced `(` or `)` -> err_code = 3.
+//
+// State arena layout (`64` bytes):
+// - `0..4`   `n_lines`       (non-blank records)
+// - `4..8`   `n_fns_or_for`  (`fn` in mode 0, `for` in mode 1)
+// - `8..12`  `n_i_or_place`  (`i` in mode 0, `place` + `join` in mode 1)
+// - `12..16` `n_def_or_t`    (`def` in mode 0, `t` in mode 1)
+// - `16..20` `n_ens_or_q`    (`ensures` + `ensuresw` in mode 0, `q` in mode 1)
+// - `20..24` `n_sexpr_nodes` (atoms + list open-parens across record bodies)
+// - `24..28` `n_arg_or_d`    (`arg` in mode 0, `d` in mode 1)
+// - `28`     `ok`            (1 = ok, 0 = refused)
+// - `29`     `err_code`      (0 = ok, 1 = bad_byte/CR, 2 = unknown_op, 3 = bad_paren/op_len)
+// - `30`     `phase`         (0 = line start, 1 = opcode, 2 = body gap, 3 = body atom)
+// - `31`     `op_len`        (0..23)
+// - `32..36` `depth`         (current paren depth)
+// - `36`     `max_depth`     (max paren depth, saturated at 255)
+// - `40..64` `op_buf`        (24 bytes, zero-padded LE opcode buffer)
+//
+// Output summary (`32` bytes):
+// - `0`      `ok`
+// - `1`      `mode`
+// - `2`      `err_code`
+// - `3`      `max_depth`
+// - `4..32`  the 7 u32 counters from `st[0..28]`
+
+const SP_ST_SZ: usize = 64
+
+spec fn zero_b(k: nat) -> nat { 0 }
+
+spec fn zero_st() -> [u8; 64] {
+    [zero_b(k) for k in 0..64]
+}
+
+spec fn get_u32(s: [u8; 64], o: nat) -> nat {
+    s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
+}
+
+spec fn put_u32(s: [u8; 64], o: nat, v: nat) -> [u8; 64] {
+    s with [
+        o: v % 256,
+        o + 1: (v / 256) % 256,
+        o + 2: (v / 65536) % 256,
+        o + 3: (v / 16777216) % 256,
+    ]
+}
+
+spec fn get_u64(s: [u8; 64], o: nat) -> nat {
+    get_u32(s, o) + get_u32(s, o + 4) * 4294967296
+}
+
+spec fn clear_op(s: [u8; 64]) -> [u8; 64] {
+    let s1 = put_u32(s, 40, 0)
+    let s2 = put_u32(s1, 44, 0)
+    let s3 = put_u32(s2, 48, 0)
+    let s4 = put_u32(s3, 52, 0)
+    let s5 = put_u32(s4, 56, 0)
+    put_u32(s5, 60, 0)
+}
+
+spec fn inc_u32(s: [u8; 64], o: nat) -> [u8; 64] {
+    put_u32(s, o, (get_u32(s, o) + 1) % 4294967296)
+}
+
+spec fn set_err(s: [u8; 64], code: nat) -> [u8; 64] {
+    s with [28: 0, 29: code]
+}
+
+spec fn stmt_cls_le5(olen: nat, w0: nat, w1: nat) -> nat {
+    if olen == 1 {
+        if w0 == 105 && w1 == 0 { 3 } else { 0 }                               // i
+    } else if olen == 2 {
+        if w0 == 28262 && w1 == 0 { 2 } else { 0 }                             // fn
+    } else if olen == 3 {
+        if w0 == 6710628 && w1 == 0 { 4 }                                      // def
+        else if w0 == 6779489 && w1 == 0 { 6 }                                 // arg
+        else { 0 }
+    } else if olen == 4 {
+        if w0 == 1635017060 && w1 == 0 { 1 } else { 0 }                        // data
+    } else if olen == 5 {
+        if w0 == 435459287408 && w1 == 0 { 1 }                                 // piece
+        else if w0 == 495605605742 && w1 == 0 { 1 }                            // needs
+        else if w0 == 512970483042 && w1 == 0 { 1 }                            // below
+        else if w0 == 495622971756 && w1 == 0 { 1 }                            // lanes
+        else if w0 == 474181364833 && w1 == 0 { 1 }                            // align
+        else if w0 == 461228831859 && w1 == 0 { 1 }                            // stack
+        else if w0 == 495806932331 && w1 == 0 { 1 }                            // keeps
+        else { 0 }
+    } else { 0 }
+}
+
+spec fn stmt_cls_6_7(olen: nat, w0: nat, w1: nat) -> nat {
+    if olen == 6 {
+        if w0 == 131320443658866 && w1 == 0 { 1 }                              // rbelow
+        else if w0 == 131320443658861 && w1 == 0 { 1 }                         // mbelow
+        else if w0 == 111542186961260 && w1 == 0 { 1 }                         // linpre
+        else if w0 == 128009175786866 && w1 == 0 { 1 }                         // result
+        else if w0 == 121381755054440 && w1 == 0 { 1 }                         // hidden
+        else if w0 == 113685409588594 && w1 == 0 { 1 }                         // retreg
+        else { 0 }
+    } else if olen == 7 {
+        if w0 == 32481164592901733 && w1 == 0 { 5 }                            // ensures
+        else if w0 == 28550371649741165 && w1 == 0 { 1 }                       // machine
+        else if w0 == 27977556341580150 && w1 == 0 { 1 }                       // valspec
+        else if w0 == 28826391951009134 && w1 == 0 { 1 }                       // needsif
+        else if w0 == 30803309597320562 && w1 == 0 { 1 }                       // retfrom
+        else if w0 == 32777959449064545 && w1 == 0 { 1 }                       // atleast
+        else if w0 == 32491060197614962 && w1 == 0 { 1 }                       // returns
+        else if w0 == 32483307730465377 && w1 == 0 { 1 }                       // argregs
+        else { 0 }
+    } else { 0 }
+}
+
+spec fn stmt_cls_ge8(olen: nat, w0: nat, w1: nat) -> nat {
+    if olen == 8 {
+        if w0 == 8607334855106326117 && w1 == 0 { 5 }                          // ensuresw
+        else if w0 == 8606216595627599218 && w1 == 0 { 1 }                     // retbelow
+        else if w0 == 8606216595627603311 && w1 == 0 { 1 }                     // outbelow
+        else if w0 == 8389759083086047588 && w1 == 0 { 1 }                     // disjoint
+        else if w0 == 7956009425211323507 && w1 == 0 { 1 }                     // stacklin
+        else if w0 == 7162261020581651819 && w1 == 0 { 1 }                     // keepsvec
+        else { 0 }
+    } else if olen == 9 {
+        if w0 == 8388343994322613363 && w1 == 115 { 1 }                        // stackbits
+        else if w0 == 8104339015586640500 && w1 == 114 { 1 }                   // traceexpr
+        else if w0 == 7306092504677574002 && w1 == 112 { 1 }                   // resultdep
+        else { 0 }
+    } else if olen == 11 {
+        if w0 == 7018141365555195494 && w1 == 7562611 { 1 } else { 0 }         // fndecreases
+    } else { 0 }
+}
+
+spec fn stmt_op_cls(olen: nat, w0: nat, w1: nat) -> nat {
+    if olen <= 5 { stmt_cls_le5(olen, w0, w1) }
+    else if olen <= 7 { stmt_cls_6_7(olen, w0, w1) }
+    else { stmt_cls_ge8(olen, w0, w1) }
+}
+
+spec fn proof_cls_le4(olen: nat, w0: nat, w1: nat, w2: nat) -> nat {
+    if olen == 1 {
+        if w1 == 0 && w2 == 0 {
+            if w0 == 116 { 4 }                                                 // t
+            else if w0 == 113 { 5 }                                            // q
+            else if w0 == 100 { 6 }                                            // d
+            else if w0 == 107 { 1 }                                            // k
+            else { 0 }
+        } else { 0 }
+    } else if olen == 3 {
+        if w1 == 0 && w2 == 0 {
+            if w0 == 7499622 { 2 }                                             // for
+            else if w0 == 7632237 { 1 }                                        // mut
+            else { 0 }
+        } else { 0 }
+    } else if olen == 4 {
+        if w1 == 0 && w2 == 0 {
+            if w0 == 1852403562 { 3 }                                          // join
+            else if w0 == 1701667182 { 1 }                                     // name
+            else if w0 == 1953459315 { 1 }                                     // slot
+            else if w0 == 1952670054 { 1 }                                     // fact
+            else if w0 == 1885693291 { 1 }                                     // keep
+            else if w0 == 1701732716 { 1 }                                     // lane
+            else if w0 == 1819043171 { 1 }                                     // cell
+            else { 0 }
+        } else { 0 }
+    } else { 0 }
+}
+
+spec fn proof_cls_ge5(olen: nat, w0: nat, w1: nat, w2: nat) -> nat {
+    if olen == 5 {
+        if w1 == 0 && w2 == 0 {
+            if w0 == 435459026032 { 3 }                                        // place
+            else if w0 == 461229090915 { 1 }                                   // check
+            else if w0 == 435745157751 { 1 }                                   // wrote
+            else if w0 == 491260308579 { 1 }                                   // clear
+            else { 0 }
+        } else { 0 }
+    } else if olen == 6 {
+        if w0 == 110386757132653 && w1 == 0 && w2 == 0 { 1 } else { 0 }        // marked
+    } else if olen == 8 {
+        if w0 == 7162260934682305899 && w1 == 0 && w2 == 0 { 1 } else { 0 }    // keep_vec
+    } else if olen == 9 {
+        if w2 == 0 {
+            if w0 == 8028919089439532395 && w1 == 116 { 1 }                    // keep_slot
+            else if w0 == 8028919089440191076 && w1 == 116 { 1 }               // drop_slot
+            else if w0 == 7310293708491154788 && w1 == 115 { 1 }               // decreases
+            else if w0 == 8246195807065174647 && w1 == 101 { 1 }               // wrote_pre
+            else { 0 }
+        } else { 0 }
+    } else if olen == 10 {
+        if w0 == 8030612337346966116 && w1 == 25972 && w2 == 0 { 1 } else { 0 } // drop_wrote
+    } else if olen == 12 {
+        if w0 == 7376725101413294445 && w1 == 1701667186 && w2 == 0 { 1 } else { 0 } // marked_frame
+    } else if olen == 13 {
+        if w0 == 8241416229868429677 && w1 == 500035842917 && w2 == 0 { 1 } else { 0 } // marked_result
+    } else if olen == 19 {
+        if w0 == 7376725101413294445 && w1 == 8315178041058615666 && w2 == 7629941 { 1 } else { 0 } // marked_frame_result
+    } else { 0 }
+}
+
+spec fn proof_op_cls(olen: nat, w0: nat, w1: nat, w2: nat) -> nat {
+    if olen <= 4 { proof_cls_le4(olen, w0, w1, w2) }
+    else { proof_cls_ge5(olen, w0, w1, w2) }
+}
+
+spec fn finish_op(s: [u8; 64], mode: nat, next_phase: nat) -> [u8; 64] {
+    let olen = s[31]
+    let w0 = get_u64(s, 40)
+    let w1 = get_u64(s, 48)
+    let w2 = get_u64(s, 56)
+    let cls = if mode == 0 {
+        if w2 == 0 { stmt_op_cls(olen, w0, w1) } else { 0 }
+    } else {
+        proof_op_cls(olen, w0, w1, w2)
+    }
+    if cls == 0 {
+        set_err(s, 2)
+    } else {
+        let s1 = inc_u32(s, 0)
+        let s2 = if cls == 2 { inc_u32(s1, 4) }
+                 else if cls == 3 { inc_u32(s1, 8) }
+                 else if cls == 4 { inc_u32(s1, 12) }
+                 else if cls == 5 { inc_u32(s1, 16) }
+                 else if cls == 6 { inc_u32(s1, 24) }
+                 else { s1 }
+        s2 with [30: next_phase, 31: 0]
+    }
+}
+
+spec fn bump_open(s: [u8; 64]) -> [u8; 64] {
+    let d = get_u32(s, 32)
+    let nd = (d + 1) % 4294967296
+    let md = s[36]
+    let nmd = if nd > md { if nd > 255 { 255 } else { nd } } else { md }
+    let s1 = put_u32(s, 32, nd)
+    let s2 = inc_u32(s1, 20)
+    s2 with [30: 2, 36: nmd]
+}
+
+spec fn bump_close(s: [u8; 64]) -> [u8; 64] {
+    let d = get_u32(s, 32)
+    if d == 0 {
+        set_err(s, 3)
+    } else {
+        let s1 = put_u32(s, 32, d - 1)
+        s1 with [30: 2]
+    }
+}
+
+spec fn step_byte(s: [u8; 64], mode: nat, b: nat, next_is_lf: nat) -> [u8; 64] {
+    if s[28] == 0 {
+        s
+    } else if b == 13 {
+        if next_is_lf == 1 { s } else { set_err(s, 1) }
+    } else if b == 10 {
+        let ph = s[30]
+        if ph == 0 {
+            s
+        } else if ph == 1 {
+            finish_op(s, mode, 0)
+        } else if get_u32(s, 32) != 0 {
+            set_err(s, 3)
+        } else {
+            s with [30: 0]
+        }
+    } else if b < 32 || b > 126 {
+        set_err(s, 1)
+    } else {
+        let ph = s[30]
+        if ph == 0 {
+            if b == 32 {
+                s
+            } else {
+                let s1 = clear_op(s)
+                s1 with [30: 1, 31: 1, 40: b]
+            }
+        } else if ph == 1 {
+            if b == 32 {
+                finish_op(s, mode, 2)
+            } else if b == 40 || b == 41 {
+                set_err(s, 3)
+            } else {
+                let olen = s[31]
+                if olen >= 24 {
+                    set_err(s, 3)
+                } else {
+                    s with [40 + olen: b, 31: olen + 1]
+                }
+            }
+        } else if ph == 2 {
+            if b == 32 {
+                s
+            } else if b == 40 {
+                bump_open(s)
+            } else if b == 41 {
+                bump_close(s)
+            } else {
+                let s1 = inc_u32(s, 20)
+                s1 with [30: 3]
+            }
+        } else {
+            if b == 32 {
+                s with [30: 2]
+            } else if b == 40 {
+                bump_open(s)
+            } else if b == 41 {
+                bump_close(s)
+            } else {
+                s
+            }
+        }
+    }
+}
+
+spec fn scan_step(src: [u8], i: nat, s: [u8; 64], mode: nat) -> [u8; 64] {
+    let nlf = if i + 1 < src.len && src[i + 1] == 10 { 1 } else { 0 }
+    step_byte(s, mode, src[i], nlf)
+}
+
+spec fn scan_prefix(src: [u8], i: nat, s0: [u8; 64], mode: nat) -> [u8; 64]
+    decreases i
+{
+    if i == 0 {
+        s0
+    } else {
+        scan_step(src, i - 1, scan_prefix(src, i - 1, s0, mode), mode)
+    }
+}
+
+spec fn finish_eof(s: [u8; 64], mode: nat) -> [u8; 64] {
+    let ph = s[30]
+    if s[28] == 0 {
+        s
+    } else if ph == 1 {
+        finish_op(s, mode, 0)
+    } else if get_u32(s, 32) != 0 {
+        set_err(s, 3)
+    } else {
+        s
+    }
+}
+
+spec fn scan_all(src: [u8], s0: [u8; 64], mode: nat) -> [u8; 64] {
+    finish_eof(scan_prefix(src, src.len, s0, mode), mode)
+}
+
+spec fn init_st_ok(s: [u8; 64]) -> [u8; 64] {
+    s with [28: 1]
+}
+
+spec fn parse_sp(src: [u8], mode: nat) -> [u8; 64] {
+    scan_all(src, init_st_ok(zero_st()), mode)
+}
+
+spec fn sum_byte(st: [u8; 64], mode: nat, k: nat) -> nat {
+    if k == 0 { st[28] }
+    else if k == 1 { mode }
+    else if k == 2 { st[29] }
+    else if k == 3 { st[36] }
+    else { st[k - 4] }
+}
+
+spec fn write_summary_n(dst: [u8; 32], st: [u8; 64], mode: nat, n: nat) -> [u8; 32]
+    decreases n
+{
+    if n == 0 {
+        dst
+    } else {
+        write_summary_n(dst, st, mode, n - 1) with [n - 1: sum_byte(st, mode, n - 1)]
+    }
+}

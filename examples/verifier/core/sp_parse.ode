@@ -1,0 +1,528 @@
+// Pure-Ode `.statement` and `.proof` streaming record & S-expression parser.
+//
+// Uses a 64-byte local stack mutable byte arena (`SP_ST_SZ = 64`), runs in O(N)
+// time and O(1) space on arbitrary slices `src: &[trace u8]` (`mode == 0` for
+// `.statement`, `mode == 1` for `.proof`), and emits a 32-byte summary into `out`.
+
+use sp = "sp_parse_spec.ode"
+
+fn get_u32(st: &[trace u8; 64], off: trace u64<0..61>) -> trace u64<0..4294967296>
+    ensures result == sp.get_u32(st, off)
+    stack(64)
+    calling { preserves_all }
+{
+    let b0 = u64(st[off])
+    let b1 = u64(st[off + 1])
+    let b2 = u64(st[off + 2])
+    let b3 = u64(st[off + 3])
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn put_u32(st: &mut [trace u8; 64], off: trace u64<0..61>, val: trace u64)
+    ensures st == sp.put_u32(old(st), off, val)
+    stack(64)
+    calling { preserves_all }
+{
+    st[off] := u8(val & 255)
+    st[off + 1] := u8((val >> 8) & 255)
+    st[off + 2] := u8((val >> 16) & 255)
+    st[off + 3] := u8((val >> 24) & 255)
+}
+
+fn get_u64(st: &[trace u8; 64], off: trace u64<0..57>) -> trace u64
+    ensures result == sp.get_u64(st, off)
+    stack(128)
+    calling { preserves_all }
+{
+    let lo = get_u32(st, off)
+    let hi = get_u32(st, off + 4)
+    return lo + hi * 4294967296
+}
+
+fn init_st(st: &out [trace u8; 64])
+    ensures st == sp.zero_st()
+    stack(32)
+    calling { preserves_all }
+{
+    for i in 0..64
+        invariant i <= 64,
+                  st[0..i] == sp.zero_st()[0..i]
+        decreases 64 - i
+    {
+        st[i] := 0
+    }
+}
+
+fn clear_op(st: &mut [trace u8; 64])
+    ensures st == sp.clear_op(old(st))
+    stack(128)
+    calling { preserves_all }
+{
+    put_u32(&mut st, 40, 0)
+    put_u32(&mut st, 44, 0)
+    put_u32(&mut st, 48, 0)
+    put_u32(&mut st, 52, 0)
+    put_u32(&mut st, 56, 0)
+    put_u32(&mut st, 60, 0)
+}
+
+fn inc_u32(st: &mut [trace u8; 64], off: trace u64<0..61>)
+    ensures st == sp.inc_u32(old(st), off)
+    stack(192)
+    calling { preserves_all }
+{
+    let v = get_u32(&st, off)
+    let nv = (v +% 1) & 4294967295
+    put_u32(&mut st, off, nv)
+}
+
+fn stmt_cls_le5_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+    ensures result == sp.stmt_cls_le5(olen, w0, w1)
+    stack(64)
+    calling { preserves_all }
+{
+    if olen == 1 {
+        if w0 == 105 && w1 == 0 { return 3 }
+        return 0
+    }
+    if olen == 2 {
+        if w0 == 28262 && w1 == 0 { return 2 }
+        return 0
+    }
+    if olen == 3 {
+        if w0 == 6710628 && w1 == 0 { return 4 }
+        if w0 == 6779489 && w1 == 0 { return 6 }
+        return 0
+    }
+    if olen == 4 {
+        if w0 == 1635017060 && w1 == 0 { return 1 }
+        return 0
+    }
+    if olen == 5 {
+        if w0 == 435459287408 && w1 == 0 { return 1 }
+        if w0 == 495605605742 && w1 == 0 { return 1 }
+        if w0 == 512970483042 && w1 == 0 { return 1 }
+        if w0 == 495622971756 && w1 == 0 { return 1 }
+        if w0 == 474181364833 && w1 == 0 { return 1 }
+        if w0 == 461228831859 && w1 == 0 { return 1 }
+        if w0 == 495806932331 && w1 == 0 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn stmt_cls_6_7_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+    ensures result == sp.stmt_cls_6_7(olen, w0, w1)
+    stack(64)
+    calling { preserves_all }
+{
+    if olen == 6 {
+        if w0 == 131320443658866 && w1 == 0 { return 1 }
+        if w0 == 131320443658861 && w1 == 0 { return 1 }
+        if w0 == 111542186961260 && w1 == 0 { return 1 }
+        if w0 == 128009175786866 && w1 == 0 { return 1 }
+        if w0 == 121381755054440 && w1 == 0 { return 1 }
+        if w0 == 113685409588594 && w1 == 0 { return 1 }
+        return 0
+    }
+    if olen == 7 {
+        if w0 == 32481164592901733 && w1 == 0 { return 5 }
+        if w0 == 28550371649741165 && w1 == 0 { return 1 }
+        if w0 == 27977556341580150 && w1 == 0 { return 1 }
+        if w0 == 28826391951009134 && w1 == 0 { return 1 }
+        if w0 == 30803309597320562 && w1 == 0 { return 1 }
+        if w0 == 32777959449064545 && w1 == 0 { return 1 }
+        if w0 == 32491060197614962 && w1 == 0 { return 1 }
+        if w0 == 32483307730465377 && w1 == 0 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn stmt_cls_ge8_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+    ensures result == sp.stmt_cls_ge8(olen, w0, w1)
+    stack(64)
+    calling { preserves_all }
+{
+    if olen == 8 {
+        if w0 == 8607334855106326117 && w1 == 0 { return 5 }
+        if w0 == 8606216595627599218 && w1 == 0 { return 1 }
+        if w0 == 8606216595627603311 && w1 == 0 { return 1 }
+        if w0 == 8389759083086047588 && w1 == 0 { return 1 }
+        if w0 == 7956009425211323507 && w1 == 0 { return 1 }
+        if w0 == 7162261020581651819 && w1 == 0 { return 1 }
+        return 0
+    }
+    if olen == 9 {
+        if w0 == 8388343994322613363 && w1 == 115 { return 1 }
+        if w0 == 8104339015586640500 && w1 == 114 { return 1 }
+        if w0 == 7306092504677574002 && w1 == 112 { return 1 }
+        return 0
+    }
+    if olen == 11 {
+        if w0 == 7018141365555195494 && w1 == 7562611 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn stmt_op_cls_fn(olen: trace u64, w0: trace u64, w1: trace u64) -> trace u64
+    ensures result == sp.stmt_op_cls(olen, w0, w1)
+    stack(128)
+    calling { preserves_all }
+{
+    if olen <= 5 { return stmt_cls_le5_fn(olen, w0, w1) }
+    if olen <= 7 { return stmt_cls_6_7_fn(olen, w0, w1) }
+    return stmt_cls_ge8_fn(olen, w0, w1)
+}
+
+fn proof_cls_le4_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64) -> trace u64
+    ensures result == sp.proof_cls_le4(olen, w0, w1, w2)
+    stack(64)
+    calling { preserves_all }
+{
+    if olen == 1 {
+        if w1 != 0 { return 0 }
+        if w2 != 0 { return 0 }
+        if w0 == 116 { return 4 }
+        if w0 == 113 { return 5 }
+        if w0 == 100 { return 6 }
+        if w0 == 107 { return 1 }
+        return 0
+    }
+    if olen == 3 {
+        if w1 != 0 { return 0 }
+        if w2 != 0 { return 0 }
+        if w0 == 7499622 { return 2 }
+        if w0 == 7632237 { return 1 }
+        return 0
+    }
+    if olen == 4 {
+        if w1 != 0 { return 0 }
+        if w2 != 0 { return 0 }
+        if w0 == 1852403562 { return 3 }
+        if w0 == 1701667182 { return 1 }
+        if w0 == 1953459315 { return 1 }
+        if w0 == 1952670054 { return 1 }
+        if w0 == 1885693291 { return 1 }
+        if w0 == 1701732716 { return 1 }
+        if w0 == 1819043171 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn proof_cls_ge5_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64) -> trace u64
+    ensures result == sp.proof_cls_ge5(olen, w0, w1, w2)
+    stack(64)
+    calling { preserves_all }
+{
+    if olen == 5 {
+        if w1 != 0 { return 0 }
+        if w2 != 0 { return 0 }
+        if w0 == 435459026032 { return 3 }
+        if w0 == 461229090915 { return 1 }
+        if w0 == 435745157751 { return 1 }
+        if w0 == 491260308579 { return 1 }
+        return 0
+    }
+    if olen == 6 {
+        if w0 == 110386757132653 && w1 == 0 && w2 == 0 { return 1 }
+        return 0
+    }
+    if olen == 8 {
+        if w0 == 7162260934682305899 && w1 == 0 && w2 == 0 { return 1 }
+        return 0
+    }
+    if olen == 9 {
+        if w2 != 0 { return 0 }
+        if w0 == 8028919089439532395 && w1 == 116 { return 1 }
+        if w0 == 8028919089440191076 && w1 == 116 { return 1 }
+        if w0 == 7310293708491154788 && w1 == 115 { return 1 }
+        if w0 == 8246195807065174647 && w1 == 101 { return 1 }
+        return 0
+    }
+    if olen == 10 {
+        if w0 == 8030612337346966116 && w1 == 25972 && w2 == 0 { return 1 }
+        return 0
+    }
+    if olen == 12 {
+        if w0 == 7376725101413294445 && w1 == 1701667186 && w2 == 0 { return 1 }
+        return 0
+    }
+    if olen == 13 {
+        if w0 == 8241416229868429677 && w1 == 500035842917 && w2 == 0 { return 1 }
+        return 0
+    }
+    if olen == 19 {
+        if w0 == 7376725101413294445 && w1 == 8315178041058615666 && w2 == 7629941 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn proof_op_cls_fn(olen: trace u64, w0: trace u64, w1: trace u64, w2: trace u64) -> trace u64
+    ensures result == sp.proof_op_cls(olen, w0, w1, w2)
+    stack(128)
+    calling { preserves_all }
+{
+    if olen <= 4 { return proof_cls_le4_fn(olen, w0, w1, w2) }
+    return proof_cls_ge5_fn(olen, w0, w1, w2)
+}
+
+fn finish_op_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, next_phase: trace u64<0..4>)
+    ensures st == sp.finish_op(old(st), mode, next_phase)
+    stack(512)
+    calling { preserves_all }
+{
+    let olen = u64(st[31])
+    let w0 = get_u64(&st, 40)
+    let w1 = get_u64(&st, 48)
+    let w2 = get_u64(&st, 56)
+    var cls: trace u64 := 0
+    if mode == 0 {
+        if w2 == 0 {
+            cls := stmt_op_cls_fn(olen, w0, w1)
+        }
+    } else {
+        cls := proof_op_cls_fn(olen, w0, w1, w2)
+    }
+    if cls == 0 {
+        st[28] := 0
+        st[29] := 2
+        return
+    }
+    inc_u32(&mut st, 0)
+    if cls == 2 {
+        inc_u32(&mut st, 4)
+    } else if cls == 3 {
+        inc_u32(&mut st, 8)
+    } else if cls == 4 {
+        inc_u32(&mut st, 12)
+    } else if cls == 5 {
+        inc_u32(&mut st, 16)
+    } else if cls == 6 {
+        inc_u32(&mut st, 24)
+    }
+    st[30] := u8(next_phase)
+    st[31] := 0
+}
+
+fn bump_open_fn(st: &mut [trace u8; 64])
+    ensures st == sp.bump_open(old(st))
+    stack(384)
+    calling { preserves_all }
+{
+    let d = get_u32(&st, 32)
+    let nd = (d +% 1) & 4294967295
+    let md = u64(st[36])
+    var nmd: trace u64 := md
+    if nd > md {
+        if nd > 255 {
+            nmd := 255
+        } else {
+            nmd := nd
+        }
+    }
+    put_u32(&mut st, 32, nd)
+    inc_u32(&mut st, 20)
+    st[30] := 2
+    st[36] := u8(nmd)
+}
+
+fn bump_close_fn(st: &mut [trace u8; 64])
+    ensures st == sp.bump_close(old(st))
+    stack(256)
+    calling { preserves_all }
+{
+    let d = get_u32(&st, 32)
+    if d == 0 {
+        st[28] := 0
+        st[29] := 3
+        return
+    }
+    put_u32(&mut st, 32, d - 1)
+    st[30] := 2
+}
+
+fn step_byte_fn(st: &mut [trace u8; 64], mode: trace u64<0..2>, b: trace u64<0..256>, next_is_lf: trace u64<0..2>)
+    ensures st == sp.step_byte(old(st), mode, b, next_is_lf)
+    stack(768)
+    calling { preserves_all }
+{
+    let ok = u64(st[28])
+    if ok == 0 { return }
+    if b == 13 {
+        if next_is_lf == 1 { return }
+        st[28] := 0
+        st[29] := 1
+        return
+    }
+    if b == 10 {
+        let ph = u64(st[30])
+        if ph == 0 { return }
+        if ph == 1 {
+            finish_op_fn(&mut st, mode, 0)
+            return
+        }
+        let d = get_u32(&st, 32)
+        if d != 0 {
+            st[28] := 0
+            st[29] := 3
+            return
+        }
+        st[30] := 0
+        return
+    }
+    if b < 32 {
+        st[28] := 0
+        st[29] := 1
+        return
+    }
+    if b > 126 {
+        st[28] := 0
+        st[29] := 1
+        return
+    }
+    let ph = u64(st[30])
+    if ph == 0 {
+        if b == 32 { return }
+        clear_op(&mut st)
+        st[30] := 1
+        st[31] := 1
+        st[40] := u8(b)
+        return
+    }
+    if ph == 1 {
+        if b == 32 {
+            finish_op_fn(&mut st, mode, 2)
+            return
+        }
+        if b == 40 {
+            st[28] := 0
+            st[29] := 3
+            return
+        }
+        if b == 41 {
+            st[28] := 0
+            st[29] := 3
+            return
+        }
+        let olen = u64(st[31])
+        if olen >= 24 {
+            st[28] := 0
+            st[29] := 3
+            return
+        }
+        st[40 + olen] := u8(b)
+        st[31] := u8(olen + 1)
+        return
+    }
+    if ph == 2 {
+        if b == 32 { return }
+        if b == 40 {
+            bump_open_fn(&mut st)
+            return
+        }
+        if b == 41 {
+            bump_close_fn(&mut st)
+            return
+        }
+        inc_u32(&mut st, 20)
+        st[30] := 3
+        return
+    }
+    if b == 32 {
+        st[30] := 2
+        return
+    }
+    if b == 40 {
+        bump_open_fn(&mut st)
+        return
+    }
+    if b == 41 {
+        bump_close_fn(&mut st)
+        return
+    }
+}
+
+fn scan_loop(st: &mut [trace u8; 64], src: &[trace u8], mode: trace u64<0..2>)
+    ensures st == sp.scan_all(src, old(st), mode)
+    stack(1024)
+    calling { preserves_all }
+{
+    let n = src.len
+    for i in 0..n
+        invariant i <= n,
+                  st == sp.scan_prefix(src, i, old(st), mode)
+        decreases n - i
+    {
+        let b = u64(src[i])
+        var nlf: trace u64 := 0
+        if i + 1 < n {
+            let nb = u64(src[i + 1])
+            if nb == 10 {
+                nlf := 1
+            }
+        }
+        step_byte_fn(&mut st, mode, b, nlf)
+    }
+    let ok = u64(st[28])
+    if ok == 0 { return }
+    let ph = u64(st[30])
+    if ph == 1 {
+        finish_op_fn(&mut st, mode, 0)
+        return
+    }
+    let d = get_u32(&st, 32)
+    if d != 0 {
+        st[28] := 0
+        st[29] := 3
+    }
+}
+
+fn init_st_ok_fn(st: &mut [trace u8; 64])
+    ensures st == sp.init_st_ok(old(st))
+    stack(32)
+    calling { preserves_all }
+{
+    st[28] := 1
+}
+
+fn sum_byte_fn(st: &[trace u8; 64], mode: trace u64<0..2>, k: trace u64<0..32>) -> trace u64<0..256>
+    ensures result == sp.sum_byte(st, mode, k)
+    stack(64)
+    calling { preserves_all }
+{
+    if k == 0 { let v: trace u64 = st[28]; return v }
+    if k == 1 { return mode }
+    if k == 2 { let v: trace u64 = st[29]; return v }
+    if k == 3 { let v: trace u64 = st[36]; return v }
+    let v: trace u64 = st[k - 4]
+    return v
+}
+
+fn write_summary_fn(out: &mut [trace u8; 32], st: &[trace u8; 64], mode: trace u64<0..2>)
+    requires disjoint(out, st, 1)
+    ensures out == sp.write_summary_n(old(out), st, mode, 32)
+    stack(192)
+{
+    for k in 0..32
+        invariant out == sp.write_summary_n(old(out), st, mode, k)
+    {
+        let b = sum_byte_fn(st, mode, k)
+        out[k] := b & 255
+    }
+}
+
+extern "C" fn sp_parse_check(out: &mut [trace u8; 32], src: &[trace u8], mode: trace u64<0..2>)
+    requires disjoint(out, src, 1)
+    ensures out == sp.write_summary_n(old(out), sp.scan_all(src, sp.init_st_ok(sp.zero_st()), mode), mode, 32)
+    stack(1280)
+{
+    var st: [trace u8; 64] align(16)
+    init_st(&out st)
+    init_st_ok_fn(&mut st)
+    scan_loop(&mut st, src, mode)
+    write_summary_fn(&mut out, &st, mode)
+}
