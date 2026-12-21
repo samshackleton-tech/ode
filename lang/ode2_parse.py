@@ -564,7 +564,7 @@ def call_targets(node):
 KEYWORDS = frozenset({
     "use", "const", "type", "struct", "spec", "fn", "inline", "extern", "override", "contract",
     "proto", "mixin", "on", "module", "fix", "mix", "comptime",
-    "let", "var", "frame", "if", "else", "match", "for", "in", "step", "while", "unroll",
+    "let", "var", "frame", "if", "else", "match", "for", "in", "while", "unroll",
     "join", "break", "continue", "return", "drop", "asm",
     "requires", "ensures", "decreases", "invariant", "reveal", "stack", "needs",
     "calling", "preserves", "preserves_all", "preserves_vec", "args", "ret",
@@ -574,7 +574,7 @@ KEYWORDS = frozenset({
 
 INT_TYPES = frozenset({"u8", "u16", "u32", "u64"})
 PRIM_TYPES = frozenset({"bool", "nat", "u32x4", "u32x16"})
-_DECL_SOFT_KW = ("step", "out", "ret", "args", "in", "on", "align", "stack", "mix")
+_DECL_SOFT_KW = ("out", "ret", "args", "in", "on", "align", "stack", "mix")
 
 TWO_CHAR_OPS = (
     "..=", ">>>", ":=", "==", "!=", "<=", ">=", "&&", "||", "+%", "-%", "*%",
@@ -918,7 +918,7 @@ class Parser:
                 else:
                     methods.append(self.parse_fn())
             else:
-                ft = self.eat_ident(allow_kw=("out", "args", "ret", "in", "step", "align", "stack"))
+                ft = self.eat_ident(allow_kw=("out", "args", "ret", "in", "align", "stack"))
                 self.eat(":", "OP")
                 fty = self.parse_type()
                 fields.append(FieldDecl(name=ft.val, ty=fty, line=ft.line))
@@ -1035,7 +1035,7 @@ class Parser:
             elif self.at("stack", "KW") and not (self.peek(1).kind == "OP" and self.peek(1).val == ":"):
                 self.err("use `frame` or `frame(x86_64)` / `frame(arm64)` (not `stack`) to place a parameter on the stack")
             is_ct = allow_comptime and self.maybe("comptime", "KW")
-            pt = self.eat_ident(allow_kw=("out", "args", "ret", "step", "align", "stack", "in", "on"))
+            pt = self.eat_ident(allow_kw=("out", "args", "ret", "align", "stack", "in", "on"))
             if pt.val in seen:
                 self.err(f'duplicate parameter `{pt.val}`', pt)
             seen.add(pt.val)
@@ -1333,7 +1333,7 @@ class Parser:
         if t.kind == "KW" and t.val in ("frame", "let", "var"):
             storage = self.parse_storage() if self.at("frame", "KW") else None
             if self.maybe("let", "KW"):
-                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "mix"))
+                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "align", "mix"))
                 ty = self.parse_type() if self.maybe(":", "OP") else None
                 if self.at(":=", "OP"):
                     self.err("use `=` (not `:=`) to bind immutable `let` definitions; use `var x: T := e` for mutable variables")
@@ -1342,7 +1342,7 @@ class Parser:
                 self.maybe(";", "OP")
                 return LetStmt(name=nt.val, ty=ty, expr=expr, storage=storage, line=t.line)
             if self.maybe("var", "KW"):
-                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "mix"))
+                nt = self.eat_ident(allow_kw=("out", "ret", "args", "in", "align", "mix"))
                 self.eat(":", "OP")
                 ty = self.parse_type()
                 init = None
@@ -1416,7 +1416,8 @@ class Parser:
             self.eat("..", "OP")
             hi = self.parse_expr()
             step = 1
-            if self.maybe("step", "KW"):
+            if self.cur().kind == "IDENT" and self.cur().val == "step":
+                self.i += 1
                 st_tok = self.eat(kind="INT")
                 step = self.parse_int_val(st_tok.val, st_tok)
             invs, dec = self.parse_loop_clauses()
@@ -1739,7 +1740,7 @@ class Parser:
                 self.eat("{", "OP")
                 flds = []
                 while not self.at("}", "OP"):
-                    ft = self.eat_ident(allow_kw=("out", "ret", "args", "in", "step", "align", "stack"))
+                    ft = self.eat_ident(allow_kw=("out", "ret", "args", "in", "align", "stack"))
                     self.eat(":", "OP")
                     fe = self.parse_expr()
                     flds.append((ft.val, fe))

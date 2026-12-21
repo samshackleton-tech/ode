@@ -3642,6 +3642,47 @@ extern "C" fn top_rec(s: &[trace u8], n: trace u64<0..8>) -> trace u64<0..1024>
                 ode_audit.pack_verified(p_ov, os.path.join(td, "rec_ov.o"), fn_name="top_rec", target="x86_64", c_abi=True, verifier="both")
             self.assertIn("no free call-preserved register remains", str(cm.exception))
 
+    def test_39_contextual_step_keyword(self):
+        # `step` is contextual only in `for i in lo..hi step K`, so identifiers named
+        # `step` work cleanly in functions, parameters, locals, and loop upper bounds.
+        src = '''
+fn step(step: trace u64<0..16>) -> trace u64
+    ensures result == step
+    stack(16)
+{
+    var acc: trace u64 := 0
+    for i in 0..step step 1
+        invariant i <= step, acc == i
+        decreases step - i
+    {
+        acc := acc + 1
+    }
+    return acc
+}
+
+extern "C" fn use_step(n: trace u64<0..8>) -> trace u64
+    ensures result == n * 2
+    stack(32)
+{
+    let step = n * 2
+    return step(step)
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "ctx_step.ode")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(src)
+            for arch in ("x86_64", "arm64"):
+                res = ode_audit.pack_verified(
+                    p, os.path.join(td, f"ctx_step_{arch}.o"),
+                    fn_name="use_step", target=arch, c_abi=True, verifier="both",
+                )
+                self.assertEqual(res["verdict"], "shown", (arch, res))
+        # Negative control: non-integer stride after contextual `step` is rejected.
+        bad = src.replace("step 1", "step step")
+        with self.assertRaises(Exception):
+            ode2_parse.parse_ode2(bad, "bad_step.ode")
+
 
 if __name__ == "__main__":
     unittest.main()
