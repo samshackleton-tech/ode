@@ -1,0 +1,247 @@
+// Exact mathematical specification of the pure-Ode canonical `.acc` lexer
+// inside the 512 KiB (`524,288 B`) AST arena (`AST_ARENA_SZ = 524288`).
+//
+// Matches `proof-core/ExecRead.lean::tokenize` 1-to-1:
+// - Skips ASCII spaces, tabs, CR, LF (tracking `at_bol`), and `// ... \n` comments.
+// - Emits tokens `(kind: u8, sym_code: u8, len: u16, off: u32)` = 8 bytes at `64 + i * 8`:
+//     * `1 = TOK_IDENT`     (`[A-Za-z_][A-Za-z0-9_]*`)
+//     * `2 = TOK_NUM`       (`0[xX][0-9a-fA-F]+` or `[0-9]+`)
+//     * `3 = TOK_SYM`       (1/2/3-char operator/delimiter, `sym_code = 1..38`)
+//     * `4 = TOK_LBRACK_NL` (`[` at beginning of line, `sym_code = 5`)
+//
+// Arena header (`0..64`):
+// - `0..4`:   `n_toks: u32` (0..16384)
+// - `4..8`:   `n_nodes: u32` (0..16384)
+// - `8`:      `err: u8` (0 = ok, 1 = error)
+// - `9`:      `at_bol: u8` (1 at start / after `\n`, 0 after any token on line)
+// - `16..20`: `cur: u32` (byte cursor in `src`)
+
+const AST_ARENA_SZ: usize = 524288
+const MAX_TOKS: u64 = 16384
+const TOK_TAB_OFF: u64 = 64
+
+spec fn zero_b(k: nat) -> nat { 0 }
+
+spec fn zero_ast() -> [u8; 524288] {
+    [zero_b(k) for k in 0..524288]
+}
+
+spec fn get_u16(s: [u8; 524288], o: nat) -> nat {
+    s[o] + s[o + 1] * 256
+}
+
+spec fn put_u16(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
+    s with [o: v % 256, o + 1: (v / 256) % 256]
+}
+
+spec fn get_u32(s: [u8; 524288], o: nat) -> nat {
+    s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
+}
+
+spec fn put_u32(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
+    s with [
+        o: v % 256,
+        o + 1: (v / 256) % 256,
+        o + 2: (v / 65536) % 256,
+        o + 3: (v / 16777216) % 256,
+    ]
+}
+
+spec fn get_u64(s: [u8; 524288], o: nat) -> nat {
+    get_u32(s, o) + get_u32(s, o + 4) * 4294967296
+}
+
+spec fn put_u64(s: [u8; 524288], o: nat, v: nat) -> [u8; 524288] {
+    let s1 = put_u32(s, o, v % 4294967296)
+    put_u32(s1, o + 4, (v / 4294967296) % 4294967296)
+}
+
+spec fn ast_ntoks(s: [u8; 524288]) -> nat { get_u32(s, 0) }
+spec fn ast_nnodes(s: [u8; 524288]) -> nat { get_u32(s, 4) }
+spec fn ast_err(s: [u8; 524288]) -> nat { s[8] }
+spec fn ast_bol(s: [u8; 524288]) -> nat { s[9] }
+spec fn ast_cur(s: [u8; 524288]) -> nat { get_u32(s, 16) }
+
+spec fn tok_off(i: nat) -> nat { 64 + i * 8 }
+spec fn tok_kind(s: [u8; 524288], i: nat) -> nat { s[tok_off(i)] }
+spec fn tok_sym(s: [u8; 524288], i: nat) -> nat { s[tok_off(i) + 1] }
+spec fn tok_len(s: [u8; 524288], i: nat) -> nat { get_u16(s, tok_off(i) + 2) }
+spec fn tok_pos(s: [u8; 524288], i: nat) -> nat { get_u32(s, tok_off(i) + 4) }
+
+// --- Character classes ---
+
+spec fn is_ident_start(c: nat) -> nat {
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { 1 } else { 0 }
+}
+
+spec fn is_digit(c: nat) -> nat {
+    if c >= 48 && c <= 57 { 1 } else { 0 }
+}
+
+spec fn is_hex(c: nat) -> nat {
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) { 1 } else { 0 }
+}
+
+spec fn is_ident_cont(c: nat) -> nat {
+    if is_ident_start(c) == 1 || is_digit(c) == 1 { 1 } else { 0 }
+}
+
+// Single-character symbol code (`1..23`), or `0` if invalid character.
+spec fn sym1_code(c: nat) -> nat {
+    if c == 40 { 1 }         // '('
+    else if c == 41 { 2 }    // ')'
+    else if c == 123 { 3 }   // '{'
+    else if c == 125 { 4 }   // '}'
+    else if c == 91 { 5 }    // '['
+    else if c == 93 { 6 }    // ']'
+    else if c == 44 { 7 }    // ','
+    else if c == 58 { 8 }    // ':'
+    else if c == 59 { 9 }    // ';'
+    else if c == 46 { 10 }   // '.'
+    else if c == 61 { 11 }   // '='
+    else if c == 126 { 12 }  // '~'
+    else if c == 43 { 13 }   // '+'
+    else if c == 45 { 14 }   // '-'
+    else if c == 42 { 15 }   // '*'
+    else if c == 47 { 16 }   // '/'
+    else if c == 37 { 17 }   // '%'
+    else if c == 94 { 18 }   // '^'
+    else if c == 38 { 19 }   // '&'
+    else if c == 124 { 20 }  // '|'
+    else if c == 33 { 21 }   // '!'
+    else if c == 60 { 22 }   // '<'
+    else if c == 62 { 23 }   // '>'
+    else { 0 }
+}
+
+// Two-character symbol code (`24..38`), or `0` if not a 2-char operator.
+spec fn sym2_code(c0: nat, c1: nat) -> nat {
+    if c0 == 124 && c1 == 124 { 24 }      // '||'
+    else if c0 == 38 && c1 == 38 { 25 }   // '&&'
+    else if c0 == 61 && c1 == 61 { 26 }   // '=='
+    else if c0 == 33 && c1 == 61 { 27 }   // '!='
+    else if c0 == 60 && c1 == 61 { 28 }   // '<='
+    else if c0 == 62 && c1 == 61 { 29 }   // '>='
+    else if c0 == 60 && c1 == 60 { 30 }   // '<<'
+    else if c0 == 62 && c1 == 62 { 31 }   // '>>'
+    else if c0 == 43 && c1 == 37 { 34 }   // '+%'
+    else if c0 == 45 && c1 == 37 { 35 }   // '-%'
+    else if c0 == 42 && c1 == 37 { 36 }   // '*%'
+    else if c0 == 45 && c1 == 62 { 37 }   // '->'
+    else if c0 == 46 && c1 == 46 { 38 }   // '..'
+    else { 0 }
+}
+
+// --- Span scanners (strictly advancing over `src`) ---
+
+spec fn scan_line_end(src: &[u8], p: nat) -> nat
+    decreases src.len - p
+{
+    if p >= src.len || src[p] == 10 { p }
+    else { scan_line_end(src, p + 1) }
+}
+
+spec fn scan_ident_end(src: &[u8], p: nat) -> nat
+    decreases src.len - p
+{
+    if p >= src.len || is_ident_cont(src[p]) == 0 { p }
+    else { scan_ident_end(src, p + 1) }
+}
+
+spec fn scan_dec_end(src: &[u8], p: nat) -> nat
+    decreases src.len - p
+{
+    if p >= src.len || is_digit(src[p]) == 0 { p }
+    else { scan_dec_end(src, p + 1) }
+}
+
+spec fn scan_hex_end(src: &[u8], p: nat) -> nat
+    decreases src.len - p
+{
+    if p >= src.len || is_hex(src[p]) == 0 { p }
+    else { scan_hex_end(src, p + 1) }
+}
+
+// --- Push token & single forward lexer step ---
+
+spec fn push_tok_spec(
+    s: [u8; 524288], kind: nat, sc: nat, off: nat, tlen: nat, next_pos: nat
+) -> [u8; 524288] {
+    let nt = ast_ntoks(s)
+    if nt >= 16384 || tlen == 0 || tlen >= 65536 { s with [8: 1] }
+    else {
+        let o = tok_off(nt)
+        let s1 = s with [o: kind % 256, o + 1: sc % 256, 9: 0]
+        let s2 = put_u16(s1, o + 2, tlen)
+        let s3 = put_u32(s2, o + 4, off)
+        let s4 = put_u32(s3, 0, nt + 1)
+        put_u32(s4, 16, next_pos)
+    }
+}
+
+spec fn lex_step_spec(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let er = ast_err(s)
+    let p = ast_cur(s)
+    if er != 0 || p >= src.len { s }
+    else {
+        let c = src[p]
+        if c == 10 {
+            let s1 = s with [9: 1]
+            put_u32(s1, 16, p + 1)
+        } else if c == 32 || c == 9 || c == 13 {
+            put_u32(s, 16, p + 1)
+        } else if c == 47 && p + 1 < src.len && src[p + 1] == 47 {
+            put_u32(s, 16, scan_line_end(src, p + 2))
+        } else if is_ident_start(c) == 1 {
+            let e = scan_ident_end(src, p + 1)
+            if e <= p { s with [8: 1] }
+            else { push_tok_spec(s, 1, 0, p, e - p, e) }
+        } else if is_digit(c) == 1 {
+            if c == 48 && p + 1 < src.len && (src[p + 1] == 120 || src[p + 1] == 88) {
+                let e = scan_hex_end(src, p + 2)
+                if e <= p + 2 { s with [8: 1] }
+                else { push_tok_spec(s, 2, 1, p, e - p, e) }
+            } else {
+                let e = scan_dec_end(src, p + 1)
+                if e <= p { s with [8: 1] }
+                else { push_tok_spec(s, 2, 0, p, e - p, e) }
+            }
+        } else if c == 62 && p + 2 < src.len && src[p + 1] == 62 && src[p + 2] == 62 {
+            push_tok_spec(s, 3, 32, p, 3, p + 3)
+        } else if c == 60 && p + 2 < src.len && src[p + 1] == 60 && src[p + 2] == 60 {
+            push_tok_spec(s, 3, 33, p, 3, p + 3)
+        } else if p + 1 < src.len && sym2_code(c, src[p + 1]) != 0 {
+            push_tok_spec(s, 3, sym2_code(c, src[p + 1]), p, 2, p + 2)
+        } else if c == 91 {
+            let kd = if ast_bol(s) == 1 { 4 } else { 3 }
+            push_tok_spec(s, kd, 5, p, 1, p + 1)
+        } else {
+            let sc = sym1_code(c)
+            if sc == 0 { s with [8: 1] }
+            else { push_tok_spec(s, 3, sc, p, 1, p + 1) }
+        }
+    }
+}
+
+spec fn lex_steps_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { lex_step_spec(lex_steps_n(s, src, steps - 1), src) }
+}
+
+spec fn lex_init_spec(s: [u8; 524288]) -> [u8; 524288] {
+    s with [9: 1]
+}
+
+spec fn lex_finish_count_spec(s: [u8; 524288]) -> nat {
+    if ast_err(s) != 0 || ast_ntoks(s) > 16384 { 16385 } else { ast_ntoks(s) }
+}
+
+spec fn lex_count_spec(src: &[u8]) -> nat {
+    if src.len > 131072 { 16385 }
+    else {
+        let s_end = lex_steps_n(lex_init_spec(zero_ast()), src, src.len)
+        lex_finish_count_spec(s_end)
+    }
+}

@@ -1,0 +1,1134 @@
+// Exact mathematical specification of the pure-Ode iterative canonical `.acc`
+// AST parser inside the 512 KiB (`524,288 B`) AST arena (`AST_ARENA_SZ = 524288`).
+//
+// Builds directly on `acc_lex_spec.ode` (`use ls`) and matches
+// `proof-core/ExecRead.lean` on `spec fn`, `contract`, and `executable` blocks.
+//
+// Arena layout (`524,288 B`):
+// - Header (`0..64`):
+//     * `0..4`   `n_toks: u32`          (0..16384)
+//     * `4..8`   `n_nodes: u32`         (0..16384)
+//     * `8`      `err: u8`              (0 = ok, 1 = error)
+//     * `9`      `at_bol: u8`           (lexer BOL flag)
+//     * `10`     `has_exec: u8`         (0/1)
+//     * `11`     `has_max_stdin: u8`    (0/1)
+//     * `12..16` `n_defs: u32`          (spec fn count)
+//     * `16..20` `cur: u32`             (lexer byte offset / parser token index)
+//     * `20..24` `n_contracts: u32`     (contract count)
+//     * `24..28` `exec_out_node: u32`   (root AST node of `ensures stdout == E`)
+//     * `28..32` `sp_top: u32`          (parser frame stack ptr, 0..768)
+//     * `32..40` `exec_max_stdin: u64`  (`requires stdin.len <= N`)
+//     * `40..48` `exec_stack: u64`      (`stack(M)`)
+//     * `48`     `has_exec_stack: u8`   (0/1)
+//     * `49`     `has_exec_out: u8`     (0/1)
+//     * `50..52` `exec_needs_mask: u16` (bit0=avx, bit1=avx2, bit2=avx512, bit3=sha2, bit4=sha3, bit5=neon)
+//     * `52..56` `def_list_head: u32`   (linked list of `NODE_SPEC_FN`)
+//     * `56..60` `con_list_head: u32`   (linked list of `NODE_CONTRACT`)
+//     * `60..64` `val_top: u32`         (parser value stack ptr, 0..1008)
+// - Token table (`64 .. 131,136`, `16,384 x 8 B`): `(kind, sym, len: u16, off: u32)`
+// - AST Node table (`131,136 .. 393,280`, `16,384 x 16 B`):
+//     * `node_off(i) = 131136 + i * 16`: `(tag: u8, op: u8, aux: u16, a: u32, b: u32, c: u32)`
+// - Frame stack (`393,280 .. 405,568`, `768 x 16 B`):
+//     * `frame_off(i) = 393280 + i * 16`: `(st_id: u8, prec: u8, aux: u16, d0: u32, d1: u32, d2: u32)`
+// - Value stack (`405,568 .. 524,288`, `1,008 x 4 B`):
+//     * `val_off(i) = 405568 + i * 4`: `node_id: u32`
+
+use ls = "acc_lex_spec.ode"
+
+spec fn node_off(i: nat) -> nat { 131136 + i * 16 }
+spec fn frame_off(i: nat) -> nat { 393280 + i * 16 }
+spec fn val_off(i: nat) -> nat { 405568 + i * 4 }
+
+spec fn ast_sp(s: [u8; 524288]) -> nat { ls.get_u32(s, 28) }
+spec fn ast_vt(s: [u8; 524288]) -> nat { ls.get_u32(s, 60) }
+spec fn ast_ndefs(s: [u8; 524288]) -> nat { ls.get_u32(s, 12) }
+spec fn ast_ncons(s: [u8; 524288]) -> nat { ls.get_u32(s, 20) }
+
+// --- Operator precedence (exact match to `ExecRead.lean::opPrec`) ---
+
+spec fn op_prec(sc: nat) -> nat {
+    if sc == 24 { 1 }
+    else if sc == 25 { 2 }
+    else if sc == 26 || sc == 27 || sc == 28 || sc == 29 || sc == 22 || sc == 23 { 3 }
+    else if sc == 20 { 4 }
+    else if sc == 18 { 5 }
+    else if sc == 19 { 6 }
+    else if sc == 30 || sc == 31 || sc == 32 || sc == 33 { 7 }
+    else if sc == 13 || sc == 14 || sc == 34 || sc == 35 { 8 }
+    else if sc == 15 || sc == 16 || sc == 17 || sc == 36 { 9 }
+    else { 0 }
+}
+
+// --- Keyword classifier on identifier slice `src[off .. off + len]` ---
+// Returns 1..25 for recognized keywords, 0 for ordinary identifiers.
+
+spec fn kw_id(src: &[u8], off: nat, len: nat) -> nat {
+    if off + len > src.len { 0 }
+    else if len == 2 {
+        if src[off] == 102 && src[off + 1] == 110 { 2 }         // fn
+        else if src[off] == 105 && src[off + 1] == 102 { 10 }   // if
+        else if src[off] == 105 && src[off + 1] == 110 { 14 }   // in
+        else { 0 }
+    } else if len == 3 {
+        if src[off] == 108 && src[off + 1] == 101 && src[off + 2] == 116 { 12 }       // let
+        else if src[off] == 102 && src[off + 1] == 111 && src[off + 2] == 114 { 13 }  // for
+        else if src[off] == 111 && src[off + 1] == 117 && src[off + 2] == 116 { 16 }  // out
+        else if src[off] == 109 && src[off + 1] == 117 && src[off + 2] == 116 { 17 }  // mut
+        else if src[off] == 108 && src[off + 1] == 101 && src[off + 2] == 110 { 25 }  // len
+        else { 0 }
+    } else if len == 4 {
+        if src[off] == 115 && src[off + 1] == 112 && src[off + 2] == 101 && src[off + 3] == 99 { 1 }        // spec
+        else if src[off] == 101 && src[off + 1] == 108 && src[off + 2] == 115 && src[off + 3] == 101 { 11 } // else
+        else if src[off] == 119 && src[off + 1] == 105 && src[off + 2] == 116 && src[off + 3] == 104 { 15 } // with
+        else if src[off] == 116 && src[off + 1] == 114 && src[off + 2] == 117 && src[off + 3] == 101 { 19 } // true
+        else { 0 }
+    } else if len == 5 {
+        if src[off] == 115 && src[off + 1] == 116 && src[off + 2] == 97 && src[off + 3] == 99 && src[off + 4] == 107 { 8 }        // stack
+        else if src[off] == 110 && src[off + 1] == 101 && src[off + 2] == 101 && src[off + 3] == 100 && src[off + 4] == 115 { 9 } // needs
+        else if src[off] == 116 && src[off + 1] == 114 && src[off + 2] == 97 && src[off + 3] == 99 && src[off + 4] == 101 { 18 }  // trace
+        else if src[off] == 102 && src[off + 1] == 97 && src[off + 2] == 108 && src[off + 3] == 115 && src[off + 4] == 101 { 20 } // false
+        else if src[off] == 115 && src[off + 1] == 116 && src[off + 2] == 100 && src[off + 3] == 105 && src[off + 4] == 110 { 21 } // stdin
+        else if src[off] == 97 && src[off + 1] == 108 && src[off + 2] == 105 && src[off + 3] == 103 && src[off + 4] == 110 { 23 }  // align
+        else { 0 }
+    } else if len == 6 {
+        if src[off] == 115 && src[off + 1] == 116 && src[off + 2] == 100 && src[off + 3] == 111 && src[off + 4] == 117 && src[off + 5] == 116 { 22 } // stdout
+        else { 0 }
+    } else if len == 7 {
+        if src[off] == 101 && src[off + 1] == 110 && src[off + 2] == 115 && src[off + 3] == 117 && src[off + 4] == 114 && src[off + 5] == 101 && src[off + 6] == 115 { 6 }      // ensures
+        else if src[off] == 99 && src[off + 1] == 97 && src[off + 2] == 108 && src[off + 3] == 108 && src[off + 4] == 105 && src[off + 5] == 110 && src[off + 6] == 103 { 24 } // calling
+        else { 0 }
+    } else if len == 8 {
+        if src[off] == 99 && src[off + 1] == 111 && src[off + 2] == 110 && src[off + 3] == 116 && src[off + 4] == 114 && src[off + 5] == 97 && src[off + 6] == 99 && src[off + 7] == 116 { 3 }       // contract
+        else if src[off] == 114 && src[off + 1] == 101 && src[off + 2] == 113 && src[off + 3] == 117 && src[off + 4] == 105 && src[off + 5] == 114 && src[off + 6] == 101 && src[off + 7] == 115 { 5 } // requires
+        else { 0 }
+    } else if len == 9 {
+        if src[off] == 100 && src[off + 1] == 101 && src[off + 2] == 99 && src[off + 3] == 114 && src[off + 4] == 101 && src[off + 5] == 97 && src[off + 6] == 115 && src[off + 7] == 101 && src[off + 8] == 115 { 7 } // decreases
+        else { 0 }
+    } else if len == 10 {
+        if src[off] == 101 && src[off + 1] == 120 && src[off + 2] == 101 && src[off + 3] == 99 && src[off + 4] == 117 && src[off + 5] == 116 && src[off + 6] == 97 && src[off + 7] == 98 && src[off + 8] == 108 && src[off + 9] == 101 { 4 } // executable
+        else { 0 }
+    } else { 0 }
+}
+
+spec fn tok_kw(s: [u8; 524288], src: &[u8], idx: nat) -> nat {
+    if idx >= ls.ast_ntoks(s) || idx >= 16384 { 0 }
+    else if ls.tok_kind(s, idx) != 1 { 0 }
+    else { kw_id(src, ls.tok_pos(s, idx), ls.tok_len(s, idx)) }
+}
+
+spec fn needs_bit(src: &[u8], off: nat, len: nat) -> nat {
+    if off + len > src.len { 0 }
+    else if len == 3 && src[off] == 97 && src[off + 1] == 118 && src[off + 2] == 120 { 1 }
+    else if len == 4 {
+        if src[off] == 97 && src[off + 1] == 118 && src[off + 2] == 120 && src[off + 3] == 50 { 2 }
+        else if src[off] == 115 && src[off + 1] == 104 && src[off + 2] == 97 && src[off + 3] == 50 { 8 }
+        else if src[off] == 115 && src[off + 1] == 104 && src[off + 2] == 97 && src[off + 3] == 51 { 16 }
+        else if src[off] == 110 && src[off + 1] == 101 && src[off + 2] == 111 && src[off + 3] == 110 { 32 }
+        else { 0 }
+    } else if len == 6 && src[off] == 97 && src[off + 1] == 118 && src[off + 2] == 120 && src[off + 3] == 53 && src[off + 4] == 49 && src[off + 5] == 50 { 4 }
+    else { 0 }
+}
+
+spec fn dec_u64_ok(src: &[u8], p: nat, end: nat, acc: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= src.len { 1 }
+    else if src[p] < 48 || src[p] > 57 { 0 }
+    else {
+        let d = src[p] - 48
+        if acc > 1844674407370955161 || (acc == 1844674407370955161 && d > 5) { 0 }
+        else { dec_u64_ok(src, p + 1, end, acc * 10 + d) }
+    }
+}
+
+spec fn dec_u64_val(src: &[u8], p: nat, end: nat, acc: nat) -> nat
+    decreases end - p
+{
+    if p >= end || p >= src.len { acc }
+    else if src[p] < 48 || src[p] > 57 { 0 }
+    else {
+        let d = src[p] - 48
+        if acc > 1844674407370955161 || (acc == 1844674407370955161 && d > 5) { 0 }
+        else { dec_u64_val(src, p + 1, end, acc * 10 + d) }
+    }
+}
+
+// --- Arena allocators: AST nodes, frame stack, value stack ---
+
+spec fn push_node_spec(
+    s: [u8; 524288], tag: nat, op: nat, a: nat, b: nat, c: nat
+) -> [u8; 524288] {
+    let nn = ls.ast_nnodes(s)
+    if nn >= 16384 { s with [8: 1] }
+    else {
+        let o = node_off(nn)
+        let s1 = s with [o: tag % 256, o + 1: op % 256]
+        let s2 = ls.put_u32(s1, o + 4, a)
+        let s3 = ls.put_u32(s2, o + 8, b)
+        let s4 = ls.put_u32(s3, o + 12, c)
+        ls.put_u32(s4, 4, nn + 1)
+    }
+}
+
+spec fn push_val_spec(s: [u8; 524288], nid: nat) -> [u8; 524288] {
+    let vt = ast_vt(s)
+    if vt >= 1008 { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, val_off(vt), nid)
+        ls.put_u32(s1, 60, vt + 1)
+    }
+}
+
+spec fn push_frame_spec(
+    s: [u8; 524288], st_id: nat, prec: nat, d0: nat, d1: nat, d2: nat
+) -> [u8; 524288] {
+    let sp = ast_sp(s)
+    if sp >= 768 { s with [8: 1] }
+    else {
+        let o = frame_off(sp)
+        let s1 = s with [o: st_id % 256, o + 1: prec % 256]
+        let s2 = ls.put_u32(s1, o + 4, d0)
+        let s3 = ls.put_u32(s2, o + 8, d1)
+        let s4 = ls.put_u32(s3, o + 12, d2)
+        ls.put_u32(s4, 28, sp + 1)
+    }
+}
+
+spec fn push_expr_frames(s: [u8; 524288], min_prec: nat) -> [u8; 524288] {
+    let s1 = push_frame_spec(s, 2, min_prec, 0, 0, 0)
+    push_frame_spec(s1, 1, 0, 0, 0, 0)
+}
+
+// --- Iterative type parser ---
+
+spec fn parse_type_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || cur >= nt || cur >= 16384 { s with [8: 1] }
+    else {
+        let kw = tok_kw(s, src, cur)
+        let kd = ls.tok_kind(s, cur)
+        let sc = ls.tok_sym(s, cur)
+        if kw == 18 { ls.put_u32(s, 16, cur + 1) }
+        else if kd == 3 && sc == 19 {
+            let kw1 = tok_kw(s, src, cur + 1)
+            let nxt = if kw1 == 16 || kw1 == 17 { cur + 2 } else { cur + 1 }
+            ls.put_u32(s, 16, nxt)
+        } else if kw == 23 {
+            if cur + 3 < nt && cur + 3 < 16384
+                && ls.tok_kind(s, cur + 1) == 3 && ls.tok_sym(s, cur + 1) == 1
+                && ls.tok_kind(s, cur + 2) == 2
+                && ls.tok_kind(s, cur + 3) == 3 && ls.tok_sym(s, cur + 3) == 2
+            { ls.put_u32(s, 16, cur + 4) }
+            else { s with [8: 1] }
+        } else if sc == 5 && (kd == 3 || kd == 4) {
+            let s1 = push_frame_spec(s, 99, 0, 0, 0, 0)
+            ls.put_u32(s1, 16, cur + 1)
+        } else if kd == 1 {
+            let c1 = cur + 1
+            let c2 = if c1 + 4 < nt && c1 + 4 < 16384
+                && ls.tok_kind(s, c1) == 3 && ls.tok_sym(s, c1) == 22
+                && ls.tok_kind(s, c1 + 1) == 2
+                && ls.tok_kind(s, c1 + 2) == 3 && ls.tok_sym(s, c1 + 2) == 38
+                && ls.tok_kind(s, c1 + 3) == 2
+                && ls.tok_kind(s, c1 + 4) == 3 && ls.tok_sym(s, c1 + 4) == 23
+            { c1 + 5 } else { c1 }
+            let nid = ls.ast_nnodes(s)
+            let s1 = push_node_spec(s, 16, 0, cur, 0, 0)
+            let s2 = push_val_spec(s1, nid)
+            ls.put_u32(s2, 16, c2)
+        } else { s with [8: 1] }
+    }
+}
+
+spec fn parse_type_close_step(s: [u8; 524288], base_sp: nat) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let sp = ast_sp(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || sp <= base_sp { s }
+    else if cur >= nt || cur >= 16384 { s with [8: 1] }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 6 {
+        let s1 = ls.put_u32(s, 28, sp - 1)
+        ls.put_u32(s1, 16, cur + 1)
+    } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 9
+        && cur + 2 < nt && cur + 2 < 16384
+        && ls.tok_kind(s, cur + 1) == 2
+        && ls.tok_kind(s, cur + 2) == 3 && ls.tok_sym(s, cur + 2) == 6
+    {
+        let s1 = ls.put_u32(s, 28, sp - 1)
+        ls.put_u32(s1, 16, cur + 3)
+    } else { s with [8: 1] }
+}
+
+spec fn parse_type_loop_step(s: [u8; 524288], src: &[u8], base_sp: nat, base_vt: nat) -> [u8; 524288] {
+    if ls.ast_err(s) != 0 { s }
+    else if ast_vt(s) <= base_vt { parse_type_step(s, src) }
+    else if ast_sp(s) > base_sp { parse_type_close_step(s, base_sp) }
+    else { s }
+}
+
+spec fn parse_type_n(s: [u8; 524288], src: &[u8], base_sp: nat, base_vt: nat, steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { parse_type_loop_step(parse_type_n(s, src, base_sp, base_vt, steps - 1), src, base_sp, base_vt) }
+}
+
+spec fn parse_type_full(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let bsp = ast_sp(s)
+    let bvt = ast_vt(s)
+    let s1 = parse_type_n(s, src, bsp, bvt, 16)
+    if ls.ast_err(s1) != 0 || ast_sp(s1) != bsp || ast_vt(s1) != bvt + 1 { s1 with [8: 1] }
+    else { s1 }
+}
+
+// --- Iterative expression parser (`ST_PRIMARY`, `ST_POSTFIX`, and continuations) ---
+
+spec fn expr_step_primary(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if cur >= nt || cur >= 16384 { s with [8: 1] }
+    else {
+        let kd = ls.tok_kind(s, cur)
+        let sc = ls.tok_sym(s, cur)
+        let kw = tok_kw(s, src, cur)
+        if kd == 2 {
+            let nid = ls.ast_nnodes(s)
+            let s1 = push_node_spec(s, 1, sc, cur, 0, 0)
+            let s2 = push_val_spec(s1, nid)
+            ls.put_u32(s2, 16, cur + 1)
+        } else if kd == 1 && (kw == 19 || kw == 20) {
+            let nid = ls.ast_nnodes(s)
+            let bval = if kw == 19 { 1 } else { 0 }
+            let s1 = push_node_spec(s, 2, bval, 0, 0, 0)
+            let s2 = push_val_spec(s1, nid)
+            ls.put_u32(s2, 16, cur + 1)
+        } else if kd == 1 && kw == 10 {
+            let s1 = ls.put_u32(s, 16, cur + 1)
+            let s2 = push_frame_spec(s1, 6, 0, 0, 0, 0)
+            push_expr_frames(s2, 0)
+        } else if kd == 1 && kw == 12 {
+            if cur + 2 >= nt || cur + 2 >= 16384 || ls.tok_kind(s, cur + 1) != 1 { s with [8: 1] }
+            else if ls.tok_kind(s, cur + 2) == 3 && ls.tok_sym(s, cur + 2) == 8 {
+                let s1 = ls.put_u32(s, 16, cur + 3)
+                let s2 = parse_type_full(s1, src)
+                let c_eq = ls.ast_cur(s2)
+                let vt2 = ast_vt(s2)
+                if ls.ast_err(s2) != 0 || vt2 == 0 || vt2 > 1008 || c_eq >= nt || c_eq >= 16384
+                    || ls.tok_kind(s2, c_eq) != 3 || ls.tok_sym(s2, c_eq) != 11
+                { s2 with [8: 1] }
+                else {
+                    let ty_nid = ls.get_u32(s2, val_off(vt2 - 1))
+                    let s3 = ls.put_u32(s2, 60, vt2 - 1)
+                    let s4 = ls.put_u32(s3, 16, c_eq + 1)
+                    let s5 = push_frame_spec(s4, 10, 0, cur + 1, ty_nid, 0)
+                    push_expr_frames(s5, 0)
+                }
+            } else if ls.tok_kind(s, cur + 2) == 3 && ls.tok_sym(s, cur + 2) == 11 {
+                let s1 = ls.put_u32(s, 16, cur + 3)
+                let s2 = push_frame_spec(s1, 10, 0, cur + 1, 0, 0)
+                push_expr_frames(s2, 0)
+            } else { s with [8: 1] }
+        } else if kd == 1 {
+            if cur + 1 < nt && cur + 1 < 16384 && ls.tok_kind(s, cur + 1) == 3 && ls.tok_sym(s, cur + 1) == 1 {
+                if cur + 2 < nt && cur + 2 < 16384 && ls.tok_kind(s, cur + 2) == 3 && ls.tok_sym(s, cur + 2) == 2 {
+                    let nid = ls.ast_nnodes(s)
+                    let s1 = push_node_spec(s, 9, 0, cur, 0, 0)
+                    let s2 = push_val_spec(s1, nid)
+                    ls.put_u32(s2, 16, cur + 3)
+                } else {
+                    let s1 = ls.put_u32(s, 16, cur + 2)
+                    let s2 = push_frame_spec(s1, 18, 0, cur, 0, 0)
+                    push_expr_frames(s2, 0)
+                }
+            } else {
+                let nid = ls.ast_nnodes(s)
+                let s1 = push_node_spec(s, 3, 0, cur, 0, 0)
+                let s2 = push_val_spec(s1, nid)
+                ls.put_u32(s2, 16, cur + 1)
+            }
+        } else if kd == 3 && sc == 1 {
+            let s1 = ls.put_u32(s, 16, cur + 1)
+            let s2 = push_frame_spec(s1, 5, 0, 0, 0, 0)
+            push_expr_frames(s2, 0)
+        } else if kd == 3 && (sc == 14 || sc == 12 || sc == 21) {
+            let s1 = ls.put_u32(s, 16, cur + 1)
+            let s2 = push_frame_spec(s1, 3, sc, 0, 0, 0)
+            push_expr_frames(s2, 10)
+        } else if sc == 5 && (kd == 3 || kd == 4) {
+            if cur + 1 < nt && cur + 1 < 16384 && ls.tok_kind(s, cur + 1) == 3 && ls.tok_sym(s, cur + 1) == 6 {
+                let nid = ls.ast_nnodes(s)
+                let s1 = push_node_spec(s, 10, 0, 0, 0, 0)
+                let s2 = push_val_spec(s1, nid)
+                ls.put_u32(s2, 16, cur + 2)
+            } else {
+                let s1 = ls.put_u32(s, 16, cur + 1)
+                let s2 = push_frame_spec(s1, 12, 0, 0, 0, 0)
+                push_expr_frames(s2, 0)
+            }
+        } else { s with [8: 1] }
+    }
+}
+
+spec fn expr_step_postfix(s: [u8; 524288], src: &[u8], min_prec: nat) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    let vt = ast_vt(s)
+    if vt == 0 || vt > 1008 { s with [8: 1] }
+    else if cur >= nt || cur >= 16384 { s }
+    else {
+        let kd = ls.tok_kind(s, cur)
+        let sc = ls.tok_sym(s, cur)
+        let kw = tok_kw(s, src, cur)
+        if kd == 3 && sc == 10 {
+            if cur + 1 >= nt || cur + 1 >= 16384 || ls.tok_kind(s, cur + 1) != 1 { s with [8: 1] }
+            else {
+                let base = ls.get_u32(s, val_off(vt - 1))
+                let nid = ls.ast_nnodes(s)
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let s2 = push_node_spec(s1, 6, 0, base, cur + 1, 0)
+                let s3 = push_val_spec(s2, nid)
+                let s4 = ls.put_u32(s3, 16, cur + 2)
+                push_frame_spec(s4, 2, min_prec, 0, 0, 0)
+            }
+        } else if kd == 3 && sc == 5 {
+            let s1 = ls.put_u32(s, 16, cur + 1)
+            let s2 = push_frame_spec(s1, 2, min_prec, 0, 0, 0)
+            let s3 = push_frame_spec(s2, 16, 0, 0, 0, 0)
+            push_expr_frames(s3, 0)
+        } else if kd == 3 && sc < 39 && op_prec(sc) >= min_prec && op_prec(sc) > 0 {
+            let p = op_prec(sc)
+            let s1 = ls.put_u32(s, 16, cur + 1)
+            let s2 = push_frame_spec(s1, 2, min_prec, 0, 0, 0)
+            let s3 = push_frame_spec(s2, 4, sc, 0, 0, 0)
+            push_expr_frames(s3, p + 1)
+        } else if kd == 1 && kw == 15 {
+            if cur + 1 >= nt || cur + 1 >= 16384
+                || ls.tok_sym(s, cur + 1) != 5
+                || (ls.tok_kind(s, cur + 1) != 3 && ls.tok_kind(s, cur + 1) != 4)
+            { s with [8: 1] }
+            else {
+                let s1 = ls.put_u32(s, 16, cur + 2)
+                let s2 = push_frame_spec(s1, 2, min_prec, 0, 0, 0)
+                let s3 = push_frame_spec(s2, 19, 0, 0, 0, 0)
+                push_expr_frames(s3, 0)
+            }
+        } else { s }
+    }
+}
+
+spec fn expr_step_cont_a(s: [u8; 524288], src: &[u8], st_id: nat, prec: nat, d0: nat, d1: nat) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    let vt = ast_vt(s)
+    if vt == 0 || vt > 1008 { s with [8: 1] }
+    else if st_id == 3 {
+        let sub = ls.get_u32(s, val_off(vt - 1))
+        let nid = ls.ast_nnodes(s)
+        let s1 = ls.put_u32(s, 60, vt - 1)
+        let s2 = push_node_spec(s1, 4, prec, sub, 0, 0)
+        push_val_spec(s2, nid)
+    } else if st_id == 4 {
+        if vt < 2 { s with [8: 1] }
+        else {
+            let rhs = ls.get_u32(s, val_off(vt - 1))
+            let lhs = ls.get_u32(s, val_off(vt - 2))
+            let nid = ls.ast_nnodes(s)
+            let s1 = ls.put_u32(s, 60, vt - 2)
+            let s2 = push_node_spec(s1, 5, prec, lhs, rhs, 0)
+            push_val_spec(s2, nid)
+        }
+    } else if st_id == 5 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 2 { s with [8: 1] }
+        else { ls.put_u32(s, 16, cur + 1) }
+    } else if st_id == 6 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 3 { s with [8: 1] }
+        else {
+            let cond = ls.get_u32(s, val_off(vt - 1))
+            let s1 = ls.put_u32(s, 60, vt - 1)
+            let s2 = ls.put_u32(s1, 16, cur + 1)
+            let s3 = push_frame_spec(s2, 7, 0, cond, 0, 0)
+            push_expr_frames(s3, 0)
+        }
+    } else if st_id == 7 {
+        if cur + 2 >= nt || cur + 2 >= 16384
+            || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 4
+            || tok_kw(s, src, cur + 1) != 11
+        { s with [8: 1] }
+        else {
+            let then_e = ls.get_u32(s, val_off(vt - 1))
+            if tok_kw(s, src, cur + 2) == 10 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let s2 = ls.put_u32(s1, 16, cur + 2)
+                let s3 = push_frame_spec(s2, 8, 0, d0, then_e, 0)
+                push_frame_spec(s3, 1, 0, 0, 0, 0)
+            } else if ls.tok_kind(s, cur + 2) == 3 && ls.tok_sym(s, cur + 2) == 3 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let s2 = ls.put_u32(s1, 16, cur + 3)
+                let s3 = push_frame_spec(s2, 9, 0, d0, then_e, 0)
+                push_expr_frames(s3, 0)
+            } else { s with [8: 1] }
+        }
+    } else if st_id == 8 {
+        let else_e = ls.get_u32(s, val_off(vt - 1))
+        let nid = ls.ast_nnodes(s)
+        let s1 = ls.put_u32(s, 60, vt - 1)
+        let s2 = push_node_spec(s1, 13, 0, d0, d1, else_e)
+        push_val_spec(s2, nid)
+    } else if st_id == 9 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 4 { s with [8: 1] }
+        else {
+            let else_e = ls.get_u32(s, val_off(vt - 1))
+            let nid = ls.ast_nnodes(s)
+            let s1 = ls.put_u32(s, 60, vt - 1)
+            let s2 = ls.put_u32(s1, 16, cur + 1)
+            let s3 = push_node_spec(s2, 13, 0, d0, d1, else_e)
+            push_val_spec(s3, nid)
+        }
+    } else if st_id == 10 {
+        let rhs = ls.get_u32(s, val_off(vt - 1))
+        let c_nxt = if cur < nt && cur < 16384 && ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 9 { cur + 1 } else { cur }
+        let s1 = ls.put_u32(s, 60, vt - 1)
+        let s2 = ls.put_u32(s1, 16, c_nxt)
+        let s3 = push_frame_spec(s2, 11, 0, d0, d1, rhs)
+        push_expr_frames(s3, 0)
+    } else { s with [8: 1] }
+}
+
+spec fn expr_step_cont_b(s: [u8; 524288], src: &[u8], st_id: nat, d0: nat, d1: nat, d2: nat) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    let vt = ast_vt(s)
+    if vt == 0 || vt > 1008 { s with [8: 1] }
+    else if st_id == 11 {
+        let body = ls.get_u32(s, val_off(vt - 1))
+        let p_nid = ls.ast_nnodes(s)
+        let s1 = ls.put_u32(s, 60, vt - 1)
+        let s2 = push_node_spec(s1, 15, 0, d2, body, 0)
+        let l_nid = ls.ast_nnodes(s2)
+        let s3 = push_node_spec(s2, 14, 0, d0, d1, p_nid)
+        push_val_spec(s3, l_nid)
+    } else if st_id == 12 {
+        if cur >= nt || cur >= 16384 { s with [8: 1] }
+        else {
+            let e0 = ls.get_u32(s, val_off(vt - 1))
+            if tok_kw(s, src, cur) == 13 {
+                if cur + 2 >= nt || cur + 2 >= 16384
+                    || ls.tok_kind(s, cur + 1) != 1
+                    || tok_kw(s, src, cur + 2) != 14
+                { s with [8: 1] }
+                else {
+                    let s1 = ls.put_u32(s, 60, vt - 1)
+                    let s2 = ls.put_u32(s1, 16, cur + 3)
+                    let s3 = push_frame_spec(s2, 14, 0, e0, cur + 1, 0)
+                    push_expr_frames(s3, 0)
+                }
+            } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 6 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, e0, 0, 0)
+                let l_nid = ls.ast_nnodes(s2)
+                let s3 = push_node_spec(s2, 10, 0, p_nid, 0, 0)
+                let s4 = push_val_spec(s3, l_nid)
+                ls.put_u32(s4, 16, cur + 1)
+            } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 7 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, e0, 0, 0)
+                let c_nxt = cur + 1
+                if c_nxt < nt && c_nxt < 16384 && ls.tok_kind(s2, c_nxt) == 3 && ls.tok_sym(s2, c_nxt) == 6 {
+                    let l_nid = ls.ast_nnodes(s2)
+                    let s3 = push_node_spec(s2, 10, 0, p_nid, 0, 0)
+                    let s4 = push_val_spec(s3, l_nid)
+                    ls.put_u32(s4, 16, c_nxt + 1)
+                } else {
+                    let s3 = ls.put_u32(s2, 16, c_nxt)
+                    let s4 = push_frame_spec(s3, 13, 0, p_nid, 0, 0)
+                    push_expr_frames(s4, 0)
+                }
+            } else { s with [8: 1] }
+        }
+    } else if st_id == 13 {
+        if cur >= nt || cur >= 16384 { s with [8: 1] }
+        else {
+            let ek = ls.get_u32(s, val_off(vt - 1))
+            if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 6 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, ek, d0, 0)
+                let l_nid = ls.ast_nnodes(s2)
+                let s3 = push_node_spec(s2, 10, 0, p_nid, 0, 0)
+                let s4 = push_val_spec(s3, l_nid)
+                ls.put_u32(s4, 16, cur + 1)
+            } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 7 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, ek, d0, 0)
+                let c_nxt = cur + 1
+                if c_nxt < nt && c_nxt < 16384 && ls.tok_kind(s2, c_nxt) == 3 && ls.tok_sym(s2, c_nxt) == 6 {
+                    let l_nid = ls.ast_nnodes(s2)
+                    let s3 = push_node_spec(s2, 10, 0, p_nid, 0, 0)
+                    let s4 = push_val_spec(s3, l_nid)
+                    ls.put_u32(s4, 16, c_nxt + 1)
+                } else {
+                    let s3 = ls.put_u32(s2, 16, c_nxt)
+                    let s4 = push_frame_spec(s3, 13, 0, p_nid, 0, 0)
+                    push_expr_frames(s4, 0)
+                }
+            } else { s with [8: 1] }
+        }
+    } else if st_id == 14 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 38 { s with [8: 1] }
+        else {
+            let lo = ls.get_u32(s, val_off(vt - 1))
+            let s1 = ls.put_u32(s, 60, vt - 1)
+            let s2 = ls.put_u32(s1, 16, cur + 1)
+            let s3 = push_frame_spec(s2, 15, 0, d0, d1, lo)
+            push_expr_frames(s3, 0)
+        }
+    } else if st_id == 15 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 6 { s with [8: 1] }
+        else {
+            let hi = ls.get_u32(s, val_off(vt - 1))
+            let s1 = ls.put_u32(s, 60, vt - 1)
+            let r_nid = ls.ast_nnodes(s1)
+            let s2 = push_node_spec(s1, 15, 0, d2, hi, 0)
+            let c_nid = ls.ast_nnodes(s2)
+            let s3 = push_node_spec(s2, 12, 0, d0, d1, r_nid)
+            let s4 = push_val_spec(s3, c_nid)
+            ls.put_u32(s4, 16, cur + 1)
+        }
+    } else if st_id == 16 {
+        if vt < 2 || cur >= nt || cur >= 16384 { s with [8: 1] }
+        else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 6 {
+            let idx = ls.get_u32(s, val_off(vt - 1))
+            let base = ls.get_u32(s, val_off(vt - 2))
+            let nid = ls.ast_nnodes(s)
+            let s1 = ls.put_u32(s, 60, vt - 2)
+            let s2 = push_node_spec(s1, 7, 0, base, idx, 0)
+            let s3 = push_val_spec(s2, nid)
+            ls.put_u32(s3, 16, cur + 1)
+        } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 38 {
+            let lo = ls.get_u32(s, val_off(vt - 1))
+            let base = ls.get_u32(s, val_off(vt - 2))
+            let s1 = ls.put_u32(s, 60, vt - 2)
+            let s2 = ls.put_u32(s1, 16, cur + 1)
+            let s3 = push_frame_spec(s2, 17, 0, base, lo, 0)
+            push_expr_frames(s3, 0)
+        } else { s with [8: 1] }
+    } else if st_id == 17 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 6 { s with [8: 1] }
+        else {
+            let hi = ls.get_u32(s, val_off(vt - 1))
+            let nid = ls.ast_nnodes(s)
+            let s1 = ls.put_u32(s, 60, vt - 1)
+            let s2 = push_node_spec(s1, 8, 0, d0, d1, hi)
+            let s3 = push_val_spec(s2, nid)
+            ls.put_u32(s3, 16, cur + 1)
+        }
+    } else if st_id == 18 {
+        if cur >= nt || cur >= 16384 { s with [8: 1] }
+        else {
+            let arg = ls.get_u32(s, val_off(vt - 1))
+            if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 2 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, arg, d1, 0)
+                let c_nid = ls.ast_nnodes(s2)
+                let s3 = push_node_spec(s2, 9, 0, d0, p_nid, 0)
+                let s4 = push_val_spec(s3, c_nid)
+                ls.put_u32(s4, 16, cur + 1)
+            } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 7 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, arg, d1, 0)
+                let c_nxt = cur + 1
+                if c_nxt < nt && c_nxt < 16384 && ls.tok_kind(s2, c_nxt) == 3 && ls.tok_sym(s2, c_nxt) == 2 {
+                    let c_nid = ls.ast_nnodes(s2)
+                    let s3 = push_node_spec(s2, 9, 0, d0, p_nid, 0)
+                    let s4 = push_val_spec(s3, c_nid)
+                    ls.put_u32(s4, 16, c_nxt + 1)
+                } else {
+                    let s3 = ls.put_u32(s2, 16, c_nxt)
+                    let s4 = push_frame_spec(s3, 18, 0, d0, p_nid, 0)
+                    push_expr_frames(s4, 0)
+                }
+            } else { s with [8: 1] }
+        }
+    } else if st_id == 19 {
+        if cur >= nt || cur >= 16384 || ls.tok_kind(s, cur) != 3 || ls.tok_sym(s, cur) != 8 { s with [8: 1] }
+        else {
+            let k_e = ls.get_u32(s, val_off(vt - 1))
+            let s1 = ls.put_u32(s, 60, vt - 1)
+            let s2 = ls.put_u32(s1, 16, cur + 1)
+            let s3 = push_frame_spec(s2, 20, 0, d0, k_e, 0)
+            push_expr_frames(s3, 0)
+        }
+    } else if st_id == 20 {
+        if vt < 2 || cur >= nt || cur >= 16384 { s with [8: 1] }
+        else {
+            let v_e = ls.get_u32(s, val_off(vt - 1))
+            if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 6 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, d1, v_e, d0)
+                let base = ls.get_u32(s2, val_off(vt - 2))
+                let s3 = ls.put_u32(s2, 60, vt - 2)
+                let w_nid = ls.ast_nnodes(s3)
+                let s4 = push_node_spec(s3, 11, 0, base, p_nid, 0)
+                let s5 = push_val_spec(s4, w_nid)
+                ls.put_u32(s5, 16, cur + 1)
+            } else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 7 {
+                let s1 = ls.put_u32(s, 60, vt - 1)
+                let p_nid = ls.ast_nnodes(s1)
+                let s2 = push_node_spec(s1, 15, 0, d1, v_e, d0)
+                let c_nxt = cur + 1
+                if c_nxt < nt && c_nxt < 16384 && ls.tok_kind(s2, c_nxt) == 3 && ls.tok_sym(s2, c_nxt) == 6 {
+                    let base = ls.get_u32(s2, val_off(vt - 2))
+                    let s3 = ls.put_u32(s2, 60, vt - 2)
+                    let w_nid = ls.ast_nnodes(s3)
+                    let s4 = push_node_spec(s3, 11, 0, base, p_nid, 0)
+                    let s5 = push_val_spec(s4, w_nid)
+                    ls.put_u32(s5, 16, c_nxt + 1)
+                } else {
+                    let s3 = ls.put_u32(s2, 16, c_nxt)
+                    let s4 = push_frame_spec(s3, 19, 0, p_nid, 0, 0)
+                    push_expr_frames(s4, 0)
+                }
+            } else { s with [8: 1] }
+        }
+    } else { s with [8: 1] }
+}
+
+spec fn expr_step_spec(s: [u8; 524288], src: &[u8], base_sp: nat) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let sp = ast_sp(s)
+    if er != 0 || sp <= base_sp || sp > 768 { s }
+    else {
+        let fo = frame_off(sp - 1)
+        let s0 = ls.put_u32(s, 28, sp - 1)
+        let st_id = s0[fo]
+        let prec = s0[fo + 1]
+        if st_id == 1 { expr_step_primary(s0, src) }
+        else if st_id == 2 { expr_step_postfix(s0, src, prec) }
+        else if st_id <= 10 { expr_step_cont_a(s0, src, st_id, prec, ls.get_u32(s0, fo + 4), ls.get_u32(s0, fo + 8)) }
+        else { expr_step_cont_b(s0, src, st_id, ls.get_u32(s0, fo + 4), ls.get_u32(s0, fo + 8), ls.get_u32(s0, fo + 12)) }
+    }
+}
+
+spec fn expr_steps_n(s: [u8; 524288], src: &[u8], base_sp: nat, steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { expr_step_spec(expr_steps_n(s, src, base_sp, steps - 1), src, base_sp) }
+}
+
+spec fn parse_expr_full(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let bsp = ast_sp(s)
+    let bvt = ast_vt(s)
+    let nt = ls.ast_ntoks(s)
+    let budget = if nt > 16384 { 0 } else { nt * 4 + 16 }
+    let s0 = push_expr_frames(s, 0)
+    let s1 = expr_steps_n(s0, src, bsp, budget)
+    if ls.ast_err(s1) != 0 || ast_sp(s1) != bsp || ast_vt(s1) != bvt + 1 { s1 with [8: 1] }
+    else { s1 }
+}
+
+// --- Top-level declarations (`spec fn`, `contract`, `executable`) ---
+
+spec fn parse_one_param(s: [u8; 524288], src: &[u8], c0: nat) -> [u8; 524288] {
+    let nt = ls.ast_ntoks(s)
+    if c0 + 2 >= nt || c0 + 2 >= 16384
+        || ls.tok_kind(s, c0) != 1
+        || ls.tok_kind(s, c0 + 1) != 3 || ls.tok_sym(s, c0 + 1) != 8
+    { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, 16, c0 + 2)
+        let s2 = parse_type_full(s1, src)
+        let vt2 = ast_vt(s2)
+        if ls.ast_err(s2) != 0 || vt2 == 0 { s2 with [8: 1] }
+        else { ls.put_u32(s2, 60, vt2 - 1) }
+    }
+}
+
+spec fn parse_param_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || cur >= nt || cur >= 16384 { s }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 2 { s }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 7 { parse_one_param(s, src, cur + 1) }
+    else { parse_one_param(s, src, cur) }
+}
+
+spec fn parse_params_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { parse_param_step(parse_params_n(s, src, steps - 1), src) }
+}
+
+spec fn parse_spec_clause_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || cur >= nt || cur >= 16384 { s }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 3 { s }
+    else {
+        let kw = tok_kw(s, src, cur)
+        if kw == 5 || kw == 7 {
+            let s1 = ls.put_u32(s, 16, cur + 1)
+            let s2 = parse_expr_full(s1, src)
+            let vt2 = ast_vt(s2)
+            if ls.ast_err(s2) != 0 || vt2 == 0 { s2 with [8: 1] }
+            else { ls.put_u32(s2, 60, vt2 - 1) }
+        } else { s with [8: 1] }
+    }
+}
+
+spec fn parse_spec_clauses_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { parse_spec_clause_step(parse_spec_clauses_n(s, src, steps - 1), src) }
+}
+
+spec fn parse_one_need(s: [u8; 524288], src: &[u8], is_exec: nat, c0: nat) -> [u8; 524288] {
+    let nt = ls.ast_ntoks(s)
+    if c0 >= nt || c0 >= 16384 || ls.tok_kind(s, c0) != 1 { s with [8: 1] }
+    else {
+        let bit = needs_bit(src, ls.tok_pos(s, c0), ls.tok_len(s, c0))
+        if bit == 0 { s with [8: 1] }
+        else {
+            let old_m = ls.get_u16(s, 50)
+            let new_m = if is_exec == 1 { old_m | bit } else { old_m }
+            let s1 = ls.put_u16(s, 50, new_m)
+            ls.put_u32(s1, 16, c0 + 1)
+        }
+    }
+}
+
+spec fn parse_needs_step(s: [u8; 524288], src: &[u8], is_exec: nat) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || cur >= nt || cur >= 16384 { s }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 2 { s }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 7 { parse_one_need(s, src, is_exec, cur + 1) }
+    else { parse_one_need(s, src, is_exec, cur) }
+}
+
+spec fn parse_needs_n(s: [u8; 524288], src: &[u8], is_exec: nat, steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { parse_needs_step(parse_needs_n(s, src, is_exec, steps - 1), src, is_exec) }
+}
+
+spec fn parse_clause_stack(s: [u8; 524288], src: &[u8], is_exec: nat, cur: nat, nt: nat) -> [u8; 524288] {
+    if cur + 3 >= nt || cur + 3 >= 16384
+        || ls.tok_kind(s, cur + 1) != 3 || ls.tok_sym(s, cur + 1) != 1
+        || ls.tok_kind(s, cur + 2) != 2
+        || ls.tok_kind(s, cur + 3) != 3 || ls.tok_sym(s, cur + 3) != 2
+    { s with [8: 1] }
+    else {
+        let p = ls.tok_pos(s, cur + 2)
+        let e = p + ls.tok_len(s, cur + 2)
+        if p > src.len || ls.tok_len(s, cur + 2) > src.len - p || dec_u64_ok(src, p, e, 0) == 0 { s with [8: 1] }
+        else {
+            let sv = dec_u64_val(src, p, e, 0)
+            if is_exec == 1 {
+                if s[48] != 0 { s with [8: 1] }
+                else {
+                    let sa = ls.put_u64(s, 40, sv)
+                    ls.put_u32(sa with [48: 1], 16, cur + 4)
+                }
+            } else { ls.put_u32(s, 16, cur + 4) }
+        }
+    }
+}
+
+spec fn parse_clause_needs(s: [u8; 524288], src: &[u8], is_exec: nat, cur: nat, nt: nat) -> [u8; 524288] {
+    if cur + 1 >= nt || cur + 1 >= 16384
+        || ls.tok_kind(s, cur + 1) != 3 || ls.tok_sym(s, cur + 1) != 1
+    { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, 16, cur + 2)
+        let s2 = parse_needs_n(s1, src, is_exec, 8)
+        let c2 = ls.ast_cur(s2)
+        if ls.ast_err(s2) != 0 || c2 >= nt || c2 >= 16384
+            || ls.tok_kind(s2, c2) != 3 || ls.tok_sym(s2, c2) != 2
+        { s2 with [8: 1] }
+        else { ls.put_u32(s2, 16, c2 + 1) }
+    }
+}
+
+spec fn parse_clause_exec_max(s: [u8; 524288], src: &[u8], cur: nat, nt: nat) -> [u8; 524288] {
+    if s[11] != 0 || cur + 5 >= nt || cur + 5 >= 16384
+        || tok_kw(s, src, cur + 1) != 21
+        || ls.tok_kind(s, cur + 2) != 3 || ls.tok_sym(s, cur + 2) != 10
+        || tok_kw(s, src, cur + 3) != 25
+        || ls.tok_kind(s, cur + 4) != 3 || ls.tok_sym(s, cur + 4) != 28
+        || ls.tok_kind(s, cur + 5) != 2
+    { s with [8: 1] }
+    else {
+        let p = ls.tok_pos(s, cur + 5)
+        let e = p + ls.tok_len(s, cur + 5)
+        if p > src.len || ls.tok_len(s, cur + 5) > src.len - p || dec_u64_ok(src, p, e, 0) == 0 { s with [8: 1] }
+        else {
+            let mv = dec_u64_val(src, p, e, 0)
+            let s1 = ls.put_u64(s, 32, mv)
+            let s2 = s1 with [11: 1]
+            ls.put_u32(s2, 16, cur + 6)
+        }
+    }
+}
+
+spec fn parse_clause_exec_out(s: [u8; 524288], src: &[u8], cur: nat, nt: nat) -> [u8; 524288] {
+    if s[49] != 0 || cur + 2 >= nt || cur + 2 >= 16384
+        || tok_kw(s, src, cur + 1) != 22
+        || ls.tok_kind(s, cur + 2) != 3 || ls.tok_sym(s, cur + 2) != 26
+    { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, 16, cur + 3)
+        let s2 = parse_expr_full(s1, src)
+        let vt2 = ast_vt(s2)
+        if ls.ast_err(s2) != 0 || vt2 == 0 || vt2 > 1008 { s2 with [8: 1] }
+        else {
+            let out_nid = ls.get_u32(s2, val_off(vt2 - 1))
+            let s3 = ls.put_u32(s2, 60, vt2 - 1)
+            let s4 = ls.put_u32(s3, 24, out_nid)
+            s4 with [49: 1]
+        }
+    }
+}
+
+spec fn parse_clause_drop_expr(s: [u8; 524288], src: &[u8], cur: nat) -> [u8; 524288] {
+    let s1 = ls.put_u32(s, 16, cur + 1)
+    let s2 = parse_expr_full(s1, src)
+    let vt2 = ast_vt(s2)
+    if ls.ast_err(s2) != 0 || vt2 == 0 { s2 with [8: 1] }
+    else { ls.put_u32(s2, 60, vt2 - 1) }
+}
+
+spec fn parse_block_clause_step(s: [u8; 524288], src: &[u8], is_exec: nat) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || cur >= nt || cur >= 16384 { s }
+    else if ls.tok_kind(s, cur) == 3 && ls.tok_sym(s, cur) == 4 { s }
+    else {
+        let kw = tok_kw(s, src, cur)
+        if kw == 8 { parse_clause_stack(s, src, is_exec, cur, nt) }
+        else if kw == 9 { parse_clause_needs(s, src, is_exec, cur, nt) }
+        else if is_exec == 1 && kw == 5 { parse_clause_exec_max(s, src, cur, nt) }
+        else if is_exec == 1 && kw == 6 { parse_clause_exec_out(s, src, cur, nt) }
+        else if is_exec == 0 && (kw == 5 || kw == 6) { parse_clause_drop_expr(s, src, cur) }
+        else { s with [8: 1] }
+    }
+}
+
+spec fn parse_block_clauses_n(s: [u8; 524288], src: &[u8], is_exec: nat, steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { parse_block_clause_step(parse_block_clauses_n(s, src, is_exec, steps - 1), src, is_exec) }
+}
+
+spec fn parse_spec_fn_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if cur + 3 >= nt || cur + 3 >= 16384
+        || tok_kw(s, src, cur + 1) != 2
+        || ls.tok_kind(s, cur + 2) != 1
+        || ls.tok_kind(s, cur + 3) != 3 || ls.tok_sym(s, cur + 3) != 1
+    { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, 16, cur + 4)
+        let s2 = parse_params_n(s1, src, 32)
+        let c2 = ls.ast_cur(s2)
+        if ls.ast_err(s2) != 0 || c2 + 1 >= nt || c2 + 1 >= 16384
+            || ls.tok_kind(s2, c2) != 3 || ls.tok_sym(s2, c2) != 2
+            || ls.tok_kind(s2, c2 + 1) != 3 || ls.tok_sym(s2, c2 + 1) != 37
+        { s2 with [8: 1] }
+        else {
+            let s3 = ls.put_u32(s2, 16, c2 + 2)
+            let s4 = parse_type_full(s3, src)
+            let vt4 = ast_vt(s4)
+            if ls.ast_err(s4) != 0 || vt4 == 0 { s4 with [8: 1] }
+            else {
+                let s5 = ls.put_u32(s4, 60, vt4 - 1)
+                let s6 = parse_spec_clauses_n(s5, src, 16)
+                let c6 = ls.ast_cur(s6)
+                if ls.ast_err(s6) != 0 || c6 >= nt || c6 >= 16384
+                    || ls.tok_kind(s6, c6) != 3 || ls.tok_sym(s6, c6) != 3
+                { s6 with [8: 1] }
+                else {
+                    let s7 = ls.put_u32(s6, 16, c6 + 1)
+                    let s8 = parse_expr_full(s7, src)
+                    let c8 = ls.ast_cur(s8)
+                    let vt8 = ast_vt(s8)
+                    if ls.ast_err(s8) != 0 || vt8 == 0 || vt8 > 1008 || c8 >= nt || c8 >= 16384
+                        || ls.tok_kind(s8, c8) != 3 || ls.tok_sym(s8, c8) != 4
+                    { s8 with [8: 1] }
+                    else {
+                        let body_nid = ls.get_u32(s8, val_off(vt8 - 1))
+                        let s9 = ls.put_u32(s8, 60, vt8 - 1)
+                        let fn_nid = ls.ast_nnodes(s9)
+                        let old_head = ls.get_u32(s9, 52)
+                        let s10 = push_node_spec(s9, 17, 0, cur + 2, body_nid, old_head)
+                        let s11 = ls.put_u32(s10, 52, fn_nid)
+                        let s12 = ls.put_u32(s11, 12, ast_ndefs(s11) + 1)
+                        ls.put_u32(s12, 16, c8 + 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn parse_contract_body(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let c3 = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if ls.ast_err(s) != 0 || c3 >= nt || c3 >= 16384
+        || ls.tok_kind(s, c3) != 3 || ls.tok_sym(s, c3) != 3
+    { s with [8: 1] }
+    else {
+        let s4 = ls.put_u32(s, 16, c3 + 1)
+        let s5 = parse_block_clauses_n(s4, src, 0, 32)
+        let c5 = ls.ast_cur(s5)
+        if ls.ast_err(s5) != 0 || c5 >= nt || c5 >= 16384
+            || ls.tok_kind(s5, c5) != 3 || ls.tok_sym(s5, c5) != 4
+        { s5 with [8: 1] }
+        else {
+            let s6 = ls.put_u32(s5, 20, ast_ncons(s5) + 1)
+            ls.put_u32(s6, 16, c5 + 1)
+        }
+    }
+}
+
+spec fn parse_contract_ret(s: [u8; 524288], src: &[u8], c2: nat, nt: nat) -> [u8; 524288] {
+    if c2 + 1 < nt && c2 + 1 < 16384 && ls.tok_kind(s, c2 + 1) == 3 && ls.tok_sym(s, c2 + 1) == 37 {
+        let sa = ls.put_u32(s, 16, c2 + 2)
+        let sb = parse_type_full(sa, src)
+        let vtb = ast_vt(sb)
+        if ls.ast_err(sb) != 0 || vtb == 0 { sb with [8: 1] }
+        else { parse_contract_body(ls.put_u32(sb, 60, vtb - 1), src) }
+    } else {
+        parse_contract_body(ls.put_u32(s, 16, c2 + 1), src)
+    }
+}
+
+spec fn parse_contract_at_lp(s: [u8; 524288], src: &[u8], c_lp: nat, nt: nat) -> [u8; 524288] {
+    if c_lp >= nt || c_lp >= 16384
+        || ls.tok_kind(s, c_lp) != 3 || ls.tok_sym(s, c_lp) != 1
+    { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, 16, c_lp + 1)
+        let s2 = parse_params_n(s1, src, 32)
+        let c2 = ls.ast_cur(s2)
+        if ls.ast_err(s2) != 0 || c2 >= nt || c2 >= 16384
+            || ls.tok_kind(s2, c2) != 3 || ls.tok_sym(s2, c2) != 2
+        { s2 with [8: 1] }
+        else { parse_contract_ret(s2, src, c2, nt) }
+    }
+}
+
+spec fn parse_contract_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if cur + 1 < nt && cur + 1 < 16384 && ls.tok_kind(s, cur + 1) == 1 {
+        parse_contract_at_lp(s, src, cur + 2, nt)
+    } else {
+        parse_contract_at_lp(s, src, cur + 1, nt)
+    }
+}
+
+spec fn parse_exec_decl(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if s[10] != 0 || cur + 1 >= nt || cur + 1 >= 16384
+        || ls.tok_kind(s, cur + 1) != 3 || ls.tok_sym(s, cur + 1) != 3
+    { s with [8: 1] }
+    else {
+        let s1 = ls.put_u32(s, 16, cur + 2)
+        let s2 = parse_block_clauses_n(s1, src, 1, 16)
+        let c2 = ls.ast_cur(s2)
+        if ls.ast_err(s2) != 0 || c2 >= nt || c2 >= 16384
+            || ls.tok_kind(s2, c2) != 3 || ls.tok_sym(s2, c2) != 4
+            || s2[48] != 1 || s2[49] != 1
+        { s2 with [8: 1] }
+        else {
+            let s3 = s2 with [10: 1]
+            ls.put_u32(s3, 16, c2 + 1)
+        }
+    }
+}
+
+spec fn parse_top_step(s: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    let er = ls.ast_err(s)
+    let cur = ls.ast_cur(s)
+    let nt = ls.ast_ntoks(s)
+    if er != 0 || cur >= nt || cur >= 16384 { s }
+    else {
+        let kw = tok_kw(s, src, cur)
+        if kw == 1 { parse_spec_fn_decl(s, src) }
+        else if kw == 3 { parse_contract_decl(s, src) }
+        else if kw == 4 { parse_exec_decl(s, src) }
+        else { s with [8: 1] }
+    }
+}
+
+spec fn parse_top_n(s: [u8; 524288], src: &[u8], steps: nat) -> [u8; 524288]
+    decreases steps
+{
+    if steps == 0 { s }
+    else { parse_top_step(parse_top_n(s, src, steps - 1), src) }
+}
+
+spec fn parse_acc_arena_from(s_init: [u8; 524288], src: &[u8]) -> [u8; 524288] {
+    if src.len > 131072 { s_init with [8: 1] }
+    else {
+        let s_lex = ls.lex_steps_n(ls.lex_init_spec(s_init), src, src.len)
+        let nt = ls.ast_ntoks(s_lex)
+        if ls.ast_err(s_lex) != 0 || nt > 16384 { s_lex with [8: 1] }
+        else {
+            let s0 = ls.put_u32(s_lex, 16, 0)
+            let s1 = parse_top_n(s0, src, nt)
+            if ls.ast_err(s1) != 0 || ls.ast_cur(s1) != nt { s1 with [8: 1] }
+            else { s1 }
+        }
+    }
+}
+
+spec fn parse_acc_arena(src: &[u8]) -> [u8; 524288] {
+    parse_acc_arena_from(ls.zero_ast(), src)
+}
+
+spec fn acc_summary_byte(s: [u8; 524288], k: nat) -> nat {
+    if k == 0 {
+        if ls.ast_err(s) == 0 && (s[10] == 1 || ast_ncons(s) > 0) { 1 } else { 0 }
+    }
+    else if k == 1 { s[10] }
+    else if k == 2 { s[11] }
+    else if k == 3 { s[50] }
+    else if k < 8 { s[k - 4] }
+    else if k < 12 { s[k - 4] }
+    else if k < 16 { s[k] }
+    else if k < 20 { s[k + 4] }
+    else if k < 24 { s[40 + (k - 20)] }
+    else { s[32 + (k - 24)] }
+}
+
+spec fn write_summary_n(out: [u8; 32], s: [u8; 524288], k: nat) -> [u8; 32]
+    decreases k
+{
+    if k == 0 { out }
+    else { write_summary_n(out, s, k - 1) with [k - 1: acc_summary_byte(s, k - 1)] }
+}
+
+spec fn parse_acc_summary_mut(out: [u8; 32], src: &[u8]) -> [u8; 32] {
+    write_summary_n(out, parse_acc_arena(src), 32)
+}
