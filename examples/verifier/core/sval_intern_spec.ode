@@ -1,0 +1,88 @@
+// Pure-Ode specification of Stage 9B M3 SVal/SExpr DAG node interning table
+// inside a 4 KiB mutable byte arena (`INTERN_SZ = 4096`).
+//
+// Arena layout:
+// - `0..4`:      `n_nodes: u32` (current count of interned nodes, <= 128)
+// - `64..2112`:  128 slots x 16 B (`tag: u32, a: u32, b: u32, c: u32`)
+//
+// Semantics of `sval_intern(st, tag, a, b, c)`:
+// - Scan indices `0 .. n_nodes` for the first slot matching all 4 `u32` words.
+// - If found at index `i`, leave `st` unchanged and return `i`.
+// - Else if `n_nodes >= 128`, leave `st` unchanged and return `128` (full).
+// - Else store `(tag, a, b, c)` at slot `n_nodes`, write `n_nodes + 1` to `0..4`,
+//   and return the old `n_nodes`.
+
+const INTERN_SZ: usize = 4096
+const NODE_TAB_OFF: u64 = 64
+const NODE_SZ: u64 = 16
+const MAX_NODES: u64 = 128
+
+spec fn get_u32(s: [u8; 4096], o: nat) -> nat {
+  s[o] + s[o + 1] * 256 + s[o + 2] * 65536 + s[o + 3] * 16777216
+}
+
+spec fn put_u32(s: [u8; 4096], o: nat, v: nat) -> [u8; 4096] {
+  s with [
+    o: v % 256,
+    o + 1: (v / 256) % 256,
+    o + 2: (v / 65536) % 256,
+    o + 3: (v / 16777216) % 256
+  ]
+}
+
+spec fn node_eq(s: [u8; 4096], i: u64, tag: u64, a: u64, b: u64, c: u64) -> nat {
+  let o = NODE_TAB_OFF + i * NODE_SZ
+  if get_u32(s, o) == tag && get_u32(s, o + 4) == a && get_u32(s, o + 8) == b && get_u32(s, o + 12) == c {
+    1
+  } else {
+    0
+  }
+}
+
+spec fn find_prefix(s: [u8; 4096], k: u64, tag: u64, a: u64, b: u64, c: u64) -> u64
+  decreases k
+{
+  if k == 0 {
+    MAX_NODES
+  } else {
+    let p = find_prefix(s, k - 1, tag, a, b, c)
+    if p < MAX_NODES {
+      p
+    } else if node_eq(s, k - 1, tag, a, b, c) == 1 {
+      k - 1
+    } else {
+      MAX_NODES
+    }
+  }
+}
+
+spec fn intern_id(s: [u8; 4096], tag: u64, a: u64, b: u64, c: u64) -> nat {
+  let n = get_u32(s, 0)
+  if n > MAX_NODES {
+    MAX_NODES
+  } else {
+    let f = find_prefix(s, n, tag, a, b, c)
+    if f < n { f } else if n < MAX_NODES { n } else { MAX_NODES }
+  }
+}
+
+spec fn intern_arena(s: [u8; 4096], tag: u64, a: u64, b: u64, c: u64) -> [u8; 4096] {
+  let n = get_u32(s, 0)
+  if n > MAX_NODES {
+    s
+  } else {
+    let f = find_prefix(s, n, tag, a, b, c)
+    if f < n {
+      s
+    } else if n >= MAX_NODES {
+      s
+    } else {
+      let o = NODE_TAB_OFF + n * NODE_SZ
+      let s1 = put_u32(s, o, tag)
+      let s2 = put_u32(s1, o + 4, a)
+      let s3 = put_u32(s2, o + 8, b)
+      let s4 = put_u32(s3, o + 12, c)
+      put_u32(s4, 0, n + 1)
+    }
+  }
+}
