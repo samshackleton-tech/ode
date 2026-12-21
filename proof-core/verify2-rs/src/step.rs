@@ -742,9 +742,12 @@ pub fn push_mut_bytes(
         return Err("a mutable byte run is not available at this point".to_string());
     };
     entail(&st.facts, off, stream)?;
-    entail(&st.facts, &r_sub(&r_const(Int::from(cnt) - Int::from(k)), off), stream)?;
+    let hi_row = r_sub(&r_const(Int::from(cnt) - Int::from(k)), off);
+    entail(&st.facts, &hi_row, stream)?;
     entail(&st.facts, val, stream)?;
     entail(&st.facts, &r_sub(&r_const_u64(M64_U64), val), stream)?;
+    st.facts.push(off.clone());
+    st.facts.push(hi_row);
     let mut cur_o = off.clone();
     let mut cur_x = val.clone();
     for step in 0..k {
@@ -2392,11 +2395,10 @@ pub fn eval_table_expr(
                             return Err("a read of a mutable byte run must be one, two, four or eight bytes".to_string());
                         }
                         entail(&st.facts, &off, stream)?;
-                        entail(
-                            &st.facts,
-                            &r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off),
-                            stream,
-                        )?;
+                        let hi_row = r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off);
+                        entail(&st.facts, &hi_row, stream)?;
+                        st.facts.push(off.clone());
+                        st.facts.push(hi_row);
                         let val = read_mut_bytes(ctx, st, &mv, &off, msz, stream)?;
                         let clean = st.facts.plain(&off)
                             && st.facts.plain(&r_sub(&r_const(Int::from(cnt) - Int::from(msz)), &off))

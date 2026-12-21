@@ -2757,7 +2757,8 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
                 | some pmb =>
                   cases hg : ctx.contract.outs[w]? with
                   | none => simp only [hlk, hg] at hm; exact (refuse_ok hm).elim
-                  | some _ =>
+                  | some p =>
+                    rcases p with ⟨_, _, n⟩
                     simp only [hlk, hg] at hm
                     split at hm
                     · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm; obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
@@ -2767,7 +2768,8 @@ theorem symStmt_nonflag_flags {ctx : Ctx} {bind : Bind} {s s1 : Sym} {stmt : Stm
                       · obtain ⟨_, _, _, hm⟩ := V.bind_ok hm; obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
                         obtain ⟨_, _, _, hm⟩ := V.bind_ok hm
                         have := V.pure_ok hm; injection this with h _; subst h
-                        have fp := pushMutBytes_flags w (if memSize f = some 8 then 8 else 4) s2a pmb.1 pmb.2 o lx storeClean
+                        have fp := pushMutBytes_flags w (if memSize f = some 8 then 8 else 4)
+                          { s2a with facts := o :: Lin.sub (Lin.const ((n : Int) - ((if memSize f = some 8 then (8 : Nat) else 4 : Nat) : Int))) o :: s2a.facts } pmb.1 pmb.2 o lx storeClean
                         exact ⟨fp.1.trans f123.1, fp.2.trans f123.2⟩
                       · exact (refuse_ok hm).elim
               · cases hg : ctx.contract.outs[w]? <;> simp only [hg] at hm

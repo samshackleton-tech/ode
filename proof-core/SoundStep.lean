@@ -2049,7 +2049,22 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
               have hadr : a = s0.reg base0 + (ev ρ o).toNat := by omega
               have hbo : bounded s.nvars o := by
                 rw [heq_o]; exact bounded_sub hb (bounded_var (Nat.lt_of_lt_of_le (outs_lt hm) wf.regs))
-              obtain ⟨ρ', c, hbv, hload⟩ := readMutBytes_sound E hrmb H wf (wf.muts (.out w) mv bc hmem_mut) hbo hmvlen hval hsem hblen hstmem h1 (by omega)
+              let s_bd : Sym := { s with facts := o :: Lin.sub (Lin.const ((n : Int) - (size : Int))) o :: s.facts }
+              have hH_bd_f : ∀ f ∈ s_bd.facts, f.holds ρ := fun f hf => by
+                rcases List.mem_cons.mp hf with rfl | hf
+                · exact h1
+                · rcases List.mem_cons.mp hf with rfl | hf
+                  · show 0 ≤ ev ρ (Lin.sub (Lin.const ((n : Int) - (size : Int))) o); rw [ev_sub, ev_const]; omega
+                  · exact H.facts f hf
+              have hW_bd_f : ∀ f ∈ s_bd.facts, bounded s_bd.nvars f := fun f hf => by
+                rcases List.mem_cons.mp hf with rfl | hf
+                · exact hbo
+                · rcases List.mem_cons.mp hf with rfl | hf
+                  · exact bounded_sub (bounded_const _ _) hbo
+                  · exact wf.facts f hf
+              have H_bd : Holds ctx s0 ρ s_bd st := { H with facts := hH_bd_f }
+              have wf_bd : WF ctx s_bd := { wf with facts := hW_bd_f, words := wf.words.mono rfl rfl rfl (Nat.le_refl _) }
+              obtain ⟨ρ', c, hbv, hload⟩ := readMutBytes_sound E hrmb H_bd wf_bd (wf.muts (.out w) mv bc hmem_mut) hbo hmvlen hval hsem hblen hstmem h1 (by omega)
               have hperm : allowed (ctx.contract.perm ctx.pieces s0).read a size = true := by
                 have hinout : (nm, base0, n) ∈ ctx.contract.inouts := by
                   simp only [mutRun, ho, Bool.and_eq_true] at hmr
@@ -2065,7 +2080,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
                 have hlp := load_lt_pow256 st.mem size a
                 have : 256 ^ size ≤ M64 := by rcases hsize with rfl | rfl | rfl | rfl <;> decide
                 omega
-              exact ⟨ρ', c, hperm, hltload, by rw [hadr, ← hload], hbv⟩
+              exact ⟨ρ', ⟨c.agree, c.mono, c.holds, c.wf⟩, hperm, hltload, by rw [hadr, ← hload], hbv⟩
             · exact (refuse_ok h).elim
       · next _ =>
         split at h
@@ -6782,9 +6797,23 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
         apply allowed_of; intro y hy1' hy2'
         simp only [Contract.perm, Bool.or_eq_true]; right; unfold Contract.inOut
         exact List.any_eq_true.mpr ⟨(name, base0, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+      have hH_w := H3.writeMut E wf3 hw0 hmr hlk storeClean o xr g1 (by omega) x hx8 sx3.2.1 _ hadr
+      have hW_w := wf3.writeMut hlk storeClean hbo sx3.2.2
+      have hH_wf : ∀ g ∈ (o :: Lin.sub (Lin.const ((n : Int) - 1)) o :: s3.facts), g.holds ρ3 := fun g hg => by
+        rcases List.mem_cons.mp hg with rfl | hg
+        · exact g1
+        · rcases List.mem_cons.mp hg with rfl | hg
+          · show 0 ≤ ev ρ3 (Lin.sub (Lin.const ((n : Int) - 1)) o); rw [ev_sub, ev_const]; omega
+          · exact hH_w.facts g hg
+      have hW_wf : ∀ g ∈ (o :: Lin.sub (Lin.const ((n : Int) - 1)) o :: s3.facts), bounded s3.nvars g := fun g hg => by
+        rcases List.mem_cons.mp hg with rfl | hg
+        · exact hbo
+        · rcases List.mem_cons.mp hg with rfl | hg
+          · exact bounded_sub (bounded_const _ _) hbo
+          · exact hW_w.facts g hg
       exact ⟨1, ρ3, hsize, hw1, ⟨Agree.refl _ _, Nat.le_refl _,
-        H3.writeMut E wf3 hw0 hmr hlk storeClean o xr g1 (by omega) x hx8 sx3.2.1 _ hadr,
-        wf3.writeMut hlk storeClean hbo sx3.2.2⟩,
+        { hH_w with facts := hH_wf },
+        { hW_w with facts := hW_wf, words := hW_w.words.mono rfl rfl rfl (Nat.le_refl _) }⟩,
         fun m b hcb Mm => by rw [hadr]; exact MutsMarksOk.writeMut1 E hw0 hmr hcb (lookup_mem hlk) Mm g1 (by omega)⟩
     · next _ =>
       split at hmst
@@ -6810,8 +6839,23 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
             apply allowed_of; intro y hy1' hy2'
             simp only [Contract.perm, Bool.or_eq_true]; right; unfold Contract.inOut
             exact List.any_eq_true.mpr ⟨(name, base0, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-          obtain ⟨ρ4, c4⟩ := pushMutBytes_sound E hw0 hmr storeClean (k := 4) a_nat x H3 wf3 hlk hbo sx3.2.2 h1 (by omega) hxm hadr
-          refine ⟨4, ρ4, h4s, hperm, c4, fun m b hcb Mm => ?_⟩
+          let s3' : Sym := { s3 with facts := o :: Lin.sub (Lin.const ((n : Int) - (4 : Nat))) o :: s3.facts }
+          have hH3f : ∀ g ∈ s3'.facts, g.holds ρ3 := fun g hg => by
+            rcases List.mem_cons.mp hg with rfl | hg
+            · exact h1
+            · rcases List.mem_cons.mp hg with rfl | hg
+              · show 0 ≤ ev ρ3 (Lin.sub (Lin.const ((n : Int) - (4 : Nat))) o); rw [ev_sub, ev_const]; omega
+              · exact H3.facts g hg
+          have hW3f : ∀ g ∈ s3'.facts, bounded s3'.nvars g := fun g hg => by
+            rcases List.mem_cons.mp hg with rfl | hg
+            · exact hbo
+            · rcases List.mem_cons.mp hg with rfl | hg
+              · exact bounded_sub (bounded_const _ _) hbo
+              · exact wf3.facts g hg
+          have H3' : Holds ctx s0 ρ3 s3' st := { H3 with facts := hH3f }
+          have wf3' : WF ctx s3' := { wf3 with facts := hW3f, words := wf3.words.mono rfl rfl rfl (Nat.le_refl _) }
+          obtain ⟨ρ4, c4⟩ := pushMutBytes_sound E hw0 hmr storeClean (k := 4) a_nat x H3' wf3' hlk hbo sx3.2.2 h1 (by omega) hxm hadr
+          refine ⟨4, ρ4, h4s, hperm, ⟨c4.agree, c4.mono, c4.holds, c4.wf⟩, fun m b hcb Mm => ?_⟩
           have eo4 : Ode.ev ρ4 o = Ode.ev ρ3 o := (ev_agree hbo c4.agree).symm
           rw [hadr, ← eo4]
           exact pushMutBytes_mutsMarks E hw0 hmr 4 (by omega) hcb (lookup_mem hlk) (Mm.agree wf3.muts c4.agree) (by rw [eo4]; exact h1) (by rw [eo4]; omega)
@@ -6822,8 +6866,23 @@ theorem symMemStore_mut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Settin
             apply allowed_of; intro y hy1' hy2'
             simp only [Contract.perm, Bool.or_eq_true]; right; unfold Contract.inOut
             exact List.any_eq_true.mpr ⟨(name, base0, n), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-          obtain ⟨ρ4, c4⟩ := pushMutBytes_sound E hw0 hmr storeClean (k := 8) a_nat x H3 wf3 hlk hbo sx3.2.2 h1 (by omega) hxm hadr
-          refine ⟨8, ρ4, h8s, hperm, c4, fun m b hcb Mm => ?_⟩
+          let s3' : Sym := { s3 with facts := o :: Lin.sub (Lin.const ((n : Int) - (8 : Nat))) o :: s3.facts }
+          have hH3f : ∀ g ∈ s3'.facts, g.holds ρ3 := fun g hg => by
+            rcases List.mem_cons.mp hg with rfl | hg
+            · exact h1
+            · rcases List.mem_cons.mp hg with rfl | hg
+              · show 0 ≤ ev ρ3 (Lin.sub (Lin.const ((n : Int) - (8 : Nat))) o); rw [ev_sub, ev_const]; omega
+              · exact H3.facts g hg
+          have hW3f : ∀ g ∈ s3'.facts, bounded s3'.nvars g := fun g hg => by
+            rcases List.mem_cons.mp hg with rfl | hg
+            · exact hbo
+            · rcases List.mem_cons.mp hg with rfl | hg
+              · exact bounded_sub (bounded_const _ _) hbo
+              · exact wf3.facts g hg
+          have H3' : Holds ctx s0 ρ3 s3' st := { H3 with facts := hH3f }
+          have wf3' : WF ctx s3' := { wf3 with facts := hW3f, words := wf3.words.mono rfl rfl rfl (Nat.le_refl _) }
+          obtain ⟨ρ4, c4⟩ := pushMutBytes_sound E hw0 hmr storeClean (k := 8) a_nat x H3' wf3' hlk hbo sx3.2.2 h1 (by omega) hxm hadr
+          refine ⟨8, ρ4, h8s, hperm, ⟨c4.agree, c4.mono, c4.holds, c4.wf⟩, fun m b hcb Mm => ?_⟩
           have eo4 : Ode.ev ρ4 o = Ode.ev ρ3 o := (ev_agree hbo c4.agree).symm
           rw [hadr, ← eo4]
           exact pushMutBytes_mutsMarks E hw0 hmr 8 (by omega) hcb (lookup_mem hlk) (Mm.agree wf3.muts c4.agree) (by rw [eo4]; exact h1) (by rw [eo4]; omega)
@@ -7449,7 +7508,7 @@ private theorem symLoad_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : Nat} 
             · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
               obtain ⟨⟨_, s1⟩, _, e1, h⟩ := V.bind_ok h
               have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
-              exact readMutBytes_muts size e1
+              simpa using readMutBytes_muts size e1
             · exact (refuse_ok h).elim
       · split at h
         · exact symLoadWordScalar_muts h

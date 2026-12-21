@@ -3180,6 +3180,60 @@ extern "C" fn sibling_open_held(st: &mut [u8; 64], x: trace u64, y: trace u64)
                 self.assertEqual(aud["verdict"], "shown", aud)
                 self.assertLess(dt, 10.0)
 
+    def test_17_mut_dynamic_index_preserves_frame_marks(self):
+        """Report 288: `symMemStore` and `symLoad` on byte-mode `&mut [trace u8; N]` record
+        their proved `[0, n - size]` bounds into `s.facts` so `storeTarget` and `publicLoad`
+        preserve clean marks across non-trivial affine indices `base + i * stride`."""
+        src = """
+spec fn put2(st: [u8; 256], o: nat, v: nat) -> [u8; 256] {
+    st with [o: v % 256, o + 1: (v / 256) % 256]
+}
+
+spec fn write_slot(st: [u8; 256], idx: nat, tag: nat, val: nat) -> [u8; 256] {
+    if idx >= 30 { st with [0: 1] }
+    else {
+        let o = 16 + idx * 8
+        let s1 = st with [o: tag % 256]
+        put2(s1, o + 2, val)
+    }
+}
+
+fn put_u16(st: &mut [trace u8; 256], o: trace u64, v: trace u64)
+    requires o + 2 <= 256
+    ensures st == put2(old(st), o, v)
+    stack(0)
+{
+    st[o] := v & 255
+    st[o + 1] := (v >> 8) & 255
+}
+
+extern "C" fn affine_mut_write_and_read(
+    st: &mut [trace u8; 256], idx: trace u64, tag: trace u64<0..256>, frame val: trace u64
+) -> trace u64
+    ensures st == write_slot(old(st), idx, tag, val)
+    ensures result == if idx >= 30 { 0 } else if old(st)[16 + idx * 8] == 0 { 1 } else { 2 }
+    stack(128)
+{
+    if idx >= 30 {
+        st[0] := 1
+        return 0
+    }
+    let o: trace u64 = 16 + idx * 8
+    let prev: trace u64 = st[o]
+    st[o] := tag & 255
+    put_u16(&mut st, o + 2, val)
+    if prev == 0 {
+        return 1
+    }
+    return 2
+}
+"""
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                aud, dt, _ = _pack_and_audit(src, fn_name="affine_mut_write_and_read", arch=arch)
+                self.assertEqual(aud["verdict"], "shown", aud)
+                self.assertLess(dt, 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()

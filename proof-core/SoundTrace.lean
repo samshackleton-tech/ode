@@ -3483,7 +3483,7 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
         · obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
           obtain ⟨⟨v, s1⟩, _, hr, hp⟩ := V.bind_ok h
           have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2
-          exact ⟨⟨_, rfl⟩, readMutBytes_flags sz hr⟩
+          simpa using (⟨⟨_, rfl⟩, readMutBytes_flags sz hr⟩ : (∃ r, EV.lin v = .lin r) ∧ _)
         · exact (refuse_ok h).elim
       · split at h
         · exact symLoadWordScalar_lin h

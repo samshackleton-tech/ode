@@ -1501,13 +1501,12 @@ fn explore(
                                         return Err("mem8 store to zero-length output buffer".to_string());
                                     }
                                     entail(&st.facts, &off, stream)?;
-                                    entail(
-                                        &st.facts,
-                                        &r_sub(&r_const(Int::from(out_sz) - Int::one()), &off),
-                                        stream,
-                                    )?;
+                                    let hi_row = r_sub(&r_const(Int::from(out_sz) - Int::one()), &off);
+                                    entail(&st.facts, &hi_row, stream)?;
                                     entail(&st.facts, &val, stream)?;
                                     entail(&st.facts, &r_sub(&r_const_u64(255), &val), stream)?;
+                                    st.facts.push(off.clone());
+                                    st.facts.push(hi_row);
                                     st.muts.insert(MutKey::Out(w_idx), (SpecVal::Put(Box::new(mv), off, val, !mk), bc));
                                     st.intact.remove(&w_idx);
                                     st.spill.clear();

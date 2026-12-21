@@ -1674,7 +1674,8 @@ def symLoad (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
         if size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8 then do
           entail s.facts o
           entail s.facts (Lin.sub (Lin.const ((n : Int) - (size : Int))) o)
-          let (v, s1) ← readMutBytes ctx s mv o size
+          let s0 := { s with facts := o :: Lin.sub (Lin.const ((n : Int) - (size : Int))) o :: s.facts }
+          let (v, s1) ← readMutBytes ctx s0 mv o size
           pure (.lin v, s1)
         else refuse "a read of a mutable byte run must be one, two, four or eight bytes"
       | _, _ => refuse "a mutable byte run is not available at this point"
@@ -3228,13 +3229,16 @@ def symMemStore (ctx : Ctx) (s : Sym) (f : String) (addr x : Row) (clean : Bool 
           entail s.facts (Lin.sub (Lin.const ((n : Int) - 1)) o)
           entail s.facts x
           entail s.facts (Lin.sub (Lin.const 255) x)
-          pure { s with muts := setMut s.muts (.out w) (.put mv o x clean) bc, intact := s.intact.filter (· != w), spill := [] }
+          pure { s with muts := setMut s.muts (.out w) (.put mv o x clean) bc,
+                        facts := o :: Lin.sub (Lin.const ((n : Int) - 1)) o :: s.facts,
+                        intact := s.intact.filter (· != w), spill := [] }
         else if memSize f = some 4 ∨ memSize f = some 8 then do
           let k : Nat := if memSize f = some 8 then 8 else 4
           entail s.facts o
           entail s.facts (Lin.sub (Lin.const ((n : Int) - (k : Int))) o)
           inRange s.facts x
-          pure (pushMutBytes s w mv bc o x clean k)
+          let s' := { s with facts := o :: Lin.sub (Lin.const ((n : Int) - (k : Int))) o :: s.facts }
+          pure (pushMutBytes s' w mv bc o x clean k)
         else refuse "a write of two bytes to a mutable byte run: not here yet"
       | _, _ => refuse "a mutable byte run is not available at this point"
     else
