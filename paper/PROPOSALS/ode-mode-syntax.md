@@ -1,88 +1,110 @@
-# Proposal: Mode-Based Surface Syntax for Ode & Accord (`mode`)
+# Proposal: Mode-Based Surface Syntax & `vartime` for Ode & Accord (`mode`)
 
 - **Date:** 2026-12-21
-- **Status:** Revised after 4-auditor Dual-Wirth review; ready for design decision
-- **Evidence:** 6-panelist Hoare+Wirth panel + [Crucible 34](../EXPERIMENTS/results-crucible34-ode2-syntax.md) (72 cells) + [Crucible 34B](../EXPERIMENTS/results-crucible34b-ode2-syntax-hard.md) (60 paired cells)
+- **Status:** Revised after Round 1 (4 auditors, `$0.8442`) + Round 2 (2 auditors, `$0.3358`) Dual-Wirth reviews; ready for empirical validation (Crucible 35) and atomic migration
+- **Evidence:** 6-panelist Hoare+Wirth syntax panel + 6-panelist Hoare+Wirth naming panel (`$0.1591`) + [Crucible 34](../EXPERIMENTS/results-crucible34-ode2-syntax.md) (72 cells) + [Crucible 34B](../EXPERIMENTS/results-crucible34b-ode2-syntax-hard.md) (60 paired cells)
 
 ## 1. Motivation
 
-Ode's core semantics are Wirthian: deterministic 1-to-1 bare-metal lowering, no borrow-checking pass, no lifetimes, no general pointers, static disjoint parameter authority (`in`, `out`, `mut`), explicit local stack frames, and constant-time execution by default (`trace` marks values permitted to enter the execution trace). Today's surface syntax borrows Rust's pointer/type skin (`&`, `&out`, `&mut`, `[T; N]`, `u64<lo..hi>`, `struct`, `match`), implying reference values, lifetimes, and algebraic pattern matching that Ode does not have.
+Ode's core semantics are Wirthian: deterministic 1-to-1 bare-metal lowering, no borrow-checking pass, no lifetimes, no general pointers, static disjoint parameter authority (`out`, `mut`, and unmarked read-only), explicit local stack frames, and fail-closed side-channel exclusion by default. Today's surface syntax has two semantic mismatches:
 
-Resemblance to another language helps only where the semantics agree. Migrating the surface syntax once before Stage 9B M3–M5 locks in more standalone `.acc` contracts is far cheaper than migrating later.
+1. **Rust pointer/type skin (`&`, `&out`, `&mut`, `[T; N]`, `u64<lo..hi>`, `struct`, `match`)** visually implies reference values, lifetimes, and algebraic pattern matching that Ode does not have.
+2. **The word `trace` and per-type boilerplate:** `trace` reads as an imperative verb ("record/log everywhere this value goes") rather than an adjective permitting observable execution dependence. Empirically across `examples/`, kept-out-of-trace is the common case in crypto (`b3stdin`: 88.4% default, 11.6% marked), while parsers/decoders/verifiers mark 90.2%–100.0% of sites (`3,259` repeated `trace` tokens across `gate`, `decode`, `arith`, and `verifier/core`).
 
-## 2. Independent Panel & Empirical Grounding
+## 2. Independent Panels & Empirical Grounding
 
-1. **First-principles panel (6 zero-history calls, no familiarity framing):** Three Niklaus Wirth and three Graydon Hoare personas (`anthropic/claude-opus-5.5`, `openai/gpt-6.2-astra`, `google/gemini-helium`) received only a syntax-neutral semantic specification:
-   - **6/6** rejected `&` / `&out` / `&mut` pointer sigils and chose explicit mode keywords (`in` / `out` / `mut`) repeated at call sites.
-   - **6/6** rejected angle-bracket interval refinements (`u64<lo..hi>`); 4/6 chose `u64 in lo..hi`.
-   - **5/6** chose `+%` / `-%` / `*%` for wrapping arithmetic and `record` for flat product types.
-   - **4/6** put array/slice shape before element type (`[N]T` / `[]T`) and kept `trace`.
-   - **Single stylistic fork:** brace blocks (`mode`) vs `do ... end` blocks (`wirth`).
-2. **Crucible 34 (72 cells, `$0.84`):** `mode` **24/24 (100.0%)**, 19/24 first-try, 6 failed turns, 0 parse errors vs `current` 23/24 (15/24, 13 failed turns) vs `wirth` 21/24 (16/24, 21 failed turns).
-3. **Crucible 34B (60 paired cells, `$28.19`):** `mode` **9/30 (30.0%)**, 4.11 mean rounds, 196 failed turns, `$13.67` vs `current` 8/30 (26.7%), 4.75 mean rounds, 206 failed turns, `$14.52` (`mode_only = 1`, `current_only = 0`).
-4. **Combined C34 + C34B (5 common models, 50 paired pairs):** `mode` **29/50 vs 28/50**, faster on 6 vs 4 both-pass pairs (18 ties), 200 vs 215 failed turns (`-7.0%`), `$13.93` vs `$14.80`, **0 false-familiarity hits** in `mode`.
+1. **Syntax panel (6 zero-history Hoare+Wirth calls, no familiarity framing):** 6/6 rejected `&`/`&out`/`&mut` and `u64<lo..hi>`; 5/6 chose `+%`/`-%`/`*%` and `record`; 4/6 chose `[N]T`/`[]T`; brace blocks (`mode`) vs `do ... end` (`wirth`) was the sole fork.
+2. **Naming panel (6 zero-history Hoare+Wirth calls, `$0.1591`, forbidding `trace`, `public`, `secret`, `sensitive`, `open`, `hidden`, `trust`, `tainted`):**
+   - **4/6** chose **`vartime`** (established systems/crypto adjective, 7 chars, natural on both types `vartime u64` and headers `vartime fn`; the Language Report defines `vartime` explicitly as permitting dependence in the full observable execution trace — branches, indices, shifts, addresses, and timing).
+   - **6/6 unanimous** rejected mixed opt-out inside `vartime fn`: keep **one** keyword; any function touching even one value kept out of the trace stays a plain `fn` with per-type `vartime` marks on exceptions.
+3. **Crucible 34 (72 cells, `$0.84`):** `mode` **24/24 (100.0%)**, 19/24 first-try, 6 failed turns, 0 parse errors vs `current` 23/24 (15/24, 13 failed turns) vs `wirth` 21/24 (16/24, 21 failed turns).
+4. **Crucible 34B (60 paired cells, `$28.19`):** `mode` **9/30 (30.0%)**, 4.11 mean rounds, 196 failed turns, `$13.67` vs `current` 8/30 (26.7%), 4.75 mean rounds, 206 failed turns, `$14.52` (`mode_only = 1`, `current_only = 0`, 0 false-familiarity hits). Combined 50 matched pairs: `29/50` vs `28/50`, `200` vs `215` failed turns (`-7.0%`). *Scope note:* McNemar `p = 1.0` on binary pass/fail alone does not prove a pass-rate separation; the choice rests on design honesty with zero familiarity penalty.
 
-*Honest scope of evidence:* McNemar `p = 1.0` on binary pass/fail shows these pilots do **not** establish a pass-rate gap on their own. The decision rests on design honesty (6/6 unanimous first-principles alignment); the pilots show zero familiarity penalty even on brand-new models (`gemini-helium`, `mistral-5-flash`).
+## 3. Scope & Meter Impact
 
-## 3. Scope & Meter Impact (Corrected)
+The proof **calculus** (`proof-core/Core.lean`), all soundness proofs (`proof-core/Sound*.lean`), and the `.statement` / `.proof` wire formats are **unchanged (+0 lines)**. By grep, `SoundLink.lean:30` and `SoundExec.lean:5866,6029` take `ExecRead.parseExecOcl` strictly as a hypothesis.
 
-The proof **calculus** (`proof-core/Core.lean`), all soundness proofs (`proof-core/Sound*.lean`), and the `.statement` / `.proof` wire formats are **unchanged (+0 lines)**. By grep, `SoundLink.lean:30`, `SoundExec.lean:5866`, and `SoundExec.lean:6029` take `ExecRead.parseExecOcl` strictly as a hypothesis without unfolding its parser internals.
-
-The **canonical `.acc` input readers and writers** *do* change in lockstep:
-- Python front end & canonical printer: `lang/ode2_parse.py`, `lang/ode2_ocl.py`, `lang/ode_canon.py`, `lang/ode2_lower.py` (diagnostics; note `ode2_parse.py` holds `RefType` today — rename internally to `ModeType` with mode `"in"`/`"out"`/`"mut"`, or preserve `"ref"` only until the atomic cut replaces all callers).
+Because canonical `.acc` prints **per-type `vartime` only** (expanding `vartime fn` in `ode2_type.py` before canonical printing), the three `.acc` readers require only a direct token/production update (`&`/`[T; N]`/`u64<lo..hi>`/`trace` → implicit read-only/`out`/`mut`, `[N]T`, `u64 in lo..hi`, `vartime`), with zero header-expansion logic:
+- Python front end & canonical printer: `lang/ode2_parse.py`, `lang/ode2_type.py`, `lang/ode2_ocl.py`, `lang/ode_canon.py`, `lang/ode2_lower.py`.
 - Two independent executable `.acc` readers: `proof-core/ExecRead.lean` (736 lines) and `proof-core/verify2-rs/src/exec_read.rs` (1,193 lines).
 - Pure-Ode `.acc` lexer/parser: `examples/verifier/core/acc_{lex,parse}*.ode` (re-proved and re-identified in the same commit).
 
-Meter 1 is roughly neutral (no new concepts; `struct`/`match` become `record`/`case`; `~>` is retained). Meter 2 is **+0 lines in `Core.lean` and `Sound*.lean`**, with a small symmetric parser edit in `ExecRead.lean` and `exec_read.rs`.
+Meter 1 shrinks slightly (`in` has one uniform meaning — interval membership — and `trace` becomes `vartime` with one source header modifier `vartime fn`). Meter 2 is **+0 lines in `Core.lean` and `Sound*.lean`**, plus the symmetric parser update in `ExecRead.lean` and `exec_read.rs`.
 
-## 4. Exact Surface-Syntax Rules (LL(1), 1-to-1 AST)
+## 4. Exact Surface-Syntax Rules (LL(1), Deterministic Elaboration)
 
 | Construct | Current Ode 2.0 | Proposed `mode` Syntax |
 | --- | --- | --- |
 | Product type | `struct Fe[B: nat] { ... }` | `record Fe[B: nat] { ... }` |
-| Parameter mode | `a: &[T]`, `b: &out [T; N]`, `c: &mut [T; N]` | `in a: []T`, `out b: [N]T`, `mut c: [N]T` |
+| Read-only parameter (scalar or aggregate) | `a: &[T]`, `x: u64` | `a: []T`, `x: u64` (**implicit `in`** — read-only unmarked everywhere) |
+| Write-authority parameter | `b: &out [T; N]`, `c: &mut [T; N]` | `out b: [N]T`, `mut c: [N]T` (`out`, `mut` hard-reserved) |
 | Strong refinement update | `f: &mut Fe[A] ~> Fe[B]` | `mut f: Fe[A] ~> Fe[B]` (`~>` kept; never `->`) |
-| Call-site capability | `f(&a, &out b, &mut c)` | `f(in a, out b, mut c)` (strictly required where `&` was required; forbidden on scalars) |
+| Call-site authority | `f(&a, &out b, &mut c)` | `f(a, out b, mut c)` (read-only unmarked; `out` and `mut` required) |
 | Fixed array & slice | `[T; N]`, `[T]` | `[N]T`, `[]T` |
 | Interval refinement | `u64<lo..hi>`, `u64<lo..=hi>` | `u64 in lo..hi`, `u64 in lo..=hi` (simple bounds; loops stay `..` only) |
+| Side-channel permission (per type) | `trace u64`, `[N]trace u8` | `vartime u64`, `[N]vartime u8` (element-only; `vartime [N]T` forbidden) |
+| Side-channel permission (whole function) | *(repeated on every type)* | `vartime fn f(...)`, `extern "C" vartime fn f(...)`, `vartime inline fn f(...)` (no mixed opt-out) |
 | Flat constant dispatch | `match x { 0 => { ... }, 1 \| 2 => { ... }, _ => { ... } }` | `case x { 0 => { ... } 1, 2 => { ... } else { ... } }` (no arm commas; no `=>` on `else`) |
-| Stride keyword `step` | In `KEYWORDS` and `_DECL_SOFT_KW` (`ode2_parse.py:567,577`) | Removed from `KEYWORDS`; contextual identifier match only after loop upper bound (`for i in lo..hi step K`) |
+| Stride keyword `step` | Contextual (`00ce943d`) | Already contextual in `for i in lo..hi step K` only |
 
-Unchanged: `use alias = "file.ode"`, `fn` / `spec fn` / `inline fn` / `extern "C" fn` / `contract`, `{ ... }`, `=`, `:=`, `==`/`!=`, `+%`/`-%`/`*%`, `trace`, `align(N)`, `frame` / `frame(x86_64)` / `frame(arm64)`, `old(x)`, `with [i: v]`, `requires`/`ensures`/`decreases`/`reveal`/`stack(N)`/`needs`/`calling`, bitwise `&`, predicate `|`.
+Unchanged: `use alias = "file.ode"`, `fn` / `spec fn` / `inline fn` / `extern "C" fn` / `contract`, `{ ... }`, `=`, `:=`, `==`/`!=`, `+%`/`-%`/`*%`, `align(N)`, `frame` / `frame(x86_64)` / `frame(arm64)`, `old(x)`, `with [i: v]`, `requires`/`ensures`/`decreases`/`reveal`/`stack(N)`/`needs`/`calling`, bitwise `&`, predicate `|`.
 
 ### Core Factored EBNF
 
 ```ebnf
-Parameter = Ident ":" Type
-          | ("in" | "out") Ident ":" Type
-          | "mut" Ident ":" Type ["~>" Type] .
-Argument  = ("in" | "out" | "mut") Place | Expr .
-ArrayPref = "[" [Expr] "]" .
+FnHead    = [ "extern" StrLit ] [ "vartime" ] "fn" Ident "(" [ ParamList ] ")"
+          | [ "vartime" ] "inline" "fn" Ident "(" [ ParamList ] ")" .
+SpecHead  = "spec" "fn" Ident "(" [ SpecParamList ] ")" "->" Type .
+FnType    = [ "vartime" ] "fn" "(" [ TypeParam { "," TypeParam } ] ")" [ "->" Type ] .
+TypeParam = [ "out" | "mut" ] Type .
+Parameter = [ "out" ] Ident ":" Type
+          | "mut" Ident ":" Type [ "~>" Type ] .
+Argument  = ( "out" | "mut" ) Place | Expr .
+ArrayPref = "[" [ Expr ] "]" .
 Bound     = IntLit | Ident | "(" Expr ")" .
-ElemType  = ["trace"] Scalar ["in" Bound (".." | "..=") Bound] .
-Type      = ArrayPref ElemType | ArrayPref Type | ElemType | NamedType .
+ElemType  = [ "vartime" ] Scalar [ "in" Bound ( ".." | "..=" ) Bound ] .
+Type      = ArrayPref Type | ElemType | NamedType .
 CaseStmt  = "case" Expr "{" { CaseArm } [ "else" Block ] "}" .
 CaseArm   = CaseLabel { "," CaseLabel } "=>" Block .
 ```
 
-Key invariants enforced by the grammar:
-1. **Hard-reserved mode words:** `in`, `out`, and `mut` are reserved identifiers (removed from `_DECL_SOFT_KW`). Forms like `out out: [32]u8` and `f(out - 1)` are syntax errors, eliminating all 2-token lookahead and call-site whitespace ambiguity. (Deterministic capture-free alpha-renaming during migration: `out -> dst`, `in -> src`, `mut -> acc`, adding `_1`, `_2` on collision.)
-2. **Strict 1-to-1 `in`:** `in` is required at every by-address parameter and call argument where `&` appeared today, and forbidden on scalars and plain expressions. No silent `IdentExpr -> RefExpr` elaboration. *(Alternative noted in review below: omit `in` everywhere via type-directed checking if preferred later.)*
-3. **Element-only `trace`:** `trace [N]T` and `trace []T` are syntax errors pointing to `[N]trace T` / `[]trace T`.
-4. **Unambiguous strong update `~>`:** `->` means function return type only; `~>` remains the sole strong-update arrow on `mut` parameters.
-5. **Simple interval bounds & `..=`:** `Bound` is limited to literal, identifier, or parenthesized expression so `-> u64 in 0..n {` never collides with `{`. `..=` stays valid in integer refinements (needed for `u64 in HIGH..=HIGH` where `HIGH = 2^64 - 1`, already tested in `lang/test_contract_bounds.py`) using longest-token lexing before `..`. Loops accept `..` only.
-6. **`record` and `case` keywords:** Added to `KEYWORDS` (`struct` and `match` removed); repository audit confirmed zero existing `.ode`/`.acc` identifiers named `record` or `case` under `examples/` and `std/`. `case` forbids arm-separating commas, requires braced arms, checks duplicate labels and exhaustiveness (unchanged rules), and drops `=>` on `else { ... }`.
-7. **`step` contextual:** Tested explicitly on `for i in lo..step step 2 { ... }`. (`unroll` has no `step` today and stays unchanged.)
-8. **Canonical printer & Rust reader invariants:**
-   - Never break a line before a type or before `[` in `with [...]`, preventing `LBrackNl` mismatches in `proof-core/verify2-rs/src/exec_read.rs:96`.
-   - Keep `..=` / `=>` / `~>` explicitly documented as forbidden in `executable` blocks (or add `..=` identically in `ExecRead.lean` and `exec_read.rs` if ever needed).
-   - Audit every `RefType` position (`FnType`, `proto`, `mixin`, `let`, `ode_canon.py`, `ode2_ocl.py`) before the cut so mode placement is total.
-9. **Diagnostic improvement (independent of syntax):** Make `stack(N)` failure diagnostics print target, declared bound, computed frame size, and contributing callee/local breakdown (75 failed turns across C34+C34B were `stack` guesses).
+### Exact Elaboration & Type Rules
 
-### Side-by-Side Example (`sval_intern.ode` excerpt)
+1. **Implicit read-only mode (`in` is never a mode token):**
+   - Ode has only `nat` type indices (never type variables), so every executable parameter type in `fn`, `inline fn`, `extern "C" fn`, `contract`, `proto`, `mixin`, and `FnType` classifies groundly as scalar (`u8`, `u16`, `u32`, `u64`, `bool`, `u32x4`, `u32x16`, with or without `vartime` and interval/predicate refinements) or aggregate (`[N]E`, `[]E`, or `record`).
+   - An unmarked scalar parameter is passed by value; an unmarked aggregate parameter is passed read-only by address (`const` pointer in `extern "C"`; `out`/`mut` parameters are non-`const` pointers in `extern "C"`). Every unmarked parameter is an immutable binding inside the body.
+   - At call sites, `ode2_type.py` resolves the callee's formal (including `use` imports, forward calls, instantiated `proto`/`mixin` members, and expected `FnType` for `inline fn` lambdas) before elaborating actuals: unmarked aggregate actuals elaborate to read-only address arguments (rejecting non-place temporaries) and participate in static disjointness against every `out`/`mut` argument (`f(a, mut a)` rejected; `f(a[0], mut a)` accepted because `a[0]` is a pre-evaluated scalar).
+   - `out` and `mut` are hard-reserved (`in` stays reserved for intervals and `for`/`unroll` loops; removed from `_DECL_SOFT_KW`). Migration capture-freely renames any colliding binders (`out -> dst`, `mut -> acc`, `in -> src` if any soft-kw binder exists, `_1`/`_2` on collision).
+   - `old(p)` remains legal only on `mut` parameters (rejected on unmarked read-only parameters with hint "`p` is read-only; write `p`", and rejected on `out` parameters).
+
+2. **Directional `vartime` rules & `vartime fn`:**
+   - Let `VT <= KO` mean a `vartime` scalar leaf may supply a kept-out-of-trace (`KO`) expectation, never the reverse:
+
+| Position | Direction | Rule (checked per scalar leaf) |
+| --- | --- | --- |
+| Read-only actual (scalar or aggregate) | caller → callee | actual ≤ formal |
+| `out` actual | callee → caller | formal ≤ actual (writing `KO` into a `vartime` destination is REJECTED) |
+| `mut` actual (entry and `~>` exit) | both | actual == formal (invariant) |
+| Return value / binding / store | producer → consumer | producer ≤ consumer (never relabel a `KO` call result as `vartime`) |
+
+   - The same table governs `FnType` / `inline fn` lambda / `proto` member compatibility.
+   - **`vartime fn` expansion:** marks every written scalar and array/slice element type in the function's parameters (including both sides of `~>`), return type, explicitly typed locals (`let x: T`, `var x: T`), and loop indices as `vartime`. Inferred locals (`let n = f(...)`) keep `f`'s inferred mode (fail-closed if `f` returns `KO`). Nested `inline fn` lambdas keep their own signature.
+   - **No mixed opt-out & redundancy rejection:** explicit per-type `vartime` on a header-expanded site and `reveal` inside a `vartime fn` are rejected with a hint (`already vartime`).
+   - **Nominal `record` fields:** `vartime` is permitted on scalar fields and array/slice element fields inside `record` declarations (`record R { len: vartime u64, key: [32]u8 }`). `vartime fn` never rewrites a nominal `record`'s field modes (`vartime R` / `vartime Fe[B]` is a syntax error with hint "mark the fields in `record R`"). Reading a `KO` field inside a `vartime fn` yields a `KO` value (branching/indexing on it is rejected).
+   - **`spec fn`:** separate `SpecHead` production — `vartime` on or inside `spec fn` is rejected, mathematical parameters never acquire address modes, and spec calls in `requires`/`ensures` compare underlying mathematical types (mode-neutral).
+   - **Modifier order:** `FnHead` forbids `extern "C" inline fn`; parser hints diagnose transposed `vartime extern "C" fn` and `inline vartime fn`.
+   - **Canonical `.acc`:** prints per-type `vartime` only (`vartime fn` is expanded in `ode2_type.py` before canonical printing), keeping `ExecRead.lean`, `exec_read.rs`, and `acc_parse.ode` free of header-expansion logic.
+
+3. **Intervals, `case`, and reader invariants:**
+   - `Bound = IntLit | Ident | "(" Expr ")"` (error hint suggests `(s.MAX)` for dotted constants; lexer keeps `..` distinct from `.` after identifiers). `..=` stays valid in integer refinements (`u64 in HIGH..=HIGH`); loops accept `..` only.
+   - `record`, `case`, `vartime` added to `KEYWORDS` (`struct`, `match`, `trace` removed; 0 colliding identifiers in `examples/` and `std/`). `case` uses braced arms without arm-separating commas and `else { ... }` without `=>`.
+   - Canonical printer never breaks a line before a type or before `[` in `with [...]` (preserving `LBrackNl` invariants in `verify2-rs/src/exec_read.rs:96`).
+
+### Side-by-Side Example (`sval_intern.ode`)
 
 ```ode
-fn read_u32(in st: [4096]trace u8, off: trace u64 in 0..4093) -> trace u64
+// Pure parser/verifier helper: zero per-type boilerplate, zero pointer sigils
+vartime fn read_u32(st: [4096]u8, off: u64 in 0..4093) -> u64
   ensures result == s.get_u32(st, off)
   stack(64)
   calling { preserves_all }
@@ -94,36 +116,35 @@ fn read_u32(in st: [4096]trace u8, off: trace u64 in 0..4093) -> trace u64
   return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 }
 
-extern "C" fn sval_intern(mut st: [4096]trace u8, tag: trace u64, a: trace u64, b: trace u64, c: trace u64) -> trace u64 in 0..129
+extern "C" vartime fn sval_intern(mut st: [4096]u8, tag: u64, a: u64, b: u64, c: u64) -> u64 in 0..129
   ensures result == s.intern_id(old(st), tag, a, b, c), st == s.intern_arena(old(st), tag, a, b, c)
   stack(512)
 {
-  let n = read_u32(in st, 0)
+  let n = read_u32(st, 0)
   ...
 }
 ```
 
-## 5. Migration, Digest & Verification Plan
+```ode
+// Crypto kernel: fail-closed default, only length/counter marked `vartime`
+fn compress_block(out cv_out: [8]u32, cv_in: [8]u32, block: [64]u8, block_len: vartime u32)
+  ensures cv_out == b3.compress(cv_in, block, block_len)
+  stack(128)
+{ ... }
+```
 
-1. **Pre-migration tag & parked trees:** Record the pre-migration commit tag so historical `paper/EXPERIMENTS/` artifacts remain reproducible; note `examples/reading/receive.py:39` references `blake3-accord/checks` — keep `blake3-accord/` untouched unless Sam explicitly un-parks it, verifying `examples/reading/` independently.
-2. **Token-preserving source converter vs canonical printer:** Extend `paper/EXPERIMENTS/syntax_variants.py` into a scope-aware, token/span-preserving source converter (preserving comments and hex literals) separate from `ode2_ocl.py`'s canonical printer. Emit an explicit `old_cid -> new_cid` manifest in dependency order (and note any `.statement` byte change where parameter names like `out` are renamed to `dst`).
-3. **One atomic cut (TOOWTDI, no dual grammar):** Convert all active `.ode`/`.acc` files under `std/`, `lang/`, `proof-core/`, `examples/` (including `examples/verifier/core/acc_{lex,parse}*.ode`, re-proved and re-identified in the same commit), delete legacy `&`/`&out`/`&mut`/`[T; N]`/`u64<lo..hi>`/`struct`/`match` parses with direct migration hints, and update `docs/QUICKSTART.md`.
-4. **Equivalence & negative gates (WH x86-64 + M6 arm64, `ODE_PROOF_CACHE=0`, `--verifier both`):**
-   - Old-vs-new AST structural equality modulo declared alpha-renames across every converted file.
-   - Byte-identical lowered machine code and frame layout on both ISAs before vs after the cut.
-   - Canonical printer idempotence (`print(parse(print(x))) == print(x)`).
-   - Lean `ExecRead` vs Rust `exec_read` agreement on all converted `.acc` files plus legacy-syntax rejection fixtures and newline-before-`[` fixtures.
-   - Full suites: `lake build`, `cargo build+test --release`, `test_sound.py`, `test_hl_matrix.py`, `test_mutable_bytes.py`, `test_row.py`, `test_acc_parse.py`, `test_m3_cores.py`, and all `examples/` receipt tests.
+## 5. Rollout & Verification Plan
+
+1. **Empirical gate first (Crucible 35):** Validate the exact `mode` (`implicit in` + `vartime` / `vartime fn`) syntax head-to-head against `current` on the 6 hard + Stage-9B tasks (LPT-scheduled, `--workers 12`, 5-model panel including `anthropic/claude-fable-5.2` and `meta/muse-glimmer-1.5`) after landing all four toolchain bottleneck fixes.
+2. **Atomic TOOWTDI migration:** Tag pre-migration commit; run token/span-preserving converter across `std/`, `lang/`, `proof-core/`, `examples/` (updating `ExecRead.lean`, `exec_read.rs`, `acc_{lex,parse}*.ode`, `docs/QUICKSTART.md`, emitting an `old_cid -> new_cid` manifest, leaving historical `paper/EXPERIMENTS/` and parked `blake3-accord/` untouched).
+3. **Equivalence & negative gates (WH x86-64 + M6 arm64, `ODE_PROOF_CACHE=0`, `--verifier both`):** AST equality modulo declared renames, byte-identical lowered `.text` on both ISAs, canonical printer idempotence, Lean/Rust `ExecRead` agreement on positive + legacy-rejection + newline-before-`[` fixtures, plus directional `vartime` (`fill(out vt_buf)` rejected), disjointness (`f(a, mut a)` rejected, `f(a[0], mut a)` accepted), nominal `record` field, `spec fn`, and `Bound` fixtures.
 
 ## Dual-Wirth Review
 
-A 4-auditor zero-history Niklaus Wirth review (`$0.8442`: `wirth_delta_opus`, `wirth_fresh_opus`, `wirth_delta_astra`, `wirth_fresh_astra` across `anthropic/claude-opus-5.5` and `openai/gpt-6.2-astra`) audited the initial draft. Initial verdicts: 3 `REVISE`, 1 `APPROVE WITH EDITS`. Every blocking finding is resolved above:
-
-1. **Verifier scope & Meter 2 honesty (4/4):** Corrected the claim that `verify2-rs/` was untouched; explicitly listed `proof-core/ExecRead.lean` (736 lines), `proof-core/verify2-rs/src/exec_read.rs` (1,193 lines), and `examples/verifier/core/acc_{lex,parse}*.ode`, while confirming by grep that `SoundLink.lean:30` and `SoundExec.lean:5866,6029` treat `ExecRead.parseExecOcl` strictly as a hypothesis (`Core.lean` and `Sound*.lean` delta = 0).
-2. **Hard-reserve `in` / `out` / `mut` (4/4):** Eliminated soft-name 2-token lookahead (`out out: [32]u8`) and call-site whitespace ambiguity (`f(out - 1)`, `f(out(x))`, `f(out[i])`); adopted capture-free deterministic renaming (`out -> dst`, `in -> src`, `mut -> acc`).
-3. **Explicit `in` vs omitted `in` (3/4 vs 1/4):** Adopted the 3/4 strict 1-to-1 rule (`in` required wherever `&` appeared today, forbidden on scalars and bare expressions — zero silent elaboration). Noted `wirth_fresh_opus`'s alternative (omit `in` everywhere via type-directed checking so `in` means interval membership only) for explicit decision if preferred.
-4. **Keep `~>` for strong update (3/4 vs 1/4):** Rejected overloading `->` inside `mut f: Fe[A] -> Fe[B]` (visual and `FnType` clash); kept `~>` and dropped the false Meter 1 shrinkage claim.
-5. **Element-only `trace` & simple interval bounds (4/4):** Forbade `trace [N]T` / `trace []T` in the grammar; restricted `Bound` to literal, identifier, or parenthesized expression. Retained `..=` only in refinements (required for `u64 in HIGH..=HIGH` in `lang/test_contract_bounds.py`; loops remain `..` only).
-6. **`case`, `KEYWORDS`, and `step` (4/4):** Removed arm-separating commas and `else =>`; specified `else { ... }`, `record`/`case` in `KEYWORDS` (0 colliding identifiers in `examples/` and `std/`), corrected `step`'s existing `_DECL_SOFT_KW` status, and required `for i in lo..step step 2` test coverage.
-7. **`LBrackNl`, `..=`/`=>`/`~>`, `RefType` audit, `blake3-accord` ref, and equivalence gates (all raised by Delta + Fresh):** Added canonical-printer no-break-before-type/`[` invariant, checked `examples/reading/receive.py:39`, separated token-preserving source converter from canonical printer, added `old_cid -> new_cid` manifest, and required AST-equality, lowered-byte-identity, printer-idempotence, and Lean/Rust negative-fixture gates.
-8. **Optional follow-ups noted (deferred to keep this cut minimal):** `wirth_fresh_opus` also proposed changing `stack(64)` to `stack 64` and narrowing `_DECL_SOFT_KW`; `wirth_fresh_astra` proposed `to` instead of `~>` and omitting `=>` in `case` arms (`0 { ... }`). Left out of this minimal cut to avoid gratuitous churn; `stack(N)` diagnostic enrichment is included as an independent toolchain fix.
+- **Round 1 (`$0.8442`, 4 zero-history auditors across `anthropic/claude-opus-5.5` and `openai/gpt-6.2-astra`):** Resolved all 8 blocking findings on honest verifier scope (`ExecRead.lean` + `exec_read.rs` + `acc_{lex,parse}*.ode`), hard-reserved modes, retained `~>`, element-only permission placement, braced `case` / `else { ... }`, contextual `step` (already landed in `00ce943d`), `LBrackNl`, and equivalence gates.
+- **Round 2 (`$0.3358`, 2 zero-history delta auditors `mode2_delta_opus` and `mode2_delta_astra` on `implicit in` + `vartime` / `vartime fn`):** Both flagged `REVISE`; every blocking finding is resolved above:
+  1. **Directional `vartime` call table (2/2 blocking):** Fixed the one-way rule that would have allowed `out` kept-out writes into a `vartime` destination (`out` contravariant, `mut` invariant, read-only & return covariant; inferred locals never relabel a kept-out call result).
+  2. **Canonical `.acc` per-type `vartime` only (Opus A7 blocking):** Dropped `vartime contract` from canonical `.acc` so `ExecRead.lean`, `exec_read.rs`, and `acc_parse.ode` require zero header-expansion or canonicality-rejection logic — just a 1-token rename `trace -> vartime`.
+  3. **Nominal `record` fields & `spec fn` (2/2 blocking):** Stated explicitly that `vartime fn` never rewrites `record` field modes (fields declare `vartime` at the `record` declaration; `vartime R` rejected with hint) and gave `spec fn` its own mode-neutral production with no `vartime` and no address-mode elaboration.
+  4. **Factored `FnHead` & `FnType` EBNF (2/2):** Excluded `extern "C" inline fn`, added transposition hints, added `FnType` grammar, extended redundancy rejection to `reveal` inside `vartime fn`, and clarified nested lambda scope.
+  5. **Implicit read-only elaboration & disjointness (2/2 blocking):** Noted Ode has only `nat` indices (ground classification), stated unmarked parameters are immutable, required callee-resolved elaboration and read-only aggregate disjointness (`f(a, mut a)` rejected, `f(a[0], mut a)` accepted), documented `extern "C"` ABI and `Bound` dotted-name hint, and verified `old(p)` remains restricted to `mut` parameters.
