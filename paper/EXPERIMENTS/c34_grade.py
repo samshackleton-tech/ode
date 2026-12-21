@@ -350,7 +350,9 @@ def grade_candidate(task_id: str, arm: str, source: str, *, run_native: bool = T
             res = ode_audit.pack_verified(
                 str(src_f), str(obj_f), fn_name=entry, target="x86_64", verifier="both",
             )
-        except Exception as e:
+        except BaseException as e:
+            if isinstance(e, KeyboardInterrupt):
+                raise
             raw_err = str(e)
             # Clean temp directory paths from diagnostic
             raw_err = raw_err.replace(str(tdp) + "/", "")

@@ -1,0 +1,2781 @@
+{
+  "name": "crucible34-ode2-syntax",
+  "seed": "crucible34-ode2-syntax-20261221",
+  "models": [
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "anthropic/claude-haiku-5.5",
+    "google/gemini-helium",
+    "mistralai/mistral-5-flash",
+    "deepseek/deepseek-v4.1-flash-1214"
+  ],
+  "arms": [
+    "current",
+    "mode",
+    "wirth"
+  ],
+  "tasks": [
+    "arena_hist",
+    "tag_codec",
+    "ct_limbs",
+    "ring_vm"
+  ],
+  "max_rounds": 5,
+  "effort": "medium",
+  "answer_tokens": 8192,
+  "strict_passes": 68,
+  "total_cells": 72,
+  "total_cost_usd": 0.844595,
+  "cells": [
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__wirth__ring_vm",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "wirth",
+      "task": "ring_vm",
+      "strict_pass": false,
+      "passed_round": null,
+      "rounds_used": 3,
+      "first_error_class": "compile_other",
+      "error_classes": [
+        "compile_other",
+        "infra_error",
+        "api_error"
+      ],
+      "total_cost_usd": 0.003296,
+      "wall_s": 565.94,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "compile_other",
+          "error_msg": "ring_vm.ode: line 66: nested function call inside compound expression is not allowed; bind each call result sequentially, starting with `let t = valid_op(...)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 80.524,
+          "verify_s": 0.027,
+          "cost": 0.002711,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1353
+        },
+        {
+          "round": 2,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of accord_r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa found. The verifier's last word:\nrefused: a fact about what is no number\nin accord_r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 2.61,
+          "verify_s": 0.0,
+          "cost": 0.000584,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1407
+        },
+        {
+          "round": 3,
+          "stage": "api_error",
+          "error_class": "api_error",
+          "error_msg": "deepseek/deepseek-v4.1-flash-1214 exhausted its completion budget on reasoning (attempt 4, max_tokens=65536, reasoning_tokens=65536, content_chars=0, total_cost=$0.0693)",
+          "api_s": 0.0,
+          "verify_s": 0.0,
+          "cost": 0.0
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__wirth__arena_hist",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "wirth",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.002585,
+      "wall_s": 18.53,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_all` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 13.892,
+          "verify_s": 0.031,
+          "cost": 0.001837,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1049
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 3.423,
+          "verify_s": 0.27,
+          "cost": 0.000748,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1050
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__wirth__arena_hist",
+      "model": "google/gemini-helium",
+      "arm": "wirth",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.023478,
+      "wall_s": 16.58,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 15.705,
+          "verify_s": 0.407,
+          "cost": 0.023478,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 920
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__mode__ct_limbs",
+      "model": "google/gemini-helium",
+      "arm": "mode",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.020203,
+      "wall_s": 13.61,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 12.952,
+          "verify_s": 0.194,
+          "cost": 0.020203,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 638
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__mode__ring_vm",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "mode",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "compile_other",
+      "error_classes": [
+        "compile_other"
+      ],
+      "total_cost_usd": 0.001535,
+      "wall_s": 22.16,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "compile_other",
+          "error_msg": "ring_vm.ode: line 59: nested function call inside compound expression is not allowed; bind each call result sequentially, starting with `let t = valid_op(...)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 17.842,
+          "verify_s": 0.025,
+          "cost": 0.001246,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1278
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 3.066,
+          "verify_s": 0.324,
+          "cost": 0.000289,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1292
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__mode__ring_vm",
+      "model": "google/gemini-helium",
+      "arm": "mode",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.022076,
+      "wall_s": 14.73,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 13.93,
+          "verify_s": 0.355,
+          "cost": 0.022076,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 989
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__wirth__arena_hist",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "wirth",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.055252,
+      "wall_s": 12.81,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `count_bytes` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 5.685,
+          "verify_s": 0.03,
+          "cost": 0.033674,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1110
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 5.848,
+          "verify_s": 0.272,
+          "cost": 0.021578,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1111
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__wirth__ct_limbs",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "wirth",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000473,
+      "wall_s": 4.85,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 4.18,
+          "verify_s": 0.208,
+          "cost": 0.000473,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 529
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__current__tag_codec",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "current",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "infra_error",
+      "error_classes": [
+        "infra_error"
+      ],
+      "total_cost_usd": 0.017184,
+      "wall_s": 15.19,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of accord_gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq found. The verifier's last word:\nrefused: what a called function's contract says of its arguments is not followed\nin accord_gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 8.219,
+          "verify_s": 0.0,
+          "cost": 0.010856,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1519
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 5.585,
+          "verify_s": 0.358,
+          "cost": 0.006328,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1165
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__mode__arena_hist",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "mode",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000725,
+      "wall_s": 10.07,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 9.204,
+          "verify_s": 0.39,
+          "cost": 0.000725,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 869
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__wirth__arena_hist",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "wirth",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.001136,
+      "wall_s": 14.36,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 22: fn `arena_hist_n` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 9.425,
+          "verify_s": 0.031,
+          "cost": 0.00075,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1074
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 3.71,
+          "verify_s": 0.269,
+          "cost": 0.000387,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1075
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__current__tag_codec",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "current",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000622,
+      "wall_s": 10.75,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 10.082,
+          "verify_s": 0.2,
+          "cost": 0.000622,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1454
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__mode__arena_hist",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "mode",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.016175,
+      "wall_s": 13.95,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 24: fn `accumulate` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 7.826,
+          "verify_s": 0.031,
+          "cost": 0.010923,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1067
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 4.91,
+          "verify_s": 0.287,
+          "cost": 0.005252,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1068
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__current__arena_hist",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "current",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.054325,
+      "wall_s": 11.95,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `fill_hist` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 5.264,
+          "verify_s": 0.03,
+          "cost": 0.033164,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1019
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 5.447,
+          "verify_s": 0.277,
+          "cost": 0.021161,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1020
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__wirth__ct_limbs",
+      "model": "google/gemini-helium",
+      "arm": "wirth",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.017091,
+      "wall_s": 10.73,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 10.069,
+          "verify_s": 0.191,
+          "cost": 0.017091,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 707
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__current__arena_hist",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "current",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.001427,
+      "wall_s": 18.89,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_n` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 12.922,
+          "verify_s": 0.031,
+          "cost": 0.001049,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1004
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 4.758,
+          "verify_s": 0.264,
+          "cost": 0.000378,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1005
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__wirth__tag_codec",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "wirth",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.024124,
+      "wall_s": 6.63,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 5.966,
+          "verify_s": 0.201,
+          "cost": 0.024124,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1181
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__wirth__tag_codec",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "wirth",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.010581,
+      "wall_s": 7.7,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 7.03,
+          "verify_s": 0.206,
+          "cost": 0.010581,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1557
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__current__ct_limbs",
+      "model": "google/gemini-helium",
+      "arm": "current",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.019154,
+      "wall_s": 12.52,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 11.864,
+          "verify_s": 0.193,
+          "cost": 0.019154,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 617
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__mode__tag_codec",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "mode",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001447,
+      "wall_s": 11.99,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 11.318,
+          "verify_s": 0.203,
+          "cost": 0.001447,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1515
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__mode__tag_codec",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "mode",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.002393,
+      "wall_s": 18.38,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 17.711,
+          "verify_s": 0.199,
+          "cost": 0.002393,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1451
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__current__tag_codec",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "current",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.021157,
+      "wall_s": 5.83,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 4.914,
+          "verify_s": 0.457,
+          "cost": 0.021157,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 989
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__mode__arena_hist",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "mode",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 3,
+      "rounds_used": 3,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error",
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.001274,
+      "wall_s": 27.09,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_all` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 20.628,
+          "verify_s": 0.03,
+          "cost": 0.00058,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1067
+        },
+        {
+          "round": 2,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_all` (x86_64): lowered stack usage is 80 bytes (local 16 B + callee `hist_step` 64 B), exceeding declared `stack(64)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 2.478,
+          "verify_s": 0.031,
+          "cost": 0.00045,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1070
+        },
+        {
+          "round": 3,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 2.3,
+          "verify_s": 0.285,
+          "cost": 0.000244,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1070
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__current__arena_hist",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "current",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 5,
+      "rounds_used": 5,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error",
+        "lower_or_ir_error",
+        "infra_error",
+        "infra_error"
+      ],
+      "total_cost_usd": 0.007117,
+      "wall_s": 44.51,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_count` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 18.163,
+          "verify_s": 0.028,
+          "cost": 0.002481,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1187
+        },
+        {
+          "round": 2,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_count` (x86_64): lowered stack usage is 32 bytes (local 16 B + callee `hist_bump` 16 B), exceeding declared `stack(16)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 4.326,
+          "verify_s": 0.028,
+          "cost": 0.000877,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1191
+        },
+        {
+          "round": 3,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of accord_qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq found. The verifier's last word:\nrefused: a called function is given a run of bytes that is no part of a run of bytes this function was given\nin accord_qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 2.774,
+          "verify_s": 0.0,
+          "cost": 0.000797,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1191
+        },
+        {
+          "round": 4,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of accord_qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq found. The verifier's last word:\nrefused: a called function is given a run of bytes that is no part of a run of bytes this function was given\nin accord_qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 4.882,
+          "verify_s": 0.0,
+          "cost": 0.001126,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1196
+        },
+        {
+          "round": 5,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 11.273,
+          "verify_s": 0.271,
+          "cost": 0.001836,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 994
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__current__ring_vm",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "current",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001126,
+      "wall_s": 32.03,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 31.249,
+          "verify_s": 0.313,
+          "cost": 0.001126,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1216
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__mode__ct_limbs",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "mode",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000438,
+      "wall_s": 4.47,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.782,
+          "verify_s": 0.214,
+          "cost": 0.000438,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 580
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__wirth__ct_limbs",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "wirth",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 5,
+      "rounds_used": 5,
+      "first_error_class": "compile_other",
+      "error_classes": [
+        "compile_other",
+        "lower_or_ir_error",
+        "lower_or_ir_error",
+        "parse_other"
+      ],
+      "total_cost_usd": 0.003105,
+      "wall_s": 85.49,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "compile_other",
+          "error_msg": "ct_limbs.ode: line 65: function call inside store value is not allowed; bind each call result sequentially, starting with `let t = ct_norm_l0(...)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 27.696,
+          "verify_s": 0.027,
+          "cost": 0.000817,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1620
+        },
+        {
+          "round": 2,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "ct_limbs.ode: line 19: fn `ct_norm_l1` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 3.667,
+          "verify_s": 0.034,
+          "cost": 0.000181,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1780
+        },
+        {
+          "round": 3,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "ct_limbs.ode: line 35: fn `ct_norm_l2` (x86_64): lowered stack usage is 48 bytes (local 16 B + callee `ct_norm_c1` 32 B), exceeding declared `stack(32)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 3.787,
+          "verify_s": 0.035,
+          "cost": 0.000187,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1786
+        },
+        {
+          "round": 4,
+          "strict_pass": false,
+          "stage": "parse",
+          "error_class": "parse_other",
+          "error_msg": "ct_limbs.ode: line 1: unexpected character '`'",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 44.374,
+          "verify_s": 0.0,
+          "cost": 0.001714,
+          "api_attempts": 1,
+          "finish_reason": "length",
+          "code_chars": 983
+        },
+        {
+          "round": 5,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.323,
+          "verify_s": 0.253,
+          "cost": 0.000207,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1786
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__current__arena_hist",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "current",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.012919,
+      "wall_s": 14.91,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 24: fn `tally` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 8.512,
+          "verify_s": 0.031,
+          "cost": 0.007604,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1053
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 5.16,
+          "verify_s": 0.277,
+          "cost": 0.005315,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1054
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__wirth__tag_codec",
+      "model": "google/gemini-helium",
+      "arm": "wirth",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.026204,
+      "wall_s": 18.18,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 17.517,
+          "verify_s": 0.196,
+          "cost": 0.026204,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1546
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__wirth__ct_limbs",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "wirth",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001236,
+      "wall_s": 8.89,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 8.231,
+          "verify_s": 0.194,
+          "cost": 0.001236,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 574
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__wirth__tag_codec",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "wirth",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.002206,
+      "wall_s": 16.34,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 15.677,
+          "verify_s": 0.206,
+          "cost": 0.002206,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1556
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__wirth__arena_hist",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "wirth",
+      "task": "arena_hist",
+      "strict_pass": false,
+      "passed_round": null,
+      "rounds_used": 5,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error",
+        "infra_error",
+        "lower_or_ir_error",
+        "lower_or_ir_error",
+        "infra_error"
+      ],
+      "total_cost_usd": 0.011005,
+      "wall_s": 310.08,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_n` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 55.076,
+          "verify_s": 0.032,
+          "cost": 0.001604,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1287
+        },
+        {
+          "round": 2,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of h2 found. The verifier's last word:\nrefused: a place `wrote` range on a byte-mode mutable run: not here yet\nin h2\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 22.654,
+          "verify_s": 0.0,
+          "cost": 0.000674,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1288
+        },
+        {
+          "round": 3,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 25: unsupported `requires h == s.zeros256()` in `fn hist_n`: call to `s.zeros256(...)` is not allowed in `requires` (passing a plain scalar parameter does not preserve equality with `s.zeros256(...)`; establish the relation via a helper `ensures` postcondition or compute it inside the helper)",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 129.514,
+          "verify_s": 0.014,
+          "cost": 0.005164,
+          "api_attempts": 3,
+          "finish_reason": "stop",
+          "code_chars": 1120
+        },
+        {
+          "round": 4,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 25: unsupported `requires h == h0` in `fn hist_n`: not a linear comparison over numeric parameters, slice `.len`, and integer constants",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 25.35,
+          "verify_s": 0.014,
+          "cost": 0.00082,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1191
+        },
+        {
+          "round": 5,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of h2 found. The verifier's last word:\nrefused: a place `wrote` range on a byte-mode mutable run: not here yet\nin h2\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 74.422,
+          "verify_s": 0.0,
+          "cost": 0.002742,
+          "api_attempts": 2,
+          "finish_reason": "stop",
+          "code_chars": 1199
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__wirth__ring_vm",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "wirth",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.008746,
+      "wall_s": 10.74,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 9.947,
+          "verify_s": 0.321,
+          "cost": 0.008746,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1234
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__mode__tag_codec",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "mode",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.035694,
+      "wall_s": 6.46,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 5.798,
+          "verify_s": 0.197,
+          "cost": 0.035694,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1144
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__current__ct_limbs",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "current",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "parse_other",
+      "error_classes": [
+        "parse_other"
+      ],
+      "total_cost_usd": 0.007808,
+      "wall_s": 7.98,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "parse",
+          "error_class": "parse_other",
+          "error_msg": "ct_limbs.ode: line 7: declare `const K: u64 = ...` at file scope. Inside a function bind a local with `let k = ...`.",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 3.349,
+          "verify_s": 0.0,
+          "cost": 0.004482,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 488
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.515,
+          "verify_s": 0.19,
+          "cost": 0.003327,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 487
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__current__ct_limbs",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "current",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.017847,
+      "wall_s": 4.34,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.671,
+          "verify_s": 0.193,
+          "cost": 0.017847,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 471
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__wirth__ring_vm",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "wirth",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.002408,
+      "wall_s": 18.94,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 18.141,
+          "verify_s": 0.322,
+          "cost": 0.002408,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1313
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__current__ct_limbs",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "current",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000239,
+      "wall_s": 8.68,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 8.013,
+          "verify_s": 0.196,
+          "cost": 0.000239,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 701
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__current__arena_hist",
+      "model": "google/gemini-helium",
+      "arm": "current",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.026537,
+      "wall_s": 19.08,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 18.191,
+          "verify_s": 0.408,
+          "cost": 0.026537,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 930
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__mode__arena_hist",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "mode",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.041354,
+      "wall_s": 11.66,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `accumulate` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 5.233,
+          "verify_s": 0.03,
+          "cost": 0.020796,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1004
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 5.192,
+          "verify_s": 0.274,
+          "cost": 0.020558,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1005
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__mode__ct_limbs",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "mode",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.017736,
+      "wall_s": 4.05,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.4,
+          "verify_s": 0.191,
+          "cost": 0.017736,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 468
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__wirth__ring_vm",
+      "model": "google/gemini-helium",
+      "arm": "wirth",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.026388,
+      "wall_s": 18.91,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 18.123,
+          "verify_s": 0.316,
+          "cost": 0.026388,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1193
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__current__ring_vm",
+      "model": "google/gemini-helium",
+      "arm": "current",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.02703,
+      "wall_s": 18.67,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 17.852,
+          "verify_s": 0.365,
+          "cost": 0.02703,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 990
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__wirth__ct_limbs",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "wirth",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.017694,
+      "wall_s": 4.44,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.79,
+          "verify_s": 0.193,
+          "cost": 0.017694,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 477
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__mode__ct_limbs",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "mode",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001279,
+      "wall_s": 8.64,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 7.983,
+          "verify_s": 0.191,
+          "cost": 0.001279,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 487
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__current__tag_codec",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "current",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.002244,
+      "wall_s": 17.14,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 16.472,
+          "verify_s": 0.203,
+          "cost": 0.002244,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1506
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__current__tag_codec",
+      "model": "google/gemini-helium",
+      "arm": "current",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.029021,
+      "wall_s": 20.36,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 19.678,
+          "verify_s": 0.204,
+          "cost": 0.029021,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1512
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__current__tag_codec",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "current",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "infra_error",
+      "error_classes": [
+        "infra_error"
+      ],
+      "total_cost_usd": 0.007994,
+      "wall_s": 45.38,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of accord_gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq found. The verifier's last word:\nrefused: what a called function's contract says of its arguments is not followed\nin accord_gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 20.23,
+          "verify_s": 0.0,
+          "cost": 0.004863,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1380
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 23.623,
+          "verify_s": 0.458,
+          "cost": 0.00313,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1120
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__wirth__ring_vm",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "wirth",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.023104,
+      "wall_s": 6.26,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 5.384,
+          "verify_s": 0.406,
+          "cost": 0.023104,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 964
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__current__ring_vm",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "current",
+      "task": "ring_vm",
+      "strict_pass": false,
+      "passed_round": null,
+      "rounds_used": 2,
+      "first_error_class": "infra_error",
+      "error_classes": [
+        "infra_error",
+        "api_error"
+      ],
+      "total_cost_usd": 0.000594,
+      "wall_s": 492.5,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: \nfs 0 1:1\nfs 18446744073709551615 1:-1\nfs 0 2:1\nfs 18446744073709551615 2:-1\nfs 0 3:1\nfs 18446744073709551615 3:-1\nfs 0 4:1\nfs 18446744073709551615 4:-1\nfs 0 5:1\nfs 18446744073709551615 5:-1\nfs 0 6:1\nfs 18446744073709551615 6:-1\nfs 0 7:1\nfs 18446744073709551615 7:-1\nfs 0 8:1\nfs 18446744073709551615 8:-1\nfs 0 9:1\nfs 18446744073709551615 9:-1\nfs 0 10:1\nfs 18446744073709551615 10:-1\nfs 0 11:1\nfs 18446744073709551615 11:-1\nfs 0 12:1\nfs 18446744073709551615 12:-1\nfs 0 13:1\nfs 18446744073709551615 13:-1\nfs 0 14:1\nfs 18446744073709551615 14:-1\nfs 0 15:1\nfs 18446744073709551615 15:-1\nfs -512 4:1\nfs 18446744073709551607 4:-1\nfs 18446744073709551616 2:-1 6:-1\nfs 18446744073709547520 7:-1\nfs 64 2:-1\ngs 18446744073709551614 27:-1\nat 100\n\nin accord_r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 22.291,
+          "verify_s": 0.0,
+          "cost": 0.000594,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1035
+        },
+        {
+          "round": 2,
+          "stage": "api_error",
+          "error_class": "api_error",
+          "error_msg": "deepseek/deepseek-v4.1-flash-1214 exhausted its completion budget on reasoning (attempt 4, max_tokens=65536, reasoning_tokens=65536, content_chars=0, total_cost=$0.0182)",
+          "api_s": 0.0,
+          "verify_s": 0.0,
+          "cost": 0.0
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__mode__ct_limbs",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "mode",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.004444,
+      "wall_s": 3.84,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.172,
+          "verify_s": 0.191,
+          "cost": 0.004444,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 485
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__wirth__tag_codec",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "wirth",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.002741,
+      "wall_s": 14.92,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 14.242,
+          "verify_s": 0.2,
+          "cost": 0.002741,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1552
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__wirth__ct_limbs",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "wirth",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.004474,
+      "wall_s": 3.79,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 3.114,
+          "verify_s": 0.193,
+          "cost": 0.004474,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 503
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__mode__tag_codec",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "mode",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "infra_error",
+      "error_classes": [
+        "infra_error"
+      ],
+      "total_cost_usd": 0.015114,
+      "wall_s": 16.57,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: prove: no proof of accord_gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq found. The verifier's last word:\nrefused: what a called function's contract says of its arguments is not followed\nin accord_gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq\n\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 8.613,
+          "verify_s": 0.0,
+          "cost": 0.008969,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1480
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 6.517,
+          "verify_s": 0.366,
+          "cost": 0.006145,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 996
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__mode__ct_limbs",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "mode",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000291,
+      "wall_s": 10.21,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 9.555,
+          "verify_s": 0.193,
+          "cost": 0.000291,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 714
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__mode__tag_codec",
+      "model": "google/gemini-helium",
+      "arm": "mode",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.021641,
+      "wall_s": 14.85,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 14.186,
+          "verify_s": 0.205,
+          "cost": 0.021641,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1525
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__current__ring_vm",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "current",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.008652,
+      "wall_s": 10.29,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 9.511,
+          "verify_s": 0.306,
+          "cost": 0.008652,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1208
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__current__ct_limbs",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "current",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001296,
+      "wall_s": 9.62,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 8.949,
+          "verify_s": 0.214,
+          "cost": 0.001296,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 508
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__current__arena_hist",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "current",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.001645,
+      "wall_s": 28.84,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `hist_update` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 25.587,
+          "verify_s": 0.03,
+          "cost": 0.00156,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1017
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 2.01,
+          "verify_s": 0.269,
+          "cost": 8.5e-05,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1018
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__current__ct_limbs",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "current",
+      "task": "ct_limbs",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000392,
+      "wall_s": 4.8,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "ctuud3omxyzowsltq5jrtjjeik7wfr7lgesm37qe5damwfrde6jq",
+          "native_ok": true,
+          "api_s": 4.145,
+          "verify_s": 0.186,
+          "cost": 0.000392,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 544
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__mode__ring_vm",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "mode",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.026036,
+      "wall_s": 6.68,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 5.889,
+          "verify_s": 0.316,
+          "cost": 0.026036,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1197
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__mode__arena_hist",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "mode",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001803,
+      "wall_s": 13.99,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 13.12,
+          "verify_s": 0.388,
+          "cost": 0.001803,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 860
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__mode__ring_vm",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "mode",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001419,
+      "wall_s": 11.69,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 10.863,
+          "verify_s": 0.355,
+          "cost": 0.001419,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 965
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__mode__tag_codec",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "mode",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000636,
+      "wall_s": 7.57,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 6.9,
+          "verify_s": 0.204,
+          "cost": 0.000636,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1506
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__wirth__ring_vm",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "wirth",
+      "task": "ring_vm",
+      "strict_pass": false,
+      "passed_round": null,
+      "rounds_used": 5,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error",
+        "compile_other",
+        "compile_other",
+        "lower_or_ir_error",
+        "infra_error"
+      ],
+      "total_cost_usd": 0.003295,
+      "wall_s": 40.09,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "ring_vm.ode: line 33: unsupported `requires k <= ops.len / 2` in `fn run`: operator `/` is not linear in `requires` (use `aligned(p, A)` for alignment)",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 24.307,
+          "verify_s": 0.015,
+          "cost": 0.001424,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1392
+        },
+        {
+          "round": 2,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "compile_other",
+          "error_msg": "ring_vm.ode: line 34: unsupported `ensures result <= k` in `fn run`: the scalar result contract is an equation `result == EXPR`. A return refinement such as `-> u64 in 0..B` gives a constant bound only, not a relation to another input.",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 4.327,
+          "verify_s": 0.015,
+          "cost": 0.00047,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1392
+        },
+        {
+          "round": 3,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "compile_other",
+          "error_msg": "ring_vm.ode: line 43: nested function call inside compound expression is not allowed; bind each call result sequentially, starting with `let t = step(...)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 3.18,
+          "verify_s": 0.025,
+          "cost": 0.000519,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1354
+        },
+        {
+          "round": 4,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "ring_vm.ode: line 32: fn `run` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 3.53,
+          "verify_s": 0.03,
+          "cost": 0.000597,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1393
+        },
+        {
+          "round": 5,
+          "strict_pass": false,
+          "stage": "infra",
+          "error_class": "infra_error",
+          "error_msg": "grader rc=1: refused with a proof in step: return value in rax violates contract bound `result < 1`\n",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 2.25,
+          "verify_s": 0.0,
+          "cost": 0.000284,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1394
+        }
+      ]
+    },
+    {
+      "cell_id": "anthropic__claude-haiku-5.5__current__ring_vm",
+      "model": "anthropic/claude-haiku-5.5",
+      "arm": "current",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.001451,
+      "wall_s": 10.71,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 9.912,
+          "verify_s": 0.326,
+          "cost": 0.001451,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1334
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-astra__current__ring_vm",
+      "model": "openai/gpt-6.2-astra",
+      "arm": "current",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.027047,
+      "wall_s": 7.33,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 6.551,
+          "verify_s": 0.316,
+          "cost": 0.027047,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1205
+        }
+      ]
+    },
+    {
+      "cell_id": "mistralai__mistral-5-flash__wirth__tag_codec",
+      "model": "mistralai/mistral-5-flash",
+      "arm": "wirth",
+      "task": "tag_codec",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.000908,
+      "wall_s": 13.31,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "gdvfzaqvahr3ua6j7nolew67yosfzzx7o3wgb4travdznfudmbsq",
+          "native_ok": true,
+          "api_s": 12.619,
+          "verify_s": 0.207,
+          "cost": 0.000908,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1483
+        }
+      ]
+    },
+    {
+      "cell_id": "deepseek__deepseek-v4.1-flash-1214__mode__ring_vm",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "arm": "mode",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.004619,
+      "wall_s": 67.08,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 66.288,
+          "verify_s": 0.318,
+          "cost": 0.004619,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1261
+        }
+      ]
+    },
+    {
+      "cell_id": "google__gemini-helium__mode__arena_hist",
+      "model": "google/gemini-helium",
+      "arm": "mode",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.019318,
+      "wall_s": 13.62,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 12.72,
+          "verify_s": 0.414,
+          "cost": 0.019318,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 958
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__wirth__arena_hist",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "wirth",
+      "task": "arena_hist",
+      "strict_pass": true,
+      "passed_round": 2,
+      "rounds_used": 2,
+      "first_error_class": "lower_or_ir_error",
+      "error_classes": [
+        "lower_or_ir_error"
+      ],
+      "total_cost_usd": 0.011988,
+      "wall_s": 13.35,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": false,
+          "stage": "verify",
+          "error_class": "lower_or_ir_error",
+          "error_msg": "arena_hist.ode: line 23: fn `count_bytes` (x86_64): lowered stack usage is 16 bytes (local 16 B), exceeding declared `stack(0)`",
+          "contract_b32": null,
+          "native_ok": false,
+          "api_s": 7.148,
+          "verify_s": 0.028,
+          "cost": 0.006568,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1109
+        },
+        {
+          "round": 2,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "qzv3kxucfjxyzbhv5iygfdtha75fpiqbtcvqm3pg7xmbwhmaxheq",
+          "native_ok": true,
+          "api_s": 4.963,
+          "verify_s": 0.274,
+          "cost": 0.00542,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1110
+        }
+      ]
+    },
+    {
+      "cell_id": "openai__gpt-6.2-sol__mode__ring_vm",
+      "model": "openai/gpt-6.2-sol",
+      "arm": "mode",
+      "task": "ring_vm",
+      "strict_pass": true,
+      "passed_round": 1,
+      "rounds_used": 1,
+      "first_error_class": null,
+      "error_classes": [],
+      "total_cost_usd": 0.008599,
+      "wall_s": 9.22,
+      "rounds": [
+        {
+          "round": 1,
+          "strict_pass": true,
+          "stage": "passed",
+          "error_class": null,
+          "error_msg": "",
+          "contract_b32": "r6wxvmrsm2allhsfes4cg7o45xtqaqx6fja3wkm2i6qm5dj6guqa",
+          "native_ok": true,
+          "api_s": 8.427,
+          "verify_s": 0.319,
+          "cost": 0.008599,
+          "api_attempts": 1,
+          "finish_reason": "stop",
+          "code_chars": 1231
+        }
+      ]
+    }
+  ]
+}
