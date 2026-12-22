@@ -1932,16 +1932,6 @@ def knownXor (x y : Row) : List Known → Option Nat
   | .xor v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownXor x y more
   | _ :: more => knownXor x y more
 
-/-- If `r` is a single unknown `v` with `Known.xor v a b` in `known`, return `(a, b)`. -/
-def knownXorParts (r : Row) (known : List Known) : Option (Row × Row) :=
-  if r.constant == 0 then
-    match varIdx r.coeff 0 with
-    | some v => known.findSome? fun
-      | .xor v' a b => if v' == v then some (a, b) else none
-      | _ => none
-    | none => none
-  else none
-
 /-- The tightest upper bound available to `rowBoundedBy`, read once rather than once per width. -/
 def bitCeiling (facts : List Row) (r : Row) : Option Int :=
   match Lin.isConst r with
@@ -1997,22 +1987,6 @@ def xorConstFold (facts : List Row) (x y : Row) : Option Row :=
   | some cx, some cy =>
     if 0 ≤ cx ∧ 0 ≤ cy then some (Lin.const (((cx.toNat ^^^ cy.toNat) % M64 : Nat) : Int)) else none
   | _, _ => none
-
-/-- One-sided self-cancellation helper: if `x` is a known XOR `(a ^ b)`, cancel matching `y`. -/
-def xorCancelOne (s : Sym) (x y : Row) : Option Row :=
-  match knownXorParts x s.known with
-  | some (a, b) =>
-    if plainEq s.facts b y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) a) then some a
-    else if plainEq s.facts a y && plain s.facts (Lin.sub (Lin.const (M64 - 1)) b) then some b
-    else none
-  | none => none
-
-/-- Symmetric self-cancellation helper `(a ^ b) ^ b = a` for `symXorKnown`: tries decomposing `x`
-against `y`, and if that does not match, falls through to decomposing `y` against `x`. -/
-def xorCancel (s : Sym) (x y : Row) : Option Row :=
-  match xorCancelOne s x y with
-  | some r => some r
-  | none => xorCancelOne s y x
 
 /-- Remove one element syntactically equal (`Lin.same`) to `r` from `l` if present. -/
 def eraseSame (r : Row) : List Row → Option (List Row)
@@ -2102,26 +2076,23 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
     match xorConstFold s.facts x y with
     | some r => (r, s)
     | none =>
-      match xorCancel s x y with
-      | some r => (r, s)
-      | none =>
-        if isBit s.facts x && isBit s.facts y then
-          symXorBitKnown s x y
-        else
-          match knownXorEq s.facts x y s.known with
-          | some v => (Lin.var v, s)
+      if isBit s.facts x && isBit s.facts y then
+        symXorBitKnown s x y
+      else
+        match knownXorEq s.facts x y s.known with
+        | some v => (Lin.var v, s)
+        | none =>
+          match knownXorFlat s x y with
+          | some r => (r, s)
           | none =>
-            match knownXorFlat s x y with
-            | some r => (r, s)
-            | none =>
-              let v := s.nvars
-              let rv := Lin.var v
-              (rv,
-                { s with
-                  nvars := v + 1,
-                  known := .xor v x y :: s.known,
-                  facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
-                    Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
+            let v := s.nvars
+            let rv := Lin.var v
+            (rv,
+              { s with
+                nvars := v + 1,
+                known := .xor v x y :: s.known,
+                facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
+                  Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
 
 def knownMul64Eq (facts : List Row) (x y : Row) : List Known → Option Nat
   | [] => none

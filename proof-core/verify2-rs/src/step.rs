@@ -1487,11 +1487,6 @@ fn known_xor_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     best.map(r_var)
 }
 
-fn known_xor_parts(st: &SymState, r: &Row) -> Option<(Row, Row)> {
-    let v = r_var_idx(r)?;
-    st.xor_parts.get(&v).cloned()
-}
-
 fn erase_same(r: &Row, bag: &mut Vec<Row>) -> bool {
     if let Some(pos) = bag.iter().position(|a| a == r) {
         bag.remove(pos);
@@ -1610,22 +1605,6 @@ fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     Some(r_const_u64(ax ^ ay))
 }
 
-fn xor_cancel_one(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    let m64 = r_const_u64(M64_U64);
-    let (a, b) = known_xor_parts(st, x)?;
-    if plain_eq(st, &b, y) && st.facts.plain(&r_sub(&m64, &a)) {
-        return Some(a);
-    }
-    if plain_eq(st, &a, y) && st.facts.plain(&r_sub(&m64, &b)) {
-        return Some(b);
-    }
-    None
-}
-
-fn xor_cancel(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    xor_cancel_one(st, x, y).or_else(|| xor_cancel_one(st, y, x))
-}
-
 fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     let one = r_const_i64(1);
     if y.v.is_empty() && y.c.is_zero() {
@@ -1675,9 +1654,6 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
         return y.clone();
     }
     if let Some(r) = xor_const_fold(st, x, y) {
-        return r;
-    }
-    if let Some(r) = xor_cancel(st, x, y) {
         return r;
     }
     if is_bit(st, x) && is_bit(st, y) {
