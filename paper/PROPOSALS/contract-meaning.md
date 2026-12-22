@@ -106,6 +106,7 @@ for `u32`.
    show, and there would be two ways to write one program.
 3. **Use 32-bit instructions for `u32` values.** The tables would need new rows, and their size is
    capped. That decision belongs with a larger one: following word operations in general registers.
+   (Decided since: the cap is gone, and these instructions will be added.)
 4. **Let the verifiers read the contract of a function themselves**, as they read an executable's. Then
    nobody would rely on `ode2_ocl.py` for what a contract means. The typed readers are most of that
    work, which is left for another proposal.

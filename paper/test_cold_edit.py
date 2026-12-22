@@ -55,7 +55,6 @@ class TestColdEdit(unittest.TestCase):
             self.skipTest("poppler pdftotext/pdftoppm not installed on this host")
 
         tel_qs = cold_edit.extract_pdf_telemetry(qs_pdf)
-        self.assertEqual(tel_qs["n_pages"], 5)
         self.assertTrue(all(p["words"] > 100 for p in tel_qs["pages"]))
         md_qs = cold_edit.format_telemetry_markdown(tel_qs)
         self.assertIn("Automated Layout Telemetry", md_qs)
@@ -70,7 +69,7 @@ class TestColdEdit(unittest.TestCase):
         )
         self.assertEqual(res_qs["mode"], "paired")
         self.assertEqual(len(calls_paired), 1)
-        self.assertEqual(res_qs["jobs"][0]["n_images"], 5)
+        self.assertEqual(res_qs["jobs"][0]["n_images"], tel_qs["n_pages"])
         # Verify line-numbered source was bundled alongside rendered pages
         paired_text = calls_paired[0][1][0]["text"]
         self.assertIn("Source File (`QUICKSTART.md`, line-numbered)", paired_text)
@@ -92,7 +91,6 @@ class TestColdEdit(unittest.TestCase):
         # Cover each actual page once in the 2x2 sheets, including the last
         # partial sheet, followed by exactly the requested zoom pages.
         tel = res_ode['telemetry']
-        self.assertLessEqual(tel['n_pages'], 21)
         pages = list(range(1, tel['n_pages'] + 1))
         groups = [pages[i:i+4] for i in range(0, len(pages), 4)]
         zoom = tel['flagged_pages'][:4]

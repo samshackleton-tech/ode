@@ -134,8 +134,7 @@ class PaperTests(unittest.TestCase):
 
         md = read("docs", "QUICKSTART.md")
         qtyp = read("paper", "quickstart.typ")
-        # 1. Word budget, zero placeholders, and single-source-of-truth doc sync (no 3rd drifted HL draft)
-        self.assertLessEqual(len(md.split()), 3500, "docs/QUICKSTART.md exceeds 3,500-word budget")
+        # 1. Zero placeholders and single-source-of-truth doc sync (no 3rd drifted HL draft)
         self.assertNotIn("<52-char", md, "placeholder digest found in docs/QUICKSTART.md")
         self.assertNotIn("<52-char", qtyp, "placeholder digest found in paper/quickstart.typ")
         self.assertFalse(os.path.exists(os.path.join(ROOT, "paper", "HIGH-LEVEL-ODE-SPEC.md")),

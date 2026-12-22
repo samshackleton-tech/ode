@@ -17,7 +17,7 @@ The table below lists each file in this folder and what it does.
 | `cross.py` | Runs each runnable row on the processor of the machine it is started on, from random states, and compares what the processor leaves (registers, flags, vector lanes, memory, and faults) with what the row says. |
 | `test_arm64.py` | The tests: on any machine, the instruction words and decoding; on an AArch64 machine with clang, comparison against the processor. |
 | `results/` | What `cross.py --out` wrote on each processor tested (`apple-m6.json`, `ampereone.json`). |
-| `agree/` | A standalone Lean 4 package proving that **all 73 of the 73 rows** of `arm64.tab` (77 top-level agreement theorems — every row plus stack-pointer alignment fault theorems for `ldr64_sp`, `str64_sp`, `ldr128_sp`, and `str128_sp` — and 2,361 concrete 32-bit instruction words cross-checked against `word.py`) agree with Google DeepMind's `arm64-semantics`. |
+| `agree/` | A standalone Lean 4 package proving that **every row** of `arm64.tab` (77 top-level agreement theorems — every row plus stack-pointer alignment fault theorems for `ldr64_sp`, `str64_sp`, `ldr128_sp`, and `str128_sp` — and 2,361 concrete 32-bit instruction words cross-checked against `word.py`) agree with Google DeepMind's `arm64-semantics`. |
 
 The effect language and its interpreter on numbers are shared with the x86-64 table: `../core/table.py`
 and `../core/conc.py`. Three small additions were made to those two files for AArch64:

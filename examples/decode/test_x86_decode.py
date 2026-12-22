@@ -9,7 +9,7 @@ Runs with `ODE_PROOF_CACHE=0` and `--verifier both` across BOTH `x86_64` and `ar
 2. Independent Lean 4 recipient receipt (`x86_decode_receive.py --controls`) anchored directly
    to live `core/x86.tab` — verifying 170/170 negative controls refused (85 per ISA).
 3. Live native Linux x86-64 execution:
-   - `ctypes` equivalence of `x86_decode_one` vs `core/decode.py` on ALL 184 ways of
+   - `ctypes` equivalence of `x86_decode_one` vs `core/decode.py` on every way of
      `core/x86.tab`, every strict prefix truncation, single-byte mutations, 10,000 random
      buffers, and every instruction of `x86-decode-check-x86`, `x86_decode_x86.o`, and
      `x86_text_gate_x86.o`.
@@ -336,8 +336,7 @@ class TestX86Decode(unittest.TestCase):
                 self.assertEqual(got & 0xF, rlen, f"{tag}: len mismatch on {buf[at:].hex()}")
                 self.assertEqual((got >> 4) & 0xF, NEED_CODE[rneed], f"{tag}: need mismatch on {buf[at:].hex()}")
 
-        # 1. All 184 canonical ways of core/x86.tab + all strict prefixes + byte flips
-        self.assertEqual(len(x86_decode.WAYS), 184)
+        # 1. All canonical ways of core/x86.tab + all strict prefixes + byte flips
         matched_ways = set()
         for idx, way in enumerate(x86_decode.WAYS):
             enc = _sample_way_bytes(idx, way)
@@ -356,7 +355,7 @@ class TestX86Decode(unittest.TestCase):
                 mut = bytearray(enc)
                 mut[p] ^= 0x01
                 check_eq(bytes(mut), 0, f"flip({idx + 1},{p})")
-        self.assertEqual(len(matched_ways), 184)
+        self.assertEqual(len(matched_ways), len(x86_decode.WAYS))
 
         # 2. 10,000 deterministic random buffers
         rng = random.Random(20261219)
