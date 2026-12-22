@@ -95,6 +95,7 @@ THEOREMS = [
     "ArmAgree.agree_mul32_rrr",
     "ArmAgree.agree_add32_rri",
     "ArmAgree.agree_sub32_rri",
+    "ArmAgree.agree_ror32_rri",
     "ArmAgree.agree_svc0",
 ]
 ALLOWED_AXIOMS = "[propext, Classical.choice, Quot.sound]"

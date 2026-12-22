@@ -1066,7 +1066,7 @@ class HLLower:
         touching unsupported operators (`*%`) or out-of-range exact results."""
         if isinstance(e, Num):
             return e
-        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*%32", "*", "/", "%", "<<", ">>", "&", "|", "^"):
+        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*%32", "*", "/", "%", "<<", ">>", ">>>", "&", "|", "^"):
             l = self._fold_const_num(e.left)
             r = self._fold_const_num(e.right)
             if isinstance(l, Num) and isinstance(r, Num):
@@ -1182,16 +1182,17 @@ class HLLower:
                 else:
                     self._eval_scalar(BinOp("&", e.left, Num(e.right.val - 1, e.line), e.line), dst)
                 return
-            if e.op in ("<<", ">>"):
+            if e.op in ("<<", ">>", ">>>"):
+                last = 31 if e.op == ">>>" else 63
                 if not isinstance(e.right, Num):
                     raise HLErr(
                         f"{self.src}: line {e.line}: shift amount `{_expr_brief(e.right)}` must be a "
-                        f"compile-time constant in `0..63` (use a `const`/`let` constant, `unroll`, or a small `if` ladder over concrete shift counts)"
+                        f"compile-time constant in `0..{last}` (use a `const`/`let` constant, `unroll`, or a small `if` ladder over concrete shift counts)"
                     )
                 k = e.right.val
-                if k < 0 or k > 63:
+                if k < 0 or k > last:
                     raise HLErr(
-                        f"{self.src}: line {e.line}: shift amount `{k}` out of range (must be in `0..63`)"
+                        f"{self.src}: line {e.line}: shift amount `{k}` out of range (must be in `0..{last}`)"
                     )
                 if isinstance(e.left, Var) and self.var_loc.get(e.left.name, (None,))[0] == "reg":
                     lreg = self.var_loc[e.left.name][1]
@@ -1205,7 +1206,9 @@ class HLLower:
                 if self.arch == "x86_64":
                     if lreg != dst:
                         self.emit(e.line, f"mov {dst}, {lreg}")
-                    self.emit(e.line, f"{'shl' if e.op == '<<' else 'shr'} {dst}, {k}")
+                    self.emit(e.line, f"ror {X86_REG32[dst]}, {k}" if e.op == ">>>" else f"{'shl' if e.op == '<<' else 'shr'} {dst}, {k}")
+                elif e.op == ">>>":
+                    self.emit(e.line, f"ror {_arm_w(dst)}, {_arm_w(lreg)}, {k}")
                 else:
                     self.emit(e.line, f"{'lsl' if e.op == '<<' else 'lsr'} {dst}, {lreg}, {k}")
                 return
@@ -1516,6 +1519,9 @@ class HLLower:
             cands = [nm for nm in self.callee_param_names
                      if nm.endswith(call.name) or call.name.endswith(nm)]
             hint = f" (did you mean `{cands[0]}`?)" if len(cands) == 1 else ""
+            if call.name in ("rotl", "rotr") and len(call.args) == 2 and isinstance(call.args[1], Num) and 0 < call.args[1].val < 32:
+                k = call.args[1].val
+                hint = f"; a `u32` is turned right by `>>>`: write `{_expr_brief(call.args[0])} >>> {k if call.name == 'rotr' else 32 - k}`"
             raise HLErr(f"{self.src}: line {call.line}: unknown function `{call.name}`{hint}")
         c_abi_regs = ARM_ARGS if self.arch == "arm64" else X86_ARGS
         arg_regs = self.callee_arg_regs.get(call.name, c_abi_regs)

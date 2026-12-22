@@ -504,6 +504,7 @@ def _const_eval_binop(op, a, b):
     if op == "^": return a ^ b
     if op == "<<" and 0 <= b < 64: return a << b
     if op == ">>" and 0 <= b < 64: return a >> b
+    if op == ">>>" and 0 <= b < 32: return ((a & 0xFFFFFFFF) >> b | a << (32 - b)) & 0xFFFFFFFF
     return None
 
 
@@ -1004,7 +1005,7 @@ def _clobber_sensitive_vars(e, is_vec=False):
             if enm not in _used_vars_expr(e.cond) and enm not in _used_vars_expr(e.then_e):
                 u.discard(enm)
         return u
-    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*", "/", "%", "<<", ">>", "&", "|", "^"):
+    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*", "/", "%", "<<", ">>", ">>>", "&", "|", "^"):
         if isinstance(e.left, Var) and isinstance(e.right, Num):
             return set()
         if e.op in ("+", "+%", "+%32", "*", "&", "|", "^") and isinstance(e.left, Num) and isinstance(e.right, Var):

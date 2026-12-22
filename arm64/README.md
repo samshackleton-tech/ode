@@ -81,7 +81,7 @@ the system reserves it. Control-flow rows (`b`, `b_eq`, `b_ne`, `b_hs`, `b_lo`, 
 their bit encodings are compared directly against `clang` in `test_arm64.py`, and all nine control-flow
 rows are proved in `agree/`.
 
-The tests give `cross.py` 23 tables with one row changed (a wrong effect, a wrong displacement unit, a
+The tests give `cross.py` 24 tables with one row changed (a wrong effect, a wrong displacement unit, a
 missing or extra alignment fault, flipped comparison flags, wrong load width, wrong lane permutation, or
 swapped register fields in the instruction word). Each change must be caught, and is.
 

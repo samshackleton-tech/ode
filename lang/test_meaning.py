@@ -451,12 +451,12 @@ class TestMeaning(unittest.TestCase):
                 check(body)
 
     def test_07_a_wrap_of_words_is_one_instruction(self):
-        """`+%`, `-%` and `*%` of `u32` values: one 32-bit instruction each, with or without `u32(...)` around it, and
+        """`+%`, `-%`, `*%` and `>>>` of `u32` values: one 32-bit instruction each, with or without `u32(...)` around it, and
         what the machine computes is what the contract says."""
         programs = {
             "add3": ("x +% y +% z", ["add", "add"]), "less": ("x -% y", ["sub"]), "times": ("x *% y", ["mul"]),
             "cut": ("u32(x +% y)", ["add"]), "step": ("x *% 1664525 +% 1013904223", ["mul", "add"]), "minus": ("x -% 7", ["sub"]),
-            "mixed": ("(x ^ y) +% (z & 65535)", ["add"]), "wide": ("u32(u64(x) +% u64(y))", []),
+            "mixed": ("(x ^ y) +% (z & 65535)", ["add"]), "wide": ("u32(u64(x) +% u64(y))", []), "turn": ("(x ^ y) >>> 7", ["ror"]),
         }
         for name, (expr, want) in programs.items():
             source = f'extern "C" fn {name}(x: u32, y: u32, z: u32) -> u32\n    ensures result == {expr}\n    stack(0)\n{{\n    return {expr}\n}}\n'
@@ -467,7 +467,7 @@ class TestMeaning(unittest.TestCase):
                     with self.subTest(name, arch=arch):
                         *_, fns = odec.source(source, str(path), target=arch)
                         lines = [x for x in fns[0][2] if not x.endswith(":")]
-                        narrow = [x for x in lines if x.split()[0] in ("add", "sub", "mul", "imul") and re.match(r"\w+ (e|w\d|r\d+d)", x)]
+                        narrow = [x for x in lines if x.split()[0] in ("add", "sub", "mul", "imul", "ror") and re.match(r"\w+ (e|w\d|r\d+d)", x)]
                         self.assertEqual([x.split()[0].replace("imul", "mul") for x in narrow], want, lines)
                         if want:
                             self.assertFalse(any(re.match(r"mov (e\w+|r\d+d|w\d+), (e|r\d+d|w)", x) for x in lines), lines)

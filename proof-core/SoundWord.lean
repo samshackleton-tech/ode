@@ -27,6 +27,7 @@ def Node.value (inp : Nat → Nat → Nat) (ρ : Nat → Int) (g : Nat → Nat) 
   | .input j k => inp j k
   | .add xs => sumTerms g xs % W32
   | .xor a b => g a ^^^ g b
+  | .mul a b => g a * g b % W32
   | .band a b => g a &&& g b
   | .rotr a n => Ode.rotr (g a) n
   | .shl a n => (g a <<< n) % W32
@@ -57,6 +58,9 @@ theorem Node.value_congr {inp : Nat → Nat → Nat} {ρ ρ' : Nat → Int} {g g
     simp only [Node.value]
     rw [sumTerms_congr (fun j m => hg j m)]
   | xor a b =>
+    simp only [Node.value]
+    rw [hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
+  | mul a b =>
     simp only [Node.value]
     rw [hg a (by simp [Node.parts]), hg b (by simp [Node.parts])]
   | band a b =>
@@ -150,11 +154,13 @@ theorem den_node {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} 
 /-! ## Putting a term into the table -/
 
 /-- A way of looking a term up that is right where it finds one: the term stands at the number given. -/
-class Looks (look : Node → Option Nat) (T : List Node) : Prop where
+class Looks (look : Tab) (T : List Node) : Prop where
   found : ∀ {n : Node} {i : Nat}, look n = some i → T[i]? = some n
+  node : ∀ {n : Node} {i : Nat}, look.arr[i]? = some n → T[i]? = some n
 
 /-- The table's own index, as `Tab.find` reads it, is such a way. -/
-instance Tab.find_looks (t : Tab) : Looks t.find t.list where
+instance Tab.find_looks (t : Tab) : Looks t t.list where
+  node := fun h => by simpa [Tab.list] using h
   found := by
     intro n i h
     unfold Tab.find at h
@@ -291,6 +297,51 @@ theorem mem_mergeAdd {j : Nat} : ∀ {xs ys : List (Nat × Nat)},
             · exact Or.inl (Or.inr h)
             · exact Or.inr (Or.inr h)
 
+theorem nat_or_add_and (a b : Nat) : (a ||| b) + (a &&& b) = a + b := by
+  induction a using Nat.strongRecOn generalizing b with
+  | ind a ih =>
+    by_cases ha : a = 0
+    · subst ha; simp
+    · have h := ih (a / 2) (Nat.div_lt_self (by omega) (by decide)) (b / 2)
+      have o2 : (a ||| b) / 2 = a / 2 ||| b / 2 := Nat.or_div_two
+      have a2 : (a &&& b) / 2 = a / 2 &&& b / 2 := Nat.and_div_two
+      have om : (a ||| b) % 2 = (if a % 2 = 1 ∨ b % 2 = 1 then 1 else 0) := by
+        have := @Nat.or_mod_two_eq_one a b
+        split <;> rename_i c
+        · exact this.mpr c
+        · have : ¬ (a ||| b) % 2 = 1 := fun h => c (this.mp h)
+          omega
+      have am : (a &&& b) % 2 = (if a % 2 = 1 ∧ b % 2 = 1 then 1 else 0) := by
+        have := @Nat.and_mod_two_eq_one a b
+        split <;> rename_i c
+        · exact this.mpr c
+        · have : ¬ (a &&& b) % 2 = 1 := fun h => c (this.mp h)
+          omega
+      split at om <;> split at am <;> omega
+
+theorem sumTerms_scale (g : Nat → Nat) (c : Nat) :
+    ∀ xs : List (Nat × Nat), sumTerms g (scaleTerms c xs) % W32 = c * sumTerms g xs % W32
+  | [] => rfl
+  | (a, k) :: xs => by
+    have ih := sumTerms_scale g c xs
+    unfold scaleTerms at ih ⊢
+    have e : c * (k * g a + sumTerms g xs) = k * c * g a + c * sumTerms g xs := by
+      rw [Nat.mul_add, ← Nat.mul_assoc, Nat.mul_comm c k]
+    have m : (k * c % W32 * g a) % W32 = (k * c * g a) % W32 := by rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+    simp only [List.map_cons, List.filter_cons, sumTerms]
+    split
+    · simp only [sumTerms]; rw [e, Nat.add_mod, ih, m, ← Nat.add_mod]
+    · rename_i z
+      have z : k * c % W32 = 0 := by simpa using z
+      rw [z, Nat.zero_mul] at m
+      rw [e, Nat.add_mod, ← m, ← ih]; simp
+
+theorem mem_scaleTerms {c j : Nat} {xs : List (Nat × Nat)} (h : j ∈ (scaleTerms c xs).map Prod.fst) : j ∈ xs.map Prod.fst := by
+  unfold scaleTerms at h
+  obtain ⟨p, hp, rfl⟩ := List.mem_map.mp h
+  obtain ⟨q, hq, rfl⟩ := List.mem_map.mp (List.mem_filter.mp hp).1
+  exact List.mem_map.mpr ⟨q, hq, rfl⟩
+
 /-- Exposing addends preserves the sum. If all the original terms are
     in the table, the exposed terms are there too. -/
 theorem addends_spec {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t : Tab} (hw : WFT t.list) (xs : List (Nat × Nat)) :
@@ -298,14 +349,21 @@ theorem addends_spec {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t : Tab} (h
     ((∀ j ∈ xs.map Prod.fst, j < t.list.length) → ∀ j ∈ (addends t xs).map Prod.fst, j < t.list.length) := by
   unfold addends
   split
-  next a =>
+  next a c =>
     have e : t.arr[a]? = t.list[a]? := by simp [Tab.list]
     rw [e]
     split
     next ys h =>
-      refine ⟨?_, fun ha j m => Nat.lt_trans (hw a _ h j m) (ha a (by simp))⟩
-      rw [show sumTerms (den inp ρ t.list) [(a, 1)] = den inp ρ t.list a by simp [sumTerms], den_node hw h]
-      simp only [Node.value, Nat.mod_mod]
+      have hd : den inp ρ t.list a = sumTerms (den inp ρ t.list) ys % W32 := by rw [den_node hw h]; rfl
+      split
+      next c1 =>
+        subst c1
+        refine ⟨?_, fun ha j m => Nat.lt_trans (hw a _ h j m) (ha a (by simp))⟩
+        rw [show sumTerms (den inp ρ t.list) [(a, 1)] = den inp ρ t.list a by simp [sumTerms], hd, Nat.mod_mod]
+      next =>
+        refine ⟨?_, fun ha j m => Nat.lt_trans (hw a _ h j (mem_scaleTerms m)) (ha a (by simp))⟩
+        rw [sumTerms_scale, show sumTerms (den inp ρ t.list) [(a, c)] = c * den inp ρ t.list a by simp [sumTerms], hd,
+          Nat.mul_mod, Nat.mul_mod c (_ % _), Nat.mod_mod]
     next r h =>
       split
       next hr =>
@@ -344,6 +402,20 @@ theorem wXor_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a
   cases Nat.le_total a b with
   | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
   | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.xor_comm]
+
+theorem wMul_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wMul a b t = (i, t'))
+    (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
+    Made inp ρ t.list t'.list i (den inp ρ t.list a * den inp ρ t.list b % W32) := by
+  have m := made (inp := inp) (ρ := ρ) h hw (by
+    intro j mj
+    simp only [Node.parts, List.mem_cons, List.mem_nil_iff, or_false] at mj
+    rcases mj with mj | mj <;> (rw [mj]; omega))
+  refine ⟨m.ext, m.wf, m.lt, ?_⟩
+  rw [m.den]
+  simp only [Node.value]
+  cases Nat.le_total a b with
+  | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
+  | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.mul_comm]
 
 theorem wAnd_made {inp : Nat → Nat → Nat} {ρ : Nat → Int} {t t' : Tab} {a b i : Nat} (h : wAnd a b t = (i, t'))
     (hw : WFT t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
@@ -503,6 +575,7 @@ theorem den_lt {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} (h
       | xor a b =>
         simp only [Node.value]
         exact Nat.xor_lt_two_pow (ih a (hw i _ h a (by simp [Node.parts]))) (ih b (hw i _ h b (by simp [Node.parts])))
+      | mul a b => exact Nat.mod_lt _ (by decide)
       | band a b =>
         simp only [Node.value]
         exact Nat.lt_of_le_of_lt Nat.and_le_left (ih a (hw i _ h a (by simp [Node.parts])))

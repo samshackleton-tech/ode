@@ -18,7 +18,7 @@
 # BITS    the instruction word's 32 bits, the highest first; blanks are for the eye. `0` and `1` are that
 #         bit. A letter is a field: every place with that letter, which must lie together, holds one number.
 # NOTES   `N=n*8`: the row's N is the field n times 8 (a displacement counted in units of its size).
-#         `I=32-i`: the row's I is 32 less the field i. `call=I`: the field is where the function called is
+#         `I=32-i`: the row's I is 32 less the field i. `S=p`: the field p holds S as well. `call=I`: the field is where the function called is
 #         (the file's relocations speak for it). `pc=I`: the field is a signed count of instruction words
 #         from this instruction to the target byte offset I (`I = pc + sign_extend(i) * 4`).
 #
@@ -79,6 +79,8 @@ lsl_ri       | lsl D64, S64, I              | .lsl .D .S I         | D = shl64(S
              = 1 10 100110 1 rrrrrr ssssss SSSSS DDDDD ; I=64-r I=63-s
 lsr_ri       | lsr D64, S64, I              | .lsr .D .S I         | D = shr64(S, I)
              = 1 10 100110 1 IIIIII 111111 SSSSS DDDDD
+ror32_rri    | ror D32, S32, I              | .ror32 .D .S I       | D = ror32(S, I)
+             = 0 00 100111 0 0 ppppp 0IIIII SSSSS DDDDD ; S=p
 orr_rrr      | orr D64, S64, P64            | .orr64 .D .S .P      | D = or64(S, P)
              = 1 01 01010 00 0 PPPPP 000000 SSSSS DDDDD
 and_rrr      | and D64, S64, P64            | .and64 .D .S .P      | D = and64(S, P)

@@ -91,7 +91,7 @@ theorem frameIds_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (wf
         refine ⟨by simp [hl], fun j hj => ?_⟩
         cases j with
         | zero =>
-          have hget : s.terms[i]? = some (Node.atom (Lin.word x)) := Looks.found (look := s.tab.find) hf
+          have hget : s.terms[i]? = some (Node.atom (Lin.word x)) := Looks.found (look := s.tab) hf
           obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp hget
           have hd := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hget
           have hnn : 0 ≤ ev ρ (Lin.word x) % W32i := Int.emod_nonneg _ (by unfold W32i; decide)
@@ -161,7 +161,7 @@ theorem frameWordId_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} 
     | none => simp [hw] at h
     | some x =>
       simp only [hw, Option.bind_some] at h
-      have hget : s.terms[id]? = some (Node.atom (Lin.word x)) := Looks.found (look := s.tab.find) h
+      have hget : s.terms[id]? = some (Node.atom (Lin.word x)) := Looks.found (look := s.tab) h
       obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp hget
       have hd := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table hget
       have hnn : 0 ≤ ev ρ (Lin.word x) % W32i := Int.emod_nonneg _ (by unfold W32i; decide)

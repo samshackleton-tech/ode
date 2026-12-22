@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::arith::{r_add, r_const_i64, r_const_u64, r_sub, r_var, FactList, Int, Row, M64_U64, W32_U64};
 use crate::parser::{DefDecl, FnDecl, ProofSection, SExpr};
 use crate::table::Table;
-use crate::word::{KnownMap, WordTab};
+use crate::word::{KnownMap, WordTab, WordSum};
 
 pub const X86_REGS: &[&str] = &[
     "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
@@ -58,7 +58,7 @@ pub enum WVal {
     Int(Int),
     Bool(bool),
     Num(Row),
-    Word(Vec<(usize, u32)>),
+    Word(WordSum),
     Counter(Row),
     List(Vec<WVal>),
     Run(usize, usize),
@@ -178,6 +178,19 @@ pub struct RangeState {
     pub bounds: Vec<(usize, Int)>,
 }
 
+/// An operation on bits and its operands: of two numbers; a number divided by 2^n, its quotient and what is left;
+/// the low half of a number turned right by n bits; and the low half of the product of two words.
+#[derive(Clone, Debug)]
+pub enum Made {
+    Xor(Row, Row),
+    And(Row, Row),
+    Or(Row, Row),
+    Shr(Row, u32),
+    Low(Row, u32),
+    Rotr(Row, u32),
+    Mul(Row, Row),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SymState {
     pub nvars: usize,
@@ -202,6 +215,8 @@ pub struct SymState {
     pub and_cache: HashMap<(Row, Row), Row>,
     pub xor_cache: HashMap<(Row, Row), Row>,
     pub xor_parts: HashMap<usize, (Row, Row)>,
+    /// What an unknown was made of by an operation on bits.
+    pub made: HashMap<usize, Made>,
     pub mul64_parts: HashMap<usize, (Row, Row)>,
     pub stack_mem: HashMap<i64, (Row, bool)>,
     pub gen_slot_marks: HashMap<i64, bool>,
@@ -345,6 +360,8 @@ pub struct FnCtx<'a> {
     pub inouts_list: Vec<(String, usize, usize)>,
     pub regions_list: Vec<(usize, RegionLen)>,
     pub word_runs: Vec<(String, usize, usize)>,
+    /// The contract promises words: an array of them, or one returned.
+    pub promises_words: bool,
     pub arg_reg_idx_by_name: HashMap<String, usize>,
     pub align_vars: HashMap<usize, Vec<Int>>,
     pub hidden: HashSet<String>,

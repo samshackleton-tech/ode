@@ -17,7 +17,7 @@ def on16(a):
     return a
 
 
-def ror32(x, n): n %= 32; return ((x >> n) | (x << (32 - n))) & M32
+def ror32(x, n): x &= M32; n %= 32; return ((x >> n) | (x << (32 - n))) & M32
 
 
 def shuffle_bytes(a, b):

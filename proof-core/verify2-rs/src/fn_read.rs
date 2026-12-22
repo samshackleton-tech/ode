@@ -506,8 +506,8 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(HashMap<String, DefDecl>
         }
     }
 
-    // In which form each argument is held. Arrays of `u32` are words where they are only read; with a `mut` one; and
-    // with an `out` one that is promised in parts or by a definition on words. The form differs, never the value.
+    // In which form each argument is held. Arrays of `u32` are words where they are only read and something is written;
+    // with a `mut` one; and with an `out` one that is promised in parts or by a definition on words. The form differs, never the value.
     let (mut ds, counters) = settle(&raw);
     let words_as = |m: Mode| ps.iter().any(|p| p.mode == m && p.ty.is_word_array());
     let by_words = |e: &Ast| matches!(e, Ast::Bin(op, _, v) if op == "==" && matches!(&**v, Ast::Call(f, _) if ds.on_words.contains(f)));
@@ -515,8 +515,9 @@ pub fn read_function(arm64: bool, bytes: &[u8]) -> Res<(HashMap<String, DefDecl>
         || words_as(Mode::Out)
             && (promised.iter().flatten().any(|q| q.part.is_some()) || says.iter().any(by_words));
     let clauses: Vec<&Ast> = [&c.requires, &c.ensures, &c.reveal].into_iter().flatten().chain(&c.decreases).chain(&c.stack).collect();
+    let writes = ps.iter().any(|p| p.mode != Mode::Read);
     let form = |p: &Param| match &p.ty {
-        t if t.is_word_array() => if p.mode == Mode::Read || words { Form::Words } else { Form::Bytes },
+        t if t.is_word_array() => if words || p.mode == Mode::Read && writes { Form::Words } else { Form::Bytes },
         t if t.is_arr() => t.usual(),
         Ty::Int(64) if words => {
             let (uses, _, fine) = counts(clauses.iter().flat_map(|e| nodes(e)).collect(), &p.name, &(String::new(), 0), &counters);

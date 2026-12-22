@@ -159,13 +159,13 @@ theorem lanesShown_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (H : 
   unfold lanesShown at h
   have hi' := List.all_eq_true.mp h i (List.mem_range.mpr hi)
   unfold laneShown at hi'
-  cases hw : weval ctx s.tab.find s WFUEL ((L.x, .int i) :: placeW ctx pl s) (.call L.f L.args) with
+  cases hw : weval ctx s.tab s WFUEL ((L.x, .int i) :: placeW ctx pl s) (.call L.f L.args) with
   | none => simp [hw] at hi'
   | some v =>
     cases v with
     | list l =>
       simp only [hw] at hi'
-      cases hids : wordIds s.tab.find l with
+      cases hids : wordIds s.tab l with
       | none => simp [hids] at hi'
       | some ids =>
         cases hheld : laneTerms s i L.regs with
@@ -428,15 +428,15 @@ theorem withLanes_carried (H : Holds ctx s0 ρ g st) (wf : WF ctx g) (L : PlaceL
 /-- The keys of a lane's things stand for the values of those things at the place. -/
 theorem laneKey_den {p : Program} (E : Setting ctx p s0) (pl : Place) (H : Holds ctx s0 ρ g st) (wf : WF ctx g)
     (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {L : PlaceLanes} {i : Nat} {keys : List Key}
-    (h : laneKey ctx g.tab.find (placeW ctx pl g) g L i = some keys) :
+    (h : laneKey ctx g.tab (placeW ctx pl g) g L i = some keys) :
     (∀ k ∈ keys, k.wf g.nvars g.terms.length) ∧
     (∃ F, evalList (evalSpec ctx.defs F ((L.x, Val.int (i : Int)) :: placeValsW ctx pl s0 st)) L.args =
         some (keys.map (Key.val ctx s0 ρ g.terms))) := by
   unfold laneKey at h
-  cases hw : wevalList (weval ctx g.tab.find g WFUEL ((L.x, .int i) :: placeW ctx pl g)) L.args with
+  cases hw : wevalList (weval ctx g.tab g WFUEL ((L.x, .int i) :: placeW ctx pl g)) L.args with
   | none => simp [hw] at h
   | some vs =>
-    cases hk : flatKeys g.tab.find vs with
+    cases hk : flatKeys g.tab vs with
     | none => simp [hw, hk] at h
     | some keys' =>
       simp only [hw, hk] at h
@@ -473,7 +473,7 @@ theorem supposeLanes_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn
       cases c : own.contains L.f with
       | true => exact absurd (by rw [c, Bool.or_true]) hf
       | false => rfl
-    cases hks : mapSome (laneKey ctx g.tab.find (placeW ctx pl g) g L) (List.range 16) with
+    cases hks : mapSome (laneKey ctx g.tab (placeW ctx pl g) g L) (List.range 16) with
     | none => simp only [hks] at h; exact (refuse_ok h).elim
     | some keys =>
       simp only [hks] at h
@@ -516,10 +516,10 @@ theorem supposeLanes_all {p : Program} (E : Setting ctx p s0) (pl : Place) (hn :
 
 /-- The terms `cellIds` gives are sixteen, and each is the term, of the table, of the word the place's
 expression gives for that word's number. -/
-theorem cellIds_spec {s : Sym} {look : Node → Option Nat} {env : List (String × WVal)} {C : PlaceCell} {ids : List Nat}
+theorem cellIds_spec {s : Sym} {look : Tab} {env : List (String × WVal)} {C : PlaceCell} {ids : List Nat}
     (h : cellIds ctx look env s C = some ids) :
     ids.length = 16 ∧ ∀ i : Nat, i < 16 → ∃ xs, weval ctx look s WFUEL ((C.x, .int i) :: env) C.e = some (.word xs) ∧
-      idOf look xs = some (ids.getD i 0) ∧ ids.getD i 0 < s.terms.length := by
+      wordId look xs = some (ids.getD i 0) ∧ ids.getD i 0 < s.terms.length := by
   unfold cellIds at h
   obtain ⟨len, each⟩ := mapSome_spec 0 h
   refine ⟨by simpa using len, ?_⟩
@@ -532,7 +532,7 @@ theorem cellIds_spec {s : Sym} {look : Node → Option Nat} {env : List (String 
     cases v with
     | word xs =>
       simp only [hw] at e
-      cases hid : idOf look xs with
+      cases hid : wordId look xs with
       | none => simp [hid] at e
       | some a =>
         simp only [hid, Option.filter] at e
@@ -557,7 +557,7 @@ theorem cellShown_sound {p : Program} {s : Sym} (E : Setting ctx p s0) (pl : Pla
     (hn : ∀ nr ∈ pl.names, nr.2 < ctx.nreg) {C : PlaceCell} (h : cellShown ctx pl s C = true) : CellSays ctx pl s0 st C := by
   intro i hi
   unfold cellShown at h
-  cases hids : cellIds ctx s.tab.find (placeW ctx pl s) s C with
+  cases hids : cellIds ctx s.tab (placeW ctx pl s) s C with
   | none => simp [hids] at h
   | some ids =>
     cases hf : s.spill.find? (fun (o, _) => o == cellRow s C) with
@@ -578,7 +578,7 @@ theorem cellShown_sound {p : Program} {s : Sym} (E : Setting ctx p s0) (pl : Pla
       have ew := (H.words.spill _ ids hs).2 i (by omega)
       rw [cellRow_eval H C, Int.toNat_natCast] at ew
       refine ⟨WFUEL + B, ?_⟩
-      rw [ea, ew, idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid]
+      rw [ea, ew, wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid]
 
 /-- What a place says of a cell of the frame, taken as known of the general state: what the state then
 holds is so, of every state of the machine of which the place says it. -/
@@ -587,7 +587,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
     (h : supposeCell ctx pl g C items = .ok (g', rest)) (H : Holds ctx s0 ρ g st) (wf : WF ctx g)
     (says : CellSays ctx pl s0 st C) : Carried ctx s0 ρ g ρ g' st := by
   unfold supposeCell at h
-  cases hids : cellIds ctx g.tab.find (placeW ctx pl g) g C with
+  cases hids : cellIds ctx g.tab (placeW ctx pl g) g C with
   | none => simp only [hids] at h; exact (refuse_ok h).elim
   | some ids =>
     simp only [hids] at h
@@ -608,7 +608,7 @@ theorem supposeCell_sound {p : Program} (E : Setting ctx p s0) (pl : Place) (hn 
       obtain ⟨fuel, hv⟩ := says k (by omega)
       have u := Value.unique ⟨_, ea⟩ ⟨fuel, hv⟩
       injection u with u
-      rw [addr, Int.toNat_natCast, ← u, idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid]
+      rw [addr, Int.toNat_natCast, ← u, wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid]
     have bd : bounded g.nvars (cellRow g C) :=
       bounded_add (bounded_sub (wf.reg RSP ctx.rsp_lt) (bounded_var (Nat.lt_of_lt_of_le ctx.rsp_lt wf.regs)))
         (bounded_const _ _)
@@ -961,7 +961,7 @@ private theorem supposeLanes_all_muts {ctx : Ctx} (pl : Place) :
     unfold supposeLanes at e1
     split at e1
     · exact (refuse_ok e1).elim
-    · cases hmk : mapSome (laneKey ctx g.tab.find (placeW ctx pl g) g L) (List.range 16) with
+    · cases hmk : mapSome (laneKey ctx g.tab (placeW ctx pl g) g L) (List.range 16) with
       | none => simp only [hmk] at e1; exact (refuse_ok e1).elim
       | some _ =>
         simp only [hmk] at e1
@@ -976,7 +976,7 @@ private theorem supposeCells_all_muts {ctx : Ctx} (pl : Place) :
     simp only [fold] at h
     obtain ⟨g1, _, e1, h⟩ := V.bind_ok h
     unfold supposeCell at e1
-    cases hci : cellIds ctx g.tab.find (placeW ctx pl g) g C with
+    cases hci : cellIds ctx g.tab (placeW ctx pl g) g C with
     | none => simp only [hci] at e1; exact (refuse_ok e1).elim
     | some _ =>
       simp only [hci] at e1
@@ -1390,7 +1390,7 @@ private theorem tabAllOk_sound {n : Nat} {t : Tab} (h : tabAllOk n t = true) :
       simp only [nodeOk, Bool.and_eq_true, decide_eq_true_eq] at hok
       simp only [Node.parts, List.mem_singleton] at mj
       subst mj; exact hok.1
-    | add _ | xor _ _ | band _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
+    | add _ | xor _ _ | mul _ _ | band _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
       simp only [nodeOk, List.all_eq_true, decide_eq_true_eq] at hok
       exact hok j mj
   · intro j r hj

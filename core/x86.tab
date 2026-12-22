@@ -181,6 +181,9 @@ xor32_same   | xor D32, D32            | .xor 32 (.reg .D) (.reg .D)   | D = 0; 
 shr32_ri     | shr D32, I              | .shr32 .D I                   | D = shr64(low32(D), I); zf = unknown; cf = unknown
              = C1 /5 cb ; rm=D imm=I<32
              = D1 /5 ; rm=D I=1
+ror32_ri     | ror D32, I              | .ror32 .D I                   | D = ror32(D, I); cf = unknown
+             = C1 /1 cb ; rm=D imm=I<32
+             = D1 /1 ; rm=D I=1
 dec32        | dec D32                 | .dec32 .D                     | D = low32(sub64(low32(D), 1)); zf = equal(D, 0); cf = unknown
              = FF /1 ; rm=D
 test32_same  | test D32, D32           | .test 32 (.reg .D) (.reg .D)  | zf = equal(low32(D), 0); cf = unknown

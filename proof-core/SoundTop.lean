@@ -3,6 +3,7 @@ import SoundCallW
 import SoundMarks
 import SoundSpecW
 import SoundWide
+import SoundNote
 import SoundList
 import Plain
 import SoundTrace
@@ -1000,6 +1001,14 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       exact ⟨(fun _ he => by cases he), ⟨sPF, rO, rPF, hpf_chk⟩⟩
     | some e_ret =>
       simp only [hret_opt] at h
+      split at h
+      next hw =>
+        obtain ⟨sPF, rPF, hpf_chk, _⟩ := V.bind_ok h
+        refine ⟨fun e he => ?_, sPF, rO, rPF, hpf_chk⟩
+        injection he with he; subst he
+        rw [hrax']
+        exact returnsWord_sound E cE.holds cE.wf hw
+      next =>
       obtain ⟨⟨res, s1⟩, r1, e1, h⟩ := V.bind_ok h
       obtain ⟨ρ1, c1, sem, bd, rv⟩ := seval_sound_v E _ e_ret e1 cE.holds cE.wf ((symEnv_bounded ctx.contract).mono cE.wf.regs) (symEnv_valid ctx s0 ρE)
       rw [semEnv_symEnv ctx s0 ρ1 c1.holds.entry] at sem
@@ -1056,8 +1065,19 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
     apply (ctx.contract.retRange.rows_spec (cE.holds.reg ctx.contract.retReg lt0).symm).mp
     unfold symRetRange at hrb
     intro row member
-    obtain ⟨_, _, proof⟩ := each_mem hrb row member
-    exact entail_sound proof ρE cE.holds.facts
+    split at hrb
+    next hw =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hw
+      obtain ⟨_, hlt⟩ := isWord32Row_sound cE.holds hw.2
+      rw [hw.1] at member
+      simp only [ResultRange.rows, Option.toList_some, List.map_cons, List.map_nil, ↓reduceIte, List.append_nil, List.mem_cons,
+        List.mem_nil_iff, or_false] at member
+      subst member
+      show 0 ≤ ev ρE _
+      rw [ev_sub, ev_const]; unfold W32 W32i at *; omega
+    next =>
+      obtain ⟨_, _, proof⟩ := each_mem hrb row member
+      exact entail_sound proof ρE cE.holds.facts
   · intro x off sz bd hm r n hout hle
     rw [hmem]
     exact symOutBounds_sound hob cE.holds x off sz bd hm r n hout hle
@@ -1738,7 +1758,10 @@ theorem symInstr_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     subst h1
     obtain ⟨ρ1, st1, c1, x1, rip1, M1, Mm1⟩ := stmts_sound E i.bind p.base u i.effect 0 e1 Hs wf Ms Mm
     have c2 := settle_sound e2 c1.holds c1.wf
-    exact ⟨.next st1, x1, _, i.next, ρ1, List.mem_cons_self .., rip1, (c1.then c2).q _, M1, by show MutsMarksOk ctx s0 ρ1 s2.muts st1.marks.mem; exact Mm1.sub (settle_muts_sub e2)⟩
+    have c3 := noteWords_sound i c2.holds c2.wf
+    exact ⟨.next st1, x1, _, i.next, ρ1, List.mem_cons_self .., rip1, ((c1.then c2).then c3).q _, M1, by
+      show MutsMarksOk ctx s0 ρ1 (noteWords ctx i s2).muts st1.marks.mem
+      rw [(noteWords_same ctx i s2).2.2]; exact Mm1.sub (settle_muts_sub e2)⟩
 
 /-! ## The program's own bytes, at a call -/
 
@@ -3961,13 +3984,17 @@ theorem symInstr_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setti
     have ca2 := settle_sound e2 ca1.holds ca1.wf
     have cb2 := settle_sound e2 cb1.holds cb1.wf
     obtain ⟨hfz, hfc, _⟩ := settle_flags e2
-    have hfe2 : FlagEq ρa1 ρb1 { s2 with q := s1.q } :=
-      ⟨fun h1 => by show FlagValEq ρa1 ρb1 s2.zf; rw [hfz]; exact FE1.1 h1,
-       fun h2 => by show FlagValEq ρa1 ρb1 s2.cf; rw [hfc]; exact FE1.2 h2⟩
-    exact ⟨.next sta1, .next stb1, xa, xb, { s2 with q := s1.q }, i.next, ρa1, ρb1,
-      List.mem_cons_self .., ripa, ripb, ca1.then (ca2.q s1.q), cb1.then (cb2.q s1.q),
-      Ma1, Mb1, (by show MutsMarksOk ctx a0 ρa1 s2.muts _; exact Mma1.sub (settle_muts_sub e2)),
-      (by show MutsMarksOk ctx b0 ρb1 s2.muts _; exact Mmb1.sub (settle_muts_sub e2)), A1, hfe2⟩
+    have hsame := noteWords_same ctx i s2
+    have ca3 := noteWords_sound i ca2.holds ca2.wf
+    have cb3 := noteWords_sound i cb2.holds cb2.wf
+    generalize noteWords ctx i s2 = s3 at hsame ca3 cb3 ⊢
+    have hfe2 : FlagEq ρa1 ρb1 { s3 with q := s1.q } :=
+      ⟨fun h1 => by show FlagValEq ρa1 ρb1 s3.zf; rw [hsame.1, hfz]; exact FE1.1 h1,
+       fun h2 => by show FlagValEq ρa1 ρb1 s3.cf; rw [hsame.2.1, hfc]; exact FE1.2 h2⟩
+    exact ⟨.next sta1, .next stb1, xa, xb, { s3 with q := s1.q }, i.next, ρa1, ρb1,
+      List.mem_cons_self .., ripa, ripb, ca1.then ((ca2.then ca3).q s1.q), cb1.then ((cb2.then cb3).q s1.q),
+      Ma1, Mb1, (by show MutsMarksOk ctx a0 ρa1 s3.muts _; rw [hsame.2.2]; exact Mma1.sub (settle_muts_sub e2)),
+      (by show MutsMarksOk ctx b0 ρb1 s3.muts _; rw [hsame.2.2]; exact Mmb1.sub (settle_muts_sub e2)), A1, hfe2⟩
 
 theorem symClears_two {ctx : Ctx} {p : Program} {a0 b0 : State} (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
     (ta : ctx.contract.traceAgree ctx.defs a0 b0) :

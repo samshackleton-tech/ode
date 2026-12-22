@@ -1,5 +1,6 @@
 //! Hash-consed 32-bit word term DAG (`WordTab`) and `KnownMap` for SIMD/word verification.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -13,12 +14,43 @@ pub enum WordNode {
     Input(usize, usize),
     Add(Vec<(usize, u32)>),
     Xor(usize, usize),
+    Mul(usize, usize),
     Band(usize, usize),
     Rotr(usize, u32),
     Shl(usize, u32),
     Shr(usize, u32),
     Ult(usize, usize),
     Sel(usize, usize, usize),
+}
+
+/// A word as a sum, wrapping: terms, each so many times, and a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WordSum {
+    pub ts: Vec<(usize, u32)>,
+    pub row: Row,
+}
+
+impl WordSum {
+    pub fn one(i: usize) -> Self {
+        WordSum { ts: vec![(i, 1)], row: r_const_u64(0) }
+    }
+
+    pub fn of_row(row: Row) -> Self {
+        WordSum { ts: Vec::new(), row }
+    }
+
+    pub fn add(&self, tab: &WordTab, y: &Self) -> Self {
+        WordSum { ts: merge_add(&tab.addends(&self.ts), &tab.addends(&y.ts)), row: r_word(&r_add(&self.row, &y.row)) }
+    }
+
+    pub fn scale(&self, tab: &WordTab, c: u32) -> Self {
+        WordSum { ts: scale_terms(c, &tab.addends(&self.ts)), row: r_word(&r_scale(&Int::from(c), &self.row)) }
+    }
+}
+
+/// A sum with each of its numbers of times multiplied by `c`.
+pub fn scale_terms(c: u32, xs: &[(usize, u32)]) -> Vec<(usize, u32)> {
+    xs.iter().map(|&(i, k)| (i, k.wrapping_mul(c))).filter(|&(_, k)| k != 0).collect()
 }
 
 /// Canonical sorted linear combination of 32-bit word term IDs modulo `2^32`.
@@ -87,7 +119,7 @@ impl WordTab {
             WordNode::Atom(r) => r.max_var() <= nvars,
             WordNode::Input(_, _) => true,
             WordNode::Add(xs) => xs.iter().all(|(a, _)| *a < i),
-            WordNode::Xor(a, b) | WordNode::Band(a, b) | WordNode::Ult(a, b) => *a < i && *b < i,
+            WordNode::Xor(a, b) | WordNode::Mul(a, b) | WordNode::Band(a, b) | WordNode::Ult(a, b) => *a < i && *b < i,
             WordNode::Rotr(a, k) => *a < i && *k <= 32,
             WordNode::Shl(a, _) | WordNode::Shr(a, _) => *a < i,
             WordNode::Sel(m, a, b) => *m < i && *a < i && *b < i,
@@ -116,22 +148,45 @@ impl WordTab {
     }
 
     /// Look through a single term before adding. A literal zero is the empty sum.
-    pub fn addends<'a>(&'a self, xs: &'a [(usize, u32)]) -> &'a [(usize, u32)] {
-        if let [(i, 1)] = xs {
+    pub fn addends<'a>(&'a self, xs: &'a [(usize, u32)]) -> Cow<'a, [(usize, u32)]> {
+        if let [(i, c)] = xs {
             match self.arr.get(*i) {
-                Some(WordNode::Add(ts)) => return ts,
-                Some(WordNode::Atom(r)) if r.c.is_zero() && r.v.is_empty() => return &[],
+                Some(WordNode::Add(ts)) if *c == 1 => return Cow::Borrowed(ts),
+                Some(WordNode::Add(ts)) => return Cow::Owned(scale_terms(*c, ts)),
+                Some(WordNode::Atom(r)) if r.c.is_zero() && r.v.is_empty() => return Cow::Borrowed(&[]),
                 _ => {}
             }
         }
-        xs
+        Cow::Borrowed(xs)
     }
 
+    /// A sum of terms: those that are no rows, and the sum of the rows, as one row.
+    fn split_atoms(&self, xs: &[(usize, u32)]) -> (Vec<(usize, u32)>, Row) {
+        let mut row = r_const_u64(0);
+        let mut ts = Vec::with_capacity(xs.len());
+        for &(i, c) in xs {
+            match self.arr.get(i) {
+                Some(WordNode::Atom(x)) => row = r_add(&row, &r_scale(&Int::from(c), x)),
+                _ => ts.push((i, c)),
+            }
+        }
+        (ts, r_word(&row))
+    }
+
+    /// The term of a sum: its rows are one row. So a sum has one term, in whatever order it was added up.
     fn w_sum(&mut self, xs: Vec<(usize, u32)>) -> usize {
-        match xs.as_slice() {
+        if let [(i, 1)] = xs.as_slice() {
+            return *i;
+        }
+        let (mut ts, row) = self.split_atoms(&xs);
+        if !(row.c.is_zero() && row.v.is_empty()) {
+            let i = self.intern(WordNode::Atom(row));
+            ts = merge_add(&[(i, 1)], &ts);
+        }
+        match ts.as_slice() {
             [] => self.w_atom(&r_const_u64(0)),
             [(i, 1)] => *i,
-            _ => self.intern(WordNode::Add(xs)),
+            _ => self.intern(WordNode::Add(ts)),
         }
     }
 
@@ -139,62 +194,93 @@ impl WordTab {
         self.intern(WordNode::Atom(r_word(r)))
     }
 
-    /// Convert a linear row (mod `2^32`) into a word term ID, resolving canonical mod-`2^32`
-    /// remainders (`known_div_rem`) and `termVal` scalar variables (`var_to_term`).
+    /// A row as a word is a sum of terms and a row: its remainders by multiples of `2^32` that have no term followed
+    /// (`known_div_rem`),
+    /// and each unknown that is a word with a term (`var_to_term`) taken as that term.
+    pub fn row_terms(
+        &self,
+        known_div_rem: &HashMap<usize, Row>,
+        var_to_term: &HashMap<usize, usize>,
+        r: &Row,
+    ) -> WordSum {
+        // Each remainder in the row is written as the number it is the remainder of. What that was made from has
+        // lower variables, so going down from the highest follows it to the end.
+        let mut w = r_word(r);
+        let mut below = usize::MAX;
+        while let Some((v, c, x)) =
+            w.v.iter().rev().filter(|(v, _)| *v < below && !var_to_term.contains_key(v)).find_map(|(v, c)| Some((*v, c.clone(), known_div_rem.get(v)?)))
+        {
+            w = r_word(&r_add(&w, &r_scale(&c, &r_sub(x, &r_var(v)))));
+            below = v;
+        }
+        let mut ts: Vec<(usize, u32)> = Vec::new();
+        let mut rest: Vec<(usize, Int)> = Vec::with_capacity(w.v.len());
+        for (v, c) in w.v {
+            match var_to_term.get(&v) {
+                Some(&tid) if tid < self.arr.len() => {
+                    let c = rem_u64_pos(&c, W32_U64) as u32;
+                    ts = merge_add(&self.addends(&[(tid, c)]), &ts);
+                }
+                _ => rest.push((v, c)),
+            }
+        }
+        WordSum { ts, row: Row { c: w.c, v: rest } }
+    }
+
+    /// The word that a row is, as a term: made where it is not in the table.
     pub fn w_atom_k(
         &mut self,
         known_div_rem: &HashMap<usize, Row>,
         var_to_term: &HashMap<usize, usize>,
         r: &Row,
     ) -> usize {
-        // Each remainder by 2^32 in the row is written as the number it is the remainder of. What that was
-        // made from has lower variables, so going down from the highest follows it to the end.
-        let mut w = r_word(r);
-        let mut below = usize::MAX;
-        while let Some((v, c, x)) =
-            w.v.iter().rev().filter(|(v, _)| *v < below).find_map(|(v, c)| Some((*v, c.clone(), known_div_rem.get(v)?)))
-        {
-            w = r_word(&r_add(&w, &r_scale(&c, &r_sub(x, &r_var(v)))));
-            below = v;
-        }
-        let mut pulled = false;
-        let mut ts: Vec<(usize, u32)> = Vec::new();
-        let mut rem: Vec<(usize, Int)> = Vec::with_capacity(w.v.len());
-        let n_arr = self.arr.len();
-        for &(v, ref c) in &w.v {
-            let cm = rem_u64_pos(c, W32_U64) as u32;
-            if cm != 0 {
-                if let Some(&tid) = var_to_term.get(&v) {
-                    if tid < n_arr {
-                        pulled = true;
-                        ts = merge_add(self.addends(&[(tid, cm)]), &ts);
-                        continue;
-                    }
-                }
-                rem.push((v, c.clone()));
-            }
-        }
-        if !pulled {
-            return self.w_atom(r);
-        }
-        let rem_row = Row { c: w.c, v: rem };
-        if rem_row.c.is_zero() && rem_row.v.is_empty() {
+        let WordSum { ts, row: rest } = self.row_terms(known_div_rem, var_to_term, r);
+        if rest.c.is_zero() && rest.v.is_empty() {
             return self.w_sum(ts);
         }
-        let rid = self.w_atom(&rem_row);
+        let rid = self.w_atom(&rest);
         self.w_sum(merge_add(&[(rid, 1)], &ts))
     }
 
+    /// The term of a sum, where that is in the table: found as `w_sum` makes it.
+    pub fn find_sum(&self, w: &WordSum) -> Option<usize> {
+        let zero = |r: &Row| r.c.is_zero() && r.v.is_empty();
+        if let ([(i, 1)], true) = (w.ts.as_slice(), zero(&w.row)) {
+            return Some(*i);
+        }
+        let (mut ts, row) = self.split_atoms(&w.ts);
+        let row = r_word(&r_add(&row, &w.row));
+        if !zero(&row) {
+            ts = merge_add(&[(self.find(&WordNode::Atom(row))?, 1)], &ts);
+        }
+        match ts.as_slice() {
+            [] => self.find(&WordNode::Atom(r_const_u64(0))),
+            [(i, 1)] => Some(*i),
+            _ => self.find(&WordNode::Add(ts)),
+        }
+    }
+
     pub fn w_add(&mut self, a: usize, b: usize) -> usize {
-        self.w_sum(merge_add(self.addends(&[(a, 1)]), self.addends(&[(b, 1)])))
+        self.w_sum(merge_add(&self.addends(&[(a, 1)]), &self.addends(&[(b, 1)])))
     }
 
     pub fn w_xor(&mut self, a: usize, b: usize) -> usize {
         self.intern(WordNode::Xor(a.min(b), a.max(b)))
     }
 
+    pub fn w_mul(&mut self, a: usize, b: usize) -> usize {
+        self.intern(WordNode::Mul(a.min(b), a.max(b)))
+    }
+
     pub fn w_and(&mut self, a: usize, b: usize) -> usize {
         self.intern(WordNode::Band(a.min(b), a.max(b)))
+    }
+
+    /// The bits of either: `a + b - (a & b)`, so that sums and this are one kind of term.
+    pub fn w_or(&mut self, a: usize, b: usize) -> usize {
+        let c = self.w_and(a, b);
+        let sum = merge_add(&self.addends(&[(a, 1)]), &self.addends(&[(b, 1)]));
+        self.w_sum(merge_add(&sum, &[(c, u32::MAX)]))
     }
 
     pub fn w_rotr(&mut self, a: usize, n: u32) -> usize {

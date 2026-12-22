@@ -35,6 +35,7 @@ CHANGED = [("add is sub", "| D = add64(S, P)", "| D = sub64(S, P)", "differs"),
            ("ldr64 reads four bytes", "| D = mem64(B, N)", "| D = mem32(B, N)", "differs"),
            ("str32 stores eight bytes", "| mem32(B, N) = low32(S)", "| mem64(B, N) = S", "differs"),
            ("the displacement of ldr32 counts in eights", "nnnnnnnnnnnn BBBBB DDDDD ; N=n*4", "nnnnnnnnnnnn BBBBB DDDDD ; N=n*8", "differs"),
+           ("ror turns by one more", "| D = ror32(S, I)", "| D = ror32(ror32(S, I), 1)", "differs"),
            ("rev32 turns by 8", "each32(ror32, Y, 16)", "each32(ror32, Y, 8)", "differs"),
            ("ushr shifts by the field itself", "; I=32-i", "; I=31-i", "differs"),
            ("eor is or", "each32(xor32, Y, Z)", "each32(or32, Y, Z)", "differs"),
@@ -116,6 +117,7 @@ class Words(unittest.TestCase):
                 for placeholder, rs in way.rules.items():
                     if len(rs) == 1:
                         field, how, k = rs[0]
+                        if how == "is": continue            # (the placeholder has a field of its own as well)
                         width = way.fields[field][1]
                         v = rng.randrange(1 << width)
                         if how == "pc":

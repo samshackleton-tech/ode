@@ -418,8 +418,8 @@ def _format_var_origins(vo_lines, labels, info=None, bounds=None):
                 ry = _parse_sparse_row_tokens(sides[1].split())
                 if rx is not None and ry is not None:
                     desc = f"({_fmt_lin_expr(rx, labels)}) {op_sym} ({_fmt_lin_expr(ry, labels)})"
-        elif kind in ("div", "mod"):
-            op_sym = "/" if kind == "div" else "%"
+        elif kind in ("div", "mod", "rotr"):
+            op_sym = {"div": "/", "mod": "%", "rotr": ">>>"}[kind]
             sides = rest.split(" | ", 1)
             if len(sides) == 2:
                 rx = _parse_sparse_row_tokens(sides[1].split())

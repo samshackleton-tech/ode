@@ -247,6 +247,8 @@ class Terms(Types):
             if e.op == "~":
                 ones = ("num", (1 << (t if isinstance(t, int) else 64)) - 1)
                 x, _, form = self.term(e.expr, env, on_words)
+                if form == "word":
+                    ones = ("call", "word", [ones])
                 return ("bin", "^", ones, x if t == 32 else self.to("number", (x, t, form))[0]), t, form if t == 32 else "number"
             raise OclErr(f"unsupported unary op {e.op!r} in spec expression")
         if isinstance(e, BinExpr):
@@ -325,8 +327,11 @@ class Terms(Types):
             return ("bin", op, self.number(e.lhs, env), self.number(e.rhs, env)), BOOL, "number"
         if op in ("+%", "-%", "&", "|", "^"):
             l, r = self.term(e.lhs, env, on_words), self.term(e.rhs, env, on_words)
-            if t == 32 and "word" in (l[2], r[2]) and op != "-%":
-                return ("bin", "+" if op == "+%" else op, l[0], r[0]), t, "word"
+            if t == 32 and "word" in (l[2], r[2]):
+                k = e.rhs.value if isinstance(e.rhs, IntLit) else self.consts.get(e.rhs.name) if isinstance(e.rhs, IdentExpr) else None
+                if op == "-%" and k is not None:      # (to take a number away is to add another)
+                    op, r = "+%", (("num", -k % (1 << 32)), LIT, "number")
+                return ("bin", {"+%": "+", "-%": "-"}.get(op, op), self.to("word", l)[0], self.to("word", r)[0]), t, "word"
             l, r = self.to("number", l)[0], self.to("number", r)[0]
             m = ("num", 1 << (t if isinstance(t, int) else 64))
             if op == "+%":
@@ -345,6 +350,14 @@ class Terms(Types):
             x = self.term(e.lhs, env, True)
             if x[2] == "word" and k is not None and k < 32:
                 return ("bin", ">>", x[0], ("num", k)), t, "word"
+        if op == "*%" and t == 32:
+            for x, y in ((e.lhs, e.rhs), (e.rhs, e.lhs)):
+                k = y.value if isinstance(y, IntLit) else self.consts.get(y.name) if isinstance(y, IdentExpr) else None
+                if k is not None and (z := self.term(x, env, on_words))[2] == "word":
+                    return ("bin", "*", z[0], ("num", k)), t, "word"
+            l, r = self.term(e.lhs, env, on_words), self.term(e.rhs, env, on_words)
+            if "word" in (l[2], r[2]):
+                return ("bin", "*", self.to("word", l)[0], self.to("word", r)[0]), t, "word"
         l, r = self.number(e.lhs, env), self.number(e.rhs, env)
         if op == "*%":
             w = t if isinstance(t, int) else 64
@@ -363,6 +376,10 @@ class Terms(Types):
             raise OclErr(f"unsupported call target `{e.callee}` in spec expression")
         nm, args = e.callee.name, e.args
         if nm in INT_BITS and len(args) == 1:
+            a = args[0]
+            if nm == "u32" and isinstance(a, BinExpr) and a.op == "<<" and (k := eval_const_int(a.rhs, self.consts)) is not None and k < 32:
+                if (x := self.term(a.lhs, env, words))[2] == "word":
+                    return ("bin", "*", x[0], ("num", 1 << k)), 32, "word"
             x, u, form = self.term(args[0], env)
             if nm == "u32" and form == "word":
                 return x, 32, form
@@ -682,6 +699,8 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             and it.rhs.callee.name in word_mode_fns)
         for cl in cd.contracts if cl.kind == "ensures" for it in cl.items)
 
+    writes = any(isinstance(p.ty.base, RefType) and p.ty.base.mode in ("out", "mut") for p in cd.params)
+
     for p in cd.params:
         b = p.ty.base
         if not isinstance(b, RefType) and isinstance(b, (ArrayType, SliceType)):
@@ -713,10 +732,9 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 if n is None or n <= 0:
                     raise OclErr(f"contract param `{p.name}` array length must be a positive constant")
                 eb = _array_elem_bytes(b.inner)
-                # A read-only word array still supplies words when the
-                # result is serialized to bytes. Only an output may use the
-                # byte writer for the elements of a numeric array.
-                if (b.mode == "ref" or word_mode) and _is_word_array_type(ib):
+                # An array of words that is only read supplies words to what is written, though that be bytes. Where
+                # nothing is written it is the bytes that it is, as an array of any other width.
+                if (word_mode or b.mode == "ref" and writes) and _is_word_array_type(ib):
                     args.append((p.name, f"{n} u32"))
                 else:
                     args.append((p.name, f"{n * eb} bytes"))

@@ -75,7 +75,7 @@ theorem knownTermVal_mem {id : Nat} : ∀ {ks : List Known} {v : Nat}, knownTerm
         injection h with hv; subst hv he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownTermVal_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ =>
       simp only [knownTermVal] at h
       exact List.mem_cons_of_mem _ (knownTermVal_mem h)
 
@@ -90,7 +90,7 @@ theorem knownVarTerm_mem {v : Nat} : ∀ {ks : List Known} {id : Nat}, knownVarT
         injection h with hi; subst hi he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ =>
       simp only [knownVarTerm] at h
       exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
 
@@ -214,43 +214,43 @@ private theorem sumTerms_ext {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T T
     simp only [sumTerms]
     rw [den_ext hw he (hlt j (by simp)), sumTerms_ext hw he xs (fun k mk => hlt k (by simp [mk]))]
 
-theorem dropRems_sound {ρ : Nat → Int} {nv : Nat} : ∀ (known : List Known) (r : Row), bounded nv r →
-    (∀ x q, Known.div x W32i q ∈ known → bounded nv x ∧ ρ (q + 1) = ev ρ x % W32i) →
-    bounded nv (dropRems known r) ∧ ev ρ (dropRems known r) % W32i = ev ρ r % W32i
-  | [], r, hb, _ => ⟨hb, rfl⟩
-  | k :: more, r, hb, hdiv => by
-    have hmore := fun x q m => hdiv x q (List.mem_cons_of_mem k m)
+theorem word_toNat {x : Int} (h0 : 0 ≤ x) (h1 : x < W32i) : (x % W32i).toNat = x.toNat := by
+  rw [Int.emod_eq_of_lt h0 h1]
+
+theorem dropRems_sound {ρ : Nat → Int} {nv : Nat} (all : List Known) : ∀ (known : List Known) (r : Row),
+    (∀ x m q, 0 < m → m % W32i = 0 → Known.div x m q ∈ known → bounded nv x ∧ ρ (q + 1) % W32i = ev ρ x % W32i) →
+    (bounded nv r → bounded nv (dropRems all known r)) ∧ ev ρ (dropRems all known r) % W32i = ev ρ r % W32i
+  | [], r, _ => ⟨id, rfl⟩
+  | k :: more, r, hdiv => by
+    have hmore := fun x m q hm0 hm i => hdiv x m q hm0 hm (List.mem_cons_of_mem k i)
     cases k with
     | div x m q =>
       simp only [dropRems]
       split
       next hc =>
-        simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at hc
-        obtain ⟨hm, hc⟩ := hc
-        subst hm
-        obtain ⟨hbx, hq⟩ := hdiv x q (List.mem_cons_self ..)
+        simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq] at hc
+        obtain ⟨⟨⟨_, hm0⟩, hm⟩, hc⟩ := hc
+        obtain ⟨hbx, hq⟩ := hdiv x m q hm0 hm (List.mem_cons_self ..)
         have hlt : q + 1 < r.coeff.length := by
           rcases Nat.lt_or_ge (q + 1) r.coeff.length with h | h
           · exact h
           · exact absurd (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]; rfl) hc
-        have IH := dropRems_sound more _ (bounded_add hb (bounded_scale (r.coeff.getD (q + 1) 0)
-          (bounded_sub hbx (bounded_var (Nat.lt_of_lt_of_le hlt hb))))) hmore
-        refine ⟨IH.1, IH.2.trans ?_⟩
-        rw [ev_add, ev_scale, ev_sub, ev_var, hq]
-        have hz : (ev ρ x - ev ρ x % W32i) % W32i = 0 := by
-          have := Int.emod_add_mul_ediv (ev ρ x) W32i
-          rw [show ev ρ x - ev ρ x % W32i = W32i * (ev ρ x / W32i) by omega, Int.mul_emod_right]
+        have IH := dropRems_sound all more (Lin.add r (Lin.scale (r.coeff.getD (q + 1) 0) (Lin.sub x (Lin.var (q + 1))))) hmore
+        refine ⟨fun hb => IH.1 (bounded_add hb (bounded_scale (r.coeff.getD (q + 1) 0)
+          (bounded_sub hbx (bounded_var (Nat.lt_of_lt_of_le hlt hb))))), IH.2.trans ?_⟩
+        rw [ev_add, ev_scale, ev_sub, ev_var]
+        have hz : (ev ρ x - ρ (q + 1)) % W32i = 0 := by unfold W32i at *; omega
         rw [Int.add_emod, Int.mul_emod, hz, Int.mul_zero, Int.zero_emod, Int.add_zero, Int.emod_emod]
-      next => exact dropRems_sound more r hb hmore
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
-      exact dropRems_sound more r hb hmore
+      next => exact dropRems_sound all more r hmore
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+      exact dropRems_sound all more r hmore
 
 /-- An empty sum is the zero word. A single term with coefficient one
     already has the right value; no new term is needed. -/
-theorem wSum_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {xs : List (Nat × Nat)}
+theorem wTerms_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {xs : List (Nat × Nat)}
     (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list) (lt : ∀ j ∈ xs.map Prod.fst, j < t.list.length) :
-    Step inp ρ nv t.list (wSum xs t).2.list (wSum xs t).1 (sumTerms (den inp ρ t.list) xs % W32) := by
-  unfold wSum
+    Step inp ρ nv t.list (wTerms xs t).2.list (wTerms xs t).1 (sumTerms (den inp ρ t.list) xs % W32) := by
+  unfold wTerms
   split
   · simpa [sumTerms, ev_const] using wAtom_step (inp := inp) (ρ := ρ) (t := t) ok (bounded_const nv 0)
   · rename_i i
@@ -259,84 +259,174 @@ theorem wSum_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t :
   · exact step_of_made ok (made (inp := inp) (ρ := ρ) (t := t) (n := .add xs) rfl ok.wf lt)
       (fun _ e => by cases e) (fun _ _ e => by cases e)
 
-theorem wAtomK_step {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {known : List Known} {t : Tab} {r : Row}
-    (ok : TableOk nv t.list) (hb : bounded nv r)
+/-- What is no row and the sum of the rows sum to the same word. -/
+theorem splitAtoms_sound {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T : List Node} {t : Tab} (hw : WFT T)
+    (hn : ∀ {n : Node} {i : Nat}, t.arr[i]? = some n → T[i]? = some n) : ∀ xs : List (Nat × Nat),
+    sumTerms (den inp ρ T) xs % W32 =
+      (sumTerms (den inp ρ T) (splitAtoms t xs).1 + (ev ρ (Lin.word (splitAtoms t xs).2) % W32i).toNat) % W32
+  | [] => by simp [splitAtoms, sumTerms, ev_word, ev_const]
+  | (i, c) :: xs => by
+    have ih := splitAtoms_sound (inp := inp) (ρ := ρ) hw hn xs
+    rw [ev_word] at ih ⊢
+    simp only [splitAtoms]
+    split
+    next x h =>
+      have d := den_node (inp := inp) (ρ := ρ) hw (hn h)
+      simp only [Node.value] at d
+      simp only [sumTerms]
+      rw [ev_add, ev_scale, Nat.add_mod, ih, d]
+      have e : ((c : Int) * ev ρ x + ev ρ (splitAtoms t xs).2) % W32i =
+          (((c * (ev ρ x % W32i).toNat % W32 + (ev ρ (splitAtoms t xs).2 % W32i).toNat : Nat) : Int)) % W32i := by
+        have a0 := Int.emod_nonneg (ev ρ x) (by decide : W32i ≠ 0)
+        have b0 := Int.emod_nonneg (ev ρ (splitAtoms t xs).2) (by decide : W32i ≠ 0)
+        have hW : (W32 : Int) = W32i := by decide
+        rw [Int.natCast_add, Int.natCast_emod, Int.natCast_mul, Int.toNat_of_nonneg a0, Int.toNat_of_nonneg b0, hW]
+        rw [Int.add_emod ((c : Int) * ev ρ x), Int.mul_emod, Int.add_emod (_ % W32i) (_ % W32i), Int.emod_emod, Int.emod_emod,
+          Int.mul_emod (c : Int) (ev ρ x % W32i), Int.emod_emod]
+      rw [e]
+      generalize c * (ev ρ x % W32i).toNat % W32 = p
+      generalize (ev ρ (splitAtoms t xs).2 % W32i).toNat = q
+      generalize sumTerms (den inp ρ T) (splitAtoms t xs).1 = z
+      unfold W32 W32i
+      omega
+    next =>
+      simp only [sumTerms]
+      rw [Nat.add_mod, ih, ← Nat.add_mod, Nat.add_assoc]
+
+theorem splitAtoms_mem {t : Tab} {j : Nat} : ∀ {xs : List (Nat × Nat)}, j ∈ (splitAtoms t xs).1.map Prod.fst → j ∈ xs.map Prod.fst
+  | [], h => h
+  | (i, c) :: xs, h => by
+    simp only [splitAtoms] at h
+    split at h
+    · exact List.mem_cons_of_mem _ (splitAtoms_mem h)
+    · simp only [List.map_cons, List.mem_cons] at h ⊢
+      exact h.imp id splitAtoms_mem
+
+theorem splitAtoms_bounded {nv : Nat} {t : Tab} (ok : TableOk nv t.list) : ∀ xs : List (Nat × Nat), bounded nv (splitAtoms t xs).2
+  | [] => bounded_const _ _
+  | (i, c) :: xs => by
+    simp only [splitAtoms]
+    split
+    next x h => exact bounded_add (bounded_scale _ (ok.atoms i x (by simpa [Tab.list] using h))) (splitAtoms_bounded ok xs)
+    next => exact splitAtoms_bounded ok xs
+
+theorem wSum_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {xs : List (Nat × Nat)}
+    (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list) (lt : ∀ j ∈ xs.map Prod.fst, j < t.list.length) :
+    Step inp ρ nv t.list (wSum xs t).2.list (wSum xs t).1 (sumTerms (den inp ρ t.list) xs % W32) := by
+  have hs := splitAtoms_sound (inp := inp) (ρ := ρ) (t := t) ok.wf (fun h => by simpa [Tab.list] using h) xs
+  have hlt : ∀ j ∈ (splitAtoms t xs).1.map Prod.fst, j < t.list.length := fun j m => lt j (splitAtoms_mem m)
+  have hbd := splitAtoms_bounded ok xs
+  unfold wSum
+  split
+  next i =>
+    simp only [sumTerms, Nat.one_mul, Nat.add_zero, Nat.mod_eq_of_lt (den_lt (ρ := ρ) ok.wf hinp ok.rotrs i)]
+    exact ⟨Ext.refl _, ok, lt i (by simp), rfl⟩
+  next =>
+    generalize splitAtoms t _ = p at hs hlt hbd ⊢
+    obtain ⟨ts, r⟩ := p
+    dsimp only at hs hlt hbd ⊢
+    rw [hs]
+    split
+    next h0 =>
+      have hre : Lin.word r = Lin.const 0 := by simpa using h0
+      have : (ev ρ (Lin.word r) % W32i).toNat = 0 := by rw [hre, ev_const]; rfl
+      rw [this, Nat.add_zero]
+      exact wTerms_step hinp ok hlt
+    next =>
+      have s1 := wAtom_step (inp := inp) (ρ := ρ) (t := t) ok hbd
+      have s2 := wTerms_step (ρ := ρ) (xs := mergeAdd [((wAtom r t).1, 1)] ts) hinp s1.ok (by
+        intro j mj
+        rcases mem_mergeAdd mj with mj | mj
+        · simp at mj; subst mj; exact s1.lt
+        · exact Nat.lt_of_lt_of_le (hlt j mj) s1.ext.le)
+      have hsum_ext := sumTerms_ext (inp := inp) (ρ := ρ) ok.wf s1.ext ts hlt
+      refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
+      rw [s2.den, sumTerms_mergeAdd, hsum_ext]
+      simp only [sumTerms, Nat.one_mul, Nat.add_zero, s1.den]
+      rw [ev_word, Nat.add_comm]
+
+/-- The terms and the row left sum to the word that the row is. -/
+theorem rowTerms_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {known : List Known} {t : Tab} {r : Row}
+    (ok : TableOk nv t.list)
     (hkn : ∀ v id, knownVarTerm v known = some id → id < t.list.length ∧ ρ v = (den (inpOf ctx s0) ρ t.list id : Int))
-    (hdiv : ∀ x q, Known.div x W32i q ∈ known → bounded nv x ∧ ρ (q + 1) = ev ρ x % W32i) :
-    Step (inpOf ctx s0) ρ nv t.list (wAtomK known r t).2.list (wAtomK known r t).1 (ev ρ r % W32i).toNat := by
-  let r' := dropRems known r
-  have hr' : bounded nv r' ∧ ev ρ r' % W32i = ev ρ r % W32i := dropRems_sound known r hb hdiv
-  have hbw : bounded nv (Lin.word r') := bounded_word hr'.1
+    (hdiv : ∀ x m q, 0 < m → m % W32i = 0 → Known.div x m q ∈ known → bounded nv x ∧ ρ (q + 1) % W32i = ev ρ x % W32i) :
+    (∀ j ∈ (rowTerms known t r).ts.map Prod.fst, j < t.list.length) ∧ (bounded nv r → bounded nv (rowTerms known t r).row) ∧
+      (ev ρ r % W32i).toNat =
+        (sumTerms (den (inpOf ctx s0) ρ t.list) (rowTerms known t r).ts + (ev ρ (rowTerms known t r).row % W32i).toNat) % W32 := by
+  let r' := dropRems known known r
+  have hr' : (bounded nv r → bounded nv r') ∧ ev ρ r' % W32i = ev ρ r % W32i := dropRems_sound known known r hdiv
+  have hbw : bounded nv r → bounded nv (Lin.word r') := fun hb => bounded_word (hr'.1 hb)
   have hevw : ev ρ (Lin.word r') % W32i = ev ρ r % W32i := (ev_word ρ r').trans hr'.2
   have hspec := splitTermCoeffs_spec ok.wf hkn (Lin.word r').coeff 0
-  unfold wAtomK
+  unfold rowTerms
   dsimp only
-  let result :=
-    let sp := splitTermCoeffs known t (Lin.word r').coeff 0
-    if !sp.1 then wAtom r t
-    else
-      let remRow : Row := ⟨Lin.strip sp.2.2, (Lin.word r').constant⟩
-      if remRow == Lin.const 0 then wSum sp.2.1 t
-      else
-        let (rid, t1) := wAtom remRow t
-        wSum (mergeAdd [(rid, 1)] sp.2.1) t1
-  change Step (inpOf ctx s0) ρ nv t.list result.2.list result.1 (ev ρ r % W32i).toNat
-  dsimp only [result]
+  change _ ∧ _ ∧ _
   cases hsp : splitTermCoeffs known t (Lin.word r').coeff 0 with
   | mk pulled p2 =>
     cases p2 with
     | mk ts rem =>
-      simp only [hsp] at hspec ⊢
+      simp only [r'] at hsp
+      simp only [r', hsp] at hspec ⊢
       obtain ⟨ts_lt, rem_len, dot_eq⟩ := hspec
       have hdot0 : Arithmetic.dot (Lin.word r').coeff (fun i => ρ (0 + i)) = Arithmetic.dot (Lin.word r').coeff ρ := by
         apply congrArg (Arithmetic.dot (Lin.word r').coeff); funext i; simp
       have hdotR : Arithmetic.dot rem (fun i => ρ (0 + i)) = Arithmetic.dot rem ρ := by
         apply congrArg (Arithmetic.dot rem); funext i; simp
+      simp only [r'] at hdot0 hevw hbw
       rw [hdot0, hdotR] at dot_eq
-      let remRow : Row := ⟨Lin.strip rem, (Lin.word r').constant⟩
-      have hbRem : bounded nv remRow := Nat.le_trans (strip_length _) (by rw [rem_len]; exact hbw)
-      have hevRem : ev ρ remRow = Arithmetic.dot rem ρ + (Lin.word r').constant := by
-        show Arithmetic.dot (Lin.strip rem) ρ + (Lin.word r').constant = _
+      let remRow : Row := ⟨Lin.strip rem, (Lin.word (dropRems known known r)).constant⟩
+      have hbRem : bounded nv r → bounded nv remRow := fun hb => Nat.le_trans (strip_length _) (by rw [rem_len]; exact hbw hb)
+      have hevRem : ev ρ remRow = Arithmetic.dot rem ρ + (Lin.word (dropRems known known r)).constant := by
+        show Arithmetic.dot (Lin.strip rem) ρ + _ = _
         rw [dot_strip]
-      have hevFull : (ev ρ r % W32i).toNat =
-          (sumTerms (den (inpOf ctx s0) ρ t.list) ts + (ev ρ remRow % W32i).toNat) % W32 := by
-        rw [← hevw]
-        have e1 : ev ρ (Lin.word r') = Arithmetic.dot (Lin.word r').coeff ρ + (Lin.word r').constant := rfl
-        have h1 := Int.add_emod (Arithmetic.dot (Lin.word r').coeff ρ) (Lin.word r').constant W32i
-        have h2 := Int.add_emod (Arithmetic.dot rem ρ) (Lin.word r').constant W32i
-        have a0 := Int.emod_nonneg (Arithmetic.dot (Lin.word r').coeff ρ) (by decide : W32i ≠ 0)
-        have a1 := Int.emod_lt_of_pos (Arithmetic.dot (Lin.word r').coeff ρ) (by decide : (0 : Int) < W32i)
-        have b0 := Int.emod_nonneg (Arithmetic.dot rem ρ) (by decide : W32i ≠ 0)
-        have b1 := Int.emod_lt_of_pos (Arithmetic.dot rem ρ) (by decide : (0 : Int) < W32i)
-        have c0 := Int.emod_nonneg (Lin.word r').constant (by decide : W32i ≠ 0)
-        have c1 := Int.emod_lt_of_pos (Lin.word r').constant (by decide : (0 : Int) < W32i)
-        rw [e1, hevRem, h1, h2]
-        unfold W32 W32i at *
-        omega
-      cases pulled with
-      | false => exact wAtom_step ok hb
-      | true =>
-        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        split
-        next hrem0 =>
-          have hre : remRow = Lin.const 0 := by simpa [remRow] using hrem0
-          have hre0 : (ev ρ remRow % W32i).toNat = 0 := by rw [hre, ev_const]; rfl
-          rw [hre0, Nat.add_zero] at hevFull
-          rw [hevFull]
-          exact wSum_step (inpOf_lt_vec ctx s0) ok ts_lt
-        next =>
-          have s1 := wAtom_step (inp := inpOf ctx s0) (ρ := ρ) (t := t) ok hbRem
-          have s2 := wSum_step (ρ := ρ) (xs := mergeAdd [((wAtom remRow t).1, 1)] ts)
-            (inpOf_lt_vec ctx s0) s1.ok (by
-              intro j mj
-              rcases mem_mergeAdd mj with mj | mj
-              · simp at mj; subst mj; exact s1.lt
-              · exact Nat.lt_of_lt_of_le (ts_lt j mj) s1.ext.le)
-          have hsum_ext := sumTerms_ext (inp := inpOf ctx s0) (ρ := ρ) ok.wf s1.ext ts ts_lt
-          refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
-          rw [s2.den, sumTerms_mergeAdd, hsum_ext]
-          simp only [sumTerms, Nat.one_mul, Nat.add_zero, s1.den]
-          rw [hevFull, Nat.add_comm]
+      refine ⟨ts_lt, hbRem, ?_⟩
+      show _ = (_ + (ev ρ remRow % W32i).toNat) % W32
+      rw [← hevw]
+      have e1 : ev ρ (Lin.word (dropRems known known r)) = Arithmetic.dot (Lin.word (dropRems known known r)).coeff ρ + (Lin.word (dropRems known known r)).constant := rfl
+      have h1 := Int.add_emod (Arithmetic.dot (Lin.word (dropRems known known r)).coeff ρ) (Lin.word (dropRems known known r)).constant W32i
+      have h2 := Int.add_emod (Arithmetic.dot rem ρ) (Lin.word (dropRems known known r)).constant W32i
+      have a0 := Int.emod_nonneg (Arithmetic.dot (Lin.word (dropRems known known r)).coeff ρ) (by decide : W32i ≠ 0)
+      have a1 := Int.emod_lt_of_pos (Arithmetic.dot (Lin.word (dropRems known known r)).coeff ρ) (by decide : (0 : Int) < W32i)
+      have b0 := Int.emod_nonneg (Arithmetic.dot rem ρ) (by decide : W32i ≠ 0)
+      have b1 := Int.emod_lt_of_pos (Arithmetic.dot rem ρ) (by decide : (0 : Int) < W32i)
+      have c0 := Int.emod_nonneg (Lin.word (dropRems known known r)).constant (by decide : W32i ≠ 0)
+      have c1 := Int.emod_lt_of_pos (Lin.word (dropRems known known r)).constant (by decide : (0 : Int) < W32i)
+      rw [e1, hevRem, h1, h2]
+      unfold W32 W32i at *
+      omega
+
+theorem wAtomK_step {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {known : List Known} {t : Tab} {r : Row}
+    (ok : TableOk nv t.list) (hb : bounded nv r)
+    (hkn : ∀ v id, knownVarTerm v known = some id → id < t.list.length ∧ ρ v = (den (inpOf ctx s0) ρ t.list id : Int))
+    (hdiv : ∀ x m q, 0 < m → m % W32i = 0 → Known.div x m q ∈ known → bounded nv x ∧ ρ (q + 1) % W32i = ev ρ x % W32i) :
+    Step (inpOf ctx s0) ρ nv t.list (wAtomK known r t).2.list (wAtomK known r t).1 (ev ρ r % W32i).toNat := by
+  obtain ⟨ts_lt, hbRem, hevFull⟩ := rowTerms_sound (ctx := ctx) (s0 := s0) (t := t) (r := r) ok hkn hdiv
+  have hbRem := hbRem hb
+  unfold wAtomK
+  dsimp only
+  generalize rowTerms known t r = p at ts_lt hbRem hevFull ⊢
+  obtain ⟨ts, rest⟩ := p
+  dsimp only at ts_lt hbRem hevFull ⊢
+  split
+  next hrem0 =>
+    have hre : rest = Lin.const 0 := by simpa using hrem0
+    have hre0 : (ev ρ rest % W32i).toNat = 0 := by rw [hre, ev_const]; rfl
+    rw [hre0, Nat.add_zero] at hevFull
+    rw [hevFull]
+    exact wSum_step (inpOf_lt_vec ctx s0) ok ts_lt
+  next =>
+    have s1 := wAtom_step (inp := inpOf ctx s0) (ρ := ρ) (t := t) ok hbRem
+    have s2 := wSum_step (ρ := ρ) (xs := mergeAdd [((wAtom rest t).1, 1)] ts)
+      (inpOf_lt_vec ctx s0) s1.ok (by
+        intro j mj
+        rcases mem_mergeAdd mj with mj | mj
+        · simp at mj; subst mj; exact s1.lt
+        · exact Nat.lt_of_lt_of_le (ts_lt j mj) s1.ext.le)
+    have hsum_ext := sumTerms_ext (inp := inpOf ctx s0) (ρ := ρ) ok.wf s1.ext ts ts_lt
+    refine ⟨s1.ext.trans s2.ext, s2.ok, s2.lt, ?_⟩
+    rw [s2.den, sumTerms_mergeAdd, hsum_ext]
+    simp only [sumTerms, Nat.one_mul, Nat.add_zero, s1.den]
+    rw [hevFull, Nat.add_comm]
 
 theorem wAtomK_step_of {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} {t : Tab} {r : Row}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (he : Ext s.terms t.list)
@@ -348,10 +438,27 @@ theorem wAtomK_step_of {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     have hwf := wf.known _ hm
     have hho := H.known _ hm
     exact ⟨Nat.lt_of_lt_of_le hwf.2 he.le, by rw [den_ext wf.words.table he hwf.2]; exact hho⟩
-  · intro x q hm
+  · intro x m q hm0 hmul hm
     have hwf := wf.known _ hm
-    have hho := H.known _ hm (by decide : (0 : Int) < W32i)
-    exact ⟨hwf.1, hho.2⟩
+    have hho := H.known _ hm hm0
+    exact ⟨hwf.1, by rw [hho.2, Int.emod_emod_of_dvd _ (Int.dvd_of_emod_eq_zero hmul)]⟩
+
+/-- `rowTerms_sound` in a state that holds. -/
+theorem rowTerms_sound_of {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} {r : Row}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
+    (ev ρ r % W32i).toNat =
+      (sumTerms (den (inpOf ctx s0) ρ s.terms) (rowTerms s.known s.tab r).ts + (ev ρ (rowTerms s.known s.tab r).row % W32i).toNat) % W32 := by
+  have he := Ext.refl s.terms
+  refine (rowTerms_sound (ctx := ctx) (s0 := s0) (t := s.tab) wf.words.ok ?_ ?_).2.2
+  · intro v id hkv
+    have hm := knownVarTerm_mem hkv
+    have hwf := wf.known _ hm
+    have hho := H.known _ hm
+    exact ⟨Nat.lt_of_lt_of_le hwf.2 he.le, by rw [den_ext wf.words.table he hwf.2]; exact hho⟩
+  · intro x m q hm0 hmul hm
+    have hwf := wf.known _ hm
+    have hho := H.known _ hm hm0
+    exact ⟨hwf.1, by rw [hho.2, Int.emod_emod_of_dvd _ (Int.dvd_of_emod_eq_zero hmul)]⟩
 
 theorem wAdd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat}
     (hinp : ∀ j k, inp j k < W32) (ok : TableOk nv t.list) (ha : a < t.list.length) (hb : b < t.list.length) :
@@ -367,6 +474,11 @@ theorem wXor_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t :
     (ha : a < t.list.length) (hb : b < t.list.length) :
     Step inp ρ nv t.list (wXor a b t).2.list (wXor a b t).1 (den inp ρ t.list a ^^^ den inp ρ t.list b) :=
   step_of_made ok (wXor_made (t' := (wXor a b t).2) (i := (wXor a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
+
+theorem wMul_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
+    (ha : a < t.list.length) (hb : b < t.list.length) :
+    Step inp ρ nv t.list (wMul a b t).2.list (wMul a b t).1 (den inp ρ t.list a * den inp ρ t.list b % W32) :=
+  step_of_made ok (wMul_made (t' := (wMul a b t).2) (i := (wMul a b t).1) rfl ok.wf ha hb) (fun r e => by cases e) (fun a k e => by cases e)
 
 theorem wAnd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat} (ok : TableOk nv t.list)
     (ha : a < t.list.length) (hb : b < t.list.length) :
@@ -869,7 +981,7 @@ theorem knownLoadOf_mem {v : Nat} : ∀ {ks : List Known} {p : Nat × Nat}, know
       split at h
       next heq => injection h with hp; subst heq hp; exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
-    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [knownLoadOf] at h
       exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
 
@@ -1484,7 +1596,7 @@ theorem valOfTerm_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s s' : Sym}
         omega
       · simp only [hw32, ↓reduceIte] at h
         exact alloc_case h
-    | input _ _ | add _ | xor _ _ | band _ _ | rotr _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
+    | input _ _ | add _ | xor _ _ | mul _ _ | band _ _ | rotr _ _ | shl _ _ | shr _ _ | ult _ _ | sel _ _ _ =>
       simp only [hget] at h; exact alloc_case h
 
 theorem symLoadWordScalar_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) : LoadWordOk E := by

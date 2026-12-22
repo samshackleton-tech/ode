@@ -370,8 +370,8 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
     if !whole p ((promises.filter (·.1 == p.name)).map (·.2.1)) then throw s!"contract: `{p.name}` is not promised once and whole"
   let onWords := computeWordModeFns fns
   let counters := countersOf fns
-  -- Arrays of `u32` are held as words where they are only read; with a `mut` one; and with an `out` one that is
-  -- promised in parts or by a definition on words. (The form differs, never the value.)
+  -- Arrays of `u32` are held as words where they are only read and something is written; with a `mut` one; and with an
+  -- `out` one that is promised in parts or by a definition on words. (The form differs, never the value.)
   let wordsAs (mode : String) := c.params.any fun p => p.mode == mode && p.ty.isWordArray
   let words := wordsAs "mut" || wordsAs "out" && (promises.any (·.2.1.isSome) ||
     says.any fun | .bin "==" _ (.call f _) => onWords.contains f | _ => false)
@@ -383,7 +383,7 @@ def contractOf (arm64 : Bool) (fns : List OSpecFn) (c : OContract) : Except Stri
       | .call f args => args.zipIdx.filter fun p => isX p.1.first && (f == "lo" || f == "hi" || counters.contains (f, p.2))
       | _ => []).length
   let formOf (p : Param) : Form :=
-    if p.ty.isWordArray then (if p.mode == "" || words then .words else .bytes)
+    if p.ty.isWordArray then (if words || p.mode == "" && !written.isEmpty then .words else .bytes)
     else if p.isArray then p.ty.value.usual
     else if words && p.ty == .prim "u64" && counts p.name then .counter else .number
   let scope : Scope := c.params.flatMap fun p =>

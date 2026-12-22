@@ -1220,6 +1220,9 @@ impl Defs {
                 let g = self.lower(sc, on, a)?;
                 let w = if let Ty::Int(w) = t { w } else { 64 };
                 let ones = s_num_big(&(two_to(w) - 1u32));
+                if w == 32 && g.form == Form::Word {
+                    return Ok(got(s_bin("^", s_call("word", vec![ones]), g.x), t, Form::Word));
+                }
                 let (x, form) = if w == 32 { (g.x, g.form) } else { (to_form(&Form::Number, g)?.x, Form::Number) };
                 Ok(got(s_bin("^", ones, x), t, form))
             }
@@ -1312,8 +1315,18 @@ impl Defs {
         let w = if let Ty::Int(w) = t { w } else { 64 };
         if matches!(op, "+%" | "-%" | "&" | "|" | "^") {
             let (l, r) = (self.lower(sc, on, a)?, self.lower(sc, on, b)?);
-            if t == Ty::Int(32) && (l.form == Form::Word || r.form == Form::Word) && op != "-%" {
-                return Ok(got(s_bin(if op == "+%" { "+" } else { op }, l.x, r.x), t, Form::Word));
+            if t == Ty::Int(32) && (l.form == Form::Word || r.form == Form::Word) {
+                let x = to_form(&Form::Word, l)?.x;
+                let lit = |e: &Ast| match e { Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()), _ => None };
+                let (op, y) = match (op, lit(b)) {
+                    // (to take a number away is to add another)
+                    ("-%", Some(k)) => {
+                        let m = two_to(32);
+                        ("+", s_call("word", vec![s_num_big(&((&m - k % &m) % &m))]))
+                    }
+                    (op, _) => (op.trim_end_matches('%'), to_form(&Form::Word, r)?.x),
+                };
+                return Ok(got(s_bin(op, x, y), t, Form::Word));
             }
             let (x, mut y) = (to_form(&Form::Number, l)?.x, to_form(&Form::Number, r)?.x);
             let m = two_to(w);
@@ -1342,6 +1355,22 @@ impl Defs {
                 }
             }
         }
+        if op == "*%" && t == Ty::Int(32) {
+            let lit = |e: &Ast| match e { Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()), _ => None };
+            for (e, n) in [(a, b), (b, a)] {
+                if let Some(n) = lit(n) {
+                    let g = self.lower(sc, on, e)?;
+                    if g.form == Form::Word {
+                        return Ok(got(s_bin("*", g.x, s_num_big(&n)), t, Form::Word));
+                    }
+                }
+            }
+            let (l, r) = (self.lower(sc, on, a)?, self.lower(sc, on, b)?);
+            if l.form == Form::Word || r.form == Form::Word {
+                let (x, y) = (to_form(&Form::Word, l)?.x, to_form(&Form::Word, r)?.x);
+                return Ok(got(s_bin("*", x, y), t, Form::Word));
+            }
+        }
         let (x, y) = (self.number(sc, a)?, self.number(sc, b)?);
         let x = match (op, k) {
             ("*%", _) if w == 64 => s_bin("*%", x, y),
@@ -1362,6 +1391,14 @@ impl Defs {
         match (f, args) {
             ("old", [a]) => self.lower(sc, words, a),
             ("u8" | "u16" | "u32" | "u64", [a]) => {
+                if let ("u32", Ast::Bin(op, x, n)) = (f, a) {
+                    if let (true, Some(k @ 0..=31)) = (op == "<<", const_of(n).and_then(|k| k.to_u32())) {
+                        let g = self.lower(sc, words, x)?;
+                        if g.form == Form::Word {
+                            return Ok(got(s_bin("*", g.x, s_num_big(&two_to(k))), t, Form::Word));
+                        }
+                    }
+                }
                 let g = self.lower(sc, false, a)?;
                 if f == "u32" && g.form == Form::Word {
                     return Ok(got(g.x, t, Form::Word));

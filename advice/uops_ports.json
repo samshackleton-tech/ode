@@ -5591,6 +5591,56 @@
         "uops": 1,
         "uops_name": "SUB_29 (R32, R32)"
       }
+    },
+    "ror32_ri": {
+      "ADL-P": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p06",
+        "tp": 0.5,
+        "uops": 1,
+        "uops_name": "ROR (R32, I8)"
+      },
+      "EMR": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p06",
+        "tp": 0.5,
+        "uops": 1,
+        "uops_name": "ROR (R32, I8)"
+      },
+      "ICL": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p06",
+        "tp": 0.5,
+        "uops": 1,
+        "uops_name": "ROR (R32, I8)"
+      },
+      "ZEN3": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.5,
+        "uops": 1,
+        "uops_name": "ROR (R32, I8)"
+      },
+      "ZEN4": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.5,
+        "uops": 1,
+        "uops_name": "ROR (R32, I8)"
+      },
+      "ZEN5": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.33,
+        "uops": 1,
+        "uops_name": "ROR (R32, I8)"
+      }
     }
   }
 }

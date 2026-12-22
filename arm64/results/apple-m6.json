@@ -2,8 +2,8 @@
  "another word than the table writes": 0,
  "cases a row and way": 1000,
  "differ from the processor": 0,
- "faults, as the row says": 1998,
- "instances": 144000,
+ "faults, as the row says": 2053,
+ "instances": 146000,
  "machine": "arm64",
  "processor": "Apple M6",
  "rows not run": [
@@ -18,6 +18,6 @@
   "ret",
   "svc0"
  ],
- "rows run": 72,
+ "rows run": 73,
  "system": "Darwin"
 }

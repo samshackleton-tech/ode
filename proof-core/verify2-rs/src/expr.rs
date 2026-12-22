@@ -8,19 +8,19 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes_rows_in, r_scale,
-    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64,
+    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, rem_u64_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
 use crate::state::{
-    mut_all_clean, set_mut_put_clean, sexpr_is_num, FlatKey, FnCtx, MutKey, RangeState, RecField,
-    RegionLen, SpecVal, SymState, WVal,
+    FlatKey, FnCtx, Made, MutKey, RangeState, RecField, RegionLen, SpecVal, SymState, WVal,
+    mut_all_clean, set_mut_put_clean, sexpr_is_num,
 };
 use crate::step::{
     and_bit_known, is_bit, known_and, known_xor, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known,
 };
-use crate::word::{merge_add, WordNode, WordTab};
+use crate::word::{WordNode, WordSum, WordTab};
 
 fn refute(
     facts: &FactList,
@@ -186,7 +186,11 @@ pub fn quot_rem(x: &Row, m: &Int, st: &mut SymState, nonneg: bool) -> (Row, Row)
         }
     }
     st.div_cache.insert(key, (q.clone(), rem.clone()));
-    if *m == Int::from(W32_U64) {
+    if let Some(n) = (1..=32).find(|n| *m == Int::from(1u64 << n)) {
+        st.made.insert(q_idx, Made::Shr(x.clone(), n));
+        st.made.insert(r_idx, Made::Low(x.clone(), n));
+    }
+    if rem_u64_pos(m, W32_U64) == 0 {
         st.known_div_rem.insert(r_idx, x.clone());
     }
     (q, rem)
@@ -1180,7 +1184,7 @@ fn eval_sexpr_mode(
                     let res = match bop {
                         "^" => sym_xor_known(st, &lv, &rv),
                         "*%" => sym_mul64_known(st, &lv, &rv),
-                        "&" => sym_and_scalar(None, st, &lv, &rv, stream)?,
+                        "&" => sym_and_scalar(None, st, &lv, &rv)?,
                         "|" => sym_or_scalar(st, &lv, &rv),
                         _ => unreachable!(),
                     };
@@ -2073,30 +2077,13 @@ pub fn run_at(r_idx: usize, runs: &[(String, usize, usize)]) -> Option<usize> {
     runs.iter().position(|(_, ri, _)| *ri == r_idx)
 }
 
-pub fn w_id_of(tab: &WordTab, xs: &[(usize, u32)]) -> Option<usize> {
-    match xs {
-        [] => tab.find(&WordNode::Atom(r_const_u64(0))),
-        [(i, 1)] => Some(*i),
-        _ => tab.find(&WordNode::Add(xs.to_vec())),
-    }
+/// The word that a row is, as terms and a row.
+fn row_word(tab: &WordTab, st: &SymState, r: &Row) -> WordSum {
+    tab.row_terms(&st.known_div_rem, &st.var_to_term, r)
 }
 
 pub fn w_atom_id(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
-    let wr = r_word(r);
-    if let Some(i) = tab.find(&WordNode::Atom(wr.clone())) {
-        return Some(i);
-    }
-    if let Some(vi) = r_var_idx(&wr) {
-        if let Some(&tid) = st.var_to_term.get(&vi) {
-            if tid < tab.arr.len() {
-                return Some(tid);
-            }
-        }
-    }
-    if let Some((_, rem)) = st.div_cache.get(&(r.clone(), Int::from(W32_U64))) {
-        return tab.find(&WordNode::Atom(rem.clone()));
-    }
-    None
+    tab.find_sum(&row_word(tab, st, r))
 }
 
 pub fn w_quot_of(st: &SymState, r: &Row, m: &Int) -> Option<Row> {
@@ -2168,7 +2155,7 @@ fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
             let h = w_atom_id(tab, st, &hq)?;
             let one = tab.find(&WordNode::Atom(r_word(&r_const_i64(1))))?;
             let m = tab.find(&WordNode::Ult(a, l))?;
-            let h1 = w_id_of(tab, &merge_add(tab.addends(&[(h, 1)]), tab.addends(&[(one, 1)])))?;
+            let h1 = tab.find_sum(&WordSum::one(h).add(tab, &WordSum::one(one)))?;
             return tab.find(&WordNode::Sel(m, h1, h));
         }
     }
@@ -2202,7 +2189,7 @@ pub fn w_input_word_id(ctx: &FnCtx<'_>, tab: &WordTab, st: &SymState, j: usize, 
 // term. Other cannot justify any output word, call key or operation.
 fn word_value(term: Option<usize>) -> WVal {
     match term {
-        Some(i) => WVal::Word(vec![(i, 1)]),
+        Some(i) => WVal::Word(WordSum::one(i)),
         None => WVal::Other,
     }
 }
@@ -2385,6 +2372,19 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
     }
 }
 
+/// A byte of a run as a number: the unknown the state has for it, where it has one.
+fn byte_num(ctx: &FnCtx<'_>, st: &SymState, w: WVal) -> WVal {
+    if let WVal::PByte(r, off) = &w {
+        let at = r_const_u64(*off as u64);
+        for (name, _) in ctx.arg_reg_idx_by_name.iter().filter(|(_, i)| *i == r) {
+            if let Some(v) = st.byte_cache.get(&(name.clone(), at.clone())) {
+                return WVal::Num(v.clone());
+            }
+        }
+    }
+    w
+}
+
 pub fn weval(
     ctx: &FnCtx<'_>,
     tab: &WordTab,
@@ -2409,21 +2409,32 @@ pub fn weval(
                 return None;
             }
             let op = items[1].as_atom()?;
-            let xv = weval(ctx, tab, st, wenv, &items[2], fuel - 1)?;
-            let yv = weval(ctx, tab, st, wenv, &items[3], fuel - 1)?;
+            let xv = byte_num(ctx, st, weval(ctx, tab, st, wenv, &items[2], fuel - 1)?);
+            let yv = byte_num(ctx, st, weval(ctx, tab, st, wenv, &items[3], fuel - 1)?);
             match (&xv, &yv) {
                 (WVal::Int(a), WVal::Int(b)) => w_int_bin(op, a, b),
-                (WVal::Word(xs), WVal::Word(ys)) => match op {
-                    "+" => Some(WVal::Word(merge_add(tab.addends(xs), tab.addends(ys)))),
-                    "^" | "&" => {
-                        let term = w_id_of(tab, xs).zip(w_id_of(tab, ys)).and_then(|(x, y)| {
-                            let (a, b) = (x.min(y), x.max(y));
-                            tab.find(&if op == "^" { WordNode::Xor(a, b) } else { WordNode::Band(a, b) })
-                        });
-                        Some(word_value(term))
+                (WVal::Word(x), WVal::Word(y)) => {
+                    let pair = || tab.find_sum(x).zip(tab.find_sum(y)).map(|(a, b)| (a.min(b), a.max(b)));
+                    match op {
+                        "+" => Some(WVal::Word(x.add(tab, y))),
+                        "-" => Some(WVal::Word(x.add(tab, &y.scale(tab, u32::MAX)))),
+                        "^" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Xor(a, b))))),
+                        "*" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Mul(a, b))))),
+                        "&" => Some(word_value(pair().and_then(|(a, b)| tab.find(&WordNode::Band(a, b))))),
+                        // `a + b - (a & b)`, as `w_or` has it.
+                        "|" => Some(match pair().and_then(|(a, b)| tab.find(&WordNode::Band(a, b))) {
+                            Some(c) => WVal::Word(x.add(tab, y).add(tab, &WordSum::one(c).scale(tab, u32::MAX))),
+                            None => WVal::Other,
+                        }),
+                        _ => None,
                     }
-                    _ => None,
-                },
+                }
+                (WVal::Word(x), WVal::Int(n)) | (WVal::Int(n), WVal::Word(x)) if op == "*" => {
+                    if n.is_negative() {
+                        return None;
+                    }
+                    Some(WVal::Word(x.scale(tab, rem_u64_pos(n, W32_U64) as u32)))
+                }
                 (WVal::Word(xs), WVal::Int(n_bi)) => {
                     let n = n_bi.to_u32()?;
                     // The contract defines these two word/number operations,
@@ -2433,7 +2444,7 @@ pub fn weval(
                         ">>" if n < 32 => WordNode::Shr,
                         _ => return None,
                     };
-                    Some(word_value(w_id_of(tab, xs).and_then(|a| tab.find(&node(a, n)))))
+                    Some(word_value(tab.find_sum(xs).and_then(|a| tab.find(&node(a, n)))))
                 }
                 (WVal::Num(r), WVal::Int(m)) => match op {
                     "*" if !m.is_negative() => Some(WVal::Num(r_scale(m, r))),
@@ -2555,16 +2566,10 @@ pub fn weval(
                 if vs.len() != 1 {
                     return None;
                 }
-                return match &vs[0] {
+                return match &byte_num(ctx, st, vs[0].clone()) {
                     WVal::Int(n) => {
                         if fn_nm == "word" && !n.is_negative() {
-                            let r = r_word(&r_const(n.clone()));
-                            let zero = r.c.is_zero();
-                            match tab.find(&WordNode::Atom(r)) {
-                                Some(i) => Some(WVal::Word(vec![(i, 1)])),
-                                None if zero => Some(WVal::Word(Vec::new())),
-                                None => None,
-                            }
+                            Some(WVal::Word(WordSum::of_row(r_word(&r_const(n.clone())))))
                         } else if fn_nm == "counter" && !n.is_negative() {
                             Some(WVal::Counter(r_const(n.clone())))
                         } else {
@@ -2572,13 +2577,16 @@ pub fn weval(
                         }
                     }
                     WVal::Num(r) => {
-                        // A packed number is nonnegative if both pieces are.
-                        if !(st.facts.plain(r) || (st.facts.plain(&r_word(r)) && st.facts.plain(&r_high(r)))) {
+                        // A packed number is nonnegative if both pieces are, and a sum if each part is.
+                        let parts = || {
+                            let known = |i: usize| st.word32_vars.contains(&i) || st.facts.plain(&r_var(i));
+                            !r.c.is_negative() && r.v.iter().all(|(i, c)| !c.is_negative() && known(*i))
+                        };
+                        if !(st.facts.plain(r) || (st.facts.plain(&r_word(r)) && st.facts.plain(&r_high(r))) || parts()) {
                             return None;
                         }
                         if fn_nm == "word" {
-                            let i = w_atom_id(tab, st, r)?;
-                            Some(WVal::Word(vec![(i, 1)]))
+                            Some(WVal::Word(row_word(tab, st, r)))
                         } else if fn_nm == "counter" {
                             Some(WVal::Counter(r.clone()))
                         } else {
@@ -2589,17 +2597,16 @@ pub fn weval(
                     WVal::Counter(r) => match fn_nm {
                         "counter" => Some(vs[0].clone()),
                         "lo" => {
-                            let i = w_atom_id(tab, st, r)?;
-                            Some(WVal::Word(vec![(i, 1)]))
+                            Some(WVal::Word(row_word(tab, st, r)))
                         }
                         "hi" => {
                             if let Some(hq) = w_high_of(st, r) {
                                 if let Some(i) = w_atom_id(tab, st, &hq) {
-                                    return Some(WVal::Word(vec![(i, 1)]));
+                                    return Some(WVal::Word(WordSum::one(i)));
                                 }
                             }
                             let i2 = w_hi_plus(tab, st, r)?;
-                            Some(WVal::Word(vec![(i2, 1)]))
+                            Some(WVal::Word(WordSum::one(i2)))
                         }
                         _ => None,
                     },
@@ -2622,7 +2629,7 @@ pub fn weval(
                     WVal::WBytes(ids) => {
                         if fn_nm == "words" {
                             return Some(WVal::List(
-                                ids.iter().map(|&i| WVal::Word(vec![(i, 1)])).collect(),
+                                ids.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),
                             ));
                         }
                         if fn_nm == "number.le" && ids.len() == 2 {
@@ -2659,7 +2666,7 @@ pub fn weval(
                 if let Some(ks) = flat_keys(tab, &vs) {
                     if let Some(ids0) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys) {
                         return Some(WVal::List(
-                            ids0.iter().map(|&i| WVal::Word(vec![(i, 1)])).collect(),
+                            ids0.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),
                         ));
                     }
                     if let Some(ids0) = st.known_held_b.find(&st.facts, fn_nm, &ks, same_keys) {
@@ -2830,7 +2837,7 @@ pub fn weval(
                 fvs.push((fnm, v));
             }
             for (h_rec, rfields, rids) in &st.known_record {
-                if rec_matches(&st.facts, &tab.arr, rfields, rids, &fvs) {
+                if rec_matches(&st.facts, tab, rfields, rids, &fvs) {
                     return Some(WVal::Use(*h_rec));
                 }
             }
@@ -2852,7 +2859,7 @@ pub fn weval(
 
 fn word_ids(tab: &WordTab, xs: &[WVal]) -> Option<Vec<usize>> {
     xs.iter().map(|it| match it {
-        WVal::Word(ws) => w_id_of(tab, ws),
+        WVal::Word(ws) => tab.find_sum(ws),
         _ => None,
     }).collect()
 }
@@ -2928,7 +2935,7 @@ pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -
 
 pub fn rec_matches(
     facts: &FactList,
-    arr: &[WordNode],
+    tab: &WordTab,
     fields: &[RecField],
     ids: &[usize],
     fvs: &[(String, WVal)],
@@ -2949,7 +2956,7 @@ pub fn rec_matches(
                 }
                 for (k_w, wv) in ws.iter().enumerate() {
                     let WVal::Word(ps) = wv else { return false };
-                    if ps.len() != 1 || ps[0] != (ids[pos + k_w], 1) {
+                    if tab.find_sum(ps) != Some(ids[pos + k_w]) {
                         return false;
                     }
                 }
@@ -2968,7 +2975,7 @@ pub fn rec_matches(
                     return false;
                 }
                 let (Some(WordNode::Atom(r1)), Some(WordNode::Atom(r2))) =
-                    (arr.get(ids[pos]), arr.get(ids[pos + 1]))
+                    (tab.arr.get(ids[pos]), tab.arr.get(ids[pos + 1]))
                 else {
                     return false;
                 };
@@ -3155,7 +3162,7 @@ pub fn check_ensuresw(
         let WVal::Word(ps) = wv else {
             return Err("a word of the run is not known to hold what the specification says".to_string());
         };
-        let Some(tid) = w_id_of(&st_r.tab, ps) else {
+        let Some(tid) = st_r.tab.find_sum(ps) else {
             return Err("a word of the run is not known to hold what the specification says".to_string());
         };
         if st_r.wrote_w.get(&(w_idx, first / 4 + k_w)) != Some(&tid) {
@@ -3271,7 +3278,7 @@ pub fn lanes_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), S
                 let WVal::Word(ps) = wv else {
                     return Err(format!("at place {} lane {i} is not a word", pl.pc));
                 };
-                let tid = w_id_of(&st_p.tab, ps)
+                let tid = st_p.tab.find_sum(ps)
                     .ok_or_else(|| format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name))?;
                 let vec_v = st_p.vec.get(&vr)
                     .ok_or_else(|| format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name))?;
@@ -3301,7 +3308,7 @@ pub fn cells_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), S
             let Some(WVal::Word(ps)) = weval(ctx, &st_p.tab, st_p, &ne, &cl.expr, 1000) else {
                 return Err(format!("at place {} stack cell +{} lane {i} is not a word", pl.pc, cl.offset));
             };
-            let tid = w_id_of(&st_p.tab, &ps)
+            let tid = st_p.tab.find_sum(&ps)
                 .ok_or_else(|| format!("at place {} stack cell +{} lane {i} does not match", pl.pc, cl.offset))?;
             if tid != held[i] {
                 return Err(format!("at place {} stack cell +{} lane {i} does not match", pl.pc, cl.offset));
@@ -3358,7 +3365,7 @@ pub fn suppose_lanes_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> 
             let Some(WVal::Word(ps)) = weval(ctx, &st_p.tab, st_p, &ne, &cl.expr, 1000) else {
                 return Err(format!("at place {} general stack cell +{} lane {i} not followed", pl.pc, cl.offset));
             };
-            let tid = w_id_of(&st_p.tab, &ps)
+            let tid = st_p.tab.find_sum(&ps)
                 .filter(|&id| id < st_p.tab.arr.len())
                 .ok_or_else(|| format!("at place {} general stack cell +{} lane {i} not in table", pl.pc, cl.offset))?;
             ids.push(tid);

@@ -1,4 +1,4 @@
-// The Ode Language Report, Revision 29 (December 2026).
+// The Ode Language Report, Revision 30 (December 2026).
 //
 // Code examples are read from tested repository files, repository counts from paper/facts.json
 // and paper/measured.json, and audit transcripts recorded from `ode audit`.
@@ -321,7 +321,7 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
   size: 7.9pt,
   ([Type], [Values], [Operations], [Machine code and proof]),
   [`nat` / `bool` (spec)], [Natural numbers; truth values represented by 0 and 1], [Exact `+` and `*`; `-` requires a nonnegative result; `/` and `%` require a positive divisor.], [The proof must show that exact results fit their machine type. In code a `bool` occupies a register.],
-  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64 in lo..hi` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` and `~` wrap at their operands' width. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. In specifications `>>>` rotates `u32` right by 0 to 32 bits.], [Parameters and results can give both bounds. A result `u64 in 1..9` promises 1 through 8. Result bounds must be constants. Integer fields allow only a constant upper bound.],
+  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64 in lo..hi` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` and `~` wrap at their operands' width. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. `>>>` turns a `u32` right by a constant: 0 to 31 bits in code, 0 to 32 in a specification.], [Parameters and results can give both bounds. A result `u64 in 1..9` promises 1 through 8. Result bounds must be constants. Integer fields allow only a constant upper bound.],
   [Parameter modes], [Read-only unmarked `x: T`, exclusive `out x: T` or `mut x: T`], [Length `a.len`, element `a[i]`, slice `a[lo..hi]` and field `s.field`.], [The verifier checks permissions and disjointness (§3). Arrays of records use strided byte runs.],
   [`u32x4`, `u32x16` (code)], [4 or 16 lanes of 32 bits each], [Per-lane modular arithmetic, bitwise operations, shifts, shuffles and selected cryptographic instructions.], [Four lanes use `xmm` or `v` registers. Sixteen lanes require x86-64 `zmm` registers.],
   [`select(cmp, t, f)` (code)], [Scalar selection], [Both arms evaluate. Both must meet their obligations. Bind calls before the selection.], [`cmp` and `cmov*` on x86-64 or `csel` on AArch64; no branch on the comparison.],

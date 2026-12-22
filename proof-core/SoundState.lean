@@ -204,6 +204,7 @@ def Known.wf (n t : Nat) : Known → Prop
   | .use _ keys h => (∀ k ∈ keys, k.wf n t) ∧ h < n
   | .record u _ ids => u < n ∧ ∀ i ∈ ids, i < t
   | .word32 _ hi => hi ≤ n
+  | .rotr v x _ => v < n ∧ bounded n x
   | .termVal v id => v < n ∧ id < t
 
 /-- The table of words is in order: a term stands after the terms it is made of; the rows of its terms
@@ -354,6 +355,7 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
   | .record u fields ids => ∃ fvs, Val.decode (ρ u).toNat = .record fvs ∧
       RecFieldsHolds fields (ids.map fun i => den (inpOf ctx s0) ρ T i) fvs
   | .word32 lo hi => ∀ v, lo ≤ v → v < hi → 0 ≤ ρ v ∧ ρ v < W32i
+  | .rotr v x n => ρ v = ((Ode.rotr (ev ρ x % W32i).toNat n : Nat) : Int)
   | .termVal v id => ρ v = (den (inpOf ctx s0) ρ T id : Int)
 
 /-- The bytes of a run given, as memory held them at entry. -/
@@ -1059,6 +1061,10 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     intro v hv1 hv2
     rw [← a v (Nat.lt_of_lt_of_le hv2 wk)]
     exact h v hv1 hv2
+  | rotr v x n =>
+    simp only [Known.holds] at h ⊢
+    rw [← a v wk.1, ← ev_agree wk.2 a]
+    exact h
   | termVal v id =>
     simp only [Known.holds] at h ⊢
     rw [← a v wk.1, den_mono hw ha a e wk.2]
@@ -1086,6 +1092,7 @@ theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ 
   | use f keys h => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), Nat.lt_of_lt_of_le wk.2 hn⟩
   | record u fields ids => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | word32 _ _ => exact Nat.le_trans wk hn
+  | rotr _ _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2⟩
   | termVal _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, Nat.lt_of_lt_of_le wk.2 ht⟩
 
 mutual

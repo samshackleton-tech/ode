@@ -2047,8 +2047,8 @@ theorem bytes_of_let_call {defs : List Def} {env : List (String × Val)} {x g : 
 theorem callPromise_spec {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × WVal)} {lo n : Nat} {g : String} {args : SExpr} {p : CallPromise}
     (h : callPromise ctx s T env lo n g args = .ok p) :
     own.contains g = false ∧ g ≠ "len" ∧ ∃ vs d keys, p = ⟨lo, n, g, keys⟩ ∧
-      wevalList (weval ctx T.find { s with tab := T } WFUEL env) args = some vs ∧ findDef ctx.defs g = some d ∧
-      flatKeys T.find vs = some keys ∧ (∀ k ∈ keys, k.wf s.nvars T.list.length) ∧ d.params.length = keys.length := by
+      wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs ∧ findDef ctx.defs g = some d ∧
+      flatKeys T vs = some keys ∧ (∀ k ∈ keys, k.wf s.nvars T.list.length) ∧ d.params.length = keys.length := by
   unfold callPromise at h
   split at h
   next => cases h
@@ -2307,8 +2307,8 @@ theorem postW_plain {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c 
     (HT : Holds ctx s0 ρ { s with tab := T } st) (wfT : WF ctx { s with tab := T })
     (henv : EnvDen ctx s0 ρ T.list env (c.envW s1))
     (hown : own.contains g = false) (hglen : g ≠ "len")
-    (hwl : wevalList (weval ctx T.find { s with tab := T } WFUEL env) args = some vs)
-    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T.find vs = some keys)
+    (hwl : wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs)
+    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T vs = some keys)
     (hll : l.length = n) (hn4 : n % 4 = 0)
     (hval : Value ctx.defs (c.envW s1) (.call "bytes_of" (.cons (.call g args) .nil)) (.bytes l)) :
     ∃ nums : List Nat, nums.length = n / 4 ∧ (∀ v ∈ nums, v < W32) ∧
@@ -2376,8 +2376,8 @@ theorem postW_rec {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : 
     (HT : Holds ctx s0 ρ { s with tab := T } st) (wfT : WF ctx { s with tab := T })
     (henv : EnvDen ctx s0 ρ T.list env (c.envW s1))
     (hown : own.contains g = false) (hglen : g ≠ "len")
-    (hwl : wevalList (weval ctx T.find { s with tab := T } WFUEL env) args = some vs)
-    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T.find vs = some keys)
+    (hwl : wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs)
+    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T vs = some keys)
     (hdl : d.params.length = keys.length) (hll : l.length = n) (hn4 : n % 4 = 0)
     (hval : Value ctx.defs (c.envW s1) (.call "bytes_of" (.cons (.letx x (.call g args) body) .nil)) (.bytes l))
     (hpb : parseRecBody x body = some rfs)
@@ -3931,8 +3931,8 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
       c.outs = [(run, r, n)] ∧ c.ensures = [e] ∧ e.run = run ∧ e.lo = .num 0 ∧ e.hi = .num (n : Int) ∧
       calleeB ctx c s outFrame c.args c.argRegs = some env ∧
       e.value = .call g args ∧ own.contains g = false ∧ g ≠ "len" ∧
-      wevalList (weval ctx s.tab.find s WFUEL env) args = some vs ∧
-      findDef ctx.defs g = some d ∧ flatKeys s.tab.find vs = some keys ∧
+      wevalList (weval ctx s.tab s WFUEL env) args = some vs ∧
+      findDef ctx.defs g = some d ∧ flatKeys s.tab vs = some keys ∧
       (∀ k ∈ keys, k.wf s.nvars s.terms.length) ∧ d.params.length = keys.length ∧
       ((∃ p rg ids, outFrame = none ∧ plan = .out p rg ∧ callRunWrite ctx s r n = some (p.w, p.first, ids) ∧ p.words = n / 4 ∧
           p.promises = [⟨0, n / 4, g, keys⟩] ∧ rg = outRangeOf ctx s p.w p.first n g keys c.outBounds run) ∨

@@ -63,6 +63,7 @@ ROW_TO_UOPS = {
     "and32_ri":      ["AND (R32, I8)", "AND (R32, I32)"],
     "xor32_same":    ["XOR_31 (R32, R32)"],
     "shr32_ri":      ["SHR (R32, I8)"],
+    "ror32_ri":      ["ROR (R32, I8)"],
     "dec32":         ["DEC (R32)"],
     "test32_same":   ["TEST (R32, R32)"],
     "movzx8_rm":     ["MOVZX (R32, M8)"],

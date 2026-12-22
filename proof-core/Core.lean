@@ -393,6 +393,7 @@ inductive Node where
   | input (run k : Nat)         -- word `k` of a run of words given to read, as it was at entry
   | add (xs : List (Nat × Nat)) -- linear combination of terms (sorted unique ids, nonzero coeffs mod 2^32), wrapping
   | xor (a b : Nat)
+  | mul (a b : Nat)
   | band (a b : Nat)
   | rotr (a n : Nat)            -- the term turned right by `n` bits
   | shl (a n : Nat)             -- the term shifted left by `n` bits, what passes 32 bits dropped
@@ -407,6 +408,7 @@ def Node.parts : Node → List Nat
   | .input _ _ => []
   | .add xs => xs.map Prod.fst
   | .xor a b => [a, b]
+  | .mul a b => [a, b]
   | .band a b => [a, b]
   | .rotr a _ => [a]
   | .shl a _ => [a]
@@ -432,6 +434,9 @@ def Tab.find (t : Tab) (n : Node) : Option Nat :=
   match t.idx[n]? with
   | some i => if t.arr[i]? = some n then some i else none
   | none => none
+
+/-- A table is used as the way to look a term up in it. -/
+instance : CoeFun Tab (fun _ => Node → Option Nat) := ⟨Tab.find⟩
 
 /-- The number of a term in the table; a term that is not found there is put at the end. (Marked so that a
 proof opens it only by asking to: what is reasoned of it is `intern_list` in SoundWord.lean.) -/
@@ -463,29 +468,60 @@ def Lin.hasHigh (r : Row) : Bool := r.coeff.any fun c => c != 0 && c % W32i == 0
 
 def wAtom (r : Row) (t : Tab) : Nat × Tab := intern (.atom (Lin.word r)) t
 
+/-- A sum with each of its numbers of times multiplied by `c`. -/
+def scaleTerms (c : Nat) (xs : List (Nat × Nat)) : List (Nat × Nat) :=
+  (xs.map fun x => (x.1, x.2 * c % W32)).filter fun x => x.2 != 0
+
 /-- Expose the addends of one term before merging two sums. A zero
     word contributes no terms. Keep a scaled term with its coefficient. -/
 def addends (t : Tab) : List (Nat × Nat) → List (Nat × Nat)
-  | [(a, 1)] =>
+  | [(a, c)] =>
     match t.arr[a]? with
-    | some (.add xs) => xs
-    | some (.atom r) => if r == Lin.const 0 then [] else [(a, 1)]
-    | _ => [(a, 1)]
+    | some (.add xs) => if c = 1 then xs else scaleTerms c xs
+    | some (.atom r) => if r == Lin.const 0 then [] else [(a, c)]
+    | _ => [(a, c)]
   | xs => xs
 
+/-- A sum of terms: those that are no rows, and the sum of the rows. -/
+def splitAtoms (t : Tab) : List (Nat × Nat) → List (Nat × Nat) × Row
+  | [] => ([], Lin.const 0)
+  | (i, c) :: xs =>
+    let (ts, r) := splitAtoms t xs
+    match t.arr[i]? with
+    | some (.atom x) => (ts, Lin.add (Lin.scale c x) r)
+    | _ => ((i, c) :: ts, r)
+
 /-- Only a sum that needs its own term gets one. `idOf` looks it up. -/
-def wSum (xs : List (Nat × Nat)) (t : Tab) : Nat × Tab :=
+def wTerms (xs : List (Nat × Nat)) (t : Tab) : Nat × Tab :=
   match xs with
   | [] => wAtom (Lin.const 0) t
   | [(i, 1)] => (i, t)
   | _ => intern (.add xs) t
+
+/-- The term of a sum: its rows are one row. So a sum has one term, in whatever order it was added up. -/
+def wSum (xs : List (Nat × Nat)) (t : Tab) : Nat × Tab :=
+  match xs with
+  | [(i, 1)] => (i, t)
+  | _ =>
+    let (ts, r) := splitAtoms t xs
+    if Lin.word r == Lin.const 0 then wTerms ts t
+    else
+      let (i, t) := wAtom r t
+      wTerms (mergeAdd [(i, 1)] ts) t
 
 def wAdd (a b : Nat) (t : Tab) : Nat × Tab :=
   wSum (mergeAdd (addends t [(a, 1)]) (addends t [(b, 1)])) t
 
 def wXor (a b : Nat) (t : Tab) : Nat × Tab := intern (.xor (min a b) (max a b)) t
 
+def wMul (a b : Nat) (t : Tab) : Nat × Tab := intern (.mul (min a b) (max a b)) t
+
 def wAnd (a b : Nat) (t : Tab) : Nat × Tab := intern (.band (min a b) (max a b)) t
+
+/-- The bits of either: `a + b - (a & b)`, so that the specification's sums and this are one kind of term. -/
+def wOr (a b : Nat) (t : Tab) : Nat × Tab :=
+  let (c, t) := wAnd a b t
+  wSum (mergeAdd (mergeAdd (addends t [(a, 1)]) (addends t [(b, 1)])) [(c, W32 - 1)]) t
 
 def wRotr (a n : Nat) (t : Tab) : Nat × Tab := intern (.rotr a n) t
 
@@ -593,6 +629,7 @@ inductive Known where
   | use (f : String) (keys : List Key) (h : Nat)    -- the definition `f`, used with these things, gives something; `h` is that use's own number (an unknown's number, which no row speaks of)
   | record (h : Nat) (fields : List RecField) (ids : List Nat) -- the value decoded from `h` is a record with exact `fields`, whose serialized 32-bit words are `ids`
   | word32 (lo hi : Nat)          -- every unknown `v` with `lo ≤ v < hi` lies in `[0, 2^32)`
+  | rotr (v : Nat) (x : Row) (n : Nat)   -- the unknown `v` is the low half of `x`, a word, turned right by `n` bits
   | termVal (v id : Nat)          -- the unknown `v` is the 32-bit word `den (inpOf ctx s0) ρ T id` (in `[0, 2^32)`)
   deriving DecidableEq, Repr, Inhabited
 
@@ -1216,15 +1253,15 @@ def knownVarTerm (v : Nat) : List Known → Option Nat
   | .termVal v' id :: more => if v' = v then some id else knownVarTerm v more
   | _ :: more => knownVarTerm v more
 
-/-- The row with each remainder by 2^32 in it (`q + 1` of `Known.div x 2^32 q`) written as the number it is the
+/-- The row with each remainder by a multiple of 2^32 in it (`q + 1` of `Known.div x m q`) that has no term written as the number it is the
 remainder of. Modulo 2^32 that is the same. The newest come first, so that what a remainder was made from is
 followed in its turn. -/
-def dropRems : List Known → Row → Row
+def dropRems (known : List Known) : List Known → Row → Row
   | [], r => r
   | .div x m q :: more, r =>
     let c := r.coeff.getD (q + 1) 0
-    dropRems more (if m == W32i && c % W32i != 0 then Lin.add r (Lin.scale c (Lin.sub x (Lin.var (q + 1)))) else r)
-  | _ :: more, r => dropRems more r
+    dropRems known more (if (knownVarTerm (q + 1) known).isNone && decide (0 < m) && m % W32i == 0 && c % W32i != 0 then Lin.add r (Lin.scale c (Lin.sub x (Lin.var (q + 1)))) else r)
+  | _ :: more, r => dropRems known more r
 
 /-- Pull out variables `v` that have a `Known.termVal v id` in `known` (with `id < t.arr.size`)
 from a row's coefficient list, returning `(pulled, terms, remaining_coeff)`. -/
@@ -1243,19 +1280,38 @@ def splitTermCoeffs (known : List Known) (t : Tab) : List Int → Nat → Bool �
       | none => (p, ts, c :: rem)
     else (p, ts, 0 :: rem)
 
-/-- Convert a linear row `r` (mod 2^32) into a 32-bit word term ID in `t`, resolving remainders by
-2^32 (`dropRems`) and any scalar `Known.termVal` variables back to their underlying `Tab` term IDs
-(lossless `Tab ↔ Row` bridge). -/
+/-- A word as a sum, wrapping: terms, each so many times, and a row. (`one i`: that term.) -/
+structure WordSum where
+  ts : List (Nat × Nat)
+  row : Row
+  deriving DecidableEq, Repr, Inhabited
+
+def WordSum.one (i : Nat) : WordSum := ⟨[(i, 1)], Lin.const 0⟩
+
+def WordSum.add (t : Tab) (x y : WordSum) : WordSum := ⟨mergeAdd (addends t x.ts) (addends t y.ts), Lin.add x.row y.row⟩
+
+def WordSum.scale (t : Tab) (n : Nat) (x : WordSum) : WordSum := ⟨scaleTerms n (addends t x.ts), Lin.scale n x.row⟩
+
+/-- A row as a word is a sum of terms and a row: its remainders followed (`dropRems`), and each unknown that is a
+word with a term (`Known.termVal`) taken as that term. -/
+def rowTerms (known : List Known) (t : Tab) (r : Row) : WordSum :=
+  let w := Lin.word (dropRems known known r)
+  let (_, ts, rem) := splitTermCoeffs known t w.coeff 0
+  ⟨ts, ⟨Lin.strip rem, w.constant⟩⟩
+
+/-- The word that a row is, as a term: made where it is not in the table. -/
 def wAtomK (known : List Known) (r : Row) (t : Tab) : Nat × Tab :=
-  let w := Lin.word (dropRems known r)
-  let (pulled, ts, rem) := splitTermCoeffs known t w.coeff 0
-  if !pulled then wAtom r t
+  let ⟨ts, rest⟩ := rowTerms known t r
+  if rest == Lin.const 0 then wSum ts t
   else
-    let remRow : Row := ⟨Lin.strip rem, w.constant⟩
-    if remRow == Lin.const 0 then wSum ts t
-    else
-      let (rid, t1) := wAtom remRow t
-      wSum (mergeAdd [(rid, 1)] ts) t1
+    let (rid, t1) := wAtom rest t
+    wSum (mergeAdd [(rid, 1)] ts) t1
+
+/-- The runs whose words are terms (`Node.input`), by their numbers: the runs of a fixed count given to
+read, then those given to read and write, then the runs of bytes with a length (each with the register its
+address is in). -/
+def Contract.wordRuns (c : Contract) : List (String × Nat × Nat) :=
+  c.fixeds ++ c.inouts ++ (c.regions.map fun rl => ("", rl.1, 0))
 
 /-- A linear row for the 32-bit word term `id`: directly its `atom` row if known in `[0, 2^32)`,
 reusing an existing `Known.termVal` unknown if present, or allocating one fresh unknown in `[0, 2^32)`. -/
@@ -1277,12 +1333,6 @@ def valOfTerm (s : Sym) (id : Nat) : Row × Sym :=
 def termsOf {α : Type} (mk : α → Tab → Nat × Tab) : List α → Tab → List Nat × Tab
   | a :: as, t => ((mk a t).1 :: (termsOf mk as (mk a t).2).1, (termsOf mk as (mk a t).2).2)
   | [], t => ([], t)
-
-/-- The runs whose words are terms (`Node.input`), by their numbers: the runs of a fixed count given to
-read, then those given to read and write, then the runs of bytes with a length (each with the register its
-address is in). -/
-def Contract.wordRuns (c : Contract) : List (String × Nat × Nat) :=
-  c.fixeds ++ c.inouts ++ (c.regions.map fun rl => ("", rl.1, 0))
 
 /-- Which run of words is at the address a register held at entry. -/
 def runAt (r : Nat) : List (String × Nat × Nat) → Nat → Option Nat
@@ -1754,6 +1804,95 @@ def rowBoundedBy (facts : List Row) (r : Row) (hi : Int) : Bool :=
     | some u => decide (u ≤ hi)
     | none => false)
 
+/-- Each number of times is no less than zero, and so is each unknown there is any of. -/
+def partsNonnegAux (facts : List Row) (known : List Known) : List Int → Nat → Bool
+  | [], _ => true
+  | c :: cs, i => (c == 0 || (decide (0 ≤ c) && (inWord32 i known || plain facts (Lin.var i)))) && partsNonnegAux facts known cs (i + 1)
+
+/-- A sum of parts none of which is below zero, as a number made of bytes is. -/
+def partsNonneg (facts : List Row) (known : List Known) (r : Row) : Bool :=
+  decide (0 ≤ r.constant) && partsNonnegAux facts known r.coeff 0
+
+/-- A row seen to be a word: at once, or by its parts, as a number made of four bytes is. -/
+def isWordRow (s : Sym) (r : Row) : Bool :=
+  isWord32Row s r || (partsNonneg s.facts s.known r && rowBoundedBy s.facts r (W32i - 1))
+
+/-- Which power of two a number is, from 2 to 2^32. -/
+def powerBelow33 (m : Int) : Option Nat := (List.range 33).find? fun k => decide (0 < k) && m == (2 : Int) ^ k
+
+/-- The product of two words as a word, where this fact says that the unknown `v` is their product. -/
+def productOf (s : Sym) (v : Nat) : Known → Option (Nat × Tab)
+  | .mul64 w x y =>
+    if w = v && isWordRow s x && isWordRow s y then
+      let (a, t) := wAtomK s.known x s.tab
+      let (b, t) := wAtomK s.known y t
+      some (wMul a b t)
+    else none
+  | _ => none
+
+/-- The word term of the unknown `v`, where this fact says what `v` is made of and that is a word or two: the bits
+of both of two words, of either, of one or the other, or a word shifted right or cut to its low bits. (`x | y` is
+`x + y - (x & y)`.) -/
+def madeOf (s : Sym) (v : Nat) (k : Known) : Option (Nat × Tab) :=
+  let two (x y : Row) (f : Nat → Nat → Tab → Nat × Tab) : Option (Nat × Tab) :=
+    if isWordRow s x && isWordRow s y then
+      let (a, t) := wAtomK s.known x s.tab
+      let (b, t) := wAtomK s.known y t
+      some (f a b t)
+    else none
+  match k with
+  | .xor w x y => if w = v then two x y wXor else none
+  | .and w x y => if w = v then two x y wAnd else none
+  | .or w x y => if w = v then two x y wOr else none
+  | .rotr w x n =>
+    if w = v && decide (n ≤ 32) then
+      let (a, t) := wAtomK s.known x s.tab
+      some (wRotr a n t)
+    else none
+  | .div x m q =>
+    if q + 1 = v && m == W32i then
+      match (if x.constant == 0 then varIdx x.coeff 0 else none).bind fun w => s.known.findSome? (productOf s w) with
+      | some p => some p                                  -- (the low half of a product of two words is their product as words)
+      | none => some (wAtomK s.known x s.tab)
+    else if (q = v || q + 1 = v) && isWordRow s x then
+      match powerBelow33 m with
+      | some n =>
+        let (a, t) := wAtomK s.known x s.tab
+        if q = v then (if n < 32 then some (wShr a n t) else none)
+        else
+          let (b, t) := wAtom (Lin.const (m - 1)) t
+          some (wAnd a b t)
+      | none => none
+    else none
+  | _ => none
+
+/-- The state with the word term of the number `r` noted, where `r` is one unknown made of words by an operation on
+bits and has no term yet. So a word can be followed through the general registers. -/
+def noteWord (s : Sym) (r : Row) : Sym :=
+  if r.constant != 0 then s
+  else match varIdx r.coeff 0 with
+  | none => s
+  | some v =>
+    if (knownVarTerm v s.known).isSome then s
+    else match s.known.findSome? (madeOf s v) with
+    | some (id, t) => { s with tab := t, known := .termVal v id :: .word32 v (v + 1) :: s.known }
+    | none => s
+
+/-- `noteWord` for the general register that a statement sets. -/
+def noteSet (bind : Bind) (s : Sym) : Stmt → Sym
+  | .set (.name n) _ => match regOf bind n with
+    | some r => noteWord s (s.reg r)
+    | none => s
+  | _ => s
+
+/-- Whether the contract promises words: an array of them, or one returned. -/
+def Contract.promisesWords (c : Contract) : Bool :=
+  !c.ensuresW.isEmpty || (match c.returns with | some (.call f _) => f == "number.le" | _ => false)
+
+/-- `noteSet` for each statement of an instruction, where the contract promises words. -/
+def noteWords (ctx : Ctx) (i : Instr) (s : Sym) : Sym :=
+  if !ctx.contract.promisesWords then s else i.effect.foldl (noteSet i.bind) s
+
 /-- The remainder of a number by a divisor above zero: worked out where every multiple in the number is a
 multiple of the divisor (so where the number is one of the table's); the number itself where it is seen at
 once to be below the divisor; exact split where the non-multiple remainder is seen below the divisor;
@@ -2018,8 +2157,6 @@ def symMul64Known (s : Sym) (x y : Row) : Row × Sym :=
 
 /-- Symbolic 64-bit wrapping multiply (`mul64(x, y)`). -/
 def symMul64 (s : Sym) (x y : Row) : V (EV × Sym) := do
-  entail s.facts x
-  entail s.facts y
   let (rv, s') := symMul64Known s x y
   pure (.lin rv, s')
 
@@ -2253,14 +2390,9 @@ def symOr (s : Sym) (x y : Row) : V (EV × Sym) := do
   let (v, t) ← orValue s x y
   withOverlap 1 s.nvars x y v t
 
-def xorValue (s : Sym) (x y : Row) : V (EV × Sym) :=
+def symXor (s : Sym) (x y : Row) : V (EV × Sym) :=
   let (r, t) := symXorKnown s x y
   withOverlap 2 s.nvars x y (.lin r) t
-
-def symXor (s : Sym) (x y : Row) : V (EV × Sym) := do
-  entail s.facts x
-  entail s.facts y
-  xorValue s x y
 
 def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × Sym) :=
   if m < 0 ∨ m ≥ 2^64 then refuse "expected a 64-bit mask"
@@ -2270,11 +2402,9 @@ def symAndConst (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : V (EV × 
 
 /-- Non-splitting bitwise AND of two non-negative 64-bit values:
 when both are plainly `0/1` (`isBit`), emits the exact `{0,1}²` convex hull (`v ≤ 1`, `v ≤ x`, `v ≤ y`,
-`x + y - 1 ≤ v`); otherwise proves `0 ≤ x` and `0 ≤ y` and introduces/reuses `Known.and v x y` with
+`x + y - 1 ≤ v`); otherwise introduces/reuses `Known.and v x y` with
 `0 ≤ v < 2^64`, `v ≤ x`, `v ≤ y`, and `bitWidthBound` (never emitting `v ≤ 1` for non-bit inputs). -/
-def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) := do
-  entail s.facts x
-  entail s.facts y
+def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) :=
   if isBit s.facts x && isBit s.facts y then
     let (rv, s') := symAndBitKnown s x y
     pure (.lin rv, s')
@@ -2292,13 +2422,18 @@ def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) := do
           known := .and v x y :: s.known,
           facts := ranged v ++ [Lin.sub x rv, Lin.sub y rv] ++ bitWidthBound s.facts x y v ++ s.facts })
 
+/-- Where the contract promises words, a word cut by a mask with gaps (as `x & 0xff00ff00`) stays one unknown, so that
+it is a term, and is not taken apart into the mask's pieces. -/
+def staysWord (oc : Option Contract) (s : Sym) (x : Row) (m : Int) : Bool :=
+  (oc.any Contract.promisesWords) && decide (0 < m) && decide (m < W32i) && (maskSpan m).isNone && isWordRow s x
+
 def symAnd (oc : Option Contract) (s : Sym) (x y : Row) : V (EV × Sym) :=
   match constOf s.facts x, constOf s.facts y with
   | some cx, some cy =>
     if 0 ≤ cx ∧ 0 ≤ cy then pure (.lin (Lin.const (((cx.toNat &&& cy.toNat) % M64 : Nat) : Int)), s)
     else symAndConst oc s x cy
-  | _, some m => symAndConst oc s x m
-  | some m, none => symAndConst oc s y m
+  | _, some m => if staysWord oc s x m then symAndVar s x y else symAndConst oc s x m
+  | some m, none => if staysWord oc s y m then symAndVar s y x else symAndConst oc s y m
   | none, none => symAndVar s x y
 
 /-- Optional wrapping tag in a proof: consumes `.tag "wrap" _` when present (signaling exact modular
@@ -2331,6 +2466,12 @@ def inRangeFast (s : Sym) (r : Row) : Bool :=
   match rowWord32Upper s.known r with
   | some u => decide (u < (M64 : Int))
   | none => false
+
+/-- The low half of a number turned right by `n` bits: a new unknown, which is a word. -/
+def symRotr (s : Sym) (x : Row) (n : Nat) : Sym :=
+  let v := s.nvars
+  { s with nvars := v + 1, known := .rotr v x n :: s.known,
+           facts := [Lin.var v, Lin.sub (Lin.const (W32i - 1)) (Lin.var v)] ++ s.facts }
 
 def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
   if f == "add64" || f == "at" then do
@@ -2393,6 +2534,16 @@ def symPrim (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
     pure (.lin (Lin.add (Lin.scale 256 q.1) b.1), b.2)
   else refuse s!"no rule for {f}"
 
+/-- A primitive of two numbers: a turn of a word, or one of `symPrim`'s. -/
+def symPrim2 (f : String) (s : Sym) (x y : Row) : V (EV × Sym) :=
+  if f == "ror32" then
+    match constOf s.facts y with
+    | some k =>
+      if 0 ≤ k ∧ k < 32 then pure (.lin (Lin.var s.nvars), symRotr s x k.toNat)
+      else refuse "a turn of a word by 32 or more"
+    | none => refuse "a turn of a word by what is no number of the table"
+  else symPrim f s x y
+
 /-- A primitive of one number: its low half, or its low byte (the remainder by 2^32, by 256). -/
 def symPrim1 (f : String) (s : Sym) (x : Row) : V (EV × Sym) :=
   if f == "low32" then let d := symLow s x (2 ^ 32); pure (.lin d.1, d.2)
@@ -2449,7 +2600,7 @@ def symValue (ctx : Ctx) (bind : Bind) : Sym → Expr → V (EV × Sym)
         else if f == "and64" then symAnd (some ctx.contract) s x y
         else if f == "xor64" then symXor s x y
         else if f == "mul64" then symMul64 s x y
-        else symPrim f s x y
+        else symPrim2 f s x y
     | _, _ => refuse "a flag's value where a number is expected"
   | s, .call f [a, b, c] => do
     let (x, s) ← symValue ctx bind s a
@@ -3502,7 +3653,7 @@ abbrev checkU64Pair (facts : List Row) (x y : Row) : V Unit := do
 /-- Scalar integer bitwise XOR in specification expressions (`x ^ y` on `[0, 2^64)`). -/
 def sxor (s : Sym) (x y : Row) : V (SRes × Sym) := do
   checkU64Pair s.facts x y
-  let (v, t) ← xorValue s x y
+  let (v, t) ← symXor s x y
   match v with
   | .lin r => pure (.val (.lin r), t)
   | _ => refuse "bitwise XOR produced no number"
@@ -5062,7 +5213,7 @@ inductive WVal where
   | int (n : Int)                 -- a number the specification's text gives
   | bool (b : Bool)
   | num (r : Row)                 -- a number the verifier holds as a row
-  | word (xs : List (Nat × Nat)) -- a word: linear combination of terms, wrapping (`[(a, 1)]`: that term)
+  | word (w : WordSum)            -- a word
   | counter (r : Row)             -- the counter of a number that is no less than zero
   | list (l : List WVal)
   | run (r n : Nat)               -- the `n` bytes at the address register `r` held at entry, as they were at entry
@@ -5078,10 +5229,21 @@ inductive WVal where
 
 /-- The term a word is: the one term, or the sum, which must be in the table. (`look`: where a term is in
 the table, if it is there. Here and below the table is only looked up in, through this.) -/
-def idOf (look : Node → Option Nat) : List (Nat × Nat) → Option Nat
+def idOfTerms (look : Tab) : List (Nat × Nat) → Option Nat
   | [] => look (.atom (Lin.const 0))
   | [(a, 1)] => some a
   | xs => look (.add xs)
+
+/-- The term of a sum, where it is in the table: found as `wSum` makes it. -/
+def wordId (look : Tab) (w : WordSum) : Option Nat :=
+  let go :=
+    let (ts, r) := splitAtoms look w.ts
+    let r := Lin.word (Lin.add r w.row)
+    if r == Lin.const 0 then idOfTerms look ts
+    else (look (.atom r)).bind fun i => idOfTerms look (mergeAdd [(i, 1)] ts)
+  match w.ts with
+  | [(a, 1)] => if w.row == Lin.const 0 then some a else go
+  | _ => go
 
 /-- A row with the remainder by `m` of its number of the table in that number's place: the row is this and
 a multiple of `m`. -/
@@ -5206,31 +5368,44 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
 /-- A defined word may have no term in the code. Keep its position, but
     never use it to justify an operation, a call argument or an output. -/
 def wordValue : Option Nat → WVal
-  | some i => .word [(i, 1)]
+  | some i => .word (.one i)
   | none => .other
 
-def wbin (look : Node → Option Nat) (s : Sym) (op : String) : WVal → WVal → Option WVal
+def wbin (look : Tab) (s : Sym) (op : String) : WVal → WVal → Option WVal
   | .int a, .int b =>
     match binop op (.int a) (.int b) with
     | some (.int n) => some (.int n)
     | some (.bool c) => some (.bool c)
     | _ => none
-  | .word xs, .word ys =>
-    if op == "+" then some (.word (mergeAdd (addends s.tab xs) (addends s.tab ys)))
+  | .word x, .word y =>
+    if op == "+" then some (.word (.add s.tab x y))
+    else if op == "-" then some (.word (.add s.tab x (.scale s.tab (W32 - 1) y)))
     else if op == "^" then some (wordValue (do
-      let a ← idOf look xs
-      let b ← idOf look ys
+      let a ← wordId look x
+      let b ← wordId look y
       look (.xor (min a b) (max a b))))
+    else if op == "*" then some (wordValue (do
+      let a ← wordId look x
+      let b ← wordId look y
+      look (.mul (min a b) (max a b))))
     else if op == "&" then some (wordValue (do
-      let a ← idOf look xs
-      let b ← idOf look ys
+      let a ← wordId look x
+      let b ← wordId look y
       look (.band (min a b) (max a b))))
+    else if op == "|" then some (match (do                      -- (`a + b - (a & b)`, as `wOr` has it)
+        let a ← wordId look x
+        let b ← wordId look y
+        look (.band (min a b) (max a b))) with
+      | some c => .word (.add s.tab (.add s.tab x y) (.scale s.tab (W32 - 1) (.one c)))
+      | none => .other)
     else none
-  | .word xs, .int n =>
+  | .int n, .word x => if op == "*" ∧ 0 ≤ n then some (.word (.scale s.tab (n.toNat % W32) x)) else none
+  | .word x, .int n =>
     if op == ">>>" ∧ 0 ≤ n ∧ n ≤ 32 then
-      some (wordValue ((idOf look xs).bind fun a => look (.rotr a n.toNat)))
+      some (wordValue ((wordId look x).bind fun a => look (.rotr a n.toNat)))
     else if op == ">>" ∧ 0 ≤ n ∧ n < 32 then
-      some (wordValue ((idOf look xs).bind fun a => look (.shr a n.toNat)))
+      some (wordValue ((wordId look x).bind fun a => look (.shr a n.toNat)))
+    else if op == "*" ∧ 0 ≤ n then some (.word (.scale s.tab (n.toNat % W32) x))
     else none
   | .num r, .int m =>
     if op == "*" ∧ 0 ≤ m then some (.num (Lin.scale m r))
@@ -5259,36 +5434,27 @@ def wbin (look : Node → Option Nat) (s : Sym) (op : String) : WVal → WVal �
   | .list a, .list b => if op == "++" then some (.list (a ++ b)) else none
   | _, _ => none
 
-/-- Term ID of the low 32-bit word `r % 2^32`: directly as `atom (Lin.word r)`, via `Known.termVal`
-if `Lin.word r` is a single word-backed scalar variable, or via the canonical remainder `q + 1` of
-`Known.div r 2^32 q`. -/
-def atomId (look : Node → Option Nat) (s : Sym) (r : Row) : Option Nat :=
-  match look (.atom (Lin.word r)) with
-  | some i => some i
-  | none =>
-    let w := Lin.word r
-    match (if w.constant == 0 then varIdx w.coeff 0 else none).bind (fun v => knownVarTerm v s.known) with
-    | some i => if i < s.terms.length then some i else none
-    | none => (divided s r W32i).bind fun q => look (.atom (Lin.var (q + 1)))
+/-- The word that a row is, as a term, where that is in the table: found as `wAtomK` makes it. -/
+def atomId (look : Tab) (s : Sym) (r : Row) : Option Nat := wordId look (rowTerms s.known s.tab r)
 
 /-- The high word of a counter that is a number and a number of the text more (`t + 5`), as code works it
 out from the two words of the first number: the low words summed wrap exactly where the sum comes out below
 the low word it was made from, and there the high word is one more. So it is the high word of the first
 number, or that and one, by whether the one low word is below the other. Every term must be in the table. -/
-def hiPlus (look : Node → Option Nat) (s : Sym) (r : Row) : Option Nat :=
+def hiPlus (look : Tab) (s : Sym) (r : Row) : Option Nat :=
   if 0 < r.constant ∧ r.constant < W32i ∧ knownNonneg s ⟨r.coeff, 0⟩ = true then
     match atomId look s r, atomId look s ⟨r.coeff, 0⟩,
           (highOf s ⟨r.coeff, 0⟩).bind (atomId look s), look (.atom (Lin.word (Lin.const 1))) with
     | some a, some l, some h, some one =>
       (look (.ult a l)).bind fun m =>
-        (idOf look (mergeAdd (addends s.tab [(h, 1)]) (addends s.tab [(one, 1)]))).bind fun h1 => look (.sel m h1 h)
+        (wordId look (.add s.tab (.one h) (.one one))).bind fun h1 => look (.sel m h1 h)
     | _, _, _, _ => none
   else none
 
 /-- Find the 32-bit word `k` of `wordRuns[j]` in the term table: directly as `Node.input j k`
 (from a 128-bit/512-bit vector load), or from a scalar 64-bit load (`Known.load`) of the same fixed-size
 run at byte offset `4 * k` (low word) or `4 * (k - 1)` (high word). -/
-def inputWordId (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j k : Nat) : Option Nat :=
+def inputWordId (ctx : Ctx) (look : Tab) (s : Sym) (j k : Nat) : Option Nat :=
   match look (.input j k) with
   | some i => some i
   | none =>
@@ -5308,7 +5474,7 @@ def inputWordId (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j k : Nat) :
 
 /-- Keep the positions of all words. A word that the code did not load
     can be passed over, but supplies no term to an operation or output. -/
-def inputWords (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (j count k : Nat) : List WVal :=
+def inputWords (ctx : Ctx) (look : Tab) (s : Sym) (j count k : Nat) : List WVal :=
   (List.range' k count).map fun pos => wordValue (inputWordId ctx look s j pos)
 
 /-- Whether a list of `WVal` is the consecutive bytes `off, off+1, ...` of run `r`. -/
@@ -5318,38 +5484,35 @@ def pbytesSpan (r off : Nat) : List WVal → Bool
   | _ => false
 
 /-- The terms of a list of words (a sum must be in the table). -/
-def wordIds (look : Node → Option Nat) : List WVal → Option (List Nat)
+def wordIds (look : Tab) : List WVal → Option (List Nat)
   | [] => some []
   | .word xs :: rest =>
-    match idOf look xs, wordIds look rest with
+    match wordId look xs, wordIds look rest with
     | some i, some is => some (i :: is)
     | _, _ => none
   | _ => none
 
 /-- The language's own names (`builtin` of the account), on words. -/
-def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List WVal → Option WVal
+def wown (ctx : Ctx) (look : Tab) (s : Sym) (f : String) : List WVal → Option WVal
   | [.int n] =>
     if f == "word" then
-      if 0 ≤ n then
-        match look (.atom (Lin.word (Lin.const n))) with
-        | some i => some (.word [(i, 1)])
-        | none => if n.toNat % W32 = 0 then some (.word []) else none
+      if 0 ≤ n then some (.word ⟨[], Lin.const n⟩)
       else none
     else if f == "counter" then (if 0 ≤ n then some (.counter (Lin.const n)) else none)
     else none
   | [.num r] =>
-    if !(plain s.facts r || (plain s.facts (Lin.word r) && plain s.facts (Lin.high r))) then none
-    else if f == "word" then (atomId look s r).map fun i => .word [(i, 1)]
+    if !(plain s.facts r || (plain s.facts (Lin.word r) && plain s.facts (Lin.high r)) || partsNonneg s.facts s.known r) then none
+    else if f == "word" then some (.word (rowTerms s.known s.tab r))
     else if f == "counter" then some (.counter r)
     else none
   | [.word xs] => if f == "word" then some (.word xs) else none
   | [.counter r] =>
     if f == "counter" then some (.counter r)
-    else if f == "lo" then (atomId look s r).map fun i => .word [(i, 1)]
+    else if f == "lo" then some (.word (rowTerms s.known s.tab r))
     else if f == "hi" then
-      match (highOf s r).bind fun q => (atomId look s q).map fun i => WVal.word [(i, 1)] with
+      match (highOf s r).bind fun q => (atomId look s q).map fun i => WVal.word (.one i) with
       | some v => some v
-      | none => (hiPlus look s r).map fun i => .word [(i, 1)]
+      | none => (hiPlus look s r).map fun i => .word (.one i)
     else none
   | [.run r n] =>
     if f == "words" ∧ n % 4 = 0 then
@@ -5364,7 +5527,7 @@ def wown (ctx : Ctx) (look : Node → Option Nat) (s : Sym) (f : String) : List 
       (runAt r ctx.contract.fixeds 0).bind fun j => (knownLoad j off s.known).map fun v => .num (Lin.var v)
     else none
   | [.wbytes ids] =>
-    if f == "words" then some (.list (ids.map fun i => WVal.word [(i, 1)]))
+    if f == "words" then some (.list (ids.map fun i => WVal.word (.one i)))
     else if f == "number.le" then
       match ids with
       | [a, b] =>
@@ -5409,7 +5572,7 @@ def wputAll : List WVal → List WVal → Option (List WVal)
 
 /-- A thing a definition is used with, as a key: a number, a counter, or a list of words by their terms.
 (Two things of one key are one value.) -/
-def flatKey (look : Node → Option Nat) : WVal → Option Key
+def flatKey (look : Tab) : WVal → Option Key
   | .int n => some (.num (Lin.const n))
   | .num r => some (.num r)
   | .counter r => some (.counter r)
@@ -5422,7 +5585,7 @@ def flatKey (look : Node → Option Nat) : WVal → Option Key
   | .part r off n => some (.span r (Lin.const off) (Lin.const n))
   | _ => none
 
-def flatKeys (look : Node → Option Nat) : List WVal → Option (List Key)
+def flatKeys (look : Tab) : List WVal → Option (List Key)
   | [] => some []
   | v :: rest =>
     match flatKey look v, flatKeys look rest with
@@ -5480,41 +5643,49 @@ def knowsOf (f : String) : List Known → Bool
   | .use f' _ _ :: more => f' == f || knowsOf f more
   | _ :: more => knowsOf f more
 
-def isWordIds : List WVal → List Nat → Bool
+def isWordIds (t : Tab) : List WVal → List Nat → Bool
   | [], [] => true
-  | .word [(i, 1)] :: ws, j :: js => i == j && isWordIds ws js
+  | .word w :: ws, j :: js => wordId t w == some j && isWordIds t ws js
   | _, _ => false
 
 /-- Does a reconstructed record `(names.zip vs)` match a `Known.record h fields ids` entry? -/
-def recMatches (facts : List Row) (arr : Array Node) : List RecField → List Nat → List (String × WVal) → Bool
+def recMatches (facts : List Row) (t : Tab) : List RecField → List Nat → List (String × WVal) → Bool
   | [], [], [] => true
   | .words fn n :: fs, ids, (x, .list ws) :: rest =>
-    x == fn && decide (n ≤ ids.length) && isWordIds ws (ids.take n) &&
-    recMatches facts arr fs (ids.drop n) rest
+    x == fn && decide (n ≤ ids.length) && isWordIds t ws (ids.take n) &&
+    recMatches facts t fs (ids.drop n) rest
   | .bytes fn n :: fs, ids, (x, .wbytes bs) :: rest =>
     x == fn && decide (n % 4 = 0) && decide (n / 4 ≤ ids.length) &&
     bs == ids.take (n / 4) &&
-    recMatches facts arr fs (ids.drop (n / 4)) rest
+    recMatches facts t fs (ids.drop (n / 4)) rest
   | .u64 fn _ :: fs, a :: b :: more, (x, .num r) :: rest =>
     x == fn &&
-    (match arr[a]?, arr[b]? with
+    (match t.arr[a]?, t.arr[b]? with
      | some (.atom r1), some (.atom r2) =>
        plain facts r1 && plain facts (Lin.sub (Lin.const (W32i - 1)) r1) &&
        plain facts r2 && plain facts (Lin.sub (Lin.const (W32i - 1)) r2) &&
        sameRow facts r (Lin.add r1 (Lin.scale W32i r2))
      | _, _ => false) &&
-    recMatches facts arr fs more rest
+    recMatches facts t fs more rest
   | _, _, _ => false
 
-def knownRec (facts : List Row) (arr : Array Node) (fvs : List (String × WVal)) : List Known → Option Nat
+def knownRec (facts : List Row) (t : Tab) (fvs : List (String × WVal)) : List Known → Option Nat
   | [] => none
-  | .record h fields ids :: more => if recMatches facts arr fields ids fvs then some h else knownRec facts arr fvs more
-  | _ :: more => knownRec facts arr fvs more
+  | .record h fields ids :: more => if recMatches facts t fields ids fvs then some h else knownRec facts t fvs more
+  | _ :: more => knownRec facts t fvs more
+
+/-- A byte of a run as a number: the unknown the state has for it, where it has one. -/
+def byteNum (ctx : Ctx) (s : Sym) : WVal → WVal
+  | .pbyte r off =>
+    match s.bytes.find? fun (_, j, o) => o == Lin.const off && (ctx.contract.regions[j]?.map Prod.fst) == some r with
+    | some (v, _, _) => .num (Lin.var v)
+    | none => .pbyte r off
+  | w => w
 
 /-- The value of an expression on words (as `evalSpec` of the account has it on numbers), where it is
 followed: `none` where it is not. A use of a definition whose value the state knows (a called function's
 contract has said it) has that value; any other use is worked out by the definition. -/
-def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (String × WVal) → SExpr → Option WVal
+def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) → SExpr → Option WVal
   | 0, _, _ => none
   | fuel + 1, env, e =>
     match e with
@@ -5522,7 +5693,7 @@ def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (Str
     | .name x => env.lookup x
     | .bin op a b =>
       match weval ctx look s fuel env a, weval ctx look s fuel env b with
-      | some x, some y => wbin look s op x y
+      | some x, some y => wbin look s op (byteNum ctx s x) (byteNum ctx s y)
       | _, _ => none
     | .ifx c a b =>
       match weval ctx look s fuel env c with
@@ -5553,7 +5724,7 @@ def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (Str
           | [.list l] => some (.int l.length)
           | [.wbytes ids] => some (.int (4 * ids.length))
           | _ => none
-        else if own.contains f then wown ctx look s f vs
+        else if own.contains f then wown ctx look s f (vs.map (byteNum ctx s))
         else if !knowsOf f s.known then
           -- the state knows nothing of this definition: its text is followed
           match findDef ctx.defs f with
@@ -5561,7 +5732,7 @@ def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (Str
           | none => none
         else
           match (flatKeys look vs).bind fun keys => heldIds s.facts f keys s.known with
-          | some ids => some (.list (ids.map fun i => WVal.word [(i, 1)]))
+          | some ids => some (.list (ids.map fun i => WVal.word (.one i)))
           | none =>
             match (flatKeys look vs).bind fun keys => heldBytes s.facts f keys s.known with
             | some ids => some (.wbytes ids)
@@ -5630,7 +5801,7 @@ def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (Str
       | some vs =>
         if names.length == vs.length then
           let fvs := names.zip vs
-          match knownRec s.facts s.tab.arr fvs s.known with
+          match knownRec s.facts s.tab fvs s.known with
           | some h => some (.use h)
           | none => some (.record fvs)
         else none
@@ -5661,10 +5832,10 @@ def wenv (c : Contract) : List (String × WVal) := wenvIn c c.args c.argRegs
 def WFUEL : Nat := 1000
 
 /-- Each word of the list, from word `j` of the run `w` on, is the term known written there. -/
-def wordsWritten (look : Node → Option Nat) (wroteW : List (Nat × Nat × Nat)) (w : Nat) : Nat → List WVal → Bool
+def wordsWritten (look : Tab) (wroteW : List (Nat × Nat × Nat)) (w : Nat) : Nat → List WVal → Bool
   | _, [] => true
   | j, .word xs :: rest =>
-    (match idOf look xs with
+    (match wordId look xs with
      | some i => wroteW.contains (w, j, i)
      | none => false) && wordsWritten look wroteW w (j + 1) rest
   | _, _ => false
@@ -5678,9 +5849,9 @@ def symEnsureW (ctx : Ctx) (s : Sym) (e : EnsureW) : V Unit :=
     if f == "bytes_of" then
       match findOutNamed e.run ctx.contract.outs 0 with
       | some (w, n) =>
-        match weval ctx s.tab.find s WFUEL (wenv ctx.contract) x with
+        match weval ctx s.tab s WFUEL (wenv ctx.contract) x with
         | some (.list l) =>
-          if e.first % 4 = 0 ∧ l.length * 4 = e.size n ∧ e.first + e.size n ≤ n ∧ wordsWritten s.tab.find s.wroteW w (e.first / 4) l = true then pure ()
+          if e.first % 4 = 0 ∧ l.length * 4 = e.size n ∧ e.first + e.size n ≤ n ∧ wordsWritten s.tab s.wroteW w (e.first / 4) l = true then pure ()
           else refuse "a word of the run is not known to hold what the specification says"
         | _ => refuse "the specification's words are not followed on the terms the function made"
       | none => refuse "an `ensures` of what is no run given to write"
@@ -5697,8 +5868,8 @@ def promisedWords (ctx : Ctx) (s : Sym) (v : WVal) : Option (List Nat) :=
       | .run _ n | .part _ _ n => decide (n / 4 ≤ s.wroteW.length)
       | _ => false
     if fits then
-      match wown ctx s.tab.find s "words" [v] with
-      | some (.list ws) => wordIds s.tab.find ws
+      match wown ctx s.tab s "words" [v] with
+      | some (.list ws) => wordIds s.tab ws
       | _ => none
     else none
 
@@ -5709,10 +5880,10 @@ def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
   else match findOutNamed e.run ctx.contract.outs 0, e.lo, e.hi with
     | some (w, n), .num a, .num b =>
       if 0 ≤ a ∧ a % 4 = 0 ∧ a ≤ b ∧ (b - a) % 4 = 0 ∧ b ≤ (n : Int) then
-        match (weval ctx s.tab.find s WFUEL (wenv ctx.contract) e.value).bind (promisedWords ctx s) with
+        match (weval ctx s.tab s WFUEL (wenv ctx.contract) e.value).bind (promisedWords ctx s) with
         | some ids =>
           ids.length * 4 == (b - a).toNat &&
-          wordsWritten s.tab.find s.wroteW w (a.toNat / 4) (ids.map fun i => WVal.word [(i, 1)])
+          wordsWritten s.tab s.wroteW w (a.toNat / 4) (ids.map fun i => WVal.word (.one i))
         | _ => false
       else false
     | _, _, _ => false
@@ -5779,7 +5950,8 @@ def ResultRange.rows (b : ResultRange) (v : Row) : List Row :=
   (if b.lo = 0 then [] else [Lin.sub v (Lin.const b.lo)])
 
 def symRetRange (ctx : Ctx) (s : Sym) : V Unit :=
-  each (entail s.facts) (ctx.contract.retRange.rows (s.reg ctx.contract.retReg))
+  if ctx.contract.retRange == ⟨0, some W32⟩ && isWord32Row s (s.reg ctx.contract.retReg) then pure ()
+  else each (entail s.facts) (ctx.contract.retRange.rows (s.reg ctx.contract.retReg))
 
 /-- Reconstruct a `k`-byte little-endian linear value from known written bytes `s.wrote` at `(w, off)`. -/
 def wroteLeSum (facts : List Row) (wrote : List (Nat × Row × Row)) (w : Nat) (off : Int) : Nat → Option Row
@@ -5820,6 +5992,21 @@ def mutRunFor (ctx : Ctx) (e : Ensure) : Bool :=
   | some (w, _) => mutRun ctx w
   | none => false
 
+/-- The function returns the number that a word of its specification is, and the register holds that word. -/
+def returnsWord (ctx : Ctx) (s : Sym) (e : SExpr) : Bool :=
+  let r := s.reg ctx.contract.retReg
+  ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) && isWord32Row s r &&
+  match e with
+  | .call f (.cons (.call g (.cons (.list (.cons w .nil)) .nil)) .nil) =>
+    f == "number.le" && g == "bytes_of" &&
+    match weval ctx s.tab s WFUEL (wenv ctx.contract) w with
+    | some (.word xs) =>
+      match wordId s.tab xs with
+      | some id => decide (id < s.tab.arr.size) && (wAtomK s.known r s.tab).1 == id
+      | none => false
+    | _ => false
+  | _ => false
+
 def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   each (symEnsureKnown ctx s) ctx.contract.ensuresW
   let env := symEnvAfter ctx.contract s
@@ -5828,7 +6015,7 @@ def symReturnBody (ctx : Ctx) (s : Sym) : V Unit := do
   symOutBounds ctx s
   match ctx.contract.returns with
   | none => pure ()
-  | some e => do
+  | some e => if returnsWord ctx s e then pure () else do
     let (res, s) ← seval ctx (symEnv ctx.contract) s e
     let rr := ctx.contract.retReg
     match res with
@@ -6279,7 +6466,7 @@ def symInstr (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
   | .plain => do
     let s1 ← fold (symStmtQ ctx i.bind) s i.effect
     let s2 ← settle ctx s1
-    pure [({ s2 with q := s1.q }, .at i.next)]
+    pure [({ noteWords ctx i s2 with q := s1.q }, .at i.next)]
 
 /-! ## A call, by the called function's contract -/
 
@@ -7072,9 +7259,9 @@ def callPromise (ctx : Ctx) (s : Sym) (T : Tab) (env : List (String × WVal)) (l
     Except String CallPromise :=
   if own.contains g || g == "len" then
     .error "a called function's `ensures` that is not what a definition gives: not here yet"
-  else match wevalList (weval ctx T.find { s with tab := T } WFUEL env) args, findDef ctx.defs g with
+  else match wevalList (weval ctx T { s with tab := T } WFUEL env) args, findDef ctx.defs g with
   | some vs, some d =>
-    match flatKeys T.find vs with
+    match flatKeys T vs with
     | some keys =>
       if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
       else if d.params.length == keys.length then .ok ⟨lo, n, g, keys⟩
@@ -8139,7 +8326,7 @@ def laneTerms (s : Sym) (i : Nat) : List Nat → Option (List Nat)
 
 /-- What the place says of lane `i` is so of this state: the words the definition gives, worked out on the
 terms, are the terms the registers hold in that lane. (No proof is read here.) -/
-def laneShown (ctx : Ctx) (look : Node → Option Nat) (env : List (String × WVal)) (s : Sym) (L : PlaceLanes) (i : Nat) : Bool :=
+def laneShown (ctx : Ctx) (look : Tab) (env : List (String × WVal)) (s : Sym) (L : PlaceLanes) (i : Nat) : Bool :=
   match weval ctx look s WFUEL ((L.x, .int i) :: env) (.call L.f L.args) with
   | some (.list l) =>
     match wordIds look l, laneTerms s i L.regs with
@@ -8156,10 +8343,10 @@ def mapSome {α β : Type} (f : α → Option β) : List α → Option (List β)
     | _, _ => none
 
 /-- The terms of the sixteen words the place says a cell holds, where each is a term of the table. -/
-def cellIds (ctx : Ctx) (look : Node → Option Nat) (env : List (String × WVal)) (s : Sym) (C : PlaceCell) : Option (List Nat) :=
+def cellIds (ctx : Ctx) (look : Tab) (env : List (String × WVal)) (s : Sym) (C : PlaceCell) : Option (List Nat) :=
   mapSome (fun (i : Nat) =>
     match weval ctx look s WFUEL ((C.x, .int i) :: env) C.e with
-    | some (.word xs) => (idOf look xs).filter fun a => decide (a < s.tab.size)
+    | some (.word xs) => (wordId look xs).filter fun a => decide (a < s.tab.size)
     | _ => none) (List.range 16)
 
 /-- Where the cell lies: so far above the stack pointer the state holds, counted as the frame's cells are. -/
@@ -8168,23 +8355,23 @@ def cellRow (s : Sym) (C : PlaceCell) : Row := Lin.add (frameOffset (s.reg RSP))
 /-- What the place says of a cell of the frame is so of this state: the state holds a vector stored there,
 and its terms are the words the place says. (No proof is read here.) -/
 def cellShown (ctx : Ctx) (p : Place) (s : Sym) (C : PlaceCell) : Bool :=
-  match cellIds ctx s.tab.find (placeW ctx p s) s C, s.spill.find? fun (o, _) => o == cellRow s C with
+  match cellIds ctx s.tab (placeW ctx p s) s C, s.spill.find? fun (o, _) => o == cellRow s C with
   | some ids, some (_, held) => ids == held
   | _, _ => false
 
 /-- What the place says of a cell of the frame, taken as known of the general state: the cell holds the
 words the place says, as terms worked out in that state. -/
 def supposeCell (ctx : Ctx) (p : Place) (g : Sym) (C : PlaceCell) : V Sym :=
-  match cellIds ctx g.tab.find (placeW ctx p g) g C with
+  match cellIds ctx g.tab (placeW ctx p g) g C with
   | some ids => pure { g with spill := (cellRow g C, ids) :: g.spill }
   | none => refuse "what a place says of a cell of the frame is not followed in its general state"
 
 /-- What the place says of vector registers is so of this state, lane by lane. -/
 def lanesShown (ctx : Ctx) (p : Place) (s : Sym) (L : PlaceLanes) : Bool :=
-  (List.range 16).all fun i => laneShown ctx s.tab.find (placeW ctx p s) s L i
+  (List.range 16).all fun i => laneShown ctx s.tab (placeW ctx p s) s L i
 
 /-- The things the place's definition is used with in lane `i`, as keys: in the state `g`. -/
-def laneKey (ctx : Ctx) (look : Node → Option Nat) (env : List (String × WVal)) (g : Sym) (L : PlaceLanes) (i : Nat) : Option (List Key) :=
+def laneKey (ctx : Ctx) (look : Tab) (env : List (String × WVal)) (g : Sym) (L : PlaceLanes) (i : Nat) : Option (List Key) :=
   match wevalList (weval ctx look g WFUEL ((L.x, .int i) :: env)) L.args with
   | some vs =>
     match flatKeys look vs with
@@ -8208,7 +8395,7 @@ def Sym.withLanes (g : Sym) (L : PlaceLanes) (keys : List (List Key)) : Sym :=
 def supposeLanes (ctx : Ctx) (p : Place) (g : Sym) (L : PlaceLanes) : V Sym :=
   if L.f == "len" || own.contains L.f then refuse "a place's lanes are said by a definition of the specification"
   else
-    match mapSome (laneKey ctx g.tab.find (placeW ctx p g) g L) (List.range 16) with
+    match mapSome (laneKey ctx g.tab (placeW ctx p g) g L) (List.range 16) with
     | some keys => pure (g.withLanes L keys)
     | none => refuse "what a place says of vector registers is not followed in its general state"
 

@@ -298,7 +298,10 @@ class Spec:
         if op == "^" and words: return A.xor(self.as_word(A, x), self.as_word(A, y))
         if op == "&" and words: return A.and_(self.as_word(A, x), self.as_word(A, y))
         if op == "|" and words: return A.or_(self.as_word(A, x), self.as_word(A, y))
-        if isinstance(x, Word) or isinstance(y, Word): raise Err(f"{op} of words")
+        if op in ("-", "*") and words:
+            nx, ny = self.as_word(A, x).v, self.as_word(A, y).v
+            if isinstance(nx, int) and isinstance(ny, int): return A.word((nx - ny if op == "-" else nx * ny) % (1 << 32))
+        if words: raise Err(f"{op} of words")
         if op == "+": return A.plus(x, y) if hasattr(A, "plus") else x + y
         if op == "-": return A.minus(x, y)
         if op == "*": return A.mul(x, y)

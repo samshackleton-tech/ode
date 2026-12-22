@@ -1143,8 +1143,14 @@ def _check_narrow_wraps(fn, tm, src):
                     k = eval_const_int(mask, tm.consts) if isinstance(mask, (IntLit, IdentExpr)) else None
                     if k is not None and k >= 0:
                         rest = k.bit_length() if rest is None else min(rest, k.bit_length())
+            if e.op == ">>>":
+                w = types.type_of(e.lhs, env)
+                if isinstance(w, int) and w not in (32, LIT):
+                    raise Ode2TypeErr(f"{src}: line {e.line}: `{format_expr(e)}` turns 32 bits, and `{format_expr(e.lhs)}` is a `u{w}`; "
+                                      f"write `u32({format_expr(e.lhs)}) >>> {format_expr(e.rhs)}`")
+                keeps = 32
             rest = keeps if rest is None else rest if keeps is None else min(rest, keeps)
-            value(e.lhs, env, rest if low or e.op == "<<" else None)
+            value(e.lhs, env, rest if low or e.op in ("<<", ">>>") else None)
             value(e.rhs, env, rest if low else None)
         elif isinstance(e, UnaryExpr):
             value(e.expr, env, None if e.op == "!" else keeps)

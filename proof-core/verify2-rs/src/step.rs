@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
-    div_exact_pos, div_floor_pos, mask_field, parse_int, pow2, r_add, r_const, r_const_i64,
+    div_exact_pos, div_floor_pos, mask_field, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_scale, r_scale_i64, r_signed, r_sub, r_var, r_var_idx,
     r_word, rem_floor_pos, FactList, Int, Row, M32_U64, M64_U64, W32_U64,
 };
@@ -14,7 +14,7 @@ use crate::expr::{
     run_at, split_terms, sym_low, sym_quot, sym_split, w_known_or, DEEP,
 };
 use crate::parser::{ArgKind, ProofStream, SExpr};
-use crate::state::{FlagRel, FnCtx, FrameRun, MutKey, SpecVal, SymState};
+use crate::state::{FlagRel, FnCtx, FrameRun, Made, MutKey, SpecVal, SymState};
 use crate::table::{
     is_num_placeholder, is_vec_placeholder, wide_to_vec, BindVal, EffExpr,
 };
@@ -79,6 +79,69 @@ pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
     st.term_val_to_var.insert(tid, v);
     st.var_to_term.insert(v, tid);
     r_var(v)
+}
+
+/// A row seen to be a word: at once, or by its parts, as a number made of four bytes is.
+fn is_word_row(st: &SymState, r: &Row) -> bool {
+    is_word32_row(st, r) || r_row_upper(&st.facts, r, &st.word32_vars).is_some_and(|u| u < Int::from(W32_U64))
+}
+
+/// Give the unknown that `r` is the term of its word, where an operation on bits made it of words and it has no
+/// term yet. So a word is followed through the general registers.
+pub fn note_word(st: &mut SymState, r: &Row) {
+    let Some(v) = r_var_idx(r) else { return };
+    if st.var_to_term.contains_key(&v) {
+        return;
+    }
+    let Some(mut made) = st.made.get(&v).cloned() else { return };
+    if let Made::Low(x, 32) = &made {
+        // (the low half of a product of two words is their product as words)
+        if let Some((a, b)) = r_var_idx(x).and_then(|w| st.mul64_parts.get(&w)) {
+            if is_word_row(st, a) && is_word_row(st, b) {
+                made = Made::Mul(a.clone(), b.clone());
+            }
+        }
+    }
+    let (x, y) = match &made {
+        Made::Xor(x, y) | Made::And(x, y) | Made::Or(x, y) | Made::Mul(x, y) => (x, Some(y)),
+        Made::Shr(x, n) if *n < 32 => (x, None),
+        Made::Low(x, n) if *n <= 32 => (x, None),
+        Made::Rotr(x, _) => (x, None),
+        _ => return,
+    };
+    if !matches!(&made, Made::Low(_, 32) | Made::Rotr(..)) && !is_word_row(st, x) || y.is_some_and(|y| !is_word_row(st, y)) {
+        return;
+    }
+    let mut term = |r: &Row| st.tab.w_atom_k(&st.known_div_rem, &st.var_to_term, r);
+    let a = term(x);
+    let id = match &made {
+        Made::Shr(_, n) => st.tab.w_shr(a, *n),
+        Made::Low(_, 32) => a,
+        Made::Rotr(_, n) => st.tab.w_rotr(a, *n),
+        Made::Low(_, n) => {
+            let m = st.tab.w_atom(&r_const_u64((1u64 << n) - 1));
+            st.tab.w_and(a, m)
+        }
+        Made::Xor(_, y) => {
+            let b = term(y);
+            st.tab.w_xor(a, b)
+        }
+        Made::Mul(_, y) => {
+            let b = term(y);
+            st.tab.w_mul(a, b)
+        }
+        Made::And(_, y) => {
+            let b = term(y);
+            st.tab.w_and(a, b)
+        }
+        Made::Or(_, y) => {
+            let b = term(y);
+            st.tab.w_or(a, b)
+        }
+    };
+    st.word32_vars.insert(v);
+    st.term_val_to_var.insert(id, v);
+    st.var_to_term.insert(v, id);
 }
 
 pub fn sym_touch(ctx: &FnCtx<'_>, st: &mut SymState, w: usize) {
@@ -1588,6 +1651,7 @@ fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     let v = st.fresh_var_u64();
     st.xor_cache.insert((x.clone(), y.clone()), v.clone());
     st.xor_parts.insert(idx, (x.clone(), y.clone()));
+    st.made.insert(idx, Made::Xor(x.clone(), y.clone()));
     st.facts.push(r_sub(&one, &v));
     st.facts.push(r_sub(&r_add(&v, y), x));
     st.facts.push(r_sub(&r_add(&v, x), y));
@@ -1629,6 +1693,7 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
     let v = st.fresh_var_u64();
     st.xor_cache.insert((x.clone(), y.clone()), v.clone());
     st.xor_parts.insert(idx, (x.clone(), y.clone()));
+    st.made.insert(idx, Made::Xor(x.clone(), y.clone()));
     st.facts.push(r_sub(&r_add(x, y), &v));
     st.facts.push(r_sub(&r_add(&v, x), y));
     st.facts.push(r_sub(&r_add(&v, y), x));
@@ -1681,6 +1746,7 @@ pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
         return hit;
     }
     let one = r_const_i64(1);
+    st.made.insert(st.nvars, Made::And(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.and_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&one, &v));
@@ -1694,29 +1760,33 @@ fn sym_and_var(
     st: &mut SymState,
     x: &Row,
     y: &Row,
-    mut stream: Option<&mut ProofStream<'_>>,
-) -> Result<Row, String> {
-    if let Some(ref mut strm) = stream {
-        entail(&st.facts, x, strm)?;
-        entail(&st.facts, y, strm)?;
-    } else if !st.facts.plain(x) || !st.facts.plain(y) {
-        return Err("non-negative operands required for bitwise AND".to_string());
-    }
+) -> Row {
     if is_bit(st, x) && is_bit(st, y) {
-        return Ok(and_bit_known(st, x, y));
+        return and_bit_known(st, x, y);
     }
     if x == y {
-        return Ok(x.clone());
+        return x.clone();
     }
     if let Some(hit) = known_and(st, x, y) {
-        return Ok(hit);
+        return hit;
     }
+    st.made.insert(st.nvars, Made::And(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.and_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(x, &v));
     st.facts.push(r_sub(y, &v));
     bit_width_bound(st, x, y, &v);
-    Ok(v)
+    v
+}
+
+/// Where the contract promises words, a word cut by a mask with gaps (as `x & 0xff00ff00`) stays one unknown, so that
+/// it is a term, and is not taken apart into the mask's pieces.
+fn stays_word(ctx: Option<&FnCtx<'_>>, st: &SymState, x: &Row, m: &Int) -> bool {
+    ctx.is_some_and(|c| c.promises_words)
+        && m.is_positive()
+        && *m < Int::from(W32_U64)
+        && mask_span(m).is_none()
+        && is_word_row(st, x)
 }
 
 pub fn sym_and_scalar(
@@ -1724,7 +1794,6 @@ pub fn sym_and_scalar(
     st: &mut SymState,
     a: &Row,
     b: &Row,
-    stream: Option<&mut ProofStream<'_>>,
 ) -> Result<Row, String> {
     let (val_x, mask_m) = match (st.facts.const_of(a), st.facts.const_of(b)) {
         (Some(am), Some(bm)) => {
@@ -1736,9 +1805,11 @@ pub fn sym_and_scalar(
             }
             (a.clone(), bm)
         }
+        (_, Some(bm)) if stays_word(ctx, st, a, &bm) => return Ok(sym_and_var(st, a, b)),
         (_, Some(bm)) => (a.clone(), bm),
+        (Some(am), None) if stays_word(ctx, st, b, &am) => return Ok(sym_and_var(st, b, a)),
         (Some(am), None) => (b.clone(), am),
-        (None, None) => return sym_and_var(st, a, b, stream),
+        (None, None) => return Ok(sym_and_var(st, a, b)),
     };
     let mask = mask_m.to_u64().ok_or("expected a 64-bit mask")?;
     Ok(sym_and_fields(ctx, st, val_x, mask))
@@ -1874,6 +1945,7 @@ pub fn or_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
         return hit;
     }
     let one = r_const_i64(1);
+    st.made.insert(st.nvars, Made::Or(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
@@ -1887,6 +1959,7 @@ fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     if let Some(hit) = w_known_or(st, x, y) {
         return hit;
     }
+    st.made.insert(st.nvars, Made::Or(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
     st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
@@ -2034,14 +2107,10 @@ pub fn eval_table_expr(
             }
             "xor64" => {
                 let (a, b, mk) = eval2(st, stream)?;
-                entail(&st.facts, &a, stream)?;
-                entail(&st.facts, &b, stream)?;
                 Ok((TableVal::Row(sym_xor_known(st, &a, &b)), mk))
             }
             "mul64" => {
                 let (a, b, mk) = eval2(st, stream)?;
-                entail(&st.facts, &a, stream)?;
-                entail(&st.facts, &b, stream)?;
                 Ok((TableVal::Row(sym_mul64_known(st, &a, &b)), mk))
             }
             "shl64" => {
@@ -2093,7 +2162,7 @@ pub fn eval_table_expr(
             }
             "and64" => {
                 let (a, b, mk) = eval2(st, stream)?;
-                let r = sym_and_scalar(Some(ctx), st, &a, &b, Some(stream))?;
+                let r = sym_and_scalar(Some(ctx), st, &a, &b)?;
                 Ok((TableVal::Row(r), mk))
             }
             "low32" => {
@@ -2125,6 +2194,15 @@ pub fn eval_table_expr(
                 let q = sym_quot(&a, &c256, st);
                 let bl = sym_low(&b, &c256, st);
                 Ok((TableVal::Row(r_add(&r_scale(&c256, &q), &bl)), mk))
+            }
+            // The low half of a number turned right: a new unknown, which is a word.
+            "ror32" => {
+                let (a, b, mk) = eval2(st, stream)?;
+                let Some(n @ 0..=31) = st.facts.const_of(&b).and_then(|n| n.to_u32()) else {
+                    return Err("a turn of a word by what is no number below 32".to_string());
+                };
+                st.made.insert(st.nvars, Made::Rotr(a, n));
+                Ok((TableVal::Row(st.fresh_var(0, W32_U64 - 1)), mk))
             }
             "set16" => {
                 if args.len() != 3 {

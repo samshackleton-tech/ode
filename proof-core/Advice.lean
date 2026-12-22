@@ -42,7 +42,7 @@ mutual
   /-- Where `weval` does not follow the expression because two numbers are compared (or one taken from
   the other, or a part of a run of bytes is to end within it) and the facts do not say at once how they
   compare: those two numbers, the first such in `weval`'s order. -/
-  def wask (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (String × WVal) → SExpr → Option (Row × Row)
+  def wask (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) → SExpr → Option (Row × Row)
     | 0, _, _ => none
     | fuel + 1, env, e =>
       if (weval ctx look s (fuel + 1) env e).isSome then none
@@ -109,7 +109,7 @@ mutual
         | .field e1 _ => wask ctx look s fuel env e1
         | _ => none
   /-- The first of the things of a list that `weval` does not follow: what is proposed there. -/
-  def waskList (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (String × WVal) → SExpr → Option (Row × Row)
+  def waskList (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) → SExpr → Option (Row × Row)
     | fuel, env, .cons a rest =>
       if (weval ctx look s fuel env a).isSome then waskList ctx look s fuel env rest else wask ctx look s fuel env a
     | _, _, _ => none
@@ -121,7 +121,7 @@ or it is not. (None where a number speaks of an unknown that is not in use.) -/
 def ensureRows (ctx : Ctx) (s : Sym) (e : EnsureW) : List Row :=
   match e.value with
   | .call _ (.cons x .nil) =>
-    match wask ctx s.tab.find s WFUEL (wenv ctx.contract) x with
+    match wask ctx s.tab s WFUEL (wenv ctx.contract) x with
     | some (a, b) =>
       if a.coeff.length ≤ s.nvars ∧ b.coeff.length ≤ s.nvars then [Lin.sub (Lin.sub b a) (Lin.const 1), Lin.sub a b] else []
     | none => []
@@ -349,6 +349,7 @@ private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List
         let rbase := match ctx.contract.fixeds[j]? with | some (_, r, _) => r | none => j
         some (s!"vo {v} load64 {rbase} {c}\n", [])
       else none
+    | .rotr v' x n => if v' == v then some (s!"vo {v} rotr {n} | {showRowSparse x}\n", rowVars x) else none
     | .termVal v' id => if v' == v then some (s!"vo {v} word32 {id}\n", []) else none
     | _ => none
   match fromKnown with

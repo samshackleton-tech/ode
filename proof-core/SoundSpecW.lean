@@ -1,3 +1,4 @@
+import SoundNote
 import SoundCall
 import SoundList
 import SoundVec
@@ -14,12 +15,31 @@ namespace Ode
 
 open Arithmetic
 
+/-- The word that a sum is. -/
+def WordSum.val (g : Nat → Nat) (ρ : Nat → Int) (w : WordSum) : Nat := (sumTerms g w.ts + (ev ρ w.row % W32i).toNat) % W32
+
+theorem WordSum.val_lt {g : Nat → Nat} {ρ : Nat → Int} (w : WordSum) : w.val g ρ < W32 := Nat.mod_lt _ (by decide)
+
+/-- A row's word, by the word of a row that is so many times another and one more. -/
+theorem word_linear (n : Nat) (x y : Int) :
+    ((x + n * y) % W32i).toNat = ((x % W32i).toNat + n * (y % W32i).toNat) % W32 := by
+  have hx := Int.toNat_of_nonneg (Int.emod_nonneg x (by decide : W32i ≠ 0))
+  have hy := Int.toNat_of_nonneg (Int.emod_nonneg y (by decide : W32i ≠ 0))
+  have hs := Int.toNat_of_nonneg (Int.emod_nonneg (x + n * y) (by decide : W32i ≠ 0))
+  have hW : (W32 : Int) = W32i := by decide
+  apply Int.ofNat.inj
+  show ((((x + n * y) % W32i).toNat : Nat) : Int) = (((x % W32i).toNat + n * (y % W32i).toNat) % W32 : Nat)
+  have l : (x + n * y) % W32i = (x % W32i + n % W32i * (y % W32i) % W32i) % W32i := by rw [Int.add_emod, Int.mul_emod]
+  have r : (x % W32i + n * (y % W32i)) % W32i = (x % W32i + n % W32i * (y % W32i) % W32i) % W32i := by
+    rw [Int.add_emod, Int.mul_emod (n : Int) (y % W32i), Int.emod_emod, Int.emod_emod]
+  rw [hs, Int.natCast_emod, Int.natCast_add, Int.natCast_mul, hx, hy, hW, l, r]
+
 /-- What a value on words stands for, the unknowns being `ρ` and the table `T`: a value of the account. -/
 inductive WDen (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : WVal → Val → Prop
   | int (n : Int) : WDen ctx s0 ρ T (.int n) (.int n)
   | bool (b : Bool) : WDen ctx s0 ρ T (.bool b) (.bool b)
   | num (r : Row) : WDen ctx s0 ρ T (.num r) (.int (ev ρ r))
-  | word (xs : List (Nat × Nat)) : WDen ctx s0 ρ T (.word xs) (.word (sumTerms (den (inpOf ctx s0) ρ T) xs % W32))
+  | word (w : WordSum) : WDen ctx s0 ρ T (.word w) (.word (w.val (den (inpOf ctx s0) ρ T) ρ))
   | counter (r : Row) (h : 0 ≤ ev ρ r) : WDen ctx s0 ρ T (.counter r) (.counter ((ev ρ r).toNat % 2 ^ 64))
   | nil : WDen ctx s0 ρ T (.list []) (.list [])
   | cons {v : WVal} {a : Val} {vs : List WVal} {as : List Val} :
@@ -171,7 +191,7 @@ theorem heldIds_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l :
       next =>
         obtain ⟨k', m, same⟩ := heldIds_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [heldIds] at h
       obtain ⟨k', m, same⟩ := heldIds_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -193,7 +213,7 @@ theorem heldBytes_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l
       next =>
         obtain ⟨k', m, same⟩ := heldBytes_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [heldBytes] at h
       obtain ⟨k', m, same⟩ := heldBytes_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -217,14 +237,14 @@ theorem Known.within_mono {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List 
   | held f keys ids => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | heldB f keys ids => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | use f keys u => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
-  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => trivial
+  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => trivial
 
 theorem Known.within_of_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {k : Known} (h : k.holds ctx s0 ρ T) : ∃ B, k.within ctx s0 ρ T B := by
   cases k with
   | held f keys ids => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
   | heldB f keys ids => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
   | use f keys u => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
-  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => exact ⟨0, trivial⟩
+  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => exact ⟨0, trivial⟩
 
 /-- Every use of a definition that the state holds the words of, or the bytes of, or has given a number: the
 definition gives that within `B` steps. -/
@@ -260,7 +280,7 @@ theorem usedAs_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : 
       next =>
         obtain ⟨k', m, same⟩ := usedAs_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [usedAs] at h
       obtain ⟨k', m, same⟩ := usedAs_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -269,7 +289,7 @@ theorem usedAs_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : 
 
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-variable {look : Node → Option Nat} [Looks look s.terms]
+variable {look : Tab} [Looks look s.terms]
 
 /-- A division the facts held already say: the unknowns are the quotient and the remainder. -/
 theorem divided_spec (H : Holds ctx s0 ρ s st) {x : Row} {m : Int} (pos : 0 < m) {q : Nat} (hd : divided s x m = some q) :
@@ -422,7 +442,7 @@ theorem Holds.den_lt (wf : WF ctx s) (i : Nat) : den (inpOf ctx s0) ρ s.terms i
   Ode.den_lt wf.words.table (inpOf_lt ctx s0) wf.words.rotrs i
 
 /-- The term a word is, where it is one: the sum of the word's terms, wrapping. -/
-theorem idOf_den (wf : WF ctx s) {xs : List (Nat × Nat)} {a : Nat} (h : idOf look xs = some a) :
+theorem idOfTerms_den (wf : WF ctx s) {xs : List (Nat × Nat)} {a : Nat} (h : idOfTerms look xs = some a) :
     den (inpOf ctx s0) ρ s.terms a = sumTerms (den (inpOf ctx s0) ρ s.terms) xs % W32 := by
   have key : ∀ ys, look (.add ys) = some a →
       den (inpOf ctx s0) ρ s.terms a = sumTerms (den (inpOf ctx s0) ρ s.terms) ys % W32 := by
@@ -431,17 +451,100 @@ theorem idOf_den (wf : WF ctx s) {xs : List (Nat × Nat)} {a : Nat} (h : idOf lo
     rfl
   match xs, h with
   | [(b, 1)], h =>
-    simp only [idOf] at h
+    simp only [idOfTerms] at h
     injection h with h; subst h
     simp only [sumTerms, Nat.one_mul, Nat.add_zero]
     exact (Nat.mod_eq_of_lt (Holds.den_lt wf b)).symm
   | [], h =>
-    simp only [idOf] at h
+    simp only [idOfTerms] at h
     rw [den_node wf.words.table (Looks.found h)]
     simp [sumTerms, Node.value, ev_const]
-  | [(b, 0)], h => simp only [idOf] at h; exact key [(b, 0)] h
-  | [(b, c + 2)], h => simp only [idOf] at h; exact key [(b, c + 2)] h
-  | b :: c :: more, h => simp only [idOf] at h; exact key _ h
+  | [(b, 0)], h => simp only [idOfTerms] at h; exact key [(b, 0)] h
+  | [(b, c + 2)], h => simp only [idOfTerms] at h; exact key [(b, c + 2)] h
+  | b :: c :: more, h => simp only [idOfTerms] at h; exact key _ h
+
+theorem wordId_den (wf : WF ctx s) {w : WordSum} {a : Nat} (h : wordId look w = some a) :
+    den (inpOf ctx s0) ρ s.terms a = w.val (den (inpOf ctx s0) ρ s.terms) ρ := by
+  obtain ⟨xs, row⟩ := w
+  have hs := splitAtoms_sound (inp := inpOf ctx s0) (ρ := ρ) (t := look) wf.words.table (fun h => Looks.node h) xs
+  have gone : (let (ts, r) := splitAtoms look xs
+      let r := Lin.word (Lin.add r row)
+      if r == Lin.const 0 then idOfTerms look ts
+      else (look (.atom r)).bind fun i => idOfTerms look (mergeAdd [(i, 1)] ts)) = some a →
+      den (inpOf ctx s0) ρ s.terms a = (sumTerms (den (inpOf ctx s0) ρ s.terms) xs + (ev ρ row % W32i).toNat) % W32 := by
+    intro h
+    generalize splitAtoms look xs = p at hs h
+    obtain ⟨ts, r⟩ := p
+    dsimp only at hs h
+    have hr : (sumTerms (den (inpOf ctx s0) ρ s.terms) xs + (ev ρ row % W32i).toNat) % W32 =
+        (sumTerms (den (inpOf ctx s0) ρ s.terms) ts + (ev ρ (Lin.word (Lin.add r row)) % W32i).toNat) % W32 := by
+      rw [ev_word] at hs ⊢
+      have l := word_linear 1 (ev ρ r) (ev ρ row)
+      simp only [Int.natCast_one, Int.one_mul, Nat.one_mul] at l
+      rw [ev_add, l, Nat.add_mod, hs]
+      unfold W32
+      omega
+    rw [hr]
+    split at h
+    next h0 =>
+      have hre : Lin.word (Lin.add r row) = Lin.const 0 := by simpa using h0
+      rw [idOfTerms_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h, hre, ev_const]
+      simp
+    next =>
+      cases hl : look (.atom (Lin.word (Lin.add r row))) with
+      | none => simp [hl] at h
+      | some j =>
+        simp only [hl, Option.bind_some] at h
+        have dj := den_node (inp := inpOf ctx s0) (ρ := ρ) wf.words.table (Looks.found hl)
+        simp only [Node.value] at dj
+        rw [idOfTerms_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h, sumTerms_mergeAdd]
+        simp only [sumTerms, Nat.one_mul, Nat.add_zero]
+        rw [dj, Nat.add_comm]
+  unfold wordId at h
+  dsimp only at h
+  show _ = (sumTerms _ xs + _) % W32
+  split at h
+  next b =>
+    split at h
+    next h0 =>
+      injection h with h; subst h
+      have hre : row = Lin.const 0 := by simpa using h0
+      subst hre
+      simp only [sumTerms, Nat.one_mul, Nat.add_zero, ev_const, Int.zero_emod, Int.toNat_zero]
+      exact (Nat.mod_eq_of_lt (Holds.den_lt wf _)).symm
+    next => exact gone h
+  next => exact gone h
+
+theorem WordSum.val_one (wf : WF ctx s) (i : Nat) :
+    (WordSum.one i).val (den (inpOf ctx s0) ρ s.terms) ρ = den (inpOf ctx s0) ρ s.terms i := by
+  simp only [WordSum.val, WordSum.one, sumTerms, Nat.one_mul, Nat.add_zero, ev_const, Int.zero_emod, Int.toNat_zero]
+  exact Nat.mod_eq_of_lt (Holds.den_lt wf i)
+
+theorem WordSum.val_add (wf : WF ctx s) (x y : WordSum) :
+    (WordSum.add s.tab x y).val (den (inpOf ctx s0) ρ s.terms) ρ =
+      (x.val (den (inpOf ctx s0) ρ s.terms) ρ + y.val (den (inpOf ctx s0) ρ s.terms) ρ) % W32 := by
+  have hx : sumTerms (den (inpOf ctx s0) ρ s.terms) (addends s.tab x.ts) % W32 = sumTerms (den (inpOf ctx s0) ρ s.terms) x.ts % W32 := sumTerms_addends wf.words.table x.ts
+  have hy : sumTerms (den (inpOf ctx s0) ρ s.terms) (addends s.tab y.ts) % W32 = sumTerms (den (inpOf ctx s0) ρ s.terms) y.ts % W32 := sumTerms_addends wf.words.table y.ts
+  have hm := sumTerms_mergeAdd (den (inpOf ctx s0) ρ s.terms) (addends s.tab x.ts) (addends s.tab y.ts)
+  have l := word_linear 1 (ev ρ x.row) (ev ρ y.row)
+  simp only [Int.natCast_one, Int.one_mul, Nat.one_mul] at l
+  simp only [WordSum.val, WordSum.add, ev_add, l]
+  unfold W32 at *
+  omega
+
+theorem WordSum.val_scale (wf : WF ctx s) (n : Nat) (x : WordSum) :
+    (WordSum.scale s.tab n x).val (den (inpOf ctx s0) ρ s.terms) ρ = n * x.val (den (inpOf ctx s0) ρ s.terms) ρ % W32 := by
+  have hx : sumTerms (den (inpOf ctx s0) ρ s.terms) (addends s.tab x.ts) % W32 = sumTerms (den (inpOf ctx s0) ρ s.terms) x.ts % W32 := sumTerms_addends wf.words.table x.ts
+  have l := word_linear n 0 (ev ρ x.row)
+  simp only [Int.zero_add, Int.zero_emod, Int.toNat_zero, Nat.zero_add] at l
+  simp only [WordSum.val, WordSum.scale, ev_scale, l]
+  have hr : (sumTerms (den (inpOf ctx s0) ρ s.terms) (addends s.tab x.ts) + (ev ρ x.row % W32i).toNat) % W32 =
+      (sumTerms (den (inpOf ctx s0) ρ s.terms) x.ts + (ev ρ x.row % W32i).toNat) % W32 := by unfold W32 at *; omega
+  rw [Nat.add_mod, sumTerms_scale, Nat.mod_mod, ← Nat.add_mod, ← Nat.mul_add, Nat.mul_mod, hr, ← Nat.mul_mod, Nat.mul_mod_mod]
+
+/-- The word of a row, as terms and a row. -/
+theorem rowTerms_val (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (r : Row) :
+    (rowTerms s.known s.tab r).val (den (inpOf ctx s0) ρ s.terms) ρ = (ev ρ r % W32i).toNat := (rowTerms_sound_of H wf).symm
 
 /-- A term found in the table: it is what its node says. -/
 theorem found_den (wf : WF ctx s) {n : Node} {i : Nat} (h : look n = some i) :
@@ -450,10 +553,8 @@ theorem found_den (wf : WF ctx s) {n : Node} {i : Nat} (h : look n = some i) :
 
 /-- One term as a word. -/
 theorem WDen.one (wf : WF ctx s) (i : Nat) :
-    WDen ctx s0 ρ s.terms (.word [(i, 1)]) (.word (den (inpOf ctx s0) ρ s.terms i)) := by
-  have h := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) [(i, 1)]
-  simp only [sumTerms, Nat.one_mul, Nat.add_zero, Nat.mod_eq_of_lt (Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i)] at h
-  exact h
+    WDen ctx s0 ρ s.terms (.word (.one i)) (.word (den (inpOf ctx s0) ρ s.terms i)) := by
+  rw [← WordSum.val_one (s0 := s0) (ρ := ρ) wf i]; exact WDen.word _
 
 theorem WDen.ofLookup (wf : WF ctx s) {o : Option Nat} {v : Nat}
     (h : ∀ i, o = some i → den (inpOf ctx s0) ρ s.terms i = v) :
@@ -464,7 +565,7 @@ theorem WDen.ofLookup (wf : WF ctx s) {o : Option Nat} {v : Nat}
 
 /-- The terms of a list, each as a word. -/
 theorem WDen.wordsOf (wf : WF ctx s) : ∀ (ids : List Nat),
-    WDen ctx s0 ρ s.terms (.list (ids.map fun i => WVal.word [(i, 1)])) (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)))
+    WDen ctx s0 ρ s.terms (.list (ids.map fun i => WVal.word (.one i))) (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)))
   | [] => WDen.nil
   | i :: rest => WDen.cons (WDen.one wf i) (WDen.wordsOf wf rest)
 
@@ -653,11 +754,11 @@ theorem wordIds_den (wf : WF ctx s) : ∀ {l : List WVal} {l' : List Val} {ids :
       | word xs =>
         cases hv
         simp only [wordIds] at h
-        cases hi : idOf look xs <;> cases hr : wordIds look rest <;>
+        cases hi : wordId look xs <;> cases hr : wordIds look rest <;>
           simp only [hi, hr, reduceCtorEq, Option.some.injEq] at h
         rename_i i is
         subst h
-        rw [wordIds_den wf hrest hr, ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hi]
+        rw [wordIds_den wf hrest hr, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hi]
         rfl
       | _ => simp [wordIds] at h
 
@@ -743,7 +844,7 @@ end
 
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-variable {look : Node → Option Nat} [Looks look s.terms]
+variable {look : Tab} [Looks look s.terms]
 
 local notation "𝔻" => den (inpOf ctx s0) ρ s.terms
 
@@ -940,56 +1041,112 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
         next =>
           have := wnum_sound H h
           rwa [ev_const] at this
+    | word ys =>
+      cases hx; cases hy
+      simp only [wbin] at h
+      split at h
+      next hc =>
+        obtain ⟨hop, n0⟩ := hc
+        have oe : op = "*" := by simpa using hop
+        subst oe
+        simp only [Option.some.injEq] at h; subst h
+        refine ⟨.word (a.toNat % W32 * ys.val 𝔻 ρ % W32), by simp [binop, wordop, n0], ?_⟩
+        rw [← WordSum.val_scale wf]; exact WDen.word _
+      next => simp at h
     | _ => simp [wbin] at h
   | word xs =>
     cases y with
     | word ys =>
       cases hx; cases hy
+      have lx := WordSum.val_lt (g := 𝔻) (ρ := ρ) xs
+      have ly := WordSum.val_lt (g := 𝔻) (ρ := ρ) ys
+      -- the term of the bits of both, where it is in the table
+      have both : ∀ {c : Nat}, (do
+          let a ← wordId look xs
+          let b ← wordId look ys
+          look (.band (min a b) (max a b))) = some c → 𝔻 c = xs.val 𝔻 ρ &&& ys.val 𝔻 ρ := by
+        intro c hf
+        cases ha : wordId look xs <;> cases hb : wordId look ys <;> simp [ha, hb] at hf
+        rename_i a b
+        rw [found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha,
+          ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hb]
+        simp only [Node.value]
+        cases Nat.le_total a b with
+        | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
+        | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.and_comm]
       simp only [wbin] at h
       split at h
       next hop =>
         have oe : op = "+" := by simpa using hop
         subst oe
         simp only [Option.some.injEq] at h; subst h
-        refine ⟨.word ((sumTerms 𝔻 xs % W32 + sumTerms 𝔻 ys % W32) % W32), by simp [binop, wordop], ?_⟩
-        have e : (sumTerms 𝔻 xs % W32 + sumTerms 𝔻 ys % W32) % W32 =
-            sumTerms 𝔻 (mergeAdd (addends s.tab xs) (addends s.tab ys)) % W32 := by
-          symm
-          rw [sumTerms_mergeAdd, Nat.add_mod, sumTerms_addends wf.words.table, sumTerms_addends wf.words.table]
-        rw [e]; exact WDen.word _
+        refine ⟨.word ((xs.val 𝔻 ρ + ys.val 𝔻 ρ) % W32), by simp [binop, wordop], ?_⟩
+        rw [← WordSum.val_add wf]; exact WDen.word _
+      next =>
+      split at h
       next hop =>
+        have oe : op = "-" := by simpa using hop
+        subst oe
+        simp only [Option.some.injEq] at h; subst h
+        refine ⟨.word ((xs.val 𝔻 ρ + (W32 - 1) * ys.val 𝔻 ρ) % W32), by simp [binop, wordop], ?_⟩
+        rw [← Nat.add_mod_mod, ← WordSum.val_scale wf, ← WordSum.val_add wf]; exact WDen.word _
+      next =>
+      split at h
+      next hop =>
+        have oe : op = "^" := by simpa using hop
+        subst oe
+        simp only [Option.some.injEq] at h; subst h
+        refine ⟨.word (xs.val 𝔻 ρ ^^^ ys.val 𝔻 ρ), by simp [binop, wordop], WDen.ofLookup wf ?_⟩
+        intro i hf
+        cases ha : wordId look xs <;> cases hb : wordId look ys <;> simp [ha, hb] at hf
+        rename_i a b
+        rw [found_den wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hb]
+        simp only [Node.value]
+        cases Nat.le_total a b with
+        | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
+        | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.xor_comm]
+      next =>
+      split at h
+      next hop =>
+        have oe : op = "*" := by simpa using hop
+        subst oe
+        simp only [Option.some.injEq] at h; subst h
+        refine ⟨.word (xs.val 𝔻 ρ * ys.val 𝔻 ρ % W32), by simp [binop, wordop], WDen.ofLookup wf ?_⟩
+        intro i hf
+        cases ha : wordId look xs <;> cases hb : wordId look ys <;> simp [ha, hb] at hf
+        rename_i a b
+        rw [found_den wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hb]
+        simp only [Node.value]
+        cases Nat.le_total a b with
+        | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
+        | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.mul_comm]
+      next =>
+      split at h
+      next hop =>
+        have oe : op = "&" := by simpa using hop
+        subst oe
+        simp only [Option.some.injEq] at h; subst h
+        exact ⟨.word (xs.val 𝔻 ρ &&& ys.val 𝔻 ρ), by simp [binop, wordop], WDen.ofLookup wf fun i hf => both hf⟩
+      next =>
+      split at h
+      next hop =>
+        have oe : op = "|" := by simpa using hop
+        subst oe
+        simp only [Option.some.injEq] at h
+        refine ⟨.word (xs.val 𝔻 ρ ||| ys.val 𝔻 ρ), by simp [binop, wordop], ?_⟩
         split at h
-        next hop2 =>
-          have oe : op = "^" := by simpa using hop2
-          subst oe
-          simp only [Option.some.injEq] at h; subst h
-          refine ⟨.word (sumTerms 𝔻 xs % W32 ^^^ sumTerms 𝔻 ys % W32), by simp [binop, wordop], WDen.ofLookup wf ?_⟩
-          intro i hf
-          cases ha : idOf look xs <;> cases hb : idOf look ys <;> simp [ha, hb] at hf
-          rename_i a b
-          rw [found_den wf hf, ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha,
-              ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hb]
-          simp only [Node.value]
-          cases Nat.le_total a b with
-          | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
-          | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.xor_comm]
-        next hop2 =>
-          split at h
-          next hop3 =>
-            have oe : op = "&" := by simpa using hop3
-            subst oe
-            simp only [Option.some.injEq] at h; subst h
-            refine ⟨.word (sumTerms 𝔻 xs % W32 &&& sumTerms 𝔻 ys % W32), by simp [binop, wordop], WDen.ofLookup wf ?_⟩
-            intro i hf
-            cases ha : idOf look xs <;> cases hb : idOf look ys <;> simp [ha, hb] at hf
-            rename_i a b
-            rw [found_den wf hf, ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha,
-                ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hb]
-            simp only [Node.value]
-            cases Nat.le_total a b with
-            | inl le => rw [Nat.min_eq_left le, Nat.max_eq_right le]
-            | inr le => rw [Nat.min_eq_right le, Nat.max_eq_left le, Nat.and_comm]
-          next => simp at h
+        next c hf =>
+          subst h
+          have hsum := nat_or_add_and (xs.val 𝔻 ρ) (ys.val 𝔻 ρ)
+          have hor : (xs.val 𝔻 ρ ||| ys.val 𝔻 ρ) < W32 := Nat.or_lt_two_pow (n := 32) lx ly
+          have e : (WordSum.add s.tab (WordSum.add s.tab xs ys) (WordSum.scale s.tab (W32 - 1) (.one c))).val 𝔻 ρ =
+              xs.val 𝔻 ρ ||| ys.val 𝔻 ρ := by
+            rw [WordSum.val_add wf, WordSum.val_add wf, WordSum.val_scale wf, WordSum.val_one wf, both hf]
+            unfold W32 at *
+            omega
+          rw [← e]; exact WDen.word _
+        next => subst h; exact WDen.other _
+      next => simp at h
     | int n =>
       cases hx; cases hy
       simp only [wbin] at h
@@ -999,10 +1156,10 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
         have oe : op = ">>>" := by simpa using hop
         subst oe
         simp only [Option.some.injEq] at h; subst h
-        refine ⟨.word (rotr (sumTerms 𝔻 xs % W32) n.toNat), by simp [binop, n0, n32], WDen.ofLookup wf ?_⟩
+        refine ⟨.word (rotr (xs.val 𝔻 ρ) n.toNat), by simp [binop, n0, n32], WDen.ofLookup wf ?_⟩
         intro i hf
-        cases ha : idOf look xs <;> simp [ha] at hf
-        rw [found_den wf hf, ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha]
+        cases ha : wordId look xs <;> simp [ha] at hf
+        rw [found_den wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha]
         rfl
       next hc =>
         split at h
@@ -1011,12 +1168,21 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
           have oe : op = ">>" := by simpa using hop
           subst oe
           simp only [Option.some.injEq] at h; subst h
-          refine ⟨.word ((sumTerms 𝔻 xs % W32) >>> n.toNat), by simp [binop, n0, n32], WDen.ofLookup wf ?_⟩
+          refine ⟨.word (xs.val 𝔻 ρ >>> n.toNat), by simp [binop, n0, n32], WDen.ofLookup wf ?_⟩
           intro i hf
-          cases ha : idOf look xs <;> simp [ha] at hf
-          rw [found_den wf hf, ← idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha]
+          cases ha : wordId look xs <;> simp [ha] at hf
+          rw [found_den wf hf, ← wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf ha]
           rfl
-        next => simp at h
+        next =>
+          split at h
+          next hc3 =>
+            obtain ⟨hop, n0⟩ := hc3
+            have oe : op = "*" := by simpa using hop
+            subst oe
+            simp only [Option.some.injEq] at h; subst h
+            refine ⟨.word (xs.val 𝔻 ρ * (n.toNat % W32) % W32), by simp [binop, wordop, n0], ?_⟩
+            rw [Nat.mul_comm, ← WordSum.val_scale wf]; exact WDen.word _
+          next => simp at h
     | _ => simp [wbin] at h
   | num r =>
     cases y with
@@ -1193,59 +1359,11 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
     | _ => simp [wbin] at h
   | _ => cases y <;> simp [wbin] at h
 
-/-- `atomId look s r = some i` denotes `(ev ρ r % W32i).toNat`, whether found directly as `Lin.word r`
-or via the canonical remainder `q + 1` of `Known.div r 2^32 q`. -/
+/-- `atomId look s r = some i` denotes `(ev ρ r % W32i).toNat`. -/
 theorem atomId_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat}
     (h : atomId look s r = some i) :
-    den (inpOf ctx s0) ρ s.terms i = (ev ρ r % W32i).toNat := by
-  unfold atomId at h
-  cases h1 : look (.atom (Lin.word r)) with
-  | some j =>
-    simp only [h1, Option.some.injEq] at h; subst h
-    have di := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h1
-    simp only [Node.value] at di
-    rw [di, ev_word]
-  | none =>
-    simp only [h1] at h
-    cases htv : ((if (Lin.word r).constant == 0 then varIdx (Lin.word r).coeff 0 else none).bind (fun v => knownVarTerm v s.known)) with
-    | some j =>
-      simp only [htv] at h
-      split at h
-      next hlt =>
-        injection h with h; subst h
-        have hc0 : (Lin.word r).constant = 0 := by
-          cases hc : ((Lin.word r).constant == 0) with
-          | true => exact beq_iff_eq.mp hc
-          | false => simp [hc] at htv
-        simp only [hc0, beq_self_eq_true, ↓reduceIte] at htv
-        cases hvi : varIdx (Lin.word r).coeff 0 with
-        | none => simp [hvi] at htv
-        | some v =>
-          simp only [hvi, Option.bind_some] at htv
-          have hm := knownVarTerm_mem htv
-          have hho := H.known _ hm
-          have hd := varIdx_dot (Lin.word r).coeff 0 v ρ hvi
-          have ew : ev ρ (Lin.word r) = ρ v := by
-            show Arithmetic.dot (Lin.word r).coeff ρ + (Lin.word r).constant = ρ v
-            rw [hc0, Int.add_zero]; simpa using hd
-          have hdn_lt := den_lt (ρ := ρ) wf.words.table (inpOf_lt ctx s0) wf.words.rotrs j
-          rw [← ev_word ρ r, ew, hho]
-          have : ((den (inpOf ctx s0) ρ s.terms j : Int) % W32i) = (den (inpOf ctx s0) ρ s.terms j : Int) :=
-            Int.emod_eq_of_lt (Int.natCast_nonneg _) (by unfold W32 W32i at *; omega)
-          rw [this, Int.toNat_natCast]
-      next => cases h
-    | none =>
-      simp only [htv] at h
-      cases hd : divided s r W32i with
-      | none => simp [hd] at h
-      | some q =>
-        simp only [hd, Option.bind_some] at h
-        have di := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h
-        simp only [Node.value] at di
-        have ⟨_, hrem⟩ := divided_spec H (by decide : (0 : Int) < W32i) hd
-        have hvar : ev ρ (Lin.var (q + 1)) = ev ρ r % W32i := by rw [ev_var]; exact hrem
-        have hmod : (ev ρ r % W32i) % W32i = ev ρ r % W32i := Int.emod_emod _ _
-        rw [di, hvar, hmod]
+    den (inpOf ctx s0) ρ s.terms i = (ev ρ r % W32i).toNat :=
+  (wordId_den wf h).trans (rowTerms_val H wf r)
 
 /-- The high word of a counter that is a number and a number of the text more: what `hiPlus` finds is it. -/
 theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : Nat}
@@ -1260,7 +1378,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
       cases hm : look (.ult a l) with
       | none => simp [hm] at h
       | some m =>
-        cases hs : idOf look (mergeAdd (addends s.tab [(hh, 1)]) (addends s.tab [(one, 1)])) with
+        cases hs : wordId look (.add s.tab (.one hh) (.one one)) with
         | none => simp [hm, hs] at h
         | some h1 =>
           simp only [hm, hs, Option.bind_some] at h
@@ -1270,7 +1388,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
             simp only [hq, Option.bind_some] at hhh
             have di := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf h
             have dm := found_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hm
-            have d1 := idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hs
+            have d1 := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hs
             have da := atomId_sound H wf ha
             have dl := atomId_sound H wf hl
             have dh := atomId_sound H wf hhh
@@ -1279,9 +1397,7 @@ theorem hiPlus_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {r : Row} {i : N
             have b0 := knownNonneg_sound (ρ := ρ) H hn
             have er : ev ρ r = ev ρ ⟨r.coeff, 0⟩ + r.constant := by simp [ev]
             simp only [Node.value] at di dm d0
-            rw [sumTerms_mergeAdd, Nat.add_mod, sumTerms_addends wf.words.table,
-                sumTerms_addends wf.words.table, ← Nat.add_mod] at d1
-            simp only [sumTerms, Nat.one_mul, Nat.add_zero] at d1
+            rw [WordSum.val_add wf, WordSum.val_one wf, WordSum.val_one wf] at d1
             rw [ev_word, ev_const] at d0
             rw [di, dm, d1, da, dl, dh, d0, eq, er]
             generalize ev ρ ⟨r.coeff, 0⟩ = R at b0 ⊢
@@ -1425,7 +1541,7 @@ theorem toWords_wordBytes : ∀ (ws : List Nat), (∀ w ∈ ws, w < W32) → toW
 
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-variable {look : Node → Option Nat} [Looks look s.terms]
+variable {look : Tab} [Looks look s.terms]
 
 theorem load8_split (mem : Nat → Byte) (a : Nat) :
     load mem a 8 = load mem a 4 + W32 * load mem (a + 4) 4 := by
@@ -1545,7 +1661,7 @@ theorem load4 (mem : Nat → Byte) (a : Nat) :
 
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-variable {look : Node → Option Nat} [Looks look s.terms]
+variable {look : Tab} [Looks look s.terms]
 
 local notation "𝔻" => den (inpOf ctx s0) ρ s.terms
 
@@ -1600,6 +1716,35 @@ private theorem bytesOfIds (wf : WF ctx s) (ids : List Nat) :
     exact Holds.den_lt wf i)
   simpa only [List.map_map, Function.comp_def] using h
 
+/-- The unknown is the byte. -/
+theorem byteNum_sound (H : Holds ctx s0 ρ s st) {T : List Node} {w : WVal} {a : Val} (h : WDen ctx s0 ρ T w a) :
+    WDen ctx s0 ρ T (byteNum ctx s w) a := by
+  unfold byteNum
+  split
+  next r off =>
+    split
+    next v j o hf =>
+      have hm := List.mem_of_find?_eq_some hf
+      have hp := List.find?_some hf
+      simp only [Bool.and_eq_true, beq_iff_eq] at hp
+      obtain ⟨base, len, hr, _, _, hv⟩ := H.bytes v j o hm
+      rw [hr] at hp
+      have hb : base = r := by simpa using hp.2
+      cases h
+      rw [hp.1, ev_const, hb] at hv
+      have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T) (Lin.var v)
+      rw [ev_var, hv] at this
+      simpa using this
+    next => exact h
+  next => exact h
+
+theorem byteNums_sound (H : Holds ctx s0 ρ s st) {T : List Node} : ∀ {vs : List WVal} {as : List Val},
+    WDen ctx s0 ρ T (.list vs) (.list as) → WDen ctx s0 ρ T (.list (vs.map (byteNum ctx s))) (.list as)
+  | [], _, h => by cases h; exact WDen.nil
+  | _ :: _, _, h => by
+    cases h with
+    | cons hx hr => exact WDen.cons (byteNum_sound H hx) (byteNums_sound H hr)
+
 theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs : List WVal} {as : List Val} {v : WVal}
     (h : wown ctx look s f vs = some v) (hv : WDen ctx s0 ρ s.terms (.list vs) (.list as)) :
     ∃ a, builtin f as = some a ∧ WDen ctx s0 ρ s.terms v a := by
@@ -1618,20 +1763,12 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
           subst fe
           split at h
           next n0 =>
-            cases hfn : look (.atom (Lin.word (Lin.const n))) with
-            | none =>
-              simp only [hfn] at h
-              split at h
-              next hz =>
-                simp only [Option.some.injEq] at h; subst h
-                exact ⟨.word 0, by simp [builtin, n0, hz], WDen.word []⟩
-              next => cases h
-            | some i =>
-              simp only [hfn, Option.some.injEq] at h; subst h
-              have di : 𝔻 i = (ev ρ (Lin.word (Lin.const n)) % W32i).toNat := found_den wf hfn
-              refine ⟨.word (n.toNat % W32), by simp [builtin, n0], ?_⟩
-              have e : n.toNat % W32 = 𝔻 i := by rw [di, ev_word, ev_const]; unfold W32 W32i; omega
-              rw [e]; exact WDen.one wf i
+            simp only [Option.some.injEq] at h; subst h
+            refine ⟨.word (n.toNat % W32), by simp [builtin, n0], ?_⟩
+            have w := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) ⟨[], Lin.const n⟩
+            have e : (WordSum.mk [] (Lin.const n)).val 𝔻 ρ = n.toNat % W32 := by
+              simp only [WordSum.val, sumTerms, ev_const, Nat.zero_add]; unfold W32 W32i; omega
+            rw [e] at w; exact w
           next => simp at h
         next hf =>
           split at h
@@ -1653,24 +1790,21 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
         next => simp at h
         next hk =>
           have r0 : 0 ≤ ev ρ r := by
-            cases hr : plain s.facts r with
-            | true => exact plain_sound hr ρ H.facts
-            | false =>
-              simp [hr] at hk
-              rw [ev_high ρ r]
+            simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hk
+            rcases hk with (hr | hk) | hk
+            · exact plain_sound hr ρ H.facts
+            · rw [ev_high ρ r]
               exact Int.add_nonneg (plain_sound hk.1 ρ H.facts) (Int.mul_nonneg (by decide) (plain_sound hk.2 ρ H.facts))
+            · exact partsNonneg_sound H hk
           split at h
           next hf =>
             have fe : f = "word" := by simpa using hf
             subst fe
-            cases hfn : atomId look s r with
-            | none => simp [hfn] at h
-            | some i =>
-              simp only [hfn, Option.map_some, Option.some.injEq] at h; subst h
-              have di : 𝔻 i = (ev ρ r % W32i).toNat := atomId_sound H wf hfn
-              refine ⟨.word ((ev ρ r).toNat % W32), by simp [builtin, r0], ?_⟩
-              have e : (ev ρ r).toNat % W32 = 𝔻 i := by rw [di]; unfold W32 W32i; omega
-              rw [e]; exact WDen.one wf i
+            simp only [Option.some.injEq] at h; subst h
+            refine ⟨.word ((ev ρ r).toNat % W32), by simp [builtin, r0], ?_⟩
+            have e : (ev ρ r).toNat % W32 = (rowTerms s.known s.tab r).val 𝔻 ρ := by
+              rw [rowTerms_val H wf]; unfold W32 W32i; omega
+            rw [e]; exact WDen.word _
           next hf =>
             split at h
             next hf2 =>
@@ -1704,14 +1838,11 @@ theorem wown_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {f : String} {vs :
             next hf2 =>
               have fe : f = "lo" := by simpa using hf2
               subst fe
-              cases hfn : atomId look s r with
-              | none => simp [hfn] at h
-              | some i =>
-                simp only [hfn, Option.map_some, Option.some.injEq] at h; subst h
-                have di : 𝔻 i = (ev ρ r % W32i).toNat := atomId_sound H wf hfn
-                refine ⟨.word ((ev ρ r).toNat % 2 ^ 64 % W32), by simp [builtin], ?_⟩
-                have e : (ev ρ r).toNat % 2 ^ 64 % W32 = 𝔻 i := by rw [di]; unfold W32 W32i; omega
-                rw [e]; exact WDen.one wf i
+              simp only [Option.some.injEq] at h; subst h
+              refine ⟨.word ((ev ρ r).toNat % 2 ^ 64 % W32), by simp [builtin], ?_⟩
+              have e : (ev ρ r).toNat % 2 ^ 64 % W32 = (rowTerms s.known s.tab r).val 𝔻 ρ := by
+                rw [rowTerms_val H wf]; unfold W32 W32i; omega
+              rw [e]; exact WDen.word _
             next hf2 =>
               split at h
               next hf3 =>
@@ -2033,48 +2164,30 @@ end
 
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-variable {look : Node → Option Nat} [Looks look s.terms]
+variable {look : Tab} [Looks look s.terms]
 
 theorem isWordIds_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} (wf : WF ctx s) :
     ∀ {ws : List WVal} {ids : List Nat} {vs : List Val},
-    isWordIds ws ids = true → WDen ctx s0 ρ s.terms (.list ws) (.list vs) →
+    isWordIds s.tab ws ids = true → WDen ctx s0 ρ s.terms (.list ws) (.list vs) →
     vs = ids.map (fun i => Val.word (den (inpOf ctx s0) ρ s.terms i))
   | [], [], _, _, hd => by cases hd; rfl
   | [], _ :: _, _, hm, _ => by simp [isWordIds] at hm
   | _ :: _, [], _, hm, _ => by cases ‹WVal› <;> simp [isWordIds] at hm
   | w :: ws, j :: js, vs, hm, hd => by
     cases w with
-    | word xs =>
-      cases xs with
-      | nil => simp [isWordIds] at hm
-      | cons p xs2 =>
-        cases p with
-        | mk i c =>
-          cases c with
-          | zero => cases hm
-          | succ c' =>
-            cases c' with
-            | succ _ => cases hm
-            | zero =>
-              cases xs2 with
-              | cons _ _ => cases hm
-              | nil =>
-                change isWordIds (.word [(i, 1)] :: ws) (j :: js) = true at hm
-                simp only [isWordIds, Bool.and_eq_true, beq_iff_eq] at hm
-                obtain ⟨rfl, hm'⟩ := hm
-                cases hd with
-                | cons h1 hrest =>
-                  cases h1
-                  have hlt := Holds.den_lt (s0 := s0) (ρ := ρ) wf i
-                  change Val.word (sumTerms (den (inpOf ctx s0) ρ s.terms) [(i, 1)] % W32) :: _ = _
-                  simp only [sumTerms, Nat.one_mul, Nat.add_zero, Nat.mod_eq_of_lt hlt, List.map_cons]
-                  rw [isWordIds_sound wf hm' hrest]
+    | word x =>
+      simp only [isWordIds, Bool.and_eq_true, beq_iff_eq] at hm
+      obtain ⟨hj, hm'⟩ := hm
+      cases hd with
+      | cons h1 hrest =>
+        cases h1
+        rw [← wordId_den (look := s.tab) (ctx := ctx) (s0 := s0) (ρ := ρ) wf hj, isWordIds_sound wf hm' hrest]; rfl
     | _ => simp [isWordIds] at hm
 
 theorem recMatches_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) :
     ∀ {fields : List RecField} {ids : List Nat} {fvs : List (String × WVal)} {fs' fs0 : List (String × Val)},
-    recMatches s.facts s.tab.arr fields ids fvs = true →
+    recMatches s.facts s.tab fields ids fvs = true →
     WDen ctx s0 ρ s.terms (.record fvs) (.record fs') →
     RecFieldsHolds fields (ids.map (den (inpOf ctx s0) ρ s.terms)) fs0 →
     fs0 = fs'
@@ -2204,7 +2317,7 @@ theorem knownRec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     {fvs : List (String × WVal)} {fs' : List (String × Val)} :
     ∀ {l : List Known} {h : Nat}, (∀ k ∈ l, k.holds ctx s0 ρ s.terms) →
-    knownRec s.facts s.tab.arr fvs l = some h →
+    knownRec s.facts s.tab fvs l = some h →
     WDen ctx s0 ρ s.terms (.record fvs) (.record fs') →
     Val.decode (ρ h).toNat = .record fs'
   | [], _, _, hk, _ => by simp [knownRec] at hk
@@ -2218,7 +2331,7 @@ theorem knownRec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
         obtain ⟨fs0, hdec, hrf⟩ := hkh _ (List.mem_cons_self ..)
         rw [hdec, recMatches_sound H wf hm hd hrf]
       next => exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [knownRec] at hk
       exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
 
@@ -2256,7 +2369,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
       rename_i x y
       obtain ⟨xa, ea, da⟩ := ih env env' a x ha hE
       obtain ⟨ya, eb, db⟩ := ih env env' b y hb hE
-      obtain ⟨r, er, dr⟩ := wbin_sound H wf h da db
+      obtain ⟨r, er, dr⟩ := wbin_sound H wf h (byteNum_sound H da) (byteNum_sound H db)
       refine ⟨r, ?_, dr⟩
       simp only [evalSpec, ea, eb]; exact er
     | ifx c a b =>
@@ -2430,7 +2543,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
         next hlen =>
           split at h
           next hown =>
-            obtain ⟨r, er, dr⟩ := wown_sound H wf h dl
+            obtain ⟨r, er, dr⟩ := wown_sound H wf h (byteNums_sound H dl)
             refine ⟨r, ?_, dr⟩
             simp only [evalSpec, el]; rw [if_neg hlen, if_pos hown]; exact er
           next hown =>
@@ -2850,7 +2963,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
         next hn =>
           have hn' : (names.length == as.length) = true := by rw [← WDen.length dl]; exact hn
           have hzr : WDen ctx s0 ρ s.terms (.record (names.zip vs)) (.record (names.zip as)) := WDen.zipRecord dl
-          cases hkr : knownRec s.facts s.tab.arr (names.zip vs) s.known with
+          cases hkr : knownRec s.facts s.tab (names.zip vs) s.known with
           | some u =>
             simp only [hkr, Option.some.injEq] at h; subst h
             have hdec := knownRec_sound H wf H.known hkr hzr
@@ -2909,7 +3022,7 @@ theorem regionsIn_tail (c : Contract) {y : Nat × RegionLen} (a : String × Kind
 
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State}
-variable {look : Node → Option Nat} [Looks look s.terms]
+variable {look : Tab} [Looks look s.terms]
 
 local notation "𝔻" => den (inpOf ctx s0) ρ s.terms
 
@@ -2997,14 +3110,14 @@ theorem written_words (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {x : 
         cases hv
         simp only [wordsWritten, Bool.and_eq_true] at hww
         obtain ⟨h1, h2⟩ := hww
-        cases hi : idOf look xs with
+        cases hi : wordId look xs with
         | none => simp [hi] at h1
         | some i =>
           simp only [hi] at h1
           have m : (w, j, i) ∈ s.wroteW := List.contains_iff_mem.mp h1
           obtain ⟨g1, g2⟩ := H.words.wrote w j i m x r n hw
           obtain ⟨bs, eo, len, hm⟩ := written_words H wf hw rest _ (j + 1) h2 hrest
-          have dw := idOf_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hi
+          have dw := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hi
           refine ⟨[𝔻 i % 256, 𝔻 i / 256 % 256, 𝔻 i / 65536 % 256, 𝔻 i / 16777216 % 256] ++ bs, ?_, ?_, ?_⟩
           · have lt := Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i
             rw [← dw]; simp [ofWords, eo, lt]
@@ -3047,7 +3160,7 @@ theorem symEnsureW_sound {p : Program} (E : Setting ctx p s0)
             simp only [hfo] at h
             obtain ⟨rr, _, hw⟩ := findOutNamed_spec hfo
             have hw' : ctx.contract.outs[w]? = some (e.run, rr, n) := by simpa using hw
-            cases hwv : weval ctx s.tab.find s WFUEL (wenv ctx.contract) x with
+            cases hwv : weval ctx s.tab s WFUEL (wenv ctx.contract) x with
             | none => simp only [hwv] at h; exact (refuse_ok h).elim
             | some v =>
               cases v with
@@ -3093,17 +3206,68 @@ private theorem envIn_eq_envWIn (c : Contract) (s0 : State) :
     | bytesConst _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
     | out _ => simp only [envIn, envWIn, envIn_eq_envWIn c s0 args regs hall.2]
 
+theorem numberLE_word {n : Nat} (h : n < W32) :
+    numberLE [.int (n % 256 : Nat), .int (n / 256 % 256 : Nat), .int (n / 65536 % 256 : Nat), .int (n / 16777216 % 256 : Nat)] = some n := by
+  have l (k : Nat) : (0 : Int) ≤ (k % 256 : Nat) ∧ ((k % 256 : Nat) : Int) < 256 := by omega
+  simp only [numberLE, l, and_self, ↓reduceIte, Option.map_some, Int.toNat_natCast, Option.some.injEq]
+  unfold W32 at h
+  omega
+
+theorem WDen.word_inv {T : List Node} {w : WordSum} {a : Val} (h : WDen ctx s0 ρ T (.word w) a) :
+    a = .word (w.val (den (inpOf ctx s0) ρ T) ρ) := by cases h; rfl
+
+/-- The number a word is: the register holds it, and it is what the contract says is returned. -/
+theorem returnsWord_sound {p : Program} (E : Setting ctx p s0) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {e : SExpr}
+    (h : returnsWord ctx s e = true) : Value ctx.defs (ctx.contract.env s0) e (.int (st.reg ctx.contract.retReg)) := by
+  unfold returnsWord at h
+  dsimp only at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨hall, hw⟩, h⟩ := h
+  split at h
+  next f g w =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨hf, hg⟩, h⟩ := h
+    subst hf; subst hg
+    split at h
+    next xs hwv =>
+      split at h
+      next id hid =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+        obtain ⟨hlt, heq⟩ := h
+        have hlt' : id < s.terms.length := by simpa [Sym.terms, Tab.list] using hlt
+        obtain ⟨B, hB⟩ := held_bound H
+        obtain ⟨a, ea, da⟩ := weval_sound H wf hB WFUEL _ _ w _ hwv (wenv_sound E H)
+        obtain rfl := WDen.word_inv da
+        have dw := wordId_den (ctx := ctx) (s0 := s0) (ρ := ρ) wf hid
+        have lt0 := (retReg_spec ctx.contract).1
+        obtain ⟨r0, r1⟩ := isWord32Row_sound H hw
+        have S := wAtomK_step_of (t := s.tab) H wf (Ext.refl _) wf.words.ok (wf.reg _ lt0)
+        have hd := S.den
+        rw [heq, den_ext wf.words.table S.ext hlt', word_toNat r0 r1] at hd
+        have hreg := H.reg ctx.contract.retReg lt0
+        have hv : st.reg ctx.contract.retReg = 𝔻 id := by rw [hd]; omega
+        have hl : 𝔻 id < W32 := Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf id
+        have henv : ctx.contract.env s0 = ctx.contract.envW s0 := envIn_eq_envWIn ctx.contract s0 _ _ hall
+        rw [← dw] at ea
+        rw [henv, hv]
+        refine ⟨WFUEL + B + 3, ?_⟩
+        simp only [evalSpec, evalList, ea, Option.map_some]
+        generalize 𝔻 id = n at hl
+        have hn := numberLE_word hl
+        simp [own, builtin, ofWords, hl]
+        exact ⟨n, by simpa using hn, rfl⟩
+      next => cases h
+    next => cases h
+  next => cases h
+
 private theorem wden_word_list (wf : WF ctx s) (ids : List Nat) :
-    WDen ctx s0 ρ s.terms (.list (ids.map fun i => WVal.word [(i, 1)]))
+    WDen ctx s0 ρ s.terms (.list (ids.map fun i => WVal.word (.one i)))
       (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i))) := by
   induction ids with
   | nil => exact WDen.nil
   | cons i more ih =>
     simp only [List.map_cons]
-    have h1 : WDen ctx s0 ρ s.terms (.word [(i, 1)]) (.word (den (inpOf ctx s0) ρ s.terms i)) := by
-      have := WDen.word (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) [(i, 1)]
-      simpa [sumTerms, Nat.one_mul, Nat.add_zero, Nat.mod_eq_of_lt (Holds.den_lt (ctx := ctx) (s0 := s0) (ρ := ρ) wf i)] using this
-    exact WDen.cons h1 ih
+    exact WDen.cons (WDen.one wf i) ih
 
 /-- Turning a byte value into term IDs preserves the original bytes.
 In particular, all the selected input words must have actual terms. -/
@@ -3162,7 +3326,7 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0)
           split at h
           · next hrange =>
             obtain ⟨ha0, ha4, hab, hba4, hbn⟩ := hrange
-            cases hwv : weval ctx s.tab.find s WFUEL (wenv ctx.contract) e.value with
+            cases hwv : weval ctx s.tab s WFUEL (wenv ctx.contract) e.value with
             | none => simp only [hwv] at h; contradiction
             | some v =>
               cases hp : promisedWords ctx s v with
@@ -3176,7 +3340,7 @@ theorem symEnsureBytesW_sound {p : Program} (E : Setting ctx p s0)
                 obtain ⟨val, eval_v, dval⟩ := weval_sound H wf hB WFUEL _ _ e.value _ hwv (wenv_sound E H)
                 have eq := promisedWords_sound H wf dval hp
                 have hdw := wden_word_list (ctx := ctx) (s0 := s0) (ρ := ρ) (s := s) wf ids
-                obtain ⟨bs, eo, blen, hm⟩ := written_words H wf hw' (ids.map fun i => WVal.word [(i, 1)])
+                obtain ⟨bs, eo, blen, hm⟩ := written_words H wf hw' (ids.map fun i => WVal.word (.one i))
                   (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)) (a.toNat / 4) hww hdw
                 rw [bytesOfIds (ctx := ctx) (s0 := s0) (ρ := ρ) wf ids] at eo
                 injection eo with hwb

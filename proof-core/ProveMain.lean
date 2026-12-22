@@ -775,7 +775,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
         symOutBounds ctx s
         match ctx.contract.returns with
         | none => pure none
-        | some e => do
+        | some e => if returnsWord ctx s e then pure none else do
           let (res, s1) ← seval ctx (symEnv ctx.contract) s e
           let rr := ctx.contract.retReg
           match res with

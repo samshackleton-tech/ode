@@ -896,6 +896,7 @@ theorem knownLoad_mem {j c : Nat} : ∀ {l : List Known} {v : Nat}, knownLoad j 
     | use _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | record _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | word32 _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
+    | rotr _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | termVal _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
 
 /-- Soundness contract for word-backed scalar 4/8-byte loads (`symLoadWordScalar`), proved in SoundVec.lean. -/
@@ -2197,6 +2198,7 @@ theorem divided_known {s : Sym} {x : Row} {m : Int} {q : Nat} (hd : divided s x 
   | use _ _ _ => cases e
   | record _ _ _ => cases e
   | word32 _ _ => cases e
+  | rotr _ _ _ => cases e
   | termVal _ _ => cases e
 
 /-- A number divided by a number above zero: the two new unknowns can be the quotient and the remainder. -/
@@ -2382,7 +2384,7 @@ theorem inWord32_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Nod
       rcases h with ⟨h1, h2⟩ | h
       · exact hk (.word32 lo hi) (List.mem_cons_self ..) v h1 h2
       · exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [inWord32] at h
       exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
 
@@ -2838,6 +2840,7 @@ theorem knownOr_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownOr x y l 
     | use _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | record _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | word32 _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
+    | rotr _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | termVal _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
 
 /-- A bit set in both inputs appears once in each term on the left. -/
@@ -3670,7 +3673,7 @@ theorem knownAnd_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownAnd x y 
       · exact Or.inr (List.mem_cons_of_mem _ m)
   | .load .. :: _, _, h | .or .. :: _, _, h | .xor .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
   | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
-  | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
+  | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownAnd] at h
     rcases knownAnd_mem h with m | m
     · exact Or.inl (List.mem_cons_of_mem _ m)
@@ -3875,7 +3878,7 @@ theorem knownXorEq_mem {facts : List Row} {x y : Row} :
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
   | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
-  | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
+  | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownXorEq] at h
     obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
     exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
@@ -3896,7 +3899,7 @@ theorem knownXor_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownXor x y 
       · exact Or.inr (List.mem_cons_of_mem _ m)
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
   | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
-  | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
+  | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownXor] at h
     rcases knownXor_mem h with m | m
     · exact Or.inl (List.mem_cons_of_mem _ m)
@@ -4532,26 +4535,16 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
                   · show ((xa ^^^ xb : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
                     rw [ev_var, new]
 
-theorem xorValue_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
-    {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : xorValue s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ xa ^^^ xb < M64 ∧ EV.sem ρ' s'.nvars (xa ^^^ xb) v := by
-  obtain ⟨σ,c,lt,res⟩ := symXorKnown_sound H wf xa xb hx hy
-  have sum := xor_and_sum xa xb
-  unfold xorValue at h
-  obtain ⟨ν,c',v'⟩ := withOverlap_sound h c xa xb _ hx hy res (by omega)
-  exact ⟨ν,c',lt,v'⟩
-
 theorem symXor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symXor s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ xa ^^^ xb < M64 ∧ EV.sem ρ' s'.nvars (xa ^^^ xb) v := by
+  obtain ⟨σ,c,lt,res⟩ := symXorKnown_sound H wf xa xb hx hy
+  have sum := xor_and_sum xa xb
   unfold symXor at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  exact xorValue_sound h H wf xa xb hx hy
+  obtain ⟨ν,c',v'⟩ := withOverlap_sound h c xa xb _ hx hy res (by omega)
+  exact ⟨ν,c',lt,v'⟩
 
 theorem knownMul64Eq_mem {facts : List Row} {x y : Row} :
     ∀ {l : List Known} {v : Nat}, knownMul64Eq facts x y l = some v →
@@ -4571,7 +4564,7 @@ theorem knownMul64Eq_mem {facts : List Row} {x y : Row} :
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .xor .. :: _, _, h
   | .held .. :: _, _, h | .heldB .. :: _, _, h | .div .. :: _, _, h
-  | .use .. :: _, _, h | .record .. :: _, _, h | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
+  | .use .. :: _, _, h | .record .. :: _, _, h | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownMul64Eq] at h
     obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h
     exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
@@ -4662,8 +4655,6 @@ theorem symMul64_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa * xb) % M64) v := by
   unfold symMul64 at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   have := V.pure_ok h
   injection this with hp _
   injection hp with hv hs
@@ -4676,8 +4667,6 @@ theorem symAndVar_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : E
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
     ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ EV.sem ρ' s'.nvars ((xa &&& xb) % M64) v := by
   unfold symAndVar at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨hx1, hx2, hx3⟩ := hx
   obtain ⟨hy1, hy2, hy3⟩ := hy
   have hlt : xa &&& xb < M64 := by unfold M64 at *; exact Nat.and_lt_two_pow xa hy1
@@ -4788,6 +4777,9 @@ theorem symAnd_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym
     | none =>
       simp only [hcx, hcy] at h
       have ex := constOf_sound hcx ρ H.facts
+      split at h
+      · have := symAndVar_sound h H wf xb xa hy hx
+        rwa [Nat.and_comm] at this
       have := symAndConst_sound halign harm h H wf xb xa hy (by rw [hx.2.1, ex])
       rwa [Nat.and_comm] at this
   | none =>
@@ -4795,6 +4787,8 @@ theorem symAnd_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' : Sym
     | some cy =>
       simp only [hcx, hcy] at h
       have ey := constOf_sound hcy ρ H.facts
+      split at h
+      · exact symAndVar_sound h H wf xa xb hx hy
       exact symAndConst_sound halign harm h H wf xa xb hx (by rw [hy.2.1, ey])
     | none =>
       simp only [hcx, hcy] at h
@@ -4870,6 +4864,31 @@ theorem inRangeFast_sound {ctx : Ctx} {s0 : State} {s : Sym} {ρ : Nat → Int} 
       simp only [hu, decide_eq_true_eq] at hup
       have ⟨a0, a1⟩ := rowWord32Upper_sound H.known hu
       omega
+
+/-- The word turned is a new unknown. -/
+theorem symRotr_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {ρ : Nat → Int} {st : State} {xa n : Nat}
+    (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hx : (xa : Int) = ev ρ x) (bx : bounded s.nvars x) (lt : rotr (xa % W32) n < W32) :
+    Carried ctx s0 ρ s (extend ρ s.nvars (rotr (xa % W32) n : Nat)) (symRotr s x n) st ∧
+      ((rotr (xa % W32) n : Nat) : Int) = ev (extend ρ s.nvars (rotr (xa % W32) n : Nat)) (Lin.var s.nvars) := by
+  have new := extend_new ρ s.nvars (rotr (xa % W32) n : Nat)
+  have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
+  have ex : ev (extend ρ s.nvars (rotr (xa % W32) n : Nat)) x = ev ρ x := (ev_agree bx (extend_agree ρ s.nvars _)).symm
+  refine ⟨Carried.fresh H wf _ _ (.rotr s.nvars x n) ?_ ⟨Nat.lt_succ_self _, bounded_mono (Nat.le_succ _) bx⟩ ?_ ?_, by rw [ev_var, new]⟩
+  · intro f m
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
+    rcases m with rfl | rfl
+    · exact bv
+    · exact bounded_sub (bounded_const _ _) bv
+  · intro f m
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
+    rcases m with rfl | rfl
+    · show 0 ≤ ev _ _
+      rw [ev_var, new]; exact Int.natCast_nonneg _
+    · show 0 ≤ ev _ _
+      rw [ev_sub, ev_const, ev_var, new]; unfold W32 W32i at *; omega
+  · show extend ρ s.nvars _ s.nvars = _
+    rw [new, ex, ← hx]
+    congr 2
 
 theorem symPrim_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
     (h : symPrim f s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
@@ -5151,6 +5170,37 @@ theorem symPrim_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : 
                       unfold M64; omega
                   next => exact (refuse_ok h).elim
 
+theorem symPrim2_sound {ctx : Ctx} {s0 : State} {f : String} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
+    (h : symPrim2 f s x y items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
+    (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ ∃ z, prim f [xa, xb] = some z ∧ EV.sem ρ' s'.nvars z v := by
+  unfold symPrim2 at h
+  split at h
+  next hf =>
+    have fe : f = "ror32" := by simpa using hf
+    subst fe
+    cases hk : constOf s.facts y with
+    | none => simp only [hk] at h; exact (refuse_ok h).elim
+    | some k =>
+      simp only [hk] at h
+      split at h
+      next hr =>
+        have ek : ev ρ y = k := constOf_sound hk ρ H.facts
+        have hy2 := hy.2.1
+        have hb : k.toNat = xb := by omega
+        have hb32 : xb < 32 := by omega
+        have := V.pure_ok h
+        injection this with hp _
+        injection hp with h1 h2
+        subst h1 h2
+        rw [hb]
+        have lt : rotr (xa % W32) xb < W32 := rotr_lt (Nat.mod_lt _ (by decide)) (Nat.le_of_lt hb32)
+        obtain ⟨c, e⟩ := symRotr_sound H wf hx.2.1 hx.2.2 (n := xb) lt
+        refine ⟨_, c, rotr (xa % W32) xb, by simp [prim, hb32], ?_, e, bounded_var (Nat.lt_succ_self _)⟩
+        exact Nat.lt_trans lt (by decide)
+      next => exact (refuse_ok h).elim
+  next => exact symPrim_sound h H wf xa xb hx hy
+
 theorem M64_cast : (M64 : Int) = 2 ^ 64 := by decide
 
 /-- `on16`: in a function for AArch64 the stack pointer is a multiple of 16 where it is a multiple of 16 away
@@ -5345,7 +5395,7 @@ theorem symValue_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
                   have hnd : (f == "data") = false := by rw [fe]; decide
                   exact ⟨ρ3, (xa * xb) % M64, (c1.then c2).then c3, by simp only [value, values, va, vb, hm, hz, hnd, Bool.false_eq_true, if_false], sem⟩
                 next =>
-                  obtain ⟨ρ3, c3, z, hz, sz⟩ := symPrim_sound h c2.holds c2.wf xa xb sa2 sb
+                  obtain ⟨ρ3, c3, z, hz, sz⟩ := symPrim2_sound h c2.holds c2.wf xa xb sa2 sb
                   have hnd : (f == "data") = false := by
                     cases hd : (f == "data") with
                     | false => rfl
@@ -7496,19 +7546,10 @@ theorem symXorBitKnown_muts (s : Sym) (x y : Row) : (symXorBitKnown s x y).2.mut
 theorem symXorKnown_muts (s : Sym) (x y : Row) : (symXorKnown s x y).2.muts = s.muts := by
   unfold symXorKnown; repeat (first | rfl | exact symXorBitKnown_muts s x y | split)
 
-theorem xorValue_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
-    (h : xorValue s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
-  unfold xorValue at h
-  exact (withOverlap_muts h).trans (symXorKnown_muts s x y)
-
 theorem symXor_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symXor s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
-  unfold symXor xorValue at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  have hk : (symXorKnown s x y).2.muts = s.muts := by
-    unfold symXorKnown
-    repeat (first | rfl | exact symXorBitKnown_muts s x y | split)
-  exact (withOverlap_muts h).trans hk
+  unfold symXor at h
+  exact (withOverlap_muts h).trans (symXorKnown_muts s x y)
 
 theorem symMul64Known_muts (s : Sym) (x y : Row) : (symMul64Known s x y).2.muts = s.muts := by
   unfold symMul64Known
@@ -7521,12 +7562,22 @@ theorem symMul64Known_muts (s : Sym) (x y : Row) : (symMul64Known s x y).2.muts 
 theorem symMul64_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symMul64 s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symMul64 at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
   have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
   exact symMul64Known_muts s x y
 
 theorem symAndBitKnown_muts (s : Sym) (x y : Row) : (symAndBitKnown s x y).2.muts = s.muts := by
   unfold symAndBitKnown; repeat (first | rfl | split)
+
+theorem symAndVar_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+    (h : symAndVar s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
+  unfold symAndVar at h
+  split at h
+  · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
+    exact symAndBitKnown_muts s x y
+  · split at h
+    · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
+    · cases hka : knownAnd x y s.known <;> simp only [hka] at h <;>
+        (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl)
 
 theorem symAnd_muts {oc : Option Contract} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symAnd oc s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
@@ -7539,17 +7590,13 @@ theorem symAnd_muts {oc : Option Contract} {s s' : Sym} {x y : Row} {v : EV} {it
       have := V.pure_ok h1; injection this with hp _; injection hp with _ hs; subst hs; exact symAndFields_muts e1
   unfold symAnd at h
   cases hcx : constOf s.facts x <;> cases hcy : constOf s.facts y <;> simp only [hcx, hcy] at h
-  · unfold symAndVar at h
-    obtain ⟨_, _, _, h⟩ := V.bind_ok h; obtain ⟨_, _, _, h⟩ := V.bind_ok h
-    split at h
-    · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
-      exact symAndBitKnown_muts s x y
-    · split at h
-      · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
-      · cases hka : knownAnd x y s.known <;> simp only [hka] at h <;>
-          (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl)
-  · exact hconst h
-  · exact hconst h
+  · exact symAndVar_muts h
+  · split at h
+    · exact symAndVar_muts h
+    · exact hconst h
+  · split at h
+    · exact symAndVar_muts h
+    · exact hconst h
   · split at h
     · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
     · exact hconst h
@@ -7619,7 +7666,21 @@ private theorem symPrim_muts {f : String} {s s' : Sym} {x y : Row} {v : EV} {ite
                   by_cases h9 : (f == "setlow8") = true
                   · simp only [h9, ↓reduceIte] at h; have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs
                     exact (symLow_muts _ _ _).trans (symQuot_muts s _ _)
-                  · simp only [h9, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
+                  · simp only [h9, Bool.false_eq_true, ↓reduceIte] at h
+                    exact (refuse_ok h).elim
+
+private theorem symPrim2_muts {f : String} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
+    (h : symPrim2 f s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
+  unfold symPrim2 at h
+  split at h
+  · cases hk : constOf s.facts y with
+    | none => simp only [hk] at h; exact (refuse_ok h).elim
+    | some k =>
+      simp only [hk] at h
+      split at h
+      · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
+      · exact (refuse_ok h).elim
+  · exact symPrim_muts h
 
 private theorem symPrim1_muts {f : String} {s s' : Sym} {x : Row} {v : EV} {items rest : Items}
     (h : symPrim1 f s x items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
@@ -7688,7 +7749,7 @@ theorem symValue_muts {ctx : Ctx} {bind : Bind} :
           · exact (symXor_muts h).trans hm12
           · split at h
             · exact (symMul64_muts h).trans hm12
-            · exact (symPrim_muts h).trans hm12
+            · exact (symPrim2_muts h).trans hm12
   | .call f [], _, _, _, _, _, h => by simp only [symValue] at h; exact (refuse_ok h).elim
   | .call f [a], _, _, _, _, _, h => by
     simp only [symValue] at h

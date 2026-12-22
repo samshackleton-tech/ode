@@ -3429,6 +3429,22 @@ theorem symAndConst_lin {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} 
     injection hp with hp _; injection hp with er es; subst er es
     exact ⟨⟨_, rfl⟩,symAndFields_flags fields⟩
 
+theorem symAndVar_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
+    (h : symAndVar s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
+  unfold symAndVar at h
+  split at h
+  · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+    refine ⟨⟨_, rfl⟩, ?_⟩
+    change (symAndBitKnown s x y).2.zf = s.zf ∧ (symAndBitKnown s x y).2.cf = s.cf
+    unfold symAndBitKnown
+    repeat (split <;> try exact ⟨rfl, rfl⟩)
+  · split at h
+    · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+      exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+    · cases hk : knownAnd x y s.known with
+      | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+      | none => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+
 theorem symAnd_lin {oc : Option Contract} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symAnd oc s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symAnd at h
@@ -3440,27 +3456,21 @@ theorem symAnd_lin {oc : Option Contract} {s s1 : Sym} {x y : Row} {val : EV} {i
       split at h
       · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
       · exact symAndConst_lin h
-    | none => simp only [hcx, hcy] at h; exact symAndConst_lin h
-  | none =>
-    cases hcy : constOf s.facts y with
-    | some cy => simp only [hcx, hcy] at h; exact symAndConst_lin h
     | none =>
       simp only [hcx, hcy] at h
-      unfold symAndVar at h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h
-      obtain ⟨_, _, _, h⟩ := V.bind_ok h
       split at h
-      · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-        refine ⟨⟨_, rfl⟩, ?_⟩
-        change (symAndBitKnown s x y).2.zf = s.zf ∧ (symAndBitKnown s x y).2.cf = s.cf
-        unfold symAndBitKnown
-        repeat (split <;> try exact ⟨rfl, rfl⟩)
-      · split at h
-        · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
-          exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-        · cases hk : knownAnd x y s.known with
-          | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-          | none => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
+      · exact symAndVar_lin h
+      · exact symAndConst_lin h
+  | none =>
+    cases hcy : constOf s.facts y with
+    | some cy =>
+      simp only [hcx, hcy] at h
+      split at h
+      · exact symAndVar_lin h
+      · exact symAndConst_lin h
+    | none =>
+      simp only [hcx, hcy] at h
+      exact symAndVar_lin h
 
 theorem symXorBitKnown_flags (s : Sym) (x y : Row) :
     (symXorBitKnown s x y).2.zf = s.zf ∧ (symXorBitKnown s x y).2.cf = s.cf := by
@@ -3507,9 +3517,6 @@ private theorem withOverlap_lin {s t : Sym} {w : Int} {n : Nat} {x y r : Row} {v
 theorem symXor_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symXor s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symXor at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  unfold xorValue at h
   obtain ⟨v,z,c⟩ := withOverlap_lin h
   have f := symXorKnown_flags s x y
   exact ⟨v,z.trans f.1,c.trans f.2⟩
@@ -3526,8 +3533,6 @@ theorem symMul64Known_flags (s : Sym) (x y : Row) :
 theorem symMul64_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symMul64 s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symMul64 at h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
-  obtain ⟨_, _, _, h⟩ := V.bind_ok h
   have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
   exact ⟨⟨_, rfl⟩, symMul64Known_flags s x y⟩
 
@@ -3652,7 +3657,25 @@ theorem symPrim_flags {f : String} {s s1 : Sym} {x y : Row} {val : EV} {items re
                     have f1 := symQuot_flags s x 256
                     have f2 := symLow_flags (symQuot s x 256).2 y 256
                     exact ofLin _ _ _ h (f2.1.trans f1.1) (f2.2.trans f1.2)
-                  · simp only [h9, ite_false] at h; exact (refuse_ok (items := items) h).elim
+                  · simp only [h9, ite_false] at h
+                    exact (refuse_ok (items := items) h).elim
+
+theorem symPrim2_flags {f : String} {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
+    (h : symPrim2 f s x y items = .ok ((val, s1), rest)) :
+    s1.zf = s.zf ∧ s1.cf = s.cf ∧
+    (∀ a b, val = .equal a b → f = "equal" ∧ a = x ∧ b = y ∧ s1 = s) ∧
+    (∀ a b, val = .below a b → f = "below" ∧ a = x ∧ b = y ∧ s1 = s) := by
+  unfold symPrim2 at h
+  split at h
+  · cases hk : constOf s.facts y with
+    | none => simp only [hk] at h; exact (refuse_ok h).elim
+    | some k =>
+      simp only [hk] at h
+      split at h
+      · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
+        refine ⟨rfl, rfl, ?_, ?_⟩ <;> intro _ _ he <;> cases he
+      · exact (refuse_ok h).elim
+  · exact symPrim_flags h
 
 theorem symValue_flags {ctx : Ctx} (bind : Bind) :
     ∀ (v : Expr) {s s1 : Sym} {val : EV} {items rest : Items},
@@ -3716,7 +3739,7 @@ theorem symValue_flags {ctx : Ctx} (bind : Bind) :
                 · simp only [hxor, ite_false] at h
                   by_cases hmul : (f == "mul64") = true
                   · simp only [hmul, ite_true] at h; exact (symMul64_lin h).2
-                  · simp only [hmul, ite_false] at h; have := symPrim_flags h; exact ⟨this.1, this.2.1⟩
+                  · simp only [hmul, ite_false] at h; have := symPrim2_flags h; exact ⟨this.1, this.2.1⟩
         exact ⟨h3f.1.trans (ih2.1.trans ih1.1), h3f.2.trans (ih2.2.trans ih1.2)⟩
   | .call f [e1, e2, e3], s, s1, _, _, _, h => by
     simp only [symValue] at h
@@ -3867,7 +3890,7 @@ theorem symValue_flag_operands {ctx : Ctx} {p : Program} {a0 b0 sta stb : State}
                         by_cases hmul : (f == "mul64") = true
                         · simp only [hmul, ite_true] at hsv; exact (notLin (symMul64_lin hsv).1).elim
                         · simp only [hmul, ite_false] at hsv
-                          obtain ⟨_, _, heq, hbl⟩ := symPrim_flags hsv
+                          obtain ⟨_, _, heq, hbl⟩ := symPrim2_flags hsv
                           rcases he with h3 | h3
                           · obtain ⟨hf, ex, ey, es⟩ := heq x y h3; subst ex ey; exact ⟨Or.inl ⟨hf, h3⟩, rfl, rfl, es⟩
                           · obtain ⟨hf, ex, ey, es⟩ := hbl x y h3; subst ex ey; exact ⟨Or.inr ⟨hf, h3⟩, rfl, rfl, es⟩

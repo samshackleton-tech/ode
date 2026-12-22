@@ -1087,7 +1087,7 @@ theorem sxor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {res : SRes
   obtain ⟨gx0, gx1, gy0, gy1⟩ := checkU64Pair_sound hc H.facts
   have hxa : EV.sem ρ s.nvars (ev ρ x).toNat (.lin x) := ⟨by omega, by omega, hx⟩
   have hyb : EV.sem ρ s.nvars (ev ρ y).toNat (.lin y) := ⟨by omega, by omega, hy⟩
-  obtain ⟨ρ', c, _, hsem⟩ := xorValue_sound hv H wf _ _ hxa hyb
+  obtain ⟨ρ', c, _, hsem⟩ := symXor_sound hv H wf _ _ hxa hyb
   cases v with
   | lin r =>
     have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
@@ -4669,7 +4669,7 @@ private theorem sxor_muts {s s' : Sym} {x y : Row} {r : SRes} {items rest : Item
   obtain ⟨_, _, _, h⟩ := V.bind_ok h
   obtain ⟨⟨v, t⟩, _, hx, h⟩ := V.bind_ok h
   cases v <;> try exact (refuse_ok h).elim
-  cases V.pure_ok h; exact xorValue_muts hx
+  cases V.pure_ok h; exact symXor_muts hx
 
 private theorem smul64_muts {s s' : Sym} {x y : Row} {r : SRes} {items rest : Items}
     (h : smul64 s x y items = .ok ((r, s'), rest)) : s'.muts = s.muts := by

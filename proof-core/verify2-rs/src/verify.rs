@@ -8,7 +8,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::arith::{
     parse_int, pow2, r_add, r_const, r_const_i64, r_const_u64, r_prim_neq, r_scale, r_scale_i64,
-    r_signed, r_sub, r_tighten, r_var, r_var_idx, FactList, Int, Row, M64_U64,
+    r_signed, r_sub, r_tighten, r_var, r_var_idx, FactList, Int, Row, M64_U64, W32_U64,
 };
 use crate::calls::{
     callee_arg_regs, callee_keeps_set, callee_keeps_vec_set, callee_ret_reg, check_instr_need,
@@ -17,21 +17,21 @@ use crate::calls::{
 use crate::expr::{
     assume_facts_many, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
     check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
-    eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row,
+    eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, is_word32_row, lanes_shown, linpre_row,
     mut_shown, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells,
-    suppose_mut, suppose_range, sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
+    suppose_mut, suppose_range, sym_reveal_reg, w_env, weval, wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
     parse_proof, parse_statement, ArgKind, DefDecl, FnDecl, Place, ProofItem, ProofSection,
-    ProofStream, Statement,
+    ProofStream, SExpr, Statement,
 };
 use crate::state::{
     fn_env_arg, sexpr_has_or, sexpr_names_ok, FlagRel, FnCtx, FrameRun, LoopSeen, MutKey,
-    RangeState, RegionLen, SpecVal, SymState, ARM_REGS, X86_REGS,
+    RangeState, RegionLen, SpecVal, SymState, WVal, ARM_REGS, X86_REGS,
 };
 use crate::step::{
     aligned64, counted_from, eval_table_expr, eval_vec128, eval_vec512, find_in_runs,
-    frame_span_goals, is_aligned, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
+    frame_span_goals, is_aligned, note_word, reg_name_from_bind, sym_spill_store, sym_store4, sym_store8_out,
     sym_store_words, sym_vec16, sym_vec4, sym_word_addr, vec_of, vec_of_512, TableVal,
 };
 use crate::table::{
@@ -647,6 +647,24 @@ fn check_frame_store_bounds(
     Ok(())
 }
 
+/// The function returns the number that a word of its specification is, and the register holds that word.
+fn returns_word(ctx: &FnCtx<'_>, st: &SymState, e: &SExpr) -> bool {
+    let of = |e: &SExpr, f: &str| match e.as_list() {
+        Some([c, g, x]) if c.as_atom() == Some("call") && g.as_atom() == Some(f) => Some(x.clone()),
+        _ => None,
+    };
+    let r = &st.regs[&ctx.ret_reg];
+    let Some(list) = of(e, "number.le").and_then(|x| of(&x, "bytes_of")) else { return false };
+    let Some([l, w]) = list.as_list() else { return false };
+    let bytes = ctx.fn_decl.args.iter().all(|a| !matches!(a.kind, ArgKind::Fixed(_) | ArgKind::Inout(_)));
+    if l.as_atom() != Some("list") || !bytes || !is_word32_row(st, r) {
+        return false;
+    }
+    let Some(WVal::Word(xs)) = weval(ctx, &st.tab, st, &w_env(ctx), w, 1000) else { return false };
+    let held = st.tab.clone().w_atom_k(&st.known_div_rem, &st.var_to_term, r);
+    st.tab.find_sum(&xs) == Some(held)
+}
+
 fn check_return_body(
     ctx: &FnCtx<'_>,
     st_r: &mut SymState,
@@ -877,8 +895,12 @@ fn check_return_body(
             filled_bytes(ctx, run_nm, params, &vs, x_var, body, &start, eb, use_spec, hi_n, st_r, stream)?;
         }
     }
-    for goal in ctx.fn_decl.ret_range.rows(&st_r.regs[&ctx.ret_reg]) {
-        entail(&st_r.facts, &goal, stream)?;
+    let range = &ctx.fn_decl.ret_range;
+    let below_2_32 = range.lo == 0 && range.hi == Some(W32_U64);
+    if !(below_2_32 && is_word32_row(st_r, &st_r.regs[&ctx.ret_reg])) {
+        for goal in range.rows(&st_r.regs[&ctx.ret_reg]) {
+            entail(&st_r.facts, &goal, stream)?;
+        }
     }
     for (ob_run, ob_off, ob_sz, ob_bd) in &ctx.fn_decl.out_bounds {
         let mut matched = false;
@@ -930,7 +952,7 @@ fn check_return_body(
             return Err("outbelow names an unknown output run".to_string());
         }
     }
-    if let Some(ref ret_e) = ctx.fn_decl.returns {
+    if let Some(ret_e) = ctx.fn_decl.returns.as_ref().filter(|e| !returns_word(ctx, st_r, e)) {
         let want = eval_sexpr(ctx, ret_e, &ctx.env, st_r, Some(stream))?;
         let rv = SpecVal::Row(st_r.regs[&ctx.ret_reg].clone());
         expand_eq(ctx, &want, &rv, st_r, stream)?;
@@ -1479,6 +1501,9 @@ fn explore(
                                 st.flag_mark_cf = mk;
                             } else {
                                 let val = val_tv.into_row("register set")?;
+                                if ctx.promises_words {
+                                    note_word(&mut st, &val);
+                                }
                                 st.regs.insert(rname.clone(), val);
                                 st.marks.insert(rname.clone(), mk);
                                 if low_is_clean {
@@ -2068,6 +2093,7 @@ fn verify_fn_pass(
         and_cache: HashMap::new(),
         xor_cache: HashMap::new(),
         xor_parts: HashMap::new(),
+        made: HashMap::new(),
         mul64_parts: HashMap::new(),
         stack_mem: HashMap::new(),
         gen_slot_marks: HashMap::new(),
@@ -2121,6 +2147,8 @@ fn verify_fn_pass(
         fixeds_list,
         inouts_list,
         regions_list,
+        promises_words: !fn_decl.ensuresw.is_empty()
+            || fn_decl.returns.as_ref().and_then(|e| e.as_list()?.get(1)?.as_atom()) == Some("number.le"),
         word_runs,
         arg_reg_idx_by_name,
         align_vars,
@@ -2600,6 +2628,7 @@ i 8 12 .ret
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
             word_runs: Vec::new(),
+            promises_words: false,
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),
             hidden: HashSet::new(),
@@ -2731,6 +2760,7 @@ i 8 12 .ret
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
             word_runs: Vec::new(),
+            promises_words: false,
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),
             hidden: HashSet::new(),

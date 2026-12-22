@@ -926,7 +926,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
       let g ← lower ds sc on e
       let ones := fun (w : Nat) => SExpr.num ((2 ^ w : Nat) - 1)
       match t with
-      | .int 32 => return (.bin "^" (ones 32) g.1, t, g.2.2)
+      | .int 32 => return (.bin "^" (if g.2.2 == .word then call1 "word" (ones 32) else ones 32) g.1, t, g.2.2)
       | .int w => return (.bin "^" (ones w) (← toForm .number g).1, t, .number)
       | _ => return (.bin "^" (ones 64) (← toForm .number g).1, t, .number)
     else .error s!"exec-ocl: unsupported unary op `{op}`"
@@ -940,8 +940,13 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     else if op == "+%" || op == "-%" || op == "&" || op == "|" || op == "^" then
       let l ← lower ds sc on a
       let r ← lower ds sc on b
-      if t == .int 32 && (l.2.2 == .word || r.2.2 == .word) && op != "-%" then
-        return (.bin (if op == "+%" then "+" else op) l.1 r.1, t, .word)
+      if t == .int 32 && (l.2.2 == .word || r.2.2 == .word) then
+        let x := (← toForm .word l).1
+        let lit : OExpr → Option Nat := fun | .num k | .const k _ => some k | _ => none
+        match op, lit b with
+        | "-%", some k => return (.bin "+" x (call1 "word" (.num ((-(k : Int)) % 2 ^ 32))), t, .word)      -- (to take a number away is to add another)
+        | "-%", none => return (.bin "-" x (← toForm .word r).1, t, .word)
+        | _, _ => return (.bin (if op == "+%" then "+" else op) x (← toForm .word r).1, t, .word)
       let x := (← toForm .number l).1
       let y := (← toForm .number r).1
       let m : Nat := match t with | .int w => 2 ^ w | _ => 2 ^ 64
@@ -960,6 +965,17 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
         match k with
         | some k => if l.2.2 == .word && k < 32 then return (.bin ">>" l.1 (.num k), t, .word)
         | none => pure ()
+      if op == "*%" && t == .int 32 then
+        let lit : OExpr → Option Nat := fun | .num k | .const k _ => some k | _ => none
+        if let some k := lit b then
+          let l ← lower ds sc on a
+          if l.2.2 == .word then return (.bin "*" l.1 (.num k), t, .word)
+        if let some k := lit a then
+          let r ← lower ds sc on b
+          if r.2.2 == .word then return (.bin "*" r.1 (.num k), t, .word)
+        let l ← lower ds sc on a
+        let r ← lower ds sc on b
+        if l.2.2 == .word || r.2.2 == .word then return (.bin "*" (← toForm .word l).1 (← toForm .word r).1, t, .word)
       let x ← lowerNumber ds sc a
       let y ← lowerNumber ds sc b
       if op == "*%" then
@@ -1038,6 +1054,14 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     else if f == "u8" || f == "u16" || f == "u32" || f == "u64" then
       match args with
       | [a] =>
+        match h : a with
+        | .bin op x n =>
+          if let some k := constOf n then
+            if f == "u32" && op == "<<" && k < 32 then
+              have : sizeOf x < sizeOf a := by rw [h]; simp; omega
+              let l ← lower ds sc words x
+              if l.2.2 == .word then return (.bin "*" l.1 (.num (2 ^ k : Nat)), .int 32, .word)
+        | _ => pure ()
         let g ← lower ds sc false a
         if f == "u32" && g.2.2 == .word then return (g.1, .int 32, .word)
         let x := (← toForm .number g).1

@@ -119,6 +119,11 @@ def store (mem : Nat → Byte) (a v : Nat) : Nat → Nat → Byte
 def memSize (f : String) : Option Nat :=
   if f == "mem8" then some 1 else if f == "mem16" then some 2 else if f == "mem32" then some 4 else if f == "mem64" then some 8 else none
 
+def W32 : Nat := 2 ^ 32
+
+/-- A word turned right by `n` bits: its low `n` bits go to the top. -/
+def rotr (w n : Nat) : Nat := w / 2 ^ n + w % 2 ^ n * 2 ^ (32 - n)
+
 /-- What each primitive means on numbers (conc.py's CONC). -/
 def prim (f : String) (args : List Nat) : Option Nat :=
   match args with
@@ -137,6 +142,7 @@ def prim (f : String) (args : List Nat) : Option Nat :=
     else if f == "xor64" then some ((a ^^^ b) % M64)
     else if f == "shl64" then some ((a <<< b) % M64)
     else if f == "shr64" then some ((a % M64) >>> b)
+    else if f == "ror32" then (if b < 32 then some (rotr (a % W32) b) else none)      -- (the low half, turned right by b bits)
     else if f == "equal" then some (if a % M64 = b % M64 then 1 else 0)
     else if f == "below" then some (if a % M64 < b % M64 then 1 else 0)
     else if f == "sub8" then some ((a + (256 - b % 256)) % 256)
@@ -149,11 +155,6 @@ def prim (f : String) (args : List Nat) : Option Nat :=
       some ((d - ((d / 2 ^ b) % 65536) * 2 ^ b + (a % 65536) * 2 ^ b) % M64)
     else none
   | _ => none
-
-def W32 : Nat := 2 ^ 32
-
-/-- A word turned right by `n` bits: its low `n` bits go to the top. -/
-def rotr (w n : Nat) : Nat := w / 2 ^ n + w % 2 ^ n * 2 ^ (32 - n)
 
 /-- What each primitive on two lanes means (conc.py's CONC). -/
 def prim32 (f : String) (a b : Nat) : Option Nat :=

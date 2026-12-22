@@ -57,6 +57,8 @@ structure Def where
 /-- `+`, `^`, `|` of two words: the sum's low 32 bits; bit by bit, one or the other; bit by bit, either. -/
 def wordop (op : String) (a b : Nat) : Option Val :=
   if op == "+" then some (.word ((a + b) % W32))
+  else if op == "-" then some (.word ((a + (W32 - 1) * b) % W32))
+  else if op == "*" then some (.word (a * b % W32))
   else if op == "^" then some (.word (a ^^^ b))
   else if op == "&" then some (.word (a &&& b))
   else if op == "|" then some (.word (a ||| b))

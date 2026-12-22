@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""What a program does with `u32` values, scalars and elements of arrays, can be proved as it is written.
+
+Each expression here is both the contract and the code, so it says what a newcomer may expect to work. Each is also held
+against a contract that differs from it in one place, which must not be shown."""
+from concurrent.futures import ProcessPoolExecutor
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm64", ROOT / "advice"):
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+
+import ode_tool
+
+# (an expression of the words x, y, z and k, another that is not the same)
+SCALARS = (
+    ("x +% y", "x -% y"), ("x -% y", "y -% x"), ("x *% y", "x *% x"), ("~x", "x"), ("x +% y +% y", "x +% y"),
+    ("x ^ y", "x | y"), ("x & y", "x | y"), ("x | y", "x ^ y"),
+    ("u32(x << 5)", "u32(x << 6)"), ("x >> 5", "x >> 4"), ("x >>> 7", "x >>> 25"),
+    ("(x ^ y) >>> 7", "x ^ (y >>> 7)"), ("(x +% y) >>> 16", "(x +% y) >>> 15"), ("((x +% y) ^ z) >>> 8", "((x +% z) ^ y) >>> 8"),
+    ("(x & y) ^ (~x & z)", "(x & z) ^ (~x & y)"), ("(x & y) ^ (x & z) ^ (y & z)", "(x & y) ^ (x & z)"),
+    ("(x >>> 2) ^ (x >>> 13) ^ (x >>> 22)", "(x >>> 2) ^ (x >>> 13) ^ (x >>> 21)"), ("(x >>> 7) ^ (x >>> 18) ^ (x >> 3)", "(x >>> 7) ^ (x >>> 18) ^ (x >>> 3)"),
+    ("(x ^ (x >> 16)) *% 2246822507", "(x ^ (x >> 16)) *% 2246822509"), ("x ^ u32(x << 13)", "x ^ (x >>> 19)"),
+    ("((x >>> 8) & 4278255360) | ((x >>> 24) & 16711935)", "((x >>> 24) & 4278255360) | ((x >>> 8) & 16711935)"),
+    ("x -% y +% z", "x -% (y +% z)"), ("x *% 31 +% y", "x *% 33 +% y"),
+)
+ARRAYS = (
+    ("a[i] +% b[i]", "a[i] ^ b[i]"), ("a[i] -% b[i]", "b[i] -% a[i]"), ("a[i] *% b[i]", "a[i] *% a[i]"), ("~a[i]", "~b[i]"),
+    ("a[i] ^ b[i]", "a[i] | b[i]"), ("a[i] & b[i]", "a[i] | b[i]"), ("a[i] | b[i]", "a[i] ^ b[i]"), ("a[i] ^ k", "a[i] ^ b[i]"),
+    ("u32(a[i] << 3)", "u32(a[i] << 2)"), ("a[i] >> 3", "a[i] >>> 3"), ("a[i] >>> 7", "a[i] >>> 8"),
+    ("a[i] *% 3", "a[i] *% 5"), ("a[i] +% a[i]", "a[i]"), ("a[i] +% k +% k", "a[i] +% k"), ("a[i] *% 31 +% b[i]", "b[i] *% 31 +% a[i]"),
+    ("a[i] -% 5", "a[i] +% 5"), ("a[i] ^ 5", "a[i] ^ 4"), ("a[i] | 7", "a[i] | 3"), ("a[i] & 255", "a[i] & 127"),
+    ("a[i] & 4278255360", "a[i] & 16711935"), ("(a[i] ^ b[i]) >>> 7", "a[i] ^ (b[i] >>> 7)"), ("(a[i] +% 1) >>> 7", "(a[i] >>> 7) +% 1"),
+    ("((a[i] +% b[i]) ^ k) >>> 16", "((a[i] +% k) ^ b[i]) >>> 16"), ("(a[i] ^ (a[i] >> 16)) *% 2246822507", "(a[i] ^ (a[i] >> 15)) *% 2246822507"),
+    ("(a[i] & b[i]) ^ (~a[i] & k)", "(a[i] & k) ^ (~a[i] & b[i])"), ("a[i] ^ u32(a[i] << 13)", "a[i] ^ (a[i] >>> 19)"),
+    ("(a[i] >>> 2) ^ (a[i] >>> 13) ^ (a[i] >>> 22)", "(a[i] >>> 2) ^ (a[i] >>> 13) ^ (a[i] >> 22)"),
+)
+
+
+def scalar(says, does):
+    return f'extern "C" fn f(x: u32, y: u32, z: u32) -> u32\n    ensures result == {says}\n    stack(0)\n{{\n    return {does}\n}}\n'
+
+
+def each(says, does):
+    return (f'extern "C" fn f(out d: [2]u32, a: [2]u32, b: [2]u32, k: u32)\n    ensures d == [{says} for i in 0..2]\n    stack(0)\n'
+            f"{{\n    unroll i in 0..2 {{ d[i] := {does} }}\n}}\n")
+
+
+def one(says, does):
+    says, does = says.replace("[i]", "[1]"), does.replace("[i]", "[1]")
+    return f'extern "C" fn f(a: [2]u32, b: [2]u32, k: u32) -> u32\n    ensures result == {says}\n    stack(0)\n{{\n    return {does}\n}}\n'
+
+
+def verdict(job):
+    text, arch = job
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "words.ode"
+        p.write_text(text)
+        try:
+            return ode_tool.run_check(str(p), fn_names=["f"], target=arch, verifier="both")["verdict"]
+        except Exception as e:
+            return f"error: {e}"
+
+
+class TestWords(unittest.TestCase):
+    def verdicts(self, wrong):
+        jobs = [(what, (form(pair[1] if wrong else pair[0], pair[0]), arch))
+                for what, form, pairs in (("scalars", scalar, SCALARS), ("arrays", each, ARRAYS), ("an element", one, ARRAYS))
+                for pair in pairs for arch in ("x86_64", "arm64")]
+        with ProcessPoolExecutor(min(16, os.cpu_count() or 4)) as pool:
+            return list(zip(jobs, pool.map(verdict, [j for _, j in jobs])))
+
+    def test_01_what_is_written_is_shown(self):
+        bad = [f"{what}, {arch}: {v}\n{text}" for (what, (text, arch)), v in self.verdicts(False) if v != "shown"]
+        self.assertFalse(bad, "\n".join(bad[:6]))
+
+    def test_02_another_contract_is_not(self):
+        bad = [f"{what}, {arch}: {v}\n{text}" for (what, (text, arch)), v in self.verdicts(True) if v == "shown" or v.startswith("error")]
+        self.assertFalse(bad, "\n".join(bad[:6]))
+
+    def test_03_a_turn_wants_a_u32_and_a_number(self):
+        for text, want in ((scalar("x", "u64(x) >>> 3"), "`u32(u64(x)) >>> 3`"), (scalar("x", "x >>> 32"), "0..31"),
+                           (scalar("x", "rotl(x, 7)"), "x >>> 25")):
+            self.assertIn(want, verdict((text, "x86_64")))
+
+
+if __name__ == "__main__":
+    unittest.main()
