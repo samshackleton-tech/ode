@@ -1605,40 +1605,6 @@ fn xor_const_fold(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
     Some(r_const_u64(ax ^ ay))
 }
 
-fn sym_xor_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
-    let one = r_const_i64(1);
-    if y.v.is_empty() && y.c.is_zero() {
-        return x.clone();
-    }
-    if x.v.is_empty() && x.c.is_zero() {
-        return y.clone();
-    }
-    if y.v.is_empty() && y.c == Int::one() {
-        return r_sub(&one, x);
-    }
-    if x.v.is_empty() && x.c == Int::one() {
-        return r_sub(&one, y);
-    }
-    if x == y {
-        return r_const_i64(0);
-    }
-    if let Some(hit) = known_xor(st, x, y) {
-        return hit;
-    }
-    let two = r_const_i64(2);
-    let idx = st.nvars;
-    let v = st.fresh_var_u64();
-    st.xor_cache.insert((x.clone(), y.clone()), v.clone());
-    st.xor_parts.insert(idx, (x.clone(), y.clone()));
-    st.made.insert(idx, Made::Xor(x.clone(), y.clone()));
-    st.facts.push(r_sub(&one, &v));
-    st.facts.push(r_sub(&r_add(&v, y), x));
-    st.facts.push(r_sub(&r_add(&v, x), y));
-    st.facts.push(r_sub(&r_add(x, y), &v));
-    st.facts.push(r_sub(&two, &r_add(&r_add(&v, x), y)));
-    v
-}
-
 pub fn sym_xor_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     with_overlap(st, x, y, 2, xor_value)
 }
@@ -1655,9 +1621,6 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
     }
     if let Some(r) = xor_const_fold(st, x, y) {
         return r;
-    }
-    if is_bit(st, x) && is_bit(st, y) {
-        return sym_xor_bit_known(st, x, y);
     }
     if let Some(hit) = known_xor_eq(st, x, y) {
         return hit;

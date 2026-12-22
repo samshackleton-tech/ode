@@ -3459,11 +3459,6 @@ theorem symAnd_lin {oc : Option Contract} {s s1 : Sym} {x y : Row} {val : EV} {i
       simp only [hcx, hcy] at h
       exact symAndVar_lin h
 
-theorem symXorBitKnown_flags (s : Sym) (x y : Row) :
-    (symXorBitKnown s x y).2.zf = s.zf ∧ (symXorBitKnown s x y).2.cf = s.cf := by
-  unfold symXorBitKnown
-  repeat (split <;> try exact ⟨rfl, rfl⟩)
-
 theorem symXorKnown_flags (s : Sym) (x y : Row) :
     (symXorKnown s x y).2.zf = s.zf ∧ (symXorKnown s x y).2.cf = s.cf := by
   unfold symXorKnown
@@ -3476,10 +3471,8 @@ theorem symXorKnown_flags (s : Sym) (x y : Row) :
       · split
         · exact ⟨rfl, rfl⟩
         · split
-          · exact symXorBitKnown_flags s x y
-          · split
-            · exact ⟨rfl, rfl⟩
-            · split <;> exact ⟨rfl, rfl⟩
+          · exact ⟨rfl, rfl⟩
+          · split <;> exact ⟨rfl, rfl⟩
 
 private theorem withOverlap_lin {s t : Sym} {w : Int} {n : Nat} {x y r : Row} {val : EV} {items rest : Items}
     (h : withOverlap w n x y (.lin r) s items = .ok ((val,t),rest)) :

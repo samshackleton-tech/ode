@@ -3858,112 +3858,6 @@ private theorem nat_xor_le_add (a b : Nat) : a ^^^ b ≤ a + b := by
   have := xor_and_sum a b
   omega
 
-theorem symXorBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : Nat → Int} {st : State}
-    (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (hx0 : 0 ≤ ev ρ x) (hx1 : ev ρ x ≤ 1) (bx : bounded s.nvars x)
-    (hy0 : 0 ≤ ev ρ y) (hy1 : ev ρ y ≤ 1) (by' : bounded s.nvars y) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' (symXorBitKnown s x y).2 st ∧
-      bounded (symXorBitKnown s x y).2.nvars (symXorBitKnown s x y).1 ∧
-      ev ρ' (symXorBitKnown s x y).1 = (((ev ρ x).toNat ^^^ (ev ρ y).toNat : Nat) : Int) := by
-  have xa1 : (ev ρ x).toNat ≤ 1 := by omega
-  have xb1 : (ev ρ y).toNat ≤ 1 := by omega
-  have hbit : (ev ρ x).toNat ^^^ (ev ρ y).toNat ≤ 1 ∧
-      (ev ρ x).toNat ≤ ((ev ρ x).toNat ^^^ (ev ρ y).toNat) + (ev ρ y).toNat ∧
-      (ev ρ y).toNat ≤ ((ev ρ x).toNat ^^^ (ev ρ y).toNat) + (ev ρ x).toNat ∧
-      (ev ρ x).toNat ^^^ (ev ρ y).toNat ≤ (ev ρ x).toNat + (ev ρ y).toNat ∧
-      ((ev ρ x).toNat ^^^ (ev ρ y).toNat) + (ev ρ x).toNat + (ev ρ y).toNat ≤ 2 := by
-    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xa1 with h1 | h1 <;>
-    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xb1 with h2 | h2 <;>
-    simp [h1, h2]
-  unfold symXorBitKnown
-  by_cases cy0 : Lin.isConst y = some 0
-  · simp only [cy0, ite_true]
-    have ey : ev ρ y = 0 := ev_isConst cy0
-    refine ⟨ρ, Carried.here H wf, bx, ?_⟩
-    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xa1 with h1 | h1 <;> simp [ey, h1] <;> omega
-  · simp only [cy0, ite_false]
-    by_cases cx0 : Lin.isConst x = some 0
-    · simp only [cx0, ite_true]
-      have ex : ev ρ x = 0 := ev_isConst cx0
-      refine ⟨ρ, Carried.here H wf, by', ?_⟩
-      rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xb1 with h2 | h2 <;> simp [ex, h2] <;> omega
-    · simp only [cx0, ite_false]
-      by_cases cy1 : Lin.isConst y = some 1
-      · simp only [cy1, ite_true]
-        have ey : ev ρ y = 1 := ev_isConst cy1
-        refine ⟨ρ, Carried.here H wf, bounded_sub (bounded_const _ _) bx, ?_⟩
-        rw [ev_sub, ev_const]
-        rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xa1 with h1 | h1 <;> simp [ey, h1] <;> omega
-      · simp only [cy1, ite_false]
-        by_cases cx1 : Lin.isConst x = some 1
-        · simp only [cx1, ite_true]
-          have ex : ev ρ x = 1 := ev_isConst cx1
-          refine ⟨ρ, Carried.here H wf, bounded_sub (bounded_const _ _) by', ?_⟩
-          rw [ev_sub, ev_const]
-          rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xb1 with h2 | h2 <;> simp [ex, h2] <;> omega
-        · simp only [cx1, ite_false]
-          by_cases hsm : Lin.same x y = true
-          · simp only [hsm, ite_true]
-            have es : x = y := Lin.same_iff.mp hsm
-            subst es
-            refine ⟨ρ, Carried.here H wf, bounded_const _ _, ?_⟩
-            rw [ev_const, Nat.xor_self]; rfl
-          · simp only [hsm, ite_false]
-            cases hk : knownXor x y s.known with
-            | some v =>
-              simp only [hk]
-              rcases knownXor_mem hk with m | m
-              · obtain ⟨_, _, g⟩ := H.known _ m
-                refine ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, ?_⟩
-                show ev ρ (Lin.var v) = _; rw [ev_var, g]
-              · obtain ⟨_, _, g⟩ := H.known _ m
-                refine ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, ?_⟩
-                show ev ρ (Lin.var v) = _; rw [ev_var, g, Nat.xor_comm]
-            | none =>
-              simp only [hk]
-              let z : Nat := (ev ρ x).toNat ^^^ (ev ρ y).toNat
-              have new := extend_new ρ s.nvars (z : Int)
-              have ag := extend_agree ρ s.nvars (z : Int)
-              have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
-              have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
-              have bx1 := bounded_mono le bx
-              have by1 := bounded_mono le by'
-              have ex : ev (extend ρ s.nvars (z : Int)) x = ev ρ x := (ev_agree bx ag).symm
-              have ey : ev (extend ρ s.nvars (z : Int)) y = ev ρ y := (ev_agree by' ag).symm
-              refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, bv, ?_⟩
-              · intro f m
-                rcases List.mem_append.mp m with m | m
-                · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-                  rcases m with rfl | rfl
-                  · exact bv
-                  · exact bounded_sub (bounded_const _ _) bv
-                · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-                  rcases m with rfl | rfl | rfl | rfl | rfl
-                  · exact bounded_sub (bounded_const _ _) bv
-                  · exact bounded_sub bv (bounded_sub bx1 by1)
-                  · exact bounded_sub bv (bounded_sub by1 bx1)
-                  · exact bounded_sub (bounded_add bx1 by1) bv
-                  · exact bounded_sub (bounded_sub (bounded_const _ _) (bounded_add bx1 by1)) bv
-              · intro f m
-                have hz1 : z ≤ 1 := hbit.1
-                have hz2 : (ev ρ x).toNat ≤ z + (ev ρ y).toNat := hbit.2.1
-                have hz3 : (ev ρ y).toNat ≤ z + (ev ρ x).toNat := hbit.2.2.1
-                have hz4 : z ≤ (ev ρ x).toNat + (ev ρ y).toNat := hbit.2.2.2.1
-                have hz5 : z + (ev ρ x).toNat + (ev ρ y).toNat ≤ 2 := hbit.2.2.2.2
-                rcases List.mem_append.mp m with m | m
-                · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-                  rcases m with rfl | rfl
-                  · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
-                  · rw [holds_iff, ev_sub, ev_const, ev_var, new]; unfold top; omega
-                · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-                  rcases m with rfl | rfl | rfl | rfl | rfl
-                  · rw [holds_iff, ev_sub, ev_const, ev_var, new]; omega
-                  · rw [holds_iff, ev_sub, ev_sub, ev_var, new, ex, ey]; omega
-                  · rw [holds_iff, ev_sub, ev_sub, ev_var, new, ex, ey]; omega
-                  · rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey]; omega
-                  · rw [holds_iff, ev_sub, ev_sub, ev_const, ev_add, ev_var, new, ex, ey]; omega
-              · exact ⟨by rw [ex]; exact hx0, by rw [ey]; exact hy0, by rw [new, ex, ey]⟩
-              · show ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars) = _; rw [ev_var, new]
 
 private def xorFold (ρ : Nat → Int) : List Row → Nat
   | [] => 0
@@ -4276,80 +4170,67 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
           rw [ev_const, Nat.mod_eq_of_lt hlt]
         | none =>
           simp only [hcf]
-          by_cases hbit : (isBit s.facts x && isBit s.facts y) = true
-          · simp only [hbit, ite_true]
-            simp only [Bool.and_eq_true, isBit] at hbit
-            have g1 := plain_sound hbit.1.1 ρ H.facts
-            have g2 := plain_sound hbit.1.2 ρ H.facts
-            have g3 := plain_sound hbit.2.1 ρ H.facts
-            have g4 := plain_sound hbit.2.2 ρ H.facts
-            simp only [ev_sub, ev_const] at g2 g4
-            obtain ⟨ρ', c', brv, erv⟩ := symXorBitKnown_sound H wf g1 (by omega) hx3 g3 (by omega) hy3
-            refine ⟨ρ', c', hlt, hlt, ?_, brv⟩
-            show ((xa ^^^ xb : Nat) : Int) = ev ρ' (symXorBitKnown s x y).1
-            rw [erv, ← hx2, ← hy2]; simp
-          · simp only [hbit, ite_false]
-            cases hk : knownXorEq s.facts x y s.known with
-            | some v =>
-              obtain ⟨x', y', m, heq⟩ := knownXorEq_mem hk
-              obtain ⟨_, _, g⟩ := H.known _ m
-              refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_var (wf.known _ m).1⟩
-              show ((xa ^^^ xb : Nat) : Int) = ev ρ (Lin.var v)
-              rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
-              · have ex' := plainEq_sound hx' ρ H.facts
-                have ey' := plainEq_sound hy' ρ H.facts
-                rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp
-              · have ex' := plainEq_sound hx' ρ H.facts
-                have ey' := plainEq_sound hy' ρ H.facts
-                rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp [Nat.xor_comm]
+          cases hk : knownXorEq s.facts x y s.known with
+          | some v =>
+            obtain ⟨x', y', m, heq⟩ := knownXorEq_mem hk
+            obtain ⟨_, _, g⟩ := H.known _ m
+            refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_var (wf.known _ m).1⟩
+            show ((xa ^^^ xb : Nat) : Int) = ev ρ (Lin.var v)
+            rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
+            · have ex' := plainEq_sound hx' ρ H.facts
+              have ey' := plainEq_sound hy' ρ H.facts
+              rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp
+            · have ex' := plainEq_sound hx' ρ H.facts
+              have ey' := plainEq_sound hy' ρ H.facts
+              rw [ev_var, g, ex', ey', ← hx2, ← hy2]; simp [Nat.xor_comm]
+          | none =>
+            cases hfl : knownXorFlat s x y with
+            | some r =>
+              obtain ⟨hbr, her⟩ := knownXorFlat_sound H wf hx2 hx3 hy2 hy3 hfl
+              exact ⟨ρ, Carried.here H wf, hlt, hlt, her, hbr⟩
             | none =>
-              cases hfl : knownXorFlat s x y with
-              | some r =>
-                obtain ⟨hbr, her⟩ := knownXorFlat_sound H wf hx2 hx3 hy2 hy3 hfl
-                exact ⟨ρ, Carried.here H wf, hlt, hlt, her, hbr⟩
-              | none =>
-                let z : Nat := xa ^^^ xb
-                have new := extend_new ρ s.nvars (z : Int)
-                have ag := extend_agree ρ s.nvars (z : Int)
-                have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
-                have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
-                have bx1 := bounded_mono le hx3
-                have by1 := bounded_mono le hy3
-                have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
-                have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
-                have hle_add : z ≤ xa + xb := nat_xor_le_add xa xb
-                have hxz : xa ≤ z + xb := by simpa [z, Nat.xor_assoc] using nat_xor_le_add z xb
-                have hyz : xb ≤ z + xa := by simpa [show z = xb ^^^ xa from Nat.xor_comm _ _, Nat.xor_assoc] using nat_xor_le_add z xa
-                refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
-                · intro f m
-                  rcases List.mem_append.mp m with m | m
-                  · rcases List.mem_append.mp m with m | m
-                    · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-                      rcases m with rfl | rfl
-                      · exact bv
-                      · exact bounded_sub (bounded_const _ _) bv
-                    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-                      rcases m with rfl | rfl | rfl
-                      · exact bounded_sub (bounded_add bx1 by1) bv
-                      · exact bounded_sub (bounded_add bv bx1) by1
-                      · exact bounded_sub (bounded_add bv by1) bx1
-                  · exact bitWidthBound_wf (Nat.lt_succ_self _) f m
-                · intro f m
-                  rcases List.mem_append.mp m with m | m
-                  · rcases List.mem_append.mp m with m | m
-                    · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-                      rcases m with rfl | rfl
-                      · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
-                      · rw [holds_iff, ev_sub, ev_const, ev_var, new]; unfold top M64 at *; omega
-                    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
-                      rcases m with rfl | rfl | rfl <;>
-                        rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey] <;> omega
-                  · exact bitWidthBound_holds
-                      (fun g mg => by rw [holds_iff, ← ev_agree (wf.facts g mg) ag, ← holds_iff]; exact H.facts g mg)
-                      ex.symm ey.symm new (fun k h1 h2 => Nat.xor_lt_two_pow h1 h2) f m
-                · exact ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, by rw [new, ex, ey]; simp [z]⟩
-                · show ((xa ^^^ xb : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
-                  rw [ev_var, new]
+              let z : Nat := xa ^^^ xb
+              have new := extend_new ρ s.nvars (z : Int)
+              have ag := extend_agree ρ s.nvars (z : Int)
+              have le : s.nvars ≤ s.nvars + 1 := Nat.le_succ _
+              have bv : bounded (s.nvars + 1) (Lin.var s.nvars) := bounded_var (Nat.lt_succ_self _)
+              have bx1 := bounded_mono le hx3
+              have by1 := bounded_mono le hy3
+              have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
+              have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
+              have hle_add : z ≤ xa + xb := nat_xor_le_add xa xb
+              have hxz : xa ≤ z + xb := by simpa [z, Nat.xor_assoc] using nat_xor_le_add z xb
+              have hyz : xb ≤ z + xa := by simpa [show z = xb ^^^ xa from Nat.xor_comm _ _, Nat.xor_assoc] using nat_xor_le_add z xa
+              refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
+              · intro f m
+                rcases List.mem_append.mp m with m | m
+                · rcases List.mem_append.mp m with m | m
+                  · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+                    rcases m with rfl | rfl
+                    · exact bv
+                    · exact bounded_sub (bounded_const _ _) bv
+                  · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
+                    rcases m with rfl | rfl | rfl
+                    · exact bounded_sub (bounded_add bx1 by1) bv
+                    · exact bounded_sub (bounded_add bv bx1) by1
+                    · exact bounded_sub (bounded_add bv by1) bx1
+                · exact bitWidthBound_wf (Nat.lt_succ_self _) f m
+              · intro f m
+                rcases List.mem_append.mp m with m | m
+                · rcases List.mem_append.mp m with m | m
+                  · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+                    rcases m with rfl | rfl
+                    · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
+                    · rw [holds_iff, ev_sub, ev_const, ev_var, new]; unfold top M64 at *; omega
+                  · simp only [List.mem_cons, List.mem_nil_iff, or_false] at m
+                    rcases m with rfl | rfl | rfl <;>
+                      rw [holds_iff, ev_sub, ev_add, ev_var, new, ex, ey] <;> omega
+                · exact bitWidthBound_holds
+                    (fun g mg => by rw [holds_iff, ← ev_agree (wf.facts g mg) ag, ← holds_iff]; exact H.facts g mg)
+                    ex.symm ey.symm new (fun k h1 h2 => Nat.xor_lt_two_pow h1 h2) f m
+              · exact ⟨by rw [ex]; exact Int.natCast_nonneg _, by rw [ey]; exact Int.natCast_nonneg _, by rw [new, ex, ey]; simp [z]⟩
+              · show ((xa ^^^ xb : Nat) : Int) = ev (extend ρ s.nvars (z : Int)) (Lin.var s.nvars)
+                rw [ev_var, new]
 
 theorem symXor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
     {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -7341,11 +7222,8 @@ theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
 theorem symOrBitKnown_muts (s : Sym) (x y : Row) : (symOrBitKnown s x y).2.muts = s.muts := by
   unfold symOrBitKnown; repeat (first | rfl | split)
 
-theorem symXorBitKnown_muts (s : Sym) (x y : Row) : (symXorBitKnown s x y).2.muts = s.muts := by
-  unfold symXorBitKnown; repeat (first | rfl | split)
-
 theorem symXorKnown_muts (s : Sym) (x y : Row) : (symXorKnown s x y).2.muts = s.muts := by
-  unfold symXorKnown; repeat (first | rfl | exact symXorBitKnown_muts s x y | split)
+  unfold symXorKnown; repeat (first | rfl | split)
 
 theorem symXor_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symXor s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by

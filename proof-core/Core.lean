@@ -1959,28 +1959,6 @@ def bitWidthBound (facts : List Row) (x y : Row) (v : Nat) : List Row :=
 def isBit (facts : List Row) (x : Row) : Bool :=
   plain facts x && plain facts (Lin.sub (Lin.const 1) x)
 
-/-- Pure non-splitting bitwise XOR of two 0/1 rows (exact `{0,1}²` convex hull), caching via `Known.xor`. -/
-def symXorBitKnown (s : Sym) (x y : Row) : Row × Sym :=
-  if Lin.isConst y = some 0 then (x, s)
-  else if Lin.isConst x = some 0 then (y, s)
-  else if Lin.isConst y = some 1 then (Lin.sub (Lin.const 1) x, s)
-  else if Lin.isConst x = some 1 then (Lin.sub (Lin.const 1) y, s)
-  else if Lin.same x y then (Lin.const 0, s)
-  else
-    match knownXor x y s.known with
-    | some v => (Lin.var v, s)
-    | none =>
-      let v := s.nvars
-      let rv := Lin.var v
-      (rv,
-        { s with
-          nvars := v + 1,
-          known := .xor v x y :: s.known,
-          facts := ranged v ++ [Lin.sub (Lin.const 1) rv,
-                                Lin.sub rv (Lin.sub x y), Lin.sub rv (Lin.sub y x),
-                                Lin.sub (Lin.add x y) rv,
-                                Lin.sub (Lin.sub (Lin.const 2) (Lin.add x y)) rv] ++ s.facts })
-
 /-- Constant folding helper for `symXorKnown`. -/
 def xorConstFold (facts : List Row) (x y : Row) : Option Row :=
   match constOf facts x, constOf facts y with
@@ -2076,23 +2054,20 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
     match xorConstFold s.facts x y with
     | some r => (r, s)
     | none =>
-      if isBit s.facts x && isBit s.facts y then
-        symXorBitKnown s x y
-      else
-        match knownXorEq s.facts x y s.known with
-        | some v => (Lin.var v, s)
+      match knownXorEq s.facts x y s.known with
+      | some v => (Lin.var v, s)
+      | none =>
+        match knownXorFlat s x y with
+        | some r => (r, s)
         | none =>
-          match knownXorFlat s x y with
-          | some r => (r, s)
-          | none =>
-            let v := s.nvars
-            let rv := Lin.var v
-            (rv,
-              { s with
-                nvars := v + 1,
-                known := .xor v x y :: s.known,
-                facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
-                  Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
+          let v := s.nvars
+          let rv := Lin.var v
+          (rv,
+            { s with
+              nvars := v + 1,
+              known := .xor v x y :: s.known,
+              facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
+                Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
 
 def knownMul64Eq (facts : List Row) (x y : Row) : List Known → Option Nat
   | [] => none
