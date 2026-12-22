@@ -3343,19 +3343,6 @@ theorem symOrKnown_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
   | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
   | none => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
 
-theorem symOrSmall_lin {s s1 : Sym} {x : Row} {k : Int} {j : Nat} {val : EV} {items rest : Items}
-    (h : symOrSmall s x k j items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
-  unfold symOrSmall at h
-  by_cases hm : k % 2 ^ j = 0
-  · simp only [hm, ite_true] at h
-    have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-  · simp only [hm, ite_false] at h
-    obtain ⟨⟨u, s'⟩, _, ho, hp⟩ := V.bind_ok h
-    have ⟨_, hsf⟩ := symOrKnown_lin ho
-    cases u with
-    | lin ur => have := V.pure_ok hp; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, hsf⟩
-    | equal _ _ | below _ _ => exact (refuse_ok hp).elim
-
 theorem extractField_flags {oc : Option Contract} {s s1 : Sym} {x : Row} {m : Int} {val : Row} {items rest : Items}
     (h : extractField oc s x m items = .ok ((val, s1), rest)) : s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold extractField at h
@@ -3549,13 +3536,7 @@ private theorem orValue_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : It
     · simp only [hx0, ite_false] at h
       split at h
       · have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-      · cases hp1 : orParts s.facts x y with
-        | some p => simp only [hp1] at h; exact symOrSmall_lin h
-        | none =>
-          simp only [hp1] at h
-          cases hp2 : orParts s.facts y x with
-          | some p => simp only [hp2] at h; exact symOrSmall_lin h
-          | none => simp only [hp2] at h; exact symOrKnown_lin h
+      · exact symOrKnown_lin h
 
 theorem symOr_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symOr s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by

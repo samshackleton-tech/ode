@@ -1914,20 +1914,6 @@ fn or_value(st: &mut SymState, a: &Row, b: &Row) -> Row {
     if disjoint_or(st, a, b) || disjoint_or(st, b, a) {
         return r_add(a, b);
     }
-    if let Some(kb) = st.facts.const_of(b) {
-        if let Some(ja) = small_bits(st, a) {
-            if pow2(ja) <= kb {
-                return or_small(st, a, &kb, ja);
-            }
-        }
-    }
-    if let Some(ka) = st.facts.const_of(a) {
-        if let Some(jb) = small_bits(st, b) {
-            if pow2(jb) <= ka {
-                return or_small(st, b, &ka, jb);
-            }
-        }
-    }
     or_known(st, a, b)
 }
 
@@ -1967,26 +1953,6 @@ fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     st.facts.push(r_sub(&r_add(x, y), &v));
     bit_width_bound(st, x, y, &v);
     v
-}
-
-fn small_bits(st: &SymState, x: &Row) -> Option<u32> {
-    for jbits in [8u32, 16, 32] {
-        let lim = r_const(pow2(jbits) - Int::one());
-        if st.facts.plain(x) && st.facts.plain(&r_sub(&lim, x)) {
-            return Some(jbits);
-        }
-    }
-    None
-}
-
-fn or_small(st: &mut SymState, x: &Row, k: &Int, jbits: u32) -> Row {
-    let powj = pow2(jbits);
-    let rem = rem_floor_pos(k, &powj);
-    if rem.is_zero() {
-        return r_add(x, &r_const(k.clone()));
-    }
-    let u = or_known(st, x, &r_const(rem.clone()));
-    r_add(&u, &r_const(k - rem))
 }
 
 pub(crate) fn disjoint_or(st: &SymState, x: &Row, y: &Row) -> bool {

@@ -2977,70 +2977,6 @@ theorem smallBits_sound {facts : List Row} {x : Row} {j : Nat} (h : smallBits fa
 theorem emod_two_pow_toNat {k : Int} (k0 : 0 ≤ k) (j : Nat) : k % (2 : Int) ^ j = ((k.toNat % 2 ^ j : Nat) : Int) := by
   rw [Int.natCast_emod, Int.toNat_of_nonneg k0]; simp
 
-/-- What `orParts` finds: the second number is that number of the table, which is 2^j or more; the first lies
-from 0 to below 2^j; and j is at most 32. -/
-theorem orParts_sound {facts : List Row} {x y : Row} {k : Int} {j : Nat} (h : orParts facts x y = some (k, j)) (ρ : Nat → Int)
-    (hf : ∀ f ∈ facts, f.holds ρ) : ev ρ y = k ∧ 0 ≤ ev ρ x ∧ ev ρ x < (2 : Int) ^ j ∧ j ≤ 32 := by
-  unfold orParts at h
-  cases hc : constOf facts y with
-  | none => simp [hc] at h
-  | some k' =>
-    cases hj : smallBits facts x with
-    | none => simp [hc, hj] at h
-    | some j' =>
-      simp only [hc, hj] at h
-      split at h
-      next =>
-        injection h with h
-        injection h with h1 h2
-        subst h1 h2
-        exact ⟨constOf_sound hc ρ hf, smallBits_sound hj ρ hf⟩
-      next => cases h
-
-/-- The bits of a small number and of a number of the table that is 2^j or more, put together: what
-`symOrSmall` gives is that number. -/
-theorem symOrSmall_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x : Row} {k : Int} {j : Nat} {v : EV} {items rest : Items} {ρ : Nat → Int} {st : State}
-    (h : symOrSmall s x k j items = .ok ((v, s'), rest)) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hk : (xb : Int) = k) (hb : xb < M64)
-    (small : xa < 2 ^ j) (j32 : j ≤ 32) :
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ xa ||| xb < M64 ∧ EV.sem ρ' s'.nvars (xa ||| xb) v := by
-  have lt : xa ||| xb < M64 := by unfold M64 at *; exact Nat.or_lt_two_pow hx.1 hb
-  have split := or_small (k := xb) small
-  have k0 : 0 ≤ k := by rw [← hk]; exact Int.natCast_nonneg _
-  have kn : k.toNat = xb := by rw [← hk]; exact Int.toNat_natCast xb
-  have kmod : k % (2 : Int) ^ j = ((xb % 2 ^ j : Nat) : Int) := by rw [emod_two_pow_toNat k0, kn]
-  have whole := Nat.div_add_mod xb (2 ^ j)
-  unfold symOrSmall at h
-  split at h
-  next h0 =>
-    have := V.pure_ok h
-    injection this with hp _
-    injection hp with h1 h2
-    subst h1 h2
-    have m0 : xb % 2 ^ j = 0 := by rw [kmod] at h0; exact Int.natCast_eq_zero.mp h0
-    have e : xa ||| xb = xa + xb := by rw [split, m0, Nat.or_zero]; omega
-    refine ⟨ρ, Carried.here H wf, lt, lt, ?_, bounded_add hx.2.2 (bounded_const _ _)⟩
-    rw [ev_add, ev_const, ← hx.2.1, ← hk, e]; omega
-  next h0 =>
-    obtain ⟨⟨u, s1⟩, r1, hor, h⟩ := V.bind_ok h
-    have plt : 2 ^ j ≤ 2 ^ 32 := Nat.pow_le_pow_right (by decide) j32
-    have k0lt : xb % 2 ^ j < M64 := by
-      have := Nat.mod_lt xb (Nat.two_pow_pos j)
-      unfold M64; omega
-    have hy0 : EV.sem ρ s.nvars (xb % 2 ^ j) (.lin (Lin.const (k % 2 ^ j))) := ⟨k0lt, by rw [ev_const, kmod], bounded_const _ _⟩
-    obtain ⟨ρ', c, _, sem⟩ := symOrKnown_sound hor H wf xa (xb % 2 ^ j) hx hy0
-    cases u with
-    | lin ur =>
-      simp only at h
-      have := V.pure_ok h
-      injection this with hp _
-      injection hp with h1 h2
-      subst h1 h2
-      refine ⟨ρ', c, lt, lt, ?_, bounded_add sem.2.2 (bounded_const _ _)⟩
-      rw [ev_add, ev_const, ← sem.2.1, split, kmod, ← hk]; omega
-    | equal _ _ => exact (refuse_ok h).elim
-    | below _ _ => exact (refuse_ok h).elim
-
 /-- If `disjointOr facts known x y = some j`, then `y < 2^j` and `x` is a multiple of `2^j`, so `xa ||| xb = xa + xb`. -/
 theorem disjointOr_sound {ctx : Ctx} {s0 : State} {T : List Node} {facts : List Row} {known : List Known} {x y : Row} {j : Nat} {ρ : Nat → Int}
     (h : disjointOr facts known x y = some j) (hf : ∀ f ∈ facts, f.holds ρ) (hk : ∀ kn ∈ known, kn.holds ctx s0 ρ T)
@@ -3116,26 +3052,7 @@ private theorem orValue_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} 
         refine ⟨ρ, Carried.here H wf, lt, lt, ?_, bounded_add hx.2.2 hy.2.2⟩
         rw [heq, Int.natCast_add, ev_add, hx.2.1, hy.2.1]
       next =>
-        cases hp : orParts s.facts x y with
-        | some kj =>
-          obtain ⟨k, j⟩ := kj
-          simp only [hp] at h
-          obtain ⟨ek, x0, xlt, j32⟩ := orParts_sound hp ρ H.facts
-          have small : xa < 2 ^ j := Int.ofNat_lt.mp (by rw [hx.2.1]; simpa using xlt)
-          exact symOrSmall_sound h H wf xa xb hx (by rw [hy.2.1, ek]) hy.1 small j32
-        | none =>
-          simp only [hp] at h
-          cases hq : orParts s.facts y x with
-          | some kj =>
-            obtain ⟨k, j⟩ := kj
-            simp only [hq] at h
-            obtain ⟨ek, y0, ylt, j32⟩ := orParts_sound hq ρ H.facts
-            have small : xb < 2 ^ j := Int.ofNat_lt.mp (by rw [hy.2.1]; simpa using ylt)
-            rw [Nat.or_comm]
-            exact symOrSmall_sound h H wf xb xa hy (by rw [hx.2.1, ek]) hx.1 small j32
-          | none =>
-            simp only [hq] at h
-            exact symOrKnown_sound h H wf xa xb hx hy
+        exact symOrKnown_sound h H wf xa xb hx hy
 
 /-- The 64-bit mask ending in six zero bits rounds an address down to a multiple of 64. -/
 theorem align64_mask {x : Nat} (hx : x < M64) : x &&& (M64 - 64) = 64 * (x / 64) := by
@@ -7504,15 +7421,6 @@ theorem symOrKnown_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
   unfold symOrKnown at h; cases hko : knownOr x y s.known <;> simp only [hko] at h <;>
     (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl)
 
-private theorem symOrSmall_muts {s s' : Sym} {x : Row} {k : Int} {j : Nat} {v : EV} {items rest : Items}
-    (h : symOrSmall s x k j items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
-  unfold symOrSmall at h
-  split at h
-  · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
-  · obtain ⟨⟨u, s1⟩, _, e1, h⟩ := V.bind_ok h
-    cases u <;> try exact (refuse_ok h).elim
-    have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; exact symOrKnown_muts e1
-
 theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symOr s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
   unfold symOr at h
@@ -7528,13 +7436,7 @@ theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
         by_cases h3 : ((disjointOr s.facts s.known x y).isSome || (disjointOr s.facts s.known y x).isSome) = true
         · simp only [h3, ↓reduceIte] at e1; have := V.pure_ok e1; injection this with hp _; injection hp with _ hs; subst hs; rfl
         · simp only [h3, Bool.false_eq_true, ↓reduceIte] at e1
-          cases hp1 : orParts s.facts x y with
-          | some kj => simp only [hp1] at e1; exact symOrSmall_muts e1
-          | none =>
-            simp only [hp1] at e1
-            cases hp2 : orParts s.facts y x with
-            | some kj => simp only [hp2] at e1; exact symOrSmall_muts e1
-            | none => simp only [hp2] at e1; exact symOrKnown_muts e1
+          exact symOrKnown_muts e1
   exact (withOverlap_muts h2).trans ht
 
 theorem symOrBitKnown_muts (s : Sym) (x y : Row) : (symOrBitKnown s x y).2.muts = s.muts := by

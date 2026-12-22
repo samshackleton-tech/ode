@@ -2201,26 +2201,6 @@ power. -/
 def smallBits (facts : List Row) (x : Row) : Option Nat :=
   [8, 16, 32].find? fun (j : Nat) => plain facts x && plain facts (Lin.sub (Lin.const (2 ^ j - 1)) x)
 
-/-- The bits of a number below 2^j and of a number `k` of the table that is 2^j or more, put together: `k`'s
-bits from bit j on are added to what the first number's bits and `k`'s lower bits make. Where `k` has no
-lower bit that is the first number itself, and the whole is a row; else it is the unknown that stands for
-that pair, and a number of the table more. (So a number that packs a small one into its low bits, as
-`flags | 0x40020100` does, is known by its parts.) -/
-def symOrSmall (s : Sym) (x : Row) (k : Int) (j : Nat) : V (EV × Sym) :=
-  if k % 2 ^ j = 0 then pure (.lin (Lin.add x (Lin.const k)), s)
-  else do
-    let (u, s) ← symOrKnown s x (Lin.const (k % 2 ^ j))
-    match u with
-    | .lin ur => pure (.lin (Lin.add ur (Lin.const (k - k % 2 ^ j))), s)
-    | _ => refuse "two numbers' bits put together are no number"
-
-/-- Where the first number is seen at once to lie below 2^j (j: 8, 16 or 32) and the second is a number `k` of
-the table that is 2^j or more: `k` and j. -/
-def orParts (facts : List Row) (x y : Row) : Option (Int × Nat) :=
-  match constOf facts y, smallBits facts x with
-  | some k, some j => if (2 : Int) ^ j ≤ k then some (k, j) else none
-  | _, _ => none
-
 /-- Detect disjoint bit-fields for `x | y`: `y` has an upper bound `0 ≤ u < 2^j` (`1 ≤ j ≤ 63`)
 while `x` is a multiple of `2^j`, so `x | y = x + y` holds identically without overflow.
 When `u = 0` (`y` is provably `0`), require `x` to have a non-constant shifted term (`!x.coeff.isEmpty`)
@@ -2237,21 +2217,14 @@ def disjointOr (facts : List Row) (known : List Known) (x y : Row) : Option Nat 
         if u < m && x.constant % m == 0 && x.coeff.all (fun c => c % m == 0) then some j else none
 
 /-- Two numbers' bits put together: where one of the two is the number zero, the other (zero adds no bit);
-where the two bit-fields are disjoint (`disjointOr`), their exact sum; where one is seen at once to lie
-below 2^j (j: 8, 16 or 32) and the other is a number of the table that is 2^j or more, by `symOrSmall`;
-else the unknown that stands for the pair. -/
+where the two bit-fields are disjoint (`disjointOr`), their exact sum; else the unknown that stands for
+the pair. -/
 def orValue (s : Sym) (x y : Row) : V (EV × Sym) :=
   if Lin.isConst y = some 0 then pure (.lin x, s)
   else if Lin.isConst x = some 0 then pure (.lin y, s)
   else if (disjointOr s.facts s.known x y).isSome || (disjointOr s.facts s.known y x).isSome then
     pure (.lin (Lin.add x y), s)
-  else
-    match orParts s.facts x y with
-    | some (k, j) => symOrSmall s x k j
-    | none =>
-      match orParts s.facts y x with
-      | some (k, j) => symOrSmall s y k j
-      | none => symOrKnown s x y
+  else symOrKnown s x y
 
 /-- Position of the low bit. Adding its value to the mask carries to the
 position just above the first run of ones. Only a proposed split: the
