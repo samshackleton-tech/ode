@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for arm64/agree: static checks always run; Lean checks run when built."""
+"""Tests for arm64/agree: the static ones always run; the ones in Lean where its Arm model has been fetched."""
 import os, re, shutil, subprocess, sys, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,9 +130,15 @@ class StaticChecks(unittest.TestCase):
 
 
 class BuiltChecks(unittest.TestCase):
-    def setUp(self):
-        if not os.path.exists(CHECK_BIN):
-            self.skipTest("agree-check not built (run `lake build` in arm64/agree/)")
+    @classmethod
+    def setUpClass(cls):
+        """Build first: a program left over from other sources would answer for them. Where it is current, this does nothing."""
+        lake = lake_bin()
+        if not lake or not os.path.isdir(os.path.join(HERE, ".lake", "packages")):
+            raise unittest.SkipTest("Lean or the Arm model it is compared with is not there (run `lake build` in arm64/agree/ once)")
+        r = subprocess.run([lake, "build"], cwd=HERE, capture_output=True, text=True)
+        if r.returncode:
+            raise AssertionError((r.stdout + r.stderr)[-3000:])
 
     def test_rows_match_table(self):
         r = subprocess.run(

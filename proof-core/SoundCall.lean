@@ -3882,7 +3882,7 @@ private theorem afterCallFrameMut_holds {ctx : Ctx} {p : Program} {s0 st s2 : St
         rw [hm_eq _ (hnotOut_apart _ (by omega))]; exact hmem' j hj),
     Hafter.mutBytes⟩
 
-/-- **A call of a single byte-mode `&mut [u8; N]` helper (`symCallMut`), on either `.out w` or `.frame cw n`.** -/
+/-- **A call of a single byte-mode `mut [N]u8` helper (`symCallMut`), on either `.out w` or `.frame cw n`.** -/
 theorem symCallMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
     {run : String} {ro n : Nat} {e : Ensure} {tgt : MutKey} {mvCur : SVal} {bcCur : Bool}
     {items rest : Items} {ρ : Nat → Int} {st : State}
@@ -4309,7 +4309,7 @@ theorem symCallMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx
            c2.wf.mutBytes, c2.wf.noMutWrote, c2.wf.noMutWroteW, c2.wf.noMutRange⟩
         exact ⟨hrip, ρ2, Agree.trans c1.mono c1.agree c2.agree, Nat.le_trans c1.mono c2.mono, hHfinal, hWfinal⟩
 
-/-- **Initializing a local stack mutable byte arena via a write-only `&out [u8; N]` callee (`symCallFrameInit`).** -/
+/-- **Initializing a local stack mutable byte arena via a write-only `out [N]u8` callee (`symCallFrameInit`).** -/
 theorem symCallFrameInit_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {c : Contract}
     {run : String} {ro n : Nat} {e : Ensure} {cw sp : Int}
     {items rest : Items} {ρ : Nat → Int} {st : State}

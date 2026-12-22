@@ -48,7 +48,7 @@ deriving instance DecidableEq for Ode.Contract
 def elfGateCid : String := "qmbgpheqe6sshwibfxj4farrot4jqomljy5mcx576cexdedlngkq"
 def elfGateSym : String := "accord_" ++ elfGateCid
 
-/-- Exact contract of `elf_gate(out: &out [trace u8; 24], elf: &[trace u8], want: &[trace u8; 52])`. -/
+/-- Exact contract of `elf_gate(out dst: [24]vartime u8, elf: []vartime u8, want: [52]vartime u8)`. -/
 def elfGateOrder (arm : Bool) : Contract :=
   { arm64 := arm,
     args := [("a0", .out 24), ("a1", .bytes "a1_len"), ("a1_len", .number), ("a2", .bytesConst 52)],
@@ -62,7 +62,7 @@ def elfGateOrder (arm : Bool) : Contract :=
 def b3SliceCid : String := "iq3on2f6m57sndi7xpxcqxodgthy2embtmy73zbvsn4mesjbsina"
 def b3SliceSym : String := "accord_" ++ b3SliceCid
 
-/-- Exact contract of `b3_slice_256(out: &out [trace u8; 32], buf: &[trace u8], off: trace u64, n: trace u64)`. -/
+/-- Exact contract of `b3_slice_256(out dst: [32]vartime u8, buf: []vartime u8, off: vartime u64, n: vartime u64)`. -/
 def b3SliceOrder (arm : Bool) : Contract :=
   { arm64 := arm,
     args := [("a0", .out 32), ("a1", .bytes "a1_len"), ("a1_len", .number),
@@ -77,7 +77,7 @@ def b3SliceOrder (arm : Bool) : Contract :=
 def b32VerdictCid : String := "2cn2ahxt2umugty2jffz6p7bcpa6e3gl2urssf5zy6fqz7qylmca"
 def b32VerdictSym : String := "accord_" ++ b32VerdictCid
 
-/-- Exact contract of `gate_verdict(out: &out [u8; 2], elf_hdr: &[u8; 24], d: &[u8; 32], want: &[trace u8; 52])`. -/
+/-- Exact contract of `gate_verdict(out dst: [2]u8, elf_hdr: [24]u8, d: [32]u8, want: [52]vartime u8)`. -/
 def b32VerdictOrder (arm : Bool) : Contract :=
   { arm64 := arm,
     args := [("a0", .out 2), ("a1", .bytesConst 24), ("a2", .bytesConst 32), ("a3", .bytesConst 52)],

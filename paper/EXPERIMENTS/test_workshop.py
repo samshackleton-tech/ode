@@ -386,3 +386,7 @@ class WorkshopTests(unittest.TestCase):
                 self.assertEqual([a['op'] for a in cell['actions']], ['PROVE','PROVE','PROVE','PROBE','ASM'])
                 self.assertEqual([next(iter(a['proof_search'].values()))['source'] for a in cell['actions'][:3]],
                                  ['search', 'search', 'cache'])
+
+
+if __name__ == "__main__":
+    unittest.main()

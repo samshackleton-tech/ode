@@ -64,6 +64,27 @@ spec fn compress16(h: [8]u32, m: [16]u32, t: u64, control: u64) -> [16]u32 {
     ]
 }
 
+spec fn chaining_value(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
+    let r = compress16(h, m, t, counter(length + 4294967296 * flags))
+    [r[i] for i in 0..8]
+}
+
+spec fn block_cv(h: [8]u32, msg: [64]u8, t: u64, n: nat, fl: nat) -> [8]u32 {
+    chaining_value(h, words(msg), t, n, fl)
+}
+
+spec fn parent_value(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
+    let iv = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+    let blk = [
+        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
+        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
+    ]
+    block_cv(iv, bytes_of(blk), counter(0), 64, fl)
+}
+
 inline fn g_half(mut a: u32x4, mut b: u32x4, mut c: u32x4, mut d: u32x4, mx: u32x4, my: u32x4) {
     a := a +% mx
     a := a +% b

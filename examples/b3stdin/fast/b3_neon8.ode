@@ -1,0 +1,367 @@
+// Eight chunks, or eight parents, at once on baseline AArch64 NEON (`needs=none`): two groups of four
+// lanes, whose half-rounds take turns. One group alone waits on its own chain of dependent steps; the
+// other group's work fills the wait. What each group gives is said in the words `b3_neon4.ode` has
+// for one group.
+use n4 = "b3_neon4.ode"
+use base = "b3_block.ode"
+use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
+
+spec fn low(a: [64]u32) -> [32]u32 { [a[i] for i in 0..32] }
+spec fn high(a: [64]u32) -> [32]u32 { [a[32 + i] for i in 0..32] }
+spec fn low8(a: [16]u32) -> [8]u32 { [a[i] for i in 0..8] }
+spec fn high8(a: [16]u32) -> [8]u32 { [a[8 + i] for i in 0..8] }
+
+// Chaining value `i` of sixteen.
+spec fn cv_of(a: [128]u32, i: nat) -> [8]u32 { [a[8 * i + j] for j in 0..8] }
+
+// Row `a`, `c` and `d` of a group rest in `s` while the other group works; row `b` stays in registers.
+inline fn half(
+    mut s: [384]u8, m: [512]u8, comptime q: u64,
+    mut b0: u32x4, mut b1: u32x4, mut b2: u32x4, mut b3: u32x4,
+    comptime diag: u64,
+    comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
+    comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64
+) {
+    var a0: u32x4 := s.u32x4(192 * q) +% m.u32x4(256 * q + 16 * p0)
+    var a1: u32x4 := s.u32x4(192 * q + 16) +% m.u32x4(256 * q + 16 * p2)
+    var a2: u32x4 := s.u32x4(192 * q + 32) +% m.u32x4(256 * q + 16 * p4)
+    var a3: u32x4 := s.u32x4(192 * q + 48) +% m.u32x4(256 * q + 16 * p6)
+    a0 := a0 +% b0
+    a1 := a1 +% b1
+    a2 := a2 +% b2
+    a3 := a3 +% b3
+    var d0: u32x4 := s.u32x4(192 * q + 128 + 16 * ((0 + 3 * diag) % 4)) ^ a0
+    var d1: u32x4 := s.u32x4(192 * q + 128 + 16 * ((1 + 3 * diag) % 4)) ^ a1
+    var d2: u32x4 := s.u32x4(192 * q + 128 + 16 * ((2 + 3 * diag) % 4)) ^ a2
+    var d3: u32x4 := s.u32x4(192 * q + 128 + 16 * ((3 + 3 * diag) % 4)) ^ a3
+    d0 := rev32_16(d0)
+    d1 := rev32_16(d1)
+    d2 := rev32_16(d2)
+    d3 := rev32_16(d3)
+    var c0: u32x4 := s.u32x4(192 * q + 64 + 16 * ((0 + 2 * diag) % 4)) +% d0
+    var c1: u32x4 := s.u32x4(192 * q + 64 + 16 * ((1 + 2 * diag) % 4)) +% d1
+    var c2: u32x4 := s.u32x4(192 * q + 64 + 16 * ((2 + 2 * diag) % 4)) +% d2
+    var c3: u32x4 := s.u32x4(192 * q + 64 + 16 * ((3 + 2 * diag) % 4)) +% d3
+    b0 := b0 ^ c0
+    b1 := b1 ^ c1
+    b2 := b2 ^ c2
+    b3 := b3 ^ c3
+    b0 := (b0 >> 12) | (b0 << 20)
+    b1 := (b1 >> 12) | (b1 << 20)
+    b2 := (b2 >> 12) | (b2 << 20)
+    b3 := (b3 >> 12) | (b3 << 20)
+    a0 := a0 +% m.u32x4(256 * q + 16 * p1)
+    a1 := a1 +% m.u32x4(256 * q + 16 * p3)
+    a2 := a2 +% m.u32x4(256 * q + 16 * p5)
+    a3 := a3 +% m.u32x4(256 * q + 16 * p7)
+    a0 := a0 +% b0
+    a1 := a1 +% b1
+    a2 := a2 +% b2
+    a3 := a3 +% b3
+    d0 := d0 ^ a0
+    s.u32x4(192 * q) := a0
+    d1 := d1 ^ a1
+    s.u32x4(192 * q + 16) := a1
+    d2 := d2 ^ a2
+    s.u32x4(192 * q + 32) := a2
+    d3 := d3 ^ a3
+    s.u32x4(192 * q + 48) := a3
+    d0 := (d0 >> 8) | (d0 << 24)
+    d1 := (d1 >> 8) | (d1 << 24)
+    d2 := (d2 >> 8) | (d2 << 24)
+    d3 := (d3 >> 8) | (d3 << 24)
+    c0 := c0 +% d0
+    s.u32x4(192 * q + 128 + 16 * ((0 + 3 * diag) % 4)) := d0
+    c1 := c1 +% d1
+    s.u32x4(192 * q + 128 + 16 * ((1 + 3 * diag) % 4)) := d1
+    c2 := c2 +% d2
+    s.u32x4(192 * q + 128 + 16 * ((2 + 3 * diag) % 4)) := d2
+    c3 := c3 +% d3
+    s.u32x4(192 * q + 128 + 16 * ((3 + 3 * diag) % 4)) := d3
+    b0 := b0 ^ c0
+    s.u32x4(192 * q + 64 + 16 * ((0 + 2 * diag) % 4)) := c0
+    b1 := b1 ^ c1
+    s.u32x4(192 * q + 64 + 16 * ((1 + 2 * diag) % 4)) := c1
+    b2 := b2 ^ c2
+    s.u32x4(192 * q + 64 + 16 * ((2 + 2 * diag) % 4)) := c2
+    b3 := b3 ^ c3
+    s.u32x4(192 * q + 64 + 16 * ((3 + 2 * diag) % 4)) := c3
+    b0 := (b0 >> 7) | (b0 << 25)
+    b1 := (b1 >> 7) | (b1 << 25)
+    b2 := (b2 >> 7) | (b2 << 25)
+    b3 := (b3 >> 7) | (b3 << 25)
+}
+
+inline fn both_halves(
+    mut s: [384]u8, m: [512]u8,
+    mut b0: u32x4, mut b1: u32x4, mut b2: u32x4, mut b3: u32x4,
+    mut e0: u32x4, mut e1: u32x4, mut e2: u32x4, mut e3: u32x4,
+    comptime p0: u64, comptime p1: u64, comptime p2: u64, comptime p3: u64,
+    comptime p4: u64, comptime p5: u64, comptime p6: u64, comptime p7: u64,
+    comptime p8: u64, comptime p9: u64, comptime p10: u64, comptime p11: u64,
+    comptime p12: u64, comptime p13: u64, comptime p14: u64, comptime p15: u64
+) {
+    half(s, m, 0, b0, b1, b2, b3, 0, p0, p1, p2, p3, p4, p5, p6, p7)
+    half(s, m, 1, e0, e1, e2, e3, 0, p0, p1, p2, p3, p4, p5, p6, p7)
+    half(s, m, 0, b1, b2, b3, b0, 1, p8, p9, p10, p11, p12, p13, p14, p15)
+    half(s, m, 1, e1, e2, e3, e0, 1, p8, p9, p10, p11, p12, p13, p14, p15)
+}
+
+// Words `4 * k` to `4 * k + 3` of the messages of group `q`, one lane's message `apart` bytes after another's.
+inline fn columns(out m: [512]u8, src: []u8, comptime q: u64, comptime k: u64, comptime apart: u64) {
+    var x0: u32x4 := src.u32x4(4 * apart * q + 16 * k)
+    var x1: u32x4 := src.u32x4(4 * apart * q + apart + 16 * k)
+    var x2: u32x4 := src.u32x4(4 * apart * q + 2 * apart + 16 * k)
+    var x3: u32x4 := src.u32x4(4 * apart * q + 3 * apart + 16 * k)
+    n4.transpose4(x0, x1, x2, x3)
+    m.u32x4(256 * q + 64 * k) := x0
+    m.u32x4(256 * q + 64 * k + 16) := x1
+    m.u32x4(256 * q + 64 * k + 32) := x2
+    m.u32x4(256 * q + 64 * k + 48) := x3
+}
+
+inline fn all4(comptime k: u64) -> u32x4 {
+    let t = u64_to_vec(k | (k << 32))
+    return unpacklo64(t, t)
+}
+
+inline fn rounds8(
+    mut s: [384]u8, m: [512]u8,
+    mut b0: u32x4, mut b1: u32x4, mut b2: u32x4, mut b3: u32x4,
+    mut e0: u32x4, mut e1: u32x4, mut e2: u32x4, mut e3: u32x4
+) {
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1)
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6)
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4)
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7)
+    both_halves(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3,
+        11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13)
+}
+
+inline fn row_c(mut s: [384]u8) {
+    let i0 = all4(0x6A09E667)
+    s.u32x4(64) := i0
+    s.u32x4(256) := i0
+    let i1 = all4(0xBB67AE85)
+    s.u32x4(80) := i1
+    s.u32x4(272) := i1
+    let i2 = all4(0x3C6EF372)
+    s.u32x4(96) := i2
+    s.u32x4(288) := i2
+    let i3 = all4(0xA54FF53A)
+    s.u32x4(112) := i3
+    s.u32x4(304) := i3
+}
+
+fn process8(mut cv: [64]u32 ~> [64]u32, src: [7232]u8, ct: [16]u32, flag: u32)
+    ensures cv[0..32] == n4.step4(low(old(cv)), src[0..3136], low8(ct), flag),
+            cv[32..64] == n4.step4(high(old(cv)), src[4096..7232], high8(ct), flag)
+    stack(1024)
+{
+    var m: [512]u8 align(8)
+    var s: [384]u8 align(8)
+    unroll q in 0..2 {
+        unroll k in 0..4 { columns(out m, src, q, k, 1024) }
+    }
+    unroll i in 0..4 {
+        s.u32x4(16 * i) := cv.u32x4(16 * i)
+        s.u32x4(192 + 16 * i) := cv.u32x4(128 + 16 * i)
+    }
+    var b0: u32x4 := cv.u32x4(64)
+    var b1: u32x4 := cv.u32x4(80)
+    var b2: u32x4 := cv.u32x4(96)
+    var b3: u32x4 := cv.u32x4(112)
+    var e0: u32x4 := cv.u32x4(192)
+    var e1: u32x4 := cv.u32x4(208)
+    var e2: u32x4 := cv.u32x4(224)
+    var e3: u32x4 := cv.u32x4(240)
+    row_c(mut s)
+    s.u32x4(128) := ct.u32x4(0)
+    s.u32x4(144) := ct.u32x4(16)
+    s.u32x4(320) := ct.u32x4(32)
+    s.u32x4(336) := ct.u32x4(48)
+    let n64 = all4(64)
+    s.u32x4(160) := n64
+    s.u32x4(352) := n64
+    let ff: u64 = flag | (flag << 32)
+    let fv = u64_to_vec(ff)
+    let f4 = unpacklo64(fv, fv)
+    s.u32x4(176) := f4
+    s.u32x4(368) := f4
+
+    rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+
+    unroll i in 0..4 {
+        cv.u32x4(16 * i) := s.u32x4(16 * i) ^ s.u32x4(64 + 16 * i)
+        cv.u32x4(128 + 16 * i) := s.u32x4(192 + 16 * i) ^ s.u32x4(256 + 16 * i)
+    }
+    cv.u32x4(64) := b0 ^ s.u32x4(128)
+    cv.u32x4(80) := b1 ^ s.u32x4(144)
+    cv.u32x4(96) := b2 ^ s.u32x4(160)
+    cv.u32x4(112) := b3 ^ s.u32x4(176)
+    cv.u32x4(192) := e0 ^ s.u32x4(320)
+    cv.u32x4(208) := e1 ^ s.u32x4(336)
+    cv.u32x4(224) := e2 ^ s.u32x4(352)
+    cv.u32x4(240) := e3 ^ s.u32x4(368)
+}
+
+fn blocks8(mut cv: [64]u32 ~> [64]u32, src: [7424]u8, ct: [16]u32, first: vartime u32, last: vartime u32)
+    ensures cv[0..32] == n4.four_blocks(low(old(cv)), src[0..3328], low8(ct), first, last),
+            cv[32..64] == n4.four_blocks(high(old(cv)), src[4096..7424], high8(ct), first, last)
+    stack(1088)
+{
+    process8(cv, src, ct, first)
+    process8(cv, src + 64, ct, 0)
+    process8(cv, src + 128, ct, 0)
+    process8(cv, src + 192, ct, last)
+}
+
+inline fn flat4(out dst: [64]u32, cv: [64]u32, comptime q: u64) {
+    var a0: u32x4 := cv.u32x4(128 * q)
+    var a1: u32x4 := cv.u32x4(128 * q + 16)
+    var a2: u32x4 := cv.u32x4(128 * q + 32)
+    var a3: u32x4 := cv.u32x4(128 * q + 48)
+    n4.transpose4(a0, a1, a2, a3)
+    var c0: u32x4 := cv.u32x4(128 * q + 64)
+    var c1: u32x4 := cv.u32x4(128 * q + 80)
+    var c2: u32x4 := cv.u32x4(128 * q + 96)
+    var c3: u32x4 := cv.u32x4(128 * q + 112)
+    n4.transpose4(c0, c1, c2, c3)
+    dst.u32x4(128 * q) := a0
+    dst.u32x4(128 * q + 16) := c0
+    dst.u32x4(128 * q + 32) := a1
+    dst.u32x4(128 * q + 48) := c1
+    dst.u32x4(128 * q + 64) := a2
+    dst.u32x4(128 * q + 80) := c2
+    dst.u32x4(128 * q + 96) := a3
+    dst.u32x4(128 * q + 112) := c3
+}
+
+fn compress8_leaves(out dst: [64]u32, src: [8192]u8, first: vartime usize)
+    requires first <= 18446744073709551608
+    ensures dst[0..32] == n4.leaves4_flat(src[0..4096], first),
+            dst[32..64] == n4.leaves4_flat(src[4096..8192], first + 4)
+    stack(2048)
+{
+    var cv: [64]u32 align(8)
+    var ct: [16]u32 align(8)
+    let i0 = all4(0x6A09E667)
+    cv.u32x4(0) := i0
+    cv.u32x4(128) := i0
+    let i1 = all4(0xBB67AE85)
+    cv.u32x4(16) := i1
+    cv.u32x4(144) := i1
+    let i2 = all4(0x3C6EF372)
+    cv.u32x4(32) := i2
+    cv.u32x4(160) := i2
+    let i3 = all4(0xA54FF53A)
+    cv.u32x4(48) := i3
+    cv.u32x4(176) := i3
+    let i4 = all4(0x510E527F)
+    cv.u32x4(64) := i4
+    cv.u32x4(192) := i4
+    let i5 = all4(0x9B05688C)
+    cv.u32x4(80) := i5
+    cv.u32x4(208) := i5
+    let i6 = all4(0x1F83D9AB)
+    cv.u32x4(96) := i6
+    cv.u32x4(224) := i6
+    let i7 = all4(0x5BE0CD19)
+    cv.u32x4(112) := i7
+    cv.u32x4(240) := i7
+    let x = vec.pack_u64x2(first, first + 1)
+    let y = vec.pack_u64x2(first + 2, first + 3)
+    ct.u32x4(0) := uzp1_32(x, y)
+    ct.u32x4(16) := uzp2_32(x, y)
+    let z = vec.pack_u64x2(first + 4, first + 5)
+    let w = vec.pack_u64x2(first + 6, first + 7)
+    ct.u32x4(32) := uzp1_32(z, w)
+    ct.u32x4(48) := uzp2_32(z, w)
+    blocks8(mut cv, src, ct, 1, 0)
+    blocks8(mut cv, src + 256, ct, 0, 0)
+    blocks8(mut cv, src + 512, ct, 0, 0)
+    blocks8(mut cv, src + 768, ct, 0, 2)
+    flat4(dst, cv, 0)
+    flat4(dst, cv, 1)
+}
+
+// Two groups of four chaining values, from one value a lane to one value after another.
+inline fn four_values(out dst: [64]u32, comptime q: u64,
+                      a0: u32x4, a1: u32x4, a2: u32x4, a3: u32x4,
+                      b0: u32x4, b1: u32x4, b2: u32x4, b3: u32x4) {
+    var x0: u32x4 := a0
+    var x1: u32x4 := a1
+    var x2: u32x4 := a2
+    var x3: u32x4 := a3
+    n4.transpose4(x0, x1, x2, x3)
+    dst.u32x4(128 * q) := x0
+    dst.u32x4(128 * q + 32) := x1
+    dst.u32x4(128 * q + 64) := x2
+    dst.u32x4(128 * q + 96) := x3
+    var y0: u32x4 := b0
+    var y1: u32x4 := b1
+    var y2: u32x4 := b2
+    var y3: u32x4 := b3
+    n4.transpose4(y0, y1, y2, y3)
+    dst.u32x4(128 * q + 16) := y0
+    dst.u32x4(128 * q + 48) := y1
+    dst.u32x4(128 * q + 80) := y2
+    dst.u32x4(128 * q + 112) := y3
+}
+
+fn parents8(out dst: [64]u32, src: [128]u32)
+    ensures dst[0..8] == base.parent_value(cv_of(src, 0), cv_of(src, 1), 4),
+            dst[8..16] == base.parent_value(cv_of(src, 2), cv_of(src, 3), 4),
+            dst[16..24] == base.parent_value(cv_of(src, 4), cv_of(src, 5), 4),
+            dst[24..32] == base.parent_value(cv_of(src, 6), cv_of(src, 7), 4),
+            dst[32..40] == base.parent_value(cv_of(src, 8), cv_of(src, 9), 4),
+            dst[40..48] == base.parent_value(cv_of(src, 10), cv_of(src, 11), 4),
+            dst[48..56] == base.parent_value(cv_of(src, 12), cv_of(src, 13), 4),
+            dst[56..64] == base.parent_value(cv_of(src, 14), cv_of(src, 15), 4)
+    stack(1024)
+{
+    var m: [512]u8 align(8)
+    var s: [384]u8 align(8)
+    unroll q in 0..2 {
+        unroll k in 0..4 { columns(out m, src, q, k, 64) }
+    }
+    row_c(mut s)
+    unroll i in 0..4 {
+        s.u32x4(16 * i) := s.u32x4(64 + 16 * i)
+        s.u32x4(192 + 16 * i) := s.u32x4(64 + 16 * i)
+    }
+    var b0: u32x4 := all4(0x510E527F)
+    var b1: u32x4 := all4(0x9B05688C)
+    var b2: u32x4 := all4(0x1F83D9AB)
+    var b3: u32x4 := all4(0x5BE0CD19)
+    var e0: u32x4 := b0
+    var e1: u32x4 := b1
+    var e2: u32x4 := b2
+    var e3: u32x4 := b3
+    let zero = u64_to_vec(0)
+    let n64 = all4(64)
+    let f4 = all4(4)
+    unroll q in 0..2 {
+        s.u32x4(192 * q + 128) := zero
+        s.u32x4(192 * q + 144) := zero
+        s.u32x4(192 * q + 160) := n64
+        s.u32x4(192 * q + 176) := f4
+    }
+
+    rounds8(mut s, m, b0, b1, b2, b3, e0, e1, e2, e3)
+
+    four_values(dst, 0,
+        s.u32x4(0) ^ s.u32x4(64), s.u32x4(16) ^ s.u32x4(80), s.u32x4(32) ^ s.u32x4(96), s.u32x4(48) ^ s.u32x4(112),
+        b0 ^ s.u32x4(128), b1 ^ s.u32x4(144), b2 ^ s.u32x4(160), b3 ^ s.u32x4(176))
+    four_values(dst, 1,
+        s.u32x4(192) ^ s.u32x4(256), s.u32x4(208) ^ s.u32x4(272), s.u32x4(224) ^ s.u32x4(288), s.u32x4(240) ^ s.u32x4(304),
+        e0 ^ s.u32x4(320), e1 ^ s.u32x4(336), e2 ^ s.u32x4(352), e3 ^ s.u32x4(368))
+}

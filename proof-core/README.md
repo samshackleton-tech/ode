@@ -63,7 +63,7 @@ During proof discovery, the prover can ask about successive batches of items. `o
 
 ## Follow a result from a helper to its caller
 
-Suppose a helper returns the end of a field that starts at byte 345. Its result type `u64<345..501>` lets the caller subtract 345. The decoded statement gives the equation on a `returns` line, then the exclusive upper bound and the inclusive lower bound:
+Suppose a helper returns the end of a field that starts at byte 345. Its result type `u64 in 345..501` lets the caller subtract 345. The decoded statement gives the equation on a `returns` line, then the exclusive upper bound and the inclusive lower bound:
 
 ```text
 retbelow 501

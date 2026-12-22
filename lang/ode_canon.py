@@ -23,6 +23,8 @@ from ode2_parse import (
     FieldExpr, IfExpr, CompExpr, ListExpr, WithExpr, RefExpr, OldExpr,
 )
 from ode2_ocl import format_type, format_param, format_expr, format_block_inline
+from ode2_proto import eval_const_int
+from ode2_type import Ode2TypeErr, promised_part, settle_array_parts
 
 B32_RE = re.compile(r"^[a-z2-7]{52}$")
 HASH_ACC_RE = re.compile(r"^([a-z2-7]{52})\.acc$")
@@ -193,15 +195,20 @@ def _parse_ocl_ast(text, src="<ocl>"):
         ast = parse_ocl(text, src=src)
     except Ode2ParseErr as exc:
         raise ValueError(f"invalid Ode 2.0 `.acc` contract: {exc}") from exc
-    consts, spec_fns, contracts = {}, {}, {}
+    consts, values, spec_fns, contracts = {}, {}, {}, {}
     for it in ast.items:
         if isinstance(it, ConstDecl):
             consts[it.name] = it
+            values[it.name] = eval_const_int(it.expr, values, src)
         elif isinstance(it, SpecFnDecl):
             spec_fns[it.name] = it
         elif isinstance(it, ContractDecl):
             cname = it.name if it.name is not None else _SENTINEL
             contracts[cname] = it
+            try:
+                settle_array_parts(it.contracts, it.params, values, src)
+            except Ode2TypeErr as exc:
+                raise ValueError(f"invalid Ode 2.0 `.acc` contract: {exc}") from exc
         else:
             raise ValueError(f"unexpected `{type(it).__name__}` in `.acc` contract")
     return consts, spec_fns, contracts
@@ -404,7 +411,11 @@ class _Canon2:
             if cl.kind == "requires":
                 for e in cl.items: reqs.append(format_expr(self.rw_expr(e, env, vcount)))
             elif cl.kind == "ensures":
-                for e in cl.items: ensures.append(format_expr(self.rw_expr(e, env, vcount)))
+                for e in cl.items:
+                    e2 = self.rw_expr(e, env, vcount)
+                    said, part = format_expr(e2), promised_part(e2)
+                    # the parts of an array stand in its order, the other clauses in that of their text
+                    ensures.append((*part[:2], said) if part else (said, 0, said))
             elif cl.kind == "reveal":
                 for e in cl.items: reveals.append(format_expr(self.rw_expr(e, env, vcount)))
             elif cl.kind == "needs":
@@ -417,7 +428,7 @@ class _Canon2:
         body_lines = []
         for rq in sorted(set(reqs)):
             body_lines.append(f"    requires {rq}")
-        for en in sorted(set(ensures)):
+        for _, _, en in sorted(set(ensures)):
             body_lines.append(f"    ensures {en}")
         for rv in sorted(set(reveals)):
             body_lines.append(f"    reveal {rv}")

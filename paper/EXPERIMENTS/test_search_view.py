@@ -390,3 +390,7 @@ extern "C" fn bound(x: &mut [u32; 4] ~> [u32; 4], a: u32, b: u32)
             refused = cli(path, false, 'arm64', 1)
             self.assertEqual(refused['verdict'], 'refused with a proof')
             self.assertEqual(refused['search'], {})
+
+
+if __name__ == "__main__":
+    unittest.main()

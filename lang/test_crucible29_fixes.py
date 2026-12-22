@@ -32,8 +32,7 @@ fn write(out dst: [1]u8) ensures dst == [0] stack(32) {
 }
 '''
         for target in ('arm64', 'x86_64'):
-            for source, expected in [(field, 'upper bound for `out.block` must be a compile-time integer'),
-                                     (result, 'scalar result contract is an equation'),
+            for source, expected in [(field, 'upper bound for `dst.block` must be a compile-time integer'),
                                      (nested, 'let t = sym_of(')]:
                 with self.subTest(target=target, expected=expected):
                     with tempfile.TemporaryDirectory() as td:
@@ -43,6 +42,12 @@ fn write(out dst: [1]u8) ensures dst == [0] stack(32) {
                             tool.compile_source(str(path), target=target)
                     self.assertIn(expected, str(caught.exception))
             ode_unified.parse_unified(field.replace('<= s.len', '<= 255'), '<bounds>', target=target)
+            # Two scalars may be related: this one holds for every x, and the other does not.
+            for said, shown in (('result <= x * 2048', True), ('result * 2048 <= x', False)):
+                with self.subTest(target=target, said=said), tempfile.TemporaryDirectory() as td:
+                    path = Path(td) / 'check.ode'
+                    path.write_text(result.replace('result <= x * 2048', said))
+                    self.assertEqual(tool.run_check(str(path), target=target, verifier='both')['verdict'] == 'shown', shown)
 
     def test_loop_can_overwrite_a_dropped_local_run(self):
         import ode_audit
@@ -141,3 +146,7 @@ extern "C" fn change(n: vartime u64 in 0..9) -> u64
             text, data = tool.format_source_diagnostic({'f': info}, None, 'f', reason, target, contract)
             self.assertEqual(data['goals'], [f'v80 + 3 < {reg} or v80 + 3 >= {reg}?'])
             self.assertIn(data['goals'][0], text)
+
+
+if __name__ == "__main__":
+    unittest.main()

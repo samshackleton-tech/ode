@@ -1,7 +1,7 @@
 // Pure-Ode `.statement` and `.proof` streaming record & S-expression parser.
 //
 // Uses a 64-byte local stack mutable byte arena (`SP_ST_SZ = 64`), runs in O(N)
-// time and O(1) space on arbitrary slices `src: &[trace u8]` (`mode == 0` for
+// time and O(1) space on arbitrary slices `src: []vartime u8` (`mode == 0` for
 // `.statement`, `mode == 1` for `.proof`), and emits a 32-byte summary into `out`.
 
 use sp = "sp_parse_spec.ode"

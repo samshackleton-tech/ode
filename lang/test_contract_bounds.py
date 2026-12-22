@@ -167,7 +167,8 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 rows = self.rows(r)
                 self.assertIn(f'below n {limit + 1}', rows)
                 self.assertIn(f'linpre {limit} a2 -1', rows)
-                self.assertTrue(any('(call counter (name a2))' in line for line in rows))
+                # `plus` is given the number and makes the pair of words itself.
+                self.assertTrue(any(line.startswith('def ') and '(call counter (name ' in line for line in rows))
                 self.assertIn('hidden a2', rows)
                 # Admit exactly one extra value at the caller, with the
                 # helper, code and arithmetic evidence held fixed.
@@ -180,7 +181,7 @@ extern "C" fn count(out dst: [4]u32, x: [4]u32, n: u64)
                 # A byte writer that calls a word helper uses the same
                 # numeric bound and spells out the counter at the call.
                 head, caller = example.split('extern "C"')
-                byte_caller = caller.replace('[u32; 4]', '[u8; 16]', 1).replace(
+                byte_caller = caller.replace('[4]u32', '[16]u8', 1).replace(
                     '== plus(x, n)', '== bytes_of(plus(x, counter(n)))')
                 with self.assertRaisesRegex(ode_audit.PackProofError, '4-byte aligned'):
                     self.pack(head + 'extern "C"' + byte_caller, arch)

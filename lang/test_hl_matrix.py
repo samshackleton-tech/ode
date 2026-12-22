@@ -598,7 +598,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
         self.assertLessEqual(len(arm_rows), 77, f"arm64/arm64.tab grew silently ({len(arm_rows)} > 77 rows)")
 
     def test_05_word_buffer_reference_modes_and_out_read_refusal(self):
-        """Word-mode `&out [u32; N]` emits `out`, `&mut [u32; N]` emits `inout`, missing
+        """Word-mode `out [N]u32` emits `out`, `mut [N]u32` emits `inout`, missing
         output clauses and byte-mode `&mut` are refused, and an object that reads `&out`
         before overwriting it is refused by both verifiers on both architectures."""
         spec_def = 'spec fn id4(ws: [4]u32) -> [4]u32 { [ws[0], ws[1], ws[2], ws[3]] }\n'
@@ -634,7 +634,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 out_sym = r_clean["symbol"]
                 out_ocl = r_clean["canonical_ocl"]
 
-                # Verify the exact statement lines emitted for `&out` vs `&mut`.
+                # Verify the exact statement lines emitted for `out` vs `mut`.
                 out_stmt = statement.statement(ode_canon.bind_symbol(out_ocl, out_sym), [(str(clean_o), out_sym)])
                 self.assertEqual(
                     [l for l in out_stmt if l.startswith("arg ")],
@@ -656,7 +656,7 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                     ["arg a0 inout 16", "arg a1 fixed 16"],
                 )
 
-                # Attach the `&out` contract to the sneaky object's machine code, which reads `a0`
+                # Attach the `out` contract to the sneaky object's machine code, which reads `a0`
                 # before overwriting it (while still writing the exact right output words).
                 elf_tgt = "arm64" if arch == "arm64" else "x86-64"
                 merged = ode_audit.merge_elf_objects(
@@ -670,16 +670,16 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
                 vmap = bad.get("verifiers") or {}
                 self.assertEqual(set(vmap), {"odeverify", "verify2"}, bad)
                 for vname, vres in vmap.items():
-                    self.assertFalse(vres["ok"], f"{vname} accepted illegal read of &out on {arch}: {vres}")
+                    self.assertFalse(vres["ok"], f"{vname} accepted illegal read of out on {arch}: {vres}")
                     self.assertIn("only to write", vres["output"], f"{vname} refused for wrong reason on {arch}: {vres}")
 
         # Missing output clauses must stop loudly instead of silently changing permissions,
-        # while byte-mode `&mut [u8; N]` emits `inout` with `hidden` by default unless marked `trace`.
+        # while byte-mode `mut [N]u8` emits `inout` with `hidden` by default unless marked `trace`.
         for bad_ocl, want in (
-            ('contract (out a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&out` parameter `a0`"),
-            ('contract (mut a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&mut` parameter `a0`"),
-            ('contract (out a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&out` parameter `a0`"),
-            ('contract (mut a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`&mut` parameter `a0`"),
+            ('contract (out a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`out` parameter `a0`"),
+            ('contract (mut a0: [8]u8) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`mut` parameter `a0`"),
+            ('contract (out a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`out` parameter `a0`"),
+            ('contract (mut a0: [4]u32) -> u64 {\n    ensures result == 0\n    stack(0)\n}\n', "`mut` parameter `a0`"),
         ):
             with self.subTest(bad_ocl=want):
                 sp = statement.ode.Spec(ode_canon.bind_symbol(bad_ocl, "f"))

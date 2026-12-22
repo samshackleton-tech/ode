@@ -1460,6 +1460,56 @@ enum OutTarget {
     Frame { cw: i64, is_bytes: bool, frame_run: Option<FrameRun> },
 }
 
+/// What a called function's contract says of `n` of the words it writes, from number `lo` of them on: they are
+/// what the definition `g` gives of the things `keys` stands for.
+struct CallPromise<'a> {
+    lo: usize,
+    n: usize,
+    g: &'a str,
+    keys: Vec<FlatKey>,
+}
+
+/// One such promise, `g` used with `args`: its things are worked out in the state at the call.
+fn call_promise<'a>(
+    ctx: &FnCtx<'_>,
+    st: &SymState,
+    wenv: &HashMap<String, WVal>,
+    (lo, n): (usize, usize),
+    (g, args): (&'a str, &[SExpr]),
+) -> Result<CallPromise<'a>, String> {
+    let def = ctx
+        .defs
+        .get(g)
+        .filter(|_| !is_wown(g) && g != "len")
+        .ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
+    let keys = args
+        .iter()
+        .map(|a| weval(ctx, &st.tab, st, wenv, a, 1000))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|vs| flat_keys(&st.tab, &vs))
+        .filter(|ks| ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())))
+        .ok_or("what a called function's contract says of its arguments is not followed")?;
+    if keys.len() != def.params.len() {
+        return Err("a called function's contract uses a definition with another number of things".to_string());
+    }
+    Ok(CallPromise { lo, n, g, keys })
+}
+
+/// The definition and the arguments of `(call G ARGS…)`.
+fn definition_use(items: &[SExpr]) -> Option<(&str, &[SExpr])> {
+    let [call, g, args @ ..] = items else { return None };
+    (call.as_atom() == Some("call")).then_some(())?;
+    Some((g.as_atom()?, args))
+}
+
+/// The list `X` of `(call bytes_of X)`.
+fn bytes_of_what(e: &SExpr) -> Option<&[SExpr]> {
+    match definition_use(e.as_list()?)? {
+        ("bytes_of", [what]) => what.as_list(),
+        _ => None,
+    }
+}
+
 fn after_call(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
@@ -1468,8 +1518,7 @@ fn after_call(
     sp_c: i64,
     tgt: OutTarget,
     m_words: usize,
-    g_nm: &str,
-    keys: Vec<FlatKey>,
+    promises: Vec<CallPromise<'_>>,
     rec_fields: Vec<RecField>,
     clean_out: Option<(i64, usize, usize)>,
 ) {
@@ -1510,12 +1559,15 @@ fn after_call(
     if is_rec {
         st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
         let u = base_v + m_words;
-        st.known_use.add(g_nm, keys, u);
+        for p in promises.into_iter().rev() {
+            st.known_use.add(p.g, p.keys, u);
+        }
         st.known_record.insert(0, (u, rec_fields, ids));
-    } else if is_bytes {
-        st.known_held_b.add(g_nm, keys, ids);
     } else {
-        st.known_held.add(g_nm, keys, ids);
+        let held = if is_bytes { &mut st.known_held_b } else { &mut st.known_held };
+        for p in promises.into_iter().rev() {
+            held.add(p.g, p.keys, ids[p.lo..p.lo + p.n].to_vec());
+        }
     }
 }
 
@@ -2300,9 +2352,9 @@ pub fn do_sym_call(
             None
         }
     } else if passes_mut {
-        return Err("passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract".to_string());
+        return Err("a `mut` array of bytes can be passed to a function only if its contract has one `mut [N]u8` and nothing else to write".to_string());
     } else if !cruns.inouts.is_empty() && c.ensuresw.is_empty() && overlaps_fmut {
-        return Err("passing a local mutable byte arena to an inout callee requires a single byte-mode &mut [u8; N] contract".to_string());
+        return Err("a local array of bytes can be passed as `mut` only to a function whose contract has one `mut [N]u8` and nothing else to write".to_string());
     } else {
         None
     };
@@ -2674,7 +2726,7 @@ pub fn do_sym_call(
         }
         call_touch(ctx, st, &cruns.outs);
         call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
-        let call_b_plan: Result<(bool, usize, usize, i64, &str, usize, &str, Vec<FlatKey>), String> = (|| {
+        let call_b_plan: Result<(bool, usize, usize, i64, &str, usize, CallPromise<'_>), String> = (|| {
             let (run_o, ro, n_o, eval_e) = byte_output(c, &cruns)
                 .ok_or_else(|| "byte-output callee ensures must cover one full out run".to_string())?;
             let call_b_tgt = if let Some((w_idx, first_w, _)) = call_run_write(ctx, st, ro, n_o) {
@@ -2713,32 +2765,11 @@ pub fn do_sym_call(
                     _ => {}
                 }
             }
-            let items = eval_e
+            let used = eval_e
                 .as_list()
-                .ok_or_else(|| "byte-output callee ensures must be a definition call".to_string())?;
-            if items.len() < 2 || items[0].as_atom() != Some("call") {
-                return Err("byte-output callee ensures must be a definition call".to_string());
-            }
-            let g_nm = items[1]
-                .as_atom()
-                .ok_or_else(|| "byte-output callee ensures definition missing".to_string())?;
-            let def = ctx
-                .defs
-                .get(g_nm)
-                .filter(|_| !is_wown(g_nm) && g_nm != "len")
-                .ok_or_else(|| "byte-output callee ensures definition missing".to_string())?;
-            let mut vs = Vec::with_capacity(items.len() - 2);
-            for ae in &items[2..] {
-                let v = weval(ctx, &st.tab, st, &wenv_b, ae, 1000)
-                    .ok_or_else(|| "byte-output callee ensures arguments not followed".to_string())?;
-                vs.push(v);
-            }
-            let ks = flat_keys(&st.tab, &vs)
-                .ok_or_else(|| "byte-output callee ensures keys invalid".to_string())?;
-            if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
-                return Err("byte-output callee ensures keys invalid".to_string());
-            }
-            Ok((is_run, w_idx, first_w, cw, run_o, n_o, g_nm, ks))
+                .and_then(definition_use)
+                .ok_or("a called function's `ensures` that is not what a definition gives: not here yet")?;
+            Ok((is_run, w_idx, first_w, cw, run_o, n_o, call_promise(ctx, st, &wenv_b, (0, n_o / 4), used)?))
         })();
         match call_b_plan {
             Err(what) => {
@@ -2770,7 +2801,8 @@ pub fn do_sym_call(
                 }
                 return Err(what);
             }
-            Ok((is_run, w_idx, first_w, cw, run_o, n_o, g_nm, ks)) => {
+            Ok((is_run, w_idx, first_w, cw, run_o, n_o, promise)) => {
+                let (g_nm, ks) = (promise.g, &promise.keys);
                 entail_below(c, &cenv_num, st, stream)?;
                 let cenv_ret = if c.returns.is_some() {
                     scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?
@@ -2788,17 +2820,17 @@ pub fn do_sym_call(
                     None
                 };
                 let out_rg = if is_run {
-                    out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, &ks, &c.out_bounds, run_o)
+                    out_range_of(ctx, st, w_idx, first_w, n_o, g_nm, ks, &c.out_bounds, run_o)
                 } else {
                     None
                 };
                 let out_tgt = if is_run {
                     OutTarget::Run { w_idx, first_w, is_bytes: true }
                 } else {
-                    let fr = frame_run_of(ctx, st, cw, n_o, g_nm, &ks, &c.out_bounds, run_o);
+                    let fr = frame_run_of(ctx, st, cw, n_o, g_nm, ks, &c.out_bounds, run_o);
                     OutTarget::Frame { cw, is_bytes: true, frame_run: fr }
                 };
-                after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, g_nm, ks, Vec::new(), clean_out);
+                after_call(ctx, c, &c_keeps, st, sp_c, out_tgt, n_o / 4, vec![promise], Vec::new(), clean_out);
                 if is_run {
                     st.range = out_rg;
                 }
@@ -2820,17 +2852,16 @@ pub fn do_sym_call(
         call_touch(ctx, st, &cruns.outs);
     }
     call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
-    if cruns.outs.len() != 1 || c.ensuresw.len() != 1 {
-        return Err("word-output callee must have one output run and one ensuresw".to_string());
+    if cruns.outs.len() != 1 || c.ensuresw.is_empty() {
+        return Err("a called function that writes for its caller, but not one run of words: not here yet".to_string());
     }
     let (ref run_o, ref ro, n_o) = cruns.outs[0];
     let is_inout = cruns.inouts.len() == 1 && cruns.inouts[0] == cruns.outs[0];
     if !(is_inout || cruns.inouts.is_empty()) {
         return Err("word-output callee inout mismatch".to_string());
     }
-    let (ref erun, epart, ref eval_e) = c.ensuresw[0];
-    if erun != run_o || epart.is_some() {
-        return Err("word-output callee ensuresw mismatch".to_string());
+    if c.ensuresw.iter().any(|(erun, _, _)| erun != run_o) {
+        return Err("a called function that writes for its caller, but not one run of words: not here yet".to_string());
     }
     intern_fixed_inputs(ctx, st, c, &c_arg_regs)?;
 
@@ -2895,51 +2926,40 @@ pub fn do_sym_call(
         }
     }
 
-    let items = eval_e.as_list().ok_or("word-output callee ensuresw must be `(call bytes_of ...)`")?;
-    if items.len() != 3 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("bytes_of") {
-        return Err("word-output callee ensuresw must be `(call bytes_of ...)`".to_string());
-    }
-    let inner_e = &items[2];
-    let inner_items = inner_e.as_list().ok_or("word-output callee ensuresw shape not handled")?;
+    // its promise: the run is the bytes of a serialized record, or its parts are those of the words definitions give
+    let no_definition = "a called function's `ensures` that is not what a definition gives: not here yet";
     let mut rec_fields: Vec<RecField> = Vec::new();
-    let (g_nm, g_args): (&str, &[SExpr]) = if inner_items.len() >= 2 && inner_items[0].as_atom() == Some("call") {
-        (inner_items[1].as_atom().ok_or("malformed ensuresw call")?, &inner_items[2..])
-    } else if inner_items.len() == 4 && inner_items[0].as_atom() == Some("let") && cruns.vas.is_empty() {
-        let rec_x = inner_items[1].as_atom().ok_or("malformed record let")?;
-        let call_l = inner_items[2].as_list().ok_or("malformed record call")?;
-        if call_l.len() < 2 || call_l[0].as_atom() != Some("call") {
-            return Err("word-output callee ensuresw shape not handled".to_string());
-        }
-        let g_nm = call_l[1].as_atom().ok_or("malformed record call name")?;
-        let parsed_f = parse_rec_body(rec_x, &inner_items[3])
-            .ok_or("word-output callee serialized record layout invalid")?;
-        let def = ctx.defs.get(g_nm).ok_or("word-output callee serialized record layout invalid")?;
-        let fnames: Vec<&str> = parsed_f.iter().map(|rf| rf.name()).collect();
-        let uniq: HashSet<&str> = fnames.iter().copied().collect();
-        let total_w: usize = parsed_f.iter().map(|rf| rf.nwords()).sum();
-        if total_w != n_o / 4 || uniq.len() != fnames.len() || !returns_record(&fnames, &def.body) {
-            return Err("word-output callee serialized record does not match definition".to_string());
-        }
-        rec_fields = parsed_f;
-        (g_nm, &call_l[2..])
-    } else {
-        return Err("word-output callee ensuresw shape not handled".to_string());
+    let mut promises = Vec::with_capacity(c.ensuresw.len());
+    let record = match c.ensuresw.as_slice() {
+        [(_, None, e)] => bytes_of_what(e).filter(|its| its.len() == 4 && its[0].as_atom() == Some("let")),
+        _ => None,
     };
-
-    let def = ctx
-        .defs
-        .get(g_nm)
-        .filter(|_| !is_wown(g_nm) && g_nm != "len")
-        .ok_or("word-output callee ensuresw definition missing")?;
-    let mut vs = Vec::with_capacity(g_args.len());
-    for ae in g_args {
-        let v = weval(ctx, &st.tab, st, &wenv_w, ae, 1000)
-            .ok_or("word-output callee ensuresw arguments not followed")?;
-        vs.push(v);
-    }
-    let ks = flat_keys(&st.tab, &vs).ok_or("word-output callee ensuresw keys invalid")?;
-    if ks.len() != def.params.len() || !ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
-        return Err("word-output callee ensuresw keys invalid".to_string());
+    if let Some(its) = record {
+        if !cruns.vas.is_empty() {
+            return Err(no_definition.to_string());
+        }
+        let layout = "a called function's serialized record layout does not match the definition";
+        let rec_x = its[1].as_atom().ok_or(layout)?;
+        let used = its[2].as_list().and_then(definition_use).ok_or(no_definition)?;
+        let fields = parse_rec_body(rec_x, &its[3]).ok_or(layout)?;
+        let def = ctx.defs.get(used.0).ok_or(no_definition)?;
+        let fnames: Vec<&str> = fields.iter().map(|rf| rf.name()).collect();
+        let uniq: HashSet<&str> = fnames.iter().copied().collect();
+        let total_w: usize = fields.iter().map(|rf| rf.nwords()).sum();
+        if total_w != n_o / 4 || uniq.len() != fnames.len() || !returns_record(&fnames, &def.body) {
+            return Err(layout.to_string());
+        }
+        promises.push(call_promise(ctx, st, &wenv_w, (0, n_o / 4), used)?);
+        rec_fields = fields;
+    } else {
+        for (_, part, e) in &c.ensuresw {
+            let (first, size) = part.unwrap_or((0, n_o));
+            if first % 4 != 0 || size % 4 != 0 || size == 0 || first > n_o || size > n_o - first {
+                return Err("a called function's `ensures` speaks of what is not whole words within the run it writes".to_string());
+            }
+            let used = bytes_of_what(e).and_then(definition_use).ok_or(no_definition)?;
+            promises.push(call_promise(ctx, st, &wenv_w, (first / 4, size / 4), used)?);
+        }
     }
     entail_below(c, &cenv_num, st, stream)?;
     call_val_arrays_ok(ctx, c, &cruns.vas, sp_c, cw_opt, &wenv_w, st, stream)?;
@@ -2948,7 +2968,7 @@ pub fn do_sym_call(
         Some((cw, _)) => OutTarget::Frame { cw, is_bytes: false, frame_run: None },
         None => OutTarget::Run { w_idx, first_w, is_bytes: false },
     };
-    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, g_nm, ks, rec_fields, clean_out);
+    after_call(ctx, c, &c_keeps, st, sp_c, tgt, n_o / 4, promises, rec_fields, clean_out);
     Ok(())
     })(st_ref);
     body_res?;

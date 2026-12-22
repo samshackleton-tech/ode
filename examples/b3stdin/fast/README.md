@@ -1,7 +1,7 @@
 # `b3stdin-fast`: Full-Performance, End-to-End Verified, Zero-Libc BLAKE3-256
 
 `b3stdin-fast` is a standalone, zero-libc, static Linux ELF64 executable written entirely in Ode
-for both x86-64 (16/32-way AVX-512) and AArch64 (4-way parallel NEON). It reads arbitrary finite
+for both x86-64 (16/32-way AVX-512) and AArch64 (NEON, two groups of four lanes). It reads arbitrary finite
 inputs up to `2^64 - 1` bytes from standard input (`fd 0`), prints the 64 lowercase hexadecimal
 digits of textbook BLAKE3-256 followed by a newline (`65` bytes) to standard output (`fd 1`), and
 exits `0` (or exits `1` on an OS I/O error). Every byte of `.text` (100%) is covered by both
@@ -20,15 +20,17 @@ one block per call (`0.262 GiB/s` on x86-64; `0.494 GiB/s` 1-way NEON kernel on 
   directly into a page-aligned `131,072`-byte stack buffer (`stack(163840)`).
 - **Delayed-pair 54-level Merkle state (`1,792` bytes):** Holding one delayed 128 KiB pair
   `(left64, right64)` beside the 54 chaining-value slots allows `b3_finish128` to resolve whether
-  the final 128 KiB block is the root without peeking ahead, using six single-`&out` library
+  the final 128 KiB block is the root without peeking ahead, using six single-`out` library
   orders that compose cleanly across `_start`.
 - **Wide SIMD kernels in pure Ode:**
   - `x86-64`: 16-lane AVX-512 (`b3_wide.ode`, `b3_twins.ode`, `alice_b3_fast_x86.ode`,
     `needs(avx512)`), hashing 16 chunks in parallel per `compress_group` and 32 chunks per
     `compress32`.
-  - `arm64`: 4-lane parallel NEON (`b3_neon4.ode`, `alice_b3_fast_arm.ode`, `needs=none`),
-    hashing 4 chunks simultaneously across 21 vector registers with `rev32.8h` rotations and a
-    4x4 NEON transpose.
+  - `arm64`: two groups of four NEON lanes (`b3_neon8.ode`, `alice_b3_fast_arm.ode`, `needs=none`),
+    hashing 8 chunks, or merging 8 pairs of chaining values, in one call. The half-rounds of the
+    two groups take turns, so one group works while the other waits for its own results. Each
+    group's result is promised on its own (`ensures cv[0..32] == ..., cv[32..64] == ...`), in the
+    words Carol's contract already had. `b3_neon4.ode` takes 4 chunks at a time in a short tail.
 
 ## Independent Three-Party Composition (Bob, Alice, Carol)
 
@@ -50,8 +52,8 @@ requirements, stack bound, verified `.text` coverage, and negative controls refu
 
 | Target | Carol `.acc` Contract ID (BLAKE3-256 base-32) | `needs` | `stack` | Verified `.text` (100%) | Lean Receipt Controls |
 |---|---|---|---|---|---|
-| `x86-64` | `h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq` | `avx512` | `163840` B | 49 fns, 11,835 insns, 70,897 / 70,897 B | 62 / 62 refused |
-| `arm64` | `6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq` | `none` | `163840` B | 40 fns, 6,525 insns, 26,316 / 26,316 B | 55 / 55 refused |
+| `x86-64` | `h3b4pmvndmyl5w2zd7cbfgytk36soxz6zhjuixa2azj7fv5pqheq` | `avx512` | `163840` B | 49 fns, 11,775 insns, 70,513 / 70,513 B | 62 / 62 refused |
+| `arm64` | `6xaw5gu3pruexddkuc4trgcgcq24hvpz7pdvkxnpn47l27v4mgcq` | `none` | `163840` B | 37 fns, 11,960 insns, 48,044 / 48,044 B | 55 / 55 refused |
 
 ## Lean 4 Mathematical-BLAKE3 Soundness Receipt
 
@@ -108,17 +110,18 @@ AVX-512 compute (`8.37 GiB/s` effective hashing rate). On small inputs up to 128
 `b3stdin-fast-x86_64` finishes faster than the static C `read()`-only baseline because it skips
 libc startup.
 
-### Apple Silicon AArch64 Native Kernel (`b3_side64`, 4-Way NEON, `needs=none`)
+### Apple Silicon AArch64 Native Kernel (`b3_side64`, `needs=none`)
 
-Measured natively on an Apple Silicon AArch64 build host across 8 alternating pairs, comparing
-the earlier 1-way NEON chunk kernel (`examples/b3stdin/alice_blake3_stream.ode`) against the new
-4-way parallel NEON kernel (`alice_b3_fast_arm.ode` `b3_side64`, which also computes all 126
-internal Merkle parent merges per 128 KiB).
+One call of `b3_side64` hashes 64 KiB: 64 chunks and the 63 parents above them. The table gives the
+mean rate of each kernel on an Apple M6 over 60 alternating rounds, in cache, in two separate runs.
+The first two rows do the same work under the same contract, and their outputs were equal on 128
+sides, with counters up to the top of the range. The hand-written kernel hashes the chunks only.
 
-| Workload | Old 1-Way NEON | New 4-Way NEON (`needs=none`) | Speedup |
-|---|---:|---:|---:|
-| `16 MiB` streaming (8 pairs) | `0.494 GiB/s` (`31.637 ms`) | `1.841 GiB/s` (`8.486 ms`) | `3.73x` |
-| `128 KiB` L2-hot (512 iters) | `0.586 GiB/s` | `1.982 GiB/s` | `3.38x` |
+| Kernel | First run | Second run |
+|---|---:|---:|
+| Before: one group of four lanes, parents one at a time | 1.97 GiB/s | 1.97 GiB/s |
+| Now: two groups of four lanes, parents eight at a time | 3.44 GiB/s | 3.44 GiB/s |
+| Hand-written eight-lane NEON kernel, no parents | 4.08 GiB/s | 4.09 GiB/s |
 
 ## Running the Full Test & Receipt Suite
 
@@ -134,26 +137,25 @@ error handling.
 
 ## Language and Toolchain Findings From Building `b3stdin-fast`
 
-Building and verifying `b3stdin-fast` end-to-end turned up eight concrete opportunities to improve
-Ode, Accord, and the toolchain (item 1 is fixed and covered by a causal parity test in this
-commit; items 2-8 are recorded for follow-up):
+Building and verifying `b3stdin-fast` end-to-end turned up ten concrete opportunities to improve
+Ode, Accord, and the toolchain (items 1 and 9 are done; the others are recorded for follow-up):
 
 1. **Fixed (`ExecRead.lean` and `verify2-rs/src/exec_read.rs`):** Both standalone executable `.acc`
-   parsers missed the built-in `words(...)` seed for `[u32; M]` `spec fn`s taking only byte-array
+   parsers missed the built-in `words(...)` seed for `[M]u32` `spec fn`s taking only byte-array
    parameters, and `verify2-rs` omitted `le_bytes(eb, ...)` wrapping for non-word-mode fixed
    multi-byte arrays. Both are now aligned with `lang/ode2_ocl.py` and guarded by
    `test_exec_read_words_seed_and_le_bytes_parity` in `lang/test_b3stdin_exec.py`.
 2. **High-level `.ode` `executable` entry points:** Writing `_start` directly in Ode source would
    eliminate Python assembly builders such as `bob_fast_runner.py`.
-3. **`ExecVerify.lean` `stepCall` support for `&mut` and multi-`&out` callees:** Supporting `&mut`
+3. **`ExecVerify.lean` `stepCall` support for `mut` and multi-`out` callees:** Supporting `mut`
    state updates and multi-output calls from `_start` would remove `b3_copy_state` and avoid
    splitting 128 KiB hashing into separate `b3_side64` calls.
 4. **Empty `stdinSlice` and two-sided disjointness in `ExecVerify.lean`:** Allowing `len == 0`
    in `checkSubstSpans` and checking both sides of span disjointness in `keepDisjointReadSpecs`
    would simplify streaming loop invariants.
-5. **Early return with `&mut [u32; 8]` left as passed:** Returning early without storing back to an
-   `&mut` word array currently requires a dummy load/store to satisfy the word-run postcondition.
-6. **`Core.lean` `counter(r)` plainness and `trace u64` vs `trace usize`:** Surfacing the
+5. **Early return with `mut [8]u32` left as passed:** Returning early without storing back to an
+   `mut` word array currently requires a dummy load/store to satisfy the word-run postcondition.
+6. **`Core.lean` `counter(r)` plainness and `vartime u64` vs `vartime usize`:** Surfacing the
    integer/word type distinction cleanly in diagnostics would remove a recurring spec friction.
 7. **`seval` around `each` comprehensions and multi-variable `decreases`:** Allowing `let`/`if`
    around `each` in `Core.lean` and lexicographic `decreases` in `statement.py` would simplify
@@ -162,3 +164,9 @@ commit; items 2-8 are recorded for follow-up):
    `v8..v15` in `lang/ode_hl.py` would widen AArch64 SIMD kernels from 22 to 30 live vector
    registers, and removing shared module state during `ode_audit.pack_verified` would make
    multithreaded packing safe alongside `ProcessPoolExecutor`.
+9. **Done (word arrays in parts):** A function can promise two halves of one array separately, and
+   its caller can use each promise (`paper/PROPOSALS/word-arrays-in-parts.md`). The two-group kernel
+   needed this: without it, Carol's contract would have had to speak of eight lanes.
+10. **Words in general registers:** The verifiers follow a `u32` in a general register through `+%`,
+   but not through `^`. The fastest hand-written Arm kernel runs scalar lanes beside the NEON
+   lanes, and a verified one would need that.

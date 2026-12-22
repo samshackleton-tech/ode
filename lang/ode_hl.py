@@ -2124,7 +2124,7 @@ class HLLower:
 
         # 3. Automatic `u8`/`u16`/`u32` range bounds for loop-carried outer bounded variables AND
         #    declared `u8`/`u16`/`u32` locals named in a `join invariant` (`is_join`), so narrowing
-        #    types like `var v: trace u8` keep `0 <= v <= 255` across `join` without repeating it.
+        #    types like `var v: vartime u8` keep `0 <= v <= 255` across `join` without repeating it.
         is_join = (decreases is None)
         if is_join:
             join_mentioned = set()

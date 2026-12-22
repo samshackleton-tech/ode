@@ -64,11 +64,39 @@ An EXPRESSION is written with brackets: (num 1) (name x) (bin + A B) (ifx C A B)
 It answers `shown` (every function of the statement meets its contract), or what it needs or why it
 refuses and, on a last line `in NAME`, of which function; it ends with 0 only for `shown`.
 Reading this text is not covered by any theorem.
+
+`odeverify --read ACC` prints what the verifier makes of an executable's contract: each definition, and what the
+program writes, in the brackets above.
 -/
 open Ode Ode.Arithmetic
 
+partial def shown : SExpr → String
+  | .num n => s!"(num {n})"
+  | .name x => s!"(name {x})"
+  | .bin op a b => s!"(bin {op} {shown a} {shown b})"
+  | .ifx c a b => s!"(ifx {shown c} {shown a} {shown b})"
+  | .index a i => s!"(index {shown a} {shown i})"
+  | .slice a lo hi => s!"(slice {shown a} {shown lo} {shown hi})"
+  | .each e x a b => s!"(each {shown e} {x} {shown a} {shown b})"
+  | .letx x e rest => s!"(let {x} {shown e} {shown rest})"
+  | .call f args => s!"(call {f}{items args})"
+  | .list args => s!"(list{items args})"
+  | .withx a puts => s!"(with {shown a}{items puts})"
+  | .field e x => s!"(field {shown e} {x})"
+  | e => s!"(other {repr e})"
+where items : SExpr → String
+  | .cons a rest => " " ++ shown a ++ items rest
+  | _ => ""
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--read", acc] =>
+    match ExecRead.parseExecOcl false (← IO.FS.readBinFile acc) with
+    | .error e => IO.println s!"refused: {e}"; return 1
+    | .ok (defs, spec) =>
+      for d in defs do IO.println s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
+      IO.println s!"stdout {shown spec.outExpr}"
+      return 0
   | [tablePath, statementPath, proofPath] =>
     let table ← match readTable (← IO.FS.readFile tablePath) with
       | .ok t => pure t
@@ -93,5 +121,5 @@ def main (args : List String) : IO UInt32 := do
       return 0
     | .error why => IO.println why; return 1
   | _ =>
-    IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF SYMBOL ..."
+    IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF SYMBOL ...\nodeverify --read ACC"
     return 2

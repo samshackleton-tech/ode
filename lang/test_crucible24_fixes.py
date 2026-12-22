@@ -171,7 +171,7 @@ extern "C" fn top_repeat(out o: Box1, x: u64)
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
     def test_04_byte_prefix_le_bytes_strided_spec_both_isas(self):
-        """Byte-indexed prefix `out[0..off] == f(...)[0..off]` on `out: &out [u8; 32]` against
+        """Byte-indexed prefix `out[0..off] == f(...)[0..off]` on `out: out [32]u8` against
         `le_bytes(8, [...])` normalizes cleanly to element units; misaligned bounds are refused."""
         src = """spec fn seq4(base: nat) -> [32]u8 {
     le_bytes(8, [base + j for j in 0..4])

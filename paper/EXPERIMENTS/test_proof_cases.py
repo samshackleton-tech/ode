@@ -136,3 +136,7 @@ class TestCaseScope(unittest.TestCase):
                 later = view.inspect(obj, expect=cid, line=105)['detail']
                 self.assertEqual([a['line'] for a in later['case_path']], [second['line']])
                 self.assertEqual(later['pc'], second['pc'])
+
+
+if __name__ == "__main__":
+    unittest.main()

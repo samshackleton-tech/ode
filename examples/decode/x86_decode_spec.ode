@@ -1,7 +1,7 @@
 // Canonical pure specification of the 184-way / 119-row variable-length x86-64 decoder
 // for `core/x86.tab`.
 //
-// Return packing (`u64<0..16777216>`):
+// Return packing (`u64 in 0..16777216`):
 //   0                                                  => invalid / non-canonical bytes
 //   (row_id << 16) | (way_id << 8) | (need << 4) | len => valid canonical instruction
 //     row_id in 1..=119  (1-based row index in `core/x86.tab`)

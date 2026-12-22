@@ -638,7 +638,7 @@ structure FrameRun where
 
 abbrev FrameRun.byteLen (fr : FrameRun) : Nat := fr.len * fr.elemBytes
 
-/-- Where a tracked mutable byte array lives: either an external caller `&mut [u8; N]` run
+/-- Where a tracked mutable byte array lives: either an external caller `mut [N]u8` run
 (`out w`, `ctx.contract.outs[w]`) or an initialized local stack frame arena (`frame cw n`,
 entry-relative offset `cw`, positive byte length `n`). -/
 inductive MutKey where
@@ -668,7 +668,7 @@ structure Sym where
   known : List Known := []        -- what is known of numbers that are no rows
   q : SMarks := {}                -- what is known not to be marked
   range : Option RangeF := none   -- what a place says a loop has written so far, where one says so
-  muts : List (MutKey × (SVal × Bool)) := []  -- byte-mode mutable byte arrays: caller `&mut [u8; N]` (`.out w`) and initialized local stack arenas (`.frame cw n`)
+  muts : List (MutKey × (SVal × Bool)) := []  -- byte-mode mutable byte arrays: caller `mut [N]u8` (`.out w`) and initialized local stack arenas (`.frame cw n`)
   mutBytes : List (Nat × SVal × Row) := []  -- (unknown, base byte-list SVal, offset): memoized byte of `.inRun` or `.mutCall`
   stackAt : Option (Row × List (Int × Row) × List (Row × List Nat)) := none   -- the stack pointer, the frame's cells and the spills as they were when `settle` last showed the stack's facts: advice, and nothing rests on it
   deriving Inhabited
@@ -5072,7 +5072,7 @@ def mutEq (ctx : Ctx) (s : Sym) (mv1 mv2 : SVal) : V Sym :=
 Matches `verify2-rs` (`200`). -/
 def MUT_FUEL : Nat := 200
 
-/-- Check a full-run `ensures` on a byte-mode mutable `&mut [u8; N]` run via `evalMutSpec` + `mutEq`. -/
+/-- Check a full-run `ensures` on a byte-mode mutable `mut [N]u8` run via `evalMutSpec` + `mutEq`. -/
 def symEnsureMut (ctx : Ctx) (env : List (String × SVal)) (s : Sym) (e : Ensure) (w n : Nat) : V Sym :=
   if e.lo != .num 0 || e.hi != .num (n : Int) then
     refuse "partial-range `ensures` on a mutable byte run: not here yet"
@@ -6513,7 +6513,7 @@ def findRunSlice (ctx : Ctx) (s : Sym) (b : Nat) (lenRow : Row) : Option (Nat ×
 /-- So many bytes from where the stack pointer was at entry: where a register points, if into the frame. -/
 def frameAt (s : Sym) (r : Nat) : Option Int := Lin.isConst (Lin.sub (s.reg r) (Lin.var RSP))
 
-/-- Does `c` have the single byte-mode `&mut [u8; N]` helper contract shape?
+/-- Does `c` have the single byte-mode `mut [N]u8` helper contract shape?
 Requires `c.inouts = [(run, ro, n)]`, `c.outs = [(run, ro, n)]`, `c.ensures = [e]` covering `0..n`
 of `run`, and empty word/fixed/valArray/lane/table/mbound/outBound/named-result clauses. -/
 def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
@@ -6528,7 +6528,7 @@ def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
     | _, _, _ => none
   else none
 
-/-- Does `c` have the single write-only byte-mode `&out [u8; N]` contract shape suitable for
+/-- Does `c` have the single write-only byte-mode `out [N]u8` contract shape suitable for
 initializing a local stack mutable byte arena? -/
 def frameOutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
   if c.inouts.isEmpty && c.ensuresW.isEmpty && c.fixeds.isEmpty && c.valArrays.isEmpty &&
@@ -6551,7 +6551,7 @@ def frameReadDisjoint (c : Contract) (s : Sym) (cw : Int) (n : Nat) : Bool :=
     | _, _ => true
 
 /-- Does register `r` in state `s` hold the exact base (offset `0`) of either a caller byte-mode
-`&mut [u8; n]` run (`.out w`) or an initialized local stack mutable byte arena (`.frame cw n`),
+`mut [n]u8` run (`.out w`) or an initialized local stack mutable byte arena (`.frame cw n`),
 with exact length `n` and a tracked entry `(mv, bc)` in `s.muts`? -/
 def callerMutAt (ctx : Ctx) (s : Sym) (r n : Nat) : Option (MutKey × SVal × Bool) :=
   match findOut (s.reg r) ctx.contract.outs 0 with
@@ -6612,7 +6612,7 @@ def callCleanFrameOut (ctx : Ctx) (s : Sym) (c : Contract) : Option (Int × Nat 
     else none
   | _, _, _ => none
 
-/-- When `c` is a single byte-mode `&mut [u8; N]` helper passed caller target `k` at offset `0` with
+/-- When `c` is a single byte-mode `mut [N]u8` helper passed caller target `k` at offset `0` with
 exact length `n`, and its ensures expression `e.value` is trace-clean in `c`, return `some k` so
 `postCallMarks` clears all bytes of `c.inOut` and `symCallMut` marks target `k` clean. -/
 def callCleanMutOut (ctx : Ctx) (s : Sym) (c : Contract) : Option MutKey :=
@@ -7208,8 +7208,26 @@ def partNodes (ctx : Ctx) (s : Sym) : List (String × Kind) → List Nat → Lis
   | _ :: args, _ :: regs => partNodes ctx s args regs
   | _, _ => []
 
-/-- Shared base for `Sym.afterCallW` and `Sym.afterCallF`: allocates `m` fresh 32-bit word unknowns and records `g(keys)`. -/
-abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (g : String) (keys : List Key) (bytes : Bool) (recFields : List RecField) : List Nat × Sym :=
+/-- What a called function's contract says of `n` of the words it writes, from number `lo` of them on: they
+are what the definition `g` gives of the things `keys` stands for. -/
+structure CallPromise where
+  lo : Nat
+  n : Nat
+  g : String
+  keys : List Key
+
+/-- The items of a list that a promise speaks of. -/
+def CallPromise.of {α : Type} (p : CallPromise) (l : List α) : List α := (l.drop p.lo).take p.n
+
+/-- What a call adds to what is known, `ids` being the terms of all the words it writes: one fact for each promise
+(for a serialized record, that the unknown `u` is the record and that the words are its fields). -/
+def promiseFacts (ps : List CallPromise) (ids : List Nat) (u : Nat) (bytes : Bool) (recFields : List RecField) : List Known :=
+  if !recFields.isEmpty then ps.map (fun p => Known.use p.g p.keys u) ++ [Known.record u recFields ids]
+  else ps.map fun p => if bytes then Known.heldB p.g p.keys (p.of ids) else Known.held p.g p.keys (p.of ids)
+
+/-- Shared base for `Sym.afterCallW` and `Sym.afterCallF`: allocates `m` fresh 32-bit word unknowns and records what
+each promise says of its words. -/
+abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (ps : List CallPromise) (bytes : Bool) (recFields : List RecField) : List Nat × Sym :=
   let base := s.nvars + c.regs
   let made := termsOf wAtom ((List.range m).map fun k => Lin.var (base + k)) s.tab
   let isRec := !recFields.isEmpty
@@ -7221,13 +7239,12 @@ abbrev Sym.afterCallWords (c : Contract) (s : Sym) (sp : Int) (m : Nat) (g : Str
                ((c.scratch.map fun r => ranged (s.nvars + r)).flatten ++ s.facts),
       nvars := base + m + (if isRec then 1 else 0),
       tab := made.2,
-      known := (if isRec then [Known.use g keys u, Known.record u recFields made.1]
-                else [if bytes then Known.heldB g keys made.1 else Known.held g keys made.1]) ++ s.known,
+      known := promiseFacts ps made.1 u bytes recFields ++ s.known,
       range := none })
 
 /-- The state after a call of a function that has written `m` words of the run `w`, from word `o` on. -/
-def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String) (keys : List Key) (bytes : Bool := false) (recFields : List RecField := []) (rg : Option RangeF := none) : Sym :=
-  let (ids, st) := s.afterCallWords c sp m g keys bytes recFields
+def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (ps : List CallPromise) (bytes : Bool := false) (recFields : List RecField := []) (rg : Option RangeF := none) : Sym :=
+  let (ids, st) := s.afterCallWords c sp m ps bytes recFields
   { st with
     intact := s.intact.filter (· != w),
     wroteW := ((List.range m).map fun k => (w, o + k, ids.getD k 0)) ++
@@ -7235,9 +7252,9 @@ def Sym.afterCallW (c : Contract) (s : Sym) (sp : Int) (w o m : Nat) (g : String
     range := rg }
 
 /-- The state after a call of a function that has written `m` words (an even count) of the frame, from `c` bytes from entry SP. -/
-def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (g : String) (keys : List Key) (recFields : List RecField := []) (bytes : Bool := false) (fr : Option FrameRun := none) : Sym :=
+def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (ps : List CallPromise) (recFields : List RecField := []) (bytes : Bool := false) (fr : Option FrameRun := none) : Sym :=
   let base := s.nvars + ct.regs
-  let (_, st) := s.afterCallWords ct sp m g keys bytes recFields
+  let (_, st) := s.afterCallWords ct sp m ps bytes recFields
   { st with
     frame := ((List.range (m / 2)).map fun (j : Nat) =>
                 (c + 8 * (j : Int), Lin.add (Lin.var (base + 2 * j)) (Lin.scale W32i (Lin.var (base + 2 * j + 1))))) ++
@@ -7250,33 +7267,52 @@ def Sym.afterCallF (ct : Contract) (s : Sym) (sp c : Int) (m : Nat) (g : String)
 
 /-- What a call of a function that writes a run of words is taken by: the part of a run of this function
 that it writes (the run's number among the runs given to write, the part's first word, and how many words
-the part has), the definition its contract names, the keys of the things the definition is used with
-there, the table with the words of the parts handed over put in, and (if serialized record) its fields. -/
+the part has), what its contract promises of those words, the table with the words of the parts handed
+over put in, and (if serialized record) its fields. -/
 structure CallW where
   w : Nat
   first : Nat
   words : Nat
-  g : String
-  keys : List Key
+  promises : List CallPromise
   tab : Tab
   recFields : List RecField := []
   env : List (String × WVal) := []
 
-abbrev callWFinish (s : Sym) (T : Tab) (w o nw : Nat) (g : String) (d : Def) (vs : List WVal)
-    (fields : List RecField) (env : List (String × WVal)) : Except String CallW :=
-  match flatKeys T.find vs with
-  | some keys =>
-    if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
-    else if d.params.length == keys.length then .ok ⟨w, o, nw, g, keys, T, fields, env⟩
-    else .error "a called function's contract uses a definition with another number of things"
-  | none => .error "what a called function's contract says of its arguments is not followed"
+/-- One promise of the called function, `n` words from number `lo` on being what `g` gives of `args`: its things
+are worked out in the state at the call. -/
+def callPromise (ctx : Ctx) (s : Sym) (T : Tab) (env : List (String × WVal)) (lo n : Nat) (g : String) (args : SExpr) :
+    Except String CallPromise :=
+  if own.contains g || g == "len" then
+    .error "a called function's `ensures` that is not what a definition gives: not here yet"
+  else match wevalList (weval ctx T.find { s with tab := T } WFUEL env) args, findDef ctx.defs g with
+  | some vs, some d =>
+    match flatKeys T.find vs with
+    | some keys =>
+      if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
+      else if d.params.length == keys.length then .ok ⟨lo, n, g, keys⟩
+      else .error "a called function's contract uses a definition with another number of things"
+    | none => .error "what a called function's contract says of its arguments is not followed"
+  | _, _ => .error "what a called function's contract says of its arguments is not followed"
+
+/-- What the clauses of the contract promise of the run's `n` bytes: each speaks of whole words within the run. -/
+def callPromises (ctx : Ctx) (s : Sym) (T : Tab) (env : List (String × WVal)) (n : Nat) : List EnsureW → Except String (List CallPromise)
+  | [] => .ok []
+  | e :: es =>
+    if !(e.first % 4 = 0 ∧ e.size n % 4 = 0 ∧ 0 < e.size n ∧ e.first + e.size n ≤ n) then
+      .error "a called function's `ensures` speaks of what is not whole words within the run it writes"
+    else match e.value with
+    | .call "bytes_of" (.cons (.call g args) .nil) =>
+      match callPromise ctx s T env (e.first / 4) (e.size n / 4) g args, callPromises ctx s T env n es with
+      | .ok p, .ok ps => .ok (p :: ps)
+      | .error what, _ | _, .error what => .error what
+    | _ => .error "a called function's `ensures` that is not what a definition gives: not here yet"
 
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
 def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (inFrame : Bool) (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
-  match c.outs, c.ensuresW with
-  | [(run, r, n)], [e] =>
+  match c.outs with
+  | [(run, r, n)] =>
     let isInout := c.inouts == [(run, r, n)]
-    if !((isInout || c.inouts.isEmpty) && e.run == run && e.part.isNone) then
+    if !((isInout || c.inouts.isEmpty) && !c.ensuresW.isEmpty && c.ensuresW.all fun e => e.run == run) then
       .error "a called function that writes for its caller, but not one run of words: not here yet"
     else
       let T := (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2
@@ -7287,27 +7323,22 @@ def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (i
         match calleeW ctx c s ids outSpan c.args c.argRegs with
         | none => .error "a called function is given a run that is no part of a run this function was given to read"
         | some env =>
-          -- its promise: the run is the bytes of the words a definition gives of its arguments, or a serialized record
-          match e.value with
-          | .call f (.cons (.call g args) .nil) =>
-            if f == "bytes_of" && !own.contains g && g != "len" then
-              match wevalList (weval ctx T.find { s with tab := T } WFUEL env) args, findDef ctx.defs g with
-              | some vs, some d => callWFinish s T w o (n / 4) g d vs [] env
-              | _, _ => .error "what a called function's contract says of its arguments is not followed"
-            else .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
-          | .call f (.cons (.letx x (.call g args) body) .nil) =>
-            if f == "bytes_of" && !own.contains g && g != "len" && c.valArrays.isEmpty then
-              match parseRecBody x body, wevalList (weval ctx T.find { s with tab := T } WFUEL env) args, findDef ctx.defs g with
-              | some fields, some vs, some d =>
-                let fnames := fields.map RecField.name
-                if (fields.map RecField.nwords).sum == n / 4 && allDistinct fnames &&
-                   returnsRecord fnames d.body && !fields.isEmpty then
-                  callWFinish s T w o (n / 4) g d vs fields env
-                else .error "a called function's serialized record layout does not match the definition"
-              | _, _, _ => .error "what a called function's contract says of its arguments is not followed"
-            else .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
-          | _ => .error "a called function's `ensures` that is not the bytes of the words a definition gives: not here yet"
-  | _, _ => .error "a called function that writes for its caller, but not one run of words: not here yet"
+          -- its promise: the run is the bytes of a serialized record, or its parts are those of the words definitions give
+          match c.ensuresW with
+          | [⟨_, .call "bytes_of" (.cons (.letx x (.call g args) body) .nil), none⟩] =>
+            if !c.valArrays.isEmpty then .error "a called function's `ensures` that is not what a definition gives: not here yet"
+            else match parseRecBody x body, findDef ctx.defs g, callPromise ctx s T env 0 (n / 4) g args with
+            | some fields, some d, .ok p =>
+              let fnames := fields.map RecField.name
+              if (fields.map RecField.nwords).sum == n / 4 && allDistinct fnames &&
+                 returnsRecord fnames d.body && !fields.isEmpty then .ok ⟨w, o, n / 4, [p], T, fields, env⟩
+              else .error "a called function's serialized record layout does not match the definition"
+            | _, _, _ => .error "what a called function's contract says of its arguments is not followed"
+          | es =>
+            match callPromises ctx s T env n es with
+            | .ok ps => .ok ⟨w, o, n / 4, ps, T, [], env⟩
+            | .error what => .error what
+  | _ => .error "a called function that writes for its caller, but not one run of words: not here yet"
 
 mutual
 /-- Structural + symbolic equivalence of two `valArray` entry expressions (for slicing a caller's `valArray`
@@ -7431,7 +7462,7 @@ def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
         -- what its contract asks of the numbers it is given
         callBoundsOk s c
         callValArraysOk ctx { s with tab := plan.tab } sp none plan.env c
-        pure (Sym.afterCallW c { s with tab := plan.tab } sp plan.w plan.first plan.words plan.g plan.keys false plan.recFields)
+        pure (Sym.afterCallW c { s with tab := plan.tab } sp plan.w plan.first plan.words plan.promises false plan.recFields)
 
 /-- A call of a function that writes a run of words: the run of this function that it is given a part of
 is first taken as written with the words it held at entry, where nothing was written to it yet. -/
@@ -7467,7 +7498,7 @@ def symCallF' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
             | .ok plan => do
               callBoundsOk s0 c
               callValArraysOk ctx { s0 with tab := plan.tab } sp (some (cw, n)) plan.env c
-              pure (Sym.afterCallF c { s0 with tab := plan.tab } sp cw plan.words plan.g plan.keys plan.recFields)
+              pure (Sym.afterCallF c { s0 with tab := plan.tab } sp cw plan.words plan.promises plan.recFields)
       | _ => refuse "a called function that writes for its caller, but not one run of words it also reads: not here yet"
 
 /-- Such a call: the words of the parts of the frame it is given are first put into the table. -/
@@ -7597,7 +7628,7 @@ def outRangeOf (ctx : Ctx) (s : Sym) (w first n : Nat) (g : String) (keys : List
 whole 8-byte cells of the caller's local stack frame (`frame`). -/
 inductive CallBPlan where
   | out (plan : CallW) (rg : Option RangeF)
-  | frame (cw : Int) (words : Nat) (g : String) (keys : List Key) (fr : Option FrameRun)
+  | frame (cw : Int) (words : Nat) (p : CallPromise) (fr : Option FrameRun)
 
 def callInputError (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int × Nat)) : String :=
   "a called function is given a run of bytes that is no part of a run of bytes this function was given" ++
@@ -7634,26 +7665,18 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
               -- its promise: the run is the list a definition gives of its arguments
               match e.value with
               | .call g args =>
-                if !own.contains g && g != "len" then
-                  match wevalList (weval ctx s.tab.find s WFUEL env) args, findDef ctx.defs g with
-                  | some vs, some d =>
-                    match flatKeys s.tab.find vs with
-                    | some keys =>
-                      if !(keys.all (Key.ok s.nvars s.tab.size)) then .error "what a called function's contract says of its arguments is not followed"
-                      else if d.params.length == keys.length then
-                        match tgt with
-                        | .inl (w, o) => .ok (.out ⟨w, o, n / 4, g, keys, {}, [], []⟩ (outRangeOf ctx s w o n g keys c.outBounds run))
-                        | .inr cw => .ok (.frame cw (n / 4) g keys (frameRunOf ctx s cw n g keys c.outBounds run))
-                      else .error "a called function's contract uses a definition with another number of things"
-                    | none => .error "what a called function's contract says of its arguments is not followed"
-                  | _, _ => .error "what a called function's contract says of its arguments is not followed"
-                else .error "a called function's `ensures` that is not the list a definition gives: not here yet"
-              | _ => .error "a called function's `ensures` that is not the list a definition gives: not here yet"
+                match callPromise ctx s s.tab env 0 (n / 4) g args with
+                | .error what => .error what
+                | .ok p =>
+                  match tgt with
+                  | .inl (w, o) => .ok (.out ⟨w, o, n / 4, [p], {}, [], []⟩ (outRangeOf ctx s w o n p.g p.keys c.outBounds run))
+                  | .inr cw => .ok (.frame cw (n / 4) p (frameRunOf ctx s cw n p.g p.keys c.outBounds run))
+              | _ => .error "a called function's `ensures` that is not what a definition gives: not here yet"
       | _, _ => .error "a called function's `ensures` of a part of the run it writes: not here yet"
     | _, _ => .error "a called function that writes for its caller, but not one run: not here yet"
 
 /-- Initialize a local stack mutable byte arena at `[cw, cw + n)` via a single write-only
-byte-ensuring `&out [u8; N]` callee (`frameOutCalleeOf c = some (_, ro, n, e)`), supporting any
+byte-ensuring `out [N]u8` callee (`frameOutCalleeOf c = some (_, ro, n, e)`), supporting any
 positive length `n > 0` and any `evalPlaceMut`-supported postcondition expression. -/
 def symCallFrameInit (ctx : Ctx) (s : Sym) (c : Contract) (cw : Int) (n : Nat) (e : Ensure) : V Sym :=
   match s.sp with
@@ -7671,7 +7694,7 @@ def symCallFrameInit (ctx : Ctx) (s : Sym) (c : Contract) (cw : Int) (n : Nat) (
       pure { s1 with muts := setMut s1.muts (.frame cw n) mvPost' cleanPost }
 
 /-- Is `e` a call to a strided `le_bytes(eb, ...)` (`eb != 1`, e.g. `u16`/`u32`/`u64` struct/word)
-definition rather than a `[u8; N]` byte-arena definition? -/
+definition rather than a `[N]u8` byte-arena definition? -/
 def isStridedLeBytes (ctx : Ctx) : SExpr → Bool
   | .call g _ =>
     match findDef ctx.defs g with
@@ -7701,15 +7724,15 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
       | .ok (.out plan rg) => do
         -- what its contract asks of the numbers it is given
         callBoundsOk s c
-        assumeCallRet ctx c s (Sym.afterCallW c s sp plan.w plan.first plan.words plan.g plan.keys true [] rg)
-      | .ok (.frame cw words g keys fr) => do
+        assumeCallRet ctx c s (Sym.afterCallW c s sp plan.w plan.first plan.words plan.promises true [] rg)
+      | .ok (.frame cw words p fr) => do
         callBoundsOk s c
-        let t ← assumeCallRet ctx c s (Sym.afterCallF c s sp cw words g keys [] true fr)
-        match frameOutCalleeOf c, listMapOption (keyToSVal ctx s) keys with
+        let t ← assumeCallRet ctx c s (Sym.afterCallF c s sp cw words [p] [] true fr)
+        match frameOutCalleeOf c, listMapOption (keyToSVal ctx s) p.keys with
         | some (_, _, n, _), some svals =>
           if ctx.contract.valArrays.isEmpty && decide (-(ctx.contract.stack : Int) ≤ cw) && decide (n == 4 * words) then
             let cleanPost := (callCleanFrameOut ctx s c).isSome
-            pure { t with muts := setMut t.muts (.frame cw n) (.mutCall n g svals) cleanPost }
+            pure { t with muts := setMut t.muts (.frame cw n) (.mutCall n p.g svals) cleanPost }
           else pure t
         | _, _ => pure t
 
@@ -8294,7 +8317,7 @@ def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   else if c.outs.any (fun x => (frameAt s x.2.1).isSome) then symCallF ctx s c
   else symCallW ctx s c
 
-/-- A call of a single byte-mode `&mut [u8; N]` helper (`mutCalleeOf c = some (run, ro, n, e)`)
+/-- A call of a single byte-mode `mut [N]u8` helper (`mutCalleeOf c = some (run, ro, n, e)`)
 passed either an external caller `mutRun` (`.out w`) or an initialized local stack mutable byte arena
 (`.frame cw n`) at exact offset `0` and exact length `n`. Evaluates `c.returns` via `assumeCallRet` in
 pre-call `calleeEnv` (binding `run := mvCur`), evaluates `e.value` lazily via `evalPlaceMut` (witnessed
@@ -8351,9 +8374,9 @@ def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
         pure s'
   | none =>
     if callPassesMutRun ctx s c then
-      refuse "passing a byte-mode mutable run to a callee requires a single byte-mode &mut [u8; N] contract"
+      refuse "a `mut` array of bytes can be passed to a function only if its contract has one `mut [N]u8` and nothing else to write"
     else if !c.inouts.isEmpty && c.ensuresW.isEmpty && callOverlapsFrameMut s c then
-      refuse "passing a local mutable byte arena to an inout callee requires a single byte-mode &mut [u8; N] contract"
+      refuse "a local array of bytes can be passed as `mut` only to a function whose contract has one `mut [N]u8` and nothing else to write"
     else do
       callPreOk ctx s name c
       let s' ← symCall' ctx s c

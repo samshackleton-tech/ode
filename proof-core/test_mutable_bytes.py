@@ -9,10 +9,10 @@ Covers all 6 mandatory control groups on both x86-64 and AArch64 across both ind
      1/2/4/8 widths, newest-write fast path, older-write with disequality, ambiguous-alias refusal)
   3. Bounds & mode guards (OOB, negative, v>=256, mixed ensures/ensuresW, partial range, outbelow,
      vector/word store to mutRun, callee mutRun refusal)
-  4. Per-byte trace noninterference (kept-out-of-trace index refusal, default `&mut [u8; N]` dirty
-     read refusal, `&mut [trace u8; N]` clean read shown, clean overwrite at `i` clean while `i+1`
-     stays dirty, dirty overwrite on `&mut [trace u8; N]` dirty while other bytes stay clean)
-  5. Scale & O(k) verification (64 B, 65,536 B, and 1,048,576 B `&mut` runs < 2 s each, flat proof size)
+  4. Per-byte trace noninterference (kept-out-of-trace index refusal, default `mut [N]u8` dirty
+     read refusal, `mut [N]vartime u8` clean read shown, clean overwrite at `i` clean while `i+1`
+     stays dirty, dirty overwrite on `mut [N]vartime u8` dirty while other bytes stay clean)
+  5. Scale & O(k) verification (64 B, 65,536 B, and 1,048,576 B `mut` runs < 2 s each, flat proof size)
   6. 3-way differential fuzz (`odeverify` vs `ode-verify2` vs concrete semantics over 30 random programs)
 """
 
@@ -395,9 +395,9 @@ extern "C" fn ordered_reread(mut st: [16]u8, i: vartime u64 in 0..16, j: vartime
                 self.assertNotIn("no row of the table", out_r, f"{label} failed decoding in verify2: {out_r}")
 
     def test_04_per_byte_trace_noninterference(self):
-        """Control 4: kept-out-of-trace index refusal; default `&mut [u8; N]` dirty read refusal;
-        `&mut [trace u8; N]` clean read shown; clean overwrite at `i` makes `i` clean while
-        `i+1` stays dirty; dirty overwrite on `&mut [trace u8; N]` keeps other bytes clean."""
+        """Control 4: kept-out-of-trace index refusal; default `mut [N]u8` dirty read refusal;
+        `mut [N]vartime u8` clean read shown; clean overwrite at `i` makes `i` clean while
+        `i+1` stays dirty; dirty overwrite on `mut [N]vartime u8` keeps other bytes clean."""
         # 4a. Kept-out-of-trace index: first prove valid trace-indexed store, then inject `hidden i`
         # directly into the statement and verify BOTH `odeverify` and `ode-verify2` refuse for trace!
         src_idx_ok = (
@@ -541,7 +541,7 @@ extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
                     self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
 
     def test_05_scale_ok_64_64k_1m(self):
-        """Control 5: 64 B, 65,536 B, and 1,048,576 B `&mut` runs verify in < 2 s each with flat O(k) proof."""
+        """Control 5: 64 B, 65,536 B, and 1,048,576 B `mut` runs verify in < 2 s each with flat O(k) proof."""
         proof_sizes = {}
         for arch in ("x86_64", "arm64"):
             for n in (64, 65536, 1048576):
@@ -640,9 +640,9 @@ extern "C" fn dirty_write_clean_neighbor(mut st: [16]vartime u8, x: u8) -> u64
                 self.assertEqual(ok_l, expected_ok, f"trial {trial} expected={expected_ok} got lean={ok_l} ({out_l})")
 
     def test_07_call_frame_preservation_and_marks(self):
-        """Report 280 (Landing A): disjoint helper calls preserve caller `&mut [u8; N]` values
+        """Report 280 (Landing A): disjoint helper calls preserve caller `mut [N]u8` values
         and per-byte trace marks across scalar and frame-output calls, while refusing dirty-byte
-        branches after calls and refusing aliasing a caller `&mut` run into a callee `&out`."""
+        branches after calls and refusing aliasing a caller `mut` run into a callee `out`."""
         src_pos = (
             """spec fn fill16_spec(v: nat) -> [16]u8 {
     [v, v, v, v, v, v, v, v, v, v, v, v, v, v, v, v]
@@ -724,7 +724,7 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                     self.assertTrue(all(v["ok"] for v in res["verifiers"].values()), res)
 
         # Negative controls at the STATEMENT/PROOF level (both verifiers must refuse identically):
-        # (1) Dirty byte written to `&mut [u8; 16]` before a call must stay dirty after the call.
+        # (1) Dirty byte written to `mut [16]u8` before a call must stay dirty after the call.
         # (2) Passing a caller `&mut [u8; 16]` base or interior offset (+8) as a callee `&out [u8; 8]` must be refused.
         neg_stmts = [
             (
@@ -761,7 +761,7 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
             ),
             (
                 "callee_out_cannot_alias_caller_mut_base",
-                "mutable",
+                "a `mut` array of bytes can be passed",
                 "for fill8\nfor caller\n",
                 "fn fill8\n"
                 "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
@@ -788,7 +788,7 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
             ),
             (
                 "callee_out_cannot_alias_caller_mut_interior",
-                "mutable",
+                "a `mut` array of bytes can be passed",
                 "for fill8\nfor caller\n",
                 "fn fill8\n"
                 "i 0 4 .mov 8 (.mem .rdi 0) (.imm 1)\n"
@@ -826,7 +826,7 @@ extern "C" fn two_mut_runs_across_call(mut a: [16]u8, mut b: [16]u8, k: vartime 
                 self.assertIn(expect_sub, out_r.lower(), f"{label} wrong rust reason: {out_r}")
 
     def test_08_loops_for_while_and_readback(self):
-        """Report 281 (Landing B — Control 4): `for` and `while` loops over `&mut [u8; N]`,
+        """Report 281 (Landing B — Control 4): `for` and `while` loops over `mut [N]u8`,
         post-loop and in-loop readback, 64 KiB O(1) scale, and entry/back-edge/missing/duplicate/old refusals."""
         src_for_64k = """
 spec fn fill_prefix64k(a: [65536]u8, k: u64, v: u8) -> [65536]u8
@@ -927,7 +927,7 @@ fn fill_while_read(mut st: [64]u8, n: vartime u64, v: u8) -> u64
                 aud, _, _ = _pack_and_audit(src_while_readback, fn_name="fill_while_read", arch=arch)
                 self.assertEqual(aud["verdict"], "shown")
 
-        # Read-only loop preserving `&mut [u8; 64]` with `invariant st == old(st)`.
+        # Read-only loop preserving `mut [64]u8` with `invariant st == old(st)`.
         src_ro_preserve = """
 spec fn sum_prefix64(a: [64]u8, k: u64) -> u64
     decreases k
@@ -960,7 +960,7 @@ fn sum_keep_mut(mut st: [64]u8, n: vartime u64) -> u64
                 aud, _, _ = _pack_and_audit(src_ro_preserve, fn_name="sum_keep_mut", arch=arch)
                 self.assertEqual(aud["verdict"], "shown")
 
-        # Clean `trace` loop over `&mut [trace u8; 32]` + post-loop branch on `st[0]` (`mut ... quiet`).
+        # Clean `trace` loop over `mut [32]vartime u8` + post-loop branch on `st[0]` (`mut ... quiet`).
         src_quiet_loop = """
 spec fn fill_prefix32(a: [32]u8, k: u64, v: u8) -> [32]u8
     decreases k
@@ -1197,7 +1197,7 @@ fn join_quiet_branch(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, y
                 aud, _, _ = _pack_and_audit(src_join_quiet, fn_name="join_quiet_branch", arch=arch)
                 self.assertEqual(aud["verdict"], "shown")
 
-        # Positive 5c: mixed clean + dirty arms on `&mut [trace u8; 16]` -> `prove.py` drops `quiet`
+        # Positive 5c: mixed clean + dirty arms on `mut [16]vartime u8` -> `prove.py` drops `quiet`
         # and non-branching post-join code proves cleanly on both ISAs and both verifiers.
         src_join_mixed = """
 spec fn pick_mixed(a: [16]u8, cond: u64, x: u8, y: u8) -> [16]u8 {
@@ -1384,7 +1384,7 @@ fn join_mixed_leak(mut st: [16]vartime u8, cond: vartime u64, x: vartime u8, hid
                     )
 
     def test_10_helper_calls_twice_loop_and_readback(self):
-        """Control 7 (Landing C): `&mut [u8; N]` helper called twice, inside a `for` loop,
+        """Control 7 (Landing C): `mut [N]u8` helper called twice, inside a `for` loop,
         transparent `with` observation, two-run preservation + per-byte trace marks, and native execution."""
         # 1. Abstract spec `step_spec`: called twice (`two_steps`) without unfolding `step_spec`,
         #    and inside a `for` loop (`loop_steps`), plus native Linux x86-64 execution!
@@ -1528,7 +1528,7 @@ extern "C" fn same_slot_twice(mut st: [64]u8, i: vartime u64, a: u8, b: u8) -> u
                 aud, _, _ = _pack_and_audit(src_transparent, fn_name="same_slot_twice", arch=arch)
                 self.assertEqual(aud["verdict"], "shown", aud)
 
-        # 3. Clean `&mut [trace u8; 16]` helper updates run `a` cleanly (branching on `a[k]` AND
+        # 3. Clean `mut [16]vartime u8` helper updates run `a` cleanly (branching on `a[k]` AND
         #    returned `old_val` is allowed) while preserving disjoint run `b`'s values & per-byte marks!
         src_two_runs_clean = """
 fn step_clean(mut st: [16]vartime u8, i: vartime u64, v: vartime u8) -> vartime u8
@@ -1572,7 +1572,7 @@ extern "C" fn two_runs_clean(mut a: [16]vartime u8, mut b: [16]vartime u8, i: va
     def test_11_bob_before_alice_and_negative_controls(self):
         """Controls 8 & 9 (Landing C): Bob-before-Alice independent composition against canonical
         `.acc` + Carol dual-audit, and all negative controls (offset > 0, length mismatch, aliasing,
-        dirty caller passed to `&mut [trace u8; N]`, write-only callee, and missing `old(...)`)."""
+        dirty caller passed to `mut [N]vartime u8`, write-only callee, and missing `old(...)`)."""
         import ode_lib
         import ode_unified
         import prove
@@ -1769,7 +1769,7 @@ extern "C" fn aliased(mut st: [16]u8)
 """
         _must_refuse_pack(alias_src, fn_name="aliased", arch="x86_64")
 
-        # 9d (compile-time + prover): dirty byte written to `&mut [trace u8; 16]` then passed to `&mut [trace u8; 16]` helper.
+        # 9d (compile-time + prover): dirty byte written to `mut [16]vartime u8` then passed to `mut [16]vartime u8` helper.
         dirty_trace_src = """
 fn step_trace(mut st: [16]vartime u8, i: vartime u64, v: vartime u8)
     requires i < 16
@@ -1952,11 +1952,11 @@ extern "C" fn bad_ret_no_old(mut st: [16]u8, i: vartime u64, v: u8) -> u8
                 )
 
     def test_12_phase2_local_stack_arenas_and_native_exec(self):
-        """Phase 2 Controls P1, P2, P4: local stack mutable byte arenas (`var st: [u8; N]`)
-        with explicit `&out` init, `&mut` helper delegation, `&` read-only helpers, direct
+        """Phase 2 Controls P1, P2, P4: local stack mutable byte arenas (`var st: [N]u8`)
+        with explicit `out` init, `mut` helper delegation, `&` read-only helpers, direct
         constant-offset readback, disjoint second arena preservation, re-initialization restoring
         cleanliness, and native Linux x86-64 execution."""
-        # P1: Owner with NO `&mut` parameters delegates `var st: [u8; 64]` to `&out`, `&mut` twice,
+        # P1: Owner with NO `mut` parameters delegates `var st: [64]u8` to `out`, `mut` twice,
         # read-only `&` helper, and direct constant-offset read `st[0]`.
         src_p1 = """
 spec fn zero_b(k: nat) -> nat { 0 }
@@ -2019,7 +2019,7 @@ extern "C" fn owner64(i: vartime u64, a: vartime u64, j: vartime u64, b: vartime
                 self.assertLess(dt, 3.0)
 
         # P2 + P4 (positive): Disjoint second arena `b` stays intact & trace-clean while `a` is
-        # mutated with a non-trace value; re-initializing `a` via `&out` restores cleanliness.
+        # mutated with a non-trace value; re-initializing `a` via `out` restores cleanliness.
         src_p2 = """
 spec fn zero_b(k: nat) -> nat { 0 }
 spec fn zero16_spec() -> [16]u8 { [zero_b(k) for k in 0..16] }
@@ -2501,7 +2501,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
         self.assertTrue(ok_r, f"ode-verify2 rejected positive base harness: {out_r}")
 
         neg_cases = [
-            # N1: &mut st before any &out initialization
+            # N1: mut st before any out initialization
             (
                 "N1_uninit_frame_mut",
                 mut16_fn
@@ -2517,7 +2517,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "stack 32\n",
                 "for m16\nfor caller\n",
             ),
-            # N2a: interior offset (&mut st + 8)
+            # N2a: interior offset (mut st + 8)
             (
                 "N2a_interior_offset",
                 zero16_fn + mut8_fn
@@ -2536,7 +2536,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "stack 32\n",
                 "for zero16\nfor m8\nfor caller\n",
             ),
-            # N2b: wrong length (&mut [u8; 8] on 16 B arena at offset 0)
+            # N2b: wrong length (mut [8]u8 on 16 B arena at offset 0)
             (
                 "N2b_wrong_length",
                 zero16_fn + mut8_fn
@@ -2554,7 +2554,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "stack 32\n",
                 "for zero16\nfor m8\nfor caller\n",
             ),
-            # N3: aliased &mut st + &st in one call
+            # N3: aliased mut st + &st in one call
             (
                 "N3_aliased_mut_and_ro",
                 zero16_fn + mut16_alias_fn
@@ -2632,7 +2632,7 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 "stack 32\n",
                 "for zero16\nfor m16\nfor caller\n",
             ),
-            # N5a: overlapping smaller &out call drops 16 B arena
+            # N5a: overlapping smaller out call drops 16 B arena
             (
                 "N5a_overlap_out_drops",
                 zero16_fn + zero8_fn + mut16_fn
@@ -2840,12 +2840,12 @@ extern "C" fn two_64k_arenas(i: vartime u64, v: u64, frame(arm64) k: vartime u64
                 self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
 
     def test_15_reborrow_mut_fuel_and_open_held(self):
-        """Report 285: (1) read-only reborrowing `&st` of caller `&mut [u8; N]` across scalar,
-        `&out Struct`, disjoint `&mut`/`&`, and `&[trace u8; N]` calls; (2) `MUT_FUEL = 200` on
-        `> 8`-deep `[u8; N]` spec bodies; (3) `t open_held` draining `&out Struct` `__ode2_elem_*`
-        inside `&mut [u8; N]` functions; and (4) wire-level negative controls on both verifiers."""
+        """Report 285: (1) read-only reborrowing `&st` of caller `mut [N]u8` across scalar,
+        `out Struct`, disjoint `mut`/`&`, and `[N]vartime u8` calls; (2) `MUT_FUEL = 200` on
+        `> 8`-deep `[N]u8` spec bodies; (3) `t open_held` draining `out Struct` `__ode2_elem_*`
+        inside `mut [N]u8` functions; and (4) wire-level negative controls on both verifiers."""
 
-        # --- Positive 1 + 2 + 3: read-only reborrow + &out Struct (`t open_held`) + 12-deep `MUT_FUEL` ---
+        # --- Positive 1 + 2 + 3: read-only reborrow + out Struct (`t open_held`) + 12-deep `MUT_FUEL` ---
         src_pos = """
 record Pair {
     hi: u64,
@@ -3126,7 +3126,7 @@ extern "C" fn reborrow_tail(mut b: [16]vartime u8, k: vartime u64, x: vartime u8
                 self.assertNotIn("no row of the table", out_r, f"{label} bad decode in verify2: {out_r}")
 
     def test_16_open_held_sibling_paths(self):
-        """Report 286: `t open_held` drains `&out Struct` projections cleanly across
+        """Report 286: `t open_held` drains `out Struct` projections cleanly across
         multiple sibling early-return branches without leaking `_open_held_hist`."""
         src = """
 record Wide {
@@ -3204,7 +3204,7 @@ extern "C" fn sibling_open_held(mut st: [64]u8, x: vartime u64, y: vartime u64)
                 self.assertLess(dt, 10.0)
 
     def test_17_mut_dynamic_index_preserves_frame_marks(self):
-        """Report 288: `symMemStore` and `symLoad` on byte-mode `&mut [trace u8; N]` record
+        """Report 288: `symMemStore` and `symLoad` on byte-mode `mut [N]vartime u8` record
         their proved `[0, n - size]` bounds into `s.facts` so `storeTarget` and `publicLoad`
         preserve clean marks across non-trivial affine indices `base + i * stride`."""
         src = """
@@ -3259,7 +3259,7 @@ extern "C" fn affine_mut_write_and_read(
 
     def test_18_nested_mut_call_diff_len(self):
         """Report 292: `findMutCallIn` matches nested `.mutCall` terms regardless of length
-        (`n' != n`), so a 32-byte `&mut` summary over a 4096-byte local mutable arena proves
+        (`n' != n`), so a 32-byte `mut` summary over a 4096-byte local mutable arena proves
         `shown` directly in both Lean 4 `odeverify` and Rust `ode-verify2` without attempting
         `t open` on the arena-returning `def`."""
         src = """

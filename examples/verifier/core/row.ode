@@ -1231,7 +1231,7 @@ extern "C" fn check_row_stream(txt: []vartime u8) -> vartime u64 in 0..2
 }
 
 // Exported smoke entry: parse two `d` lines and compute their combination `(r0 + r1) / 1`
-// on a local 128 KiB stack arena (zero caller `&mut` args!).
+// on a local 128 KiB stack arena (zero caller `mut` args!).
 extern "C" fn row_arena_demo(txt: []vartime u8, cend1: vartime u64, pos2: vartime u64, cend2: vartime u64) -> vartime u64 in 0..2
     requires txt.len <= 1048576, cend1 <= txt.len, pos2 <= cend2, cend2 <= txt.len
     ensures result == rs.row_is_contra_spec(

@@ -1,11 +1,11 @@
-// The Ode Language Report, Revision 27 (December 2026).
+// The Ode Language Report, Revision 28 (December 2026).
 //
 // Code examples are read from tested repository files, repository counts from paper/facts.json
 // and paper/measured.json, and audit transcripts recorded from `ode audit`.
 // Build (from the repository root):
 //   pypy3 paper/render-paper.py
 
-#let rev      = 27
+#let rev      = 28
 #let ink      = rgb("#1C1E21")
 #let charcoal = rgb("#2E343D")
 #let slate    = rgb("#5B6470")
@@ -287,7 +287,7 @@ Suppose a routine should return true exactly when every byte in a slice is zero.
 The programmer chooses the order of computations and the use of the stack. The compiler lowers statements in written order, without adding spills. Each multi-instruction operation has a fixed lowering. For example, `select` uses a comparison and a conditional move or select. If too many values must remain live in registers, the compiler stops and suggests where the programmer could use stack storage.
 
 *3. A contract is a closed caller–callee boundary.*
-A contract separates *caller duties* (`requires`, `needs`, `stack`, valid disjoint capabilities `&T`/`&out T`/`&mut T`, C ABI at `extern "C"` entry) from *callee guarantees* (`ensures`, termination via `decreases`, `trace` visibility types, restored callee-saved state). All explicit clauses and inferred resource bounds enter canonical `.acc`.
+A contract separates *caller duties* (`requires`, `needs`, `stack`, valid and disjoint parameters `x: T`, `out x: T` and `mut x: T`, C ABI at `extern "C"` entry) from *callee guarantees* (`ensures`, termination via `decreases`, what may show in the trace (`vartime`, `reveal`), restored callee-saved state). All explicit clauses and inferred resource bounds enter canonical `.acc`.
 
 *4. Two instruction sets under one verification model.*
 Private register assignments and `frame(arch)` hints do not enter the contract. The x86-64 and AArch64 bodies of `all_zero` need no stack and give the same canonical bytes and ID. In `quad` the stack bounds differ: 8 bytes on x86-64 and 16 on AArch64. The two contracts therefore differ too (§2.2).
@@ -301,7 +301,7 @@ Private register assignments and `frame(arch)` hints do not enter the contract. 
 Bob needs to know what result to expect before he can judge a program. A `spec fn` defines the result mathematically (Ode-Spec). A machine function `fn` must deliver it on every admissible input (Ode-Total).
 
 #block(breakable: false)[
-  Consider `all_zero`: given `a: &[trace u8]`, it returns `true` (`1`) if every byte is zero (`[0, 0]` → `true`; `[0, 7]` → `false`; `[]` → `true`), and may stop early on the first nonzero byte.
+  Consider `all_zero`: given `a: []vartime u8`, it returns `true` (`1`) if every byte is zero (`[0, 0]` → `true`; `[0, 7]` → `false`; `[]` → `true`), and may stop early on the first nonzero byte.
   #listing(label: "Authored .ode — paper/examples/all_zero.ode (specification and contract)")[#raw(az_contract, block: true)]
 ]
 
@@ -321,13 +321,17 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
   size: 7.9pt,
   ([Type], [Values], [Operations], [Machine code and proof]),
   [`nat` / `bool` (spec)], [Natural numbers; truth values represented by 0 and 1], [Exact `+` and `*`; `-` requires a nonnegative result; `/` and `%` require a positive divisor.], [The proof must show that exact results fit their machine type. In code a `bool` occupies a register.],
-  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64 in lo..hi` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` wrap at $2^w$. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. In specifications `>>>` rotates `u32` right by 0 to 32 bits.], [Parameters and results can give both bounds. A result `u64 in 1..9` promises 1 through 8. Result bounds must be constants. Integer fields allow only a constant upper bound.],
+  [`u8`, `u16`, `u32`, `u64` (spec & code)], [Integers in $[0, 2^w)$; `u64 in lo..hi` excludes `hi`, `..=hi` includes it.], [Exact `+`, `-` and multiplication by a constant; modular `+%`, `-%`, `*%` and `~` wrap at their operands' width. Bitwise `& | ^` and constant scalar shifts by 0 to 63 bits. In specifications `>>>` rotates `u32` right by 0 to 32 bits.], [Parameters and results can give both bounds. A result `u64 in 1..9` promises 1 through 8. Result bounds must be constants. Integer fields allow only a constant upper bound.],
   [Parameter modes], [Read-only unmarked `x: T`, exclusive `out x: T` or `mut x: T`], [Length `a.len`, element `a[i]`, slice `a[lo..hi]` and field `s.field`.], [The verifier checks permissions and disjointness (§3). Arrays of records use strided byte runs.],
   [`u32x4`, `u32x16` (code)], [4 or 16 lanes of 32 bits each], [Per-lane modular arithmetic, bitwise operations, shifts, shuffles and selected cryptographic instructions.], [Four lanes use `xmm` or `v` registers. Sixteen lanes require x86-64 `zmm` registers.],
   [`select(cmp, t, f)` (code)], [Scalar selection], [Both arms evaluate. Both must meet their obligations. Bind calls before the selection.], [`cmp` and `cmov*` on x86-64 or `csel` on AArch64; no branch on the comparison.],
 )
 
 *Duties of a specification.* Calls and results must match their declared types. A `spec fn` must terminate on its domain. A recursive definition needs a `decreases` measure. The verifiers check the decoded statement, which omits the types of specification formals and results. Review these types, domains and termination separately.
+
+*Widths.* A wrap works at the width of its operands, wherever its result goes: for `x, y: u32`, `u64(x +% y)` is $(x + y) mod 2^32$. Operands of two widths use the wider, and a literal or a `nat` takes the other's width (64 bits if neither has one). Registers hold 64 bits, so the source must cut a narrow wrap: `u32(x +% y)`, a store of that width or a mask. A program without the cut is refused.
+
+*Arrays.* An array of wider elements given to a definition that takes `u8` elements stands for its bytes, low byte first, and a promise may give either. A function that does two things to one array of words can promise each part: `ensures a[0..8] == f(x), a[8..16] == g(y)`. In the order written, the clauses about `a` cover each of its words once. After a call the caller knows each part by its own definition.
 
 *Definedness.* Floor division `a / b` and remainder `a % b` require `b > 0`; `a - b` on `nat` requires `a >= b`; `a[i]` requires `0 <= i < a.len`.
 
@@ -347,7 +351,7 @@ How can Bob tell whether an object carries the contract he chose, even if the pr
   2,
   "figures/fig2-canon.svg",
   "From an Ode contract to its identifier",
-  [Only the canonical bytes enter the digest. The 52-character ID uses lowercase RFC 4648 base 32 without padding. Long lines wrap for display.],
+  [The 52-character ID is the digest of the canonical bytes, in lowercase RFC 4648 base 32 without padding. Long lines wrap for display.],
 )
 
 The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Connor et al., 2020). The object carries that text in `.accord`. Renaming bound variables consistently preserves the ID. Rewriting an equation can change it. The module ID (`ode hash file.ode`) covers the entire file, comments included. Table 2 lists the inputs to the contract digest.
@@ -359,17 +363,17 @@ The contract ID is the BLAKE3-256 digest of the canonical `.acc` text (O’Conno
   ([Contract / source item], [Enters ID?], [Effect on canonical `.acc` and caller contract]),
   [Reachable `const` / `spec fn`], [*Yes*], [Inlined across `use` imports, stripped of comments, alpha-renamed (`C0`, `f0`, `a0`, `v0`, ...); unreachable defs dropped.],
   [Parameters, modes & `vartime`], [*Yes*], [Typed slots `a0: []vartime u8`, `out a0: [4]u32`, `a0: u64 in 0..100000`, return type `-> vartime bool`, etc.],
-  [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures a0 == ...`), and `reveal` clause is hashed into `.accord`.],
+  [`requires` & `ensures`], [*Yes*], [Every precondition, postcondition (`ensures result == ...`, `ensures a0 == ...`, `ensures a0[0..8] == ...`), and `reveal` clause is hashed into `.accord`.],
   [`decreases`, `needs`, `stack`], [*Yes*], [Required CPU extensions (`needs(...)`) and stack bound (`stack(...)`, explicit or compiler-inferred) are caller duties; `decreases` records recursive termination. Implementation changes that alter inferred `stack` or `needs` change `.accord` and its ID.],
   [Author names & comments], [No], [Stripped; optional display glossaries map `f0`/`a0` back to names without affecting the hash.],
   [`calling { ... }`, `inline fn`, `proto`, `mixin`, `fix`], [No], [Private register manifests (`calling { preserves_all }` or custom regs) and compile-time staging are erased before `.acc`.],
-  [`for <arch>` body, `frame`, `frame(arch)`, `budget`], [No], [Implementation instructions, stack-slot placement hints, and static speed budgets never enter `.accord` directly (only inferred `stack`/`needs` obligations do).],
+  [`for <arch>` body, `frame`, `frame(arch)`, `budget`], [No], [Instructions, stack-slot hints and speed budgets stay out of `.accord`.],
 )
 
 #block(width: 4.50in, breakable: false)[
   #set par(justify: false)
   *Canonical serializer (`lang/ode_canon.py`):*\
-  BLAKE3 `3zhdj6spabnar3qc346fmtxgsm7q57ufg6ui5ro7yiiyrxnwk3aq`
+  BLAKE3 `cslbvavgx72igt4g7zgbo6hnbz2qgqhpydywsqwtkn2kh2p5r5nq`
 ]
 Appendix B describes the structure of a contract. For the exact bytes use the serializer identified above. To check the embedded contract:
 + Parse the text with `lang/ode2_parse.py`. The serializer numbers parameters in signature order, numbers definitions at first use, and emits dependencies before their callers.
@@ -537,7 +541,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 - *System V AMD64 (Linux x86-64).* Use `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` in order; return in `rax`. Preserve `rbx`, `rbp` and `r12..r15`. At entry `rsp % 16 == 8` and the return address occupies `[rsp..rsp+8)`.
 - *AAPCS64 (AArch64).* Use `x0..x7`; return in `x0`. A callee preserves `x19..x29` and the low 64 bits of `v8..v15`. An Ode export must preserve all bits of those eight vectors. The platform governs `x18`; the verifier’s default list omits it. At entry `sp % 16 == 0` and `x30` holds the return link.
 
-*Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and structure references. If it declares a scalar result, end every high-level path with `return EXPR`. For example, `return x` can take just `ret` when `x` is in the result register. A helper returning `u64<345..501>` must prove both bounds on every exit, so its caller can subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
+*Signatures.* A `fn` accepts scalars, slices (pointer and length), fixed arrays and records. If it declares a scalar result, end every high-level path with `return EXPR`. For example, `return x` can take just `ret` when `x` is in the result register. A helper returning `u64 in 345..501` must prove both bounds on every exit, so its caller can subtract 345. Keep vectors in locals or `inline fn` parameters. Vector features in `needs` require operating system support for the register state.
 
 *Private calls.* `ode pack` exports `accord_<52>`. Use `--c-abi` when the export is also called internally. Local helpers (`STB_LOCAL`, `STT_FUNC`) use their own inferred or explicit conventions. Check callees before callers. Only direct self-recursion with `decreases` is permitted.
 

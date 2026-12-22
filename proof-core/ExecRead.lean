@@ -19,7 +19,8 @@ inductive Tok where
   | ident (s : String)
   | num (n : Nat)
   | sym (s : String)
-  | lbrackNl
+  | lbrackNl          -- `[` and `(` that begin a line: they do not continue the expression before them
+  | lparenNl
   deriving BEq, Repr, Inhabited
 
 def isIdentStart (c : Char) : Bool := c.isAlpha || c == '_'
@@ -71,6 +72,7 @@ def lexLoop : Nat → Bool → List Char → List Tok → Except String (List To
       | '&' :: '&' :: rest => lexLoop fuel false rest (.sym "&&" :: acc)
       | '|' :: '|' :: rest => lexLoop fuel false rest (.sym "||" :: acc)
       | '[' :: rest => lexLoop fuel false rest ((if atBol then .lbrackNl else .sym "[") :: acc)
+      | '(' :: rest => lexLoop fuel false rest ((if atBol then .lparenNl else .sym "(") :: acc)
       | ch :: rest =>
         if "(){}[],:;.=+-*/%^&|!~<>".toList.contains ch then
           lexLoop fuel false rest (.sym (String.singleton ch) :: acc)
@@ -94,23 +96,6 @@ def OType.isWordArray : OType → Bool
   | .ref _ inner => inner.isWordArray
   | .array (.prim "u32") _ => true
   | _ => false
-
-def OType.isWordParam : OType → Bool
-  | .prim "u32" => true
-  | t => t.isWordArray
-
-def OType.elemBytes : OType → Nat
-  | .ref _ inner => inner.elemBytes
-  | .array (.prim "u16") _ => 2
-  | .array (.prim "u32") _ => 4
-  | .array (.prim "u64") _ => 8
-  | _ => 1
-
-def OType.widthBits : OType → Nat
-  | .prim "u8" => 8
-  | .prim "u16" => 16
-  | .prim "u32" => 32
-  | _ => 64
 
 inductive OExpr where
   | num (n : Nat)
@@ -319,7 +304,7 @@ mutual
         let (args, rest) ← parseArgs fuel rest
         .ok (.call nm args, rest)
       | .ident nm :: rest => .ok (.ident nm, rest)
-      | .sym "(" :: rest => do
+      | .sym "(" :: rest | .lparenNl :: rest => do
         let (e, rest) ← parseExpr fuel 0 rest
         let ((), rest) ← expectSym ")" rest
         .ok (e, rest)
@@ -482,33 +467,17 @@ def parseFileLoop : Nat → List Tok → List OSpecFn → Option OExecDecl → E
 /-! ## Lowering Surface AST to `Ode.Def` and `Ode.ExecSpec` -/
 
 mutual
-  def exprCallsAny (names : List String) : OExpr → Bool
-    | .num _ | .bool _ | .ident _ => false
-    | .un _ e | .field e _ => exprCallsAny names e
-    | .bin _ a b | .index a b => exprCallsAny names a || exprCallsAny names b
-    | .slice e lo hi | .comp e _ lo hi | .ifx e lo hi => exprCallsAny names e || exprCallsAny names lo || exprCallsAny names hi
-    | .letx _ _ rhs body => exprCallsAny names rhs || exprCallsAny names body
-    | .list es => exprsCallAny names es
-    | .withx a puts => exprCallsAny names a || exprsCallAny names puts
-    | .call f args => names.contains f || exprsCallAny names args
-  def exprsCallAny (names : List String) : List OExpr → Bool
-    | [] => false
-    | e :: es => exprCallsAny names e || exprsCallAny names es
-end
-
-mutual
-  def exprHasRotR : OExpr → Bool
-    | .bin ">>>" _ _ => true
-    | .num _ | .bool _ | .ident _ => false
-    | .un _ e | .field e _ => exprHasRotR e
-    | .bin _ a b | .index a b => exprHasRotR a || exprHasRotR b
-    | .slice e lo hi | .comp e _ lo hi | .ifx e lo hi => exprHasRotR e || exprHasRotR lo || exprHasRotR hi
-    | .letx _ _ rhs body => exprHasRotR rhs || exprHasRotR body
-    | .list es | .call _ es => exprsHaveRotR es
-    | .withx a puts => exprHasRotR a || exprsHaveRotR puts
-  def exprsHaveRotR : List OExpr → Bool
-    | [] => false
-    | e :: es => exprHasRotR e || exprsHaveRotR es
+  /-- An expression and all expressions in it. -/
+  def nodes (e : OExpr) : List OExpr := e :: match e with
+    | .num _ | .bool _ | .ident _ => []
+    | .un _ a | .field a _ => nodes a
+    | .bin _ a b | .index a b | .letx _ _ a b => nodes a ++ nodes b
+    | .slice a b c | .comp a _ b c | .ifx a b c => nodes a ++ nodes b ++ nodes c
+    | .list es | .call _ es => allNodes es
+    | .withx a es => nodes a ++ allNodes es
+  def allNodes : List OExpr → List OExpr
+    | [] => []
+    | e :: es => nodes e ++ allNodes es
 end
 
 def computeWordModeFns (fns : List OSpecFn) : List String :=
@@ -517,204 +486,616 @@ def computeWordModeFns (fns : List OSpecFn) : List String :=
   let init := seed ++ fns.filterMap fun sf =>
     if sf.retTy.isWordArray && sf.params.any (fun p => p.2.isWordArray) then
       some sf.name
-    else if sf.retTy == .prim "u32" && sf.params.any (fun p => p.2 == .prim "u32") && exprHasRotR sf.body then
+    else if sf.retTy == .prim "u32" && sf.params.any (fun p => p.2 == .prim "u32")
+        && (nodes sf.body).any (fun | .bin ">>>" _ _ => true | _ => false) then
       some sf.name
     else none
   let rec prop : Nat → List String → List String
     | 0, cur => cur
     | k + 1, cur =>
       let added := fns.filterMap fun sf =>
-        if !cur.contains sf.name && sf.retTy.isWordArray && exprCallsAny cur sf.body then some sf.name else none
+        if !cur.contains sf.name && sf.retTy.isWordArray && (nodes sf.body).any (fun | .call f _ => cur.contains f | _ => false)
+        then some sf.name else none
       if added.isEmpty then cur else prop k (cur ++ added)
   prop fns.length init
+
+/-! ## What an expression is, and the form in which the verifier holds it
+
+A value has a type and a form. The type says what it is. The form says how `Ode.Value` holds it: a number as an
+integer, a word (32 bits) or a counter (64 bits); an array as the numbers, the words, the counters or the arrays that
+its elements are, or as the bytes of elements wider than one. Whoever uses a value asks for the form it needs, and
+`toForm` changes the form and never the value. The width of an operation comes from the types of its operands.
+(`Types` and `Terms` in `lang/ode2_ocl.py` say the same; `lang/test_meaning.py` compares them with each other and
+with `lang/meaning.py`.) -/
+
+inductive Ty where
+  | lit | nat | bool | other
+  | int (bits : Nat)
+  | arr (elem : Ty) (len : Option Nat)
+  deriving BEq, Repr, Inhabited
+
+inductive Form where
+  | number | word | counter | any
+  | numbers | words | counters | bytes
+  | lists (of : Form)
+  deriving BEq, Repr, Inhabited
+
+def OType.value : OType → Ty
+  | .prim "u8" => .int 8
+  | .prim "u16" => .int 16
+  | .prim "u32" => .int 32
+  | .prim "u64" => .int 64
+  | .prim "usize" => .int 64
+  | .prim "bool" => .bool
+  | .prim "nat" => .nat
+  | .prim _ => .other
+  | .slice e => .arr e.value none
+  | .array e n => .arr e.value (some n)
+  | .ref _ t => t.value
+
+/-- The type of an operation on two values: a literal or a `nat` takes the other's width. -/
+def Ty.wider : Ty → Ty → Ty
+  | .int a, .int b => .int (max a b)
+  | .arr a n, .arr b m => .arr (a.wider b) (if n == m then n else none)
+  | .int a, _ => .int a
+  | .other, b => b
+  | a, .other => a
+  | a, .lit => a
+  | .arr a n, _ => .arr a n
+  | _, b => b
+
+def Ty.isArr : Ty → Bool
+  | .arr _ _ => true
+  | _ => false
+
+def Ty.elem : Ty → Ty
+  | .arr t _ => t
+  | t => t
+
+/-- Whether the elements, or the number, that a value of this type comes to can be 32-bit words. -/
+def Ty.onWords : Ty → Bool
+  | .arr t _ => t.onWords
+  | .int 32 | .lit | .nat => true
+  | _ => false
+
+/-- The form in which a definition on numbers takes a value of this type. -/
+def Ty.usual : Ty → Form
+  | .arr (.arr t n) _ => .lists (Ty.usual (.arr t n))
+  | .arr (.int 32) _ => .words
+  | .arr (.int 16) _ | .arr (.int 64) _ => .bytes
+  | .arr _ _ => .numbers
+  | _ => .number
+
+/-- The form in which it gives one: an array of wider elements as their bytes. -/
+def Ty.given : Ty → Form
+  | .arr (.int 32) _ => .bytes
+  | t => t.usual
+
+/-- A name stands for a value of a type, in a form, and no greater than a number if one is known. -/
+abbrev Scope := List (String × (Ty × Form × Option Nat))
+
+/-- The definitions: what each takes, in which form, and gives; and which of them work on words. -/
+structure Defs where
+  types : List (String × (List (Ty × Form) × Ty))
+  onWords : List String
+
+/-- The number that others are added to. -/
+def OExpr.first : OExpr → OExpr
+  | .bin "+" a _ => a.first
+  | e => e
+
+/-- Whether the number `x` is used in `e` only for `lo` and `hi`, with numbers added, and by definitions that do no
+more with it (`counters`): then it can be held as a counter, the two words of 64 bits. `own` is its place in the
+definition `e`, which may give it on to itself and also needs another use. -/
+def onlyCounts (counters : List (String × Nat)) (x : String) (own : String × Nat) (e : OExpr) : Bool :=
+  let isX : OExpr → Bool := fun | .ident s => s == x | _ => false
+  let given := (nodes e).flatMap fun
+    | .call f args => (args.zipIdx.filter fun p => isX p.1.first).map fun p => (f, p.2)
+    | _ => []
+  let fine := given.filter fun p => p != own && (p.1 == "lo" || p.1 == "hi" || counters.contains p)
+  !fine.isEmpty && ((nodes e).filter isX).length == fine.length + (given.filter (· == own)).length
+
+def countersOf (fns : List OSpecFn) : List (String × Nat) :=
+  let rec grow : Nat → List (String × Nat) → List (String × Nat)
+    | 0, cur => cur
+    | n + 1, cur =>
+      let more := fns.flatMap fun sf => sf.params.zipIdx.filterMap fun ((x, t), k) =>
+        let own := (sf.name, k)
+        if (t.value == .int 64 || t.value == .nat) && !cur.contains own && onlyCounts cur x own sf.body then some own else none
+      if more.isEmpty then cur else grow n (cur ++ more)
+  grow (fns.map (·.params.length)).sum []
+
+/-- What a definition takes, each parameter in one form: a definition on words takes a `u32` as a word. -/
+def takes (onWords : List String) (counters : List (String × Nat)) (sf : OSpecFn) : List (Ty × Form) :=
+  sf.params.zipIdx.map fun ((_, t), k) =>
+    let t := t.value
+    (t, if counters.contains (sf.name, k) then .counter
+        else if onWords.contains sf.name && t.elem == .int 32 then (if t.isArr then .words else .word)
+        else t.usual)
+
+def isTest (op : String) : Bool := ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains op
+
+def constOf : OExpr → Option Nat
+  | .num n => some n
+  | .bin op a b =>
+    match constOf a, constOf b with
+    | some x, some y =>
+      if op == "+" then some (x + y)
+      else if op == "-" then (if y ≤ x then some (x - y) else none)
+      else if op == "*" then some (x * y)
+      else if op == "/" then (if y == 0 then none else some (x / y))
+      else if op == "%" then (if y == 0 then none else some (x % y))
+      else none
+    | _, _ => none
+  | _ => none
+
+def lengthOf (lo hi : OExpr) : Option Nat :=
+  match constOf lo, constOf hi with
+  | some a, some b => some (b - a)
+  | _, _ => none
+
+mutual
+def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
+  | .num _ => .lit
+  | .bool _ => .bool
+  | .ident s => match sc.lookup s with | some v => v.1 | none => .lit
+  | .un op e => if op == "!" then .bool else typeOf ds sc e
+  | .bin op a b =>
+    if isTest op then .bool
+    else if op == "<<" || op == ">>" then typeOf ds sc a
+    else if op == ">>>" then .int 32
+    else (typeOf ds sc a).wider (typeOf ds sc b)
+  | .field _ f => if f == "len" then .nat else .other
+  | .index e _ => match typeOf ds sc e with | .arr t _ => t | _ => .other
+  | .slice e lo hi => match typeOf ds sc e with | .arr t _ => .arr t (lengthOf lo hi) | _ => .other
+  | .withx e _ => typeOf ds sc e
+  | .comp body v lo hi => .arr (typeOf ds ((v, (.nat, .number, none)) :: sc) body) (lengthOf lo hi)
+  | .list es => .arr (widestOf ds sc es) (some es.length)
+  | .ifx _ a b => (typeOf ds sc a).wider (typeOf ds sc b)
+  | .letx v ty rhs body =>
+    let t := match ty with | some ty => ty.value | none => typeOf ds sc rhs
+    typeOf ds ((v, (t, .any, none)) :: sc) body
+  | .call f args =>
+    if f == "u8" then .int 8 else if f == "u16" then .int 16 else if f == "u32" then .int 32 else if f == "u64" then .int 64
+    else if f == "select" then
+      match args with
+      | [_, a, b] => (typeOf ds sc a).wider (typeOf ds sc b)
+      | _ => .other
+    else match ds.types.lookup f with
+      | some sig => sig.2
+      | none =>
+        if ["lo", "hi", "word", "rotr", "rotl"].contains f then .int 32
+        else if f == "counter" then .int 64
+        else if f == "bits" then .nat
+        else if f == "words" then .arr (.int 32) none
+        else if f == "bytes_of" || f == "le_bytes" then .arr (.int 8) none
+        else .other
+def widestOf (ds : Defs) (sc : Scope) : List OExpr → Ty
+  | [] => .lit
+  | e :: es => (typeOf ds sc e).wider (widestOf ds sc es)
+end
+
+/-- A number that `e` cannot exceed, if one is plain. -/
+def mostOf (ds : Defs) (sc : Scope) : OExpr → Option Nat
+  | .num n => some n
+  | .ident s =>
+    match sc.lookup s with
+    | some (_, _, some m) => some m
+    | some (.int w, _, none) => some (2 ^ w - 1)
+    | _ => none
+  | .field _ "len" => some (2 ^ 63 - 1)      -- (an array lies in memory)
+  | .bin op a b =>
+    let x := mostOf ds sc a
+    let y := mostOf ds sc b
+    let whole := match typeOf ds sc (.bin op a b) with | .int w => some (2 ^ w - 1) | _ => none
+    if op == "%" then
+      match b with
+      | .num m => if m == 0 then x else some (m - 1)
+      | _ => x
+    else if op == "-" || op == "/" || op == ">>" then x
+    else if op == "&" then (match x, y with | some p, some q => some (min p q) | some p, none => some p | none, q => q)
+    else if op == "+%" || op == "-%" || op == "*%" || op == ">>>" then whole
+    else match x, y with
+      | some p, some q =>
+        if op == "+" then some (p + q)
+        else if op == "*" then some (p * q)
+        else if op == "<<" then some (p * 2 ^ min q 64)
+        else if op == "|" || op == "^" then some (2 ^ max (if p == 0 then 0 else p.log2 + 1) (if q == 0 then 0 else q.log2 + 1) - 1)
+        else none
+      | _, _ => none
+  | .ifx _ a b => match mostOf ds sc a, mostOf ds sc b with | some p, some q => some (max p q) | _, _ => none
+  | e => match typeOf ds sc e with | .int w => some (2 ^ w - 1) | _ => none
+
+/-! ### One value, another form -/
+
+/-- What a value is to the verifier, its type and its form. -/
+abbrev Got := SExpr × Ty × Form
 
 def mkArgs : List SExpr → SExpr
   | [] => .nil
   | e :: es => .cons e (mkArgs es)
 
-mutual
-def lowerExpr (fnParamTys : List (String × List OType)) (wmFns : List String)
-    (envTys : List (String × OType)) (wbits : Nat) (wm : Bool) (expr : OExpr) : Except String SExpr :=
-  match expr with
-  | .num n => .ok (if wm then .call "word" (.cons (.num n) .nil) else .num n)
-  | .bool b => .ok (.num (if b then 1 else 0))
-  | .ident s => .ok (.name s)
-  | .un op e => do
-    let sub ← lowerExpr fnParamTys wmFns envTys wbits wm e
-    if op == "-" then .ok (.bin "-" (.num 0) sub)
-    else if op == "~" then .ok (.bin "^" (.num ((2 ^ wbits : Nat) - 1)) sub)
-    else .error s!"exec-ocl: unsupported unary op `{op}`"
-  | .bin op a b =>
-    if wm && !(op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" || op == "/" || op == "%") then do
-      let la ← lowerExpr fnParamTys wmFns envTys 32 true a
-      let rwm := !(op == ">>>" || op == "<<<" || op == "<<" || op == ">>")
-      let rb ← lowerExpr fnParamTys wmFns envTys (if rwm then 32 else 64) rwm b
-      let wop := if op == "+%" then "+" else if op == "-%" then "-" else op
-      .ok (.bin wop la rb)
-    else do
-      let la ← lowerExpr fnParamTys wmFns envTys wbits false a
-      let rb ← lowerExpr fnParamTys wmFns envTys wbits false b
-      let m : Int := (2 ^ wbits : Nat)
-      if op == "+%" then .ok (.bin "%" (.bin "+" la rb) (.num m))
-      else if op == "-%" then .ok (.bin "%" (.bin "-" (.bin "+" la (.num m)) rb) (.num m))
-      else if op == "*%" then
-        if wbits == 64 then .ok (.bin "*%" la rb) else .ok (.bin "%" (.bin "*" la rb) (.num m))
-      else if op == ">>" then
-        match b with
-        | .num k => if k ≤ 64 then .ok (.bin "/" la (.num (2 ^ k : Nat))) else .ok (.bin ">>" la rb)
-        | _ => .ok (.bin ">>" la rb)
-      else if op == "<<" then
-        match b with
-        | .num k => if k ≤ 64 then .ok (.bin "*" la (.num (2 ^ k : Nat))) else .ok (.bin "<<" la rb)
-        | _ => .ok (.bin "<<" la rb)
-      else if op == "&&" then .ok (.ifx la rb (.bin "==" (.num 0) (.num 1)))
-      else if op == "||" then .ok (.ifx la (.bin "==" (.num 0) (.num 0)) rb)
-      else .ok (.bin op la rb)
-  | .field (.ident nm) fld =>
-    if fld == "len" then
-      match envTys.lookup nm with
-      | some (.array _ n) | some (.ref _ (.array _ n)) => .ok (.num n)
-      | _ => .ok (.call "len" (.cons (.name nm) .nil))
-    else .ok (.field (.name nm) fld)
-  | .field e fld =>
-    if fld == "len" then do
-      let le ← lowerExpr fnParamTys wmFns envTys wbits false e
-      .ok (.call "len" (.cons le .nil))
-    else do
-      let le ← lowerExpr fnParamTys wmFns envTys wbits wm e
-      .ok (.field le fld)
-  | .index e i => do
-    let le ← lowerExpr fnParamTys wmFns envTys wbits wm e
-    let li ← lowerExpr fnParamTys wmFns envTys 64 false i
-    .ok (.index le li)
-  | .slice e lo hi => do
-    let le ← lowerExpr fnParamTys wmFns envTys wbits wm e
-    let llo ← lowerExpr fnParamTys wmFns envTys 64 false lo
-    let lhi ← lowerExpr fnParamTys wmFns envTys 64 false hi
-    .ok (.slice le llo lhi)
-  | .call nm args =>
-    if nm == "u8" then
-      match args with
-      | [a0] => do let x ← lowerExpr fnParamTys wmFns envTys wbits false a0; .ok (.bin "%" x (.num 256))
-      | _ => .error "exec-ocl: `u8` expects 1 argument"
-    else if nm == "u16" then
-      match args with
-      | [a0] => do let x ← lowerExpr fnParamTys wmFns envTys wbits false a0; .ok (.bin "%" x (.num 65536))
-      | _ => .error "exec-ocl: `u16` expects 1 argument"
-    else if nm == "u32" then
-      match args with
-      | [a0] => do
-        let x ← lowerExpr fnParamTys wmFns envTys wbits false a0
-        if wm then .ok (.call "word" (.cons x .nil))
-        else .ok (.bin "%" x (.num (2 ^ 32 : Nat)))
-      | _ => .error "exec-ocl: `u32` expects 1 argument"
-    else if nm == "u64" then
-      match args with
-      | [a0] => lowerExpr fnParamTys wmFns envTys wbits false a0
-      | _ => .error "exec-ocl: `u64` expects 1 argument"
-    else if nm == "select" then
-      match args with
-      | [c, t, e] => do
-        let lc ← lowerExpr fnParamTys wmFns envTys 64 false c
-        let lt ← lowerExpr fnParamTys wmFns envTys wbits wm t
-        let le ← lowerExpr fnParamTys wmFns envTys wbits wm e
-        .ok (.ifx lc lt le)
-      | _ => .error "exec-ocl: `select` expects 3 arguments"
-    else if nm == "lo" || nm == "hi" || nm == "counter" || nm == "words" then
-      match args with
-      | [a0] => do let x ← lowerExpr fnParamTys wmFns envTys 64 false a0; .ok (.call nm (.cons x .nil))
-      | _ => .error s!"exec-ocl: `{nm}` expects 1 argument"
-    else if nm == "bytes_of" then
-      match args with
-      | [a0] => do let x ← lowerExpr fnParamTys wmFns envTys 32 true a0; .ok (.call "bytes_of" (.cons x .nil))
-      | _ => .error "exec-ocl: `bytes_of` expects 1 argument"
-    else if nm == "le_bytes" then
-      match args with
-      | [w, xs] => do
-        let lw ← lowerExpr fnParamTys wmFns envTys 64 false w
-        let lxs ← lowerExpr fnParamTys wmFns envTys wbits false xs
-        .ok (.call "le_bytes" (.cons lw (.cons lxs .nil)))
-      | _ => .error "exec-ocl: `le_bytes` expects 2 arguments"
-    else do
-      let las ← match fnParamTys.lookup nm with
-        | some ptys =>
-          if ptys.length == args.length then
-            lowerArgsTyped fnParamTys wmFns envTys (wmFns.contains nm) args ptys
-          else lowerExprList fnParamTys wmFns envTys wbits wm args
-        | none => lowerExprList fnParamTys wmFns envTys wbits wm args
-      .ok (.call nm (mkArgs las))
-  | .list es => do
-    let les ← lowerExprList fnParamTys wmFns envTys wbits wm es
-    .ok (.list (mkArgs les))
-  | .withx base puts => do
-    let lb ← lowerExpr fnParamTys wmFns envTys wbits wm base
-    let lp ← lowerExprList fnParamTys wmFns envTys 64 false puts
-    .ok (.withx lb (mkArgs lp))
-  | .comp body v lo hi => do
-    let lb ← lowerExpr fnParamTys wmFns ((v, .prim "u64") :: envTys) wbits wm body
-    let llo ← lowerExpr fnParamTys wmFns envTys 64 false lo
-    let lhi ← lowerExpr fnParamTys wmFns envTys 64 false hi
-    .ok (.each lb v llo lhi)
-  | .ifx c t e => do
-    let lc ← lowerExpr fnParamTys wmFns envTys 64 false c
-    let lt ← lowerExpr fnParamTys wmFns envTys wbits wm t
-    let le ← lowerExpr fnParamTys wmFns envTys wbits wm e
-    .ok (.ifx lc lt le)
-  | .letx v tyOpt rhs body => do
-    let ew := match tyOpt with | some ty => ty.widthBits | none => wbits
-    let rwm := match tyOpt with | some ty => wm && ty.isWordParam | none => wm
-    let lr ← lowerExpr fnParamTys wmFns envTys ew rwm rhs
-    let env' := match tyOpt with | some ty => (v, ty) :: envTys | none => envTys
-    let lb ← lowerExpr fnParamTys wmFns env' wbits wm body
-    .ok (.letx v lr lb)
-termination_by sizeOf expr
+def call1 (f : String) (x : SExpr) : SExpr := .call f (.cons x .nil)
+def leBytes (n : Nat) (x : SExpr) : SExpr := .call "le_bytes" (.cons (.num n) (.cons x .nil))
 
-def lowerExprList (fnParamTys : List (String × List OType)) (wmFns : List String)
-    (envTys : List (String × OType)) (wbits : Nat) (wm : Bool) (es : List OExpr) : Except String (List SExpr) :=
+def Form.one : Form → Form
+  | .words => .word
+  | .counters => .counter
+  | .lists f => f
+  | _ => .number
+
+def Form.all : Form → Form
+  | .word => .words
+  | .counter => .counters
+  | .number | .any => .numbers
+  | f => .lists f
+
+/-- One number in another form. -/
+def oneForm (want have_ : Form) (x : SExpr) : Except String SExpr :=
+  let number := match have_ with
+    | .word => call1 "number.le" (call1 "bytes_of" (.list (.cons x .nil)))
+    | .counter => call1 "number.le" (call1 "bytes_of" (.list (.cons (call1 "lo" x) (.cons (call1 "hi" x) .nil))))
+    | _ => x
+  if want == have_ || want == .any || have_ == .any then .ok x
+  else match want with
+    | .word => .ok (call1 "word" number)
+    | .counter => .ok (call1 "counter" number)
+    | .number => .ok number
+    | _ => .error "exec-ocl: an array is needed here, not a number"
+
+/-- The items of a list written out, each in another form. -/
+def itemsTo (want have_ : Form) : SExpr → Except String SExpr
+  | .cons x rest => do .ok (.cons (← oneForm want have_ x) (← itemsTo want have_ rest))
+  | s => .ok s
+
+def toForm (want : Form) (g : Got) : Except String Got := do
+  let (x, t, have_) := g
+  if want == have_ || want == .any || have_ == .any then return g
+  match t with
+  | .arr e _ =>
+    let itemwise : Except String (Option SExpr) := do
+      match x with
+      | .list items => return some (.list (← itemsTo want.one have_.one items))
+      | .each b v lo hi => return some (.each (← oneForm want.one have_.one b) v lo hi)
+      | _ => return none
+    let bytesOfNumbers : Except String SExpr := match e with
+      | .int 8 => .ok x
+      | .int w => .ok (leBytes (w / 8) x)
+      | _ => .error "exec-ocl: how wide are the elements of this array? Say it: `u32(...)`"
+    let apart : Except String Got := .error "exec-ocl: the elements of an array are needed one by one here, where the contract has them only together"
+    match want, have_ with
+    | .lists _, _ | _, .lists _ => .error "exec-ocl: arrays of arrays of two kinds meet here"
+    | .bytes, .words => return (call1 "bytes_of" x, t, want)
+    | .bytes, .numbers => return (← bytesOfNumbers, t, want)
+    | .bytes, .counters =>
+      match ← itemwise with
+      | some (.list items) => do
+        let xs ← itemsTo .number .counter (match x with | .list i => i | _ => items)
+        return (leBytes 8 (.list xs), t, want)
+      | some _ =>
+        match x with
+        | .each b v lo hi => return (leBytes 8 (.each (← oneForm .number .counter b) v lo hi), t, want)
+        | _ => apart
+      | none => apart
+    | .numbers, .bytes => if e == .int 8 then return (x, t, want) else apart
+    | .numbers, _ => match ← itemwise with | some y => return (y, t, want) | none => if e == .int 8 then return (x, t, want) else apart
+    | .words, .bytes => return (call1 "words" x, t, want)
+    | .words, _ => match ← itemwise with | some y => return (y, t, want) | none => return (call1 "words" (leBytes 4 x), t, want)
+    | _, _ => .error "exec-ocl: a number is needed here, not an array"
+  | _ => return (← oneForm want have_ x, t, want)
+
+/-- A name that no name in scope has. -/
+def fresh (sc : Scope) (k : Nat) : String :=
+  let names := sc.map (·.1)
+  let rec go : Nat → String → String
+    | 0, nm => nm
+    | n + 1, nm => if names.contains nm then go n (nm ++ "_") else nm
+  go sc.length s!"v_{names.eraseDups.length + k}"
+
+/-- An element of an array: of one held as bytes, the number that its bytes are. -/
+def elementOf (sc : Scope) (g : Got) (i : SExpr) : Got :=
+  let (x, t, form) := g
+  match form, t.elem with
+  | .bytes, .int w =>
+    if w == 8 then (.index x i, .int 8, .number) else
+    let n := w / 8
+    let (base, bound) := match x with | .name _ => (x, none) | _ => (.name (fresh sc 0), some (fresh sc 0))
+    let place (j : Nat) : SExpr := match i with
+      | .num k => .num (n * k + j)
+      | _ => if j == 0 then .bin "*" (.num n) i else .bin "+" (.bin "*" (.num n) i) (.num j)
+    let sum := (List.range (n - 1)).foldl (fun s j => .bin "+" s (.bin "*" (.num (256 ^ (j + 1) : Nat)) (.index base (place (j + 1)))))
+      (.index base (place 0))
+    ((match bound with | some v => .letx v x sum | none => sum), .int w, .number)
+  | _, e => (.index x i, e, form.one)
+
+/-- A value given for an array of type `t`, in the form in which that array is held. An array of wider elements may be
+given by its bytes: a value of as many `u8` as that. -/
+def heldAs (g : Got) (t : Ty) (form : Form) : Except String SExpr := do
+  let (x, u, have_) := g
+  match u, t with
+  | .arr ue un, .arr te tn =>
+    let wide := ue == .int 16 || ue == .int 32 || ue == .int 64
+    if te == .int 8 && wide && (have_ != .numbers || (un.isSome && tn.isSome && un != tn)) then return (← toForm .bytes g).1
+    let g' ← if te != .int 8 && ue == .int 8 && (un.isNone || un != tn) then pure (x, t, Form.bytes)
+      else if have_ == .numbers || ue == te || ue == .lit || ue == .nat then pure (x, t, have_)
+      else .error "exec-ocl: an array of elements of another width is needed here"
+    return (← toForm form g').1
+  | _, _ => .error "exec-ocl: an array is needed here"
+
+/-- Values of one type, all brought into one form; and that form. -/
+def alike (gs : List Got) (t : Ty) (words : Bool) : Except String (List SExpr × Form) := do
+  -- An array of elements of another width than those of `t` is first brought to numbers, which keep their values.
+  let gs ← gs.mapM fun g => do
+    if t.isArr && g.2.1.isArr && g.2.2 != .numbers && g.2.1.elem != t.elem && g.2.1.elem != .lit && g.2.1.elem != .nat then
+      return ((← toForm .numbers g).1, t, Form.numbers)
+    return g
+  let forms := (gs.map (·.2.2)).eraseDups
+  match forms with
+  | [f] => return (gs.map (·.1), f)
+  | _ =>
+    let form := match t with
+      | .arr (.int 8) _ => Form.numbers
+      | .arr (.arr _ _) _ => t.usual
+      | .arr e _ => if t.onWords && (forms.contains .words || e == .int 32) then .words else .bytes
+      | _ => if t.onWords && (words || forms.contains .word) then .word else .number
+    let xs ← gs.mapM fun (x, u, f) => do
+      let u := if f == .numbers then t else match u with | .arr .lit _ | .arr .nat _ => t | _ => u
+      return (← toForm form (x, u, f)).1
+    return (xs, form)
+
+/-- An array held as its bytes, with some of its elements replaced: each by the bytes of the new one. -/
+def withBytes (sc : Scope) (x : SExpr) (w : Nat) (puts : List (SExpr × SExpr)) : SExpr :=
+  let n := w / 8
+  let step := fun (acc : List (String × SExpr) × List SExpr) (kv : SExpr × SExpr) =>
+    let (lets, out) := acc
+    let (k, v) := kv
+    let (lets, v) := match v with
+      | .num _ | .name _ => (lets, v)
+      | _ => let nm := fresh sc lets.length; (lets ++ [(nm, v)], .name nm)
+    let new := (List.range n).flatMap fun j =>
+      [(match k with | .num m => .num (m * n + j) | _ => .bin "+" (.bin "*" (.num n) k) (.num j)),
+       .bin "%" (.bin "/" v (.num (256 ^ j : Nat))) (.num 256)]
+    (lets, out ++ new)
+  let (lets, out) := puts.foldl step ([], [])
+  lets.foldr (fun (nm, v) acc => .letx nm v acc) (.withx x (mkArgs out))
+
+/-! ### Expressions -/
+
+mutual
+def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String Got :=
+  let t := typeOf ds sc expr
+  let on := words && t.onWords
+  match expr with
+  | .num n => .ok (if words then (call1 "word" (.num n), .lit, .word) else (.num n, .lit, .number))
+  | .bool b => .ok (.num (if b then 1 else 0), .bool, .number)
+  | .ident s => match sc.lookup s with
+    | some (u, f, _) => .ok (.name s, u, f)
+    | none => .ok (.name s, .lit, .number)
+  | .un op e => do
+    if op == "-" then return (.bin "-" (.num 0) (← lowerNumber ds sc e), t, .number)
+    else if op == "~" then
+      let g ← lower ds sc on e
+      let ones := fun (w : Nat) => SExpr.num ((2 ^ w : Nat) - 1)
+      match t with
+      | .int 32 => return (.bin "^" (ones 32) g.1, t, g.2.2)
+      | .int w => return (.bin "^" (ones w) (← toForm .number g).1, t, .number)
+      | _ => return (.bin "^" (ones 64) (← toForm .number g).1, t, .number)
+    else .error s!"exec-ocl: unsupported unary op `{op}`"
+  | .bin op a b => do
+    if isTest op then
+      let la ← lowerNumber ds sc a
+      let lb ← lowerNumber ds sc b
+      if op == "&&" then return (.ifx la lb (.bin "==" (.num 0) (.num 1)), .bool, .number)
+      else if op == "||" then return (.ifx la (.bin "==" (.num 0) (.num 0)) lb, .bool, .number)
+      else return (.bin op la lb, .bool, .number)
+    else if op == "+%" || op == "-%" || op == "&" || op == "|" || op == "^" then
+      let l ← lower ds sc on a
+      let r ← lower ds sc on b
+      if t == .int 32 && (l.2.2 == .word || r.2.2 == .word) && op != "-%" then
+        return (.bin (if op == "+%" then "+" else op) l.1 r.1, t, .word)
+      let x := (← toForm .number l).1
+      let y := (← toForm .number r).1
+      let m : Nat := match t with | .int w => 2 ^ w | _ => 2 ^ 64
+      if op == "+%" then return (.bin "%" (.bin "+" x y) (.num m), t, .number)
+      else if op == "-%" then
+        let y := match mostOf ds sc b with | some k => if k < m then y else .bin "%" y (.num m) | none => .bin "%" y (.num m)
+        return (.bin "%" (.bin "-" (.bin "+" x (.num m)) y) (.num m), t, .number)
+      else return (.bin op x y, t, .number)
+    else if op == ">>>" then
+      let l ← toForm .word (← lower ds sc true a)
+      return (.bin ">>>" l.1 (← lowerNumber ds sc b), .int 32, .word)
+    else
+      let k := constOf b
+      if op == ">>" && on then
+        let l ← lower ds sc true a
+        match k with
+        | some k => if l.2.2 == .word && k < 32 then return (.bin ">>" l.1 (.num k), t, .word)
+        | none => pure ()
+      let x ← lowerNumber ds sc a
+      let y ← lowerNumber ds sc b
+      if op == "*%" then
+        match t with
+        | .int 8 | .int 16 | .int 32 => return (.bin "%" (.bin "*" x y) (.num (match t with | .int w => (2 ^ w : Nat) | _ => 0)), t, .number)
+        | _ => return (.bin "*%" x y, t, .number)
+      match k with
+      | some k =>
+        if k ≤ 64 && op == "<<" then return (.bin "*" x (.num (2 ^ k : Nat)), t, .number)
+        if k ≤ 64 && op == ">>" then return (.bin "/" x (.num (2 ^ k : Nat)), t, .number)
+      | none => pure ()
+      return (.bin op x y, t, .number)
+  | .field e f => do
+    if f != "len" then return (.field (← lower ds sc words e).1 f, .other, .any)
+    match typeOf ds sc e with
+    | .arr _ (some n) => return (.num n, .nat, .number)
+    | _ => pure ()
+    let (x, u, form) ← lower ds sc false e
+    match form, u.elem with
+    | .bytes, .int w => return (if w == 8 then call1 "len" x else .bin "/" (call1 "len" x) (.num (w / 8 : Nat)), .nat, .number)
+    | _, _ => return (call1 "len" x, .nat, .number)
+  | .index e i => do
+    let g ← lower ds sc on e
+    return elementOf sc g (← lowerNumber ds sc i)
+  | .slice e lo hi => do
+    let (x, u, form) ← lower ds sc on e
+    let l ← lowerNumber ds sc lo
+    let h ← lowerNumber ds sc hi
+    match form, u.elem with
+    | .bytes, .int w =>
+      let at_ := fun (y : SExpr) => match y with | .num k => SExpr.num (k * (w / 8 : Nat)) | _ => .bin "*" (.num (w / 8 : Nat)) y
+      return (if w == 8 then .slice x l h else .slice x (at_ l) (at_ h), t, form)
+    | _, _ => return (.slice x l h, t, form)
+  | .ifx c a b => do
+    let lc ← lowerNumber ds sc c
+    let la ← lower ds sc on a
+    let lb ← lower ds sc on b
+    match ← alike [la, lb] t (la.2.2 == .word || lb.2.2 == .word) with
+    | ([x, y], f) => return (.ifx lc x y, t, f)
+    | _ => .error "exec-ocl: `if` needs two sides"
+  | .comp body v lo hi => do
+    let most := (mostOf ds sc hi).map (· - 1)
+    let (x, u, f) ← lower ds ((v, (.nat, .number, most)) :: sc) on body
+    return (.each x v (← lowerNumber ds sc lo) (← lowerNumber ds sc hi), .arr u (lengthOf lo hi), f.all)
+  | .list es => do
+    let gs ← lowerAll ds sc on es
+    let (xs, f) ← alike gs t.elem on
+    return (.list (mkArgs xs), t, f.all)
+  | .withx base puts => do
+    let (x, u, form) ← lower ds sc on base
+    let one := if form == .words then Form.word else .number
+    let ps ← lowerPuts ds sc one puts
+    match form, u.elem with
+    | .bytes, .int w => return (if w == 8 then .withx x (mkArgs (ps.flatMap fun (k, v) => [k, v])) else withBytes sc x w ps, t, form)
+    | _, _ => return (.withx x (mkArgs (ps.flatMap fun (k, v) => [k, v])), t, form)
+  | .letx v ty rhs body => do
+    let vt := match ty with | some ty => ty.value | none => typeOf ds sc rhs
+    let (x, u, f) ← lower ds sc (words && vt.onWords) rhs
+    let vt := match ty with | some _ => vt | none => u
+    let (y, bt, bf) ← lower ds ((v, (vt, f, mostOf ds sc rhs)) :: sc) words body
+    return (.letx v x y, bt, bf)
+  | .call f args => do
+    if f == "u8" || f == "u16" || f == "u32" || f == "u64" then
+      match args with
+      | [a] =>
+        let g ← lower ds sc false a
+        if f == "u32" && g.2.2 == .word then return (g.1, .int 32, .word)
+        let x := (← toForm .number g).1
+        if f == "u32" && words then return (call1 "word" x, .int 32, .word)
+        let w := match t with | .int w => w | _ => 64
+        let fits := match mostOf ds sc a with | some k => k < 2 ^ 64 | none => false
+        return (if f == "u64" && fits then x else .bin "%" x (.num (2 ^ w : Nat)), t, .number)
+      | _ => .error s!"exec-ocl: `{f}` expects 1 argument"
+    else if f == "select" then
+      match args with
+      | [c, a, b] =>
+        let lc ← lowerNumber ds sc c
+        let la ← lower ds sc on a
+        let lb ← lower ds sc on b
+        match ← alike [la, lb] t (la.2.2 == .word || lb.2.2 == .word) with
+        | ([x, y], f) => return (.ifx lc x y, t, f)
+        | _ => .error "exec-ocl: `select` expects 3 arguments"
+      | _ => .error "exec-ocl: `select` expects 3 arguments"
+    else if f == "lo" || f == "hi" || f == "counter" || f == "words" then
+      match args with
+      | [a] =>
+        if f == "words" then return (call1 f (← heldAs (← lower ds sc false a) (.arr (.int 8) none) .numbers), t, .words)
+        let g ← lower64 ds sc a
+        if f != "counter" then return (call1 f (← toForm .counter g).1, t, .word)
+        let x ← if g.2.2 == .counter then pure g else toForm .number g
+        return (call1 f x.1, t, .counter)
+      | _ => .error s!"exec-ocl: `{f}` expects 1 argument"
+    else if f == "bytes_of" then
+      match args with
+      | [a] => return (call1 f (← toForm .words (← lower ds sc true a)).1, t, .numbers)
+      | _ => .error "exec-ocl: `bytes_of` expects 1 argument"
+    else if f == "le_bytes" then
+      match args with
+      | [w, xs] =>
+        let g ← lower ds sc false xs
+        match constOf w with
+        | some n => if g.2.2 != .numbers && g.2.1.elem == .int (8 * n) then return ((← toForm .bytes g).1, t, .numbers)
+        | none => pure ()
+        return (.call f (.cons (← lowerNumber ds sc w) (.cons (← toForm .numbers g).1 .nil)), t, .numbers)
+      | _ => .error "exec-ocl: `le_bytes` expects 2 arguments"
+    else match ds.types.lookup f with
+      | some (ps, rt) =>
+        if ps.length != args.length then .error s!"exec-ocl: `{f}` expects {ps.length} arguments"
+        else
+          let xs ← lowerArgs ds sc args ps
+          let form := if ds.onWords.contains f && rt.elem == .int 32 then (if rt.isArr then Form.words else .word) else rt.given
+          return (.call f (mkArgs xs), rt, form)
+      | none =>
+        let gs ← lowerAll ds sc words args
+        return (.call f (mkArgs (gs.map (·.1))), t, .any)
+termination_by (sizeOf expr, 1)
+
+def lowerNumber (ds : Defs) (sc : Scope) (e : OExpr) : Except String SExpr := do
+  match e with
+  | .call "counter" [a] =>                                  -- (as a number, a counter is its 64 bits: `u64(a)`)
+    let x ← lowerNumber ds sc a
+    let fits := match mostOf ds sc a with | some k => decide (k < 2 ^ 64) | none => false
+    return if fits then x else .bin "%" x (.num (2 ^ 64 : Nat))
+  | other => return (← toForm .number (← lower ds sc false other)).1
+termination_by (sizeOf e, 2)
+
+/-- `e` where its low 64 bits are enough: a counter with numbers added is still a counter. -/
+def lower64 (ds : Defs) (sc : Scope) (e : OExpr) : Except String Got := do
+  match e with
+  | .bin "+" a b =>
+    let g ← lower64 ds sc a
+    if g.2.2 == .counter then return (.bin "+" g.1 (← lowerNumber ds sc b), g.2.1, .counter)
+    lower ds sc false (.bin "+" a b)
+  | other => lower ds sc false other
+termination_by (sizeOf e, 3)
+
+def lowerAll (ds : Defs) (sc : Scope) (words : Bool) (es : List OExpr) : Except String (List Got) :=
   match es with
   | [] => .ok []
-  | e :: rest => do
-    let le ← lowerExpr fnParamTys wmFns envTys wbits wm e
-    let les ← lowerExprList fnParamTys wmFns envTys wbits wm rest
-    .ok (le :: les)
-termination_by sizeOf es
+  | e :: rest => do return (← lower ds sc words e) :: (← lowerAll ds sc words rest)
+termination_by (sizeOf es, 0)
 
-def lowerArgsTyped (fnParamTys : List (String × List OType)) (wmFns : List String)
-    (envTys : List (String × OType)) (cwm : Bool) (args : List OExpr) (ptys : List OType) : Except String (List SExpr) :=
-  match args, ptys with
-  | [], _ => .ok []
-  | _, [] => .ok []
-  | a :: rest, pty :: ptys' => do
-    let awm := cwm && pty.isWordParam
-    let la ← lowerExpr fnParamTys wmFns envTys (if awm then 32 else 64) awm a
-    let las ← lowerArgsTyped fnParamTys wmFns envTys cwm rest ptys'
-    .ok (la :: las)
-termination_by sizeOf args
+def lowerPuts (ds : Defs) (sc : Scope) (one : Form) (es : List OExpr) : Except String (List (SExpr × SExpr)) :=
+  match es with
+  | k :: v :: rest => do
+    let lk ← lowerNumber ds sc k
+    let lv ← toForm one (← lower ds sc (one == .word) v)
+    return (lk, lv.1) :: (← lowerPuts ds sc one rest)
+  | _ => .ok []
+termination_by (sizeOf es, 0)
+
+def lowerArgs (ds : Defs) (sc : Scope) (args : List OExpr) (ps : List (Ty × Form)) : Except String (List SExpr) :=
+  match args, ps with
+  | a :: rest, (p, form) :: ps' => do
+    if form == .number then return (← lowerNumber ds sc a) :: (← lowerArgs ds sc rest ps')
+    let g ← if form == .counter then lower64 ds sc a else lower ds sc (form == .word || form == .words) a
+    let wide := g.2.1.elem == .int 16 || g.2.1.elem == .int 32 || g.2.1.elem == .int 64
+    let x ← if !p.isArr then pure (← toForm form g).1
+      else if p.elem == .int 8 && wide then pure (← toForm .bytes g).1     -- (given where bytes are expected: its bytes)
+      else heldAs g p form
+    return x :: (← lowerArgs ds sc rest ps')
+  | _, _ => .ok []
+termination_by (sizeOf args, 0)
 end
 
-def lowerSpecFn (fnParamTys : List (String × List OType)) (wmFns : List String) (sf : OSpecFn) : Except String Def := do
-  let wm := wmFns.contains sf.name
-  let eb := sf.retTy.elemBytes
-  let wbits := match sf.retTy with | .array _ _ => if eb > 1 then eb * 8 else sf.retTy.widthBits | _ => sf.retTy.widthBits
-  let body ← lowerExpr fnParamTys wmFns sf.params wbits wm sf.body
-  let body := match sf.retTy with
-    | .array _ _ =>
-      if !wm && eb > 1 then
-        match body with
-        | .call "le_bytes" _ => body
-        | _ => .call "le_bytes" (.cons (.num eb) (.cons body .nil))
-      else body
-    | _ => body
+def lowerSpecFn (ds : Defs) (sf : OSpecFn) : Except String Def := do
+  let on := ds.onWords.contains sf.name
+  let ps := ((ds.types.lookup sf.name).map (·.1)).getD []
+  let sc : Scope := (sf.params.zip ps).map fun ((nm, _), (t, form)) => (nm, (t, form, none))
+  let g ← lower ds sc on sf.body
+  let rt := sf.retTy.value
+  let body ← if rt.isArr then heldAs g rt (if on then .words else if rt.elem == .int 8 then .numbers else .bytes)
+    else pure (← toForm (if on then .word else .number) g).1
   .ok { name := sf.name, params := sf.params.map Prod.fst, body := body }
 
 /-- Parse canonical Ode 2.0 executable `.acc` UTF-8 text directly into `(List Def × ExecSpec)`. -/
 def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def × ExecSpec) := do
   let toks ← tokenize text
   let (sfns, ex) ← parseFileLoop (toks.length * 8 + 64) toks [] none
-  let fnParamTys := sfns.map fun sf => (sf.name, sf.params.map Prod.snd)
-  let wmFns := computeWordModeFns sfns
-  let defs ← sfns.mapM (lowerSpecFn fnParamTys wmFns)
-  let outE ← lowerExpr fnParamTys wmFns [("stdin", .slice (.prim "u8"))] 64 false ex.outExpr
+  let onWords := computeWordModeFns sfns
+  let counters := countersOf sfns
+  let ds : Defs := ⟨sfns.map fun sf => (sf.name, (takes onWords counters sf, sf.retTy.value)), onWords⟩
+  let defs ← sfns.mapM (lowerSpecFn ds)
+  let stdin : Scope := [("stdin", (.arr (.int 8) none, .numbers, none))]
+  let outE ← heldAs (← lower ds stdin false ex.outExpr) (.arr (.int 8) none) .numbers
   .ok (defs, { arm64 := arm64, stack := ex.stack, maxStdin := ex.maxStdin, outExpr := outE, needs := ex.needs })
 
 /-- Parse raw UTF-8 canonical `.acc` bytes directly into `(List Def × ExecSpec)`. -/

@@ -113,10 +113,18 @@ that the decoded instructions meet the decoded contract on every admissible inpu
 instruction-table semantics. For the conclusion about the object and the text, you also rely on
 the front end's decoding, binding and translation.
 
+For an executable, both verifiers read the `.acc` text themselves. To see what each makes of it,
+run `odeverify --read CONTRACT.acc` or `ode-verify2 --read CONTRACT.acc`: each prints its
+definitions and the promised output as the terms it checks. `lang/test_meaning.py` holds all
+three translations (`lang/ode2_ocl.py`, `proof-core/ExecRead.lean` and
+`proof-core/verify2-rs/src/exec_read.rs`) against `lang/meaning.py`, a short evaluator that
+states what each operation means. It uses random contracts and the contracts in this repository.
+
 Read the mathematical definitions as carefully as the machine function's signature. The
 statement omits parameter and result types on `spec fn` definitions. Check that every call
 supplies the right kinds of values, including arguments the function ignores, and that every
-arm returns the declared kind. Check definedness and termination on the intended domain.
+arm returns the declared kind. A wrap such as `x +% y` works at the width of its operands
+(Language Report, Table 1), so check the declared widths of the values it combines. Check definedness and termination on the intended domain.
 The machine verdict does not establish all these properties.
 
 ### A complete canonical Ode 2.0 contract example
@@ -163,6 +171,7 @@ The table pairs common contract clauses with the questions they leave for the ca
 | `a1: u64 in lo..hi` / `u32` / `u8` / `bool` | Bounded unsigned integer argument (passed in a full-width 64-bit register). | Bounds and sentinel values match what callers expect. |
 | `requires COND` | Assumed true at entry (for example, `disjoint(a0, a1, 64)`, `aligned(a0, 64)`, `a0.len <= 1000`). | Callers actually satisfy alignment, granule disjointness, and bounds, and the preconditions are not contradictory. |
 | `ensures result == EXPR` | Binary returns `EXPR` on every valid input. | Edge cases (empty, maximum-length, boundary inputs) match the intended behavior. |
+| `ensures a0[0..8] == EXPR` | Binary writes `EXPR` into words 0 to 7 of `a0`. In the order written, the clauses about `a0` cover each of its words once. | Each part matches the intended behavior. |
 | `ensures a0 == EXPR` | Binary writes `EXPR` (e.g., byte comprehension or `le_bytes(w, [...])`) into `out`/`mut` parameter `a0`. | Every output byte or word matches the intended behavior. |
 | `stack(N)` (or formula) | Binary uses at most `N` bytes of stack (including callees). | Fits inside the caller's stack budget. |
 | `decreases EXPR` on a recursive machine function | The measure strictly decreases at recursive calls. | Check a recursive `spec fn` separately. A measure in a definition is not a termination proof. |

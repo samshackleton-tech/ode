@@ -1019,25 +1019,18 @@ class TestB3StdinExecutables(unittest.TestCase):
         self.assertIn("incompatible with preset", r_bad_c.stderr)
 
         # Causal test for `lang/ode2_ocl.py` call-argument width (`u8` arg wraps mod 256, not 2^64):
-        import ode2_ocl, ode2_parse
-        mod = ode2_parse.parse_ode2(
-            "spec fn id8(y: u8) -> u8 { y }\nspec fn f(x: u8) -> u8 { id8(x +% 1) }\n",
-            src="<test_u8_wrap>",
+        import ode2_ocl
+        _, fns, _ = ode2_ocl.parse_ocl_file(
+            "spec fn id8(y: u8) -> u8 { y }\nspec fn f(x: u8) -> u8 { id8(x +% 1) }\n", src="<test_u8_wrap>",
         )
-        fns = {it.name: it for it in mod.items if isinstance(it, ode2_parse.SpecFnDecl)}
-        fpt = {nm: [p.ty for p in sf.params] for nm, sf in fns.items()}
-        tup = ode2_ocl.block_to_tuple(
-            fns["f"].body, {"x": fns["f"].params[0].ty}, {}, {}, 8, False,
-            fn_param_types=fpt, word_mode_fns=set(),
-        )
-        self.assertEqual(tup, ("call", "id8", [("bin", "%", ("bin", "+", ("name", "x"), ("num", 1)), ("num", 256))]))
+        self.assertEqual(fns["f"], (["x"], [("expr", ("call", "id8", [("bin", "%", ("bin", "+", ("name", "x"), ("num", 1)), ("num", 256))]))]))
 
     def test_exec_read_words_seed_and_le_bytes_parity(self):
         """Causal parity test for `ExecRead.lean` and `verify2-rs/src/exec_read.rs` against
         `ode2_ocl.py`:
-        1. A `spec fn` with only `&[u8; N]` parameters that calls built-in `words(...)` and
-           returns `[u32; M]` must be classified as word-mode (not wrapped in `le_bytes(4, ...)`).
-        2. A non-word-mode `spec fn` returning `[u64; N]` must be wrapped in `le_bytes(8, ...)`
+        1. A `spec fn` with only `[N]u8` parameters that calls built-in `words(...)` and
+           returns `[M]u32` must be classified as word-mode (not wrapped in `le_bytes(4, ...)`).
+        2. A non-word-mode `spec fn` returning `[N]u64` must be wrapped in `le_bytes(8, ...)`
            identically by both Lean `odeverify --exec` and Rust `ode-verify2 --exec`."""
         import ode_exec_prove as ep
         cases = [

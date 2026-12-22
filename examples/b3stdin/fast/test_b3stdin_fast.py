@@ -3,7 +3,7 @@
 
 Tests both standalone zero-libc Linux ELF64 executables:
   - x86-64 AVX-512 16/32-way streaming (`b3stdin-fast-x86_64`, `needs(avx512)`)
-  - AArch64 4-way parallel NEON streaming (`b3stdin-fast-arm64`, `needs=none`)
+  - AArch64 NEON streaming, two groups of four lanes (`b3stdin-fast-arm64`, `needs=none`)
 
 Stages verified cold (`ODE_PROOF_CACHE=0`, `--verifier both`):
   1. Independent Bob-first conditional build & audit (`requires=6`, zero Alice files).

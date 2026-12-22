@@ -17,8 +17,8 @@ from ode2_parse import (
     FieldExpr, IfExpr, MatchExpr, CompExpr, ListExpr, WithExpr, StructLitExpr, RefExpr, OldExpr,
 )
 from ode2_proto import eval_const_int
-from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type
-from ode2_ocl import format_type, format_param, format_expr, format_block_inline, split_conj_clauses, desugar_prop_expr
+from ode2_type import INT_BITS, INT_BYTES, contract_interval, type_byte_size, _base_struct_name, _is_trace_type, promised_part, split_conj_clauses
+from ode2_ocl import format_type, format_param, format_expr, format_block_inline, desugar_prop_expr
 
 
 class Ode2LowerErr(Exception):
@@ -130,7 +130,7 @@ class DirectLowerer:
     # --- Rewrite Ode 2.0 spec expressions so structs project cleanly onto byte-array `.acc` params ---
 
     def _rw_spec_type(self, ty, strip_trace=False):
-        """Lower struct types in `.acc` signatures to flat `[u8; sizeof(S)]` byte arrays."""
+        """Lower record types in `.acc` signatures to flat `[sizeof(S)]u8` byte arrays."""
         if ty is None:
             return None
         if isinstance(ty, TypeRef):
@@ -168,6 +168,9 @@ class DirectLowerer:
                 v = eval_const_int(hi_e, self.tm.consts, self.src)
                 if v is not None: hi_e = IntLit(v, ty.line)
             return IntType(name=ty.name, lo=lo_e, hi=hi_e, inclusive=ty.inclusive, line=ty.line)
+        if isinstance(ty, NamedType) and ty.name in self.tm.structs:         # (a definition reads the fields of a record from its bytes)
+            return ArrayType(elem=TypeRef(base=IntType("u8", line=ty.line), line=ty.line),
+                             length=IntLit(self.tm.structs[ty.name].total_bytes, ty.line), line=ty.line)
         return ty
 
     def _rw_spec_expr(self, expr, env_types, slice_len_map=None, fold_consts=False, flat_structs=None, strip_old=False):
@@ -382,6 +385,18 @@ class DirectLowerer:
         formals = (params + ', ' if params else '') + comp.var + ': nat'
         self.extra_spec_fns.append(f"spec fn {name}({formals}) -> nat {{\n    {format_expr(body)}\n}}")
         return f"[{name}({args}) for {comp.var} in {format_expr(comp.lo)}..{format_expr(comp.hi)}]"
+
+    def _elements_of(self, e):
+        """The elements of an array that is written out, one by one, or None."""
+        if isinstance(e, Block) and not e.stmts:
+            return self._elements_of(e.tail_expr)
+        if isinstance(e, ListExpr):
+            return e.elems
+        if isinstance(e, IfExpr):
+            a, b = self._elements_of(e.then_blk), self._elements_of(e.else_blk)
+            if a and b and len(a) == len(b):
+                return [IfExpr(e.cond, Block([], x, e.line), Block([], y, e.line), e.line) for x, y in zip(a, b)]
+        return None
 
     def _format_spec_fn(self, sf):
         env_types = {p.name: p.ty for p in sf.params}
@@ -682,7 +697,7 @@ class DirectLowerer:
             raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported call target `{format_expr(expr.callee)}`")
         if isinstance(expr, StructLitExpr):
             raise Ode2LowerErr(
-                f"{self.src}: line {ln}: struct literal `{expr.name} {{ ... }}` is not supported as a runtime value; "
+                f"{self.src}: line {ln}: record literal `{expr.name} {{ ... }}` is not supported as a runtime value; "
                 f"declare `var s: {expr.name}` and assign fields `s.field := ...` explicitly"
             )
         if isinstance(expr, IfExpr):
@@ -715,7 +730,7 @@ class DirectLowerer:
                 and isinstance(inner, IdentExpr)
                 and inner.name in ctx["env_types"]
             ):
-                # Passing a fixed-size `&[u8; N]` array to a `&[u8]` slice parameter supplies `(ptr, N)`.
+                # Passing a fixed-size `[N]u8` array to a `[]u8` slice parameter supplies `(ptr, N)`.
                 aty = ctx["env_types"][inner.name].base
                 if isinstance(aty, RefType):
                     aty = aty.inner.base
@@ -983,7 +998,7 @@ class DirectLowerer:
                                     bad_caps.append(v)
                         if bad_caps:
                             raise Ode2LowerErr(
-                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` captures local buffer/struct "
+                                f"{self.src}: line {inv.line}: prefix comprehension invariant on `{buf_nm}` captures local buffer/record "
                                 f"{', '.join(bad_caps)}; express it using parameters or a named `spec fn` (`{buf_nm}[0..{hi_s}] == f(...)[0..{hi_s}]`)"
                             )
                         free_vs = [v for v, _ in cap_vars]
@@ -1064,7 +1079,7 @@ class DirectLowerer:
             if bad_locals:
                 nm = bad_locals[0]
                 raise Ode2LowerErr(
-                    f"{self.src}: line {inv.line}: local buffer/struct `{nm}` cannot be named in `invariant` "
+                    f"{self.src}: line {inv.line}: local buffer/record `{nm}` cannot be named in `invariant` "
                     f"(only scalar locals and contract buffer parameters are visible there). If `{nm}` changes, "
                     "carry the changing fields in scalar `var`s and update them each iteration. "
                     f"If a contracted helper filled `{nm}` before the loop and the loop only reads it, "
@@ -1134,7 +1149,7 @@ class DirectLowerer:
                     if id(st) in ctx["addr_taken"] or not sl.all_scalar:
                         if st.init is not None:
                             raise Ode2LowerErr(
-                                f"{self.src}: line {ln}: address-taken struct `var {st.name}` cannot take an aggregate initializer; "
+                                f"{self.src}: line {ln}: address-taken record `var {st.name}` cannot take an aggregate initializer; "
                                 f"assign fields explicitly after declaration"
                             )
                         out.append(self._frame_buffer(st.name, sl.total_bytes, sl.align, rty.align, ln))
@@ -1169,10 +1184,10 @@ class DirectLowerer:
                         sl = self.tm.structs.get(_base_struct_name(ty))
                         if sl is None:
                             raise Ode2LowerErr(f"{self.src}: line {ln}: cannot store to `{format_expr(tgt)}`: "
-                                               f"`{base.name}` has type `{format_type(ty)}`, not a struct")
+                                               f"`{base.name}` has type `{format_type(ty)}`, not a record")
                     else:
                         raise Ode2LowerErr(f"{self.src}: line {ln}: unsupported field store target `{format_expr(tgt)}`: "
-                                           f"no struct binding for `{format_expr(base)}`")
+                                           f"no record binding for `{format_expr(base)}`")
                     fl = sl.field_map.get(tgt.field)
                     if fl is None:
                         raise Ode2LowerErr(f"{self.src}: line {ln}: cannot store to `{format_expr(tgt)}`: "
@@ -1258,6 +1273,8 @@ class DirectLowerer:
     def _lower_fn_record_inner(self, fn):
         env_types = {p.name: p.ty for p in fn.params}
         word_mode = self._fn_is_word_mode(fn)
+        reads_words = any(isinstance(p.ty.base, RefType) and p.ty.base.mode == "ref" and isinstance(p.ty.base.inner.base, ArrayType)
+                          and isinstance(p.ty.base.inner.base.elem.base, IntType) and p.ty.base.inner.base.elem.base.name == "u32" for p in fn.params)
         hl_params = []
         ocl_params = []
         slice_len_map = {}
@@ -1303,7 +1320,7 @@ class DirectLowerer:
             raise Ode2LowerErr(
                 f"{self.src}: line {fn.line}: callable `fn {fn.name}` has {len(out_caps)} `out` parameters ({names}), "
                 f"but a callable `fn` may write at most one `out` buffer/record; pack multiple outputs into one `record` "
-                f"(e.g. `struct Pair {{ ... }}`), split into one helper per output, or use `inline fn`"
+                f"(e.g. `record Pair {{ ... }}`), split into one helper per output, or use `inline fn`"
             )
 
         ocl_clauses = []
@@ -1377,8 +1394,8 @@ class DirectLowerer:
                             why = f"`{format_expr(e.rhs)}` is not constant"
                         else:
                             why = "a fixed scalar field of a read-only input is required"
-                        return (f"struct field read `{format_expr(x)}` is not allowed in `requires` here: {why}. "
-                                "A fixed read-only `&Struct` accepts `p.f < CONST` or `p.f <= CONST`. "
+                        return (f"record field read `{format_expr(x)}` is not allowed in `requires` here: {why}. "
+                                "A read-only record accepts `p.f < CONST` or `p.f <= CONST`. "
                                 "A constant cap does not relate a field to another input.")
                     if isinstance(x, IndexExpr):
                         return f"buffer indexing `{format_expr(x)}` is not allowed in `requires` (pass loaded scalars with linear bounds instead)"
@@ -1588,12 +1605,15 @@ class DirectLowerer:
                                 elif ub < 2:
                                     raise Ode2LowerErr(f'{self.src}: line {e.line}: a bool result cannot record a tighter bound')
                                 continue
+                    if promised_part(e) is not None:
+                        ocl_clauses.append(f"ensures {format_expr(self._rw_spec_expr(e, env_types))}")
+                        continue
                     if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr):
                         lnm = e.lhs.name
                         if fn.ret is None and lnm == "result":
                             raise Ode2LowerErr(
                                 f"{self.src}: line {e.line}: `fn {fn.name}` (declared at line {fn.line}) has `ensures result == ...` "
-                                f"but omits a return type (`-> u64` / `-> trace u64` / `-> bool`) in its signature"
+                                f"but omits a return type (`-> u64` / `-> vartime u64` / `-> bool`) in its signature"
                             )
                         if fn.ret is not None and lnm == ret_var:
                             if ret_eq_line is not None:
@@ -1621,6 +1641,12 @@ class DirectLowerer:
                                 continue
                             ocl_clauses.append(f"ensures {ret_var} == {format_expr(rhs_e)}")
                             continue
+                        if (lnm in out_caps or lnm in mut_caps) and not word_mode and not reads_words:
+                            # An array of wider elements held as bytes, promised by its elements written out: `[x, y]`, or
+                            # `if c { [x] } else { [y] }`. (The elements of an array of `u8` are its bytes already.)
+                            elems, eb = self._elements_of(e.rhs), self._array_elem_bytes(env_types[lnm])
+                            if elems and eb > 1:
+                                e = BinExpr("==", e.lhs, CallExpr(IdentExpr("le_bytes", e.line), [IntLit(eb, e.line), ListExpr(elems, e.line)], e.line), e.line)
                         if (
                             (lnm in out_caps or lnm in mut_caps) and not word_mode
                             and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr)
@@ -1703,7 +1729,7 @@ class DirectLowerer:
                             if e.lhs.field in grp:
                                 first_ln = sf_lines[(snm, e.lhs.field)]
                                 raise Ode2LowerErr(
-                                    f"{self.src}: line {e.line}: duplicate `ensures` clause for struct field `{snm}.{e.lhs.field}` "
+                                    f"{self.src}: line {e.line}: duplicate `ensures` clause for record field `{snm}.{e.lhs.field}` "
                                     f"(first specified at line {first_ln})"
                                 )
                             grp[e.lhs.field] = e.rhs
@@ -1735,9 +1761,9 @@ class DirectLowerer:
                         f"or scalar relational/conditional postconditions over scalar parameters, `.len`, and `{ret_var}`."
                     )
 
-        # Emit automatic field upper bounds declared via refinements on `&out Struct` (`ensures`)
-        # and `&Struct` (`requires`) parameters (e.g. `struct Header { chk: u64<0..2>, ... }` or
-        # indexed `struct Fe[B: nat] { l0: u64<0..B>, ... }`).
+        # Emit automatic field upper bounds declared via refinements on `out Struct` (`ensures`)
+        # and `Struct` (`requires`) parameters (e.g. `struct Header { chk: u64 in 0..2, ... }` or
+        # indexed `struct Fe[B: nat] { l0: u64 in 0..B, ... }`).
         for p in fn.params:
             if (p.name in out_caps or p.name in ro_fixed_caps) and isinstance(p.ty.base, RefType) and isinstance(p.ty.base.inner.base, NamedType):
                 nt = p.ty.base.inner.base
@@ -1776,12 +1802,12 @@ class DirectLowerer:
         for snm, fmap in sf_groups.items():
             sn = _base_struct_name(env_types[snm])
             if not (sn and sn in self.tm.structs):
-                raise Ode2LowerErr(f"{self.src}: line {fn.line}: field postcondition on `{snm}` requires a known `struct` type")
+                raise Ode2LowerErr(f"{self.src}: line {fn.line}: field postcondition on `{snm}` requires a known `record` type")
             sl = self.tm.structs[sn]
             missing = [fl.name for fl in sl.fields if fl.name not in fmap]
             if missing:
                 raise Ode2LowerErr(
-                    f"{self.src}: line {fn.line}: struct postcondition on `{snm}` (`{sn}`) omits field(s) {', '.join(missing)}; "
+                    f"{self.src}: line {fn.line}: record postcondition on `{snm}` (`{sn}`) omits field(s) {', '.join(missing)}; "
                     f"specify every field of `{sn}` in `ensures`"
                 )
             widths = {fl.elem_bytes for fl in sl.fields}

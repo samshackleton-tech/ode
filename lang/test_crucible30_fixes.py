@@ -67,7 +67,7 @@ extern "C" fn entry(flag: vartime u64) -> u64 ensures result == 11 stack(128) {
                 self.pack(src, arch)
             self.assertIn('obligation returns', gap.exception.reason)
             self.assertIn('call __ode2_elem_fill_a', gap.exception.reason)
-            bounded = src.replace('l0: u64', 'l0: u64<0..1>').replace('11', '0')
+            bounded = src.replace('l0: u64', 'l0: u64 in 0..1').replace('11', '0')
             self.assertEqual(self.pack(bounded, arch)['verdict'], 'shown')
             with self.assertRaises(ode_audit.PackProofError) as caught:
                 self.pack(src.replace('return r.l0', 'return r.other', 1), arch)
@@ -96,7 +96,7 @@ extern "C" fn entry(n: vartime u64 in 0..9) -> u64 ensures result == 7 stack(128
             with self.assertRaises(ode_audit.PackProofError) as gap:
                 self.pack(src, arch)
             self.assertIn('obligation loop-back-edge', gap.exception.reason)
-            bounded = src.replace('l0: u64', 'l0: u64<0..1>').replace('7', '0')
+            bounded = src.replace('l0: u64', 'l0: u64 in 0..1').replace('7', '0')
             self.assertEqual(self.pack(bounded, arch)['verdict'], 'shown')
             with self.assertRaisesRegex(ode_unified.UnifiedErr, 'r.bad'):
                 self.pack(src.replace('r.l0', 'r.bad'), arch)
@@ -155,3 +155,7 @@ fn draft(a: u64,b: u64,c: u64,d: u64,e: u64,f: u64,g: u64,h: u64,i: u64) -> u64
                               ('}', 'no matching block')]:
                 with self.assertRaisesRegex(ode_unified.UnifiedErr, want):
                     ode_unified.parse_unified(src, '<test>', target=target)
+
+
+if __name__ == "__main__":
+    unittest.main()

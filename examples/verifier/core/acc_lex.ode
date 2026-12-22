@@ -400,26 +400,3 @@ fn lex_set_bol(mut st: [524288]vartime u8)
 {
     st[9] := 1
 }
-
-fn lex_finish_count(st: [524288]vartime u8) -> vartime u64 in 0..16386
-    ensures result == ls.lex_finish_count_spec(st)
-    stack(128)
-{
-    let er: vartime u64 = st[8]
-    if er != 0 { return 16385 }
-    let nt = ast_get_u32(st, 0)
-    if nt > 16384 { return 16385 }
-    return nt
-}
-
-extern "C" fn lex_count_acc(src: []vartime u8) -> vartime u64 in 0..16386
-    ensures result == ls.lex_count_spec(src)
-    stack(270000)
-{
-    if src.len > 131072 { return 16385 }
-    var st: [524288]vartime u8 align(16)
-    ast_zero(out st)
-    lex_set_bol(mut st)
-    lex_loop(mut st, src, src.len)
-    return lex_finish_count(st)
-}

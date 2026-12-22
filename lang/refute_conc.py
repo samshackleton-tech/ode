@@ -567,7 +567,7 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     contract = spec.contracts[symbol]
     # Only handle simple unconditional returns / whole-output leaves cleanly
     leaves = contract.get("leaves", ()) or ()
-    if any(lv.get("each") or lv.get("part") or lv.get("cond") or lv.get("index") is not None for lv in leaves):
+    if any(lv.get("each") or lv.get("cond") or lv.get("index") is not None for lv in leaves):
         return {"status": "skipped", "reason": "indexed/conditional ensures not supported by quick refuter", "cases_run": 0}
 
     generated, kinds = _make_cases(contract, n_cases=cases, seed=seed, byte_consts=bconsts)
@@ -731,9 +731,20 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                 ]
             else:
                 got_list = [fmem.get(addr + i, 0) for i in range(blen)]
+            first, what = 0, oname
+            if lv.get("part"):   # a promise about some of an array's words
+                first, end = (bound[1] for bound in lv["part"])
+                got_list, what = got_list[first:end], f"{oname}[{first}..{end}]"
+            if len(got_list) != len(want_list):
+                unit = "words" if bkind == "words" else "bytes"
+                return {
+                    "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
+                    "reason": f"`{what}` has {len(got_list)} {unit}, and the contract gives {len(want_list)}",
+                    "expected": str(len(want_list)), "actual": str(len(got_list)),
+                }
             if got_list != want_list:
                 # Find first differing index
-                diff_i = next(i for i, (g, w) in enumerate(zip(got_list, want_list)) if g != w)
+                diff_i = first + next(i for i, (g, w) in enumerate(zip(got_list, want_list)) if g != w)
                 is_word_out = (
                     bkind == "words"
                     or (bkind == "bytes" and blen % 4 == 0 and isinstance(lv.get("expr"), tuple)
@@ -751,14 +762,14 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
                     wi = bad_ws[0]
                     diag_lines = _diagnose_word_mismatch(w_want, w_got)
                     why_s = (
-                        f"output `{oname}[{diff_i}]` disagrees with contract ({len(bad_ws)}/{nw} words differ)"
+                        f"output `{oname}[{diff_i}]` disagrees with contract ({len(bad_ws)}/{nw} words{f' of `{what}`' if lv.get('part') else ''} differ)"
                         if bkind == "words"
                         else f"output `{oname}[{diff_i}]` (word {wi}, {len(bad_ws)}/{nw} words differ) disagrees with contract"
                     )
                     return {
                         "status": "FALSE", "cases_run": ran, "input": _fmt_env(env, kinds),
                         "reason": why_s,
-                        "expected": f"word[{wi}]=0x{w_want[wi]:08x}", "actual": f"word[{wi}]=0x{w_got[wi]:08x}",
+                        "expected": f"word[{first + wi}]=0x{w_want[wi]:08x}", "actual": f"word[{first + wi}]=0x{w_got[wi]:08x}",
                         "detail": "\n".join(diag_lines),
                     }
                 fmt = (lambda x: f"0x{x:08x}") if bkind == "words" else str

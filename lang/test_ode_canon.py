@@ -4,6 +4,7 @@ alpha-equivalence, dead-definition pruning, glossary rendering, and pre-2.0 refu
 import os
 import sys
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -12,6 +13,7 @@ for _d in (HERE, os.path.join(ROOT, "proof-core"), os.path.join(ROOT, "kcheck"))
         sys.path.insert(0, _d)
 
 import ode_canon
+import ode_unified
 import ode as kcheck_ode
 
 
@@ -142,6 +144,27 @@ contract f(a: u64) -> u64 {
 contract (n:u64) -> u64 { ensures result == f(n) stack(0) }'''
         with self.assertRaisesRegex(ValueError, 'decreases'):
             ode_canon.canonicalize(recursive)
+
+    def test_every_function_here_compiles_for_some_machine(self):
+        """What no machine's compiler accepts was never proved, whatever its file says. Records of old experiments keep the syntax of their day."""
+        root = Path(__file__).resolve().parent.parent
+        files = [p for d in ("examples", "std", "paper/examples") for p in sorted((root / d).rglob("*.ode"))]
+        self.assertGreater(len(files), 60)
+        count = 0
+        for path in files:
+            with path.open(encoding="utf-8") as f:
+                parsed = ode_unified.parse_unified(f.read(), src=str(path), stores=[str(root / "std")])
+            for fn in parsed["root_fns"]:
+                refusals = []
+                for target in ("x86_64", "arm64"):
+                    try:
+                        ode_unified.extract_spec(parsed, target_key=target, fn_name=fn["name"], src=str(path))
+                    except ValueError as exc:
+                        refusals.append(f"{target}: {exc}")
+                with self.subTest(file=str(path.relative_to(root)), function=fn["name"]):
+                    self.assertLess(len(refusals), 2, "\n".join(refusals))
+                count += 1
+        self.assertGreater(count, 600)
 
     def test_04_pre_2_0_ocl_rejected(self):
         for bad in (

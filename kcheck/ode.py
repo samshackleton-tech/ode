@@ -25,7 +25,7 @@ class FuelExhausted(Err):
 
 
 LEVELS = [["||"], ["&&"], ["==", "!=", "<", "<=", ">", ">="], ["++"], ["|"], ["^"], ["&"], ["+", "-"], ["*", "*%", "/", "%"], [">>>", ">>"]]
-OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "le_bytes", "failed", "reason"}
+OWN = {"word", "counter", "words", "nothing", "bits", "lo", "hi", "len", "ones", "pow", "word_bytes", "bytes_of", "le_bytes", "number.le", "failed", "reason"}
 
 
 class Parser:
@@ -61,10 +61,13 @@ def with_proof(text, inner):
     """Validate that helper `.acc` declarations in `inner` share no names with `text`, and parse combined Spec."""
     import ode2_parse
     mine = {t.val for t in ode2_parse.tokenize(text) if t.kind == "IDENT"}
-    p = Parser(inner)
-    c_in, f_in, _ = p.file()
-    for nm in list(c_in.keys()) + list(f_in.keys()) + list(p.contracts.keys()):
-        if nm in mine:
+    # Only the names of `inner` are needed here: what it means is read with `text`, which has its definitions.
+    try:
+        items = ode2_parse.parse_ocl(inner).items
+    except ode2_parse.Ode2ParseErr as exc:
+        raise Err(str(exc)) from exc
+    for nm in (getattr(it, "name", None) for it in items):
+        if nm is not None and nm in mine:
             raise Err(f"the proof's part declares {nm}, a name the reader's specification uses: it is refused")
     return Spec(text + "\n" + inner)
 
@@ -214,6 +217,9 @@ class Spec:
         if name == "pow": return self.number(args[0]) ** self.number(args[1])
         if name == "word_bytes": return [(args[0].v >> (8 * i)) & 0xFF for i in range(4)]
         if name == "bytes_of": return A.bytes_of(args[0])
+        if name == "number.le":      # (the number that bytes are, the lowest first)
+            if not isinstance(args[0], list) or any(not isinstance(b, int) or not 0 <= b < 256 for b in args[0]): raise Err("number.le of something that is not bytes")
+            return int.from_bytes(bytes(args[0]), "little")
         if name == "le_bytes":
             w = self.number(args[0])
             if w not in (1, 2, 4, 8): raise Err(f"le_bytes width must be 1, 2, 4, or 8, not {w}")

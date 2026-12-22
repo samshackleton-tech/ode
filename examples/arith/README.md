@@ -18,7 +18,7 @@ contract:
 
 - Contract ID: `fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`
 - Exported C-ABI symbol: `accord_fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca`
-- Signature: `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`
+- Signature: `refute_check(given: []vartime u8, proof: []vartime u8) -> vartime u64 in 0..2`
 - Stack budget: `106496` bytes (`needs=none`, `100%` of `.text` covered)
 
 The verifier checks raw ASCII bytes against an explicitly bounded domain and

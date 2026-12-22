@@ -32,7 +32,7 @@ Both standalone zero-libc Linux ELF64 executables exercise full Alice / Bob / Ca
 
 ## What `elf_gate.ode` checks
 
-Given `(elf: &[trace u8], want: &[trace u8; 52])` with `elf.len <= 8388608` (8 MiB, covering objects up to 5.8 MiB with headroom), `elf_gate` accepts (`out[0] == 1`) only when all of the following hold:
+Given `(elf: []vartime u8, want: [52]vartime u8)` with `elf.len <= 8388608` (8 MiB, covering objects up to 5.8 MiB with headroom), `elf_gate` accepts (`dst[0] == 1`) only when all of the following hold:
 
 1. **ELF64 header:** 64-byte little-endian `ET_REL` object for `EM_X86_64` (62) or `EM_AARCH64` (183), version 1, `e_ehsize == 64`, `e_shentsize == 64`, `2 <= e_shnum <= 64`, in-bounds section header table, null section 0, and a non-empty in-bounds `SHT_STRTAB` section at `e_shstrndx`.
 2. **Section safety:** every non-`SHT_NOBITS` section body lies within `elf`, every section name is NUL-terminated inside `.shstrtab`, zero startup or teardown hook sections exist (by `sh_type` 14/15/16 or by names/prefixes `.init`, `.fini`, `.ctors`, `.dtors`, `.init_array`, `.fini_array`, `.preinit_array`), and zero `SHF_EXECINSTR` sections exist outside `.text`.
@@ -42,7 +42,7 @@ Given `(elf: &[trace u8], want: &[trace u8; 52])` with `elf.len <= 8388608` (8 M
 
 ## What `exec_gate.ode` checks (`ET_EXEC`)
 
-Given `(elf: &[trace u8])` with `elf.len <= 8388608`, `exec_gate` accepts (`out[0] == 1`) only when all of the following hold:
+Given `(elf: []vartime u8)` with `elf.len <= 8388608`, `exec_gate` accepts (`dst[0] == 1`) only when all of the following hold:
 
 1. **ELF64 `ET_EXEC` header:** 64-byte little-endian `ET_EXEC` (`e_type == 2`) for `EM_X86_64` (62) or `EM_AARCH64` (183), version 1, `e_ehsize == 64`, `e_phentsize == 56`, `e_shentsize == 64`, `2 <= e_phnum <= 16`, `2 <= e_shnum <= 64`, in-bounds program and section header tables, null section 0, and a valid non-empty `.shstrtab`.
 2. **Strict W^X program headers:** every program header is either a non-executable `PT_GNU_STACK` (`p_flags % 2 == 0`) or a non-writable `PT_LOAD` (`p_flags ∈ {4, 5}`, `p_filesz == p_memsz`, in bounds, `p_vaddr <= 2^48`, page-aligned `p_vaddr % 4096 == p_offset % 4096`); zero `PT_INTERP`, `PT_DYNAMIC`, or writable segments exist; exactly one `PT_GNU_STACK`, one `PF_R|PF_X` `PT_LOAD`, and at most one `PF_R` `PT_LOAD` exist, with disjoint 4 KiB page intervals when both `PT_LOAD` segments are present.

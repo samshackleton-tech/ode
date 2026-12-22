@@ -8,27 +8,6 @@ use base = "b3_block.ode"
 use v = "b3_wide.ode"
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
 
-spec fn chaining_value(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
-    let r = base.compress16(h, m, t, counter(length + 4294967296 * flags))
-    [r[i] for i in 0..8]
-}
-
-spec fn block_cv(h: [8]u32, msg: [64]u8, t: u64, n: nat, fl: nat) -> [8]u32 {
-    chaining_value(h, words(msg), t, n, fl)
-}
-
-spec fn parent_value(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
-    let iv = [
-        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
-        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
-    ]
-    let blk = [
-        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
-        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
-    ]
-    block_cv(iv, bytes_of(blk), counter(0), 64, fl)
-}
-
 spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8 {
     if j < n { src[pos + j] } else { 0 }
 }
@@ -42,11 +21,11 @@ spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: 
     decreases n
 {
     if n < 64 {
-        block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2)
+        base.block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2)
     } else if n == 64 {
-        block_cv(h, src[pos..pos+64], counter(t), 64, start + root + 2)
+        base.block_cv(h, src[pos..pos+64], counter(t), 64, start + root + 2)
     } else {
-        let x = block_cv(h, src[pos..pos+64], counter(t), 64, start)
+        let x = base.block_cv(h, src[pos..pos+64], counter(t), 64, start)
         chain(x, src, pos + 64, n - 64, t, 0, root)
     }
 }
@@ -105,7 +84,7 @@ spec fn parent_lane(h: [128]u32, width: nat, i: nat) -> [8]u32
 {
     let l: nat = if width >= 8 { i % 8 } else if width >= 4 { i % 4 } else { (i / 4) * 4 + i % 2 }
     let r: nat = if width >= 8 { l + 8 } else if width >= 4 { l + 4 } else { l + 2 }
-    parent_value([h[16*j + l] for j in 0..8], [h[16*j + r] for j in 0..8], 4)
+    base.parent_value([h[16*j + l] for j in 0..8], [h[16*j + r] for j in 0..8], 4)
 }
 
 spec fn parent_row(cv: [128]u32, width: nat) -> [128]u32 {
@@ -118,7 +97,7 @@ spec fn end_pair(h: [128]u32, root: nat, gap: nat) -> [8]u32 {
     let r = if gap >= 4 { [h[i * 16 + 4] for i in 0..8] }
         else if gap >= 2 { [h[i * 16 + 2] for i in 0..8] }
         else { [h[i * 16 + 1] for i in 0..8] }
-    parent_value(l, r, root + 4)
+    base.parent_value(l, r, root + 4)
 }
 
 spec fn group32(src: [32768]u8, first: nat, root: nat) -> [8]u32 {
@@ -169,7 +148,7 @@ spec fn wide_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root:
         } else {
             let l = wide_tree_at(src, pos, cut, half, base_c, 0)
             let r = wide_tree_at(src, pos + cut, n - cut, half, base_c, 0)
-            parent_value(l, r, root + 4)
+            base.parent_value(l, r, root + 4)
         }
     }
 }
@@ -195,7 +174,7 @@ spec fn small(src: []u8) -> [8]u32
     } else {
         words(padded(src, 0, src.len))
     }
-    chaining_value(iv, m, counter(0), src.len, 11)
+    base.chaining_value(iv, m, counter(0), src.len, 11)
 }
 
 // 1,792-byte delayed-pair Merkle streaming state:
@@ -215,7 +194,7 @@ spec fn slot_bytes(st: [1792]u8, s: nat) -> [32]u8 {
 }
 
 spec fn slot_parent(st: [1792]u8, s: nat, right: [8]u32, fl: nat) -> [8]u32 {
-    parent_value(words(slot_bytes(st, s)), right, fl)
+    base.parent_value(words(slot_bytes(st, s)), right, fl)
 }
 
 spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
@@ -286,11 +265,11 @@ spec fn step128_tgt(k: nat) -> nat {
 }
 
 spec fn block128_l64(buf: [131072]u8, k: nat) -> [8]u32 {
-    parent_value(group32(buf[0..32768], 128 * k, 0), group32(buf[32768..65536], 128 * k + 32, 0), 4)
+    base.parent_value(group32(buf[0..32768], 128 * k, 0), group32(buf[32768..65536], 128 * k + 32, 0), 4)
 }
 
 spec fn block128_r64(buf: [131072]u8, k: nat) -> [8]u32 {
-    parent_value(group32(buf[65536..98304], 128 * k + 64, 0), group32(buf[98304..131072], 128 * k + 96, 0), 4)
+    base.parent_value(group32(buf[65536..98304], 128 * k + 64, 0), group32(buf[98304..131072], 128 * k + 96, 0), 4)
 }
 
 spec fn side64_spec(buf: [131072]u8, k: nat, side: nat) -> [8]u32 {
@@ -331,9 +310,9 @@ spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lv
         tcv
     } else if rem % 2 == 0 {
         if rem == 0 {
-            parent_value(prev, tcv, 12)
+            base.parent_value(prev, tcv, 12)
         } else {
-            merge_root(parent_value(prev, tcv, 4), st, rem / 2, lvl + 1)
+            merge_root(base.parent_value(prev, tcv, 4), st, rem / 2, lvl + 1)
         }
     } else {
         finish_carry_merge(slot_parent(st, lvl, prev, 4), tcv, st, rem / 2, lvl + 1)
@@ -408,7 +387,7 @@ fn direct(
     length: u32,
     flags: vartime u32,
 )
-    ensures h == block_cv(old(h), m, t, length, flags)
+    ensures h == base.block_cv(old(h), m, t, length, flags)
     needs(avx512)
     stack(0)
 {
@@ -421,7 +400,7 @@ fn parent(
     fl: vartime u32,
 )
     requires fl <= 12
-    ensures cv == parent_value(left, old(cv), fl)
+    ensures cv == base.parent_value(left, old(cv), fl)
     needs(avx512)
     stack(192)
 {

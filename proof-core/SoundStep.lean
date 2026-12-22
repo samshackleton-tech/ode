@@ -6447,7 +6447,7 @@ theorem symStoreBytes_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting 
         have ho := (E.outAt (List.mem_of_getElem? hw)).2; omega
     exact ⟨hperm, pushStoreBytes_muts h, hdisj, pushStoreBytes_sound E hw hnm a x h H wf hbo sx.2.2 h1 (by omega) hxm hnw hadr hrg⟩
 
-/-- One byte written into a byte-mode mutable `&mut [u8; N]` run `w`: updates `s.muts[.out w]` via `.put`
+/-- One byte written into a byte-mode mutable `mut [N]u8` run `w`: updates `s.muts[.out w]` via `.put`
 and leaves all other runs, frame slots, `wrote`, `wroteW`, and `range` intact. -/
 theorem Holds.writeMut {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {ρ : Nat → Int} {s : Sym} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w : Nat} {name : String} {r n : Nat}

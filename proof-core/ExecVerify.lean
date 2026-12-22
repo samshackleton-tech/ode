@@ -799,9 +799,9 @@ def checkCallArgs (s : ESym) (c : Contract) :
       | some off =>
         if s.spOff ≤ off && off + (n : Int) ≤ 0 then
           checkCallArgs s c more regs sub subW ((x, off, n) :: outs) reads ((x, off, rowConst n) :: allB)
-        else evErr s!"exec-verify: callee `&out` arg `{x}` outside active stack frame"
-      | none => evErr s!"exec-verify: callee `&out` arg `{x}` not at constant stack offset"
-    | none => evErr s!"exec-verify: callee `&out` arg `{x}` register unknown"
+        else evErr s!"exec-verify: callee `out` arg `{x}` outside active stack frame"
+      | none => evErr s!"exec-verify: callee `out` arg `{x}` not at constant stack offset"
+    | none => evErr s!"exec-verify: callee `out` arg `{x}` register unknown"
   | (x, .bytes lenNm) :: more, r :: regs, sub, subW, outs, reads, allB =>
     match s.getReg r, c.regOf lenNm with
     | some rv, some lr =>
@@ -902,7 +902,7 @@ def computeCallSpans (defs : List Def) (s : ESym) (c : Contract) (sub subW : Lis
         pure (.specBytes outOff outSz ex' :: kept)
       | none => evErr "exec-verify: cannot substitute callee `ensuresW` expression"
     else evErr "exec-verify: callee `ensuresW` must cover whole output buffer"
-  | _, _, _ => evErr "exec-verify: callee must have exactly one `&out` buffer and one matching `ensures`/`ensuresW`"
+  | _, _, _ => evErr "exec-verify: callee must have exactly one `out` buffer and one matching `ensures`/`ensuresW`"
 
 def checkCallAligns (s : ESym) (c : Contract) : Bool :=
   c.aligns.all fun (x, al) =>

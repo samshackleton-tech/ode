@@ -1074,7 +1074,7 @@ def _fixed_count_hint(contract, name):
 def _unwritten_list_hint(info, contract, row):
     """A byte-list postcondition needs evidence for all output bytes."""
     leaves = _cget(contract, "leaves") or []
-    runs = [lv.get("name") for lv in leaves if isinstance(lv, dict) and lv.get("name")]
+    runs = list(dict.fromkeys(lv.get("name") for lv in leaves if isinstance(lv, dict) and lv.get("name")))
     run = runs[0] if len(runs) == 1 else "out"
     loops = ((info or {}).get("hl_meta") or {}).get("loops") or []
     line = row.get("line") if row else None
@@ -1438,7 +1438,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         return (
             "hint: this callee requires a whole read-only buffer passed in from the caller's entry contract "
             "(not a sub-slice or local stack buffer filled by stores/`inline fn`); pass the entry buffer whole, "
-            "or give the callee a fixed-size `&[u8; N]` / `&Struct` parameter and materialize local storage through a plain contracted `fn` (not `inline fn`)"
+            "or give the callee a fixed-size parameter (`[N]u8` or a record) and fill the local buffer through a plain contracted `fn` (not `inline fn`)"
         )
     if "a called function is given a run of bytes that is no part of a run of bytes this function was given" in reason:
         if 'slice length and address' in reason and ' bytes:' not in reason:
@@ -1447,7 +1447,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
                 "A contracted `fn` can establish an output range; an `inline fn` producer provides only its stores.")
     if "a place says what is written of what is no run given to write" in reason:
         return (
-            "hint: `invariant out[0..i] == ...` applies only to a writable contract `&out` parameter, not a local stack array; "
+            "hint: `invariant out[0..i] == ...` applies only to a writable contract `out` parameter, not a local stack array; "
             "fill a local array via a byte-ensuring helper call (`ensures out == f(...)`) or `unroll`"
         )
     if "a list is expected" in reason:
@@ -1542,7 +1542,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
             if has_wide and not has_byte and not has_writes_lp:
                 return (
                     f"hint: at `ensures {rnm} == ...` return (offset {off_s}), verify that `{rnm}.u32(...)` / `{rnm}.u64(...)` "
-                    f"stores cover offset {off_s} on this path (and note that `&mut` runs record aligned wide stores in word mode rather than byte mode)"
+                    f"stores cover offset {off_s} on this path (and note that `mut` runs record aligned wide stores in word mode rather than byte mode)"
                 )
             if not has_wide and not has_byte and not has_call_out:
                 return (
@@ -2081,7 +2081,7 @@ def format_source_diagnostic(compiled_by_sym, pc, fn_sym, reason, target="x86-64
         boundary = _fmt_lin_expr(obligation['boundary'], _var_labels(target, contract))
         side = 'start at or after' if obligation['kind'] == 'prefix' else 'end at or before'
         index = int(obligation['run'])
-        outputs = [v.get('name') for v in (_cget(contract, 'leaves') or ()) if isinstance(v, dict)]
+        outputs = list(dict.fromkeys(v.get('name') for v in (_cget(contract, 'leaves') or ()) if isinstance(v, dict)))
         run = f'{index}, {outputs[0]}' if index == 0 and len(outputs) == 1 and outputs[0] else str(index)
         out.append(f"  context: active output {obligation['kind']} (run {run}): "
                    f"a store to this run must {side} byte offset {boundary}")

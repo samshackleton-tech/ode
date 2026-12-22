@@ -2596,7 +2596,7 @@ class Prover:
                 held_ks = list(rep.held_matches) if has_m else list(range(rep.count))
                 start_len = len(proof)
                 before, before_proof = self.last, self.last_proof
-                # Collect any not-yet-opened non-recursive wrapper calls (such as `&out Struct` field
+                # Collect any not-yet-opened non-recursive wrapper calls (such as `out Struct` field
                 # projections, before or after canonicalization) in `s.spec` whose definition body
                 # directly mentions the wanted function.
                 wanted_call = None

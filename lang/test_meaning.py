@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""A contract means what its text says.
+
+Three programs translate contracts into the statement that is verified: `ode2_ocl.py` the contract of a function,
+`ExecRead.lean` and `exec_read.rs` that of an executable. A mistake there is the worst kind, because the proof then
+goes through, about something else than the text says. So all three are held against `meaning.py`, which has only the
+parser in common with the first of them and nothing with the others: by hand, on random contracts, on the contracts of
+this repository, and with pairs of programs, one right and one wrong."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+for d in (HERE, ROOT / "proof-core", ROOT / "core", ROOT / "kcheck", ROOT / "arm64", ROOT / "advice"):
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+
+import meaning
+from meaning import NoValue, little, type_of
+import ode
+import ode2_ocl
+import ode2_parse as P
+import ode2_type
+import ode_tool
+from refute_conc import _parse_arg_kind, _to_int
+
+VERIFIERS = {"odeverify": ROOT / "proof-core" / ".lake" / "build" / "bin" / "odeverify",
+             "ode-verify2": ROOT / "proof-core" / "verify2-rs" / "target" / "release" / "ode-verify2"}
+NO_VALUE = (ode.Err, RecursionError, TypeError, KeyError, ValueError, OverflowError, AttributeError)
+
+# What an expression is worth for x: u8 = 200, y: u8 = 100 and a: [2]u16 = [513, 7]; None where it has no value.
+BY_HAND = (
+    ("x + y", 300), ("x +% y", 44), ("u8(x + y)", 44), ("u64(x +% y)", 44), ("(x +% y) >> 1", 22), ("x -% y", 100), ("y -% x", 156),
+    ("x * y", 20000), ("x *% y", 32), ("~x", 55), ("u64(~x)", 55), ("~u64(x)", 2**64 - 201), ("x << 4", 3200), ("x +% u16(y)", 300),
+    ("x +% 100", 44), ("1 -% 2", 2**64 - 1), ("u32(y) >>> 4", 0x40000006), ("a[1]", 7), ("a.len", 2), ("[a[1], a[0]][1]", 513),
+    ("le_bytes(2, a)[1]", 2), ("le_bytes(2, a).len", 4), ("bytes_of([u32(x)])[0]", 200), ("(a with [1: 9])[1]", 9), ("a[1..2][0]", 7),
+    ("if x +% y < x { 1 } else { 2 }", 1), ("y - x", None), ("x / (y - 100)", None), ("a[2]", None),
+    ("u64(if x < y { lo(u64(x)) } else { u64(y) << 32 })", 100 << 32), ("(if x > y { u32(4294967295) } else { u64(y) }) +% 1", 2 ** 32),
+    ("select(x > y, u32(4294967295), u64(y)) +% 1", 2 ** 32), ("(if x > y { [u32(x)] } else { [u64(y)] })[0] +% 18446744073709551615", 199))
+
+# How a number of `w` bits may be written, and how often. {A} is another number of that width and {X} one that is the same at both
+# places, {B} has any width, {C} is a condition, {K} a small literal, {S} a shift below the width, {N} what has a width of its own.
+NUMBER = ((6, "({A} +% {A})"), (4, "({A} -% {A})"), (4, "({A} *% {A})"), (3, "(~{N})"), (6, "({A} >> {S})"), (6, "u{w}({B})"),
+          (2, "({A} & {A})"), (2, "({A} | {A})"), (2, "({A} ^ {A})"), (1, "({X} - {X} % 7)"), (1, "({A} / 3)"), (1, "({A} % 100)"),
+          (1, "u{w}({A} + {A})"), (1, "u{w}({A} * {A})"), (1, "u{w}({A} << {S})"), (2, "(if {C} {{ {A} }} else {{ {A} }})"),
+          (2, "u{w}(({A} + {A}) >> {S})"), (1, "u{w}(({A} * {A}) >> {S})"), (1, "u{w}(({A} << {S}) / 3)"), (1, "u{w}(({A} + {K}) % 7)"),
+          (1, "u{w}((counter({u64}) + {K}) >> {S})"), (2, "u{w}(if {C} {{ {B} }} else {{ {B} }})"),
+          (2, "u{w}((if {C} {{ {B} }} else {{ {B} }}) +% {B})"), (1, "u{w}(select({C}, {B}, {B}) *% {B})"),
+          (1, "u{w}(if {C} {{ lo({u64}) }} else {{ {u64} }})"),
+          (1, "u{w}((if {C} {{ [{u32}, {u32}] }} else {{ [{u64}, {u64}] }})[1] +% {B})"),
+          (1, "select({C}, {A}, {A})"), (1, "[[{A}, {A}], [{A}, {A}]][1][0]"))
+WORD = ((4, "({A} >>> {S})"), (1, "lo(counter({u64}))"), (1, "hi(counter({u64}) + {K})"), (1, "lo({u64})"), (1, "hi({u64} + {K})"),
+        (1, "words(bytes_of([{A}, {A}]))[1]"))
+
+
+def named(t):
+    """A type as it is written. Here a type is a width, or (width, length); the length None is that of a `[]u8`."""
+    return f"u{t}" if isinstance(t, int) else "[]u8" if t[1] is None else f"[{t[1]}]u{t[0]}"
+
+
+def hole(t):
+    return "{%s}" % (f"u{t}" if isinstance(t, int) else f"u{t[0]}x{t[1]}")
+
+
+class Writer:
+    """Random contracts. The types always fit; a value may not, and then the contract says nothing for that input."""
+
+    def __init__(self, seed, depth):
+        self.r, self.depth, self.defs = random.Random(seed), depth, []
+
+    def type(self):
+        w = self.r.choice((8, 16, 32, 64))
+        return (w, self.r.choice((1, 2, 4))) if self.r.random() < .45 else w
+
+    def fill(self, rows, env, w, d):
+        """One of the rows, its holes filled with expressions that are at most `d` operations deep."""
+        r, same = self.r, []
+        width = lambda: r.choice((8, 16, 32, 64))
+        class Holes(dict):
+            def __missing__(_, name):
+                if name == "w": return w
+                if name == "A": return self.number(env, w, d - 1)
+                if name == "B": return self.number(env, width(), d - 1)
+                if name == "K": return r.choice((0, 1, 2, 3, 7, 8, 15, 31))
+                if name == "S": return r.randrange(w)
+                if name == "N": return r.choice([x for x, t in env.items() if t == w] or [f"u{w}(7)"])
+                if name == "C": v = width(); return f"{self.number(env, v, d - 1)} {r.choice(('<', '<=', '==', '!=', '>', '>='))} {self.number(env, v, d - 1)}"
+                if name == "X": same.append(same[0] if same else self.number(env, w, d - 1)); return same[0]
+                v, _, n = name[1:].partition("x")
+                return self.number(env, int(v), d - 1) if not n else self.array(env, (int(v), None if n == "None" else int(n)), d - 1)
+        return r.choices([t for _, t in rows], [n for n, _ in rows])[0].format_map(Holes())
+
+    def number(self, env, w, d):
+        r, rows = self.r, [(1, "{K}")]
+        for x, t in env.items():
+            if t == w: rows.append((4, x))
+            elif isinstance(t, tuple) and t[0] == w and t[1]: rows.append((4, f"{x}[{r.randrange(t[1])}]"))
+        if d > 0:
+            rows += NUMBER + (WORD if w == 32 else ((3, "counter({A})"),) if w == 64 else ())
+            rows += [(4, use) for use, t in self.defs if t == w]
+            rows += [(4, f"{use}[{r.randrange(t[1])}]") for use, t in self.defs if isinstance(t, tuple) and t[0] == w]
+            for x, t in env.items():
+                if t == (8, None): i = r.randrange(6); rows += [(2, f"u{w}({x}.len)"), (2, f"u{w}(if {i} < {x}.len {{{{ {x}[{i}] }}}} else {{{{ 7 }}}})")]
+                elif isinstance(t, tuple):
+                    rows.append((1, f"u{w}(le_bytes({t[0] // 8}, {x})[{r.randrange(t[1] * t[0] // 8)}])"))
+                    if t[0] == w and t[1] > 1: rows.append((1, f"{x}[1..{t[1]}][{r.randrange(t[1] - 1)}]"))
+        return self.fill(rows, env, w, d)
+
+    def array(self, env, t, d):
+        r, (w, n) = self.r, t
+        if n is None: return r.choice([x for x, u in env.items() if u == t] or ["[1, 2, 3]"])
+        rows = [(3, "[" + ", ".join(["{A}"] * n) + "]"), (2, "[{A} for i in 0..%d]" % n)]
+        for x, u in env.items():
+            if not isinstance(u, tuple) or u[0] != w or not u[1] or u[1] < n: continue
+            k = r.randrange(u[1] - n + 1)
+            rows += [(4, x), (2, f"({x} with [{k}: {{A}}])")] if u == t else [(2, f"{x}[{k}..{k + n}]")]
+            rows.append((3, f"[({x}[i] {r.choice(('+%', '^', '&'))} {{A}}) for i in 0..{n}]"))
+        if d > 0:
+            rows += [(4, use) for use, u in self.defs if u == t]
+            if t == (8, 4): rows += [(2, "bytes_of([{u32}])"), (2, "le_bytes(2, [{u16}, {u16}])")]
+            if t == (32, 2): rows += [(2, "words({u8x8})"), (2, "words(le_bytes(8, [{u64}]))")]
+        return self.fill(rows, env, w, max(d, 1))
+
+    def of(self, env, t, d):
+        return self.number(env, t, d) if isinstance(t, int) else self.array(env, t, d)
+
+    def definitions(self, slices):
+        out, r = [], self.r
+        for k in range(r.choice((0, 1, 1, 2, 3))):
+            types = [self.type() for _ in range(r.randint(1, 3))] + [(8, None)] * (slices and r.random() < .3)
+            env, t, let = {f"a{i}": u for i, u in enumerate(types)}, self.type(), ""
+            head = f"spec fn f{k}({', '.join(f'{x}: {named(u)}' for x, u in env.items())}) -> {named(t)}"
+            if r.random() < .35: u = self.type(); let = f"let t: {named(u)} = {self.of(env, u, self.depth)}\n    "; env["t"] = u
+            out.append(f"{head} {{\n    {let}{self.of(env, t, self.depth)}\n}}\n")
+            self.defs.append((f"f{k}({', '.join(map(hole, types))})", t))
+        return "\n".join(out) + "\n" * bool(out)
+
+    def of_a_function(self):
+        r, text = self.r, self.definitions(False)
+        env = {f"p{i}": self.type() for i in range(r.randint(1, 2))}
+        if r.random() < .4: env["s"] = (8, None)
+        params, t, back = [f"{x}: {named(u)}" for x, u in env.items()], self.type(), ""
+        if r.random() < .25:                                  # an array changed in place, promised whole or in two parts
+            w, n = r.choice((8, 16, 32, 32, 32, 64)), r.choice((2, 4))
+            params.insert(0, f"mut o: {named((w, n))}"); env = {"old(o)": (w, n), **env}
+            k = r.randrange(1, n) if w == 32 and r.random() < .5 else n
+            e = f"o == {self.array(env, (w, n), self.depth)}" if k == n else \
+                f"o[0..{k}] == {self.array(env, (w, k), self.depth)}, o[{k}..{n}] == {self.array(env, (w, n - k), self.depth)}"
+        elif isinstance(t, tuple): params.insert(0, f"out o: {named(t)}"); e = f"o == {self.array(env, t, self.depth)}"
+        else: back = f" -> {named(t)}"; e = f"result == {self.number(env, t, self.depth)}"
+        return f"{text}contract ({', '.join(params)}){back} {{\n    ensures {e}\n    stack(0)\n}}\n"
+
+    def of_an_executable(self):
+        text, w, n = self.definitions(True), self.r.choice((8, 16, 32, 64)), self.r.choice((1, 2, 4))
+        e = self.array({"stdin": (8, None)}, (w, n), self.depth)
+        if w != 8: e = f"bytes_of({e})" if w == 32 and self.r.random() < .5 else f"le_bytes({w // 8}, {e})"
+        return f"{text}executable {{\n    ensures stdout == {e}\n    stack(4096)\n}}\n"
+
+
+def raw(r, w):
+    """A number of `w` bits: mostly at or near an end, where a wrap shows."""
+    top = (1 << w) - 1
+    near = r.randrange(min(top, 300) + 1)
+    return r.choice((0, top, near, near, top - near, r.randrange(top + 1), r.randrange(top + 1)))
+
+
+class Function:
+    """The contract of a function: what `meaning.py` says of it, and what was made of it for the verifiers."""
+
+    def __init__(self, text, src="<acc>"):
+        self.m, self.spec = meaning.Meaning(text, src), ode.Spec(text)
+        self.d, (self.c, *_) = self.m.contracts[0], self.spec.contracts.values()
+        self.types = {p.name: type_of(p.ty) for p in self.d.params}
+        self.kinds = {n: _parse_arg_kind(k) for n, k in self.c["args"]}
+
+    def length(self, t):
+        return None if t[2] is None else self.m.number(t[2], {})
+
+    def inputs(self, r):
+        out = {}
+        for p in self.d.params:
+            t, b = self.types[p.name], p.ty.base
+            if isinstance(t, tuple): n = self.length(t); out[p.name] = [raw(r, t[1]) for _ in range(r.choice((0, 1, 5, 8, 64, 65)) if n is None else n)]; continue
+            lo, hi = 0, 1 << meaning.bits(t)
+            if isinstance(b, P.IntType) and b.hi is not None:
+                lo, hi = self.m.number(b.lo, {}) if b.lo is not None else 0, self.m.number(b.hi, {}) + bool(b.inclusive)
+            v = raw(r, meaning.bits(t)) if r.random() < .6 else lo + r.randrange(80)      # (a length or an index is small)
+            out[p.name] = v if lo <= v < hi else r.randrange(lo, max(hi, lo + 1))
+        return out
+
+    def meant(self, values):
+        """{what is promised: its bytes, or the number returned}; NoValue where the contract asks for other arguments."""
+        env, out = {x: (self.types[x], v) for x, v in values.items()}, {}
+        for clause in self.d.contracts:
+            for e in ode2_type.split_conj_clauses(clause.items) if clause.kind in ("requires", "ensures") else ():
+                if clause.kind == "requires":
+                    if isinstance(e, P.CallExpr) and e.callee.name in ("disjoint", "aligned"): continue
+                    if not self.m.value(e, env)[1]: raise NoValue("not to be called with these")
+                elif isinstance(e, P.BinExpr) and e.op == "==":
+                    left, part = e.lhs, None
+                    if isinstance(left, P.SliceExpr): left, part = left.base, (self.m.number(left.lo, {}), self.m.number(left.hi, {}))
+                    if not isinstance(left, P.IdentExpr): continue
+                    if left.name not in self.types: out["result"] = int(self.m.fits(type_of(self.d.ret.ty), self.m.value(e.rhs, env)[1], "the result"))
+                    elif isinstance(self.types[left.name], tuple): out[left.name, part] = self.bytes(self.types[left.name], part, *self.m.value(e.rhs, env))
+        return out
+
+    def bytes(self, t, part, u, v):
+        """The bytes of an array of type `t` whose elements or whose bytes are promised."""
+        n = part[1] - part[0] if part else self.length(t)
+        if t[1] > 8 and u[1] == 8 and len(v) == n * t[1] // 8: return self.m.fits(("array", 8, None), v, "a promise")
+        if n is not None and len(v) != n:
+            u, v = 8, little(u[1], v) if isinstance(u[1], int) else v
+            if len(v) != n: raise NoValue("another length")
+        return little(t[1], self.m.fits(("array", t[1], None), v, "a promise"))
+
+    def translated(self, values):
+        env = {}
+        for x, v in values.items():
+            k = self.kinds.get(x, ("number",))
+            if isinstance(v, list):
+                env[x] = [ode.Word(e) for e in v] if k[0] == "words" else little(self.types[x][1], v)
+                env[x + "_len"] = len(v)
+                if k[0] == "bytes" and isinstance(k[1], str): env[k[1]] = len(v)
+            else: env[x] = ode.Word(v) if k[0] == "word" else ode.Counter(ode.Word(v % 2**32), ode.Word(v >> 32)) if k[0] == "counter" else int(v)
+        out, given = {}, lambda e: self.spec.eval(ode.Numbers(), e, env)
+        if self.c.get("returns") is not None: out["result"] = _to_int(given(self.c["returns"]))
+        for leaf in self.c["leaves"]:
+            if any(leaf.get(k) is not None for k in ("cond", "each", "index")): continue
+            v = [_to_int(x) for x in given(leaf["expr"])]
+            part = tuple(b[1] for b in leaf["part"]) if leaf.get("part") else None
+            out[leaf["name"], part] = little(32, v) if self.kinds[leaf["name"]][0] == "words" else v
+        return out
+
+
+class Executable:
+    """The contract of an executable, and what one verifier printed of it."""
+
+    def __init__(self, text, printed):
+        self.m = meaning.Meaning(text.replace("executable {", "contract (out stdout: []u8, stdin: []u8) {"))
+        clauses = self.m.contracts[0].contracts
+        self.asks = [e for c in clauses if c.kind == "requires" for e in c.items]
+        self.promise = next(c.items[0].rhs for c in clauses if c.kind == "ensures")
+        self.spec = ode.Spec("contract (x: u64) -> u64 {\n    ensures result == x\n    stack(0)\n}\n")
+        for line in printed.splitlines():
+            what, rest = line.split(" ", 1)
+            if what == "def":
+                head, body = rest.split(" = ", 1)
+                name, *params = head.split()
+                self.spec.fns[name] = (params, [("expr", term(body))])
+            elif what == "stdout": self.out = term(rest)
+            else: raise ValueError(line)
+
+    def inputs(self, r):
+        return {"stdin": [raw(r, 8) for _ in range(r.choice((0, 1, 5, 6, 7, 20, 64, 65)))]}
+
+    def meant(self, values):
+        env = {"stdin": (("array", 8, None), values["stdin"])}
+        if not all(self.m.value(e, env)[1] for e in self.asks): raise NoValue("not to be run with this")
+        return self.m.fits(("array", 8, None), self.m.value(self.promise, env)[1], "stdout")
+
+    def translated(self, values):
+        return [_to_int(x) for x in self.spec.eval(ode.Numbers(), self.out, dict(values))]
+
+
+def term(text):
+    """The bracketed form that both verifiers print, as the terms of `kcheck/ode.py`."""
+    stack = [[]]
+    for t in re.findall(r"[()]|[^\s()]+", text):
+        if t == "(": stack.append([])
+        elif t == ")": x = stack.pop(); stack[-1].append(x)
+        else: stack[-1].append(t)
+    def of(x):
+        k, *a = x
+        if k == "num": return "num", int(a[0])
+        if k == "name": return "name", a[0]
+        if k == "bin": return "bin", a[0], of(a[1]), of(a[2])
+        if k in ("ifx", "index", "slice"): return (k, *map(of, a))
+        if k == "each": return "each", of(a[0]), a[1], of(a[2]), of(a[3])
+        if k == "let": return "let", a[0], of(a[1]), of(a[2])
+        if k == "call": return "call", a[0], [of(y) for y in a[1:]]
+        if k == "list": return "list", [of(y) for y in a]
+        if k == "with": return "with", of(a[0]), [(of(y), of(z)) for y, z in zip(a[1::2], a[2::2])]
+        raise ValueError(k)
+    return of(stack[0][0])
+
+
+def hold(case, r, tries):
+    """How many inputs were compared, and the first one for which the translation says something else (or nothing)."""
+    n = 0
+    for _ in range(tries):
+        values = case.inputs(r)
+        try: want = case.meant(values)
+        except (NoValue, RecursionError): continue
+        try: got = case.translated(values)
+        except NO_VALUE as e: got = f"no value ({type(e).__name__}: {e})"
+        if isinstance(want, dict) and isinstance(got, dict): got = {k: got.get(k) for k in want}
+        if got != want: return n, f"for {str(values)[:300]}\n  the text says     {str(want)[:300]}\n  the verifier gets {str(got)[:300]}"
+        n += bool(want)
+    return n, None
+
+
+def read(texts):
+    """What each verifier makes of the contracts of executables: {name: [what it printed]}."""
+    with tempfile.TemporaryDirectory(prefix="ode_meaning_") as td, ThreadPoolExecutor(os.cpu_count()) as pool:
+        files = [Path(td) / f"{i}.acc" for i in range(len(texts))]
+        for f, t in zip(files, texts): f.write_text(t, encoding="utf-8")
+        run = lambda job: subprocess.run([str(job[0]), "--read", str(job[1])], capture_output=True, text=True).stdout
+        return {name: list(pool.map(run, [(exe, f) for f in files])) for name, exe in VERIFIERS.items()}
+
+
+# (what goes wrong when the translation does, contract, right body, wrong body[, why the right one is not shown yet])
+PAIRS = (
+    ("the width of a sum inside a cast", "(x: u64, y: u64) -> u32\n    ensures result == u32((x +% y) >> 40)",
+     "let s: u64 = x +% y\n    return u32(s >> 40)", "return 0"),
+    ("a sum of u32 given as a u64", "(x: u32, y: u32) -> u64\n    ensures result == u64(x +% y)",
+     "return u64(u32(x +% y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
+    ("the same without a cast", "(x: u32, y: u32) -> u64\n    ensures result == x +% y",
+     "return u64(u32(x +% y))", "let a: u64 = x\n    let b: u64 = y\n    return a +% b"),
+    ("a product of u32", "(x: u32) -> u64\n    ensures result == u64(x *% 65537)",
+     "return u64(u32(x *% 65537))", "let a: u64 = x\n    return a *% 65537"),
+    ("the complement of a u32", "(x: u32) -> u64\n    ensures result == u64(~x)",
+     "return u64(u32(~x))", "let a: u64 = x\n    return ~a"),
+    ("a sum in a condition", "(x: vartime u32, y: vartime u32) -> vartime u64\n    ensures result == if x +% y == 0 { 1 } else { 0 }",
+     "let s: vartime u32 = u32(x +% y)\n    if s == 0 { return 1 }\n    return 0",
+     "let a: vartime u64 = x\n    let b: vartime u64 = y\n    let s = a +% b\n    if s == 0 { return 1 }\n    return 0"),
+    ("an element of a definition's array", "(x: u32) -> u32\n    ensures result == second(x)", "return u32(x +% 1)", "return (x >> 8) & 255",
+     "a list written out where a number or a use of a definition is expected"),
+    ("its length", "(x: u32) -> u32\n    ensures result == length(x)", "return 2", "return 8"),
+    ("a written-out array of u16", "(out o: [2]u16, p: u16)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
+    ("a written-out array of u32", "(out o: [2]u32, p: u32)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
+    ("a written-out array of u64", "(out o: [2]u64, p: u64)\n    ensures o == [p, 3]", "o[0] := p\n    o[1] := 3", "o[0] := p\n    o[1] := 0"),
+    ("one of two arrays", "(out o: [1]u32, x: vartime u32)\n    ensures o == if x == 0 { [1] } else { [x] }",
+     "if x == 0 { o[0] := 1 } else { o[0] := x }", "o[0] := x"),
+    ("a sum of words", "(mut a: [2]u32)\n    ensures a == [old(a)[0] +% old(a)[1], old(a)[1]]",
+     "let x: u32 = a[0]\n    let y: u32 = a[1]\n    a[0] := x +% y", "let x: u32 = a[0]\n    a[0] := x"),
+)
+DEFINITIONS = """\
+spec fn two(x: u32) -> [2]u32 { [x, x +% 1] }
+spec fn second(x: u32) -> u32 { two(x)[1] }
+spec fn length(x: u32) -> nat { two(x).len }
+"""
+
+
+class TestMeaning(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cache = os.environ.get("ODE_PROOF_CACHE")
+        os.environ["ODE_PROOF_CACHE"] = "0"
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.cache is None:
+            os.environ.pop("ODE_PROOF_CACHE", None)
+        else:
+            os.environ["ODE_PROOF_CACHE"] = cls.cache
+
+    def test_01_by_hand(self):
+        head = "spec fn {} (x: u8, y: u8, a: [2]u16) -> nat {{ {} }}\n"
+        for e, value in BY_HAND:
+            with self.subTest(e):
+                try: got = meaning.Meaning(head.format("f", e)).call("f", [(8, 200), (8, 100), (("array", 16, None), [513, 7])])[1]
+                except NoValue: got = None
+                self.assertEqual(got, value)
+        known = [(e, v) for e, v in BY_HAND if v is not None]
+        for e, value in known:
+            case = Function(head.format("f", e) + "contract (x: u8, y: u8, a: [2]u16) -> u64 {\n    ensures result == f(x, y, a)\n    stack(0)\n}\n")
+            self.assertEqual(case.translated({"x": 200, "y": 100, "a": [513, 7]}), {"result": value}, e)
+        texts = [head.format("f", e) + "executable {\n    ensures stdout == le_bytes(8, [f(200, 100, [513, 7])])\n    stack(0)\n}\n" for e, _ in known]
+        for name, printed in read(texts).items():
+            for (e, value), text, out in zip(known, texts, printed):
+                self.assertEqual(Executable(text, out).translated({"stdin": []}), little(64, [value]), (name, e))
+
+    def test_02_random_contracts_of_functions(self):
+        compared = 0
+        for first, count, depth in ((0, 6000, 1), (100000, 4000, 2), (200000, 1000, 3)):
+            for seed in range(first, first + count):
+                text = Writer(seed, depth).of_a_function()
+                n, wrong = hold(Function(text), random.Random(seed), 12)
+                self.assertIsNone(wrong, f"seed {seed}, depth {depth}\n{text}{wrong}")
+                compared += n > 0
+        self.assertGreater(compared, 10500)
+
+    def test_03_random_contracts_of_executables(self):
+        jobs = [(seed, depth) for first, count, depth in ((300000, 600, 1), (400000, 400, 2)) for seed in range(first, first + count)]
+        texts = [Writer(*job).of_an_executable() for job in jobs]
+        for name, printed in read(texts).items():
+            compared = 0
+            for job, text, out in zip(jobs, texts, printed):
+                self.assertIn("\nstdout ", "\n" + out, (name, job, text))
+                n, wrong = hold(Executable(text, out), random.Random(job[0]), 12)
+                self.assertIsNone(wrong, f"{name}, seed {job[0]}, depth {job[1]}\n{text}{wrong}")
+                compared += n > 0
+            self.assertGreater(compared, 950, name)
+
+    def test_04_the_contracts_in_this_repository(self):
+        texts = {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in sorted(ROOT.glob("examples/**/*.acc"))}
+        programs = [f for f, t in texts.items() if "\nexecutable {" in "\n" + t]
+        compared = 0
+        for f in sorted(set(texts) - set(programs)):
+            case = Function(texts[f], f)
+            if sum(case.length(t) or 0 for t in case.types.values() if isinstance(t, tuple)) > 5000:
+                continue                                      # (too long to try here; its statement is held in test_ode_canon.py)
+            n, wrong = hold(case, random.Random(f), 4)
+            self.assertIsNone(wrong, f"{f}\n{wrong}")
+            compared += n > 0
+        self.assertGreater(compared, 25)
+        self.assertGreaterEqual(len(programs), 12)
+        for name, printed in read([texts[f] for f in programs]).items():
+            for f, out in zip(programs, printed):
+                n, wrong = hold(Executable(texts[f], out), random.Random(f), 3)
+                self.assertIsNone(wrong, f"{name}, {f}\n{wrong}")
+                self.assertGreater(n, 0, (name, f))
+
+    def test_05_a_right_program_is_shown_and_a_wrong_one_is_not(self):
+        with tempfile.TemporaryDirectory(prefix="ode_meaning_") as td:
+            path = Path(td) / "go.ode"
+            for what, contract, right, wrong, *limit in PAIRS:
+                for arch in ("x86_64", "arm64"):
+                    for body, good in ((right, True), (wrong, False)):
+                        path.write_text(f'{DEFINITIONS}\nextern "C" fn go{contract}\n    stack(0)\n{{\n    {body}\n}}\n', encoding="utf-8")
+                        res = ode_tool.run_check(str(path), fn_names=["go"], target=arch, verifier="both")
+                        with self.subTest(what=what, arch=arch, program="right" if good else "wrong"):
+                            if good and limit:                # (the verifiers cannot yet take that apart)
+                                self.assertEqual(res["verdict"], "no proof found", str(res)[:600])
+                                self.assertIn(limit[0], str(res))
+                            elif good:
+                                self.assertEqual(res["verdict"], "shown", str(res)[:600])
+                            else:
+                                self.assertNotEqual(res["verdict"], "shown", str(res)[:600])
+
+    def test_06_a_wrap_of_narrow_values_is_cut_where_the_source_says_so(self):
+        def check(body, ret="u64"):
+            source = f'fn go(out o: [1]u32, x: u32, y: u32) -> {ret}\n    ensures result == 0, o == [0]\n    stack(0)\n{{\n    o[0] := 0\n    {body}\n}}\n'
+            ode2_type.check_module(P.parse_ode2(source, src="m.ode"))
+        for body, op in (("let s: u32 = x +% y\n    return u64(s)", "x +% y"), ("return x *% 3", "x *% 3"), ("return ~x", "~x"),
+                         ("return u64(x -% y) >> 1", "x -% y")):
+            with self.subTest(body), self.assertRaises(ode2_type.Ode2TypeErr) as cm:
+                check(body)
+            self.assertIn(f"`{op}` on `u32` values leaves more than 32 bits in the register, and nothing here cuts them off; "
+                          f"write `u32({op})`", str(cm.exception))
+        for body in ("return u64(u32(x +% y))", "o[0] := x +% y\n    return 0", "return u64((x +% y) & 255)", "return u64(u32(~x))"):
+            with self.subTest(body):
+                check(body)
+
+
+if __name__ == "__main__":
+    unittest.main()

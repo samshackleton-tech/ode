@@ -233,15 +233,3 @@ spec fn lex_steps_n(s: [524288]u8, src: []u8, steps: nat) -> [524288]u8
 spec fn lex_init_spec(s: [524288]u8) -> [524288]u8 {
     s with [9: 1]
 }
-
-spec fn lex_finish_count_spec(s: [524288]u8) -> nat {
-    if ast_err(s) != 0 || ast_ntoks(s) > 16384 { 16385 } else { ast_ntoks(s) }
-}
-
-spec fn lex_count_spec(src: []u8) -> nat {
-    if src.len > 131072 { 16385 }
-    else {
-        let s_end = lex_steps_n(lex_init_spec(zero_ast()), src, src.len)
-        lex_finish_count_spec(s_end)
-    }
-}

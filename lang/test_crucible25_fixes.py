@@ -26,7 +26,7 @@ def _vmode():
 
 class TestCrucible25Fixes(unittest.TestCase):
     def test_01_join_preserves_u8_type_bound_both_isas(self):
-        """A `var v: trace u8` named in `join invariant v == f(...)` automatically retains
+        """A `var v: vartime u8` named in `join invariant v == f(...)` automatically retains
         `v <= 255` across `join` so storing `out[i] := v` proves `shown` on both ISAs."""
         src = """spec fn pick_b(src: []u8, ok: nat, i: nat) -> nat {
     if ok == 1 { src[i] } else { 0 }
@@ -98,7 +98,7 @@ extern "C" fn named_ret(x: u64) -> (r: u64)
         self.assertIn("ensures r == ...", msg)
 
     def test_04_exact_mul_c_abi_and_classifiers(self):
-        """Exact `*` error is accurate; C-ABI limit explains `&[T]` expansion; C25 `other`s classify."""
+        """Exact `*` error is accurate; C-ABI limit explains `[]T` expansion; C25 `other`s classify."""
         src_mul = """\
 extern "C" fn bad_mul(a: u64, b: u64) -> u64
     ensures result == a
@@ -163,7 +163,7 @@ extern "C" fn bad_mul(a: u64, b: u64) -> u64
         )
 
     def test_05_private_if_comp_local_buf_survives_join_and_loop_both_isas(self):
-        """A local `[trace u8; 8]` filled by a helper whose private `spec fn` body is
+        """A local `[8]vartime u8` filled by a helper whose private `spec fn` body is
         `[if ... for i in 0..8]` registers as a `FrameRun` and keeps trace-clean `frq`
         across `join invariant` inside a `for` loop on both x86-64 and AArch64."""
         src = """spec fn tbl_bytes(src: []u8) -> [8]u8 {

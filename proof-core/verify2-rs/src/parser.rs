@@ -16,6 +16,21 @@ pub enum SExpr {
     List(Vec<SExpr>),
 }
 
+impl std::fmt::Display for SExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SExpr::Atom(a) => write!(f, "{a}"),
+            SExpr::List(items) => {
+                write!(f, "(")?;
+                for (i, x) in items.iter().enumerate() {
+                    write!(f, "{}{x}", if i == 0 { "" } else { " " })?;
+                }
+                write!(f, ")")
+            }
+        }
+    }
+}
+
 impl SExpr {
     pub fn as_atom(&self) -> Option<&str> {
         match self {

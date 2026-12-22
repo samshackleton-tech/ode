@@ -3512,7 +3512,7 @@ pub fn check_ensuresw(
     let Some(WVal::List(lst)) = weval(ctx, &st_r.tab, st_r, &we, &items[2], 1000) else {
         return Err("the specification's words are not followed on the terms the function made".to_string());
     };
-    if (first % 4) != 0 || lst.len() * 4 != size || first + size > out_n {
+    if (first % 4) != 0 || lst.len() * 4 != size || first > out_n || size > out_n - first {
         return Err("a word of the run is not known to hold what the specification says".to_string());
     }
     for (k_w, wv) in lst.iter().enumerate() {

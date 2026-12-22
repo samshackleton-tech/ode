@@ -7,8 +7,8 @@ Implements the unambiguous EBNF grammar locked in
     `:=` initializes or mutates state (`var`, assign, store), `==`/`!=` tests equality everywhere.
   - Option 2B arithmetic: exact `+`/`-`/`*` and wrapping `+%`/`-%`/`*%` on `u8..u64` in both
     `spec fn` and `fn`.
-  - Typed `spec fn`, indexed `struct`, refinements (`u64<lo..hi>`, `{ x: T | P }`), capabilities
-    (`&`, `&out`, `&mut`, `&mut T ~> U`, `trace T`, `reveal`), `frame`/`frame(x86_64)` storage,
+  - Typed `spec fn`, indexed `record`, refinements (`u64 in lo..hi`, `{ x: T | P }`), parameter
+    modes (`out`, `mut`, `mut T ~> U`), `vartime T`, `reveal`, `frame`/`frame(x86_64)` storage,
     Post-ABI `calling { preserves_all | preserves(...) | args(...) | ret(...) }`,
     and compile-time staged `proto` / `mixin` / `fix` + contracted `inline fn` lambdas.
 """
@@ -54,7 +54,7 @@ class IntType:
 
 @dataclass
 class ArrayType:
-    """Fixed contiguous array `[T; N]`."""
+    """Fixed contiguous array `[N]T`."""
     elem: TypeRef
     length: object             # Expr
     line: int = 1
@@ -69,16 +69,16 @@ class SliceType:
 
 @dataclass
 class RefType:
-    """Capability reference: `&T`, `&out T`, `&mut T`, or strong update `&mut T ~> U`."""
+    """How a buffer or record is passed: to be read, `out T`, `mut T`, or with a strong update `mut T ~> U`."""
     mode: str                  # "ref" | "out" | "mut"
     inner: TypeRef
-    exit_type: object = None   # TypeRef or None (for `&mut T ~> U`)
+    exit_type: object = None   # TypeRef or None (for `mut T ~> U`)
     line: int = 1
 
 
 @dataclass
 class NamedType:
-    """Named struct/type alias with optional index args `Fe[1 << 51]`."""
+    """Named record/type alias with optional index args `Fe[1 << 51]`."""
     name: str
     idx_args: list = field(default_factory=list)
     line: int = 1
@@ -1608,10 +1608,10 @@ class Parser:
         if st.kind == "IDENT" or (st.kind == "KW" and st.val in _DECL_SOFT_KW):
             self.i += 1
             if not self.at("{", "OP"):
-                self.err("a `case` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
+                self.err("`case` takes the name of a local or a parameter (bind a computed value with `let` first)", st)
             scrut = IdentExpr(name=st.val, line=st.line)
         else:
-            self.err("a `case` scrutinee must be a plain local or parameter name (bind a computed value with `let` first)", st)
+            self.err("`case` takes the name of a local or a parameter (bind a computed value with `let` first)", st)
         self.eat("{", "OP")
         arms = []
         seen_default = False

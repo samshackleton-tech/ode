@@ -35,7 +35,7 @@
 //     * tag 21: `bxor(a_id, b_id, 0)`
 //     * tag 22: `get(base_id, idx_id, 0)`
 //
-// Command stream (`cmds: &[u8]`, fixed 16-byte LE records `[op: u32, x: u32, y: u32, z: u32]`):
+// Command stream (`cmds: []u8`, fixed 16-byte LE records `[op: u32, x: u32, y: u32, z: u32]`):
 // - op 0: `intern_raw(tag=x&255, a=y, b=z, c=0)` (only tags 0,1,2,3,5; tag 0 uses x=lo? use op 1!)
 // - op 1: `const_u64(lo=x, hi=y)`
 // - op 2: `sym(sym_id=x)`

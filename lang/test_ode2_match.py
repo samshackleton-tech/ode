@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Differential & negative-control tests for flat constant `match` (Wirth `CASE`).
+"""Differential & negative-control tests for flat constant `case` (Wirth `CASE`).
 
 Covers every acceptance check from `paper/PROPOSALS/flat-constant-match.md`:
 1. Bit-for-bit canonical `.acc` + 52-char Contract ID + machine `.text` identity against
    the equivalent hand-written `if / else if / else` chain on BOTH x86-64 and AArch64.
-2. Grouped labels (`K1 | K2`) sharing a single arm body via `||` (no body duplication).
+2. Grouped labels (`K1, K2`) sharing a single arm body via `||` (no body duplication).
 3. All-return definite-return, fall-through with `join`, loop `break`/`continue`, nested
-   `match`, and a 16-arm dispatch table dual-verified (`--verifier both`) on BOTH ISAs.
-4. Trace policy parity (refuses scrutinee kept out of the trace; accepts `trace` / `reveal`).
+   `case`, and a 16-arm dispatch table dual-verified (`--verifier both`) on BOTH ISAs.
+4. Trace policy parity (refuses a value kept out of the trace; accepts `vartime` / `reveal`).
 5. Compile-time staging (`unroll`, `inline fn`, `comptime` label).
 6. Exhaustive parse/type/duplicate/width/shadowing/`.acc` rejections and no-leak invariant.
 """
@@ -51,7 +51,7 @@ def _pack(src, fn_name, target="x86_64"):
 
 class Ode2MatchTests(unittest.TestCase):
     def test_01_bit_identical_acc_cid_and_text_both_isas(self):
-        """`match` with literal, hex, const, and `|` labels matches hand-written `if` bit for bit."""
+        """`case` with literal, hex, const, and several labels matches hand-written `if` bit for bit."""
         common = """\
 const OP_ADD: u64 = 1
 const OP_SUB: u64 = 2
@@ -117,7 +117,7 @@ extern "C" fn stride_impl(op: vartime u64) -> vartime u64
                 self.assertEqual(txt_m, txt_i, f"{target}: machine `.text` bytes must match bit for bit")
 
     def test_02_16_arm_table_fallthrough_join_and_nested_match_both_isas(self):
-        """16-arm constant dispatch + fall-through `join` + nested `match` + loop `break` dual-verified."""
+        """16-arm constant dispatch + fall-through `join` + nested `case` + loop `break` dual-verified."""
         arms_spec = "\n        ".join(f"{i} => {{ {(i * 3 + 1) & 15} }}" for i in range(15))
         arms_fn = "\n                ".join(f"{i} => {{ acc := {(i * 3 + 1) & 15} }}" for i in range(15))
         src = f"""\
@@ -171,7 +171,7 @@ extern "C" fn eval_nested(a: vartime u64, b: vartime u64) -> vartime u64
                 self.assertEqual(rep["verdict"], "shown", rep.get("errors"))
 
     def test_03_loop_break_and_staging_unroll_inline_both_isas(self):
-        """`match` inside a loop with `break`, inside `unroll`, and inside `inline fn` with `comptime` label."""
+        """`case` inside a loop with `break`, inside `unroll`, and inside `inline fn` with `comptime` label."""
         src = """inline fn map_tag(comptime HIT: u64, x: vartime u64) -> vartime u64 {
     var r: vartime u64 := 0
     case x {
@@ -246,7 +246,7 @@ extern "C" fn bad_trace(x: u64) -> u64
         self.assertIn("kept out of the trace", str(cm.exception))
 
     def test_05_parse_type_duplicate_width_shadow_and_acc_rejections(self):
-        """Exhaustive static error controls for malformed/duplicate/out-of-range/shadowed `match`."""
+        """Exhaustive static error controls for malformed/duplicate/out-of-range/shadowed `case`."""
         parse_bad = [
             ("non_ident_scrut_fn", 'extern "C" fn f(x: vartime u64) -> vartime u64 ensures result == 0 { case x + 1 { 0 => { return 0 } else { return 0 } } }'),
             ("paren_scrut_spec", "spec fn g(x: u64) -> u64 { case (x) { 0 => { 1 } else { 2 } } }"),
@@ -270,17 +270,17 @@ extern "C" fn bad_trace(x: u64) -> u64
             P.parse_ocl(acc_with_match, src="bad.acc")
 
         type_bad = [
-            ("dup_literal", 'spec fn g(x: u64) -> u64 { case x { 1 => { 10 } 1 => { 20 } else { 0 } } }', "duplicate `match` label 1"),
-            ("dup_hex_dec", 'spec fn g(x: u64) -> u64 { case x { 16 => { 10 } 0x10 => { 20 } else { 0 } } }', "duplicate `match` label 16"),
-            ("dup_const_alias", 'const A: u64 = 7\nconst B: u64 = 7\nspec fn g(x: u64) -> u64 { case x { A => { 1 } B => { 2 } else { 0 } } }', "duplicate `match` label 7"),
-            ("dup_inside_or", 'spec fn g(x: u64) -> u64 { case x { 3, 3 => { 1 } else { 0 } } }', "duplicate `match` label 3"),
-            ("u8_overflow", 'spec fn g(x: u8) -> u64 { case x { 256 => { 1 } else { 0 } } }', "does not fit in scrutinee type `u8`"),
+            ("dup_literal", 'spec fn g(x: u64) -> u64 { case x { 1 => { 10 } 1 => { 20 } else { 0 } } }', "`case` label 1 is used twice"),
+            ("dup_hex_dec", 'spec fn g(x: u64) -> u64 { case x { 16 => { 10 } 0x10 => { 20 } else { 0 } } }', "`case` label 16 is used twice"),
+            ("dup_const_alias", 'const A: u64 = 7\nconst B: u64 = 7\nspec fn g(x: u64) -> u64 { case x { A => { 1 } B => { 2 } else { 0 } } }', "`case` label 7 is used twice"),
+            ("dup_inside_or", 'spec fn g(x: u64) -> u64 { case x { 3, 3 => { 1 } else { 0 } } }', "`case` label 3 is used twice"),
+            ("u8_overflow", 'spec fn g(x: u8) -> u64 { case x { 256 => { 1 } else { 0 } } }', "does not fit in `u8`"),
             ("bool_scrut", 'spec fn g(x: bool) -> u64 { case x { 0 => { 1 } else { 0 } } }', "must have an integer type"),
             ("inferred_bool_scrut", 'spec fn g(x: u64) -> u64 { let b = x == 0; case b { 0 => { 1 } else { 0 } } }', "must have an integer type"),
             ("slice_scrut", 'spec fn g(s: []u8) -> u64 { case s { 0 => { 1 } else { 0 } } }', "must have an integer type"),
-            ("const_scrut", 'const K: u64 = 3\nspec fn g(x: u64) -> u64 { case K { 3 => { 1 } else { 0 } } }', "not a local or parameter"),
-            ("local_as_label", 'spec fn g(x: u64, y: u64) -> u64 { case x { y => { 1 } else { 0 } } }', "names a local variable"),
-            ("shadowed_const_label", 'const K: u64 = 3\nspec fn g(x: u64) -> u64 { let K: u64 = 5; case x { K => { 1 } else { 0 } } }', "names a local variable"),
+            ("const_scrut", 'const K: u64 = 3\nspec fn g(x: u64) -> u64 { case K { 3 => { 1 } else { 0 } } }', "`K` is a constant"),
+            ("local_as_label", 'spec fn g(x: u64, y: u64) -> u64 { case x { y => { 1 } else { 0 } } }', "is a local variable"),
+            ("shadowed_const_label", 'const K: u64 = 3\nspec fn g(x: u64) -> u64 { let K: u64 = 5; case x { K => { 1 } else { 0 } } }', "is a local variable"),
             ("unknown_const_label", 'spec fn g(x: u64) -> u64 { case x { NOPE => { 1 } else { 0 } } }', "unknown constant `NOPE`"),
         ]
         for label, src, want in type_bad:

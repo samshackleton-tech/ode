@@ -222,7 +222,7 @@ deriving instance DecidableEq for Ode.Contract
 def contractId : String := "fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca"
 def entrySymbol : String := "accord_" ++ contractId
 
-/-- Exact contract of `refute_check(given: &[trace u8], proof: &[trace u8]) -> trace u64<0..2>`. -/
+/-- Exact contract of `refute_check(given: []vartime u8, proof: []vartime u8) -> vartime u64 in 0..2`. -/
 def order (arm : Bool) : Contract :=
   { arm64 := arm,
     args := [("a0", .bytes "a0_len"), ("a0_len", .number),

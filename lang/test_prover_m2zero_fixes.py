@@ -58,7 +58,7 @@ extern "C" fn dictionary_size(f: u64 in 0..4) -> u64
                 self.assertEqual(res["verdict"], "shown", (arch, res))
 
     def test_02_need_compare_upper_bounded_flag_both_isas(self):
-        """Upper-bounded `c == 1` (`c: u64<0..2>`, kept out of trace) settles via single
+        """Upper-bounded `c == 1` (`c: u64 in 0..2`, kept out of trace) settles via single
         half-bounded `t split` (`d_le0`) on both x86-64 and AArch64."""
         src = """spec fn pick_one(c: nat, a: nat, b: nat) -> nat {
     if c == 1 { a } else { b }

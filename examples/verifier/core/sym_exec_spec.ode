@@ -22,7 +22,7 @@
 // - Snapshot 16 GPRs (`640..832`, `16 * 12 = 192 B`): `[tag, val, clean]`
 // - Snapshot flags (`832..856`, `6 * 4 = 24 B`)
 //
-// Micro-ops (`cmds: &[u8]`, 16-byte LE `[op, a, b, c]`):
+// Micro-ops (`cmds: []u8`, 16-byte LE `[op, a, b, c]`):
 // - 1:  SET_CONST(dst=a, imm=b, clean=c&1)
 // - 2:  SET_SYM(dst=a, sym_id=b, clean=c&1)
 // - 3:  MOV(dst=a, src=b)

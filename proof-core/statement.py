@@ -540,7 +540,8 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     result = c.get("result_name") or (r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None)
     # A run an `ensures` or `writes` speaks of is written. In the account in Lean the function may write it
     # and never reads it (unless `inout`), and nothing is said of what the run held before.
-    leaf_written = [leaf["name"] for leaf in c["leaves"]]
+    # (An array of words may be promised in parts, which make up all of it: it counts once, at its first part.)
+    leaf_written = [leaf["name"] for leaf in c["leaves"] if leaf["part"] is None or leaf["part"][0] == ("num", 0)]
     if len(set(leaf_written)) != len(leaf_written): raise SystemExit(f"statement: the contract of {name} has two `ensures` of one run: the verifier in Lean does not read that yet")
     arg_kind_map = dict(c["args"])
     for sp in c["spoils"]:
@@ -554,7 +555,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     for arg, mode in modes.items():
         if mode in ("out", "mut") and arg not in written:
             raise SystemExit(
-                f"statement: {name}: give the contents of `&{mode}` parameter `{arg}` in `ensures {arg} == ...`"
+                f"statement: {name}: give the contents of `{mode}` parameter `{arg}` in `ensures {arg} == ...`"
             )
     # The word equations view a u64 as a counter. Its entry value is
     # still a number in one register, including in linear bounds.
@@ -854,14 +855,18 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             continue
         if leaf["name"] in kinds:
             # a whole run of words: its bytes are those of the words said, the lowest byte of each first
-            if leaf["part"] is not None: raise SystemExit(f"statement: the contract of {name} has an `ensures` of a part of a run of words, which the verifier in Lean does not read yet")
-            out.append(f"ensuresw {leaf['name']} " + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), seqs, scope))
+            # (of a part of it: the bytes it begins at and how many it has come first)
+            part = ""
+            if leaf["part"] is not None:
+                lo, hi = (bound[1] for bound in leaf["part"])
+                part = f"{4 * lo} {4 * (hi - lo)} "
+            out.append(f"ensuresw {leaf['name']} {part}" + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), seqs, scope))
             continue
         arg_kind = arg_kind_map.get(leaf["name"])
         if (leaf['part'] is None and leaf['expr'][:2] == ('call', 'bytes_of')
                 and re.fullmatch(r'\d+ bytes', arg_kind or '')):
             # Explicit serialization of a word result uses the same word
-            # rule as [u32; N], without changing a byte buffer's alignment.
+            # rule as [N]u32, without changing a byte buffer's alignment.
             expr = by_kind(leaf['expr'], kinds, name) if kinds else leaf['expr']
             out.append(f"ensuresw {leaf['name']} " + sexp(expr, seqs, scope))
             continue

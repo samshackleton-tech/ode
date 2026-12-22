@@ -412,7 +412,7 @@ def allocate_vars(self):
         slots = ', '.join(p for p, _ in self.params)
         raise HLErr(
             f"{self.src}: line {self.fn_line}: fn `{self.fn_name}` has {len(self.params)} ABI register arguments "
-            f"(max {len(arg_regs)} in {convention} registers; each `&[T]` slice expands to `ptr` + `len`): {slots}"
+            f"(max {len(arg_regs)} in {convention} registers; each `[]T` slice expands to `ptr` + `len`): {slots}"
         )
     self.fn_arg_regs = list(arg_regs[:len(self.params)])
 
@@ -982,7 +982,7 @@ def allocate_vars(self):
                 if big:
                     lines.append(
                         f"  x86_64 argument-register pressure: helper(s) {', '.join(big)} take >6 arguments, consuming "
-                        f"call-preserved registers (rbx/rbp/r12..) at the call site; pass structs via `&S` (1 reg) or keep helpers <= 6 args"
+                        f"call-preserved registers (rbx/rbp/r12..) at the call site; pass related values as one record (1 register) or keep helpers <= 6 args"
                     )
         is_vec = ty in ("u32x4", "u32x16")
         if is_vec and nm in proof_vars:

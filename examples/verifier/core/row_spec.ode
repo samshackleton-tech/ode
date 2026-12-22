@@ -375,7 +375,7 @@ spec fn lin2_div_regs_h(s: [131072]u8, x_off: nat, y_off: nat, is_floor: nat, h:
     s254_lin2_div_h(ah, al, xh, xl, bh, bl, yh, yl, dh, dl, is_floor, h)
 }
 
-// --- Factored single-term emission for `merge_step` (`&mut` helper, 6 ABI regs) ---
+// --- Factored single-term emission for `merge_step` (`mut` helper, 6 ABI regs) ---
 
 spec fn emit_lin_term_at_spec(
     s: [131072]u8, col: nat, x_off: nat, y_off: nat, ni1: nat, ni2: nat

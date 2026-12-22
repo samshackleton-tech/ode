@@ -1,32 +1,13 @@
 // Full-performance 128 KiB streaming AArch64 NEON (`needs=none`) BLAKE3 library in pure Ode 2.0.
-// Processes 128 KiB (128 chunks) per streaming step via 32 four-way parallel NEON reductions
-// (`group4`), using the exact same 1,792-byte delayed-pair Merkle state covering arbitrary finite
-// inputs up to BLAKE3's 2^64 - 1 byte limit. Constant-time on message bytes.
+// A streaming step takes 128 KiB (128 chunks), each half in one call of `b3_side64`: eight chunks, then eight
+// parents, per call of the kernels in `b3_neon8.ode`. The contract speaks of groups of four chunks (`group4`),
+// as it did when a kernel took four. The state is the 1,792-byte delayed-pair Merkle state of the x86-64
+// library, for every finite input up to BLAKE3's limit of 2^64 - 1 bytes. Constant-time on message bytes.
 
+use n8 = "b3_neon8.ode"
 use n4 = "b3_neon4.ode"
 use base = "b3_block.ode"
 use vec = "josbuj3ycbq375ahvlrk2xriujgsphdy2bxicdk35dupip6wldla"
-
-spec fn chaining_value(h: [8]u32, m: [16]u32, t: u64, length: nat, flags: nat) -> [8]u32 {
-    let r = base.compress16(h, m, t, counter(length + 4294967296 * flags))
-    [r[i] for i in 0..8]
-}
-
-spec fn block_cv(h: [8]u32, msg: [64]u8, t: u64, n: nat, fl: nat) -> [8]u32 {
-    chaining_value(h, words(msg), t, n, fl)
-}
-
-spec fn parent_value(left: [8]u32, right: [8]u32, fl: nat) -> [8]u32 {
-    let iv = [
-        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
-        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
-    ]
-    let blk = [
-        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
-        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
-    ]
-    block_cv(iv, bytes_of(blk), counter(0), 64, fl)
-}
 
 spec fn byte_at(src: []u8, pos: nat, n: nat, j: nat) -> u8 {
     if j < n { src[pos + j] } else { 0 }
@@ -41,11 +22,11 @@ spec fn chain(h: [8]u32, src: []u8, pos: nat, n: nat, t: nat, start: nat, root: 
     decreases n
 {
     if n < 64 {
-        block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2)
+        base.block_cv(h, padded(src, pos, n), counter(t), n, start + root + 2)
     } else if n == 64 {
-        block_cv(h, src[pos..pos+64], counter(t), 64, start + root + 2)
+        base.block_cv(h, src[pos..pos+64], counter(t), 64, start + root + 2)
     } else {
-        let x = block_cv(h, src[pos..pos+64], counter(t), 64, start)
+        let x = base.block_cv(h, src[pos..pos+64], counter(t), 64, start)
         chain(x, src, pos + 64, n - 64, t, 0, root)
     }
 }
@@ -65,7 +46,7 @@ spec fn merge4_leaves(ls: [32]u32, root: nat) -> [8]u32 {
     let c1 = [ls[8 + i] for i in 0..8]
     let c2 = [ls[16 + i] for i in 0..8]
     let c3 = [ls[24 + i] for i in 0..8]
-    parent_value(parent_value(c0, c1, 4), parent_value(c2, c3, 4), root + 4)
+    base.parent_value(base.parent_value(c0, c1, 4), base.parent_value(c2, c3, 4), root + 4)
 }
 
 spec fn group4(src: [4096]u8, first: nat, root: nat) -> [8]u32 {
@@ -73,15 +54,15 @@ spec fn group4(src: [4096]u8, first: nat, root: nat) -> [8]u32 {
 }
 
 spec fn group8_arm(src: [8192]u8, first: nat) -> [8]u32 {
-    parent_value(group4(src[0..4096], first, 0), group4(src[4096..8192], first + 4, 0), 4)
+    base.parent_value(group4(src[0..4096], first, 0), group4(src[4096..8192], first + 4, 0), 4)
 }
 
 spec fn group16_arm(src: [16384]u8, first: nat) -> [8]u32 {
-    parent_value(group8_arm(src[0..8192], first), group8_arm(src[8192..16384], first + 8), 4)
+    base.parent_value(group8_arm(src[0..8192], first), group8_arm(src[8192..16384], first + 8), 4)
 }
 
 spec fn group32_arm(src: [32768]u8, first: nat) -> [8]u32 {
-    parent_value(group16_arm(src[0..16384], first), group16_arm(src[16384..32768], first + 16), 4)
+    base.parent_value(group16_arm(src[0..16384], first), group16_arm(src[16384..32768], first + 16), 4)
 }
 
 spec fn arm_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: nat) -> [8]u32
@@ -100,7 +81,7 @@ spec fn arm_tree_at(src: []u8, pos: nat, n: nat, limit: nat, base_c: nat, root: 
         } else {
             let l = arm_tree_at(src, pos, cut, half, base_c, 0)
             let r = arm_tree_at(src, pos + cut, n - cut, half, base_c, 0)
-            parent_value(l, r, root + 4)
+            base.parent_value(l, r, root + 4)
         }
     }
 }
@@ -126,7 +107,7 @@ spec fn small(src: []u8) -> [8]u32
     } else {
         words(padded(src, 0, src.len))
     }
-    chaining_value(iv, m, counter(0), src.len, 11)
+    base.chaining_value(iv, m, counter(0), src.len, 11)
 }
 
 spec fn empty_state() -> [1792]u8 {
@@ -142,7 +123,7 @@ spec fn slot_bytes(st: [1792]u8, s: nat) -> [32]u8 {
 }
 
 spec fn slot_parent(st: [1792]u8, s: nat, right: [8]u32, fl: nat) -> [8]u32 {
-    parent_value(words(slot_bytes(st, s)), right, fl)
+    base.parent_value(words(slot_bytes(st, s)), right, fl)
 }
 
 spec fn carry_cv(cv: [8]u32, st: [1792]u8, rem: nat, lvl: nat) -> [8]u32
@@ -213,11 +194,11 @@ spec fn step128_tgt(k: nat) -> nat {
 }
 
 spec fn block128_l64(buf: [131072]u8, k: nat) -> [8]u32 {
-    parent_value(group32_arm(buf[0..32768], 128 * k), group32_arm(buf[32768..65536], 128 * k + 32), 4)
+    base.parent_value(group32_arm(buf[0..32768], 128 * k), group32_arm(buf[32768..65536], 128 * k + 32), 4)
 }
 
 spec fn block128_r64(buf: [131072]u8, k: nat) -> [8]u32 {
-    parent_value(group32_arm(buf[65536..98304], 128 * k + 64), group32_arm(buf[98304..131072], 128 * k + 96), 4)
+    base.parent_value(group32_arm(buf[65536..98304], 128 * k + 64), group32_arm(buf[98304..131072], 128 * k + 96), 4)
 }
 
 spec fn side64_spec(buf: [131072]u8, k: nat, side: nat) -> [8]u32 {
@@ -258,9 +239,9 @@ spec fn finish_carry_merge(prev: [8]u32, tcv: [8]u32, st: [1792]u8, rem: nat, lv
         tcv
     } else if rem % 2 == 0 {
         if rem == 0 {
-            parent_value(prev, tcv, 12)
+            base.parent_value(prev, tcv, 12)
         } else {
-            merge_root(parent_value(prev, tcv, 4), st, rem / 2, lvl + 1)
+            merge_root(base.parent_value(prev, tcv, 4), st, rem / 2, lvl + 1)
         }
     } else {
         finish_carry_merge(slot_parent(st, lvl, prev, 4), tcv, st, rem / 2, lvl + 1)
@@ -335,7 +316,7 @@ fn direct(
     length: u32,
     flags: vartime u32,
 )
-    ensures h == block_cv(old(h), m, t, length, flags)
+    ensures h == base.block_cv(old(h), m, t, length, flags)
     stack(0)
 {
     absorb(h, m, t, length, flags)
@@ -343,7 +324,7 @@ fn direct(
 
 fn parent(mut cv: [8]u32 ~> [8]u32, left: [8]u32, fl: vartime u32)
     requires fl <= 12
-    ensures cv == parent_value(left, old(cv), fl)
+    ensures cv == base.parent_value(left, old(cv), fl)
     stack(192)
 {
     var pblk: [64]u8 align(8)
@@ -428,46 +409,56 @@ fn subtree4(out dst: [8]u32, src: [4096]u8, first: vartime usize, root: vartime 
     merge4(dst, ls, root)
 }
 
-fn subtree8(out dst: [8]u32, src: [8192]u8, first: vartime usize)
-    requires first <= 18446744073709551608
-    ensures dst == group8_arm(src, first)
-    stack(1536)
-{
-    var l: [8]u32 align(8)
-    var r: [8]u32 align(8)
-    subtree4(out l, src, first, 0)
-    subtree4(out r, src + 4096, first + 4, 0)
-    parent(mut r, l, 4)
-    dst.u32x4(0) := r.u32x4(0)
-    dst.u32x4(16) := r.u32x4(16)
-}
-
-fn subtree16(out dst: [8]u32, src: [16384]u8, first: vartime usize)
-    requires first <= 18446744073709551600
-    ensures dst == group16_arm(src, first)
-    stack(1792)
-{
-    var l: [8]u32 align(8)
-    var r: [8]u32 align(8)
-    subtree8(out l, src, first)
-    subtree8(out r, src + 8192, first + 8)
-    parent(mut r, l, 4)
-    dst.u32x4(0) := r.u32x4(0)
-    dst.u32x4(16) := r.u32x4(16)
-}
-
-fn subtree32(out dst: [8]u32, src: [32768]u8, first: vartime usize)
+// 32 leaves and the 24 parents of their groups of four, eight at a time.
+fn groups8(out dst: [64]u32, src: [32768]u8, first: vartime usize)
     requires first <= 18446744073709551584
-    ensures dst == group32_arm(src, first)
-    stack(2048)
+    ensures dst[0..8] == group4(src[0..4096], first, 0),
+            dst[8..16] == group4(src[4096..8192], first + 4, 0),
+            dst[16..24] == group4(src[8192..12288], first + 8, 0),
+            dst[24..32] == group4(src[12288..16384], first + 12, 0),
+            dst[32..40] == group4(src[16384..20480], first + 16, 0),
+            dst[40..48] == group4(src[20480..24576], first + 20, 0),
+            dst[48..56] == group4(src[24576..28672], first + 24, 0),
+            dst[56..64] == group4(src[28672..32768], first + 28, 0)
+    stack(4096)
 {
-    var l: [8]u32 align(8)
-    var r: [8]u32 align(8)
-    subtree16(out l, src, first)
-    subtree16(out r, src + 16384, first + 16)
-    parent(mut r, l, 4)
-    dst.u32x4(0) := r.u32x4(0)
-    dst.u32x4(16) := r.u32x4(16)
+    var l: [256]u32 align(8)
+    unroll i in 0..4 { n8.compress8_leaves(out l + 256 * i, src + 8192 * i, first + 8 * i) }
+    var p: [128]u32 align(8)
+    unroll i in 0..2 { n8.parents8(out p + 256 * i, l + 512 * i) }
+    n8.parents8(dst, p)
+}
+
+// The parent of two chaining values that lie one after the other: together they are its message block.
+fn pair(out dst: [8]u32, both: [16]u32)
+    ensures dst == base.parent_value([both[j] for j in 0..8], [both[8 + j] for j in 0..8], 4)
+    stack(0)
+{
+    var v0: u32x4 := vec.const_u32x4(0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A)
+    var v1: u32x4 := vec.const_u32x4(0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+    var v2: u32x4 := v0
+    var v3: u32x4 := vec.pack_u64x2(0, 64 + (4 << 32))
+    base.rounds(v0, v1, v2, v3, both.u32x4(0), both.u32x4(16), both.u32x4(32), both.u32x4(48))
+    dst.u32x4(0) := v0 ^ v2
+    dst.u32x4(16) := v1 ^ v3
+}
+
+// The two halves of one side of a block: 64 leaves and all but the last of the 63 parents above them.
+fn halves(out dst: [16]u32, src: [65536]u8, first: vartime usize)
+    requires first <= 18446744073709551552
+    ensures dst[0..8] == group32_arm(src[0..32768], first),
+            dst[8..16] == group32_arm(src[32768..65536], first + 32)
+    stack(6144)
+{
+    var g: [128]u32 align(8)
+    groups8(out g, src, first)
+    groups8(out g + 256, src + 32768, first + 32)
+    var r: [64]u32 align(8)
+    n8.parents8(out r, g)
+    var t: [32]u32 align(8)
+    unroll i in 0..4 { pair(out t + 32 * i, r + 64 * i) }
+    pair(dst, t)
+    pair(dst + 32, t + 64)
 }
 
 fn build_arm_at(
@@ -726,22 +717,16 @@ extern "C" fn b3_side64(out dst: [32]u8, buf: [131072]u8, k: vartime usize, side
     ensures dst == bytes_of(side64_spec(buf, k, side))
     stack(8192)
 {
-    let base_c = k << 7
-    var c0: [8]u32 align(8)
-    var c1: [8]u32 align(8)
+    var both: [16]u32 align(8)
     if side == 0 {
-        subtree32(out c0, buf, base_c)
-        subtree32(out c1, buf + 32768, base_c + 32)
-        parent(mut c1, c0, 4)
-        dst.u32x4(0) := c1.u32x4(0)
-        dst.u32x4(16) := c1.u32x4(16)
-        return
+        halves(out both, buf, k << 7)
+    } else {
+        halves(out both, buf + 65536, (k << 7) + 64)
     }
-    subtree32(out c0, buf + 65536, base_c + 64)
-    subtree32(out c1, buf + 98304, base_c + 96)
-    parent(mut c1, c0, 4)
-    dst.u32x4(0) := c1.u32x4(0)
-    dst.u32x4(16) := c1.u32x4(16)
+    var cv: [8]u32 align(8)
+    pair(out cv, both)
+    dst.u32x4(0) := cv.u32x4(0)
+    dst.u32x4(16) := cv.u32x4(16)
 }
 
 extern "C" fn b3_carry_prev(out dst: [32]u8, st: [1792]u8, k: vartime usize)

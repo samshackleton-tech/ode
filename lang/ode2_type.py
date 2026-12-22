@@ -27,6 +27,106 @@ INT_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 INT_BYTES = {"u8": 1, "u16": 2, "u32": 4, "u64": 8}
 
 
+# --- What kind of value an expression has ---
+
+LIT, NAT, BOOL = "literal", "nat", "bool"
+
+
+def value_type(ty, consts=None):
+    """What kind of value a declared type means: the width of an integer (8, 16, 32 or 64), "nat", "bool", or
+    ("array", the type of an element, how many or None)."""
+    b = ty.base if isinstance(ty, TypeRef) else ty
+    if isinstance(b, PredType):
+        return value_type(b.base, consts)
+    if isinstance(b, RefType):
+        return value_type(b.inner, consts)
+    if isinstance(b, IntType):
+        return INT_BITS[b.name]
+    if isinstance(b, ArrayType):
+        return ("array", value_type(b.elem, consts), eval_const_int(b.length, consts or {}))
+    if isinstance(b, SliceType):
+        return ("array", value_type(b.elem, consts), None)
+    if isinstance(b, NamedType) and b.name == "usize":
+        return 64
+    return b.name if isinstance(b, PrimType) and b.name in (NAT, BOOL) else None
+
+
+def wider(a, b):
+    """The type of an operation on two values: a literal or a `nat` takes the other's width."""
+    if isinstance(a, int) and isinstance(b, int):
+        return max(a, b)
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return ("array", wider(a[1], b[1]), a[2] if a[2] == b[2] else None)
+    if isinstance(a, int) or b in (None, LIT):
+        return a if a is not None else b
+    return a if isinstance(a, tuple) else b
+
+
+class Types:
+    """The type of an expression, from the types of the names in it: `env` has (type, ...) for each."""
+
+    def __init__(self, consts=None, const_types=None, fns=None):
+        self.consts, self.const_types, self.fns = consts or {}, const_types or {}, fns or {}
+
+    def type_of(self, e, env):
+        if isinstance(e, IntLit):
+            return LIT
+        if isinstance(e, BoolLit):
+            return BOOL
+        if isinstance(e, IdentExpr):
+            return env[e.name][0] if e.name in env else self.const_types.get(e.name, LIT)
+        if isinstance(e, (OldExpr, RefExpr)):
+            return self.type_of(e.expr, env)
+        if isinstance(e, UnaryExpr):
+            return BOOL if e.op == "!" else self.type_of(e.expr, env)
+        if isinstance(e, BinExpr):
+            if e.op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+                return BOOL
+            if e.op in ("<<", ">>"):
+                return self.type_of(e.lhs, env)
+            return 32 if e.op == ">>>" else wider(self.type_of(e.lhs, env), self.type_of(e.rhs, env))
+        if isinstance(e, FieldExpr):
+            return NAT if e.field == "len" else None
+        if isinstance(e, IndexExpr):
+            t = self.type_of(e.base, env)
+            return t[1] if isinstance(t, tuple) else None
+        if isinstance(e, SliceExpr):
+            t = self.type_of(e.base, env)
+            lo, hi = (eval_const_int(x, self.consts) if x is not None else None for x in (e.lo or IntLit(0), e.hi))
+            return ("array", t[1], hi - lo if lo is not None and hi is not None else None) if isinstance(t, tuple) else None
+        if isinstance(e, WithExpr):
+            return self.type_of(e.base, env)
+        if isinstance(e, CompExpr):
+            lo, hi = eval_const_int(e.lo, self.consts), eval_const_int(e.hi, self.consts)
+            return ("array", self.type_of(e.body, {**env, e.var: (NAT, "number", None, None)}), hi - lo if lo is not None and hi is not None else None)
+        if isinstance(e, ListExpr):
+            t = LIT
+            for x in e.elems:
+                t = wider(t, self.type_of(x, env))
+            return ("array", t, len(e.elems))
+        if isinstance(e, IfExpr):
+            return wider(self.type_of(e.then_blk, env), self.type_of(e.else_blk, env))
+        if isinstance(e, Block):
+            env = dict(env)
+            for st in e.stmts:
+                if isinstance(st, LetStmt):
+                    env[st.name] = (value_type(st.ty, self.consts) if st.ty else self.type_of(st.expr, env), None, None, None)
+                elif e.tail_expr is None:
+                    return self.type_of(st.expr, env)
+            return self.type_of(e.tail_expr, env)
+        if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr):
+            nm = e.callee.name
+            if nm in INT_BITS:
+                return INT_BITS[nm]
+            if nm == "select" and len(e.args) == 3:
+                return wider(self.type_of(e.args[1], env), self.type_of(e.args[2], env))
+            if nm in self.fns:
+                return self.fns[nm][1]
+            return {"lo": 32, "hi": 32, "word": 32, "rotr": 32, "rotl": 32, "counter": 64, "bits": NAT, "words": ("array", 32, None),
+                    "bytes_of": ("array", 8, None), "le_bytes": ("array", 8, None)}.get(nm)
+        return None
+
+
 @dataclass
 class FieldLayout:
     name: str
@@ -313,8 +413,105 @@ def _check_old_usage(expr, mut_params, in_ensures, src):
         _check_old_usage(expr.tail_expr, mut_params, in_ensures, src)
 
 
+def split_conj_clauses(exprs):
+    """Flatten top-level `&&` conjunctions and drop literal `true` clauses."""
+    out = []
+    for e in exprs:
+        if isinstance(e, BoolLit) and e.value:
+            continue
+        if isinstance(e, BinExpr) and e.op == "&&":
+            out.extend(split_conj_clauses([e.lhs, e.rhs]))
+        else:
+            out.append(e)
+    return out
+
+
+def promised_part(e):
+    """`(NAME, LO, HI)` for a settled clause `NAME[LO..HI] == E` about a part of an array, else None."""
+    if isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, SliceExpr) and isinstance(e.lhs.base, IdentExpr):
+        if isinstance(e.lhs.lo, IntLit) and isinstance(e.lhs.hi, IntLit):
+            return e.lhs.base.name, e.lhs.lo.value, e.lhs.hi.value
+    return None
+
+
+def settle_array_parts(contracts, params, consts, src):
+    """Put what `ensures` says of parts of word arrays into its one form, in place.
+
+    `NAME[LO..HI] == E` says what `HI - LO` words of an `out` or `mut` parameter `NAME: [N]u32` are. The
+    clauses about one array, read from top to bottom, make up the whole array: each begins where the one
+    before ends. Bounds become numbers, and a clause about all `N` words becomes `NAME == E`."""
+    written = {p.name: p.ty.base.inner.base for p in params if isinstance(p.ty.base, RefType) and p.ty.base.mode != "ref"}
+    whole, parts = {}, {}   # NAME -> line; NAME -> (words of the array, first word not spoken of yet, line)
+
+    def settle(e):
+        lhs = e.lhs if isinstance(e, BinExpr) and e.op == "==" else None
+        if isinstance(lhs, IdentExpr) and lhs.name in written:
+            whole.setdefault(lhs.name, e.line)
+        if not (isinstance(lhs, SliceExpr) and isinstance(lhs.base, IdentExpr) and lhs.base.name in written):
+            return e
+        nm, arr = lhs.base.name, written[lhs.base.name]
+        at_line = f"{src}: line {e.line}"
+        if not (isinstance(arr, ArrayType) and isinstance(arr.elem.base, IntType) and arr.elem.base.name == "u32"):
+            raise Ode2TypeErr(f"{at_line}: `{nm}` is promised in parts, and only an array of words (`[N]u32`) can be; "
+                              f"promise it whole (`ensures {nm} == ...`)")
+        n = eval_const_int(arr.length, consts, src)
+        lo = 0 if lhs.lo is None else eval_const_int(lhs.lo, consts, src)
+        hi = n if lhs.hi is None else eval_const_int(lhs.hi, consts, src)
+        if n is None or lo is None or hi is None:
+            raise Ode2TypeErr(f"{at_line}: `ensures {nm}[LO..HI] == ...` needs constant bounds")
+        if not 0 <= lo < hi <= n:
+            raise Ode2TypeErr(f"{at_line}: `{nm}[{lo}..{hi}]` is not a part of `{nm}`, whose words are 0..{n}")
+        if (lo, hi) == (0, n):
+            whole.setdefault(nm, e.line)
+            return BinExpr(op="==", lhs=lhs.base, rhs=e.rhs, line=e.line)
+        _, at, before = parts.get(nm, (n, 0, None))
+        if lo > at:
+            raise Ode2TypeErr(f"{at_line}: no clause before this one speaks of the words {at}..{lo} of `{nm}`; "
+                              "the clauses about an array make up all of it, in its order")
+        if lo < at:
+            raise Ode2TypeErr(f"{at_line}: the words {lo}..{min(at, hi)} of `{nm}` are promised twice (see line {before}); "
+                              "each clause about an array begins where the one before ends")
+        parts[nm] = (n, hi, e.line)
+        return BinExpr(op="==", lhs=SliceExpr(base=lhs.base, lo=IntLit(lo, e.line), hi=IntLit(hi, e.line), line=lhs.line), rhs=e.rhs, line=e.line)
+
+    for cl in contracts:
+        if cl.kind == "ensures":
+            items = []
+            for e in cl.items:
+                each = split_conj_clauses([e])
+                settled = [settle(x) for x in each]
+                items += [e] if all(a is b for a, b in zip(each, settled)) else settled
+            cl.items = items
+    for nm, (n, at, line) in parts.items():
+        if nm in whole:
+            raise Ode2TypeErr(f"{src}: line {max(line, whole[nm])}: `{nm}` is promised whole (line {whole[nm]}) and in parts "
+                              f"(line {line}); keep one of the two")
+        if at != n:
+            raise Ode2TypeErr(f"{src}: line {line}: no clause speaks of the words {at}..{n} of `{nm}`; "
+                              "the clauses about an array make up all of it")
+
+
+def _check_promised_size(e, params, spec_fns, structs, consts, src):
+    """`ensures NAME == f(...)`: the definition gives as many bytes as the array or record `NAME` (or the part) has."""
+    if not (isinstance(e, BinExpr) and e.op == "==" and isinstance(e.rhs, CallExpr) and isinstance(e.rhs.callee, IdentExpr)):
+        return
+    spec, part = spec_fns.get(e.rhs.callee.name), promised_part(e)
+    nm = part[0] if part else getattr(e.lhs, "name", None)
+    if spec is None or nm not in params or not isinstance(params[nm].base, RefType):
+        return
+    try:
+        have = 4 * (part[2] - part[1]) if part else type_byte_size(params[nm].base.inner, structs, consts, src)[0]
+        gives, _, unit = type_byte_size(spec.ret_ty, structs, consts, src)
+    except Ode2TypeErr:
+        return   # a length only the caller knows, or no fixed size
+    if have != gives:
+        k, unit = (4, "words") if unit == 4 and have % 4 == 0 else (1, "bytes")
+        what = f"{nm}[{part[1]}..{part[2]}]" if part else nm
+        raise Ode2TypeErr(f"{src}: line {e.line}: `{what}` has {have // k} {unit}, and `{spec.name}` gives {gives // k}")
+
+
 def _check_mut_requires_old(expr, mut_params, bound, src):
-    """Require `old(m)` (not bare `m`) when referring to `&mut` param `m` on the RHS of `ensures`."""
+    """Require `old(m)` (not bare `m`) when referring to `mut` param `m` on the RHS of `ensures`."""
     if expr is None or not mut_params:
         return
     if isinstance(expr, OldExpr):
@@ -475,7 +672,7 @@ def _idx_key(idx_expr, consts=None):
 
 
 def _mut_slot_clean(nm, key, clean_vars, mut_writes):
-    """Per-byte advisory cleanliness lookup for `&mut [u8; N]` matching Core.lean:mutCleanAt."""
+    """Per-byte advisory cleanliness lookup for `mut [N]u8` matching Core.lean:mutCleanAt."""
     entries = mut_writes.get(nm) if mut_writes is not None else None
     if entries is None:
         return nm in clean_vars
@@ -628,8 +825,12 @@ def _check_no_silent_narrow(dst_ty, expr, env_types, bounds, consts, src, line, 
                 )
 
 
+def _in_words(mode):
+    return "read-only" if mode == "ref" else f"`{mode}`"
+
+
 def _check_call_aliasing(call, src):
-    """Enforce capability exclusivity: no variable may appear twice if either use is `&out` or `&mut`."""
+    """Enforce capability exclusivity: no variable may appear twice if either use is `out` or `mut`."""
     seen = {}
     for a in call.args:
         if isinstance(a, RefExpr):
@@ -642,7 +843,7 @@ def _check_call_aliasing(call, src):
                 if prev is not None and (prev in ("out", "mut") or a.mode in ("out", "mut")):
                     raise Ode2TypeErr(
                         f"{src}: line {call.line}: capability aliasing violation on `{nm}` "
-                        f"(`&{prev}` and `&{a.mode}` passed to the same call)"
+                        f"(given to the same call as {_in_words(prev)} and as {_in_words(a.mode)})"
                     )
                 seen[nm] = a.mode
 
@@ -694,11 +895,11 @@ def _desugar_matches_in_module(tm, src):
     def _scrutinee_max_val(node, env, in_spec, fsrc):
         sc = node.scrutinee
         if not isinstance(sc, IdentExpr):
-            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` scrutinee must be a local or parameter name")
+            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `case` takes the name of a local or a parameter (bind a computed value with `let` first)")
         if sc.name not in env:
             if sc.name in tm.consts:
-                raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` scrutinee `{sc.name}` is a constant, not a local or parameter")
-            raise Ode2TypeErr(f"{fsrc}: line {node.line}: unknown `match` scrutinee `{sc.name}`")
+                raise Ode2TypeErr(f"{fsrc}: line {node.line}: `case {sc.name}`: `{sc.name}` is a constant; `case` takes the name of a local or a parameter")
+            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `case {sc.name}`: unknown name `{sc.name}`")
         sty = env[sc.name]
         b = sty.base if isinstance(sty, TypeRef) else sty
         if isinstance(b, PredType):
@@ -707,32 +908,32 @@ def _desugar_matches_in_module(tm, src):
             return sc.name, b.name, 1 << INT_BITS[b.name]
         if in_spec and isinstance(b, PrimType) and b.name == "nat":
             return sc.name, "nat", None
-        raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` scrutinee `{sc.name}` must have an integer type")
+        raise Ode2TypeErr(f"{fsrc}: line {node.line}: `case {sc.name}`: `{sc.name}` must have an integer type")
 
     def _validate_patterns(node, env, max_val, ty_name, fsrc):
         if len(node.arms) < 2 or node.arms[-1].pats:
-            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `match` requires at least one constant arm and a final `_` default arm")
+            raise Ode2TypeErr(f"{fsrc}: line {node.line}: `case` needs at least one constant arm and a final `else {{ ... }}`")
         seen = {}
         for arm in node.arms[:-1]:
             if not arm.pats:
-                raise Ode2TypeErr(f"{fsrc}: line {arm.line}: `_` default arm must be the last arm of `match`")
+                raise Ode2TypeErr(f"{fsrc}: line {arm.line}: `else {{ ... }}` comes last in `case`")
             for pat in arm.pats:
                 if isinstance(pat, IdentExpr):
                     if pat.name in env:
-                        raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `match` label `{pat.name}` names a local variable (compile-time constant required)")
+                        raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `case` label `{pat.name}` is a local variable; a label is an integer or the name of a constant")
                     if pat.name not in tm.consts:
-                        raise Ode2TypeErr(f"{fsrc}: line {pat.line}: unknown constant `{pat.name}` in `match` arm")
+                        raise Ode2TypeErr(f"{fsrc}: line {pat.line}: unknown constant `{pat.name}` in a `case` label")
                     val = tm.consts[pat.name]
                 elif isinstance(pat, IntLit):
                     val = pat.value
                 else:
-                    raise Ode2TypeErr(f"{fsrc}: line {arm.line}: `match` label must be an integer literal or constant name")
+                    raise Ode2TypeErr(f"{fsrc}: line {arm.line}: a `case` label is an integer or the name of a constant")
                 if val < 0:
-                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `match` label value {val} must be non-negative")
+                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `case` label {val} is negative")
                 if max_val is not None and val >= max_val:
-                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `match` label {val} does not fit in scrutinee type `{ty_name}`")
+                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `case` label {val} does not fit in `{ty_name}`")
                 if val in seen:
-                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: duplicate `match` label {val} (first matched on line {seen[val]})")
+                    raise Ode2TypeErr(f"{fsrc}: line {pat.line}: `case` label {val} is used twice (first on line {seen[val]})")
                 seen[val] = pat.line
 
     def _arm_cond(sc_name, pats):
@@ -900,6 +1101,103 @@ def _desugar_matches_in_module(tm, src):
                 cl.items = [_rw_expr(e, cenv if cl.kind == "ensures" else fenv, True, fsrc) for e in cl.items]
         if fn.body is not None:
             fn.body = _rw_block(fn.body, fenv, False, fsrc)
+
+
+class _CodeTypes(Types):
+    """The types of values in the code: a name has (its type, its declared type)."""
+
+    def __init__(self, tm):
+        fns = {nm: ([value_type(p.ty, tm.consts) for p in f.params], value_type(f.ret.ty, tm.consts) if f.ret else None) for nm, f in tm.fns.items()}
+        types = {it.name: value_type(it.ty, tm.consts) for it in tm.file_ast.items if isinstance(it, ConstDecl) and it.ty}
+        super().__init__(tm.consts, types, fns)
+        self.tm = tm
+
+    def type_of(self, e, env):
+        if isinstance(e, CallExpr) and isinstance(e.callee, FieldExpr):
+            return INT_BITS.get(e.callee.field)       # `a.u32(i)`
+        if isinstance(e, FieldExpr) and e.field != "len":
+            ty = _infer_expr_type(e, {nm: t[1] for nm, t in env.items()}, self.tm)
+            return value_type(ty, self.consts) if ty is not None else None
+        return super().type_of(e, env)
+
+
+def _check_narrow_wraps(fn, tm, src):
+    """`+%`, `-%`, `*%` and `~` of narrow values: on a machine they work on whole registers, and the bits above the
+    width stay until something cuts them off. A store of that width does, and so do a mask and `uN(...)`; where
+    nothing does, the source has to say it, for it is an instruction of its own."""
+    from ode2_ocl import format_expr
+    types = _CodeTypes(tm)
+
+    def value(e, env, keeps=None):
+        """`keeps`: how many low bits of `e` its use looks at, or None for all of them."""
+        if isinstance(e, BinExpr):
+            low, rest = e.op in ("+%", "-%", "*%", "+", "-", "*", "&", "|", "^"), None
+            if e.op in ("+%", "-%", "*%"):
+                cut_off(e, env, keeps)
+            if e.op == "&":
+                for mask in (e.lhs, e.rhs):
+                    k = eval_const_int(mask, tm.consts) if isinstance(mask, (IntLit, IdentExpr)) else None
+                    if k is not None and k >= 0:
+                        rest = k.bit_length() if rest is None else min(rest, k.bit_length())
+            rest = keeps if rest is None else rest if keeps is None else min(rest, keeps)
+            value(e.lhs, env, rest if low or e.op == "<<" else None)
+            value(e.rhs, env, rest if low else None)
+        elif isinstance(e, UnaryExpr):
+            if e.op == "~":
+                cut_off(e, env, keeps)
+            value(e.expr, env, None if e.op == "!" else keeps)
+        elif isinstance(e, CallExpr):
+            nm = e.callee.name if isinstance(e.callee, IdentExpr) else None
+            for i, a in enumerate(e.args):
+                if nm in INT_BITS:
+                    value(a, env, INT_BITS[nm] if keeps is None else min(INT_BITS[nm], keeps))
+                elif nm == "select":
+                    value(a, env, keeps if i else None)
+                else:                                 # (a lane takes 32 bits of a general register)
+                    value(a, env, None if nm is None or nm in tm.fns else 32)
+        elif isinstance(e, IndexExpr):
+            value(e.idx, env)
+
+    def cut_off(e, env, keeps):
+        w = types.type_of(e, env)
+        if isinstance(w, int) and w < 64 and (keeps is None or keeps > w):
+            text = format_expr(e)
+            raise Ode2TypeErr(f"{src}: line {e.line}: `{text}` on `u{w}` values leaves more than {w} bits in the register, and nothing here cuts them off; "
+                              f"write `u{w}({text})`")
+
+    def block(blk, env):
+        env = dict(env)
+        for st in blk.stmts if blk is not None else ():
+            if isinstance(st, (LetStmt, VarStmt)):
+                e = st.expr if isinstance(st, LetStmt) else st.init
+                if e is not None:
+                    value(e, env)
+                ty = st.ty or _infer_expr_type(e, {nm: t[1] for nm, t in env.items()}, tm)
+                env[st.name] = (value_type(ty, tm.consts) if ty is not None else types.type_of(e, env), ty)
+            elif isinstance(st, AssignStmt):
+                w = None if isinstance(st.target, IdentExpr) else types.type_of(st.target, env)
+                value(st.expr, env, w if isinstance(w, int) else None)
+                if isinstance(st.target, IndexExpr):
+                    value(st.target.idx, env)
+            elif isinstance(st, (ExprStmt, ReturnStmt)):
+                value(st.expr, env)
+            elif isinstance(st, IfStmt):
+                value(st.cond, env)
+                block(st.then_blk, env)
+                block(Block([st.else_blk], None) if isinstance(st.else_blk, IfStmt) else st.else_blk, env)
+            elif isinstance(st, ForStmt):
+                value(st.lo, env)
+                value(st.hi, env)
+                block(st.body, {**env, st.var: (64, None)})
+            elif isinstance(st, WhileStmt):
+                value(st.cond, env)
+                block(st.body, env)
+            elif isinstance(st, TargetBlockStmt):
+                block(st.body, env)
+            elif isinstance(st, Block):
+                block(st, env)
+
+    block(fn.body, {p.name: (value_type(p.ty, tm.consts), p.ty) for p in fn.params})
 
 
 def _check_fn_body(fn, tm, env_types, bounds, clean_vars, readonly_caps, out_caps, mut_caps, has_reveal, src):
@@ -1369,7 +1667,7 @@ def check_module(file_ast, mod_maps=None):
     for it in file_ast.items:
         if isinstance(it, StructDecl):
             if it.name in structs:
-                raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `struct {it.name}`")
+                raise Ode2TypeErr(f"{src}: line {it.line}: duplicate `record {it.name}`")
             fls = []
             fmap = {}
             off = 0
@@ -1379,7 +1677,7 @@ def check_module(file_ast, mod_maps=None):
                 rty = resolve_type_alias(fd.ty, type_aliases, consts, src)
                 fd.ty = rty
                 if _has_mutable_cap(rty) or isinstance(rty.base, RefType):
-                    raise Ode2TypeErr(f"{src}: line {fd.line}: struct `{it.name}` field `{fd.name}` cannot hold a capability reference in Layer 1")
+                    raise Ode2TypeErr(f"{src}: line {fd.line}: record `{it.name}` field `{fd.name}` cannot be `out` or `mut`")
                 sz, al, eb = type_byte_size(rty, structs, consts, src)
                 if off % al != 0:
                     off = (off + al - 1) // al * al
@@ -1527,6 +1825,7 @@ def check_module(file_ast, mod_maps=None):
                     clean_vars.add(p.name)
 
             has_reveal = any(cl.kind == "reveal" for cl in fn.contracts)
+            settle_array_parts(fn.contracts, fn.params, consts, src)
             for cl in fn.contracts:
                 if cl.kind == "requires":
                     for e in cl.items:
@@ -1538,11 +1837,13 @@ def check_module(file_ast, mod_maps=None):
                 elif cl.kind == "ensures":
                     ret_nm = fn.ret.name if (fn.ret is not None and fn.ret.name) else "result"
                     for e in cl.items:
+                        part = promised_part(e)
                         is_eq = isinstance(e, BinExpr) and e.op == "==" and isinstance(e.lhs, IdentExpr)
-                        allows_old_rhs = is_eq and (
+                        allows_old_rhs = part is not None or is_eq and (
                             e.lhs.name in mut_caps or e.lhs.name in out_caps
                             or (fn.ret is not None and e.lhs.name == ret_nm and bool(mut_caps))
                         )
+                        _check_promised_size(e, env_types, spec_fns, structs, consts, src)
                         _check_old_usage(e.lhs if allows_old_rhs else e, mut_caps, False, src)
                         if allows_old_rhs:
                             _check_old_usage(e.rhs, mut_caps, True, src)
@@ -1553,6 +1854,7 @@ def check_module(file_ast, mod_maps=None):
                     raise Ode2TypeErr(f'{src}: line {fn.line}: a pending header requires a fixed extern "C" interface')
                 continue
             fn_src = getattr(fn, "_src", src)
+            _check_narrow_wraps(fn, tm, fn_src)
             ltypes, soas = _check_fn_body(fn, tm, env_types, bounds, clean_vars, ro_caps, out_caps, mut_caps, has_reveal, fn_src)
             tm.fn_local_types[fn.name] = ltypes
             tm.fn_soa_arrays[fn.name] = soas

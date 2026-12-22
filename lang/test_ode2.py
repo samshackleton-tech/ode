@@ -4,16 +4,16 @@
 `ode-verify2` (`ODE_PROOF_CACHE=0`).
 
 Covers every feature locked in `paper/PROPOSALS/ode-2-typeful-capability-language.md`:
-  1. §8.1 `all_zero`: typed `spec fn` + `extern "C" fn` + `&[trace u8]` + `-> trace bool` + `stack(0)`.
-  2. §8.2 SoA `[RankEntry; 4]` + strided `[u32; 4]` (`le_bytes(4, ...)`) + multi-FrameRun `pickFrameRun`.
-  3. §8.3 Indexed `struct Fe[B: nat]` + `&Fe[B]` / `&out Fe[B]` + oblivious default + in-place
-     `&mut [u32; 4] ~> [u32; 4]` with `old(x)` and `u32x4` SIMD vector ops.
+  1. §8.1 `all_zero`: typed `spec fn` + `extern "C" fn` + `[]vartime u8` + `-> vartime bool` + `stack(0)`.
+  2. §8.2 SoA `[4]RankEntry` + strided `[4]u32` (`le_bytes(4, ...)`) + multi-FrameRun `pickFrameRun`.
+  3. §8.3 Indexed `struct Fe[B: nat]` + `Fe[B]` / `out Fe[B]` + oblivious default + in-place
+     `mut [4]u32 ~> [4]u32` with `old(x)` and `u32x4` SIMD vector ops.
   4. §8.4 `frame(x86_64) var st: DecodeState` (0 GPRs on x86_64, GPRs on arm64, identical `.acc` ID),
-     combined `&out` + scalar return `(h: u64)`, Post-ABI `calling { preserves_all }`, and `*%`.
+     combined `out` + scalar return `(h: u64)`, Post-ABI `calling { preserves_all }`, and `*%`.
   5. §8.5 `proto` / `mixin` / `fix` (`self`, `super`, `override`, contravariant `needs` refusal) +
      contracted `inline fn` higher-order lambdas (`return`-in-loop refusal).
   6. Exhaustive negative checks: Option 1A punctuation, totality (`decreases`), silent narrowing vs.
-     branch narrowing, capability exclusivity/aliasing, `&out` read refusal, `&` write refusal,
+     branch narrowing, capability exclusivity/aliasing, `out` read refusal, `&` write refusal,
      `old(...)` misuse, trace-boundary leak, and verifier refusal on wrong postconditions.
 """
 import itertools
@@ -189,7 +189,7 @@ fn fe_carry_out(out dst: Fe[(1 << 51)], x: Fe[(1 << 54)])
         _pack_both(src_fe, "fe_add", check_same_id=True)
         _pack_both(src_fe, "fe_carry_out", check_same_id=True)
 
-        # In-place `&mut [u32; 4] ~> [u32; 4]` with `old(x)` and `u32x4` SIMD vector ops!
+        # In-place `mut [4]u32 ~> [4]u32` with `old(x)` and `u32x4` SIMD vector ops!
         src_mut = """
 spec fn add4_spec(x: [4]u32, y: [4]u32) -> [4]u32 {
     [x[0] +% y[0], x[1] +% y[1], x[2] +% y[2], x[3] +% y[3]]
@@ -624,7 +624,7 @@ fn bump(mut dst: [2]u16)
     def test_10_crucible19_dogfooding_fixes(self):
         """Causal regression tests for the 6 dogfooding fixes landed for Crucible 19."""
         # 1-5. Suffix `align(N)`, `frame(x86_64)` param, distinct local `buf` stack slots across loops,
-        #      struct `&out` callee (`sf_groups` direct + compound arg), and 9-arg private helper on x86_64/arm64.
+        #      struct `out` callee (`sf_groups` direct + compound arg), and 9-arg private helper on x86_64/arm64.
         src = """
 record Pair { a: u64, b: u64, }
 
@@ -714,7 +714,7 @@ extern "C" fn dogfood_entry(x: u64, y: u64) -> u64
     def test_11_crucible19_postmortem_fixes(self):
         """Causal regression tests for every Crucible 19 postmortem compiler/diagnostic fix."""
         # 1. Named constants in `requires`, nested `select`, prefix comprehension with named-spec `ensures`,
-        #    `&out` struct trace cleanliness, `inline fn` `&`/`&out` struct args, fixed-array -> slice coercion,
+        #    `out` struct trace cleanliness, `inline fn` `&`/`out` struct args, fixed-array -> slice coercion,
         #    and `ensures result < K` refinement folding — dual-ISA, dual-verifier `shown`.
         src = """
 const LIM: u64 = 100
@@ -798,7 +798,7 @@ extern "C" fn c19_all_fixes(out dst: [16]u8, fixed_in: [16]vartime u8, x: vartim
 
         # 2. Negative regressions: mismatched prefix bounds, residual `ensures` inequalities,
         #    field/spec-call in `requires`, `stack(arch)` in Ode 2.0, `const` without type,
-        #    `for arm64` before `{`, oblivious `&out` struct taint, and real call in `select` arm.
+        #    `for arm64` before `{`, oblivious `out` struct taint, and real call in `select` arm.
         neg_cases = [
             (
                 "mismatched_prefix_bound",
@@ -825,7 +825,7 @@ fn f(out dst: Pair) ensures dst.a == 1, dst.b == 2, dst.a > 10 stack(0) { dst.a 
 record Pair { a: u64, b: u64, }
 fn f(p: Pair, q: Pair) -> u64 requires p.a < q.a ensures result == 0 stack(0) { return 0 }
 """,
-                "struct field read `p.a` is not allowed in `requires`",
+                "record field read `p.a` is not allowed in `requires`",
             ),
             (
                 "spec_call_in_requires",
@@ -1075,8 +1075,8 @@ fn f(c: vartime u64) -> u64
         """Causal regression tests for every Crucible 21 postmortem prover, compiler, and diagnostic fix."""
         # 1. `ensures out == le_bytes(8, [...])` (return + caller FrameRun load), flattened local struct
         #    fields in loop `invariant`, declared `const` inside loop `invariant`, `let mix = ...`,
-        #    `[u8; 8]` comprehension `spec fn` using `src.len` (auto-lifted for dynamic FrameRun reads),
-        #    and `inline fn` `&mut`/`&out` indexed store — dual-ISA, dual-verifier `shown`.
+        #    `[8]u8` comprehension `spec fn` using `src.len` (auto-lifted for dynamic FrameRun reads),
+        #    and `inline fn` `mut`/`out` indexed store — dual-ISA, dual-verifier `shown`.
         src = """
 const LIM: u64 = 10
 
@@ -1146,7 +1146,7 @@ extern "C" fn c21_entry(s: []vartime u8, idx: vartime u64) -> vartime u64
 """
         _pack_both(src, "c21_entry")
 
-        # 2. Negative tests: local buffer in prefix comprehension, `-> ()`, read-only `&` passed to `&out` inline fn
+        # 2. Negative tests: local buffer in prefix comprehension, `-> ()`, read-only `&` passed to `out` inline fn
         neg_cases = [
             (
                 "local_buf_in_prefix_comp",
@@ -1156,7 +1156,7 @@ fn f(out dst: [8]u8) ensures dst == [0 for i in 0..8] stack(64) {
     for i in 0..8 invariant dst[0..i] == [buf[j] for j in 0..i] { dst[i] := 0 }
 }
 """,
-                "captures local buffer/struct buf",
+                "captures local buffer/record buf",
             ),
             (
                 "arrow_unit_ret",
@@ -1235,7 +1235,7 @@ extern "C" fn c22_entry(out dst: [8]u8, x: u64, y: u64, c: u64) -> u64
                 self.assertIn(want_sub, str(cm.exception))
 
     def test_15_strided_struct_frame_chaining(self):
-        """Causal regression tests for strided `FrameRun` (`elemBytes in {1,2,4,8}`) passed as `&Struct`
+        """Causal regression tests for strided `FrameRun` (`elemBytes in {1,2,4,8}`) passed as `Struct`
         across local-frame -> local-frame (`frameRunOf`), local-frame -> caller-out (`outRangeOf` +
         `symEnsureRangeEquiv`), and local-frame -> scalar callee (`calleeEnv`), verified in BOTH
         Lean (`odeverify`) and Rust (`ode-verify2`) on x86-64 and arm64."""
@@ -1624,7 +1624,7 @@ extern "C" fn trunk_frame_run_across_join(s: []vartime u8) -> vartime u64
     def test_16_pilot_c318_postmortem_fixes(self):
         """Causal regression tests for pilot C318 lowering fixes (`x.u64(off)` in `spec fn`,
         `ensures out == le_bytes(eb, [e0, e1, ...])` list literal lifting, and bare struct capability
-        argument address-taking without `&out`), verified across x86-64 and arm64 in both verifiers."""
+        argument address-taking without `out`), verified across x86-64 and arm64 in both verifiers."""
         src = """
 record Hdr { a: u32, b: u32 }
 
@@ -1708,7 +1708,7 @@ extern "C" fn frame_carry(
 """
         _pack_both(src_ok, "frame_carry")
 
-        # 2. Callable `fn` with >1 `&out` parameter is diagnosed at compile time with actionable guidance.
+        # 2. Callable `fn` with >1 `out` parameter is diagnosed at compile time with actionable guidance.
         src_two_out = """
 record Fe { w0: u64, w1: u64 }
 fn bad_pair(out a: Fe, out b: Fe, v: u64)
@@ -1726,7 +1726,7 @@ fn bad_pair(out a: Fe, out b: Fe, v: u64)
         self.assertIn("at most one `out`", str(ctx1.exception))
         self.assertIn("one `record`", str(ctx1.exception))
 
-        # 3. Non-scalarized local struct (passed via `&out`) named in `invariant` is diagnosed at compile time.
+        # 3. Non-scalarized local struct (passed via `out`) named in `invariant` is diagnosed at compile time.
         src_bad_inv = """
 record Fe { w0: u64, w1: u64 }
 fn init_fe(out o: Fe, v: u64)
@@ -1761,7 +1761,7 @@ extern "C" fn bad_inv(v: u64 in 0..100) -> u64
         # for OR and twice for XOR. Exercise the instruction and the order.
         from elf_fixture import rebound
         for args, expr, answer in [
-            ('x: u32, d: u64 in 0..10', '(x *% 10) + d', 'x * 10 + d'),
+            ('x: u32, d: u64 in 0..10', '(u64(x) *% 10) + d', 'x * 10 + d'),
             ('x: u64', 'x *% 2', '2 * (x % 9223372036854775808)'),
             ('x: u64, k: u64 in 3..4', 'k *% x', '(3 * x) % 18446744073709551616'),
             ('x: u8', 'x | 32', 'x + 32 - 32 * ((x / 32) % 2)'),
@@ -2174,13 +2174,13 @@ extern "C" fn count_and_add(out a: [4]u8, s: []vartime u8, n: vartime u64, col: 
             self.assertIn("gs 18446744073709551615 ", err, f"expected downstream 2^64-1 overflow diag, got:\n{err[:400]}")
 
     def test_20_out_struct_refinement_bounds(self):
-        # Symmetric `&out Struct` (`outbelow`) and `&Struct` (`rbelow`) field refinements
-        # (`u64<0..B>`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)
+        # Symmetric `out Struct` (`outbelow`) and `Struct` (`rbelow`) field refinements
+        # (`u64 in 0..B`, indexed `PairB[B]`, explicit `requires p.f < B` / `ensures o.f < B`)
         # across Lean (`Core.lean`/`Sound*.lean`) and Rust (`verify2-rs`), including:
-        # 1. `&out Struct` -> sub-call propagation (`RangeF.bounds`) -> caller `FrameRun.bounds`
-        # 2. `&out PairB[16]` -> `&PairB[16]` call boundary (`callRegBoundsOk` via `FrameRun.bounds`)
-        # 3. `&PairB[16]` -> `&PairB[16]` forwarding (`bytesConstPart`)
-        # 4. manual `frame var` initialization -> `&PairB[16]` (`callRegBoundsOk` via `s.frame`)
+        # 1. `out Struct` -> sub-call propagation (`RangeF.bounds`) -> caller `FrameRun.bounds`
+        # 2. `out PairB[16]` -> `PairB[16]` call boundary (`callRegBoundsOk` via `FrameRun.bounds`)
+        # 3. `PairB[16]` -> `PairB[16]` forwarding (`bytesConstPart`)
+        # 4. manual `frame var` initialization -> `PairB[16]` (`callRegBoundsOk` via `s.frame`)
         src_ok = """
 record Hdr {
     ok: u64 in 0..2,
@@ -2267,8 +2267,8 @@ extern "C" fn test_out_bounds(x: vartime u64 in 0..256) -> u64 in 0..60
 """
         _pack_both(src_ok, "test_out_bounds")
 
-        # Explicit `requires p.a < 10, p.b < 10` on plain `&Struct` (forwarding via `bytesConstPart`)
-        # plus `&out Raw` (`ensures o.a < 10`) -> `&Raw` (`requires p.a < 10`) chaining!
+        # Explicit `requires p.a < 10, p.b < 10` on plain `Struct` (forwarding via `bytesConstPart`)
+        # plus `out Raw` (`ensures o.a < 10`) -> `Raw` (`requires p.a < 10`) chaining!
         src_manual = """
 record Raw { a: u64, b: u64 }
 fn init_raw(out o: Raw, x: vartime u64 in 0..8)
@@ -2336,7 +2336,7 @@ extern "C" fn bad_caller(r: Raw) -> u64 in 0..30
                         fn_name=fnm, target="x86_64", verifier=VERIFIER,
                     )
 
-        # Typed array indexing (`p[1] < 16` on `&[u64; 2]` -> byte offset +8, width 8, NOT byte +1 width 1)
+        # Typed array indexing (`p[1] < 16` on `[2]u64` -> byte offset +8, width 8, NOT byte +1 width 1)
         src_arr = """
 extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
     requires p[1] < 16
@@ -2379,7 +2379,7 @@ extern "C" fn read_u64_idx1(p: [2]u64) -> u64 in 0..16
     def test_21_derive_divmod_carry_chain_outbelow(self):
         # Regression for `prove.py:derive_divmod` Step 1 (`iters < 32`) + Step 2 (`min` unit-coeff
         # substitution order): a 5-limb 51-bit carry propagation chain storing all 5 words into an
-        # `&out Five` with `w4: u64<0..=B>` requires telescoping the 8-byte store of `r4` alongside
+        # `out Five` with `w4: u64 in 0..=B` requires telescoping the 8-byte store of `r4` alongside
         # a 9-step carry chain without exploding quotient coefficients (`2^51^5`).
         src = """
 const B: u64 = 2251799813685248
@@ -2440,7 +2440,7 @@ extern "C" fn carry_step(out dst: Five, s0: u64, s1: u64, s2: u64, s3: u64, s4: 
 
     def test_22_goal_elem_fwd_and_x86_call_diag_no_double_slot(self):
         # 1. `goal_elem_fwd` in `prove.py` collapses compiler-generated goal `__ode2_elem_*` / `f1`
-        #    1-call wrappers so composed `le_bytes(8, [...])` struct helpers (`stage1(&out mid);
+        #    1-call wrappers so composed `le_bytes(8, [...])` struct helpers (`stage1(out mid);
         #    stage2(o, &mid)`) close in <= 42 queries. Skip forward probes for scalar bodies.
         # 2. `ode_tool.py` must not double-count the x86-64 8-byte `call` return-address slot
         #    on `hl_meta["local_stack"]` (which `hl_alloc.total_stack` already includes) when
@@ -3373,10 +3373,10 @@ extern "C" fn read_safe(buf: []vartime u8, i: vartime u64 in 0..1000000) -> vart
 
     def test_multibyte_array_spec_index_struct_trace_and_same_fallback(self):
         """Causal tests for three Report 273 compiler/prover fixes:
-        1. `a[i]` on byte-backed `&[u64; N]` / `&[u16; N]` in specs lowers to little-endian word reads (`__ode2_rd_u64` / `__ode2_rd_u16`), not byte `i`.
-        2. Structs whose fields are all `trace` propagate `trace` cleanly to `&Struct` parameters, while mixed structs stay out of the trace.
+        1. `a[i]` on byte-backed `[N]u64` / `[N]u16` in specs lowers to little-endian word reads (`__ode2_rd_u64` / `__ode2_rd_u16`), not byte `i`.
+        2. Structs whose fields are all `trace` propagate `trace` cleanly to `Struct` parameters, while mixed structs stay out of the trace.
         3. `_drain_need_same(..., allow_full=True)` on `t same` settles multi-quotient argument equalities (e.g. 254-bit shift-and-add)."""
-        # 1. `&[u64; 2]` and `&[u16; 4]` indexing in `spec fn` & `ensures` (const & dynamic index)
+        # 1. `[2]u64` and `[4]u16` indexing in `spec fn` & `ensures` (const & dynamic index)
         src_u64 = """
 spec fn sum_u64_2(a: [2]u64) -> nat {
     a[0] + a[1]

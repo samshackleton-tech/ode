@@ -1564,10 +1564,10 @@ fn step_call(
         match &arg.kind {
             ArgKind::Out(ns) => {
                 let n = parse_const_size(ns)?;
-                let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee `&out` arg `{}` register unknown", arg.name))?;
-                let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee `&out` arg `{}` not at constant stack offset", arg.name))?;
+                let rv = s.regs.get(&r).ok_or_else(|| format!("exec-verify: callee `out` arg `{}` register unknown", arg.name))?;
+                let off = row_sp_off(rv).ok_or_else(|| format!("exec-verify: callee `out` arg `{}` not at constant stack offset", arg.name))?;
                 if !((s.sp_off as i128) <= (off as i128) && (off as i128) + (n as i128) <= 0) {
-                    return Err(format!("exec-verify: callee `&out` arg `{}` outside active stack frame", arg.name));
+                    return Err(format!("exec-verify: callee `out` arg `{}` outside active stack frame", arg.name));
                 }
                 outs.push((arg.name.clone(), off, n));
                 all_b.insert(arg.name.clone(), (off, r_const_u64(n as u64)));
@@ -1705,7 +1705,7 @@ fn step_call(
         }
     }
     if outs.len() != 1 {
-        return Err("exec-verify: callee must have exactly one `&out` buffer".to_string());
+        return Err("exec-verify: callee must have exactly one `out` buffer".to_string());
     }
     let (out_nm, out_off, out_sz) = &outs[0];
     let ex_new = if c.ensures.len() == 1 && c.ensuresw.is_empty() {
