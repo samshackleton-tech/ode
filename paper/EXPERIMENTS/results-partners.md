@@ -20,7 +20,7 @@ Call the original sender `f` and the original receiver `g`. Their agreement with
 
 Suppose the sets coincide. A new sender that works with `g` can send only values in `E`. But every such value was already in `I`, where a new receiver that works with `f` must agree with `g`. So the two changes work together.
 
-Conversely, pick `m` in `E` but not `I`. There is an input `x` with `g(m) = g(f(x))`. Change only what the sender does at `x`, sending `m` there. Change only what the receiver does at `m`, returning a different answer there. Both changes work alone and fail together at `x`. [Partners.counterexample](Partners.lean) gives this construction for arbitrary types.
+Conversely, pick `m` in `E` but not `I`. There is an input `x` with `g(m) = g(f(x))`. Change only what the sender does at `x`, sending `m` there. Change only what the receiver does at `m`, returning a different answer there. Both changes work alone and fail together at `x`. [Partners.counterexample](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Partners.lean) gives this construction for arbitrary types.
 
 A one-to-one receiver, such as exact doubling, guarantees equality of the sets. It is not necessary. In the opening example keep the original sender but take the **second** bit as the answer. Now `I = E = {00, 10}` even though the receiver is many-to-one. If the output type has just one value, there is no second answer to give and the problem disappears.
 
@@ -70,9 +70,9 @@ This last check suggested a further theorem. Take the union of all sender propos
 
 ## Evidence and scope
 
-[Partners.lean](Partners.lean) proves `criterion` and `deterministic`, `cross` and `maximal`, the two orders `left_first` and `right_first`, and the exact witness bound `alphabet`. The claims are mathematical. In particular, they do not give an algorithm for deciding arbitrary predicates. No language, file format or verifier rule changed.
+[Partners.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Partners.lean) proves `criterion` and `deterministic`, `cross` and `maximal`, the two orders `left_first` and `right_first`, and the exact witness bound `alphabet`. The claims are mathematical. In particular, they do not give an algorithm for deciding arbitrary predicates. No language, file format or verifier rule changed.
 
-The [finite comparison](partners.py) covered every pair of reference functions from two inputs through four intermediates to two outputs. Of the 256 reference pairs, 224 admitted a failure of simultaneous replacement. Across all 262,144 pairs of proposals containing their references, 19,136 passed separately and 8,312 worked together. Including smaller domains, the comparison covered 521 reference pairs and 282,229 pairs of proposals. It checked maximality by trying to add one permitted choice at a time.
+The [finite comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/partners.py) covered every pair of reference functions from two inputs through four intermediates to two outputs. Of the 256 reference pairs, 224 admitted a failure of simultaneous replacement. Across all 262,144 pairs of proposals containing their references, 19,136 passed separately and 8,312 worked together. Including smaller domains, the comparison covered 521 reference pairs and 282,229 pairs of proposals. It checked maximality by trying to add one permitted choice at a time.
 
 Both hosts produced identical compiled modules and finite results. Of 28 axiom reports, 16 used no axioms and the rest used only the standard ones. We checked 27 changes to the proofs and 17 to the enumeration, each separately. The [registration](prereg-partners.md) distinguishes the predictions from the later results about choosing first and covering a whole rectangle.
 

@@ -31,7 +31,7 @@ one feed, should give k exactly:
     readout(feed(start(0), 0))
 
 Test whether zero here is necessary and sufficient for one relation
-satisfying the [session laws](SessionMeaning.lean) for every length.
+satisfying the [session laws](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionMeaning.lean) for every length.
 Prove or refute the claim for deterministic partial operations as well
 as total functions. Check whether the byte limit matters by allowing
 one extra storage value. Independently enumerate the corresponding
@@ -46,7 +46,7 @@ than postulating it for the actual library. Keep the three role names,
 contracts, expression parameters and positions fixed, the exact caller
 and the exported direct jump. Vary the mathematical bodies, operation
 code and supplier evidence. Use the actual verification order, complete
-ordinary verdict, placement and [record of arguments](SessionProtocol.lean).
+ordinary verdict, placement and [record of arguments](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionProtocol.lean).
 No premise granting the joint law, no table of accepted suppliers in the
 new criterion, and no circular appeal to correctness for other lengths.
 

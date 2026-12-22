@@ -24,7 +24,7 @@ failure, provided that:
    gives the same first answer, including absence. Account for the
    binding of a recursive function within its own body.
 3. The function sees the same selected read-only bytes, as in the
-   [earlier theorem](FuturePieces.lean).
+   [earlier theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean).
 
 Prove a useful sufficient condition on the initial environments as
 well. Cover the second pass for the result and arbitrary evidence,
@@ -49,4 +49,4 @@ Do not introduce supplier code, new evidence for a frozen caller,
 proof discovery, a production change, a new file format, a live trial
 or a hardware experiment. An equality of verifier results is not a
 linker theorem or permission to accept any added function without
-checking it. No change to the [substitution argument](Selected.lean).
+checking it. No change to the [substitution argument](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean).

@@ -19,7 +19,7 @@ Make a distinct experimental order for the operations. Replace the
 bound of 256 on storage by 65,536 at **all** uses: the results of start
 and feed, and the first argument of feed and readout. All other bounds,
 roles, local mathematical names, definition parameters, trace and stack
-obligations stay as in the [byte experiment](session_order.py). This
+obligations stay as in the [byte experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_order.py). This
 still requires a machine service on every in-range argument. It does
 not require every state to have a meaning as a checksum.
 
@@ -44,7 +44,7 @@ with the original argument bindings:
             D    P(absorb(P(s), b))             == absorb(P(s), b)
 
 Check the same choice throughout. Use the existing `check 0` mechanism
-and the [ordinary entry theorem](EntryFacts.lean). Derive every needed
+and the [ordinary entry theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/EntryFacts.lean). Derive every needed
 value and bound from the verified operations. Prove a positive decision
 entails the running law about actual calls in one placed world. Supply
 the premise of Bob's proof and erase the local definitions from the

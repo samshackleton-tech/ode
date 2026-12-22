@@ -4,7 +4,7 @@ Base `382888f`. A fresh receiver needs [nine possible messages](results-utf8-tra
 
 ## Predictions for the same UTF-8 agreement
 
-Each row specifies what the sender can do in addition to seeing the hint. Require correct continuation for all prefixes and all later inputs. Use the frozen query, ordinary feeds and the [existing model of adaptive plans](Continuation.lean). A restart goes to empty, never back to the old prefix.
+Each row specifies what the sender can do in addition to seeing the hint. Require correct continuation for all prefixes and all later inputs. Use the frozen query, ordinary feeds and the [existing model of adaptive plans](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Continuation.lean). A restart goes to empty, never back to the old prefix.
 
 | Access to the old prefix | Predicted minimum hint alphabet |
 |---|---:|

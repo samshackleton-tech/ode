@@ -6,7 +6,7 @@ Bob’s [frozen client](results-contract-first.md) has no such pieces of its own
 
 ## What the loader owes
 
-Fix the base address of each read-only piece. [PieceLayout](PieceLayout.lean) proves that a memory satisfying `Loaded` exists **if and only if** all three conditions hold:
+Fix the base address of each read-only piece. [PieceLayout](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/PieceLayout.lean) proves that a memory satisfying `Loaded` exists **if and only if** all three conditions hold:
 
 * Each piece has `base + length < 2^64` and `base % alignment == 0`. The end bound is strict, just as in [the model](../../proof-core/Contract.lean).
 * Each requested byte has a value between 0 and 255 inclusive.
@@ -23,7 +23,7 @@ Bob asks for quadrupling by two calls to double. Fix a program world with code a
 | x86-64 | [2024, 2040) | [2040, 2048) | 17 of 41 |
 | AArch64 | [2032, 2048) | Link register | 25 of 41 |
 
-[Prepared.exact_domain](Prepared.lean) gives an equivalence for arbitrary lists and positions. An entry state exists exactly when the pieces fit, miss those intervals and `0 ≤ x < 2^62`. If two pieces demand different bytes at the same address, a conditional proof could hold for lack of any entry. The placement test would fail. `permission` proves that each table byte can be read but not written. Dropping the data list would remove that read permission.
+[Prepared.exact_domain](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Prepared.lean) gives an equivalence for arbitrary lists and positions. An entry state exists exactly when the pieces fit, miss those intervals and `0 ≤ x < 2^62`. If two pieces demand different bytes at the same address, a conditional proof could hold for lack of any entry. The placement test would fail. `permission` proves that each table byte can be read but not written. Dropping the data list would remove that read permission.
 
 ## What the supplier must establish
 
@@ -43,7 +43,7 @@ Place one zero byte at the caller’s own start, 4,096. `overlap_code` proves th
 
 ## Replay
 
-With `SoundTop` and `odeverify` built, compile the imports from the repository root and give the [driver](piece_preparation.py) the saved `callers` directory from the first experiment:
+With `SoundTop` and `odeverify` built, compile the imports from the repository root and give the [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/piece_preparation.py) the saved `callers` directory from the first experiment:
 
 ```sh
 set -e

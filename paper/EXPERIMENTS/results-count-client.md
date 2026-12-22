@@ -27,14 +27,14 @@ The [registration](prereg-blake-count.md) also asks for the number of 64-byte da
 
 Let `M = 2^64` and let `d` be the unit size. Write `i(n) = max(n, 1) − 1`. Every length `0 ≤ n < M` gives an index less than `M − 1`. Every such index `j` occurs: choose `n = j + 1`.
 
-Suppose an operation can offer a set of answers at each index. Bob needs at least one answer every time he calls, and every answer must work. [BlakeCount.precise](BlakeCount.lean) proves the exact numerical requirement for this plan:
+Suppose an operation can offer a set of answers at each index. Bob needs at least one answer every time he calls, and every answer must work. [BlakeCount.precise](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeCount.lean) proves the exact numerical requirement for this plan:
 
 * At every `j < M − 1`, the set must be exactly `{floor(j/d)}`.
 * At `M − 1`, the plan imposes no requirement at all.
 
 Even if the final increment were allowed to wrap, there would be no second possible word answer at a reachable index. Wrapping would give zero, and the count is positive. The theorem concerns this arithmetic plan, not every conceivable way of counting chunks.
 
-[BlakeCount.wrong](BlakeCount.lean) identifies exactly where adding `d − 1` in a word before dividing would go wrong, even with a correct zero case. These are the final `d − 1` lengths, `M − d < n < M`. The table gives the first failure and the answer required throughout that interval.
+[BlakeCount.wrong](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeCount.lean) identifies exactly where adding `d − 1` in a word before dividing would go wrong, even with a correct zero case. These are the final `d − 1` lengths, `M − d < n < M`. The table gives the first failure and the answer required throughout that interval.
 
 | Unit | First failing length | Lengths affected | Required count |
 |---|---:|---:|---:|
@@ -43,13 +43,13 @@ Even if the final increment were allowed to wrap, there would be no second possi
 
 ## What these numbers count
 
-The expectation comes from the [selected one-shot definition](prereg-blake-stream.md), not from either counter. [CountClient.forTree](CountClient.lean) uses the actual return register of a successful chunk service to choose the number of leaves. The tree built with that many leaves gives the specified output for every requested output length. It does not assume that distinct trees have distinct digests.
+The expectation comes from the [selected one-shot definition](prereg-blake-stream.md), not from either counter. [CountClient.forTree](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountClient.lean) uses the actual return register of a successful chunk service to choose the number of leaves. The tree built with that many leaves gives the specified output for every requested output length. It does not assume that distinct trees have distinct digests.
 
-For the [incremental implementation](BlakeFeed.lean), suppose the state represents the same input, with `k` earlier chunks and a pending chunk of `p` bytes. `CountClient.forStream` relates returns from the two services, even on different processors. The chunk counter returns `k + 1`. The data block counter returns `16k + Blake3.blockCount(p)`. This includes the empty message and a pending chunk that is full. It excludes tree parents and output blocks. Asking for zero **output** bytes needs zero output blocks.
+For the [incremental implementation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeFeed.lean), suppose the state represents the same input, with `k` earlier chunks and a pending chunk of `p` bytes. `CountClient.forStream` relates returns from the two services, even on different processors. The chunk counter returns `k + 1`. The data block counter returns `16k + Blake3.blockCount(p)`. This includes the empty message and a pending chunk that is full. It excludes tree parents and output blocks. Asking for zero **output** bytes needs zero output blocks.
 
 ## Four conditional proofs
 
-The [driver](count_client.py) reads the equations from the registration and compares the caller's extracted contract with that independent choice. The [laboratory mapping](contract_first.py) gives the compiler a C signature and a symbol. It supplies no body. Both targets use the same contract IDs. The index service takes `u64<0..18446744073709551615>` with the upper endpoint excluded, returns a full word, and uses no stack below its entry pointer. Both operations keep their argument out of the trace.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/count_client.py) reads the equations from the registration and compares the caller's extracted contract with that independent choice. The [laboratory mapping](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/contract_first.py) gives the compiler a C signature and a symbol. It supplies no body. Both targets use the same contract IDs. The index service takes `u64<0..18446744073709551615>` with the upper endpoint excluded, returns a full word, and uses no stack below its entry pointer. Both operations keep their argument out of the trace.
 
 Each row gives the two BLAKE3-256 identifiers for one commission. ELF symbols add `ode_` to the identifier.
 
@@ -73,9 +73,9 @@ Yet one argument describes all four files. To go from blocks to chunks, change t
 
 ## What remains conditional
 
-[CountClient.conditional](CountClient.lean) uses the caller's own verdict, a match between that caller and its code in a linked world, and the [promised entry](Selected.lean) at the imported name. From those premises it establishes the count service, including its trace obligation. The numerical reading uses Ode's expression semantics. The proof does not infer any behavior from a missing body.
+[CountClient.conditional](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountClient.lean) uses the caller's own verdict, a match between that caller and its code in a linked world, and the [promised entry](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean) at the imported name. From those premises it establishes the count service, including its trace obligation. The numerical reading uses Ode's expression semantics. The proof does not infer any behavior from a missing body.
 
-For the [entry states](HelperDelivery.lean) used here, every program starts at or above 4,096. The return address is 3,072. The stack pointer starts at 2,040 on x86-64 and 2,048 on AArch64 and ends at 2,048. With the service established, every length that fits in a word admits an execution, every return gives the required count, and all lengths give the same ordered model trace at that placement. This is not a comparison between implementations or a timing claim.
+For the [entry states](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/HelperDelivery.lean) used here, every program starts at or above 4,096. The return address is 3,072. The stack pointer starts at 2,040 on x86-64 and 2,048 on AArch64 and ends at 2,048. With the service established, every length that fits in a word admits an execution, every return gives the required count, and all lengths give the same ordered model trace at that placement. This is not a comparison between implementations or a timing claim.
 
 The ordinary object audit stops at the external symbol. Both whole-program verifiers separately stop at the missing supplier proof section. The conditional replay uses Lean, not a new mode of either ordinary audit tool. Changing just the imported permission to let the trace depend on the index stops that replay too. [The diagnostic](results-call-trace.md) explains why permission matters even without knowing what a supplier will do.
 
@@ -89,7 +89,7 @@ Use the `c2sp/BLAKE3` directory of BLAKE3-Servil revision `737f768755ac4724b78fd
 ODE_PROOF_CACHE=0 python3 paper/EXPERIMENTS/count_client.py "$REF" callers
 ```
 
-Both hosts produced the same 18 files, 15,967 bytes. The [driver](count_client.py) checks `ALL` for these files, including the two sources and four canonical contracts. `FROZEN` covers just the four object, statement and proof triples, 14,900 bytes. Each digest is SHA-256 of the compact JSON map from sorted relative paths to lowercase SHA-256 hex digests. Delivery will use those saved triples without another search for caller proofs.
+Both hosts produced the same 18 files, 15,967 bytes. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/count_client.py) checks `ALL` for these files, including the two sources and four canonical contracts. `FROZEN` covers just the four object, statement and proof triples, 14,900 bytes. Each digest is SHA-256 of the compact JSON map from sorted relative paths to lowercase SHA-256 hex digests. Delivery will use those saved triples without another search for caller proofs.
 
 In controls, 46 changes to the Lean arguments stopped the corresponding proofs. The file digest caught all 48 changes or substitutions of an object. On separate copies, changing the final increment from one to zero also failed conditional replay after decoding the changed instructions. Of 116 changes to statements and proofs, 108 stopped replay. Eight conversions to CRLF preserved the reading but changed the file digest. No changed program ran on a processor.
 

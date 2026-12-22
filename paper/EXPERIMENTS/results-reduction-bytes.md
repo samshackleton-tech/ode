@@ -1,6 +1,6 @@
 # From the verifier’s verdict to 32 bytes in memory
 
-The [scalar result](results-reduction-meaning.md) tells us what four calls of `red_pack` mean. A caller wants to know what is **in the output buffer when the code returns**. [Theorem `Reduction.from_verdict`](ReductionMeaning.lean) now connects the two. It applies to all four [recorded objects](results-reuse-arithmetic.md), using the existing verifier soundness theorem. Nothing was added to the verifier.
+The [scalar result](results-reduction-meaning.md) tells us what four calls of `red_pack` mean. A caller wants to know what is **in the output buffer when the code returns**. [Theorem `Reduction.from_verdict`](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) now connects the two. It applies to all four [recorded objects](results-reuse-arithmetic.md), using the existing verifier soundness theorem. Nothing was added to the verifier.
 
 ## The claim
 
@@ -46,7 +46,7 @@ This is a failure of the supplied argument for the changed statement. It is not 
 
 ## Checks and limits
 
-The [driver](reduction_meaning.py) reproduced the four statements and obtained `shown` from both verifiers on each complete object and supplied proof against `j5iofpyr4qvod63qy4hnfog4ne525hsk42gvhqc4bs5ulnzgqm3q`. The Lean experiment checked `verdictAll` and `covers` in the same job. The proof uses only the standard Lean axioms. The verifier kernel and its soundness statements did not change.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/reduction_meaning.py) reproduced the four statements and obtained `shown` from both verifiers on each complete object and supplied proof against `j5iofpyr4qvod63qy4hnfog4ne525hsk42gvhqc4bs5ulnzgqm3q`. The Lean experiment checked `verdictAll` and `covers` in the same job. The proof uses only the standard Lean axioms. The verifier kernel and its soundness statements did not change.
 
 The table counts separate tests of the two application conditions. Only the actual jobs and the sixth-word controls were also tested for machine acceptance in this comparison.
 

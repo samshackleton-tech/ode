@@ -21,7 +21,7 @@ These comparisons fix the order of the calls. [Exchanging the calls](results-red
 
 ## Why a single observation suffices
 
-[Theorem `Reduction.uniform_at`](ReductionMeaning.lean) uses the actual relative code positions. Fix the input, output, stack, return and data addresses and the initial trace as in the entry construction. Do not fix the input bytes, other memory, scratch registers, flags or the free choices of the machine.
+[Theorem `Reduction.uniform_at`](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) uses the actual relative code positions. Fix the input, output, stack, return and data addresses and the initial trace as in the entry construction. Do not fix the input bytes, other memory, scratch registers, flags or the free choices of the machine.
 
 1. The entry theorem gives a state for every number below `2^255`. From each permitted entry the program has a returning execution. Neither conclusion assumes the observer finishes within a budget.
 2. Take any returning execution from the constructed state for any one of those numbers. At the same placement, the export’s `trace nothing` policy gives the entry agreement that `verify_all_trace` needs. Every returning plain execution from any admitted state at that site has the reference trace. Each also has the original postcondition and its own numerical remainder, not necessarily the same answer.
@@ -39,6 +39,6 @@ Weakening an address equality or changing the reference execution broke the Lean
 
 ## Reproduction and scope
 
-Run `python3 paper/EXPERIMENTS/five_words.py place TWO_ENTRIES_BUILD`. The [driver](five_words.py) uses both ordinary verifiers with the supplied certificates, rechecks the model positions, retains the impossible-entry controls and verifies the previous event digest. The observations use a 512-fetch allowance. The proof and controls add no production rule.
+Run `python3 paper/EXPERIMENTS/five_words.py place TWO_ENTRIES_BUILD`. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/five_words.py) uses both ordinary verifiers with the supplied certificates, rechecks the model positions, retains the impossible-entry controls and verifies the previous event digest. The observations use a 512-fetch allowance. The proof and controls add no production rule.
 
 The universal claim concerns the model. Applying it to these files also relies on decoding, reading the inputs, running the tools and matching the reported positions. The comparison of particular lists is a computation, not a general theorem about relocating code. It makes no physical timing claim.

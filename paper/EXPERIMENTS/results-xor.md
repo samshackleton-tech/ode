@@ -2,7 +2,7 @@
 
 Can the client depend on a checksum without knowing how it is stored? Yes, in the [sequential model](prereg-accord-xor.md). There is a single observable demand: after **every finite sequence** of input bytes, a query returns their XOR, starting from zero. The query leaves the state alone. No other writer intervenes.
 
-The [client proof](results-xor-client.md) was compiled and published at `458d3a6` before writing [the suppliers](XorSuppliers.lean). It proves that the history law is equivalent to the existence of one relation preserved by the three operations. We can leave that relation out of the statement of the law. Neither a nominal type for each implementation nor a registry of compatible pieces was needed.
+The [client proof](results-xor-client.md) was compiled and published at `458d3a6` before writing [the suppliers](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorSuppliers.lean). It proves that the history law is equivalent to the existence of one relation preserved by the three operations. We can leave that relation out of the statement of the law. Neither a nominal type for each implementation nor a registry of compatible pieces was needed.
 
 ## The operations have to work together
 
@@ -61,6 +61,6 @@ lake env leanc XorClient.o XorSuppliers.o -o trial
 python3 ../paper/EXPERIMENTS/xor_controls.py result.txt
 ```
 
-The two hosts retained the frozen module, C text and corresponding client object. Linking without that object failed on the client symbol. On Linux x86-64 and Apple silicon the executable produced the same 27 rows. For each triple [an independent calculation](xor_controls.py) checked the empty answer, answer on `[1]`, discrepancy counts from all one- and two-byte inputs, and nine answers from the adaptive client. The executable evaluated 1,776,411 short histories per host. All eight successes gave `0 8 7 10 5 12 3 6 1` in the feedback test.
+The two hosts retained the frozen module, C text and corresponding client object. Linking without that object failed on the client symbol. On Linux x86-64 and Apple silicon the executable produced the same 27 rows. For each triple [an independent calculation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/xor_controls.py) checked the empty answer, answer on `[1]`, discrepancy counts from all one- and two-byte inputs, and nine answers from the adaptive client. The executable evaluated 1,776,411 short histories per host. All eight successes gave `0 8 7 10 5 12 3 6 1` in the feedback test.
 
 The first case proof left a named predicate folded, so Lean could not synthesize the finite decision. Stating the two equations directly fixed the proof. The first mutation script matched two rotation expressions; narrowing the edit to the supplier isolated the intended fault. Ten changes to implementations, observations or assertions broke the intended proofs. All 15 supplier axiom reports use only standard axioms. Counts and executable tests are separate from the theorems.

@@ -20,7 +20,7 @@ answer  = floor(index / d) + 1
 
 BLAKE3 needs one data block and one chunk even at zero. At the other end, the largest length passes `M − 2`. Every smaller index `i` occurs too: take length `i + 1`. Thus the actual calls use the entire commissioned range and **never** the spare word `M − 1`.
 
-We used the [same entry states](HelperDelivery.lean) as in the delivery study, with the caller at 4,096. Each cell below gives the instruction address and stack pointer in the model, in that order.
+We used the [same entry states](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/HelperDelivery.lean) as in the delivery study, with the caller at 4,096. Each cell below gives the instruction address and stack pointer in the model, in that order.
 
 | Point in the execution | x86-64 | AArch64 |
 |---|---:|---:|
@@ -31,13 +31,13 @@ We used the [same entry states](HelperDelivery.lean) as in the delivery study, w
 
 On x86-64 the call puts the return address on the stack. AArch64 uses the link register. The call leaves the index intact in `rdi` or `x0`, respectively. The reply comes back in `rax` or `x0`.
 
-[FirstCall.lean](FirstCall.lean) separates two questions. `Forces` accounts for **every** choice of the values an instruction leaves free. `Steps` records one particular path. The proof splits a complete execution into the path to the first call, the helper's execution and the caller's continuation. The continuation starts in the very state in which the helper returned. Conversely, putting those parts together gives a complete execution.
+[FirstCall.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FirstCall.lean) separates two questions. `Forces` accounts for **every** choice of the values an instruction leaves free. `Steps` records one particular path. The proof splits a complete execution into the path to the first call, the helper's execution and the caller's continuation. The continuation starts in the very state in which the helper returned. Conversely, putting those parts together gives a complete execution.
 
-[CountEntry.lean](CountEntry.lean) follows seven ordinary instructions on x86-64 or eight on AArch64 before the call. The proof of the argument needs neither supplier. The proof of the reply uses the supplier's promise, after establishing its entry conditions at the actual transfer. We did not add a register observation to the trace or an argument promise to the count contract.
+[CountEntry.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountEntry.lean) follows seven ordinary instructions on x86-64 or eight on AArch64 before the call. The proof of the argument needs neither supplier. The proof of the reply uses the supplier's promise, after establishing its entry conditions at the actual transfer. We did not add a register observation to the trace or an argument promise to the count contract.
 
 ## What the answer and trace determine
 
-Fix one delivery and its placement. Let `E₀` be its trace at length zero. [CountVisit.possible](CountVisit.lean) gives an exact test. Some legal execution has argument `i`, final count `c` and trace `E` **if and only if**
+Fix one delivery and its placement. Let `E₀` be its trace at length zero. [CountVisit.possible](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountVisit.lean) gives an exact test. Some legal execution has argument `i`, final count `c` and trace `E` **if and only if**
 
 ```text
 E = E₀     and     0 ≤ i < M − 1     and     floor(i / d) + 1 = c.
@@ -65,7 +65,7 @@ Use the saved directories and the same `REF` as in the [assembly study](results-
 ODE_PROOF_CACHE=0 python3 paper/EXPERIMENTS/count_entry.py "$REF" callers suppliers pairs
 ```
 
-The [driver](count_entry.py) checks the original files, runs both ordinary verifiers and compares the 68 files in the reconstructed study with their recorded digest. It seeks no proofs. The Lean replay checks complete functions and placements. It compares each instruction through the call with the description in the proof, including operands, effects, feature requirements and next offsets.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/count_entry.py) checks the original files, runs both ordinary verifiers and compares the 68 files in the reconstructed study with their recorded digest. It seeks no proofs. The Lean replay checks complete functions and placements. It compares each instruction through the call with the description in the proof, including operands, effects, feature requirements and next offsets.
 
 That last comparison asks for identity, not just agreement on answers. In a separate test we wrote `0x01` instead of `0x1` in copies of the decoded statements. Both verifiers accepted the same raw proofs. The instruction comparison detected the change in spelling.
 

@@ -11,7 +11,7 @@ The first and last services store the checksum directly. The middle service, `sp
 1. **Transfer in.** Take the old checksum `x` to `(1, x)`. It gives correct answers after every possible sequence of further inputs. But no sequence starting at the middle service’s own initialization ever sets the bit.
 2. **Transfer out.** Copy the byte if the bit is clear. If the bit is set, flip the low bit of the byte. This transfer works on every state reached from the middle service’s initialization. It works after any number of inputs, and subsequent results remain correct.
 
-Put them together: `0 → (1, 0) → 1`. [TransferCases.lean](TransferCases.lean) proves correctness of each move and proves the failure of the composition. Even inserting the identity between them fails the test of working between arbitrary neighbors. Leaving storage alone cannot reconcile two different assumptions about it.
+Put them together: `0 → (1, 0) → 1`. [TransferCases.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/TransferCases.lean) proves correctness of each move and proves the failure of the composition. Even inserting the identity between them fails the test of working between arbitrary neighbors. Leaving storage alone cannot reconcile two different assumptions about it.
 
 A different middle service, `spare`, makes the distinction between the first query and later ones concrete. With its bit set, updates do nothing. The same transfer in gives the right first answer for every prefix. But transfer after the empty prefix and feed `1`: the answer is still 0.
 
@@ -29,7 +29,7 @@ There are two repairs. Change the exporter to copy the byte regardless of the bi
 
 ## When storage is exactly one byte
 
-For the [three earlier encodings](XorSuppliers.lean), `only_map` proves that every correct transfer computes the same function as the three-call method. It need not use those instructions. Copying the stored byte works for every input only when the two encodings agree.
+For the [three earlier encodings](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorSuppliers.lean), `only_map` proves that every correct transfer computes the same function as the three-call method. It need not use those instructions. Copying the stored byte works for every input only when the two encodings agree.
 
 Each cell counts the single-byte inputs for which the next query is correct after a **raw copy**, out of 256. Sending the mathematical answer instead gives 256 in every cell.
 
@@ -43,7 +43,7 @@ The accidental matches are 0 and 255 between direct and rotation, 85 and 170 bet
 
 ## Reproduction
 
-The [generic proof](Transfer.lean) was frozen at `e6f6f9f` before these cases. Build it and `XorSuppliers` as in the [transfer](results-transfer.md#freeze-and-scope) and [checksum](results-xor.md#reproduction) receipts. In `proof-core/` run:
+The [generic proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Transfer.lean) was frozen at `e6f6f9f` before these cases. Build it and `XorSuppliers` as in the [transfer](results-transfer.md#freeze-and-scope) and [checksum](results-xor.md#reproduction) receipts. In `proof-core/` run:
 
 ```sh
 lake env lean ../paper/EXPERIMENTS/TransferCases.lean

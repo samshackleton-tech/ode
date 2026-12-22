@@ -34,7 +34,7 @@ The earlier stack is the same in both implementations. The new one saves `64 × 
 
 ## Fifteen peaks
 
-There can be at most 54 chaining values on the earlier stack. The [tree proof](BlakeTree.lean) shows that all 54 occur together only when the number of earlier chunks is `2^54 − 1`. This leaves room for 1,023 bytes of the final chunk before the input limit.
+There can be at most 54 chaining values on the earlier stack. The [tree proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeTree.lean) shows that all 54 occur together only when the number of earlier chunks is `2^54 − 1`. This leaves room for 1,023 bytes of the final chunk before the input limit.
 
 The new maximum is therefore
 
@@ -46,7 +46,7 @@ The new maximum is therefore
   1,824   bytes
 ```
 
-Exactly 15 lengths attain it: `2^64 − 1024 + 64 × j` for `j` from 1 through 15. At the largest legal length, `2^64 − 1`, the pending block has only 63 bytes. The payload is then **1,823**. [BlakeCompact.lean](BlakeCompact.lean) proves the bound, both directions of the equality criterion and existence at each peak, without evaluating those enormous messages. These figures describe this representation, not a minimum for streaming BLAKE3 or a measurement of allocated memory.
+Exactly 15 lengths attain it: `2^64 − 1024 + 64 × j` for `j` from 1 through 15. At the largest legal length, `2^64 − 1`, the pending block has only 63 bytes. The payload is then **1,823**. [BlakeCompact.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeCompact.lean) proves the bound, both directions of the equality criterion and existence at each peak, without evaluating those enormous messages. These figures describe this representation, not a minimum for streaming BLAKE3 or a measurement of allocated memory.
 
 ## Why a running session can move
 
@@ -57,13 +57,13 @@ pack(update(s, bytes)) = updateBlock(pack(s), bytes)
 root(s)                = rootBlock(pack(s))
 ```
 
-[BlakeBlock.lean](BlakeBlock.lean) proves the step inside a chunk against the loop in the [selected one-shot definition](prereg-blake-stream.md). It accounts for the absolute chunk index, little-endian words, padding and flags. It recovers all five inputs to the last compression. At the next chunk boundary the two implementations consequently push the same chaining value and make the same joins.
+[BlakeBlock.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeBlock.lean) proves the step inside a chunk against the loop in the [selected one-shot definition](prereg-blake-stream.md). It accounts for the absolute chunk index, little-endian words, padding and flags. It recovers all five inputs to the last compression. At the next chunk boundary the two implementations consequently push the same chaining value and make the same joins.
 
-`BlakeCompact.live` proves that **every adaptive continuation** gives the same result whether Bob continues in the old state or changes to the new one. This includes feeding an earlier reply back as input. The [original client](BlakeClient.lean) and [original supplier](BlakeFeed.lean) have not changed. The extra equality about `pack` is what justifies a live transfer; the common client agreement alone did not promise one.
+`BlakeCompact.live` proves that **every adaptive continuation** gives the same result whether Bob continues in the old state or changes to the new one. This includes feeding an earlier reply back as input. The [original client](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeClient.lean) and [original supplier](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeFeed.lean) have not changed. The extra equality about `pack` is what justifies a live transfer; the common client agreement alone did not promise one.
 
 ## One difference a digest misses
 
-We added one to the counter on the last chunk’s node, leaving the earlier block compressions alone. On every single-chunk input in the official vectors the node changed but the output did not. At the root the output block number **replaces** the chunk counter. [BlakeTrials.rootCounter](BlakeTrials.lean) proves this for every output length. Below the root the chaining calculation uses the chunk counter.
+We added one to the counter on the last chunk’s node, leaving the earlier block compressions alone. On every single-chunk input in the official vectors the node changed but the output did not. At the root the output block number **replaces** the chunk counter. [BlakeTrials.rootCounter](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeTrials.lean) proves this for every output length. Below the root the chaining calculation uses the chunk counter.
 
 Here are comparisons with the correct 32-byte hash on the 35 official input lengths. The last column gives the first difference in that set.
 
@@ -84,6 +84,6 @@ Use the `c2sp/BLAKE3` directory from the [registration](prereg-blake-handover.md
 python3 paper/EXPERIMENTS/blake_stream.py "$REF"
 ```
 
-The [driver](blake_stream.py) checks the selected files and builds a fresh Lean project. Both hosts reproduced 105 official answers of 131 bytes. Three suppliers for hashing, three for keyed hashing and all nine pairings for the two phases of key derivation gave 525 feedback comparisons per host. These are executable models and proofs, not machine-code or speed results.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/blake_stream.py) checks the selected files and builds a fresh Lean project. Both hosts reproduced 105 official answers of 131 bytes. Three suppliers for hashing, three for keyed hashing and all nine pairings for the two phases of key derivation gave 525 feedback comparisons per host. These are executable models and proofs, not machine-code or speed results.
 
 [Going in the other direction](results-blake-handover.md) poses two different questions. Can Bob get back the exact bytes the whole-chunk implementation would still hold? Does he even need those bytes to get all the right future answers?

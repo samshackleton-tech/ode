@@ -1,6 +1,6 @@
 # Can every number enter the reducer?
 
-Base `ae0016a`. The [return theorem](results-reduction-bytes.md) says what happens **if** the caller supplies a suitable state. The [empty-domain example](ContractEvidence.lean) shows why this does not establish existence. Can we prove the exact domain of the two [sixth-word contracts](results-sixth-word.md) and exhibit a machine entry for each permitted pair of numbers?
+Base `ae0016a`. The [return theorem](results-reduction-bytes.md) says what happens **if** the caller supplies a suitable state. The [empty-domain example](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ContractEvidence.lean) shows why this does not establish existence. Can we prove the exact domain of the two [sixth-word contracts](results-sixth-word.md) and exhibit a machine entry for each permitted pair of numbers?
 
 ## Claim to try
 

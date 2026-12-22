@@ -6,7 +6,7 @@ Suppose Alice has processed a million bytes. Bob wants Dave to take over. He can
 2. Start a fresh session with Dave.
 3. Feed Dave the single byte `x`.
 
-Dave is now in a state he could have reached himself. His checksum is `0 XOR x`, namely `x`. The old input log and both storage layouts play no part. [Transfer.lean](Transfer.lean) proves this for any two correct suppliers in the [deterministic checksum model](XorClient.lean). It also gives a limit: **if Dave learns about the past only through a message, at least 256 distinct messages must be possible.**
+Dave is now in a state he could have reached himself. His checksum is `0 XOR x`, namely `x`. The old input log and both storage layouts play no part. [Transfer.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Transfer.lean) proves this for any two correct suppliers in the [deterministic checksum model](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorClient.lean). It also gives a limit: **if Dave learns about the past only through a message, at least 256 distinct messages must be possible.**
 
 To see why, start 256 sessions and enter a different single byte in each. If two send the same message, Dave starts the continuation in the same state and must give the same first answer in both. But the two answers must differ. `distinct` proves the injection; `capacity` counts it. A byte meets this bound. The bound concerns possibilities, not the length of every transmission. It does not apply if Dave can also read Alice’s storage.
 

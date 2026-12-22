@@ -4,7 +4,7 @@ Two byte strings start with `80`. Neither can ever be completed into a valid UTF
 
 **Yes for the [last-byte method](results-utf8-hints.md).** When the input is `80`, Bob asks four questions and feeds three bytes. For `80 E0` he asks only two questions and feeds three bytes. A bystander need only count calls.
 
-[Utf8Actions.lean](Utf8Actions.lean) proves what changes with the observation rule. The observer sees calls made during handover, not replies, the final message, or earlier traffic. Bob can use one live session destructively. The requirement is that prefixes with the same future give the observer the same record. The final message must distinguish exactly the [nine futures](results-utf8-transfer.md).
+[Utf8Actions.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Utf8Actions.lean) proves what changes with the observation rule. The observer sees calls made during handover, not replies, the final message, or earlier traffic. Bob can use one live session destructively. The requirement is that prefixes with the same future give the observer the same record. The final message must distinguish exactly the [nine futures](results-utf8-transfer.md).
 
 ## Which calls are visible?
 
@@ -55,4 +55,4 @@ lake env lean ../paper/EXPERIMENTS/Utf8Actions.lean > actions.log
 python3 ../paper/EXPERIMENTS/action_controls.py utf8.log actions.log
 ```
 
-Both hosts agreed on the module and output. [The independent test](action_controls.py) compared the three methods on all 2,304 transitions. The original made five calls in 18 cases and seven in the rest. Both later methods made seven in every case. Of the 256 possible first inputs, 32 distinguish `E0` from failure and a different 32 distinguish `ED` from failure. Eleven theorem changes and 432 observation changes failed at the intended checks. Eight axiom reports used only standard axioms.
+Both hosts agreed on the module and output. [The independent test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/action_controls.py) compared the three methods on all 2,304 transitions. The original made five calls in 18 cases and seven in the rest. Both later methods made seven in every case. Of the 256 possible first inputs, 32 distinguish `E0` from failure and a different 32 distinguish `ED` from failure. Eleven theorem changes and 432 observation changes failed at the intended checks. Eight axiom reports used only standard axioms.

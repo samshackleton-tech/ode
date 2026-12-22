@@ -10,7 +10,7 @@ Only one implements the agreement Bob needs for a running checksum.
 
 ## How to be right on every triple and wrong on every pair
 
-[Mask](session_mask.ode) and [Drift](session_drift.ode) use the same
+[Mask](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_mask.ode) and [Drift](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_drift.ode) use the same
 encoding. To store a checksum, XOR it with 90. To read it, XOR it with
 90 again. Their only operational difference is the last constant `k`
 in the feed:
@@ -54,7 +54,7 @@ audit can the reader ask about the whole agreement.
 | 1 | 1 | shown | refused with a proof |
 
 In the last row the additional expression gives one. The
-[theorem](ExtraAnswer.lean) rules out **every** common interpretation
+[theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ExtraAnswer.lean) rules out **every** common interpretation
 of storage that would meet the running agreement. The three-byte
 application remains correct. In the middle rows a failed replay alone
 makes no claim about the instructions' behavior.
@@ -78,14 +78,14 @@ of instruction and memory addresses.
 
 Now keep only the steps on which the two mathematical accounts agree.
 There is still a complete conversation giving the right XOR on every
-triple. By the [byte theorem](OneAnswer.lean), the steps we kept
+triple. By the [byte theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean), the steps we kept
 already cover **every argument of every operation**. Since each
 operation is deterministic where defined, there is no room for the
 two accounts to disagree on any byte input. They may still have
 different source text.
 
-That is the [intersection argument](CommonSteps.lean). Its
-[machine version](CommonWorld.lean) applies to the reports the reader
+That is the [intersection argument](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CommonSteps.lean). Its
+[machine version](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CommonWorld.lean) applies to the reports the reader
 actually returns. Different completed answers require different programs
 *and* different mathematical operations. For this fixed layout:
 
@@ -107,10 +107,10 @@ Give storage just one extra value. Pick a first byte `f` and let
 ordinary byte. Two readouts can now disagree about the extra state.
 One returns `f` and the other `f XOR 1`. Their complete conversations
 on triples are identical: neither reads the extra state at the end
-of a triple. Only one meets the law. [The proof](CommonSteps.lean)
+of a triple. Only one meets the law. [The proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CommonSteps.lean)
 works for every choice of `f`.
 
-We [independently enumerated](common_steps.py) deterministic partial
+We [independently enumerated](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/common_steps.py) deterministic partial
 tables for a one-bit checksum. With two storage states the four tables
 that pass the triples have four different conversation records. With
 three storage states, 792 such tables have only 180 different records.
@@ -142,7 +142,7 @@ uses the shorter proof or a single-verifier verdict.
 
 With the tools from the [receipt study](results-answer-receipt.md#reproduction)
 and the original [caller objects](results-session-caller.md#reproduction)
-in `callers`, run the [controlled pair](two_bits.py) from the repository
+in `callers`, run the [controlled pair](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/two_bits.py) from the repository
 root. Use a fresh output directory.
 
 ```sh

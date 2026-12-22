@@ -2,7 +2,7 @@
 
 Take the register value 5. In the [word comparison](results-word-scalars.md) both the ordinary reader A and a disposable reader P accepted the same instructions and the same certificate for `halves` with `t: u64<1..5>`. Is 5 an allowed input?
 
-**Yes under A, no under P.** In [the Lean argument](WordMeaning.lean), `boundary` puts the two readings at exactly the same machine state. The program starts at 4,096. The writable array starts at 1,024. The stack pointer is 2,040 on x86-64 and 2,048 on AArch64. The return address is 3,072, on the stack or in the link register. The second argument register holds 5. The state satisfies A's entry conditions, but not P's. Zero distinguishes the lower ends too.
+**Yes under A, no under P.** In [the Lean argument](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WordMeaning.lean), `boundary` puts the two readings at exactly the same machine state. The program starts at 4,096. The writable array starts at 1,024. The stack pointer is 2,040 on x86-64 and 2,048 on AArch64. The return address is 3,072, on the stack or in the link register. The second argument register holds 5. The state satisfies A's entry conditions, but not P's. Zero distinguishes the lower ends too.
 
 This is not just a difference at the endpoints. The following are the **exact sets of register values** for which an entry exists, with proofs in both directions. We use the model's actual `Loaded`, `clear`, `pre` and `Linked` predicates. The table applies to the refined `halves` argument, not to a bare `u64`.
 
@@ -41,7 +41,7 @@ The verifier's rejection alone would not establish this. `meaning` evaluates the
 
 ## Application to the files
 
-Run `python3 paper/EXPERIMENTS/word_meaning.py NEW_DIRECTORY` after building the ordinary tools and `SoundTop`. The [driver](word_meaning.py) reproduces the pinned [comparison](word_scalars.py), including the binary audits, and checks the [registered](prereg-word-meaning.md) set of jobs. The files are connected to the theorems by a test using `Job.line`, `finishChecked`, `verdictAll` and `covers`. Lean checks the mathematical implications. It does not prove the file handling, translation from Ode text or physical linking.
+Run `python3 paper/EXPERIMENTS/word_meaning.py NEW_DIRECTORY` after building the ordinary tools and `SoundTop`. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/word_meaning.py) reproduces the pinned [comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/word_scalars.py), including the binary audits, and checks the [registered](prereg-word-meaning.md) set of jobs. The files are connected to the theorems by a test using `Job.line`, `finishChecked`, `verdictAll` and `covers`. Lean checks the mathematical implications. It does not prove the file handling, translation from Ode text or physical linking.
 
 Of 30 readings, four stopped before a statement existed. Fourteen of the 26 decoded jobs passed both verifiers: four A and ten P. The impossibility result applies to the other twelve: two A and ten N. The executable model also returned the expected bytes and return address in 52 sample runs, including a register with two different nonzero halves and the largest 64-bit integer. These runs are tests, not the proof.
 

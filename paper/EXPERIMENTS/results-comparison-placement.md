@@ -31,7 +31,7 @@ t lt
 
 The proof divides at the start of a return case, **before** justifying its result. Here that is also the beginning of the proof. Searching earlier in the file cannot possibly find the right place.
 
-The original prover can divide for a two-way order test. In [isolated copies](comparison_placement.py) we shared that search with the three-way comparison. **Previous** retains the original scan, starting one line back. **Cursor** begins at the present end of the proposed proof. Both consider at most 95 positions, skipping cuts inside arithmetic groups or between a division and its row.
+The original prover can divide for a two-way order test. In [isolated copies](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/comparison_placement.py) we shared that search with the three-way comparison. **Previous** retains the original scan, starting one line back. **Cursor** begins at the present end of the proposed proof. Both consider at most 95 positions, skipping cuts inside arithmetic groups or between a division and its row.
 
 ## Small programs
 

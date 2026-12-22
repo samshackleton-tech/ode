@@ -28,7 +28,7 @@ read or write. The frame still occupies the same 32 bytes. The return
 address stays where it was, on the stack or in the link register. And
 the contract does not let the trace depend on this number.
 
-[DelayCover.middleRun](DelayCover.lean) shows that the new start is
+[DelayCover.middleRun](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayCover.lean) shows that the new start is
 legal, has the same permissions and agrees with the old start on all
 that the trace may depend on. Given the first local obligation, it also
 has an actual execution to return. This last step uses termination:
@@ -40,7 +40,7 @@ It agrees with the second as well. Both local proofs must work for
 **every** run at the middle start, so we can use the same one twice.
 The two equalities give the desired equality.
 
-[DelayCover.liftCases](DelayCover.lean) uses the [general theorem](results-trace-cover.md)
+[DelayCover.liftCases](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayCover.lean) uses the [general theorem](results-trace-cover.md)
 to conclude both `Meets` and `TraceOk`. The local entry bounds are the
 only extra assumptions in the cases. The proof checks that they change
 neither the conclusion about the return nor any permission or comparison
@@ -51,10 +51,10 @@ requirement. It does not use the earlier proof of the instructions.
 Now consider the actual code. Whenever the input is zero the first call
 passes zero. For **every** larger word the same straight sequence of
 instructions passes that word. So if a local deduction includes zero and
-any length above one, it reaches the [comparison obstruction](CallGuard.lean):
+any length above one, it reaches the [comparison obstruction](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CallGuard.lean):
 there is no single ordering against zero, and the argument is not a bit.
 
-[DelayCases.excludes](DelayCases.lean) applies this argument to both
+[DelayCases.excludes](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayCases.lean) applies this argument to both
 instruction sequences with the chosen count promise. It covers arbitrary
 proof items and annotations, no read-only pieces or value arrays, and the
 selected first lookup under the called name. It needs only one admitted
@@ -66,7 +66,7 @@ onwards. All of those must therefore belong to the other case, which in
 turn cannot include zero. The only length left for a common start is
 one. Both cases must include it.
 
-[LengthCases.criterion](LengthCases.lean) proves this classification in
+[LengthCases.criterion](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LengthCases.lean) proves this classification in
 both directions for any domain of at least three consecutive lengths
 starting at zero. The sets need not be intervals. The converse is about
 coverage, connectivity and the restriction on a case containing zero,
@@ -74,7 +74,7 @@ not sufficiency for an Ode verdict.
 
 ## Checks
 
-The [finite test](trace_cover.py) takes all subsets for each case, in
+The [finite test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/trace_cover.py) takes all subsets for each case, in
 both orders. With nine lengths it starts with 262,144 ordered pairs.
 Of these, 66,564 respect the restriction at zero. Just two also connect
 the whole domain: the displayed pair and its reverse. The same two orders

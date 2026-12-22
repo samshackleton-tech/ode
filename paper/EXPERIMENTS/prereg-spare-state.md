@@ -7,7 +7,7 @@ different answers to the extra two-zero question. Is there a reason?
 
 ## Prediction
 
-Use the [same relations](OneAnswer.lean) on bytes. Start consumes the
+Use the [same relations](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean) on bytes. Start consumes the
 first byte; each feed takes one more. The only information carried to
 the next call is a storage state. There are now **257 possible states**,
 not 257 bits. Some states may never arise. Operations are deterministic
@@ -24,7 +24,7 @@ Try to show:
    the same error `k` on even lengths. Do not assume that arithmetic for
    longer messages if an immediate readout fails.
 3. Among tests of final replies alone, the exact condition for certifying
-   the [joint law](OneAnswer.lean) beyond the given triples is to include
+   the [joint law](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean) beyond the given triples is to include
    **all 256 one-byte messages and any one message of positive even
    length**. In particular the minimum is 257 additional answers. Check
    adaptive choice as well: consider the path of a decision procedure
@@ -33,7 +33,7 @@ Try to show:
 An approach: the 256 starts occupy all but at most one state. So do
 the results of feeding each possible byte to a given start. Compare
 the states that occur at both stages. For necessity consider one
-[exceptional initial readout](AnswerLimits.lean) for each byte, and
+[exceptional initial readout](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerLimits.lean) for each byte, and
 an error that cancels on every odd length.
 
 ## Limits and tests

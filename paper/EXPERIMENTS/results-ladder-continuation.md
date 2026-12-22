@@ -84,7 +84,7 @@ Both verifiers accepted the prefix through the ladder. Both rejected a prefix st
 
 Only after the full audit did we test on matching hardware, comparing the object's SHA-256 before execution and substituting the experimental ID in a copy of the native caller. Passing the tests is not a proof of conformance of the mathematical specification to RFC 7748. The [specification interface problem](../PROPOSALS/spec-formal-carriers.md) remains separate from the machine proof.
 
-The [driver](ladder_continuation.py) uses the frozen inputs to [the swap experiment](swap_carrier.py). To repeat with those inputs, use fresh directories for `prep` and `out` and run from the repository root with the tools built:
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ladder_continuation.py) uses the frozen inputs to [the swap experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/swap_carrier.py). To repeat with those inputs, use fresh directories for `prep` and `out` and run from the repository root with the tools built:
 
 ```sh
 python3 paper/EXPERIMENTS/swap_carrier.py prep ladder "$SOURCE" "$OBJECT" "$STATEMENT" "$HEAD"

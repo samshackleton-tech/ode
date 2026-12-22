@@ -23,7 +23,7 @@ q6 ≤ b6 + 256 b7
 
 The six intermediate quotients `q1` through `q6` appear in the proof but **nowhere in the question**. Given the columns for `w` and `b0`, look for a local fact of the form `w ≤ b0 + 256 □`. Exactly one column fills the box. This identifies which variable plays the role of `q1`; the inequality by itself does not determine its numerical value. Either end of this chain offers a starting point. The other direction of the equality uses the opposite inequalities.
 
-The [driver](reuse_arithmetic.py) replays a donor proof and groups the deductions by the kind of question, constant and signed coefficients. It retains the premises and steps, not the donor's column numbers. On the receiving side, it binds columns from the question and, in the second treatment, extends the binding through premises like the ones above. Each premise must then be a fact available here or the negation of this goal. No numerical offset or register assignment enters the rule. It stops rather than breaking a tie by position.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/reuse_arithmetic.py) replays a donor proof and groups the deductions by the kind of question, constant and signed coefficients. It retains the premises and steps, not the donor's column numbers. On the receiving side, it binds columns from the question and, in the second treatment, extends the binding through premises like the ones above. Each premise must then be a fact available here or the negation of this goal. No numerical offset or register assignment enters the rule. It stops rather than breaking a tie by position.
 
 ## How much repeats?
 

@@ -1,6 +1,6 @@
 # What the four words mean
 
-**The scalar definition computes the canonical remainder modulo `2^255 - 19`.** The [Lean proof](ReductionMeaning.lean) covers every tuple of five 51-bit limbs. It uses the actual `Ode.Value` relation. We checked that the definitions to which the theorem applies are the ones in all four [reduction jobs](results-reuse-arithmetic.md).
+**The scalar definition computes the canonical remainder modulo `2^255 - 19`.** The [Lean proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) covers every tuple of five 51-bit limbs. It uses the actual `Ode.Value` relation. We checked that the definitions to which the theorem applies are the ones in all four [reduction jobs](results-reuse-arithmetic.md).
 
 Two questions matter here. Does a piece of mathematics describe the operation we want? And did these particular instructions carry out the operation described in their contract? This [registered study](prereg-reduction-meaning.md) answers the first question for the scalar part of the contract. The byte interface between the two claims deserves its own proof.
 
@@ -31,7 +31,7 @@ A proof of those equations alone could describe the wrong program. `Reduction.ap
 * For every input in the domain there are four words, each below `W`, such that `w0 + W (w1 + W (w2 + W w3)) = x % p`.
 * For each index from 0 through 3, the corresponding call has a value `v` **if and only if** `v` is that word. This gives both existence and agreement with a value already in hand.
 
-The [driver](reduction_meaning.py) audited each object and supplied proof against `j5iofpyr4qvod63qy4hnfog4ne525hsk42gvhqc4bs5ulnzgqm3q`. Both ordinary verifiers gave `shown`. The driver decoded the objects again and required exact agreement with the recorded statements. The Lean experiment read each statement and proof with `Job.line`, required acceptance by `verdictAll`, then ran `applies` on that job’s own definitions. Neither hashes alone nor values on examples decide applicability.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/reduction_meaning.py) audited each object and supplied proof against `j5iofpyr4qvod63qy4hnfog4ne525hsk42gvhqc4bs5ulnzgqm3q`. Both ordinary verifiers gave `shown`. The driver decoded the objects again and required exact agreement with the recorded statements. The Lean experiment read each statement and proof with `Job.line`, required acceptance by `verdictAll`, then ran `applies` on that job’s own definitions. Neither hashes alone nor values on examples decide applicability.
 
 ## Distinguishing the claims
 

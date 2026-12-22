@@ -8,7 +8,7 @@ The surprise was how much else we could reuse. The entire proof file for the [ea
 
 The commission says to return `x + x` for `0 ≤ x < 2^63`, with a zero-byte stack frame. Dave computes `x + k × x`. With `k = 1`, this is addition again.
 
-For x86-64 and AArch64 the [driver](data_delivery.py) compiles an Ode function with the constant in an instruction. For x86-64 it also uses the instruction-table encoder to make a small object with two 64-bit words, `[1, 2]`. Here are the five instructions of that supplier, with the table named for clarity.
+For x86-64 and AArch64 the [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/data_delivery.py) compiles an Ode function with the constant in an instruction. For x86-64 it also uses the instruction-table encoder to make a small object with two 64-bit words, `[1, 2]`. Here are the five instructions of that supplier, with the table named for clarity.
 
 ```text
 lea  r11, [rip + table]
@@ -22,7 +22,7 @@ We made this example directly at the object level. It adds no source declaration
 
 The [verifier](../../proof-core/Core.lean) follows the address into the selected piece of read-only data. It gets the value 1 from the actual bytes. `symMul64Known` returns the other operand when one factor is 1. The addition then needs the same two arithmetic deductions as before: `2 × x` is nonnegative and below `2^64`. The earlier shift uses neither deduction. Its 61-byte proof consists of the function header alone.
 
-We noticed the byte equality after trying proof search on the new **suppliers**. In the repeat, we copied the earlier proofs directly. A separate observation of the build saw the two immediate compilations, three table encodings and nine invocations of the [pair assembler](compose_pair.py), with no prover calls. A control that asked for a fresh proof of the earlier sum did register the calls. We never repeated proof search for Bob’s caller.
+We noticed the byte equality after trying proof search on the new **suppliers**. In the repeat, we copied the earlier proofs directly. A separate observation of the build saw the two immediate compilations, three table encodings and nine invocations of the [pair assembler](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/compose_pair.py), with no prover calls. A control that asked for a fresh proof of the earlier sum did register the calls. We never repeated proof search for Bob’s caller.
 
 ## What moved
 
@@ -30,7 +30,7 @@ The caller starts at 4,096. On x86-64 it calls the supplier at 4,128 twice. The 
 
 We checked both call relocations and the data relocation in the object. The latter is `R_X86_64_PC32` at offset 35 in the combined text, with addend −4. The four-byte field ends at 4,135, so the displacements are 4,057 and 8,153. Both fit, both tables meet the 64-byte alignment, and neither overlaps code or stack. The relocatable object stays the same; the displacement to install does not.
 
-[DataDelivery.moved](DataDelivery.lean) lifts this comparison from the two runs on zero to **any** two legal runs at those placements. Even their inputs and scratch registers may differ. A second table `[1, 3]` gives the same result and trace at each placement. Only one byte of the object changes. But a memory at the same address cannot satisfy both loading obligations: `second` derives equality of the second words if both are loaded in one state.
+[DataDelivery.moved](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DataDelivery.lean) lifts this comparison from the two runs on zero to **any** two legal runs at those placements. Even their inputs and scratch registers may differ. A second table `[1, 3]` gives the same result and trace at each placement. Only one byte of the object changes. But a memory at the same address cannot satisfy both loading obligations: `second` derives equality of the second words if both are loaded in one state.
 
 As an extra control, `[1, 1]` with the address advanced by eight bytes also passes. Its reads move from 8,200 to 12,296. Selecting its first word instead still passes both verifiers with the very same proof. Presenting that choice as a read of the second word fails the study’s separate address test. A correct answer is not evidence of a particular access.
 
@@ -48,7 +48,7 @@ The empty list also admits a state with zeros where the table should be. Here ar
 | Change the selected word from 1 to 0 | 8,192 | 1 |
 | Keep `[1, 2]`; change the addend from −4 to 4 | 8,200 | 9 |
 
-The first row changes the claim, not the file. In the other two rows every instruction byte and proof record in the relocatable files stays the same. Both verifiers reject the supplier and the composition. The stronger conclusion comes from [Prepared.wrong](Prepared.lean): the legal entry and contrary return disprove `Meets`. None of these cases went to a processor.
+The first row changes the claim, not the file. In the other two rows every instruction byte and proof record in the relocatable files stays the same. Both verifiers reject the supplier and the composition. The stronger conclusion comes from [Prepared.wrong](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Prepared.lean): the legal entry and contrary return disprove `Meets`. None of these cases went to a processor.
 
 ## What Carol checked
 

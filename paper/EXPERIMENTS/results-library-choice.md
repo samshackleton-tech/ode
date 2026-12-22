@@ -25,7 +25,7 @@ Now try three calls:
 Without A, red cannot arise. Without B, blue cannot arise. Without C,
 nobody reads blue incorrectly. Every pair works for **all finite
 histories**, even when the next input and the next library depend on
-previous answers. [The proof](LibraryMarkers.lean) needs only one update
+previous answers. [The proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LibraryMarkers.lean) needs only one update
 to exhibit the failure.
 
 ## What did Bob agree to?
@@ -45,7 +45,7 @@ this example. Bob owns the storage, and no other writer intervenes.
   at each call. Now the suppliers owe him the right answer after every
   legal mixture.
 
-In the [direct and complemented libraries](XorSuppliers.lean), the two
+In the [direct and complemented libraries](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorSuppliers.lean), the two
 updates are the same mathematical function. Change the selected library
 for one update. Even the complete list of inputs and answers can be
 identical. To check an obligation about selections, Carol needs evidence
@@ -54,7 +54,7 @@ about the selections. The author of the code is not such evidence.
 ## How many libraries matter?
 
 For this checksum, if storage has at most `256 + r` possible states, the
-[exact group bound](LibraryGroups.lean) is
+[exact group bound](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LibraryGroups.lean) is
 
     max(2, r + 1) libraries.
 
@@ -82,7 +82,7 @@ answer there: add that library to the group and ask it.
    failure.
 
 That accounts for at least `256 + k` states. Taking `k` larger than `r`
-is enough. The [matching examples](LibraryMarkers.lean) use a chain of
+is enough. The [matching examples](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LibraryMarkers.lean) use a chain of
 markers for zero. Each successive marker needs its own library and a
 zero byte; only the final library misreads the last marker. With no
 extra states the direct and complemented libraries already show why
@@ -95,7 +95,7 @@ Require initialization to establish zero, update to preserve that
 interpretation with the new checksum, and query to give the represented
 value. A library need not use every representation the rule permits.
 
-[LibraryChoice](LibraryChoice.lean) proves the difference in order:
+[LibraryChoice](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LibraryChoice.lean) proves the difference in order:
 
     One choice per session:   for each library, some R works.
     A choice at every call:   some R works for every library.
@@ -117,7 +117,7 @@ at most two updates. One of these three conversations goes wrong:
 
 P might not have been written yet. It can choose any permitted
 representation of a checksum after one input. And where the rule assigns
-no meaning, two permitted readers can disagree. [LibraryAdmission](LibraryAdmission.lean)
+no meaning, two permitted readers can disagree. [LibraryAdmission](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LibraryAdmission.lean)
 proves the test exact when it ranges over the whole class. It also proves
 that every nonempty family permitting all switches that cannot be enlarged
 arises this way, with a unique rule.
@@ -129,7 +129,7 @@ reason here to make suppliers agree on representations at all.
 
 ## Independent checks
 
-The [table program](library_choice.py) repeats the [registered tests](prereg-library-choice.md)
+The [table program](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/library_choice.py) repeats the [registered tests](prereg-library-choice.md)
 with one-bit inputs and answers. It closes the reachable states under
 all calls and, separately, enumerates every candidate relation. Each
 fraction below counts groups that work out of all groups of that size

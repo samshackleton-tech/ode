@@ -8,7 +8,7 @@ Write `F(x)` for the reply after the list `x`. Two prefixes `x` and `y` have the
 F(x ++ z) = F(y ++ z)  for every further list z.
 ```
 
-Here `++` concatenates lists. This is the familiar equivalence of prefixes in the Myhill–Nerode theorem for languages, with an arbitrary reply in place of acceptance. [Continuation.lean](Continuation.lean) proves the following results directly.
+Here `++` concatenates lists. This is the familiar equivalence of prefixes in the Myhill–Nerode theorem for languages, with an arbitrary reply in place of acceptance. [Continuation.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Continuation.lean) proves the following results directly.
 
 ## Fixed suffixes cover adaptive clients
 
@@ -27,7 +27,7 @@ These results characterize information about histories, not a shortest encoding,
 
 ## A UTF-8 agreement before a validator
 
-[Utf8Agreement.lean](Utf8Agreement.lean) defines a complete string as empty or a single well-formed UTF-8 character followed by another complete string. A service must answer yes exactly when the *entire* byte sequence so far is complete and well formed. The definition makes no choice of incremental state.
+[Utf8Agreement.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Utf8Agreement.lean) defines a complete string as empty or a single well-formed UTF-8 character followed by another complete string. A service must answer yes exactly when the *entire* byte sequence so far is complete and well formed. The definition makes no choice of incremental state.
 
 Both `E0` and `ED` by themselves give no. Append `A0 80` to each. `E0 A0 80` is well formed, but `ED A0 80` would encode a surrogate. `separate` proves the difference from the grammar; `no_answer` rules out sending only the current reply. Neither proof depends on an implementation. The existence of an implementation and the actual number of distinct futures are separate obligations.
 

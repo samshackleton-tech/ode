@@ -46,12 +46,12 @@ therefore tells us `readout(start(a)) = a`. The two operations are
 inverses. We have proved totality, learned the effect of every call
 and derived the result for every length. No state encoding was given.
 
-[OneAnswer.lean](OneAnswer.lean) proves this argument. Its theorem
+[OneAnswer.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean) proves this argument. Its theorem
 `qualify` says that a single relation between storage and checksums
-satisfies all three [session laws](SessionMeaning.lean) if and only if
+satisfies all three [session laws](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionMeaning.lean) if and only if
 `k = 0`. When it exists, that relation has to be exactly
 `readout(s) = x`. The theorem `allLengths` also covers nonzero `k`.
-[Every possible value](AnswerLimits.lean) of `k` is consistent with the
+[Every possible value](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerLimits.lean) of `k` is consistent with the
 triples alone.
 
 ## One spare state changes the answer
@@ -62,13 +62,13 @@ that state as `f` and writes the ordinary checksum. A readout treats it
 as `f XOR 1`.
 
 Only the one-byte message `f` fails. All longer messages work, including
-the extra observation. [AnswerLimits.lean](AnswerLimits.lean) proves
+the extra observation. [AnswerLimits.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerLimits.lean) proves
 this for every choice of `f` with total operations. No collection of
 answers on messages of length two or more can rule out that error.
 
 ## An independent calculation
 
-The [table program](one_observation.py) uses **bits** for inputs and
+The [table program](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/one_observation.py) uses **bits** for inputs and
 answers. It enumerates every deterministic table, allowing a missing
 entry in every position. Each row counts tables, then those that pass
 all eight triples, those that also return zero on the extra question,

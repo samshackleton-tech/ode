@@ -32,7 +32,7 @@ Each local proof must establish the claim about each start, the existence
 of a run there, and equality for **every** choice of runs at the two ends
 of each link. A start can have many possible runs. For each intermediate
 dot choose any one run and use it in both adjacent comparisons.
-[The proof of sufficiency](TraceCover.lean) uses no axioms.
+[The proof of sufficiency](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/TraceCover.lean) uses no axioms.
 
 For necessity, a missing start could be the only one where a claim about
 individual starts fails. If two dots of the same view lie in different
@@ -60,7 +60,7 @@ lengths 1 and 2.
 
 ## Independent finite test
 
-[The trial](trace_cover.py) enumerates one to four legal starts, all ways
+[The trial](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/trace_cover.py) enumerates one to four legal starts, all ways
 to group them by view, and one to three labelled cases. Every case can be
 any subset, including the empty set. At each start it tries both truth
 values of the individual claim and all four sets of possible Boolean

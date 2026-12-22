@@ -34,7 +34,7 @@ reading it must give the new checksum. D now says the map keeps that
 next state. A and B start the argument. Equality between two missing
 results can never excuse a missing reply on a message.
 
-[The proof](LiveStates.lean) even works if the proposed map is a
+[The proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LiveStates.lean) even works if the proposed map is a
 relation with several possible results elsewhere. B and D force it
 to give exactly one result, the state itself, wherever the argument
 needs that fact.
@@ -42,10 +42,10 @@ needs that fact.
 ## Exactly the original agreement
 
 For deterministic operations, the following claims are
-[equivalent](LiveReach.lean):
+[equivalent](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LiveReach.lean):
 
 * Every nonempty message has an answer, exactly its XOR.
-* One interpretation of storage satisfies the [three laws](OneAnswer.lean)
+* One interpretation of storage satisfies the [three laws](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean)
   for start, feed and readout.
 * Some map satisfies A, B, C and D.
 
@@ -64,7 +64,7 @@ says how cheaply a supplier can write the map.
 
 ## When can we use a standard map?
 
-Two [simple choices](LiveChoices.lean) are to keep the state as it is
+Two [simple choices](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LiveChoices.lean) are to keep the state as it is
 or to start over with its readout. Starting over works for a correct
 library exactly when no checksum has two reachable encodings.
 
@@ -90,7 +90,7 @@ rule this out, as does D if the map has a result somewhere. From one
 reading, varying the next byte requests all 256 possible replies.
 
 At 257 states **each equation matters**, even for total operations and
-a total idempotent map. These [examples](LiveByte.lean) give wrong
+a total idempotent map. These [examples](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LiveByte.lean) give wrong
 answers while satisfying the other three equations:
 
 * Without A, always start at zero. Even the message `1` fails.
@@ -102,7 +102,7 @@ answers while satisfying the other three equations:
 
 ## Independent calculation
 
-We [enumerated](live_states.py) every deterministic partial library for
+We [enumerated](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/live_states.py) every deterministic partial library for
 a one-bit checksum. We compared the equations with a separate exploration
 of reachable pairs of a state and a checksum. The two decisions agreed
 on all 6,561 tables with two states and all 1,769,472 tables with three.

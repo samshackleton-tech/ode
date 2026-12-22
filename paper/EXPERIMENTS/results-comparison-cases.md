@@ -19,7 +19,7 @@ When neither answer to an order question follows from the available facts, divid
 
 For `a == b`, the first row is `a - b`. The negative case establishes `a < b`. In the other case, `a >= b` already holds, so asking that question again would achieve nothing. Use `b - a` to separate equality from `a > b`.
 
-This [procedure](comparison_cases.py) does not look up the inputs, their registers or their bit bounds. It sees a comparison and the available facts. The bounds still matter to the **proof**: when `a > b`, for example, the bounds force `a = 1` and `b = 0`.
+This [procedure](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/comparison_cases.py) does not look up the inputs, their registers or their bit bounds. It sees a comparison and the available facts. The bounds still matter to the **proof**: when `a > b`, for example, the bounds force `a = 1` and `b = 0`.
 
 ## Read the proof of the equal case
 
@@ -74,4 +74,4 @@ Reversing the initial sign on each three-way comparison exchanged the two strict
 
 Discovery used 246 requests for the ten forward attempts and 116 for the six reversals. Inspection used 316 separate prefix replays plus one case outline per file. Replay checked the proposed rows and their positions at actual returns. The original and name-based experiments reproduced their earlier files separately.
 
-The [driver](proof_choice.py) still knows how to find the beginning of a case in these particular return proofs. In general a question may arise inside a loop or before the values in its row even exist at the proposed division point. This experiment establishes neither a general insertion method nor a reason to split every difficult proof. No production search policy or verification rule changed.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/proof_choice.py) still knows how to find the beginning of a case in these particular return proofs. In general a question may arise inside a loop or before the values in its row even exist at the proposed division point. This experiment establishes neither a general insertion method nor a reason to split every difficult proof. No production search policy or verification rule changed.

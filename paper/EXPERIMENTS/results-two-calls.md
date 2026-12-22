@@ -77,7 +77,7 @@ There is **no greatest sufficient relation** among all these agreements. It woul
 
 ## Evidence
 
-[TwoCalls.lean](TwoCalls.lean) proves the results at 64 bits. See `roots`, `identify`, `three` and `two` for the coefficient family, `positions` and `greatest` for independent substitution, and `at_least_three`, `both_fail` and `no_greatest` for the limit. The [finite controls](two_calls.py) use only Python’s standard library.
+[TwoCalls.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/TwoCalls.lean) proves the results at 64 bits. See `roots`, `identify`, `three` and `two` for the coefficient family, `positions` and `greatest` for independent substitution, and `at_least_three`, `both_fail` and `no_greatest` for the limit. The [finite controls](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/two_calls.py) use only Python’s standard library.
 
 * From five through ten bits we checked all 349,440 pairs of coefficient and caller input and all 87,360 ordered pairs of range questions. At four bits the two residue classes coincide: only four coefficients work and two questions can suffice.
 * With eight word values and four arguments, each row of an agreement has 255 choices of a nonempty set of results. The search accounted for all `255^4` relations, counting every completion of a partial table as soon as its assigned rows showed a failure. Of 513 sufficient relations, 128 include Double. A separate enumeration of all 4,096 deterministic functions found 18 sufficient, of which eight fit either position opposite Double.

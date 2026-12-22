@@ -7,7 +7,7 @@ future supplier prove eligibility without knowing the other libraries?
 
 ## Fix the agreement first
 
-Use the [sequential checksum model](XorClient.lean). The mathematical
+Use the [sequential checksum model](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorClient.lean). The mathematical
 answer starts at zero. Feeding a byte changes it by XOR. A query returns
 the current answer and changes nothing. Bob owns the storage and allows
 no other writer. All implementations in a switching test use the same
@@ -51,7 +51,7 @@ functions. Do not infer a selection from an answer.
    to agree as mathematical functions. This would not imply identical
    instructions.
 4. Fix a relation that at least one library satisfies. Admit every
-   library satisfying the three [laws](XorClient.lean) for it. Predict
+   library satisfying the three [laws](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorClient.lean) for it. Predict
    that any other library fails with some single member of this class.
    Conversely, is every nonempty family that supports arbitrary switching
    and cannot be enlarged of this form? Is its relation unique? This

@@ -20,7 +20,7 @@ not ask for a particular numerical result.
 
 ## Two proofs, one world
 
-The [first proof](ImportTrials.lean) tells the verifier to follow both
+The [first proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ImportTrials.lean) tells the verifier to follow both
 paths. It passes with both declarations. But no selection of those
 declarations can both keep that proof working and have an implementation
 for each retained name in this world. The proof needs `large`. The world
@@ -31,7 +31,7 @@ The other proof adds the entry bound `63 − n ≥ 0` to the condition
 verifier can stop following it. Only `small` needs a promise and an
 implementation. Changing the proof changes no instruction.
 
-[FewerServices.separation](FewerServices.lean) puts both conclusions
+[FewerServices.separation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FewerServices.lean) puts both conclusions
 in one theorem. The first proof cannot be justified by restricting its
 list of imports to services present in this world. Yet the caller it
 describes really does meet its contract in this world. We obtain the
@@ -58,7 +58,7 @@ the first contract found under that name holds for the corresponding
 program, including its trace obligations. A restriction keeps all
 occurrences of a name or removes them all.
 
-[RequiredService.criterionService](RequiredService.lean) proves that
+[RequiredService.criterionService](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/RequiredService.lean) proves that
 these two statements are equivalent:
 
 * There is a restriction under which the proofs still pass and all
@@ -70,7 +70,7 @@ For the forward direction, every successful restriction keeps all the
 required names, with the same first answers. For the reverse direction,
 take just the least set. Once the clients match the code in the world,
 either statement suffices to justify each client, even for a recipient
-who uses a different vocabulary and proves the [reading](Selected.lean).
+who uses a different vocabulary and proves the [reading](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean).
 
 **Carol need not find the least set.** A producer can supply one suitable
 restriction. Carol checks the proofs on that restriction and establishes

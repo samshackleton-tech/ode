@@ -41,7 +41,7 @@ that position and a zero elsewhere by using the two offsets `n − i` and
 the desired result plus one, or by zero for a blank. Add the products
 and subtract one.
 
-The [Lean proof](StateTerm.lean) gives an ordinary decoded expression.
+The [Lean proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateTerm.lean) gives an ordinary decoded expression.
 For every input in range, its possible values are **exactly** the ones
 in the table. No new definition or operator is needed.
 
@@ -53,7 +53,7 @@ all bytes so far. Each operation must return a result in range on
 every legal input. The checksum law need only cover states that
 can occur. Bob need not know how the words encode the checksums.
 
-For these deterministic operations, [the result](StateFacts.lean)
+For these deterministic operations, [the result](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateFacts.lean)
 goes both ways. The checksum is right for every nonempty message
 **if and only if** some arithmetic expression makes the following
 four assertions true.
@@ -82,7 +82,7 @@ rest of its inputs. It need not even return a state in range there.
 The agreement itself mentions no such expression.
 
 Conversely, if every nonempty message gets the right answer, associate
-each [reachable state](LiveReach.lean) with the checksum of the message
+each [reachable state](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LiveReach.lean) with the checksum of the message
 that reaches it. The reading is unique. Feed updates it correctly and
 stays within this set. Keep these states. On the others either return
 the starting word for zero or leave a blank. Both tables give true
@@ -92,10 +92,10 @@ Why do blanks work in D? If `T(s)` has no result, the call to `absorb`
 has none. Could the outer `T` ignore this missing argument? A constant
 could. But this particular expression already has no result at `s`.
 If it gave a result with a missing argument, it would give the same
-result with that argument supplied. The [substitution proof](StateTerm.lean)
+result with that argument supplied. The [substitution proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateTerm.lean)
 covers even this case.
 
-In fact **every** interpretation satisfying the [three operation laws](OneAnswer.lean)
+In fact **every** interpretation satisfying the [three operation laws](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean)
 has both kinds of expression. The interpretation obtained by reading
 the states the expression fixes is exactly the one we started with.
 This is a statement about truth. It supplies neither a cheap way to
@@ -144,7 +144,7 @@ The columns follow the same four inputs through each step.
     send 6 to 0     5   0   3   0
     send 5 to 1     1   0   3   0
 
-This [second construction](StateChain.lean) takes `4n + 1` operations,
+This [second construction](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateChain.lean) takes `4n + 1` operations,
 with literals at most `4n`. For a partial map add the final subtraction.
 For the running checksum a total map always suffices. In D the outer
 expression now needs only one copy of the feed. The result grows
@@ -162,7 +162,7 @@ can keep a reachable word while skipping a broken one below it.
 
 ## Work in the verifier
 
-The [symbolic evaluation proof](StateEval.lean) follows the Lean
+The [symbolic evaluation proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateEval.lean) follows the Lean
 verifier's actual arithmetic rules. Once it has a number for `s`, it
 can evaluate any such chain **without consuming a deduction**. If
 we put an expression in place of `s`, reading the chain as a number
@@ -178,19 +178,19 @@ large written expression.
 
 ## What we can check in a delivery
 
-The [test](StateEntries.lean) takes candidate expressions only from C
+The [test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateEntries.lean) takes candidate expressions only from C
 at entry to feed. For each it checks that the only name allowed is `s`
 and the other parts are natural number literals and binary `+ - * / %`.
 It requires A and B at entry to start and D at entry to feed. Each
 check must use the original arguments. One and the same expression
 must occur in every indicated place. The test allows extra facts.
 
-The [proof for the placed programs](StateReceipt.lean) starts from
-a successful application audit and the checks of the [fixed reader](wide/accept.py).
+The [proof for the placed programs](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateReceipt.lean) starts from
+a successful application audit and the checks of the [fixed reader](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/accept.py).
 It extracts the proof of the three operations alone. Neither the
 three-byte result nor any sample reply serves as a premise of the
 running agreement. The agreement in turn supplies the premise of
-[Bob's caller proof](WideProof.lean). The fixed reader still asks for
+[Bob's caller proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideProof.lean). The fixed reader still asks for
 a common remainder. Any evidence it recognizes for the running
 checksum also passes the expression test.
 
@@ -216,7 +216,7 @@ expression test draws neither conclusion from the absence of evidence.
 
 ## Checks and limits
 
-The [finite calculation](state_term.py) used Ode's Python evaluator
+The [finite calculation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/state_term.py) used Ode's Python evaluator
 on all 126,125 partial tables from one through six states, including
 50,069 total ones. Every one of the 747,486 entries matched, including
 107,877 without a result. A control counting the inputs mapped to zero
@@ -226,12 +226,12 @@ applied twice as well. A map gives the same results on a second
 application exactly when each of its results is a fixed point. The
 change now broke the test.
 
-The [chain calculation](state_chain.py) checked the same entries first
+The [chain calculation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/state_chain.py) checked the same entries first
 as numbers from zero through `n` and then with zero denoting absence.
 It also checked the one name, the operation count and the largest
 literal. Both constructions gave the requested tables.
 
-The [object comparison](wide/expressions.py) first requires the exact
+The [object comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/expressions.py) first requires the exact
 original files. For each of the four files that carried a common
 expression we tried nine changes from the [earlier trial](results-wide-proof.md).
 Removing each of A through D in turn, changing A, changing a binding

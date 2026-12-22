@@ -15,7 +15,7 @@ values reached by starting and feeding. This need not entitle Bob to
 switch to a different library during a session.
 
 Require these facts of the supplier, in addition to verifying all the
-ordinary role contracts. The names are the [existing local names](session_order.py).
+ordinary role contracts. The names are the [existing local names](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_order.py).
 
     at the entry of start(x):
         answer(initial(x)) == x
@@ -38,7 +38,7 @@ values, or an assertion at a point an execution may never reach.
    cursor. Do not change the kernel or assume the assertion's meaning.
 2. Derive operation results from the verified role programs in one world.
    Use the two facts to obtain a single interpretation satisfying the
-   [laws](OneAnswer.lean). Require actual values, byte bounds, and a
+   [laws](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean). Require actual values, byte bounds, and a
    legal entry for every argument. Try the theorem for arbitrary storage
    bounds within a machine word. Use neither a premise about triples nor
    a test of a particular answer. Distinguish this total interpretation

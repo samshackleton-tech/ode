@@ -48,7 +48,7 @@ the following three inequalities:
     1024q ≥ n      z ≥ q      z ≥ 1 − n
 
 They imply `1025z ≥ 1`. Since `z` is an integer, it cannot be zero.
-This is the first arithmetic deduction in [DelayProofs.lean](DelayProofs.lean).
+This is the first arithmetic deduction in [DelayProofs.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayProofs.lean).
 There is no OR instruction in the caller. The OR is a way to reason
 about the counter's promise, not a claim about its implementation.
 
@@ -80,7 +80,7 @@ does not count the proofs that justify putting them together.
 
 ## What Carol can conclude
 
-[DelayLocal.service](DelayLocal.lean) takes both local verdicts, the
+[DelayLocal.service](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayLocal.lean) takes both local verdicts, the
 match to the decoded code and the count service as premises. It applies
 the verifier's soundness theorems for execution and trace, then
 [connects the cases at length one](results-delay-cases.md). This proves
@@ -98,7 +98,7 @@ and the ordinary delivery remains blocked.
 
 ## Attempts to break the argument
 
-On each host the [controls](DelayTrials.lean) removed each of the 70
+On each host the [controls](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayTrials.lean) removed each of the 70
 items and each of the 164 arithmetic steps separately. They also changed
 each of the 200 starting rows separately. None of the resulting 434
 deductions passed. All twelve transfers to a different case or processor

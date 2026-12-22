@@ -21,7 +21,7 @@ already exists.
 
 ## What Bob proved
 
-The [interfaces](session_order.py) give the operations local names.
+The [interfaces](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_order.py) give the operations local names.
 They describe a byte as a full word below 256. At a call, Bob can rely
 on the C register convention and a stack allowance of zero bytes below
 the callee's entry pointer. The arguments must stay out of the
@@ -32,7 +32,7 @@ the three operations. Bob's inner contract asks for
 
     answer(absorb(absorb(initial(a), b), c))
 
-1. [SessionOrder.parametric](SessionOrder.lean) proves that the ordinary
+1. [SessionOrder.parametric](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionOrder.lean) proves that the ordinary
    verifier accepts the decoded caller given the three declarations,
    **for every choice of the three expression bodies**. Their names,
    parameters and positions are fixed. Each call gives the verifier a
@@ -41,17 +41,17 @@ the three operations. Bob's inner contract asks for
    stops the calculation after the first call and proves that either
    value of a trace mark lets the rest pass. The verifier itself does not
    change.
-2. [SessionMeaning.commission](SessionMeaning.lean) requires the three
+2. [SessionMeaning.commission](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionMeaning.lean) requires the three
    services and one relation between the storage byte and the checksum.
    The supplier must show that starting relates the reply to `a`, feeding
    advances the checksum by XOR, and reading returns it. The theorem
    gives Bob's routine Carol's contract. The three definitions no longer
    appear in the conclusion. This includes the permissions, stack,
    register preservation, termination and trace guarantees.
-3. [CallDiary.actual](CallDiary.lean) relates the verifier's register
+3. [CallDiary.actual](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CallDiary.lean) relates the verifier's register
    expressions to the arguments and replies in an execution. Forget the
    record and one gets exactly the existing machine executions. No new
-   event goes into the trace. [SessionProtocol.protocol](SessionProtocol.lean)
+   event goes into the trace. [SessionProtocol.protocol](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionProtocol.lean)
    shows that each reply is passed on as agreed. The same relation works
    at all three intermediate states. With the chosen library linked in
    the model, every visit to a role uses the program with its selected
@@ -65,10 +65,10 @@ compares runs of the same program, not different libraries.
 
 ## The freeze
 
-The [source](session_client.ode) states Carol's external result. The
-[driver](session_caller.py) compiles the client, packs the inner
+The [source](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_client.ode) states Carol's external result. The
+[driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_caller.py) compiles the client, packs the inner
 contracts and the complete caller records into `.ode.proof`, and decodes
-that object. The lab applies [SessionCaller.freeze](SessionCaller.lean)
+that object. The lab applies [SessionCaller.freeze](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionCaller.lean)
 only after matching the decoded function, including every effect, operand
 binding, next address, feature requirement, contract and proof item,
 and checking the declarations and Carol's separately decoded order.

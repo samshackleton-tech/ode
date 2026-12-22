@@ -53,4 +53,4 @@ python3 paper/EXPERIMENTS/operation_boundary.py prep out/full.proof named \
     spec.cswap_w spec.fe_add_w spec.fe_sub_w spec.fe_mul_w spec.fe_a24_w
 ```
 
-The [experiment](operation_boundary.py) adds no source construct or verification rule. No new hardware or live cOder trial was run. This is the same corrected experimental copy, not evidence for the original task identity.
+The [experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/operation_boundary.py) adds no source construct or verification rule. No new hardware or live cOder trial was run. This is the same corrected experimental copy, not evidence for the original task identity.

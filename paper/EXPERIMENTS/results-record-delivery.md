@@ -52,4 +52,4 @@ python3 paper/EXPERIMENTS/record_delivery.py loop
 ODE_PROOF_CACHE=0 sh run-tests.sh
 ```
 
-The [comparison](record_delivery.py) prints five acceptance bits for each file trial, then the two audit bits and `same` or `changed` where applicable. A stream trial has one bit. `!` marks a process or framing error. For the earlier reading, build `1634795` in another directory, copy only `record_delivery.py` into its `paper/EXPERIMENTS/`, and point it at the same loop directory. It reports 54 rows differing from the rule and exits 1. The repaired readers report zero and exit 0.
+The [comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/record_delivery.py) prints five acceptance bits for each file trial, then the two audit bits and `same` or `changed` where applicable. A stream trial has one bit. `!` marks a process or framing error. For the earlier reading, build `1634795` in another directory, copy only `record_delivery.py` into its `paper/EXPERIMENTS/`, and point it at the same loop directory. It reports 54 rows differing from the rule and exits 1. The repaired readers report zero and exit 0.

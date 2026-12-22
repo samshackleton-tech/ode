@@ -38,7 +38,7 @@ and `^` mean remainder, integer quotient and bitwise XOR.
     feed(s, b)      (s % 256) ^ b        ((s % 256) ^ b) + 256
     readout(s)      s % 256              (s % 256) ^ (s / 512)
 
-[Low](wide/low.ode) keeps a byte. [Stamp](wide/stamp.ode) sets bit
+[Low](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/low.ode) keeps a byte. [Stamp](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/stamp.ode) sets bit
 eight on the first feed and keeps it set. Its readout ignores that bit
 but folds in the bits above it.
 
@@ -55,11 +55,11 @@ the same as the first, since XOR with zero changes nothing. But the
 second answer is just the low byte. The first is that byte XOR the
 quotient by 512. They agree **exactly below 512**.
 
-The [Lean proof](Stamp.lean) shows that the states required by the
+The [Lean proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Stamp.lean) shows that the states required by the
 past and those allowed by the future coincide. All 512 must have the
 meanings just given. None of the other 65,024 can have one.
 
-The supplier uses a mathematical map `P` in [four facts](WideOrder.lean).
+The supplier uses a mathematical map `P` in [four facts](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideOrder.lean).
 Bob's caller never evaluates `P`. The first two facts concern start,
 the last two feed. The definitions `initial`, `absorb` and `answer`
 describe the three operations.
@@ -81,7 +81,7 @@ it takes that state to zero. For this trial the supplier writes `z % k`
 for `P(z)`, with a positive divisor at most 65,536. **Only `k = 512`
 works for Stamp.** Low uses 256.
 
-The [general proof](WideFacts.lean) explains why a remainder does
+The [general proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideFacts.lean) explains why a remainder does
 not work for every library: it cannot omit a bad state below a needed
 one. The mathematical characterization does not say that every map
 can be written or proved with ordinary records.
@@ -103,14 +103,14 @@ argument itself.
 
 We changed `512` to `511` here alone. Each assertion was still true.
 Both ordinary verifiers still established the application. But the
-[fixed test](WideReceipt.lean) for the running agreement requires the
+[fixed test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideReceipt.lean) for the running agreement requires the
 same divisor throughout. It gave **no proof found**. Restoring that
 one byte restored **shown**. In Low, changing just the start divisor
 from 256 to 257 had the same effect.
 
 The distinction is between a missing proof of the prescribed form and
 a wrong result. The separate proof about Stamp uses the three specific
-definitions and the verified [machine calls](LawCalls.lean). We applied
+definitions and the verified [machine calls](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawCalls.lean). We applied
 it to the original file without the four facts, the file with them and
 the one with the changed digit, on both targets. It gives exactly the
 same running agreement in all six cases. The fixed test has no special
@@ -118,7 +118,7 @@ case for Stamp.
 
 ## What the proof costs
 
-Each [producer](wide/supply.py) had its own source, the order and the
+Each [producer](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/supply.py) had its own source, the order and the
 tools, but no caller code or proof. We assembled only from objects,
 using the two frozen callers. Each recipient got one object, an
 architecture and Carol's contract ID. All evidence came from that
@@ -147,7 +147,7 @@ they differ only in the six occurrences of the divisor.
 
 ## What the controls distinguish
 
-On both Linux x86-64 and Apple silicon, the [trial](wide/trial.py)
+On both Linux x86-64 and Apple silicon, the [trial](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/trial.py)
 reproduced all four complete deliveries. On each host:
 
 * Removing **one deduction** stopped both ordinary verifiers in all
@@ -179,7 +179,7 @@ arguments broke the intended proofs. The originals passed again.
 
 Carol relies on the readers, tables, decoders and comparisons for the
 correspondence between the object and the decoded jobs. The additional
-question has a [soundness proof](WideSound.lean), not a second
+question has a [soundness proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideSound.lean), not a second
 implementation. These results concern the machine models, not hardware
 or a general linker. We used explicit deductions throughout. The trial
 required neither proof search at receipt nor a new verification rule.
@@ -206,7 +206,7 @@ export ODE_PROOF_CACHE=0
 python3 -IB paper/EXPERIMENTS/wide/trial.py wide-callers positive
 ```
 
-The [recipient](wide/accept.py) needs no supplier source, trial driver
+The [recipient](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/accept.py) needs no supplier source, trial driver
 or extra modules for Stamp. For example, to check one delivery:
 
 ```sh

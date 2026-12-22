@@ -31,9 +31,9 @@ At length 1,025, a reply of one makes `r` too large to describe a chunk. The cal
 
 ## All the alternatives
 
-[DelayMath.lean](DelayMath.lean) proves this classification for every length from zero through `2^64 − 1` and every proposed reply. It requires both arms of the selection to be safe to compute.
+[DelayMath.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayMath.lean) proves this classification for every length from zero through `2^64 − 1` and every proposed reply. It requires both arms of the selection to be safe to compute.
 
-* The promised count always works. It gives the actual pending size and exactly the [least delay for guaranteed restoration](BlakeRestore.lean), at most 960 bytes. The delay is still a distance when Bob cannot legally append that much input.
+* The promised count always works. It gives the actual pending size and exactly the [least delay for guaranteed restoration](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeRestore.lean), at most 960 bytes. The delay is still a distance when Bob cannot legally append that much input.
 * At length `1024 × k`, a reply of `k + 1` also fits the arithmetic. It gives a wait of zero instead of one.
 * At length `1024 × k + 1`, a reply of `k` also fits. It gives the correct wait of zero.
 

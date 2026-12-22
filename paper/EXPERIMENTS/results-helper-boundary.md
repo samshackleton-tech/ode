@@ -22,7 +22,7 @@ The move supplies the helper’s second argument. The jump uses the caller’s r
 
 Take a legal initial state with zero in the second argument register. Skipping the first move gives `(1 + 0) × 2 = 2`. Skipping the second gives `(1 + 1) + 1 = 3`: the helper left the first copy of 1 in that register. Both ordinary verifiers stopped at the caller’s arithmetic proof.
 
-A failed proof alone would not show that the promise was false. [HelperDelivery.wrong](HelperDelivery.lean) proves that the program breaks the contract by exhibiting a legal input and an execution in the machine model. We obtained both counterexamples for every delegating build. Only the correct objects went to processors.
+A failed proof alone would not show that the promise was false. [HelperDelivery.wrong](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/HelperDelivery.lean) proves that the program breaks the contract by exhibiting a legal input and an execution in the machine model. We obtained both counterexamples for every delegating build. Only the correct objects went to processors.
 
 ## What the proof needs at the jump
 
@@ -50,7 +50,7 @@ We then changed `together` to `b + a`. Both deliveries worked. Exactly one line 
 
 ## What Carol can establish
 
-The [assembler](compose_pair.py) takes two object/proof pairs, the target and two independently chosen contract IDs. It preserves the supplied proof sections. The [driver](helper_delivery.py) checks the code, padding, symbol extents, transfer targets and relocations. It compares each decoded function, including its contract, bindings and proof, with the corresponding part of the assembly. The helper comes first in verification order; the caller comes first in memory.
+The [assembler](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/compose_pair.py) takes two object/proof pairs, the target and two independently chosen contract IDs. It preserves the supplied proof sections. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/helper_delivery.py) checks the code, padding, symbol extents, transfer targets and relocations. It compares each decoded function, including its contract, bindings and proof, with the corresponding part of the assembly. The helper comes first in verification order; the caller comes first in memory.
 
 `HelperDelivery.assembled` establishes the caller’s execution and trace guarantees in that placement. It does **not** assume a verdict for the combined job. Separately, Carol’s ordinary `ode audit` checks the entire delivery with both verifiers. The isolated audit runs without either producer’s source, compiler or prover. The additional Lean experiment uses the original caller statement and the decoded jobs. Its theorem does not cover ELF decoding, physical linking, loading or hardware.
 

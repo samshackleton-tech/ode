@@ -1,6 +1,6 @@
 # Choose the cases, not the registers
 
-The cOder can now give the [experimental producer](named_cases.py) two names:
+The cOder can now give the [experimental producer](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/named_cases.py) two names:
 
 ```sh
 paper/EXPERIMENTS/named_cases.py try changed arm64 trial a b
@@ -35,7 +35,7 @@ The [earlier driver](results-proof-choice.md) offered both columns at once in th
 
 ## Names have scope
 
-The [entry reader](CaseInputs.lean) asks `symEnv` for the symbolic values of the decoded machine function's arguments. Only number arguments with an explicit upper bound of 2, exclusive, qualify. The producer gets each source name from the canonical glossary. It does not look at the current contents of the input registers: on AArch64, for example, the first instruction already writes over `x0`.
+The [entry reader](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CaseInputs.lean) asks `symEnv` for the symbolic values of the decoded machine function's arguments. Only number arguments with an explicit upper bound of 2, exclusive, qualify. The producer gets each source name from the canonical glossary. It does not look at the current contents of the input registers: on AArch64, for example, the first instruction already writes over `x0`.
 
 We renamed the machine arguments `left` and `right`, leaving the formals `a` and `b` in the mathematical definition. The original instruction `a b` now failed at name resolution. `left right` reproduced the original proof. We also exchanged the machine argument spellings, without exchanging their positions in the calculation. Now the literal instruction `a b` reproduced the **reversed** proof. The object and decoded statement stayed identical in both tests.
 
@@ -57,6 +57,6 @@ The [registered comparison](prereg-named-cases.md) used the production tools fro
 
 ## Scope and reproduction
 
-Run `paper/EXPERIMENTS/named_cases.py suite trials` with a fresh directory after building the ordinary tools. The script includes the three [fixed sources](prereg-proof-choice.md) by reference. The command above is for the laboratory, not an `ode` option. The shared [return driver](proof_choice.py) relies on the simple return shapes of these examples. It checks every split position by replay. A proof of a loop, a comparison of computed values rather than inputs, or a return with a different proof structure may need a different argument.
+Run `paper/EXPERIMENTS/named_cases.py suite trials` with a fresh directory after building the ordinary tools. The script includes the three [fixed sources](prereg-proof-choice.md) by reference. The command above is for the laboratory, not an `ode` option. The shared [return driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/proof_choice.py) relies on the simple return shapes of these examples. It checks every split position by replay. A proof of a loop, a comparison of computed values rather than inputs, or a return with a different proof structure may need a different argument.
 
 This is evidence that the cOder can direct a proof by source name. It is not evidence that cOders work faster with this tool, that every hard comparison should be divided into cases or that the verifier should know the names.

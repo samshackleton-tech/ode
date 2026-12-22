@@ -2,7 +2,7 @@
 
 A caller needs the XOR of the bytes entered so far. May its agreement say just that, or must it also say how the stored state represents the answer?
 
-**For this experiment the agreement can say just that.** In [XorClient.lean](XorClient.lean), `Correct` asks that the query after every finite input list return its XOR, starting at zero. There is no mention of an encoding, a representation predicate or even the number of storage states. [The registration](prereg-accord-xor.md) fixes three total, deterministic operations, a query that leaves the state alone, and exclusive use of the state.
+**For this experiment the agreement can say just that.** In [XorClient.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/XorClient.lean), `Correct` asks that the query after every finite input list return its XOR, starting at zero. There is no mention of an encoding, a representation predicate or even the number of storage states. [The registration](prereg-accord-xor.md) fixes three total, deterministic operations, a query that leaves the state alone, and exclusive use of the state.
 
 ## A proof technique need not be part of the agreement
 

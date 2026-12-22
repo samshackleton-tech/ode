@@ -1,6 +1,6 @@
 # One program meets both contracts
 
-In the shared x86-64 layout the two packing calls enter at address 4256 in the model. One asks for a promise about a six-word temporary, the other a promise about a five-word input. [Theorem `Reduction.one_program`](ReductionMeaning.lean) establishes both promises for **the very same program `p`**:
+In the shared x86-64 layout the two packing calls enter at address 4256 in the model. One asks for a promise about a six-word temporary, the other a promise about a five-word input. [Theorem `Reduction.one_program`](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) establishes both promises for **the very same program `p`**:
 
 ```text
 Meets world pieces first.contract  defs p
@@ -17,7 +17,7 @@ A call looks up its target by name. Keep the world fixed, including that lookup.
 
 ## Where the instructions are
 
-The [registered comparison](prereg-one-program.md) used all eight [pinned jobs](prereg-five-words.md), both ordinary verifiers and the complete certificates. The [driver](five_words.py) read the symbol offsets and extents from each audited object. We set the section origin to 4096. These are model addresses, not addresses observed on hardware. Both call orders gave the following placements. The packing columns follow call order, not argument type.
+The [registered comparison](prereg-one-program.md) used all eight [pinned jobs](prereg-five-words.md), both ordinary verifiers and the complete certificates. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/five_words.py) read the symbol offsets and extents from each audited object. We set the section origin to 4096. These are model addresses, not addresses observed on hardware. Both call orders gave the following placements. The packing columns follow call order, not argument type.
 
 | Target | Layout | Fold | First pack | Second pack | Export |
 |---|---|---:|---:|---:|---:|

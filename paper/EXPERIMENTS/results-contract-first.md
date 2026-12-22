@@ -28,9 +28,9 @@ The sizes below are in bytes. The last column gives the two instruction offsets,
 
 Both relocations name the full symbol of the first contract. The x86-64 fields at 5 and 16 are `PLT32` with addend −4. The AArch64 fields at 8 and 20 are `CALL26` with addend zero. The supplier symbol has no section. The one function in the object exports the full symbol of the second contract.
 
-[The driver](contract_first.py) maps the import to the scalar signature for this experiment. It uses the ordinary parser, lowering passes, instruction tables, decoder and prover. It supplies no register agreement beyond the C ABI. This is not a new import mode of `ode pack`. In the decoded statement `fn` introduces a name and its contract. The first declaration has no instruction or proof; only its name and contract enter the list of premises. The only implementation passed to `verdictFrom` is Bob's.
+[The driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/contract_first.py) maps the import to the scalar signature for this experiment. It uses the ordinary parser, lowering passes, instruction tables, decoder and prover. It supplies no register agreement beyond the C ABI. This is not a new import mode of `ode pack`. In the decoded statement `fn` introduces a name and its contract. The first declaration has no instruction or proof; only its name and contract enter the list of premises. The only implementation passed to `verdictFrom` is Bob's.
 
-[ContractFirst.caller](ContractFirst.lean) applies the existing [soundness theorem](../../proof-core/SoundTop.lean). In any model world where Bob's name selects his code and the other name selects a program that fits and meets the required contract there, Bob's function runs to return from every admitted entry. It uses the original permissions and leaves the original postcondition, with four times the input in `rax` or `x0`. The test matches both complete decoded contracts to independent Lean definitions, including the target, stack limits and trace policies. The theorem concerns the decoded job, not ELF parsing, contract translation, physical linking or execution. It does not supply the missing program or establish a common trace for a future pair.
+[ContractFirst.caller](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ContractFirst.lean) applies the existing [soundness theorem](../../proof-core/SoundTop.lean). In any model world where Bob's name selects his code and the other name selects a program that fits and meets the required contract there, Bob's function runs to return from every admitted entry. It uses the original permissions and leaves the original postcondition, with four times the input in `rax` or `x0`. The test matches both complete decoded contracts to independent Lean definitions, including the target, stack limits and trace policies. The theorem concerns the decoded job, not ELF parsing, contract translation, physical linking or execution. It does not supply the missing program or establish a common trace for a future pair.
 
 ## What failed, and why
 
@@ -41,7 +41,7 @@ Both relocations name the full symbol of the first contract. The x86-64 fields a
 
 ## Freeze and reproduction
 
-Base `d9ad2d2`. Before writing either supplier we froze the SHA-256 digests of the two objects, statements and proofs in `FROZEN` in [contract_first.py](contract_first.py). These identify files; the two contract IDs remain BLAKE3 hashes of canonical text. With both verifiers, `odeprove` and `SoundTop` built, run from the repository root:
+Base `d9ad2d2`. Before writing either supplier we froze the SHA-256 digests of the two objects, statements and proofs in `FROZEN` in [contract_first.py](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/contract_first.py). These identify files; the two contract IDs remain BLAKE3 hashes of canonical text. With both verifiers, `odeprove` and `SoundTop` built, run from the repository root:
 
 ```sh
 ODE_PROOF_CACHE=0 python3 paper/EXPERIMENTS/contract_first.py NEW_DIRECTORY

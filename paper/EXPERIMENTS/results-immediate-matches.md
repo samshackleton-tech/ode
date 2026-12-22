@@ -41,7 +41,7 @@ The new producer selected the right value after the old position had ceased to m
 
 Both ordinary verifiers accepted the successful ladder prefixes and the full programs on the [same corrected experimental object and expected ID](results-ladder-continuation.md). The inverse and export sections were reused only after generating the ladder proof. The whole certificate has BLAKE3 `rxwmo4iw4otwchvfsh5dgpv7mav3mjghylfk6ar6u27komovoifa`; with the table perturbation it has BLAKE3 `4htink3xet774mbrhuintswok647sncejj7qu7lwu5j77vygudwq`. No enrolled task, native test count or live score changed.
 
-The [driver](immediate_matches.py) builds only the experimental adviser. It pins the input Lean source, puts the diagnostic in a new directory, and restores the ordinary session executable before verification. Use the earlier `prep` and `out/full.proof` as in the [operation test](results-operation-boundary.md):
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/immediate_matches.py) builds only the experimental adviser. It pins the input Lean source, puts the diagnostic in a new directory, and restores the ordinary session executable before verification. Use the earlier `prep` and `out/full.proof` as in the [operation test](results-operation-boundary.md):
 
 ```sh
 python3 paper/EXPERIMENTS/immediate_matches.py build lab

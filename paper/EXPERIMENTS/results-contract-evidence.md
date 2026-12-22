@@ -14,9 +14,9 @@ Let `B = 2^51`. The inputs are natural numbers `x < B` and `c < 8`. The result m
 4   -1 ≥ 0                          2 + 3, a contradiction
 ```
 
-The bound is tight: take `x = B - 1` and `c = 7`. The two deductions are `s 0 1 1 19 1` and `s 2 1 3 1 1` in an ordinary `.proof`. [The Lean experiment](ContractEvidence.lean) proves the mathematical result with `Arithmetic.refutes_sound`, proves the exact expression has that bounded value, and emits the same rows and steps it used. It does this before any object exists.
+The bound is tight: take `x = B - 1` and `c = 7`. The two deductions are `s 0 1 1 19 1` and `s 2 1 3 1 1` in an ordinary `.proof`. [The Lean experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ContractEvidence.lean) proves the mathematical result with `Arithmetic.refutes_sound`, proves the exact expression has that bounded value, and emits the same rows and steps it used. It does this before any object exists.
 
-[The driver](contract_evidence.py) places the two columns at the C ABI argument positions: `rdi, rsi` on x86-64 and `x0, x1` on AArch64. It writes the arithmetic evidence needed by the instructions separately, from the cOder's list of intermediate linear expressions. It does not copy any part of the automatic proof. It then presents each complete certificate to both existing verifiers against this expected contract:
+[The driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/contract_evidence.py) places the two columns at the C ABI argument positions: `rdi, rsi` on x86-64 and `x0, x1` on AArch64. It writes the arithmetic evidence needed by the instructions separately, from the cOder's list of intermediate linear expressions. It does not copy any part of the automatic proof. It then presents each complete certificate to both existing verifiers against this expected contract:
 
 ```ode
 contract (a0: u64<0..2251799813685248>, a1: u64<0..8>) -> u64<0..2251799813685381> {

@@ -32,7 +32,7 @@ the reading correctly and stays below `k`. If `j ≤ k`, every starting
 state lies in the range where the feed proof applies. Induction on
 the message gives the result.
 
-The [transfer theorem](TwoMaps.lean) needs less. It works for any two
+The [transfer theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/TwoMaps.lean) needs less. It works for any two
 maps for which every state kept by the first is kept by the second.
 Here, kept means that the state itself is the only possible result.
 The maps may even be relations. The operations can be partial but must
@@ -42,16 +42,16 @@ not suffice.
 
 ## The original files
 
-The [fixed procedure](WideReceipt.lean) requires **one common divisor**
+The [fixed procedure](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideReceipt.lean) requires **one common divisor**
 in all the relevant entry checks. We left that procedure alone. A
-[separate proof](BoundEntries.lean) takes just the verified operations
+[separate proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BoundEntries.lean) takes just the verified operations
 in the same placement. It reads A and B at entry to start, C and D at
 entry to feed. The operations still owe their contracts throughout
 the declared ranges. In particular, feed and readout must accept all
 65,536 stored words. From their verified results the proof derives the
 two promises about actual calls.
 
-We applied the [new argument](BoundReceipt.lean) to the same objects
+We applied the [new argument](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BoundReceipt.lean) to the same objects
 as before, on x86-64 and AArch64. Each row below describes two files,
 one for each target. The ordinary application was **shown** in every
 case. The last column asks what follows for the running agreement and
@@ -65,7 +65,7 @@ Bob's caller by comparing the bounds after checking the four facts.
 | Stamp | 511 | 512 | no proof found | shown |
 
 In the other four files, with no extra facts, neither argument applies.
-The last row discharges the premise of [Bob's proof](WideFreeze.lean)
+The last row discharges the premise of [Bob's proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideFreeze.lean)
 without using the formulas for Stamp, a sample reply or the success of
 the three-byte computation. The third row makes **no negative claim**
 about Low. Its actual starts all fit. The bound 257 alone would allow
@@ -75,7 +75,7 @@ one that did not.
 
 Consider **all** total deterministic libraries with `n` storage values,
 numbered from zero, and any `j` and `k` from 256 through `n`. The
-[sharp bounds](TwoBounds.lean) distinguish two questions:
+[sharp bounds](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/TwoBounds.lean) distinguish two questions:
 
 * The four facts alone force correct replies exactly when `j ≤ k`.
 * Add correct replies on all triples. That suffices exactly when
@@ -101,7 +101,7 @@ not be a possible start.
 ## The price of observing replies
 
 If `j = n = k + 1`, the four facts leave room for an error, and the
-[exact worst case](BoundQuestions.lean) is 65,536 questions. Each
+[exact worst case](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BoundQuestions.lean) is 65,536 questions. Each
 question starts afresh and reveals only the final reply. Take all
 ordered pairs of bytes and append zero to each. The argument above
 proves sufficiency.
@@ -116,7 +116,7 @@ replies are right.
 
 ## A finite cross-check
 
-We [enumerated](two_bounds.py) total operations for one-bit inputs and
+We [enumerated](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/two_bounds.py) total operations for one-bit inputs and
 replies. There are 16,829,960 tables in all for two, three and four
 storage values. A failed immediate reading rules out every choice of
 feed for that start and readout. For the remaining tables we followed
@@ -181,7 +181,7 @@ Start with the [frozen wider callers](results-wide-receipt.md#reproduction)
 in `wide-callers` and the two
 [ordinary verifiers](results-answer-receipt.md#reproduction). From the
 repository root, run the finite calculation, build the proofs and repeat
-the [object comparison](wide/bounds.py). Only the experiment rebuilds
+the [object comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/bounds.py). Only the experiment rebuilds
 the suppliers. Each recipient gets one object, the target and Carol's
 contract ID. All proof records come from that object's `.ode.proof`.
 

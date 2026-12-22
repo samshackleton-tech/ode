@@ -1,7 +1,7 @@
 # Can the proof choose which states matter?
 
 Base `229d6cc`. The [two entry laws](results-entry-laws.md) give a
-meaning to every storage value. But a [spare state](LawReading.lean)
+meaning to every storage value. But a [spare state](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawReading.lean)
 that Bob never reaches can break those laws while every message still
 gives the right answer. Can we ask for exactly the original agreement
 without giving Bob a representation to maintain?
@@ -10,7 +10,7 @@ without giving Bob a representation to maintain?
 
 Start consumes the first byte. Feed consumes another. Readout returns
 the XOR so far. The operations need only work within one session.
-Keep the [relations on bytes](OneAnswer.lean) and allow an arbitrary
+Keep the [relations on bytes](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean) and allow an arbitrary
 storage type. All operations are deterministic where defined. They may
 lack results. There is no premise about messages of any length.
 
@@ -29,7 +29,7 @@ no result. This is mathematics, not proposed syntax.
 
 ## Predictions to test in Lean
 
-1. Such a `P` exists exactly when one [interpretation](OneAnswer.lean)
+1. Such a `P` exists exactly when one [interpretation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean)
    works for start, feed and readout. Try to recover it from the fixed
    points of `P` that have readouts. Account for the existence of each
    result used; in particular, a missing result on both sides of C does

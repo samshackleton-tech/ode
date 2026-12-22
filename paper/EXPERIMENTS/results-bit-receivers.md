@@ -39,7 +39,7 @@ These are the largest initial ranges of inputs on which **every implementation**
 | 0 or 2 | 0 and 1 | 2 gives 1 |
 | 1 or 3 | 0 only | 1 gives 0 |
 
-This follows from a more general result in [BitPromise.lean](BitPromise.lean). Suppose a program meets a scalar contract for every 64-bit word below `m`. Ask for another expression for the result on the words below `n`, where `n ≤ m`. Keep the machine conditions above, with no buffers, definitions or read-only data.
+This follows from a more general result in [BitPromise.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BitPromise.lean). Suppose a program meets a scalar contract for every 64-bit word below `m`. Ask for another expression for the result on the words below `n`, where `n ≤ m`. Keep the machine conditions above, with no buffers, definitions or read-only data.
 
 * If both expressions give a common value on every word in the smaller range, the program supplies the second service. The proof transfers permissions, preservation and the trace guarantee as well as the numerical result.
 * Conversely, put the programs at or above 4,096, as in our study. Every word in the intersection of the two domains has a legal entry. If the same entry point supplies both services, both expressions must describe the value in the **same register at the same return**. So they agree throughout the intersection.
@@ -56,7 +56,7 @@ Dave can use one plan for both. Let `d` be 4 or 2 and `q = floor((a + d − 1) /
 1 − d  ≤  d (q − a)  ≤  d − 1.
 ```
 
-The only multiple of `d` in that interval is zero. Hence `q = a`. For receiver 0 the remaining division by 2 has quotient zero, so the remainder too is `a`. The [producer](bit_receivers.py) writes out the additions and integer divisions directly. No case split is needed in the proof or in the code.
+The only multiple of `d` in that interval is zero. Hence `q = a`. For receiver 0 the remaining division by 2 has quotient zero, so the remainder too is `a`. The [producer](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/bit_receivers.py) writes out the additions and integer divisions directly. No case split is needed in the proof or in the code.
 
 Here are the counts for **one caller section**, including its header. Each argument has three groups of deductions. The step sequences match across processors; the numbered columns in the premises differ.
 
@@ -66,7 +66,7 @@ Here are the counts for **one caller section**, including its header. Each argum
 | Receiver 2, original contract | 25 | 23 | 2,215 | 3,709 |
 | Receiver 0, original contract | 42 | 43 | 4,355 | 7,335 |
 
-The six-step proof **moves** an obligation. It does not make it disappear. The [Lean replay](BitReceivers.lean) proves the smaller promise from the receiver’s own verdict, then establishes the service using the common argument. The ordinary audit checks the longer argument against the original contracts. The table does not charge the first row for the separate Lean proof, and it gives no lower bound on proof size.
+The six-step proof **moves** an obligation. It does not make it disappear. The [Lean replay](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BitReceivers.lean) proves the smaller promise from the receiver’s own verdict, then establishes the service using the common argument. The ordinary audit checks the longer argument against the original contracts. The table does not charge the first row for the separate Lean proof, and it gives no lower bound on proof size.
 
 ## What did Carol buy?
 
@@ -79,11 +79,11 @@ The sender’s answer plays no role in the common argument. Its code is still in
 
 The [registration](prereg-bit-receivers.md) fixes the comparison. We reproduced all 36 changed objects, byte for byte, and all 72 previous model returns and ordered traces. Only cases 00, 02 and 22 with two calls to the receiver worked on each target. The digits give the original sender and receiver numbers. Bob’s [caller files](results-bit-client.md) were neither rebuilt nor given new proofs. We used no changed object on hardware. The theorems concern decoded programs, not the file readers, loader or physical processor.
 
-We tried all six new caller sections on all 36 objects, keeping each object’s supplier sections. Of 216 comparisons, ten passed: the six intended matches and four exchanges between 02 and 22 on the same target. These exchanges used identical caller deductions. All 72 attempts to use a short argument directly against the original contracts failed, as did all 36 previous proofs. Both engines agreed. The separate audit installation needed only the object, proof and expected contract, with the [ordinary audit tools](delivery.py).
+We tried all six new caller sections on all 36 objects, keeping each object’s supplier sections. Of 216 comparisons, ten passed: the six intended matches and four exchanges between 02 and 22 on the same target. These exchanges used identical caller deductions. All 72 attempts to use a short argument directly against the original contracts failed, as did all 36 previous proofs. Both engines agreed. The separate audit installation needed only the object, proof and expected contract, with the [ordinary audit tools](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delivery.py).
 
 We increased the constant of each of 184 premise rows and the first multiplier of each of 178 steps in the six direct arguments, one change at a time. Both engines refused every change at the caller’s arithmetic. We checked 25 changes to the promise proofs and 24 to the delivery proofs. Of 58 changes to the decoded inputs and certificates, 50 stopped replay and eight CRLF copies gave the same report. All 12 axiom reports used only standard axioms.
 
-Two builds on each of two hosts agreed byte for byte. The following SHA-256 digests identify the compact sorted [file maps](bit_client.py) or the individual log. The six object/proof pairs total 34,112 bytes. The two short arguments are laboratory inputs, not complete deliveries.
+Two builds on each of two hosts agreed byte for byte. The following SHA-256 digests identify the compact sorted [file maps](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/bit_client.py) or the individual log. The six object/proof pairs total 34,112 bytes. The two short arguments are laboratory inputs, not complete deliveries.
 
 ```text
 36 earlier control objects   c3515388059bdf8643ed876d92cd0ba14a265e25624e7246ce3b9e7d031faf16

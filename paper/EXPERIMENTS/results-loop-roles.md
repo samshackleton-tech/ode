@@ -49,7 +49,7 @@ With the original entry evidence, both a named `cursor` and automatic selection 
 
 ## Reproduce
 
-The [driver](loop_roles.py) builds the [role selector](Advance.lean) into an isolated adviser, not into either verifier. With the earlier `prep` and `out/full.proof` artifacts and fresh result directories:
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/loop_roles.py) builds the [role selector](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Advance.lean) into an isolated adviser, not into either verifier. With the earlier `prep` and `out/full.proof` artifacts and fresh result directories:
 
 ```sh
 python3 paper/EXPERIMENTS/loop_roles.py build lab

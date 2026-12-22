@@ -2,7 +2,7 @@
 
 Feed a byte to one checksum service, switch to another, feed a second byte and switch back. The two services need not agree on how to store zero. The caller asks the outgoing service for the answer, saves that byte across the incoming start and feeds it to the new service. All three calls use the same two cells.
 
-**The original session agreements suffice for this caller.** The [frozen proof](results-relay-client.md) covers every finite plan, including a choice of supplier based on a previous answer. The [deployment proof](RelayDelivery.lean) now establishes those agreements for the actual decoded instructions in one program world. No new supplier, certificate, language feature or verifier rule was needed.
+**The original session agreements suffice for this caller.** The [frozen proof](results-relay-client.md) covers every finite plan, including a choice of supplier based on a previous answer. The [deployment proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/RelayDelivery.lean) now establishes those agreements for the actual decoded instructions in one program world. No new supplier, certificate, language feature or verifier rule was needed.
 
 This works because the answer to this particular service is a complete description of what future calls need, and entering that answer once restores it. Neither property follows from having a query operation.
 
@@ -46,7 +46,7 @@ A Linux replay began with just the 24 supplier files in a fresh input directory.
 
 ## Hardware
 
-For each architecture we used both assignments of the two services to the two indices and both feed implementations. The hosts produced identical binding reports, ordered trace samples and digests for all eight test images. The [harness](relay_delivery.py) checked each entry, gap and final extent. The drivers frozen at `f189be0` each ran their four matching images. The following counts combine the two hosts, counting one run per image.
+For each architecture we used both assignments of the two services to the two indices and both feed implementations. The hosts produced identical binding reports, ordered trace samples and digests for all eight test images. The [harness](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/relay_delivery.py) checked each entry, gap and final extent. The drivers frozen at `f189be0` each ran their four matching images. The following counts combine the two hosts, counting one run per image.
 
 | Initial sessions | Moves to a different index | Moves to the same index | Total moves | Total calls including ordinary use |
 |---:|---:|---:|---:|---:|

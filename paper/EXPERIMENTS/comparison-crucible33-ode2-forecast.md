@@ -58,7 +58,7 @@ Each task row covers four pairs per processor. The two model rows each cover twe
 
 All seven Zen 5 wins for the forecast side were Sol pairs. Four of the nine misses were on x86-64, all in Sol sessions. The other five were on Arm. Astra delivered in every x86-64 session. These small groups cannot separate model behavior from differences in service or the programs delivered.
 
-The [scoring procedure](forecast_score.py) takes the mean log ratio over placements, then over pairs, and exponentiates. Under the null of no effect, each of 12 task–model blocks can reverse both waves together. The primary fraction above enumerates all 2¹² choices. The six tasks are the problems studied; the waves are repetitions, not new problems.
+The [scoring procedure](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/forecast_score.py) takes the mean log ratio over placements, then over pairs, and exponentiates. Under the null of no effect, each of 12 task–model blocks can reverse both waves together. The primary fraction above enumerates all 2¹² choices. The six tasks are the problems studied; the waves are repetitions, not new problems.
 
 </details>
 
@@ -160,7 +160,7 @@ Of the 47 sessions that saw a forecast after a preview, 45 made another proof or
 
 The [workload](forecast.py) has eight equally weighted practice calls and eight separate evaluation calls per task. The simulator follows the decoded instructions, calls and byte dependencies for one invocation with hot data and correct branch prediction. We sealed every evaluation forecast before timing on the pinned Linux runners. We did not fit any parameter to these observations.
 
-The [driver](forecast_bench.py) placed the start and both alternatives at matched positions in eight layouts per pair. It checked the bytes in memory, including helpers, and compared results before and after timing. The [clock loop](forecast_clock.rs) ran 12 batches per placement, targeting 8 ms per batch. Each repetition made all eight calls. The clock includes the calling loop; no overhead was subtracted. The three processes ran in all six orders, then the original order and its reverse. All 576 placements per processor passed the quiet-load checks on the first attempt.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/forecast_bench.py) placed the start and both alternatives at matched positions in eight layouts per pair. It checked the bytes in memory, including helpers, and compared results before and after timing. The [clock loop](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/forecast_clock.rs) ran 12 batches per placement, targeting 8 ms per batch. Each repetition made all eight calls. The clock includes the calling loop; no overhead was subtracted. The three processes ran in all six orders, then the original order and its reverse. All 576 placements per processor passed the quiet-load checks on the first attempt.
 
 The `bench-hashes` clocks and comparison rule at `d4c88a44ad51f855fbdfd9569e3db0482dc14655` judged each set of 24 comparisons together. Time determines the verdict; cycles help explain it. The three processor files above give every `pNN` pair’s mean nanoseconds, cycles where available, estimates, dynamic instructions, sizes, image identities, three comparisons and retained starts. Repeated timings of identical bytes need not be numerically equal.
 
@@ -246,7 +246,7 @@ We compared the ten reader builds at `7f881ddd` with the objects measured in the
 
 **What is proved?** [Reading.certify](../../examples/reading/Reading.lean) and [BlockOrder.observed](../../examples/reading/BlockOrder.lean) connect the six mathematical answers to the decoded programs under the linking, loading, separation and entry assumptions. The two verifiers share the Python translation of the object and order. The Lean soundness argument covers the Lean verifier on the decoded statement, not that translation, the Rust verifier binary, the loader, the operating system or the processor.
 
-**What ran?** The [integration driver](forecast_use.py) verified each object and compared the loaded instructions with the verified bytes. Then it used the six functions to read their own evidence. Across 18 sets of six functions, including repeated starts, it recognized 8,005 eligible final additions in 12,006 arithmetic groups. It used the general integer reader 14,007 times. Python still directs the calls and does the general arithmetic. This is a test of a composition, not a proof of the whole reader.
+**What ran?** The [integration driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/forecast_use.py) verified each object and compared the loaded instructions with the verified bytes. Then it used the six functions to read their own evidence. Across 18 sets of six functions, including repeated starts, it recognized 8,005 eligible final additions in 12,006 arithmetic groups. It used the general integer reader 14,007 times. Python still directs the calls and does the general arithmetic. This is a test of a composition, not a proof of the whole reader.
 
 ### Where did the estimates go wrong?
 
@@ -301,7 +301,7 @@ The [engineering record](review-crucible33-ode2-forecast.md) gives the nine miss
 
 ## Evidence and reproduction
 
-The [protocol](prereg-crucible33-ode2-forecast.md) at `8614ae29b331b887d3c31d3ac955d36d9930cba0` fixes the [suite](suites/crucible33-ode2-forecast.json), tasks, practice material, assignment and 117 digests. All twelve starts passed both audits and native tests before the run. After it, [receipt](forecast_receipt.py) with proof reuse disabled reproduced all 87 deliveries byte for byte. It checked the embedded `.ode.ocl` and `.ode.proof` against the recipient’s chosen order and refused a wrong ID and missing evidence. The 4,513,407 native comparisons on the deliveries were tests, not proofs.
+The [protocol](prereg-crucible33-ode2-forecast.md) at `8614ae29b331b887d3c31d3ac955d36d9930cba0` fixes the [suite](suites/crucible33-ode2-forecast.json), tasks, practice material, assignment and 117 digests. All twelve starts passed both audits and native tests before the run. After it, [receipt](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/forecast_receipt.py) with proof reuse disabled reproduced all 87 deliveries byte for byte. It checked the embedded `.ode.ocl` and `.ode.proof` against the recipient’s chosen order and refused a wrong ID and missing evidence. The 4,513,407 native comparisons on the deliveries were tests, not proofs.
 
 The 96 attempts cost **$174.3468** including misses. The $400 admission guard did not fire. The [cost breakdown](review-crucible33-ode2-forecast.md#costs) separates preparation and review from the workflow comparison.
 

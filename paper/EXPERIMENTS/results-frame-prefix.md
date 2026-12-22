@@ -4,7 +4,7 @@ A [test in two disposable verifiers](prereg-frame-prefix.md) recovered the 40-by
 
 ## A small counterexample to compatibility
 
-The [control](frame_prefix.py) first builds a pair of words, then copies its first word through a helper. It deliberately writes the result and then overwrites it:
+The [control](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/frame_prefix.py) first builds a pair of words, then copies its first word through a helper. It deliberately writes the result and then overwrites it:
 
 ```ode
 duplicate(&out t, x)
@@ -59,7 +59,7 @@ On that last row the first 87 replies matched the 48/48 control. Before item 88 
 
 ## Reproduction
 
-Run `python3 paper/EXPERIMENTS/frame_prefix.py prepare OUT` in the original tree. Run `python3 paper/EXPERIMENTS/frame_prefix.py replay SPAN_BUILD OUT` in each tree with the same files. `SPAN_BUILD` is the output of the [extent driver](reduction_span.py) at the original rule. The driver checks the source digests and the specific differences in verdicts. The last column of each replay row is `shown` or the byte offset of a rejection.
+Run `python3 paper/EXPERIMENTS/frame_prefix.py prepare OUT` in the original tree. Run `python3 paper/EXPERIMENTS/frame_prefix.py replay SPAN_BUILD OUT` in each tree with the same files. `SPAN_BUILD` is the output of the [extent driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/reduction_span.py) at the original rule. The driver checks the source digests and the specific differences in verdicts. The last column of each replay row is `shown` or the byte offset of a rejection.
 
 <details>
 <summary>Exact experimental changes for a separate source copy</summary>

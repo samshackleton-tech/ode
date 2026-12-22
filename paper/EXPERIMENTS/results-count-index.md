@@ -36,20 +36,20 @@ On that word, Dave's first addition wraps to zero. Now `n == edge` and the final
 | 64 | 288,230,376,151,711,743 | 18,446,744,073,709,551,615 |
 | 1,024 | 18,014,398,509,481,983 | 18,446,744,073,709,551,615 |
 
-Those two wrapping instructions violate no promise. The input fails the precondition. The [execution witnesses](CountIndex.lean) come from `EndsP` derivations, separately from the proofs that the functions meet the contract.
+Those two wrapping instructions violate no promise. The input fails the precondition. The [execution witnesses](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountIndex.lean) come from `EndsP` derivations, separately from the proofs that the functions meet the contract.
 
 ## Exactly which promises can they share?
 
 Keep the same scalar interface: one input `i < m`, one word result, zero stack below entry, no buffers or definitions, and an argument kept out of the trace. Ask for an expression `f` that specifies the exact return value. Let `d` be 64 or 1,024.
 
-[CountIndex.frontier](CountIndex.lean) proves that **both programs supply this service if and only if**
+[CountIndex.frontier](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountIndex.lean) proves that **both programs supply this service if and only if**
 
 1. `m ≤ 2^64 − 1`, and
 2. for every `i < m`, `f` evaluates to `floor(i/d)`.
 
-For sufficiency, [restrict the two existing services](BitPromise.lean) and change the expression without changing its value. For necessity, within that range either program already determines the answer. Extend the range by one and the two executions above would force the same expression on the same input to have two different values. The argument works even when Alice and Dave target different processors.
+For sufficiency, [restrict the two existing services](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BitPromise.lean) and change the expression without changing its value. For necessity, within that range either program already determines the answer. Extend the range by one and the two executions above would force the same expression on the same input to have two different values. The argument works even when Alice and Dave target different processors.
 
-This is a result about exact answers. An agreement that allows several results on the final word is a different question. The [caller proof](BlakeCount.lean) needs exactly one numerical answer at every earlier index.
+This is a result about exact answers. An agreement that allows several results on the final word is a different question. The [caller proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeCount.lean) needs exactly one numerical answer at every earlier index.
 
 ## Check the evidence
 
@@ -70,6 +70,6 @@ Use the same `REF` and tools as in the [caller study](results-count-client.md). 
 ODE_PROOF_CACHE=0 python3 paper/EXPERIMENTS/count_index.py "$REF" suppliers
 ```
 
-Both hosts reproduced the same 16 files, 13,404 bytes. The [driver](count_index.py) pins the pairs, decodes the objects and checks the proofs. The Lean replay compares all four target pairings at each width. In controls, 22 changes to the formal argument stopped the proofs. Of 60 changes at replay, 52 stopped the comparison and eight CRLF conversions preserved the reading.
+Both hosts reproduced the same 16 files, 13,404 bytes. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/count_index.py) pins the pairs, decodes the objects and checks the proofs. The Lean replay compares all four target pairings at each width. In controls, 22 changes to the formal argument stopped the proofs. Of 60 changes at replay, 52 stopped the comparison and eight CRLF conversions preserved the reading.
 
 We have checked the implementations separately. The next step is to bind them to Bob's saved callers and check the compositions.

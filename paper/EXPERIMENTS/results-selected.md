@@ -2,13 +2,13 @@
 
 Bob orders one operation: double a number. Alice may implement it directly. Dave may call a helper. Carol must check all the delivered code. Does Bob need to assume a contract for Dave’s helper when he proves his two calls?
 
-**No.** [Selected.close](Selected.lean) takes a supplier verdict for the entire package and a client verdict conditional on just the selected imports. It establishes execution, trace and result guarantees for the client. It works for lists of functions, not just the doubling example. The supplier’s helper contracts need not occur in the client’s premises.
+**No.** [Selected.close](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean) takes a supplier verdict for the entire package and a client verdict conditional on just the selected imports. It establishes execution, trace and result guarantees for the client. It works for lists of functions, not just the doubling example. The supplier’s helper contracts need not occur in the client’s premises.
 
 This is the first part of the [registered test](prereg-helper-boundary.md). We proved the rule before writing the new supplier. The [caller and its proofs](results-contract-first.md) remain fixed.
 
 ## What can differ
 
-The [earlier cut](Substitution.lean) gives a **verifier verdict** for a concatenated job. The list of names and contracts from the first part must be exactly the premises of the second. Both parts share the same mathematical definitions.
+The [earlier cut](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Substitution.lean) gives a **verifier verdict** for a concatenated job. The list of names and contracts from the first part must be exactly the premises of the second. Both parts share the same mathematical definitions.
 
 The new rule gives a **semantic conclusion**. It does not predict what the verifier will say about a concatenation. Each package must pass in its own order, with its own definitions. For every name the client’s premises resolve, the recipient must find a supplier function of that name with the specified contract record. The order of these imports need not be the supplier’s order.
 
@@ -18,7 +18,7 @@ Both packages must be linked in the same model world and use the same read-only 
 
 Consider two dictionaries that define `f(x)` differently. One returns `x`, the other zero. A decoded contract that says “return `f(x)`” has the same fields in either context. On input 1, returning 1 satisfies just the first reading. This is not a collision of contract IDs. A canonical contract includes the definitions it uses.
 
-[Reading](Selected.lean) gives two sufficient conditions for using a record across dictionaries. The arrows point in **opposite directions**:
+[Reading](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean) gives two sufficient conditions for using a record across dictionaries. The arrows point in **opposite directions**:
 
 * **After a call:** what the supplier guarantees must imply what the client expects. This is an implication between postconditions on the same entry and return states.
 * **Before comparing two runs:** if the client requires a pair of entries to have equal traces, the supplier must cover that pair. This is an implication between entry agreement predicates.

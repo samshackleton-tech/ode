@@ -4,7 +4,7 @@ A message has 1,026 bytes. Bob asks which chunk contains byte 1,025 and learns t
 
 Could he ask about index 1,500? That depends on the agreement. The [index operation](results-count-index.md) takes a number and returns a quotient. It gets no buffer and reads no byte. Index 1,500 also gives chunk one. But if Bob undertakes to name a byte of **this message**, only 1,024 and 1,025 qualify.
 
-The difference changes what a caller can avoid. [CountChoices.lean](CountChoices.lean) gives two exact answers:
+The difference changes what a caller can avoid. [CountChoices.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountChoices.lean) gives two exact answers:
 
 * For the numerical operation alone, **no particular index is compulsory**. Pick any one to avoid. A correct plan exists that never asks about it.
 * If Bob must name a byte that exists whenever the message is nonempty, **every unit start is compulsory**, and no other index is. For the empty input take zero by convention.

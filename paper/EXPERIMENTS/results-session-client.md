@@ -2,7 +2,7 @@
 
 The [machine-session test](prereg-machine-session.md) starts with a question after every return: *can the client legally make the next call?* In particular, the first successful query does not end the session. A client can ask again or choose a new byte based on that answer.
 
-[SessionClient.lean](SessionClient.lean) expresses this client in the model of the machine. `Plan` is a finite tree: stop, feed a byte, or query and branch on the byte returned. `Agreement` requires the right answers throughout any such tree. The same three entries serve the whole tree. `Delivery` also requires equal instruction and address traces for two calls of the same operation with the same placement, cell roles, data bases and prior trace. It does not require two clients to choose the same next action after different answers.
+[SessionClient.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionClient.lean) expresses this client in the model of the machine. `Plan` is a finite tree: stop, feed a byte, or query and branch on the byte returned. `Agreement` requires the right answers throughout any such tree. The same three entries serve the whole tree. `Delivery` also requires equal instruction and address traces for two calls of the same operation with the same placement, cell roles, data bases and prior trace. It does not require two clients to choose the same next action after different answers.
 
 `Call` enters a program by name with the C argument registers and return convention, retaining actual memory. It requires `Loaded`, `clear`, `pre`, exact read and write permissions and `RunsPlain`. Its continuation receives the actual return state, the original postcondition, the right control and stack positions, and preservation of every byte outside the destination. There is no destination for a query. `available` constructs a starting state from any memory by preparing the return slot. The environment supplies each transfer of control and the argument registers; no native calling sequence is proved by these definitions.
 
@@ -16,7 +16,7 @@ These are SHA-256 digests from before writing the machine suppliers. The test dr
 |---|---|
 | `SessionClient.lean` | `faff0c08038e211449da4a21e8055209ef36ca962620792bb36b93ee87e11f17` |
 | `SessionClient.olean` | `2c5cf1c10e59cce9524f2fd8f02698dfbc22cd4a74cd28baf0a4cb92d61da981` |
-| [session_native.py](session_native.py) | `3e5f615cbb4191fd3f3dba8b423d1dc78822607776bb07298f5c4a1eaa020722` |
+| [session_native.py](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_native.py) | `3e5f615cbb4191fd3f3dba8b423d1dc78822607776bb07298f5c4a1eaa020722` |
 | `client.c` | `3e9f8745aa95c798e58344ca8f569d71b8f07e0f02fcffc5fe839a9c8309b3fc` |
 | Linux x86-64 `trial` | `73b855b69c1ad4028784bb0aa3e4e30898420624b1b38d676d12faca4fdf8ff0` |
 | Apple silicon `trial` | `a1f386708ebad49d64f1a2d55e28f152a6957d7f7eb147e6279c67682f4d0f97` |

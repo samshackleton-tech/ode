@@ -23,7 +23,7 @@ He chooses one library for the session. He keeps a word between
 calls. Its possible values are 0 through 65,535. Feed and readout
 must work as specified on every such word, even one Bob never sees.
 
-Here is the [program](wide/gap.ode) in equations. Start takes the
+Here is the [program](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/gap.ode) in equations. Start takes the
 first byte `x`. Feed takes a stored word `s` and the next byte `b`.
 Readout gives a byte. The operators `/`, `%` and `^` mean integer
 quotient, remainder and XOR.
@@ -55,7 +55,7 @@ second required range. So **every word with bit 8 clear** can stay.
 These are 32,768 words. The word 1,024, for instance, can stay even
 though no message reaches it.
 
-The [Lean proof](StateGap.lean) characterizes **all** the choices. Keep
+The [Lean proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateGap.lean) characterizes **all** the choices. Keep
 the two required ranges. Of the remaining 32,256 words with bit 8 clear,
 keep any subset. A feed always returns to the required set, so the
 choices are independent. That makes `2^32256` possible sets.
@@ -66,7 +66,7 @@ describe each one. This says nothing about how many admit short proofs.
 
 An expression `T` keeps a word `s` when `T(s) == s`. For positive `k`,
 `s % k` keeps exactly the words below `k`. It cannot keep 512 and
-skip 256. The [supplier](wide/gap.py) used these expressions instead:
+skip 256. The [supplier](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/gap.py) used these expressions instead:
 
     P(s) = s % 256 + 512 * (s / 512)
     Q(s) = s % 256 + 512 * ((s / 512) % 2)
@@ -90,7 +90,7 @@ entry to start and C and D at entry to feed. There is no call to `T`.
 A and B say start gives the right reading and a word the expression
 keeps. On any word it keeps, C and D say feed gives the right next
 reading and another such word. Beyond these four facts, the
-[general proof](StateFacts.lean) needs no assumption about what the
+[general proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateFacts.lean) needs no assumption about what the
 expression does on the other words.
 
 Here are all the extra directions to the verifier. Each `t open` asks
@@ -116,25 +116,25 @@ deductions. These are measured sizes, not lower bounds.
 Bob's [earlier caller](results-wide-receipt.md) feeds twice. Carol's
 contract asks for the XOR of three bytes. The two ordinary verifiers
 established that contract for all six deliveries below. The
-[fixed reader](wide/accept.py) also asks about the running checksum
+[fixed reader](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/accept.py) also asks about the running checksum
 using a common remainder. It gave **no proof found** in all six.
 
-The separate [expression test](StateReceipt.lean) gave **shown** for
+The separate [expression test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateReceipt.lean) gave **shown** for
 both complete proofs on both targets. It gave **no proof found** for
 the two files without the four facts. It starts with the proofs of
 the three operations, not the three-byte result. The agreement it
-recovers supplies the premise of [Bob's caller proof](WideProof.lean).
+recovers supplies the premise of [Bob's caller proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideProof.lean).
 
 That test looks only for supplied facts. How can we say a remainder
-proof is **impossible**? The [argument about the deliveries](GapReceipt.lean)
-recovers the results of the [actual calls](LawCalls.lean) at their
+proof is **impossible**? The [argument about the deliveries](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/GapReceipt.lean)
+recovers the results of the [actual calls](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawCalls.lean) at their
 places in the decoded application. The instructions and placements
 match across all three versions for each target. The operations give
 exactly the results in the equations above, including at word 256.
 So we know the running checksum is right even in the versions without
 the four facts. That conclusion uses the particular program.
 Any positive remainder decision for those programs would give a
-[law on an initial segment](WideFacts.lean) for those same calls.
+[law on an initial segment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideFacts.lean) for those same calls.
 The gap rules it out, even with different proof records or definitions.
 
 We tried changing the definition of the start result from `x` to
@@ -184,7 +184,7 @@ one direction to D: `t open` in the 64 cases where the first two
 inner uses differ, `t open 1` in the 32 where only the last differs.
 Both verifiers then established the application in all 128 cases.
 
-Only **two** choices passed the [expression test](StateEntries.lean):
+Only **two** choices passed the [expression test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/StateEntries.lean):
 all `P` and all `Q`. The other 126 supplied true facts, but not the
 four facts for **one expression**. A missing deduction and a missing
 common expression are different problems.
@@ -197,7 +197,7 @@ entries preserved the proof.
 
 ## Checks and limits
 
-The [experiment](wide/bridge.py) used only the order, tools and the
+The [experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/bridge.py) used only the order, tools and the
 supplier's own work in the author directory. Assembly took five objects,
 including the frozen caller. Each recipient got one object, the target
 and Carol's chosen contract ID. Evidence came only from that object's

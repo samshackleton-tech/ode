@@ -1,6 +1,6 @@
 # Every allowed pair has a machine entry
 
-A proof about **every call that meets a contract** can hold when no call can meet it. For this reducer we can now rule that out. [Theorem `Reduction.exact_domain`](ReductionMeaning.lean) constructs a model world for the actual instructions. It identifies precisely which inputs can enter the function there, and what a call returns.
+A proof about **every call that meets a contract** can hold when no call can meet it. For this reducer we can now rule that out. [Theorem `Reduction.exact_domain`](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) constructs a model world for the actual instructions. It identifies precisely which inputs can enter the function there, and what a call returns.
 
 Let `x` be the integer in five 51-bit limbs and `z` the sixth 64-bit word. The rows count distinct pairs of values, not arrangements of memory. The [two contracts](results-sixth-word.md) specify the same answer.
 
@@ -45,4 +45,4 @@ The [registered test](prereg-reduction-entry.md) covered eight objects: two targ
 
 The Lean implication uses `verdictAll` and the explicit `admits` test on the same job. That test includes the earlier byte conditions and sufficient conditions for this placement and calling convention. Bob still relies on the readers and the execution of the tools to connect the files to those premises. The mathematical proof uses only standard Lean axioms. No production theorem or verifier changed.
 
-Nine isolated changes broke the intended parts of the proof: a digit, a word address, overlap of output and code, each return convention, substitution of empty code, each sixth-word limit and replacing the impossible premise with a true one. Run the [sixth-word driver](sixth_word.py) with the [same inputs](results-sixth-word.md). This study concerns the separate reducer and the machine model, not a physical link, a timing measurement or the full X25519 program.
+Nine isolated changes broke the intended parts of the proof: a digit, a word address, overlap of output and code, each return convention, substitution of empty code, each sixth-word limit and replacing the impossible premise with a true one. Run the [sixth-word driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/sixth_word.py) with the [same inputs](results-sixth-word.md). This study concerns the separate reducer and the machine model, not a physical link, a timing measurement or the full X25519 program.

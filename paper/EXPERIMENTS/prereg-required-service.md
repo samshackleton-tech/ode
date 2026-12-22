@@ -2,7 +2,7 @@
 
 Base `93962c3`. The [least set](results-least-imports.md) characterizes
 which names a fixed proof needs for successful replay. The [service
-theorem](Selected.lean), in contrast, asks for the meaning of every
+theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean), in contrast, asks for the meaning of every
 first answer in the starting list. Can Carol use the list for replay
 but establish service only for the required names?
 

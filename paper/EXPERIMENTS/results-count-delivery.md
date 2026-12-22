@@ -8,10 +8,10 @@ We bound each of Bob's [four saved callers](results-count-client.md) to each of 
 
 Write `M = 2^64`. Pick a unit size `d` of 64 or 1,024 bytes. Consider proposals of this form: accept the indices `0 ≤ i < m` and return the exact value of expression `e` at `i`. Keep the word interface, zero stack below entry, no buffers or extra definitions, and an input kept out of the trace.
 
-[CountDelivery.agreement](CountDelivery.lean) puts two results together.
+[CountDelivery.agreement](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountDelivery.lean) puts two results together.
 
-* The [numerical plan](BlakeCount.lean) asks about `max(n, 1) − 1` and adds one to the reply. If `m < M − 1`, the legal length `m + 1` needs the very first index the proposal omits.
-* The [two index programs](CountIndex.lean) return different words at `M − 1` in the machine model. If `m > M − 1`, the same expression at the same argument would need to give two different results.
+* The [numerical plan](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeCount.lean) asks about `max(n, 1) − 1` and adds one to the reply. If `m < M − 1`, the legal length `m + 1` needs the very first index the proposal omits.
+* The [two index programs](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountIndex.lean) return different words at `M − 1` in the machine model. If `m > M − 1`, the same expression at the same argument would need to give two different results.
 
 Thus both suppliers meet the proposal and the proposal suffices for Bob's plan **if and only if** `m = M − 1` and `e(i) = floor(i/d)` throughout that range. Sufficiency matters: an equivalent expression works too. The result fixes the domain and values, not a spelling, a representation or a proof strategy. It says nothing about proposals that permit several replies at one index.
 
@@ -27,9 +27,9 @@ python3 -I -B lang/ode_tool.py audit "$p.o" --proof "$p.proof" --verifier both \
 
 The result must say `arm64`, `AAPCS64`, two functions, 23 instructions, 100 of 100 code bytes and `shown` from both verifiers. As in the [auditor guide](../../docs/ODE-FOR-AUDITORS.md), both engines share the object reader and contract translation. Lean's soundness proof applies to the Lean verifier on the decoded job, not to the Rust implementation or a system linker.
 
-The [laboratory comparison](count_delivery.py) asks a second question. Does this delivery close the **particular** argument Bob saved before either implementation existed? The [assembler](compose_pair.py) places the caller first and the supplier at byte 64. The [comparison](bit_delivery.py) checks every byte, the local and exported symbols, the relocation field and destination, the local contract and the complete original proof sections. The declaration of the imported signature acquires instructions. The caller's decoded section stays the same.
+The [laboratory comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/count_delivery.py) asks a second question. Does this delivery close the **particular** argument Bob saved before either implementation existed? The [assembler](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/compose_pair.py) places the caller first and the supplier at byte 64. The [comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/bit_delivery.py) checks every byte, the local and exported symbols, the relocation field and destination, the local contract and the complete original proof sections. The declaration of the imported signature acquires instructions. The caller's decoded section stays the same.
 
-Verification uses the opposite order. [CountDelivery.bind](CountDelivery.lean) takes a verdict for the supplier alone, the saved conditional caller verdict, agreement of the decoded functions and the placement checks. It derives both the complete verdict and the service of the actual composition. It does **not** assume a successful combined verification.
+Verification uses the opposite order. [CountDelivery.bind](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountDelivery.lean) takes a verdict for the supplier alone, the saved conditional caller verdict, agreement of the decoded functions and the placement checks. It derives both the complete verdict and the service of the actual composition. It does **not** assume a successful combined verification.
 
 This distinction shows up when we change only the local promise in copies of the proof files:
 
@@ -49,7 +49,7 @@ Fix the layout in the model: caller at 4,096 and index operation at 4,160. The t
 | AArch64 | Direct | 72 | 16 | 18 | 2,726 / 2,750 |
 | AArch64 | Through the end | 100 | 23 | 25 | 4,673 / 4,735 |
 
-For each delivery, Lean proves that every 64-bit length admits an execution in the [chosen entry family](results-count-client.md). Each execution returns to 3,072 with stack pointer 2,048, gives the required count and has the same trace as the run at zero. [CountDelivery.exchange](CountDelivery.lean) proves that the two suppliers give equal counts but different traces for every length.
+For each delivery, Lean proves that every 64-bit length admits an execution in the [chosen entry family](results-count-client.md). Each execution returns to 3,072 with stack pointer 2,048, gives the required count and has the same trace as the run at zero. [CountDelivery.exchange](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountDelivery.lean) proves that the two suppliers give equal counts but different traces for every length.
 
 The eight reference traces form four classes. The target and supplier distinguish them. Changing the unit size does not. At these placements the two divisors change immediate operands but not the instruction and memory addresses. This is not a timing measurement.
 

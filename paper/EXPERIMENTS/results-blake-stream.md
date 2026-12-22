@@ -37,11 +37,11 @@ A query on the first line starts with chunk 8, joins 7 on the left, then 5–6, 
 
 The number of earlier chunks tells us the widths on the stack. Seven is `111` in binary: one subtree each of widths four, two and one. Adding chunk 8 combines equal widths and carries until the count is `1000`. No subtree widths or earlier message bytes need to be stored alongside the chaining values.
 
-For a query, start with the last chunk. Join the newest subtree on the left, then the next newest, and so on. The number of leaves in each left subtree is a power of two and at least as large as the number on the right. The [specified split](BlakeTree.lean) is the unique one with those properties. If the current right part has at most `2^h` leaves, joining a full left part of that width produces at most `2^(h+1)` leaves. That is small enough for the next join, even when some bits of the count are zero.
+For a query, start with the last chunk. Join the newest subtree on the left, then the next newest, and so on. The number of leaves in each left subtree is a power of two and at least as large as the number on the right. The [specified split](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeTree.lean) is the unique one with those properties. If the current right part has at most `2^h` leaves, joining a full left part of that width produces at most `2^(h+1)` leaves. That is small enough for the next join, even when some bits of the count are zero.
 
 `Stores.add` proves the carry rule. `Stores.root` proves equality with the one-shot root **as a node**, not just equality of particular output bytes. No assumption about associativity of compression or absence of hash collisions enters the proof.
 
-[BlakeFeed.lean](BlakeFeed.lean) connects that tree to the bytes. For input length `L > 0`, the number of earlier chunks is `floor((L − 1) / 1024)`. For `L = 0` it is zero. Each earlier chunk has exactly the bytes and absolute chunk index selected by the one-shot definition. Adding a byte preserves those earlier chunks and either extends the pending chunk or starts the next one. Induction over the bytes of an update handles every partition of the message.
+[BlakeFeed.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeFeed.lean) connects that tree to the bytes. For input length `L > 0`, the number of earlier chunks is `floor((L − 1) / 1024)`. For `L = 0` it is zero. Each earlier chunk has exactly the bytes and absolute chunk index selected by the one-shot definition. Adding a byte preserves those earlier chunks and either extends the pending chunk or starts the next one. Induction over the bytes of an update handles every partition of the message.
 
 ## Why 2,751, not 2,752?
 
@@ -66,7 +66,7 @@ There is a point in BLAKE3 key derivation where a change of supplier *is* justif
 
 ## What the controls distinguish
 
-[BlakeTrials.lean](BlakeTrials.lean) proves that if the last query is also the first, the reset can never change the answer the caller sees. When the caller can continue, there is an exact criterion. Given a correct supplier, the version that resets after each query satisfies the agreement **if and only if**, at every legal output length, the required answer is independent of the input. The zero-byte query at the start of this article gives the distinguishing plan whenever a message and the empty input have different answers.
+[BlakeTrials.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeTrials.lean) proves that if the last query is also the first, the reset can never change the answer the caller sees. When the caller can continue, there is an exact criterion. Given a correct supplier, the version that resets after each query satisfies the agreement **if and only if**, at every legal output length, the required answer is independent of the input. The zero-byte query at the start of this article gives the distinguishing plan whenever a message and the empty input have different answers.
 
 Here are actual comparisons with the 32-byte hash at the 35 official input lengths. The last column is the smallest length **in this set** that exposed the change. The numbers are observations, not a claim that different trees must always give different hashes.
 
@@ -95,6 +95,6 @@ Run from the repository root, with `ref` pointing to the selected BLAKE3-Servil 
 python3 paper/EXPERIMENTS/blake_stream.py "$ref"
 ```
 
-The [driver](blake_stream.py) verifies the source digests before building in a fresh directory. Its output also includes the last-block supplier and comparisons of the running states. No cryptographic security property, physical storage bound, timing result or correspondence to compiled machine instructions follows from this study. No production verifier or language rule changed.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/blake_stream.py) verifies the source digests before building in a fresh directory. Its output also includes the last-block supplier and comparisons of the running states. No cryptographic security property, physical storage bound, timing result or correspondence to compiled machine instructions follows from this study. No production verifier or language rule changed.
 
 </details>

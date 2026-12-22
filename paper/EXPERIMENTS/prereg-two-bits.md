@@ -42,12 +42,12 @@ For the other direction, try to prove something stronger in Lean:
 * If each input triple has even one common conversation, including
   intermediate state bytes and final XOR, must the deterministic operations
   agree on **every** argument?
-* Can the same world of programs in the [machine theorem](AnswerImage.lean)
+* Can the same world of programs in the [machine theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerImage.lean)
   supply two different sets of mathematical operations? Use the actual
   recorded arguments to establish or refute the common conversations.
 
 Try the intersection of the two sets of steps. If it covers the triples,
-the [byte theorem](OneAnswer.lean) makes the intersection total. Check
+the [byte theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/OneAnswer.lean) makes the intersection total. Check
 the bit analogue independently and isolate changes to the argument.
 Do not infer this lower bound for other layouts, for arbitrary differences
 in ELF decoding or for a different number of storage states. This is a

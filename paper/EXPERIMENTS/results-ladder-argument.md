@@ -56,7 +56,7 @@ Of the 256 ordinary requests, 234 received specification questions involving the
 - Opening the **successor** recursion asks about the guard on `i + 1`. It starts reasoning about the following iteration. That is not the transition just executed.
 - Opening only the two wrappers leaves the first word still to show. Conversely, opening the successor wrapper first works if we then take the recursive step on the current state. It is the choice of state, not a magic sequence of opens, that matters.
 
-The [driver](ladder_argument.py) takes `STATEMENT HEAD NEW_DIRECTORY` from the registered snapshot. Both verifiers give `shown` on the sixteen preceding functions together. With the incomplete seventeenth function included, **neither accepts the proof**. The Lean request moves from `need spec` to `need branch`; Rust reports that the proof ended early in `h16` in both cases. Only the local progress is established. No full X25519 result or benchmark changed.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ladder_argument.py) takes `STATEMENT HEAD NEW_DIRECTORY` from the registered snapshot. Both verifiers give `shown` on the sixteen preceding functions together. With the incomplete seventeenth function included, **neither accepts the proof**. The Lean request moves from `need spec` to `need branch`; Rust reports that the proof ended early in `h16` in both cases. Only the local progress is established. No full X25519 result or benchmark changed.
 
 ## The next two questions
 

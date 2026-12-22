@@ -18,7 +18,7 @@ We built the doubling example in [the induction experiment](../EXPERIMENTS/resul
 | First statement `fn` becomes `f<CR>n` | Yes, no | — |
 | First statement `fn ` becomes `fn<HT>` | No, yes | — |
 
-`<CR>` is one carriage return, `<HT>` one horizontal tab, LF a line feed. To reproduce, run `python3 paper/EXPERIMENTS/advance.py NEW_DIRECTORY` with the tools built. For each target use `twice.statement`, `directed.proof`, and the target's table. Change only the indicated bytes, in binary mode. For the audit use `twice.o`, both verifiers and ID `bfvrdkg63xr7m3jwotwpqnraljjxofuqrqpwehnksjvr5h2p2q5a`.
+`<CR>` is one carriage return, `<HT>` one horizontal tab, LF a line feed. To reproduce, check out `4e81fba6`, build the tools and run `python3 paper/EXPERIMENTS/advance.py NEW_DIRECTORY`. For each target use `twice.statement`, `directed.proof`, and the target's table. Change only the indicated bytes, in binary mode. For the audit use `twice.o`, both verifiers and ID `bfvrdkg63xr7m3jwotwpqnraljjxofuqrqpwehnksjvr5h2p2q5a`.
 
 Lean splits at LF and deletes every CR, even inside a word. `Reader.words` splits at spaces. Rust uses `str::lines`, trims the line and admits several ASCII separators. The Python file reader used by `audit` maps each of LF, CRLF and CR to a newline before splitting a bundle. The viewer makes a similar conversion. No false arithmetic conclusion was demonstrated. This is a disagreement about which bytes constitute the same input. It survives `audit` for the tab example.
 

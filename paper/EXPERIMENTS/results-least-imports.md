@@ -14,7 +14,7 @@ contract and the same two promises available.
   path would give `n − 64 ≥ 0`. Add them to obtain `−1 ≥ 0`. The verifier
   now needs only `small`.
 
-[ImportTrials.difference](ImportTrials.lean) proves this difference in
+[ImportTrials.difference](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ImportTrials.lean) proves this difference in
 Lean. If we widen the domain by one input, 64, the second proof fails.
 The first still works.
 
@@ -25,7 +25,7 @@ items and verification order fixed. Remove imports **by name** from the
 initial list. Keep all entries of a retained name, in the same order.
 This preserves the first answer to every lookup that still succeeds.
 
-[The theorem](LeastImports.lean) says there is a unique least set of
+[The theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LeastImports.lean) says there is a unique least set of
 names. A restriction succeeds **if and only if** it contains that set.
 There is a direct way to characterize it:
 
@@ -41,7 +41,7 @@ restrictions. They start with the same symbolic state and evidence.
 Whenever they reach a call, both must find a promise, and the two answers
 must agree. So both take the same next step and consume the same items.
 The common names suffice for that step. This continues through loops,
-joins, tail calls and the second pass for the result. [Joint.lean](Joint.lean)
+joins, tail calls and the second pass for the result. [Joint.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Joint.lean)
 proves the argument for the verifier itself, including the remaining
 proof items at each step.
 
@@ -73,12 +73,12 @@ theorem used two local verdicts to prove the service of a caller on each
 architecture. We evaluated the four verdicts by running the verifier.
 Could we remove those verdicts as premises of the proof?
 
-[DelayClosed.conditional](DelayClosed.lean) does so. Lean's
+[DelayClosed.conditional](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayClosed.lean) does so. Lean's
 `decide +kernel` asks the kernel to reduce each fixed local judgment on
 the actual hand-written items. The conditional service theorem now asks
 only for the match to the specified instructions and the count service
 at the chosen name. It has no premise asserting that a verifier returned
-yes. [DelayClosed.least](DelayClosed.lean) proves that for each of these
+yes. [DelayClosed.least](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayClosed.lean) proves that for each of these
 four proofs the one count name is necessary and sufficient, even starting
 with extra names, if the first count promise is the chosen one.
 
@@ -90,7 +90,7 @@ linker. The least set is a property of **replay**, not of deployment.
 
 ## Checks
 
-The [trials](ImportTrials.lean) compared the prediction from individual
+The [trials](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ImportTrials.lean) compared the prediction from individual
 deletions with all 416 restrictions across nine examples on each host.
 They agreed in every case; 176 restrictions passed. Both hosts checked
 the four original judgments and the four contrary results after removing
@@ -106,7 +106,7 @@ We repeated the changes in isolation and checked the original reports
 again. In total 46 isolated changes stopped the corresponding proofs.
 
 To repeat the [registered study](prereg-least-imports.md), build the
-[local delay modules](delay_local.py). In the same pinned Lean project
+[local delay modules](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delay_local.py). In the same pinned Lean project
 compile `FuturePieces`, `Joint`, `LeastImports` and `DelayClosed` in order,
 then run `lake env lean ../paper/EXPERIMENTS/ImportTrials.lean` from
 `proof-core`. The declarations report their axioms. The finite enumeration

@@ -37,7 +37,7 @@ and `answer` on that number. Expand the second call, index 1.
 For feed, first expand `absorb(s, b)` and `answer(s)` where numbers are
 needed. Then expand the remaining call to `answer`, at index 2. The
 verifier uses the XOR identities it already knows. These are the
-[actual records](entry/supply.py). No supplier choice appears in them.
+[actual records](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/entry/supply.py). No supplier choice appears in them.
 
 Of the 216 bytes, 177 state the two obligations and their positions.
 Only 39 give the five directions. Start gains 85 proof bytes, feed 131.
@@ -70,7 +70,7 @@ each library. Only the two proof blocks were added. The contract ID
 still names the three-byte promise. Carol asks for the running law
 separately.
 
-For Direct, Flip and Mask, the [substitution theorem](LawLibrary.lean)
+For Direct, Flip and Mask, the [substitution theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawLibrary.lean)
 now lets Bob choose any one library for a whole session. He need not
 know the encoding. The proof supplies no right to switch libraries in
 the middle or to copy raw storage between them.
@@ -95,7 +95,7 @@ they meet both descriptions. Start with the smaller storage range.
 Every call made there is still legal in the larger one. Use exactly the
 same executions. The smaller range gives at least one reply to each
 message. In the larger range that reply is unique. So the two accounts
-must agree on every reply. The [proof](LawRange.lean) rules out even
+must agree on every reply. The [proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawRange.lean) rules out even
 the weaker agreement on reachable states for Drift at any such word
 bound. It does not assume the failure of the new evidence.
 
@@ -113,7 +113,7 @@ uses the same value for both arguments. Even where that statement was
 true, it was not the statement Carol ordered. Conversely, adding a harmless
 extra fact alongside the requested one preserved the positive decision.
 
-The [trial](entry/trial.py) ran on Linux x86-64 and Apple silicon. In
+The [trial](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/entry/trial.py) ran on Linux x86-64 and Apple silicon. In
 102 controls per host, both ordinary verifiers stopped 50 cases. These
 included all 30 attempts to omit one of the five new deductions. The
 signature check stopped six more. In 40 cases the application passed

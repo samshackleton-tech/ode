@@ -4,7 +4,7 @@ Base `5981abd`. The [mathematical transfer](results-transfer.md) needs one answe
 
 ## The client first
 
-Keep the [frozen session](SessionClient.lean), the two cells, exclusive access and the same machine obligations. Permit a finite plan to switch services any number of times, including before input, twice in succession, back to an earlier service or to itself. Allow later input and choice of service to depend on earlier answers. No other writer intervenes.
+Keep the [frozen session](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionClient.lean), the two cells, exclusive access and the same machine obligations. Permit a finite plan to switch services any number of times, including before input, twice in succession, back to an earlier service or to itself. Allow later input and choice of service to depend on earlier answers. No other writer intervenes.
 
 On a switch, query the old live cell. Start the new service on the first cell, then feed it the **actual byte returned** by that query. This makes the second cell live. The external caller must preserve that byte across the start call and supply it as a zero-extended argument. Count this extra holding requirement. Do not assume the result register keeps its value. Do not silently substitute the mathematical checksum for the register result in the feed.
 

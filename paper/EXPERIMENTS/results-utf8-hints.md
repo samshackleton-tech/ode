@@ -15,7 +15,7 @@ First consider a hint available at the instant of handover, without charging for
 | Use one live session, even destructively | 3 | A single plan can distinguish at most three of the seven cases below. |
 | Use two independent sessions at the same prefix | 1 | The two earlier tests suffice. A constant hint carries no information. |
 
-[Utf8Hints.lean](Utf8Hints.lean) proves the bounds. The one-session lower bound allows any finite adaptive plan, any result type and any way to compute the initial hint from the history.
+[Utf8Hints.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Utf8Hints.lean) proves the bounds. The one-session lower bound allows any finite adaptive plan, any result type and any way to compute the initial hint from the history.
 
 **Why not two?** Set aside a complete string and the case needing just one ordinary continuation byte. The remaining seven phases all answer no. After the first test byte, only three phases are possible: permanent failure, one continuation due or two due. Earlier queries gave no distinction. Later questions cannot separate two cases that have merged. Restarting from empty does not recover the prefix. Thus each hint can distinguish at most three of those seven; two hints cannot cover them.
 
@@ -51,7 +51,7 @@ Now append any input to both. On the first side we have simulated ordinary use f
 
 This study counts distinctions in the hint and in the message to Dave. The tests Bob chooses may themselves reveal something about the hint. No claim about the trace of the testing procedure, an ABI or a wire encoding follows.
 
-[An independent calculation](hint_controls.py) tried all 21,147 partitions of the nine phases. It marked singleton and empty sets as distinguishable, then added sets when a query split them into distinguishable sets or a byte carried them without collisions into such a set. This found 212 distinguishable sets out of 512 and 972 three-group partitions that work with one session. Only the constant and the full nine-way partitions can update from the group and byte alone. This enumeration concerns partitions of phases; it deliberately excludes records that split a phase. The separate last-byte test checks all 2,304 single-byte transitions, including all three hints on failed prefixes.
+[An independent calculation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/hint_controls.py) tried all 21,147 partitions of the nine phases. It marked singleton and empty sets as distinguishable, then added sets when a query split them into distinguishable sets or a byte carried them without collisions into such a set. This found 212 distinguishable sets out of 512 and 972 three-group partitions that work with one session. Only the constant and the full nine-way partitions can update from the group and byte alone. This enumeration concerns partitions of phases; it deliberately excludes records that split a phase. The separate last-byte test checks all 2,304 single-byte transitions, including all three hints on failed prefixes.
 
 Both hosts agreed on the module and output. All 17 axiom reports use only standard axioms. Fourteen theorem edits broke the intended proofs, and 216 changes to observations were detected. Build the [earlier modules](results-utf8-transfer.md#reproduction) first. From `proof-core/`:
 

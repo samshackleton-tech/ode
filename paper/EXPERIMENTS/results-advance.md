@@ -33,7 +33,7 @@ This is still a **local advance** in the saved AArch64 loop. Both verifiers reje
 
 ## A different loop with complete proofs
 
-The [driver](advance.py) also tests a small loop that adds two to its accumulator on every iteration. Write the mathematical relation this way:
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/advance.py) also tests a small loop that adds two to its accumulator on every iteration. Write the mathematical relation this way:
 
 ```ode
 spec fn iterate(n: nat, pos: nat, acc: nat) -> nat
@@ -60,7 +60,7 @@ Both complete certificates gave `shown` in both verifiers on each architecture. 
 python3 paper/EXPERIMENTS/advance.py results
 ```
 
-Supply the registered statement and head as two additional arguments to include the saved ladder. The [Lean experiment](Advance.lean) reads the symbolic calls and proposes an occurrence. Neither verifier imports it.
+Supply the registered statement and head as two additional arguments to include the saved ladder. The [Lean experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Advance.lean) reads the symbolic calls and proposes an occurrence. Neither verifier imports it.
 
 ## What stopped the next phase?
 

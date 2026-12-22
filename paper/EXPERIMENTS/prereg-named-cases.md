@@ -6,7 +6,7 @@ This is an offline experiment in proof construction. Names are arguments to a la
 
 ## Inputs and procedure
 
-Use the exact [three earlier sources](prereg-proof-choice.md), expected IDs and ordinary controls in [proof_choice.py](proof_choice.py) on x86-64 and AArch64. Freeze the object and decoded statement for each comparison. Require byte equality with the earlier objects. Disable the proof cache. Do not read a reference proof or a successful continuation to direct discovery. Use at most 100 incremental requests per directed attempt, including the last reply. Count any separate mapping and inspection passes separately.
+Use the exact [three earlier sources](prereg-proof-choice.md), expected IDs and ordinary controls in [proof_choice.py](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/proof_choice.py) on x86-64 and AArch64. Freeze the object and decoded statement for each comparison. Require byte equality with the earlier objects. Disable the proof cache. Do not read a reference proof or a successful continuation to direct discovery. Use at most 100 incremental requests per directed attempt, including the last reply. Count any separate mapping and inspection passes separately.
 
 Use the actual canonical glossary to find the **entry** name. Get its symbolic value from the entry environment of the decoded function, not a table of register numbers in the experiment. Limit the trial to number arguments explicitly bounded below 2. Require a unique binding. In particular, a formal of a mathematical definition is not an input to the machine function just because their names match.
 

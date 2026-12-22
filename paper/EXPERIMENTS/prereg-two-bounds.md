@@ -19,7 +19,7 @@ D with `Q` at feed. A does not mention a map.
 
 The desired result is the right reply on **every nonempty message**.
 First ask whether it suffices that every state kept by `P` is kept by
-`Q`. Try this even with [partial operations](LiveStates.lean), where a
+`Q`. Try this even with [partial operations](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LiveStates.lean), where a
 missing reply must not pass for a correct one.
 
 For the sharp bounds use total deterministic byte operations and `n`

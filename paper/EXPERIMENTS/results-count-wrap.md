@@ -20,7 +20,7 @@ A failed proof would not establish that. It might mean just that the producer ch
 
 ## Three claims, one instruction sequence
 
-For each unit size `d` and target, the [driver](count_wrap.py) compares every instruction byte across three objects. The claim and its identifying symbol vary. The body does not. Here is what each variant asks and what the two ordinary verifiers establish.
+For each unit size `d` and target, the [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/count_wrap.py) compares every instruction byte across three objects. The claim and its identifying symbol vary. The body does not. Here is what each variant asks and what the two ordinary verifiers establish.
 
 | Input lengths | Addition in the contract | Result of verification |
 |---|---|---|
@@ -34,9 +34,9 @@ The third object carries **the identifier Bob chose**. We gave it the deductions
 
 ## Why no proof can work
 
-[CountWrap.classify](CountWrap.lean) compares the decoded functions, not merely the proposed answers. The first and third functions match in code, bindings, proof items and every other field except name and contract. For a single function with no earlier or recursive premise, [renaming](CountWrap.lean) preserves the successful verdict **for the original promise**. This lets us use the first proof to reason about the third program in its own placement. It does not turn a proof of one result into a proof of another.
+[CountWrap.classify](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountWrap.lean) compares the decoded functions, not merely the proposed answers. The first and third functions match in code, bindings, proof items and every other field except name and contract. For a single function with no earlier or recursive premise, [renaming](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CountWrap.lean) preserves the successful verdict **for the original promise**. This lets us use the first proof to reason about the third program in its own placement. It does not turn a proof of one result into a proof of another.
 
-The [arithmetic result](BlakeCount.lean) now applies to actual returns. Let `M = 2^64`. For every word length there is a legal entry and an execution in the chosen family. Every execution from that entry gives the right count up through `M − d`. All the remaining lengths give zero instead of `M/d`.
+The [arithmetic result](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeCount.lean) now applies to actual returns. Let `M = 2^64`. For every word length there is a legal entry and an execution in the chosen family. Every execution from that entry gives the right count up through `M − d`. All the remaining lengths give zero instead of `M/d`.
 
 There are three consequences.
 

@@ -11,7 +11,7 @@ The table describes the eight bytes starting at 552. The permissions follow from
 | 1024 | 0 | 0 | 0 | 0 → 0 |
 | 552 | 0 | 8 | 1 | 0 → 1 |
 
-Permission to write does not establish a change. [Theorem `Reduction.changed`](ReductionMeaning.lean) does: for the adjacent output it constructs an entry representing one, proves the original output bytes encode zero, exhibits a returning execution and proves that **every** plain execution returning from that state leaves one at address 552. This follows from the exact little-endian result, not from counting events.
+Permission to write does not establish a change. [Theorem `Reduction.changed`](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) does: for the adjacent output it constructs an entry representing one, proves the original output bytes encode zero, exhibits a returning execution and proves that **every** plain execution returning from that state leaves one at address 552. This follows from the exact little-endian result, not from counting events.
 
 ## All 255-bit inputs have entries
 

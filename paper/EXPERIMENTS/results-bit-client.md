@@ -32,7 +32,7 @@ Rows say when the sender sets the tag. Columns say when the receiver understands
 | 2: Only 1 | 1 | 1 | Yes | Yes |
 | 3: Both | 0 and 1 | 1 | 0 | Yes |
 
-In short, the sender’s set must be a subset of the receiver’s. The [earlier theorem](results-partners.md) concerned agreements that allowed several answers. The reference sender always clears the tag, and the reference receiver ignores it. Here each [commission](prereg-bit-link.md) specifies one exact expression. [BitClient.lean](BitClient.lean) connects the two: at each argument the reference answer and the commissioned one together give precisely the choices in the corresponding agreement. Its theorem `contrary` uses the **decoded postconditions** to prove both the range of the intermediate value and the exact pattern of wrong answers. That conclusion does not come from failed proof searches.
+In short, the sender’s set must be a subset of the receiver’s. The [earlier theorem](results-partners.md) concerned agreements that allowed several answers. The reference sender always clears the tag, and the reference receiver ignores it. Here each [commission](prereg-bit-link.md) specifies one exact expression. [BitClient.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BitClient.lean) connects the two: at each argument the reference answer and the commissioned one together give precisely the choices in the corresponding agreement. Its theorem `contrary` uses the **decoded postconditions** to prove both the range of the intermediate value and the exact pattern of wrong answers. That conclusion does not come from failed proof searches.
 
 ## Split the proof, not the program
 
@@ -56,7 +56,7 @@ The caller’s instructions are identical across **all sixteen** choices on a gi
 
 ## What can Bob reuse?
 
-**Across receivers:** one range proof per sender suffices. The [driver](bit_client.py) finds four such proofs and reuses them at the second call. It asks for 22 more arithmetic deductions at the returns. The nine certificates per target contain 31 arithmetic groups and two splits. Counting a split with its row as one block gives 33 blocks, 25 of them distinct.
+**Across receivers:** one range proof per sender suffices. The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/bit_client.py) finds four such proofs and reuses them at the second call. It asks for 22 more arithmetic deductions at the returns. The nine certificates per target contain 31 arithmetic groups and two splits. Counting a split with its row as one block gives 33 blocks, 25 of them distinct.
 
 **Across processors:** all the arithmetic decisions carry over, but the proof files do not. The proof rows refer to numbered quantities. On x86-64 the input and two results occupy columns 7, 17 and 33. On AArch64 they occupy 0, 33 and 65. Two quotient and remainder pairs move from 49–52 to 97–100. Relabeling these seven columns in the premise and split rows reproduced the independently found AArch64 proofs byte for byte. All 161 arithmetic combination steps stayed the same. In a separate control we copied each proof to the other target without relabeling. All 18 copies failed at arithmetic.
 
@@ -64,9 +64,9 @@ The caller’s instructions are identical across **all sixteen** choices on a gi
 
 ## What remains for Carol?
 
-The [laboratory import mapping](contract_first.py) supplies the ordinary lowering passes with two scalar signatures. Each decoded import has a name and contract but no instructions or proof. The only implementation submitted to Lean’s `verdictFrom` is Bob’s. Every ordinary whole-program audit stops at the two external symbols, before either verifier runs.
+The [laboratory import mapping](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/contract_first.py) supplies the ordinary lowering passes with two scalar signatures. Each decoded import has a name and contract but no instructions or proof. The only implementation submitted to Lean’s `verdictFrom` is Bob’s. Every ordinary whole-program audit stops at the two external symbols, before either verifier runs.
 
-For each **yes** cell, `BitClient.conditional` applies the existing [soundness result](Selected.lean). If the caller’s name selects this code and the two imports meet their promises in the same linked model, the caller meets its contract, including the trace requirement. The caller reserves 16 bytes. Neither supplier may use stack space below its own entry pointer. With code at or above 4096, stack top 2048 and return address 3072, our model setup admits precisely 0 and 1. Given those premises, both return the original bit and have the same ordered instruction and address trace at a fixed placement. This does not equate traces across implementations.
+For each **yes** cell, `BitClient.conditional` applies the existing [soundness result](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Selected.lean). If the caller’s name selects this code and the two imports meet their promises in the same linked model, the caller meets its contract, including the trace requirement. The caller reserves 16 bytes. Neither supplier may use stack space below its own entry pointer. With code at or above 4096, stack top 2048 and return address 3072, our model setup admits precisely 0 and 1. Given those premises, both return the original bit and have the same ordered instruction and address trace at a fixed placement. This does not equate traces across implementations.
 
 Carol still needs the actual programs, the evidence for each and the bindings in the delivery. No complete run, physical link or proof of the file readers follows from the conditional result. This experiment adds no production import path or verifier rule.
 
@@ -75,7 +75,7 @@ Carol still needs the actual programs, the evidence for each and the bindings in
 
 Two builds on each of two hosts agreed byte for byte. We froze nine canonical contracts, sixteen caller sources, 32 objects, 32 decoded statements and 18 proofs, totaling 109,575 bytes. Only the objects, statements and proofs are needed at receipt. No proof file is attributed to a failing pair.
 
-The caller contract ID is `sfauxklriozjpylx7bpyepyrqqfmtc72sujjmtl4v4zjsf3lju3q`. All nine IDs in [the driver](bit_client.py) are BLAKE3 hashes of canonical text. The following SHA-256 digests instead identify exact files. Each hashes a compact JSON map from relative paths in sorted order to the SHA-256 digests of the file bytes.
+The caller contract ID is `sfauxklriozjpylx7bpyepyrqqfmtc72sujjmtl4v4zjsf3lju3q`. All nine IDs in [the driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/bit_client.py) are BLAKE3 hashes of canonical text. The following SHA-256 digests instead identify exact files. Each hashes a compact JSON map from relative paths in sorted order to the SHA-256 digests of the file bytes.
 
 ```text
 x86-64   41 files  666c95a0b40866c39283d7918738c41e0b32a91892998063de34f3fdbe143805

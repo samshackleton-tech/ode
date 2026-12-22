@@ -25,7 +25,7 @@ The `s` indices are different in kind: they name rows in this local derivation, 
 
 ## Evidence and scope
 
-Run `proof_choice.py` and its separate `--positional` diagnostic as in [the case experiment](../EXPERIMENTS/results-proof-choice.md). Changing just one refutation at a time leads to 17 disagreements in 21 variants on x86-64 and 18 in 21 on AArch64. The first ordinary entailment fails even when the preceding dead branch cites explicit rows. Matching just one insertion site will not solve this.
+At `4e81fba6`, run `proof_choice.py` and its separate `--positional` diagnostic as in [the case experiment](../EXPERIMENTS/results-proof-choice.md). Changing just one refutation at a time leads to 17 disagreements in 21 variants on x86-64 and 18 in 21 on AArch64. The first ordinary entailment fails even when the preceding dead branch cites explicit rows. Matching just one insertion site will not solve this.
 
 Here are byte counts for full certificates from the same directed producer, using the ordinary setting and then its experimental `ODE_INDEX_PROOF=1` setting. For the second run use the same frozen statements and `direct` call as in `positional`, but emit the whole result of `certificate` instead of substituting one block. Both verifiers accept the explicit forms. Lean accepts all six positional forms and Rust rejects all six. These smaller files are not substitutes for dual verification.
 

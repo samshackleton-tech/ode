@@ -19,7 +19,7 @@ stored**. It applies even to a state no message produces.
 With the verified contracts of the three operations, these facts suffice
 for every nonempty message. The proof uses **no sample answers**.
 It covers storage values from 0 to `n − 1` for any `n ≤ 2^64` on
-both targets. This page fixes the [recipient's procedure](entry/accept.py)
+both targets. This page fixes the [recipient's procedure](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/entry/accept.py)
 before the [trial](prereg-entry-laws.md) of adding the evidence to
 existing libraries.
 
@@ -28,13 +28,13 @@ existing libraries.
 Consider an ordinary proof that carries the first equation in a
 `check 0` block for start. What gives Carol the right to use it?
 
-1. [Follow the verifier](EntryFacts.lean) through the first instruction
+1. [Follow the verifier](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/EntryFacts.lean) through the first instruction
    lookup, any initial trace steps and all checks at that point. Demand
    the exact assertion at entry, with no local bindings for registers or
    stack slots. A successful verdict establishes the assertion in the
    original argument environment at every legal entry. An assertion
    somewhere else might be on a path that no execution takes.
-2. [Get actual values](LawCalls.lean). Equality in a proof can also
+2. [Get actual values](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawCalls.lean). Equality in a proof can also
    mean that neither side has a value. For each argument of each role,
    construct a legal entry, with the return address and the
    arguments in their prescribed locations. Use the verified program
@@ -42,14 +42,14 @@ Consider an ordinary proof that carries the first equation in a
    the one specified. Every possible return agrees. All the calls use
    the same set of programs. In this model the code starts at or above
    address 4096 and the library has no read-only data.
-3. [Read the storage](LawReading.lean). Give each storage value the
+3. [Read the storage](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawReading.lean). Give each storage value the
    meaning that the readout operation returns. The first equation
    establishes this meaning after start. The second gives the right
    update for every feed. Induction gives the answer at every length.
    Conversely, any interpretation covering every state must agree with
    readout and satisfy the equations.
 
-The [substitution theorem](LawLibrary.lean) compares two complete
+The [substitution theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawLibrary.lean) compares two complete
 libraries that meet these conditions. Start each on the same message:
 they give the same answer, even with different storage bounds or
 architectures. Two saved states give the same replies on **every future
@@ -64,14 +64,14 @@ Imagine 256 ordinary storage values and a spare one. Normal use always
 stays in the ordinary states and gives the right answer. The spare
 reads as zero. Feeding it any byte leaves it in place. No message of
 any length can reveal the problem, yet feeding it a one should make it
-read as one. [This example](LawReading.lean) has total, deterministic
+read as one. [This example](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawReading.lean) has total, deterministic
 operations. It separates a guarantee on reachable states from one on
 **all** states.
 
 With exactly one byte of storage, start must represent all 256 possible
 first bytes. No two can share a state, since readout must distinguish
 them. There is no spare. At this size the two agreements coincide and
-the proof gives exactly the [premise Bob needs](SessionMeaning.lean)
+the proof gives exactly the [premise Bob needs](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionMeaning.lean)
 for his [earlier caller](results-session-caller.md). At larger sizes
 we no longer need to count how many [test replies](results-spare-state.md)
 might suffice for the weaker agreement.
@@ -87,9 +87,9 @@ evidence only from the object's `.ode.proof` section and requires the
 full application audit by both ordinary verifiers. It neither executes
 the supplier code nor runs the prover.
 
-The [additional decision](LawReceipt.lean) checks the decoded declarations,
+The [additional decision](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawReceipt.lean) checks the decoded declarations,
 physical placement, all proof sections and the ordinary verdict. Then
-it asks for [both designated facts](LawOrder.lean). The [proof](LawSound.lean)
+it asks for [both designated facts](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawOrder.lean). The [proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawSound.lean)
 shows exactly which decoded jobs get each answer. A positive answer
 gives the library law from the three verified routines alone. It also
 discharges the earlier caller proof with only Carol's formula in the

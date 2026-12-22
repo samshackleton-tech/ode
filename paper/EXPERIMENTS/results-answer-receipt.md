@@ -34,20 +34,20 @@ A correct return value by itself would not establish that these steps
 took place. Code could compute the XOR without making any calls.
 Here is how Carol gets the stronger fact.
 
-* The [ordinary verdict and placement](AnswerImage.lean) supply the
+* The [ordinary verdict and placement](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerImage.lean) supply the
   services of the three operations and the exported routine in **one**
   world of programs. For the export we can erase the inner definitions:
   Carol gets her own contract, including the trace guarantee.
 * Every triple has a legal entry and a complete execution in the model.
   Follow the export's direct jump to the exact caller. Its
-  [argument record](SessionProtocol.lean) gives the two calls of feed
+  [argument record](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionProtocol.lean) gives the two calls of feed
   in order, between start and readout. Both go to the same program.
-* At each visit [use the callee's postcondition](AnswerVisits.lean).
+* At each visit [use the callee's postcondition](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerVisits.lean).
   The returned word is below 256 and equals the value of the specified
   expression. We use exactly those words for `x`, `y` and `z` above.
   This argument does not assume the existence of a common interpretation.
 
-The proof fixes the [interfaces, caller, jump and question](SessionFrame.lean).
+The proof fixes the [interfaces, caller, jump and question](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionFrame.lean).
 It quantifies over all three mathematical bodies, operation instructions
 and supplier evidence meeting the premises. The previous
 [comparison of two offers](results-session-link.md) could answer the
@@ -55,9 +55,9 @@ second question only for a specified family.
 
 ## What the extra answer proves
 
-In Lean the [decision procedure](AnswerReceipt.lean) pairs its report
+In Lean the [decision procedure](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerReceipt.lean) pairs its report
 with a proof of which checks were satisfied. Compilation erases that
-proof. The [soundness theorem](AnswerSound.lean) shows what each
+proof. The [soundness theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/AnswerSound.lean) shows what each
 report means for the decoded job:
 
 * **`shown`**: the value is zero. There is exactly one interpretation of
@@ -67,7 +67,7 @@ report means for the decoded job:
   of inputs gives the wrong mathematical answer. More generally, every
   even length differs by XOR with `k`. This does **not** contradict the
   application verdict: feeding twice cancels `k`.
-* **`no proof found`**: no value at this depth. [A value exists](ExtraAnswer.lean)
+* **`no proof found`**: no value at this depth. [A value exists](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ExtraAnswer.lean)
   at some greater depth. There is no inference here that the value is
   nonzero. The experiment uses depth 64 for the single evaluation; the
   proof does not assume that 64 always suffices.
@@ -79,7 +79,7 @@ switch libraries during a session.
 
 ## Which bytes are checked?
 
-The [recipient](receipt/receive.py) takes a target, the ID Carol chose
+The [recipient](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/receipt/receive.py) takes a target, the ID Carol chose
 and **one object**. It requires both ordinary verifiers and uses the
 proof in that object's `.ode.proof` section. It supplies the additional
 engine with a private reader job from the same snapshot. In each of the

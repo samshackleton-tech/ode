@@ -36,7 +36,7 @@ Bob's proof works for arbitrary expression bodies in those three
 positions. To derive Carol's result he requires one relation that
 explains the storage byte throughout the session.
 
-[Direct](session_direct.ode) stores the running checksum. [Flip](session_flip.ode)
+[Direct](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_direct.ode) stores the running checksum. [Flip](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_flip.ode)
 stores its bitwise complement. Both can feed the next byte by XOR:
 
     (x XOR 255) XOR b = (x XOR b) XOR 255
@@ -47,7 +47,7 @@ not make them the same selection.
 
 ## What crossed each boundary
 
-Each [supplier build](session_supply.py) had the [order and interfaces](session_order.py),
+Each [supplier build](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_supply.py) had the [order and interfaces](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_order.py),
 the tools and its own source. Neither build directory held Bob's code
 or proof, or the other implementation. This was file and process
 separation in one experiment, not a claim about separate authors.
@@ -58,12 +58,12 @@ x86-64 and four on AArch64. Its proof establishes that Bob's local
 expression gives Carol's answer. It needs only the declaration of his
 routine. It makes no new stack frame.
 
-The [assembler](compose_session.py) received five objects, the target
+The [assembler](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/compose_session.py) received five objects, the target
 and the contract ID. It placed the jump first in memory. Verification
 puts it last: first the three operations, then Bob's routine, then the
 jump. There is no circular assumption.
 
-The [experiment](session_link.py) compares all the instruction bytes,
+The [experiment](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_link.py) compares all the instruction bytes,
 symbols, relocations, padding, declarations and proof records. The
 assembler builds one new envelope with the verification order. Within
 it, the two blocks of definitions and contracts and all five sections
@@ -99,8 +99,8 @@ choice. The four rows partition the 32 assemblies.
 | Yes | No | No | 8 |
 | No | No | No | 16 |
 
-The [proof of the offers](SessionOffer.lean), [composition theorem](SessionLink.lean)
-and [replay of every assembly](SessionImage.lean) give three exact tests:
+The [proof of the offers](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionOffer.lean), [composition theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionLink.lean)
+and [replay of every assembly](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionImage.lean) give three exact tests:
 
 1. **Behavior.** The start and readout must agree on the encoding. If
    they differ, we derive a complete model execution returning 255 on
@@ -114,8 +114,8 @@ and [replay of every assembly](SessionImage.lean) give three exact tests:
    about authorship. It does not grant a right to switch libraries in
    mid-session.
 
-Two applications of [cut](Substitution.lean) give the combined verdict
-from the component proofs. [Equality at the one name the jump uses](FuturePieces.lean)
+Two applications of [cut](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Substitution.lean) give the combined verdict
+from the component proofs. [Equality at the one name the jump uses](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean)
 lets us keep its proof when the other three names are also present. We
 check the verdict directly with both ordinary verifiers too. The Lean
 argument checks the interpretation, choice and actual call sequence,
@@ -145,7 +145,7 @@ resulting equality. This works because the verifier already knows how
 to cancel and rearrange XOR terms. A digest of just those records would
 identify neither the program nor the interpretation.
 
-The [native test](session_run.py) pins the whole objects. Here are their
+The [native test](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/session_run.py) pins the whole objects. Here are their
 BLAKE3 digests in the same order as the table:
 
 ```text

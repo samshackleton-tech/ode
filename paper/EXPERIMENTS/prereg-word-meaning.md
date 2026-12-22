@@ -4,7 +4,7 @@ Base `1508e1d`. In the [word and scalar comparison](results-word-scalars.md), tw
 
 ## Evidence
 
-Use the exact `halves-plain`, `halves-range`, `halves-asks`, `mixed-range` and `mixed-asks` cases from [the driver](word_scalars.py). Reproduce its inputs and preserve the SHA-256 of the sorted path-to-file-digest map, `73aa58643ca708889f8f0b12297407679933b78209d8e6cdd5c74c22570e2af1`. On both targets distinguish A, the ordinary interpretation, from the two disposable translations N and P. Retain A's four stops on explicit conditions: no statement means no job. For every remaining case check the actual statement and same supplied certificate with both ordinary engines. No replacement proofs. Recheck object binding, ID, ISA, ABI and coverage at the file boundary, separately from Lean's hypotheses.
+Use the exact `halves-plain`, `halves-range`, `halves-asks`, `mixed-range` and `mixed-asks` cases from [the driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/word_scalars.py). Reproduce its inputs and preserve the SHA-256 of the sorted path-to-file-digest map, `73aa58643ca708889f8f0b12297407679933b78209d8e6cdd5c74c22570e2af1`. On both targets distinguish A, the ordinary interpretation, from the two disposable translations N and P. Retain A's four stops on explicit conditions: no statement means no job. For every remaining case check the actual statement and same supplied certificate with both ordinary engines. No replacement proofs. Recheck object binding, ID, ISA, ABI and coverage at the file boundary, separately from Lean's hypotheses.
 
 ## Predictions
 

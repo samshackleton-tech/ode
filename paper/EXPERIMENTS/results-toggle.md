@@ -13,9 +13,9 @@ possible starting value, 256. Toggle uses it.
 
 ## The computation
 
-[Low](wide/low.ode) starts by returning its argument. It keeps the
+[Low](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/low.ode) starts by returning its argument. It keeps the
 checksum in the low byte of the word passed between calls. Here is
-[Toggle](wide/toggle.ode), using integer quotient `/`, remainder `%`,
+[Toggle](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/toggle.ode), using integer quotient `/`, remainder `%`,
 bitwise AND `&` and XOR `^`:
 
     start(x)    = x + ((256 - x) & 256)
@@ -35,7 +35,7 @@ message of zeros.
 
 Every feed after a leading zero flips the low bit in addition to
 updating the checksum. Two feeds cancel those flips. The
-[Lean proof](Toggle.lean) gives the exact answer for **every nonempty
+[Lean proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Toggle.lean) gives the exact answer for **every nonempty
 message**. It is the XOR of the bytes except when the first byte is
 zero and the length is even. Then it is that XOR with bit zero flipped.
 
@@ -56,11 +56,11 @@ of the operations differ. For any `s`, the high byte of `Q(s)` is zero.
 So C and D really do hold for Toggle. They say nothing about feeding
 state 256.
 
-The [fixed reader](wide/accept.py) gave **shown** for the commissioned
+The [fixed reader](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/accept.py) gave **shown** for the commissioned
 application and **no proof found** for the running checksum for both
 libraries on each target. The application returns the right full word
 on all 16,777,216 triples. The additional test calls for a common
-divisor. The [inclusion argument](BoundReceipt.lean) also stops: 257
+divisor. The [inclusion argument](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BoundReceipt.lean) also stops: 257
 exceeds 256. Neither stop proves a wrong answer.
 
 We then asked a different question about the actual verified calls.
@@ -98,7 +98,7 @@ feeds can then cancel the same high byte in the proof of the export.
 Its original deductions work. This is a choice made by the author,
 not a transformation by the compiler.
 
-The [supplier](wide/toggle.py) gives four arithmetic proofs. Two bound
+The [supplier](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/toggle.py) gives four arithmetic proofs. Two bound
 the result words of start and feed. The other two establish equality
 in B, one inequality in each direction. For example, the verifier has
 the following two divisions, with nonnegative remainders `r` and `z`:
@@ -128,7 +128,7 @@ These are measured costs, not lower bounds.
 
 ## Checks and limits
 
-The [comparison](wide/contrast.py) used the frozen callers. Each
+The [comparison](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/contrast.py) used the frozen callers. Each
 producer received just its own source, tools and order. The assembler
 used objects only. Each recipient got one object, an architecture and
 Carol's contract ID. We required both installed verifiers on the

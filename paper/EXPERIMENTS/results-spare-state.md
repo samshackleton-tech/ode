@@ -41,7 +41,7 @@ are then an even number of feeds.
 Choosing questions adaptively cannot save a question in the worst case.
 Follow the path where all the answers are right. Each example above
 would have followed that same path if its distinguishing question were
-missing. [SpareQuestions](SpareQuestions.lean) proves the lower bound
+missing. [SpareQuestions](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SpareQuestions.lean) proves the lower bound
 and gives a procedure attaining it.
 
 ## Why nothing else is needed at 257
@@ -75,7 +75,7 @@ can therefore reach the middle state in question. It follows that
 
     readout after (a,b) = a XOR b XOR k
 
-for every pair. [SpareState](SpareState.lean) also explains a puzzle
+for every pair. [SpareState](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SpareState.lean) also explains a puzzle
 from the [earlier calculation](results-two-bits.md). If two tables give
 the same complete conversations on triples, apply this argument to
 the steps they have in common. They must agree on the two-zero reply.
@@ -86,7 +86,7 @@ feed leads to a middle state. From a middle state outside the starts,
 a feed must either stay there or enter a starting state: there is only
 one state outside the starts. Throughout that set we can use readout to
 interpret storage. Each feed contributes its input and the same `k`.
-[SpareWalk](SpareWalk.lean) proves the result for every positive length.
+[SpareWalk](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SpareWalk.lean) proves the result for every positive length.
 One even length reveals `k`; zero gives the running agreement.
 
 ## Two limits
@@ -104,12 +104,12 @@ One even length reveals `k`; zero gives the running agreement.
   an ordinary state. The sole wrong answer is on `(a,b)`. Thus even all
   other messages together cannot replace that question.
 
-[PairException](PairException.lean) proves both examples. The second
+[PairException](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/PairException.lean) proves both examples. The second
 one works for any choice of the pair, not just two zeros.
 
 ## Independent calculation
 
-The [table calculation](spare_state.py) uses bits instead of bytes and
+The [table calculation](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/spare_state.py) uses bits instead of bytes and
 three storage states. Of 1,769,472 deterministic tables including all
 patterns of missing entries, 792 meet the premise about triples.
 Among those, 720 give both single bits correctly, 48 give a wrong bit

@@ -1,6 +1,6 @@
 # The old agreement is enough to switch
 
-Can a caller move a live checksum to a new service, repeatedly, without knowing how either one works? **Yes, in the machine model for this checksum.** The [client](RelayClient.lean) needs only the [earlier agreement](SessionClient.lean) at each service index to prove the functional result. It does not need a transfer routine, a shared encoding or the proofs that established those agreements.
+Can a caller move a live checksum to a new service, repeatedly, without knowing how either one works? **Yes, in the machine model for this checksum.** The [client](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/RelayClient.lean) needs only the [earlier agreement](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/SessionClient.lean) at each service index to prove the functional result. It does not need a transfer routine, a shared encoding or the proofs that established those agreements.
 
 A switch makes three ordinary calls. Ask the old service, save the returned byte, start the new service on the first cell, then feed it that saved byte. The second cell is now live. The caller has to hold one byte across the start, in addition to reserving the two cells. The ABI passes it extended with zeros. We make no claim about how much space a compiler allocates for it.
 
@@ -20,7 +20,7 @@ The supplier pairs exist. These SHA-256 digests precede assembling the new five-
 |---|---|
 | `RelayClient.lean` | `1bc68887e98f5104e6c79b0d958ba5bf70a2bab24bdf69af647a6301eef58143` |
 | `RelayClient.olean` | `d9e09931241cadfee4163b90fa00b70c3ba6d2b390df25624f53c79b20fdaa59` |
-| [relay_native.py](relay_native.py) | `5c436f1457fe33d8e4aa377b4dc19272228fa7796c09c0fe26de5b51b29be259` |
+| [relay_native.py](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/relay_native.py) | `5c436f1457fe33d8e4aa377b4dc19272228fa7796c09c0fe26de5b51b29be259` |
 | `client.c` | `67f3782b20864b7b6a3fdc57b61e792ad597da5951d7ab4c4524a344b479a6d3` |
 | Linux x86-64 `trial` | `db161dc97e8e1ed77d8097a7ebbb6a640ad069a01ddec87c31385a74cc170867` |
 | Apple silicon `trial` | `104223106261eee1ef95dcdc6a8682bb020fc0561e8926d36a9c48196c099512` |

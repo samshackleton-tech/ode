@@ -13,7 +13,7 @@ return (y, z)
 
 Can he prove this client before Alice has written a streaming implementation? Yes. He needs to know not just what `ask` returns, but **what he can do after it returns**. He need not know whether Alice keeps the message, saves a tree of partial results or changes the representation when he asks.
 
-[BlakeClient.lean](BlakeClient.lean) proves the client in a model of calls, not machine instructions. It also gives a simpler way to prove the agreement. A proof about the last answer in every fixed schedule suffices even for callers that choose their next operation from a previous answer.
+[BlakeClient.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/BlakeClient.lean) proves the client in a model of calls, not machine instructions. It also gives a simpler way to prove the agreement. A proof about the last answer in every fixed schedule suffices even for callers that choose their next operation from a previous answer.
 
 ## The agreement
 
@@ -64,7 +64,7 @@ The equivalences `fixed_iff` and `adaptive_iff` concern all legal finite plans i
 
 ## Frozen before supply
 
-The [registration](prereg-blake-stream.md) fixes the reference files and the delivery questions. The client source has SHA-256 `21cf8963f1fd075c558d78e1b83fe41e1fad01926795aa87979f4743315fd7ba`. The two hosts produced identical compiled client modules. The seven general results use no axioms. The four BLAKE3 results use only standard axioms. Each of 27 separate changes broke a proof step. Altering any of the six selected inputs or the registration stopped the [driver](blake_stream.py) before a build.
+The [registration](prereg-blake-stream.md) fixes the reference files and the delivery questions. The client source has SHA-256 `21cf8963f1fd075c558d78e1b83fe41e1fad01926795aa87979f4743315fd7ba`. The two hosts produced identical compiled client modules. The seven general results use no axioms. The four BLAKE3 results use only standard axioms. Each of 27 separate changes broke a proof step. Altering any of the six selected inputs or the registration stopped the [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/blake_stream.py) before a build.
 
 From the Ode repository root, with `ref` pointing to the selected BLAKE3-Servil `c2sp/BLAKE3` directory:
 

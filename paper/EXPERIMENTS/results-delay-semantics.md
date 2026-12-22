@@ -8,7 +8,7 @@ This is a failure of completeness, not soundness. The verifier misses a valid ar
 
 ## One theorem, two conclusions
 
-Here is [the separation theorem](DelayGap.lean) in full. `arm` selects the target. `dep` is the symbol at the call. The expressions `wait arm` and `count arm` denote the [two chosen contracts](prereg-delay.md), not the programs.
+Here is [the separation theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayGap.lean) in full. `arm` selects the target. `dep` is the symbol at the call. The expressions `wait arm` and `count arm` denote the [two chosen contracts](prereg-delay.md), not the programs.
 
 ```lean
 theorem separation (arm : Bool) (dep : String) :
@@ -46,15 +46,15 @@ Let `S` be the caller's stack pointer on entry. The caller has 32 bytes below `S
 
 On AMD64 a push saves `rbx` and the call pushes the return address. On AArch64 the caller reserves both cells and stores both registers. The call puts its return address in `x30`.
 
-In both cases **the counter enters at `S − 16`**. It may write all the bytes from `S − 32` through `S − 17`. The [stack proof](DelayStack.lean) and [call proof](DelayVisit.lean) show why neither saved cell is in that region. The caller puts the length in `rbx` or `x19` before the call. The calling convention requires the counter to preserve that register. The caller can recover both the length for its calculation and the old register value for its own caller.
+In both cases **the counter enters at `S − 16`**. It may write all the bytes from `S − 32` through `S − 17`. The [stack proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayStack.lean) and [call proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayVisit.lean) show why neither saved cell is in that region. The caller puts the length in `rbx` or `x19` before the call. The calling convention requires the counter to preserve that register. The caller can recover both the length for its calculation and the old register value for its own caller.
 
-With the guaranteed count `q`, the [register instructions](DelayMiddle.lean) compute the number of pending bytes `n − (q − 1) × 1024`. If that number is at most 64, Bob can switch now. Otherwise the wait is 1,025 minus that number. [The full proof](DelayService.lean) covers the permitted choices of flags, the final registers, memory, stack and return address. `recovery` connects the returned word to the earliest guaranteed restoration, even when the message length limit prevents Bob from waiting that long.
+With the guaranteed count `q`, the [register instructions](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayMiddle.lean) compute the number of pending bytes `n − (q − 1) × 1024`. If that number is at most 64, Bob can switch now. Otherwise the wait is 1,025 minus that number. [The full proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayService.lean) covers the permitted choices of flags, the final registers, memory, stack and return address. `recovery` connects the returned word to the earliest guaranteed restoration, even when the message length limit prevents Bob from waiting that long.
 
 ## A reply is not a trace
 
 Suppose the counter returns one. A state with one in the result register might satisfy the numerical promise and contain a trace the counter could never produce. Its trace guarantee says nothing about such a state.
 
-[CallRuns.actual](CallRuns.lean) lets us carry an actual execution into the proof of the continuation. For each complete run we get a state `r` reached by the counter. The caller continues from **that same `r`**.
+[CallRuns.actual](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CallRuns.lean) lets us carry an actual execution into the proof of the continuation. For each complete run we get a state `r` reached by the counter. The caller continues from **that same `r`**.
 
 Now compare two starts that the delay contract requires us to compare. The instructions before the call put the counter in states that its own contract requires it to compare. Its two actual executions therefore leave equal traces. The remaining caller instructions append the same fetches and stack addresses. This covers a zero argument paired with a nonzero one. Proving equality only within each case would miss that pair.
 
@@ -76,6 +76,6 @@ export ODE_PROOF_CACHE=0
 python3 -B paper/EXPERIMENTS/delay_semantics.py "$REF" "$INPUT"
 ```
 
-The [driver](delay_semantics.py) selects seven files by digest: the source, two declarations, two objects and two statements. It decodes both objects again and compares the complete statements. The Lean application compares every [instruction field](DelayCode.lean) with the subject of the theorem. It reads no proof file and performs no proof discovery.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delay_semantics.py) selects seven files by digest: the source, two declarations, two objects and two statements. It decodes both objects again and compares the complete statements. The Lean application compares every [instruction field](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayCode.lean) with the subject of the theorem. It reads no proof file and performs no proof discovery.
 
 Both hosts reproduced the two conclusions. In the model, changing the immediate 1,025 to 1,024 after the call kept the earlier two-path witness but broke the full instruction match. Tested separately with the promised reply at 65 bytes, the changed calculation gave 959 instead of 960. The failed match and the wrong answer are distinct observations. We ran no study program on hardware.

@@ -101,6 +101,6 @@ python3 paper/EXPERIMENTS/proof_choice.py results
 python3 paper/EXPERIMENTS/proof_choice.py --positional results
 ```
 
-The [driver](proof_choice.py) disables the proof cache. It prints the request that motivated each split. In contrast, `results/changed/arm64/changed.txt` shows what the verifier asks at each prefix of the finished proof, alongside the certificate lines and instruction offsets. At line 14 it asks for the specification, not the comparison: the producer backed up before opening the definition. The automatic diagnostic is in `changed.auto.log`.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/proof_choice.py) disables the proof cache. It prints the request that motivated each split. In contrast, `results/changed/arm64/changed.txt` shows what the verifier asks at each prefix of the finished proof, alongside the certificate lines and instruction offsets. At line 14 it asks for the specification, not the comparison: the producer backed up before opening the definition. The automatic diagnostic is in `changed.auto.log`.
 
 *Ode stands for Oh, Do Explain.*

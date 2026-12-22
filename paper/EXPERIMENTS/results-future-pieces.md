@@ -2,7 +2,7 @@
 
 Bob’s [two calls to double](results-contract-first.md) mention no table. His proof has already passed, subject to the doubling contract. Suppose Dave supplies an implementation that reads a table. Does Bob have to run the prover again?
 
-**No.** [FuturePieces.later](FuturePieces.lean) proves this for any list of decoded functions that select no read-only data piece. Their verdict is identical for **every** list of pieces. The equality includes the reason for a refusal. It holds with calls, prior contracts, loop invariants and the extra pass for a named result.
+**No.** [FuturePieces.later](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean) proves this for any list of decoded functions that select no read-only data piece. Their verdict is identical for **every** list of pieces. The equality includes the reason for a refusal. It holds with calls, prior contracts, loop invariants and the extra pass for a named result.
 
 ## What a function sees
 
@@ -20,7 +20,7 @@ The resulting guarantees use the **delivered** list. In particular, the caller m
 
 ## How we checked it
 
-We first tried reducing the two verifier expressions directly. At the top level Lean could not establish equality that way. Instead a short metaprogram in [FuturePieces.lean](FuturePieces.lean) follows the definitions used by one verification pass. For each operation it unfolds one definition, rewrites its calls using the lemmas already proved, and checks that the rest is equal by definition. The split at a return needs induction on its counter. The proofs for the two passes and the induction over functions are written out separately.
+We first tried reducing the two verifier expressions directly. At the top level Lean could not establish equality that way. Instead a short metaprogram in [FuturePieces.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean) follows the definitions used by one verification pass. For each operation it unfolds one definition, rewrites its calls using the lemmas already proved, and checks that the rest is equal by definition. The split at a return needs induction on its counter. The proofs for the two passes and the induction over functions are written out separately.
 
 Lean checked 251 generated lemmas. As a control, the same method proved equality for an observation of the length of `Ctx.data`. Replacing that observation with the length of the **list of pieces** broke the proof. Eleven other changes broke the intended steps, including changing the selected index, losing the import premises, and stating the conclusion with no permission for the new data. The generator is not part of the verifier.
 

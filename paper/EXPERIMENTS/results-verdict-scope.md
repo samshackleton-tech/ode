@@ -11,7 +11,7 @@ even if his code never calls the helper.
 
 ## Two questions about names
 
-Consider this example from the [trials](ScopeTrials.lean). The client
+Consider this example from the [trials](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ScopeTrials.lean). The client
 function `relay` ends by transferring control to `other`. It never calls
 `relay`. The following lists show promises already in scope, not programs
 to be linked. The verifier looks from left to right.
@@ -34,7 +34,7 @@ duplicate instead. Neither list yields a proof.
 
 Fix the definitions and the ordered functions, including their code,
 annotations and proof items. Compare two environments as the verifier
-works through those functions. [FuturePieces.decision](FuturePieces.lean)
+works through those functions. [FuturePieces.decision](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean)
 proves that the complete result of `verdictFrom` is equal if the following
 conditions hold:
 
@@ -51,10 +51,10 @@ We compare all fetchable call sites, not just those the proof visits.
 These conditions are sufficient, not necessary. We saw two different
 promises for `other` that both worked.
 
-[FuturePieces.sufficient](FuturePieces.lean) lets Carol do the comparison
+[FuturePieces.sufficient](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean) lets Carol do the comparison
 on the initial lists instead. Adding the same binding to the front of
 two lists preserves agreement on every name where they already agreed.
-In particular, [VerdictScope.insert](VerdictScope.lean) lets her add a
+In particular, [VerdictScope.insert](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/VerdictScope.lean) lets her add a
 promise under any name the clients neither define nor call.
 
 The proof follows the verifier, including the second pass for a result
@@ -62,7 +62,7 @@ dependence claim. A shared proof builder generates 245 lemmas for the
 operations that consult the context. Lean checks these lemmas. The
 instruction step uses the actual lookup at the fetched instruction;
 induction over the exploration budget preserves the result along every
-path. The earlier theorem about [selected bytes](FuturePieces.lean) is
+path. The earlier theorem about [selected bytes](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/FuturePieces.lean) is
 now a special case.
 
 ## What the second pass caught
@@ -83,7 +83,7 @@ verifier before it reached the call.
 
 ## Back to the counter
 
-[VerdictScope.delay](VerdictScope.lean) proves that for the fixed delay
+[VerdictScope.delay](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/VerdictScope.lean) proves that for the fixed delay
 code, on either processor and in either [local case](results-delay-local.md),
 the one count lookup suffices for identical decisions on **all** evidence.
 This is the single-function judgment, before any list-level duplicate
@@ -96,7 +96,7 @@ made every complete deduction fail the stack check.
 Both hosts repeated the theorem and trial runs. Twenty-two separate
 changes to the arguments or claims stopped the proofs. The original
 sources produced the original reports again. With the modules from the
-[local study](delay_local.py) built, compile `FuturePieces` and
+[local study](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delay_local.py) built, compile `FuturePieces` and
 `VerdictScope` in that order in the same Lean project, then run
 `lake env lean ../paper/EXPERIMENTS/ScopeTrials.lean` from `proof-core`.
 

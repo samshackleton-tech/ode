@@ -25,7 +25,7 @@ out.w0 := select(c == 1,a.w0,b.w0)
 
 **The temporary `t`.** It still has 48 bytes. The first five words are the folded limbs, the sixth the carry. The verifier records the mathematical definition of this sequence. When the packer takes the whole sequence, the verifier can in turn describe each word of its output `a` by the packing definition applied to that sequence.
 
-For a 40-byte request the verifier finds the right ten consecutive four-byte word identifiers, but the sequence has twelve. [Lean `keyToSVal`](../../proof-core/Core.lean) and [Rust `key_to_spec_val`](../../proof-core/verify2-rs/src/calls.rs) both require an exact byte count and matching identifiers to recover the sequence. The [Lean probe](ReductionSpan.lean) replayed the straight path through the first select and observed the distinction at the call itself:
+For a 40-byte request the verifier finds the right ten consecutive four-byte word identifiers, but the sequence has twelve. [Lean `keyToSVal`](../../proof-core/Core.lean) and [Rust `key_to_spec_val`](../../proof-core/verify2-rs/src/calls.rs) both require an exact byte count and matching identifiers to recover the sequence. The [Lean probe](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionSpan.lean) replayed the straight path through the first select and observed the distinction at the call itself:
 
 | Argument to `pack_limbs` | Word identifiers match the requested part | Sequence recovered | Packed output tracked by element |
 |---|---|---|---|
@@ -47,6 +47,6 @@ We derived the expected contracts from the pinned Ode sources before comparing p
 * 48 bytes: `rogqtvyq6l7gzx343hk7orhwixz2tg63dfbhchejwasn6anjnujq`
 * 40 bytes: `7lesukzigwpzbdqbpkswykwa2a2sapv5twyz7ldkny4p57ohmlsa`
 
-The [driver](reduction_span.py) packaged separate copies of the Ode code, not a new source implementation. Instructions, relocations and symbol layout matched, apart from the export spelling. In the proof header the helper input length changed together with its two wrappers. Apart from the export name, every proof record stayed the same. The 48/48 control reproduced the entire earlier object and certificate. All crossed identities failed. Two repeats matched all 106 files exactly.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/reduction_span.py) packaged separate copies of the Ode code, not a new source implementation. Instructions, relocations and symbol layout matched, apart from the export spelling. In the proof header the helper input length changed together with its two wrappers. Apart from the export name, every proof record stayed the same. The 48/48 control reproduced the entire earlier object and certificate. All crossed identities failed. Two repeats matched all 106 files exactly.
 
 Run `python3 paper/EXPERIMENTS/reduction_span.py SIXTH_WORD_BUILD NEW_DIRECTORY` with the normal verifiers. The probe reports intermediate facts; it does not grant a verdict. The exact-length restriction blocks this reuse. Changing what the verifier retains would need its own soundness proof and compatibility tests. No verifier, model or active task changed here.

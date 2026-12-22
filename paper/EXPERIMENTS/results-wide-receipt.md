@@ -28,17 +28,17 @@ recompilation. The instruction bytes, all four relocations, the local
 client contract and its proof record are identical to the originals.
 The earlier verdict does not cover the wider assumptions.
 
-The [new conditional proof](WideCaller.lean) works on both targets for
+The [new conditional proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideCaller.lean) works on both targets for
 arbitrary definitions of the three operations. Given the three
 services, every complete execution from a legal entry in the model
-has the [ordered calls](WideSession.lean) above. The proof follows
+has the [ordered calls](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideSession.lean) above. The proof follows
 the whole word from each call, not a value truncated to one byte.
 Even testing every answer could miss an exchange of `b` and `c`.
 
 Suppose the supplier keeps its promises. Relate each storage value
 that actually arises to the XOR so far. That interpretation suffices
 to conclude that Bob's routine gives Carol her three-byte result.
-[The agreement](WideProof.lean) used here gives no formula for storing
+[The agreement](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideProof.lean) used here gives no formula for storing
 a checksum. It also says nothing about which proof the supplier must
 use. The earlier, stronger law covering all states would suffice too.
 
@@ -48,7 +48,7 @@ We [chose](prereg-wide-proof.md) one family of maps for the evidence.
 The supplier can write `z % k`, the remainder on division of `z` by a
 positive literal `k` no larger than 65,536. This expression appears
 only in the proof. Bob never applies it. Write `P(z)` here to make the
-[four obligations](WideOrder.lean) easier to read. The library defines
+[four obligations](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideOrder.lean) easier to read. The library defines
 `initial`, `absorb` and `answer` as the mathematical results of its
 three operations.
 
@@ -57,24 +57,24 @@ three operations.
     feed:   C    answer(absorb(P(s), b))     == answer(P(s)) ^ b
             D    P(absorb(P(s), b))          == absorb(P(s), b)
 
-The [reader](wide/accept.py) takes a target, the external contract ID
+The [reader](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/accept.py) takes a target, the external contract ID
 Carol chose and one object. It requires both ordinary verifiers to
 establish the application contract. Its only source of evidence is
 the same object's `.ode.proof` section. It checks the definition
 signatures, caller bytes, symbols, padding and all five relocations.
 Operation sizes may vary. Each function starts on a 16-byte boundary.
 
-The [decision](WideReceipt.lean) checks the decoded declarations,
+The [decision](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideReceipt.lean) checks the decoded declarations,
 placement, coverage of proof sections and complete verdict. It looks
 for all four facts at the specified entries with the original argument
 bindings. It takes candidates for `k` only from the supplied facts. One
 choice must work throughout. No proof search or test input is required.
 
-The [receipt theorem](WideSound.lean) has two cases:
+The [receipt theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideSound.lean) has two cases:
 
 * **shown** for the running checksum. The verified operations alone
   establish the agreement. This supplies the missing premise of Bob's
-  [caller proof](WideFreeze.lean). Two libraries meeting the agreement
+  [caller proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideFreeze.lean). Two libraries meeting the agreement
   give the same replies on complete messages, even at different storage
   bounds or on different targets. This is not permission to change
   libraries in the middle of a session.
@@ -89,10 +89,10 @@ replay or a different binding stops the procedure before either case.
 
 ## Where a remainder falls short
 
-This map keeps exactly the values below `k`. The [proof](WideFacts.lean)
+This map keeps exactly the values below `k`. The [proof](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/WideFacts.lean)
 shows that the four facts say precisely that readout gives a valid
 interpretation on that whole initial segment. It uses the actual results
-of the [three services](LawCalls.lean) at every argument, including
+of the [three services](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/LawCalls.lean) at every argument, including
 those Bob never passes. They must all give values in range. Their
 behavior need not implement a running checksum outside the segment.
 
@@ -104,7 +104,7 @@ library under this test.
 
 ## Before a new supplier
 
-This fixes the [two caller objects](wide/caller.py) and the procedure
+This fixes the [two caller objects](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/wide/caller.py) and the procedure
 before the supplier trials. Each caller is 1,488 bytes. The proof
 section grew by eight bytes because four occurrences of `256` became
 `65536`. The caller still has the single 11-byte record `for client`

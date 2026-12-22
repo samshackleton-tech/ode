@@ -6,12 +6,12 @@ Can Bob finish a client before its supplier exists? Can Carol later verify the c
 
 1. [The commissions](prereg-contract-first.md) fixed the mathematical results, domains and stack bounds. Bob’s [caller](results-contract-first.md) uses two real calls via the C ABI. Commit `2ecf8d0` published its reproduction and six file digests before work on either supplier began.
 2. Separate builds implemented the first commission as `x + x` and `x << 1`. Each received its own source and the same doubling contract, not Bob’s source or proof. Both found the requested ID independently. The sum needs two arithmetic deductions. The shift needs only its `for` header.
-3. [The assembler](compose_pair.py) received two object/proof pairs, the expected IDs and the target. It had no statement, source or search record from either author. It bound the supplier locally, put its contract in the helper block, and copied both proof sections byte for byte. It audited the result. [These file digests](prereg-delivery-checks.md) match the first trials, before the delivery fixes in `c7b60a8`.
+3. [The assembler](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/compose_pair.py) received two object/proof pairs, the expected IDs and the target. It had no statement, source or search record from either author. It bound the supplier locally, put its contract in the helper block, and copied both proof sections byte for byte. It audited the result. [These file digests](prereg-delivery-checks.md) match the first trials, before the delivery fixes in `c7b60a8`.
 4. Carol received just the final pair and independent expectations. Each CLI invocation used a fresh isolated Python interpreter. The installation contained the [audit inventory](../make_facts.py): 15 Python files, two instruction tables and two verifier binaries. It contained neither `odec` nor `prove.py`, `odeprove`, the lowering passes or the assembly driver. The remaining Python files include shared parsing, type and decoding code. This is process and file separation, not an operating-system confinement claim.
 
 ## Why substitution works
 
-Cut an ordered list of functions into two lists, `P` followed by `C`. The verifier can check `P`, retain only the list of names and contracts it established, then check `C` given that list. [Substitution.cut](Substitution.lean) proves that these two verdicts succeed **if and only if** the verdict for the concatenated list succeeds. It also works after any prior list of premises.
+Cut an ordered list of functions into two lists, `P` followed by `C`. The verifier can check `P`, retain only the list of names and contracts it established, then check `C` given that list. [Substitution.cut](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Substitution.lean) proves that these two verdicts succeed **if and only if** the verdict for the concatenated list succeeds. It also works after any prior list of premises.
 
 `substitute` replaces all of `P` with a separately proved list giving exactly the same named contracts in the same order. Neither the instructions nor the proof items of the suppliers have to agree. Both sides must use the same mathematical definitions and read-only data. Those lists are empty here. This is equality of interfaces, not a test of mathematical equivalence or permission to mix operations from two abstract implementations.
 
@@ -42,7 +42,7 @@ On Linux x86-64 and Apple M6 the two builds agreed on all 33 output files. The n
 
 ## Reproduction
 
-Build `odeverify`, `odeprove`, `odespec`, `SoundTop` and the Rust release verifier. From the root, use fresh directories and the [delivery driver](delivery.py):
+Build `odeverify`, `odeprove`, `odespec`, `SoundTop` and the Rust release verifier. From the root, use fresh directories and the [delivery driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delivery.py):
 
 ```sh
 export ODE_PROOF_CACHE=0

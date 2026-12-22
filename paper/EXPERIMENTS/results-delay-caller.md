@@ -6,7 +6,7 @@ Those two inputs suffice to exclude every caller proof in a [test of composition
 
 ## The call
 
-Bob wants to know how long he must wait to [switch hash implementations](results-blake-handover.md). Here is the body of his [caller](delay_probe.py). It takes a byte count `n` and calls a chunk counter once.
+Bob wants to know how long he must wait to [switch hash implementations](results-blake-handover.md). Here is the body of his [caller](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delay_probe.py). It takes a byte count `n` and calls a chunk counter once.
 
 ```ode
 let count: u64 = chunks.entry(n)
@@ -37,7 +37,7 @@ Here are the possible answers to the comparison and what the verifier needs for 
 | Equal | `−n ≥ 0` | 2 |
 | Greater | `n − 1 ≥ 0` | 0 |
 
-There is a reason to use **two**, not one. For a bit, the verifier can represent the truth of `n == 0` by `1 − n`. It need not pick an ordering. [CallGuard.mixed](CallGuard.lean) proves the exact exception at this comparison: if zero and some positive value are possible, the comparison succeeds exactly when the verifier can see both bit bounds. It then returns that row and consumes no proof item. The value 2 rules out this exception.
+There is a reason to use **two**, not one. For a bit, the verifier can represent the truth of `n == 0` by `1 − n`. It need not pick an ordering. [CallGuard.mixed](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CallGuard.lean) proves the exact exception at this comparison: if zero and some positive value are possible, the comparison succeeds exactly when the verifier can see both bit bounds. It then returns that row and consumes no proof item. The value 2 rules out this exception.
 
 Ode has a proof-only case split, `t split`. The [return rule](../../proof-core/Core.lean) can use it. The comparison inside the **imported** return expression cannot. In fact, the obstruction at this call would remain if the promise read `if n == 0 then 1 else 1`.
 
@@ -45,7 +45,7 @@ Ode has a proof-only case split, `t split`. The [return rule](../../proof-core/C
 
 The proof file can give more than arithmetic deductions. It can name registers, state facts to check, put an invariant at a loop header or give a common description of states at a join. A proof that considered only the table above would leave all those possibilities open.
 
-[CallPath.refused](CallPath.lean) uses the verifier's own soundness lemmas to follow **two executions through the same candidate proof**. The executions may give different values to the same symbols.
+[CallPath.refused](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/CallPath.lean) uses the verifier's own soundness lemmas to follow **two executions through the same candidate proof**. The executions may give different values to the same symbols.
 
 1. At entry the verifier's facts describe both machine states.
 2. Each instruction before the call has one symbolic successor. It must describe both next states. A fact established along the way cannot exclude either one.
@@ -63,10 +63,10 @@ We compiled the caller with the two chosen promises and no supplier input. The t
 | System V AMD64 | 17 | 59 | 3 | 7 |
 | AAPCS64 | 20 | 80 | 5 | 20 |
 
-[DelayCaller.lean](DelayCaller.lean) proves that both starting states meet the entry conditions. It follows the decoded instructions up to the call, enforcing the caller's memory permissions. The argument register holds 0 in one run and 2 in the other. Two paths suffice because a successful proof would have to account for both.
+[DelayCaller.lean](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/DelayCaller.lean) proves that both starting states meet the entry conditions. It follows the decoded instructions up to the call, enforcing the caller's memory permissions. The argument register holds 0 in one run and 2 in the other. Two paths suffice because a successful proof would have to account for both.
 
 * `single` proves that `verdictFrom` cannot accept the caller given the counter declaration alone.
-* `excludes` allows other definitions and earlier promises, provided lookup at this call still gives the chosen contract. `assembled` uses [the cut theorem](Substitution.lean) to show that `verdictAll` cannot accept any such assembly with these caller instructions and contract and no read-only data pieces. It does not require a supplier file.
+* `excludes` allows other definitions and earlier promises, provided lookup at this call still gives the chosen contract. `assembled` uses [the cut theorem](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/Substitution.lean) to show that `verdictAll` cannot accept any such assembly with these caller instructions and contract and no read-only data pieces. It does not require a supplier file.
 
 These are results about the **Lean verifier on decoded functions**. The file readers, object decoder and connection to the processor are separate questions. We have not proved this limitation of the Rust verifier. Nor have we proved that the instructions compute a wrong result.
 
@@ -86,6 +86,6 @@ export ODE_PROOF_CACHE=0
 python3 -B paper/EXPERIMENTS/delay_probe.py "$REF" "$NEW"
 ```
 
-The [driver](delay_probe.py) checks the identifiers, call relocations and digests of both objects and statements. It compares 18 diagnostic attempts per target with the corresponding Lean decisions. Twelve reach the same comparison, five require an inequality that fails on at least one input and one asks for a split where the verifier expects an ordering. These tests illustrate the proof; they are not its basis.
+The [driver](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/delay_probe.py) checks the identifiers, call relocations and digests of both objects and statements. It compares 18 diagnostic attempts per target with the corresponding Lean decisions. Twelve reach the same comparison, five require an inequality that fails on at least one input and one asks for a split where the verifier expects an ordering. These tests illustrate the proof; they are not its basis.
 
 As controls we changed one byte at a time in three instructions per target. Changing either argument move broke the two-path witness. Changing 1,025 to 1,024 after the call left the witness intact. The digest check caught all six changes. A proof about the beginning of a program does not identify the rest of it.

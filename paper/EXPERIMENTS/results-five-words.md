@@ -9,7 +9,7 @@ The specification reads a word at each of the offsets 0, 8, 16, 24 and 32. The l
 * **Is it this interface?** `Layout` requires the decoded argument to be exactly `bytesConst width`. A promise for a caller supplying 48 bytes does not serve a caller who supplies 40.
 * **Do the reads fit?** `read_value` proves each eight-byte read with `offset + 8 ≤ width`. The premise `40 ≤ width` suffices for all five. It is not a substitute for the first test.
 
-[Theorem `Reduction.from_verdict`](ReductionMeaning.lean) retains the [earlier machine hypotheses](results-reduction-bytes.md). `Linked` places the named instructions in a model world. `verdictAll` accepts the job. `covers` checks the selected export, the requested width, the resolved mathematical definitions, the five field bounds and the output clause. For every loaded entry satisfying clearance and the precondition, `RunsPlain` gives the original permissions and postcondition, **and** this equality:
+[Theorem `Reduction.from_verdict`](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/ReductionMeaning.lean) retains the [earlier machine hypotheses](results-reduction-bytes.md). `Linked` places the named instructions in a model world. `verdictAll` accepts the job. `covers` checks the selected export, the requested width, the resolved mathematical definitions, the five field bounds and the output clause. For every loaded entry satisfying clearance and the precondition, `RunsPlain` gives the original permissions and postcondition, **and** this equality:
 
 ```text
 yi = load(entry memory, input address + 8*i, 8)    for i = 0 through 4
@@ -41,4 +41,4 @@ Each new build ran on Linux x86-64 or Apple Silicon after fresh audits of the pi
 
 These are tests, not proof of a physical link or of the absence of an extra read. The numerical theorem is conditional: it does not establish that every number has a suitable entry, or that a model world places both packing names at the same address. The earlier entry construction still tests for 48 bytes. This result concerns the separate reducer, not all of X25519.
 
-Run [five_words.py](five_words.py) with `math TWO_ENTRIES_BUILD`, then `native TWO_ENTRIES_BUILD x86_64` or `native TWO_ENTRIES_BUILD arm64` on the corresponding host. The directory is the output of [two_entries.py](two_entries.py). No verifier, model or proof format changed.
+Run [five_words.py](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/five_words.py) with `math TWO_ENTRIES_BUILD`, then `native TWO_ENTRIES_BUILD x86_64` or `native TWO_ENTRIES_BUILD arm64` on the corresponding host. The directory is the output of [two_entries.py](https://github.com/samshackleton-tech/ode/blob/4e81fba673ae49d1d0df91141efe0d987a7b0c45/paper/EXPERIMENTS/two_entries.py). No verifier, model or proof format changed.
