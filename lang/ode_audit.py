@@ -1119,19 +1119,24 @@ def audit_binary(
             stmt_lines = statement.statement(combined_spec, [(snapshot, s) for s in order])
             res['obligations'] = _extract_ocl_obligations(canonical_ocl)
             _memory_promises(res['obligations'], stmt_lines, exp_sym)
+            # Each verifier reads the exported function's contract itself; the statement has only its instructions.
+            stmt_lines = statement.without_contract(stmt_lines, canonical_ocl)
             statement.write_records(stmt_path, stmt_lines)
+            chosen_path = os.path.join(tmp, "chosen.acc")
+            with open(chosen_path, "w", encoding="utf-8", newline="") as cf:
+                cf.write(canonical_ocl)
         except BaseException as exc:
             errors.append(f"statement build failed: {exc}")
             return res
         verify_proof_path = os.path.join(tmp, "audit.proof")
         with open(verify_proof_path, "wb") as pf:
             pf.write(raw_proof)
-        table_path = statement.table_of(stmt_lines)
+        asked = ["--function", statement.TABLES["arm64" if target == "arm64" else "x86-64"], chosen_path, exp_sym, stmt_path, verify_proof_path]
         cmds = []
         if run_lean:
-            cmds.append(("odeverify", [lean_bin, table_path, stmt_path, verify_proof_path]))
+            cmds.append(("odeverify", [lean_bin, *asked]))
         if run_v2:
-            cmds.append(("verify2", v2_cmd + [table_path, stmt_path, verify_proof_path]))
+            cmds.append(("verify2", v2_cmd + asked))
         verifiers_out = {}
         for vname, cmd in cmds:
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)

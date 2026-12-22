@@ -1,7 +1,15 @@
 import Reader
 import ExecReader
+import FnReader
 /-!
-The verifier as a program:  `odeverify TABLE STATEMENT PROOF`
+The verifier as a program.
+
+`odeverify --function TABLE CHOSEN.acc NAME STATEMENT PROOF` reads the contract of the function NAME from the text that
+was chosen. NAME is the last function of STATEMENT, which gives its instructions and no line of its contract; the lines
+of its private helpers' contracts are as below. `shown` then means what `SoundFn.verifyFunctionBytes_sound` says.
+
+`odeverify TABLE STATEMENT PROOF` takes every contract as lines. It is for whoever writes a program and has no chosen
+text yet, or asks about a private helper.
 
 TABLE is `../core/x86.tab`. STATEMENT says what is to be shown, and is made by the one who asks
 (statement.py makes it from files' bytes and a specification's text). A line a thing:
@@ -62,8 +70,8 @@ It answers `shown` (every function of the statement meets its contract), or what
 refuses and, on a last line `in NAME`, of which function; it ends with 0 only for `shown`.
 Reading this text is not covered by any theorem.
 
-`odeverify --read ACC` prints what the verifier makes of an executable's contract: each definition, and what the
-program writes, in the brackets above.
+`odeverify --read ACC` prints what the verifier makes of a contract: each definition, and what the program writes, or
+what is asked of the function and promised, in lines like those above.
 -/
 open Ode Ode.Arithmetic
 
@@ -85,14 +93,43 @@ where items : SExpr → String
   | .cons a rest => " " ++ shown a ++ items rest
   | _ => ""
 
+/-- The contract of a function, in the lines that say the same in a statement. -/
+def linesOf (c : Contract) : List String :=
+  let line (ws : List String) := " ".intercalate ws
+  let n := fun (k : Nat) => toString k
+  (c.args.map fun (x, k) => line (["arg", x] ++ match k with
+    | .number => ["number"] | .bytes len => ["bytes", len] | .bytesConst k => ["bytes", n k]
+    | .out k => ["out", n k] | .fixed k => ["fixed", n k] | .inout k => ["inout", n k])) ++
+  c.needs.map (fun w => line ["needs", w]) ++
+  c.bounds.map (fun (x, k) => line ["below", x, n k]) ++ c.atLeast.map (fun (x, k) => line ["atleast", x, n k]) ++
+  c.preLines.map (fun (k, ts) => line (["linpre", toString k] ++ ts.flatMap fun (x, a) => [x, toString a])) ++
+  c.decreases.toList.map (fun x => line ["fndecreases", x]) ++
+  c.aligns.map (fun (x, k) => line ["align", x, n k]) ++ c.disjoint.map (fun (x, y, k) => line ["disjoint", x, y, n k]) ++
+  c.hidden.map (fun x => line ["hidden", x]) ++ c.traceExprs.map (fun e => line ["traceexpr", shown e]) ++
+  c.resultHidden.toList.map (fun xs => line ("resultdep" :: xs)) ++ c.result.toList.map (fun x => line ["result", x]) ++
+  c.returns.toList.map (fun e => line ["returns", shown e]) ++
+  c.retRange.hi.toList.map (fun k => line ["retbelow", n k]) ++ (if c.retRange.lo == 0 then [] else [line ["retfrom", n c.retRange.lo]]) ++
+  c.outBounds.map (fun (x, a, b, k) => line ["outbelow", x, n a, n b, n k]) ++
+  c.regBounds.map (fun (x, a, b, k) => line ["rbelow", x, n a, n b, n k]) ++
+  c.postFacts.map (fun e => line ["postfact", shown e]) ++
+  c.ensures.map (fun e => line ["ensures", e.run, shown e.lo, shown e.hi, shown e.value]) ++
+  c.ensuresW.map (fun e => line (["ensuresw", e.run] ++ (match e.part with | some (a, m) => [n a, n m] | none => []) ++ [shown e.value])) ++
+  [line ["stack", n c.stack]] ++
+  c.stackBits.toList.map (fun b => line [if b.linear then "stacklin" else "stackbits", n b.step, b.arg, n b.sub, n b.div])
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--read", acc] =>
-    match ExecRead.parseExecOcl false (← IO.FS.readBinFile acc) with
+    let bytes ← IO.FS.readBinFile acc
+    let executable := ("\n" ++ (String.fromUTF8? bytes).getD "").splitOn "\nexecutable {" |>.length
+    let read : Except String (List Def × List String) := do
+      if executable > 1 then let (defs, spec) ← ExecRead.parseExecOcl false bytes; return (defs, [s!"stdout {shown spec.outExpr}"])
+      let (defs, c) ← FnRead.readFunction false bytes; return (defs, linesOf c)
+    match read with
     | .error e => IO.println s!"refused: {e}"; return 1
-    | .ok (defs, spec) =>
+    | .ok (defs, lines) =>
+      for l in lines do IO.println l
       for d in defs do IO.println s!"def {String.intercalate " " (d.name :: d.params)} = {shown d.body}"
-      IO.println s!"stdout {shown spec.outExpr}"
       return 0
   | [tablePath, statementPath, proofPath] =>
     let table ← match readTable (← IO.FS.readFile tablePath) with
@@ -105,6 +142,13 @@ def main (args : List String) : IO UInt32 := do
       match verdictAll job.pieces job.defs job.fns with
       | none => IO.println "shown"; return 0
       | some why => IO.println why; return 1
+  | ["--function", tablePath, chosen, name, statement, proof] =>
+    let table ← match readTable (← IO.FS.readFile tablePath) with
+      | .ok t => pure t
+      | .error e => IO.println e; return 2
+    match FnReader.verifyFunctionBytes table (← IO.FS.readBinFile chosen) name (← IO.FS.readBinFile statement) (← IO.FS.readBinFile proof) with
+    | .ok _ => IO.println "shown"; return 0
+    | .error why => IO.println why; return 1
   | mode :: tablePath :: expected :: embedded :: statement :: proof :: imports =>
     unless (mode == "--exec" && imports.isEmpty) || (mode == "--runner" && !imports.isEmpty) do
       IO.println "Only --runner takes a nonempty list of required symbols."
@@ -118,5 +162,5 @@ def main (args : List String) : IO UInt32 := do
       return 0
     | .error why => IO.println why; return 1
   | _ =>
-    IO.println "odeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF SYMBOL ...\nodeverify --read ACC"
+    IO.println "odeverify --function TABLE CHOSEN_ACC NAME STATEMENT PROOF\nodeverify TABLE STATEMENT PROOF\nodeverify --exec TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF\nodeverify --runner TABLE EXPECTED_ACC EMBEDDED_ACC STATEMENT PROOF SYMBOL ...\nodeverify --read ACC"
     return 2

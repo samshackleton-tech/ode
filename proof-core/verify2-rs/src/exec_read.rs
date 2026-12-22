@@ -18,16 +18,17 @@ pub struct ExecSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Tok {
+pub(crate) enum Tok {
     Ident(String),
     Int(BigUint),
     Sym(String),
     LBrackNl, // `[` and `(` that begin a line: they do not continue the expression before them
     LParenNl,
+    Const(BigUint, Ty), // the name of a constant, read as what it is
     Eof,
 }
 
-fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
+pub(crate) fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
     let bs = src.as_bytes();
     let n = bs.len();
     let mut i = 0;
@@ -81,8 +82,8 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                     .map_err(|_| format!("exec-read: malformed decimal literal: {}", &src[start..i]))?;
                 out.push(Tok::Int(v));
             }
-        } else if i + 2 < n && &src[i..i + 3] == ">>>" {
-            out.push(Tok::Sym(">>>".to_string()));
+        } else if let Some(three) = [">>>", "..="].iter().find(|w| src[i..].starts_with(**w)) {
+            out.push(Tok::Sym(three.to_string()));
             i += 3;
         } else if i + 1 < n {
             let two = &src[i..i + 2];
@@ -118,16 +119,17 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
 }
 
 #[derive(Clone, Debug)]
-struct SpecFnRaw {
-    name: String,
-    params: Vec<(String, Ty)>,
-    ret_ty: Ty,
-    body: Ast,
+pub(crate) struct SpecFnRaw {
+    pub name: String,
+    pub params: Vec<(String, Ty)>,
+    pub ret_ty: Ty,
+    pub body: Ast,
 }
 
 #[derive(Clone, Debug)]
-enum Ast {
+pub(crate) enum Ast {
     Num(BigUint),
+    Const(BigUint, Ty),
     Bool(bool),
     Var(String),
     Un(String, Box<Ast>),
@@ -143,23 +145,23 @@ enum Ast {
     Let(String, Option<Ty>, Box<Ast>, Box<Ast>),
 }
 
-struct Parser {
-    toks: Vec<Tok>,
-    pos: usize,
+pub(crate) struct Parser {
+    pub toks: Vec<Tok>,
+    pub pos: usize,
 }
 
 impl Parser {
-    fn peek(&self) -> &Tok {
+    pub(crate) fn peek(&self) -> &Tok {
         self.toks.get(self.pos).unwrap_or(&Tok::Eof)
     }
-    fn bump(&mut self) -> Tok {
+    pub(crate) fn bump(&mut self) -> Tok {
         let t = self.peek().clone();
         if self.pos < self.toks.len() {
             self.pos += 1;
         }
         t
     }
-    fn eat_kw(&mut self, kw: &str) -> bool {
+    pub(crate) fn eat_kw(&mut self, kw: &str) -> bool {
         if matches!(self.peek(), Tok::Ident(s) if s == kw) {
             self.pos += 1;
             true
@@ -167,7 +169,7 @@ impl Parser {
             false
         }
     }
-    fn eat_sym(&mut self, sym: &str) -> bool {
+    pub(crate) fn eat_sym(&mut self, sym: &str) -> bool {
         if matches!(self.peek(), Tok::Sym(s) if s == sym)
             || (sym == "[" && matches!(self.peek(), Tok::LBrackNl))
         {
@@ -177,29 +179,29 @@ impl Parser {
             false
         }
     }
-    fn expect_sym(&mut self, sym: &str) -> Result<(), String> {
+    pub(crate) fn expect_sym(&mut self, sym: &str) -> Result<(), String> {
         if self.eat_sym(sym) {
             Ok(())
         } else {
             Err(format!("exec-read: expected `{sym}`, got {:?}", self.peek()))
         }
     }
-    fn expect_kw(&mut self, kw: &str) -> Result<(), String> {
+    pub(crate) fn expect_kw(&mut self, kw: &str) -> Result<(), String> {
         if self.eat_kw(kw) {
             Ok(())
         } else {
             Err(format!("exec-read: expected `{kw}`, got {:?}", self.peek()))
         }
     }
-    fn expect_ident(&mut self) -> Result<String, String> {
+    pub(crate) fn expect_ident(&mut self) -> Result<String, String> {
         match self.bump() {
             Tok::Ident(s) => Ok(s),
             other => Err(format!("exec-read: expected identifier, got {other:?}")),
         }
     }
-    fn expect_int(&mut self) -> Result<u64, String> {
+    pub(crate) fn expect_int(&mut self) -> Result<u64, String> {
         match self.bump() {
-            Tok::Int(k) => k
+            Tok::Int(k) | Tok::Const(k, _) => k
                 .to_u64()
                 .ok_or_else(|| format!("exec-read: integer exceeds u64: {k}")),
             other => Err(format!("exec-read: expected integer, got {other:?}")),
@@ -221,16 +223,39 @@ impl Parser {
             self.expect_sym("]")?;
             return Ok(Ty::arr(self.parse_ty()?, n));
         }
-        let nm = self.expect_ident()?;
-        Ok(match nm.as_str() {
-            "u8" => Ty::Int(8),
-            "u16" => Ty::Int(16),
-            "u32" => Ty::Int(32),
-            "u64" | "usize" => Ty::Int(64),
-            "bool" => Ty::Bool,
-            "nat" => Ty::Nat,
-            _ => Ty::Other,
-        })
+        Ok(Ty::named(&self.expect_ident()?))
+    }
+
+    /// `LO..HI` or `LO..=HI`, where either end may be left out: the ends, if given, and whether `HI` is among the
+    /// numbers. An end is a number, a name, or an expression in brackets.
+    pub(crate) fn parse_range(&mut self) -> Result<(Option<Ast>, Option<Ast>, bool), String> {
+        let lo = self.parse_bound()?;
+        let among = self.eat_sym("..=");
+        if !among {
+            self.expect_sym("..")?;
+        }
+        let hi = self.parse_bound()?;
+        if among && hi.is_none() {
+            return Err("exec-read: `..=` without a last number".to_string());
+        }
+        Ok((lo, hi, among))
+    }
+
+    fn parse_bound(&mut self) -> Result<Option<Ast>, String> {
+        let one = match self.peek() {
+            Tok::Int(_) | Tok::Const(_, _) => true,
+            Tok::Sym(s) => s == "(",
+            _ => false,
+        };
+        Ok(if one { Some(self.parse_atom()?) } else { None })
+    }
+
+    /// A range after a type of a definition: what it is used with, or gives, lies there. That changes no value.
+    fn skip_range(&mut self) -> Result<(), String> {
+        if self.eat_kw("in") {
+            self.parse_range()?;
+        }
+        Ok(())
     }
 
     fn parse_block_expr(&mut self) -> Result<Ast, String> {
@@ -258,7 +283,7 @@ impl Parser {
         }
     }
 
-    fn parse_expr(&mut self) -> Result<Ast, String> {
+    pub(crate) fn parse_expr(&mut self) -> Result<Ast, String> {
         if self.eat_kw("if") {
             let c = self.parse_expr()?;
             let a = self.parse_block_expr()?;
@@ -378,6 +403,9 @@ impl Parser {
         if self.eat_sym("-") {
             return Ok(Ast::Un("-".to_string(), Box::new(self.parse_unary()?)));
         }
+        if self.eat_sym("!") {
+            return Ok(Ast::Un("!".to_string(), Box::new(self.parse_unary()?)));
+        }
         if self.eat_sym("~") {
             return Ok(Ast::Un("~".to_string(), Box::new(self.parse_unary()?)));
         }
@@ -400,7 +428,14 @@ impl Parser {
                 }
             } else if self.eat_sym(".") {
                 let fld = self.expect_ident()?;
-                e = Ast::Field(Box::new(e), fld);
+                e = if self.eat_sym("(") {
+                    // `a.u64(8)`: the number that so many bytes are
+                    let mut args = vec![e];
+                    args.append(&mut self.parse_args()?);
+                    Ast::Call(format!(".{fld}"), args)
+                } else {
+                    Ast::Field(Box::new(e), fld)
+                };
             } else if self.eat_kw("with") {
                 self.expect_sym("[")?;
                 let mut puts = Vec::new();
@@ -434,6 +469,10 @@ impl Parser {
                 self.bump();
                 Ok(Ast::Num(k))
             }
+            Tok::Const(k, t) => {
+                self.bump();
+                Ok(Ast::Const(k, t))
+            }
             Tok::Sym(s) if s == "(" => self.parse_in_brackets(),
             Tok::LParenNl => self.parse_in_brackets(),
             Tok::Sym(s) if s == "[" => self.parse_list_or_each(),
@@ -445,27 +484,26 @@ impl Parser {
                 } else if nm == "false" {
                     Ok(Ast::Bool(false))
                 } else if self.eat_sym("(") {
-                    let mut args = Vec::new();
-                    if !self.eat_sym(")") {
-                        loop {
-                            args.push(self.parse_expr()?);
-                            if self.eat_sym(",") {
-                                if self.eat_sym(")") {
-                                    break;
-                                }
-                            } else {
-                                self.expect_sym(")")?;
-                                break;
-                            }
-                        }
-                    }
-                    Ok(Ast::Call(nm, args))
+                    Ok(Ast::Call(nm, self.parse_args()?))
                 } else {
                     Ok(Ast::Var(nm))
                 }
             }
             other => Err(format!("exec-read: unexpected token in expression: {other:?}")),
         }
+    }
+
+    /// The rest of `f(a, b)`, after its first bracket.
+    fn parse_args(&mut self) -> Result<Vec<Ast>, String> {
+        let mut args = Vec::new();
+        while !self.eat_sym(")") {
+            args.push(self.parse_expr()?);
+            if !self.eat_sym(",") {
+                self.expect_sym(")")?;
+                break;
+            }
+        }
+        Ok(args)
     }
 
     fn parse_in_brackets(&mut self) -> Result<Ast, String> {
@@ -513,6 +551,7 @@ impl Parser {
                 let pn = self.expect_ident()?;
                 self.expect_sym(":")?;
                 let pt = self.parse_ty()?;
+                self.skip_range()?;
                 params.push((pn, pt));
                 if self.eat_sym(",") {
                     if self.eat_sym(")") {
@@ -526,8 +565,12 @@ impl Parser {
         }
         self.expect_sym("->")?;
         let ret_ty = self.parse_ty()?;
+        self.skip_range()?;
         while self.eat_kw("requires") || self.eat_kw("decreases") {
             let _ = self.parse_expr()?;
+            while self.eat_sym(",") {
+                let _ = self.parse_expr()?;
+            }
         }
         let body = self.parse_block_expr()?;
         Ok(SpecFnRaw { name, params, ret_ty, body })
@@ -606,30 +649,30 @@ impl Parser {
     }
 }
 
-fn atom(s: &str) -> SExpr {
+pub(crate) fn atom(s: &str) -> SExpr {
     SExpr::Atom(s.to_string())
 }
-fn slist(items: Vec<SExpr>) -> SExpr {
+pub(crate) fn slist(items: Vec<SExpr>) -> SExpr {
     SExpr::List(items)
 }
 
-fn s_num(k: u64) -> SExpr {
+pub(crate) fn s_num(k: u64) -> SExpr {
     slist(vec![atom("num"), atom(&k.to_string())])
 }
 fn s_num_big(k: &BigUint) -> SExpr {
     slist(vec![atom("num"), atom(&k.to_string())])
 }
-fn s_name(x: &str) -> SExpr {
+pub(crate) fn s_name(x: &str) -> SExpr {
     slist(vec![atom("name"), atom(x)])
 }
-fn s_call(f: &str, mut args: Vec<SExpr>) -> SExpr {
+pub(crate) fn s_call(f: &str, mut args: Vec<SExpr>) -> SExpr {
     let mut v = Vec::with_capacity(args.len() + 2);
     v.push(atom("call"));
     v.push(atom(f));
     v.append(&mut args);
     slist(v)
 }
-fn s_bin(op: &str, a: SExpr, b: SExpr) -> SExpr {
+pub(crate) fn s_bin(op: &str, a: SExpr, b: SExpr) -> SExpr {
     slist(vec![atom("bin"), atom(op), a, b])
 }
 
@@ -640,7 +683,7 @@ fn s_bin(op: &str, a: SExpr, b: SExpr) -> SExpr {
 // changes the form and never the value. The width of an operation comes from the types of its operands.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Ty {
+pub(crate) enum Ty {
     Lit,
     Nat,
     Bool,
@@ -650,7 +693,7 @@ enum Ty {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Form {
+pub(crate) enum Form {
     Number,
     Word,
     Counter,
@@ -663,22 +706,33 @@ enum Form {
 }
 
 impl Ty {
-    fn arr(elem: Ty, n: Option<u64>) -> Ty {
+    pub(crate) fn named(nm: &str) -> Ty {
+        match nm {
+            "u8" => Ty::Int(8),
+            "u16" => Ty::Int(16),
+            "u32" => Ty::Int(32),
+            "u64" | "usize" => Ty::Int(64),
+            "bool" => Ty::Bool,
+            "nat" => Ty::Nat,
+            _ => Ty::Other,
+        }
+    }
+    pub(crate) fn arr(elem: Ty, n: Option<u64>) -> Ty {
         Ty::Arr(Box::new(elem), n)
     }
-    fn bytes() -> Ty {
+    pub(crate) fn bytes() -> Ty {
         Ty::arr(Ty::Int(8), None)
     }
-    fn is_arr(&self) -> bool {
+    pub(crate) fn is_arr(&self) -> bool {
         matches!(self, Ty::Arr(_, _))
     }
-    fn elem(&self) -> &Ty {
+    pub(crate) fn elem(&self) -> &Ty {
         match self {
             Ty::Arr(e, _) => e,
             t => t,
         }
     }
-    fn is_word_array(&self) -> bool {
+    pub(crate) fn is_word_array(&self) -> bool {
         matches!(self, Ty::Arr(e, _) if **e == Ty::Int(32))
     }
     /// Whether the elements, or the number, that a value of this type comes to can be 32-bit words.
@@ -703,7 +757,7 @@ impl Ty {
         }
     }
     /// The form in which a definition on numbers takes a value of this type.
-    fn usual(&self) -> Form {
+    pub(crate) fn usual(&self) -> Form {
         match self {
             Ty::Arr(e, _) => match &**e {
                 Ty::Arr(_, _) => Form::Lists(Box::new(e.usual())),
@@ -741,10 +795,10 @@ impl Form {
 
 /// What a value is to the verifier, its type and its form.
 #[derive(Clone, Debug)]
-struct Got {
-    x: SExpr,
-    t: Ty,
-    form: Form,
+pub(crate) struct Got {
+    pub x: SExpr,
+    pub t: Ty,
+    pub form: Form,
 }
 
 fn got(x: SExpr, t: Ty, form: Form) -> Got {
@@ -765,14 +819,14 @@ fn tagged(tag: &str, mut rest: Vec<SExpr>) -> SExpr {
 }
 
 /// The parts of a list written out (`list`) or of an `each`, if `x` is one.
-fn parts<'a>(x: &'a SExpr, tag: &str) -> Option<&'a [SExpr]> {
+pub(crate) fn parts<'a>(x: &'a SExpr, tag: &str) -> Option<&'a [SExpr]> {
     match x {
         SExpr::List(xs) if xs.first().and_then(|a| a.as_atom()) == Some(tag) => Some(&xs[1..]),
         _ => None,
     }
 }
 
-fn number_of(x: &SExpr) -> Option<BigUint> {
+pub(crate) fn number_of(x: &SExpr) -> Option<BigUint> {
     parts(x, "num").and_then(|p| p[0].as_atom()).and_then(|s| BigUint::from_str_radix(s, 10).ok())
 }
 
@@ -811,7 +865,7 @@ fn itemwise(want: &Form, have: &Form, x: &SExpr) -> Result<Option<SExpr>, String
 }
 
 /// The same value in another form.
-fn to_form(want: &Form, g: Got) -> Result<Got, String> {
+pub(crate) fn to_form(want: &Form, g: Got) -> Result<Got, String> {
     if *want == g.form || *want == Form::Any || g.form == Form::Any {
         return Ok(g);
     }
@@ -849,7 +903,7 @@ fn to_form(want: &Form, g: Got) -> Result<Got, String> {
 
 /// A value given for an array of type `t`, in the form in which that array is held. An array of wider elements may be
 /// given by its bytes: a value of as many `u8` as that.
-fn held(g: Got, t: &Ty, form: &Form) -> Result<SExpr, String> {
+pub(crate) fn held(g: Got, t: &Ty, form: &Form) -> Result<SExpr, String> {
     let (Ty::Arr(ue, un), Ty::Arr(te, tn)) = (&g.t, t) else {
         return Err("exec-read: an array is needed here".to_string());
     };
@@ -902,9 +956,9 @@ fn alike(gs: Vec<Got>, t: &Ty, words: bool) -> Result<(Vec<SExpr>, Form), String
     Ok((xs, form))
 }
 
-fn const_of(e: &Ast) -> Option<BigUint> {
+pub(crate) fn const_of(e: &Ast) -> Option<BigUint> {
     match e {
-        Ast::Num(k) => Some(k.clone()),
+        Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()),
         Ast::Bin(op, a, b) => {
             let (x, y) = (const_of(a)?, const_of(b)?);
             let zero = BigUint::from(0u32);
@@ -912,6 +966,7 @@ fn const_of(e: &Ast) -> Option<BigUint> {
                 "+" => Some(x + y),
                 "-" => if y <= x { Some(x - y) } else { None },
                 "*" => Some(x * y),
+                "<<" => y.to_u32().filter(|k| *k <= 64).map(|k| x << k),
                 "/" => if y == zero { None } else { Some(x / y) },
                 "%" => if y == zero { None } else { Some(x % y) },
                 _ => None,
@@ -931,17 +986,19 @@ fn is_test(op: &str) -> bool {
 }
 
 /// A name stands for a value of a type, in a form, and no greater than a number if one is known.
-type Scope = HashMap<String, (Ty, Form, Option<BigUint>)>;
+pub(crate) type Scope = HashMap<String, (Ty, Form, Option<BigUint>)>;
 
 fn with_name(sc: &Scope, x: &str, t: Ty, form: Form, most: Option<BigUint>) -> Scope {
     let mut inner = sc.clone();
+    inner.remove(&format!("{x}.len"));
     inner.insert(x.to_string(), (t, form, most));
     inner
 }
 
 /// A name that no name in scope has.
 fn fresh(sc: &Scope, k: usize) -> String {
-    let mut nm = format!("v_{}", sc.len() + k);
+    let names = sc.keys().filter(|x| !x.contains('.')).count(); // (`a.len` is no name of its own: `lower`)
+    let mut nm = format!("v_{}", names + k);
     while sc.contains_key(&nm) {
         nm.push('_');
     }
@@ -1007,15 +1064,16 @@ fn with_bytes(sc: &Scope, x: SExpr, w: u32, puts: Vec<(SExpr, SExpr)>) -> SExpr 
 }
 
 /// The definitions: what each takes, in which form, and gives; and which of them work on words.
-struct Defs {
-    types: HashMap<String, (Vec<(Ty, Form)>, Ty)>,
-    on_words: HashSet<String>,
+pub(crate) struct Defs {
+    pub types: HashMap<String, (Vec<(Ty, Form)>, Ty)>,
+    pub on_words: HashSet<String>,
 }
 
 impl Defs {
     fn type_of(&self, sc: &Scope, e: &Ast) -> Ty {
         match e {
             Ast::Num(_) => Ty::Lit,
+            Ast::Const(_, t) => t.clone(),
             Ast::Bool(_) => Ty::Bool,
             Ast::Var(x) => sc.get(x).map_or(Ty::Lit, |v| v.0.clone()),
             Ast::Un(op, a) => if op == "!" { Ty::Bool } else { self.type_of(sc, a) },
@@ -1049,6 +1107,7 @@ impl Defs {
                 self.type_of(&with_name(sc, x, t, Form::Any, None), rest)
             }
             Ast::Call(f, args) => match (f.as_str(), args.as_slice()) {
+                ("old", [a]) => self.type_of(sc, a),
                 ("u8", _) => Ty::Int(8),
                 ("u16", _) => Ty::Int(16),
                 ("u32", _) => Ty::Int(32),
@@ -1073,7 +1132,7 @@ impl Defs {
     fn most(&self, sc: &Scope, e: &Ast) -> Option<BigUint> {
         let whole = |t: Ty| if let Ty::Int(w) = t { Some(two_to(w) - 1u32) } else { None };
         match e {
-            Ast::Num(k) => Some(k.clone()),
+            Ast::Num(k) | Ast::Const(k, _) => Some(k.clone()),
             Ast::Var(x) => sc.get(x).and_then(|(t, _, m)| m.clone().or_else(|| whole(t.clone()))),
             Ast::Field(_, f) if f == "len" => Some(two_to(63) - 1u32),
             Ast::Bin(op, a, b) => {
@@ -1106,10 +1165,12 @@ impl Defs {
         }
     }
 
-    fn number(&self, sc: &Scope, e: &Ast) -> Result<SExpr, String> {
+    pub(crate) fn number(&self, sc: &Scope, e: &Ast) -> Result<SExpr, String> {
         if let Ast::Call(f, args) = e {
             if f == "counter" && args.len() == 1 {
-                return self.number(sc, &Ast::Call("u64".to_string(), args.clone())); // (as a number, a counter is its 64 bits)
+                let x = self.number(sc, &args[0])?; // (as a number, a counter is its 64 bits)
+                let fits = self.most(sc, &args[0]).map_or(false, |k| k < two_to(64));
+                return Ok(if fits { x } else { s_bin("%", x, s_num_big(&two_to(64))) });
             }
         }
         Ok(to_form(&Form::Number, self.lower(sc, false, e)?)?.x)
@@ -1142,16 +1203,17 @@ impl Defs {
     }
 
     /// `words`: work out values of 32 bits on words (the value is the same as on numbers).
-    fn lower(&self, sc: &Scope, words: bool, e: &Ast) -> Result<Got, String> {
+    pub(crate) fn lower(&self, sc: &Scope, words: bool, e: &Ast) -> Result<Got, String> {
         let t = self.type_of(sc, e);
         let on = words && t.on_words();
         match e {
             Ast::Num(k) if words => Ok(got(s_call("word", vec![s_num_big(k)]), Ty::Lit, Form::Word)),
             Ast::Num(k) => Ok(got(s_num_big(k), Ty::Lit, Form::Number)),
+            Ast::Const(k, _) => Ok(got(s_num_big(k), t, Form::Number)),
             Ast::Bool(b) => Ok(got(s_num(*b as u64), Ty::Bool, Form::Number)),
             Ast::Var(x) => {
-                let (u, form) = sc.get(x).map_or((Ty::Lit, Form::Number), |v| (v.0.clone(), v.1.clone()));
-                Ok(got(s_name(x), u, form))
+                let (u, form, _) = sc.get(x).ok_or_else(|| format!("exec-read: unknown name `{x}`"))?;
+                Ok(got(s_name(x), u.clone(), form.clone()))
             }
             Ast::Un(op, a) if op == "-" => Ok(got(s_bin("-", s_num(0), self.number(sc, a)?), t, Form::Number)),
             Ast::Un(op, a) if op == "~" => {
@@ -1164,6 +1226,12 @@ impl Defs {
             Ast::Un(op, _) => Err(format!("exec-read: unsupported unary op `{op}`")),
             Ast::Bin(op, a, b) => self.operation(sc, op, a, b, t, on),
             Ast::Field(a, f) if f == "len" => {
+                // The scope of a function's contract has `a.len` for each argument `a` whose length is an argument, `a_len`.
+                if let Ast::Var(x) = &**a {
+                    if sc.contains_key(&format!("{x}.len")) {
+                        return Ok(got(s_name(&format!("{x}_len")), t, Form::Number));
+                    }
+                }
                 if let Ty::Arr(_, Some(n)) = self.type_of(sc, a) {
                     return Ok(got(s_num(n), t, Form::Number));
                 }
@@ -1211,7 +1279,8 @@ impl Defs {
                 let one = if g.form == Form::Words { Form::Word } else { Form::Number };
                 let mut puts = Vec::with_capacity(ps.len());
                 for (k, v) in ps {
-                    puts.push((self.number(sc, k)?, to_form(&one, self.lower(sc, one == Form::Word, v)?)?.x));
+                    let v = if one == Form::Word { to_form(&one, self.lower(sc, true, v)?)?.x } else { self.number(sc, v)? };
+                    puts.push((self.number(sc, k)?, v));
                 }
                 let x = match (&g.form, g.t.elem()) {
                     (Form::Bytes, Ty::Int(w)) if *w != 8 => with_bytes(sc, g.x, *w, puts),
@@ -1276,7 +1345,12 @@ impl Defs {
         let (x, y) = (self.number(sc, a)?, self.number(sc, b)?);
         let x = match (op, k) {
             ("*%", _) if w == 64 => s_bin("*%", x, y),
-            ("*%", _) => s_bin("%", s_bin("*", x, y), s_num_big(&two_to(w))),
+            // (of two variables, code has the product modulo 2^64; its low bits are the same)
+            ("*%", _) => {
+                let written = |e: &Ast| matches!(e, Ast::Num(_) | Ast::Const(_, _));
+                let times = if written(a) || written(b) { "*" } else { "*%" };
+                s_bin("%", s_bin(times, x, y), s_num_big(&two_to(w)))
+            }
             ("<<", Some(k)) if k <= 64 => s_bin("*", x, s_num_big(&two_to(k))),
             (">>", Some(k)) if k <= 64 => s_bin("/", x, s_num_big(&two_to(k))),
             _ => s_bin(op, x, y),
@@ -1286,6 +1360,7 @@ impl Defs {
 
     fn call(&self, sc: &Scope, f: &str, args: &[Ast], t: Ty, words: bool, on: bool) -> Result<Got, String> {
         match (f, args) {
+            ("old", [a]) => self.lower(sc, words, a),
             ("u8" | "u16" | "u32" | "u64", [a]) => {
                 let g = self.lower(sc, false, a)?;
                 if f == "u32" && g.form == Form::Word {
@@ -1317,7 +1392,7 @@ impl Defs {
                 }
                 Ok(got(s_call(f, vec![self.number(sc, w)?, to_form(&Form::Numbers, g)?.x]), t, Form::Numbers))
             }
-            ("u8" | "u16" | "u32" | "u64" | "select" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
+            ("old" | "u8" | "u16" | "u32" | "u64" | "select" | "lo" | "hi" | "counter" | "words" | "bytes_of" | "le_bytes", _) => {
                 Err(format!("exec-read: `{f}` is given {} arguments", args.len()))
             }
             _ => {
@@ -1351,10 +1426,10 @@ impl Defs {
 }
 
 /// An expression and all expressions in it.
-fn nodes(e: &Ast) -> Vec<&Ast> {
+pub(crate) fn nodes(e: &Ast) -> Vec<&Ast> {
     let mut out = vec![e];
     match e {
-        Ast::Num(_) | Ast::Bool(_) | Ast::Var(_) => {}
+        Ast::Num(_) | Ast::Const(_, _) | Ast::Bool(_) | Ast::Var(_) => {}
         Ast::Un(_, a) | Ast::Field(a, _) => out.extend(nodes(a)),
         Ast::Bin(_, a, b) | Ast::Index(a, b) | Ast::Let(_, _, a, b) => [a, b].iter().for_each(|x| out.extend(nodes(x))),
         Ast::If(a, b, c) | Ast::Slice(a, b, c) | Ast::Each(a, _, b, c) => [a, b, c].iter().for_each(|x| out.extend(nodes(x))),
@@ -1371,9 +1446,15 @@ fn nodes(e: &Ast) -> Vec<&Ast> {
 /// with it (`counters`): then it can be held as a counter, the two words of 64 bits. `own` is its place in the
 /// definition `e`, which may give it on to itself and also needs another use.
 fn only_counts(e: &Ast, x: &str, own: &(String, usize), counters: &HashSet<(String, usize)>) -> bool {
+    let (uses, again, fine) = counts(nodes(e), x, own, counters);
+    fine > 0 && uses == fine + again
+}
+
+/// How often `x` is used, how often as the argument `own`, and how often only for the words of a counter.
+pub(crate) fn counts(all: Vec<&Ast>, x: &str, own: &(String, usize), counters: &HashSet<(String, usize)>) -> (usize, usize, usize) {
     let is_x = |a: &Ast| matches!(a, Ast::Var(s) if s == x);
     let (mut uses, mut again, mut fine) = (0, 0, 0);
-    for n in nodes(e) {
+    for n in all {
         uses += is_x(n) as usize;
         let Ast::Call(f, args) = n else { continue };
         for (k, mut a) in args.iter().enumerate() {
@@ -1391,40 +1472,50 @@ fn only_counts(e: &Ast, x: &str, own: &(String, usize), counters: &HashSet<(Stri
             }
         }
     }
-    fine > 0 && uses == fine + again
+    (uses, again, fine)
 }
 
-pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>, ExecSpec), String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "exec-read: `.acc` is not valid UTF-8".to_string())?;
-    let toks = tokenize(text)?;
-    let mut p = Parser { toks, pos: 0 };
-    let mut raw_fns = Vec::new();
-    let mut exec_blk: Option<(Option<u64>, i64, Vec<String>, Ast)> = None;
-    while !matches!(p.peek(), Tok::Eof) {
+/// The constants and definitions with which a contract begins. From its line on, a constant's name is read as the
+/// number and the type it stands for; so nothing else can have that name.
+pub(crate) fn parse_defs(p: &mut Parser) -> Result<Vec<SpecFnRaw>, String> {
+    let mut fns: Vec<SpecFnRaw> = Vec::new();
+    loop {
         if matches!(p.peek(), Tok::Ident(s) if s == "spec") {
             let f = p.parse_spec_fn()?;
-            if raw_fns.iter().any(|g: &SpecFnRaw| g.name == f.name) {
+            if fns.iter().any(|g| g.name == f.name) {
                 return Err(format!("exec-read: duplicate `spec fn {}`", f.name));
             }
-            raw_fns.push(f);
-        } else if matches!(p.peek(), Tok::Ident(s) if s == "executable") {
-            if exec_blk.is_some() {
-                return Err("exec-read: duplicate `executable` block".to_string());
+            let taken = ["old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"];
+            if OWN_BUILTINS.contains(&f.name.as_str()) || taken.contains(&f.name.as_str()) {
+                return Err(format!("exec-read: `{}` has a meaning already", f.name));
             }
-            exec_blk = Some(p.parse_exec_block()?);
+            fns.push(f);
+        } else if p.eat_kw("const") {
+            let name = p.expect_ident()?;
+            p.expect_sym(":")?;
+            let ty = Ty::named(&p.expect_ident()?);
+            p.expect_sym("=")?;
+            let e = p.parse_expr()?;
+            let k = const_of(&e).ok_or_else(|| format!("exec-read: the constant `{name}` is no number"))?;
+            for t in &mut p.toks[p.pos..] {
+                if *t == Tok::Ident(name.clone()) {
+                    *t = Tok::Const(k.clone(), ty.clone());
+                }
+            }
         } else {
-            return Err(format!("exec-read: unexpected top-level token: {:?}", p.peek()));
+            return Ok(fns);
         }
     }
-    let (max_stdin, stack, needs, out_ast) =
-        exec_blk.ok_or_else(|| "exec-read: missing `executable { ... }` block".to_string())?;
+}
+
+/// The definitions, ready to use, and which parameters are held as counters.
+pub(crate) fn settle(raw_fns: &[SpecFnRaw]) -> (Defs, HashSet<(String, usize)>) {
     // Built-in `words(bytes)` produces word values even with no word parameters (matches `ode2_ocl.py` and `ExecRead.lean`).
     let mut word_fns: HashSet<String> = HashSet::new();
     if !raw_fns.iter().any(|f| f.name == "words") {
         word_fns.insert("words".to_string());
     }
-    for f in &raw_fns {
+    for f in raw_fns {
         if (f.ret_ty.is_word_array() && f.params.iter().any(|(_, t)| t.is_word_array()))
             || (f.ret_ty == Ty::Int(32)
                 && f.params.iter().any(|(_, t)| *t == Ty::Int(32))
@@ -1436,7 +1527,7 @@ pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefD
     let mut changed = true;
     while changed {
         changed = false;
-        for f in &raw_fns {
+        for f in raw_fns {
             let calls_one = |n: &&Ast| matches!(n, Ast::Call(g, _) if word_fns.contains(g));
             if !word_fns.contains(&f.name) && f.ret_ty.is_word_array() && nodes(&f.body).iter().any(calls_one) {
                 word_fns.insert(f.name.clone());
@@ -1447,7 +1538,7 @@ pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefD
     let mut counters: HashSet<(String, usize)> = HashSet::new();
     loop {
         let mut more = Vec::new();
-        for f in &raw_fns {
+        for f in raw_fns {
             for (k, (x, t)) in f.params.iter().enumerate() {
                 let own = (f.name.clone(), k);
                 if matches!(t, Ty::Int(64) | Ty::Nat) && !counters.contains(&own) && only_counts(&f.body, x, &own, &counters) {
@@ -1475,22 +1566,53 @@ pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefD
         f.params.iter().enumerate().map(form).collect()
     };
     let types = raw_fns.iter().map(|f| (f.name.clone(), (takes(f), f.ret_ty.clone()))).collect();
-    let ds = Defs { types, on_words: word_fns };
+    (Defs { types, on_words: word_fns }, counters)
+}
+
+/// What a definition gives, brought into another form: under its `let`s, which stay first.
+fn under_lets(f: &dyn Fn(SExpr) -> Result<SExpr, String>, x: SExpr) -> Result<SExpr, String> {
+    match parts(&x, "let") {
+        Some([v, a, rest]) => Ok(slist(vec![atom("let"), v.clone(), a.clone(), under_lets(f, rest.clone())?])),
+        _ => f(x),
+    }
+}
+
+/// Each definition as the verifier reads it.
+pub(crate) fn lower_defs(ds: &Defs, raw_fns: &[SpecFnRaw]) -> Result<HashMap<String, DefDecl>, String> {
     let mut defs = HashMap::new();
-    for f in &raw_fns {
+    for f in raw_fns {
         let on = ds.on_words.contains(&f.name);
         let mut sc = Scope::new();
         for ((nm, _), (t, form)) in f.params.iter().zip(&ds.types[&f.name].0) {
             sc.insert(nm.clone(), (t.clone(), form.clone(), None));
         }
         let g = ds.lower(&sc, on, &f.body)?;
-        let body = if f.ret_ty.is_arr() {
-            held(g, &f.ret_ty, &if on { Form::Words } else if *f.ret_ty.elem() == Ty::Int(8) { Form::Numbers } else { Form::Bytes })?
-        } else {
-            to_form(&if on { Form::Word } else { Form::Number }, g)?.x
+        let give = |x: SExpr| {
+            let g = got(x, g.t.clone(), g.form.clone());
+            if f.ret_ty.is_arr() {
+                held(g, &f.ret_ty, &if on { Form::Words } else if *f.ret_ty.elem() == Ty::Int(8) { Form::Numbers } else { Form::Bytes })
+            } else {
+                Ok(to_form(&if on { Form::Word } else { Form::Number }, g)?.x)
+            }
         };
+        let body = under_lets(&give, g.x.clone())?;
         defs.insert(f.name.clone(), DefDecl { params: f.params.iter().map(|(n, _)| n.clone()).collect(), body });
     }
+    Ok(defs)
+}
+
+pub fn parse_exec_ocl(arm64: bool, bytes: &[u8]) -> Result<(HashMap<String, DefDecl>, ExecSpec), String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "exec-read: `.acc` is not valid UTF-8".to_string())?;
+    let toks = tokenize(text)?;
+    let mut p = Parser { toks, pos: 0 };
+    let raw_fns = parse_defs(&mut p)?;
+    let (max_stdin, stack, needs, out_ast) = p.parse_exec_block()?;
+    if *p.peek() != Tok::Eof {
+        return Err(format!("exec-read: text after the `executable` block: {:?}", p.peek()));
+    }
+    let (ds, _) = settle(&raw_fns);
+    let defs = lower_defs(&ds, &raw_fns)?;
     let stdin: Scope = HashMap::from([("stdin".to_string(), (Ty::bytes(), Form::Numbers, None))]);
     let out_expr = held(ds.lower(&stdin, false, &out_ast)?, &Ty::bytes(), &Form::Numbers)?;
     Ok((

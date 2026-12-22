@@ -321,6 +321,7 @@ def kinds_of(c, name):
 def linear_expr(e, num_args, consts=None, _seen=()):
     """Parse a linear integer combination of number parameters (resolving non-shadowed integer constants):
     returns (const, {name: coeff}) or None."""
+    if isinstance(e, int): return (e, {})                   # (the value of a constant)
     if e[0] == "num": return (e[1], {})
     if e[0] == "name" and e[1] in num_args: return (0, {e[1]: 1})
     if e[0] == "name" and consts and e[1] in consts and e[1] not in _seen:
@@ -473,7 +474,6 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     kinds = kinds_of(c, name)
     names = [arg for arg, _ in c["args"]]
     u32_runs = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ u32", kind)}
-    said = sorted({kind for arg, kind in c["args"] if arg in kinds})     # (for messages)
     # `returns r`, r no name of the specification's (LANGUAGE.md): the number returned is called r in `ensures` lines.
     r = c["returns"]
     result = c.get("result_name") or (r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None)
@@ -558,7 +558,9 @@ def contract_lines(c, name, consts=(), is_arm64=False):
                     return w
         return "not a linear expression over numeric parameters"
 
+    numbers = {x: (lambda _, v=v: v if isinstance(v, tuple) else ("num", v)) for x, v in dict(consts).items() if x not in names}
     for e in c["asks"]:
+        e = by_kind(e, numbers, name)                           # (a constant is the number it is)
         # `requires NAME >= K`, `requires NAME < K`: what the caller sees to, of a number in a register
         # (`NAME <= K` is `NAME < K + 1`)
         if (e[0] == "bin" and e[1] in (">=", "<") and e[2][0] == "name" and e[2][1] in num_args
@@ -662,37 +664,11 @@ def contract_lines(c, name, consts=(), is_arm64=False):
     out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in out_only]
     out += [f"hidden {arg}" for arg in names if arg in num_args and arg not in c["trace"]]
     if [arg for arg in out_only if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
-    def _free_names(e, bound=frozenset()):
-        if not isinstance(e, tuple) or not e:
-            return set()
-        tag = e[0]
-        if tag == "name":
-            return set() if e[1] in bound else {e[1]}
-        if tag == "let":
-            return _free_names(e[2], bound) | _free_names(e[3], bound | {e[1]})
-        if tag == "each":
-            # ("each", body, var, lo, hi)
-            return _free_names(e[3], bound) | _free_names(e[4], bound) | _free_names(e[1], bound | {e[2]})
-        if tag == "with":
-            res = _free_names(e[1], bound)
-            for k_e, v_e in e[2]:
-                res |= _free_names(k_e, bound) | _free_names(v_e, bound)
-            return res
-        out_n = set()
-        for x in e[1:]:
-            if isinstance(x, tuple):
-                out_n |= _free_names(x, bound)
-            elif isinstance(x, list):
-                for y in x:
-                    out_n |= _free_names(y, bound)
-        return out_n
-    if r is not None and kinds and (_free_names(r) & set(kinds)):
-        raise SystemExit(f"statement: the contract of {name} returns a number beside arguments of the kinds {', '.join(said)}: not read yet")
     # A name in an expression of the contract that is no argument's and is a constant of the specification is
     # that constant (as in a definition).
     scope = Scope(consts, frozenset(names) | frozenset(kinds))
     for te in c.get("trace_exprs", []):
-        out.append("traceexpr " + sexp(te, scope))
+        out.append("traceexpr " + sexp(by_kind(te, kinds, name), scope))
     if c.get("result_dep") is not None:
         if result is None:
             raise SystemExit(f"statement: the contract of {name} has `result depends on`, which applies only to `returns NAME` with no expression")
@@ -704,7 +680,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         res_hidden += [arg for arg in names if arg in num_args and arg not in res_allow]
         out.append("resultdep" + (" " + " ".join(res_hidden) if res_hidden else ""))
     if result is not None: out.append(f"result {result}")
-    elif r is not None: out.append("returns " + sexp(r, scope))
+    elif r is not None: out.append("returns " + sexp(by_kind(r, kinds, name), scope))
     if c.get("ret_below") is not None: out.append(f"retbelow {c['ret_below']}")
     if c.get("ret_from"): out.append(f"retfrom {c['ret_from']}")
     for ob_run, ob_off, ob_sz, ob_bd in c.get("out_bounds", ()):
@@ -734,7 +710,6 @@ def contract_lines(c, name, consts=(), is_arm64=False):
             expr = by_kind(leaf['expr'], kinds, name) if kinds else leaf['expr']
             out.append(f"ensuresw {leaf['name']} " + sexp(expr, scope))
             continue
-        if kinds: raise SystemExit(f"statement: the contract of {name} has an `ensures` of bytes beside arguments of the kinds {', '.join(said)}: not read yet")
         if arg_kind is None:
             raise SystemExit(
                 f"statement: the contract of {name} has `ensures {leaf['name']} = ...`, "
@@ -751,7 +726,7 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         else:
             count = int(m_fixed.group(1))
             lo, hi = leaf["part"] if leaf["part"] is not None else (("num", 0), ("num", count))
-        out.append(f"ensures {leaf['name']} {sexp(lo, scope)} {sexp(hi, scope)} {sexp(leaf['expr'], scope)}")
+        out.append(f"ensures {leaf['name']} {sexp(lo, scope)} {sexp(hi, scope)} {sexp(by_kind(leaf['expr'], kinds, name), scope)}")
     if isinstance(c["stack"], int):
         out.append(f"stack {c['stack']}")
     elif isinstance(c["stack"], tuple) and c["stack"][0] == "grows":
@@ -771,6 +746,15 @@ def contract_lines(c, name, consts=(), is_arm64=False):
         raise SystemExit(f"statement: the contract of {name} has a `stack` line the verifier in Lean does not read yet")
     out += _calling_lines(c.get("calling"), name, names, r, result, is_arm64)
     return out
+
+
+def without_contract(lines, chosen):
+    """The lines, but for those that a verifier reads itself from the CHOSEN text: the contract of the last function, and
+    the definitions of that text."""
+    last = max(i for i, line in enumerate(lines) if line.startswith("fn "))
+    theirs = {f"def {name}" for name in ode.Parser(chosen).file()[1]}
+    return [line for i, line in enumerate(lines)
+            if i <= last or line.split()[0] in ("i", "machine", "data") or (line.startswith("def ") and " ".join(line.split()[:2]) not in theirs)]
 
 
 def called(obj, symbol):

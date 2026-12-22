@@ -21,7 +21,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.accord` and th
 1. **One source format (`.ode`).** Put the mathematical definition (`spec fn`), the computation (`fn`) and the argument connecting them in the same file. An invariant states what a loop must preserve. A `use` declaration links another file by digest without merging the two namespaces.
 2. **Contract identity.** Ode replaces the author's function and parameter names with standard names, then hashes the resulting `.acc` text with BLAKE3-256. The ID is 52 lowercase base-32 characters. The linker symbol is `accord_` followed by that ID.
 3. **One proof-carrying library.** `ode pack` embeds the proof, including any helper contracts and explicit arithmetic rows, then audits the finished object before publishing it. The proof adds no instructions or loaded data.
-4. **Two proof verifiers, one decoder.** A shared Python front end decodes the object and translates the contract. Two separate implementations check the resulting statement against the proof.
+4. **Two proof verifiers, one decoder.** A shared Python front end decodes the object. Two separate implementations each read the text of the contract you chose and check the proof against it.
    - **`odeverify`** (Lean 4) — proved sound against formal x86-64 and AArch64 machine semantics ([`SoundTop.lean`](proof-core/SoundTop.lean), standard axioms only).
    - **`ode-verify2`** ([Rust](proof-core/verify2-rs)) — a separate implementation that checks the same decoded statement and embedded proof records.
 5. **Read the result.** Distinguish `shown` from `refused with a proof` and `no proof found`. A test is a `run`, not a proof.

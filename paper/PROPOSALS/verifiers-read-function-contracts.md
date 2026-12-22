@@ -1,6 +1,6 @@
 # Proposal: Each Verifier Reads the Contract of a Function Itself
 
-*Status: reviewed by four readers without history; for decision. Nothing here is implemented.*
+*Status: implemented (December 2026).* Section 6 says what differs from the plan.
 
 ## 1. Motivation
 
@@ -134,6 +134,24 @@ someone who runs both, the gain is that no translation is common to them any mor
 6. **Each kind of promise** in the table, dropped or weakened in one reader, makes a test fail.
 7. **Existing proofs** of the published objects are accepted as they are. The time of an audit is
    measured before and after.
+
+## 6. What was built
+
+- **Readers:** `proof-core/FnRead.lean` (525 lines) and `proof-core/verify2-rs/src/fn_read.rs` (822 lines), on top of
+  the readers of definitions and expressions that were there. `Core.lean` did not grow for it.
+  That is more than the 300 to 450 lines estimated above. About 1,750 lines of Python leave what Carol relies on.
+- **Theorem:** `verifyFunctionBytes_sound` in `SoundFn.lean`. It is stronger than planned: the contract means what its
+  own definitions say, whatever definitions the statement adds for helpers.
+- **The old form of the command stays for authors.** `ode check` may ask about a private helper, which has no chosen
+  text and may use registers of its own. `ode pack` ends with an audit, and `ode audit` always uses `--function`.
+- **Agreement:** for 1,238 contracts (623 from the repository, 615 more that the tests make) and 4,000 random ones,
+  both readers and the translation for the prover come to the same lines. One contract was refused by both readers and
+  accepted by Python: `-> u8 in 0..300`. The comparison found five mistakes or needless limits in Python, now fixed:
+  a returned number, or a promise of bytes, beside an array of words was refused; `reveal a[1]` of an array of words
+  meant a byte; `&&` in `{x: T | P}` was refused; a constant in a linear condition stopped it; and a rule about words
+  that its comment described never took effect (the comment is gone).
+- **Two refusals are new:** in a promise, a `mut` array without `old(...)` (Python takes it for what the array held), and
+  anything about what an `out` array held.
 
 ## Dual-Wirth Review
 

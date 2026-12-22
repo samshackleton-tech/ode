@@ -101,8 +101,8 @@ Rust alone (`--verifier verify2`) needs no Lean installation. The Lean soundness
 
 To conclude that the ELF64 object meets the contract you ordered, check three things:
 
-1. **Verification.** If a sound verifier accepts the embedded proof for the decoded statement, the decoded instructions meet that statement's contract under the instruction-table semantics.
-2. **Binding.** With either verifier you rely on the same Python front end for the link to the object. It checks the ELF64 subset, resolves the contract, translates export and helper contracts, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that translation.
+1. **Verification.** Each verifier reads the contract from its text. If a sound verifier accepts the embedded proof, the decoded instructions meet the contract it read under the instruction-table semantics.
+2. **Binding.** With either verifier you rely on the same Python front end for the link to the object. It checks the ELF64 subset, finds the contract, decodes the instructions, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that front end.
 3. **Expectation.** Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
 
 The audit stops at `.o`. Linking relies on the linker and loader for placement, direct in-range relocations, entry resolution and W^X. The proof does not cover contract omissions, post-link changes or microarchitectural channels.

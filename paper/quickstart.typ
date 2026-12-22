@@ -144,7 +144,7 @@ The first nonzero byte settles the question. The trace records the instructions 
   *Why the loop works.* At `i == 0` the invariant reads `zeros(a) == zero_from(a, 0)` by definition. A zero byte leaves the same question about the rest of the slice, so advancing `i` preserves the equality. At the end, `zero_from(a, a.len)` is `true`: no bytes remain.
 
   #v(4pt)
-  *What to review.* Check calls and results against the declared types. Check termination on the intended domain: here `a.len - at` decreases with each call. The verifier reads a _statement_ that pairs decoded instructions with a translation of the contract. The statement omits parameter and result types on mathematical definitions.
+  *What to review.* Check calls and results against the declared types. Check termination on the intended domain: here `a.len - at` decreases with each call. The verifier reads the contract from its text and the decoded instructions from a _statement_. What it reads omits parameter and result types on mathematical definitions.
 
   #v(4pt)
   *Contract ID (both targets).* In §2, give the auditor this BLAKE3 digest of the canonical contract:
@@ -157,8 +157,8 @@ The first nonzero byte settles the question. The trace records the instructions 
   #v(6pt)
   #set enum(spacing: 4pt)
   *What does `shown` cover?* To conclude that the object meets the contract you ordered, check three things:
-  + *Verification.* A statement pairs decoded instructions with their contract. If a sound verifier accepts the supplied proof for this statement, the instructions meet that contract under the instruction-table semantics.
-  + *Binding.* Both verifiers share a Python front end. It checks the ELF64 subset, resolves the contract, translates it and the helper contracts, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that translation.
+  + *Verification.* Each verifier reads the contract from its text. If a sound verifier accepts the supplied proof, the decoded instructions meet the contract it read under the instruction-table semantics.
+  + *Binding.* Both verifiers share a Python front end. It checks the ELF64 subset, finds the contract, decodes the instructions, binds calls and accounts for all of `.text`, including padding. Lean's proof does not cover that front end.
   + *Expectation.* Match the contract against an independent choice (`--expect-contract` or `--contract`). Also check `TARGET` and `ABI`.
 
   #v(3pt)
@@ -178,7 +178,7 @@ You want the exact contract you chose in §1, not just a proof of some contract.
   2. Else `--show-contract`: review the claim. Add `--glossary` for local names.
   3. Else: check the embedded claim alone.
 ])[
-  To catch a mistake in one verifier, `--verifier both` requires Lean and Rust to accept the same proof. A translation error in their shared front end can affect both. Rust alone (`--verifier verify2`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
+  To catch a mistake in one verifier, `--verifier both` requires Lean and Rust to accept the same proof. A decoding error in their shared front end can affect both. Rust alone (`--verifier verify2`) needs no Lean installation. The soundness theorem covers only the Lean verifier.
 
   Check for match mode, your contract ID, the target and ABI you need, and coverage of all instructions.
 ]

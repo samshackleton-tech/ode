@@ -20,7 +20,7 @@ for d in ("core", "arm64", "paper", "lang"):
 
 # The Lean files that say what the machine does, what a contract means, and what the verifier accepts.
 MODEL = ["Machine", "Contract", "Trace", "Plain", "Reader", "Table", "Arithmetic", "Core",
-         "Exec", "ExecRead", "ExecVerify", "ExecReader", "Main"]
+         "Exec", "ExecRead", "ExecVerify", "ExecReader", "FnRead", "FnReader", "Main"]
 
 # Count the complete Python files needed for a stand-alone `ode audit`.
 # The report test runs this inventory with just the tables and verifier binaries.

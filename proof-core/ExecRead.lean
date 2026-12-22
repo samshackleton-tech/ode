@@ -6,6 +6,7 @@ Parses canonical Ode 2.0 `.acc` UTF-8 bytes directly inside Lean into `(List Def
 relying on any external contract translator.
 
 Grammar covered:
+- Zero or more `const NAME: T = E`
 - Zero or more `spec fn NAME(p0: T0, ...) -> RT [requires ...] [decreases ...] { let v = E ... E }`
 - One `executable { [requires stdin.len <= N] ensures stdout == E stack(M) [needs(F, ...)] }`
 -/
@@ -21,6 +22,7 @@ inductive Tok where
   | sym (s : String)
   | lbrackNl          -- `[` and `(` that begin a line: they do not continue the expression before them
   | lparenNl
+  | const (n : Nat) (ty : String)      -- the name of a constant, read as what it is
   deriving BEq, Repr, Inhabited
 
 def isIdentStart (c : Char) : Bool := c.isAlpha || c == '_'
@@ -68,6 +70,7 @@ def lexLoop : Nat → Bool → List Char → List Tok → Except String (List To
       | '-' :: '%' :: rest => lexLoop fuel false rest (.sym "-%" :: acc)
       | '*' :: '%' :: rest => lexLoop fuel false rest (.sym "*%" :: acc)
       | '-' :: '>' :: rest => lexLoop fuel false rest (.sym "->" :: acc)
+      | '.' :: '.' :: '=' :: rest => lexLoop fuel false rest (.sym "..=" :: acc)
       | '.' :: '.' :: rest => lexLoop fuel false rest (.sym ".." :: acc)
       | '&' :: '&' :: rest => lexLoop fuel false rest (.sym "&&" :: acc)
       | '|' :: '|' :: rest => lexLoop fuel false rest (.sym "||" :: acc)
@@ -101,6 +104,7 @@ inductive OExpr where
   | num (n : Nat)
   | bool (b : Bool)
   | ident (s : String)
+  | const (n : Nat) (ty : String)
   | un (op : String) (e : OExpr)
   | bin (op : String) (a b : OExpr)
   | field (e : OExpr) (f : String)
@@ -148,7 +152,7 @@ def parseIdent : P String
   | [] => .error "exec-ocl: expected identifier, got end of file"
 
 def parseNat : P Nat
-  | .num n :: rest => .ok (n, rest)
+  | .num n :: rest | .const n _ :: rest => .ok (n, rest)
   | t :: _ => .error s!"exec-ocl: expected number, got `{repr t}`"
   | [] => .error "exec-ocl: expected number, got end of file"
 
@@ -223,6 +227,9 @@ mutual
     | 0 => .error "exec-ocl: expression exceeded parser fuel"
     | fuel + 1 =>
       match toks with
+      | .sym "." :: .ident fld :: .sym "(" :: rest => do          -- (`a.u64(8)`: the number that so many bytes are)
+        let (args, rest) ← parseArgs fuel rest
+        parsePostfix fuel (.call ("." ++ fld) (e :: args)) rest
       | .sym "." :: .ident fld :: rest => parsePostfix fuel (.field e fld) rest
       | .sym "[" :: rest => do
         let (first, rest) ← parseExpr fuel 0 rest
@@ -287,6 +294,7 @@ mutual
     | fuel + 1 =>
       match toks with
       | .num n :: rest => .ok (.num n, rest)
+      | .const n ty :: rest => .ok (.const n ty, rest)
       | .ident "true" :: rest => .ok (.bool true, rest)
       | .ident "false" :: rest => .ok (.bool false, rest)
       | .ident "if" :: rest => do
@@ -356,6 +364,28 @@ mutual
       .ok (e, rest)
 end
 
+/-- `in LO..HI`, `in LO..=HI`, where either end may be left out: the ends, if given, and whether `HI` is among the
+numbers. An end is a number, a name, or an expression in brackets. -/
+def parseRange (fuel : Nat) (toks : List Tok) : Except String ((Option OExpr × Option OExpr × Bool) × List Tok) := do
+  let bound (toks : List Tok) : Except String (Option OExpr × List Tok) :=
+    match toks with
+    | .num _ :: _ | .const _ _ :: _ | .sym "(" :: _ => do let (e, rest) ← parseAtom fuel toks; return (some e, rest)
+    | _ => .ok (none, toks)
+  let (lo, rest) ← bound toks
+  let (among, rest) ← match rest with
+    | .sym ".." :: rest => pure (false, rest)
+    | .sym "..=" :: rest => pure (true, rest)
+    | _ => throw "exec-ocl: expected `..` or `..=` in a range"
+  let (hi, rest) ← bound rest
+  if among && hi.isNone then throw "exec-ocl: `..=` without a last number"
+  return ((lo, hi, among), rest)
+
+/-- A range after a type of a definition: what it is used with, or gives, lies there. That changes no value: the
+definition means what its body says of any number. -/
+def skipRange (fuel : Nat) : P Unit
+  | .ident "in" :: rest => do let (_, rest) ← parseRange fuel rest; return ((), rest)
+  | rest => .ok ((), rest)
+
 def parseParams : Nat → P (List (String × OType))
   | 0, _ => .error "exec-ocl: params exceeded fuel"
   | fuel + 1, toks =>
@@ -365,6 +395,7 @@ def parseParams : Nat → P (List (String × OType))
       let (nm, rest) ← parseIdent toks
       let ((), rest) ← expectSym ":" rest
       let (ty, rest) ← parseType fuel rest
+      let ((), rest) ← skipRange fuel rest
       match rest with
       | .sym "," :: rest => do
         let (more, rest') ← parseParams fuel rest
@@ -393,6 +424,7 @@ def parseSpecFn (fuel : Nat) (toks : List Tok) : Except String (OSpecFn × List 
   let (params, rest) ← parseParams fuel rest
   let ((), rest) ← expectSym "->" rest
   let (retTy, rest) ← parseType fuel rest
+  let ((), rest) ← skipRange fuel rest
   let ((), rest) ← skipSpecClauses fuel rest
   let (body, rest) ← parseBlock fuel rest
   .ok (⟨name, params, retTy, body⟩, rest)
@@ -446,30 +478,55 @@ def parseExecClauses : Nat → Option Nat → Option OExpr → Option Nat → Li
     | t :: _ => .error s!"exec-ocl: unexpected token `{repr t}` in `executable` block"
     | [] => .error "exec-ocl: unterminated `executable` block"
 
-def parseFileLoop : Nat → List Tok → List OSpecFn → Option OExecDecl → Except String (List OSpecFn × OExecDecl)
-  | 0, _, _, _ => .error "exec-ocl: file exceeded parser fuel"
-  | _ + 1, [], fns, some ex => .ok (fns.reverse, ex)
-  | _ + 1, [], _, none => .error "exec-ocl: missing `executable { ... }` block"
-  | fuel + 1, toks, fns, exOpt =>
+def constOf : OExpr → Option Nat
+  | .num n | .const n _ => some n
+  | .bin op a b =>
+    match constOf a, constOf b with
+    | some x, some y =>
+      if op == "+" then some (x + y)
+      else if op == "-" then (if y ≤ x then some (x - y) else none)
+      else if op == "*" then some (x * y)
+      else if op == "<<" then (if y ≤ 64 then some (x * 2 ^ y) else none)
+      else if op == "/" then (if y == 0 then none else some (x / y))
+      else if op == "%" then (if y == 0 then none else some (x % y))
+      else none
+    | _, _ => none
+  | _ => none
+
+/-- The constants and definitions with which a contract begins. From its line on, a constant's name is read as the
+number and the type it stands for; so nothing else can have that name. -/
+def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecFn × List Tok)
+  | 0, _, _ => .error "exec-ocl: file exceeded parser fuel"
+  | fuel + 1, toks, fns =>
     match toks with
     | .ident "spec" :: _ => do
       let (sf, rest) ← parseSpecFn fuel toks
-      parseFileLoop fuel rest (sf :: fns) exOpt
-    | .ident "executable" :: rest => do
-      if exOpt.isSome then .error "exec-ocl: duplicate `executable` block"
-      else
-        let ((), rest) ← expectSym "{" rest
-        let (ex, rest) ← parseExecClauses fuel none none none [] rest
-        parseFileLoop fuel rest fns (some ex)
-    | t :: _ => .error s!"exec-ocl: unexpected top-level token `{repr t}`"
-    | [] => .error "exec-ocl: unexpected end of file"
+      if own.contains sf.name || ["len", "old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"].contains sf.name then
+        throw s!"exec-ocl: `{sf.name}` has a meaning already"
+      parseDefs fuel rest (sf :: fns)
+    | .ident "const" :: .ident name :: .sym ":" :: .ident ty :: .sym "=" :: rest => do
+      let (e, rest) ← parseExpr fuel 0 rest
+      let some n := constOf e | throw s!"exec-ocl: the constant `{name}` is no number"
+      parseDefs fuel (rest.map fun t => if t == .ident name then .const n ty else t) fns
+    | _ => .ok (fns.reverse, toks)
+
+def parseFile (toks : List Tok) : Except String (List OSpecFn × OExecDecl) := do
+  let fuel := toks.length * 8 + 64
+  let (fns, rest) ← parseDefs fuel toks []
+  match rest with
+  | .ident "executable" :: .sym "{" :: rest =>
+    let (ex, rest) ← parseExecClauses fuel none none none [] rest
+    if !rest.isEmpty then throw "exec-ocl: text after the `executable` block"
+    return (fns, ex)
+  | t :: _ => throw s!"exec-ocl: unexpected top-level token `{repr t}`"
+  | [] => throw "exec-ocl: missing `executable { ... }` block"
 
 /-! ## Lowering Surface AST to `Ode.Def` and `Ode.ExecSpec` -/
 
 mutual
   /-- An expression and all expressions in it. -/
   def nodes (e : OExpr) : List OExpr := e :: match e with
-    | .num _ | .bool _ | .ident _ => []
+    | .num _ | .bool _ | .ident _ | .const _ _ => []
     | .un _ a | .field a _ => nodes a
     | .bin _ a b | .index a b | .letx _ _ a b => nodes a ++ nodes b
     | .slice a b c | .comp a _ b c | .ifx a b c => nodes a ++ nodes b ++ nodes c
@@ -615,20 +672,6 @@ def takes (onWords : List String) (counters : List (String × Nat)) (sf : OSpecF
 
 def isTest (op : String) : Bool := ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains op
 
-def constOf : OExpr → Option Nat
-  | .num n => some n
-  | .bin op a b =>
-    match constOf a, constOf b with
-    | some x, some y =>
-      if op == "+" then some (x + y)
-      else if op == "-" then (if y ≤ x then some (x - y) else none)
-      else if op == "*" then some (x * y)
-      else if op == "/" then (if y == 0 then none else some (x / y))
-      else if op == "%" then (if y == 0 then none else some (x % y))
-      else none
-    | _, _ => none
-  | _ => none
-
 def lengthOf (lo hi : OExpr) : Option Nat :=
   match constOf lo, constOf hi with
   | some a, some b => some (b - a)
@@ -638,6 +681,7 @@ mutual
 def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
   | .num _ => .lit
   | .bool _ => .bool
+  | .const _ ty => (OType.prim ty).value
   | .ident s => match sc.lookup s with | some v => v.1 | none => .lit
   | .un op e => if op == "!" then .bool else typeOf ds sc e
   | .bin op a b =>
@@ -656,7 +700,11 @@ def typeOf (ds : Defs) (sc : Scope) : OExpr → Ty
     let t := match ty with | some ty => ty.value | none => typeOf ds sc rhs
     typeOf ds ((v, (t, .any, none)) :: sc) body
   | .call f args =>
-    if f == "u8" then .int 8 else if f == "u16" then .int 16 else if f == "u32" then .int 32 else if f == "u64" then .int 64
+    if f == "old" then
+      match args with
+      | [a] => typeOf ds sc a
+      | _ => .other
+    else if f == "u8" then .int 8 else if f == "u16" then .int 16 else if f == "u32" then .int 32 else if f == "u64" then .int 64
     else if f == "select" then
       match args with
       | [_, a, b] => (typeOf ds sc a).wider (typeOf ds sc b)
@@ -677,7 +725,7 @@ end
 
 /-- A number that `e` cannot exceed, if one is plain. -/
 def mostOf (ds : Defs) (sc : Scope) : OExpr → Option Nat
-  | .num n => some n
+  | .num n | .const n _ => some n
   | .ident s =>
     match sc.lookup s with
     | some (_, _, some m) => some m
@@ -786,7 +834,7 @@ def toForm (want : Form) (g : Got) : Except String Got := do
 
 /-- A name that no name in scope has. -/
 def fresh (sc : Scope) (k : Nat) : String :=
-  let names := sc.map (·.1)
+  let names := (sc.map (·.1)).filter fun x => !x.contains '.'       -- (`a.len` is no name of its own: `lower`)
   let rec go : Nat → String → String
     | 0, nm => nm
     | n + 1, nm => if names.contains nm then go n (nm ++ "_") else nm
@@ -868,9 +916,10 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
   match expr with
   | .num n => .ok (if words then (call1 "word" (.num n), .lit, .word) else (.num n, .lit, .number))
   | .bool b => .ok (.num (if b then 1 else 0), .bool, .number)
+  | .const n _ => .ok (.num n, t, .number)
   | .ident s => match sc.lookup s with
     | some (u, f, _) => .ok (.name s, u, f)
-    | none => .ok (.name s, .lit, .number)
+    | none => .error s!"exec-ocl: unknown name `{s}`"
   | .un op e => do
     if op == "-" then return (.bin "-" (.num 0) (← lowerNumber ds sc e), t, .number)
     else if op == "~" then
@@ -915,7 +964,10 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
       let y ← lowerNumber ds sc b
       if op == "*%" then
         match t with
-        | .int 8 | .int 16 | .int 32 => return (.bin "%" (.bin "*" x y) (.num (match t with | .int w => (2 ^ w : Nat) | _ => 0)), t, .number)
+        | .int 8 | .int 16 | .int 32 =>      -- (of two variables, code has the product modulo 2^64; its low bits are the same)
+          let written : OExpr → Bool := fun | .num _ | .const _ _ => true | _ => false
+          let times := if written a || written b then "*" else "*%"
+          return (.bin "%" (.bin times x y) (.num (match t with | .int w => (2 ^ w : Nat) | _ => 0)), t, .number)
         | _ => return (.bin "*%" x y, t, .number)
       match k with
       | some k =>
@@ -925,6 +977,12 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
       return (.bin op x y, t, .number)
   | .field e f => do
     if f != "len" then return (.field (← lower ds sc words e).1 f, .other, .any)
+    -- The scope of a function's contract has `a.len` before each argument `a` whose length is an argument, `a_len`.
+    match e with
+    | .ident s => match sc.find? fun p => p.1 == s || p.1 == s ++ ".len" with
+      | some (k, _) => if k != s then return (.name (s ++ "_len"), .nat, .number)
+      | none => pure ()
+    | _ => pure ()
     match typeOf ds sc e with
     | .arr _ (some n) => return (.num n, .nat, .number)
     | _ => pure ()
@@ -973,7 +1031,11 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     let (y, bt, bf) ← lower ds ((v, (vt, f, mostOf ds sc rhs)) :: sc) words body
     return (.letx v x y, bt, bf)
   | .call f args => do
-    if f == "u8" || f == "u16" || f == "u32" || f == "u64" then
+    if f == "old" then
+      match args with
+      | [a] => return ← lower ds sc words a
+      | _ => .error "exec-ocl: `old` expects 1 argument"
+    else if f == "u8" || f == "u16" || f == "u32" || f == "u64" then
       match args with
       | [a] =>
         let g ← lower ds sc false a
@@ -1057,8 +1119,8 @@ def lowerPuts (ds : Defs) (sc : Scope) (one : Form) (es : List OExpr) : Except S
   match es with
   | k :: v :: rest => do
     let lk ← lowerNumber ds sc k
-    let lv ← toForm one (← lower ds sc (one == .word) v)
-    return (lk, lv.1) :: (← lowerPuts ds sc one rest)
+    let lv ← if one == .word then pure (← toForm one (← lower ds sc true v)).1 else lowerNumber ds sc v
+    return (lk, lv) :: (← lowerPuts ds sc one rest)
   | _ => .ok []
 termination_by (sizeOf es, 0)
 
@@ -1076,20 +1138,25 @@ def lowerArgs (ds : Defs) (sc : Scope) (args : List OExpr) (ps : List (Ty × For
 termination_by (sizeOf args, 0)
 end
 
+/-- What a definition gives, brought into another form: under its `let`s, which stay first. -/
+def underLets (f : SExpr → Except String SExpr) : SExpr → Except String SExpr
+  | .letx v x rest => return .letx v x (← underLets f rest)
+  | x => f x
+
 def lowerSpecFn (ds : Defs) (sf : OSpecFn) : Except String Def := do
   let on := ds.onWords.contains sf.name
   let ps := ((ds.types.lookup sf.name).map (·.1)).getD []
   let sc : Scope := (sf.params.zip ps).map fun ((nm, _), (t, form)) => (nm, (t, form, none))
   let g ← lower ds sc on sf.body
   let rt := sf.retTy.value
-  let body ← if rt.isArr then heldAs g rt (if on then .words else if rt.elem == .int 8 then .numbers else .bytes)
-    else pure (← toForm (if on then .word else .number) g).1
+  let body ← underLets (fun x => if rt.isArr then heldAs (x, g.2) rt (if on then .words else if rt.elem == .int 8 then .numbers else .bytes)
+    else return (← toForm (if on then .word else .number) (x, g.2)).1) g.1
   .ok { name := sf.name, params := sf.params.map Prod.fst, body := body }
 
 /-- Parse canonical Ode 2.0 executable `.acc` UTF-8 text directly into `(List Def × ExecSpec)`. -/
 def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def × ExecSpec) := do
   let toks ← tokenize text
-  let (sfns, ex) ← parseFileLoop (toks.length * 8 + 64) toks [] none
+  let (sfns, ex) ← parseFile toks
   let onWords := computeWordModeFns sfns
   let counters := countersOf sfns
   let ds : Defs := ⟨sfns.map fun sf => (sf.name, (takes onWords counters sf, sf.retTy.value)), onWords⟩

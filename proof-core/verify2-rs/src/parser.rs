@@ -820,6 +820,14 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
     }
 
     for f in &fns {
+        check_post_facts(f)?;
+    }
+
+    Ok(Statement { fns, defs, pieces })
+}
+
+/// What a function promises of numbers alone speaks of its number arguments and its result.
+pub fn check_post_facts(f: &FnDecl) -> Result<(), String> {
         if !f.post_facts.is_empty() {
             let has_res = f.returns.is_some() || f.result.is_some();
             let num_names: Vec<&str> = f
@@ -854,9 +862,7 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                 }
             }
         }
-    }
-
-    Ok(Statement { fns, defs, pieces })
+    Ok(())
 }
 
 pub fn parse_statement(path: &Path) -> Result<Statement, String> {

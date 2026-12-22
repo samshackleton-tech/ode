@@ -86,6 +86,8 @@ class Terms(Types):
 
     def most(self, e, env):
         """A number that `e` cannot exceed, or None."""
+        if isinstance(e, Block) and not e.stmts:
+            return self.most(e.tail_expr, env)
         t = self.type_of(e, env)
         if isinstance(e, IntLit):
             return e.value
@@ -157,7 +159,8 @@ class Terms(Types):
 
     def number(self, e, env):
         if isinstance(e, CallExpr) and isinstance(e.callee, IdentExpr) and e.callee.name == "counter" and len(e.args) == 1:
-            e = CallExpr(IdentExpr("u64", e.line), e.args, e.line)              # (as a number, a counter is its 64 bits)
+            x, most = self.number(e.args[0], env), self.most(e.args[0], env)     # (as a number, a counter is its 64 bits)
+            return x if most is not None and most < 1 << 64 else ("bin", "%", x, ("num", 1 << 64))
         return self.to("number", self.term(e, env))[0]
 
     def low64(self, e, env):
@@ -346,7 +349,7 @@ class Terms(Types):
         if op == "*%":
             w = t if isinstance(t, int) else 64
             if w < 64:             # (the product modulo 2^64 has the same low bits, and is what the code has of two variables)
-                known = any(eval_const_int(x, self.consts) is not None for x in (e.lhs, e.rhs))
+                known = any(isinstance(x, IntLit) or isinstance(x, IdentExpr) and x.name in self.consts for x in (e.lhs, e.rhs))
                 return ("bin", "%", ("bin", "*" if known else "*%", l, r), ("num", 1 << w)), t, "number"
             return ("bin", "*%", l, r), t, "number"
         if op in ("<<", ">>") and k is not None and 0 <= k <= 64:
@@ -431,10 +434,9 @@ def _emit_scalar_req_tuples(var_name, ty, consts, asks):
     b = ty.base if isinstance(ty, TypeRef) else ty
     if isinstance(b, PredType):
         _emit_scalar_req_tuples(var_name, b.base, consts, asks)
-        p_t = Terms(consts).number(b.pred, {b.var: (value_type(b.base, consts), "number", None, None)})
-        if b.var != var_name:
-            p_t = _rename_tuple_var(p_t, b.var, var_name)
-        asks.append(p_t)
+        for part in split_conj_clauses([b.pred]):
+            p_t = Terms(consts).number(part, {b.var: (value_type(b.base, consts), "number", None, None)})
+            asks.append(_rename_tuple_var(p_t, b.var, var_name))
         return
     if isinstance(b, PrimType) and b.name == "bool":
         asks.append(("bin", "<", ("name", var_name), ("num", 2)))
@@ -669,16 +671,16 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     reg_bounds = []
 
     # Which contracts hold arrays of `u32` as words, and which as bytes: only the form differs, never the value.
-    # As words: with a `mut [N]u32`; or with an `out [N]u32` that is promised in parts, by a definition on words, or
-    # beside a word array to read. All others hold what they write as bytes, which a loop can write one by one.
+    # As words: with a `mut [N]u32`; or with an `out [N]u32` that is promised in parts or by a definition on words.
+    # All others hold what they write as bytes, which a loop can write one by one.
     def words_as(mode):
         return any(isinstance(p.ty.base, RefType) and p.ty.base.mode == mode and _is_word_array_type(p.ty.base.inner) for p in cd.params)
 
-    word_mode = words_as("mut") or words_as("out") and (words_as("ref") or any(
+    word_mode = words_as("mut") or words_as("out") and any(
         promised_part(it) is not None
         or (isinstance(it, BinExpr) and it.op == "==" and isinstance(it.rhs, CallExpr) and isinstance(it.rhs.callee, IdentExpr)
             and it.rhs.callee.name in word_mode_fns)
-        for cl in cd.contracts if cl.kind == "ensures" for it in cl.items))
+        for cl in cd.contracts if cl.kind == "ensures" for it in cl.items)
 
     for p in cd.params:
         b = p.ty.base

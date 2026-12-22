@@ -40,7 +40,8 @@ def _bins():
     return lean_bin, v2_cmd
 
 
-def _run_both(table_path, stmt_txt, proof_txt):
+def _run_both(table_path, stmt_txt, proof_txt, chosen=None):
+    """What both verifiers say; with `chosen` = (TEXT, NAME), of the function NAME and that contract."""
     lean_bin, v2_cmd = _bins()
     with tempfile.TemporaryDirectory(prefix="v2_sound_") as td:
         sp = os.path.join(td, "test.stmt")
@@ -49,8 +50,14 @@ def _run_both(table_path, stmt_txt, proof_txt):
             f.write(stmt_txt)
         with open(pp, "w", encoding="utf-8") as f:
             f.write(proof_txt)
-        rl = subprocess.run([lean_bin, table_path, sp, pp], capture_output=True, text=True)
-        rv = subprocess.run(v2_cmd + [table_path, sp, pp], capture_output=True, text=True)
+        args = [table_path, sp, pp]
+        if chosen:
+            cp = os.path.join(td, "chosen.acc")
+            with open(cp, "w", encoding="utf-8") as f:
+                f.write(chosen[0])
+            args = ["--function", table_path, cp, chosen[1], sp, pp]
+        rl = subprocess.run([lean_bin] + args, capture_output=True, text=True)
+        rv = subprocess.run(v2_cmd + args, capture_output=True, text=True)
         return (rl.returncode, (rl.stdout + rl.stderr).strip()), (
             rv.returncode,
             (rv.stdout + rv.stderr).strip(),
@@ -319,10 +326,11 @@ extern "C" fn top_sum(buf: []u8) -> u64
 
                 def _spy(cmd, *a, **kw):
                     if isinstance(cmd, list) and cmd and os.path.basename(cmd[0]) == "odeverify":
-                        with open(cmd[2], "r", encoding="utf-8") as sf:
-                            captured["stmt"] = sf.read()
-                        with open(cmd[3], "r", encoding="utf-8") as pf:
-                            captured["proof"] = pf.read()
+                        _, _, _, chosen_p, name, stmt_p, proof_p = cmd         # (odeverify --function TABLE ...)
+                        for key, p in (("chosen", chosen_p), ("stmt", stmt_p), ("proof", proof_p)):
+                            with open(p, "r", encoding="utf-8") as pf:
+                                captured[key] = pf.read()
+                        captured["name"] = name
                     return orig_run(cmd, *a, **kw)
 
                 subprocess.run = _spy
@@ -332,9 +340,10 @@ extern "C" fn top_sum(buf: []u8) -> u64
                     subprocess.run = orig_run
                 base_stmt = captured["stmt"]
                 base_proof = captured["proof"]
+                chosen = captured["chosen"], captured["name"]
 
                 # Clean baseline must agree (both rc == 0)
-                (rc_l, out_l), (rc_v, out_v) = _run_both(tab, base_stmt, base_proof)
+                (rc_l, out_l), (rc_v, out_v) = _run_both(tab, base_stmt, base_proof, chosen)
                 self.assertEqual(rc_l, 0, out_l)
                 self.assertEqual(rc_v, 0, out_v)
 
@@ -355,7 +364,7 @@ extern "C" fn top_sum(buf: []u8) -> u64
                 for tag, st_m, pf_m in mutants:
                     if st_m == base_stmt and pf_m == base_proof:
                         continue
-                    (ml, ol), (mv, ov) = _run_both(tab, st_m, pf_m)
+                    (ml, ol), (mv, ov) = _run_both(tab, st_m, pf_m, chosen)
                     self.assertEqual(
                         ml == 0,
                         mv == 0,

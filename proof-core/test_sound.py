@@ -104,6 +104,26 @@ class Sound(unittest.TestCase):
                 self.assertNotIn("sorry", text, name)
                 self.assertNotIn("axiom ", text, name)
 
+    def test_a_function_meets_the_contract_that_was_chosen(self):
+        """`odeverify --function`: what is concluded is about the contract read from the chosen bytes, and about the
+        definitions in it alone."""
+        env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
+        built.built("SoundFn")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "AskFn.lean")
+            with open(path, "w") as f:
+                f.write("import SoundFn\n#print axioms Ode.SoundFn.verifyFunctionBytes_sound\n#check @Ode.SoundFn.verifyFunctionBytes_sound\n")
+            r = subprocess.run([LAKE, "env", "lean", path], cwd=HERE, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        said = " ".join(r.stdout.split()).replace("@", "")
+        self.assertIn("depends on axioms: [propext, Classical.choice, Quot.sound]", said)
+        self.assertIn(
+            "Ode.FnReader.verifyFunctionBytes table chosen name statement proof = Except.ok (pieces, fns) → "
+            "∃ defs c f, Ode.FnRead.readFunction (table.rows.any fun r => r.name == \"svc0\") chosen = Except.ok (defs, c) ∧ "
+            "f ∈ fns ∧ f.name = name ∧ ∀ (world : List Ode.Program), Ode.Linked world fns → "
+            "∃ p, Ode.findProgram world name = some p ∧ p.code = f.code ∧ Ode.Meets world pieces c defs p ∧ Ode.TraceOk world pieces c defs p ∧ "
+            "∀ (others : List String), c.resultHidden = some others → Ode.TraceOk world pieces (c.forResult others) defs p", said)
+
     def test_exec_soundness_theorems_are_proved_from_leans_axioms_alone(self):
         env = dict(os.environ, PATH=os.path.dirname(LAKE) + os.pathsep + os.environ["PATH"])
         built.built("SoundLink")

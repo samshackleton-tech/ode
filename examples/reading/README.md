@@ -86,7 +86,7 @@ Choose a contract on the left of `=` and give the object on the right. The [driv
 
 For cancellation, the caller checks that the starting rows belong to the given premises, performs all earlier steps and supplies the two rows at the specified indices, encoded as above.
 
-The conclusions require the decoded programs and data at the stated addresses, the contract's entry conditions and the target's instructions. The recipient still relies on the shared decoder for the translation from ELF and contract bytes to the statement. These proofs do not cover the loader, the Python driver, a complete proof reader or the hardware.
+The conclusions require the decoded programs and data at the stated addresses, the contract's entry conditions and the target's instructions. The recipient still relies on the shared decoder for the translation from ELF bytes to the statement. These proofs do not cover the loader, the Python driver, a complete proof reader or the hardware.
 
 ## Test all five
 

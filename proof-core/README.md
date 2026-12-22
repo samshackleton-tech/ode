@@ -12,7 +12,7 @@ cargo build --locked --release --manifest-path proof-core/verify2-rs/Cargo.toml
 python3 proof-core/test_sound.py
 ```
 
-Use the [Quickstart](../docs/QUICKSTART.md) to make an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to check a delivered object. With `--verifier both`, Lean and [Rust](verify2-rs/src/main.rs) independently check the same statement and proof records. The [prover](prove.py) takes no part in replay.
+Use the [Quickstart](../docs/QUICKSTART.md) to make an example or the [auditor’s guide](../docs/ODE-FOR-AUDITORS.md) to check a delivered object. With `--verifier both`, Lean and [Rust](verify2-rs/src/main.rs) each read the chosen contract from its text and independently check the same statement and proof records. The [prover](prove.py) takes no part in replay.
 
 ## Read a proof item
 
@@ -63,7 +63,7 @@ During proof discovery, the prover can ask about successive batches of items. `o
 
 ## Follow a result from a helper to its caller
 
-Suppose a helper returns the end of a field that starts at byte 345. Its result type `u64 in 345..501` lets the caller subtract 345. The decoded statement gives the equation on a `returns` line, then the exclusive upper bound and the inclusive lower bound:
+Suppose a helper returns the end of a field that starts at byte 345. Its result type `u64 in 345..501` lets the caller subtract 345. In a statement, a helper’s contract gives the equation on a `returns` line, then the exclusive upper bound and the inclusive lower bound (`odeverify --read` prints a chosen contract in the same lines):
 
 ```text
 retbelow 501
@@ -88,7 +88,7 @@ A separate theorem, `verify_all_trace`, compares two such entries. If they agree
 
 ## What remains outside the theorem?
 
-The Lean proof concerns the verifier’s rules, not its input readers or compiled executable. Both implementations share the [object audit](../lang/ode_audit.py) and [translation to a statement](statement.py). Bob relies on those for the connection to the bytes and contract text. He must check that the definitions express his intent, are defined on the right domains and use the declared argument and result types. The statement omits those types on `spec fn` definitions.
+The Lean proof concerns the verifier’s rules, not its input readers or compiled executable. What it says of an accepted function is about the contract that [FnRead.lean](FnRead.lean) reads from the chosen bytes ([SoundFn.lean](SoundFn.lean)); nobody has proved that this reader understands the text as the Language Report does. Both implementations share the [object audit](../lang/ode_audit.py) and the [decoding to a statement](statement.py). Bob relies on those for the connection to the bytes of the object. He must check that the definitions express his intent, are defined on the right domains and use the declared argument and result types. The statement omits those types on `spec fn` definitions.
 
 For execution on a processor, check the [machine model](Machine.lean), target, ABI and required features. The linker and loader must preserve the code, data and call targets. The [Language Report](../paper/ODE.pdf) describes the object boundary and the evidence for the model.
 

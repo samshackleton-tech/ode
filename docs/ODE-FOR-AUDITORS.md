@@ -23,8 +23,8 @@ ode audit all_zero.o --verifier both \
 For an object with an embedded contract, this command:
 
 1. Checks the canonical contract in `.accord` against your expected ID.
-2. Decodes the instructions, translates the contract and any proof helpers into a statement,
-   and asks both verifiers to check the proof against it.
+2. Decodes the instructions into a statement, with the contracts of any private helpers, and asks
+   both verifiers to check the proof. Each verifier reads the contract you chose from its text.
 3. Requires coverage of the whole `.text` section, including validated padding, and rejects
    extra executable sections, extra exports and startup hooks.
 4. Prints the full **52-character lowercase base-32 BLAKE3 hashes** (RFC 4648 base-32 without
@@ -109,16 +109,19 @@ ode audit --show-contract --glossary my_names.json path/to/binary
 ## 2. Read and Test the Contract
 
 A matching digest identifies the canonical text. A sound verifier's acceptance establishes
-that the decoded instructions meet the decoded contract on every admissible input, under the
+that the decoded instructions meet the contract it read on every admissible input, under the
 instruction-table semantics. For the conclusion about the object and the text, you also rely on
-the front end's decoding, binding and translation.
+that reader, and on the front end's decoding and binding.
 
-For an executable, both verifiers read the `.acc` text themselves. To see what each makes of it,
-run `odeverify --read CONTRACT.acc` or `ode-verify2 --read CONTRACT.acc`: each prints its
-definitions and the promised output as the terms it checks. `lang/test_meaning.py` holds all
-three translations (`lang/ode2_ocl.py`, `proof-core/ExecRead.lean` and
-`proof-core/verify2-rs/src/exec_read.rs`) against `lang/meaning.py`, a short evaluator that
-states what each operation means. It uses random contracts and the contracts in this repository.
+Both verifiers read the `.acc` text themselves, of a function and of an executable. To see what
+each makes of it, run `odeverify --read CONTRACT.acc` or `ode-verify2 --read CONTRACT.acc`: each
+prints the conditions, the promises and the definitions as the terms it checks. The contracts of
+private helpers come from the author as lines of the statement. A mistake there can make a proof
+fail, but cannot change what is shown of the function you asked about.
+
+The prover uses a third translation, `lang/ode2_ocl.py`. `lang/test_function_contracts.py` compares
+all three, and `lang/test_meaning.py` holds them against `lang/meaning.py`, a short evaluator that
+states what each operation means. Both use random contracts and the contracts in this repository.
 
 Read the mathematical definitions as carefully as the machine function's signature. The
 statement omits parameter and result types on `spec fn` definitions. Check that every call
@@ -316,8 +319,8 @@ The table below separates the common assumptions from those that depend on verif
 
 | Selection | What connects acceptance to the result you want |
 |---|---|
-| Every mode | Your choice of contract, target and ABI; correct ELF handling, decoding and translation; the instruction tables and their correspondence to the machine. |
-| `--verifier odeverify` | The Lean proof, kernel and axioms, input readers and faithful compilation of the executable. |
+| Every mode | Your choice of contract, target and ABI; correct ELF handling, decoding and binding; the instruction tables and their correspondence to the machine. |
+| `--verifier odeverify` | The Lean proof, kernel and axioms, its readers of the contract, statement and proof, and faithful compilation of the executable. |
 | `--verifier verify2` | The independent Rust implementation, its readers, dependencies and compiler. The Lean proof does not extend to Rust. |
 | `--verifier both` | Both must accept. A disagreement stops the audit. Agreement cannot detect an error common to both inputs, such as a mistake in the specification. |
 

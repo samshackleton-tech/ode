@@ -1,5 +1,5 @@
 name = "odecore"
-defaultTargets = ["arith", "odeverify", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader"]
+defaultTargets = ["arith", "odeverify", "odeprove", "odemachine", "odespec", "Sound", "Trace", "Plain", "Exec", "ExecRead", "ExecVerify", "SoundExecFold", "SoundExec", "ExecReader", "FnReader"]
 
 [[lean_lib]]
 name = "Arithmetic"
@@ -18,6 +18,12 @@ name = "Exec"
 
 [[lean_lib]]
 name = "ExecRead"
+
+[[lean_lib]]
+name = "FnRead"
+
+[[lean_lib]]
+name = "FnReader"
 
 [[lean_lib]]
 name = "ExecVerify"
@@ -48,7 +54,7 @@ name = "Advice"
 
 [[lean_lib]]
 name = "Sound"
-roots = ["SoundLin", "SoundWord", "SoundCode", "SoundState", "SoundStep", "SoundVec", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundLink"]
+roots = ["SoundLin", "SoundWord", "SoundCode", "SoundState", "SoundStep", "SoundVec", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundLink", "SoundFn"]
 
 [[lean_exe]]
 name = "arith"

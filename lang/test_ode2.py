@@ -3108,10 +3108,10 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     with self.subTest(reason=reason):
                         result = audit(lines)
                         self.assertNotEqual(result["verdict"], "shown")
-                        for label, rc in (("odeverify", 2), ("verify2", 1)):
+                        for label in ("odeverify", "verify2"):
                             v = result["verifiers"][label]
                             self.assertFalse(v["ok"], v)
-                            self.assertEqual(v["returncode"], rc, v)
+                            self.assertEqual(v["returncode"], 1, v)
                             self.assertIn(reason, v["output"])
 
                 def lookup(lines):
@@ -3255,10 +3255,10 @@ fn outside(i: vartime u64) -> vartime u64 ensures result == 0 {
                     broken = audit()
                     self.assertNotEqual(broken['verdict'], 'shown')
                     self.assertEqual(broken['proof_bytes'], len(header) + 1)
-                    for label, rc in (('odeverify', 2), ('verify2', 1)):
+                    for label in ('odeverify', 'verify2'):
                         answer = broken['verifiers'][label]
                         self.assertFalse(answer['ok'], answer)
-                        self.assertEqual(answer['returncode'], rc)
+                        self.assertEqual(answer['returncode'], 1)
                         self.assertIn('UTF-8', answer['output'])
                     put_proof(obj, f"=== accord-helpers ===\norder: {r['symbol']}\n".encode() +
                               b'\xff\n=== accord-proof ===\n' + header)

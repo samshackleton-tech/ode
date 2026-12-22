@@ -1,11 +1,11 @@
-// The Ode Language Report, Revision 28 (December 2026).
+// The Ode Language Report, Revision 29 (December 2026).
 //
 // Code examples are read from tested repository files, repository counts from paper/facts.json
 // and paper/measured.json, and audit transcripts recorded from `ode audit`.
 // Build (from the repository root):
 //   pypy3 paper/render-paper.py
 
-#let rev      = 28
+#let rev      = 29
 #let ink      = rgb("#1C1E21")
 #let charcoal = rgb("#2E343D")
 #let slate    = rgb("#5B6470")
@@ -249,9 +249,9 @@ Suppose someone sends you a fast hash, parser or memory routine compiled for x86
 Ode separates what a routine _promises_ from how it is _built_. Alice sends one library: a relocatable ELF64 object (`.o`) containing the instructions, the canonical contract in `.accord` and the certificate in `.accord.proof`. The contract ID is the BLAKE3-256 digest of the canonical text in 52 lowercase base-32 characters. Bob supplies the ID of the contract he wants.
 
 #block(width: 6.80in)[
-*What does `shown` mean?* Bob runs `ode audit`. The _statement_ consists of the decoded instructions, contracts and definitions that the front end gives the verifiers. `shown` means every selected verifier accepted the proof for that statement. To conclude that the object meets the contract he ordered, Bob checks three kinds of assumption (§8):
-+ *Verifier soundness.* Acceptance implies that the decoded instructions meet the decoded contract under the instruction-table semantics.
-+ *Binding.* The shared Python front end must read the right contract, translate it faithfully, resolve the calls and account for all of `.text`, including padding (§6).
+*What does `shown` mean?* Bob runs `ode audit`. The _statement_ consists of the decoded instructions and the contracts of private helpers. Each verifier reads the ordered contract from its own text. `shown` means every selected verifier accepted the proof that the instructions meet it. To conclude that the object meets the contract he ordered, Bob checks three kinds of assumption (§8):
++ *Verifier soundness.* Acceptance implies that the decoded instructions meet the contract the verifier read under the instruction-table semantics.
++ *Binding.* The shared Python front end must find the right contract, decode the instructions, resolve the calls and account for all of `.text`, including padding (§6).
 + *Expectation.* In match mode (`--expect-contract` or `--contract`) Bob checks the ID against an independent choice. He compares `TARGET` and `ABI` with his processor and calling convention (§6).
 
 Table 9 details Bob’s _reliance set_ for that conclusion. The audit stops at the object. To make a claim about a linked executable, Bob also needs the linker and loader to preserve the verified code and its call targets.
@@ -582,7 +582,7 @@ The helper uses no stack. On x86-64, each `call` pushes an eight-byte return add
 #block(width: 6.80in)[
 `ode audit` reads the library once. It hashes and decodes that snapshot and takes the proof only from its `.accord.proof` section. A second file or a prover cannot supply the evidence.
 
-#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `cufmnfxokxjh5xaejh4qz5boqlqkjzqjli6xi3awf3zdewepefyq`]
+#block(above: 0.72em, below: 0.72em)[*Audit rules:* `lang/ode_audit.py` · BLAKE3 `bfi2mxbbsyqrk6tcw7ff6v6x76otoigrq7ntpelhy2n6uh526w4q`]
 
 + *Container and sections.* Require little-endian ELF64, `ET_REL`, machine `EM_X86_64` (62) or `EM_AARCH64` (183), 64-byte section headers and valid section bounds. There is exactly one `SHT_SYMTAB` with size divisible by 24. Require one nonempty `.text` with `SHF_WRITE` clear and no other section with `SHF_EXECINSTR`. The packer emits `SHT_PROGBITS` with `SHF_ALLOC | SHF_EXECINSTR`.
 + *Startup and teardown.* Reject sections of type `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY` or `SHT_PREINIT_ARRAY`, and names `.init`, `.fini`, `.init_array*`, `.fini_array*`, `.preinit_array*`, `.ctors*` and `.dtors*`.
@@ -689,9 +689,9 @@ Will a loop fit in one cache line? Use `ode advise` on source with `--asm` to in
 Will the code in the ELF file meet the contract Bob chose? When `ode audit` reports `shown`, a verifier has accepted a proof about the decoded instructions. Bob must also establish that he will run those instructions (§6).
 
 Two implementations share a Python front end. Bob can run either verifier or require both.
-- *Lean* (`--verifier odeverify`). For the soundness theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on `Reader.lean`, `Main.lean` and their compilation to preserve the statement, proof and answer.
+- *Lean* (`--verifier odeverify`). For the soundness theorem Bob relies on the Lean kernel and three axioms: `propext`, `Classical.choice` and `Quot.sound`. For the verdict he also relies on the readers (`FnRead.lean`, `Reader.lean`), `Main.lean` and their compilation to preserve the statement, proof and answer.
 - *Rust* (`--verifier verify2`). For this verdict Bob relies on `ode-verify2` and its compilation by `rustc` with overflow checks. The Lean theorem covers only the Lean verifier.
-- *Both* (`--verifier both`). Both must report `shown` for the same statement and proof bytes. A disagreement stops the audit. An error in the shared translation or in the contract can affect both.
+- *Both* (`--verifier both`). Both must report `shown` for the same contract, statement and proof bytes. A disagreement stops the audit. Each has its own reader of contracts. An error in the shared decoder or in the contract itself can affect both.
 
 Table 9 shows where Bob needs assumptions, what the proofs and tests cover and what he must check separately.
 ]
@@ -705,10 +705,10 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   breakable: false,
   ([Evidence], [Component], [What Bob needs or can conclude]),
   [*Assumptions*], [Contract identity], [The audit compares the hash of the canonical text and the ID in the entry symbol with Bob’s `EXPECTED_ID` (§2.2). Bob relies on BLAKE3’s collision resistance to identify that text.],
-  [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and translate the contracts and instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result.],
+  [], [Shared Python front end], [The front end must read the ELF64 file, account for all of `.text`, resolve calls and decode the instructions faithfully. Tests exercise these steps. The Lean theorem starts with their result and the bytes of the chosen contract.],
   [], [Instruction tables], [Each row describes an instruction form. On both machines, decoding, register and memory effects, and address calculations must match the processor. Agreement with another model alone cannot establish this.],
   table.hline(stroke: 0.55pt + slate),
-  [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its decoded contract (`verify_all_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2 (`SoundTop.lean`).],
+  [*Proofs*], [Lean verifier], [Suppose the loaded programs match the decoded instructions (`Linked`). From a valid entry state, each accepted program terminates and meets its contract (`verify_all_sound`); for the function Bob asked about, that is the contract read from the bytes he chose, with no definition of Alice’s in it (`verifyFunctionBytes_sound`). The theorems `verify_all_trace` and `verify_all_result` establish agreement of traces and results under the policies of §3.2 (`SoundTop.lean`).],
   [], [AArch64 semantics], [Lean proves agreement for #F.tables.arm64_rows_proved_agree/#F.tables.arm64_rows AArch64 rows against Google DeepMind’s `arm64-semantics` model.],
   table.hline(stroke: 0.55pt + slate),
   [*Tests*], [Processor samples], [Tests exercise #F.tables.x86_rows_run_on_a_processor of #F.tables.x86_rows x86-64 rows and #F.tables.arm64_rows_run_on_a_processor of #F.tables.arm64_rows AArch64 rows on hardware. The remaining rows (#(F.tables.x86_rows - F.tables.x86_rows_run_on_a_processor) x86-64, #(F.tables.arm64_rows - F.tables.arm64_rows_run_on_a_processor) AArch64) require a control transfer, a system call or a data address from a file.],
@@ -728,7 +728,7 @@ Table 9 shows where Bob needs assumptions, what the proofs and tests cover and w
   breakable: false,
   ([Component], [Size], [Scope]),
   [Shared Python front end], [#commas(F.frontend.lines) lines], [#F.frontend.files files including the command line, contract reader, ELF reader and instruction decoders.],
-  [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the executable reader, Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
+  [Lean verifier and machine model], [#commas(F.lean.model_lines) lines], [#F.lean.model_files files including the readers of contracts, the Linux model and #commas(F.lean.core_lines) lines in `Core.lean`.],
   [Independent Rust verifier], [#commas(F.verify2.lines) lines], [#F.verify2.files files in `proof-core/verify2-rs/src/`.],
   [Instruction tables], [#(F.tables.x86_rows + F.tables.arm64_rows) rows], [#F.tables.x86_rows in `core/x86.tab` and #F.tables.arm64_rows in `arm64/arm64.tab`.],
   table.hline(stroke: 0.55pt + slate),
