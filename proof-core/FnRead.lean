@@ -212,8 +212,6 @@ def subst (m : List (String × SExpr)) : SExpr → SExpr
   | .withx a puts => .withx (subst m a) (subst m puts)
   | .record names items => .record names (subst m items)
   | .field e name => .field (subst m e) name
-  | .theNumber g x a b cond => .theNumber g x (subst m a) (subst m b) (subst (m.filter (·.1 != x)) cond)
-  | .thePower g x cond => .thePower g x (subst (m.filter (·.1 != x)) cond)
 
 /-- A number plus multiples of arguments. -/
 def linear (nums : List String) : SExpr → Option (Int × List (String × Int))

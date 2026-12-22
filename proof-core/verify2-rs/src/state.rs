@@ -592,14 +592,6 @@ pub fn sexpr_all_clean(
             }
         }
         "field" => items.len() == 3 && rec(&items[1], bound),
-        "thenumber" => {
-            !call_mode
-                && items.len() == 6
-                && rec(&items[3], bound)
-                && rec(&items[4], bound)
-                && rec_bind(&items[2], &items[5])
-        }
-        "thepower" => !call_mode && items.len() == 4 && rec_bind(&items[2], &items[3]),
         _ => false,
     }
 }

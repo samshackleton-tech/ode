@@ -1426,8 +1426,6 @@ theorem evalList_mono {ev ev' : SExpr → Option Val} (h : ∀ a v, ev a = some 
   | withx _ _ _ _ => intro vs h1; simp [evalList] at h1
   | record _ _ _ => intro vs h1; simp [evalList] at h1
   | field _ _ _ => intro vs h1; simp [evalList] at h1
-  | theNumber _ _ _ _ _ _ _ _ => intro vs h1; simp [evalList] at h1
-  | thePower _ _ _ _ => intro vs h1; simp [evalList] at h1
 
 theorem evalEach_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
     ∀ (n : Nat) (i : Int) {vs : List Val}, evalEach ev n i = some vs → evalEach ev' n i = some vs := by
@@ -1445,26 +1443,6 @@ theorem evalEach_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v 
       | some vs' =>
         rw [h i v hv, ih (i + 1) hr]
         simpa [hv, hr] using h1
-
-theorem firstWith_mono {ev ev' : Int → Option Val} (h : ∀ i v, ev i = some v → ev' i = some v) :
-    ∀ (l : List Int) {v : Val}, firstWith ev l = some v → firstWith ev' l = some v := by
-  intro l
-  induction l with
-  | nil => intro v h1; simp [firstWith] at h1
-  | cons n rest ih =>
-    intro v h1
-    simp only [firstWith] at h1 ⊢
-    cases hv : ev n with
-    | none => simp [hv] at h1
-    | some c =>
-      rw [h n c hv]
-      simp only [hv] at h1
-      cases c with
-      | bool t =>
-        cases t with
-        | true => simpa using h1
-        | false => simp only at h1 ⊢; exact ih h1
-      | _ => simp at h1
 
 theorem evalSpec_mono (defs : List Def) : ∀ (fuel : Nat) {env : List (String × Val)} {e : SExpr} {v : Val},
     evalSpec defs fuel env e = some v → ∀ fuel', fuel ≤ fuel' → evalSpec defs fuel' env e = some v
@@ -1570,25 +1548,6 @@ theorem evalSpec_mono (defs : List Def) : ∀ (fuel : Nat) {env : List (String �
         cases he : evalSpec defs fuel env e with
         | none => simp [he] at h
         | some ve => rw [ih he]; simpa [he] using h
-      | theNumber greatest x a b cond =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs fuel env a with
-        | none => simp [ha] at h
-        | some va =>
-          cases hb : evalSpec defs fuel env b with
-          | none => simp [ha, hb] at h
-          | some vb =>
-            rw [ih ha, ih hb]
-            simp only [ha, hb] at h
-            cases va with
-            | int lo =>
-              cases vb with
-              | int hi => simp only at h ⊢; exact firstWith_mono (fun i v h => ih h) _ h
-              | _ => simp at h
-            | _ => simp at h
-      | thePower greatest x cond =>
-        simp only [evalSpec] at h ⊢
-        exact firstWith_mono (fun i v h => ih h) _ h
       | call f args =>
         simp only [evalSpec] at h ⊢
         cases hl : evalList (evalSpec defs fuel env) args with

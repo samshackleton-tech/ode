@@ -86,9 +86,6 @@ def sexprBounded (n : Nat) (bound : List String) : SExpr → Bool
   | .withx a puts => sexprBounded n bound a && sexprBounded n bound puts
   | .record _ items => sexprBounded n bound items
   | .field e _ => sexprBounded n bound e
-  | .theNumber _ x a b cond =>
-    sexprBounded n bound a && sexprBounded n bound b && sexprBounded n (x :: bound) cond
-  | .thePower _ x cond => sexprBounded n (x :: bound) cond
 
 /-- `e` mentions no free `"_v..."` symbolic variable (only `"stdin"` if any). -/
 def allDistinctStr : List String → Bool
@@ -105,8 +102,6 @@ def noSymBinders : SExpr → Bool
   | .call _ a | .list a | .record _ a | .field a _ => noSymBinders a
   | .letx x e rest => !isSymOrStdin x && noSymBinders e && noSymBinders rest
   | .each body x a b => !isSymOrStdin x && noSymBinders body && noSymBinders a && noSymBinders b
-  | .theNumber _ x a b c => !isSymOrStdin x && noSymBinders a && noSymBinders b && noSymBinders c
-  | .thePower _ x c => !isSymOrStdin x && noSymBinders c
 
 def sexprOnlyBound (bound : List String) : SExpr → Bool
   | .num k => decide (0 ≤ k)
@@ -117,8 +112,6 @@ def sexprOnlyBound (bound : List String) : SExpr → Bool
   | .nil => true
   | .letx x a b => sexprOnlyBound bound a && sexprOnlyBound (x :: bound) b
   | .each bd x a b => sexprOnlyBound (x :: bound) bd && sexprOnlyBound bound a && sexprOnlyBound bound b
-  | .theNumber _ x a b c => sexprOnlyBound bound a && sexprOnlyBound bound b && sexprOnlyBound (x :: bound) c
-  | .thePower _ x c => sexprOnlyBound (x :: bound) c
 
 def sexprNoSymVars (bound : List String) : SExpr → Bool := sexprBounded 0 bound
 
@@ -226,7 +219,7 @@ def rowToSExpr (r : Row) : SExpr :=
   | none => posE
   | some negE => .bin "-" posE negE
 
-/-- Substitute free variables from `sub` (respecting `let`/`each`/`theNumber`/`thePower` binders). -/
+/-- Substitute free variables from `sub` (respecting `let`/`each` binders). -/
 def substSExpr (sub : List (String × SExpr)) (bound : List String) : SExpr → SExpr
   | .num k => .num k
   | .name x => if bound.contains x then .name x else (sub.lookup x).getD (.name x)
@@ -245,9 +238,6 @@ def substSExpr (sub : List (String × SExpr)) (bound : List String) : SExpr → 
   | .withx a puts => .withx (substSExpr sub bound a) (substSExpr sub bound puts)
   | .record nms items => .record nms (substSExpr sub bound items)
   | .field e nm => .field (substSExpr sub bound e) nm
-  | .theNumber g x a b cond =>
-    .theNumber g x (substSExpr sub bound a) (substSExpr sub bound b) (substSExpr sub (x :: bound) cond)
-  | .thePower g x cond => .thePower g x (substSExpr sub (x :: bound) cond)
 
 def valsToSub (vals : List (Nat × Row)) : List (String × SExpr) :=
   vals.map fun (j, r) => (symVarName j, rowToSExpr r)
@@ -1382,8 +1372,6 @@ def closedSExpr (names : List String) : SExpr → Bool
   | .call f args =>
     (f == "len" || own.contains f || names.contains f) && closedSExpr names args
   | .list items | .record _ items | .field items _ => closedSExpr names items
-  | .theNumber _ _ a b cond => closedSExpr names a && closedSExpr names b && closedSExpr names cond
-  | .thePower _ _ cond => closedSExpr names cond
 
 /-- Are `defs` and `e` self-contained (every call inside `defs` and `e` targets `defs` or builtins)? -/
 def closedDefs (defs : List Def) (e : SExpr) : Bool :=

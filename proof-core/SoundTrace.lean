@@ -325,34 +325,6 @@ theorem evalEach_lift {defs : List Def} {env1 env2 : List (String × Val)} {x : 
         rw [evalSpec_mono defs fa hva (max fa fr) (Nat.le_max_left fa fr)]
         rw [evalEach_mono (fun _ _ hv => evalSpec_mono defs fr hv (max fa fr) (Nat.le_max_right fa fr)) n (lo + 1) hvr]
 
-theorem firstWith_lift {defs : List Def} {env1 env2 : List (String × Val)} {x : String} {cond1 cond2 : SExpr} {f1 : Nat} :
-    ∀ (xs : List Int) {v : Val},
-    firstWith (fun i => evalSpec defs f1 ((x, .int i) :: env1) cond1) xs = some v →
-    (∀ i w, evalSpec defs f1 ((x, .int i) :: env1) cond1 = some w → Value defs ((x, .int i) :: env2) cond2 w) →
-    ∃ f2, firstWith (fun i => evalSpec defs f2 ((x, .int i) :: env2) cond2) xs = some v
-  | [], _, h, _ => by cases h
-  | k :: ks, v, h, himp => by
-    simp only [firstWith] at h
-    cases hk : evalSpec defs f1 ((x, .int k) :: env1) cond1 with
-    | none => simp [hk] at h
-    | some w =>
-      rw [hk] at h
-      cases w with
-      | int _ | list _ | record _ | word _ | counter _ => cases h
-      | bool b =>
-        cases b with
-        | true =>
-          injection h with h; subst h
-          obtain ⟨fk, hvk⟩ := himp k (.bool true) hk
-          exact ⟨fk, by simp [firstWith, hvk]⟩
-        | false =>
-          obtain ⟨fk, hvk⟩ := himp k (.bool false) hk
-          obtain ⟨fr, hvr⟩ := firstWith_lift ks h himp
-          refine ⟨max fk fr, ?_⟩
-          simp only [firstWith]
-          rw [evalSpec_mono defs fk hvk (max fk fr) (Nat.le_max_left fk fr)]
-          exact firstWith_mono (fun _ _ hv => evalSpec_mono defs fr hv (max fk fr) (Nat.le_max_right fk fr)) ks hvr
-
 /-- Combined value & argument-list transfer relation between `(env1, e1)` and `(env2, e2)`. -/
 def ExprImp (defs : List Def) (env1 env2 : List (String × Val)) (e1 e2 : SExpr) : Prop :=
   (∀ v, Value defs env1 e1 v → Value defs env2 e2 v) ∧
@@ -640,50 +612,6 @@ theorem ExprImp.field {defs : List Def} {env1 env2 : List (String × Val)} {e1 e
         rw [h1] at hf
         obtain ⟨f1, hf1⟩ := he.1 v1 ⟨f, h1⟩
         exact ⟨f1 + 1, by simp only [evalSpec, hf1]; exact hf⟩
-
-theorem ExprImp.theNumber {defs : List Def} {env1 env2 : List (String × Val)} {g : Bool} {x : String} {a1 b1 c1 a2 b2 c2 : SExpr}
-    (ha : ExprImp defs env1 env2 a1 a2) (hb : ExprImp defs env1 env2 b1 b2)
-    (hc : ∀ i : Int, ExprImp defs ((x, .int i) :: env1) ((x, .int i) :: env2) c1 c2) :
-    ExprImp defs env1 env2 (.theNumber g x a1 b1 c1) (.theNumber g x a2 b2 c2) :=
-  ExprImp.of_val rfl fun v ⟨f, hf⟩ => by
-    cases f with
-    | zero => cases hf
-    | succ f =>
-      simp only [evalSpec] at hf
-      cases h1 : evalSpec defs f env1 a1 with
-      | none => simp [h1] at hf
-      | some v1 =>
-        rw [h1] at hf
-        cases h2 : evalSpec defs f env1 b1 with
-        | none => simp [h2] at hf
-        | some v2 =>
-          rw [h2] at hf
-          cases v1 with
-          | bool _ | list _ | record _ | word _ | counter _ => simp at hf
-          | int lo =>
-            cases v2 with
-            | bool _ | list _ | record _ | word _ | counter _ => simp at hf
-            | int hi =>
-              obtain ⟨f1, hf1⟩ := ha.1 (.int lo) ⟨f, h1⟩
-              obtain ⟨f2, hf2⟩ := hb.1 (.int hi) ⟨f, h2⟩
-              obtain ⟨fc, hfc⟩ := firstWith_lift _ hf (fun i w hw => (hc i).1 w ⟨f, hw⟩)
-              let F := max (max f1 f2) fc
-              refine ⟨F + 1, ?_⟩
-              simp only [evalSpec]
-              rw [evalSpec_mono defs f1 hf1 F (Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)),
-                  evalSpec_mono defs f2 hf2 F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _))]
-              exact firstWith_mono (fun _ _ hw => evalSpec_mono defs fc hw F (Nat.le_max_right _ _)) _ hfc
-
-theorem ExprImp.thePower {defs : List Def} {env1 env2 : List (String × Val)} {g : Bool} {x : String} {c1 c2 : SExpr}
-    (hc : ∀ i : Int, ExprImp defs ((x, .int i) :: env1) ((x, .int i) :: env2) c1 c2) :
-    ExprImp defs env1 env2 (.thePower g x c1) (.thePower g x c2) :=
-  ExprImp.of_val rfl fun v ⟨f, hf⟩ => by
-    cases f with
-    | zero => cases hf
-    | succ f =>
-      simp only [evalSpec] at hf
-      obtain ⟨fc, hfc⟩ := firstWith_lift _ hf (fun i w hw => (hc i).1 w ⟨f, hw⟩)
-      exact ⟨fc + 1, by simp only [evalSpec]; exact hfc⟩
 
 /-! ## Agreement on `envIn` and `traceClean` -/
 
@@ -1016,24 +944,6 @@ theorem traceClean_imp {c : Contract} {defs : List Def} {a b : State} (ta : c.tr
       obtain ⟨rfl, e', he', heq⟩ := htop; subst heq
       exact ExprImp.of_val rfl fun v hv => (ta.2.2.2.2.2.2.2.2.2 _ he' v).mp hv
     next => exact ExprImp.field (ihe ext htc)
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext htc; unfold traceCleanWith at htc
-    split at htc
-    next htop =>
-      simp only [isExpr, Bool.true_and, Bool.and_eq_true, List.isEmpty_iff, List.map_eq_nil_iff, List.any_eq_true, beq_iff_eq] at htop
-      obtain ⟨rfl, e', he', heq⟩ := htop; subst heq
-      exact ExprImp.of_val rfl fun v hv => (ta.2.2.2.2.2.2.2.2.2 _ he' v).mp hv
-    next =>
-      simp only [Bool.and_eq_true] at htc
-      exact ExprImp.theNumber (iha ext htc.1.1) (ihb ext htc.1.2) (fun i => ihc ((x, .int i) :: ext) htc.2)
-  | thePower g x cond ihc =>
-    intro ext htc; unfold traceCleanWith at htc
-    split at htc
-    next htop =>
-      simp only [isExpr, Bool.true_and, Bool.and_eq_true, List.isEmpty_iff, List.map_eq_nil_iff, List.any_eq_true, beq_iff_eq] at htop
-      obtain ⟨rfl, e', he', heq⟩ := htop; subst heq
-      exact ExprImp.of_val rfl fun v hv => (ta.2.2.2.2.2.2.2.2.2 _ he' v).mp hv
-    next => exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) htc)
 
 /-- Any expression allowed by `Contract.traceClean` takes the exact same `Value` in any two entry
 states satisfying `Contract.traceAgree`. -/
@@ -1360,12 +1270,6 @@ theorem callAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
   | field e1 fn ihe =>
     intro ext h; simp only [callAllClean] at h
     exact ExprImp.field (ihe ext h)
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.theNumber (iha ext h.1.1) (ihb ext h.1.2) (fun i => ihc ((x, .int i) :: ext) h.2)
-  | thePower g x cond ihc =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) h)
 
 /-- Helper: `callerNumName.go` returns a name not in `seen` whose lookup in `envIn` is `.int (s0.reg r0)`. -/
 theorem callerNumName_spec {c : Contract} {s0 : State} {r0 : Nat} :
@@ -1774,18 +1678,6 @@ theorem substCallExpr_equiv {ctx : Ctx} {p q : Program} {s0 st : State} (E : Set
     simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
     obtain ⟨e2, he, rfl⟩ := h
     exact ⟨ExprImp.field (ihe ext he).1, ExprImp.field (ihe ext he).2⟩
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext e' h
-    simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
-    obtain ⟨a2, ha, b2, hb, c2, hc, rfl⟩ := h
-    exact ⟨ExprImp.theNumber (iha ext ha).1 (ihb ext hb).1 (fun i => (ihc ((x, .int i) :: ext) hc).1),
-           ExprImp.theNumber (iha ext ha).2 (ihb ext hb).2 (fun i => (ihc ((x, .int i) :: ext) hc).2)⟩
-  | thePower g x cond ihc =>
-    intro ext e' h
-    simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
-    obtain ⟨c2, hc, rfl⟩ := h
-    exact ⟨ExprImp.thePower (fun i => (ihc ((x, .int i) :: ext) hc).1),
-           ExprImp.thePower (fun i => (ihc ((x, .int i) :: ext) hc).2)⟩
 
 /-- Any callee expression approved by `callExprClean` takes the exact same `Value` at the call in both runs. -/
 theorem callExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
@@ -2109,12 +2001,6 @@ theorem callAllClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
   | field e1 fn ihe =>
     intro ext h; simp only [callAllClean] at h
     exact ExprImp.field (ihe ext h)
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.theNumber (iha ext h.1.1) (ihb ext h.1.2) (fun i => ihc ((x, .int i) :: ext) h.2)
-  | thePower g x cond ihc =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) h)
 
 theorem callAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
@@ -2195,12 +2081,6 @@ theorem callAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
   | field e1 fn ihe =>
     intro ext h; simp only [callAllClean] at h
     exact ExprImp.field (ihe ext h)
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.theNumber (iha ext h.1.1) (ihb ext h.1.2) (fun i => ihc ((x, .int i) :: ext) h.2)
-  | thePower g x cond ihc =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) h)
 
 theorem callExprClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)

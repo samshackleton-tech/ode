@@ -137,7 +137,7 @@ theorem evalList_mono {ev1 ev2 : SExpr → Option Val}
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h
   | .index _ _, _, h | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h
   | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h
-  | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by simp [evalList] at h
+  | .field _ _, _, h => by simp [evalList] at h
 
 theorem evalEach_mono {ev1 ev2 : Int → Option Val}
     (hm : ∀ i v, ev1 i = some v → ev2 i = some v) :
@@ -153,25 +153,6 @@ theorem evalEach_mono {ev1 ev2 : Int → Option Val}
       | some vr =>
         simp only [hi, hr, Option.some.injEq] at h; subst h
         simp only [evalEach, hm i vi hi, evalEach_mono hm cnt (i + 1) vr hr]
-
-theorem firstWith_mono {ev1 ev2 : Int → Option Val}
-    (hm : ∀ i v, ev1 i = some v → ev2 i = some v) :
-    ∀ ns v, firstWith ev1 ns = some v → firstWith ev2 ns = some v
-  | [], _, h => by simp [firstWith] at h
-  | n :: ns, v, h => by
-    simp only [firstWith] at h
-    cases hn : ev1 n with
-    | none => simp [hn] at h
-    | some vn =>
-      cases vn with
-      | bool b =>
-        cases b with
-        | true => simp [hn] at h; subst h; simp [firstWith, hm n (.bool true) hn]
-        | false =>
-          simp only [hn] at h
-          simp only [firstWith, hm n (.bool false) hn]
-          exact firstWith_mono hm ns v h
-      | int _ | word _ | counter _ | list _ | record _ => simp [hn] at h
 
 theorem evalSpec_mono (defs : List Def) :
     ∀ {f1 f2 : Nat}, f1 ≤ f2 → ∀ env e v, evalSpec defs f1 env e = some v → evalSpec defs f2 env e = some v := by
@@ -310,26 +291,6 @@ theorem evalSpec_mono (defs : List Def) :
         | none => simp [ha] at h
         | some va =>
           simp only [ha] at h; rw [ih hf env a va ha]; exact h
-      | theNumber gr x a b cond =>
-        simp only [evalSpec] at h ⊢
-        cases ha : evalSpec defs f1 env a with
-        | none => simp [ha] at h
-        | some va =>
-          cases hb : evalSpec defs f1 env b with
-          | none => simp [ha, hb] at h
-          | some vb =>
-            simp only [ha, hb] at h
-            rw [ih hf env a va ha, ih hf env b vb hb]
-            cases va with
-            | int lo =>
-              cases vb with
-              | int hi =>
-                exact firstWith_mono (fun i vi => ih hf ((x, .int i) :: env) cond vi) _ v h
-              | _ => simp at h
-            | _ => simp at h
-      | thePower gr x cond =>
-        simp only [evalSpec] at h ⊢
-        exact firstWith_mono (fun i vi => ih hf ((x, .int i) :: env) cond vi) _ v h
 
 theorem evalSpec_env_agree (defs : List Def) :
     ∀ (fuel : Nat) (env1 env2 : List (String × Val)) (bound : List String) (n : Nat) (e : SExpr),
@@ -353,7 +314,7 @@ theorem evalSpec_env_agree (defs : List Def) :
         intro hb hag; simp only [sexprBounded, Bool.and_eq_true] at hb
         unfold evalList; rw [ih env1 env2 bound n a hb.1 hag, iha hb.2 hag]
       | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
         intro _ _; rfl
     have extAg : ∀ {env1 env2 : List (String × Val)} {bound : List String} {n : Nat} (x : String) (v : Val),
         (∀ y, (bound.contains y || y == "stdin" || (match parseSymVar y with | some j => decide (j < n) | none => false)) = true →
@@ -374,11 +335,6 @@ theorem evalSpec_env_agree (defs : List Def) :
       intro ev1 ev2 cnt; induction cnt with
       | zero => intro _ _; rfl
       | succ cnt ihe => intro i he; simp only [evalEach, he i, ihe (i + 1) he]
-    have ihFirst : ∀ (ev1 ev2 : Int → Option Val) (ns : List Int),
-        (∀ k, ev1 k = ev2 k) → firstWith ev1 ns = firstWith ev2 ns := by
-      intro ev1 ev2 ns; induction ns with
-      | nil => intro _; rfl
-      | cons k ks ihf => intro he; simp only [firstWith, he k, ihf he]
     intro env1 env2 bound n e hb hag
     cases e with
     | num _ | nil | cons _ _ => rfl
@@ -433,27 +389,6 @@ theorem evalSpec_env_agree (defs : List Def) :
     | field a _ =>
       simp only [sexprBounded] at hb
       simp only [evalSpec, ih env1 env2 bound n a hb hag]
-    | theNumber _ x a b cond =>
-      simp only [sexprBounded, Bool.and_eq_true] at hb
-      simp only [evalSpec, ih env1 env2 bound n a hb.1.1 hag, ih env1 env2 bound n b hb.1.2 hag]
-      cases evalSpec defs fuel env2 a with
-      | none => rfl
-      | some va =>
-        cases va with
-        | int lo =>
-          cases evalSpec defs fuel env2 b with
-          | none => rfl
-          | some vb =>
-            cases vb with
-            | int hi =>
-              simp only
-              exact ihFirst _ _ _ (fun k => ih _ _ (x :: bound) n cond hb.2 (extAg x (.int k) hag))
-            | _ => rfl
-        | _ => rfl
-    | thePower _ x cond =>
-      simp only [sexprBounded] at hb
-      simp only [evalSpec]
-      exact ihFirst _ _ _ (fun k => ih _ _ (x :: bound) n cond hb (extAg x (.int k) hag))
 
 theorem evalSpec_symEnv_stdin {defs : List Def} {input : List Byte} {ρ : Nat → Int} {n : Nat}
     {e : SExpr} {v : Val} (hno : sexprNoSymVars [] e = true) :
@@ -848,35 +783,6 @@ private theorem evalEach_extract {ev : Int → Option Val} :
           rw [show lo + ((k' : Int) + (1 : Nat)) = (lo + 1) + (k' : Int) by omega]
           exact hall k' (by omega)
 
-private theorem firstWith_transfer {defs : List Def} {x : String} {e1 e2 : SExpr}
-    {env1 env2 : List (String × Val)} {fuel : Nat}
-    (htr : ∀ k v, evalSpec defs fuel ((x, .int k) :: env1) e1 = some v →
-      Value defs ((x, .int k) :: env2) e2 v) :
-    ∀ (ns : List Int) (v : Val),
-      firstWith (fun k => evalSpec defs fuel ((x, .int k) :: env1) e1) ns = some v →
-      ∃ f, firstWith (fun k => evalSpec defs f ((x, .int k) :: env2) e2) ns = some v
-  | [], _, h => by simp [firstWith] at h
-  | k :: ks, v, h => by
-    simp only [firstWith] at h
-    cases hk : evalSpec defs fuel ((x, .int k) :: env1) e1 with
-    | none => simp [hk] at h
-    | some vk =>
-      cases vk with
-      | bool bv =>
-        cases bv with
-        | true =>
-          simp only [hk, Option.some.injEq] at h; subst h
-          obtain ⟨f1, hf1⟩ := htr k (.bool true) hk; exact ⟨f1, by simp [firstWith, hf1]⟩
-        | false =>
-          simp only [hk] at h
-          obtain ⟨f1, hf1⟩ := htr k (.bool false) hk
-          obtain ⟨f2, hf2⟩ := firstWith_transfer htr ks v h
-          refine ⟨max f1 f2, ?_⟩
-          simp only [firstWith,
-            evalSpec_mono defs (Nat.le_max_left f1 f2) _ _ _ hf1,
-            firstWith_mono (fun i vi => evalSpec_mono defs (Nat.le_max_right f1 f2) _ _ vi) ks v hf2]
-      | _ => simp [hk] at h
-
 private theorem subst_ext_envs {defs : List Def} {sub : List (String × SExpr)}
     {env0 env1 env2 : List (String × Val)} {bound : List String} (x : String) (vx : Val)
     (hnx : (!isSymOrStdin x) = true)
@@ -973,10 +879,10 @@ theorem evalSpec_substSExpr_bwd (defs : List Def) (n : Nat) (sub : List (String 
             | nil => cases ff <;> simp [evalSpec] at hff
             | cons _ _ => cases ff <;> simp [evalSpec] at hff
             | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-            | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+            | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
               simp [evalList] at h
       | num _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
         intro _ _ _ _ _ h; simp [substSExpr, evalList] at h
     intro bound env1 env2 e v hnb hsym hbd hfr h
     cases e with
@@ -1174,37 +1080,6 @@ theorem evalSpec_substSExpr_bwd (defs : List Def) (n : Nat) (sub : List (String 
       | some va =>
         simp only [h1] at h; obtain ⟨f1, hf1⟩ := ih bound env1 env2 a va hnb hsym hbd hfr h1
         exact ⟨f1 + 1, by simp only [evalSpec, hf1]; exact h⟩
-    | theNumber _ x a b cond =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb; simp only [substSExpr, evalSpec] at h
-      cases h1 : evalSpec defs fuel env1 (substSExpr sub bound a) with
-      | none => simp [h1] at h
-      | some va =>
-        cases h2 : evalSpec defs fuel env1 (substSExpr sub bound b) with
-        | none => simp [h1, h2] at h
-        | some vb =>
-          simp only [h1, h2] at h
-          cases va with
-          | int lo =>
-            cases vb with
-            | int hi =>
-              obtain ⟨f1, hf1⟩ := ih bound env1 env2 a (.int lo) hnb.1.1.2 hsym hbd hfr h1
-              obtain ⟨f2, hf2⟩ := ih bound env1 env2 b (.int hi) hnb.1.2 hsym hbd hfr h2
-              obtain ⟨f3, hf3⟩ := firstWith_transfer (fun k vk hkv => by
-                obtain ⟨hs', hb', hf'⟩ := subst_ext_envs (defs := defs) x (.int k) hnb.1.1.1 hsym hbd hfr
-                exact ih (x :: bound) _ _ cond vk hnb.2 hs' hb' hf' hkv) _ v h
-              refine ⟨max (max f1 f2) f3 + 1, ?_⟩
-              simp only [evalSpec,
-                evalSpec_mono defs (Nat.le_trans (Nat.le_max_left f1 f2) (Nat.le_max_left _ f3)) _ _ _ hf1,
-                evalSpec_mono defs (Nat.le_trans (Nat.le_max_right f1 f2) (Nat.le_max_left _ f3)) _ _ _ hf2,
-                firstWith_mono (fun i vi => evalSpec_mono defs (Nat.le_max_right _ f3) _ _ vi) _ v hf3]
-            | _ => simp at h
-          | _ => simp at h
-    | thePower _ x cond =>
-      simp only [noSymBinders, Bool.and_eq_true] at hnb; simp only [substSExpr, evalSpec] at h
-      obtain ⟨f1, hf1⟩ := firstWith_transfer (fun k vk hkv => by
-        obtain ⟨hs', hb', hf'⟩ := subst_ext_envs (defs := defs) x (.int k) hnb.1 hsym hbd hfr
-        exact ih (x :: bound) _ _ cond vk hnb.2 hs' hb' hf' hkv) _ v h
-      exact ⟨f1 + 1, by simpa [evalSpec] using hf1⟩
 
 
 
@@ -1436,7 +1311,7 @@ theorem checkLinSExpr_sound {defs : List Def} {input : List Byte} {ρ : Nat → 
             unfold checkLinSExpr; simp [hop1, hop2, hop3]
           rw [herr] at h; exact (evErr_ok' h).elim
   | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _ | each _ _ _ _
-  | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+  | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
     intro _ _ h; unfold checkLinSExpr at h; exact (evErr_ok' h).elim
 
 mutual
@@ -1595,7 +1470,7 @@ theorem specExprEq_sound {defs : List Def} {input : List Byte} {ρ : Nat → Int
           · simp only [hop, Bool.false_eq_true, ↓reduceIte] at h; exact (evErr_ok' h).elim
         | _ => exact (evErr_ok' h).elim
       | num _ | name _ | ifx _ _ _ | nil | cons _ _ | letx _ _ _ | each _ _ _ _
-      | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ => exact (evErr_ok' h).elim
+      | withx _ _ | record _ _ | field _ _ => exact (evErr_ok' h).elim
 
 theorem specExprListEq_sound {defs : List Def} {input : List Byte} {ρ : Nat → Int} {n : Nat}
     {facts : List Row} {arr : Array EItem} {idx idx' : Nat}
@@ -1973,20 +1848,6 @@ theorem sexprBounded_mono_bound {n : Nat} :
     rcases hy with h1 | h2
     · exact Or.inl h1
     · exact Or.inr (hsub y h2)
-  | theNumber _ x a b c iha ihb ihc =>
-    intro hsub h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
-    refine ⟨⟨iha hsub h.1.1, ihb hsub h.1.2⟩, ihc (fun y hy => ?_) h.2⟩
-    simp only [List.contains_cons, Bool.or_eq_true] at hy ⊢
-    rcases hy with h1 | h2
-    · exact Or.inl h1
-    · exact Or.inr (hsub y h2)
-  | thePower _ x c ihc =>
-    intro hsub h
-    refine ihc (fun y hy => ?_) h
-    simp only [List.contains_cons, Bool.or_eq_true] at hy ⊢
-    rcases hy with h1 | h2
-    · exact Or.inl h1
-    · exact Or.inr (hsub y h2)
 
 theorem sexprBounded_substSExpr {n : Nat} {sub : List (String × SExpr)}
     (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true) :
@@ -2065,23 +1926,6 @@ theorem sexprBounded_substSExpr {n : Nat} {sub : List (String × SExpr)}
     · exact Or.inr (Or.inl h1)
     · exact Or.inl h2
     · exact Or.inr (Or.inr h3)
-  | theNumber _ x a b c iha ihb ihc =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h
-    simp only [substSExpr, sexprBounded, Bool.and_eq_true]
-    refine ⟨⟨iha bound h.1.1, ihb bound h.1.2⟩, ihc (x :: bound) (sexprBounded_mono_bound (fun y hy => ?_) h.2)⟩
-    simp only [List.contains_cons, List.contains_append, Bool.or_eq_true] at hy ⊢
-    rcases hy with h1 | (h2 | h3)
-    · exact Or.inr (Or.inl h1)
-    · exact Or.inl h2
-    · exact Or.inr (Or.inr h3)
-  | thePower _ x c ihc =>
-    intro h
-    refine ihc (x :: bound) (sexprBounded_mono_bound (fun y hy => ?_) h)
-    simp only [List.contains_cons, List.contains_append, Bool.or_eq_true] at hy ⊢
-    rcases hy with h1 | (h2 | h3)
-    · exact Or.inr (Or.inl h1)
-    · exact Or.inl h2
-    · exact Or.inr (Or.inr h3)
 
 
 theorem sexprBounded_mono_n {n1 n2 : Nat} (hle : n1 ≤ n2) :
@@ -2106,9 +1950,6 @@ theorem sexprBounded_mono_n {n1 n2 : Nat} (hle : n1 ≤ n2) :
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨iha h.1, ihb h.2⟩
   | each _ _ a b ihbd iha ihb =>
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨⟨ihbd h.1.1, iha h.1.2⟩, ihb h.2⟩
-  | theNumber _ _ a b _ iha ihb ihc =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢; exact ⟨⟨iha h.1.1, ihb h.1.2⟩, ihc h.2⟩
-  | thePower _ _ _ ihc => intro h; exact ihc h
 
 theorem sexprOnlyBound_to_bounded {n : Nat} :
     ∀ {bound : List String} {e : SExpr},
@@ -2126,9 +1967,6 @@ theorem sexprOnlyBound_to_bounded {n : Nat} :
     intro h; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp [sexprBounded, iha h.1, ihb h.2]
   | each _ _ a b ihbd iha ihb =>
     intro h; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp [sexprBounded, ihbd h.1.1, iha h.1.2, ihb h.2]
-  | theNumber _ _ a b _ iha ihb ihc =>
-    intro h; simp only [sexprOnlyBound, Bool.and_eq_true] at h; simp [sexprBounded, iha h.1.1, ihb h.1.2, ihc h.2]
-  | thePower _ _ _ ihc => intro h; exact ihc h
 
 theorem evalSpec_onlyBound (defs : List Def) :
     ∀ (fuel : Nat) (env1 env2 : List (String × Val)) (bound : List String) (e : SExpr),
@@ -2149,7 +1987,7 @@ theorem evalSpec_onlyBound (defs : List Def) :
         intro hb hag; simp only [sexprOnlyBound, Bool.and_eq_true] at hb
         unfold evalList; rw [ih env1 env2 bound a hb.1 hag, ihr hb.2 hag]
       | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
         intro _ _; rfl
     have extA : ∀ {env1 env2 : List (String × Val)} {bound : List String} (x : String) (v : Val),
         (∀ y, bound.contains y = true → env1.lookup y = env2.lookup y) →
@@ -2163,11 +2001,6 @@ theorem evalSpec_onlyBound (defs : List Def) :
       intro ev1 ev2 cnt; induction cnt with
       | zero => intro _ _; rfl
       | succ cnt ihe => intro i he; simp only [evalEach, he i, ihe (i + 1) he]
-    have ihFirst : ∀ (ev1 ev2 : Int → Option Val) (ns : List Int),
-        (∀ k, ev1 k = ev2 k) → firstWith ev1 ns = firstWith ev2 ns := by
-      intro ev1 ev2 ns; induction ns with
-      | nil => intro _; rfl
-      | cons k ks ihf => intro he; simp only [firstWith, he k, ihf he]
     intro env1 env2 bound e hb hag
     cases e with
     | num _ | nil | cons _ _ => rfl
@@ -2206,24 +2039,6 @@ theorem evalSpec_onlyBound (defs : List Def) :
             | int hi => simp only; rw [ihEach _ _ _ _ (fun k => ih _ _ (x :: bound) body hb.1.1 (extA x (.int k) hag))]
             | _ => rfl
         | _ => rfl
-    | theNumber _ x a b cond =>
-      simp only [sexprOnlyBound, Bool.and_eq_true] at hb
-      simp only [evalSpec, ih env1 env2 bound a hb.1.1 hag, ih env1 env2 bound b hb.1.2 hag]
-      cases evalSpec defs fuel env2 a with
-      | none => rfl
-      | some va =>
-        cases va with
-        | int lo =>
-          cases evalSpec defs fuel env2 b with
-          | none => rfl
-          | some vb =>
-            cases vb with
-            | int hi => simp only; exact ihFirst _ _ _ (fun k => ih _ _ (x :: bound) cond hb.2 (extA x (.int k) hag))
-            | _ => rfl
-        | _ => rfl
-    | thePower _ x cond =>
-      simp only [sexprOnlyBound] at hb; simp only [evalSpec]
-      exact ihFirst _ _ _ (fun k => ih _ _ (x :: bound) cond hb (extA x (.int k) hag))
 
 private theorem lookup_append_left {α : Type} {l1 l2 : List (String × α)} {x : String} :
     (l1 ++ l2).lookup x = match l1.lookup x with | some v => some v | none => l2.lookup x := by
@@ -2275,11 +2090,6 @@ private theorem noSymBinders_substSExpr {sub : List (String × SExpr)}
   | each _ _ a b ihbd iha ihb =>
     intro h; simp only [noSymBinders, Bool.and_eq_true] at h
     simp [substSExpr, noSymBinders, h.1.1.1, ihbd h.1.1.2, iha h.1.2, ihb h.2]
-  | theNumber _ _ a b _ iha ihb ihc =>
-    intro h; simp only [noSymBinders, Bool.and_eq_true] at h
-    simp [substSExpr, noSymBinders, h.1.1.1, iha h.1.1.2, ihb h.1.2, ihc h.2]
-  | thePower _ _ _ ihc =>
-    intro h; simp only [noSymBinders, Bool.and_eq_true] at h; simp [substSExpr, noSymBinders, h.1, ihc h.2]
 
 private theorem peelBytesOf_bounded {n : Nat} {peel : Bool} {e inner : SExpr}
     (hb : sexprBounded n [] e = true) (hnb : noSymBinders e = true)
@@ -2757,10 +2567,10 @@ theorem applyFold_value_sound {defs : List Def} {input : List Byte} {ρ : Nat �
                           | _ => simp [peelBytesOfExpr] at hpc
                         | _ => simp [peelBytesOfExpr] at hpc
                     | num _ | name _ | bin _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _ | letx _ _ _
-                    | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+                    | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
                       simp only [hsub] at hfold; exact (evErr_ok' hfold).elim
           | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | list _ | nil | cons _ _ | letx _ _ _
-          | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+          | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
             simp only [hpc, hpt] at hfold; exact (evErr_ok' hfold).elim
 
 

@@ -2000,31 +2000,6 @@ theorem wevalEach_sound {ev : Int → Option WVal} {ev' : Int → Option Val}
     obtain ⟨as, eas, das⟩ := wevalEach_sound hev count (i + 1) vs' hr
     exact ⟨a' :: as, by simp only [evalEach, ea, eas], WDen.cons da das⟩
 
-/-- The first number of which the condition is true, found on the terms: the account finds the same. -/
-theorem wfirstWith_sound {ev : Int → Option WVal} {ev' : Int → Option Val}
-    (hev : ∀ i v, ev i = some v → ∃ a, ev' i = some a ∧ WDen ctx s0 ρ s.terms v a) :
-    ∀ (l : List Int) (v : WVal), wfirstWith ev l = some v →
-      ∃ a, firstWith ev' l = some a ∧ WDen ctx s0 ρ s.terms v a
-  | [], v, h => by simp [wfirstWith] at h
-  | n :: rest, v, h => by
-    simp only [wfirstWith] at h
-    cases hn : ev n with
-    | none => simp [hn] at h
-    | some r =>
-      obtain ⟨a, ea, da⟩ := hev n r hn
-      cases r with
-      | bool c =>
-        cases da
-        cases c with
-        | true =>
-          simp only [hn, Option.some.injEq] at h; subst h
-          exact ⟨.int n, by simp only [firstWith, ea], WDen.int n⟩
-        | false =>
-          simp only [hn] at h
-          obtain ⟨a, e, d⟩ := wfirstWith_sound hev rest v h
-          exact ⟨a, by simp only [firstWith, ea]; exact e, d⟩
-      | _ => simp [hn] at h
-
 theorem wputAll_sound : ∀ (ps : List WVal) (ps' : List Val) (l : List WVal) (l' : List Val) (l2 : List WVal),
     WDen ctx s0 ρ s.terms (.list l) (.list l') → WDen ctx s0 ρ s.terms (.list ps) (.list ps') → wputAll l ps = some l2 →
     ∃ l2', putAll l' ps' = some l2' ∧ WDen ctx s0 ρ s.terms (.list l2) (.list l2')
@@ -2901,33 +2876,6 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
           refine ⟨a, ?_, hd⟩
           simp only [evalSpec, ee]; exact ha
         | _ => simp [he] at h
-    | theNumber greatest x a b cond =>
-      simp only [weval] at h
-      cases ha : weval ctx look s fuel env a <;> cases hb : weval ctx look s fuel env b <;>
-        simp only [ha, hb, reduceCtorEq] at h
-      rename_i av bv
-      obtain ⟨aa, ea, da⟩ := ih env env' a av ha hE
-      obtain ⟨ba, eb, db⟩ := ih env env' b bv hb hE
-      cases av with
-      | int lo =>
-        cases bv with
-        | int hi =>
-          cases da; cases db
-          simp only at h
-          obtain ⟨r, er, dr⟩ := wfirstWith_sound (ev' := fun n => evalSpec ctx.defs (fuel + B) ((x, .int n) :: env') cond)
-            (fun i v hv => ih ((x, .int i) :: env) ((x, .int i) :: env') cond v hv ⟨rfl, WDen.int i, hE⟩) _ v h
-          refine ⟨r, ?_, dr⟩
-          simp only [evalSpec, ea, eb]
-          exact er
-        | _ => simp at h
-      | _ => cases bv <;> simp at h
-    | thePower greatest x cond =>
-      simp only [weval] at h
-      obtain ⟨r, er, dr⟩ := wfirstWith_sound (ev' := fun n => evalSpec ctx.defs (fuel + B) ((x, .int n) :: env') cond)
-        (fun i v hv => ih ((x, .int i) :: env) ((x, .int i) :: env') cond v hv ⟨rfl, WDen.int i, hE⟩) _ v h
-      refine ⟨r, ?_, dr⟩
-      simp only [evalSpec]
-      exact er
     | _ => simp [weval] at h
 
 end

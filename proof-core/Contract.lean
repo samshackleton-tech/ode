@@ -34,8 +34,6 @@ inductive SExpr where
   | withx (a puts : SExpr)                -- `a with [i: x, j: y]`: `puts` is `cons i (cons x (cons j (cons y nil)))`
   | record (names : List String) (items : SExpr)      -- `{h: a, length: b}`: the names, and their things
   | field (e : SExpr) (name : String)     -- `r.h`
-  | theNumber (greatest : Bool) (x : String) (a b cond : SExpr)   -- `the least number x in a..b with cond` (or the greatest)
-  | thePower (greatest : Bool) (x : String) (cond : SExpr)        -- `the greatest power of two x with cond` (or the least)
   deriving Repr, Inhabited, DecidableEq
 
 inductive Val where
@@ -187,15 +185,6 @@ def putAll : List Val → List Val → Option (List Val)
   | l, .int i :: x :: rest => if 0 ≤ i ∧ i.toNat < l.length then putAll (l.set i.toNat x) rest else none
   | _, _ => none
 
-/-- The first of the numbers of which `ev` says true, every one before it being one of which it says false. -/
-def firstWith (ev : Int → Option Val) : List Int → Option Val
-  | [] => none
-  | n :: rest =>
-    match ev n with
-    | some (.bool true) => some (.int n)
-    | some (.bool false) => firstWith ev rest
-    | _ => none
-
 /-- The value of an expression, where the names of `env` are these values; `none` where it has none within
 `fuel` uses of definitions and operators nested. -/
 def evalSpec (defs : List Def) : Nat → List (String × Val) → SExpr → Option Val
@@ -259,15 +248,6 @@ def evalSpec (defs : List Def) : Nat → List (String × Val) → SExpr → Opti
       match evalSpec defs fuel env e with
       | some (.record fields) => fields.lookup x
       | _ => none
-    | .theNumber greatest x a b cond =>
-      match evalSpec defs fuel env a, evalSpec defs fuel env b with
-      | some (.int lo), some (.int hi) =>
-        let among := (List.range (hi - lo).toNat).map fun (k : Nat) => lo + (k : Int)
-        firstWith (fun n => evalSpec defs fuel ((x, .int n) :: env) cond) (if greatest then among.reverse else among)
-      | _, _ => none
-    | .thePower greatest x cond =>
-      let among := (List.range 64).map fun (k : Nat) => (2 : Int) ^ k
-      firstWith (fun n => evalSpec defs fuel ((x, .int n) :: env) cond) (if greatest then among.reverse else among)
 
 /-- The expression has the value `v`. -/
 def Value (defs : List Def) (env : List (String × Val)) (e : SExpr) (v : Val) : Prop :=
@@ -720,7 +700,7 @@ def SExpr.hasOr : SExpr → Bool
   | .bin "&&" a b => a.hasOr || b.hasOr
   | _ => false
 
-/-- Check that every free `.name` in `e` satisfies `ok` (respecting `letx`/`each`/`theNumber`/`thePower` binders). -/
+/-- Check that every free `.name` in `e` satisfies `ok` (respecting `letx`/`each` binders). -/
 def SExpr.namesOk (ok : String → Bool) (bound : List String) : SExpr → Bool
   | .num _ | .nil => true
   | .name x => bound.contains x || ok x
@@ -730,8 +710,6 @@ def SExpr.namesOk (ok : String → Bool) (bound : List String) : SExpr → Bool
   | .withx a puts => a.namesOk ok bound && puts.namesOk ok bound
   | .letx x rhs body => rhs.namesOk ok bound && body.namesOk ok (x :: bound)
   | .each body x a b => a.namesOk ok bound && b.namesOk ok bound && body.namesOk ok (x :: bound)
-  | .theNumber _ x a b cond => a.namesOk ok bound && b.namesOk ok bound && cond.namesOk ok (x :: bound)
-  | .thePower _ x cond => cond.namesOk ok (x :: bound)
 termination_by e => e
 
 /-- Check that `e` is a syntactically valid assertion (`Atom`, `&&`, `||`) whose free names satisfy `ok`. -/
@@ -847,8 +825,6 @@ def traceCleanWith (c : Contract) (bound : List String) (e : SExpr) : Bool :=
     | .withx a puts => traceCleanWith c bound a && traceCleanWith c bound puts
     | .record _ items => traceCleanWith c bound items
     | .field e _ => traceCleanWith c bound e
-    | .theNumber _ x a b cond => traceCleanWith c bound a && traceCleanWith c bound b && traceCleanWith c (x :: bound) cond
-    | .thePower _ x cond => traceCleanWith c (x :: bound) cond
 termination_by e
 
 def Contract.traceClean (c : Contract) (e : SExpr) : Bool := traceCleanWith c [] e

@@ -57,7 +57,7 @@ def cache_dir():
 
 
 # Binder position and the one child in its scope, in statement.sexp.
-_BINDERS = {'let': (1, 3), 'each': (2, 1), 'thenumber': (2, 5), 'thepower': (2, 3)}
+_BINDERS = {'let': (1, 3), 'each': (2, 1)}
 _CALL = re.compile(r'\(call ([^ ()]+)')
 
 

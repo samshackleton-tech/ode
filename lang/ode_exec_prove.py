@@ -380,11 +380,6 @@ def _subst_sexpr_node(sub, bound, e):
         return ["record"] + [[p[0], _subst_sexpr_node(sub, bound, p[1])] for p in e[1:]]
     if h == "field" and len(e) == 3:
         return ["field", _subst_sexpr_node(sub, bound, e[1]), e[2]]
-    if h == "thenumber" and len(e) == 6:
-        return ["thenumber", e[1], e[2], _subst_sexpr_node(sub, bound, e[3]),
-                _subst_sexpr_node(sub, bound, e[4]), _subst_sexpr_node(sub, bound | {e[2]}, e[5])]
-    if h == "thepower" and len(e) == 4:
-        return ["thepower", e[1], e[2], _subst_sexpr_node(sub, bound | {e[2]}, e[3])]
     return e
 
 

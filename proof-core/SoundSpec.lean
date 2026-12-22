@@ -570,7 +570,7 @@ theorem constDefNum_spec {d : Def} {vs : List SVal} {n : Int} (h : constDefNum d
           · injection h with h; subst h; exact ⟨rfl, rfl, rfl, ‹_›⟩
           · cases h
         | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _ | letx _ _ _
-        | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+        | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
           simp at h
 
 theorem leReadExpr_sound {defs : List Def} {b o : String} (hne : b ≠ o) {bs : List Nat} {off w : Nat}
@@ -1691,22 +1691,6 @@ theorem putAll_nonneg : ∀ {l puts res : List Val},
   | _, .counter _ :: _ :: _, _, _, _, h | _, .list _ :: _ :: _, _, _, _, h | _, .record _ :: _ :: _, _, _, _, h => by
     simp [putAll] at h
 
-theorem firstWith_nonneg {ev : Int → Option Val} : ∀ {ns : List Int} {v : Val},
-    (∀ n ∈ ns, 0 ≤ n) → firstWith ev ns = some v → v.nonneg
-  | [], _, _, h => by simp [firstWith] at h
-  | n :: rest, v, hn, h => by
-    simp only [firstWith] at h
-    cases hc : ev n with
-    | none => simp [hc] at h
-    | some c =>
-      simp only [hc] at h
-      cases c with
-      | bool t =>
-        cases t with
-        | true => simp only [Option.some.injEq] at h; subst h; exact hn n List.mem_cons_self
-        | false => exact firstWith_nonneg (fun m hm => hn m (List.mem_cons_of_mem _ hm)) h
-      | _ => simp at h
-
 theorem evalList_nonneg {ev : SExpr → Option Val} (hev : ∀ e v, ev e = some v → v.nonneg) :
     ∀ {e : SExpr} {vs : List Val}, evalList ev e = some vs → Val.nonnegList vs
   | .nil, _, h => by simp only [evalList, Option.some.injEq] at h; subst h; trivial
@@ -1722,7 +1706,7 @@ theorem evalList_nonneg {ev : SExpr → Option Val} (hev : ∀ e v, ev e = some 
         exact ⟨hev a v ha, evalList_nonneg hev hr⟩
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h
   | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h
-  | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
     simp [evalList] at h
 
 theorem evalEach_nonneg {ev : Int → Option Val} (hev : ∀ i v, ev i = some v → v.nonneg) :
@@ -1951,40 +1935,6 @@ theorem evalSpec_nonneg (defs : List Def) : ∀ (fuel : Nat) {env : List (String
         | record fs =>
           exact Val.nonnegFields_iff.mp (evalSpec_nonneg defs fuel henv hr) (nm, v) (lookup_mem h)
         | _ => cases h
-    | theNumber greatest x a b cond =>
-      simp only [evalSpec] at h
-      cases ha : evalSpec defs fuel env a with
-      | none => simp [ha] at h
-      | some va =>
-        cases hb : evalSpec defs fuel env b with
-        | none => simp [ha, hb] at h
-        | some vb =>
-          simp only [ha, hb] at h
-          cases va with
-          | int lo =>
-            cases vb with
-            | int hi =>
-              have hlo : 0 ≤ lo := evalSpec_nonneg defs fuel henv ha
-              apply firstWith_nonneg _ h
-              intro n hn
-              have hmem : n ∈ (List.range (hi - lo).toNat).map fun (k : Nat) => lo + (k : Int) := by
-                cases greatest
-                · simpa using hn
-                · exact List.mem_reverse.mp (by simpa using hn)
-              obtain ⟨k, _, rfl⟩ := List.mem_map.mp hmem
-              omega
-            | _ => simp at h
-          | _ => simp at h
-    | thePower greatest x cond =>
-      simp only [evalSpec] at h
-      apply firstWith_nonneg _ h
-      intro n hn
-      have hmem : n ∈ (List.range 64).map fun (k : Nat) => (2 : Int) ^ k := by
-        cases greatest
-        · simpa using hn
-        · exact List.mem_reverse.mp (by simpa using hn)
-      obtain ⟨k, _, rfl⟩ := List.mem_map.mp hmem
-      exact Int.pow_nonneg (by omega)
 
 theorem Value.nonneg {defs : List Def} {env : List (String × Val)} {e : SExpr} {v : Val}
     (henv : EnvNonneg env) (hv : Value defs env e v) : v.nonneg := by
@@ -2982,8 +2932,6 @@ private theorem sevalWith_sound_aux {ctx : Ctx} {p : Program} {s0 : State} (E : 
           exact Value.withx sa2 sp2 hpa
   | record _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | field _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | theNumber _ _ _ _ _ _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
-  | thePower _ _ _ _ => intro env holdOk s s' res items rest ρ st h H wf hb hv _; simp only [sevalWith] at h; exact (refuse_ok h).elim
   | num n =>
     intro env holdOk s s' res items rest ρ st h H wf hb hv _
     simp only [sevalWith] at h
@@ -5249,8 +5197,6 @@ theorem sevalWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option 
     | _ => exact (refuse_ok h).elim
   | .record _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
   | .field _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
-  | .theNumber _ _ _ _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
-  | .thePower _ _ _, _, _, _, _, _, _, _, h => by unfold sevalWith at h; exact (refuse_ok h).elim
 
 private theorem openCallWith_muts {ctx : Ctx} {deeper : Sym → SCall → V (Sym × Option Nat)}
     (hdeep : ∀ {s s' : Sym} {c : SCall} {o : Option Nat} {it r : Items},

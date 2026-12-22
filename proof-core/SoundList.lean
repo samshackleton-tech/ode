@@ -278,8 +278,6 @@ theorem slist_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
     | withx _ _ => simp only [slist] at h; exact (refuse_ok h).elim
     | record _ _ => simp only [slist] at h; exact (refuse_ok h).elim
     | field _ _ => simp only [slist] at h; exact (refuse_ok h).elim
-    | theNumber _ _ _ _ _ => simp only [slist] at h; exact (refuse_ok h).elim
-    | thePower _ _ _ => simp only [slist] at h; exact (refuse_ok h).elim
     | list l =>
       simp only [slist] at h
       obtain ⟨⟨vs, s1⟩, r1, e1, h⟩ := V.bind_ok h
@@ -2195,8 +2193,7 @@ private theorem evalMutArgList_sound {ctx : Ctx} {p : Program} {s0 : State} (E :
   | .list _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .letx _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
   | .each _ _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .slice _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
   | .withx _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .record _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
-  | .field _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ | .theNumber _ _ _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _
-  | .thePower _ _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ => by
+  | .field _ _, _, _, _, _, _, _, _, h, _, _, _, _, _, _ => by
     unfold evalMutArgList at h; exact (refuse_ok h).elim
 
 theorem evalMutSpec_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {n : Nat} {actBase : SVal} :
@@ -2384,7 +2381,7 @@ theorem evalMutSpec_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
               | proof _ | know _ | clear => exact (refuse_ok h2).elim
           · simp only [hmatch, Bool.false_eq_true, ↓reduceIte] at h1; exact hunfold h1
         | lin _ | region _ | slice _ _ _ | bool _ | seq _ _ _ _ | inRun _ | put _ _ _ _ => exact hunfold h1
-    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ | record _ _ | field _ _ =>
       simp only [evalMutSpec] at h; exact (refuse_ok h).elim
 
 /-- Soundness of `evalPlaceMut`: constructs a valid, bounded byte-list `SVal` of length `n` equal to the
@@ -2544,7 +2541,7 @@ theorem evalPlaceMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
               simp only [semv, semvList_eq, mutCallBytes_eq hfd hv_body]
             refine ⟨ρ1, c1, SVal.boundedList_iff.mpr bv1, hmc_val, rfl, ?_⟩
             rw [hmc_sem]; exact hv_call
-    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _ | record _ _ | field _ _ =>
       simp only [evalPlaceMut] at h; exact (refuse_ok h).elim
 
 theorem symEnsureMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)}
@@ -2780,7 +2777,7 @@ theorem slist_muts {ctx : Ctx} :
           · simp only [hpe, Bool.false_eq_true, ↓reduceIte] at h; exact (refuse_ok h).elim
       | _ => exact (refuse_ok h).elim
     | num _ | name _ | index _ _ | nil | cons _ _ | slice _ _ _ | withx _ _
-    | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | record _ _ | field _ _ =>
       unfold slist at h; exact (refuse_ok h).elim
 
 private theorem evalMutArg_muts {ctx : Ctx} {n : Nat} {actBase : SVal} {s s' : Sym} {res : SRes} {v : SVal} {items rest : Items}
@@ -2811,7 +2808,7 @@ private theorem evalMutArgList_muts {ctx : Ctx} {n : Nat} {actBase : SVal} {env 
   | .ifx _ _ _, _, _, _, _, _, h | .index _ _, _, _, _, _, _, h | .call _ _, _, _, _, _, _, h
   | .list _, _, _, _, _, _, h | .letx _ _ _, _, _, _, _, _, h | .each _ _ _ _, _, _, _, _, _, h
   | .slice _ _ _, _, _, _, _, _, h | .withx _ _, _, _, _, _, _, h | .record _ _, _, _, _, _, _, h
-  | .field _ _, _, _, _, _, _, h | .theNumber _ _ _ _ _, _, _, _, _, _, h | .thePower _ _ _, _, _, _, _, _, h => by
+  | .field _ _, _, _, _, _, _, h => by
     unfold evalMutArgList at h; exact (refuse_ok h).elim
 
 theorem evalMutSpec_muts {ctx : Ctx} {n : Nat} {actBase : SVal} :
@@ -2893,7 +2890,7 @@ theorem evalMutSpec_muts {ctx : Ctx} {n : Nat} {actBase : SVal} :
               · exact (evalMutSpec_muts fuel h1).trans hm1
             | _ => exact (evalMutSpec_muts fuel h1).trans hm1
     | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _
-    | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | record _ _ | field _ _ =>
       simp only [evalMutSpec] at h; exact (refuse_ok h).elim
 
 theorem evalPlaceMut_muts {ctx : Ctx} {n : Nat} :
@@ -2951,7 +2948,7 @@ theorem evalPlaceMut_muts {ctx : Ctx} {n : Nat} :
               · cases V.pure_ok h; exact seval_muts e1
             | _ => exact (refuse_ok h).elim
     | num _ | bin _ _ _ | index _ _ | list _ | nil | cons _ _ | each _ _ _ _ | slice _ _ _
-    | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | record _ _ | field _ _ =>
       simp only [evalPlaceMut] at h; exact (refuse_ok h).elim
 
 theorem mutEq_muts {ctx : Ctx} {s s' : Sym} {mv1 mv2 : SVal} {items rest : Items}

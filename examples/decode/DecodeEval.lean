@@ -162,8 +162,7 @@ theorem evalBody_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
         exact hF f vs val hlenF h env args hvs
   | .list _, _, h | .nil, _, h | .cons _ _, _, h | .letx _ _ _, _, h
   | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h
-  | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h
-  | .thePower _ _ _, _, h => by dsimp only [evalBody] at h; contradiction
+  | .record _ _, _, h | .field _ _, _, h => by dsimp only [evalBody] at h; contradiction
 
 theorem evalBodyArgs_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
     {env : List (String × Val)} :
@@ -183,8 +182,7 @@ theorem evalBodyArgs_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h
   | .index _ _, _, h | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h
   | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h
-  | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h
-  | .thePower _ _ _, _, h => by dsimp only [evalBodyArgs] at h; contradiction
+  | .record _ _, _, h | .field _ _, _, h => by dsimp only [evalBodyArgs] at h; contradiction
 end
 
 /-! ## Comprehension helper for `[e for x in 0..N]` -/
@@ -618,9 +616,6 @@ def renameExpr (ren : String → String) : SExpr → SExpr
   | .withx a puts => .withx (renameExpr ren a) (renameExpr ren puts)
   | .record names items => .record names (renameExpr ren items)
   | .field e nm => .field (renameExpr ren e) nm
-  | .theNumber g x a b cond =>
-    .theNumber g x (renameExpr ren a) (renameExpr ren b) (renameExpr ren cond)
-  | .thePower g x cond => .thePower g x (renameExpr ren cond)
 
 def renameDef (ren : String → String) (d : Def) : Def :=
   { d with name := ren d.name, body := renameExpr ren d.body }
@@ -645,8 +640,7 @@ private theorem evalList_rename {ev1 ev2 : SExpr → Option Val} {ren : String �
   | .num _, _, hs | .name _, _, hs | .bin _ _ _, _, hs | .ifx _ _ _, _, hs
   | .index _ _, _, hs | .call _ _, _, hs | .list _, _, hs | .letx _ _ _, _, hs
   | .each _ _ _ _, _, hs | .slice _ _ _, _, hs | .withx _ _, _, hs
-  | .record _ _, _, hs | .field _ _, _, hs | .theNumber _ _ _ _ _, _, hs
-  | .thePower _ _ _, _, hs => by simp [evalList] at hs
+  | .record _ _, _, hs | .field _ _, _, hs => by simp [evalList] at hs
 
 private theorem evalEach_rename {f1 f2 : Int → Option Val}
     (h : ∀ i v, f1 i = some v → f2 i = some v) :
@@ -665,25 +659,6 @@ private theorem evalEach_rename {f1 f2 : Int → Option Val}
         rw [h2] at hs
         rw [h lo v h1, evalEach_rename h k (lo + 1) rest h2]
         exact hs
-
-private theorem firstWith_rename {f1 f2 : Int → Option Val}
-    (h : ∀ i v, f1 i = some v → f2 i = some v) :
-    ∀ (ns : List Int) (v : Val),
-      firstWith f1 ns = some v → firstWith f2 ns = some v
-  | [], _, hs => by simp [firstWith] at hs
-  | n :: rest, v, hs => by
-    simp only [firstWith] at hs ⊢
-    cases hn : f1 n with
-    | none => rw [hn] at hs; contradiction
-    | some vn =>
-      rw [hn] at hs
-      cases vn with
-      | bool b =>
-        rw [h n (.bool b) hn]
-        cases b
-        · exact firstWith_rename h rest v hs
-        · exact hs
-      | _ => contradiction
 
 private theorem evalSpec_rename {ds ds' : List Def} {ren : String → String}
     (hsafe : ∀ f, f ≠ "len" → !own.contains f → ren f ≠ "len" ∧ !own.contains (ren f))
@@ -858,28 +833,6 @@ private theorem evalSpec_rename {ds ds' : List Def} {ren : String → String}
         rw [he1] at hs
         simp only [renameExpr, evalSpec, ih env e1 v1 he1]
         exact hs
-    | theNumber g x a b cond =>
-      simp only [evalSpec] at hs
-      cases ha : evalSpec ds fuel env a with
-      | none => rw [ha] at hs; simp at hs
-      | some va =>
-        rw [ha] at hs
-        cases hb : evalSpec ds fuel env b with
-        | none => rw [hb] at hs; simp at hs
-        | some vb =>
-          rw [hb] at hs
-          cases va with
-          | int lo =>
-            cases vb with
-            | int hi =>
-              simp only [renameExpr, evalSpec, ih env a (.int lo) ha, ih env b (.int hi) hb]
-              exact firstWith_rename (fun n w hw => ih ((x, .int n) :: env) cond w hw) _ v hs
-            | _ => simp at hs
-          | _ => simp at hs
-    | thePower g x cond =>
-      simp only [evalSpec] at hs
-      simp only [renameExpr, evalSpec]
-      exact firstWith_rename (fun n w hw => ih ((x, .int n) :: env) cond w hw) _ v hs
 
 theorem Value_rename {ds ds' : List Def} {ren : String → String}
     (hsafe : ∀ f, f ≠ "len" → !own.contains f → ren f ≠ "len" ∧ !own.contains (ren f))
@@ -980,7 +933,7 @@ private theorem freeVars_rename (ren : String → String) :
   | .call _ args | .list args => by simp [renameExpr, freeVars, freeVars_rename ren args]
   | .letx _ e rest => by simp [renameExpr, freeVars, freeVars_rename ren e, freeVars_rename ren rest]
   | .each b _ lo hi => by simp [renameExpr, freeVars, freeVars_rename ren b, freeVars_rename ren lo, freeVars_rename ren hi]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem noCapture_rename (ren : String → String) (fv : List String) :
     ∀ (e : SExpr), noCapture fv (renameExpr ren e) = noCapture fv e
@@ -990,7 +943,7 @@ private theorem noCapture_rename (ren : String → String) (fv : List String) :
   | .call _ args | .list args => by simp [renameExpr, noCapture, noCapture_rename ren fv args]
   | .letx _ e rest => by simp [renameExpr, noCapture, noCapture_rename ren fv e, noCapture_rename ren fv rest]
   | .each b _ lo hi => by simp [renameExpr, noCapture, noCapture_rename ren fv b, noCapture_rename ren fv lo, noCapture_rename ren fv hi]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem renameExpr_subst (ren : String → String) (x : String) (e' : SExpr) :
     ∀ (t : SExpr), renameExpr ren (substExpr x e' t) = substExpr x (renameExpr ren e') (renameExpr ren t)
@@ -1011,7 +964,7 @@ private theorem renameExpr_subst (ren : String → String) (x : String) (e' : SE
     split
     · rfl
     · rw [renameExpr_subst ren x e' b]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem isCoreExpr_rename (ren : String → String) :
     ∀ (e : SExpr), isCoreExpr (renameExpr ren e) = isCoreExpr e
@@ -1021,7 +974,7 @@ private theorem isCoreExpr_rename (ren : String → String) :
   | .call _ args | .list args => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren args]
   | .letx _ e rest => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren e, isCoreExpr_rename ren rest]
   | .each b _ lo hi => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren b, isCoreExpr_rename ren lo, isCoreExpr_rename ren hi]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem isCoreExpr_subst (x : String) {e' : SExpr} (he' : isCoreExpr e' = true) :
     ∀ (t : SExpr), isCoreExpr t = true → isCoreExpr (substExpr x e' t) = true
@@ -1043,7 +996,7 @@ private theorem isCoreExpr_subst (x : String) {e' : SExpr} (he' : isCoreExpr e' 
     simp only [substExpr, isCoreExpr, Bool.and_eq_true] at h ⊢
     refine ⟨⟨isCoreExpr_subst x he' lo h.1.1, isCoreExpr_subst x he' hi h.1.2⟩, ?_⟩
     split; exact h.2; exact isCoreExpr_subst x he' b h.2
-  | .withx .., h | .record .., h | .field .., h | .theNumber .., h | .thePower .., h => by
+  | .withx .., h | .record .., h | .field .., h => by
     simp [isCoreExpr] at h
 
 private theorem isCoreExpr_unlet :
@@ -1063,7 +1016,7 @@ private theorem isCoreExpr_unlet :
   | .each b _ lo hi, h => by
     simp only [isCoreExpr, unletExpr, Bool.and_eq_true] at h ⊢
     exact ⟨⟨isCoreExpr_unlet lo h.1.1, isCoreExpr_unlet hi h.1.2⟩, isCoreExpr_unlet b h.2⟩
-  | .withx .., h | .record .., h | .field .., h | .theNumber .., h | .thePower .., h => by
+  | .withx .., h | .record .., h | .field .., h => by
     simp [isCoreExpr] at h
 
 private theorem evalList_env_agree {ev1 ev2 : SExpr → Option Val} {env1 env2 : List (String × Val)}
@@ -1078,7 +1031,7 @@ private theorem evalList_env_agree {ev1 ev2 : SExpr → Option Val} {env1 env2 :
     simp only [evalList, ha, hr]
   | .num _, _, _ | .name _, _, _ | .bin _ _ _, _, _ | .ifx _ _ _, _, _ | .index _ _, _, _ | .call _ _, _, _
   | .list _, _, _ | .letx _ _ _, _, _ | .each _ _ _ _, _, _ | .slice _ _ _, _, _ | .withx _ _, _, _
-  | .record _ _, _, _ | .field _ _, _, _ | .theNumber _ _ _ _ _, _, _ | .thePower _ _ _, _, _ => rfl
+  | .record _ _, _, _ | .field _ _, _, _ => rfl
 
 private theorem evalEach_env_agree {f1 f2 : Int → Option Val} (h : ∀ i, f1 i = f2 i) :
     ∀ k lo, evalEach f1 k lo = evalEach f2 k lo
@@ -1171,7 +1124,7 @@ private theorem evalSpec_env_agree (ds : List Def) :
       have h2 := ih env1 env2 lo hc.1.2 (fun z hz => hag z (by simp [freeVars, hz]))
       have h3 := ih env1 env2 hi hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
       simp only [evalSpec, h1, h2, h3]
-    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | withx _ _ | record _ _ | field _ _ =>
       simp [isCoreExpr] at hc
 
 private theorem evalList_mono_all (ds : List Def) (env : List (String × Val)) {f1 f2 : Nat} (hle : f1 ≤ f2) :
@@ -1191,7 +1144,7 @@ private theorem evalList_mono_all (ds : List Def) (env : List (String × Val)) {
         exact h
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h | .call _ _, _, h
   | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h
-  | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .record _ _, _, h | .field _ _, _, h => by
     simp [evalList] at h
 
 private theorem evalEach_mono_all (ds : List Def) (env : List (String × Val)) (x : String) (b : SExpr)
@@ -1549,7 +1502,7 @@ private theorem evalSpec_subst_env (ds : List Def) (x : String) (e' : SExpr) (he
               evalSpec_mono ds flo hflo F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)),
               evalSpec_mono ds fhi hfhi F (Nat.le_max_right _ _)]
             exact hs
-    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | withx _ _ | record _ _ | field _ _ =>
       simp [isCoreExpr] at hc
 
 private theorem evalSpec_unlet_rename {dsNew dsOld : List Def} {names : List String} {ren : String → String}
@@ -1826,7 +1779,7 @@ private theorem evalSpec_unlet_rename {dsNew dsOld : List Def} {names : List Str
               evalSpec_mono dsOld flo hflo F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)),
               evalSpec_mono dsOld fhi hfhi F (Nat.le_max_right _ _)]
             exact hs
-    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | withx _ _ | record _ _ | field _ _ =>
       simp [isCoreExpr] at hc
 
 /-- Lift `Value dsNew env e v` to `Value dsOld env (renameExpr ren (unletExpr e)) v`,

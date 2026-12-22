@@ -107,20 +107,6 @@ mutual
           | _, _, _ => none
         | .record _ items => waskList ctx look s fuel env items
         | .field e1 _ => wask ctx look s fuel env e1
-        | .theNumber greatest x a b cond =>
-          match weval ctx look s fuel env a, weval ctx look s fuel env b with
-          | some (.int lo), some (.int hi) =>
-            let among := (List.range (hi - lo).toNat).map fun (k : Nat) => lo + (k : Int)
-            match askAt true false (fun n => weval ctx look s fuel ((x, .int n) :: env) cond) (if greatest then among.reverse else among) with
-            | some n => wask ctx look s fuel ((x, .int n) :: env) cond
-            | none => none
-          | none, _ => wask ctx look s fuel env a
-          | _, _ => wask ctx look s fuel env b
-        | .thePower greatest x cond =>
-          let among := (List.range 64).map fun (k : Nat) => (2 : Int) ^ k
-          match askAt true true (fun n => weval ctx look s fuel ((x, .int n) :: env) cond) (if greatest then among.reverse else among) with
-          | some n => wask ctx look s fuel ((x, .int n) :: env) cond
-          | none => none
         | _ => none
   /-- The first of the things of a list that `weval` does not follow: what is proposed there. -/
   def waskList (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (String × WVal) → SExpr → Option (Row × Row)
@@ -193,8 +179,6 @@ def exprCallsFn (fnName : String) : SExpr → Bool
   | .withx a puts => exprCallsFn fnName a || exprCallsFn fnName puts
   | .record _ items => exprCallsFn fnName items
   | .field e _ => exprCallsFn fnName e
-  | .theNumber _ _ a b cond => exprCallsFn fnName a || exprCallsFn fnName b || exprCallsFn fnName cond
-  | .thePower _ _ cond => exprCallsFn fnName cond
 
 /-- Only a tail call can add a call equality without adding a scalar value. -/
 def canForward : SExpr → Bool

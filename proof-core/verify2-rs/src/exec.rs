@@ -165,24 +165,6 @@ fn sexpr_bounded(n: usize, bound: &[String], e: &SExpr) -> bool {
                 .map_or(false, |p| p.len() == 2 && sexpr_bounded(n, bound, &p[1]))
         }),
         "field" => items.len() == 3 && sexpr_bounded(n, bound, &items[1]),
-        "thenumber" => {
-            items.len() == 6
-                && items[2].as_atom().map_or(false, |x| {
-                    let mut b2 = bound.to_vec();
-                    b2.push(x.to_string());
-                    sexpr_bounded(n, bound, &items[3])
-                        && sexpr_bounded(n, bound, &items[4])
-                        && sexpr_bounded(n, &b2, &items[5])
-                })
-        }
-        "thepower" => {
-            items.len() == 4
-                && items[2].as_atom().map_or(false, |x| {
-                    let mut b2 = bound.to_vec();
-                    b2.push(x.to_string());
-                    sexpr_bounded(n, &b2, &items[3])
-                })
-        }
         _ => false,
     }
 }
@@ -229,18 +211,6 @@ fn no_sym_binders(e: &SExpr) -> bool {
                 .map_or(false, |p| p.len() == 2 && no_sym_binders(&p[1]))
         }),
         "field" => items.len() == 3 && no_sym_binders(&items[1]),
-        "thenumber" => {
-            items.len() == 6
-                && items[2].as_atom().map_or(false, |x| !is_sym_or_stdin(x))
-                && no_sym_binders(&items[3])
-                && no_sym_binders(&items[4])
-                && no_sym_binders(&items[5])
-        }
-        "thepower" => {
-            items.len() == 4
-                && items[2].as_atom().map_or(false, |x| !is_sym_or_stdin(x))
-                && no_sym_binders(&items[3])
-        }
         _ => false,
     }
 }
@@ -305,24 +275,6 @@ fn sexpr_only_bound(bound: &[String], e: &SExpr) -> bool {
                 .map_or(false, |p| p.len() == 2 && sexpr_only_bound(bound, &p[1]))
         }),
         "field" => items.len() == 3 && sexpr_only_bound(bound, &items[1]),
-        "thenumber" => {
-            items.len() == 6
-                && items[2].as_atom().map_or(false, |x| {
-                    let mut b2 = bound.to_vec();
-                    b2.push(x.to_string());
-                    sexpr_only_bound(bound, &items[3])
-                        && sexpr_only_bound(bound, &items[4])
-                        && sexpr_only_bound(&b2, &items[5])
-                })
-        }
-        "thepower" => {
-            items.len() == 4
-                && items[2].as_atom().map_or(false, |x| {
-                    let mut b2 = bound.to_vec();
-                    b2.push(x.to_string());
-                    sexpr_only_bound(&b2, &items[3])
-                })
-        }
         _ => false,
     }
 }
@@ -420,30 +372,6 @@ fn subst_sexpr(sub: &HashMap<String, SExpr>, bound: &[String], e: &SExpr) -> SEx
         }
         "field" if items.len() == 3 => {
             s_list(vec![items[0].clone(), subst_sexpr(sub, bound, &items[1]), items[2].clone()])
-        }
-        "thenumber" if items.len() == 6 => {
-            let x = items[2].as_atom().unwrap_or("");
-            let mut b2 = bound.to_vec();
-            b2.push(x.to_string());
-            s_list(vec![
-                items[0].clone(),
-                items[1].clone(),
-                items[2].clone(),
-                subst_sexpr(sub, bound, &items[3]),
-                subst_sexpr(sub, bound, &items[4]),
-                subst_sexpr(sub, &b2, &items[5]),
-            ])
-        }
-        "thepower" if items.len() == 4 => {
-            let x = items[2].as_atom().unwrap_or("");
-            let mut b2 = bound.to_vec();
-            b2.push(x.to_string());
-            s_list(vec![
-                items[0].clone(),
-                items[1].clone(),
-                items[2].clone(),
-                subst_sexpr(sub, &b2, &items[3]),
-            ])
         }
         _ => e.clone(),
     }

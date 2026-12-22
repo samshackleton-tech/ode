@@ -183,8 +183,7 @@ theorem evalBody_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
         rw [ite_eq_right_iff.mpr fun h0 => absurd h0 hlen] at h
         exact hF f vs val hlenf h env args hvs
   | .list _, _, h | .nil, _, h | .cons _ _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h
-  | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h
-  | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
     dsimp only [evalBody] at h; contradiction
 
 theorem evalBodyArgs_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
@@ -205,7 +204,7 @@ theorem evalBodyArgs_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
         exact Values.cons (evalBody_sound hF ha) (evalBodyArgs_sound hF hr)
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h
   | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h
-  | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
     dsimp only [evalBodyArgs] at h; contradiction
 end
 
@@ -814,9 +813,6 @@ def renameExpr (ren : String → String) : SExpr → SExpr
   | .withx a puts => .withx (renameExpr ren a) (renameExpr ren puts)
   | .record names items => .record names (renameExpr ren items)
   | .field e nm => .field (renameExpr ren e) nm
-  | .theNumber g x a b cond =>
-    .theNumber g x (renameExpr ren a) (renameExpr ren b) (renameExpr ren cond)
-  | .thePower g x cond => .thePower g x (renameExpr ren cond)
 
 def freeVars : SExpr → List String
   | .num _ | .nil => []
@@ -905,7 +901,7 @@ private theorem freeVars_rename (ren : String → String) :
   | .call _ args | .list args => by simp [renameExpr, freeVars, freeVars_rename ren args]
   | .letx _ e rest => by simp [renameExpr, freeVars, freeVars_rename ren e, freeVars_rename ren rest]
   | .each b _ lo hi => by simp [renameExpr, freeVars, freeVars_rename ren b, freeVars_rename ren lo, freeVars_rename ren hi]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem noCapture_rename (ren : String → String) (fv : List String) :
     ∀ (e : SExpr), noCapture fv (renameExpr ren e) = noCapture fv e
@@ -915,7 +911,7 @@ private theorem noCapture_rename (ren : String → String) (fv : List String) :
   | .call _ args | .list args => by simp [renameExpr, noCapture, noCapture_rename ren fv args]
   | .letx _ e rest => by simp [renameExpr, noCapture, noCapture_rename ren fv e, noCapture_rename ren fv rest]
   | .each b _ lo hi => by simp [renameExpr, noCapture, noCapture_rename ren fv b, noCapture_rename ren fv lo, noCapture_rename ren fv hi]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem renameExpr_subst (ren : String → String) (x : String) (e' : SExpr) :
     ∀ (t : SExpr), renameExpr ren (substExpr x e' t) = substExpr x (renameExpr ren e') (renameExpr ren t)
@@ -936,7 +932,7 @@ private theorem renameExpr_subst (ren : String → String) (x : String) (e' : SE
     split
     · rfl
     · rw [renameExpr_subst ren x e' b]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem isCoreExpr_rename (ren : String → String) :
     ∀ (e : SExpr), isCoreExpr (renameExpr ren e) = isCoreExpr e
@@ -946,7 +942,7 @@ private theorem isCoreExpr_rename (ren : String → String) :
   | .call _ args | .list args => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren args]
   | .letx _ e rest => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren e, isCoreExpr_rename ren rest]
   | .each b _ lo hi => by simp [renameExpr, isCoreExpr, isCoreExpr_rename ren b, isCoreExpr_rename ren lo, isCoreExpr_rename ren hi]
-  | .withx .. | .record .. | .field .. | .theNumber .. | .thePower .. => rfl
+  | .withx .. | .record .. | .field .. => rfl
 
 private theorem isCoreExpr_subst (x : String) {e' : SExpr} (he' : isCoreExpr e' = true) :
     ∀ (t : SExpr), isCoreExpr t = true → isCoreExpr (substExpr x e' t) = true
@@ -968,7 +964,7 @@ private theorem isCoreExpr_subst (x : String) {e' : SExpr} (he' : isCoreExpr e' 
     simp only [substExpr, isCoreExpr, Bool.and_eq_true] at h ⊢
     refine ⟨⟨isCoreExpr_subst x he' lo h.1.1, isCoreExpr_subst x he' hi h.1.2⟩, ?_⟩
     split; exact h.2; exact isCoreExpr_subst x he' b h.2
-  | .withx .., h | .record .., h | .field .., h | .theNumber .., h | .thePower .., h => by
+  | .withx .., h | .record .., h | .field .., h => by
     simp [isCoreExpr] at h
 
 private theorem isCoreExpr_unlet :
@@ -988,7 +984,7 @@ private theorem isCoreExpr_unlet :
   | .each b _ lo hi, h => by
     simp only [isCoreExpr, unletExpr, Bool.and_eq_true] at h ⊢
     exact ⟨⟨isCoreExpr_unlet lo h.1.1, isCoreExpr_unlet hi h.1.2⟩, isCoreExpr_unlet b h.2⟩
-  | .withx .., h | .record .., h | .field .., h | .theNumber .., h | .thePower .., h => by
+  | .withx .., h | .record .., h | .field .., h => by
     simp [isCoreExpr] at h
 
 private theorem evalList_env_agree {ev1 ev2 : SExpr → Option Val} {env1 env2 : List (String × Val)}
@@ -1003,7 +999,7 @@ private theorem evalList_env_agree {ev1 ev2 : SExpr → Option Val} {env1 env2 :
     simp only [evalList, ha, hr]
   | .num _, _, _ | .name _, _, _ | .bin _ _ _, _, _ | .ifx _ _ _, _, _ | .index _ _, _, _ | .call _ _, _, _
   | .list _, _, _ | .letx _ _ _, _, _ | .each _ _ _ _, _, _ | .slice _ _ _, _, _ | .withx _ _, _, _
-  | .record _ _, _, _ | .field _ _, _, _ | .theNumber _ _ _ _ _, _, _ | .thePower _ _ _, _, _ => rfl
+  | .record _ _, _, _ | .field _ _, _, _ => rfl
 
 private theorem evalEach_env_agree {f1 f2 : Int → Option Val} (h : ∀ i, f1 i = f2 i) :
     ∀ k lo, evalEach f1 k lo = evalEach f2 k lo
@@ -1096,7 +1092,7 @@ private theorem evalSpec_env_agree (ds : List Def) :
       have h2 := ih env1 env2 lo hc.1.2 (fun z hz => hag z (by simp [freeVars, hz]))
       have h3 := ih env1 env2 hi hc.2 (fun z hz => hag z (by simp [freeVars, hz]))
       simp only [evalSpec, h1, h2, h3]
-    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | withx _ _ | record _ _ | field _ _ =>
       simp [isCoreExpr] at hc
 
 private theorem evalList_mono_all (ds : List Def) (env : List (String × Val)) {f1 f2 : Nat} (hle : f1 ≤ f2) :
@@ -1116,7 +1112,7 @@ private theorem evalList_mono_all (ds : List Def) (env : List (String × Val)) {
         exact h
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h | .call _ _, _, h
   | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h | .slice _ _ _, _, h | .withx _ _, _, h
-  | .record _ _, _, h | .field _ _, _, h | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .record _ _, _, h | .field _ _, _, h => by
     simp [evalList] at h
 
 private theorem evalEach_mono_all (ds : List Def) (env : List (String × Val)) (x : String) (b : SExpr)
@@ -1474,7 +1470,7 @@ private theorem evalSpec_subst_env (ds : List Def) (x : String) (e' : SExpr) (he
               evalSpec_mono ds flo hflo F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)),
               evalSpec_mono ds fhi hfhi F (Nat.le_max_right _ _)]
             exact hs
-    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | withx _ _ | record _ _ | field _ _ =>
       simp [isCoreExpr] at hc
 
 private theorem evalSpec_unlet_rename {dsNew dsOld : List Def} {names : List String} {ren : String → String}
@@ -1751,7 +1747,7 @@ private theorem evalSpec_unlet_rename {dsNew dsOld : List Def} {names : List Str
               evalSpec_mono dsOld flo hflo F (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)),
               evalSpec_mono dsOld fhi hfhi F (Nat.le_max_right _ _)]
             exact hs
-    | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+    | withx _ _ | record _ _ | field _ _ =>
       simp [isCoreExpr] at hc
 
 /-- Lift `Value dsNew env e v` to `Value dsOld env (renameExpr ren (unletExpr e)) v`,

@@ -1378,8 +1378,6 @@ theorem tailAllClean_imp {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
   | withx _ _ iha ihp => intro ext h; simp only [callAllClean, Bool.and_eq_true] at h; exact ExprImp.withx (iha ext h.1) (ihp ext h.2)
   | record _ _ ihi => intro ext h; simp only [callAllClean] at h; exact ExprImp.record (ihi ext h)
   | field _ _ ihe => intro ext h; simp only [callAllClean] at h; exact ExprImp.field (ihe ext h)
-  | theNumber _ x _ _ _ iha ihb ihc => intro ext h; simp only [callAllClean, Bool.and_eq_true] at h; exact ExprImp.theNumber (iha ext h.1.1) (ihb ext h.1.2) (fun i => ihc ((x, .int i) :: ext) h.2)
-  | thePower _ x _ ihc => intro ext h; simp only [callAllClean] at h; exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) h)
 
 theorem tailArgExpr_spec {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting ctx p s0)
     {ρ : Nat → Int} {s : Sym} {name : String} {c : Contract} (T : TailOk ctx s name c) (H : Holds ctx s0 ρ s st) :
@@ -1618,15 +1616,6 @@ theorem tailSubst_equiv {ctx : Ctx} {p q : Program} {s0 st : State} (E : Setting
   | field e1 fn ihe =>
     intro ext e' h; simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
     obtain ⟨e2, he, rfl⟩ := h; exact ⟨ExprImp.field (ihe ext he).1, ExprImp.field (ihe ext he).2⟩
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext e' h; simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
-    obtain ⟨a2, ha, b2, hb, c2, hc, rfl⟩ := h
-    exact ⟨ExprImp.theNumber (iha ext ha).1 (ihb ext hb).1 (fun i => (ihc ((x, .int i) :: ext) hc).1),
-           ExprImp.theNumber (iha ext ha).2 (ihb ext hb).2 (fun i => (ihc ((x, .int i) :: ext) hc).2)⟩
-  | thePower g x cond ihc =>
-    intro ext e' h; simp only [substCallExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
-    obtain ⟨c2, hc, rfl⟩ := h
-    exact ⟨ExprImp.thePower (fun i => (ihc ((x, .int i) :: ext) hc).1), ExprImp.thePower (fun i => (ihc ((x, .int i) :: ext) hc).2)⟩
 
 theorem tailExprClean_same {ctx : Ctx} {p q : Program} {a0 b0 sta stb : State}
     (Ea : Setting ctx p a0) (Eb : Setting ctx p b0)
@@ -2005,12 +1994,6 @@ theorem tailAllClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
   | field e1 fn ihe =>
     intro ext h; simp only [callAllClean] at h
     exact ExprImp.field (ihe ext h)
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.theNumber (iha ext h.1.1) (ihb ext h.1.2) (fun i => ihc ((x, .int i) :: ext) h.2)
-  | thePower g x cond ihc =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) h)
 
 theorem tailAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0)
@@ -2089,12 +2072,6 @@ theorem tailAllClean_alike_symm {ctx : Ctx} {p q : Program} {a0 sta stb : State}
   | field e1 fn ihe =>
     intro ext h; simp only [callAllClean] at h
     exact ExprImp.field (ihe ext h)
-  | theNumber g x a1 b1 cond iha ihb ihc =>
-    intro ext h; simp only [callAllClean, Bool.and_eq_true] at h
-    exact ExprImp.theNumber (iha ext h.1.1) (ihb ext h.1.2) (fun i => ihc ((x, .int i) :: ext) h.2)
-  | thePower g x cond ihc =>
-    intro ext h; simp only [callAllClean] at h
-    exact ExprImp.thePower (fun i => ihc ((x, .int i) :: ext) h)
 
 theorem tailExprClean_alike {ctx : Ctx} {p q : Program} {a0 sta stb : State}
     (Ea : Setting ctx p a0) (hq0 : ctx.contract.quietAt a0) (hsel : hasSelect ctx.code = true)

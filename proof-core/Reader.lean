@@ -25,12 +25,6 @@ partial def toSExpr : Sexp → Option SExpr
       | _ => none
     some (.record (pairs.map (·.1)) ((pairs.map (·.2)).foldr .cons .nil))
   | .list [.atom "field", e, .atom x] => do some (.field (← toSExpr e) x)
-  | .list [.atom "thenumber", .atom which, .atom x, a, b, cond] =>
-    if which == "least" || which == "greatest" then do
-      some (.theNumber (which == "greatest") x (← toSExpr a) (← toSExpr b) (← toSExpr cond))
-    else none
-  | .list [.atom "thepower", .atom which, .atom x, cond] =>
-    if which == "least" || which == "greatest" then do some (.thePower (which == "greatest") x (← toSExpr cond)) else none
   | _ => none
 
 def readSExpr (text : String) : Except String SExpr :=

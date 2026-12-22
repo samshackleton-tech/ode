@@ -4081,8 +4081,6 @@ def sevalWith (ctx : Ctx) (deeper : Sym → SCall → V (Sym × Option Nat)) (ho
     | _, _ => refuse "a list with places replaced: expected a mutable byte run"
   | _, .record _ _ => refuse "a record: not here yet"
   | _, .field _ _ => refuse "a field of a record: not here yet"
-  | _, .theNumber _ _ _ _ _ => refuse "`the least number`: not here yet"
-  | _, .thePower _ _ _ => refuse "`the greatest power of two`: not here yet"
 
 /-- A use of a definition, opened once: a fact of what it is the same as, or of its value, plus any
 optional strict upper bound (`some n` means Nat `< n`) on a tail-call result. -/
@@ -5404,16 +5402,6 @@ def wevalEach (ev : Int → Option WVal) : Nat → Int → Option (List WVal)
     | some v, some vs => some (v :: vs)
     | _, _ => none
 
-/-- The first of the numbers of which `ev` says true, every one before it being one of which it says false
-(as `firstWith` of the account). -/
-def wfirstWith (ev : Int → Option WVal) : List Int → Option WVal
-  | [] => none
-  | n :: rest =>
-    match ev n with
-    | some (.bool true) => some (.int n)
-    | some (.bool false) => wfirstWith ev rest
-    | _ => none
-
 def wputAll : List WVal → List WVal → Option (List WVal)
   | l, [] => some l
   | l, .int i :: x :: rest => if 0 ≤ i ∧ i.toNat < l.length then wputAll (l.set i.toNat x) rest else none
@@ -5651,20 +5639,6 @@ def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (Str
       match weval ctx look s fuel env e with
       | some (.record fields) => fields.lookup x
       | _ => none
-    | .theNumber greatest x a b cond =>
-      -- `the least number x in a..b with cond` (or the greatest): the first of them of which the condition
-      -- is followed and true, it being followed and false of every one before
-      match weval ctx look s fuel env a, weval ctx look s fuel env b with
-      | some (.int lo), some (.int hi) =>
-        let among := (List.range (hi - lo).toNat).map fun (k : Nat) => lo + (k : Int)
-        wfirstWith (fun n => weval ctx look s fuel ((x, .int n) :: env) cond) (if greatest then among.reverse else among)
-      | _, _ => none
-    | .thePower greatest x cond =>
-      -- `the greatest power of two x with cond` (or the least): the first of the sixty-four powers, in
-      -- that order, of which the condition is followed and true, it being followed and false of every
-      -- one before
-      let among := (List.range 64).map fun (k : Nat) => (2 : Int) ^ k
-      wfirstWith (fun n => weval ctx look s fuel ((x, .int n) :: env) cond) (if greatest then among.reverse else among)
     | _ => none
 
 /-- The names of the contract for an `ensures` of a whole run (as `envWIn` of the account has them): a
@@ -7759,8 +7733,6 @@ def callAllClean (ctx : Ctx) (s : Sym) (c : Contract) (bound : List String) : SE
   | .withx a puts => callAllClean ctx s c bound a && callAllClean ctx s c bound puts
   | .record _ items => callAllClean ctx s c bound items
   | .field e _ => callAllClean ctx s c bound e
-  | .theNumber _ x a b cond => callAllClean ctx s c bound a && callAllClean ctx s c bound b && callAllClean ctx s c (x :: bound) cond
-  | .thePower _ x cond => callAllClean ctx s c (x :: bound) cond
 
 /-- First `.number` argument of `c` in register `r0` (provided no earlier argument shares its name). -/
 def callerNumName (c : Contract) (r0 : Nat) : Option String :=
@@ -7835,8 +7807,6 @@ def substCallExpr (ctx : Ctx) (s : Sym) (c : Contract) (bound : List String) : S
   | .withx a puts => do pure (.withx (← substCallExpr ctx s c bound a) (← substCallExpr ctx s c bound puts))
   | .record ns items => do pure (.record ns (← substCallExpr ctx s c bound items))
   | .field e f => do pure (.field (← substCallExpr ctx s c bound e) f)
-  | .theNumber g x a b cond => do pure (.theNumber g x (← substCallExpr ctx s c bound a) (← substCallExpr ctx s c bound b) (← substCallExpr ctx s c (x :: bound) cond))
-  | .thePower g x cond => do pure (.thePower g x (← substCallExpr ctx s c (x :: bound) cond))
 
 /-- Is a callee expression `e` guaranteed to take the same value in any two runs agreeing at this call? -/
 def callExprClean (ctx : Ctx) (s : Sym) (c : Contract) (e : SExpr) : Bool :=

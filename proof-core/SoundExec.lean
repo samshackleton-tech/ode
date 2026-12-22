@@ -236,8 +236,6 @@ theorem evalList_mono {ev1 ev2 : SExpr → Option Val} (h : ∀ e v, ev1 e = som
   | .withx _ _, _, hl => by cases hl
   | .record _ _, _, hl => by cases hl
   | .field _ _, _, hl => by cases hl
-  | .theNumber _ _ _ _ _, _, hl => by cases hl
-  | .thePower _ _ _, _, hl => by cases hl
 
 theorem evalEach_mono {ev1 ev2 : Int → Option Val} (h : ∀ i v, ev1 i = some v → ev2 i = some v) :
     ∀ {cnt : Nat} {i : Int} {vs : List Val}, evalEach ev1 cnt i = some vs → evalEach ev2 cnt i = some vs
@@ -252,22 +250,6 @@ theorem evalEach_mono {ev1 ev2 : Int → Option Val} (h : ∀ i v, ev1 i = some 
       | none => rw [hr] at hl; cases hl
       | some vr =>
         rw [hr] at hl; rw [h i va ha, evalEach_mono h hr]; exact hl
-
-theorem firstWith_mono {ev1 ev2 : Int → Option Val} (h : ∀ i v, ev1 i = some v → ev2 i = some v) :
-    ∀ {l : List Int} {v : Val}, firstWith ev1 l = some v → firstWith ev2 l = some v
-  | [], _, hl => by cases hl
-  | n :: rest, _, hl => by
-    simp only [firstWith] at hl ⊢
-    cases hn : ev1 n with
-    | none => rw [hn] at hl; cases hl
-    | some vn =>
-      rw [hn] at hl; rw [h n vn hn]
-      cases vn with
-      | bool b =>
-        cases b
-        · exact firstWith_mono h hl
-        · exact hl
-      | _ => cases hl
 
 theorem evalSpec_mono (defs : List Def) :
     ∀ {f1 f2 : Nat} {env : List (String × Val)} {e : SExpr} {v : Val},
@@ -383,20 +365,6 @@ theorem evalSpec_mono (defs : List Def) :
       cases ha : evalSpec defs f1 env a with
       | none => simp [ha] at h
       | some va => rw [ha] at h; rw [ih _ _ _ ha]; exact h
-    | theNumber gr x a b cond =>
-      simp only [evalSpec] at h ⊢
-      cases ha : evalSpec defs f1 env a with
-      | none => simp [ha] at h
-      | some va =>
-        cases hb : evalSpec defs f1 env b with
-        | none => simp [ha, hb] at h
-        | some vb =>
-          simp only [ha, hb, ih _ _ _ ha, ih _ _ _ hb] at h ⊢
-          cases va <;> cases vb <;> try cases h
-          exact firstWith_mono (fun i v' hx => ih _ _ _ hx) h
-    | thePower gr x cond =>
-      simp only [evalSpec] at h ⊢
-      exact firstWith_mono (fun i v' hx => ih _ _ _ hx) h
 
 mutual
 theorem substSimple_sound {defs : List Def} {env env2 : List (String × Val)} {sub : List (String × SExpr)}
@@ -466,8 +434,6 @@ theorem substSimple_sound {defs : List Def} {env env2 : List (String × Val)} {s
   | .withx _ _, _, _, hs, _ => by cases hs
   | .record _ _, _, _, hs, _ => by cases hs
   | .field _ _, _, _, hs, _ => by cases hs
-  | .theNumber _ _ _ _ _, _, _, hs, _ => by cases hs
-  | .thePower _ _ _, _, _, hs, _ => by cases hs
 
 theorem substSimpleArgs_sound {defs : List Def} {env env2 : List (String × Val)} {sub : List (String × SExpr)}
     (hsub : ∀ x ex, sub.lookup x = some ex → ∀ v, env.lookup x = some v → Value defs env2 ex v) :
@@ -516,8 +482,6 @@ theorem substSimpleArgs_sound {defs : List Def} {env env2 : List (String × Val)
   | .withx _ _, _, _, _, hs, _ => by cases hs
   | .record _ _, _, _, _, hs, _ => by cases hs
   | .field _ _, _, _, _, hs, _ => by cases hs
-  | .theNumber _ _ _ _ _, _, _, _, hs, _ => by cases hs
-  | .thePower _ _ _, _, _, _, hs, _ => by cases hs
 end
 
 mutual
@@ -542,8 +506,7 @@ theorem substSimple_bounded {n : Nat} {sub : List (String × SExpr)}
       exact substSimpleArgs_bounded hsub hargs
   | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs | .list _, _, hs | .nil, _, hs
   | .cons _ _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
-  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs | .theNumber _ _ _ _ _, _, hs
-  | .thePower _ _ _, _, hs => by cases hs
+  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs => by cases hs
 
 theorem substSimpleArgs_bounded {n : Nat} {sub : List (String × SExpr)}
     (hsub : ∀ p ∈ sub, sexprBounded n [] p.2 = true ∧ noSymBinders p.2 = true) :
@@ -565,8 +528,7 @@ theorem substSimpleArgs_bounded {n : Nat} {sub : List (String × SExpr)}
         simp [sexprBounded, noSymBinders, hb1, hb2, hn1, hn2]
   | .num _, _, hs | .name _, _, hs | .bin _ _ _, _, hs | .ifx _ _ _, _, hs | .index _ _, _, hs
   | .call _ _, _, hs | .list _, _, hs | .letx _ _ _, _, hs | .each _ _ _ _, _, hs | .slice _ _ _, _, hs
-  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs | .theNumber _ _ _ _ _, _, hs
-  | .thePower _ _ _, _, hs => by cases hs
+  | .withx _ _, _, hs | .record _ _, _, hs | .field _ _, _, hs => by cases hs
 end
 
 /-! ## 3. Concrete Invariant `EHolds` -/
@@ -2306,10 +2268,6 @@ private theorem sexprBounded_mono_n {n m : Nat} (hle : n ≤ m) :
   | each bd _ a b ihbd iha ihb =>
     intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
     exact ⟨⟨ihbd h.1.1, iha h.1.2⟩, ihb h.2⟩
-  | theNumber _ _ a b c iha ihb ihc =>
-    intro h; simp only [sexprBounded, Bool.and_eq_true] at h ⊢
-    exact ⟨⟨iha h.1.1, ihb h.1.2⟩, ihc h.2⟩
-  | thePower _ _ c ihc => intro h; exact ihc h
 
 theorem keepDisjointReadSpecs_sound {facts : List Row} {relBuf lenRow : Row} {ρ : Nat → Int}
     {arr : Array EItem} {idx idx' : Nat} (hf : ∀ f ∈ facts, f.holds ρ) :
@@ -4846,10 +4804,6 @@ theorem checkSubstSpans_sound {spec : ExecSpec} {defs : List Def} {input : List 
               | each bd x a b ihbd iha ihb =>
                 intro h; simp only [sexprBounded, Bool.and_eq_true] at h
                 simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨⟨ihbd (x :: bound) h.1.1, iha bound h.1.2⟩, ihb bound h.2⟩
-              | theNumber _ x a b c iha ihb ihc =>
-                intro h; simp only [sexprBounded, Bool.and_eq_true] at h
-                simp only [substSExpr, sexprBounded, Bool.and_eq_true]; exact ⟨⟨iha bound h.1.1, ihb bound h.1.2⟩, ihc (x :: bound) h.2⟩
-              | thePower _ x c ihc => intro h; exact ihc (x :: bound) h
             exact h1 [] pex wPex.1
           have hbsSub : Value defs (SoundExecFold.symEnv input ρ sym.nvars) (substSExpr (valsToSub vals) [] pex) (.bytes bs) :=
             SoundExecFold.specExprEq_sound H.v1 H.facts _ curEx hsubstBd wCur.1 heqEx (.bytes bs) hbsCur
@@ -5886,7 +5840,7 @@ theorem evalSpec_append_extra (defs extra : List Def)
         intro hc; simp only [closedSExpr, Bool.and_eq_true] at hc
         unfold evalList; rw [ih env a hc.1, iha hc.2]
       | num _ | name _ | bin _ _ _ | ifx _ _ _ | index _ _ | call _ _ | list _ | letx _ _ _
-      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ | theNumber _ _ _ _ _ | thePower _ _ _ =>
+      | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
         intro _; rfl
     have ihEach : ∀ (ev1 ev2 : Int → Option Val) (cnt : Nat) (i : Int),
         (∀ k, ev1 k = ev2 k) → evalEach ev1 cnt i = evalEach ev2 cnt i := by
@@ -5894,12 +5848,6 @@ theorem evalSpec_append_extra (defs extra : List Def)
       induction cnt with
       | zero => intro _ _; rfl
       | succ cnt ihe => intro i he; simp only [evalEach, he i, ihe (i + 1) he]
-    have ihFirst : ∀ (ev1 ev2 : Int → Option Val) (ns : List Int),
-        (∀ k, ev1 k = ev2 k) → firstWith ev1 ns = firstWith ev2 ns := by
-      intro ev1 ev2 ns
-      induction ns with
-      | nil => intro _; rfl
-      | cons n ns ihf => intro he; simp only [firstWith, he n, ihf he]
     intro env e hc
     cases e with
     | num _ | name _ | nil | cons _ _ => rfl
@@ -5974,25 +5922,6 @@ theorem evalSpec_append_extra (defs extra : List Def)
       simp only [closedSExpr] at hc; simp only [evalSpec, ihList env items hc]
     | field a nm =>
       simp only [closedSExpr] at hc; simp only [evalSpec, ih env a hc]
-    | theNumber gr x a b cond =>
-      simp only [closedSExpr, Bool.and_eq_true] at hc
-      simp only [evalSpec, ih env a hc.1.1, ih env b hc.1.2]
-      cases evalSpec defs fuel env a with
-      | none => rfl
-      | some va =>
-        cases va with
-        | int lo =>
-          cases evalSpec defs fuel env b with
-          | none => rfl
-          | some vb =>
-            cases vb with
-            | int hi => simp only; rw [ihFirst _ _ _ (fun k => ih ((x, .int k) :: env) cond hc.2)]
-            | _ => rfl
-        | _ => rfl
-    | thePower gr x cond =>
-      simp only [closedSExpr] at hc
-      simp only [evalSpec]
-      rw [ihFirst _ _ _ (fun k => ih ((x, .int k) :: env) cond hc)]
 
 /-- **Grade A Direct Accord Executable Soundness Theorem (with private callee helper definitions).**
 Even when Alice's or Bob's internal pure functions use additional private `spec fn` definitions `extraDefs`,

@@ -177,8 +177,7 @@ theorem evalBody_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
         rw [ite_eq_right_iff.mpr fun h0 => absurd h0 hlen] at h
         exact hF f vs val hlf h env args hvs
   | .list _, _, h | .nil, _, h | .cons _ _, _, h | .each _ _ _ _, _, h
-  | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h
-  | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
     dsimp only [evalBody] at h; contradiction
 
 theorem evalBodyArgs_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
@@ -204,8 +203,7 @@ theorem evalBodyArgs_sound {ds : List Def} {F : Oracle} (hF : OracleOk ds F)
             evalList_mono (fun a v hv => evalSpec_mono ds f2 hv (max f1 f2) (Nat.le_max_right _ _)) rest h2]
   | .num _, _, h | .name _, _, h | .bin _ _ _, _, h | .ifx _ _ _, _, h | .index _ _, _, h
   | .call _ _, _, h | .list _, _, h | .letx _ _ _, _, h | .each _ _ _ _, _, h
-  | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h
-  | .theNumber _ _ _ _ _, _, h | .thePower _ _ _, _, h => by
+  | .slice _ _ _, _, h | .withx _ _, _, h | .record _ _, _, h | .field _ _, _, h => by
     dsimp only [evalBodyArgs] at h; contradiction
 end
 

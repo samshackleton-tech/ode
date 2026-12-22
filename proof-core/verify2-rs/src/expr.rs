@@ -2385,32 +2385,6 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
     }
 }
 
-fn search_the_val(
-    ctx: &FnCtx<'_>,
-    tab: &WordTab,
-    st: &SymState,
-    wenv: &HashMap<String, WVal>,
-    xnm: &str,
-    which: &str,
-    mut vals: Vec<Int>,
-    body: &SExpr,
-    fuel: usize,
-) -> Option<WVal> {
-    if which == "greatest" {
-        vals.reverse();
-    }
-    for n in vals {
-        let mut ne = wenv.clone();
-        ne.insert(xnm.to_string(), WVal::Int(n.clone()));
-        match weval(ctx, tab, st, &ne, body, fuel)? {
-            WVal::Bool(true) => return Some(WVal::Int(n)),
-            WVal::Bool(false) => continue,
-            _ => return None,
-        }
-    }
-    None
-}
-
 pub fn weval(
     ctx: &FnCtx<'_>,
     tab: &WordTab,
@@ -2871,30 +2845,6 @@ pub fn weval(
                 return None;
             };
             fvs.into_iter().find(|(k, _)| k == fnm).map(|(_, v)| v)
-        }
-        "thenumber" => {
-            if items.len() != 6 {
-                return None;
-            }
-            let which = items[1].as_atom()?;
-            let xnm = items[2].as_atom()?;
-            let WVal::Int(lo) = weval(ctx, tab, st, wenv, &items[3], fuel - 1)? else { return None };
-            let WVal::Int(hi) = weval(ctx, tab, st, wenv, &items[4], fuel - 1)? else { return None };
-            let (lo_i, hi_i) = (lo.to_i64()?, hi.to_i64()?);
-            if hi_i < lo_i || (hi_i as i128) - (lo_i as i128) > 65536 {
-                return None;
-            }
-            let vals = (lo_i..hi_i).map(Int::from).collect();
-            search_the_val(ctx, tab, st, wenv, xnm, which, vals, &items[5], fuel - 1)
-        }
-        "thepower" => {
-            if items.len() != 4 {
-                return None;
-            }
-            let which = items[1].as_atom()?;
-            let xnm = items[2].as_atom()?;
-            let vals = (0u32..64).map(|k| Int::from(1u64 << k)).collect();
-            search_the_val(ctx, tab, st, wenv, xnm, which, vals, &items[3], fuel - 1)
         }
         _ => None,
     }

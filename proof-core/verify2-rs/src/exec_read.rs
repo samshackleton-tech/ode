@@ -1676,13 +1676,6 @@ pub fn closed_sexpr(names: &HashSet<String>, e: &SExpr) -> bool {
             f.as_list()
                 .map_or(false, |pair| pair.len() == 2 && closed_sexpr(names, &pair[1]))
         }),
-        "thenumber" => {
-            items.len() == 6
-                && closed_sexpr(names, &items[3])
-                && closed_sexpr(names, &items[4])
-                && closed_sexpr(names, &items[5])
-        }
-        "thepower" => items.len() == 4 && closed_sexpr(names, &items[3]),
         _ => false,
     }
 }

@@ -32,8 +32,6 @@ def shiftExpr (k : Nat) : SExpr → SExpr
   | .withx a puts => .withx (shiftExpr k a) (shiftExpr k puts)
   | .record ns items => .record ns (shiftExpr k items)
   | .field e nm => .field (shiftExpr k e) nm
-  | .theNumber g v a b c => .theNumber g v (shiftExpr k a) (shiftExpr k b) (shiftExpr k c)
-  | .thePower g v c => .thePower g v (shiftExpr k c)
   | e => e
 
 def shiftDef (k : Nat) (d : Def) : Def :=

@@ -86,8 +86,6 @@ theorem assertion_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   | withx _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | record _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | field _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
-  | theNumber _ _ _ _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
-  | thePower _ _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | name _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | ifx _ _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
   | index _ _ => simp only [assertion] at h; exact (refuse_ok h).elim
@@ -447,8 +445,7 @@ private theorem establishCore_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
         simp only [hof, Bool.false_eq_true, ↓reduceIte] at h
         exact establishAtom_sound E env h H wf hb hv
   | num _ | name _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _
-  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _
-  | theNumber _ _ _ _ _ | thePower _ _ _ =>
+  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
     unfold establishCore at h; exact establishAtom_sound E env h H wf hb hv
 termination_by (fuel, sizeOf e)
 
@@ -688,8 +685,7 @@ private theorem establishCore_muts {ctx : Ctx} {env : List (String × SVal)}
         simp only [hof, Bool.false_eq_true, ↓reduceIte] at h
         exact establishAtom_muts h
   | num _ | name _ | ifx _ _ _ | index _ _ | call _ _ | list _ | nil | cons _ _
-  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _
-  | theNumber _ _ _ _ _ | thePower _ _ _ =>
+  | letx _ _ _ | each _ _ _ _ | slice _ _ _ | withx _ _ | record _ _ | field _ _ =>
     unfold establishCore at h; exact establishAtom_muts h
 termination_by (fuel, sizeOf e)
 
@@ -815,8 +811,7 @@ theorem supposeList_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ct
   | .nil, _, _, _, _, _, _, h, H, wf, hb, hv, A | .cons _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
   | .letx _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .each _ _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
   | .slice _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .withx _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
-  | .record _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .field _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A
-  | .theNumber _ _ _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .thePower _ _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A =>
+  | .record _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A | .field _ _, _, _, _, _, _, _, h, H, wf, hb, hv, A =>
     supposeList_atom_sound E env h H wf hb hv A
 
 theorem supposeMany_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) (env : List (String × SVal)) :
@@ -881,8 +876,7 @@ theorem supposeList_muts {ctx : Ctx} {env : List (String × SVal)} :
   | .nil, _, _, _, _, _, h, mg | .cons _ _, _, _, _, _, _, h, mg
   | .letx _ _ _, _, _, _, _, _, h, mg | .each _ _ _ _, _, _, _, _, _, h, mg
   | .slice _ _ _, _, _, _, _, _, h, mg | .withx _ _, _, _, _, _, _, h, mg
-  | .record _ _, _, _, _, _, _, h, mg | .field _ _, _, _, _, _, _, h, mg
-  | .theNumber _ _ _ _ _, _, _, _, _, _, h, mg | .thePower _ _ _, _, _, _, _, _, h, mg => by
+  | .record _ _, _, _, _, _, _, h, mg | .field _ _, _, _, _, _, _, h, mg => by
     simp only [supposeList] at h
     obtain ⟨s1, _, hs, hp⟩ := V.bind_ok h
     have eq := pruneBranch_mem hp mg; subst eq
@@ -913,18 +907,12 @@ private theorem evalList_congr {f1 f2 : SExpr → Option Val} {ok : String → B
     simp only [evalList, hfg a hok.1, evalList_congr hok.2 hfg]
   | .num _, _, _ | .name _, _, _ | .bin _ _ _, _, _ | .ifx _ _ _, _, _ | .index _ _, _, _
   | .call _ _, _, _ | .list _, _, _ | .letx _ _ _, _, _ | .each _ _ _ _, _, _
-  | .slice _ _ _, _, _ | .withx _ _, _, _ | .record _ _, _, _ | .field _ _, _, _
-  | .theNumber _ _ _ _ _, _, _ | .thePower _ _ _, _, _ => rfl
+  | .slice _ _ _, _, _ | .withx _ _, _, _ | .record _ _, _, _ | .field _ _, _, _ => rfl
 
 private theorem evalEach_congr {f1 f2 : Int → Option Val} (h : ∀ i, f1 i = f2 i) :
     ∀ n lo, evalEach f1 n lo = evalEach f2 n lo
   | 0, _ => rfl
   | n + 1, lo => by simp only [evalEach, h lo, evalEach_congr h n (lo + 1)]
-
-private theorem firstWith_congr {f1 f2 : Int → Option Val} (h : ∀ i, f1 i = f2 i) :
-    ∀ xs, firstWith f1 xs = firstWith f2 xs
-  | [] => rfl
-  | x :: xs => by simp only [firstWith, h x, firstWith_congr h xs]
 
 private theorem bind_agree {ok : String → Bool} {env1 env2 : List (String × Val)} {bound : List String}
     (hag : ∀ x, (bound.contains x = true ∨ ok x = true) → env1.lookup x = env2.lookup x)
@@ -1006,26 +994,6 @@ theorem evalSpec_namesOk_agree {defs : List Def} {ok : String → Bool} :
     | field e x =>
       simp only [SExpr.namesOk] at hok
       simp only [evalSpec, evalSpec_namesOk_agree fuel hok hag]
-    | theNumber greatest x a b cond =>
-      simp only [SExpr.namesOk, Bool.and_eq_true] at hok
-      simp only [evalSpec, evalSpec_namesOk_agree fuel hok.1.1 hag, evalSpec_namesOk_agree fuel hok.1.2 hag]
-      cases evalSpec defs fuel env2 a with
-      | none => rfl
-      | some va =>
-        cases va with
-        | int lo =>
-          cases evalSpec defs fuel env2 b with
-          | none => rfl
-          | some vb =>
-            cases vb with
-            | int hi =>
-              exact firstWith_congr (fun i => evalSpec_namesOk_agree fuel hok.2 (bind_agree hag (.int i) x)) _
-            | _ => rfl
-        | _ => rfl
-    | thePower greatest x cond =>
-      simp only [SExpr.namesOk] at hok
-      simp only [evalSpec]
-      exact firstWith_congr (fun i => evalSpec_namesOk_agree fuel hok (bind_agree hag (.int i) x)) _
 
 theorem value_namesOk_agree {defs : List Def} {ok : String → Bool} {env1 env2 : List (String × Val)}
     {e : SExpr} {v : Val} {bound : List String}
@@ -1063,7 +1031,7 @@ theorem asserts_namesOk_agree {defs : List Def} {ok : String → Bool} {env1 env
           · rintro ⟨x, y, h1, h2, h3⟩; exact ⟨x, y, value_namesOk_agree h1 hok.1 hag2, value_namesOk_agree h2 hok.2 hag2, h3⟩
   | .num _, _ | .name _, _ | .ifx _ _ _, _ | .index _ _, _ | .call _ _, _ | .list _, _ | .nil, _
   | .cons _ _, _ | .letx _ _ _, _ | .each _ _ _ _, _ | .slice _ _ _, _ | .withx _ _, _
-  | .record _ _, _ | .field _ _, _ | .theNumber _ _ _ _ _, _ | .thePower _ _ _, _ => by
+  | .record _ _, _ | .field _ _, _ => by
     simp only [Asserts]
 
 /-- Two-state coverage for `supposeList` (used by `explore_trace`): when two concrete states satisfy `e`,
@@ -1148,9 +1116,7 @@ theorem supposeList_two_sound {ctx : Ctx} {p : Program} {a0 b0 : State}
   | .slice _ _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
   | .withx _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
   | .record _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
-  | .field _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
-  | .theNumber _ _ _ _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _
-  | .thePower _ _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _ => by
+  | .field _ _, _, _, _, _, _, _, _, _, h, Ha, Hb, wf, hb, hva, hvb, Aa, Ab, _ => by
     simp only [supposeList] at h
     obtain ⟨s1, _, hs, hp⟩ := V.bind_ok h
     obtain ⟨ρa1, ca1⟩ := suppose_sound Ea env hs Ha wf hb hva Aa
