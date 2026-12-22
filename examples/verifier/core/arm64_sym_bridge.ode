@@ -1,0 +1,241 @@
+// Pure-Ode AArch64 symbolic verifier bridge (`needs=none`, O(1) stack).
+//
+// Composes `arm64_tab_parse` (raw `arm64.tab` parser), `arm64_tab_decode`
+// (table-driven 32-bit instruction decoder), and `sym_exec` (4 KiB symbolic
+// machine state with constant-time noninterference gates) into one verified
+// `extern "C"` entry point `arm64_sym_check_code`.
+
+use ps = "arm64_tab_parse_spec.ode"
+use ds = "arm64_tab_decode_spec.ode"
+use sx = "sym_exec_spec.ode"
+use bs = "arm64_sym_bridge_spec.ode"
+use tp = "arm64_tab_parse.ode"
+use td = "arm64_tab_decode.ode"
+use se = "sym_exec.ode"
+
+fn init_dbuf_fn(out dbuf: [96]vartime u8)
+    ensures dbuf == bs.zero96()
+    stack(32)
+{
+    for i in 0..96
+        invariant dbuf[0..i] == bs.zero96()[0..i]
+    {
+        dbuf[i] := 0
+    }
+}
+
+fn init_tab_fn(out tab: [8192]vartime u8)
+    ensures tab == bs.zero8192()
+    stack(32)
+{
+    for i in 0..8192
+        invariant tab[0..i] == bs.zero8192()[0..i]
+    {
+        tab[i] := 0
+    }
+}
+
+fn get_u32_sl_fn(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
+    requires off + 4 <= b.len
+    ensures result == bs.get_u32_sl(b, off)
+    stack(64)
+    calling { preserves_all }
+{
+    let b0 = u64(b[off])
+    let b1 = u64(b[off + 1])
+    let b2 = u64(b[off + 2])
+    let b3 = u64(b[off + 3])
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn tab_nways_fn(tab: [8192]vartime u8) -> vartime u64 in 0..256
+    ensures result == bs.tab_nways(tab)
+    stack(32)
+{
+    let n: vartime u64 = tab[8129]
+    return n
+}
+
+fn exec_decoded_fn(
+    mut st: [4096]vartime u8,
+    dbuf: [96]vartime u8,
+    nways: vartime u64 in 0..=127,
+)
+    requires disjoint(st, dbuf, 1)
+    ensures st == bs.exec_decoded(old(st), dbuf, nways)
+    stack(2048)
+{
+    let w = td.get_u64_res_fn(dbuf, 11)
+    if w >= nways {
+        se.set_err_fn(mut st, 5)
+        return
+    }
+    let d = td.get_u64_res_fn(dbuf, 0)
+    let s = td.get_u64_res_fn(dbuf, 1)
+    let p = td.get_u64_res_fn(dbuf, 2)
+    frame(x86_64) let b = td.get_u64_res_fn(dbuf, 3)
+    frame(x86_64) let imm = td.get_u64_res_fn(dbuf, 7)
+    frame(x86_64) let n = td.get_u64_res_fn(dbuf, 9)
+    if w == 0 || w == 1 {
+        se.exec_cmd_fn(mut st, 3, d, s, 0)
+        return
+    }
+    if w == 2 || w == 3 {
+        se.exec_cmd_fn(mut st, 1, d, imm, 1)
+        return
+    }
+    if w == 5 || w == 10 {
+        if d != s { se.exec_cmd_fn(mut st, 3, d, s, 0) }
+        se.exec_cmd_fn(mut st, 4, d, p, 0)
+        return
+    }
+    if w == 6 || w == 11 {
+        if d != s { se.exec_cmd_fn(mut st, 3, d, s, 0) }
+        se.exec_cmd_fn(mut st, 5, d, p, 0)
+        return
+    }
+    if w == 18 {
+        if d != s { se.exec_cmd_fn(mut st, 3, d, s, 0) }
+        se.exec_cmd_fn(mut st, 8, d, p, 0)
+        return
+    }
+    if w == 19 {
+        if d != s { se.exec_cmd_fn(mut st, 3, d, s, 0) }
+        se.exec_cmd_fn(mut st, 7, d, p, 0)
+        return
+    }
+    if w == 20 {
+        if d != s { se.exec_cmd_fn(mut st, 3, d, s, 0) }
+        se.exec_cmd_fn(mut st, 6, d, p, 0)
+        return
+    }
+    if w == 24 {
+        se.exec_cmd_fn(mut st, 15, d, b, n >> 3)
+        return
+    }
+    if w == 25 {
+        se.exec_cmd_fn(mut st, 14, b, n >> 3, s)
+        return
+    }
+    if w == 35 {
+        se.exec_cmd_fn(mut st, 10, s, p, 0)
+        return
+    }
+    if w >= 37 && w <= 42 {
+        se.exec_cmd_fn(mut st, 9, d, s, w - 36)
+        return
+    }
+    if w >= 44 && w <= 49 {
+        se.exec_cmd_fn(mut st, 11, w - 43, 0, 0)
+        return
+    }
+    if w == 51 {
+        se.exec_cmd_fn(mut st, 18, 0, 0, 0)
+        return
+    }
+    if w == 53 { return }
+    se.set_err_fn(mut st, 5)
+}
+
+fn step_arm64_insn_fn(
+    mut st: [4096]vartime u8,
+    tab: [8192]vartime u8,
+    nways: vartime u64 in 0..=127,
+    code: []vartime u8,
+    i: vartime u64,
+)
+    requires i * 4 + 4 <= code.len
+    requires disjoint(st, tab, 1)
+    requires disjoint(st, code, 1)
+    ensures st == bs.step_arm64_insn(old(st), tab, nways, code, i)
+    stack(23040)
+{
+    let err = se.get_u32(st, 0)
+    if err != 0 { return }
+    let insn = get_u32_sl_fn(code, i * 4)
+    var dbuf: [96]vartime u8 align(16)
+    init_dbuf_fn(out dbuf)
+    td.arm64_decode_word(mut dbuf, tab, nways, u32(insn))
+    exec_decoded_fn(mut st, dbuf, nways)
+}
+
+fn run_arm64_prefix_fn(
+    mut st: [4096]vartime u8,
+    tab: [8192]vartime u8,
+    frame(x86_64) nways: vartime u64 in 0..=127,
+    code: []vartime u8,
+    ninsns: vartime u64,
+)
+    requires ninsns * 4 <= code.len
+    requires disjoint(st, tab, 1)
+    requires disjoint(st, code, 1)
+    ensures st == bs.run_arm64_prefix(old(st), tab, nways, code, ninsns)
+    stack(23552)
+{
+    for i in 0..ninsns
+        invariant st == bs.run_arm64_prefix(old(st), tab, nways, code, i)
+        decreases ninsns - i
+    {
+        step_arm64_insn_fn(mut st, tab, nways, code, i)
+    }
+}
+
+fn seed_inputs_fn(mut st: [4096]vartime u8, clean_mask: vartime u64)
+    ensures st == bs.seed_inputs(old(st), clean_mask)
+    stack(2048)
+{
+    se.exec_cmd_fn(mut st, 2, 0, 1, clean_mask & 1)
+    se.exec_cmd_fn(mut st, 2, 1, 2, (clean_mask >> 1) & 1)
+    se.exec_cmd_fn(mut st, 2, 2, 3, (clean_mask >> 2) & 1)
+    se.exec_cmd_fn(mut st, 2, 3, 4, (clean_mask >> 3) & 1)
+}
+
+fn run_with_tab_fn(
+    mut st: [4096]vartime u8,
+    tab: [8192]vartime u8,
+    code: []vartime u8,
+    clean_mask: vartime u64,
+)
+    requires disjoint(st, tab, 1)
+    requires disjoint(st, code, 1)
+    ensures st == bs.run_with_tab(old(st), tab, code, clean_mask)
+    stack(24064)
+{
+    let nways = tab_nways_fn(tab)
+    if nways > 127 || (code.len & 3) != 0 {
+        se.set_err_fn(mut st, 5)
+        return
+    }
+    seed_inputs_fn(mut st, clean_mask)
+    run_arm64_prefix_fn(mut st, tab, nways, code, code.len >> 2)
+}
+
+extern "C" fn arm64_sym_check_code(
+    mut dst: [32]vartime u8,
+    tab_src: []vartime u8,
+    code: []vartime u8,
+    clean_mask: vartime u64,
+)
+    requires disjoint(dst, tab_src, 1)
+    requires disjoint(dst, code, 1)
+    ensures dst == sx.write_summary_n(
+        old(dst),
+        bs.run_with_tab(
+            sx.init_state(sx.zero_arena()),
+            ps.parse_all(bs.zero8192(), tab_src),
+            code,
+            clean_mask,
+        ),
+        32,
+    )
+    stack(38912)
+{
+    var tab: [8192]vartime u8 align(16)
+    init_tab_fn(out tab)
+    tp.arm64_tab_parse(mut tab, tab_src)
+    var st: [4096]vartime u8 align(16)
+    se.init_arena(out st)
+    se.init_state_fn(mut st)
+    run_with_tab_fn(mut st, tab, code, clean_mask)
+    se.write_summary_fn(mut dst, st)
+}

@@ -1,0 +1,119 @@
+// Specification for `arm64_sym_bridge.ode`: bridges `arm64_tab_parse` +
+// `arm64_tab_decode` directly into `sym_exec` to symbolically execute raw
+// AArch64 machine code against raw `arm64/arm64.tab` text.
+
+use ps = "arm64_tab_parse_spec.ode"
+use ds = "arm64_tab_decode_spec.ode"
+use sx = "sym_exec_spec.ode"
+
+spec fn zero96() -> [96]u8 { [0 for k in 0..96] }
+spec fn zero8192() -> [8192]u8 { [0 for k in 0..8192] }
+
+spec fn get_u32_sl(b: []u8, off: nat) -> u64 {
+    u64(b[off])
+    + u64(b[off + 1]) * 256
+    + u64(b[off + 2]) * 65536
+    + u64(b[off + 3]) * 16777216
+}
+
+spec fn tab_nways(tab: [8192]u8) -> u64 { u64(tab[8129]) }
+
+// Execute one decoded 96-byte `dbuf` (from `arm64_decode_word`) on `sym_exec` arena `st`.
+spec fn exec_decoded(st: [4096]u8, dbuf: [96]u8, nways: nat) -> [4096]u8 {
+    let w = ds.get_u64_res(dbuf, 11)
+    if w >= u64(nways) {
+        sx.set_err(st, 5)
+    } else {
+        let d = ds.get_u64_res(dbuf, 0)
+        let s = ds.get_u64_res(dbuf, 1)
+        let p = ds.get_u64_res(dbuf, 2)
+        let b = ds.get_u64_res(dbuf, 3)
+        let imm = ds.get_u64_res(dbuf, 7)
+        let n = ds.get_u64_res(dbuf, 9)
+        if w == 0 || w == 1 {
+            // mov_rr / mov32_rr
+            sx.exec_cmd(st, 3, d, s, 0)
+        } else if w == 2 || w == 3 {
+            // mov_ri / mov32_ri
+            sx.exec_cmd(st, 1, d, imm, 1)
+        } else if w == 5 || w == 10 {
+            // add_rrr / add32_rrr
+            if d == s { sx.exec_cmd(st, 4, d, p, 0) }
+            else { sx.exec_cmd(sx.exec_cmd(st, 3, d, s, 0), 4, d, p, 0) }
+        } else if w == 6 || w == 11 {
+            // sub_rrr / sub32_rrr
+            if d == s { sx.exec_cmd(st, 5, d, p, 0) }
+            else { sx.exec_cmd(sx.exec_cmd(st, 3, d, s, 0), 5, d, p, 0) }
+        } else if w == 18 {
+            // orr_rrr
+            if d == s { sx.exec_cmd(st, 8, d, p, 0) }
+            else { sx.exec_cmd(sx.exec_cmd(st, 3, d, s, 0), 8, d, p, 0) }
+        } else if w == 19 {
+            // and_rrr
+            if d == s { sx.exec_cmd(st, 7, d, p, 0) }
+            else { sx.exec_cmd(sx.exec_cmd(st, 3, d, s, 0), 7, d, p, 0) }
+        } else if w == 20 {
+            // eor_rrr
+            if d == s { sx.exec_cmd(st, 6, d, p, 0) }
+            else { sx.exec_cmd(sx.exec_cmd(st, 3, d, s, 0), 6, d, p, 0) }
+        } else if w == 24 {
+            // ldr64: D := mem64[B + N] (slot = N / 8)
+            sx.exec_cmd(st, 15, d, b, n / 8)
+        } else if w == 25 {
+            // str64: mem64[B + N] := S (slot = N / 8)
+            sx.exec_cmd(st, 14, b, n / 8, s)
+        } else if w == 35 {
+            // cmp_rr
+            sx.exec_cmd(st, 10, s, p, 0)
+        } else if w >= 37 && w <= 42 {
+            // csel_eq..csel_ls (constant-time CMOV)
+            sx.exec_cmd(st, 9, d, s, w - 36)
+        } else if w >= 44 && w <= 49 {
+            // b_eq..b_ls (refuses err=4 if flags are kept out of the trace)
+            sx.exec_cmd(st, 11, w - 43, 0, 0)
+        } else if w == 51 {
+            // ret
+            sx.exec_cmd(st, 18, 0, 0, 0)
+        } else if w == 53 {
+            // nop
+            st
+        } else {
+            sx.set_err(st, 5)
+        }
+    }
+}
+
+// Decode and execute instruction `i` from `code` on `st`.
+spec fn step_arm64_insn(st: [4096]u8, tab: [8192]u8, nways: nat, code: []u8, i: nat) -> [4096]u8 {
+    if sx.get_u32(st, 0) != 0 {
+        st
+    } else {
+        let insn = get_u32_sl(code, i * 4)
+        let dbuf = ds.decode_scan(tab, nways, insn, 0, nways, zero96())
+        exec_decoded(st, dbuf, nways)
+    }
+}
+
+spec fn run_arm64_prefix(st: [4096]u8, tab: [8192]u8, nways: nat, code: []u8, n: nat) -> [4096]u8
+    decreases n
+{
+    if n == 0 { st }
+    else { step_arm64_insn(run_arm64_prefix(st, tab, nways, code, n - 1), tab, nways, code, n - 1) }
+}
+
+// Seed x0..x3 as symbolic inputs with cleanliness bits from `clean_mask` (bits 0..3).
+spec fn seed_inputs(st: [4096]u8, clean_mask: u64) -> [4096]u8 {
+    let s0 = sx.exec_cmd(st, 2, 0, 1, clean_mask % 2)
+    let s1 = sx.exec_cmd(s0, 2, 1, 2, (clean_mask / 2) % 2)
+    let s2 = sx.exec_cmd(s1, 2, 2, 3, (clean_mask / 4) % 2)
+    sx.exec_cmd(s2, 2, 3, 4, (clean_mask / 8) % 2)
+}
+
+spec fn run_with_tab(st: [4096]u8, tab: [8192]u8, code: []u8, clean_mask: u64) -> [4096]u8 {
+    let nways = tab_nways(tab)
+    if nways > 127 || code.len % 4 != 0 {
+        sx.set_err(st, 5)
+    } else {
+        run_arm64_prefix(seed_inputs(st, clean_mask), tab, nways, code, code.len / 4)
+    }
+}
