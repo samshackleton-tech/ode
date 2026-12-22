@@ -7,10 +7,10 @@ Runs with `ODE_PROOF_CACHE=0` and `--verifier both` across BOTH `x86_64` and `ar
    wrong-Alice-library control, 1-byte `.text` tamper controls against BOTH verifiers, and
    cross-ISA link mismatch control.
 2. Independent Lean 4 recipient receipt (`x86_decode_receive.py --controls`) anchored directly
-   to live `core/x86.tab` — verifying 170/170 negative controls refused (85 per ISA).
+   to `x86.tab` — verifying 170/170 negative controls refused (85 per ISA).
 3. Live native Linux x86-64 execution:
    - `ctypes` equivalence of `x86_decode_one` vs `core/decode.py` on every way of
-     `core/x86.tab`, every strict prefix truncation, single-byte mutations, 10,000 random
+     `x86.tab`, every strict prefix truncation, single-byte mutations, 10,000 random
      buffers, and every instruction of `x86-decode-check-x86`, `x86_decode_x86.o`, and
      `x86_text_gate_x86.o`.
    - Live zero-libc `x86-decode-check-x86` self-decoding, 13-byte chunked pipe, full
@@ -22,6 +22,7 @@ Runs with `ODE_PROOF_CACHE=0` and `--verifier both` across BOTH `x86_64` and `ar
 """
 from concurrent.futures import ProcessPoolExecutor
 import ctypes
+import importlib.util
 import os
 from pathlib import Path
 import platform
@@ -42,7 +43,21 @@ for d in (ROOT / "lang", ROOT / "proof-core", ROOT / "kcheck", ROOT / "arm64", R
         sys.path.insert(0, s)
 
 import bob_x86_decode_runner
-import decode as x86_decode
+
+
+def _decoder_of(tab):
+    """`core/decode.py` over the table of this folder: the instructions that the verified decoder knows."""
+    os.environ["ODE_TABLE"] = str(tab)
+    try:
+        spec = importlib.util.spec_from_file_location("x86_decode_of_this_folder", ROOT / "core" / "decode.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        del os.environ["ODE_TABLE"]
+
+
+x86_decode = _decoder_of(HERE / "x86.tab")
 import encode as x86_encode
 import ode_audit
 import ode_canon
@@ -57,7 +72,7 @@ MAX_STDIN = 1769472
 
 NEED_CODE = {None: 0, "sse41": 1, "avx": 2, "avx2": 3, "avx512": 4, "sha": 5}
 
-# Exact 6 RIP-relative / call `late` way encodings from `core/x86.tab`.
+# Exact 6 RIP-relative / call `late` way encodings from `x86.tab`.
 LATE_WAY_SAMPLES = {
     50: bytes.fromhex("488d0500000000"),          # lea rax, [rip + 0]
     72: bytes.fromhex("e800000000"),              # call +0
@@ -174,6 +189,18 @@ def _run_exec(bin_path, data, *, chunk_size=None):
         err = p.stderr.read() if p.stderr else b""
         rc = p.wait()
         return rc, out, err
+
+
+class TestTables(unittest.TestCase):
+    def test_every_instruction_here_is_one_of_odes(self):
+        """The tables of this folder are the instructions that the two decoders were proved for. Ode's own
+        tables may have more; what is here has to mean the same there."""
+        sys.path.insert(0, str(ROOT / "core"))
+        import table
+        for here, ode in ((HERE / "x86.tab", ROOT / "core" / "x86.tab"), (HERE / "arm64.tab", ROOT / "arm64" / "arm64.tab")):
+            known = {(r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)) for r in table.read(str(ode))}
+            for r in table.read(str(here)):
+                self.assertIn((r.name, r.asm, r.text, str(r.effect), tuple(r.bytes)), known)
 
 
 class TestX86Decode(unittest.TestCase):

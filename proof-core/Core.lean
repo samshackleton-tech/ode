@@ -1216,11 +1216,15 @@ def knownVarTerm (v : Nat) : List Known → Option Nat
   | .termVal v' id :: more => if v' = v then some id else knownVarTerm v more
   | _ :: more => knownVarTerm v more
 
-/-- If scalar unknown `v` is the canonical remainder `q + 1` of `Known.div x 2^32 q`, return `x`. -/
-def knownDivRem (v : Nat) : List Known → Option Row
-  | [] => none
-  | .div x m q :: more => if m == W32i && q + 1 == v then some x else knownDivRem v more
-  | _ :: more => knownDivRem v more
+/-- The row with each remainder by 2^32 in it (`q + 1` of `Known.div x 2^32 q`) written as the number it is the
+remainder of. Modulo 2^32 that is the same. The newest come first, so that what a remainder was made from is
+followed in its turn. -/
+def dropRems : List Known → Row → Row
+  | [], r => r
+  | .div x m q :: more, r =>
+    let c := r.coeff.getD (q + 1) 0
+    dropRems more (if m == W32i && c % W32i != 0 then Lin.add r (Lin.scale c (Lin.sub x (Lin.var (q + 1)))) else r)
+  | _ :: more, r => dropRems more r
 
 /-- Pull out variables `v` that have a `Known.termVal v id` in `known` (with `id < t.arr.size`)
 from a row's coefficient list, returning `(pulled, terms, remaining_coeff)`. -/
@@ -1239,15 +1243,11 @@ def splitTermCoeffs (known : List Known) (t : Tab) : List Int → Nat → Bool �
       | none => (p, ts, c :: rem)
     else (p, ts, 0 :: rem)
 
-/-- Convert a linear row `r` (mod 2^32) into a 32-bit word term ID in `t`, resolving a canonical
-mod-2^32 remainder (`Known.div x 2^32 q`) and any scalar `Known.termVal` variables back to their
-underlying `Tab` term IDs (lossless `Tab ↔ Row` bridge). -/
+/-- Convert a linear row `r` (mod 2^32) into a 32-bit word term ID in `t`, resolving remainders by
+2^32 (`dropRems`) and any scalar `Known.termVal` variables back to their underlying `Tab` term IDs
+(lossless `Tab ↔ Row` bridge). -/
 def wAtomK (known : List Known) (r : Row) (t : Tab) : Nat × Tab :=
-  let w0 := Lin.word r
-  let r' := match (if w0.constant == 0 then varIdx w0.coeff 0 else none).bind (fun v => knownDivRem v known) with
-    | some x => x
-    | none => r
-  let w := Lin.word r'
+  let w := Lin.word (dropRems known r)
   let (pulled, ts, rem) := splitTermCoeffs known t w.coeff 0
   if !pulled then wAtom r t
   else

@@ -5,7 +5,7 @@
 // Accepts (`[49, 10]` = "1\n") iff:
 //   - valid little-endian ELF64 header for EM_AARCH64 (183), ET_REL or ET_EXEC, valid .shstrtab
 //   - zero extra SHF_EXECINSTR sections outside `.text`, unique `.text` (PROGBITS, EXECINSTR, size > 0, size % 4 == 0, in bounds)
-//   - EVERY 4-byte instruction word in `.text` is a valid bijective row of `arm64/arm64.tab` (`dec_opcode != 0`),
+//   - EVERY 4-byte instruction word in `.text` is a valid bijective row of `arm64.tab` (`dec_opcode != 0`),
 //     its `needs` bit is allowed by `inp[0]`, and every PC-relative branch (`b` / `b.cc`) targets an in-bounds instruction in `.text`.
 // Otherwise outputs `[48, 10]` ("0\n").
 

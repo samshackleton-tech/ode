@@ -5,7 +5,7 @@ Runs with `ODE_PROOF_CACHE=0` and `--verifier both` across BOTH `x86_64` and `ar
 1. Cold pack of `arm64_decode.ode` (`xnm6bewo...`) & `arm64_text_gate.ode` (`iaocpbx7...`),
    Bob-first conditional audit (`requires=1`), Carol link (`jghzchug...`), and `.text` tamper controls.
 2. Independent Lean 4 recipient receipt (`decode_receive.py --controls`) anchored directly to
-   live `arm64/arm64.tab` — verifying 106/106 negative controls refused (53 per ISA).
+   `arm64.tab` — verifying 106/106 negative controls refused (53 per ISA).
 3. Live native Linux x86-64 execution:
    - `ctypes` equivalence of `arm64_decode_word` vs `arm64/word.py` on all 77 canonical rows,
      all 2,464 1-bit flips, 20,000 deterministic random words, and every instruction of
@@ -285,7 +285,7 @@ class TestArm64Decode(unittest.TestCase):
             fn(ctypes.byref(out_buf), ctypes.c_uint64(w))
             return struct.unpack("<8I", bytes(out_buf))
 
-        rows = isa_table.read(str(ROOT / "arm64" / "arm64.tab"))
+        rows = isa_table.read(str(HERE / "arm64.tab"))
         ways = arm64_word.ways(rows)
         row_info = {w.row.name: (idx + 1, w.need) for idx, w in enumerate(ways)}
         # Collect canonical example words for all 77 rows + all 32 1-bit flips + 20,000 random words

@@ -10,7 +10,7 @@ declarative predicate `ValidArm64TextElf inp`:
 - zero extra `SHF_EXECINSTR` sections outside `.text` and a unique `.text` section
   (`SHT_PROGBITS`, `SHF_EXECINSTR`, nonzero 4-byte-aligned in-bounds body),
 - every 4-byte instruction word `w` in `.text` matches a **unique** row
-  `r ∈ Arm64Tab.specRows` (all 77 rows of `arm64/arm64.tab`), satisfies the
+  `r ∈ Arm64Tab.specRows` (all 77 rows of `arm64.tab`), satisfies the
   round-trip encoding identity `Arm64Tab.specEncode r (Arm64Tab.decOps w r.id) = some w`,
   has `r.needs` permitted by `inp[0]`, and (for `b` / `b.cc`) targets an in-bounds
   instruction index in `.text`.

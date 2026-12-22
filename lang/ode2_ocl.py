@@ -345,7 +345,10 @@ class Terms(Types):
         l, r = self.number(e.lhs, env), self.number(e.rhs, env)
         if op == "*%":
             w = t if isinstance(t, int) else 64
-            return (("bin", "*%", l, r) if w == 64 else ("bin", "%", ("bin", "*", l, r), ("num", 1 << w))), t, "number"
+            if w < 64:             # (the product modulo 2^64 has the same low bits, and is what the code has of two variables)
+                known = any(eval_const_int(x, self.consts) is not None for x in (e.lhs, e.rhs))
+                return ("bin", "%", ("bin", "*" if known else "*%", l, r), ("num", 1 << w)), t, "number"
+            return ("bin", "*%", l, r), t, "number"
         if op in ("<<", ">>") and k is not None and 0 <= k <= 64:
             return ("bin", "*" if op == "<<" else "/", l, ("num", 1 << k)), t, "number"
         return ("bin", op, l, r), t, "number"

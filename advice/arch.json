@@ -50,6 +50,12 @@
         "rtp": 0.2,
         "unit": "alu"
       },
+      "mul": {
+        "uops": 1.0,
+        "lat": 3.0,
+        "rtp": 0.33,
+        "unit": "alu"
+      },
       "lea": {
         "uops": 1.0,
         "lat": 1.0,
@@ -238,6 +244,12 @@
         "uops": 1.0,
         "lat": 1.0,
         "rtp": 0.25,
+        "unit": "alu"
+      },
+      "mul": {
+        "uops": 1.0,
+        "lat": 3.0,
+        "rtp": 1.0,
         "unit": "alu"
       },
       "lea": {
@@ -430,6 +442,12 @@
         "rtp": 0.25,
         "unit": "alu"
       },
+      "mul": {
+        "uops": 1.0,
+        "lat": 3.0,
+        "rtp": 1.0,
+        "unit": "alu"
+      },
       "lea": {
         "uops": 1.0,
         "lat": 1.0,
@@ -614,6 +632,12 @@
         "rtp": 0.17,
         "unit": "alu"
       },
+      "mul": {
+        "uops": 1.0,
+        "lat": 3.0,
+        "rtp": 0.5,
+        "unit": "alu"
+      },
       "branch": {
         "uops": 1.0,
         "lat": 1.0,
@@ -730,6 +754,12 @@
         "uops": 1.0,
         "lat": 1.0,
         "rtp": 0.25,
+        "unit": "alu"
+      },
+      "mul": {
+        "uops": 1.0,
+        "lat": 3.0,
+        "rtp": 1.0,
         "unit": "alu"
       },
       "branch": {
@@ -854,6 +884,12 @@
         "uops": 1.0,
         "lat": 1.0,
         "rtp": 0.25,
+        "unit": "alu"
+      },
+      "mul": {
+        "uops": 1.0,
+        "lat": 3.0,
+        "rtp": 1.0,
         "unit": "alu"
       },
       "lea": {

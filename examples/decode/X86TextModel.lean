@@ -4,7 +4,7 @@ import X86Tab
 # Pure-Lean specification mirror and declarative soundness for `x86_text_gate`
 
 Connects the computable verdict `x86DecodeVerdict inp = [49, 10]` ("1\n") to the
-declarative predicate `ValidX86TextElf inp`, anchored directly to the live `core/x86.tab`
+declarative predicate `ValidX86TextElf inp`, anchored directly to the `x86.tab`
 file via `X86Tab.tabMatchesX86Tab`:
 - valid ASCII feature policy byte `inp[0] ∈ {'0'..'9'}`,
 - valid little-endian ELF64 `EM_X86_64` (`ET_REL` or `ET_EXEC`) header & `.shstrtab`,
@@ -12,7 +12,7 @@ file via `X86Tab.tabMatchesX86Tab`:
   (`SHT_PROGBITS`, `SHF_EXECINSTR`, nonzero in-bounds body),
 - the entire `.text` byte stream partitions cleanly into variable-length `1..15`-byte
   instructions (`TextDecoded`), each matching a **unique** way `w ∈ X86Tab.specWays`
-  of live `core/x86.tab` with `encodeWay w bnd = some enc`, `w.need` permitted by `inp[0]`,
+  of `x86.tab` with `encodeWay w bnd = some enc`, `w.need` permitted by `inp[0]`,
   and every relative jump/branch/call targeting an in-bounds byte offset in `.text`.
 -/
 

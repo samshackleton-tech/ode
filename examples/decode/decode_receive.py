@@ -7,10 +7,10 @@
 2. Compiles all 7 Lean 4 modules in `examples/decode/`, verifies all 12 exported theorems
    depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the native
    `decode-receipt` binary.
-3. Runs `decode-receipt` directly on the live `arm64/arm64.tab` bytes, Carol's `.acc` bytes,
+3. Runs `decode-receipt` directly on the `arm64.tab` bytes, Carol's `.acc` bytes,
    embedded `.accord` bytes, decoded statements, and embedded `.accord.proof` certificates
    (zero compiler, zero prover, zero execution of submitted machine code).
-4. With `--controls`, mutates `arm64/arm64.tab` itself, all 14 word equations, all 25 exec
+4. With `--controls`, mutates `arm64.tab` itself, all 14 word equations, all 25 exec
    equations, bounds, stack budgets, `needs(...)`, `.accord` bytes, library proofs, pure-callee
    proofs, and `_start` proofs (52 controls per ISA), requiring every control to be refused.
 """
@@ -41,7 +41,7 @@ WORD_SYM = "accord_" + WORD_CID
 WORD_OCL = HERE / "orders" / f"{WORD_CID}.acc"
 EXEC_CID = "mdmzznj7cerk65mlcqwqz54qinezria43dsnhvwdv3ihi7har57q"
 CAROL_EXEC_OCL = HERE / "carol_arm64_decode.acc"
-ARM64_TAB = ROOT / "arm64" / "arm64.tab"
+ARM64_TAB = HERE / "arm64.tab"
 
 LEAN_MODULES = (
     "DecodeEval",
@@ -388,7 +388,7 @@ def run_receipt(word_obj_path, exec_bin_path, *, controls=False, rebuild=False):
                     pp.write_bytes(pf_b)
                 rows.append(f"exec\t{lbl}\t{tp}\t{ep}\t{mp}\t{e_stmt_p}\t{pp}")
 
-            # Live arm64/arm64.tab mutations (3 controls on word + 2 on exec = 5 controls!)
+            # Live arm64.tab mutations (3 controls on word + 2 on exec = 5 controls!)
             tab_bit_flip = tab_text.replace("= 1 01 01010 00 0 SSSSS 000000 11111 DDDDD",
                                             "= 1 01 01010 00 1 SSSSS 000000 11111 DDDDD", 1)
             assert tab_bit_flip != tab_text

@@ -1,6 +1,6 @@
 # Proving rows of `arm64.tab` against Google DeepMind's `arm64-semantics`
 
-This folder is a standalone Lean 4 package. It proves that **all 73 of the 73 rows** of `../arm64.tab`
+This folder is a standalone Lean 4 package. It proves that **every row** of `../arm64.tab`
 agree with Google DeepMind's `arm64-semantics` (package `arm64` in `google-deepmind/code-verification` at
 commit `b0f729accbc21a0413e7ca4e1da43fa45b5f2e1b`, under Lean 4.34.0).
 
@@ -9,7 +9,7 @@ and Google DeepMind's `Arm64.Trusted.ISA` (`Decode` and `Eval`).
 
 ## What is proved
 
-The table below lists the 77 theorems in `Agree.lean` (one per row of `../arm64.tab`, plus separate
+The table below lists the theorems in `Agree.lean` (one per row of `../arm64.tab`, plus separate
 misaligned-stack fault theorems for `ldr64_sp`, `str64_sp`, `ldr128_sp`, and `str128_sp`), the row each
 theorem covers, and what it states for every valid choice of operands and matching starting states.
 
@@ -88,8 +88,21 @@ theorem covers, and what it states for every valid choice of operands and matchi
 | `ArmAgree.agree_sha256su1` | `sha256su1` (`X = sha256su1(X, Y, Z)`) | For all `v0`..`v31` operands `x, y, z`, `SHA256SU1 Vx.4S, Vy.4S, Vz.4S` computes the 4-lane SHA-256 schedule update 1 (`σ1`) matching `Ode.sha256Su1`. |
 | `ArmAgree.agree_sha256h` | `sha256h` (`X = sha256h(X, Y, Z)`) | For all `v0`..`v31` operands `x, y, z`, `SHA256H Qx, Qy, Vz.4S` computes the 4-round SHA-256 upper state `(a..d)` matching `Ode.sha256H`. |
 | `ArmAgree.agree_sha256h2` | `sha256h2` (`X = sha256h2(X, Y, Z)`) | For all `v0`..`v31` operands `x, y, z`, `SHA256H2 Qx, Qy, Vz.4S` computes the 4-round SHA-256 lower state `(e..h)` matching `Ode.sha256H2`. |
+| `ArmAgree.agree_eor_rrr` | `eor_rrr` (`D = xor64(S, P)`) | `EOR Xd, Xs, Xp` writes the bitwise exclusive or. |
+| `ArmAgree.agree_prfm_l1` | `prfm_l1` (`touch(B, N)`) | `PRFM PLDL1KEEP, [Xb, #n]` changes nothing but the program counter. |
+| `ArmAgree.agree_prfm_strm` | `prfm_strm` (`touch(B, N)`) | `PRFM PLDL1STRM, [Xb, #n]` changes nothing but the program counter. |
+| `ArmAgree.agree_stnp64` | `stnp64` (`mem64(B, N) = S; mem64(B, N, 8) = P`) | `STNP Xs, Xp, [Xb, #n]` stores both registers side by side. |
+| `ArmAgree.agree_stnp128` | `stnp128` (`mem128(B, N) = X; mem128(B, N, 16) = Y`) | `STNP Qx, Qy, [Xb, #n]` stores both vector registers side by side. |
+| `ArmAgree.agree_xar_2d` | `xar_2d` (`X = xar64(Y, Z, I)`) | `XAR Vx.2D, Vy.2D, Vz.2D, #imm` turns each 64-bit lane of the exclusive or to the right. |
+| `ArmAgree.agree_mul_rrr` | `mul_rrr` (`D = mul64(S, P)`) | `MUL Xd, Xs, Xp` writes the low 64 bits of the product. |
+| `ArmAgree.agree_add32_rrr` | `add32_rrr` (`D = low32(add64(S, P))`) | `ADD Wd, Ws, Wp` writes the sum modulo 2³², with zeros above. |
+| `ArmAgree.agree_sub32_rrr` | `sub32_rrr` (`D = low32(sub64(S, P))`) | `SUB Wd, Ws, Wp` writes the difference modulo 2³², with zeros above. |
+| `ArmAgree.agree_mul32_rrr` | `mul32_rrr` (`D = low32(mul64(S, P))`) | `MUL Wd, Ws, Wp` writes the product modulo 2³², with zeros above. |
+| `ArmAgree.agree_add32_rri` | `add32_rri` (`D = low32(add64(S, I))`) | `ADD Wd, Ws, #imm` writes the sum modulo 2³², with zeros above. |
+| `ArmAgree.agree_sub32_rri` | `sub32_rri` (`D = low32(sub64(S, I))`) | `SUB Wd, Ws, #imm` writes the difference modulo 2³², with zeros above. |
+| `ArmAgree.agree_svc0` | `svc0` (`syscall`) | `SVC #0` decodes to a system call. The interpreter of single instructions gives it no result; `Exec.lean` says what the calls of a whole program do. |
 
-All 77 theorems depend only on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`),
+All the theorems depend only on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`),
 with no `sorry`, no `admit`, no `maxHeartbeats`, no `maxRecDepth`, and no `bv_decide` axioms.
 
 ## What else is checked
@@ -99,13 +112,13 @@ is opaque to the Lean kernel, `Agree.lean` states each row's parsed effect as a 
 the register-name lookup results as hypotheses. Two executable tests close that link against the live
 files:
 
-- `CheckMain.lean` (`agree-check`) reads `../arm64.tab` through `Ode.readTable`, checks that the table
-  has 73 rows and that every single row has the exact effect AST used in `Agree.lean`, and checks
+- `CheckMain.lean` (`agree-check`) reads `../arm64.tab` through `Ode.readTable`, checks that every
+  row of the table has the exact effect AST used in `Agree.lean`, and checks
   `Ode.findRow`, `Ode.regOf`, `Ode.vecOf`, and `Ode.readInt` across all 31 general registers, all 32
   vector registers, sample displacements, immediates, shifts, and signed branch offsets.
-- `test_agree.py` runs `agree-check`, compares 2,361 encoded 32-bit words across all 73 rows against
+- `test_agree.py` runs `agree-check`, compares encoded 32-bit words of every row against
   `../word.py` (both `word.decode` and `word.encode`, verifying the proved set equals the full set of
-  rows in `arm64.tab`), and checks `#print axioms` on all 77 theorems.
+  rows in `arm64.tab`), and checks `#print axioms` on every theorem.
 
 ## Known differences between the two models
 

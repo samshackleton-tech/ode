@@ -90,6 +90,11 @@ THEOREMS = [
     "ArmAgree.agree_stnp128",
     "ArmAgree.agree_xar_2d",
     "ArmAgree.agree_mul_rrr",
+    "ArmAgree.agree_add32_rrr",
+    "ArmAgree.agree_sub32_rrr",
+    "ArmAgree.agree_mul32_rrr",
+    "ArmAgree.agree_add32_rri",
+    "ArmAgree.agree_sub32_rri",
     "ArmAgree.agree_svc0",
 ]
 ALLOWED_AXIOMS = "[propext, Classical.choice, Quot.sound]"
@@ -148,7 +153,7 @@ class BuiltChecks(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertEqual(r.stdout.strip(), "agree-check: all 77 rows match arm64.tab")
+        self.assertEqual(r.stdout.strip(), "agree-check: all rows match arm64.tab")
 
     def test_encodings_match_word_py(self):
         r = subprocess.run(

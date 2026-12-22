@@ -352,6 +352,8 @@ def _uop_spec_for_row(row_name, cls, pipe):
         return [(p0, 1.0)], 3.0, True, False, 1
     if cls in ("branch", "call", "ret"):
         return [(pipe["branch_ports"], 1.0)], 1.0, False, False, 1
+    if cls == "mul":                                   # (two of the integer pipes multiply)
+        return [(pipe["alu_ports"][-2:], 1.0)], 3.0, False, False, 1
     return [(pipe["alu_ports"], 1.0)], 1.0, False, False, 1
 
 

@@ -1,6 +1,6 @@
 /-!
-Independent pure-Lean model of ALL 184 encoding ways / 119 rows of `core/x86.tab`,
-live `core/x86.tab` parser (`parseX86Tab`), canonical byte encoder (`encodeWay`),
+Independent pure-Lean model of ALL 184 encoding ways / 119 rows of `x86.tab`,
+`x86.tab` parser (`parseX86Tab`), canonical byte encoder (`encodeWay`),
 and computable pure-Lean mirrors of `x86_decode_spec.ode`.
 -/
 
@@ -190,7 +190,7 @@ def encodeWay (w : TabWay) (bnd : InstBind) : Option (List Nat) :=
               [98, p0, p1, p2]
           some (head ++ [opByte] ++ tail ++ bnd.immBytes)
 
-/-! ## Live `core/x86.tab` parser inside Lean 4 -/
+/-! ## `x86.tab` parser inside Lean 4 -/
 
 private def stripComment (line : String) : String :=
   match line.splitOn "#" with

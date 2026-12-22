@@ -45,12 +45,17 @@ def main (args : List String) : IO Unit := do
     | .ok t => pure t.rows
     | .error e => throw (IO.userError s!"readTable failed: {e}")
 
-  -- 1. Check that ALL 77 rows of arm64.tab match Agree.lean's effect ASTs verbatim.
-  if table.size != 77 then
-    throw (IO.userError s!"expected 77 rows in arm64.tab, found {table.size}")
+  -- 1. Check that every row of arm64.tab match Agree.lean's effect ASTs verbatim.
+  if table.size != 82 then
+    throw (IO.userError s!"expected 82 rows in arm64.tab, found {table.size}")
   checkRow table "svc0" ArmAgree.effectSvc0
   checkRow table "xar_2d" ArmAgree.effectXar2d
   checkRow table "mul_rrr" ArmAgree.effectMulRrr
+  checkRow table "add32_rrr" ArmAgree.effectAdd32Rrr
+  checkRow table "sub32_rrr" ArmAgree.effectSub32Rrr
+  checkRow table "mul32_rrr" ArmAgree.effectMul32Rrr
+  checkRow table "add32_rri" ArmAgree.effectAdd32Rri
+  checkRow table "sub32_rri" ArmAgree.effectSub32Rri
   checkRow table "add_rrr" ArmAgree.effectAddRrr
   checkRow table "ldr64_sp" ArmAgree.effectLdr64Sp
   checkRow table "eor_v" ArmAgree.effectEorV
@@ -727,9 +732,35 @@ def main (args : List String) : IO Unit := do
           if wordsOnly then
             IO.println s!"mul_rrr {hex32 (ArmAgree.encodeMulRrr ⟨i, hi⟩ ⟨s, hs⟩ ⟨p, hp⟩)} {ins}"
 
+  for i in List.range 31 do
+    let s := (i + 7) % 31
+    let p := (i + 19) % 31
+    if h : i < 31 ∧ s < 31 ∧ p < 31 then
+      let d' : Fin 31 := ⟨i, h.1⟩
+      let s' : Fin 31 := ⟨s, h.2.1⟩
+      let p' : Fin 31 := ⟨p, h.2.2⟩
+      for (name, op, w) in [("add32_rrr", ".add32", ArmAgree.encodeAdd32Rrr d' s' p'), ("sub32_rrr", ".sub32", ArmAgree.encodeSub32Rrr d' s' p'),
+                            ("mul32_rrr", ".mul32", ArmAgree.encodeMul32Rrr d' s' p')] do
+        let ins := s!"({op} .x{i} .x{s} .x{p})"
+        checkInstance table name ins (fun b =>
+          Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
+          Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
+          Ode.regOf b "P" == some (ArmAgree.armSlot p))
+        if wordsOnly then IO.println s!"{name} {hex32 w} {ins}"
+      for imm in ([0, 1, 7, 255, 2048, 4095] : List Nat) do
+        if hi : imm < 4096 then
+          for (name, op, w) in [("add32_rri", ".addi32", ArmAgree.encodeAdd32Rri d' s' ⟨imm, hi⟩),
+                                ("sub32_rri", ".subi32", ArmAgree.encodeSub32Rri d' s' ⟨imm, hi⟩)] do
+            let ins := s!"({op} .x{i} .x{s} {imm})"
+            checkInstance table name ins (fun b =>
+              Ode.regOf b "D" == some (ArmAgree.armSlot i) &&
+              Ode.regOf b "S" == some (ArmAgree.armSlot s) &&
+              (b.lookup "I").bind Ode.readInt == some (imm : Int))
+            if wordsOnly then IO.println s!"{name} {hex32 w} {ins}"
+
   checkInstance table "svc0" "(.svc0)" (fun b => b.isEmpty)
   if wordsOnly then
     IO.println s!"svc0 {hex32 ArmAgree.encodeSvc0} (.svc0)"
 
   if !wordsOnly then
-    IO.println "agree-check: all 77 rows match arm64.tab"
+    IO.println "agree-check: all rows match arm64.tab"

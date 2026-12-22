@@ -179,7 +179,7 @@ class IndexLoad:
 
 @dataclass
 class BinOp:
-    op: str      # +, -, *, +%, -%, *%, &, |, ^, <<, >>
+    op: str      # +, -, *, +%, -%, *%, &, |, ^, <<, >>; +%32, -%32, *%32 wrap at 32 bits
     left: object
     right: object
     line: int
@@ -498,6 +498,7 @@ def _const_eval_binop(op, a, b):
     if op == "+%": return (a + b) & M64
     if op == "-%": return (a - b) & M64
     if op == "*%": return (a * b) & M64
+    if op in ("+%32", "-%32", "*%32"): return _const_eval_binop(op[:2], a, b) & 0xFFFFFFFF
     if op == "&": return a & b
     if op == "|": return a | b
     if op == "^": return a ^ b
@@ -1003,12 +1004,12 @@ def _clobber_sensitive_vars(e, is_vec=False):
             if enm not in _used_vars_expr(e.cond) and enm not in _used_vars_expr(e.then_e):
                 u.discard(enm)
         return u
-    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|", "^"):
+    if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*", "/", "%", "<<", ">>", "&", "|", "^"):
         if isinstance(e.left, Var) and isinstance(e.right, Num):
             return set()
-        if e.op in ("+", "+%", "*", "&", "|", "^") and isinstance(e.left, Num) and isinstance(e.right, Var):
+        if e.op in ("+", "+%", "+%32", "*", "&", "|", "^") and isinstance(e.left, Num) and isinstance(e.right, Var):
             return set()
-        if e.op in ("+", "-", "+%", "-%", "*", "&", "|", "^") and isinstance(e.left, Var) and isinstance(e.right, Var):
+        if e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*", "&", "|", "^") and isinstance(e.left, Var) and isinstance(e.right, Var):
             if is_vec:
                 return set()
             return {e.right.name} if e.right.name != e.left.name else set()

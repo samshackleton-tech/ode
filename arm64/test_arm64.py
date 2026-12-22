@@ -25,7 +25,6 @@ def _load_local(mod_name, path):
 cross = _load_local("_arm64_cross", HERE / "cross.py")
 
 ARM = platform.machine() in ("arm64", "aarch64")
-ROWS = 77
 BRANCHES = {"b": "b", "b_eq": "b.eq", "b_ne": "b.ne", "b_hs": "b.hs", "b_lo": "b.lo", "b_hi": "b.hi", "b_ls": "b.ls"}
 CONTROL_FLOW = [*BRANCHES, "bl", "ret", "svc0"]
 
@@ -83,8 +82,7 @@ class Words(unittest.TestCase):
         cls.ways = word.ways(cls.rows)
 
     def test_the_table_is_read(self):
-        self.assertEqual(len(self.rows), ROWS)
-        self.assertEqual(len(self.ways), ROWS)
+        self.assertEqual(len(self.ways), len(self.rows))
         self.assertEqual([row.name for row in self.rows if row.asm == "-"], CONTROL_FLOW)
 
     def test_standalone_package_has_no_ode_verifier_dependencies(self):
@@ -220,7 +218,7 @@ class Processor(unittest.TestCase):
             # A failed build or a partial run is not evidence against a changed row.
             self.assertTrue(report.is_file(), r.stderr[-300:])
             summary = json.loads(report.read_text())
-        rows = ROWS - len(CONTROL_FLOW)
+        rows = len(table.read(word.TABLE)) - len(CONTROL_FLOW)
         self.assertEqual(summary["rows not run"], CONTROL_FLOW)
         self.assertEqual(summary["rows run"], rows)
         self.assertEqual(summary["instances"], 2 * cases * rows)

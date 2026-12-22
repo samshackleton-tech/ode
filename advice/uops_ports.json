@@ -5291,6 +5291,306 @@
         "uops_name": "XOR_31 (R64, R64)",
         "zero_idiom": true
       }
+    },
+    "add32_ri": {
+      "ADL-P": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "ADD (R32, I8)"
+      },
+      "EMR": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "ADD (R32, I8)"
+      },
+      "ICL": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD (R32, I8)"
+      },
+      "ZEN3": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD (R32, I8)"
+      },
+      "ZEN4": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD (R32, I8)"
+      },
+      "ZEN5": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD (R32, I8)"
+      }
+    },
+    "add32_rr": {
+      "ADL-P": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "ADD_01 (R32, R32)"
+      },
+      "EMR": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "ADD_01 (R32, R32)"
+      },
+      "ICL": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156",
+        "tp": 0.31,
+        "uops": 1,
+        "uops_name": "ADD_01 (R32, R32)"
+      },
+      "ZEN3": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD_01 (R32, R32)"
+      },
+      "ZEN4": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD_01 (R32, R32)"
+      },
+      "ZEN5": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "ADD_01 (R32, R32)"
+      }
+    },
+    "imul32_rr": {
+      "ADL-P": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "1*p1",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R32, R32)"
+      },
+      "EMR": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "1*p1",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R32, R32)"
+      },
+      "ICL": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "1*p1",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R32, R32)"
+      },
+      "ZEN3": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R32, R32)"
+      },
+      "ZEN4": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R32, R32)"
+      },
+      "ZEN5": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.33,
+        "uops": 1,
+        "uops_name": "IMUL (R32, R32)"
+      }
+    },
+    "imul64_rr": {
+      "ADL-P": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "1*p1",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R64, R64)"
+      },
+      "EMR": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "1*p1",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R64, R64)"
+      },
+      "ICL": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "1*p1",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R64, R64)"
+      },
+      "ZEN3": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R64, R64)"
+      },
+      "ZEN4": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 1.0,
+        "uops": 1,
+        "uops_name": "IMUL (R64, R64)"
+      },
+      "ZEN5": {
+        "lat": 3.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.33,
+        "uops": 1,
+        "uops_name": "IMUL (R64, R64)"
+      }
+    },
+    "sub32_ri": {
+      "ADL-P": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "SUB (R32, I8)"
+      },
+      "EMR": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "SUB (R32, I8)"
+      },
+      "ICL": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB (R32, I8)"
+      },
+      "ZEN3": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB (R32, I8)"
+      },
+      "ZEN4": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB (R32, I8)"
+      },
+      "ZEN5": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB (R32, I8)"
+      }
+    },
+    "sub32_rr": {
+      "ADL-P": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "SUB_29 (R32, R32)"
+      },
+      "EMR": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156B",
+        "tp": 0.2,
+        "uops": 1,
+        "uops_name": "SUB_29 (R32, R32)"
+      },
+      "ICL": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "1*p0156",
+        "tp": 0.31,
+        "uops": 1,
+        "uops_name": "SUB_29 (R32, R32)"
+      },
+      "ZEN3": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB_29 (R32, R32)"
+      },
+      "ZEN4": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB_29 (R32, R32)"
+      },
+      "ZEN5": {
+        "lat": 1.0,
+        "mem_lat": null,
+        "ports_raw": "",
+        "tp": 0.25,
+        "uops": 1,
+        "uops_name": "SUB_29 (R32, R32)"
+      }
     }
   }
 }

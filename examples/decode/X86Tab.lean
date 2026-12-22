@@ -2,7 +2,7 @@ import X86TabSound2
 import X86TabCompleteLeg2
 
 /-!
-# Top-level live-table soundness, completeness, and prefix-free uniqueness for `core/x86.tab`
+# Top-level live-table soundness, completeness, and prefix-free uniqueness for `x86.tab`
 
 Combines `X86TabSound2.decOne_sound` (all 184 ways sound) and
 `X86TabCompleteLeg2.decOne_complete` (all 184 ways complete) into live-table theorems
@@ -252,7 +252,7 @@ private theorem split_slice {b enc : List Nat} {at_ : Nat}
   rw [← h2] at h1
   refine ⟨by rw [List.append_assoc]; exact h1.symm, by simp [Nat.min_eq_left (show at_ ≤ b.length by omega)]⟩
 
-/-- Prefix-free unambiguous grammar across all 184 ways of `core/x86.tab`:
+/-- Prefix-free unambiguous grammar across all 184 ways of `x86.tab`:
 any two valid encodings at the same offset of a byte stream have identical `TabWay` and bytes! -/
 theorem x86_decode_prefix_agree {w1 w2 : TabWay} {bnd1 bnd2 : InstBind} {enc1 enc2 b : List Nat} {at_ : Nat}
     (hw1 : w1 ∈ specWays) (hw2 : w2 ∈ specWays)
@@ -289,7 +289,7 @@ theorem x86_decode_complete_of_tab (tabText : String) (htab : tabMatchesX86Tab t
   rw [← hb, hlen] at hd
   exact ⟨tabMatchesX86Tab_sound htab, hd⟩
 
-/-- Live-table soundness & uniqueness: any nonzero `decOne b at_` comes from a UNIQUE way in `core/x86.tab`. -/
+/-- Live-table soundness & uniqueness: any nonzero `decOne b at_` comes from a UNIQUE way in `x86.tab`. -/
 theorem x86_decode_sound_of_tab (tabText : String) (htab : tabMatchesX86Tab tabText = true)
     {b : List Nat} {at_ : Nat} (hb : ∀ x ∈ b, x < 256)
     (hnz : decOne b at_ ≠ 0) :
@@ -308,7 +308,7 @@ theorem x86_decode_sound_of_tab (tabText : String) (htab : tabMatchesX86Tab tabT
   intro w' hw' bnd' enc' he' hbd' hs'
   exact x86_decode_prefix_agree hw' hw he' he hbd' hbd hs' hs
 
-/-- Live-table rejection completeness: `decOne b at_ = 0` iff NO way in `core/x86.tab` matches at `at_`. -/
+/-- Live-table rejection completeness: `decOne b at_ = 0` iff NO way in `x86.tab` matches at `at_`. -/
 theorem x86_decode_zero_iff_of_tab (tabText : String) (htab : tabMatchesX86Tab tabText = true)
     {b : List Nat} {at_ : Nat} (hb : ∀ x ∈ b, x < 256) :
     parseX86Tab tabText = .ok specWays ∧

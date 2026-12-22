@@ -1,5 +1,5 @@
 // High-Level Ode proof-carrying AArch64 instruction decoder (`arm64_decode_word`).
-// Pure scalar (`needs=none`), covers ALL 77 rows of `arm64/arm64.tab`,
+// Pure scalar (`needs=none`), covers ALL 77 rows of `arm64.tab`,
 // identical 52-char canonical contract ID on both x86-64 and AArch64.
 
 use spec = "arm64_decode_spec.ode"

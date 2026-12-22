@@ -156,6 +156,20 @@ mov32_rm     | mov D32, [B64 + N]      | .mov 32 (.reg .D) (.mem .B N) | D = low
              = 8B /r ; reg=D mem=B+N
 mov32_mr     | mov [B64 + N], S32      | .mov 32 (.mem .B N) (.reg .S) | mem32(B, N) = low32(S)
              = 89 /r ; reg=S mem=B+N
+add32_rr     | add D32, S32            | .add 32 (.reg .D) (.reg .S)   | D = low32(add64(D, S)); zf = unknown; cf = unknown
+             = 01 /r ; rm=D reg=S
+add32_ri     | add D32, I              | .add 32 (.reg .D) (.imm I)    | D = low32(add64(D, I)); zf = unknown; cf = unknown
+             = 83 /0 sb ; rm=D imm=I
+             = 81 /0 id ; rm=D imm=I
+             = 05 id ; D=rax imm=I
+sub32_rr     | sub D32, S32            | .sub 32 (.reg .D) (.reg .S)   | D = low32(sub64(D, S)); zf = unknown; cf = unknown
+             = 29 /r ; rm=D reg=S
+sub32_ri     | sub D32, I              | .sub 32 (.reg .D) (.imm I)    | D = low32(sub64(D, I)); zf = unknown; cf = unknown
+             = 83 /5 sb ; rm=D imm=I
+             = 81 /5 id ; rm=D imm=I
+             = 2D id ; D=rax imm=I
+imul32_rr    | imul D32, S32           | .imul 32 (.reg .D) (.reg .S)  | D = low32(mul64(D, S)); zf = unknown; cf = unknown
+             = 0F AF /r ; reg=D rm=S
 or32_rr      | or D32, S32             | .or 32 (.reg .D) (.reg .S)    | D = or64(low32(D), low32(S)); zf = unknown; cf = unknown
              = 09 /r ; rm=D reg=S
 and32_ri     | and D32, I              | .and 32 (.reg .D) (.imm I)    | D = and64(low32(D), low32(I)); zf = unknown; cf = unknown

@@ -255,7 +255,9 @@ def write(line, mn, ops):
     if mn == "imul":
         if len(ops) == 2 and ops[0] in G64 and ops[1] in G64:
             return ("fixed", pick("imul64_rr", {"D": G64.index(ops[0]), "S": G64.index(ops[1])}))
-        raise ValueError(f"imul expects two 64-bit registers in x86.tab: {line}")
+        if len(ops) == 2 and ops[0] in G32 and ops[1] in G32:
+            return ("fixed", pick("imul32_rr", {"D": G32.index(ops[0]), "S": G32.index(ops[1])}))
+        raise ValueError(f"imul expects two registers of one size in x86.tab: {line}")
     if mn == "xor":
         if ops[0] == ops[1]:
             return ("fixed", pick("xor64_same", {"D": G64.index(ops[0])}) if ops[0] in G64 else pick("xor32_same", {"D": G32.index(ops[0])}))
@@ -278,7 +280,8 @@ def write(line, mn, ops):
                 return ("fixed", pick(f"{base_row}_rm", {"D": d, "B": b, "N": disp}))
             return ("fixed", pick(f"{base_row}_ri", {"D": d, "I": imm(ops[1], 64)}))
         d = G32.index(ops[0])
-        if mn == "or" and ops[1] in G32: return ("fixed", pick("or32_rr", {"D": d, "S": G32.index(ops[1])}))
+        if mn in ("add", "sub", "or") and ops[1] in G32: return ("fixed", pick(f"{mn}32_rr", {"D": d, "S": G32.index(ops[1])}))
+        if mn in ("add", "sub") and "[" not in ops[1]: return ("fixed", pick(f"{mn}32_ri", {"D": d, "I": imm(ops[1], 32)}))
         if mn == "and":
             v = imm(ops[1], 32)
             return ("fixed", pick("and32_ri", {"D": d, "I": (v - (1 << 32)) & table.M64 if v >= 0xFFFFFF80 else v}))

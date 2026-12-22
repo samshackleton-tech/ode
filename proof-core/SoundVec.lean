@@ -206,27 +206,6 @@ private theorem splitTermCoeffs_spec {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
           rw [hdot]
           exact ih_eq
 
-theorem knownDivRem_mem {v : Nat} : ∀ {ks : List Known} {x : Row}, knownDivRem v ks = some x → ∃ q, q + 1 = v ∧ Known.div x W32i q ∈ ks
-  | [], _, h => by simp [knownDivRem] at h
-  | k :: rest, x, h => by
-    cases k with
-    | div x' m q =>
-      simp only [knownDivRem] at h
-      split at h
-      next hm =>
-        injection h with hx; subst hx
-        simp only [Bool.and_eq_true, beq_iff_eq] at hm
-        obtain ⟨hm1, hm2⟩ := hm
-        subst hm1
-        exact ⟨q, hm2, List.mem_cons_self ..⟩
-      next =>
-        obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
-        exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
-      simp only [knownDivRem] at h
-      obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
-      exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
-
 private theorem sumTerms_ext {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T T' : List Node}
     (hw : WFT T) (he : Ext T T') : ∀ (xs : List (Nat × Nat)), (∀ j ∈ xs.map Prod.fst, j < T.length) →
     sumTerms (den inp ρ T') xs = sumTerms (den inp ρ T) xs
@@ -235,36 +214,36 @@ private theorem sumTerms_ext {inp : Nat → Nat → Nat} {ρ : Nat → Int} {T T
     simp only [sumTerms]
     rw [den_ext hw he (hlt j (by simp)), sumTerms_ext hw he xs (fun k mk => hlt k (by simp [mk]))]
 
-private def resolveDivRem (known : List Known) (r : Row) : Row :=
-  let w0 := Lin.word r
-  match (if w0.constant == 0 then varIdx w0.coeff 0 else none).bind (fun v => knownDivRem v known) with
-  | some x => x
-  | none => r
-
-private theorem resolveDivRem_sound {ρ : Nat → Int} {nv : Nat} {known : List Known} {r : Row}
-    (hb : bounded nv r)
-    (hdiv : ∀ v x, knownDivRem v known = some x → bounded nv x ∧ ρ v = ev ρ x % W32i) :
-    bounded nv (resolveDivRem known r) ∧ ev ρ (resolveDivRem known r) % W32i = ev ρ r % W32i := by
-  unfold resolveDivRem
-  dsimp only
-  cases hx : ((if (Lin.word r).constant == 0 then varIdx (Lin.word r).coeff 0 else none).bind fun v => knownDivRem v known) with
-  | none => exact ⟨hb, rfl⟩
-  | some x =>
-    cases hc : ((Lin.word r).constant == 0) with
-    | false => simp [hc] at hx
-    | true =>
-      have hc0 : (Lin.word r).constant = 0 := beq_iff_eq.mp hc
-      simp only [hc, ↓reduceIte] at hx
-      cases hvi : varIdx (Lin.word r).coeff 0 with
-      | none => simp [hvi] at hx
-      | some v =>
-        simp only [hvi, Option.bind_some] at hx
-        obtain ⟨hbx, hρv⟩ := hdiv v x hx
-        have hdot := varIdx_dot (Lin.word r).coeff 0 v ρ hvi
-        have ew : ev ρ (Lin.word r) = ρ v := by
-          show Arithmetic.dot (Lin.word r).coeff ρ + (Lin.word r).constant = ρ v
-          rw [hc0, Int.add_zero]; simpa using hdot
-        exact ⟨hbx, by rw [← ev_word ρ r, ew, hρv, Int.emod_emod]⟩
+theorem dropRems_sound {ρ : Nat → Int} {nv : Nat} : ∀ (known : List Known) (r : Row), bounded nv r →
+    (∀ x q, Known.div x W32i q ∈ known → bounded nv x ∧ ρ (q + 1) = ev ρ x % W32i) →
+    bounded nv (dropRems known r) ∧ ev ρ (dropRems known r) % W32i = ev ρ r % W32i
+  | [], r, hb, _ => ⟨hb, rfl⟩
+  | k :: more, r, hb, hdiv => by
+    have hmore := fun x q m => hdiv x q (List.mem_cons_of_mem k m)
+    cases k with
+    | div x m q =>
+      simp only [dropRems]
+      split
+      next hc =>
+        simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at hc
+        obtain ⟨hm, hc⟩ := hc
+        subst hm
+        obtain ⟨hbx, hq⟩ := hdiv x q (List.mem_cons_self ..)
+        have hlt : q + 1 < r.coeff.length := by
+          rcases Nat.lt_or_ge (q + 1) r.coeff.length with h | h
+          · exact h
+          · exact absurd (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]; rfl) hc
+        have IH := dropRems_sound more _ (bounded_add hb (bounded_scale (r.coeff.getD (q + 1) 0)
+          (bounded_sub hbx (bounded_var (Nat.lt_of_lt_of_le hlt hb))))) hmore
+        refine ⟨IH.1, IH.2.trans ?_⟩
+        rw [ev_add, ev_scale, ev_sub, ev_var, hq]
+        have hz : (ev ρ x - ev ρ x % W32i) % W32i = 0 := by
+          have := Int.emod_add_mul_ediv (ev ρ x) W32i
+          rw [show ev ρ x - ev ρ x % W32i = W32i * (ev ρ x / W32i) by omega, Int.mul_emod_right]
+        rw [Int.add_emod, Int.mul_emod, hz, Int.mul_zero, Int.zero_emod, Int.add_zero, Int.emod_emod]
+      next => exact dropRems_sound more r hb hmore
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+      exact dropRems_sound more r hb hmore
 
 /-- An empty sum is the zero word. A single term with coefficient one
     already has the right value; no new term is needed. -/
@@ -283,10 +262,10 @@ theorem wSum_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t :
 theorem wAtomK_step {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {nv : Nat} {known : List Known} {t : Tab} {r : Row}
     (ok : TableOk nv t.list) (hb : bounded nv r)
     (hkn : ∀ v id, knownVarTerm v known = some id → id < t.list.length ∧ ρ v = (den (inpOf ctx s0) ρ t.list id : Int))
-    (hdiv : ∀ v x, knownDivRem v known = some x → bounded nv x ∧ ρ v = ev ρ x % W32i) :
+    (hdiv : ∀ x q, Known.div x W32i q ∈ known → bounded nv x ∧ ρ (q + 1) = ev ρ x % W32i) :
     Step (inpOf ctx s0) ρ nv t.list (wAtomK known r t).2.list (wAtomK known r t).1 (ev ρ r % W32i).toNat := by
-  let r' := resolveDivRem known r
-  have hr' : bounded nv r' ∧ ev ρ r' % W32i = ev ρ r % W32i := resolveDivRem_sound hb hdiv
+  let r' := dropRems known r
+  have hr' : bounded nv r' ∧ ev ρ r' % W32i = ev ρ r % W32i := dropRems_sound known r hb hdiv
   have hbw : bounded nv (Lin.word r') := bounded_word hr'.1
   have hevw : ev ρ (Lin.word r') % W32i = ev ρ r % W32i := (ev_word ρ r').trans hr'.2
   have hspec := splitTermCoeffs_spec ok.wf hkn (Lin.word r').coeff 0
@@ -369,11 +348,9 @@ theorem wAtomK_step_of {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
     have hwf := wf.known _ hm
     have hho := H.known _ hm
     exact ⟨Nat.lt_of_lt_of_le hwf.2 he.le, by rw [den_ext wf.words.table he hwf.2]; exact hho⟩
-  · intro v x hkd
-    obtain ⟨q, hq, hm⟩ := knownDivRem_mem hkd
+  · intro x q hm
     have hwf := wf.known _ hm
     have hho := H.known _ hm (by decide : (0 : Int) < W32i)
-    subst hq
     exact ⟨hwf.1, hho.2⟩
 
 theorem wAdd_step {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t : Tab} {a b : Nat}

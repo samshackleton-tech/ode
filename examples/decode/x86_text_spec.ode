@@ -7,7 +7,7 @@
 // Accepts (`[49, 10]` = "1\n") iff:
 //   - valid little-endian ELF64 header for EM_X86_64 (62), ET_REL or ET_EXEC, valid .shstrtab
 //   - zero extra SHF_EXECINSTR sections outside `.text`, unique `.text` (PROGBITS, EXECINSTR, size > 0, in bounds)
-//   - EVERY byte of `.text` decodes cleanly, variable-length instruction by instruction, under `core/x86.tab`
+//   - EVERY byte of `.text` decodes cleanly, variable-length instruction by instruction, under `x86.tab`
 //     (`dec.dec_one != 0`, exact consumption to `text_end`),
 //   - EVERY instruction's `needs` requirement is allowed by `inp[0]`,
 //   - EVERY relative branch (`jmp`/`jcc` on ET_REL & ET_EXEC, plus `call`/`jmp rel32` on ET_EXEC) targets an

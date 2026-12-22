@@ -5,7 +5,7 @@ use std::hash::Hash;
 
 use num_traits::Zero;
 
-use crate::arith::{r_add, r_const_u64, r_var_idx, r_word, rem_u64_pos, FactList, Int, Row, W32_U64};
+use crate::arith::{r_add, r_const_u64, r_scale, r_sub, r_var, r_word, rem_u64_pos, FactList, Int, Row, W32_U64};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WordNode {
@@ -147,12 +147,16 @@ impl WordTab {
         var_to_term: &HashMap<usize, usize>,
         r: &Row,
     ) -> usize {
-        let w0 = r_word(r);
-        let r_eff = match r_var_idx(&w0).and_then(|v0| known_div_rem.get(&v0)) {
-            Some(orig) => orig,
-            None => r,
-        };
-        let w = r_word(r_eff);
+        // Each remainder by 2^32 in the row is written as the number it is the remainder of. What that was
+        // made from has lower variables, so going down from the highest follows it to the end.
+        let mut w = r_word(r);
+        let mut below = usize::MAX;
+        while let Some((v, c, x)) =
+            w.v.iter().rev().filter(|(v, _)| *v < below).find_map(|(v, c)| Some((*v, c.clone(), known_div_rem.get(v)?)))
+        {
+            w = r_word(&r_add(&w, &r_scale(&c, &r_sub(x, &r_var(v)))));
+            below = v;
+        }
         let mut pulled = false;
         let mut ts: Vec<(usize, u32)> = Vec::new();
         let mut rem: Vec<(usize, Int)> = Vec::with_capacity(w.v.len());

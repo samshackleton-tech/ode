@@ -65,6 +65,16 @@ add_rri      | add D64, S64, I              | .addi .D .S I        | D = add64(S
              = 1 0 0 100010 0 IIIIIIIIIIII SSSSS DDDDD
 sub_rri      | sub D64, S64, I              | .subi .D .S I        | D = sub64(S, I)
              = 1 1 0 100010 0 IIIIIIIIIIII SSSSS DDDDD
+add32_rrr    | add D32, S32, P32            | .add32 .D .S .P      | D = low32(add64(S, P))
+             = 0 0 0 01011 00 0 PPPPP 000000 SSSSS DDDDD
+sub32_rrr    | sub D32, S32, P32            | .sub32 .D .S .P      | D = low32(sub64(S, P))
+             = 0 1 0 01011 00 0 PPPPP 000000 SSSSS DDDDD
+mul32_rrr    | mul D32, S32, P32            | .mul32 .D .S .P      | D = low32(mul64(S, P))
+             = 0 00 11011 000 PPPPP 0 11111 SSSSS DDDDD
+add32_rri    | add D32, S32, I              | .addi32 .D .S I      | D = low32(add64(S, I))
+             = 0 0 0 100010 0 IIIIIIIIIIII SSSSS DDDDD
+sub32_rri    | sub D32, S32, I              | .subi32 .D .S I      | D = low32(sub64(S, I))
+             = 0 1 0 100010 0 IIIIIIIIIIII SSSSS DDDDD
 lsl_ri       | lsl D64, S64, I              | .lsl .D .S I         | D = shl64(S, I)
              = 1 10 100110 1 rrrrrr ssssss SSSSS DDDDD ; I=64-r I=63-s
 lsr_ri       | lsr D64, S64, I              | .lsr .D .S I         | D = shr64(S, I)

@@ -1,5 +1,5 @@
 // High-Level Ode proof-carrying variable-length x86-64 instruction decoder (`x86_decode_one`).
-// Pure scalar (`needs=none`), covers ALL 184 ways / 119 rows of `core/x86.tab`,
+// Pure scalar (`needs=none`), covers ALL 184 ways / 119 rows of `x86.tab`,
 // identical 52-char canonical contract ID on both x86-64 and AArch64.
 
 use spec = "x86_decode_spec.ode"

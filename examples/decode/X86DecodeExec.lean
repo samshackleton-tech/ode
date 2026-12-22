@@ -5,7 +5,7 @@ import X86ExecBridge
 /-!
 # Recipient soundness receipt for `x86_decode_one` and `x86-decode-check`
 
-Anchors BOTH proof-carrying artifacts directly to the LIVE `core/x86.tab` file
+Anchors BOTH proof-carrying artifacts directly to the `x86.tab` file
 (`X86Tab.tabMatchesX86Tab`) inside Lean 4:
 1. `one_receive`: checks `x86_decode.o` (`zbkq7szk...`) via `Ode.verify_all_sound`,
    all 24 canonical equations (`X86OneBridge.f0_gives`), and the universal live-table

@@ -3510,6 +3510,9 @@ private theorem CallMutPost.of_eq {ctx : Ctx} {s0 : State} {c : Contract} {entry
       (hmem k' mv' bc' m).imp_right (fun ⟨hm1, h2, h3⟩ => ⟨hm ▸ hm1, h2, h3⟩),
       fun hb => ⟨(hbc hb).1, by rw [← hcfo, ← hcmo]; exact (hbc hb).2⟩⟩
 
+-- (What `wAtomK` gives is known by `wAtomK_step_of`; Lean need not work it out.)
+attribute [local irreducible] wAtomK
+
 /-- **Eight bytes of a number stored into a run given to write, as two words**: the store is allowed, and
 what the verifier then holds is so of the machine's state after it. -/
 theorem symStore8_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s' : Sym} {w n base : Nat} {name : String}

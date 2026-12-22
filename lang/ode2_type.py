@@ -1122,9 +1122,10 @@ class _CodeTypes(Types):
 
 
 def _check_narrow_wraps(fn, tm, src):
-    """`+%`, `-%`, `*%` and `~` of narrow values: on a machine they work on whole registers, and the bits above the
-    width stay until something cuts them off. A store of that width does, and so do a mask and `uN(...)`; where
-    nothing does, the source has to say it, for it is an instruction of its own."""
+    """`+%`, `-%` and `*%` of narrow values. At 32 bits a machine has instructions for them: they are marked here for
+    the compiler to take those. At 8 and 16 bits it works on whole registers, and the bits above the width stay
+    until something cuts them off. A store of that width does, and so do a mask and `uN(...)`; where nothing does,
+    the source has to say it, for it is an instruction of its own."""
     from ode2_ocl import format_expr
     types = _CodeTypes(tm)
 
@@ -1133,7 +1134,10 @@ def _check_narrow_wraps(fn, tm, src):
         if isinstance(e, BinExpr):
             low, rest = e.op in ("+%", "-%", "*%", "+", "-", "*", "&", "|", "^"), None
             if e.op in ("+%", "-%", "*%"):
-                cut_off(e, env, keeps)
+                if types.type_of(e, env) == 32:
+                    e.bits = rest = 32
+                else:
+                    cut_off(e, env, keeps)
             if e.op == "&":
                 for mask in (e.lhs, e.rhs):
                     k = eval_const_int(mask, tm.consts) if isinstance(mask, (IntLit, IdentExpr)) else None
@@ -1143,8 +1147,6 @@ def _check_narrow_wraps(fn, tm, src):
             value(e.lhs, env, rest if low or e.op == "<<" else None)
             value(e.rhs, env, rest if low else None)
         elif isinstance(e, UnaryExpr):
-            if e.op == "~":
-                cut_off(e, env, keeps)
             value(e.expr, env, None if e.op == "!" else keeps)
         elif isinstance(e, CallExpr):
             nm = e.callee.name if isinstance(e.callee, IdentExpr) else None

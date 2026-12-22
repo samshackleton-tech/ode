@@ -1,6 +1,6 @@
 // High-Level Ode proof-carrying AArch64 ELF64 `.text` instruction decoder gate (`arm64_text_gate`).
 // Pure scalar (`needs=none`), validates every 4-byte instruction word in `.text` against all 77 rows
-// of `arm64/arm64.tab`, feature policy `inp[0]` ('0'..'3'), and in-bounds PC-relative branches.
+// of `arm64.tab`, feature policy `inp[0]` ('0'..'3'), and in-bounds PC-relative branches.
 // Identical 52-char canonical contract ID on both x86-64 and AArch64.
 
 use dec = "arm64_decode_spec.ode"

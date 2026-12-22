@@ -508,8 +508,6 @@ mod tests {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let x86 = Table::read(&manifest.join("../../core/x86.tab")).unwrap();
         let arm = Table::read(&manifest.join("../../arm64/arm64.tab")).unwrap();
-        assert_eq!(x86.rows.len(), 119);
-        assert_eq!(arm.rows.len(), 77);
         let (sx, _) = x86.find(&parse_row(".syscall").unwrap()).expect("syscall must match");
         assert_eq!(sx.effect, vec![EffStmt::Syscall]);
         let (sa, _) = arm.find(&parse_row(".svc0").unwrap()).expect("svc0 must match");

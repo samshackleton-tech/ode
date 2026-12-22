@@ -29,6 +29,7 @@ import ode2_ocl
 import ode2_parse as P
 import ode2_type
 import ode_tool
+import odec
 from refute_conc import _parse_arg_kind, _to_int
 
 VERIFIERS = {"odeverify": ROOT / "proof-core" / ".lake" / "build" / "bin" / "odeverify",
@@ -435,19 +436,69 @@ class TestMeaning(unittest.TestCase):
                             else:
                                 self.assertNotEqual(res["verdict"], "shown", str(res)[:600])
 
-    def test_06_a_wrap_of_narrow_values_is_cut_where_the_source_says_so(self):
+    def test_06_a_wrap_of_bytes_is_cut_where_the_source_says_so(self):
         def check(body, ret="u64"):
-            source = f'fn go(out o: [1]u32, x: u32, y: u32) -> {ret}\n    ensures result == 0, o == [0]\n    stack(0)\n{{\n    o[0] := 0\n    {body}\n}}\n'
+            source = f'fn go(out o: [1]u8, x: u8, y: u8, w: u32) -> {ret}\n    ensures result == 0, o == [0]\n    stack(0)\n{{\n    o[0] := 0\n    {body}\n}}\n'
             ode2_type.check_module(P.parse_ode2(source, src="m.ode"))
-        for body, op in (("let s: u32 = x +% y\n    return u64(s)", "x +% y"), ("return x *% 3", "x *% 3"), ("return ~x", "~x"),
-                         ("return u64(x -% y) >> 1", "x -% y")):
+        for body, op in (("let s: u8 = x +% y\n    return u64(s)", "x +% y"), ("return x *% 3", "x *% 3"),
+                         ("return u64(x -% y) >> 1", "x -% y"), ("return u64((x +% y) +% w)", "x +% y")):
             with self.subTest(body), self.assertRaises(ode2_type.Ode2TypeErr) as cm:
                 check(body)
-            self.assertIn(f"`{op}` on `u32` values leaves more than 32 bits in the register, and nothing here cuts them off; "
-                          f"write `u32({op})`", str(cm.exception))
-        for body in ("return u64(u32(x +% y))", "o[0] := x +% y\n    return 0", "return u64((x +% y) & 255)", "return u64(u32(~x))"):
+            self.assertIn(f"`{op}` on `u8` values leaves more than 8 bits in the register, and nothing here cuts them off; "
+                          f"write `u8({op})`", str(cm.exception))
+        for body in ("return u64(u8(x +% y))", "o[0] := x +% y\n    return 0", "return u64((x +% y) & 255)", "return u64(~x)", "return u64(w +% w)"):
             with self.subTest(body):
                 check(body)
+
+    def test_07_a_wrap_of_words_is_one_instruction(self):
+        """`+%`, `-%` and `*%` of `u32` values: one 32-bit instruction each, with or without `u32(...)` around it, and
+        what the machine computes is what the contract says."""
+        programs = {
+            "add3": ("x +% y +% z", ["add", "add"]), "less": ("x -% y", ["sub"]), "times": ("x *% y", ["mul"]),
+            "cut": ("u32(x +% y)", ["add"]), "step": ("x *% 1664525 +% 1013904223", ["mul", "add"]), "minus": ("x -% 7", ["sub"]),
+            "mixed": ("(x ^ y) +% (z & 65535)", ["add"]), "wide": ("u32(u64(x) +% u64(y))", []),
+        }
+        for name, (expr, want) in programs.items():
+            source = f'extern "C" fn {name}(x: u32, y: u32, z: u32) -> u32\n    ensures result == {expr}\n    stack(0)\n{{\n    return {expr}\n}}\n'
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "w.ode"
+                path.write_text(source, encoding="utf-8")
+                for arch in ("x86_64", "arm64"):
+                    with self.subTest(name, arch=arch):
+                        *_, fns = odec.source(source, str(path), target=arch)
+                        lines = [x for x in fns[0][2] if not x.endswith(":")]
+                        narrow = [x for x in lines if x.split()[0] in ("add", "sub", "mul", "imul") and re.match(r"\w+ (e|w\d|r\d+d)", x)]
+                        self.assertEqual([x.split()[0].replace("imul", "mul") for x in narrow], want, lines)
+                        if want:
+                            self.assertFalse(any(re.match(r"mov (e\w+|r\d+d|w\d+), (e|r\d+d|w)", x) for x in lines), lines)
+                        res = ode_tool.run_check(str(path), fn_names=[name], target=arch, verifier="both")
+                        self.assertEqual(res["verdict"], "shown", str(res)[:600])
+        for wrong in ("x +% y +% 1", "x -% y"):              # (a contract that the sum does not keep)
+            source = f'extern "C" fn off(x: u32, y: u32) -> u32\n    ensures result == {wrong}\n    stack(0)\n{{\n    return x +% y\n}}\n'
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "w.ode"
+                path.write_text(source, encoding="utf-8")
+                for arch in ("x86_64", "arm64"):
+                    self.assertNotEqual(ode_tool.run_check(str(path), fn_names=["off"], target=arch, verifier="both")["verdict"], "shown")
+
+    def test_08_a_wrap_inside_a_sum_of_words_is_followed(self):
+        """Each `+%` of the code wraps by itself; the contract has one sum. A verifier sees through every wrap inside
+        the sum that a word is, also through one made from another."""
+        sums = {"two": ("a[i] +% k +% 5", "a[i] +% u32(k + 5)"),
+                "five": ("a[i] +% k +% b[i] +% 5 +% a[i]", "b[i] +% a[i] +% a[i] +% u32(k + 5)")}
+        for name, (code, says) in sums.items():
+            code = code.replace("a[i]", "a.u32(4 * i)").replace("b[i]", "b.u32(4 * i)")
+            for off in ("", " +% 1"):
+                source = (f"spec fn f(a: [2]u32, b: [2]u32, k: nat) -> [2]u32 {{ [{says}{off} for i in 0..2] }}\n"
+                          f'extern "C" fn {name}(out d: [2]u32, a: [2]u32, b: [2]u32, k: vartime u32)\n    ensures d == f(a, b, k)\n'
+                          f"    stack(0)\n{{\n    unroll i in 0..2 {{ d.u32(4 * i) := {code} }}\n}}\n")
+                with tempfile.TemporaryDirectory() as d:
+                    path = Path(d) / "s.ode"
+                    path.write_text(source, encoding="utf-8")
+                    for arch in ("x86_64", "arm64"):
+                        with self.subTest(name + off, arch=arch):
+                            res = ode_tool.run_check(str(path), fn_names=[name], target=arch, verifier="both")
+                            self.assertEqual(res["verdict"] == "shown", not off, str(res)[:600])
 
 
 if __name__ == "__main__":

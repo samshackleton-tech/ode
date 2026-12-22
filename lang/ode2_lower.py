@@ -623,7 +623,8 @@ class DirectLowerer:
             cv = eval_const_int(expr, self.tm.consts, self.src)
             if cv is not None and 0 <= cv < (1 << 64):
                 return H.Num(cv, ln)
-            return H.BinOp(expr.op, self._lower_expr_ir(expr.lhs, ctx), self._lower_expr_ir(expr.rhs, ctx), ln)
+            op = expr.op + "32" if expr.bits == 32 else expr.op
+            return H.BinOp(op, self._lower_expr_ir(expr.lhs, ctx), self._lower_expr_ir(expr.rhs, ctx), ln)
         if isinstance(expr, FieldExpr):
             if expr.field == "len":
                 if isinstance(expr.base, IdentExpr) and expr.base.name in ctx["slice_len_map"]:
@@ -683,6 +684,8 @@ class DirectLowerer:
                 if nm == "u16" and len(expr.args) == 1:
                     return H.BinOp("&", self._lower_expr_ir(expr.args[0], ctx), H.Num(0xFFFF, ln), ln)
                 if nm == "u32" and len(expr.args) == 1:
+                    if isinstance(expr.args[0], BinExpr) and expr.args[0].bits == 32:
+                        return self._lower_expr_ir(expr.args[0], ctx)     # (it has wrapped at 32 bits already)
                     return H.BinOp("&", self._lower_expr_ir(expr.args[0], ctx), H.Num(0xFFFFFFFF, ln), ln)
                 if nm == "u64" and len(expr.args) == 1:
                     return self._lower_expr_ir(expr.args[0], ctx)
@@ -765,7 +768,7 @@ class DirectLowerer:
             tail = expr.tail_expr if shadowed else self._rename_var(expr.tail_expr, old, new)
             return Block(stmts, tail, expr.line)
         if isinstance(expr, BinExpr):
-            return BinExpr(expr.op, self._rename_var(expr.lhs, old, new), self._rename_var(expr.rhs, old, new), expr.line)
+            return BinExpr(expr.op, self._rename_var(expr.lhs, old, new), self._rename_var(expr.rhs, old, new), expr.line, expr.bits)
         if isinstance(expr, UnaryExpr):
             return UnaryExpr(expr.op, self._rename_var(expr.expr, old, new), expr.line)
         if isinstance(expr, CallExpr):

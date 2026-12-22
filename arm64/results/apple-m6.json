@@ -1,9 +1,9 @@
 {
  "another word than the table writes": 0,
- "cases a row and way": 200,
+ "cases a row and way": 1000,
  "differ from the processor": 0,
- "faults, as the row says": 193,
- "instances": 16800,
+ "faults, as the row says": 1998,
+ "instances": 144000,
  "machine": "arm64",
  "processor": "Apple M6",
  "rows not run": [
@@ -12,9 +12,12 @@
   "b_ne",
   "b_hs",
   "b_lo",
+  "b_hi",
+  "b_ls",
   "bl",
-  "ret"
+  "ret",
+  "svc0"
  ],
- "rows run": 42,
+ "rows run": 72,
  "system": "Darwin"
 }

@@ -970,50 +970,32 @@ class HLLower:
             else:
                 self.emit(line, f"str {val_r}, [{base}, {disp}]")
 
-    def _emit_add_sub(self, line, op, dst, lhs_reg, rhs_e, wrap=False):
+    def _emit_add_sub(self, line, op, dst, lhs_reg, rhs_e):
         """Emit exact or wrapping add/sub into `dst` (with `lhs_reg` protected across `rhs_e` evaluation)."""
-        is_add = op in ("+", "+%")
-        mn = "add" if is_add else "sub"
+        mn = "add" if op[0] == "+" else "sub"
+        x86 = self.arch == "x86_64"
+        narrow = op.endswith("32")
+        r = (lambda reg: X86_REG32[reg] if x86 else _arm_w(reg)) if narrow else (lambda reg: reg)
+
+        def emit(rhs):
+            if x86 and lhs_reg != dst:
+                self.emit(line, f"mov {dst}, {lhs_reg}")
+            if "%" in op:
+                self.emit(line, "wrap")
+            self.emit(line, f"{mn} {r(dst)}, {rhs}" if x86 else f"{mn} {r(dst)}, {r(lhs_reg)}, {rhs}")
+
         with self._protect(lhs_reg):
             if isinstance(rhs_e, Num):
                 k = rhs_e.val
-                if self.arch == "x86_64":
-                    if lhs_reg != dst:
-                        self.emit(line, f"mov {dst}, {lhs_reg}")
-                    if -(1 << 31) <= k < (1 << 31):
-                        if wrap:
-                            self.emit(line, "wrap")
-                        self.emit(line, f"{mn} {dst}, {k}")
-                    else:
-                        with self._temp_reg(line, avoid=(dst,)) as tr:
-                            self._emit_imm(line, tr, k)
-                            if wrap:
-                                self.emit(line, "wrap")
-                            self.emit(line, f"{mn} {dst}, {tr}")
+                if (0 <= k < 1 << 32 if narrow else -(1 << 31) <= k < 1 << 31) if x86 else 0 <= k <= 4095:
+                    emit(k)
                 else:
-                    if 0 <= k <= 4095:
-                        if wrap:
-                            self.emit(line, "wrap")
-                        self.emit(line, f"{mn} {dst}, {lhs_reg}, {k}")
-                    else:
-                        with self._temp_reg(line, avoid=(dst, lhs_reg)) as tr:
-                            self._emit_imm(line, tr, k)
-                            if wrap:
-                                self.emit(line, "wrap")
-                            self.emit(line, f"{mn} {dst}, {lhs_reg}, {tr}")
+                    with self._temp_reg(line, avoid=(dst, lhs_reg)) as tr:
+                        self._emit_imm(line, tr, k)
+                        emit(r(tr))
                 return
-            avoid_r = (dst,) if (self.arch == "x86_64" and lhs_reg != dst) else ()
-            with self._hold_expr(rhs_e, avoid=avoid_r) as rreg:
-                if self.arch == "x86_64":
-                    if lhs_reg != dst:
-                        self.emit(line, f"mov {dst}, {lhs_reg}")
-                    if wrap:
-                        self.emit(line, "wrap")
-                    self.emit(line, f"{mn} {dst}, {rreg}")
-                else:
-                    if wrap:
-                        self.emit(line, "wrap")
-                    self.emit(line, f"{mn} {dst}, {lhs_reg}, {rreg}")
+            with self._hold_expr(rhs_e, avoid=(dst,) if x86 and lhs_reg != dst else ()) as rreg:
+                emit(r(rreg))
 
     def _emit_const_mul(self, line, dst, lhs_reg, k):
         """Lower constant multiplication `x * k` deterministically via shifts and adds (zero hidden mul)."""
@@ -1084,7 +1066,7 @@ class HLLower:
         touching unsupported operators (`*%`) or out-of-range exact results."""
         if isinstance(e, Num):
             return e
-        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "*", "/", "%", "<<", ">>", "&", "|", "^"):
+        if isinstance(e, BinOp) and e.op in ("+", "-", "+%", "-%", "+%32", "-%32", "*%32", "*", "/", "%", "<<", ">>", "&", "|", "^"):
             l = self._fold_const_num(e.left)
             r = self._fold_const_num(e.right)
             if isinstance(l, Num) and isinstance(r, Num):
@@ -1150,26 +1132,25 @@ class HLLower:
                     raise HLErr(f"{self.src}: line {e.line}: cannot load `{e.width}` into scalar register")
             return
         if isinstance(e, BinOp):
-            if e.op in ("+", "-", "+%", "-%"):
-                wrap = e.op in ("+%", "-%")
+            if e.op in ("+", "-", "+%", "-%", "+%32", "-%32"):
                 lhs_e, rhs_e = e.left, e.right
                 if (
-                    e.op in ("+", "+%")
+                    e.op[0] == "+"
                     and (isinstance(lhs_e, Num) or (isinstance(lhs_e, Var) and self.var_loc.get(lhs_e.name, (None,))[0] != "reg"))
                     and isinstance(rhs_e, BinOp)
                 ):
                     lhs_e, rhs_e = rhs_e, lhs_e
                 if isinstance(lhs_e, Var) and self.var_loc.get(lhs_e.name, (None,))[0] == "reg":
                     lreg = self.var_loc[lhs_e.name][1]
-                    self._emit_add_sub(e.line, e.op, dst, lreg, rhs_e, wrap=wrap)
+                    self._emit_add_sub(e.line, e.op, dst, lreg, rhs_e)
                 elif self._expr_reads_reg(rhs_e, dst):
                     with self._temp_reg(e.line, avoid=(dst,), why=f"left side `{_expr_brief(lhs_e)}` of `{e.op}`") as tr:
                         self._eval_scalar(lhs_e, tr)
-                        self._emit_add_sub(e.line, e.op, dst, tr, rhs_e, wrap=wrap)
+                        self._emit_add_sub(e.line, e.op, dst, tr, rhs_e)
                 else:
                     self._eval_scalar(lhs_e, dst)
                     with self._protect(dst, why=f"left side `{_expr_brief(lhs_e)}` of `{e.op}`"):
-                        self._emit_add_sub(e.line, e.op, dst, dst, rhs_e, wrap=wrap)
+                        self._emit_add_sub(e.line, e.op, dst, dst, rhs_e)
                 return
             if e.op == "*":
                 if isinstance(e.right, Num):
@@ -1294,7 +1275,8 @@ class HLLower:
                     self._eval_scalar(lhs_e, dst)
                     emit_bitop(dst)
                 return
-            if e.op == "*%":
+            if e.op in ("*%", "*%32"):
+                r = (lambda reg: reg) if e.op == "*%" else X86_REG32.get if self.arch == "x86_64" else _arm_w
                 lhs_e, rhs_e = e.left, e.right
                 if isinstance(lhs_e, Num) and not isinstance(rhs_e, Num):
                     lhs_e, rhs_e = rhs_e, lhs_e
@@ -1305,27 +1287,27 @@ class HLLower:
                 ):
                     lhs_e, rhs_e = rhs_e, lhs_e
 
-                def emit_mul64(lreg):
+                def emit_mul(lreg):
                     with self._protect(lreg, why=f"left side `{_expr_brief(lhs_e)}` of `*%`"):
                         if self.arch == "x86_64":
                             avoid_r = (dst,) if lreg != dst else ()
                             with self._hold_expr(rhs_e, avoid=avoid_r, why=f"right side `{_expr_brief(rhs_e)}` of `*%`") as rreg:
                                 if lreg != dst:
                                     self.emit(e.line, f"mov {dst}, {lreg}")
-                                self.emit(e.line, f"imul {dst}, {rreg}")
+                                self.emit(e.line, f"imul {r(dst)}, {r(rreg)}")
                         else:
                             with self._hold_expr(rhs_e, why=f"right side `{_expr_brief(rhs_e)}` of `*%`") as rreg:
-                                self.emit(e.line, f"mul {dst}, {lreg}, {rreg}")
+                                self.emit(e.line, f"mul {r(dst)}, {r(lreg)}, {r(rreg)}")
 
                 if isinstance(lhs_e, Var) and self.var_loc.get(lhs_e.name, (None,))[0] == "reg":
-                    emit_mul64(self.var_loc[lhs_e.name][1])
+                    emit_mul(self.var_loc[lhs_e.name][1])
                 elif self._expr_reads_reg(rhs_e, dst):
                     with self._temp_reg(e.line, avoid=(dst,), why=f"left side `{_expr_brief(lhs_e)}` of `*%`") as tr:
                         self._eval_scalar(lhs_e, tr)
-                        emit_mul64(tr)
+                        emit_mul(tr)
                 else:
                     self._eval_scalar(lhs_e, dst)
-                    emit_mul64(dst)
+                    emit_mul(dst)
                 return
             raise HLErr(f"{self.src}: line {e.line}: unsupported scalar operator `{e.op}`")
         if isinstance(e, Cmp):

@@ -4,14 +4,14 @@
 1. Audits both the `x86_decode_one` ELF64 object (`zbkq7szk...`) and the standalone static
    Linux ELF64 executable `x86-decode-check` (`r3vatnat...`) with both `odeverify` and
    `ode-verify2` against Carol's pinned Accord contracts.
-2. Compiles all 15 Lean 4 modules for the live `core/x86.tab` soundness, completeness,
+2. Compiles all 15 Lean 4 modules for the `x86.tab` soundness, completeness,
    prefix-free uniqueness, and executable-receipt theorems, checks that all 14 exported
    theorems depend strictly on `[propext, Classical.choice, Quot.sound]`, and links the
    native `x86-decode-receipt` binary.
-3. Runs `x86-decode-receipt` directly on the live `core/x86.tab` bytes, Carol's Accord
+3. Runs `x86-decode-receipt` directly on the `x86.tab` bytes, Carol's Accord
    contract bytes, embedded `.accord` bytes, decoded statements, and embedded `.accord.proof`
    certificates (zero compiler, zero prover, zero execution of submitted machine code).
-4. With `--controls`, mutates `core/x86.tab` itself, all 24 `x86_decode_one` equations,
+4. With `--controls`, mutates `x86.tab` itself, all 24 `x86_decode_one` equations,
    all 44 exec equations, bounds, linear preconditions, return intervals, stack budgets,
    `needs(...)`, `.accord` bytes, library proofs, pure-callee proofs, and `_start` proofs
    (85 controls per ISA), requiring every control to be refused.
@@ -44,7 +44,7 @@ ONE_SYM = "accord_" + ONE_CID
 ONE_OCL = HERE / "orders" / f"{ONE_CID}.acc"
 EXEC_CID = "q22pdj7skqwbq34imth6hd4qzrmumf3z6iaaa3l4wgqye65nbata"
 CAROL_EXEC_OCL = HERE / "carol_x86_decode.acc"
-X86_TAB = ROOT / "core" / "x86.tab"
+X86_TAB = HERE / "x86.tab"
 
 LEAN_MODULES = (
     "DecodeEval",
@@ -458,7 +458,7 @@ def run_receipt(one_obj_path, exec_bin_path, *, controls=False, rebuild=False):
                     pp.write_bytes(pf_b)
                 rows.append(f"exec\t{lbl}\t{tp}\t{ep}\t{mp}\t{e_stmt_p}\t{pp}")
 
-            # Live core/x86.tab mutations (3 on one + 3 on exec = 6 controls!)
+            # Live x86.tab mutations (3 on one + 3 on exec = 6 controls!)
             tab_op_flip = tab_text.replace("= REX.W 01 /r", "= REX.W 02 /r", 1)
             assert tab_op_flip != tab_text
             tab_drop_way = "\n".join(

@@ -5,7 +5,7 @@ import Arm64ExecBridge
 /-!
 # Recipient soundness receipt for `arm64_decode_word` and `arm64-decode-check`
 
-Anchors BOTH proof-carrying artifacts directly to the LIVE `arm64/arm64.tab` file
+Anchors BOTH proof-carrying artifacts directly to the `arm64.tab` file
 (`Arm64Tab.checkTabText`) inside Lean 4:
 1. `word_receive`: checks `arm64_decode.o` (`xnm6bewo...`) via `Ode.verify_all_sound`,
    all 14 canonical equations (`Arm64WordBridge.f0_gives`), and the universal `2^32`

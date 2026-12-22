@@ -329,7 +329,7 @@ An address calculation must not wrap. A hash round often must. Table 1 distingui
 
 *Duties of a specification.* Calls and results must match their declared types. A `spec fn` must terminate on its domain. A recursive definition needs a `decreases` measure. The verifiers check the decoded statement, which omits the types of specification formals and results. Review these types, domains and termination separately.
 
-*Widths.* A wrap works at the width of its operands, wherever its result goes: for `x, y: u32`, `u64(x +% y)` is $(x + y) mod 2^32$. Operands of two widths use the wider, and a literal or a `nat` takes the other's width (64 bits if neither has one). Registers hold 64 bits, so the source must cut a narrow wrap: `u32(x +% y)`, a store of that width or a mask. A program without the cut is refused.
+*Widths.* A wrap works at the width of its operands, wherever its result goes: for `x, y: u32`, `u64(x +% y)` is $(x + y) mod 2^32$. Operands of two widths use the wider, and a literal or a `nat` takes the other's width (64 bits if neither has one). At 32 and 64 bits each is one machine instruction. There are none for 8 and 16 bits, so there the source must cut the result: `u8(x +% y)`, a store of that width or a mask. A program without the cut is refused.
 
 *Arrays.* An array of wider elements given to a definition that takes `u8` elements stands for its bytes, low byte first, and a promise may give either. A function that does two things to one array of words can promise each part: `ensures a[0..8] == f(x), a[8..16] == g(y)`. In the order written, the clauses about `a` cover each of its words once. After a call the caller knows each part by its own definition.
 

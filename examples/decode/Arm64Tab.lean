@@ -1,13 +1,13 @@
 /-!
 Independent pure-Lean specification of ALL 77 AArch64 instruction forms in
-`arm64/arm64.tab`, live `arm64/arm64.tab` parser, computable mirrors of
+`arm64.tab`, `arm64.tab` parser, computable mirrors of
 `arm64_decode_spec.ode`, and universal `2^32` soundness, completeness,
 pairwise disjointness, and round-trip encode/decode bijection theorems.
 -/
 
 namespace Arm64Tab
 
-/-! ## Data model matching `arm64/arm64.tab` and `arm64/word.py` -/
+/-! ## Data model matching `arm64.tab` and `arm64/word.py` -/
 
 inductive FieldKind where
   | gpr
@@ -115,7 +115,7 @@ def specRows : List TabRow := [
   ⟨77, "xar_2d", 0xffe00000, 0xce800000, 2, 0, [⟨0, 5, .vec⟩, ⟨5, 5, .vec⟩, ⟨16, 5, .vec⟩, ⟨10, 6, .uimm⟩], false⟩
 ]
 
-/-! ## Live `arm64/arm64.tab` parser inside Lean 4 (zero hand-transcription gap) -/
+/-! ## `arm64.tab` parser inside Lean 4 (zero hand-transcription gap) -/
 
 private def stripComment (line : String) : String :=
   match line.splitOn "#" with
@@ -1183,7 +1183,7 @@ theorem decode_encode_roundtrip (w : Nat) (hw : w < 4294967296) (r : TabRow) (hr
   · exact decode_encode_slice5 w hw r hr hc
   · exact decode_encode_slice6 w r hr hc
 
-/-! ## Master theorem tying live `arm64/arm64.tab` bytes to `decWordOut` -/
+/-! ## Master theorem tying `arm64.tab` bytes to `decWordOut` -/
 
 theorem arm64_decode_word_sound_of_tab (tabText : String) (htab : checkTabText tabText = true)
     (w : Nat) (hw : w < 4294967296) :

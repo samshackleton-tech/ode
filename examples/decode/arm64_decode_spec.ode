@@ -1,5 +1,5 @@
 // Pure specification for Carol's proof-carrying AArch64 instruction decoder (`arm64_decode`).
-// Covers ALL 77 instruction forms of `arm64/arm64.tab` (1-based row numbers 1..77; 0 = refused).
+// Covers ALL 77 instruction forms of `arm64.tab` (1-based row numbers 1..77; 0 = refused).
 // Every constant fits in 16 bits, zero 32-bit mask literals, identical canonical contract on x86-64 and arm64.
 
 spec fn dec_fixed_branch(w: nat) -> nat {

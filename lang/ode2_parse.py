@@ -450,6 +450,7 @@ class BinExpr:
     lhs: object
     rhs: object
     line: int = 1
+    bits: int = 64            # in code: the width at which `+%`, `-%` and `*%` wrap (ode2_type fills it in)
 
 
 @dataclass
