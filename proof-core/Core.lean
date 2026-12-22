@@ -714,16 +714,6 @@ abbrev Tab.size (t : Tab) : Nat := t.arr.size
 /-- The terms of the table of words, in order. -/
 abbrev Sym.terms (s : Sym) : List Node := s.tab.list
 
-/-- What a place says of vector registers: for each lane `x` from 0 to 15, the words in that lane of the
-registers `regs`, in their order, are the list of words the definition `f` gives of the things `args` (in
-which `x` is the lane's number). -/
-structure PlaceLanes where
-  regs : List Nat
-  x : String
-  f : String
-  args : SExpr
-  deriving Inhabited
-
 /-- What a place says of a cell of the frame that a vector was stored to: of the sixty-four bytes that lie
 `off` bytes above the stack pointer, word `x` (from 0 to 15) is the word `e` (in which `x` is the word's
 number). -/
@@ -739,7 +729,6 @@ structure Place where
   keep : List Nat                 -- registers that hold there what they held when the path first came there
   facts : List SExpr
   decreases : SExpr
-  lanes : List PlaceLanes := []   -- what the vector registers hold there
   cells : List PlaceCell := []    -- what cells of the frame hold there
   marked : List Nat := []         -- registers that may depend on values kept out of the trace on a later coming there (they need not on the first)
   markedResult : List Nat := []   -- the same, for the `result depends on` pass (empty by default)
@@ -8316,24 +8305,6 @@ def Sym.general (n : Nat) (p : Place) (s : Sym) : Sym :=
 def placeW (ctx : Ctx) (p : Place) (s : Sym) : List (String × WVal) :=
   p.names.map (fun nr => (nr.1, WVal.num (s.reg nr.2))) ++ wenv ctx.contract
 
-/-- The terms the state holds in lane `i` of these vector registers, where it holds one for each. -/
-def laneTerms (s : Sym) (i : Nat) : List Nat → Option (List Nat)
-  | [] => some []
-  | r :: more =>
-    match (s.vec.lookup r).bind (·[i]?), laneTerms s i more with
-    | some a, some rest => some (a :: rest)
-    | _, _ => none
-
-/-- What the place says of lane `i` is so of this state: the words the definition gives, worked out on the
-terms, are the terms the registers hold in that lane. (No proof is read here.) -/
-def laneShown (ctx : Ctx) (look : Tab) (env : List (String × WVal)) (s : Sym) (L : PlaceLanes) (i : Nat) : Bool :=
-  match weval ctx look s WFUEL ((L.x, .int i) :: env) (.call L.f L.args) with
-  | some (.list l) =>
-    match wordIds look l, laneTerms s i L.regs with
-    | some ids, some held => ids == held
-    | _, _ => false
-  | _ => false
-
 /-- Apply an optional function to every element of a list, failing on the first `none`. -/
 def mapSome {α β : Type} (f : α → Option β) : List α → Option (List β)
   | [] => some []
@@ -8365,39 +8336,6 @@ def supposeCell (ctx : Ctx) (p : Place) (g : Sym) (C : PlaceCell) : V Sym :=
   match cellIds ctx g.tab (placeW ctx p g) g C with
   | some ids => pure { g with spill := (cellRow g C, ids) :: g.spill }
   | none => refuse "what a place says of a cell of the frame is not followed in its general state"
-
-/-- What the place says of vector registers is so of this state, lane by lane. -/
-def lanesShown (ctx : Ctx) (p : Place) (s : Sym) (L : PlaceLanes) : Bool :=
-  (List.range 16).all fun i => laneShown ctx s.tab (placeW ctx p s) s L i
-
-/-- The things the place's definition is used with in lane `i`, as keys: in the state `g`. -/
-def laneKey (ctx : Ctx) (look : Tab) (env : List (String × WVal)) (g : Sym) (L : PlaceLanes) (i : Nat) : Option (List Key) :=
-  match wevalList (weval ctx look g WFUEL ((L.x, .int i) :: env)) L.args with
-  | some vs =>
-    match flatKeys look vs with
-    | some keys => if keys.all (Key.ok g.nvars g.tab.size) then some keys else none
-    | none => none
-  | none => none
-
-/-- The state with what a place says of vector registers taken as known. Each word of each lane is a new
-unknown: with `m` registers, the unknown `g.nvars + m * i + k` is the word in lane `i` of the `k`-th of
-them. The registers hold those words, and the definition, used with the things of each lane (`keys`: lane
-by lane), is known to be that lane's words. (No fact is added of the unknowns: they are used as words only.) -/
-def Sym.withLanes (g : Sym) (L : PlaceLanes) (keys : List (List Key)) : Sym :=
-  let m := L.regs.length
-  let made := termsOf wAtom ((List.range (16 * m)).map fun u => Lin.var (g.nvars + u)) g.tab
-  { g with
-    nvars := g.nvars + 16 * m, tab := made.2,
-    vec := ((List.range m).map fun k => (L.regs.getD k 0, (List.range 16).map fun i => made.1.getD (m * i + k) 0)) ++ g.vec,
-    known := ((List.range 16).map fun i => Known.held L.f (keys.getD i []) ((List.range m).map fun k => made.1.getD (m * i + k) 0)) ++ g.known }
-
-/-- What the place says of vector registers, taken as known of the general state. -/
-def supposeLanes (ctx : Ctx) (p : Place) (g : Sym) (L : PlaceLanes) : V Sym :=
-  if L.f == "len" || own.contains L.f then refuse "a place's lanes are said by a definition of the specification"
-  else
-    match mapSome (laneKey ctx g.tab (placeW ctx p g) g L) (List.range 16) with
-    | some keys => pure (g.withLanes L keys)
-    | none => refuse "what a place says of vector registers is not followed in its general state"
 
 /-- The boundary already held for the run `w` with the list `f(vs)` by an earlier coming to the place; where
 nothing is held of that, `0` for a prefix range or `hi` for a suffix range. -/
@@ -8507,9 +8445,8 @@ def supposeMut (ctx : Ctx) (p : Place) (g0 g : Sym) (clause : String × SExpr ×
       let (mv, g1) ← evalPlaceMut ctx n true MUT_FUEL (placeEnv ctx p g0) g expr
       pure { g1 with muts := setMut g1.muts (.out w) (setMutPutClean quiet mv) quiet }
 
-/-- Apply the non-fact place clauses (lanes, cells, range, muts) to one generalized branch state `g`. -/
+/-- Apply the non-fact place clauses (cells, range, muts) to one generalized branch state `g`. -/
 def finishGeneralBranch (ctx : Ctx) (p : Place) (g0 g : Sym) : V Sym := do
-  let g ← fold (supposeLanes ctx p) g p.lanes
   let g ← fold (supposeCell ctx p) g p.cells
   let g ← supposeRange ctx p g
   fold (supposeMut ctx p g0) g p.muts
@@ -8574,8 +8511,7 @@ def arriveCommon (ctx : Ctx) (kind again vecMsg : String) (p : Place) (first s :
     refuse s!"at the {kind} {p.pc} vector word table changed across arrivals"
   else do
     let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-    if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the {kind} {p.pc} the vector registers are not shown to hold what the place says{again}"
-    else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the {kind} {p.pc} a cell of the frame is not shown to hold what the place says{again}"
+    if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the {kind} {p.pc} a cell of the frame is not shown to hold what the place says{again}"
     else do
       let (_, s1) ← rangeShown ctx p s1
       mutShown ctx kind p (placeEnv ctx p s) s1
@@ -8602,8 +8538,7 @@ def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) 
     refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
   else do
     let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
-    if !(p.lanes.all (lanesShown ctx p s1)) then refuse s!"at the place {p.pc} the vector registers are not shown to hold what the place says"
-    else if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
+    if !(p.cells.all (cellShown ctx p s1)) then refuse s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
     else do
       let (_, s1) ← rangeShown ctx p s1
       let s1 ← mutShown ctx "place" p (placeEnv ctx p s) s1

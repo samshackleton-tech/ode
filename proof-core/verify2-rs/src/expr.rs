@@ -3256,41 +3256,6 @@ fn place_wenv(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<HashMap<St
     Ok(we)
 }
 
-pub fn lanes_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), String> {
-    let we = place_wenv(ctx, pl, st_p)?;
-    for pln in &pl.lanes {
-        let mut call_items = vec![
-            SExpr::Atom("call".to_string()),
-            SExpr::Atom(pln.f_name.clone()),
-        ];
-        call_items.extend(pln.arg_exprs.iter().cloned());
-        let call_e = SExpr::List(call_items);
-        for i in 0..16usize {
-            let mut ne = we.clone();
-            ne.insert(pln.x_var.clone(), WVal::Int(Int::from(i)));
-            let Some(WVal::List(ws)) = weval(ctx, &st_p.tab, st_p, &ne, &call_e, 1000) else {
-                return Err(format!("at place {} vector lanes `{}` do not match lane {i}", pl.pc, pln.f_name));
-            };
-            if ws.len() != pln.vregs.len() {
-                return Err(format!("at place {} vector lanes `{}` do not match lane {i}", pl.pc, pln.f_name));
-            }
-            for (&vr, wv) in pln.vregs.iter().zip(ws.iter()) {
-                let WVal::Word(ps) = wv else {
-                    return Err(format!("at place {} lane {i} is not a word", pl.pc));
-                };
-                let tid = st_p.tab.find_sum(ps)
-                    .ok_or_else(|| format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name))?;
-                let vec_v = st_p.vec.get(&vr)
-                    .ok_or_else(|| format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name))?;
-                if vec_v.get(i) != Some(&tid) {
-                    return Err(format!("at place {} vector register v{vr} lane {i} does not match `{}`", pl.pc, pln.f_name));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn cells_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), String> {
     let we = place_wenv(ctx, pl, st_p)?;
     let sp_diff = r_sub(&st_p.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
@@ -3318,43 +3283,8 @@ pub fn cells_shown(ctx: &FnCtx<'_>, pl: &Place, st_p: &SymState) -> Result<(), S
     Ok(())
 }
 
-pub fn suppose_lanes_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> Result<(), String> {
+pub fn suppose_cells(ctx: &FnCtx<'_>, pl: &Place, st_p: &mut SymState) -> Result<(), String> {
     let we = place_wenv(ctx, pl, st_p)?;
-    for pln in &pl.lanes {
-        if pln.f_name == "len" || is_wown(&pln.f_name) {
-            return Err("a place's lanes must name a specification definition".to_string());
-        }
-        let mut lane_keys = Vec::with_capacity(16);
-        for i in 0..16usize {
-            let mut ne = we.clone();
-            ne.insert(pln.x_var.clone(), WVal::Int(Int::from(i)));
-            let mut vs = Vec::with_capacity(pln.arg_exprs.len());
-            for ae in &pln.arg_exprs {
-                let v = weval(ctx, &st_p.tab, st_p, &ne, ae, 1000)
-                    .ok_or_else(|| format!("at place {} lane {i} arguments not followed", pl.pc))?;
-                vs.push(v);
-            }
-            let ks = flat_keys(&st_p.tab, &vs)
-                .ok_or_else(|| format!("at place {} lane {i} keys not followed", pl.pc))?;
-            if !ks.iter().all(|k| key_ok(k, st_p.nvars, st_p.tab.arr.len())) {
-                return Err(format!("at place {} lane {i} keys not followed", pl.pc));
-            }
-            lane_keys.push(ks);
-        }
-        let m = pln.vregs.len();
-        let base_u = st_p.nvars;
-        st_p.nvars += 16 * m;
-        let made: Vec<usize> = (0..(16 * m))
-            .map(|u| st_p.tab.w_atom(&r_var(base_u + u)))
-            .collect();
-        for (k_r, &vr) in pln.vregs.iter().enumerate() {
-            st_p.vec.insert(vr, (0..16).map(|i| made[m * i + k_r]).collect());
-        }
-        for i in 0..16usize {
-            let vals: Vec<usize> = (0..m).map(|k_r| made[m * i + k_r]).collect();
-            st_p.known_held.add(&pln.f_name, lane_keys[i].clone(), vals);
-        }
-    }
     let sp_diff = r_sub(&st_p.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
     for cl in &pl.cells {
         let c_row = r_add(&sp_diff, &r_const_i64(cl.offset));

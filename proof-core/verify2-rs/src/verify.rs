@@ -17,8 +17,8 @@ use crate::calls::{
 use crate::expr::{
     assume_facts_many, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
     check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
-    eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, is_word32_row, lanes_shown, linpre_row,
-    mut_shown, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells,
+    eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, is_word32_row, linpre_row,
+    mut_shown, range_shown, refute_dead, resolve_each_call, suppose_cells,
     suppose_mut, suppose_range, sym_reveal_reg, w_env, weval, wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
@@ -267,8 +267,7 @@ fn check_arrival(
     for fct in &pl.facts {
         check_fact(ctx, fct, &penv, arr_st, stream)?;
     }
-    if !pl.lanes.is_empty() || !pl.cells.is_empty() {
-        lanes_shown(ctx, pl, arr_st)?;
+    if !pl.cells.is_empty() {
         cells_shown(ctx, pl, arr_st)?;
     }
     range_shown(ctx, pl, &penv, arr_st, stream)?;
@@ -1161,7 +1160,7 @@ fn onward(
             let penv2 = build_place_env(ctx, pl, &gj0, "join place")?;
             let mut gjs = assume_facts_many(ctx, &pl.facts, &penv2, vec![gj0], stream)?;
             for gj in &mut gjs {
-                suppose_lanes_cells(ctx, pl, gj)?;
+                suppose_cells(ctx, pl, gj)?;
                 suppose_range(ctx, pl, &penv2, gj, stream)?;
                 suppose_mut(ctx, pl, &penv2, gj, stream)?;
             }
@@ -1192,8 +1191,7 @@ fn onward(
         for fct in &pl.facts {
             check_fact(ctx, fct, &penv, &mut st, stream)?;
         }
-        if !pl.lanes.is_empty() || !pl.cells.is_empty() {
-            lanes_shown(ctx, pl, &st)?;
+        if !pl.cells.is_empty() {
             cells_shown(ctx, pl, &st)?;
         }
         range_shown(ctx, pl, &penv, &mut st, stream)?;
@@ -1223,7 +1221,7 @@ fn onward(
         let penv2 = build_place_env(ctx, pl, &pst0, "place")?;
         let mut psts = assume_facts_many(ctx, &pl.facts, &penv2, vec![pst0], stream)?;
         for pst in &mut psts {
-            suppose_lanes_cells(ctx, pl, pst)?;
+            suppose_cells(ctx, pl, pst)?;
             suppose_range(ctx, pl, &penv2, pst, stream)?;
             suppose_mut(ctx, pl, &penv2, pst, stream)?;
         }
@@ -2801,7 +2799,6 @@ i 8 12 .ret
             decreases: None,
             wrote: None,
             muts: Vec::new(),
-            lanes: Vec::new(),
             cells: Vec::new(),
             is_join: false,
             drop_wrote: false,

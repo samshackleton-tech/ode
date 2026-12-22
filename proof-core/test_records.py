@@ -330,12 +330,7 @@ class Records:
             with self.subTest(kind=kind):
                 head = f'{kind} {4 if arm else 6}\nkeep '+' '.join(regs)+'\n'
                 self.replay(code, head, True)
-                self.replay(code, head+'lane j = (call empty (name j))\n', False)
-                if not arm:  # The sixteen-lane clause needs a ZMM register.
-                    lane = head+'lane j zmm0 = (call zero (name j))\n'
-                    self.replay(code, lane, True)
-                    self.replay(code, lane+'k 0\n', False)
-                    self.replay(code, lane+'t next\n', False)
+                self.replay(code, head+'lane j zmm0 = (call zero (name j))\n', False)
 
     def test_return_question_site(self):
         x = self.x

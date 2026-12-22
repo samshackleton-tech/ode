@@ -136,7 +136,7 @@ Below is the exact canonical Ode 2.0 `.acc` contract whose 52-character base-32 
 `zwmdaxbjvf2dgrdjcyg6elrsioru5p7cxxg3taknrdea6byti3aa`. Every helper and parameter uses a neutral
 slot (`f0`, `f1`, `a0`, `a1`); author-chosen names live in an optional glossary file.
 
-```ocl
+```accord
 spec fn f1(a0: []u8, a1: nat) -> bool
     requires a1 <= a0.len
     decreases a0.len - a1
@@ -215,7 +215,7 @@ read or written** through `vartime`-qualified types and optional `reveal` clause
 - **Default (no `vartime` qualifier and no `reveal` clause):** No scalar parameter and no buffer byte
   may influence control flow or memory addresses. For example, our `std/xxh64.ode` avalanche
   contract omits `vartime` everywhere:
-  ```ocl
+  ```accord
   contract (a0: u64) -> u64 {
       ensures result == f0(a0)
       stack(32)

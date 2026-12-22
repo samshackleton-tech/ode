@@ -486,14 +486,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
     if t.block == .check then inCheckFn fun c => { c with facts := c.facts ++ [e] }
     else inPlace fun p => { p with facts := p.facts ++ [e] }
   | "decreases" :: _ => do let e ← readSExpr (rest line 1); inPlace fun p => { p with decreases := e }
-  | "lane" :: x :: more => do
-    -- lane X REG … = (call F THING …): in each lane X, the words of the vector registers are what F gives
-    let regs := more.takeWhile (· ≠ "=")
-    if x == "=" || regs.isEmpty then throw s!"refused: a lane needs a name and at least one vector register: {line}"
-    let rs ← regs.mapM vecOrFail
-    match ← readSExpr (rest line (3 + regs.length)) with
-    | .call f args => inPlace fun p => { p with lanes := p.lanes ++ [⟨rs, x, f, args⟩] }
-    | _ => throw s!"refused: a place's lanes are said by the use of a definition: {line}"
   | "cell" :: off :: x :: _ => do
     -- cell OFF X E: of the sixty-four bytes OFF above the stack pointer, word X (0 to 15) is the word E
     match recordNat off with

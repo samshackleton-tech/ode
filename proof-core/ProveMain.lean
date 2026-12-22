@@ -87,18 +87,12 @@ def stepFinishPlace (ctx : Ctx) (st : DriverState) (arr : Array Item) (p : Place
   match cont with
   | .checkDone => .next { st with stack := tail }
   | _ =>
-  let laneErr := match cont with
-    | .arriveJoin _ | .genJoin .. => s!"at the join place {p.pc} the vector registers are not shown to hold what the place says"
-    | .arriveLoop .. => s!"at the place {p.pc} the vector registers are not shown to hold what the place says, on coming there again"
-    | .genLoop .. => s!"at the place {p.pc} the vector registers are not shown to hold what the place says"
-    | .checkDone => ""
   let cellErr := match cont with
     | .arriveJoin _ | .genJoin .. => s!"at the join place {p.pc} a cell of the frame is not shown to hold what the place says"
     | .arriveLoop .. => s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says, on coming there again"
     | .genLoop .. => s!"at the place {p.pc} a cell of the frame is not shown to hold what the place says"
     | .checkDone => ""
-  if !(p.lanes.all (lanesShown ctx p s)) then .err laneErr
-  else if !(p.cells.all (cellShown ctx p s)) then .err cellErr
+  if !(p.cells.all (cellShown ctx p s)) then .err cellErr
   else
     match p.wrote with
     | none => .next { st with stack := .afterRange p s cont :: tail }
@@ -240,8 +234,7 @@ def assumeAtHead (ctx : Ctx) (kind : String) (p : Place) (g0 : Sym) (it : Items)
   let mut out : List Sym := []
   let mut curIt := acc.2
   for g in acc.1 do
-    let (gl, it1) ← (fold (supposeLanes ctx p) g p.lanes curIt).mapError fun msg => (msg, "lanes")
-    let (gc, it2) ← (fold (supposeCell ctx p) gl p.cells it1).mapError fun msg => (msg, "cells")
+    let (gc, it2) ← (fold (supposeCell ctx p) g p.cells curIt).mapError fun msg => (msg, "cells")
     let (gr, it3) ← (supposeRange ctx p gc it2).mapError fun msg => (msg, "writes")
     let (gm, it4) ← (fold (supposeMut ctx p g0) gr p.muts it3).mapError fun msg => (msg, "muts")
     out := out ++ [gm]

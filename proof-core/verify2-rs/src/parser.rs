@@ -144,14 +144,6 @@ pub struct PlaceWrote {
 }
 
 #[derive(Clone, Debug)]
-pub struct PlaceLane {
-    pub vregs: Vec<usize>,
-    pub x_var: String,
-    pub f_name: String,
-    pub arg_exprs: Vec<SExpr>,
-}
-
-#[derive(Clone, Debug)]
 pub struct PlaceCell {
     pub offset: i64,
     pub var: String,
@@ -176,7 +168,6 @@ pub struct Place {
     pub decreases: Option<SExpr>,
     pub wrote: Option<PlaceWrote>,
     pub muts: Vec<(String, SExpr, bool)>,
-    pub lanes: Vec<PlaceLane>,
     pub cells: Vec<PlaceCell>,
     pub is_join: bool,
 }
@@ -891,7 +882,6 @@ enum ProofRecord {
     MarkedFrame(Vec<i64>),
     MarkedFrameResult(Vec<i64>),
     Decreases(SExpr),
-    Lane(PlaceLane),
     Cell(PlaceCell),
     Wrote(PlaceWrote),
     Mut(String, SExpr, bool),
@@ -1069,39 +1059,6 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         .ignore_then(sx.clone())
         .map(ProofRecord::Decreases);
 
-    let non_eq_word = w.clone().filter(|s| s != "=");
-    let lane_rec = kw("lane")
-        .ignore_then(s1.clone())
-        .ignore_then(non_eq_word.clone())
-        .then(s1.clone().ignore_then(non_eq_word).repeated().at_least(1).collect::<Vec<_>>())
-        .then_ignore(s1.clone())
-        .then_ignore(kw("="))
-        .then_ignore(s1.clone())
-        .then(sx.clone())
-        .try_map(|((x_var, vr_names), call_ex), span| {
-            let mut vregs = Vec::with_capacity(vr_names.len());
-            for vr_nm in vr_names {
-                let vr_i = vec_reg_index(&vr_nm)
-                    .ok_or_else(|| Rich::custom(span, format!("invalid vector register `{vr_nm}` in `lane`")))?;
-                vregs.push(vr_i);
-            }
-            match call_ex {
-                SExpr::List(items) if items.len() >= 2 && items[0].as_atom() == Some("call") => {
-                    let f_name = items[1]
-                        .as_atom()
-                        .ok_or_else(|| Rich::custom(span, "malformed `lane` call target"))?
-                        .to_string();
-                    Ok(ProofRecord::Lane(PlaceLane {
-                        vregs,
-                        x_var,
-                        f_name,
-                        arg_exprs: items[2..].to_vec(),
-                    }))
-                }
-                _ => Err(Rich::custom(span, "malformed `lane` call expression")),
-            }
-        });
-
     let cell_rec = kw("cell")
         .ignore_then(s1.clone())
         .ignore_then(uint_tok::<i64>())
@@ -1187,7 +1144,6 @@ fn proof_line_parser<'src>() -> impl Parser<'src, &'src str, ProofRecord, ParseE
         marked_res_rec.boxed(),
         marked_rec.boxed(),
         dec_rec.boxed(),
-        lane_rec.boxed(),
         cell_rec.boxed(),
         wrote_rec.boxed(),
         mut_rec.boxed(),
@@ -1330,7 +1286,6 @@ pub fn parse_proof_str(text: &str) -> Result<HashMap<String, ProofSection>, Stri
             ProofRecord::MarkedFrame(os) => cur_place(sec, &cur_blk, "marked_frame", line)?.marked_frame.extend(os),
             ProofRecord::MarkedFrameResult(os) => cur_place(sec, &cur_blk, "marked_frame_result", line)?.marked_frame_result.extend(os),
             ProofRecord::Decreases(ex) => cur_place(sec, &cur_blk, "decreases", line)?.decreases = Some(ex),
-            ProofRecord::Lane(ln) => cur_place(sec, &cur_blk, "lane", line)?.lanes.push(ln),
             ProofRecord::Cell(cl) => cur_place(sec, &cur_blk, "cell", line)?.cells.push(cl),
             ProofRecord::Wrote(wr) => cur_place(sec, &cur_blk, "wrote", line)?.wrote = Some(wr),
             ProofRecord::Mut(run_nm, ex, quiet) => {
