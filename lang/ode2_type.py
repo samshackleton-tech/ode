@@ -681,7 +681,8 @@ def _mut_slot_clean(nm, key, clean_vars, mut_writes):
             return ecl
         if key[0] == "c" and ek[0] == "c" and key[1] != ek[1]:
             continue
-        return False
+        if not ecl:
+            return False
     return nm in clean_vars
 
 

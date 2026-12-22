@@ -1,0 +1,456 @@
+// Pure-Ode 1-pass streaming `arm64.tab` parser (`needs=none`).
+//
+// Parses raw `arm64/arm64.tab` text directly into `[8192]u8` so Carol's
+// verifier reads `arm64.tab` with zero external table compiler:
+//   - Bytes `0..8128`: up to 127 ways (64 bytes each), consumed directly by
+//     `arm64_decode_word` (`arm64_tab_decode.ode`).
+//   - Byte `8129`: `nways` (`0..=127`) on success, `255` on any parse error.
+
+use sp = "arm64_tab_parse_spec.ode"
+
+fn put_u32_fn(mut tab: [8192]vartime u8, off: vartime u64 in 0..8189, v: vartime u64)
+    ensures tab == sp.put_u32(old(tab), off, v)
+    stack(64)
+    calling { preserves_all }
+{
+    tab[off] := u8(v & 255)
+    tab[off + 1] := u8((v >> 8) & 255)
+    tab[off + 2] := u8((v >> 16) & 255)
+    tab[off + 3] := u8((v >> 24) & 255)
+}
+
+fn get_u32_fn(tab: [8192]vartime u8, off: vartime u64 in 0..8189) -> vartime u64 in 0..4294967296
+    ensures result == sp.get_u32(tab, off)
+    stack(64)
+    calling { preserves_all }
+{
+    let b0 = u64(tab[off])
+    let b1 = u64(tab[off + 1])
+    let b2 = u64(tab[off + 2])
+    let b3 = u64(tab[off + 3])
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn pow2_u32_fn(n: vartime u64 in 0..32) -> vartime u64 in 1..=2147483648
+    ensures result == sp.pow2_u32(n)
+    stack(0)
+    calling { preserves_all }
+{
+    if n == 0 { return 1 }
+    if n == 1 { return 2 }
+    if n == 2 { return 4 }
+    if n == 3 { return 8 }
+    if n == 4 { return 16 }
+    if n == 5 { return 32 }
+    if n == 6 { return 64 }
+    if n == 7 { return 128 }
+    if n == 8 { return 256 }
+    if n == 9 { return 512 }
+    if n == 10 { return 1024 }
+    if n == 11 { return 2048 }
+    if n == 12 { return 4096 }
+    if n == 13 { return 8192 }
+    if n == 14 { return 16384 }
+    if n == 15 { return 32768 }
+    if n == 16 { return 65536 }
+    if n == 17 { return 131072 }
+    if n == 18 { return 262144 }
+    if n == 19 { return 524288 }
+    if n == 20 { return 1048576 }
+    if n == 21 { return 2097152 }
+    if n == 22 { return 4194304 }
+    if n == 23 { return 8388608 }
+    if n == 24 { return 16777216 }
+    if n == 25 { return 33554432 }
+    if n == 26 { return 67108864 }
+    if n == 27 { return 134217728 }
+    if n == 28 { return 268435456 }
+    if n == 29 { return 536870912 }
+    if n == 30 { return 1073741824 }
+    return 2147483648
+}
+
+fn zero_way_fn(mut tab: [8192]vartime u8, base: vartime u64 in 0..=8128)
+    ensures tab == sp.zero_way(old(tab), base)
+    stack(128)
+    calling { preserves_all }
+{
+    unroll k in 0..16 {
+        put_u32_fn(mut tab, base + k * 4, 0)
+    }
+}
+
+fn init_state_fn(mut tab: [8192]vartime u8)
+    ensures tab == sp.init_state(old(tab))
+    stack(192)
+    calling { preserves_all }
+{
+    zero_way_fn(mut tab, 8128)
+}
+
+fn find_field_fn(
+    tab: [8192]vartime u8,
+    base: vartime u64 in 0..=8064,
+    ch: vartime u8,
+    idx: vartime u64 in 0..=6,
+    rem: vartime u64 in 0..=6,
+) -> vartime u64 in 0..=6
+    requires idx + rem <= 6
+    ensures result == sp.find_field(tab, base, ch, idx, rem)
+    decreases rem
+    stack(64 + 64 * rem)
+{
+    if rem == 0 { return 6 }
+    let fo = base + 12 + idx * 4
+    if tab[fo] == ch { return idx }
+    return find_field_fn(tab, base, ch, idx + 1, rem - 1)
+}
+
+fn add_field_bit_fn(
+    mut tab: [8192]vartime u8,
+    base: vartime u64 in 0..=8064,
+    ch: vartime u8,
+    bit: vartime u64 in 0..32,
+)
+    ensures tab == sp.add_field_bit(old(tab), base, ch, bit)
+    stack(512)
+{
+    let nf: vartime u64 = tab[base + 8]
+    if nf > 6 {
+        tab[8128] := 5
+        return
+    }
+    let fi = find_field_fn(tab, base, ch, 0, nf)
+    if fi < 6 {
+        let fo = base + 12 + fi * 4
+        let old_low: vartime u64 = tab[fo + 1]
+        let old_w: vartime u64 = tab[fo + 2]
+        if old_low != bit + 1 || old_w >= 32 {
+            tab[8128] := 5
+            return
+        }
+        tab[fo + 1] := u8(bit)
+        tab[fo + 2] := u8(old_w + 1)
+        return
+    }
+    if nf >= 6 {
+        tab[8128] := 5
+        return
+    }
+    let fo = base + 12 + nf * 4
+    tab[base + 8] := u8(nf + 1)
+    tab[fo] := ch
+    tab[fo + 1] := u8(bit)
+    tab[fo + 2] := 1
+    tab[fo + 3] := 0
+}
+
+fn add_rule_fn(
+    mut tab: [8192]vartime u8,
+    base: vartime u64 in 0..=8064,
+    kind: vartime u8,
+    target_ch: vartime u8,
+    field_ch: vartime u8,
+    k: vartime u8,
+)
+    ensures tab == sp.add_rule(old(tab), base, kind, target_ch, field_ch, k)
+    stack(64)
+{
+    let nr: vartime u64 = tab[base + 9]
+    if nr >= 4 {
+        tab[8128] := 5
+        return
+    }
+    let ro = base + 36 + nr * 4
+    tab[base + 9] := u8(nr + 1)
+    tab[ro] := kind
+    tab[ro + 1] := target_ch
+    tab[ro + 2] := field_ch
+    tab[ro + 3] := k
+}
+
+fn parse_dec_tok_fn(
+    tab: [8192]vartime u8,
+    lo: vartime u64 in 8144..=8160,
+    hi: vartime u64 in 8144..=8160,
+) -> vartime u64 in 0..=255
+    ensures result == sp.parse_dec_tok(tab, lo, hi)
+    stack(64)
+{
+    if lo >= hi || hi - lo > 3 { return 0 }
+    let dlen = hi - lo
+    let b0: vartime u64 = tab[lo]
+    if b0 < 48 || b0 > 57 { return 0 }
+    if dlen == 1 { return b0 - 48 }
+    let b1: vartime u64 = tab[lo + 1]
+    if b1 < 48 || b1 > 57 { return 0 }
+    if dlen == 2 { return (b0 - 48) * 10 + (b1 - 48) }
+    let b2: vartime u64 = tab[lo + 2]
+    if b2 < 48 || b2 > 57 { return 0 }
+    let v = (b0 - 48) * 100 + (b1 - 48) * 10 + (b2 - 48)
+    if v > 255 { return 0 }
+    return v
+}
+
+fn apply_note_tok_fn(mut tab: [8192]vartime u8)
+    ensures tab == sp.apply_note_tok(old(tab))
+    stack(192)
+{
+    let w: vartime u64 = tab[8129]
+    let len: vartime u64 = tab[8131]
+    if w >= 127 || len == 0 || len > 16 {
+        tab[8128] := 5
+        tab[8131] := 0
+        return
+    }
+    let base = w * 64
+    tab[8131] := 0
+    let c0: vartime u8 = tab[8144]
+    let c1: vartime u8 = tab[8145]
+    let c2: vartime u8 = tab[8146]
+    let c3: vartime u8 = tab[8147]
+    if len == 4 && c0 == 112 && c1 == 99 && c2 == 61 && c3 >= 65 && c3 <= 90 {
+        add_rule_fn(mut tab, base, 4, c3, u8(c3 + 32), 4)
+        return
+    } else if len == 6 && c0 == 99 && c1 == 97 && c2 == 108 && c3 == 108 {
+        let c4: vartime u8 = tab[8148]
+        let c5: vartime u8 = tab[8149]
+        if c4 == 61 && c5 >= 65 && c5 <= 90 { return }
+    } else if len >= 7 && c0 == 110 && c1 == 101 && c2 == 101 && c3 == 100 {
+        let c4: vartime u8 = tab[8148]
+        let c5: vartime u8 = tab[8149]
+        if c4 == 115 && c5 == 61 { return }
+    } else if len == 3 && c0 >= 65 && c0 <= 90 && c1 == 61 && c2 >= 97 && c2 <= 122 {
+        add_rule_fn(mut tab, base, 3, c0, c2, 1)
+        return
+    } else if len >= 5 && c0 >= 65 && c0 <= 90 && c1 == 61 && c2 >= 97 && c2 <= 122 && c3 == 42 {
+        let k = parse_dec_tok_fn(tab, 8148, 8144 + len)
+        if k == 0 {
+            tab[8128] := 5
+            return
+        }
+        add_rule_fn(mut tab, base, 1, c0, c2, u8(k))
+        return
+    } else if len >= 5 && c0 >= 65 && c0 <= 90 && c1 == 61 {
+        let p2: vartime u64 = 8144 + len - 2
+        let p1: vartime u64 = 8144 + len - 1
+        let cm2: vartime u8 = tab[p2]
+        let cm1: vartime u8 = tab[p1]
+        if cm2 == 45 && cm1 >= 97 && cm1 <= 122 {
+            let k = parse_dec_tok_fn(tab, 8146, p2)
+            if k == 0 {
+                tab[8128] := 5
+                return
+            }
+            add_rule_fn(mut tab, base, 2, c0, cm1, u8(k))
+            return
+        }
+    }
+    tab[8128] := 5
+}
+
+fn finish_way_fn(mut tab: [8192]vartime u8, next_phase: vartime u8)
+    ensures tab == sp.finish_way(old(tab), next_phase)
+    stack(64)
+{
+    let w: vartime u64 = tab[8129]
+    if w >= 127 {
+        tab[8128] := 5
+        return
+    }
+    tab[w * 64 + 11] := 1
+    tab[8128] := next_phase
+    tab[8129] := u8(w + 1)
+    tab[8130] := 0
+    tab[8131] := 0
+}
+
+fn step_byte_fn(mut tab: [8192]vartime u8, b: vartime u8)
+    ensures tab == sp.step_byte(old(tab), b)
+    stack(768)
+{
+    let phase: vartime u8 = tab[8128]
+    if phase == 5 { return }
+    if b == 13 { return }
+    if phase == 0 {
+        if b == 32 || b == 9 || b == 10 { return }
+        if b == 61 {
+            let w: vartime u64 = tab[8129]
+            if w >= 127 {
+                tab[8128] := 5
+                return
+            }
+            zero_way_fn(mut tab, w * 64)
+            tab[8128] := 1
+            tab[8130] := 0
+            tab[8131] := 0
+            return
+        }
+        tab[8128] := 4
+        return
+    }
+    if phase == 4 {
+        if b == 10 { tab[8128] := 0 }
+        return
+    }
+    if phase == 1 {
+        let w: vartime u64 = tab[8129]
+        let k: vartime u64 = tab[8130]
+        if w >= 127 {
+            tab[8128] := 5
+            return
+        }
+        if b == 32 || b == 9 { return }
+        if b == 10 {
+            if k == 32 {
+                finish_way_fn(mut tab, 0)
+            } else {
+                tab[8128] := 5
+            }
+            return
+        }
+        if b == 35 {
+            if k == 32 {
+                finish_way_fn(mut tab, 4)
+            } else {
+                tab[8128] := 5
+            }
+            return
+        }
+        if b == 59 {
+            if k == 32 {
+                tab[8128] := 2
+                tab[8131] := 0
+            } else {
+                tab[8128] := 5
+            }
+            return
+        }
+        if k >= 32 {
+            tab[8128] := 5
+            return
+        }
+        let base = w * 64
+        let bit = 31 - k
+        if b == 48 {
+            let pb = pow2_u32_fn(bit)
+            let m0 = get_u32_fn(tab, base)
+            put_u32_fn(mut tab, base, m0 | pb)
+            tab[8130] := u8(k + 1)
+            return
+        }
+        if b == 49 {
+            let pb = pow2_u32_fn(bit)
+            let m0 = get_u32_fn(tab, base)
+            let v0 = get_u32_fn(tab, base + 4)
+            put_u32_fn(mut tab, base, m0 | pb)
+            put_u32_fn(mut tab, base + 4, v0 | pb)
+            tab[8130] := u8(k + 1)
+            return
+        }
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+            add_field_bit_fn(mut tab, base, b, bit)
+            tab[8130] := u8(k + 1)
+            return
+        }
+        tab[8128] := 5
+        return
+    }
+    if phase == 2 {
+        if b == 32 || b == 9 { return }
+        if b == 10 {
+            finish_way_fn(mut tab, 0)
+            return
+        }
+        if b == 35 {
+            finish_way_fn(mut tab, 4)
+            return
+        }
+        tab[8128] := 3
+        tab[8131] := 1
+        tab[8144] := b
+        return
+    }
+    if phase == 3 {
+        if b == 32 || b == 9 {
+            apply_note_tok_fn(mut tab)
+            if tab[8128] != 5 { tab[8128] := 2 }
+            return
+        }
+        if b == 10 {
+            apply_note_tok_fn(mut tab)
+            if tab[8128] != 5 { finish_way_fn(mut tab, 0) }
+            return
+        }
+        if b == 35 {
+            apply_note_tok_fn(mut tab)
+            if tab[8128] != 5 { finish_way_fn(mut tab, 4) }
+            return
+        }
+        let len: vartime u64 = tab[8131]
+        if len >= 16 {
+            tab[8128] := 5
+            return
+        }
+        tab[8131] := u8(len + 1)
+        tab[8144 + len] := b
+        return
+    }
+    tab[8128] := 5
+}
+
+fn finish_eof_fn(mut tab: [8192]vartime u8)
+    ensures tab == sp.finish_eof(old(tab))
+    stack(256)
+{
+    let phase: vartime u8 = tab[8128]
+    if phase == 0 || phase == 4 { return }
+    if phase == 1 {
+        if tab[8130] == 32 {
+            finish_way_fn(mut tab, 0)
+        } else {
+            tab[8128] := 5
+            tab[8129] := 255
+        }
+        return
+    }
+    if phase == 2 {
+        finish_way_fn(mut tab, 0)
+        return
+    }
+    if phase == 3 {
+        apply_note_tok_fn(mut tab)
+        if tab[8128] == 5 {
+            tab[8129] := 255
+        } else {
+            finish_way_fn(mut tab, 0)
+        }
+        return
+    }
+    tab[8128] := 5
+    tab[8129] := 255
+}
+
+fn scan_all_fn(mut tab: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(tab, src, 1)
+    ensures tab == sp.scan_prefix(old(tab), src, src.len)
+    stack(896)
+{
+    for i in 0..src.len
+        invariant tab == sp.scan_prefix(old(tab), src, i)
+        decreases src.len - i
+    {
+        let b = src[i]
+        step_byte_fn(mut tab, b)
+    }
+}
+
+extern "C" fn arm64_tab_parse(mut tab: [8192]vartime u8, src: []vartime u8)
+    requires disjoint(tab, src, 1)
+    ensures tab == sp.parse_all(old(tab), src)
+    stack(1024)
+{
+    init_state_fn(mut tab)
+    scan_all_fn(mut tab, src)
+    finish_eof_fn(mut tab)
+}
