@@ -1,0 +1,249 @@
+// Specification of a table-driven AArch64 instruction decoder (`arm64_tab_decode.ode`).
+//
+// Each way in `tab: [8192]u8` occupies 64 bytes (`w * 64`, up to 128 ways):
+//   +0..4   mask: u32 (little-endian)
+//   +4..8   value: u32 (little-endian)
+//   +8      nfields: u8 (0..6)
+//   +9      nrules: u8 (0..4)
+//   +10     needs: u8 (feature bitmask)
+//   +11     flags: u8 (bit 0 = valid)
+//   +12..36 6 field records x 4 bytes: (ch: u8, low: u8, width: u8, pad: u8)
+//   +36..52 4 rule records x 4 bytes: (kind: u8, placeholder: u8, field_ch: u8, k: u8)
+//     kind: 1 = TIMES (v * k), 2 = FROM (k - v), 3 = IS (v), 4 = PC (sign_ext(v, width) * k)
+//
+// Output `res: [96]u8` holds twelve u64 little-endian slots:
+//   0..9   placeholder values for D, S, P, B, X, Y, Z, I, K, N
+//   10     presence bitmask (bit s = 1 iff slot s was bound)
+//   11     matched way index (0..nways-1), or nways if no way matched
+
+spec fn get_u32(b: [8192]u8, o: nat) -> u64 {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn get_u64_res(r: [96]u8, slot: nat) -> u64 {
+    let o = slot * 8
+    u64(r[o])
+        + u64(r[o + 1]) * 256
+        + u64(r[o + 2]) * 65536
+        + u64(r[o + 3]) * 16777216
+        + u64(r[o + 4]) * 4294967296
+        + u64(r[o + 5]) * 1099511627776
+        + u64(r[o + 6]) * 281474976710656
+        + u64(r[o + 7]) * 72057594037927936
+}
+
+spec fn put_u64_res(r: [96]u8, slot: nat, v: u64) -> [96]u8 {
+    let o = slot * 8
+    r with [
+        o: u8(v % 256),
+        o + 1: u8((v / 256) % 256),
+        o + 2: u8((v / 65536) % 256),
+        o + 3: u8((v / 16777216) % 256),
+        o + 4: u8((v / 4294967296) % 256),
+        o + 5: u8((v / 1099511627776) % 256),
+        o + 6: u8((v / 281474976710656) % 256),
+        o + 7: u8((v / 72057594037927936) % 256)
+    ]
+}
+
+spec fn zero_res(r: [96]u8) -> [96]u8 {
+    let r0 = put_u64_res(r, 0, 0)
+    let r1 = put_u64_res(r0, 1, 0)
+    let r2 = put_u64_res(r1, 2, 0)
+    let r3 = put_u64_res(r2, 3, 0)
+    let r4 = put_u64_res(r3, 4, 0)
+    let r5 = put_u64_res(r4, 5, 0)
+    let r6 = put_u64_res(r5, 6, 0)
+    let r7 = put_u64_res(r6, 7, 0)
+    let r8 = put_u64_res(r7, 8, 0)
+    let r9 = put_u64_res(r8, 9, 0)
+    let r10 = put_u64_res(r9, 10, 0)
+    put_u64_res(r10, 11, 0)
+}
+
+// Map placeholder ASCII byte to slot 0..9, or 10 if unknown.
+// D=68, S=83, P=80, B=66, X=88, Y=89, Z=90, I=73, K=75, N=78
+spec fn slot_of(ch: u8) -> u64 {
+    if ch == 68 { 0 }
+    else if ch == 83 { 1 }
+    else if ch == 80 { 2 }
+    else if ch == 66 { 3 }
+    else if ch == 88 { 4 }
+    else if ch == 89 { 5 }
+    else if ch == 90 { 6 }
+    else if ch == 73 { 7 }
+    else if ch == 75 { 8 }
+    else if ch == 78 { 9 }
+    else { 10 }
+}
+
+// True iff slot 0..3 (D, S, P, B) is a general register (where 31 is excluded).
+spec fn is_gpr_slot(s: u64) -> bool {
+    s < 4
+}
+
+spec fn pow2_u64(n: u64) -> u64 {
+    if n == 0 { 1 }
+    else if n == 1 { 2 }
+    else if n == 2 { 4 }
+    else if n == 3 { 8 }
+    else if n == 4 { 16 }
+    else if n == 5 { 32 }
+    else if n == 6 { 64 }
+    else if n == 7 { 128 }
+    else if n == 8 { 256 }
+    else if n == 9 { 512 }
+    else if n == 10 { 1024 }
+    else if n == 11 { 2048 }
+    else if n == 12 { 4096 }
+    else if n == 13 { 8192 }
+    else if n == 14 { 16384 }
+    else if n == 15 { 32768 }
+    else if n == 16 { 65536 }
+    else if n == 17 { 131072 }
+    else if n == 18 { 262144 }
+    else if n == 19 { 524288 }
+    else if n == 20 { 1048576 }
+    else if n == 21 { 2097152 }
+    else if n == 22 { 4194304 }
+    else if n == 23 { 8388608 }
+    else if n == 24 { 16777216 }
+    else if n == 25 { 33554432 }
+    else if n == 26 { 67108864 }
+    else if n == 27 { 134217728 }
+    else if n == 28 { 268435456 }
+    else if n == 29 { 536870912 }
+    else if n == 30 { 1073741824 }
+    else if n == 31 { 2147483648 }
+    else { 4294967296 }
+}
+
+spec fn shr_u64(x: u64, n: u64) -> u64 {
+    x / pow2_u64(n)
+}
+
+spec fn mask_u64(x: u64, w: u64) -> u64 {
+    x % pow2_u64(w)
+}
+
+spec fn extract_bits(insn: u64, low: u64, width: u64) -> u64 {
+    mask_u64(shr_u64(insn, low), width)
+}
+
+spec fn bit_set(pres: u64, slot: u64) -> u64 {
+    shr_u64(pres, slot) % 2
+}
+
+// Find rule index `idx..idx+rem-1` matching `field_ch`, or 4 if none.
+spec fn find_rule(tab: [8192]u8, base: nat, idx: nat, rem: nat, field_ch: u8) -> u64
+    decreases rem
+{
+    if rem == 0 { 4 }
+    else if tab[base + 36 + idx * 4 + 2] == field_ch { u64(idx) }
+    else { find_rule(tab, base, idx + 1, rem - 1, field_ch) }
+}
+
+// Bind `(slot, val)` into `res`; if already present with a different value, set slot 11 to 1 (error).
+spec fn bind_slot(r: [96]u8, slot: nat, val: u64) -> [96]u8 {
+    let pres = get_u64_res(r, 10)
+    let bit = pow2_u64(u64(slot))
+    if bit_set(pres, u64(slot)) == 1 {
+        if get_u64_res(r, slot) == val { r }
+        else { put_u64_res(r, 11, 1) }
+    } else {
+        let r1 = put_u64_res(r, slot, val)
+        put_u64_res(r1, 10, pres | bit)
+    }
+}
+
+// Apply one field record `fi` (0..5) of way `base` to `r` (slot 11 == 0 means ok so far).
+spec fn apply_field(tab: [8192]u8, base: nat, nrules: nat, insn: u64, r: [96]u8, fi: nat) -> [96]u8 {
+    if get_u64_res(r, 11) != 0 { r }
+    else {
+        let fo = base + 12 + fi * 4
+        let ch = tab[fo]
+        let low = u64(tab[fo + 1])
+        let width = u64(tab[fo + 2])
+        if low >= 32 || width == 0 || low + width > 32 {
+            put_u64_res(r, 11, 1)
+        } else {
+            let v = extract_bits(insn, low, width)
+            if ch >= 65 && ch <= 90 {
+                let s = slot_of(ch)
+                if s >= 10 { put_u64_res(r, 11, 1) }
+                else if s < 4 && v == 31 { put_u64_res(r, 11, 1) }
+                else { bind_slot(r, s, v) }
+            } else {
+                let ri = find_rule(tab, base, 0, nrules, ch)
+                if ri >= 4 { put_u64_res(r, 11, 1) }
+                else {
+                    let ro = base + 36 + ri * 4
+                    let kind = tab[ro]
+                    let ph = tab[ro + 1]
+                    let k = u64(tab[ro + 3])
+                    let s = slot_of(ph)
+                    if s >= 10 { put_u64_res(r, 11, 1) }
+                    else if kind == 1 {
+                        // TIMES: val = v * k
+                        bind_slot(r, s, v *% k)
+                    } else if kind == 2 {
+                        // FROM: val = k - v
+                        if v > k { put_u64_res(r, 11, 1) }
+                        else { bind_slot(r, s, k - v) }
+                    } else if kind == 3 {
+                        // IS: val = v (with GPR 31 exclusion if placeholder is GPR)
+                        if s < 4 && v == 31 { put_u64_res(r, 11, 1) }
+                        else { bind_slot(r, s, v) }
+                    } else if kind == 4 {
+                        // PC: sign-extend v of `width` bits, multiply by k (mod 2^64)
+                        let half = pow2_u64(width - 1)
+                        let full = pow2_u64(width)
+                        let sv = if v >= half { (v -% full) *% k } else { v *% k }
+                        bind_slot(r, s, sv)
+                    } else {
+                        put_u64_res(r, 11, 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn apply_fields(tab: [8192]u8, base: nat, nrules: nat, insn: u64, r: [96]u8, fi: nat, rem: nat) -> [96]u8
+    decreases rem
+{
+    if rem == 0 { r }
+    else { apply_fields(tab, base, nrules, insn, apply_field(tab, base, nrules, insn, r, fi), fi + 1, rem - 1) }
+}
+
+// Try way `w` (0..127); returns `res` with slot 11 == 0 on match, slot 11 == 1 on mismatch.
+spec fn try_way(tab: [8192]u8, w: nat, insn: u64, r_in: [96]u8) -> [96]u8 {
+    let z = zero_res(r_in)
+    let base = w * 64
+    let mask = get_u32(tab, base)
+    let val = get_u32(tab, base + 4)
+    let nfields = tab[base + 8]
+    let nrules = tab[base + 9]
+    let flags = tab[base + 11]
+    if flags % 2 == 0 || nfields > 6 || nrules > 4 || (insn & mask) != val {
+        put_u64_res(z, 11, 1)
+    } else {
+        apply_fields(tab, base, nrules, insn, z, 0, nfields)
+    }
+}
+
+// Scan ways `w..w+rem-1`; return `res` with slot 11 == matched way index (or `nways` if none).
+spec fn decode_scan(tab: [8192]u8, nways: nat, insn: u64, w: nat, rem: nat, r_in: [96]u8) -> [96]u8
+    decreases rem
+{
+    if rem == 0 {
+        put_u64_res(zero_res(r_in), 11, u64(nways))
+    } else {
+        let r = try_way(tab, w, insn, r_in)
+        if get_u64_res(r, 11) == 0 {
+            put_u64_res(r, 11, u64(w))
+        } else {
+            decode_scan(tab, nways, insn, w + 1, rem - 1, r)
+        }
+    }
+}
