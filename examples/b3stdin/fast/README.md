@@ -8,6 +8,39 @@ exits `0` (or exits `1` on an OS I/O error). Every byte of `.text` (100%) is cov
 independent verifiers (`odeverify --exec` and `ode-verify2 --exec`), and an independent Lean 4
 receipt anchors both executables directly to a pure mathematical BLAKE3-256 specification.
 
+## Build and Run It
+
+First [build the prover and both verifiers](../../../README.md#install). Then run this from the
+repository root. The program needs Linux on x86-64 with AVX-512; the build works on other machines
+too.
+
+```sh
+F=examples/b3stdin/fast
+A=$F/orders/x86_64
+B=$F/carol_b3stdin_fast_x86_64.acc
+
+# Bob: his hex encoder, then the runner
+./ode pack examples/b3stdin/bob_hex.ode --fn hex64_nl --target x86-64 --verifier both --out hex.o
+python3 $F/bob_fast_runner.py --target x86-64 --orders $A --contract $B --hex-obj hex.o --out runner.a
+
+# Alice: the hashing library
+./ode pack $F/alice_b3_fast_x86.ode --target x86-64 --contract $A --verifier both --out library.a
+
+# Carol: link, check and run
+./ode link-exec --runner runner.a --library library.a --requires $A --contract $B \
+    --verifier both --out b3stdin-fast
+printf abc | ./b3stdin-fast
+```
+
+The last line should print:
+
+```text
+6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
+```
+
+For AArch64, use `--target arm64`, `$F/orders/arm64`, `$F/carol_b3stdin_fast_arm64.acc` and
+`$F/alice_b3_fast_arm.ode`.
+
 ## Why This Exists
 
 The earlier streaming `examples/b3stdin` executable proved the three-party Bob/Alice/Carol
