@@ -1920,7 +1920,7 @@ def run_spec_test(ocl_path, fn_name, raw_args, glossary_path=None, stores=()):
         text = "\n\n".join(parsed["spec_defs"]) + "\n"
         sp = ode.Spec(text)
     target_fn = fn_name
-    if target_fn not in sp.fns and target_fn not in sp.machines and glossary_path:
+    if target_fn not in sp.fns and glossary_path:
         with open(glossary_path, "r", encoding="utf-8") as f:
             gdata = json.load(f)
         g = gdata.get("glossary", gdata)

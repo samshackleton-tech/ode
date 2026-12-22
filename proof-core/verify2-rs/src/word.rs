@@ -432,27 +432,25 @@ impl WordTab {
 
 /// Ordered map of `(fn_nm, keys) -> val`, newest-first, with `O(1)` exact and per-fn lookup.
 #[derive(Clone, Debug)]
-pub struct KnownMap<K: Clone + Eq + Hash, V: Clone + Eq + Hash> {
+pub struct KnownMap<K: Clone + Eq + Hash, V: Clone> {
     pub by_fn: HashMap<String, Vec<(Vec<K>, V)>>,
     exact: HashMap<(String, Vec<K>), V>,
-    pub by_val: HashMap<V, (String, Vec<K>)>,
 }
 
-impl<K: Clone + Eq + Hash, V: Clone + Eq + Hash> Default for KnownMap<K, V> {
+impl<K: Clone + Eq + Hash, V: Clone> Default for KnownMap<K, V> {
     fn default() -> Self {
-        Self { by_fn: HashMap::new(), exact: HashMap::new(), by_val: HashMap::new() }
+        Self { by_fn: HashMap::new(), exact: HashMap::new() }
     }
 }
 
-impl<K: Clone + Eq + Hash, V: Clone + Eq + Hash> KnownMap<K, V> {
+impl<K: Clone + Eq + Hash, V: Clone> KnownMap<K, V> {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn add(&mut self, fn_nm: &str, keys: Vec<K>, val: V) {
         self.by_fn.entry(fn_nm.to_string()).or_default().push((keys.clone(), val.clone()));
-        self.exact.insert((fn_nm.to_string(), keys.clone()), val.clone());
-        self.by_val.insert(val, (fn_nm.to_string(), keys));
+        self.exact.insert((fn_nm.to_string(), keys), val);
     }
 
     pub fn has_fn(&self, fn_nm: &str) -> bool {

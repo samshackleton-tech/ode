@@ -40,7 +40,6 @@ deriving instance DecidableEq for Ode.Kind
 deriving instance DecidableEq for Ode.Ensure
 deriving instance DecidableEq for Ode.EnsureW
 deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 
 /-! ## Exact contract definitions for both cross-ISA components -/
@@ -167,10 +166,7 @@ theorem elf_observed {arm : Bool} {ds : List Def} {initial final : State}
     (sh : GateElfBridge.ShapeNew ds)
     (post : (elfGateOrder arm).post ds initial final) :
     ElfSoundOut arm initial final := by
-  have hpre : (elfGateOrder arm).preVals ds initial := by
-    intro x r l ch el hm
-    cases arm <;> simp [elfGateOrder, Contract.valArrays, valArraysIn, Contract.argRegs, argRegsX86, argRegsArm] at hm
-  have hens := (post.2.2.2.2.2.2.1 hpre).1 _ (List.Mem.head _)
+  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
   rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
   have hr : r = (if arm then 0 else 7) ∧ n = 24 := by
     cases arm <;> simp [elfGateOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>
@@ -261,10 +257,7 @@ theorem b3_observed {arm : Bool} {ds : List Def} {initial final : State}
     (sh : GateBlake3Bridge.ShapeNew ds)
     (post : (b3SliceOrder arm).post ds initial final) :
     B3SoundOut arm initial final := by
-  have hpre : (b3SliceOrder arm).preVals ds initial := by
-    intro x r l ch el hm
-    cases arm <;> simp [b3SliceOrder, Contract.valArrays, valArraysIn, Contract.argRegs, argRegsX86, argRegsArm] at hm
-  have hens := (post.2.2.2.2.2.2.1 hpre).1 _ (List.Mem.head _)
+  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
   rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
   have hr : r = (if arm then 0 else 7) ∧ n = 32 := by
     cases arm <;> simp [b3SliceOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>
@@ -357,10 +350,7 @@ theorem b32_observed {arm : Bool} {ds : List Def} {initial final : State}
     (sh : GateB32Bridge.ShapeNew ds)
     (post : (b32VerdictOrder arm).post ds initial final) :
     B32SoundOut arm initial final := by
-  have hpre : (b32VerdictOrder arm).preVals ds initial := by
-    intro x r l ch el hm
-    cases arm <;> simp [b32VerdictOrder, Contract.valArrays, valArraysIn, Contract.argRegs, argRegsX86, argRegsArm] at hm
-  have hens := (post.2.2.2.2.2.2.1 hpre).1 _ (List.Mem.head _)
+  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
   rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
   have hr : r = (if arm then 0 else 7) ∧ n = 2 := by
     cases arm <;> simp [b32VerdictOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>

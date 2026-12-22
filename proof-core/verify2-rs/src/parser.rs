@@ -54,7 +54,6 @@ pub enum ArgKind {
     Out(String),
     Fixed(String),
     Inout(String),
-    ValArray { len_name: String, chunk: u64, elem: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -86,9 +85,7 @@ pub struct FnDecl {
     pub instrs: HashMap<u64, (u64, Option<String>, String)>,
     pub args: Vec<FnArg>,
     pub below: Vec<(String, Int)>,
-    pub mbounds: Vec<(String, i64, Int)>,
     pub reg_bounds: Vec<(String, usize, usize, Int)>,
-    pub lanes: Vec<(String, String)>,
     pub atleast: Vec<(String, Int)>,
     pub aligns: Vec<(String, Int)>,
     pub disjoint: Vec<(String, String, Int)>,
@@ -100,9 +97,7 @@ pub struct FnDecl {
     pub result: Option<String>,
     pub ensures: Vec<(String, SExpr, SExpr, SExpr)>,
     pub ensuresw: Vec<(String, Option<(usize, usize)>, SExpr)>,
-    pub valspecs: Vec<(String, String, SExpr)>,
     pub needs: Vec<String>,
-    pub needsif: Vec<(String, String, Int)>,
     pub stack: i64,
     pub scale: Option<StackScale>,
     pub decreases: Option<String>,
@@ -117,10 +112,10 @@ pub struct FnDecl {
 }
 
 impl FnDecl {
-    /// Does scalar parameter `name` name the length of a declared region (`a: name bytes` or `valArray`)?
+    /// Does scalar parameter `name` name the length of a declared region (`a: name bytes`)?
     pub fn is_region_len(&self, name: &str) -> bool {
         self.args.iter().any(|a| match &a.kind {
-            ArgKind::Bytes(l) | ArgKind::ValArray { len_name: l, .. } => l == name,
+            ArgKind::Bytes(l) => l == name,
             _ => false,
         })
     }
@@ -402,18 +397,14 @@ enum StmtRecord {
     Data(usize),
     Instr(u64, u64, Option<String>, String),
     Arg(FnArg),
-    Valspec(String, String, SExpr),
     Ensures(String, SExpr, SExpr, SExpr),
     EnsuresW(String, Option<(usize, usize)>, SExpr),
     Needs(String),
-    NeedsIf(String, String, Int),
     Below(String, Int),
     RetBelow(u64),
     RetFrom(u64),
     OutBelow(String, usize, usize, Int),
     RBelow(String, usize, usize, Int),
-    MBelow(String, i64, Int),
-    Lanes(String, String),
     AtLeast(String, Int),
     Align(String, Int),
     Disjoint(String, String, Int),
@@ -510,19 +501,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         kw("out").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Out(n.to_string())),
         kw("fixed").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Fixed(n.to_string())),
         kw("inout").ignore_then(s1.clone()).ignore_then(usp.clone()).map(|n| ArgKind::Inout(n.to_string())),
-        kw("valarray")
-            .ignore_then(s1.clone())
-            .ignore_then(w.clone())
-            .then_ignore(s1.clone())
-            .then(u64p.clone())
-            .then_ignore(s1.clone())
-            .then(u64p.clone())
-            .try_map(|((len_name, chunk), elem), span| {
-                if chunk == 0 || elem == 0 || (elem % 4) != 0 {
-                    return Err(Rich::custom(span, "malformed valarray arg"));
-                }
-                Ok(ArgKind::ValArray { len_name, chunk, elem })
-            }),
     ));
     let arg_rec = kw("arg")
         .ignore_then(s1.clone())
@@ -530,15 +508,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .then_ignore(s1.clone())
         .then(arg_kind)
         .map(|(name, kind)| StmtRecord::Arg(FnArg { name, kind }));
-
-    let valspec_rec = kw("valspec")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(w.clone())
-        .then_ignore(s1.clone())
-        .then(sx.clone())
-        .map(|((a, b), e)| StmtRecord::Valspec(a, b, e));
 
     let ensures_rec = kw("ensures")
         .ignore_then(s1.clone())
@@ -570,15 +539,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
         .map(StmtRecord::Needs);
-
-    let needsif_rec = kw("needsif")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(w.clone())
-        .then_ignore(s1.clone())
-        .then(bound.clone())
-        .map(|((a, b), v)| StmtRecord::NeedsIf(a, b, v));
 
     let below_rec = kw("below")
         .ignore_then(s1.clone())
@@ -613,19 +573,6 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         .map(|(nm, off, sz, b)| StmtRecord::OutBelow(nm, off, sz, b));
     let rbelow_rec = kw("rbelow").ignore_then(field_bound)
         .map(|(nm, off, sz, b)| StmtRecord::RBelow(nm, off, sz, b));
-    let mbelow_rec = kw("mbelow")
-        .ignore_then(s1.clone()).ignore_then(w.clone())
-        .then_ignore(s1.clone()).then(size.clone())
-        .then_ignore(s1.clone()).then(bound.clone())
-        .map(|((nm, off), bnd)| StmtRecord::MBelow(nm, off, bnd));
-
-    let lanes_rec = kw("lanes")
-        .ignore_then(s1.clone())
-        .ignore_then(w.clone())
-        .then_ignore(s1.clone())
-        .then(w.clone())
-        .map(|(a, b)| StmtRecord::Lanes(a, b));
-
     let atleast_rec = kw("atleast")
         .ignore_then(s1.clone())
         .ignore_then(w.clone())
@@ -723,17 +670,13 @@ fn stmt_line_parser<'src>() -> impl Parser<'src, &'src str, StmtRecord, ParseErr
         data_rec.boxed(),
         instr_rec.boxed(),
         arg_rec.boxed(),
-        valspec_rec.boxed(),
         ensures_rec.boxed(),
         ensuresw_rec.boxed(),
         needs_rec.boxed(),
-        needsif_rec.boxed(),
         below_rec.boxed(),
         result_bound.boxed(),
         outbelow_rec.boxed(),
         rbelow_rec.boxed(),
-        mbelow_rec.boxed(),
-        lanes_rec.boxed(),
         atleast_rec.boxed(),
         align_rec.boxed(),
         disjoint_rec.boxed(),
@@ -818,11 +761,9 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                         cur.instrs.insert(pc, (nxt, need, ins));
                     }
                     StmtRecord::Arg(a) => cur.args.push(a),
-                    StmtRecord::Valspec(a, b, e) => cur.valspecs.push((a, b, e)),
                     StmtRecord::Ensures(r, e0, e1, e2) => cur.ensures.push((r, e0, e1, e2)),
                     StmtRecord::EnsuresW(r, part, e) => cur.ensuresw.push((r, part, e)),
                     StmtRecord::Needs(n) => cur.needs.push(n),
-                    StmtRecord::NeedsIf(a, b, v) => cur.needsif.push((a, b, v)),
                     StmtRecord::Below(a, b) => cur.below.push((a, b)),
                     StmtRecord::RetBelow(hi) => {
                         if (cur.returns.is_none() && cur.result.is_none()) || cur.ret_range.hi.is_some() || cur.ret_range.lo != 0 {
@@ -838,8 +779,6 @@ pub fn parse_statement_str(text: &str) -> Result<Statement, String> {
                     }
                     StmtRecord::OutBelow(nm, off, sz, bnd) => cur.out_bounds.push((nm, off, sz, bnd)),
                     StmtRecord::RBelow(nm, off, sz, bnd) => cur.reg_bounds.push((nm, off, sz, bnd)),
-                    StmtRecord::MBelow(nm, off, bnd) => cur.mbounds.push((nm, off, bnd)),
-                    StmtRecord::Lanes(a, b) => cur.lanes.push((a, b)),
                     StmtRecord::AtLeast(a, b) => cur.atleast.push((a, b)),
                     StmtRecord::Align(a, b) => cur.aligns.push((a, b)),
                     StmtRecord::Disjoint(a, b, ln) => cur.disjoint.push((a, b, ln)),

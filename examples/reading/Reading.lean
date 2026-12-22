@@ -1,12 +1,22 @@
-import BlockOrder
+import Std
+import Reader
+import SoundTop
 
-/-! # Six orders for reading proofs
+/-! # Five orders for reading proofs
 
 First relate the decoded equations of each order to an independent description
 of its answer. Then one receipt connects the descriptions to the actual
 machine code, including any helpers. It does not use a compiler or a prover. -/
 
 open Ode
+
+deriving instance DecidableEq for Ode.Kind
+deriving instance DecidableEq for Ode.Ensure
+deriving instance DecidableEq for Ode.EnsureW
+deriving instance DecidableEq for Ode.StackBits
+deriving instance DecidableEq for Ode.Contract
+deriving instance DecidableEq for Ode.Def
+
 namespace Decoded
 open SExpr
 
@@ -755,7 +765,7 @@ end Hexadecimal
 
 namespace Reading
 
-/-! ## One receipt for the six orders
+/-! ## One receipt for the five orders
 
 The selected contract has to match the decoded entry, not merely have a
 matching file name. Matches are by lookup because internal helpers may
@@ -768,9 +778,6 @@ structure Choice where
   tells : Bool → State → State → Prop
   agrees : ∀ {arm ds pr initial final}, shape ds → (order arm).pre pr initial →
     (order arm).post ds initial final → tells arm initial final
-
-def compression : Choice := ⟨BlockOrder.order,BlockOrder.Shape,fun _ => inferInstance,
-  BlockOrder.Written,BlockOrder.observed⟩
 
 def scalarOrder (bound : Nat) (result : SExpr) (arm : Bool) : Contract :=
   { arm64 := arm, args := [("a0", .bytes "a0_len"),("a0_len", .number)],
@@ -851,7 +858,6 @@ def select : String → Option Choice
   | "hex_chunk" => some hex
   | "contract_spelling" => some spelling
   | "cancel_pair" => some cancellation
-  | "blake3_block" => some compression
   | _ => none
 
 end Reading
@@ -881,7 +887,6 @@ def main (args : List String) : IO UInt32 := do
 #print axioms Reading.spelling
 #print axioms Reading.cancellation
 #print axioms Reading.reports
-#print axioms Reading.compression
 #print axioms Decimal.matchesReader
 #print axioms Hexadecimal.matchesReader
 #print axioms Hexadecimal.fits

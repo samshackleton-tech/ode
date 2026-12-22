@@ -156,11 +156,6 @@ def readLinPairs : List String → Option (List (String × Int))
     some ((x, ai) :: more)
   | _ => none
 
-def regOrFail (name : String) : Except String Nat :=
-  match regIndex name with
-  | some r => pure r
-  | none => throw s!"no register {name}"
-
 /-- A general register of the machine a function is for, by the name it has there. (`x9` is no register
 of x86-64 and `r9` none of AArch64, though the two have one number: a proof says a register by one name.) -/
 def regOn (arm64 : Bool) (name : String) : Except String Nat :=
@@ -195,7 +190,7 @@ def vecOrFail (name : String) : Except String Nat :=
   | some r => if r < 32 then pure r else throw s!"no vector register {name}"
   | none => throw s!"no vector register {name}"
 
-def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "needsif", "below", "mbelow", "lanes", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "valspec", "def"]
+def statementKinds : List String := ["fn", "machine", "i", "arg", "returns", "retbelow", "retfrom", "outbelow", "rbelow", "postfact", "result", "ensures", "ensuresw", "needs", "below", "atleast", "align", "disjoint", "hidden", "traceexpr", "resultdep", "argregs", "retreg", "keeps", "keepsvec", "data", "piece", "stack", "stackbits", "stacklin", "fndecreases", "linpre", "def"]
 
 /-- An instruction of a function that takes addresses in its file's read-only data says which file's
 (`pieceOf` reads it). (It stands after what the row's placeholders are, which are looked up far more often.) -/
@@ -304,14 +299,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
   | ["arg", name, "inout", n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .inout n)] } }
     | none => throw s!"cannot read {line}"
-  | ["arg", name, "valarray", len, ch, el] => match recordNat ch, recordNat el with
-    | some ch, some el =>
-      if ch == 0 || el == 0 || el % 4 != 0 then throw s!"cannot read {line}"
-      else onLast fun g => { g with contract := { g.contract with args := g.contract.args ++ [(name, .valArray len ch el)] } }
-    | _, _ => throw s!"cannot read {line}"
-  | "valspec" :: name :: idx :: _ => do
-    let e ← readSExpr (rest line 3)
-    onLast fun g => { g with contract := { g.contract with valSpecs := g.contract.valSpecs ++ [⟨name, idx, e⟩] } }
   | "ensuresw" :: name :: more => do
     -- (two numbers before the expression: the part of the run spoken of, its first byte and how many bytes)
     match more with
@@ -353,10 +340,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
         onLast fun g => { g with contract := { g.contract with regBounds := g.contract.regBounds ++ [(name, off, sz, n)] } }
       else throw s!"cannot read {line}"
     | _, _, _ => throw s!"cannot read {line}"
-  | ["mbelow", name, off, n] => match recordNat off, recordNat n with
-    | some off, some n => onLast fun g => { g with contract := { g.contract with mbounds := g.contract.mbounds ++ [(name, off, n)] } }
-    | _, _ => throw s!"cannot read {line}"
-  | ["lanes", table, count] => onLast fun g => { g with contract := { g.contract with lanes := g.contract.lanes ++ [(table, count)] } }
   | ["atleast", name, n] => match recordNat n with
     | some n => onLast fun g => { g with contract := { g.contract with atLeast := g.contract.atLeast ++ [(name, n)] } }
     | none => throw s!"cannot read {line}"
@@ -395,11 +378,6 @@ def Job.line (table : MachineTable) (inProof : Bool) (t : Job) (line : String) :
       else if t.pieces.length ≤ k then throw s!"refused: no read-only data of that number stands before: {line}"
       else pure { t with fns := before.reverse ++ [{ last with piece := some k }] }
     | _, _ => throw s!"cannot read {line}"
-  | ["needsif", what, name, n] =>
-    if (table.features.lookup what).isNone then throw s!"refused: unknown processor feature `{what}`"
-    else match recordNat n with
-    | some n => onLast fun g => { g with contract := { g.contract with needsIf := g.contract.needsIf ++ [(what, name, n)] } }
-    | none => throw s!"cannot read {line}"
   | "returns" :: _ => do
     let e ← readSExpr (rest line 1)
     onLastE fun g => do
@@ -589,7 +567,7 @@ def Job.finishChecked (t : Job) : Except String Job := do
     if ¬ (c.args.map Prod.fst).Nodup then throw s!"refused: duplicate argument in `{f.name}`"
     for (_, kind) in c.args do
       match kind with
-      | .bytes len | .valArray len _ _ =>
+      | .bytes len =>
         if !(c.args.any fun | (n, .number) => n == len | _ => false) then
           throw s!"refused: length `{len}` is not a number argument in `{f.name}`"
       | _ => pure ()

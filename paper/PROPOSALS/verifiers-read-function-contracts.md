@@ -152,7 +152,8 @@ the idea and that only the delivered contract be read. What changed:
    functions that do the work.
 5. **What the table leaves out (4 of 4).** `reveal` is in the language and in no published contract; it
    is now in the table. Four kinds of line that the verifiers know (`lanes`, `valarray`, `needsif`, `mbelow`)
-   can no longer be written in the language at all. They leave in a change of their own.
+   could no longer be written in the language at all. They have left in a change of their own, with
+   `valspec`.
 6. **What judges the readers (3 of 4).** The draft took Python as the judge. Now `meaning.py` judges the
    meaning and Python only the forms. The readers are compared with each other directly.
 7. **The second copy of the text (1 of 4).** The verifier needs only the text that was chosen. The

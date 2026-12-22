@@ -644,8 +644,6 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
     aligns = []
     disjoint = []
     leaves = []
-    spoils = []
-    conditions = []
     post_facts = []
     returns = None
     result_name = None
@@ -848,7 +846,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                             word_mode_fns.add(f)
                         rhs_t = terms.held(terms.term(e.rhs, env, form == "words"), (*t[:2], part[2] - part[1]) if part else t, form)
                         bounds = (("num", part[1]), ("num", part[2])) if part else None
-                        leaves.append(dict(name=ln, index=None, expr=rhs_t, each=None, part=bounds, cond=None))
+                        leaves.append(dict(name=ln, expr=rhs_t, part=bounds))
                         continue
                 pf_ast = desugar_prop_expr(e, bool_names=bool_names, err_cls=OclErr)
                 rt = value_type(cd.ret.ty, consts) if cd.ret else None
@@ -866,7 +864,7 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
             stack = e_t[1] if e_t[0] == "num" else ("grows", e_t)
         elif cl.kind == "needs":
             for feat in cl.items:
-                needs.append((feat, None))
+                needs.append(feat)
         elif cl.kind == "decreases":
             decreases = plain.number(cl.items[0], env)
 
@@ -899,16 +897,16 @@ def _contract_decl_to_dict(cd, consts, word_mode_fns, const_types=None, fns=None
                 result_dep = [a for a, _ in args if a not in out_caps]
         else:
             raise OclErr(f"contract `{cd.name or '<nameless>'}` needs an equation for result `{ret_var}`")
-    if not (leaves or spoils or conditions or post_facts or returns is not None):
+    if not (leaves or post_facts or returns is not None):
         raise OclErr(f"contract `{cd.name or '<nameless>'}` must declare an `ensures` clause")
 
     return dict(
-        args=args, ref_modes=dict(ref_params), asks=asks, given=[], leaves=leaves, spoils=spoils,
+        args=args, ref_modes=dict(ref_params), asks=asks, leaves=leaves,
         returns=returns, result_name=result_name, ret_from=ret_from, ret_below=ret_below,
-        out_bounds=out_bounds, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack, calls=[],
+        out_bounds=out_bounds, reg_bounds=reg_bounds, post_facts=post_facts, stack=stack,
         needs=needs, decreases=decreases, aligns=aligns, disjoint=disjoint,
         trace=trace, trace_exprs=trace_exprs, result_dep=result_dep,
-        conditions=conditions, calling=calling,
+        calling=calling,
     )
 
 

@@ -242,10 +242,6 @@ def expand(src, fn, numbered, notes=None, typed_lines=None, target="x86_64", met
                 toks = [whole.get(names.get(t, t), names.get(t, t)) for t in raw_toks]
                 rewritten.append((ln, "keep " + " ".join(toks)))
                 continue
-            m = re.fullmatch(r"lane\s+(\w+):\s*(.+)", line)
-            if m and m.group(1) in names:
-                rewritten.append((ln, f"lane {names[m.group(1)]}: {m.group(2)}"))
-                continue
             m = re.fullmatch(r"cell\s+(\w+)(?:\[([^\]]+)\])?:\s*(.+)", line)
             if m and frame[0] is not None and m.group(1) in frame[0][1]:
                 fname, slot_s, rest = m.group(1), m.group(2), m.group(3)

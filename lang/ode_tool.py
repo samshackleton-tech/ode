@@ -1179,7 +1179,7 @@ def _diagnostic_hint(reason, target, info=None, contract=None, row=None, arith=N
         need_w = m_need.group(1)
         c_needs = _cget(contract, "needs") or []
         if c_needs:
-            cur = "`" + ", ".join(f"needs({w})" if cond is None else f"needs({w} if {cond[0]} == {cond[1]})" for w, cond in c_needs) + "`"
+            cur = "`" + ", ".join(f"needs({w})" for w in c_needs) + "`"
         else:
             cur = "nothing"
         if row is not None:

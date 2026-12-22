@@ -285,10 +285,6 @@ extern "C" fn entry_c(x: u8, n: vartime u64 in 0..=16) -> u64 in 0..20000
         self.assertEqual(key('arg rax number', 'retreg rax', 'returns (name rax)'),
                          key('arg name number', 'retreg rax', 'returns (name name)'))
         self.assertNotEqual(key('arg rax number', 'retreg rax'), key('arg rcx number', 'retreg rcx'))
-        self.assertEqual(key('arg sha number', 'needsif sha sha 1'),
-                         key('arg bit number', 'needsif sha bit 1'))
-        self.assertNotEqual(key('arg sha number', 'needsif sha sha 1'),
-                            key('arg crc number', 'needsif crc crc 1'))
 
     def test_a_place_reaches_definitions_by_use_not_by_spelling(self):
         rows = ['fn f', 'i 0 1 .ret', 'arg n number', 'stack 0']

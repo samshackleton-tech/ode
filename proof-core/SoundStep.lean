@@ -158,10 +158,6 @@ theorem regionsIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs 
     simp only [regionsIn] at h
     have := regionsIn_mem c args regs b l h
     exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .valArray _ _ _) :: args, x :: regs, b, l, h => by
-    simp only [regionsIn] at h
-    have := regionsIn_mem c args regs b l h
-    exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
   | (_, .bytesConst cnt) :: args, x :: regs, b, l, h => by
     simp only [regionsIn] at h
     cases h with
@@ -357,28 +353,6 @@ theorem Carried.unknowns {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {s : Sy
       words := wf.words.mono rfl rfl rfl le
       facts := fun f m => bounded_mono le (wf.facts f m)
       known := fun k' m => Known.wf_mono le (Nat.le_refl _) (wf.known k' m) }
-
-/-- The register with a table's count of blocks is one of the machine's. -/
-theorem tableAt_lt {c : Contract} {j : Nat} {x : String} {r count l : Nat} (h : c.tableAt j = some (x, r, count, l)) : l < c.regs := by
-  unfold Contract.tableAt at h
-  cases hj : c.fixeds[j]? with
-  | none => rw [hj] at h; cases h
-  | some t =>
-    obtain ⟨x', r', n⟩ := t
-    rw [hj] at h
-    simp only at h
-    cases hl : c.lanes.lookup x' with
-    | none => rw [hl] at h; cases h
-    | some y =>
-      rw [hl] at h
-      simp only at h
-      cases hr : c.regOf y with
-      | none => rw [hr] at h; cases h
-      | some l' =>
-        rw [hr] at h
-        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨_, _, _, rfl⟩ := h
-        exact argRegs_lt (regOfIn_mem y c.args c.argRegs l' hr)
 
 theorem lookupByteVar_mem {v r : Nat} {o : Row} : ∀ {l : List (Nat × Nat × Row)}, lookupByteVar v r l = some o → (v, r, o) ∈ l
   | [], h => by simp [lookupByteVar] at h
@@ -602,9 +576,6 @@ theorem outsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : S
     rcases h with e | h
     · injection e with _ e; injection e with e _; rw [e]; exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
-  | (name, .valArray _ _ _) :: args, reg :: regs, x, r, n, h => by
-    simp only [outsIn] at h
-    exact List.mem_cons_of_mem _ (outsIn_mem args regs x r n h)
 
 theorem outs_lt {c : Contract} {x : String} {r n : Nat} (h : (x, r, n) ∈ c.outs) : r < c.regs :=
   argRegs_lt (outsIn_mem c.args c.argRegs x r n h)
@@ -768,7 +739,7 @@ theorem frameB_address {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
   refine ⟨allowed_of _ _ _ ?_, allowed_of _ _ _ ?_, by omega⟩
   · intro x hx1 hx2
     simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-    left; left; left; left; left; left; omega
+    left; left; left; left; omega
   · intro x hx1 hx2
     simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
     left; omega
@@ -784,7 +755,7 @@ theorem frame_address {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   refine ⟨allowed_of _ _ _ ?_, allowed_of _ _ _ ?_, by omega⟩
   · intro x hx1 hx2
     simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-    left; left; left; left; left; left; omega
+    left; left; left; left; omega
   · intro x hx1 hx2
     simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
     left; omega
@@ -817,59 +788,29 @@ theorem bound {x : String} {b r : Nat}
     (h : (x, b) ∈ ctx.contract.bounds) (hr : ctx.contract.regOf x = some r) : s0.reg r < b :=
   E.pre.2.2.2.2.2.2.2.2.2.1 x b h r hr
 
-/-- A number in memory the contract bounds (the eight bytes at a place of a run given to read) is below its
-bound at entry. -/
-theorem mbound {x : String} {off b r n : Nat}
-    (h : (x, off, b) ∈ ctx.contract.mbounds) (hf : (x, r, n) ∈ ctx.contract.fixeds) : load s0.mem (s0.reg r + off) 8 < b :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.1 x off b h r n hf
-
-/-- The blocks an address of a table points to: in memory, apart from the frame and the address to return
-to, holding bytes, and apart from every run given to write. -/
-theorem laneAt {j : Nat} {x : String} {r count l : Nat} (h : ctx.contract.tableAt j = some (x, r, count, l)) {i : Nat} (hi : i < count) :
-    lanePtr s0 r i + 64 * s0.reg l ≤ M64 ∧
-    (lanePtr s0 r i + 64 * s0.reg l ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ lanePtr s0 r i) ∧
-    (∀ k, k < 64 * s0.reg l → (s0.mem (lanePtr s0 r i + k)).val < 256) ∧
-    ∀ x' r' n', (x', r', n') ∈ ctx.contract.outs → lanePtr s0 r i + 64 * s0.reg l ≤ s0.reg r' ∨ s0.reg r' + n' ≤ lanePtr s0 r i :=
-  have h' := E.pre.2.2.2.2.2.2.2.2.2.2.2.1 j x r count l h i hi
-  ⟨h'.1, h'.2.1, fun _ _ => (s0.mem _).isLt, h'.2.2⟩
-theorem lane {j : Nat} {x : String} {r count l : Nat} (h : ctx.contract.tableAt j = some (x, r, count, l)) {i : Nat} (hi : i < count) :
-    lanePtr s0 r i + 64 * s0.reg l ≤ M64 ∧
-    (lanePtr s0 r i + 64 * s0.reg l ≤ s0.reg RSP - ctx.contract.stack ∨ s0.reg RSP + ctx.contract.slot ≤ lanePtr s0 r i) ∧
-    (∀ k, k < 64 * s0.reg l → (s0.mem (lanePtr s0 r i + k)).val < 256) ∧
-    ∀ x' r' n', (x', r', n') ∈ ctx.contract.outs → lanePtr s0 r i + 64 * s0.reg l ≤ s0.reg r' ∨ s0.reg r' + n' ≤ lanePtr s0 r i := by
-  obtain ⟨h1, h2, h3, h4⟩ := E.laneAt h hi
-  have hle := Contract.stack_le_stackAt ctx.contract s0
-  exact ⟨h1, h2.elim (fun ha => Or.inl (by omega)) Or.inr, h3, h4⟩
-
 /-- A number the contract asks to be no less than another is so at entry. -/
 theorem atLeast {x : String} {k r : Nat} (h : (x, k) ∈ ctx.contract.atLeast) (hr : ctx.contract.regOf x = some r) : k ≤ s0.reg r :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.1 x k h r hr
+  E.pre.2.2.2.2.2.2.2.2.2.2.1 x k h r hr
 /-- On AArch64 the stack pointer is a multiple of 16 at entry. -/
-theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+theorem alignedSp : s0.reg RSP % (if ctx.contract.arm64 then 16 else 8) = 0 := E.pre.2.2.2.2.2.2.2.2.2.2.2.1
 theorem aligned (h : ctx.contract.arm64 = true) : s0.reg RSP % 16 = 0 := by simpa [h] using E.alignedSp
 /-- Each multi-variable linear entry precondition holds at entry. -/
 theorem preLine {k : Int} {ts : List (String × Int)} (h : (k, ts) ∈ ctx.contract.preLines) :
-    0 ≤ preLineVal ctx.contract s0 k ts := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 k ts h
-/-- Each read-only `valArray` lies below 2^64, apart from the frame and every output run. -/
-theorem valArray {x : String} {r l ch el : Nat} (h : (x, r, l, ch, el) ∈ ctx.contract.valArrays) :
-    s0.reg r + el * (s0.reg l / ch) < M64 ∧
-    (s0.reg r + el * (s0.reg l / ch) ≤ s0.reg RSP - ctx.contract.stackAt s0 ∨ s0.reg RSP + ctx.contract.slot ≤ s0.reg r) ∧
-    ∀ x' r' n', (x', r', n') ∈ ctx.contract.outs → s0.reg r + el * (s0.reg l / ch) ≤ s0.reg r' ∨ s0.reg r' + n' ≤ s0.reg r :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x r l ch el h
+    0 ≤ preLineVal ctx.contract s0 k ts := E.pre.2.2.2.2.2.2.2.2.2.2.2.2.1 k ts h
 /-- Each declared parameter alignment precondition holds at entry. -/
 theorem align {x : String} {al r : Nat} (h : (x, al) ∈ ctx.contract.aligns) (hpos : 0 < al) (hr : ctx.contract.regOf x = some r) :
     s0.reg r % al = 0 :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x al h hpos r hr
+  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x al h hpos r hr
 /-- Each declared granule-disjointness precondition holds at entry. -/
 theorem disjoint {x y : String} {L bx lx by_ ly : Nat} (h : (x, y, L) ∈ ctx.contract.disjoint) (hL : 0 < L)
     (hx : ctx.contract.bufSpan s0 x = some (bx, lx)) (hy : ctx.contract.bufSpan s0 y = some (by_, ly)) :
     ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
+  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 x y L h hL bx lx by_ ly hx hy
 /-- Each declared `rbelow` upper bound on a `.bytesConst` region holds at entry. -/
 theorem regBound {x : String} {off sz b r n : Nat}
     (h : (x, off, sz, b) ∈ ctx.contract.regBounds) (hr : (x, r, n) ∈ ctx.contract.bytesConsts) (hle : off + sz ≤ n) :
     load s0.mem (s0.reg r + off) sz < b :=
-  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 x off sz b h r n hr hle
+  E.pre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 x off sz b h r n hr hle
 /-- The read-only data of the function's own file, where it has any, ends below 2^64. -/
 theorem data_fits (hd : ctx.data ≠ []) : ctx.own s0 + ctx.data.length < M64 := by
   obtain ⟨k, pc, hk, hq, e⟩ := Ctx.data_piece hd
@@ -928,44 +869,9 @@ theorem fixedsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x :
   | (name, .inout _) :: args, reg :: regs, x, r, n, h => by
     simp only [fixedsIn] at h
     exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
-  | (name, .valArray _ _ _) :: args, reg :: regs, x, r, n, h => by
-    simp only [fixedsIn] at h
-    exact List.mem_cons_of_mem _ (fixedsIn_mem args regs x r n h)
 
 theorem fixeds_lt {c : Contract} {x : String} {r n : Nat} (h : (x, r, n) ∈ c.fixeds) : r < c.regs :=
   argRegs_lt (fixedsIn_mem c.args c.argRegs x r n h)
-
-theorem valArraysIn_mem (c : Contract) : ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r l ch el : Nat),
-    (x, r, l, ch, el) ∈ valArraysIn c args regs → r ∈ regs ∧ 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ ∃ len, c.regOf len = some l
-  | [], _, _, _, _, _, _, h => by simp [valArraysIn] at h
-  | _ :: _, [], _, _, _, _, _, h => by simp [valArraysIn] at h
-  | (nm, .valArray len ch' el') :: args, reg :: regs, x, r, l, ch, el, h => by
-    simp only [valArraysIn] at h
-    cases hl : c.regOf len with
-    | none => simp only [hl] at h; have := valArraysIn_mem c args regs x r l ch el h; exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-    | some l' =>
-      simp only [hl] at h
-      split at h
-      next hc =>
-        simp only [List.mem_cons, Prod.mk.injEq] at h
-        rcases h with ⟨_, rfl, rfl, rfl, rfl⟩ | h
-        · exact ⟨List.mem_cons_self .., hc.1, hc.2.1, hc.2.2, len, hl⟩
-        · have := valArraysIn_mem c args regs x r l ch el h; exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-      next => have := valArraysIn_mem c args regs x r l ch el h; exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-  | (_, .number) :: args, _ :: regs, x, r, l, ch, el, h
-  | (_, .bytes _) :: args, _ :: regs, x, r, l, ch, el, h
-  | (_, .bytesConst _) :: args, _ :: regs, x, r, l, ch, el, h
-  | (_, .out _) :: args, _ :: regs, x, r, l, ch, el, h
-  | (_, .fixed _) :: args, _ :: regs, x, r, l, ch, el, h
-  | (_, .inout _) :: args, _ :: regs, x, r, l, ch, el, h => by
-    simp only [valArraysIn] at h
-    have := valArraysIn_mem c args regs x r l ch el h
-    exact ⟨List.mem_cons_of_mem _ this.1, this.2⟩
-
-theorem valArrays_lt {c : Contract} {x : String} {r l ch el : Nat} (h : (x, r, l, ch, el) ∈ c.valArrays) :
-    r < c.regs ∧ l < c.regs ∧ 0 < ch ∧ 0 < el ∧ el % 4 = 0 := by
-  obtain ⟨hr, hch, hel, h4, len, hl⟩ := valArraysIn_mem c c.args c.argRegs x r l ch el h
-  exact ⟨argRegs_lt hr, argRegs_lt (regOfIn_mem len c.args c.argRegs l hl), hch, hel, h4⟩
 
 theorem knownLoad_mem {j c : Nat} : ∀ {l : List Known} {v : Nat}, knownLoad j c l = some v → Known.load v j c ∈ l
   | [], _, h => by simp [knownLoad] at h
@@ -987,7 +893,6 @@ theorem knownLoad_mem {j c : Nat} : ∀ {l : List Known} {v : Nat}, knownLoad j 
     | held _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | heldB _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | div _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | block _ _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | use _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | record _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | word32 _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
@@ -1386,10 +1291,8 @@ theorem symLoadFixed_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
   | none =>
     simp only [hf] at h
     split at h
-    · exact hlw a h H wf hlt ha
-    · split at h
-      next => exact symLoadFrameRun_sound E h H wf hba a hlt ha
-      next => exact (refuse_ok h).elim
+    next => exact symLoadFrameRun_sound E h H wf hba a hlt ha
+    next => exact (refuse_ok h).elim
   | some w =>
     obtain ⟨j, off, name, base, count, hw, _, hj, ho⟩ := findOut_spec hf
     subst hw
@@ -1434,7 +1337,7 @@ theorem symLoadFixed_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           apply allowed_of
           intro x h1 h2
           simp only [Contract.perm, Contract.inFixed, Bool.or_eq_true]
-          left; left; left; right; left
+          left; right; left
           exact List.any_eq_true.mpr ⟨(name, base, count), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
         have lt := load_lt s0.mem (s0.reg base + c.toNat) 8
         have lt2 : load s0.mem (s0.reg base + c.toNat) 8 < 2 ^ 64 := by have := lt; rw [pow8] at this; unfold M64 at this; exact this
@@ -1463,33 +1366,15 @@ theorem symLoadFixed_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
           refine ⟨_, Carried.fresh H wf (load s0.mem (s0.reg base + c.toNat) 8 : Nat) _ (.load s.nvars j c.toNat) ?_ (Nat.lt_succ_self _) ?_
             ⟨name, base, count, hj', by omega, new⟩, hread, by rw [hload]; exact lt, by rw [ev_var, new, hload], bv⟩
           · intro f m
-            rcases List.mem_append.mp m with m | m
-            · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-              rcases m with rfl | rfl
-              · exact bv
-              · exact bounded_sub (bounded_const _ _) bv
-            · obtain ⟨⟨x, o, b⟩, _, e⟩ := List.mem_filterMap.mp m
-              split at e
-              · injection e with e; subst e
-                exact bounded_sub (bounded_const _ _) bv
-              · cases e
+            simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+            rcases m with rfl | rfl
+            · exact bv
+            · exact bounded_sub (bounded_const _ _) bv
           · intro f m
-            rcases List.mem_append.mp m with m | m
-            · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
-              rcases m with rfl | rfl
-              · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
-              · rw [holds_iff, ev_sub, ev_const, ev_var, new]; simp only [top]; omega
-            · obtain ⟨⟨x, o, b⟩, mb, e⟩ := List.mem_filterMap.mp m
-              split at e
-              next hx =>
-                injection e with e; subst e
-                obtain ⟨hx1, hx2⟩ := hx
-                have hx1' : x = name := by simpa using hx1
-                subst hx1' hx2
-                have := E.mbound mb hm
-                rw [holds_iff, ev_sub, ev_const, ev_var, new]
-                omega
-              next => cases e
+            simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
+            rcases m with rfl | rfl
+            · rw [holds_iff, ev_var, new]; exact Int.natCast_nonneg _
+            · rw [holds_iff, ev_sub, ev_const, ev_var, new]; simp only [top]; omega
       next => exact (refuse_ok h).elim
 
 /-- An address the verifier places in the file's data, some bytes from it lying within the data: the
@@ -1526,8 +1411,7 @@ theorem bytesConstsIn_mem_regions (c : Contract) :
   | (_, .number) :: args, _ :: regs, x, r, n, m
   | (_, .out _) :: args, _ :: regs, x, r, n, m
   | (_, .fixed _) :: args, _ :: regs, x, r, n, m
-  | (_, .inout _) :: args, _ :: regs, x, r, n, m
-  | (_, .valArray _ _ _) :: args, _ :: regs, x, r, n, m =>
+  | (_, .inout _) :: args, _ :: regs, x, r, n, m =>
     bytesConstsIn_mem_regions c args regs x r n m
 
 theorem bytesConstsIn_argRegs :
@@ -1544,8 +1428,7 @@ theorem bytesConstsIn_argRegs :
   | (_, .number) :: args, _ :: regs, x, r, n, m
   | (_, .out _) :: args, _ :: regs, x, r, n, m
   | (_, .fixed _) :: args, _ :: regs, x, r, n, m
-  | (_, .inout _) :: args, _ :: regs, x, r, n, m
-  | (_, .valArray _ _ _) :: args, _ :: regs, x, r, n, m =>
+  | (_, .inout _) :: args, _ :: regs, x, r, n, m =>
     List.mem_cons_of_mem _ (bytesConstsIn_argRegs args regs x r n m)
 
 theorem regBoundFacts_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0)
@@ -1987,7 +1870,7 @@ private theorem symLoadFrameMut_sound {ctx : Ctx} {p : Program} {s0 : State} (E 
       have hperm : allowed (ctx.contract.perm ctx.pieces s0).read a size = true := by
         apply allowed_of; intro y hy1 hy2
         simp only [Contract.perm, Contract.inFrame, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-        left; left; left; left; left; left; omega
+        left; left; left; left; omega
       have hltload : load st.mem a size < M64 := by
         have l1 := load_lt st.mem a size
         have l2 : 256 ^ size ≤ 256 ^ 8 := Nat.pow_le_pow_right (by decide) (by rcases hsize with rfl | rfl | rfl | rfl <;> omega)
@@ -2232,7 +2115,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
         have c1' := carried_addFacts c1 hbf.1 hbf.2
         refine ⟨ρ', c1', ?_, ?_, ?_, bv⟩
         · simp only [allowed, Bool.and_true, Contract.perm, Bool.or_eq_true]
-          left; left; left; left; right
+          left; left; right
           exact List.any_eq_true.mpr ⟨(base, len), hmem, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
         · simp only [load]; unfold M64; omega
         · rw [g3, ← hadr]; simp only [load, hmem0]; omega
@@ -2282,7 +2165,7 @@ theorem symLoad_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
           refine ⟨ρ', c1', allowed_of _ _ _ (fun x x1 x2 => ?_), ?_, ?_, bv⟩
           · have hbj := hbounds (x - a) (by omega)
             simp only [Contract.perm, Bool.or_eq_true]
-            left; left; left; left; right
+            left; left; right
             exact List.any_eq_true.mpr ⟨(base, len), hmem, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
           · have lt := load_lt st.mem a size
             have le : 256 ^ size ≤ 256 ^ 8 := Nat.pow_le_pow_right (by decide) hle8
@@ -2311,7 +2194,6 @@ theorem divided_known {s : Sym} {x : Row} {m : Int} {q : Nat} (hd : divided s x 
   | mul64 _ _ _ => cases e
   | held _ _ _ => cases e
   | heldB _ _ _ => cases e
-  | block _ _ _ _ => cases e
   | use _ _ _ => cases e
   | record _ _ _ => cases e
   | word32 _ _ => cases e
@@ -2500,7 +2382,7 @@ theorem inWord32_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Nod
       rcases h with ⟨h1, h2⟩ | h
       · exact hk (.word32 lo hi) (List.mem_cons_self ..) v h1 h2
       · exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | termVal _ _ =>
       simp only [inWord32] at h
       exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
 
@@ -2953,7 +2835,6 @@ theorem knownOr_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownOr x y l 
     | held _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | heldB _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | div _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | block _ _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | use _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | record _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
     | word32 _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
@@ -3788,7 +3669,7 @@ theorem knownAnd_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownAnd x y 
       · exact Or.inl (List.mem_cons_of_mem _ m)
       · exact Or.inr (List.mem_cons_of_mem _ m)
   | .load .. :: _, _, h | .or .. :: _, _, h | .xor .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
-  | .div .. :: _, _, h | .block .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
+  | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
   | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownAnd] at h
     rcases knownAnd_mem h with m | m
@@ -3993,7 +3874,7 @@ theorem knownXorEq_mem {facts : List Row} {x y : Row} :
       obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
-  | .div .. :: _, _, h | .block .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
+  | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
   | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownXorEq] at h
     obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
@@ -4014,7 +3895,7 @@ theorem knownXor_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownXor x y 
       · exact Or.inl (List.mem_cons_of_mem _ m)
       · exact Or.inr (List.mem_cons_of_mem _ m)
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
-  | .div .. :: _, _, h | .block .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
+  | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
   | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownXor] at h
     rcases knownXor_mem h with m | m
@@ -4689,7 +4570,7 @@ theorem knownMul64Eq_mem {facts : List Row} {x y : Row} :
       obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
   | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .xor .. :: _, _, h
-  | .held .. :: _, _, h | .heldB .. :: _, _, h | .div .. :: _, _, h | .block .. :: _, _, h
+  | .held .. :: _, _, h | .heldB .. :: _, _, h | .div .. :: _, _, h
   | .use .. :: _, _, h | .record .. :: _, _, h | .word32 .. :: _, _, h | .termVal .. :: _, _, h => by
     simp only [knownMul64Eq] at h
     obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h
@@ -7111,48 +6992,31 @@ theorem symLoadWords_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {width : Nat} {i
                  else if width = 2 then "eight bytes that are not two words of the run"
                  else "sixty-four bytes that are not sixteen words of the run"
   have hval : ∀ {items' : Items},
-      (match findValArray addr ctx.contract.valArrays 0 with
-      | some (k, _, _, l, ch, el, c) =>
-        let i := c.toNat / el
-        if 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ c.toNat + 4 * width ≤ el * (i + 1) then do
-          entail s.facts (Lin.sub (Lin.var l) (Lin.const ((i + 1) * ch)))
-          let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
-          withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-        else refuse badSize
-      | none =>
-        match findRegion addr ctx.contract.regions 0 with
-        | some (.region k off) =>
-          match Lin.isConst off, ctx.contract.regions[k]? with
-          | some c, some (_, l) =>
-            if 0 ≤ c ∧ c % 4 = 0 then do
-              entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
-              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-              withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-            else refuse badSize
-          | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-        | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items' = .ok ((ids, s'), rest) →
+      (match findRegion addr ctx.contract.regions 0 with
+      | some (.region k off) =>
+        match Lin.isConst off, ctx.contract.regions[k]? with
+        | some c, some (_, l) =>
+          if 0 ≤ c ∧ c % 4 = 0 then do
+            entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+            let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+            withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
+          else refuse badSize
+        | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+      | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items' = .ok ((ids, s'), rest) →
       s'.muts = s.muts := by
     intro items' h1
-    cases hva : findValArray addr ctx.contract.valArrays 0 with
-    | some va =>
-      simp only [hva] at h1
-      split at h1
-      · obtain ⟨_, _, _, h1⟩ := V.bind_ok h1; exact withTab_muts h1
-      · exact (refuse_ok h1).elim
-    | none =>
-      simp only [hva] at h1
-      cases hr : findRegion addr ctx.contract.regions 0 with
-      | none => simp only [hr] at h1; exact (refuse_ok h1).elim
-      | some rg =>
-        cases rg with
-        | region k off =>
-          simp only [hr] at h1
-          cases hco : Lin.isConst off <;> cases hrg : ctx.contract.regions[k]? <;> simp only [hco, hrg] at h1
-          all_goals try exact (refuse_ok h1).elim
-          split at h1
-          · obtain ⟨_, _, _, h1⟩ := V.bind_ok h1; exact withTab_muts h1
-          · exact (refuse_ok h1).elim
-        | _ => simp only [hr] at h1; exact (refuse_ok h1).elim
+    cases hr : findRegion addr ctx.contract.regions 0 with
+    | none => simp only [hr] at h1; exact (refuse_ok h1).elim
+    | some rg =>
+      cases rg with
+      | region k off =>
+        simp only [hr] at h1
+        cases hco : Lin.isConst off <;> cases hrg : ctx.contract.regions[k]? <;> simp only [hco, hrg] at h1
+        all_goals try exact (refuse_ok h1).elim
+        split at h1
+        · obtain ⟨_, _, _, h1⟩ := V.bind_ok h1; exact withTab_muts h1
+        · exact (refuse_ok h1).elim
+      | _ => simp only [hr] at h1; exact (refuse_ok h1).elim
   have hout : ∀ {items' : Items},
       (match findOut addr ctx.contract.outs 0 with
       | some (.out w off) =>
@@ -7188,26 +7052,17 @@ theorem symLoadWords_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {width : Nat} {i
                 | none => refuse s!"{bytes} bytes of the frame that are not known words"
           else refuse s!"{bytes} bytes that are of no run of words given to read"
         | _, _ =>
-          match findValArray addr ctx.contract.valArrays 0 with
-          | some (k, _, _, l, ch, el, c) =>
-            let i := c.toNat / el
-            if 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ c.toNat + 4 * width ≤ el * (i + 1) then do
-              entail s.facts (Lin.sub (Lin.var l) (Lin.const ((i + 1) * ch)))
-              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
-              withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-            else refuse badSize
-          | none =>
-            match findRegion addr ctx.contract.regions 0 with
-            | some (.region k off) =>
-              match Lin.isConst off, ctx.contract.regions[k]? with
-              | some c, some (_, l) =>
-                if 0 ≤ c ∧ c % 4 = 0 then do
-                  entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
-                  let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-                  withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-                else refuse badSize
-              | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-            | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items' = .ok ((ids, s'), rest) →
+          match findRegion addr ctx.contract.regions 0 with
+          | some (.region k off) =>
+            match Lin.isConst off, ctx.contract.regions[k]? with
+            | some c, some (_, l) =>
+              if 0 ≤ c ∧ c % 4 = 0 then do
+                entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+                let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+                withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
+              else refuse badSize
+            | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+          | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items' = .ok ((ids, s'), rest) →
       s'.muts = s.muts := by
     intro items' h1
     have hframe : ∀ {items'' : Items},
@@ -7225,26 +7080,17 @@ theorem symLoadWords_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {width : Nat} {i
                 | none => refuse s!"{bytes} bytes of the frame that are not known words"
           else refuse s!"{bytes} bytes that are of no run of words given to read"
         | _, _ =>
-          match findValArray addr ctx.contract.valArrays 0 with
-          | some (k, _, _, l, ch, el, c) =>
-            let i := c.toNat / el
-            if 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ c.toNat + 4 * width ≤ el * (i + 1) then do
-              entail s.facts (Lin.sub (Lin.var l) (Lin.const ((i + 1) * ch)))
-              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
-              withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-            else refuse badSize
-          | none =>
-            match findRegion addr ctx.contract.regions 0 with
-            | some (.region k off) =>
-              match Lin.isConst off, ctx.contract.regions[k]? with
-              | some c, some (_, l) =>
-                if 0 ≤ c ∧ c % 4 = 0 then do
-                  entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
-                  let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-                  withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-                else refuse badSize
-              | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-            | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items'' = .ok ((ids, s'), rest) →
+          match findRegion addr ctx.contract.regions 0 with
+          | some (.region k off) =>
+            match Lin.isConst off, ctx.contract.regions[k]? with
+            | some c, some (_, l) =>
+              if 0 ≤ c ∧ c % 4 = 0 then do
+                entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+                let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+                withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
+              else refuse badSize
+            | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+          | _ => refuse s!"{bytes} bytes that are of no run of words given to read") items'' = .ok ((ids, s'), rest) →
         s'.muts = s.muts := by
       intro items'' h2
       cases hc : Lin.isConst (Lin.sub addr (Lin.var RSP)) with
@@ -7409,17 +7255,13 @@ private theorem symLoadFixed_muts {ctx : Ctx} {s s' : Sym} {addr : Row} {size : 
     | frame _ | region _ _ | data _ =>
       simp only [hf] at h
       split at h
-      · exact symLoadWordScalar_muts h
-      · split at h
-        · exact symLoadFrameRun_muts h
-        · exact (refuse_ok h).elim
+      · exact symLoadFrameRun_muts h
+      · exact (refuse_ok h).elim
   | none =>
     simp only [hf] at h
     split at h
-    · exact symLoadWordScalar_muts h
-    · split at h
-      · exact symLoadFrameRun_muts h
-      · exact (refuse_ok h).elim
+    · exact symLoadFrameRun_muts h
+    · exact (refuse_ok h).elim
 
 private theorem symLoadFrameMut_muts {ctx : Ctx} {s s' : Sym} {c : Int} {size : Nat} {v : EV} {act : V (EV × Sym)}
     {items rest : Items} (hopt : symLoadFrameMut ctx s c size = some act) (hact : act items = .ok ((v, s'), rest)) :

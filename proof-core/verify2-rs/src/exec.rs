@@ -1489,12 +1489,7 @@ fn step_call(
         Some(rn) => !c.args.iter().any(|a| a.name == *rn),
     };
     let has_inouts = c.args.iter().any(|a| matches!(a.kind, ArgKind::Inout(_)));
-    let has_val_arr = c.args.iter().any(|a| matches!(a.kind, ArgKind::ValArray { .. }));
-    if !(c.needsif.is_empty()
-        && c.lanes.is_empty()
-        && !has_val_arr
-        && c.mbounds.is_empty()
-        && c.reg_bounds.is_empty()
+    if !(c.reg_bounds.is_empty()
         && c.linpre.is_empty()
         && c.atleast.is_empty()
         && c.scale.is_none()

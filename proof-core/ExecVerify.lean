@@ -22,7 +22,6 @@ def rowVar (j : Nat) : Row := ⟨List.replicate j 0 ++ [1], 0⟩
 def rowAdd (a b : Row) : Row := combine 1 a 1 b
 def rowSub (a b : Row) : Row := combine 1 a (-1) b
 def rowScale (k : Int) (a : Row) : Row := ⟨scale k a.coeff, k * a.constant⟩
-def rowNeg (a : Row) : Row := ⟨scale (-1) a.coeff, -a.constant⟩
 def rowNegStrict (a : Row) : Row := ⟨scale (-1) a.coeff, -a.constant - 1⟩
 def rowEval (ρ : Nat → Int) (r : Row) : Int := dot r.coeff ρ + r.constant
 def rowBounded (n : Nat) (r : Row) : Bool := decide (r.coeff.length ≤ n)
@@ -918,7 +917,6 @@ def checkCallAligns (s : ESym) (c : Contract) : Bool :=
       | none => false
 
 def callClausesOk (c : Contract) : Bool :=
-  c.needsIf.isEmpty && c.lanes.isEmpty && c.valArrays.isEmpty && c.mbounds.isEmpty &&
   c.regBounds.isEmpty && c.preLines.isEmpty && c.atLeast.isEmpty && c.postFacts.isEmpty &&
   c.stackBits.isNone && c.inouts.isEmpty && allDistinctStr (c.args.map Prod.fst) &&
   (c.bounds.all fun (x, _) => c.args.any fun (y, k) => y == x && match k with | .number => true | _ => false) &&

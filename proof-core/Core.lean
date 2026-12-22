@@ -557,7 +557,6 @@ inductive Key where
   | counter (r : Row)
   | words (ids : List Nat)
   | wbytes (ids : List Nat)       -- the bytes of the words of these terms, four a word, the lowest first
-  | lane (j c l : Nat)            -- the blocks that the address at place `c` of the table `j` points to (as many as register `l` held at entry)
   | span (r : Nat) (off len : Row)    -- `len` bytes from place `off` on of the run of bytes at the address register `r` held at entry, as they were at entry
   | use (h : Nat)                 -- what the use of a definition that has the number `h` gives (`Known.use`)
   deriving DecidableEq, Repr, Inhabited
@@ -591,7 +590,6 @@ inductive Known where
   | held (f : String) (keys : List Key) (ids : List Nat)    -- the definition `f`, used with these things, is the list of the words of these terms
   | heldB (f : String) (keys : List Key) (ids : List Nat)   -- the definition `f`, used with these things, is the list of the bytes of the words of these terms, four a word, the lowest first
   | div (x : Row) (m : Int) (q : Nat)   -- the unknown `q` is `x` divided by `m` (a number above zero) rounded down, and the unknown after it is the remainder
-  | block (j c : Nat) (off : Row) (vs : List Nat)   -- the sixteen unknowns `vs` are the sixteen words at byte `off` of the blocks that the address at place `c` of the table `j` points to, as they were at entry
   | use (f : String) (keys : List Key) (h : Nat)    -- the definition `f`, used with these things, gives something; `h` is that use's own number (an unknown's number, which no row speaks of)
   | record (h : Nat) (fields : List RecField) (ids : List Nat) -- the value decoded from `h` is a record with exact `fields`, whose serialized 32-bit words are `ids`
   | word32 (lo hi : Nat)          -- every unknown `v` with `lo ≤ v < hi` lies in `[0, 2^32)`
@@ -797,7 +795,6 @@ def symEnvIn (c : Contract) : List (String × Kind) → List Nat → Nat → Nat
   | (_, .out _) :: args, _ :: regs, k, w => symEnvIn c args regs k (w + 1)
   | (_, .fixed _) :: args, _ :: regs, k, w => symEnvIn c args regs k w
   | (n, .inout _) :: args, _ :: regs, k, w => (n, .inRun w) :: symEnvIn c args regs k (w + 1)
-  | (_, .valArray _ _ _) :: args, _ :: regs, k, w => symEnvIn c args regs k w
   | _, _, _, _ => []
 
 /-- The contract's names on symbols: a number is its register at entry; a run of bytes is a run by its number. -/
@@ -1282,18 +1279,10 @@ def termsOf {α : Type} (mk : α → Tab → Nat × Tab) : List α → Tab → L
   | [], t => ([], t)
 
 /-- The runs whose words are terms (`Node.input`), by their numbers: the runs of a fixed count given to
-read, then those given to read and write, then the runs of bytes with a length, then the read-only value
-arrays (each with the register its address is in). -/
+read, then those given to read and write, then the runs of bytes with a length (each with the register its
+address is in). -/
 def Contract.wordRuns (c : Contract) : List (String × Nat × Nat) :=
-  c.fixeds ++ c.inouts ++ (c.regions.map fun rl => ("", rl.1, 0)) ++ (c.valArrays.map fun va => (va.1, va.2.1, 0))
-
-/-- Find a read-only value array matching `addr = var r + c` with `0 ≤ c` and `c % 4 = 0`. -/
-def findValArray (addr : Row) : List (String × Nat × Nat × Nat × Nat) → Nat → Option (Nat × String × Nat × Nat × Nat × Nat × Int)
-  | [], _ => none
-  | (x, r, l, ch, el) :: more, k =>
-    match Lin.isConst (Lin.sub addr (Lin.var r)) with
-    | some c => if 0 ≤ c ∧ c % 4 = 0 then some (k, x, r, l, ch, el, c) else findValArray addr more (k + 1)
-    | none => findValArray addr more (k + 1)
+  c.fixeds ++ c.inouts ++ (c.regions.map fun rl => ("", rl.1, 0))
 
 /-- Which run of words is at the address a register held at entry. -/
 def runAt (r : Nat) : List (String × Nat × Nat) → Nat → Option Nat
@@ -1417,30 +1406,21 @@ def symLoadWords (ctx : Ctx) (s : Sym) (addr : Row) (width : Nat) : V (List Nat 
               | none => refuse s!"{bytes} bytes of the frame that are not known words"
         else refuse s!"{bytes} bytes that are of no run of words given to read"
       | _, _ =>
-        match findValArray addr ctx.contract.valArrays 0 with
-        | some (k, _, _, l, ch, el, c) =>
-          let i := c.toNat / el
-          if 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ c.toNat + 4 * width ≤ el * (i + 1) then do
-            entail s.facts (Lin.sub (Lin.var l) (Lin.const ((i + 1) * ch)))
-            let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
-            withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-          else refuse badSize
-        | none =>
-          match findRegion addr ctx.contract.regions 0 with
-          | some (.region k off) =>
-            match Lin.isConst off, ctx.contract.regions[k]? with
-            | some c, some (_, l) =>
-              if 0 ≤ c ∧ c % 4 = 0 then do
-                entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
-                let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-                withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
-              else refuse badSize
-            | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
-          | _ => refuse s!"{bytes} bytes that are of no run of words given to read"
+        match findRegion addr ctx.contract.regions 0 with
+        | some (.region k off) =>
+          match Lin.isConst off, ctx.contract.regions[k]? with
+          | some c, some (_, l) =>
+            if 0 ≤ c ∧ c % 4 = 0 then do
+              entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+              withTab s (termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)))
+            else refuse badSize
+          | _, _ => refuse s!"{bytes} bytes at a place of a run that is no number"
+        | _ => refuse s!"{bytes} bytes that are of no run of words given to read"
 
 /-- Scalar 4-byte or 8-byte load backed by `symLoadWords` and `Known.termVal`:
 yields `r0` (for 4 bytes) or `r0 + 2^32 * r1` (for 8 bytes) uniformly across fixed buffers,
-in-out word buffers (before and after partial writes), `frameW` stack slots, and value arrays. -/
+in-out word buffers (before and after partial writes) and `frameW` stack slots. -/
 def symLoadWordScalar (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) := do
   if size = 4 then
     let (ids, s1) ← symLoadWords ctx s addr 1
@@ -1573,30 +1553,26 @@ def symLoadFrameRun (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
       else refuse "a read of a strided frame run with a mismatched element width"
 
 /-- Eight bytes of a run of a fixed count given to read, at a place that is a number: one number, the
-lowest byte first. One unknown stands for one place of one run. It is a number below 2^64, and below what
-the contract says of the number at that place (`mbounds`: the caller has seen to it). Four-byte loads
-(and value-array loads) delegate uniformly to `symLoadWordScalar`. -/
+lowest byte first. One unknown stands for one place of one run. It is a number below 2^64. Four-byte loads
+delegate uniformly to `symLoadWordScalar`. -/
 def symLoadFixed (ctx : Ctx) (s : Sym) (addr : Row) (size : Nat) : V (EV × Sym) :=
   match findOut addr ctx.contract.fixeds 0 with
   | some (.out j off) =>
     if size = 4 then symLoadWordScalar ctx s addr 4
     else
       match Lin.isConst off, ctx.contract.fixeds[j]? with
-      | some c, some (name, _, count) =>
+      | some c, some (_, _, count) =>
         if size = 8 ∧ 0 ≤ c ∧ c + 8 ≤ count then
           match knownLoad j c.toNat s.known with
           | some v => pure (.lin (Lin.var v), s)
           | none =>
             pure (.lin (Lin.var s.nvars),
               { s with nvars := s.nvars + 1, known := .load s.nvars j c.toNat :: s.known,
-                       facts := ranged s.nvars ++
-                         (ctx.contract.mbounds.filterMap fun (x, o, b) =>
-                           if x == name ∧ o = c.toNat then some (Lin.sub (Lin.const ((b : Int) - 1)) (Lin.var s.nvars)) else none) ++ s.facts })
+                       facts := ranged s.nvars ++ s.facts })
         else refuse "a read of a run of a fixed count that is not eight bytes within it: not here yet"
       | _, _ => refuse "a read of a run of a fixed count at a place that is no number: not here yet"
   | _ =>
-    if (size = 4 ∨ size = 8) ∧ (findValArray addr ctx.contract.valArrays 0).isSome then symLoadWordScalar ctx s addr size
-    else if (size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8) ∧ !s.frameRuns.isEmpty then symLoadFrameRun s addr size
+    if (size = 1 ∨ size = 2 ∨ size = 4 ∨ size = 8) ∧ !s.frameRuns.isEmpty then symLoadFrameRun s addr size
     else refuse "a read that is neither of the frame nor of a run given"
 
 /-- Entry upper-bound facts declared via `rbelow` on a fixed-size read-only byte region (`bytesConst`)
@@ -2898,46 +2874,19 @@ def symSpillStore (ctx : Ctx) (bind : Bind) (s : Sym) (args : List Expr) (l : Li
     else refuse "the vector store's address is not known to be 64-byte aligned"
   | none => refuse "the aligned vector store needs a known address"
 
-/-- The unknown in an address that the state knows as an address a table holds: the unknown, the table,
-the place in it, and the register with the count of blocks. -/
-def findLane (c : Contract) (addr : Row) : List Known → Option (Nat × Nat × Nat × Nat)
-  | [] => none
-  | .load v j p :: more =>
-    match c.tableAt j with
-    | some (_, _, _, l) => if Lin.coeffOf addr v == 1 then some (v, j, p, l) else findLane c addr more
-    | none => findLane c addr more
-  | _ :: more => findLane c addr more
-
-/-- Sixty-four bytes read through an address a table holds: a block's sixteen words, at a place shown to
-lie within the lane's blocks. Each word is a new unknown, and the state knows which words of the blocks
-they are. (The blocks are only read, and lie apart from everything written: they hold what they held at
-entry. No fact is added of the unknowns: they are used as words only, and a fact a word would be gone
-through at every later step.) -/
-def symLoadBlock (s : Sym) (v j p l : Nat) (addr : Row) : V (List Nat × Sym) :=
-  if p % 8 != 0 then refuse "a read through an address that is not one of a table's"
-  else do
-    let off := Lin.sub addr (Lin.var v)
-    entail s.facts off
-    entail s.facts (Lin.sub (Lin.sub (Lin.scale 64 (Lin.var l)) off) (Lin.const 64))
-    let vs := (List.range 16).map (s.nvars + ·)
-    symLaneTerms { s with nvars := s.nvars + 16, known := .block j p off vs :: s.known } wAtom (vs.map Lin.var)
-
 /-- An unaligned read of the sixty-four bytes of a cell of the frame that a vector was stored to: that
 vector's words. (`symSpillLoad` is the aligned read.) -/
 def symCellLoad (ctx : Ctx) (s : Sym) (a : Row) (l : List Nat) : V (List Nat × Sym) := do
   each (entail s.facts) (frameSpanGoals ctx s a 64)
   pure (l, s)
 
-/-- Sixty-four bytes of memory as sixteen words: a block read through an address a table holds, a cell of
-the frame that a vector was stored to, or sixteen words of a run. -/
+/-- Sixty-four bytes of memory as sixteen words: a cell of the frame that a vector was stored to, or sixteen
+words of a run. -/
 def symMem512 (ctx : Ctx) (bind : Bind) (s : Sym) (f : String) (args : List Expr) : V (List Nat × Sym) :=
   if f == "mem512" then
-    match (symWordAddr ctx bind s args).bind fun a => (findLane ctx.contract a s.known).map fun x => (a, x) with
-    | some (a, v, j, p, l) => symLoadBlock s v j p l a
-    | none =>
-      match (symWordAddr ctx bind s args).bind fun a => (s.spill.find? fun (o, _) => frameOffset a == o).map fun c => (a, c) with
-      | some (a, _, l) => symCellLoad ctx s a l
-      | none => symMemWords ctx bind s args 16
+    match (symWordAddr ctx bind s args).bind fun a => (s.spill.find? fun (o, _) => frameOffset a == o).map fun c => (a, c) with
+    | some (a, _, l) => symCellLoad ctx s a l
+    | none => symMemWords ctx bind s args 16
   else if f == "mem512a" then symSpillLoad ctx bind s args
   else refuse "no proof rule for this 512-bit value"
 
@@ -3364,8 +3313,6 @@ def symStmtC (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) (storeClean : Bool)
       | _ => refuse "a row that sets what is no place"
   | .syscall => refuse "system calls are not allowed in a pure function"
   | _ => refuse "a jump, a call or a return among other statements"
-
-def symStmt (ctx : Ctx) (bind : Bind) (s : Sym) (st : Stmt) : V Sym := symStmtC ctx bind s st false
 
 /-- After an instruction: the stack pointer is in the frame the contract allows, and nothing is remembered
 below it. -/
@@ -5127,8 +5074,6 @@ inductive WVal where
   | span (r : Nat) (off len : Row)    -- `len` of the bytes at the address register `r` held at entry, from place `off` on, as they were at entry (place and length are rows)
   | wbytes (ids : List Nat)       -- the bytes of the words of these terms, four a word, the lowest first
   | record (fields : List (String × WVal))    -- a record: its names, each with its thing
-  | lanes (j count l : Nat)       -- the table of addresses that the fixed run `j` is: its `count` lanes
-  | lane (j c l : Nat)            -- the blocks that the address at place `c` of that table points to (as many as register `l` held at entry)
   | use (h : Nat)                 -- what the use of a definition that has the number `h` gives
   | other                         -- a thing that is not followed here
   deriving Inhabited
@@ -5482,7 +5427,6 @@ def flatKey (look : Node → Option Nat) : WVal → Option Key
   | .counter r => some (.counter r)
   | .list l => (wordIds look l).map .words
   | .wbytes ids => some (.wbytes ids)
-  | .lane j c l => some (.lane j c l)
   | .use h => some (.use h)
   | .span r off len => some (.span r off len)
   | .region r l => some (.span r (Lin.const 0) (Lin.var l))      -- (a whole run of bytes is the part of it from 0 on, as long as it is)
@@ -5503,7 +5447,6 @@ def Key.ok (n t : Nat) : Key → Bool
   | .counter r => decide (r.coeff.length ≤ n)
   | .words ids => ids.all (· < t)
   | .wbytes ids => ids.all (· < t)
-  | .lane _ _ _ => true
   | .span _ off len => decide (off.coeff.length ≤ n) && decide (len.coeff.length ≤ n)
   | .use h => decide (h < n)
 
@@ -5580,24 +5523,6 @@ def knownRec (facts : List Row) (arr : Array Node) (fvs : List (String × WVal))
   | .record h fields ids :: more => if recMatches facts arr fields ids fvs then some h else knownRec facts arr fvs more
   | _ :: more => knownRec facts arr fvs more
 
-/-- The unknowns the state knows as the words of the block at byte `off` of the lane at place `c` of the table `j`. -/
-def knownBlock (facts : List Row) (j c : Nat) (off : Row) : List Known → Option (List Nat)
-  | [] => none
-  | .block j' c' off' vs :: more => if j' = j ∧ c' = c ∧ sameRow facts off' off = true then some vs else knownBlock facts j c off more
-  | _ :: more => knownBlock facts j c off more
-
-/-- Each unknown as the word it is: its term must be in the table. -/
-def atomWords (look : Node → Option Nat) : List Nat → Option (List WVal)
-  | [] => some []
-  | v :: more =>
-    match look (.atom (Lin.word (Lin.var v))), atomWords look more with
-    | some i, some rest => some (.word [(i, 1)] :: rest)
-    | _, _ => none
-
-/-- The block at byte `off` of a lane, where the function has read it: its sixteen words. -/
-def blockAt (look : Node → Option Nat) (s : Sym) (j c : Nat) (off : Row) : Option WVal :=
-  (knownBlock s.facts j c off s.known).bind fun vs => (atomWords look vs).map .list
-
 /-- The value of an expression on words (as `evalSpec` of the account has it on numbers), where it is
 followed: `none` where it is not. A use of a definition whose value the state knows (a called function's
 contract has said it) has that value; any other use is worked out by the definition. -/
@@ -5625,9 +5550,6 @@ def weval (ctx : Ctx) (look : Node → Option Nat) (s : Sym) : Nat → List (Str
         match Lin.isConst off with
         | some c => if 0 ≤ c ∧ 0 ≤ k ∧ plain s.facts (Lin.sub slen (Lin.const (k + 1))) = true then some (.pbyte r (c.toNat + k.toNat)) else none
         | none => none
-      | some (.lanes j count l), some (.int k) => if 0 ≤ k ∧ k.toNat < count then some (.lane j (8 * k.toNat) l) else none
-      | some (.lane j c _), some (.int k) => if 0 ≤ k then blockAt look s j c (Lin.const (64 * k)) else none
-      | some (.lane j c _), some (.num r) => blockAt look s j c (Lin.scale 64 r)
       | _, _ => none
     | .call f args =>
       match wevalList (weval ctx look s fuel env) args with
@@ -5757,15 +5679,10 @@ def wenvIn (c : Contract) : List (String × Kind) → List Nat → List (String 
   | (_, .out _) :: args, _ :: regs => wenvIn c args regs
   | (n, .fixed count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
   | (n, .inout count) :: args, r :: regs => (n, .run r count) :: wenvIn c args regs
-  | (_, .valArray _ _ _) :: args, _ :: regs => wenvIn c args regs
   | _, _ => []
 
-/-- The tables of addresses by their names (as `lanesEnv` of the account has them). -/
-def lanesW (c : Contract) : List (String × WVal) :=
-  (List.range c.fixeds.length).filterMap fun j => (c.tableAt j).map fun (x, _, count, l) => (x, WVal.lanes j count l)
-
 /-- The names of the contract for an `ensures` of a whole run (as `envW` of the account has them). -/
-def wenv (c : Contract) : List (String × WVal) := lanesW c ++ wenvIn c c.args c.argRegs
+def wenv (c : Contract) : List (String × WVal) := wenvIn c c.args c.argRegs
 
 def WFUEL : Nat := 1000
 
@@ -5778,103 +5695,10 @@ def wordsWritten (look : Node → Option Nat) (wroteW : List (Nat × Nat × Nat)
      | none => false) && wordsWritten look wroteW w (j + 1) rest
   | _, _ => false
 
-/-- Intern all words of every fixed read-only run whose size is divisible by 4, so `weval` on a
-`valArray` specification can refer to them even on paths that never loaded those fixed runs as vectors. -/
-def fixedInputNodes : List (String × Nat × Nat) → Nat → List Node
-  | [], _ => []
-  | (_, _, n) :: more, j =>
-    (if n % 4 = 0 then (List.range (n / 4)).map fun k => Node.input j k else []) ++ fixedInputNodes more (j + 1)
-
-mutual
-/-- Evaluate one argument of a `valArray` entry expression into a `Key`, assigning fresh `Known.use`
-unknowns to nested specification definition calls without unfolding them. -/
-def registerValArg (ctx : Ctx) (env : List (String × WVal)) : Nat → Sym → SExpr → Option (Key × Sym)
-  | fuel + 1, s, .call g gargs =>
-    if own.contains g || g == "len" then
-      match weval ctx s.tab.find s WFUEL env (.call g gargs) with
-      | some v =>
-        match flatKey s.tab.find v with
-        | some k => if k.ok s.nvars s.tab.size then some (k, s) else none
-        | none => none
-      | none => none
-    else
-      match findDef ctx.defs g, registerValArgs ctx env fuel s gargs with
-      | some d, some (gkeys, s1) =>
-        if d.params.length == gkeys.length && gkeys.all (Key.ok s1.nvars s1.tab.size) then
-          match usedAs s1.facts g gkeys s1.known with
-          | some h => some (.use h, s1)
-          | none => some (.use s1.nvars, { s1 with nvars := s1.nvars + 1, known := .use g gkeys s1.nvars :: s1.known })
-        else none
-      | _, _ => none
-  | _, s, e =>
-    match weval ctx s.tab.find s WFUEL env e with
-    | some v =>
-      match flatKey s.tab.find v with
-      | some k => if k.ok s.nvars s.tab.size then some (k, s) else none
-      | none => none
-    | none => none
-
-def registerValArgs (ctx : Ctx) (env : List (String × WVal)) : Nat → Sym → SExpr → Option (List Key × Sym)
-  | _, s, .nil => some ([], s)
-  | fuel, s, .cons a rest =>
-    match registerValArg ctx env fuel s a with
-    | some (k, s1) =>
-      match registerValArgs ctx env fuel s1 rest with
-      | some (ks, s2) => some (k :: ks, s2)
-      | none => none
-    | none => none
-  | _, _, _ => none
-end
-
-/-- Register `Known.held f keys ids` (and any nested `Known.use`) for entry `i` of a `valArray`. -/
-def registerValEntry (ctx : Ctx) (s : Sym) (env : List (String × WVal)) (ids : List Nat) : SExpr → Option Sym
-  | .call f args =>
-    if own.contains f || f == "len" then none
-    else
-      match findDef ctx.defs f, registerValArgs ctx env 4 s args with
-      | some d, some (keys, s1) =>
-        if d.params.length == keys.length && keys.all (Key.ok s1.nvars s1.tab.size) && ids.all (· < s1.tab.size) then
-          some { s1 with known := .held f keys ids :: s1.known }
-        else none
-      | _, _ => none
-  | _ => none
-
-/-- Look up the `count` consecutive `Node.input j (start + k)` term IDs already present in `tab`. -/
-def findInputIds (look : Node → Option Nat) (j start count : Nat) : Option (List Nat) :=
-  collectFrom (fun k => look (.input j k)) count start
-
-/-- Attach `Known.held` entries for every `valArray` entry `i` whose words have been loaded into `s.tab`
-and whose bound `(i + 1) * ch ≤ len` is seen at once in `s.facts`. -/
-def attachValArrays (ctx : Ctx) (s : Sym) : Sym :=
-  if ctx.contract.valArrays.isEmpty then s
-  else
-    let s := { s with tab := (termsOf intern (fixedInputNodes ctx.contract.fixeds 0) s.tab).2 }
-    let baseJ := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length
-    ctx.contract.valArrays.zipIdx.foldl (fun acc ((x, _, l, ch, el), k) =>
-      match ctx.contract.valSpecOf x with
-      | none => acc
-      | some (idx, expr) =>
-        let j := baseJ + k
-        let nw := el / 4
-        if nw == 0 || ch == 0 then acc
-        else
-          -- check every distinct entry index `i` referenced in `acc.tab` for run `j`
-          let idxs := (acc.tab.list.filterMap fun nd =>
-            match nd with
-            | .input j' m => if j' == j then some (m / nw) else none
-            | _ => none).eraseDups
-          idxs.foldl (fun st (i : Nat) =>
-            if plain st.facts (Lin.sub (Lin.var l) (Lin.const ((i + 1) * ch))) then
-              match findInputIds st.tab.find j (i * nw) nw with
-              | some ids => (registerValEntry ctx st ((idx, .int (i : Int)) :: wenv ctx.contract) ids expr).getD st
-              | none => st
-            else st) acc) s
-
 /-- `ensures RUN = bytes_of(WORDS)`: the specification's words, worked out on the terms, are as many as the
 run has, and each is the term known written at its place of the run. (Of a part of the run: as many as the
 part has, which begins at a whole word and lies within the run; each is the term written at its place there.) -/
 def symEnsureW (ctx : Ctx) (s : Sym) (e : EnsureW) : V Unit :=
-  let s := attachValArrays ctx s
   match e.value with
   | .call f (.cons x .nil) =>
     if f == "bytes_of" then
@@ -5906,7 +5730,7 @@ def promisedWords (ctx : Ctx) (s : Sym) (v : WVal) : Option (List Nat) :=
 
 /-- All the promised bytes occupy the specified words of the output. -/
 def symEnsureBytesW (ctx : Ctx) (s : Sym) (e : Ensure) : Bool :=
-  if ctx.contract.result.isSome || !ctx.contract.tables.isEmpty ||
+  if ctx.contract.result.isSome ||
      !ctx.contract.args.all (fun (_, k) => match k with | .fixed _ | .inout _ => false | _ => true) then false
   else match findOutNamed e.run ctx.contract.outs 0, e.lo, e.hi with
     | some (w, n), .num a, .num b =>
@@ -6515,10 +6339,9 @@ def frameAt (s : Sym) (r : Nat) : Option Int := Lin.isConst (Lin.sub (s.reg r) (
 
 /-- Does `c` have the single byte-mode `mut [N]u8` helper contract shape?
 Requires `c.inouts = [(run, ro, n)]`, `c.outs = [(run, ro, n)]`, `c.ensures = [e]` covering `0..n`
-of `run`, and empty word/fixed/valArray/lane/table/mbound/outBound/named-result clauses. -/
+of `run`, and empty word/fixed/outBound/named-result clauses. -/
 def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
-  if c.ensuresW.isEmpty && c.fixeds.isEmpty && c.valArrays.isEmpty && c.mbounds.isEmpty &&
-     c.lanes.isEmpty && c.tables.isEmpty && c.outBounds.isEmpty && c.result.isNone then
+  if c.ensuresW.isEmpty && c.fixeds.isEmpty && c.outBounds.isEmpty && c.result.isNone then
     match c.inouts, c.outs, c.ensures with
     | [(run, ro, n)], [(run', ro', n')], [e] =>
       if run == run' && ro == ro' && n == n' && 0 < n &&
@@ -6531,9 +6354,7 @@ def mutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
 /-- Does `c` have the single write-only byte-mode `out [N]u8` contract shape suitable for
 initializing a local stack mutable byte arena? -/
 def frameOutCalleeOf (c : Contract) : Option (String × Nat × Nat × Ensure) :=
-  if c.inouts.isEmpty && c.ensuresW.isEmpty && c.fixeds.isEmpty && c.valArrays.isEmpty &&
-     c.mbounds.isEmpty && c.lanes.isEmpty && c.tables.isEmpty && c.outBounds.isEmpty &&
-     c.result.isNone then
+  if c.inouts.isEmpty && c.ensuresW.isEmpty && c.fixeds.isEmpty && c.outBounds.isEmpty && c.result.isNone then
     match c.outs, c.ensures with
     | [(run, ro, n)], [e] =>
       if 0 < n && e.run == run && e.lo == .num 0 && e.hi == .num (n : Int) then
@@ -6591,7 +6412,7 @@ with `len * elemBytes = n` so the written bytes remain unmarked after the call. 
 def callCleanFrameOut (ctx : Ctx) (s : Sym) (c : Contract) : Option (Int × Nat × Nat) :=
   match c.outs, c.ensures, s.sp with
   | [(run, r, n)], [e], some sp =>
-    if c.valArrays.isEmpty && c.result.isNone && decide (r ≠ RSP) && decide (r < ctx.nreg) &&
+    if c.result.isNone && decide (r ≠ RSP) && decide (r < ctx.nreg) &&
        e.run == run && e.lo == .num 0 && e.hi == .num (n : Int) &&
        decide (0 < n) && c.traceClean e.value then
       match frameAt s r with
@@ -6690,7 +6511,6 @@ def calleeEnv (ctx : Ctx) (c : Contract) (s : Sym) : List (String × Kind) → L
     match callerMutAt ctx s r cnt, calleeEnv ctx c s args regs with
     | some (_, mv, _), some env => some ((n, mv) :: env)
     | _, _ => none
-  | (_, .valArray _ _ _) :: _, _ :: _ => none
   | _, _ => some []
 
 /-- The state after a call, before anything is known of what was returned: the stack pointer and the
@@ -6946,10 +6766,6 @@ def frameWord (s : Sym) (o : Int) : Option Row :=
     | some (_, x) => highHalf s x
     | none => none
 
-/-- `count` words of the frame from `c` on, each of them known from a cell. -/
-def frameRows (s : Sym) (c : Int) (count k : Nat) : Option (List Row) :=
-  collectFrom (fun idx => frameWord s (c + 4 * (idx : Int))) count k
-
 /-- A 4-byte word of the frame at offset `o`, as a term ID: first from `s.frameW` (vector stores), else from
 an 8-byte cell in `s.frame` (`frameWord`) whose `wAtom` is already in `s.tab`. -/
 def frameWordId (s : Sym) (o : Int) : Option Nat :=
@@ -7194,7 +7010,6 @@ def calleeW (ctx : Ctx) (c : Contract) (s : Sym) (ids : List Nat) (outSpan : Opt
     | some v, some env => some ((x, v) :: env)
     | _, _ => none
   | (x, .inout _) :: args, _ :: regs => (calleeW ctx c s ids outSpan args regs).map fun env => (x, WVal.wbytes ids) :: env
-  | (_, .valArray _ _ _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
   | (_, .out _) :: args, _ :: regs => calleeW ctx c s ids outSpan args regs
   | _, _ => some []
 
@@ -7276,7 +7091,6 @@ structure CallW where
   promises : List CallPromise
   tab : Tab
   recFields : List RecField := []
-  env : List (String × WVal) := []
 
 /-- One promise of the called function, `n` words from number `lo` on being what `g` gives of `args`: its things
 are worked out in the state at the call. -/
@@ -7326,127 +7140,18 @@ def callWby (find : Bool → Nat → Nat → Option (Nat × Nat × List Nat)) (i
           -- its promise: the run is the bytes of a serialized record, or its parts are those of the words definitions give
           match c.ensuresW with
           | [⟨_, .call "bytes_of" (.cons (.letx x (.call g args) body) .nil), none⟩] =>
-            if !c.valArrays.isEmpty then .error "a called function's `ensures` that is not what a definition gives: not here yet"
-            else match parseRecBody x body, findDef ctx.defs g, callPromise ctx s T env 0 (n / 4) g args with
+            match parseRecBody x body, findDef ctx.defs g, callPromise ctx s T env 0 (n / 4) g args with
             | some fields, some d, .ok p =>
               let fnames := fields.map RecField.name
               if (fields.map RecField.nwords).sum == n / 4 && allDistinct fnames &&
-                 returnsRecord fnames d.body && !fields.isEmpty then .ok ⟨w, o, n / 4, [p], T, fields, env⟩
+                 returnsRecord fnames d.body && !fields.isEmpty then .ok ⟨w, o, n / 4, [p], T, fields⟩
               else .error "a called function's serialized record layout does not match the definition"
             | _, _, _ => .error "what a called function's contract says of its arguments is not followed"
           | es =>
             match callPromises ctx s T env n es with
-            | .ok ps => .ok ⟨w, o, n / 4, ps, T, [], env⟩
+            | .ok ps => .ok ⟨w, o, n / 4, ps, T, []⟩
             | .error what => .error what
   | _ => .error "a called function that writes for its caller, but not one run of words: not here yet"
-
-mutual
-/-- Structural + symbolic equivalence of two `valArray` entry expressions (for slicing a caller's `valArray`
-at a call without unfolding specification definitions). -/
-def valExprMatch (ctx : Ctx) (s : Sym) (env1 env2 : List (String × WVal)) : SExpr → SExpr → Bool
-  | .call f1 a1, .call f2 a2 =>
-    if own.contains f1 || f1 == "len" then
-      match weval ctx s.tab.find s WFUEL env1 (.call f1 a1), weval ctx s.tab.find s WFUEL env2 (.call f2 a2) with
-      | some v1, some v2 =>
-        match flatKey s.tab.find v1, flatKey s.tab.find v2 with
-        | some k1, some k2 => sameKey s.facts k1 k2
-        | _, _ => false
-      | _, _ => false
-    else
-      f1 == f2 && valExprMatchList ctx s env1 env2 a1 a2
-  | e1, e2 =>
-    match weval ctx s.tab.find s WFUEL env1 e1, weval ctx s.tab.find s WFUEL env2 e2 with
-    | some v1, some v2 =>
-      match flatKey s.tab.find v1, flatKey s.tab.find v2 with
-      | some k1, some k2 => sameKey s.facts k1 k2
-      | _, _ => false
-    | _, _ => false
-
-def valExprMatchList (ctx : Ctx) (s : Sym) (env1 env2 : List (String × WVal)) : SExpr → SExpr → Bool
-  | .nil, .nil => true
-  | .cons a1 r1, .cons a2 r2 => valExprMatch ctx s env1 env2 a1 a2 && valExprMatchList ctx s env1 env2 r1 r2
-  | _, _ => false
-end
-
-/-- Extract `nw` known word term IDs from the caller's stack frame starting at `off` (from 8-byte cells
-in `s.frame`, or 4-byte word entries in `s.frameW`). -/
-def frameWordIds (s : Sym) (off : Int) (nw : Nat) : Option (List Nat) :=
-  match (if nw % 2 == 0 then framePairRows s off (nw / 2) else none) with
-  | some rows => rows.mapM fun r => s.tab.find (.atom (Lin.word r))
-  | none => frameWIds s.frameW off nw 0
-
-/-- Do the `WVal` words `ws` match the term IDs `ids` one for one? -/
-def wvalsMatchIds (look : Node → Option Nat) : List WVal → List Nat → Bool
-  | [], [] => true
-  | .word xs :: ws, i :: ids => idOf look xs == some i && wvalsMatchIds look ws ids
-  | _, _ => false
-
-/-- Count consecutive frame entries starting at `i` whose words match `weval` of `expr` with `idx := i`,
-within `cf + el * (i + 1) ≤ 0`. -/
-def countFrameValEntries (ctx : Ctx) (s : Sym) (env : List (String × WVal)) (cf : Int) (el : Nat)
-    (idx : String) (expr : SExpr) : Nat → Nat → Nat
-  | 0, i => i
-  | fuel + 1, i =>
-    let off := cf + (el : Int) * (i : Int)
-    if !(off + (el : Int) ≤ 0) then i
-    else
-      match frameWordIds s off (el / 4), weval ctx s.tab.find s WFUEL ((idx, .int i) :: env) expr with
-      | some ids, some (.list ws) =>
-        if ws.length == el / 4 && wvalsMatchIds s.tab.find ws ids then
-          countFrameValEntries ctx s env cf el idx expr fuel (i + 1)
-        else i
-      | _, _ => i
-
-/-- Check every callee `valArray` argument: either a slice of a caller `valArray`, or a frame buffer
-filled with matching entry values (e.g. from a wide kernel). `cw` is `some (cwOff, nout)` when the callee's
-output buffer lies in the caller's frame (and must not overlap a frame `valArray`), or `none` when it lies
-in the caller's `outs`. -/
-def callValArraysOk (ctx : Ctx) (s : Sym) (sp : Int) (cw : Option (Int × Nat)) (env : List (String × WVal)) (c : Contract) : V Unit :=
-  each (fun (va : String × Nat × Nat × Nat × Nat) =>
-    let (x, r, l, ch, el) := va
-    if !(0 < ch ∧ 0 < el ∧ el % 4 = 0) then refuse "invalid value-array parameters"
-    else do
-      entail s.facts (s.reg l)
-      match findValArray (s.reg r) ctx.contract.valArrays 0 with
-      | some (_, x0, _, l0, ch0, el0, d) =>
-        if !(ch == ch0 ∧ el == el0 ∧ d % (el : Int) = 0) then
-          refuse "a called function's value array does not align with this function's value array"
-        else do
-          let shift := d.toNat / el
-          entail s.facts (Lin.sub (Lin.var l0) (Lin.add (Lin.const (shift * ch)) (s.reg l)))
-          match c.valSpecOf x with
-          | none => pure ()
-          | some (idx, expr) =>
-            match ctx.contract.valSpecOf x0 with
-            | none => refuse "a called function asks for values in a value array whose specification is missing here"
-            | some (idx0, expr0) =>
-              let u := s.nvars
-              let facts' := [Lin.var u,
-                             Lin.scale ch (Lin.var u),
-                             Lin.sub (s.reg l) (Lin.add (Lin.scale ch (Lin.var u)) (Lin.const ch)),
-                             Lin.sub (Lin.var l0) (Lin.add (Lin.scale ch (Lin.var u)) (Lin.const ((shift + 1) * ch)))] ++ s.facts
-              let s' := { s with nvars := u + 1, facts := facts' }
-              if valExprMatch ctx s' ((idx, .num (Lin.var u)) :: env)
-                   ((idx0, .num (Lin.add (Lin.const shift) (Lin.var u))) :: wenv ctx.contract) expr expr0 then pure ()
-              else refuse "a called function's value-array entries do not match this function's value array"
-      | none =>
-        match frameAt s r with
-        | none => refuse "a called function's value array is neither a slice of a value array nor in this function's frame"
-        | some cf =>
-          if !(sp ≤ cf ∧ cf ≤ 0) then
-            refuse "a called function's value array lies outside this function's frame"
-          else
-            let maxN := (-cf).toNat / el
-            let count := match c.valSpecOf x with
-              | none => maxN
-              | some (idx, expr) => countFrameValEntries ctx s env cf el idx expr (min maxN 64) 0
-            let disjoint := match cw with
-              | none => true
-              | some (cwo, nout) => decide (cf + (el : Int) * (count : Int) ≤ cwo) || decide (cwo + (nout : Int) ≤ cf)
-            if !(decide (sp ≤ cf) && decide (cf + (el : Int) * (count : Int) ≤ 0) && disjoint) then
-              refuse "a called function's value array in the frame overlaps the buffer it writes or exceeds the frame"
-            else
-              entail s.facts (Lin.sub (Lin.const ((((count + 1) : Int) * (ch : Int)) - 1)) (s.reg l))) c.valArrays
 
 /-- The run it writes is looked for among the runs this function may write (`callRun` for `inout`, `callRunWrite` for write-only). -/
 def callW (ctx : Ctx) (s : Sym) (c : Contract) : Except String CallW :=
@@ -7461,7 +7166,6 @@ def symCallW' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
       | .ok plan => do
         -- what its contract asks of the numbers it is given
         callBoundsOk s c
-        callValArraysOk ctx { s with tab := plan.tab } sp none plan.env c
         pure (Sym.afterCallW c { s with tab := plan.tab } sp plan.w plan.first plan.words plan.promises false plan.recFields)
 
 /-- A call of a function that writes a run of words: the run of this function that it is given a part of
@@ -7497,7 +7201,6 @@ def symCallF' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
             | .error what => refuse what
             | .ok plan => do
               callBoundsOk s0 c
-              callValArraysOk ctx { s0 with tab := plan.tab } sp (some (cw, n)) plan.env c
               pure (Sym.afterCallF c { s0 with tab := plan.tab } sp cw plan.words plan.promises plan.recFields)
       | _ => refuse "a called function that writes for its caller, but not one run of words it also reads: not here yet"
 
@@ -7533,7 +7236,6 @@ def calleeB (ctx : Ctx) (c : Contract) (s : Sym) (outFrame : Option (Int × Nat)
   | (_, .out _) :: args, _ :: regs => calleeB ctx c s outFrame args regs
   | (_, .fixed _) :: _, _ :: _ => none
   | (_, .inout _) :: _, _ :: _ => none
-  | (_, .valArray _ _ _) :: _, _ :: _ => none
   | _, _ => some []
 
 /-- Convert a scalar, input-region, or tracked local frame `Key` into the equivalent `SVal` for
@@ -7593,28 +7295,26 @@ def outBoundsFor (outBounds : List (String × Nat × Nat × Nat)) (run : String)
 so subsequent constant or dynamic `eb`-byte loads from `[cw, cw + n)` resolve directly to `SFact.value`. -/
 def frameRunOf (ctx : Ctx) (s : Sym) (cw : Int) (n : Nat) (g : String) (keys : List Key)
     (outBounds : List (String × Nat × Nat × Nat) := []) (run : String := "") : Option FrameRun :=
-  if !ctx.contract.valArrays.isEmpty then none
-  else
-    match listMapOption (keyToSVal ctx s) keys with
-    | none => none
-    | some svals =>
-      match eachOfStrided ctx g svals.length with
-      | some (params, x, .call h hargs, hi, eb) =>
-        if hi * eb == n && !own.contains h && h != "len" then
-          match findDef ctx.defs h, frameArgsOf ctx x (params.zip svals) hargs with
-          | some dh, some fargs =>
-            if dh.params.length == fargs.length then
-              some ⟨cw, hi, h, fargs, eb, outBoundsFor outBounds run eb n⟩
-            else none
-          | _, _ => none
-        else none
-      | _ => none
+  match listMapOption (keyToSVal ctx s) keys with
+  | none => none
+  | some svals =>
+    match eachOfStrided ctx g svals.length with
+    | some (params, x, .call h hargs, hi, eb) =>
+      if hi * eb == n && !own.contains h && h != "len" then
+        match findDef ctx.defs h, frameArgsOf ctx x (params.zip svals) hargs with
+        | some dh, some fargs =>
+          if dh.params.length == fargs.length then
+            some ⟨cw, hi, h, fargs, eb, outBoundsFor outBounds run eb n⟩
+          else none
+        | _, _ => none
+      else none
+    | _ => none
 
 /-- Build a `RangeF` for a full-run byte-output call writing `n` bytes of caller output run `w` from offset 0
 when `g` is an `(each ... 0 hi)` or `(call le_bytes eb (each ... 0 hi))` comprehension with `hi * eb == n`. -/
 def outRangeOf (ctx : Ctx) (s : Sym) (w first n : Nat) (g : String) (keys : List Key)
     (outBounds : List (String × Nat × Nat × Nat) := []) (run : String := "") : Option RangeF :=
-  if first != 0 || !ctx.contract.valArrays.isEmpty then none
+  if first != 0 then none
   else
     match listMapOption (keyToSVal ctx s) keys with
     | none => none
@@ -7636,8 +7336,8 @@ def callInputError (ctx : Ctx) (s : Sym) (c : Contract) (outFrame : Option (Int 
 
 /-- That, where the call can be taken so; else why not. (No proof is read here.) -/
 def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBPlan :=
-  if !(c.mbounds.isEmpty && c.fixeds.isEmpty && c.inouts.isEmpty && c.ensuresW.isEmpty && c.result.isNone) then
-    .error "the byte-output call rule does not cover fixed inputs, memory bounds, word clauses or a named result"
+  if !(c.fixeds.isEmpty && c.inouts.isEmpty && c.ensuresW.isEmpty && c.result.isNone) then
+    .error "the byte-output call rule does not cover fixed inputs, word clauses or a named result"
   else
     match c.outs, c.ensures with
     | [(run, r, n)], [e] =>
@@ -7669,7 +7369,7 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
                 | .error what => .error what
                 | .ok p =>
                   match tgt with
-                  | .inl (w, o) => .ok (.out ⟨w, o, n / 4, [p], {}, [], []⟩ (outRangeOf ctx s w o n p.g p.keys c.outBounds run))
+                  | .inl (w, o) => .ok (.out ⟨w, o, n / 4, [p], {}, []⟩ (outRangeOf ctx s w o n p.g p.keys c.outBounds run))
                   | .inr cw => .ok (.frame cw (n / 4) p (frameRunOf ctx s cw n p.g p.keys c.outBounds run))
               | _ => .error "a called function's `ensures` that is not what a definition gives: not here yet"
       | _, _ => .error "a called function's `ensures` of a part of the run it writes: not here yet"
@@ -7730,7 +7430,7 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
         let t ← assumeCallRet ctx c s (Sym.afterCallF c s sp cw words [p] [] true fr)
         match frameOutCalleeOf c, listMapOption (keyToSVal ctx s) p.keys with
         | some (_, _, n, _), some svals =>
-          if ctx.contract.valArrays.isEmpty && decide (-(ctx.contract.stack : Int) ≤ cw) && decide (n == 4 * words) then
+          if decide (-(ctx.contract.stack : Int) ≤ cw) && decide (n == 4 * words) then
             let cleanPost := (callCleanFrameOut ctx s c).isSome
             pure { t with muts := setMut t.muts (.frame cw n) (.mutCall n p.g svals) cleanPost }
           else pure t
@@ -7741,358 +7441,7 @@ first taken as written with the words it held at entry, where nothing was writte
 frame words read by fixed-size `bytes` arguments are interned in the term table. -/
 def symCallB (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallB' ctx (callFrameTouch (callTouch ctx s c) c) c
 
-/-! ## A call of a function that is given a table of addresses
-
-The called function (a wide kernel) reads a table of addresses, each the address of so many blocks, and
-writes one run: for each lane of the table some bytes of it, which its contract says are the bytes of the
-words of what a definition gives of the lane's blocks. Here the table and the run written are parts of
-this function's frame, and a lane's blocks are a part of a run this function was given to read, or a part
-of its frame.
-
-What a lane leaves is followed as far as it can be (`nameval`): the contract's expression is worked out on
-this function's terms; a use of a definition that cannot be worked out is given a number of its own
-(`Known.use`). The contract says the whole has a value, so that use has one. After the call each word
-written is a new unknown; where a lane's expression came to a use that has a number, that use is known to
-give the lane's words (`Known.held`). -/
-
-mutual
-/-- A thing worked out speaks only of unknowns in use (`n` of them) and of terms of the table (`t` of them):
-a number, a word, a counter, a use's number, bytes of a run as they were at entry, or a list of such. (Of the
-other kinds this says no: `nameval` does not let them through.) -/
-def WVal.ok (n t : Nat) : WVal → Bool
-  | .int _ => true
-  | .bool _ => true
-  | .num r => decide (r.coeff.length ≤ n)
-  | .counter r => decide (r.coeff.length ≤ n)
-  | .word xs => xs.all (fun p => p.1 < t)
-  | .list l => WVal.okAll n t l
-  | .use h => decide (h < n)
-  | .run _ _ => true
-  | .part _ _ _ => true
-  | .pbyte _ _ => true
-  | .wbytes xs => xs.all (· < t)
-  | .other => true
-  | _ => false
-def WVal.okAll (n t : Nat) : List WVal → Bool
-  | [] => true
-  | v :: rest => WVal.ok n t v && WVal.okAll n t rest
-end
-
-/-- A number held as a row that is a number of the table, as that number. -/
-def wnorm : WVal → WVal
-  | .num r =>
-    match Lin.isConst r with
-    | some k => .int k
-    | none => .num r
-  | v => v
-
-/-- Two numbers' bits put together, each seen at once to lie from 0 to below 2^64: the unknown the state
-knows as that, or a new one (`symOrKnown`). -/
-def nameOr (s : Sym) (x y : Row) : Option (WVal × Sym) :=
-  if knownNonneg s x && plain s.facts (Lin.sub (Lin.const top) x) && knownNonneg s y && plain s.facts (Lin.sub (Lin.const top) y) then
-    match symOrKnown s x y (Items.ofList []) with
-    | .ok ((.lin r, s'), _) => some (.num r, s')
-    | _ => none
-  else none
-
-/-- `a op b` of two things worked out: as `wbin` has it; and the bits of a row and of a number of the text
-put together, with a new unknown where the state has none for the pair. -/
-def namebin (s : Sym) (op : String) (x y : WVal) : Option (WVal × Sym) :=
-  match wbin s.tab.find s op x y with
-  | some v => if v.ok s.nvars s.tab.size then some (v, s) else none
-  | none =>
-    match x, y with
-    | .num a, .int b => if op == "|" ∧ 0 ≤ b then nameOr s a (Lin.const b) else none
-    | _, _ => none
-
-def namevalList (ev : Sym → SExpr → Option (WVal × Sym)) : Sym → SExpr → Option (List WVal × Sym)
-  | s, .nil => some ([], s)
-  | s, .cons a rest =>
-    match ev s a with
-    | some (v, s) =>
-      match namevalList ev s rest with
-      | some (vs, s) => some (v :: vs, s)
-      | none => none
-    | none => none
-  | _, _ => none
-
-/-- Could `nameval` produce a value by stepping into `e` (rather than `weval`, which already failed)?
-Definitions whose body returns an `.each` comprehension (like `compress`) cannot be named by stepping
-into their `let` bindings, so skipping the doomed recursion avoids thousands of wasted `round`/`g` calls. -/
-def canName : SExpr → Bool
-  | .bin _ _ _ => true
-  | .ifx _ _ _ => true
-  | .call _ _ => true
-  | .letx _ _ rest => canName rest
-  | _ => false
-
-/-- An expression of a called function's `ensures`, worked out on this function's terms. What `weval` works
-out as it is, is taken so. Else `a op b`, `if`, `let` and a use of a definition are gone into: a use of a
-definition the state holds the words of, or has given a number, is that; else the definition is opened; and
-where that cannot be worked out either, the use is given a number of its own. (The state comes back with
-what was added: the uses' numbers, and unknowns for two numbers' bits put together. Only a thing that speaks
-of unknowns in use and of terms of the table is let through: `WVal.ok`.) -/
-def nameval (ctx : Ctx) : Nat → Sym → List (String × WVal) → SExpr → Option (WVal × Sym)
-  | 0, _, _, _ => none
-  | fuel + 1, s, env, e =>
-    match weval ctx s.tab.find s WFUEL env e with
-    | some v => if (wnorm v).ok s.nvars s.tab.size then some (wnorm v, s) else none
-    | none =>
-      match e with
-      | .bin op a b =>
-        match nameval ctx fuel s env a with
-        | some (x, s) =>
-          match nameval ctx fuel s env b with
-          | some (y, s) => namebin s op x y
-          | none => none
-        | none => none
-      | .ifx c a b =>
-        match weval ctx s.tab.find s WFUEL env c with
-        | some (.bool true) => nameval ctx fuel s env a
-        | some (.bool false) => nameval ctx fuel s env b
-        | _ => none
-      | .letx x a rest =>
-        match nameval ctx fuel s env a with
-        | some (v, s) => nameval ctx fuel s ((x, v) :: env) rest
-        | none => none
-      | .call f args =>
-        if f == "len" || own.contains f then none
-        else
-          match namevalList (fun s e => nameval ctx fuel s env e) s args, findDef ctx.defs f with
-          | some (vs, s), some d =>
-            if d.params.length != vs.length then none
-            else
-              match flatKeys s.tab.find vs with
-              | none => nameval ctx fuel s (d.params.zip vs) d.body
-              | some keys =>
-                match heldIds s.facts f keys s.known with
-                | some ids => if ids.all (· < s.tab.size) then some (.list (ids.map fun i => WVal.word [(i, 1)]), s) else none
-                | none =>
-                  match usedAs s.facts f keys s.known with
-                  | some h => if h < s.nvars then some (.use h, s) else none
-                  | none =>
-                    match (if canName d.body then nameval ctx fuel s (d.params.zip vs) d.body else none) with
-                    | some r => some r
-                    | none =>
-                      if keys.all (Key.ok s.nvars s.tab.size) then
-                        some (.use s.nvars, { s with nvars := s.nvars + 1, known := .use f keys s.nvars :: s.known })
-                      else none
-          | _, _ => none
-      | _ => none
-
-/-- The use that has the number `h`: its definition and what it is used with. -/
-def useOf (h : Nat) : List Known → Option (String × List Key)
-  | [] => none
-  | .use f keys h' :: more => if h' = h then some (f, keys) else useOf h more
-  | _ :: more => useOf h more
-
-/-- A list of words in blocks of sixteen, `k` blocks. -/
-def blocksOf : Nat → List WVal → List WVal
-  | 0, _ => []
-  | k + 1, l => .list (l.take 16) :: blocksOf k (l.drop 16)
-
-/-- The words of the `nb` blocks at the address `a`, as terms put into the table: the blocks are a part of
-a run of a fixed count this function was given to read, at a whole word; or a part of this function's frame
-(at or above the stack pointer, below the address to return to) that lies apart from the part the called
-function writes (`nout` bytes from `cw`), every word of it known from a cell. -/
-def laneWords (ctx : Ctx) (s : Sym) (a : Row) (nb : Nat) (cw : Int) (nout : Nat) : Option (List Nat × Tab) :=
-  match findOut a ctx.contract.fixeds 0 with
-  | some (.out j off) =>
-    match Lin.isConst off, ctx.contract.fixeds[j]? with
-    | some c, some (_, _, n0) =>
-      if 0 ≤ c ∧ c % 4 = 0 ∧ c + 64 * (nb : Int) ≤ (n0 : Int) then
-        some (termsOf intern ((List.range (16 * nb)).map fun k => Node.input j (c.toNat / 4 + k)) s.tab)
-      else none
-    | _, _ => none
-  | _ =>
-    match findRegion a ctx.contract.regions 0 with
-    | some (.region k off) =>
-      match Lin.isConst off, ctx.contract.regions[k]? with
-      | some c, some (_, l) =>
-        if 0 ≤ c ∧ c % 4 = 0 ∧ plain s.facts (Lin.sub l.row (Lin.const (c + 64 * (nb : Int)))) = true then
-          let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-          some (termsOf intern ((List.range (16 * nb)).map fun i => Node.input j (c.toNat / 4 + i)) s.tab)
-        else none
-      | _, _ => none
-    | _ =>
-      match Lin.isConst (Lin.sub a (Lin.var RSP)), s.sp with
-      | some o, some sp =>
-        if sp ≤ o ∧ o + 64 * (nb : Int) ≤ 0 ∧ (o + 64 * (nb : Int) ≤ cw ∨ cw + (nout : Int) ≤ o) then
-          (frameRows s o (16 * nb) 0).map fun rows => termsOf wAtom rows s.tab
-        else none
-      | _, _ => none
-
-/-- The lanes of a table of addresses that lies in the frame from `ct` on, from lane `i` on, `count` of them:
-each address is a cell of the frame, and each lane is the list of its `nb` blocks (`laneWords`). -/
-def tableLanes (ctx : Ctx) (s : Sym) (ct : Int) (nb : Nat) (cw : Int) (nout : Nat) : Nat → Nat → Tab → Option (List WVal × Tab)
-  | 0, _, T => some ([], T)
-  | count + 1, i, T =>
-    match s.frame.find? (fun cell => cell.1 == ct + 8 * (i : Int)) with
-    | some (_, a) =>
-      match laneWords ctx { s with tab := T } a nb cw nout with
-      | some (ids, T) =>
-        match tableLanes ctx s ct nb cw nout count (i + 1) T with
-        | some (rest, T) => some (.list (blocksOf nb (ids.map fun i => WVal.word [(i, 1)])) :: rest, T)
-        | none => none
-      | none => none
-    | none => none
-
-/-- The called function's names on words: a number is its register; a run of a fixed count is a part of a
-run this function was given to read; the table's own bytes are not followed (its name stands for its lanes,
-which come first), and the run of that name is the table: in the register `tr`, `nt` bytes; a run it only
-writes has no name there. -/
-def calleeL (ctx : Ctx) (s : Sym) (tx : String) (tr nt : Nat) : List (String × Kind) → List Nat → Option (List (String × WVal))
-  | (x, .number) :: args, r :: regs => (calleeL ctx s tx tr nt args regs).map fun env => (x, WVal.num (s.reg r)) :: env
-  | (x, .fixed n) :: args, r :: regs =>
-    if x == tx then
-      if r = tr ∧ n = nt then (calleeL ctx s tx tr nt args regs).map fun env => (x, WVal.other) :: env else none
-    else
-      match fixedPart ctx s r n, calleeL ctx s tx tr nt args regs with
-      | some (_, b, c), some env => some ((x, WVal.part b c n) :: env)
-      | none, some env => (frameRun s r n).map fun (_, fids) => (x, WVal.wbytes fids) :: env
-      | _, _ => none
-  | (_, .out _) :: args, _ :: regs => calleeL ctx s tx tr nt args regs
-  | (_, .inout _) :: _, _ :: _ => none
-  | (_, .bytes _) :: _, _ :: _ => none
-  | (_, .bytesConst _) :: _, _ :: _ => none
-  | (_, .valArray _ _ _) :: _, _ :: _ => none
-  | _, _ => some []
-
-/-- The use, if any, that a lane's expression comes to: where the expression is the bytes of the words of
-something `nameval` brings to a use that has a number. (The state with what `nameval` added; the use's
-definition and what it is used with.) -/
-def laneUse (ctx : Ctx) (s : Sym) (env : List (String × WVal)) : SExpr → Sym × Option (String × List Key)
-  | .call f (.cons x .nil) =>
-    if f == "bytes_of" then
-      match nameval ctx WFUEL s env x with
-      | some (.use h, s1) => (s1, useOf h s1.known)
-      | _ => (s, none)
-    else (s, none)
-  | _ => (s, none)
-
-/-- `m` words written by a called function, as new unknowns, each from 0 to 2^32 - 1, with their terms in
-the table; where they are what a use gives, that is known. (The rows of the words, and the state.) -/
-def Sym.newWords (s : Sym) (m : Nat) (use : Option (String × List Key)) : List Row × Sym :=
-  let rows := (List.range m).map fun k => Lin.var (s.nvars + k)
-  let made := termsOf wAtom rows s.tab
-  let kw := Known.word32 s.nvars (s.nvars + m)
-  (rows, { s with nvars := s.nvars + m, tab := made.2,
-                  known := match use with
-                    | some (f, keys) => Known.held f keys made.1 :: kw :: s.known
-                    | none => kw :: s.known })
-
-/-- What the lanes leave. The contract has one `ensures` for each lane, in the run's order: so many bytes of
-the run, whole words, from where the lane before ended. Each lane's words are new unknowns, each from 0 to
-2^32 - 1. Where the lane's expression is the bytes of the words of something `nameval` brings to a use that
-has a number, that use is known to give the lane's words. (The rows of the words in the run's order, and the
-state with what was added. `a`: where the next lane's bytes begin.) -/
-def nameLanes (ctx : Ctx) (run : String) (env : List (String × WVal)) : Sym → Nat → List EnsureW → Option (List Row × Sym)
-  | s, _, [] => some ([], s)
-  | s, a, e :: rest =>
-    match e.part with
-    | some (a', m) =>
-      if e.run == run ∧ a' = a ∧ m % 4 = 0 then
-        let named := laneUse ctx s env e.value
-        let made := named.1.newWords (m / 4) named.2
-        (nameLanes ctx run env made.2 (a + m) rest).map fun p => (made.1 ++ p.1, p.2)
-      else none
-    | none => none
-
-/-- The cells that pairs of words make, from `c` on: the first word of a pair is its cell's low half. -/
-def cellsOf (c : Int) : Nat → List Row → List (Int × Row)
-  | j, lo :: hi :: rest => (c + 8 * (j : Int), Lin.add lo (Lin.scale W32i hi)) :: cellsOf c (j + 1) rest
-  | _, _ => []
-
-/-- The state after a call of a function that has written `n` bytes of the frame from `cw` on, the words
-written being these rows: as after any call, and the cells of that part are made of the rows, two to a
-cell. The cells the part overlaps are forgotten; the others at or above the stack pointer stay. -/
-def Sym.afterCallL (c : Contract) (s : Sym) (sp cw : Int) (n : Nat) (rows : List Row) : Sym :=
-  { s.afterCall c sp with
-    frame := cellsOf cw 0 rows ++
-             s.frame.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 8 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
-    frameW := s.frameW.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 4 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
-    frameB := s.frameB.filter fun cell => decide (sp ≤ cell.1) && (decide (cell.1 + 1 ≤ cw) || decide (cw + (n : Int) ≤ cell.1)),
-    frameRuns := s.frameRuns.filter fun r => decide (sp ≤ r.off) && (decide (r.off + (r.byteLen : Int) ≤ cw) || decide (cw + (n : Int) ≤ r.off)),
-    muts := dropFrameMutsOverlap (pruneFrameMutsBelow s.muts sp) cw n,
-    range := none }
-
-/-- A call of a function that is given a table of addresses and writes one run, where both are parts of
-this function's frame, apart from each other, at or above the stack pointer and below the address to return
-to; the table's cells are known; the count of blocks is a number of the table; each lane's blocks are a
-part of a run this function was given to read or of the frame (`tableLanes`). What the contract asks of its
-numbers is shown first. After the call the run's words are new unknowns (`nameLanes`, `Sym.afterCallL`). -/
-def symCallL' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
-  match s.sp with
-  | none => refuse "at a call the stack pointer is not known"
-  | some sp =>
-    if !(c.inouts.isEmpty && c.ensures.isEmpty && c.regions.isEmpty &&
-              c.returns.isNone && c.result.isNone) then
-      refuse "a called function that is given a table of addresses and does more than write one run: not here yet"
-    else if !(c.atLeast.all fun (xk : String × Nat) =>
-        match c.regOf xk.1 with
-        | some rb => plain s.facts (Lin.sub (s.reg rb) (Lin.const xk.2))
-        | none => true) then
-      refuse "a number that a called function's contract asks to be no less than another is not seen at once to be so"
-    else
-      match c.outs, c.tables with
-      | [(run, r, n)], [(tx, tr, count, l)] =>
-        match Lin.isConst (s.reg l), frameAt s r, frameAt s tr with
-        | some nb, some cw, some ct =>
-          if !(decide (0 ≤ nb) && decide (sp ≤ cw) && decide (cw + (n : Int) ≤ 0) && decide (n % 8 = 0) && decide (sp ≤ ct) &&
-               decide (ct + 8 * (count : Int) ≤ 0) && (decide (ct + 8 * (count : Int) ≤ cw) || decide (cw + (n : Int) ≤ ct)) &&
-               c.fixeds.all fun x =>
-                 match frameAt s x.2.1 with
-                 | some cf => decide (cf + (x.2.2 : Int) ≤ cw) || decide (cw + (n : Int) ≤ cf)
-                 | none => true) then
-            refuse "a called function's table of addresses, or the run it writes, is no part of this function's frame, or the two overlap"
-          else
-            match tableLanes ctx s ct nb.toNat cw n count 0 (termsOf intern (partNodes ctx s c.args c.argRegs) s.tab).2 with
-            | none => refuse "a lane of a called function's table is not blocks this function may read, every word of them known"
-            | some (lanes, T) =>
-              match calleeL ctx { s with tab := T } tx tr (8 * count) c.args c.argRegs with
-              | none => refuse "a called function is given a run that is no part of a run this function was given to read"
-              | some env =>
-                match nameLanes ctx run ((tx, WVal.list lanes) :: env) { s with tab := T } 0 c.ensuresW with
-                | none => refuse "a called function's contract does not say of each lane, one after another, what whole words of the run it leaves"
-                | some (rows, s1) =>
-                  if rows.length * 4 != n then
-                    refuse "a called function's contract does not say of each lane, one after another, what whole words of the run it leaves"
-                  else do
-                    callBoundsOk s c
-                    pure (Sym.afterCallL c s1 sp cw n rows)
-        | _, _, _ => refuse "a called function's count of blocks is no number of the table, or its table or the run it writes is not in this function's frame"
-      | _, _ => refuse "a called function that is given a table of addresses, but not one table and one run to write: not here yet"
-
-def symCallL (ctx : Ctx) (s : Sym) (c : Contract) : V Sym := symCallL' ctx (callFrameTouch s c) c
-
-/-- Check callee `mbounds` (`mbelow x o bd`): either `x` is a fixed part of a caller fixed run carrying
-`mbelow x0 (c0 + o) bd0` with `bd0 ≤ bd`, or `x` lies in the caller's frame with a known 8-byte cell
-at `cf + o` entailed to lie below `bd`. -/
-def callMboundsOk (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : V Unit :=
-  each (fun (xob : String × Nat × Nat) =>
-    let (x, o, bd) := xob
-    each (fun (xrn : String × Nat × Nat) =>
-      if xrn.1 != x then pure ()
-      else
-        let (_, r, n) := xrn
-        if !(o + 8 ≤ n) then refuse "a called function bounds bytes outside its fixed run"
-        else
-          match fixedPart ctx s r n with
-          | some (j, _, c0) =>
-            match ctx.contract.fixeds[j]? with
-            | some (x0, _, _) =>
-              if ctx.contract.mbounds.any fun (x', o', bd') => x' == x0 && o' == c0 + o && bd' ≤ bd then pure ()
-              else refuse "a called function bounds a number in a fixed run that is not bounded in this function's contract"
-            | none => refuse "a called function bounds a number in memory that is not known to lie below that bound"
-          | none =>
-            match frameAt s r with
-            | some cf =>
-              if sp ≤ cf + (o : Int) ∧ cf + (o : Int) + 8 ≤ 0 then
-                match s.frame.find? (fun cell => cell.1 == cf + (o : Int)) with
-                | some (_, row) => entail s.facts (Lin.sub (Lin.const ((bd : Int) - 1)) row)
-                | none => refuse "a called function bounds a number in the frame that is not a known cell"
-              else refuse "a called function bounds a number outside the frame"
-            | none => refuse "a called function bounds a number in memory that is not known to lie below that bound") c.fixeds) c.mbounds
+/-! ## What a called function's contract asks of its arguments -/
 
 /-- Find a caller `.bytesConst` region containing the `n`-byte slice at `s.reg r`, returning
 `(callerName, callerBaseReg, byteOffset)`. -/
@@ -8151,7 +7500,6 @@ def spanRowIn (c : Contract) (reg : Nat → Row) (name : String) : List (String 
       match k with
       | .bytes len => (c.regOf len).map fun l => (reg r, reg l)
       | .bytesConst cnt | .out cnt | .fixed cnt | .inout cnt => some (reg r, Lin.const cnt)
-      | .valArray _ _ _ => none
       | .number => none
     else spanRowIn c reg name args regs
   | _, _ => none
@@ -8194,56 +7542,6 @@ def disjointPairOk (ctx : Ctx) (s : Sym) (bx lx by_ ly : Row) (L : Nat) : Bool :
     ((subSpanOf ctx s bx lx u && subSpanOf ctx s by_ ly v) ||
      (subSpanOf ctx s bx lx v && subSpanOf ctx s by_ ly u))
 
-/-- Locate the first argument named `name` when it is a `.valArray`, returning `(r, l, ch, el)`. -/
-def valArrayAtIn (c : Contract) (name : String) : List (String × Kind) → List Nat → Option (Nat × Nat × Nat × Nat)
-  | (n, k) :: args, r :: regs =>
-    if n == name then
-      match k with
-      | .valArray len ch el => (c.regOf len).map fun l => (r, l, ch, el)
-      | _ => none
-    else valArrayAtIn c name args regs
-  | _, _ => none
-
-/-- Check that a callee `.valArray` argument `vaName` is `L`-byte disjoint from a linear extent
-`[by_, by_ + ly)`: either `vaName` lies in the caller's stack frame (and `L = 1`, disjoint from any
-caller buffer or a non-overlapping frame slot), or `vaName` is a slice of a caller `.valArray` `x0`
-that is `L'`-disjoint (`L' % L = 0`) from the caller buffer containing `[by_, by_ + ly)` (or `L = 1` vs frame). -/
-def valArraySpanDisjointOk (ctx : Ctx) (s : Sym) (c : Contract) (vaName : String) (by_ ly : Row) (L : Nat) : Bool :=
-  match valArrayAtIn c vaName c.args c.argRegs with
-  | none => false
-  | some (rx, rl, ch, el) =>
-    if !(0 < ch && 0 < el) then false
-    else if (Lin.isConst ly == some 0) then true
-    else
-      let fromSlice :=
-        match findValArray (s.reg rx) ctx.contract.valArrays 0 with
-        | some (_, x0, r0, l0, ch0, el0, d) =>
-          (valArrayAtIn ctx.contract x0 ctx.contract.args ctx.contract.argRegs == some (r0, l0, ch0, el0)) &&
-          (ch == ch0) && (el == el0) && decide (0 ≤ d) && (d % (el : Int) == 0) &&
-          plain s.facts (Lin.sub (Lin.var l0) (Lin.add (Lin.const ((d.toNat / el) * ch)) (s.reg rl))) &&
-          ((L == 1 && inFrameSpan s by_ ly) ||
-           ctx.contract.disjoint.any fun (u, v, L') =>
-             decide (0 < L') && decide (L' % L == 0) &&
-             ((u == x0 && subSpanOf ctx s by_ ly v) || (v == x0 && subSpanOf ctx s by_ ly u)))
-        | none => false
-      let fromFrame :=
-        if L != 1 then false
-        else match s.sp, frameAt s rx with
-        | some sp, some cf =>
-          decide (sp ≤ cf) && decide (cf ≤ 0) &&
-          let maxFit := (-cf).toNat / el
-          let fitsFrame := plain s.facts (Lin.sub (Lin.const ((((maxFit + 1 : Int) * (ch : Int)) - 1))) (s.reg rl))
-          (fitsFrame && anyBufSubSpan ctx s by_ ly) ||
-          match Lin.isConst (Lin.sub by_ (Lin.var RSP)) with
-          | some cf2 =>
-            (fitsFrame && decide (sp ≤ cf2) && plain s.facts (Lin.sub (Lin.const (cf - cf2)) ly)) ||
-            (decide (cf ≤ cf2) && decide (cf2 ≤ 0) &&
-              let maxBelow := (cf2 - cf).toNat / el
-              plain s.facts (Lin.sub (Lin.const ((((maxBelow + 1 : Int) * (ch : Int)) - 1))) (s.reg rl)))
-          | none => false
-        | _, _ => false
-      fromSlice || fromFrame
-
 /-- Check callee parameter alignment preconditions (`c.aligns`) at a call or tail call. -/
 def callAlignsOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
   each (fun (x, al) =>
@@ -8264,11 +7562,9 @@ def callDisjointOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
       else refuse s!"arguments `{x}` and `{y}` are not shown to be {L}-byte disjoint"
     | none, some (by_, ly) =>
       if (c.regOf x).isNone || (c.regOf y).isNone then pure ()
-      else if valArraySpanDisjointOk ctx s c x by_ ly L then pure ()
       else refuse s!"arguments `{x}` and `{y}` are not shown to be {L}-byte disjoint"
     | some (bx, lx), none =>
       if (c.regOf x).isNone || (c.regOf y).isNone then pure ()
-      else if valArraySpanDisjointOk ctx s c y bx lx L then pure ()
       else refuse s!"arguments `{x}` and `{y}` are not shown to be {L}-byte disjoint"
     | none, none =>
       if (c.regOf x).isNone || (c.regOf y).isNone then pure ()
@@ -8284,7 +7580,7 @@ def callScalarPreOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit := do
     entail s.facts (preLineRow c s.reg kt.1 kt.2)) c.preLines
   callAlignsOk ctx s c
 
-/-- Check stack budget (`stackFitsM`), callee `mbounds`, callee numeric lower bounds (`atLeast`),
+/-- Check stack budget (`stackFitsM`), callee numeric lower bounds (`atLeast`),
 multi-variable linear preconditions (`preLines`), parameter alignments (`aligns`), granule disjointness
 (`disjoint`), and strict decrease of `decreases` on a direct recursive self-call. -/
 def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
@@ -8292,7 +7588,6 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
   | none => refuse "at a call the stack pointer is not known"
   | some sp =>
     stackFitsM ctx s sp c
-    callMboundsOk ctx s sp c
     callRegBoundsOk ctx s sp c
   callScalarPreOk ctx s c
   if ctx.selfName == some name then
@@ -8304,16 +7599,14 @@ def callPreOk (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := d
     | none => refuse "recursive call: function has no `decreases` argument"
   else pure ()
 
-/-- Select the rule for a table of addresses, for numbers and explicit lists,
+/-- Select the rule for numbers and explicit lists,
     or for a run of bytes or words described by a definition. -/
 def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
-  if !c.lanes.isEmpty then
-    if c.valArrays.isEmpty then symCallL ctx s c else refuse "a called function with both a table of addresses and a value array: not here yet"
-  else if (c.outs.isEmpty && c.ensures.isEmpty || (explicitBytes c && !c.outs.any (fun x => (frameAt s x.2.1).isSome))) &&
+  if (c.outs.isEmpty && c.ensures.isEmpty || (explicitBytes c && !c.outs.any (fun x => (frameAt s x.2.1).isSome))) &&
           (c.fixeds.isEmpty && (c.inouts.isEmpty && c.ensuresW.isEmpty)) then
-    if c.valArrays.isEmpty then symCallPlain ctx s c else refuse "a called function with a value array and scalar clauses: not here yet"
+    symCallPlain ctx s c
   else if c.inouts.isEmpty && c.ensuresW.isEmpty then
-    if c.valArrays.isEmpty then symCallB ctx s c else refuse "a called function with a value array and byte-level ensures: not here yet"
+    symCallB ctx s c
   else if c.outs.any (fun x => (frameAt s x.2.1).isSome) then symCallF ctx s c
   else symCallW ctx s c
 
@@ -8383,36 +7676,16 @@ def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
       callDisjointOk ctx s c
       pure s'
 
-/-- Does this function's contract cover processor feature `what` on the current path, using the table's
-declared feature order (either unconditionally via `needs`, or conditionally via `needsIf` where `arg == k`
-is plain in `s.facts`)? -/
-def needCovered (ctx : Ctx) (s : Sym) (what : String) : Bool :=
-  ctx.contract.needs.any (fun h => featureCovers ctx.features h what) ||
-  ctx.contract.needsIf.any fun (w0, arg0, k0) =>
-    featureCovers ctx.features w0 what &&
-    match ctx.contract.regOf arg0 with
-    | some r0 => plain s.facts (Lin.sub (Lin.var r0) (Lin.const k0)) && plain s.facts (Lin.sub (Lin.const k0) (Lin.var r0))
-    | none => false
+/-- Does this function's contract cover processor feature `what`, by the table's declared feature order? -/
+def needCovered (ctx : Ctx) (what : String) : Bool :=
+  ctx.contract.needs.any fun h => featureCovers ctx.features h what
 
-/-- What a called function needs of the processor (`needs avx512`, `needs avx512 if plat == 5`), this function's
-contract covers too (under the table's feature order). (The machine of the account has every row of the table,
+/-- What a called function needs of the processor (`needs avx512`), this function's contract covers too (under the
+table's feature order). (The machine of the account has every row of the table,
 so no theorem asks this. A reader of this function's contract is told what processor it wants, and that must
 cover both its own instructions and the functions it calls.) -/
-def needsOf (ctx : Ctx) (s : Sym) (c : Contract) : V Unit :=
-  let covers := needCovered ctx s
-  let ifOk (x : String × String × Nat) : Bool :=
-    let (what, arg, k) := x
-    covers what ||
-    match c.regOf arg with
-    | none => false
-    | some r =>
-      plain s.facts (Lin.sub (Lin.const ((k : Int) - 1)) (s.reg r)) ||
-      plain s.facts (Lin.sub (s.reg r) (Lin.const ((k : Int) + 1))) ||
-      ctx.contract.needsIf.any fun (w0, arg0, k0) => featureCovers ctx.features w0 what && k == k0 &&
-        match ctx.contract.regOf arg0 with
-        | some r0 => sameRow s.facts (s.reg r) (Lin.var r0)
-        | none => false
-  if c.needs.all covers && c.needsIf.all ifOk then pure ()
+def needsOf (ctx : Ctx) (c : Contract) : V Unit :=
+  if c.needs.all (needCovered ctx) then pure ()
   else refuse "a called function needs a processor feature the caller's contract does not cover"
 
 /-- Is `(r, l)` a clean whole region, a clean sub-slice of a clean caller read-only region,
@@ -8660,8 +7933,7 @@ def callFits (ctx : Ctx) (s : Sym) (i : Instr) (c : Contract) : Bool :=
 
 /-- Check whether a tail call to `c` is valid at state `s`: non-self target, same architecture, stack pointer
 restored to entry (`sp = 0`) and clean, AArch64 link register restored and clean, every register and
-vector register this function promises to preserve restored and also preserved by `c`, no table of lane
-addresses, and no callee input or output pointing into this function's dead stack frame. -/
+vector register this function promises to preserve restored and also preserved by `c`, and no callee input or output pointing into this function's dead stack frame. -/
 def tailFits (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : Bool :=
   ctx.selfName != some name &&
   c.arm64 == ctx.contract.arm64 &&
@@ -8670,18 +7942,15 @@ def tailFits (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : Bool :=
   (!ctx.contract.arm64 || (s.reg LINK == Lin.var LINK && s.q.regq.contains LINK)) &&
   (ctx.contract.keeps.all fun r => s.reg r == Lin.var r && c.keeps.contains r) &&
   (ctx.contract.keepsVec.all fun v => s.vecIntact.contains v && c.keepsVec.contains v) &&
-  c.lanes.isEmpty &&
-  c.valArrays.isEmpty &&
   c.postFacts.isEmpty &&
   ctx.contract.postFacts.isEmpty &&
   (c.outs.all fun x => (frameAt s x.2.1).isNone) &&
   (c.fixeds.all fun x => (frameAt s x.2.1).isNone)
 
 /-- Entry preconditions at a tail call: callee stack fits with zero extra return-address slot (`extra = 0`),
-plus callee `mbounds`, `atLeast`, `preLines`, `aligns`, and `disjoint`. -/
+plus callee `atLeast`, `preLines`, `aligns`, and `disjoint`. -/
 def tailPreOk (ctx : Ctx) (s : Sym) (c : Contract) : V Unit := do
   stackFitsMAt ctx s 0 0 c
-  callMboundsOk ctx s 0 c
   callRegBoundsOk ctx s 0 c
   callScalarPreOk ctx s c
 
@@ -8691,7 +7960,7 @@ def symTail (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Unit := do
   if !tailFits ctx s name c then
     refuse "a tail call requires the same machine, sp at entry, preserved registers and link restored and kept by the callee, and no stack-frame operand"
   else do
-    needsOf ctx s c
+    needsOf ctx c
     let s ← symKnow (ctx.advice.call · c) KNOWN s
     tailPreOk ctx s c
     let s' ← symCall' ctx s c
@@ -8718,7 +7987,7 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
           "caller and callee must agree on the machine and return link"
         else s!"at a call, the stack offset from entry must be a known multiple of {if c.arm64 then 16 else 8} bytes")
       else do
-      needsOf ctx s c
+      needsOf ctx c
       let s ← symKnow (ctx.advice.call · c) KNOWN s
       let s' ← symCall ctx s name c
       if !callQuiet ctx (quietAtCall s c) c then
@@ -8746,7 +8015,7 @@ def symNextBody (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
 def symNext (ctx : Ctx) (s : Sym) (i : Instr) : V (List (Sym × Next)) :=
   match i.need with
   | some what =>
-    if !needCovered ctx s what then
+    if !needCovered ctx what then
       refuse s!"instruction needs `{what}` of the processor, which this function's contract does not cover"
     else symNextBody ctx s i
   | none => symNextBody ctx s i
@@ -8783,9 +8052,7 @@ def placeEnv (ctx : Ctx) (p : Place) (s : Sym) : List (String × SVal) :=
 
 /-- What is known at entry: each register a number below 2^64; the frame the contract allows and the return
 address lie in memory; so does each run of bytes given, to read or to write; a number the contract bounds is
-below its bound, and one it asks to be no less than another is so; the blocks a table's addresses point to
-lie in memory, and end at least 64 bytes below 2^64 (they lie apart from the frame and from the bytes of the
-address to return to: so they do where there is such a byte, as there always is on x86-64).
+below its bound, and one it asks to be no less than another is so.
 An arithmetic proof cites the rows themselves, not their positions in this list. -/
 def entryFacts (ctx : Ctx) : List Row :=
   ((List.range ctx.nreg).map ranged).flatten ++
@@ -8795,8 +8062,6 @@ def entryFacts (ctx : Ctx) : List Row :=
   (ctx.contract.bounds.filterMap fun (name, b) => (ctx.contract.regOf name).map fun r => Lin.sub (Lin.const ((b : Int) - 1)) (Lin.var r)) ++
   (ctx.contract.fixeds.map fun (_, base, n) => Lin.sub (Lin.const (2 ^ 64 - (n : Int))) (Lin.var base)) ++
   (ctx.contract.atLeast.filterMap fun (name, k) => (ctx.contract.regOf name).map fun r => Lin.sub (Lin.var r) (Lin.const k)) ++
-  (ctx.contract.tables.filterMap fun (_, _, count, l) =>
-    if 0 < count ∧ 0 < ctx.contract.stack + ctx.contract.slot then some (Lin.sub (Lin.const (2 ^ 64 - 64)) (Lin.scale 64 (Lin.var l))) else none) ++
   (ctx.contract.preLines.map fun (k, ts) => preLineRow ctx.contract Lin.var k ts)
 
 /-- Where the function's file has data: the data's address is a number from 0 up, and the data ends below
@@ -8804,14 +8069,6 @@ def entryFacts (ctx : Ctx) : List Row :=
 def dataFacts (ctx : Ctx) : List Row :=
   if ctx.data.isEmpty then []
   else [Lin.var (dataVar ctx), Lin.sub (Lin.const (2 ^ 64 - 1 - (ctx.data.length : Int))) (Lin.var (dataVar ctx))]
-
-/-- Add entry quotient/bound facts `r + el * (l / ch) < 2^64` for every read-only `valArray` argument. -/
-def addValArrayFacts (s : Sym) : List (String × Nat × Nat × Nat × Nat) → Sym
-  | [] => s
-  | (_, r, l, ch, el) :: more =>
-    let d := symDivide s (Lin.var l) (ch : Int)
-    let s1 := { d.2.2 with facts := Lin.sub (Lin.const top) (Lin.add (Lin.var r) (Lin.scale (el : Int) d.1)) :: d.2.2.facts }
-    addValArrayFacts s1 more
 
 def initMuts (ctx : Ctx) : List (MutKey × (SVal × Bool)) :=
   (List.range ctx.contract.outs.length).filterMap fun w =>
@@ -8822,13 +8079,11 @@ def initMuts (ctx : Ctx) : List (MutKey × (SVal × Bool)) :=
     else none
 
 def entrySym (ctx : Ctx) : Sym :=
-  addValArrayFacts
-    { reg := Lin.var, zf := .unknown, cf := .unknown, frame := [], facts := entryFacts ctx ++ dataFacts ctx, bytes := [], spec := [], nvars := ctx.nreg + 1,       -- (the unknown after the registers': where the file's data lies)
-      wrote := [], intact := List.range ctx.contract.outs.length,
-      vecIntact := ctx.contract.keepsVec,
-      muts := initMuts ctx,
-      q := { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } }      -- (and the register that holds the address to return to, where one does)
-    ctx.contract.valArrays
+  { reg := Lin.var, zf := .unknown, cf := .unknown, frame := [], facts := entryFacts ctx ++ dataFacts ctx, bytes := [], spec := [], nvars := ctx.nreg + 1,       -- (the unknown after the registers': where the file's data lies)
+    wrote := [], intact := List.range ctx.contract.outs.length,
+    vecIntact := ctx.contract.keepsVec,
+    muts := initMuts ctx,
+    q := { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } }      -- (and the register that holds the address to return to, where one does)
 
 /-- Check whether one word-table node at index `i` is well-formed over variables `< n`. -/
 def nodeOk (n i : Nat) : Node → Bool
@@ -9186,7 +8441,7 @@ shown to be no less than zero. Given back with them: the state as it first came,
 coming is compared. -/
 def generalize (ctx : Ctx) (p : Place) (s : Sym) : V (List (Sym × Row) × Sym) :=
   if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
-     !frameVarsPresent p.frameVars s || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
+     !frameVarsPresent p.frameVars s then
     refuse "a place must keep the stack pointer, name registers, and have initialized stack slots"
   else do
     let s1 ← fold (establish ctx (placeEnv ctx p s)) s p.facts
@@ -9289,7 +8544,7 @@ def joinFirst (ctx : Ctx) (base s : Sym) (p : Place) : Option Sym :=
   let keptVec := if p.keepVec.isEmpty then [] else keptVecOf p.keepVec firstTab.arr.size s.vec
   let keptVecOk := p.keepVec.all fun r => keptVec.any fun kv => kv.1 == r
   if !keptOk || !keptFrameOk || !tabOk || !keptVecOk || !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
-     !frameVarsPresent p.frameVars s || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then none
+     !frameVarsPresent p.frameVars s then none
   else
     let regq := placeQuiet ctx p s.q.regq
     let fq := (placeQuietFrame ctx p s.q.fq).filter fun o => fr.any (fun c => c.1 == o) || p.hasFrameOff o

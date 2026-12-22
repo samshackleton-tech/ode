@@ -8,7 +8,7 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::arith::{
     div_exact_pos, div_floor_pos, mask_span, parse_int, pow2, r_add, r_const, r_const_i64,
     r_const_u64, r_has_high, r_high, r_neg, r_prim_neq, r_refutes_rows_in, r_scale,
-    r_scale_i64, r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64,
+    r_sub, r_var, r_var_idx, r_word, rem_floor_pos, FactList, Int, Row, M64_U64,
     W32_U64,
 };
 use crate::parser::{Place, ProofItem, ProofStream, SExpr};
@@ -2242,9 +2242,6 @@ pub fn w_env(ctx: &FnCtx<'_>) -> HashMap<String, WVal> {
             _ => {}
         }
     }
-    for (&j_f, (fnm, cnt8, l_idx)) in &ctx.tables_by_j {
-        we.insert(fnm.clone(), WVal::Lanes(j_f, *cnt8, *l_idx));
-    }
     we
 }
 
@@ -2386,20 +2383,6 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
         }
         _ => None,
     }
-}
-
-fn lookup_known_block(tab: &WordTab, st: &SymState, jf: usize, p: usize, off_r: &Row) -> Option<WVal> {
-    for (bj, bc, boff, bvs) in &st.known_block {
-        if *bj == jf && *bc == p && r_same_row(&st.facts, boff, off_r) {
-            let mut ws = Vec::with_capacity(bvs.len());
-            for &bvi in bvs {
-                let tid = tab.find(&WordNode::Atom(r_word(&r_var(bvi))))?;
-                ws.push(WVal::Word(vec![(tid, 1)]));
-            }
-            return Some(WVal::List(ws));
-        }
-    }
-    None
 }
 
 fn search_the_val(
@@ -2571,19 +2554,6 @@ pub fn weval(
                         }
                     }
                     None
-                }
-                (WVal::Lanes(jf, cnt8, l_idx), WVal::Int(k)) => {
-                    let ku = k.to_usize()?;
-                    if ku < *cnt8 { Some(WVal::Lane(*jf, 8 * ku, *l_idx)) } else { None }
-                }
-                (WVal::Lane(jf, p, _), WVal::Int(k)) => {
-                    if k.is_negative() {
-                        return None;
-                    }
-                    lookup_known_block(tab, st, *jf, *p, &r_const(Int::from(64) * k))
-                }
-                (WVal::Lane(jf, p, _), WVal::Num(kr)) => {
-                    lookup_known_block(tab, st, *jf, *p, &r_scale_i64(64, kr))
                 }
                 _ => None,
             }
@@ -2943,7 +2913,6 @@ pub fn flat_key(tab: &WordTab, v: &WVal) -> Option<FlatKey> {
         WVal::Num(r) => Some(FlatKey::Num(r.clone())),
         WVal::Counter(r) => Some(FlatKey::Counter(r.clone())),
         WVal::List(xs) => word_ids(tab, xs).map(FlatKey::Words),
-        WVal::Lane(a, b, c) => Some(FlatKey::Lane(*a, *b, *c)),
         WVal::Use(h) => Some(FlatKey::Use(*h)),
         WVal::Span(r, o, l) => Some(FlatKey::Span(*r, o.clone(), l.clone())),
         WVal::Region(r, lr) => Some(FlatKey::Span(*r, r_const_i64(0), lr.row())),
@@ -2964,7 +2933,6 @@ pub fn key_ok(k: &FlatKey, nvars: usize, ntab: usize) -> bool {
     match k {
         FlatKey::Num(r) | FlatKey::Counter(r) => r.max_var() <= nvars,
         FlatKey::Words(ids) | FlatKey::WBytes(ids) => ids.iter().all(|&i| i < ntab),
-        FlatKey::Lane(_, _, _) => true,
         FlatKey::Span(_, o, l) => o.max_var() <= nvars && l.max_var() <= nvars,
         FlatKey::Use(h) => *h < nvars,
     }
@@ -2984,162 +2952,6 @@ pub fn same_key(facts: &FactList, a: &FlatKey, b: &FlatKey) -> bool {
 
 pub fn same_keys(facts: &FactList, ks1: &[FlatKey], ks2: &[FlatKey]) -> bool {
     ks1.len() == ks2.len() && ks1.iter().zip(ks2.iter()).all(|(a, b)| same_key(facts, a, b))
-}
-
-pub fn wval_ok(v: &WVal, nvars: usize, ntab: usize) -> bool {
-    match v {
-        WVal::Int(_) | WVal::Bool(_) | WVal::Run(_, _) | WVal::Part(_, _, _) | WVal::PByte(_, _) | WVal::Other => true,
-        WVal::Num(r) | WVal::Counter(r) => r.max_var() <= nvars,
-        WVal::Word(ps) => ps.iter().all(|(i, _)| *i < ntab),
-        WVal::List(xs) => xs.iter().all(|x| wval_ok(x, nvars, ntab)),
-        WVal::Use(h) => *h < nvars,
-        WVal::WBytes(ids) => ids.iter().all(|&i| i < ntab),
-        _ => false,
-    }
-}
-
-fn can_name(e: &SExpr) -> bool {
-    let Some(items) = e.as_list() else { return false };
-    match items.first().and_then(|x| x.as_atom()) {
-        Some("bin" | "ifx" | "call") => true,
-        Some("let") => items.get(3).map_or(false, can_name),
-        _ => false,
-    }
-}
-
-pub fn nameval(
-    ctx: &FnCtx<'_>,
-    st: &mut SymState,
-    wenv_c: &HashMap<String, WVal>,
-    e: &SExpr,
-    fuel: usize,
-    skip_weval: bool,
-) -> Option<WVal> {
-    if fuel == 0 {
-        return None;
-    }
-    if !skip_weval {
-        if let Some(mut v0) = weval(ctx, &st.tab, st, wenv_c, e, 1000) {
-            if let WVal::Num(ref r) = v0 {
-                if r.v.is_empty() {
-                    v0 = WVal::Int(r.c.clone());
-                }
-            }
-            return if wval_ok(&v0, st.nvars, st.tab.arr.len()) { Some(v0) } else { None };
-        }
-    }
-    let items = e.as_list()?;
-    let tag = items.first()?.as_atom()?;
-    match tag {
-        "bin" => {
-            if items.len() != 4 {
-                return None;
-            }
-            let op = items[1].as_atom()?;
-            let xv = nameval(ctx, st, wenv_c, &items[2], fuel - 1, false)?;
-            let yv = nameval(ctx, st, wenv_c, &items[3], fuel - 1, false)?;
-            let mut tmp_env = HashMap::new();
-            tmp_env.insert("__x".to_string(), xv.clone());
-            tmp_env.insert("__y".to_string(), yv.clone());
-            let syn = SExpr::List(vec![
-                SExpr::Atom("bin".to_string()),
-                SExpr::Atom(op.to_string()),
-                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("__x".to_string())]),
-                SExpr::List(vec![SExpr::Atom("name".to_string()), SExpr::Atom("__y".to_string())]),
-            ]);
-            if let Some(rv) = weval(ctx, &st.tab, st, &tmp_env, &syn, 4) {
-                return if wval_ok(&rv, st.nvars, st.tab.arr.len()) { Some(rv) } else { None };
-            }
-            if op == "|" {
-                if let (WVal::Num(a_r), WVal::Int(k)) = (&xv, &yv) {
-                    if !k.is_negative()
-                        && st.facts.plain(a_r)
-                        && st.facts.plain(&r_sub(&r_const_u64(M64_U64), a_r))
-                    {
-                        let b_r = r_const(k.clone());
-                        if let Some(hit) = w_known_or(st, a_r, &b_r) {
-                            return Some(WVal::Num(hit));
-                        }
-                        let nv = st.fresh_var_u64();
-                        st.or_cache.insert((a_r.clone(), b_r.clone()), nv.clone());
-                        st.facts.push(r_sub(&nv, a_r));
-                        st.facts.push(r_sub(&nv, &b_r));
-                        st.facts.push(r_sub(&r_add(a_r, &b_r), &nv));
-                        return Some(WVal::Num(nv));
-                    }
-                }
-            }
-            None
-        }
-        "ifx" => {
-            if items.len() != 4 {
-                return None;
-            }
-            match weval(ctx, &st.tab, st, wenv_c, &items[1], 1000)? {
-                WVal::Bool(true) => nameval(ctx, st, wenv_c, &items[2], fuel - 1, true),
-                WVal::Bool(false) => nameval(ctx, st, wenv_c, &items[3], fuel - 1, true),
-                _ => None,
-            }
-        }
-        "let" => {
-            if items.len() != 4 {
-                return None;
-            }
-            let nm = items[1].as_atom()?;
-            let nv0 = st.nvars;
-            let xv = nameval(ctx, st, wenv_c, &items[2], fuel - 1, false)?;
-            let mut ne = wenv_c.clone();
-            ne.insert(nm.to_string(), xv);
-            nameval(ctx, st, &ne, &items[3], fuel - 1, st.nvars == nv0)
-        }
-        "call" => {
-            if items.len() < 2 {
-                return None;
-            }
-            let fn_nm = items[1].as_atom()?;
-            if fn_nm == "len" || is_wown(fn_nm) {
-                return None;
-            }
-            let def = ctx.defs.get(fn_nm)?;
-            let nv0 = st.nvars;
-            let mut vs = Vec::with_capacity(items.len() - 2);
-            for ae in &items[2..] {
-                vs.push(nameval(ctx, st, wenv_c, ae, fuel - 1, false)?);
-            }
-            if vs.len() != def.params.len() {
-                return None;
-            }
-            let Some(ks) = flat_keys(&st.tab, &vs) else {
-                let sub: HashMap<String, WVal> = def.params.iter().cloned().zip(vs).collect();
-                return nameval(ctx, st, &sub, &def.body, fuel - 1, st.nvars == nv0);
-            };
-            if let Some(ids0) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys).cloned() {
-                if ids0.iter().all(|&i| i < st.tab.arr.len()) {
-                    return Some(WVal::List(
-                        ids0.into_iter().map(|i| WVal::Word(vec![(i, 1)])).collect(),
-                    ));
-                }
-                return None;
-            }
-            if let Some(&h0) = st.known_use.find(&st.facts, fn_nm, &ks, same_keys) {
-                return if h0 < st.nvars { Some(WVal::Use(h0)) } else { None };
-            }
-            if can_name(&def.body) {
-                let sub: HashMap<String, WVal> = def.params.iter().cloned().zip(vs).collect();
-                if let Some(rv) = nameval(ctx, st, &sub, &def.body, fuel - 1, st.nvars == nv0) {
-                    return Some(rv);
-                }
-            }
-            if ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())) {
-                let h_new = st.nvars;
-                st.nvars += 1;
-                st.known_use.add(fn_nm, ks, h_new);
-                return Some(WVal::Use(h_new));
-            }
-            None
-        }
-        _ => None,
-    }
 }
 
 pub fn sym_know(st: &mut SymState, stream: &mut ProofStream<'_>, limit: usize) -> Result<(), String> {
@@ -3357,131 +3169,6 @@ pub fn rec_bound_facts(base: usize, fields: &[RecField]) -> Vec<Row> {
     out
 }
 
-pub fn register_val_arg(
-    ctx: &FnCtx<'_>,
-    wenv_v: &HashMap<String, WVal>,
-    fuel: usize,
-    st_v: &mut SymState,
-    e: &SExpr,
-) -> Option<FlatKey> {
-    if let Some(v) = weval(ctx, &st_v.tab, st_v, wenv_v, e, 1000) {
-        if let Some(k) = flat_key(&st_v.tab, &v) {
-            if key_ok(&k, st_v.nvars, st_v.tab.arr.len()) {
-                return Some(k);
-            }
-        }
-    }
-    if fuel > 0 {
-        let items = e.as_list()?;
-        if items.len() >= 2 && items[0].as_atom() == Some("call") {
-            let fn_nm = items[1].as_atom()?;
-            if fn_nm != "len" && !is_wown(fn_nm) {
-                let def = ctx.defs.get(fn_nm)?;
-                let mut ks = Vec::with_capacity(items.len() - 2);
-                for ae in &items[2..] {
-                    ks.push(register_val_arg(ctx, wenv_v, fuel - 1, st_v, ae)?);
-                }
-                if def.params.len() == ks.len() {
-                    if let Some(&h_hit) = st_v.known_use.find(&st_v.facts, fn_nm, &ks, same_keys) {
-                        return Some(FlatKey::Use(h_hit));
-                    }
-                    let h_new = st_v.nvars;
-                    st_v.nvars += 1;
-                    st_v.known_use.add(fn_nm, ks, h_new);
-                    return Some(FlatKey::Use(h_new));
-                }
-            }
-        }
-    }
-    None
-}
-
-pub fn attach_val_arrays(ctx: &FnCtx<'_>, st_r: &mut SymState) {
-    if ctx.val_arrays_list.is_empty() {
-        return;
-    }
-    for (jf, (_, _, n_f)) in ctx.fixeds_list.iter().enumerate() {
-        for kw in 0..(n_f / 4) {
-            st_r.tab.intern(WordNode::Input(jf, kw));
-        }
-    }
-    let base_j = ctx.fixeds_list.len() + ctx.inouts_list.len() + ctx.regions_list.len();
-    let vs_map: HashMap<&str, (&str, &SExpr)> = ctx
-        .fn_decl
-        .valspecs
-        .iter()
-        .map(|(nm, idx_nm, ex)| (nm.as_str(), (idx_nm.as_str(), ex)))
-        .collect();
-    for (k_va, (xnm, _, l_idx, ch, el)) in ctx.val_arrays_list.iter().enumerate() {
-        let Some(&(idx_nm, expr)) = vs_map.get(xnm.as_str()) else { continue };
-        let j = base_j + k_va;
-        let nw = el / 4;
-        if nw == 0 || *ch == 0 {
-            continue;
-        }
-        let mut idxs = Vec::new();
-        let mut seen_i = HashSet::new();
-        for nd in &st_r.tab.arr {
-            if let WordNode::Input(nj, nk) = *nd {
-                if nj == j {
-                    let ii = nk / nw;
-                    if seen_i.insert(ii) {
-                        idxs.push(ii);
-                    }
-                }
-            }
-        }
-        for ii in idxs {
-            if !st_r
-                .facts
-                .plain(&r_sub(&r_var(*l_idx), &r_const_u64(((ii + 1) * ch) as u64)))
-            {
-                continue;
-            }
-            let mut ids = Vec::with_capacity(nw);
-            let mut ok_ids = true;
-            for kw in 0..nw {
-                match st_r.tab.find(&WordNode::Input(j, ii * nw + kw)) {
-                    Some(tid) => ids.push(tid),
-                    None => {
-                        ok_ids = false;
-                        break;
-                    }
-                }
-            }
-            if !ok_ids {
-                continue;
-            }
-            if let Some(items) = expr.as_list() {
-                if items.len() >= 2 && items[0].as_atom() == Some("call") {
-                    if let Some(fn_nm) = items[1].as_atom() {
-                        if fn_nm != "len" && !is_wown(fn_nm) {
-                            if let Some(def) = ctx.defs.get(fn_nm) {
-                                let mut we = w_env(ctx);
-                                we.insert(idx_nm.to_string(), WVal::Int(Int::from(ii)));
-                                let mut ks = Vec::new();
-                                let mut ok_k = true;
-                                for ae in &items[2..] {
-                                    match register_val_arg(ctx, &we, 4, st_r, ae) {
-                                        Some(ak) => ks.push(ak),
-                                        None => {
-                                            ok_k = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if ok_k && ks.len() == def.params.len() {
-                                    st_r.known_held.add(fn_nm, ks, ids);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn find_out_run(ctx: &FnCtx<'_>, run_nm: &str) -> Option<(usize, usize)> {
     ctx.outs_list
         .iter()
@@ -3499,7 +3186,6 @@ pub fn check_ensuresw(
     stream: &mut ProofStream<'_>,
 ) -> Result<(), String> {
     sym_know(st_r, stream, 200)?;
-    attach_val_arrays(ctx, st_r);
     let items = val_e.as_list().ok_or("`ensuresw` value must be `(call bytes_of ...)`")?;
     if items.len() != 3 || items[0].as_atom() != Some("call") || items[1].as_atom() != Some("bytes_of") {
         return Err("`ensuresw` value must be `(call bytes_of ...)`".to_string());
@@ -3555,7 +3241,6 @@ pub fn check_ensure_bytes_w(
     val_e: &SExpr,
 ) -> bool {
     if ctx.fn_decl.result.is_some()
-        || !ctx.fn_decl.lanes.is_empty()
         || ctx
             .fn_decl
             .args

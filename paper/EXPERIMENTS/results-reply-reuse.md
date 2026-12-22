@@ -57,7 +57,7 @@ Passing along accepted replies alone did **not** fix this. The pointwise and div
 
 ## Controls and limits
 
-[Tests of the search view](test_search_view.py) and [the two structured outputs](../../lang/test_ode2.py) exercise each handoff. The focused examples include both ways to reach a wrap, a supplied bound and a call equality that first needs arithmetic. Restoring the old handoffs separately brought back the repeats or the budget failures. Restoring just the raw comparison lost the four-byte proof again.
+[Tests of the search view](../../lang/test_search_view.py) and [the two structured outputs](../../lang/test_ode2.py) exercise each handoff. The focused examples include both ways to reach a wrap, a supplied bound and a call equality that first needs arithmetic. Restoring the old handoffs separately brought back the repeats or the budget failures. Restoring just the raw comparison lost the four-byte proof again.
 
 Running without the search report also exposed a CLI fault. On proof failure, `pack --json` printed prose unless `--show-search` was present. It now returns the same verdict, selected question and diagnostic either way. Only `--show-search` adds the search history. The tests distinguish `no proof found` from `refused with a proof`.
 

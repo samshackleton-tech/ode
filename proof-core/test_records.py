@@ -252,7 +252,7 @@ class Records:
                 fact = f'fact (bin {clause})\n'
                 self.replay(st, head+fact, True)
                 self.replay(st, shadow+fact, False)
-        for arg in ('bytes 4', 'fixed 4', 'out 4', 'inout 4', 'valarray n 1 4\narg n number'):
+        for arg in ('bytes 4', 'fixed 4', 'out 4', 'inout 4'):
             with self.subTest(arg=arg):
                 job = st.replace('bytes 4', arg)
                 fact = 'fact (bin == (name s) (name s))\n'
@@ -279,16 +279,23 @@ class Records:
         for extra, ok in [(f'keepsvec {v}', True), (f'keeps_vec {v}', False),
                           ('arg s bytes n\narg n number', True),
                           ('arg s bytes n', False), ('arg s bytes n\narg n fixed 4', False),
-                          ('arg s valarray n 1 4', False), ('arg s number\narg s number', False),
+                          ('arg s number\narg s number', False),
                           ('arg x number\narg y number\nhidden x\nhidden y', True),
                           ('arg x number\narg y number\nhidden x y', False),
                           ('\n'.join(f'arg n{i} number' for i in range(9)), False)]:
             with self.subTest(extra=extra):
                 self.replay(st+extra+'\n', '', ok)
-        feature = 'sha2' if arm else 'avx'
-        for k, ok in [(-1, False), (0, True), (1 << 63, True)]:
-            with self.subTest(k=k):
-                self.replay(st+f'arg x number\nneedsif {feature} x {k}\n', '', ok)
+
+    def test_lines_that_no_source_program_gives(self):
+        # Ode has no arrays described by an expression, no tables of addresses, no bounds on numbers
+        # in memory and no conditional needs. Each verifier must refuse such a line, not skip it.
+        arm = self.arch == 'arm64'
+        st = ('i 0 4 .ret\n' if arm else 'i 0 1 .ret\n')+'arg n number\narg t fixed 8\nstack 0\n'
+        self.replay(st, '', True)
+        for line in ('arg v valarray n 1 4', 'valspec t i (num 0)', 'lanes t n', 'mbelow t 0 5',
+                     'needsif sha2 n 1' if arm else 'needsif avx n 1'):
+            with self.subTest(line=line):
+                self.replay(st+line+'\n', '', False)
 
     def test_driver_checks_entry_and_result_before_reporting_success(self):
         mov = ('i 0 4 .mov .x0 .x1\ni 4 8 .ret\n' if self.arch == 'arm64' else
@@ -472,7 +479,7 @@ class Records:
         st = ret+'arg x number\nstack 0\n'
         self.replay(st+'linpre -0xF x 1\n', 'join 1\nslot value -0x10\n', True)
         for token in ('0_1', '+1', '-0', '0x1'):
-            for field in ('atleast x ', 'below x ', 'mbelow x 0 '):
+            for field in ('atleast x ', 'below x '):
                 with self.subTest(token=token, field=field):
                     self.replay(st+field+token+'\n', '', False)
             self.replay(st, 'join '+token+'\n', False)

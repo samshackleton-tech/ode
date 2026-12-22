@@ -25,7 +25,6 @@ deriving instance DecidableEq for Ode.Kind
 deriving instance DecidableEq for Ode.Ensure
 deriving instance DecidableEq for Ode.EnsureW
 deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 deriving instance DecidableEq for Ode.ExecSpec
 
@@ -76,7 +75,7 @@ def OneSoundOut (tabText : String) (arm : Bool) (initial final : State) : Prop :
 private theorem one_pre_le {arm : Bool} {pr : Program} {initial : State}
     (hpre : (oneOrder arm).pre pr initial) :
     oneInAt initial ≤ (oneInBuf arm initial).length := by
-  have hlin := hpre.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 0 [("a0_len", 1), ("a1", -1)] (List.Mem.head _)
+  have hlin := hpre.2.2.2.2.2.2.2.2.2.2.2.2.1 0 [("a0_len", 1), ("a1", -1)] (List.Mem.head _)
   unfold oneInAt oneInBuf
   cases arm <;>
     simp [preLineVal, oneOrder, Contract.regOf, regOfIn, Contract.argRegs, argRegsX86, argRegsArm] at hlin ⊢ <;>

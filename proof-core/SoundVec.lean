@@ -75,7 +75,7 @@ theorem knownTermVal_mem {id : Nat} : ∀ {ks : List Known} {v : Nat}, knownTerm
         injection h with hv; subst hv he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownTermVal_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
       simp only [knownTermVal] at h
       exact List.mem_cons_of_mem _ (knownTermVal_mem h)
 
@@ -90,7 +90,7 @@ theorem knownVarTerm_mem {v : Nat} : ∀ {ks : List Known} {id : Nat}, knownVarT
         injection h with hi; subst hi he
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ =>
       simp only [knownVarTerm] at h
       exact List.mem_cons_of_mem _ (knownVarTerm_mem h)
 
@@ -222,7 +222,7 @@ theorem knownDivRem_mem {v : Nat} : ∀ {ks : List Known} {x : Row}, knownDivRem
       next =>
         obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
         exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownDivRem] at h
       obtain ⟨q', hq, m'⟩ := knownDivRem_mem h
       exact ⟨q', hq, List.mem_cons_of_mem _ m'⟩
@@ -892,7 +892,7 @@ theorem knownLoadOf_mem {v : Nat} : ∀ {ks : List Known} {p : Nat × Nat}, know
       split at h
       next heq => injection h with hp; subst heq hp; exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
-    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | block _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
+    | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ | heldB _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ =>
       simp only [knownLoadOf] at h
       exact List.mem_cons_of_mem _ (knownLoadOf_mem h)
 
@@ -1029,174 +1029,79 @@ theorem frameWIds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
             rw [e]
             simpa only [List.getD, List.getElem?_cons_succ] using b3
 
-theorem findValArray_spec {addr : Row} : ∀ (vas : List (String × Nat × Nat × Nat × Nat)) (start k : Nat)
-    {x : String} {r l ch el : Nat} {c : Int},
-    findValArray addr vas start = some (k, x, r, l, ch, el, c) →
-    start ≤ k ∧ vas[k - start]? = some (x, r, l, ch, el) ∧ Lin.isConst (Lin.sub addr (Lin.var r)) = some c ∧ 0 ≤ c ∧ c % 4 = 0
-  | [], _, _, _, _, _, _, _, _, h => by simp [findValArray] at h
-  | (x0, r0, l0, ch0, el0) :: more, start, k, x, r, l, ch, el, c, h => by
-    simp only [findValArray] at h
-    cases hc : Lin.isConst (Lin.sub addr (Lin.var r0)) with
-    | none =>
-      simp only [hc] at h
-      obtain ⟨h1, h2, h3, h4, h5⟩ := findValArray_spec more (start + 1) k h
-      refine ⟨by omega, ?_, h3, h4, h5⟩
-      have hs : k - start = (k - (start + 1)) + 1 := by omega
-      rw [hs]; exact h2
-    | some c0 =>
-      simp only [hc] at h
-      split at h
-      next hok =>
-        injection h with h
-        simp only [Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
-        exact ⟨Nat.le_refl _, by simp, hc, hok.1, hok.2⟩
-      next =>
-        obtain ⟨h1, h2, h3, h4, h5⟩ := findValArray_spec more (start + 1) k h
-        refine ⟨by omega, ?_, h3, h4, h5⟩
-        have hs : k - start = (k - (start + 1)) + 1 := by omega
-        rw [hs]; exact h2
-
-private theorem symLoadValArray_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s1 : Sym}
+private theorem symLoadRegionWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s s1 : Sym}
     {addr : Row} {l : List Nat} {width : Nat} {items rest : Items} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (nonempty : 0 < width) (a : Nat)
     (ha : ∀ A : Nat, (A : Int) = ev ρ addr → A < M64 → a = A)
-    (h : (match findValArray addr ctx.contract.valArrays 0 with
-      | some (k, _, _, lenR, ch, el, c) =>
-        let i := c.toNat / el
-        if 0 < ch ∧ 0 < el ∧ el % 4 = 0 ∧ c.toNat + 4 * width ≤ el * (i + 1) then do
-          entail s.facts (Lin.sub (Lin.var lenR) (Lin.const ((i + 1) * ch)))
-          let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + ctx.contract.regions.length + k
-          let made := termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
-          pure (made.1, { s with tab := made.2 })
-        else refuse (if width = 4 then "sixteen bytes that are not four words of the run"
-                     else if width = 1 then "four bytes that are not a word of the run"
-                     else if width = 2 then "eight bytes that are not two words of the run"
-                     else "sixty-four bytes that are not sixteen words of the run")
-      | none =>
-        match findRegion addr ctx.contract.regions 0 with
-        | some (.region k off) =>
-          match Lin.isConst off, ctx.contract.regions[k]? with
-          | some c, some (_, l) =>
-            if 0 ≤ c ∧ c % 4 = 0 then do
-              entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
-              let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
-              let made := termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
-              pure (made.1, { s with tab := made.2 })
-            else refuse (if width = 4 then "sixteen bytes that are not four words of the run"
-                         else if width = 1 then "four bytes that are not a word of the run"
-                         else if width = 2 then "eight bytes that are not two words of the run"
-                         else "sixty-four bytes that are not sixteen words of the run")
-          | _, _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes at a place of a run that is no number"
-        | _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes that are of no run of words given to read") items = .ok ((l, s1), rest)) :
+    (h : (match findRegion addr ctx.contract.regions 0 with
+      | some (.region k off) =>
+        match Lin.isConst off, ctx.contract.regions[k]? with
+        | some c, some (_, l) =>
+          if 0 ≤ c ∧ c % 4 = 0 then do
+            entail s.facts (Lin.sub l.row (Lin.const (c + 4 * width)))
+            let j := ctx.contract.fixeds.length + ctx.contract.inouts.length + k
+            let made := termsOf intern ((List.range width).map fun m => Node.input j (c.toNat / 4 + m)) s.tab
+            pure (made.1, { s with tab := made.2 })
+          else refuse (if width = 4 then "sixteen bytes that are not four words of the run"
+                       else if width = 1 then "four bytes that are not a word of the run"
+                       else if width = 2 then "eight bytes that are not two words of the run"
+                       else "sixty-four bytes that are not sixteen words of the run")
+        | _, _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes at a place of a run that is no number"
+      | _ => refuse s!"{if width = 4 then "sixteen" else if width = 1 then "four" else if width = 2 then "eight" else "sixty-four"} bytes that are of no run of words given to read") items = .ok ((l, s1), rest)) :
     allowed (ctx.contract.perm ctx.pieces s0).read a (4 * width) = true ∧ Carried ctx s0 ρ s ρ s1 st ∧ l.length = width ∧
     (∀ i ∈ l, i < s1.terms.length) ∧
     ∀ k, k < width → load st.mem (a + 4 * k) 4 = den (inpOf ctx s0) ρ s1.terms (l.getD k 0) := by
-  cases hva : findValArray addr ctx.contract.valArrays 0 with
-  | none =>
-    simp only [hva] at h
-    cases hfr : findRegion addr ctx.contract.regions 0 with
-    | none => simp only [hfr] at h; exact (refuse_ok h).elim
-    | some w =>
-      cases w with
-      | out _ _ | frame _ | data _ => simp only [hfr] at h; exact (refuse_ok h).elim
-      | region k off =>
-        simp only [hfr] at h
-        cases hc : Lin.isConst off with
-        | none => simp only [hc] at h; exact (refuse_ok h).elim
-        | some c =>
-          cases hrg : ctx.contract.regions[k]? with
-          | none => simp only [hc, hrg] at h; exact (refuse_ok h).elim
-          | some rl =>
-            obtain ⟨r, lr⟩ := rl
-            simp only [hc, hrg] at h
-            split at h
-            next hcond =>
-              obtain ⟨hc0, hc4⟩ := hcond
-              obtain ⟨r_, o_, b0, l0, hw, _, hk, hsub⟩ := findRegion_spec hfr
-              injection hw with er eo; subst er eo
-              have hk' : ctx.contract.regions[k]? = some (b0, l0) := by simpa using hk
-              rw [hk'] at hrg; injection hrg with hpair; injection hpair with eb el; subst eb el
-              have hm := List.mem_of_getElem? hk'
-              obtain ⟨hr_lt, hl_lt⟩ := regions_lt hm
-              obtain ⟨rfit, rapart⟩ := E.regionAt hm
-              obtain ⟨_, _, he, hp⟩ := V.bind_ok h
-              have hlen_ge := entail_sound he ρ H.facts
-              have hlr_ev : ev ρ l0.row = l0.val s0 := l0.ev_row (fun l' hl' => H.entry l' hl') (fun l' hl' => hl_lt l' hl')
-              rw [ev_sub, ev_const, hlr_ev] at hlen_ge
-              have := V.pure_ok hp
-              injection this with h1 _
-              injection h1 with h1 h2
-              subst h1 h2
-              have hr : ρ b0 = s0.reg b0 := H.entry b0 hr_lt
-              have eoff := ev_isConst (ρ := ρ) hc
-              rw [hsub, ev_sub, ev_var, hr] at eoff
-              have hA : a = s0.reg b0 + c.toNat := ha (s0.reg b0 + c.toNat) (by omega) (by unfold M64 at rfit ⊢; omega)
-              have hmem : ∀ m, m < 4 * width → st.mem (s0.reg b0 + c.toNat + m) = s0.mem (s0.reg b0 + c.toNat + m) := by
-                intro m hm'
-                apply H.mem
-                · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
-                · exact E.region_notOut hm (by omega) (by omega)
-              obtain ⟨cr, len, lt, dn⟩ := loadWords_terms (ρ := ρ) H wf (wordRuns_of_region hk') hmem (by omega)
-              refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
-              · intro y hy1 hy2
-                simp only [Contract.perm, Bool.or_eq_true]
-                left; left; left; left; right
-                exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-              · intro m hm'
-                rw [hA]; exact dn m hm'
-            next => exact (refuse_ok h).elim
-  | some va =>
-    obtain ⟨k, x, r, lenR, ch, el, c⟩ := va
-    simp only [hva] at h
-    split at h
-    next hcond =>
-      obtain ⟨hch, hel, hel4, hwi⟩ := hcond
-      obtain ⟨_, hk, hc, hc0, hc4⟩ := findValArray_spec ctx.contract.valArrays 0 k hva
-      have hk' : ctx.contract.valArrays[k]? = some (x, r, lenR, ch, el) := by simpa using hk
-      have hm := List.mem_of_getElem? hk'
-      obtain ⟨hr_lt, hl_lt, _, _, _⟩ := valArrays_lt hm
-      obtain ⟨va1, va2, va3⟩ := E.valArray hm
-      obtain ⟨_, _, he, hp⟩ := V.bind_ok h
-      have hlen_ge := entail_sound he ρ H.facts
-      rw [ev_sub, ev_var, ev_const, H.entry lenR hl_lt] at hlen_ge
-      have hi_lt : c.toNat / el + 1 ≤ s0.reg lenR / ch := by
-        have h1 : (c.toNat / el + 1) * ch ≤ s0.reg lenR := by
-          have h0 : (((c.toNat / el + 1) * ch : Nat) : Int) = (↑(c.toNat / el) + 1) * ↑ch := by
-            rw [Int.natCast_mul, Int.natCast_add]; rfl
-          omega
-        exact (Nat.le_div_iff_mul_le hch).mpr h1
-      have hbytes : c.toNat + 4 * width ≤ el * (s0.reg lenR / ch) := by
-        have := Nat.mul_le_mul_left el hi_lt
-        omega
-      have := V.pure_ok hp
-      injection this with h1 _
-      injection h1 with h1 h2
-      subst h1 h2
-      have hr : ρ r = s0.reg r := H.entry r hr_lt
-      have eoff := ev_isConst (ρ := ρ) hc
-      rw [ev_sub, ev_var, hr] at eoff
-      have hA : a = s0.reg r + c.toNat := ha (s0.reg r + c.toNat) (by omega) (by unfold M64 at va1 ⊢; omega)
-      have hmem : ∀ m, m < 4 * width → st.mem (s0.reg r + c.toNat + m) = s0.mem (s0.reg r + c.toNat + m) := by
-        intro m hm'
-        apply H.mem
-        · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
-        · unfold Contract.inOut
-          rw [List.any_eq_false]
-          intro ⟨x', r', n'⟩ hm2
-          have := va3 x' r' n' hm2
-          simp only [Bool.and_eq_true, decide_eq_true_eq]
-          omega
-      obtain ⟨cr, len, lt, dn⟩ := loadWords_terms (ρ := ρ) H wf (wordRuns_of_valArray hk') hmem (by omega)
-      refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
-      · intro y hy1 hy2
-        simp only [Contract.perm, Bool.or_eq_true]
-        left; right
-        unfold Contract.inValArray
-        exact List.any_eq_true.mpr ⟨(x, r, lenR, ch, el), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
-      · intro m hm'
-        rw [hA]; exact dn m hm'
-    next => exact (refuse_ok h).elim
+  cases hfr : findRegion addr ctx.contract.regions 0 with
+  | none => simp only [hfr] at h; exact (refuse_ok h).elim
+  | some w =>
+    cases w with
+    | out _ _ | frame _ | data _ => simp only [hfr] at h; exact (refuse_ok h).elim
+    | region k off =>
+      simp only [hfr] at h
+      cases hc : Lin.isConst off with
+      | none => simp only [hc] at h; exact (refuse_ok h).elim
+      | some c =>
+        cases hrg : ctx.contract.regions[k]? with
+        | none => simp only [hc, hrg] at h; exact (refuse_ok h).elim
+        | some rl =>
+          obtain ⟨r, lr⟩ := rl
+          simp only [hc, hrg] at h
+          split at h
+          next hcond =>
+            obtain ⟨hc0, hc4⟩ := hcond
+            obtain ⟨r_, o_, b0, l0, hw, _, hk, hsub⟩ := findRegion_spec hfr
+            injection hw with er eo; subst er eo
+            have hk' : ctx.contract.regions[k]? = some (b0, l0) := by simpa using hk
+            rw [hk'] at hrg; injection hrg with hpair; injection hpair with eb el; subst eb el
+            have hm := List.mem_of_getElem? hk'
+            obtain ⟨hr_lt, hl_lt⟩ := regions_lt hm
+            obtain ⟨rfit, rapart⟩ := E.regionAt hm
+            obtain ⟨_, _, he, hp⟩ := V.bind_ok h
+            have hlen_ge := entail_sound he ρ H.facts
+            have hlr_ev : ev ρ l0.row = l0.val s0 := l0.ev_row (fun l' hl' => H.entry l' hl') (fun l' hl' => hl_lt l' hl')
+            rw [ev_sub, ev_const, hlr_ev] at hlen_ge
+            have := V.pure_ok hp
+            injection this with h1 _
+            injection h1 with h1 h2
+            subst h1 h2
+            have hr : ρ b0 = s0.reg b0 := H.entry b0 hr_lt
+            have eoff := ev_isConst (ρ := ρ) hc
+            rw [hsub, ev_sub, ev_var, hr] at eoff
+            have hA : a = s0.reg b0 + c.toNat := ha (s0.reg b0 + c.toNat) (by omega) (by unfold M64 at rfit ⊢; omega)
+            have hmem : ∀ m, m < 4 * width → st.mem (s0.reg b0 + c.toNat + m) = s0.mem (s0.reg b0 + c.toNat + m) := by
+              intro m hm'
+              apply H.mem
+              · simp only [Contract.inFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+              · exact E.region_notOut hm (by omega) (by omega)
+            obtain ⟨cr, len, lt, dn⟩ := loadWords_terms (ρ := ρ) H wf (wordRuns_of_region hk') hmem (by omega)
+            refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
+            · intro y hy1 hy2
+              simp only [Contract.perm, Bool.or_eq_true]
+              left; left; right
+              exact List.any_eq_true.mpr ⟨(b0, l0), hm, by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega⟩
+            · intro m hm'
+              rw [hA]; exact dn m hm'
+          next => exact (refuse_ok h).elim
 
 theorem wroteWIds_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {w base : Nat} {x : String} {r n : Nat}
@@ -1292,7 +1197,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
         refine ⟨allowed_of _ _ _ ?_, cr, len, lt, ?_⟩
         · intro y hy1 hy2
           simp only [Contract.perm, Bool.or_eq_true]
-          left; left; left; right
+          left; right
           unfold Contract.inFixed
           simp only [Bool.or_eq_true]
           left
@@ -1306,10 +1211,10 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
     | none =>
       simp only [hf2] at h
       cases hc : Lin.isConst (Lin.sub addr (Lin.var RSP)) with
-      | none => simp only [hc] at h; exact symLoadValArray_sound E H wf nonempty a ha h
+      | none => simp only [hc] at h; exact symLoadRegionWords_sound E H wf nonempty a ha h
       | some o =>
         cases hsp : s.sp with
-        | none => simp only [hc, hsp] at h; exact symLoadValArray_sound E H wf nonempty a ha h
+        | none => simp only [hc, hsp] at h; exact symLoadRegionWords_sound E H wf nonempty a ha h
         | some sp =>
           simp only [hc, hsp] at h
           split at h
@@ -1355,7 +1260,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                 refine ⟨allowed_of _ _ _ ?_, Carried.terms H wf e ok, by omega, tlt, ?_⟩
                 · intro y hy1 hy2
                   simp only [Contract.perm, Bool.or_eq_true]
-                  left; left; left; left; left; left
+                  left; left; left; left
                   simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]
                   omega
                 · intro k hk
@@ -1389,7 +1294,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
                   refine ⟨allowed_of _ _ _ ?_, ⟨Agree.refl _ _, Nat.le_refl _, H, wf⟩, flen, flt, ?_⟩
                   · intro y hy1 hy2
                     simp only [Contract.perm, Bool.or_eq_true]
-                    left; left; left; left; left; left
+                    left; left; left; left
                     simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]
                     omega
                   · intro k hk
@@ -1427,7 +1332,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
               · intro y hy1 hy2
                 have hle := Contract.stack_le_stackAt ctx.contract s0
                 simp only [Contract.perm, Bool.or_eq_true]
-                left; left; left; left; left; left
+                left; left; left; left
                 simp only [Contract.inFrame, Bool.and_eq_true, decide_eq_true_eq]
                 omega
               · intro k hk
@@ -1470,7 +1375,7 @@ theorem symLoadWords_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting c
               apply allowed_of
               intro y hy1 hy2
               simp only [Contract.perm, Bool.or_eq_true]
-              left; left; left; right
+              left; right
               unfold Contract.inFixed
               simp only [Bool.or_eq_true]
               rcases List.mem_append.mp (List.mem_of_getElem? hj') with m | m

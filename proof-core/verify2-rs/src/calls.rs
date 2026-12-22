@@ -12,9 +12,9 @@ use crate::arith::{
 };
 use crate::expr::{
     assume_facts_many, each_of_strided, entail, eval_place_mut, eval_sexpr_assume, eval_slist,
-    flat_key, flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row, nameval,
-    parse_rec_body, r_same_row, rec_bound_facts, returns_record, run_at, same_key, sym_know, w_env,
-    w_high_of, w_id_of, weval,
+    flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row,
+    parse_rec_body, rec_bound_facts, returns_record, run_at, sym_know,
+    w_high_of, weval,
 };
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
@@ -201,20 +201,6 @@ fn span_row(
     None
 }
 
-fn valarray_at(contract: &FnDecl, c_regs: &[String], nm: &str) -> Option<(String, String, usize, usize)> {
-    let reg_by_name = arg_reg_map(contract, c_regs);
-    for (i, a) in contract.args.iter().enumerate() {
-        if a.name == nm {
-            if let ArgKind::ValArray { len_name, chunk, elem } = &a.kind {
-                let rl = *reg_by_name.get(len_name.as_str())?;
-                return Some((c_regs[i].clone(), rl.to_string(), *chunk as usize, *elem as usize));
-            }
-            return None;
-        }
-    }
-    None
-}
-
 fn in_frame_span(ctx: &FnCtx<'_>, st: &SymState, b: &Row, l: &Row) -> bool {
     let Some(sp_diff) = row_const_diff(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]) else {
         return false;
@@ -274,92 +260,6 @@ fn disjoint_pair_ok(ctx: &FnCtx<'_>, st: &SymState, bx: &Row, lx: &Row, by: &Row
     false
 }
 
-fn valarray_span_disjoint_ok(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_arg_regs: &[String],
-    st: &SymState,
-    va_name: &str,
-    by: &Row,
-    ly: &Row,
-    lg: &Int,
-) -> bool {
-    let Some((rx, rl, ch, el)) = valarray_at(c, c_arg_regs, va_name) else {
-        return false;
-    };
-    if ch == 0 || el == 0 {
-        return false;
-    }
-    if ly.v.is_empty() && ly.c.is_zero() {
-        return true;
-    }
-    for (x0, r0, l0, ch0, el0) in &ctx.val_arrays_list {
-        if let Some(d) = row_const_diff(&st.regs[&rx], &r_var(*r0)) {
-            if d >= 0 && (d % 4) == 0 {
-                let du = d as usize;
-                if let Some((va_rx, va_rl, va_ch, va_el)) = valarray_at(ctx.fn_decl, &ctx.arg_regs, x0) {
-                    if (ctx.reg_to_idx[&va_rx], ctx.reg_to_idx[&va_rl], va_ch, va_el)
-                        == (*r0, *l0, *ch0, *el0)
-                        && ch == *ch0
-                        && el == *el0
-                        && (du % el) == 0
-                        && st.facts.plain(&r_sub(
-                            &r_var(*l0),
-                            &r_add(&r_const_u64(((du / el) * ch) as u64), &st.regs[&rl]),
-                        ))
-                    {
-                        if lg.is_one() && in_frame_span(ctx, st, by, ly) {
-                            return true;
-                        }
-                        for (u, v, lp) in &ctx.fn_decl.disjoint {
-                            if !lp.is_positive() || !rem_floor_pos(lp, lg).is_zero() {
-                                continue;
-                            }
-                            if (u == x0 && sub_span_of(ctx, st, by, ly, v))
-                                || (v == x0 && sub_span_of(ctx, st, by, ly, u))
-                            {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                break;
-            }
-        }
-    }
-    if lg.is_one() {
-        let sp_diff = row_const_diff(&st.regs[ctx.sp_reg], &ctx.entry_regs[ctx.sp_reg]);
-        let cf = row_const_diff(&st.regs[&rx], &ctx.entry_regs[ctx.sp_reg]);
-        if let (Some(sp_d), Some(cf_v)) = (sp_diff, cf) {
-            if sp_d <= cf_v && cf_v <= 0 {
-                let max_fit = ((-cf_v) as usize) / el;
-                let fits_frame = st.facts.plain(&r_sub(
-                    &r_const_u64(((max_fit + 1) * ch - 1) as u64),
-                    &st.regs[&rl],
-                ));
-                if fits_frame && any_buf_sub_span(ctx, st, by, ly) {
-                    return true;
-                }
-                if let Some(cf2) = row_const_diff(by, &ctx.entry_regs[ctx.sp_reg]) {
-                    if fits_frame && sp_d <= cf2 && st.facts.plain(&r_sub(&r_const_i64(cf_v - cf2), ly)) {
-                        return true;
-                    }
-                    if cf_v <= cf2 && cf2 <= 0 {
-                        let max_below = ((cf2 - cf_v) as usize) / el;
-                        if st.facts.plain(&r_sub(
-                            &r_const_u64(((max_below + 1) * ch - 1) as u64),
-                            &st.regs[&rl],
-                        )) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 pub fn check_call_align_ld(
     ctx: &FnCtx<'_>,
     c: &FnDecl,
@@ -389,19 +289,8 @@ pub fn check_call_align_ld(
                     return Err(format!("arguments `{x}` and `{y}` are not shown to be {lg}-byte disjoint"));
                 }
             }
-            (None, Some((by, ly))) => {
-                if c_reg_by_name.contains_key(x.as_str())
-                    && c_reg_by_name.contains_key(y.as_str())
-                    && !valarray_span_disjoint_ok(ctx, c, c_arg_regs, st, x, &by, &ly, lg)
-                {
-                    return Err(format!("arguments `{x}` and `{y}` are not shown to be {lg}-byte disjoint"));
-                }
-            }
-            (Some((bx, lx)), None) => {
-                if c_reg_by_name.contains_key(x.as_str())
-                    && c_reg_by_name.contains_key(y.as_str())
-                    && !valarray_span_disjoint_ok(ctx, c, c_arg_regs, st, y, &bx, &lx, lg)
-                {
+            (None, Some(_)) | (Some(_), None) => {
+                if c_reg_by_name.contains_key(x.as_str()) && c_reg_by_name.contains_key(y.as_str()) {
                     return Err(format!("arguments `{x}` and `{y}` are not shown to be {lg}-byte disjoint"));
                 }
             }
@@ -426,9 +315,6 @@ struct CalleeRuns {
     outs: Vec<(String, String, usize)>,
     fixeds: Vec<(String, String, usize)>,
     inouts: Vec<(String, String, usize)>,
-    regions: Vec<(String, String, Option<String>)>,
-    vas: Vec<(String, String, String, usize, usize)>,
-    tables: Vec<(String, String, usize, String)>,
 }
 
 fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
@@ -444,8 +330,6 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
     let mut outs = Vec::new();
     let mut fixeds = Vec::new();
     let mut inouts = Vec::new();
-    let mut regions = Vec::new();
-    let mut vas = Vec::new();
     for (i, a) in c.args.iter().enumerate() {
         let rn = c_arg_regs[i].clone();
         match &a.kind {
@@ -463,32 +347,14 @@ fn c_runs(c: &FnDecl, c_arg_regs: &[String]) -> Result<CalleeRuns, String> {
                 fixeds.push((a.name.clone(), rn, cnt));
             }
             ArgKind::Bytes(alen) => {
-                let Some(lrn) = rmap.get(alen) else {
+                if !rmap.contains_key(alen) {
                     return Err(format!("callee `{}` bytes arg `{}` names unknown length arg `{alen}`", c.name, a.name));
-                };
-                regions.push((a.name.clone(), rn, Some(lrn.clone())));
-            }
-            ArgKind::BytesConst(_) => {
-                regions.push((a.name.clone(), rn, None));
-            }
-            ArgKind::ValArray { len_name, chunk, elem } => {
-                if let Some(lrn) = rmap.get(len_name) {
-                    vas.push((a.name.clone(), rn, lrn.clone(), *chunk as usize, *elem as usize));
                 }
             }
-            ArgKind::Number => {}
+            ArgKind::BytesConst(_) | ArgKind::Number => {}
         }
     }
-    let lanes_map: HashMap<&str, &str> = c.lanes.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let mut tables = Vec::new();
-    for (fnm, frn, fcnt) in &fixeds {
-        if let Some(&l_nm) = lanes_map.get(fnm.as_str()) {
-            if let Some(lrn) = rmap.get(l_nm) {
-                tables.push((fnm.clone(), frn.clone(), fcnt / 8, lrn.clone()));
-            }
-        }
-    }
-    Ok(CalleeRuns { rmap, outs, fixeds, inouts, regions, vas, tables })
+    Ok(CalleeRuns { rmap, outs, fixeds, inouts })
 }
 
 fn frame_at_reg(ctx: &FnCtx<'_>, st: &SymState, rname: &str) -> Option<i64> {
@@ -571,22 +437,6 @@ fn call_frame_touch(ctx: &FnCtx<'_>, st: &mut SymState, c: &FnDecl, regs: &[Stri
             }
         }
     }
-}
-
-fn find_frame_run<'a>(
-    ctx: &FnCtx<'_>,
-    st: &'a SymState,
-    rname: &str,
-    cnt: usize,
-    sp_c: i64,
-) -> Option<&'a FrameRun> {
-    let cw = frame_at_reg(ctx, st, rname)?;
-    if !(sp_c <= cw && (cw as i128) + (cnt as i128) <= 0 && cnt > 0) {
-        return None;
-    }
-    st.frame_runs
-        .iter()
-        .find(|fr| fr.off == cw && fr.byte_len() == cnt)
 }
 
 fn call_touch(ctx: &FnCtx<'_>, st: &mut SymState, c_outs: &[(String, String, usize)]) {
@@ -781,25 +631,13 @@ fn byte_input(
     Some(WVal::WBytes(ids))
 }
 
-pub fn need_covered(ctx: &FnCtx<'_>, st: &SymState, what: &str) -> bool {
-    if ctx.fn_decl.needs.iter().any(|h| ctx.table.covers(h, what)) {
-        return true;
-    }
-    for (w0, a0, k0) in &ctx.fn_decl.needsif {
-        if ctx.table.covers(w0, what) {
-            if let Some(v0) = ctx.entry_arg(a0) {
-                if r_same_row(&st.facts, v0, &r_const(k0.clone())) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+pub fn need_covered(ctx: &FnCtx<'_>, what: &str) -> bool {
+    ctx.fn_decl.needs.iter().any(|h| ctx.table.covers(h, what))
 }
 
-pub fn check_instr_need(ctx: &FnCtx<'_>, st: &SymState, need: Option<&str>) -> Result<(), String> {
+pub fn check_instr_need(ctx: &FnCtx<'_>, need: Option<&str>) -> Result<(), String> {
     if let Some(what) = need {
-        if !need_covered(ctx, st, what) {
+        if !need_covered(ctx, what) {
             return Err(format!(
                 "instruction needs `{what}` of the processor, which this function's contract does not cover"
             ));
@@ -808,88 +646,11 @@ pub fn check_instr_need(ctx: &FnCtx<'_>, st: &SymState, need: Option<&str>) -> R
     Ok(())
 }
 
-pub fn needs_of(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_rmap: &HashMap<String, String>,
-    st: &SymState,
-) -> Result<(), String> {
-    for w in &c.needs {
-        if !need_covered(ctx, st, w) {
-            return Err(format!("callee `{}` needs CPU feature `{w}` not declared by caller", c.name));
-        }
+pub fn needs_of(ctx: &FnCtx<'_>, c: &FnDecl) -> Result<(), String> {
+    match c.needs.iter().find(|w| !need_covered(ctx, w)) {
+        Some(w) => Err(format!("callee `{}` needs CPU feature `{w}` not declared by caller", c.name)),
+        None => Ok(()),
     }
-    for (w, arg, k) in &c.needsif {
-        if need_covered(ctx, st, w) {
-            continue;
-        }
-        let Some(rn) = c_rmap.get(arg) else {
-            return Err(format!("callee `{}` conditional feature `{w}` not covered by caller", c.name));
-        };
-        let rv = &st.regs[rn];
-        if st.facts.plain(&r_sub(&r_const(k - 1), rv)) || st.facts.plain(&r_sub(rv, &r_const(k + 1))) {
-            continue;
-        }
-        let mut ok_if = false;
-        for (w0, a0, k0) in &ctx.fn_decl.needsif {
-            if ctx.table.covers(w0, w) && k0 == k {
-                if let Some(v0) = ctx.entry_arg(a0) {
-                    if r_same_row(&st.facts, rv, v0) {
-                        ok_if = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if !ok_if {
-            return Err(format!("callee `{}` conditional feature `{w}` not covered by caller", c.name));
-        }
-    }
-    Ok(())
-}
-
-fn call_mbounds_ok(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_fixeds: &[(String, String, usize)],
-    sp_c: i64,
-    st: &SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    for (x, o, bd) in &c.mbounds {
-        for (xnm, rn, n) in c_fixeds {
-            if xnm != x {
-                continue;
-            }
-            if *o < 0 || (*o as usize) + 8 > *n {
-                return Err("a called function bounds bytes outside its fixed run".to_string());
-            }
-            if let Some((fp_j, _, c0)) = fixed_part(ctx, st, rn, *n) {
-                if fp_j < ctx.fixeds_list.len() {
-                    let x0 = &ctx.fixeds_list[fp_j].0;
-                    if ctx
-                        .fn_decl
-                        .mbounds
-                        .iter()
-                        .any(|(x1, o1, bd1)| x1 == x0 && *o1 == (c0 as i64) + *o && bd1 <= bd)
-                    {
-                        continue;
-                    }
-                    return Err("a called function bounds a number in a fixed run not bounded in caller".to_string());
-                }
-            }
-            if let Some(cf) = frame_at_reg(ctx, st, rn) {
-                if sp_c <= cf + *o && cf + *o + 8 <= 0 {
-                    if let Some((slot_r, _)) = st.stack_mem.get(&(cf + *o)) {
-                        entail(&st.facts, &r_sub(&r_const(bd - Int::one()), slot_r), stream)?;
-                        continue;
-                    }
-                }
-            }
-            return Err("a called function bounds a number in memory not known to lie below that bound".to_string());
-        }
-    }
-    Ok(())
 }
 
 fn bytes_const_part(
@@ -994,202 +755,6 @@ fn call_reg_bounds_ok(
         }
         if !matched {
             return Err("rbelow names an unknown read-only fixed buffer".to_string());
-        }
-    }
-    Ok(())
-}
-
-fn val_expr_match(
-    ctx: &FnCtx<'_>,
-    st_m: &SymState,
-    e1: &SExpr,
-    e2: &SExpr,
-    env1: &HashMap<String, WVal>,
-    env2: &HashMap<String, WVal>,
-) -> bool {
-    if let (Some(l1), Some(l2)) = (e1.as_list(), e2.as_list()) {
-        if l1.len() >= 2
-            && l2.len() >= 2
-            && l1[0].as_atom() == Some("call")
-            && l2[0].as_atom() == Some("call")
-        {
-            if let (Some(n1), Some(n2)) = (l1[1].as_atom(), l2[1].as_atom()) {
-                if !is_wown(n1) && n1 != "len" {
-                    if n1 != n2 || l1.len() != l2.len() {
-                        return false;
-                    }
-                    return l1[2..]
-                        .iter()
-                        .zip(l2[2..].iter())
-                        .all(|(a1, a2)| val_expr_match(ctx, st_m, a1, a2, env1, env2));
-                }
-            }
-        }
-    }
-    let Some(v1) = weval(ctx, &st_m.tab, st_m, env1, e1, 1000) else { return false };
-    let Some(v2) = weval(ctx, &st_m.tab, st_m, env2, e2, 1000) else { return false };
-    let Some(k1) = flat_key(&st_m.tab, &v1) else { return false };
-    let Some(k2) = flat_key(&st_m.tab, &v2) else { return false };
-    same_key(&st_m.facts, &k1, &k2)
-}
-
-fn call_val_arrays_ok(
-    ctx: &FnCtx<'_>,
-    c: &FnDecl,
-    c_vas: &[(String, String, String, usize, usize)],
-    sp_c: i64,
-    cw_opt: Option<(i64, usize)>,
-    wenv_c: &HashMap<String, WVal>,
-    st: &SymState,
-    stream: &mut ProofStream<'_>,
-) -> Result<(), String> {
-    let c_vs_map: HashMap<&str, (&str, &SExpr)> = c
-        .valspecs
-        .iter()
-        .map(|(nm, idx_nm, ex)| (nm.as_str(), (idx_nm.as_str(), ex)))
-        .collect();
-    let p_vs_map: HashMap<&str, (&str, &SExpr)> = ctx
-        .fn_decl
-        .valspecs
-        .iter()
-        .map(|(nm, idx_nm, ex)| (nm.as_str(), (idx_nm.as_str(), ex)))
-        .collect();
-    for (xnm, rn, lrn, ch, el) in c_vas {
-        if !(*ch > 0 && *el > 0 && (*el % 4) == 0) {
-            return Err("invalid value-array parameters".to_string());
-        }
-        entail(&st.facts, &st.regs[lrn], stream)?;
-        let addr = &st.regs[rn];
-        let mut matched_va = None;
-        for (x0, r0, l0, ch0, el0) in &ctx.val_arrays_list {
-            let d = r_sub(addr, &r_var(*r0));
-            if d.v.is_empty() && !d.c.is_negative() {
-                if let Some(d0) = d.c.to_usize() {
-                    if (d0 % 4) == 0 {
-                        matched_va = Some((x0.as_str(), *l0, *ch0, *el0, d0));
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some((x0, l0, ch0, el0, d0)) = matched_va {
-            if !(*ch == ch0 && *el == el0 && (d0 % *el) == 0) {
-                return Err("called function value array does not align with caller value array".to_string());
-            }
-            let shift = d0 / *el;
-            entail(
-                &st.facts,
-                &r_sub(&r_var(l0), &r_add(&r_const_u64((shift * *ch) as u64), &st.regs[lrn])),
-                stream,
-            )?;
-            if let Some(&(idx_c, ex_c)) = c_vs_map.get(xnm.as_str()) {
-                let Some(&(idx_0, ex_0)) = p_vs_map.get(x0) else {
-                    return Err("caller value array missing valspec required by callee".to_string());
-                };
-                let u = st.nvars;
-                let mut st_m = st.clone();
-                st_m.nvars = u + 1;
-                let mut f_new = FactList::new();
-                f_new.push(r_var(u));
-                f_new.push(r_scale_i64(*ch as i64, &r_var(u)));
-                f_new.push(r_sub(
-                    &st.regs[lrn],
-                    &r_add(&r_scale_i64(*ch as i64, &r_var(u)), &r_const_u64(*ch as u64)),
-                ));
-                f_new.push(r_sub(
-                    &r_var(l0),
-                    &r_add(
-                        &r_scale_i64(*ch as i64, &r_var(u)),
-                        &r_const_u64(((shift + 1) * *ch) as u64),
-                    ),
-                ));
-                f_new.extend_rows(st.facts.items.iter().cloned());
-                st_m.facts = f_new;
-                let mut e1_env = wenv_c.clone();
-                e1_env.insert(idx_c.to_string(), WVal::Num(r_var(u)));
-                let mut e2_env = w_env(ctx);
-                e2_env.insert(idx_0.to_string(), WVal::Num(r_add(&r_const_u64(shift as u64), &r_var(u))));
-                if !val_expr_match(ctx, &st_m, ex_c, ex_0, &e1_env, &e2_env) {
-                    return Err("called function value-array entries do not match caller value array".to_string());
-                }
-            }
-        } else {
-            let Some(cf) = frame_at_reg(ctx, st, rn) else {
-                return Err("called function value array is neither a value-array slice nor in stack frame".to_string());
-            };
-            if !(sp_c <= cf && cf <= 0) {
-                return Err("called function value array is neither a value-array slice nor in stack frame".to_string());
-            }
-            let max_n = ((-cf) as usize) / *el;
-            let count = if let Some(&(idx_c, ex_c)) = c_vs_map.get(xnm.as_str()) {
-                let mut cnt = 0usize;
-                let nw = *el / 4;
-                for ii in 0..max_n.min(64) {
-                    let off = cf + (*el as i64) * (ii as i64);
-                    if off + (*el as i64) > 0 {
-                        break;
-                    }
-                    let mut fids: Option<Vec<usize>> = None;
-                    if (nw % 2) == 0 {
-                        let mut frows = Vec::with_capacity(nw);
-                        let mut ok_f = true;
-                        for p in 0..(nw / 2) {
-                            match st.stack_mem.get(&(off + 8 * p as i64)) {
-                                Some((cell_r, _)) if is_word32_row(st, &r_word(cell_r)) => {
-                                    frows.push(cell_r.clone());
-                                    frows.push(r_high(cell_r));
-                                }
-                                _ => {
-                                    ok_f = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if ok_f {
-                            let tids: Option<Vec<usize>> = frows
-                                .iter()
-                                .map(|fr| st.tab.find(&WordNode::Atom(r_word(fr))))
-                                .collect();
-                            if tids.is_some() {
-                                fids = tids;
-                            }
-                        }
-                    }
-                    if fids.is_none() && (0..nw).all(|k| st.frame_w.contains_key(&(off + 4 * k as i64))) {
-                        fids = Some((0..nw).map(|k| st.frame_w[&(off + 4 * k as i64)]).collect());
-                    }
-                    let Some(fids) = fids else { break };
-                    let mut ne = wenv_c.clone();
-                    ne.insert(idx_c.to_string(), WVal::Int(Int::from(ii)));
-                    let Some(WVal::List(ws)) = weval(ctx, &st.tab, st, &ne, ex_c, 1000) else { break };
-                    if ws.len() != nw {
-                        break;
-                    }
-                    let ok_match = ws.iter().zip(fids.iter()).all(|(w, &fid)| {
-                        matches!(w, WVal::Word(ps) if w_id_of(&st.tab, ps) == Some(fid))
-                    });
-                    if !ok_match {
-                        break;
-                    }
-                    cnt += 1;
-                }
-                cnt
-            } else {
-                max_n
-            };
-            let span_end = cf + (*el as i64) * (count as i64);
-            let disjoint = match cw_opt {
-                None => true,
-                Some((cw, cw_n)) => span_end <= cw || cw + (cw_n as i64) <= cf,
-            };
-            if !(sp_c <= cf && span_end <= 0 && disjoint) {
-                return Err("called function value array in frame overlaps output or exceeds frame".to_string());
-            }
-            entail(
-                &st.facts,
-                &r_sub(&r_const_u64(((count + 1) * *ch - 1) as u64), &st.regs[lrn]),
-                stream,
-            )?;
         }
     }
     Ok(())
@@ -1383,7 +948,7 @@ fn out_range_of(
     out_bounds: &[(String, usize, usize, Int)],
     run_o: &str,
 ) -> Option<RangeState> {
-    if first_w != 0 || !ctx.val_arrays_list.is_empty() {
+    if first_w != 0 {
         return None;
     }
     let run_name = ctx.outs_list.get(w_idx)?.0.clone();
@@ -1414,9 +979,6 @@ fn frame_run_of(
     out_bounds: &[(String, usize, usize, Int)],
     run_o: &str,
 ) -> Option<FrameRun> {
-    if !ctx.val_arrays_list.is_empty() {
-        return None;
-    }
     let svals: Option<Vec<SpecVal>> = keys.iter().map(|k| key_to_spec_val(ctx, st, k)).collect();
     let svals = svals?;
     let (params, x, body, hi, eb) = each_of_strided(ctx, g_nm, svals.len())?;
@@ -1628,9 +1190,6 @@ pub fn tail_frame_operands_ok(ctx: &FnCtx<'_>, c: &FnDecl, st: &SymState) -> Res
                     ));
                 }
             }
-            ArgKind::ValArray { .. } => {
-                return Err(format!("tail callee `{}` with valarray not allowed", c.name));
-            }
             _ => {}
         }
     }
@@ -1698,7 +1257,7 @@ fn call_clean_frame_out(
     sp_c: i64,
 ) -> Option<(i64, usize, usize)> {
     let (_, ro, n_o, eval_e) = byte_output(c, cruns)?;
-    if !cruns.vas.is_empty() || ro == ctx.sp_reg || n_o == 0 || !fn_trace_clean(c, eval_e) {
+    if ro == ctx.sp_reg || n_o == 0 || !fn_trace_clean(c, eval_e) {
         return None;
     }
     let cw = frame_at_reg(ctx, st, ro)?;
@@ -1753,10 +1312,6 @@ fn mut_callee_of<'a>(
 ) -> Option<(&'a str, &'a str, usize, &'a SExpr)> {
     if !(c.ensuresw.is_empty()
         && cruns.fixeds.is_empty()
-        && cruns.vas.is_empty()
-        && c.mbounds.is_empty()
-        && c.lanes.is_empty()
-        && cruns.tables.is_empty()
         && c.out_bounds.is_empty())
     {
         return None;
@@ -1777,10 +1332,6 @@ fn frame_out_callee_of<'a>(
     if !(cruns.inouts.is_empty()
         && c.ensuresw.is_empty()
         && cruns.fixeds.is_empty()
-        && cruns.vas.is_empty()
-        && c.mbounds.is_empty()
-        && c.lanes.is_empty()
-        && cruns.tables.is_empty()
         && c.out_bounds.is_empty())
     {
         return None;
@@ -2331,7 +1882,7 @@ pub fn do_sym_call(
         return Err("call with stack pointer depending on values kept out of the trace".to_string());
     }
 
-    needs_of(ctx, c, &cruns.rmap, &st)?;
+    needs_of(ctx, c)?;
     sym_know(&mut st, stream, 200)?;
     let pre_regs = st.regs.clone();
     let passes_mut = cruns.outs.iter().any(|(_, r, _)| {
@@ -2366,7 +1917,6 @@ pub fn do_sym_call(
         .map(|(i, a)| (a.name.clone(), st.regs[&c_arg_regs[i]].clone()))
         .collect();
     check_call_stack(ctx, c, sp_c, extra, &cenv_num, &st.facts, stream)?;
-    call_mbounds_ok(ctx, c, &cruns.fixeds, sp_c, &st, stream)?;
     call_reg_bounds_ok(ctx, c, &c_arg_regs, sp_c, &st, stream)?;
     for (anm, bnd) in &c.atleast {
         if let Some(v) = cenv_num.get(anm) {
@@ -2473,209 +2023,12 @@ pub fn do_sym_call(
         return Ok(());
     }
 
-    // Case 1: `symCallL` (lane table)
-    if !c.lanes.is_empty() {
-        if !cruns.vas.is_empty() {
-            return Err("callee with both lane table and valarray not handled".to_string());
-        }
-        call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
-        if !(cruns.inouts.is_empty()
-            && c.ensures.is_empty()
-            && cruns.regions.is_empty()
-            && c.returns.is_none()
-            && c.result.is_none())
-        {
-            return Err("lane-table callee with extra outputs not handled".to_string());
-        }
-        if cruns.outs.len() != 1 || cruns.tables.len() != 1 {
-            return Err("lane-table callee must have one out and one table".to_string());
-        }
-        let (ref run_o, ref ro, n_o) = cruns.outs[0];
-        let (ref tx, ref tr, cnt_t, ref lr_t) = cruns.tables[0];
-        let nb_r = &st.regs[lr_t];
-        let cw = frame_at_reg(ctx, st, ro);
-        let ct = frame_at_reg(ctx, st, tr);
-        if !nb_r.v.is_empty() || nb_r.c.is_negative() {
-            return Err("lane-table callee block count or frame buffers not constant".to_string());
-        }
-        let (Some(cw), Some(ct), Some(nb)) = (cw, ct, nb_r.c.to_usize()) else {
-            return Err("lane-table callee block count or frame buffers not constant".to_string());
-        };
-        let n_o_i = n_o as i64;
-        let t_bytes = (8 * cnt_t) as i64;
-        if !(sp_c <= cw
-            && cw + n_o_i <= 0
-            && (n_o % 8) == 0
-            && sp_c <= ct
-            && ct + t_bytes <= 0
-            && (ct + t_bytes <= cw || cw + n_o_i <= ct))
-        {
-            return Err("lane-table callee table/output outside frame or overlapping".to_string());
-        }
-        check_frame_fixed_no_overlap(
-            ctx,
-            st,
-            &cruns.fixeds,
-            cw,
-            n_o_i,
-            "lane-table callee fixed input overlaps output in frame",
-        )?;
-        intern_fixed_inputs(ctx, st, c, &c_arg_regs)?;
-        let mut lanes_val = Vec::with_capacity(cnt_t);
-        for li in 0..cnt_t {
-            let Some((a, _)) = st.stack_mem.get(&(ct + 8 * li as i64)).cloned() else {
-                return Err("lane table cell missing in stack frame".to_string());
-            };
-            let mut lids: Option<Vec<usize>> = None;
-            let lane_span = Int::from(64u64) * Int::from(nb);
-            if let Some((mf_j, mf_off, mf_cnt)) = find_in_runs(&a, &ctx.fixeds_list) {
-                if let Some(c0) = check_const_extent_usize(&mf_off, &lane_span, mf_cnt) {
-                    if (c0 % 4) == 0 {
-                        lids = Some(
-                            (0..(16 * nb))
-                                .map(|k| st.tab.intern(WordNode::Input(mf_j, c0 / 4 + k)))
-                                .collect(),
-                        );
-                    }
-                }
-            }
-            if lids.is_none() {
-                for (kr, &(br, lr)) in ctx.regions_list.iter().enumerate() {
-                    if a.coeff_is_one(br) {
-                        let off = r_sub(&a, &r_var(br));
-                        if let Some(c0) = check_const_extent(&off, &lane_span, &lr.row(), &st.facts) {
-                            if (c0 % 4) == 0 {
-                                let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + kr;
-                                lids = Some(
-                                    (0..(16 * nb))
-                                        .map(|k| st.tab.intern(WordNode::Input(j, c0 / 4 + k)))
-                                        .collect(),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if lids.is_none() {
-                let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
-                if fo.v.is_empty() {
-                    if let Some(fo_i) = fo.c.to_i64() {
-                        let b_sz = (64 * nb) as i64;
-                        if sp_c <= fo_i && fo_i + b_sz <= 0 && (fo_i + b_sz <= cw || cw + n_o_i <= fo_i) {
-                            let mut frows = Vec::with_capacity(16 * nb);
-                            let mut ok_fr = true;
-                            for kw in 0..(16 * nb) {
-                                match frame_word_row(st, fo_i + 4 * kw as i64) {
-                                    Some(fw) => frows.push(fw),
-                                    None => {
-                                        ok_fr = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            if ok_fr {
-                                lids = Some(frows.iter().map(|fr| st.tab.w_atom(fr)).collect());
-                            }
-                        }
-                    }
-                }
-            }
-            let Some(lids) = lids else {
-                return Err("lane address in table does not point to known blocks".to_string());
-            };
-            let blocks: Vec<WVal> = (0..nb)
-                .map(|b| {
-                    WVal::List(
-                        lids[16 * b..16 * (b + 1)]
-                            .iter()
-                            .map(|&tid| WVal::Word(vec![(tid, 1)]))
-                            .collect(),
-                    )
-                })
-                .collect();
-            lanes_val.push(WVal::List(blocks));
-        }
-        let mut wenv_l: HashMap<String, WVal> = HashMap::new();
-        wenv_l.insert(tx.clone(), WVal::List(lanes_val));
-        for (i, a) in c.args.iter().enumerate() {
-            let rn = &c_arg_regs[i];
-            match &a.kind {
-                ArgKind::Number => {
-                    wenv_l.insert(a.name.clone(), WVal::Num(st.regs[rn].clone()));
-                }
-                ArgKind::Fixed(cnt_s) => {
-                    let cnt: usize = cnt_s.parse().map_err(|e| format!("bad fixed len: {e}"))?;
-                    if a.name == *tx {
-                        if rn != tr || cnt != 8 * cnt_t {
-                            return Err("lane table argument mismatch".to_string());
-                        }
-                    } else if let Some((_, fp_r, fp_off)) = fixed_part(ctx, st, rn, cnt) {
-                        wenv_l.insert(a.name.clone(), WVal::Part(fp_r, fp_off, cnt));
-                    } else if let Some((_, fr_ids)) = frame_run(ctx, st, rn, cnt, sp_c) {
-                        wenv_l.insert(a.name.clone(), WVal::WBytes(fr_ids));
-                    } else {
-                        return Err("lane-table callee fixed arg not in readable run or frame".to_string());
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut out_rows = Vec::new();
-        let mut a_off = 0usize;
-        for (erun, epart, eval_e) in &c.ensuresw {
-            let Some((p_lo, m_bytes)) = *epart else {
-                return Err("lane-table callee ensuresw does not partition output run".to_string());
-            };
-            if erun != run_o || p_lo != a_off || (m_bytes % 4) != 0 {
-                return Err("lane-table callee ensuresw does not partition output run".to_string());
-            }
-            let mut use_hit = None;
-            if let Some(items) = eval_e.as_list() {
-                if items.len() == 3 && items[0].as_atom() == Some("call") && items[1].as_atom() == Some("bytes_of") {
-                    if let Some(WVal::Use(h)) = nameval(ctx, st, &wenv_l, &items[2], 250, false) {
-                        use_hit = st.known_use.by_val.get(&h).cloned();
-                    }
-                }
-            }
-            let nw = m_bytes / 4;
-            let base_w = st.nvars;
-            st.nvars += nw;
-            let w_rows: Vec<Row> = (0..nw).map(|k| r_var(base_w + k)).collect();
-            let w_ids: Vec<usize> = w_rows.iter().map(|wr| st.tab.w_atom(wr)).collect();
-            st.fresh_words(base_w, nw);
-            if let Some((ufn, uks)) = use_hit {
-                st.known_held.add(&ufn, uks, w_ids);
-            }
-            out_rows.extend(w_rows);
-            a_off += m_bytes;
-        }
-        if out_rows.len() * 4 != n_o {
-            return Err("lane-table callee ensuresw word count mismatch".to_string());
-        }
-        entail_below(c, &cenv_num, st, stream)?;
-        st.prune_below_sp(sp_c);
-        st.invalidate_frame_range(cw, n_o_i);
-        let w32 = Int::from(W32_U64);
-        for j in 0..(out_rows.len() / 2) {
-            let cell_r = r_add(&out_rows[2 * j], &r_scale(&w32, &out_rows[2 * j + 1]));
-            st.stack_mem.insert(cw + 8 * j as i64, (cell_r, true));
-        }
-        let old_nv = st.nvars;
-        st.nvars += ctx.reg_names.len();
-        clobber_regs(ctx, c, &c_keeps, st, old_nv, true);
-        return Ok(());
-    }
-
     // A scalar call may also assign an explicit list to a caller output.
     let explicit = matches!(c.ensures.as_slice(), [(_, _, _, e)]
         if e.as_list().and_then(|v| v.first()?.as_atom()) == Some("list")) && out_frame_spans.is_empty();
     if ((cruns.outs.is_empty() && c.ensures.is_empty()) || explicit)
         && cruns.fixeds.is_empty() && cruns.inouts.is_empty() && c.ensuresw.is_empty()
     {
-        if !cruns.vas.is_empty() {
-            return Err("plain callee with valarray not handled".to_string());
-        }
         let dst = if explicit {
             let (_, r, n, e) = byte_output(c, &cruns).ok_or("expected one complete byte list")?;
             let (w, offset, len) = find_in_runs(&st.regs[r], &ctx.outs_list).ok_or("expected a caller output buffer")?;
@@ -2717,12 +2070,8 @@ pub fn do_sym_call(
 
     // Case 3: `symCallB` (byte-level ensures writing into caller out run or stack frame, optionally also returning a scalar)
     if cruns.inouts.is_empty() && c.ensuresw.is_empty() {
-        if !cruns.vas.is_empty()
-            || !c.mbounds.is_empty()
-            || !cruns.fixeds.is_empty()
-            || c.result.is_some()
-        {
-            return Err("the byte-output call rule does not cover fixed inputs, memory bounds, value arrays or a named result".to_string());
+        if !cruns.fixeds.is_empty() || c.result.is_some() {
+            return Err("the byte-output call rule does not cover fixed inputs or a named result".to_string());
         }
         call_touch(ctx, st, &cruns.outs);
         call_frame_touch(ctx, st, c, &c_arg_regs, &cruns, sp_c);
@@ -2810,7 +2159,6 @@ pub fn do_sym_call(
                     HashMap::new()
                 };
                 let promoted_svals: Option<Vec<SpecVal>> = if !is_run
-                    && ctx.val_arrays_list.is_empty()
                     && -(ctx.fn_decl.stack as i128) <= (cw as i128)
                     && n_o == 4 * (n_o / 4)
                     && frame_out_callee_of(c, &cruns).is_some()
@@ -2935,9 +2283,6 @@ pub fn do_sym_call(
         _ => None,
     };
     if let Some(its) = record {
-        if !cruns.vas.is_empty() {
-            return Err(no_definition.to_string());
-        }
         let layout = "a called function's serialized record layout does not match the definition";
         let rec_x = its[1].as_atom().ok_or(layout)?;
         let used = its[2].as_list().and_then(definition_use).ok_or(no_definition)?;
@@ -2962,7 +2307,6 @@ pub fn do_sym_call(
         }
     }
     entail_below(c, &cenv_num, st, stream)?;
-    call_val_arrays_ok(ctx, c, &cruns.vas, sp_c, cw_opt, &wenv_w, st, stream)?;
 
     let tgt = match cw_opt {
         Some((cw, _)) => OutTarget::Frame { cw, is_bytes: false, frame_run: None },

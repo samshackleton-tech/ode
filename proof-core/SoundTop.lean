@@ -1,5 +1,5 @@
 import SoundCall
-import SoundCallL
+import SoundCallW
 import SoundMarks
 import SoundSpecW
 import SoundWide
@@ -75,7 +75,7 @@ private theorem semEnv_symScalarEnvIn {ctx : Ctx} {s0 st : State} {ρ : Nat → 
     exact semEnv_symScalarEnvIn args regs fun r' hr' => hv r' (List.mem_cons_of_mem _ hr')
   | (_, .bytes _) :: args, _ :: regs, hv | (_, .bytesConst _) :: args, _ :: regs, hv
   | (_, .out _) :: args, _ :: regs, hv | (_, .fixed _) :: args, _ :: regs, hv
-  | (_, .inout _) :: args, _ :: regs, hv | (_, .valArray _ _ _) :: args, _ :: regs, hv =>
+  | (_, .inout _) :: args, _ :: regs, hv =>
     semEnv_symScalarEnvIn args regs fun r' hr' => hv r' (List.mem_cons_of_mem _ hr')
 
 private theorem symScalarEnvIn_bounded {n : Nat} {reg : Nat → Row} :
@@ -89,7 +89,7 @@ private theorem symScalarEnvIn_bounded {n : Nat} {reg : Nat → Row} :
     · exact symScalarEnvIn_bounded args regs (fun r' hr' => hb r' (List.mem_cons_of_mem _ hr')) nv m
   | (_, .bytes _) :: args, _ :: regs, hb | (_, .bytesConst _) :: args, _ :: regs, hb
   | (_, .out _) :: args, _ :: regs, hb | (_, .fixed _) :: args, _ :: regs, hb
-  | (_, .inout _) :: args, _ :: regs, hb | (_, .valArray _ _ _) :: args, _ :: regs, hb =>
+  | (_, .inout _) :: args, _ :: regs, hb =>
     symScalarEnvIn_bounded args regs fun r' hr' => hb r' (List.mem_cons_of_mem _ hr')
 
 private theorem symScalarEnvIn_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {reg : Nat → Row} :
@@ -102,7 +102,7 @@ private theorem symScalarEnvIn_valid {ctx : Ctx} {s0 : State} {ρ : Nat → Int}
     · exact symScalarEnvIn_valid args regs nv m
   | (_, .bytes _) :: args, _ :: regs | (_, .bytesConst _) :: args, _ :: regs
   | (_, .out _) :: args, _ :: regs | (_, .fixed _) :: args, _ :: regs
-  | (_, .inout _) :: args, _ :: regs | (_, .valArray _ _ _) :: args, _ :: regs =>
+  | (_, .inout _) :: args, _ :: regs =>
     symScalarEnvIn_valid args regs
 
 private theorem envB_cons_lin {n : Nat} {x : String} {r : Row} {env : List (String × SVal)}
@@ -259,8 +259,7 @@ private theorem scalarEnvIn_lookup_agree {sa sb : State} :
   | (_, .bytesConst _) :: args, _ :: regs, x, r, h, heq
   | (_, .out _) :: args, _ :: regs, x, r, h, heq
   | (_, .fixed _) :: args, _ :: regs, x, r, h, heq
-  | (_, .inout _) :: args, _ :: regs, x, r, h, heq
-  | (_, .valArray _ _ _) :: args, _ :: regs, x, r, h, heq =>
+  | (_, .inout _) :: args, _ :: regs, x, r, h, heq =>
     scalarEnvIn_lookup_agree args regs x r h heq
 
 private theorem scalarArgReg_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x : String) (r : Nat),
@@ -274,7 +273,7 @@ private theorem scalarArgReg_mem : ∀ (args : List (String × Kind)) (regs : Li
     · exact List.mem_cons_of_mem _ (scalarArgReg_mem args regs x r h)
   | (_, .bytes _) :: args, _ :: regs, x, r, h | (_, .bytesConst _) :: args, _ :: regs, x, r, h
   | (_, .out _) :: args, _ :: regs, x, r, h | (_, .fixed _) :: args, _ :: regs, x, r, h
-  | (_, .inout _) :: args, _ :: regs, x, r, h | (_, .valArray _ _ _) :: args, _ :: regs, x, r, h =>
+  | (_, .inout _) :: args, _ :: regs, x, r, h =>
     List.mem_cons_of_mem _ (scalarArgReg_mem args regs x r h)
 
 private theorem callPostEnv_clean_agree {ctx : Ctx} {p q : Program} {a0 sta stb s2a s2b : State}
@@ -809,26 +808,25 @@ theorem jumpTarget_value {bind : Bind} {target : Expr} {t : Nat} (h : jumpTarget
 there (`symEnsureKnown`), holds. -/
 theorem symEnsureKnown_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {s : Sym} {e : EnsureW}
     {items : Items} {r : Unit × Items} {ρ : Nat → Int} {st st' : State}
-    (h : symEnsureKnown ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
-    (hpv : ctx.contract.preVals ctx.defs s0) (hmem : st'.mem = st.mem) :
+    (h : symEnsureKnown ctx s e items = .ok r) (H : Holds ctx s0 ρ s st) (wf : WF ctx s) (hmem : st'.mem = st.mem) :
     e.holds ctx.contract ctx.defs s0 st' := by
   unfold symEnsureKnown at h
   obtain ⟨s1, r1, e1, h⟩ := V.bind_ok h
   have C := symKnow_sound (ctx := ctx) KNOWN e1 H wf
-  exact symEnsureW_sound E hpv h C.holds C.wf hmem
+  exact symEnsureW_sound E h C.holds C.wf hmem
 
 private theorem symEnsuresOrW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) {env : List (String × SVal)} :
     ∀ {es : List Ensure} {s s' : Sym} {items rest : Items} {ρ : Nat → Int} {st st' : State},
     fold (fun s e => if !mutRunFor ctx e && symEnsureBytesW ctx s e then pure s else symEnsure ctx env s e) s es items = .ok (s', rest) →
     Holds ctx s0 ρ s st → WF ctx s → EnvB s.nvars env → EnvV ctx s0 ρ env →
     (∀ ρ', Agree s.nvars ρ ρ' → semEnv ctx s0 ρ' env = ctx.contract.envAfter s0 st') → st'.mem = st.mem →
-    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ (ctx.contract.preVals ctx.defs s0 → ∀ e ∈ es, e.holds ctx.contract ctx.defs s0 st')
+    ∃ ρ', Carried ctx s0 ρ s ρ' s' st ∧ (∀ e ∈ es, e.holds ctx.contract ctx.defs s0 st')
   | [], s, s', items, rest, ρ, st, st', h, H, wf, _, _, _, _ => by
     simp only [fold] at h
     have := V.pure_ok h
     injection this with h1 _
     subst h1
-    exact ⟨ρ, Carried.here H wf, (fun _ _ m => nomatch m)⟩
+    exact ⟨ρ, Carried.here H wf, (fun _ m => nomatch m)⟩
   | e :: more, s, s', items, rest, ρ, st, st', h, H, wf, hb, hv, henv, hmem => by
     simp only [fold] at h
     obtain ⟨s1, r1, e1, h2⟩ := V.bind_ok h
@@ -840,19 +838,19 @@ private theorem symEnsuresOrW_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
       injection this with hs1 _
       subst hs1
       obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 H wf hb hv henv hmem
-      refine ⟨ρ2, c2, fun hpv e' m => ?_⟩
+      refine ⟨ρ2, c2, fun e' m => ?_⟩
       rcases List.mem_cons.mp m with rfl | m
-      · exact symEnsureBytesW_sound E hpv hbw' H wf hmem
-      · exact hrest hpv e' m
+      · exact symEnsureBytesW_sound E hbw' H wf hmem
+      · exact hrest e' m
     | false =>
       simp only [hbw, Bool.false_eq_true, ↓reduceIte] at e1
       obtain ⟨ρ1, c1, he⟩ := symEnsure_sound E e1 H wf hb hv henv hmem
       obtain ⟨ρ2, c2, hrest⟩ := symEnsuresOrW_sound E h2 c1.holds c1.wf (hb.mono c1.mono) (hv.agree hb c1.agree)
         (fun ρ' a => henv ρ' (Agree.trans c1.mono c1.agree a)) hmem
-      refine ⟨ρ2, c1.then c2, fun hpv e' m => ?_⟩
+      refine ⟨ρ2, c1.then c2, fun e' m => ?_⟩
       rcases List.mem_cons.mp m with rfl | m
       · exact he
-      · exact hrest hpv e' m
+      · exact hrest e' m
 
 private theorem wroteLeSum_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {w : Nat} {x0 : String} {r n : Nat}
     (H : Holds ctx s0 ρ s st) (hw : ctx.contract.outs[w]? = some (x0, r, n)) :
@@ -955,10 +953,10 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
   have lt0 : ctx.contract.retReg < ctx.nreg := hrr_spec.1
   -- every `ensures` of a whole run of words: of this state's memory, which the return leaves as it is
   obtain ⟨_, rW, enW, h⟩ := V.bind_ok h
-  have hensW : ctx.contract.preVals ctx.defs s0 → ∀ e ∈ ctx.contract.ensuresW, e.holds ctx.contract ctx.defs s0 st' := by
-    intro hpv e me
+  have hensW : ∀ e ∈ ctx.contract.ensuresW, e.holds ctx.contract ctx.defs s0 st' := by
+    intro e me
     obtain ⟨items', r', hr⟩ := each_mem enW e me
-    exact symEnsureKnown_sound E hr H wf hpv hmem
+    exact symEnsureKnown_sound E hr H wf hmem
   -- every `ensures` first: of the state the return leaves, whose memory and return register are this state's
   obtain ⟨sE, rE, en, h⟩ := V.bind_ok h
   have henvB : EnvB s.nvars (symEnvAfter ctx.contract s) := by
@@ -1040,7 +1038,7 @@ private theorem symReturnBody_sound {ctx : Ctx} {p : Program} {s0 : State} (E : 
         injection he with he; subst he; rw [hrax']
         exact (sem.1 _).mpr ((CallValue_agree bd c2.agree _).mpr gh2)
   have habove := E.above
-  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, hret_and_pf.1, ?_, (fun hpv => ⟨hens hpv, hensW hpv⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_, ?_, ?_⟩
+  refine ⟨hrip, by rw [hsp1, hrsp], ?_, ?_, hret_and_pf.1, ?_, (⟨hens, hensW⟩), fun r hr => by rw [hvec]; exact H.vecIntact r (hkv' r hr), ?_, ?_, ?_⟩
   · intro r hr
     obtain ⟨lt, ne, _⟩ := keeps_spec hr
     rw [hreg r ne]
@@ -1174,7 +1172,7 @@ theorem symReturn_x86 {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p 
   refine ⟨allowed_of _ _ _ ?_, post _ rfl rfl (fun r hr => ?_) ?_ ?_⟩
   · intro x hx1 hx2
     simp only [Contract.perm, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-    left; left; left; left; left; right; omega
+    left; left; left; right; omega
   · show (if r = RSP then (st.reg RSP + 8) % M64 else st.reg r) = st.reg r
     rw [if_neg hr]
   · show (if RSP = RSP then (st.reg RSP + 8) % M64 else st.reg RSP) = st.reg RSP + ctx.contract.slot
@@ -2509,7 +2507,7 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
   unfold M64 at habove
   intro f m
   simp only [entrySym, entryFacts, List.mem_append] at m
-  rcases m with (((((((m | m) | m) | m) | m) | m) | m) | m) | m
+  rcases m with ((((((m | m) | m) | m) | m) | m) | m) | m
   · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
     obtain ⟨r, _, rfl⟩ := List.mem_map.mp hl
     have := E.small r
@@ -2551,20 +2549,6 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
       subst hf
       have := E.atLeast hm hr
       rw [holds_iff]; simp only [ev_sub, ev_const, ev_var]; omega
-  · obtain ⟨⟨x, r, count, l⟩, hm, hf⟩ := List.mem_filterMap.mp m
-    split at hf
-    next hc =>
-      injection hf with hf; subst hf
-      unfold Contract.tables at hm
-      obtain ⟨j, _, hj⟩ := List.mem_filterMap.mp hm
-      -- the blocks end below 2^64, and lie apart from the frame and the bytes of the address to return
-      -- to, of which there is a byte: so they end at least 64 bytes below 2^64
-      obtain ⟨fit, apart, _, _⟩ := E.lane hj hc.1
-      have hbyte := hc.2
-      have above := E.above
-      unfold M64 at fit above
-      rw [holds_iff]; simp only [ev_sub, ev_const, ev_scale, ev_var]; omega
-    next => cases hf
   · obtain ⟨⟨k, ts⟩, hm, rfl⟩ := List.mem_map.mp m
     rw [holds_iff, ev_preLineRow]
     have hcongr := foldl_preLine_congr ctx.contract (fun r => ev (fun k => (s0.reg k : Int)) (Lin.var r))
@@ -2575,7 +2559,7 @@ theorem entryFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
 theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.nreg f := by
   intro f m
   simp only [entrySym, entryFacts, List.mem_append] at m
-  rcases m with (((((((m | m) | m) | m) | m) | m) | m) | m) | m
+  rcases m with ((((((m | m) | m) | m) | m) | m) | m) | m
   · obtain ⟨l, hl, hf⟩ := List.mem_flatten.mp m
     obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hl
     have hr := List.mem_range.mp hr
@@ -2612,14 +2596,6 @@ theorem entryFacts_bounded (ctx : Ctx) : ∀ f ∈ entryFacts ctx, bounded ctx.n
       simp only [hr, Option.map_some, Option.some.injEq] at hf
       subst hf
       exact bounded_sub (bounded_var (argRegs_lt (regOfIn_mem x ctx.contract.args ctx.contract.argRegs r hr))) (bounded_const _ _)
-  · obtain ⟨⟨x, r, count, l⟩, hm, hf⟩ := List.mem_filterMap.mp m
-    split at hf
-    next =>
-      injection hf with hf; subst hf
-      unfold Contract.tables at hm
-      obtain ⟨j, _, hj⟩ := List.mem_filterMap.mp hm
-      exact bounded_sub (bounded_const _ _) (bounded_scale _ (bounded_var (tableAt_lt hj)))
-    next => cases hf
   · obtain ⟨⟨k, ts⟩, _, rfl⟩ := List.mem_map.mp m
     exact preLineRow_bounded ctx.contract Lin.var ctx.nreg (fun x r hr => bounded_var (argRegs_lt (regOfIn_mem x ctx.contract.args ctx.contract.argRegs r hr))) k ts
 
@@ -2653,73 +2629,15 @@ theorem dataFacts_hold {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p
     · exact ⟨by rw [holds_iff, ev_var, entryRho_data]; omega, bv⟩
     · exact ⟨by rw [holds_iff, ev_sub, ev_const, ev_var, entryRho_data]; omega, bounded_sub (bounded_const _ _) bv⟩
 
-private theorem symDivide_q (s : Sym) (x : Row) (m : Int) : (symDivide s x m).2.2.q = s.q := by
-  unfold symDivide; split <;> rfl
-
-private theorem addValArrayFacts_q (s : Sym) : ∀ vas, (addValArrayFacts s vas).q = s.q
-  | [] => rfl
-  | (_, _, l, ch, _) :: more => by
-    simp only [addValArrayFacts]
-    rw [addValArrayFacts_q, symDivide_q]
-
-private theorem addValArrayFacts_flags (s : Sym) : ∀ vas, (addValArrayFacts s vas).zf = s.zf ∧ (addValArrayFacts s vas).cf = s.cf
-  | [] => ⟨rfl, rfl⟩
-  | (_, _, l, ch, _) :: more => by
-    simp only [addValArrayFacts]
-    exact ⟨((addValArrayFacts_flags _ more).1).trans (symDivide_flags s (Lin.var l) (ch : Int)).1,
-           ((addValArrayFacts_flags _ more).2).trans (symDivide_flags s (Lin.var l) (ch : Int)).2⟩
-
 private theorem entrySym_q (ctx : Ctx) :
-    (entrySym ctx).q = { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } := by
-  unfold entrySym
-  exact addValArrayFacts_q _ _
+    (entrySym ctx).q = { regq := ctx.contract.cleanAtEntry ++ ctx.contract.link.toList } := rfl
 
-private theorem addValArrayFacts_muts (s : Sym) : ∀ vas, (addValArrayFacts s vas).muts = s.muts
-  | [] => rfl
-  | (_, _, l, ch, _) :: more => by
-    simp only [addValArrayFacts]
-    exact (addValArrayFacts_muts _ more).trans (symDivide_muts s (Lin.var l) (ch : Int))
+private theorem entrySym_muts (ctx : Ctx) : (entrySym ctx).muts = initMuts ctx := rfl
 
-private theorem entrySym_muts (ctx : Ctx) : (entrySym ctx).muts = initMuts ctx := by
-  unfold entrySym
-  exact addValArrayFacts_muts _ _
+private theorem entrySym_flags (ctx : Ctx) : (entrySym ctx).zf = .unknown ∧ (entrySym ctx).cf = .unknown := ⟨rfl, rfl⟩
 
-private theorem entrySym_flags (ctx : Ctx) : (entrySym ctx).zf = .unknown ∧ (entrySym ctx).cf = .unknown := by
-  unfold entrySym
-  exact addValArrayFacts_flags _ _
-
-private theorem addValArrayFacts_carried {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) :
-    ∀ (vas : List (String × Nat × Nat × Nat × Nat)) {ρ : Nat → Int} {s : Sym},
-      (∀ va ∈ vas, va ∈ ctx.contract.valArrays) →
-      Holds ctx s0 ρ s s0 → WF ctx s →
-      ∃ ρ', Carried ctx s0 ρ s ρ' (addValArrayFacts s vas) s0
-  | [], ρ, s, _, H, wf => ⟨ρ, Carried.here H wf⟩
-  | (x, r, l, ch, el) :: more, ρ, s, hvas, H, wf => by
-    have mva : (x, r, l, ch, el) ∈ ctx.contract.valArrays := hvas _ (List.mem_cons_self ..)
-    obtain ⟨r_lt, l_lt, hch_pos, hel_pos, _⟩ := valArrays_lt mva
-    obtain ⟨hfit, _, _⟩ := E.valArray mva
-    have bl : bounded s.nvars (Lin.var l) := bounded_var (Nat.lt_of_lt_of_le l_lt wf.regs)
-    have hl0 : 0 ≤ ev ρ (Lin.var l) := by rw [ev_var, H.entry l l_lt]; omega
-    obtain ⟨ρ1, C1, hq, _, bq, _⟩ := symDivide_sound H wf bl (by omega : (0 : Int) < ch) hl0
-    have hbd : bounded (symDivide s (Lin.var l) (ch : Int)).2.2.nvars
-        (Lin.sub (Lin.const top) (Lin.add (Lin.var r) (Lin.scale (el : Int) (symDivide s (Lin.var l) (ch : Int)).1))) :=
-      bounded_sub (bounded_const _ _) (bounded_add (bounded_var (Nat.lt_of_lt_of_le r_lt C1.wf.regs)) (bounded_scale _ bq))
-    have hhold : (Lin.sub (Lin.const top) (Lin.add (Lin.var r) (Lin.scale (el : Int) (symDivide s (Lin.var l) (ch : Int)).1))).holds ρ1 := by
-      rw [holds_iff, ev_sub, ev_const, ev_add, ev_var, ev_scale, C1.holds.entry r r_lt, hq, ev_var, H.entry l l_lt]
-      have hdiv : (s0.reg l : Int) / (ch : Int) = ((s0.reg l / ch : Nat) : Int) := (Int.natCast_ediv (s0.reg l) ch).symm
-      have hmul : (el : Int) * ((s0.reg l / ch : Nat) : Int) = ((el * (s0.reg l / ch) : Nat) : Int) := (Int.natCast_mul el _).symm
-      rw [hdiv, hmul]; unfold M64 at hfit; unfold top; omega
-    have C2 : Carried ctx s0 ρ s ρ1
-        { (symDivide s (Lin.var l) (ch : Int)).2.2 with
-          facts := Lin.sub (Lin.const top) (Lin.add (Lin.var r) (Lin.scale (el : Int) (symDivide s (Lin.var l) (ch : Int)).1)) :: (symDivide s (Lin.var l) (ch : Int)).2.2.facts } s0 :=
-      C1.then ⟨Agree.refl _ _, Nat.le_refl _,
-        C1.holds.more [_] (fun f m => by simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m; exact hhold),
-        C1.wf.more [_] (fun f m => by simp only [List.mem_cons, List.mem_nil_iff, or_false] at m; subst m; exact hbd)⟩
-    obtain ⟨ρ2, C3⟩ := addValArrayFacts_carried E more (fun va m => hvas va (List.mem_cons_of_mem _ m)) C2.holds C2.wf
-    exact ⟨ρ2, C2.then C3⟩
-
-/-- At entry, what the verifier starts from is so (the unknowns being what the registers hold, where
-the data of the function's own file lies, and the value-array chunk counts). -/
+/-- At entry, what the verifier starts from is so (the unknowns being what the registers hold, and where
+the data of the function's own file lies). -/
 theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0) :
     ∃ ρ, Holds ctx s0 ρ (entrySym ctx) s0 ∧ WF ctx (entrySym ctx) := by
   let s0sym : Sym :=
@@ -2782,8 +2700,7 @@ theorem entry_holds {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx p s0
                   obtain ⟨_, rfl, _⟩ := hfm; trivial
               · cases hfm),
            (fun _ _ _ m => nomatch m), (fun _ _ _ m => nomatch m), (fun _ _ _ m => nomatch m), (fun _ h => nomatch h)⟩
-  obtain ⟨ρ', C⟩ := addValArrayFacts_carried E ctx.contract.valArrays (fun _ m => m) H0 wf0
-  exact ⟨ρ', C.holds, C.wf⟩
+  exact ⟨entryRho ctx s0, H0, wf0⟩
 
 /-- **What the verifier's yes stands for.** If the verifier says yes of a proof, whatever the proof is, and
 every function this one calls meets the contract its call was taken by, then the function's code meets its
@@ -2795,7 +2712,7 @@ callee keeps and all memory outside its frame as they were, and in rax the value
 has by the specification's definitions. -/
 theorem perm_with_marks (c : Contract) (pieces : List Piece) (s0 : State) (mk : Marks) :
     c.perm pieces { s0 with marks := mk } = c.perm pieces s0 := by
-  unfold Contract.perm Contract.inFrame Contract.inOut Contract.inFixed Contract.inLane Contract.inValArray inPieces
+  unfold Contract.perm Contract.inFrame Contract.inOut Contract.inFixed inPieces
   rfl
 
 theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
@@ -2808,7 +2725,6 @@ theorem envIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
   | (x, .out n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .fixed n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
   | (x, .inout n) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
-  | (x, .valArray _ _ _) :: args, r :: regs => by simp only [envIn, envIn_with_marks c s0 mk args regs]
 
 theorem envWIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     ∀ args regs, envWIn c { s0 with marks := mk } args regs = envWIn c s0 args regs
@@ -2820,7 +2736,6 @@ theorem envWIn_with_marks (c : Contract) (s0 : State) (mk : Marks) :
   | (x, .out n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
   | (x, .fixed n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
   | (x, .inout n) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
-  | (x, .valArray _ _ _) :: args, r :: regs => by simp only [envWIn, envWIn_with_marks c s0 mk args regs]
 
 theorem stackAt_with_marks (c : Contract) (s0 : State) (mk : Marks) :
     c.stackAt { s0 with marks := mk } = c.stackAt s0 := by
@@ -2835,9 +2750,7 @@ theorem post_entry_with_marks (c : Contract) (defs : List Def) (s0 st : State) (
   have henvAfter : c.envAfter { s0 with marks := mk } st = c.envAfter s0 st := by
     unfold Contract.envAfter; cases c.result <;> simp [henv]
   have henvW : c.envW { s0 with marks := mk } = c.envW s0 := by
-    unfold Contract.envW Contract.lanesEnv; rw [envWIn_with_marks]; rfl
-  have hpreVals : c.preVals defs { s0 with marks := mk } ↔ c.preVals defs s0 := by
-    unfold Contract.preVals; simp only [henvW]
+    unfold Contract.envW; rw [envWIn_with_marks]
   have hpostEnv : c.postEnv { s0 with marks := mk } st = c.postEnv s0 st := by
     have hsc : ∀ args regs, scalarEnvIn args regs { s0 with marks := mk } = scalarEnvIn args regs s0 := by
       intro args; induction args with
@@ -2849,7 +2762,7 @@ theorem post_entry_with_marks (c : Contract) (defs : List Def) (s0 st : State) (
         | cons r rs => cases k <;> simp only [scalarEnvIn, ih]
     unfold Contract.postEnv; rw [hsc]
   unfold Contract.post Ensure.holds EnsureW.holds
-  simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, henvW, hpreVals, hpostEnv]
+  simp only [Contract.backTo, Contract.inFrame, Contract.inOut, stackAt_with_marks, henv, henvAfter, henvW, hpostEnv]
 
 theorem verdictOne_ok {ctx : Ctx} {proof : List Item} (h : verdictOne ctx proof = none) :
     ctx.contract.stackBitsOk = true ∧ ctx.contract.decreasesOk = true ∧
@@ -4205,21 +4118,6 @@ theorem forResult_regions (c : Contract) (rh : List String) :
       | cons r rs => cases k <;> simp only [regionsIn, forResult_regOf, ih]
   exact go c.args _
 
-theorem forResult_tableAt (c : Contract) (rh : List String) (j : Nat) :
-    (c.forResult rh).tableAt j = c.tableAt j := by
-  unfold Contract.tableAt Contract.fixeds
-  rw [forResult_argRegs]
-  have h2 : (c.forResult rh).args = c.args := rfl
-  have h3 : (c.forResult rh).lanes = c.lanes := rfl
-  rw [h2, h3]
-  cases (fixedsIn c.args c.argRegs)[j]? with
-  | none => rfl
-  | some p =>
-    dsimp only
-    cases c.lanes.lookup p.1 with
-    | none => rfl
-    | some y => simp only [forResult_regOf]
-
 theorem forResult_stackAt (c : Contract) (rh : List String) (s : State) :
     (c.forResult rh).stackAt s = c.stackAt s := by
   unfold Contract.stackAt
@@ -4233,22 +4131,6 @@ theorem forResult_stackAt (c : Contract) (rh : List String) (s : State) :
 theorem forResult_preLineVal (c : Contract) (rh : List String) (s : State) (k : Int) (ts : List (String × Int)) :
     preLineVal (c.forResult rh) s k ts = preLineVal c s k ts := by
   unfold preLineVal; rfl
-
-theorem forResult_valArrays (c : Contract) (rh : List String) :
-    (c.forResult rh).valArrays = c.valArrays := by
-  unfold Contract.valArrays
-  rw [forResult_argRegs]
-  have h2 : (c.forResult rh).args = c.args := rfl
-  rw [h2]
-  have go : ∀ args regs, valArraysIn (c.forResult rh) args regs = valArraysIn c args regs := by
-    intro args; induction args with
-    | nil => intro _; rfl
-    | cons ak more ih =>
-      obtain ⟨nm, k⟩ := ak
-      intro regs; cases regs with
-      | nil => cases k <;> rfl
-      | cons r rs => cases k <;> simp only [valArraysIn, forResult_regOf, ih]
-  exact go c.args _
 
 theorem forResult_bufSpan (c : Contract) (rh : List String) (s : State) (name : String) :
     (c.forResult rh).bufSpan s name = c.bufSpan s name := by
@@ -4278,7 +4160,7 @@ theorem forResult_pre (c : Contract) (rh : List String) (p : Program) (s : State
   have h4 : (c.forResult rh).preLines = c.preLines := rfl
   have h5 : (c.forResult rh).aligns = c.aligns := rfl
   have h6 : (c.forResult rh).disjoint = c.disjoint := rfl
-  simp only [forResult_regions, forResult_regOf, forResult_tableAt, forResult_stackAt, forResult_preLineVal, forResult_valArrays, forResult_bufSpan, h1, h2, h3, h4, h5, h6]
+  simp only [forResult_regions, forResult_regOf, forResult_stackAt, forResult_preLineVal, forResult_bufSpan, h1, h2, h3, h4, h5, h6]
   rfl
 
 theorem forResult_clear (c : Contract) (rh : List String) (world : List Program) (pieces : List Piece) (s : State) :
@@ -4457,7 +4339,7 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
         obtain ⟨s2b, ⟨hpost2b, _⟩, hb'eq⟩ := runsPlain_endsP hrunb Einb
         have T1q : TailOk ctx (quietAtCall s1 c) name c :=
           ⟨T1.notSelf, T1.machine, T1.sp0, T1.rspClean, T1.linkOk, T1.keeps, T1.keepsVec,
-           T1.noLanes, T1.noValArrays, T1.noFrameOut, T1.noFrameFix⟩
+           T1.noFrameOut, T1.noFrameFix⟩
         have hmutsk_t : s1.muts = s.muts := symKnow_muts KNOWN e0
         have Mma1 : MutsMarksOk ctx a0 ρa s1.muts sta.marks.mem := hmutsk_t ▸ Mma
         have Mmb1 : MutsMarksOk ctx b0 ρb s1.muts stb.marks.mem := hmutsk_t ▸ Mmb
@@ -4524,21 +4406,6 @@ theorem step_trace {world : List Program} {ctx : Ctx} {p : Program} {a0 b0 : Sta
                     ⟨T1q.notSelf, T1q.machine, T1q.sp0, T1q.rspClean, T1q.linkOk,
                      by intro r hr; rw [show (c.forResult rh).keeps = c.keeps from rfl]; exact T1q.keeps r hr,
                      by intro v hv; rw [show (c.forResult rh).keepsVec = c.keepsVec from rfl]; exact T1q.keepsVec v hv,
-                     T1q.noLanes,
-                     (by
-                       have hgo : ∀ args regs, valArraysIn (c.forResult rh) args regs = valArraysIn c args regs := by
-                         intro args; induction args with
-                         | nil => intro regs; rfl
-                         | cons ak more ih =>
-                           obtain ⟨nm, kd⟩ := ak
-                           intro regs; cases regs with
-                           | nil => simp [valArraysIn]
-                           | cons r rs =>
-                             cases kd with
-                             | valArray len ch el =>
-                               simp only [valArraysIn, show (c.forResult rh).regOf len = c.regOf len from rfl, ih]
-                             | number | bytes _ | bytesConst _ | out _ | fixed _ | inout _ => simp only [valArraysIn, ih]
-                       exact (hgo c.args c.argRegs).trans T1q.noValArrays),
                      by intro x hx; rw [show (c.forResult rh).outs = c.outs from rfl] at hx; exact T1q.noFrameOut x hx,
                      by intro x hx; rw [show (c.forResult rh).fixeds = c.fixeds from rfl] at hx; exact T1q.noFrameFix x hx⟩
                   have hta_r := tailQuiet_traceAgree (q := q) (c := c.forResult rh) Ea Eb ta T1_r
@@ -5693,7 +5560,7 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
         have hclr := clear_tail Kc T1 c1.holds q hwrite
         have T1q : TailOk ctx (quietAtCall s1 c) name c :=
           ⟨T1.notSelf, T1.machine, T1.sp0, T1.rspClean, T1.linkOk, T1.keeps, T1.keepsVec,
-           T1.noLanes, T1.noValArrays, T1.noFrameOut, T1.noFrameFix⟩
+           T1.noFrameOut, T1.noFrameFix⟩
         have hclean_c : c.cleanAtEntry.all (quietAtCall s1 c).q.regq.contains = true := by
           simp only [callQuiet, Bool.and_eq_true] at hcq; exact hcq.1.1.1.1.1
         have hmutsk_t : s1.muts = s.muts := symKnow_muts KNOWN e0
@@ -5769,21 +5636,6 @@ theorem step_runsT {world : List Program} {ctx : Ctx} {p : Program} {s0 : State}
                     ⟨T1q.notSelf, T1q.machine, T1q.sp0, T1q.rspClean, T1q.linkOk,
                      by intro r hr; rw [show (c.forResult rh).keeps = c.keeps from rfl]; exact T1q.keeps r hr,
                      by intro v hv; rw [show (c.forResult rh).keepsVec = c.keepsVec from rfl]; exact T1q.keepsVec v hv,
-                     T1q.noLanes,
-                     (by
-                       have hgo : ∀ args regs, valArraysIn (c.forResult rh) args regs = valArraysIn c args regs := by
-                         intro args; induction args with
-                         | nil => intro regs; rfl
-                         | cons ak more ih =>
-                           obtain ⟨nm, kd⟩ := ak
-                           intro regs; cases regs with
-                           | nil => simp [valArraysIn]
-                           | cons r rs =>
-                             cases kd with
-                             | valArray len ch el =>
-                               simp only [valArraysIn, show (c.forResult rh).regOf len = c.regOf len from rfl, ih]
-                             | number | bytes _ | bytesConst _ | out _ | fixed _ | inout _ => simp only [valArraysIn, ih]
-                       exact (hgo c.args c.argRegs).trans T1q.noValArrays),
                      by intro x hx; rw [show (c.forResult rh).outs = c.outs from rfl] at hx; exact T1q.noFrameOut x hx,
                      by intro x hx; rw [show (c.forResult rh).fixeds = c.fixeds from rfl] at hx; exact T1q.noFrameFix x hx⟩
                   have hta_r := tailQuiet_traceAgree_alike (q := q) (c := c.forResult rh) E E.quiet hsel T1_r

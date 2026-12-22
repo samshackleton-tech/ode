@@ -62,37 +62,6 @@ theorem frameWord_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {s
       omega
     next => cases h
 
-/-- The words of a part of the frame, read from cells: each is the four bytes at its place. -/
-theorem frameRows_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st : State} (H : Holds ctx s0 ρ s st)
-    (hst : ctx.contract.stackAt s0 ≤ s0.reg RSP) (c : Int) :
-    ∀ (count k : Nat) {rows : List Row}, frameRows s c count k = some rows →
-      rows.length = count ∧ ∀ j, j < count →
-        -(ctx.contract.stackAt s0 : Int) ≤ c + 4 * ((k + j : Nat) : Int) ∧ c + 4 * ((k + j : Nat) : Int) + 4 ≤ 0 ∧
-        (load st.mem ((s0.reg RSP : Int) + (c + 4 * ((k + j : Nat) : Int))).toNat 4 : Int) = ev ρ (rows.getD j (Lin.const 0)) % W32i
-  | 0, k, rows, h => by
-    simp only [frameRows, collectFrom, Option.some.injEq] at h; subst h
-    exact ⟨rfl, fun j hj => absurd hj (Nat.not_lt_zero _)⟩
-  | count + 1, k, rows, h => by
-    simp only [frameRows, collectFrom] at h
-    cases hw : frameWord s (c + 4 * (k : Int)) with
-    | none => simp [hw] at h
-    | some x =>
-      cases hr : frameRows s c count (k + 1) with
-      | none => simp only [frameRows] at hr; simp [hw, hr] at h
-      | some rest =>
-        simp only [frameRows] at hr; simp only [hw, hr, Option.some.injEq] at h; subst h
-        obtain ⟨hl, ih⟩ := frameRows_sound H hst c count (k + 1) hr
-        refine ⟨by simp [hl], fun j hj => ?_⟩
-        cases j with
-        | zero =>
-          have := frameWord_sound H hst hw
-          simpa using this
-        | succ j =>
-          have := ih j (by omega)
-          have e : ((k + 1 + j : Nat) : Int) = ((k + (j + 1) : Nat) : Int) := by omega
-          rw [e] at this
-          simpa using this
-
 /-- The terms of words that are the atoms of these rows, each of them in the table. -/
 def frameIds (s : Sym) : List Row → Option (List Nat)
   | [] => some []
@@ -168,25 +137,6 @@ theorem frameWord_bounded {s : Sym} (wf : WF ctx s) {o : Int} {x : Row} (h : fra
       · injection h with h; subst h; exact bounded_high hb
       · exact highOf_bounded wf hb h
     next => cases h
-
-theorem frameRows_bounded {s : Sym} (wf : WF ctx s) (c : Int) :
-    ∀ (count k : Nat) {rows : List Row}, frameRows s c count k = some rows → ∀ x ∈ rows, bounded s.nvars x
-  | 0, k, rows, h => by
-    simp only [frameRows, collectFrom, Option.some.injEq] at h; subst h
-    intro x m; cases m
-  | count + 1, k, rows, h => by
-    simp only [frameRows, collectFrom] at h
-    cases hw : frameWord s (c + 4 * (k : Int)) with
-    | none => simp [hw] at h
-    | some x =>
-      cases hr : frameRows s c count (k + 1) with
-      | none => simp only [frameRows] at hr; simp [hw, hr] at h
-      | some rest =>
-        simp only [frameRows] at hr; simp only [hw, hr, Option.some.injEq] at h; subst h
-        intro y m
-        rcases List.mem_cons.mp m with rfl | m
-        · exact frameWord_bounded wf hw
-        · exact frameRows_bounded wf c count (k + 1) hr y m
 
 /-- A frame word term ID found by `frameWordId` lies in `s.terms`, its offset lies in the frame, and its
 denotation equals the 4-byte word in memory there. -/

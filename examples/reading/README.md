@@ -2,7 +2,7 @@
 
 Suppose a reader needs a hexadecimal byte. `0A` and `0a` both mean ten. A general number parser might also read `+A` as ten, but the `piece` record requires two digits. The question for the recipient is whether the *machine code* implements the rule she chose.
 
-A proof reader finds the next record, decodes numbers, checks names and justifies arithmetic. The examples here use five reader functions and one hash function. The recipient chooses each contract. The supplier sends machine code and a proof in one object file.
+A proof reader finds the next record, decodes numbers, checks names and justifies arithmetic. The examples here are five reader functions. The recipient chooses each contract. The supplier sends machine code and a proof in one object file.
 
 Here the supplier builds an x86-64 library with the C calling convention, starting at the repository root with [both verifiers built](../../docs/QUICKSTART.md):
 
@@ -27,8 +27,6 @@ The five reader functions read at most 65,535 bytes and use at most 256 bytes of
 | [hex_chunk](hex_chunk.ode) | One to four bytes from pairs of hex digits, most significant byte first, or 2³² on error. |
 | [contract_spelling](contract_spelling.ode) | One if the string is a valid lowercase base-32 spelling of a 256-bit digest, zero otherwise. |
 | [cancel_pair](cancel_pair.ode) | One if two encoded inequalities add to an impossible constant with no variable terms left, zero otherwise. |
-
-To compare the digest with the contract, the reader also needs to hash the contract. A sixth entry, [blake3_block](../../blake3-accord/kernels/block.ode), computes all 64 output bytes of BLAKE3 compression. The caller supplies the block, chaining value, counter, length and flags.
 
 ## A proof step
 
@@ -76,7 +74,7 @@ python3 -I -B examples/reading/receive.py x86_64 \
 
 Choose a contract on the left of `=` and give the object on the right. The [driver](receive.py) checks the ID and the embedded proof with both verifiers. It then gives Lean the decoded statement and proof records from the same bytes. It neither executes the object nor looks for a proof.
 
-[Reading.lean](Reading.lean) relates each equation to a mathematical answer. `Reading.certify` connects that answer to the result register or output bytes of the machine code. Here are the conclusions for the six choices.
+[Reading.lean](Reading.lean) relates each equation to a mathematical answer. `Reading.certify` connects that answer to the result register of the machine code. Here are the conclusions for the five choices.
 
 | Choice | What Lean establishes |
 | --- | --- |
@@ -85,20 +83,17 @@ Choose a contract on the left of `=` and give the object on the right. The [driv
 | `hex_chunk` | For one to four complete pairs, `Hexadecimal.matchesReader` agrees with `readBytes`. The caller keeps the byte count: `00AF` and `AF` have the same value. |
 | `contract_spelling` | `Spelling.valid` requires 52 characters. The first 51 carry five bits each. The last, `a` or `q`, carries one bit and four padding bits. |
 | `cancel_pair` | `Cancellation.finish` preserves both answers of `refutes` when this is the last addition. `Cancellation.impossible` rules out every assignment satisfying the original rows when the answer is one. |
-| `blake3_block` | [BlockOrder.lean](BlockOrder.lean) connects the [compression entry](../../blake3-accord/kernels/block.ode) to [AccordBlake.compress](../../blake3-accord/checks/AccordBlake.lean) for all 64 output bytes. The two input runs may overlap. |
 
-For cancellation, the caller checks that the starting rows belong to the given premises, performs all earlier steps and supplies the two rows at the specified indices, encoded as above. For compression, the four equations have different local numbers in the hash and compression contracts. `AccordNames.same` proves that swapping these numbers consistently preserves evaluation at every depth. Only the mathematical comparison uses the swap; both verifiers see the original job.
+For cancellation, the caller checks that the starting rows belong to the given premises, performs all earlier steps and supplies the two rows at the specified indices, encoded as above.
 
 The conclusions require the decoded programs and data at the stated addresses, the contract's entry conditions and the target's instructions. The recipient still relies on the shared decoder for the translation from ELF and contract bytes to the statement. These proofs do not cover the loader, the Python driver, a complete proof reader or the hardware.
 
-## Use the six entries together
+## Test all five
 
-With the builds above, run the [integration test](../../paper/EXPERIMENTS/test_reading.py) on Linux x86-64 with AVX or on Apple Silicon:
+With `SoundTop` and both verifiers built, run the [test](test_reading.py):
 
 ```sh
-python3 -B paper/EXPERIMENTS/test_reading.py
+python3 examples/reading/test_reading.py
 ```
 
-It checks both targets, then calls the local implementations. The [test driver](../../paper/EXPERIMENTS/forecast_use.py) compares the instructions in memory with the bytes it verified, including helpers. It uses the entries to read source digests, hash the files, check the contract identifiers and inspect arithmetic proofs in the objects themselves. It tests each answer against a separate calculation.
-
-The driver reads the starting rows from evidence that both verifiers have already checked. Python still parses the surrounding records and does the general arithmetic. This is a `run`, not a proof that the driver is correct.
+It packs both implementations of each contract for both targets and gives them to the driver, along with changed contracts, equations and proofs that must be refused. On x86-64 Linux it also calls the machine code and compares its answers with a separate calculation in Python. Those calls are a `run`, not a proof.

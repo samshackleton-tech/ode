@@ -216,7 +216,6 @@ deriving instance DecidableEq for Ode.Kind
 deriving instance DecidableEq for Ode.Ensure
 deriving instance DecidableEq for Ode.EnsureW
 deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 
 def contractId : String := "fkvsi4j7qoduyigvjwwcnx74qshsxwq7knobdj2tbvdareur4sca"

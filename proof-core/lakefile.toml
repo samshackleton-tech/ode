@@ -48,7 +48,7 @@ name = "Advice"
 
 [[lean_lib]]
 name = "Sound"
-roots = ["SoundLin", "SoundWord", "SoundCode", "SoundState", "SoundStep", "SoundVec", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundCallL", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundLink"]
+roots = ["SoundLin", "SoundWord", "SoundCode", "SoundState", "SoundStep", "SoundVec", "SoundWide", "SoundSpec", "SoundList", "SoundPlace", "SoundCall", "SoundSpecW", "SoundFrame", "SoundCallW", "SoundLoop", "SoundMarks", "SoundTrace", "SoundTail", "SoundTop", "SoundLink"]
 
 [[lean_exe]]
 name = "arith"
@@ -69,8 +69,3 @@ root = "SpecMain"
 [[lean_exe]]
 name = "odeprove"
 root = "ProveMain"
-
-# Experimental producer tool only. Not a target of the audit installation.
-[[lean_exe]]
-name = "ode-draft"
-root = "DraftMain"

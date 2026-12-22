@@ -35,10 +35,6 @@ class Parser:
         self.t = [("end", None, 0)]
         self.i = 0
         self.contracts = {}
-        self.layouts = {}
-        self.kinds = {}
-        self.seqs = {}
-        self.lemmas = {}
 
     def file(self):
         import ode2_ocl
@@ -47,7 +43,7 @@ class Parser:
         except ode2_ocl.OclErr as exc:
             raise Err(str(exc)) from exc
         self.contracts = contracts
-        return consts, fns, {}
+        return consts, fns
 
     def expr(self):
         import ode2_ocl
@@ -145,24 +141,13 @@ class Fails(Exception):
 class Spec:
     def __init__(self, text):
         parser = Parser(text)
-        self.consts, self.fns, self.machines = parser.file()
-        self.contracts, self.layouts, self.kinds, self.turns = parser.contracts, {}, {}, 0
-        self.seqs, self.seq_cache = {}, {}
+        self.consts, self.fns = parser.file()
+        self.contracts = parser.contracts
         self.fn_cache = {}
-        self.lemmas = {}
         self.fuel = None
         self.deep = 0
         numbers = Numbers()
         self.consts = {k: self.eval(numbers, e, {}) for k, e in self.consts.items()}
-
-    def size_of_kind(self, kind, seen=frozenset()):
-        if kind == "cv": return 32
-        if kind == "block": return 64
-        if kind in ("number", "byte"): return 8
-        parts = kind.split()
-        if len(parts) == 2 and parts[1] == "bytes" and parts[0].isdigit(): return int(parts[0])
-        if len(parts) == 2 and parts[1] == "u32" and parts[0].isdigit(): return 4 * int(parts[0])
-        raise Err(f"a kind whose size is not a plain number: {kind}")
 
     def spend(self):
         if self.fuel is not None:

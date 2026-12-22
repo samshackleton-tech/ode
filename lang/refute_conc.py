@@ -85,10 +85,8 @@ def _get_spec_cached(spec_text):
     else:
         base, bconsts = hit
     spec = copy.copy(base)
-    spec.turns = 0
     spec.deep = 0
     spec.fn_cache = {}
-    spec.seq_cache = {}
     spec.fuel = None
     return spec, bconsts
 
@@ -567,8 +565,6 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     contract = spec.contracts[symbol]
     # Only handle simple unconditional returns / whole-output leaves cleanly
     leaves = contract.get("leaves", ()) or ()
-    if any(lv.get("each") or lv.get("cond") or lv.get("index") is not None for lv in leaves):
-        return {"status": "skipped", "reason": "indexed/conditional ensures not supported by quick refuter", "cases_run": 0}
 
     generated, kinds = _make_cases(contract, n_cases=cases, seed=seed, byte_consts=bconsts)
     if generated is None:
@@ -585,14 +581,12 @@ def _refute(programs, symbol, spec_text, target, cases, seed, max_steps, probes,
     )
     ret_reg = calling.get("out") or ("x0" if target == "arm64" else "rax")
     sp_name = "sp" if target == "arm64" else "rsp"
-    out_names = {lv["name"] for lv in leaves} | set(contract.get("spoils", ()) or ())
+    out_names = {lv["name"] for lv in leaves}
     stack_lim = contract.get("stack") or 0
     N = ode.Numbers()
     ran = 0
-    spec.turns = 0
     spec.deep = 0
     spec.fn_cache.clear()
-    spec.seq_cache.clear()
     spec.fuel = spec_fuel
 
     try:

@@ -376,7 +376,7 @@ def stepOnce (ctx : Ctx) (codeMap : Std.HashMap Nat Instr) (st : DriverState) (a
               if p.facts.any (fun e => e.hasOr && !e.namesOk (placeCleanName ctx p q0) []) then
                 .err s!"at the place {pc'} a disjunctive invariant may only depend on values allowed in the trace"
               else if !p.keep.contains RSP || p.names.any (fun (_, r) => decide (ctx.nreg ≤ r)) ||
-                 !frameVarsPresent p.frameVars next.1 || (!p.cells.isEmpty && !ctx.contract.valArrays.isEmpty) then
+                 !frameVarsPresent p.frameVars next.1 then
                 .err "a place must keep the stack pointer, name registers, and have initialized stack slots"
               else
                 let s := next.1

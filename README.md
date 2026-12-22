@@ -6,7 +6,7 @@ Each ELF64 object (`.o`) contains machine code, the contract in `.accord` and th
 
 ## Where to Start
 
-- **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations of the same order. See how six native functions can read their own proof records and how Lean relates their answers to the mathematics of the verifier.
+- **[Read a proof with proof-carrying code](examples/reading/).** Check two implementations of the same order. See how five native functions read the parts of a proof record and how Lean relates their answers to the mathematics of the verifier.
 - **[Fast BLAKE3](examples/b3stdin/fast/).** A complete Linux program, written in Ode, that prints the BLAKE3 hash of its standard input. It uses AVX-512 on x86-64 and NEON on AArch64. Both verifiers check all of its code, and a Lean proof connects its contract to a mathematical definition of BLAKE3.
 - **[A streaming BLAKE3 program in two deliveries](examples/b3stdin/).** Check the runner before its library arrives, or the library first. Link and verify the complete Linux executable without a compiler or prover.
 - **[A tar reader with two suppliers](paper/EXPERIMENTS/results-tar-delivery.md).** Prove a caller before its supplier delivers code. Swap suppliers without changing the caller's proof. See why a proof of `docs.report` won't do when you asked for `docs/report`.

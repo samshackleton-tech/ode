@@ -168,7 +168,6 @@ def Key.wf (n t : Nat) : Key → Prop
   | .counter r => bounded n r
   | .words ids => ∀ i ∈ ids, i < t
   | .wbytes ids => ∀ i ∈ ids, i < t
-  | .lane _ _ _ => True
   | .span _ off len => bounded n off ∧ bounded n len
   | .use h => h < n
 
@@ -202,7 +201,6 @@ def Known.wf (n t : Nat) : Known → Prop
   | .held _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .heldB _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .div x _ q => bounded n x ∧ q + 1 < n
-  | .block _ _ off vs => bounded n off ∧ ∀ v ∈ vs, v < n
   | .use _ keys h => (∀ k ∈ keys, k.wf n t) ∧ h < n
   | .record u _ ids => u < n ∧ ∀ i ∈ ids, i < t
   | .word32 _ hi => hi ≤ n
@@ -255,22 +253,6 @@ structure WF (ctx : Ctx) (s : Sym) : Prop where
 /-- The unknowns of the registers at entry are in use. -/
 theorem WF.regs {ctx : Ctx} {s : Sym} (wf : WF ctx s) : ctx.nreg ≤ s.nvars := Nat.le_of_succ_le wf.base
 
-/-! ## A contract with no table of addresses -/
-
-theorem tableAt_none {c : Contract} (h : c.lanes = []) (j : Nat) : c.tableAt j = none := by
-  unfold Contract.tableAt
-  rw [h]
-  cases c.fixeds[j]? with
-  | none => rfl
-  | some x => rfl
-
-theorem tables_nil {c : Contract} (h : c.lanes = []) : c.tables = [] := by
-  unfold Contract.tables
-  exact List.filterMap_eq_nil_iff.mpr fun j _ => tableAt_none h j
-
-theorem inLane_false {c : Contract} (h : c.lanes = []) (s : State) (a : Nat) : c.inLane s a = false := by
-  simp [Contract.inLane, tables_nil h]
-
 /-- An address is in the read-only data of a file: the file's number, and where in its data the address is. -/
 theorem inPieces_iff {pieces : List Piece} {s : State} {a : Nat} :
     inPieces pieces s a = true ↔ ∃ k pc, pieces[k]? = some pc ∧ s.data k ≤ a ∧ a < s.data k + pc.bytes.length := by
@@ -302,43 +284,7 @@ theorem perm_read_pieces {c : Contract} {pieces : List Piece} {s : State} {a : N
     (c.perm pieces s).read a = true := by
   simp only [Contract.perm, h, Bool.or_true]
 
-theorem lanesEnv_nil {c : Contract} (h : c.lanes = []) (s : State) : c.lanesEnv s = [] := by
-  simp [Contract.lanesEnv, tables_nil h]
-
-theorem envW_plain {c : Contract} (h : c.lanes = []) (s : State) : c.envW s = envWIn c s c.args c.argRegs := by
-  simp [Contract.envW, lanesEnv_nil h]
-
-/-- A table of the contract is one of its tables. -/
-theorem tableAt_mem {c : Contract} {j : Nat} {t : String × Nat × Nat × Nat} (h : c.tableAt j = some t) : t ∈ c.tables := by
-  unfold Contract.tables
-  refine List.mem_filterMap.mpr ⟨j, List.mem_range.mpr ?_, h⟩
-  unfold Contract.tableAt at h
-  cases hj : c.fixeds[j]? with
-  | none => rw [hj] at h; cases h
-  | some x => exact (List.getElem?_eq_some_iff.mp hj).1
-
-/-- A table is the fixed run of its number: its register, and an eighth of its bytes as its count. -/
-theorem tableAt_fixed {c : Contract} {j : Nat} {x : String} {r count l : Nat} (h : c.tableAt j = some (x, r, count, l)) :
-    ∃ n, c.fixeds[j]? = some (x, r, n) ∧ count = n / 8 := by
-  unfold Contract.tableAt at h
-  cases hj : c.fixeds[j]? with
-  | none => rw [hj] at h; cases h
-  | some t =>
-    obtain ⟨x', r', n⟩ := t
-    rw [hj] at h
-    simp only at h
-    cases hl : c.lanes.lookup x' with
-    | none => rw [hl] at h; cases h
-    | some y =>
-      rw [hl] at h
-      simp only at h
-      cases hr : c.regOf y with
-      | none => rw [hr] at h; cases h
-      | some l' =>
-        rw [hr] at h
-        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, rfl, rfl⟩ := h
-        exact ⟨n, rfl, rfl⟩
+theorem envW_plain {c : Contract} (s : State) : c.envW s = envWIn c s c.args c.argRegs := rfl
 
 /-! ## What the verifier's state says -/
 
@@ -354,25 +300,14 @@ among those two. -/
 theorem wordRuns_of {c : Contract} {j : Nat} {x : String × Nat × Nat} (h : (c.fixeds ++ c.inouts)[j]? = some x) :
     c.wordRuns[j]? = some x := by
   unfold Contract.wordRuns
-  have hj := (List.getElem?_eq_some_iff.mp h).1
-  rw [List.getElem?_append_left (by simp only [List.length_append, List.length_map]; simp only [List.length_append] at hj; omega)]
-  rw [List.getElem?_append_left hj]
+  rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp h).1]
   exact h
 
 theorem wordRuns_of_region {c : Contract} {k r : Nat} {l : RegionLen} (h : c.regions[k]? = some (r, l)) :
     c.wordRuns[c.fixeds.length + c.inouts.length + k]? = some ("", r, 0) := by
   unfold Contract.wordRuns
-  have hk := (List.getElem?_eq_some_iff.mp h).1
-  rw [List.getElem?_append_left (by simp only [List.length_append, List.length_map]; omega)]
   rw [List.getElem?_append_right (by simp only [List.length_append]; omega)]
   simp only [List.length_append, Nat.add_sub_cancel_left, List.getElem?_map, h, Option.map_some]
-
-theorem wordRuns_of_valArray {c : Contract} {k : Nat} {x : String} {r l ch el : Nat}
-    (h : c.valArrays[k]? = some (x, r, l, ch, el)) :
-    c.wordRuns[c.fixeds.length + c.inouts.length + c.regions.length + k]? = some (x, r, 0) := by
-  unfold Contract.wordRuns
-  rw [List.getElem?_append_right (by simp only [List.length_append, List.length_map]; omega)]
-  simp only [List.length_append, List.length_map, Nat.add_sub_cancel_left, List.getElem?_map, h, Option.map_some]
 
 /-- Known words agree with the machine's vector registers and memory. -/
 structure WordFacts (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (terms : List Node)
@@ -399,10 +334,6 @@ noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List 
   | .counter r => .counter ((ev ρ r).toNat % 2 ^ 64)
   | .words ids => .list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i))
   | .wbytes ids => .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
-  | .lane j c l =>
-    match ctx.contract.tableAt j with
-    | some (_, r, _, _) => laneBlocks s0.mem (lanePtr s0 r (c / 8)) (s0.reg l)
-    | none => .list []
   | .span r off len => .list ((List.range (ev ρ len).toNat).map fun k => Val.int (s0.mem (s0.reg r + (ev ρ off).toNat + k)))
   | .use h => Val.decode (ρ h).toNat      -- (the unknown of the use's number stands for what the use gives: SoundCode.lean)
 
@@ -413,17 +344,14 @@ def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Kn
   | .and v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat &&& (ev ρ y).toNat : Nat) : Int)
   | .xor v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat ^^^ (ev ρ y).toNat : Nat) : Int)
   | .mul64 v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((((ev ρ x).toNat * (ev ρ y).toNat) % M64 : Nat) : Int)
-  | .held f keys ids => ctx.contract.preVals ctx.defs s0 → ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
+  | .held f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ T i)))
-  | .heldB f keys ids => ctx.contract.preVals ctx.defs s0 → ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
+  | .heldB f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (.list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i)))
   | .div x m q => 0 < m → ρ q = ev ρ x / m ∧ ρ (q + 1) = ev ρ x % m
-  | .block j c off vs => ∃ x r count l, ctx.contract.tableAt j = some (x, r, count, l) ∧ c % 8 = 0 ∧ c / 8 < count ∧
-      0 ≤ ev ρ off ∧ ev ρ off + 64 ≤ 64 * (s0.reg l : Int) ∧ vs.length = 16 ∧
-      ∀ w, w < 16 → ρ (vs.getD w 0) = (Ode.load s0.mem (lanePtr s0 r (c / 8) + (ev ρ off).toNat + 4 * w) 4 : Nat)
-  | .use f keys h => ctx.contract.preVals ctx.defs s0 → ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
+  | .use f keys h => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body (Val.decode (ρ h).toNat)
-  | .record u fields ids => ctx.contract.preVals ctx.defs s0 → ∃ fvs, Val.decode (ρ u).toNat = .record fvs ∧
+  | .record u fields ids => ∃ fvs, Val.decode (ρ u).toNat = .record fvs ∧
       RecFieldsHolds fields (ids.map fun i => den (inpOf ctx s0) ρ T i) fvs
   | .word32 lo hi => ∀ v, lo ≤ v → v < hi → 0 ≤ ρ v ∧ ρ v < W32i
   | .termVal v id => ρ v = (den (inpOf ctx s0) ρ T id : Int)
@@ -1060,7 +988,6 @@ theorem Key.val_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' : Lis
     simp only [Key.val]
     congr 2
     exact List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk i hi)]
-  | lane j c l => rfl
   | span r off len => simp only [Key.val]; rw [← ev_agree wk.1 a, ← ev_agree wk.2 a]
   | use h => simp only [Key.val]; rw [← a h wk]
 
@@ -1095,8 +1022,7 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
     exact ⟨h1, h2, h3⟩
   | held f keys ids =>
-    intro hpv
-    obtain ⟨d, h1, h2, h3⟩ := h hpv
+    obtain ⟨d, h1, h2, h3⟩ := h
     refine ⟨d, h1, h2, ?_⟩
     have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
       List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
@@ -1104,8 +1030,7 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
       List.map_congr_left fun i hi => by rw [den_mono hw ha a e (wk.2 i hi)]
     rw [ek, ei]; exact h3
   | heldB f keys ids =>
-    intro hpv
-    obtain ⟨d, h1, h2, h3⟩ := h hpv
+    obtain ⟨d, h1, h2, h3⟩ := h
     refine ⟨d, h1, h2, ?_⟩
     have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
       List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
@@ -1118,24 +1043,14 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
     simp only [Known.wf] at wk
     rw [← ev_agree wk.1 a, ← a q (by omega), ← a (q + 1) wk.2]
     exact hq
-  | block j c off vs =>
-    obtain ⟨x, r, count, l, h1, h2, h3, h4, h5, h6, h7⟩ := h
-    have eo := ev_agree wk.1 a
-    refine ⟨x, r, count, l, h1, h2, h3, by rw [← eo]; exact h4, by rw [← eo]; exact h5, h6, fun w hw => ?_⟩
-    have hm : vs.getD w 0 ∈ vs := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]
-      exact List.getElem_mem _
-    rw [← eo, ← a _ (wk.2 _ hm)]; exact h7 w hw
   | use f keys u =>
-    intro hpv
-    obtain ⟨d, h1, h2, h3⟩ := h hpv
+    obtain ⟨d, h1, h2, h3⟩ := h
     refine ⟨d, h1, h2, ?_⟩
     have ek : keys.map (Key.val ctx s0 ρ' T') = keys.map (Key.val ctx s0 ρ T) :=
       List.map_congr_left fun k hk => Key.val_mono (wk.1 k hk) a hw ha e
     rw [ek, ← a u wk.2]; exact h3
   | record u fields ids =>
-    intro hpv
-    obtain ⟨fvs, h1, h2⟩ := h hpv
+    obtain ⟨fvs, h1, h2⟩ := h
     refine ⟨fvs, by rw [← a u wk.1]; exact h1, ?_⟩
     have ei : (ids.map fun i => den (inpOf ctx s0) ρ' T' i) = ids.map fun i => den (inpOf ctx s0) ρ T i :=
       List.map_congr_left fun i hi => den_mono hw ha a e (wk.2 i hi)
@@ -1155,7 +1070,6 @@ theorem Key.wf_mono {n n' t t' : Nat} {k : Key} (hn : n ≤ n') (ht : t ≤ t') 
   | counter r => exact bounded_mono hn wk
   | words js => exact fun i hi => Nat.lt_of_lt_of_le (wk i hi) ht
   | wbytes js => exact fun i hi => Nat.lt_of_lt_of_le (wk i hi) ht
-  | lane j c l => trivial
   | span r off len => exact ⟨bounded_mono hn wk.1, bounded_mono hn wk.2⟩
   | use h => exact Nat.lt_of_lt_of_le wk hn
 
@@ -1169,7 +1083,6 @@ theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ 
   | held f keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | heldB f keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | div x m q => exact ⟨bounded_mono hn wk.1, Nat.lt_of_lt_of_le wk.2 hn⟩
-  | block j c off vs => exact ⟨bounded_mono hn wk.1, fun v hv => Nat.lt_of_lt_of_le (wk.2 v hv) hn⟩
   | use f keys h => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), Nat.lt_of_lt_of_le wk.2 hn⟩
   | record u fields ids => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | word32 _ _ => exact Nat.le_trans wk hn

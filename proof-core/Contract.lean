@@ -290,15 +290,6 @@ inductive Kind where
   | out (count : Nat)           -- the address of so many bytes that the function may write, and does not read
   | fixed (count : Nat)         -- the address of so many bytes (word-modeled, 4-byte aligned) that the function may read
   | inout (count : Nat)         -- the address of so many bytes (word-modeled, 4-byte aligned) that the function may read and write
-  | valArray (len : String) (chunk elem : Nat) -- read-only array of `len / chunk` entries, each `elem` bytes (`chunk > 0`, `elem % 4 = 0`)
-  deriving Repr, Inhabited
-
-/-- Entry-value promise for a `valArray` argument: for each `i < len / chunk`, entry `i` holds the words of `expr`
-with `idx := i`. -/
-structure ValArraySpec where
-  name : String
-  idx  : String
-  expr : SExpr
   deriving Repr, Inhabited
 
 /-- `ensures RUN[lo .. hi] = value`: when the function has returned, those bytes of the run are that list. -/
@@ -374,20 +365,13 @@ structure Contract where
   stackBits : Option StackBits := none    -- optional logarithmic stack budget term `step * bits((arg - sub) / div)`
   decreases : Option String := none       -- argument that strictly decreases on every direct recursive self-call
   preLines : List (Int × List (String × Int)) := []  -- (k, [(arg, a), ...]): linear entry precondition `0 ≤ k + Σ a * arg`
-  valSpecs : List ValArraySpec := []      -- per-entry specification for each read-only `valArray` argument
   result : Option String := none      -- `returns r`, r no name of the specification's: the number returned, by that name in `ensures`
   ensures : List Ensure := []
   ensuresW : List EnsureW := []
   needs : List String := []           -- what the processor must have (`avx512`). The machine of Machine.lean has every row of
                                       -- the table, so this says nothing here; it is carried for the caller to see.
   bounds : List (String × Nat) := []  -- (an argument that is a number, n): the caller sees to it that the number is below n
-  mbounds : List (String × Nat × Nat) := []   -- (a run of a fixed count given to read, a place in it, n): the eight bytes there,
-                                      -- as one number (the lowest byte first), are below n; the caller sees to it
   regBounds : List (String × Nat × Nat × Nat) := []  -- (run, off, sz, n): on entry, load s.mem (s.reg r + off) sz < n for `.bytesConst` run
-  needsIf : List (String × String × Nat) := []   -- (what, an argument that is a number, n): the processor must have `what`
-                                      -- if that argument is n. (As `needs`, it says nothing of the machine here.)
-  lanes : List (String × String) := []    -- (a run of a fixed count given to read, an argument that is a number): each eight
-                                      -- bytes of the run are the address of that many blocks of 64 bytes, given to read
   atLeast : List (String × Nat) := []     -- (an argument that is a number, n): the caller sees to it that the number is no less than n
   aligns : List (String × Nat) := []      -- (a parameter, A): the caller sees to it that its value is a multiple of A (A > 0)
   disjoint : List (String × String × Nat) := []  -- (argA, argB, G): granule-disjoint at granule size G (G > 0; 1 = byte, 64/128 = cache line, 4096/16384 = VM page)
@@ -499,7 +483,6 @@ def regionsIn (c : Contract) : List (String × Kind) → List Nat → List (Nat 
   | (_, .out _) :: args, _ :: regs => regionsIn c args regs
   | (_, .fixed _) :: args, _ :: regs => regionsIn c args regs
   | (_, .inout _) :: args, _ :: regs => regionsIn c args regs
-  | (_, .valArray _ _ _) :: args, _ :: regs => regionsIn c args regs
   | _, _ => []
 
 /-- The `(base, byte_length)` extent of a named buffer argument given register map `reg`. -/
@@ -509,7 +492,6 @@ def bufSpanIn (c : Contract) (reg : Nat → Nat) (name : String) : List (String 
       match k with
       | .bytes len => (c.regOf len).map fun l => (reg r, reg l)
       | .bytesConst cnt | .out cnt | .fixed cnt | .inout cnt => some (reg r, cnt)
-      | .valArray len ch el => (c.regOf len).map fun l => (reg r, el * (reg l / ch))
       | .number => none
     else bufSpanIn c reg name args regs
   | _, _ => none
@@ -554,56 +536,6 @@ def Contract.bytesConsts (c : Contract) : List (String × Nat × Nat) := bytesCo
 /-- The runs the function may read and may write. -/
 def Contract.inouts (c : Contract) : List (String × Nat × Nat) := inoutsIn c.args c.argRegs
 
-def valArraysIn (c : Contract) : List (String × Kind) → List Nat → List (String × Nat × Nat × Nat × Nat)
-  | (x, .valArray len ch el) :: args, r :: regs =>
-    match c.regOf len with
-    | some l => if 0 < ch ∧ 0 < el ∧ el % 4 = 0 then (x, r, l, ch, el) :: valArraysIn c args regs else valArraysIn c args regs
-    | none => valArraysIn c args regs
-  | _ :: args, _ :: regs => valArraysIn c args regs
-  | _, _ => []
-
-/-- The read-only value arrays the function is given: `(name, ptrReg, lenReg, chunk, elem)`. -/
-def Contract.valArrays (c : Contract) : List (String × Nat × Nat × Nat × Nat) :=
-  valArraysIn c c.args c.argRegs
-
-/-- The entry-value specification `(idx, expr)` attached to value-array argument `x`, if any. -/
-def Contract.valSpecOf (c : Contract) (x : String) : Option (String × SExpr) :=
-  c.valSpecs.findSome? fun vs => if vs.name == x then some (vs.idx, vs.expr) else none
-
-/-- The address lies in a read-only value array given at entry state `s`. -/
-def Contract.inValArray (c : Contract) (s : State) (a : Nat) : Bool :=
-  c.valArrays.any fun (_, r, l, ch, el) => s.reg r ≤ a && a < s.reg r + el * (s.reg l / ch)
-
-/-- The fixed run of number `j` is a table of addresses (`lanes` names it): the table's name, the register
-with its address, how many addresses it holds (eight bytes each), and the register with the count of blocks. -/
-def Contract.tableAt (c : Contract) (j : Nat) : Option (String × Nat × Nat × Nat) :=
-  match c.fixeds[j]? with
-  | some (x, r, n) =>
-    match c.lanes.lookup x with
-    | some y => (c.regOf y).map fun l => (x, r, n / 8, l)
-    | none => none
-  | none => none
-
-/-- The tables of addresses, in the order of the runs they are. -/
-def Contract.tables (c : Contract) : List (String × Nat × Nat × Nat) := (List.range c.fixeds.length).filterMap c.tableAt
-
-/-- The address a table holds at its place `i`: eight bytes as one number, the lowest byte first. -/
-def lanePtr (s : State) (r i : Nat) : Nat := load s.mem (s.reg r + 8 * i) 8
-
-/-- The address is in the blocks a table of addresses points to, `s` being the state at entry. -/
-def Contract.inLane (c : Contract) (s : State) (a : Nat) : Bool :=
-  c.tables.any fun (_, r, count, l) => (List.range count).any fun i => lanePtr s r i ≤ a && a < lanePtr s r i + 64 * s.reg l
-
-/-- A block as the specification has it: sixteen words, each four bytes, the lowest first. -/
-def blockWords (mem : Nat → Byte) (a : Nat) : Val := .list ((List.range 16).map fun w => Val.word (load mem (a + 4 * w) 4))
-
-/-- The blocks at an address, one after another: a list of `n` blocks. -/
-def laneBlocks (mem : Nat → Byte) (p n : Nat) : Val := .list ((List.range n).map fun b => blockWords mem (p + 64 * b))
-
-/-- A table's name as a value, in a state at entry: the list of its lanes, each the list of its blocks. -/
-def Contract.lanesEnv (c : Contract) (s : State) : List (String × Val) :=
-  c.tables.map fun (x, r, count, l) => (x, .list ((List.range count).map fun i => laneBlocks s.mem (lanePtr s r i) (s.reg l)))
-
 /-- The address is in a run of a fixed number of bytes that the function may read, `s` being the state at entry. -/
 def Contract.inFixed (c : Contract) (s : State) (a : Nat) : Bool :=
   (c.fixeds.any fun (_, r, n) => s.reg r ≤ a && a < s.reg r + n) || (c.inouts.any fun (_, r, n) => s.reg r ≤ a && a < s.reg r + n)
@@ -623,7 +555,6 @@ def envIn (c : Contract) (s : State) : List (String × Kind) → List Nat → Li
   | (_, .fixed _) :: args, _ :: regs => envIn c s args regs      -- (a run of a fixed count has its value in `envW`)
   | (n, .inout count) :: args, r :: regs =>
     (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envIn c s args regs
-  | (_, .valArray _ _ _) :: args, _ :: regs => envIn c s args regs
   | _, _ => []
 
 def envWIn (c : Contract) (s : State) : List (String × Kind) → List Nat → List (String × Val)
@@ -637,7 +568,6 @@ def envWIn (c : Contract) (s : State) : List (String × Kind) → List Nat → L
   | (_, .out _) :: args, _ :: regs => envWIn c s args regs
   | (n, .fixed count) :: args, r :: regs => (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envWIn c s args regs
   | (n, .inout count) :: args, r :: regs => (n, .bytes ((List.range count).map fun k => (s.mem (s.reg r + k)).val)) :: envWIn c s args regs
-  | (_, .valArray _ _ _) :: args, _ :: regs => envWIn c s args regs
   | _, _ => []
 
 /-- The names of the contract as values, in a state at entry: a number is its register; a run of bytes is
@@ -645,9 +575,8 @@ what memory holds there. -/
 def Contract.env (c : Contract) (s : State) : List (String × Val) := envIn c s c.args c.argRegs
 
 /-- The same, with the runs of a fixed count as well (those only read, and those read and written): each is
-the bytes memory holds there in the state at entry. An `EnsureW` is said by these names. A table of
-addresses comes first, by its name: there the name is the list of its lanes (the first of a name counts). -/
-def Contract.envW (c : Contract) (s : State) : List (String × Val) := c.lanesEnv s ++ envWIn c s c.args c.argRegs
+the bytes memory holds there in the state at entry. An `EnsureW` is said by these names. -/
+def Contract.envW (c : Contract) (s : State) : List (String × Val) := envWIn c s c.args c.argRegs
 
 /-- The stack budget at entry state `s`: `c.stack` plus `step * units(...)` if present.
 When `c.stackBits = none`, this is `c.stack` by definition. -/
@@ -693,11 +622,10 @@ def Loaded (pieces : List Piece) (s : State) : Prop :=
     ∀ j (h : j < pc.bytes.length), (s.mem (s.data k + j)).val = pc.bytes[j]
 
 /-- What the function may touch, `s` being the state at entry: it may read the runs of bytes it is given to
-read, its own frame and the return address above it (where that is in memory: `slot`), the blocks a table
-of addresses points to, and the read-only data of every object file of the program; it may write its own
+read, its own frame and the return address above it (where that is in memory: `slot`), and the read-only data of every object file of the program; it may write its own
 frame and the runs given to write. -/
 def Contract.perm (c : Contract) (pieces : List Piece) (s : State) : Perm where
-  read a := (((((c.inFrame s a || s.reg RSP ≤ a && a < s.reg RSP + c.slot) || c.regions.any fun (r, l) => s.reg r ≤ a && a < s.reg r + l.val s) || c.inFixed s a) || c.inLane s a) || c.inValArray s a) || inPieces pieces s a
+  read a := (((c.inFrame s a || s.reg RSP ≤ a && a < s.reg RSP + c.slot) || c.regions.any fun (r, l) => s.reg r ≤ a && a < s.reg r + l.val s) || c.inFixed s a) || inPieces pieces s a
   write a := c.inFrame s a || c.inOut s a
 
 /-- The function's code lies in memory below 2^64. -/
@@ -709,9 +637,7 @@ x86-64, none on AArch64) are in memory; each run of bytes given to read
 lies in memory, apart from that frame and from the address to return to; each run given to
 write lies in memory, apart from that frame, from the address to return to, from every run given to read
 and from every other run given to write. A run of a fixed count given to read lies in memory likewise, apart
-from the frame, the address to return to and every run given to write. A number the contract bounds is below its bound, in a register or in memory. The
-blocks each address of a table points to lie in memory, apart from the frame, the address to return to and
-every run given to write. A number the contract asks to be no less than another is so. On AArch64 the
+from the frame, the address to return to and every run given to write. A number the contract bounds is below its bound. A number the contract asks to be no less than another is so. On AArch64 the
 stack pointer is a multiple of 16 (the processor faults at a load or store whose base is a stack pointer
 that is not). -/
 def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
@@ -727,33 +653,14 @@ def Contract.pre (c : Contract) (p : Program) (s : State) : Prop :=
     s.reg r + n ≤ M64 ∧ (s.reg r + n ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r) ∧
     ∀ x' r' n', (x', r', n') ∈ c.outs → s.reg r + n ≤ s.reg r' ∨ s.reg r' + n' ≤ s.reg r) ∧
   (∀ x b, (x, b) ∈ c.bounds → ∀ r, c.regOf x = some r → s.reg r < b) ∧
-  (∀ x off b, (x, off, b) ∈ c.mbounds → ∀ r n, (x, r, n) ∈ c.fixeds → load s.mem (s.reg r + off) 8 < b) ∧
-  (∀ j x r count l, c.tableAt j = some (x, r, count, l) → ∀ i, i < count →
-    lanePtr s r i + 64 * s.reg l ≤ M64 ∧
-    (lanePtr s r i + 64 * s.reg l ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ lanePtr s r i) ∧
-    ∀ x' r' n', (x', r', n') ∈ c.outs → lanePtr s r i + 64 * s.reg l ≤ s.reg r' ∨ s.reg r' + n' ≤ lanePtr s r i) ∧
   (∀ x k, (x, k) ∈ c.atLeast → ∀ r, c.regOf x = some r → k ≤ s.reg r) ∧
   (s.reg RSP % (if c.arm64 then 16 else 8) = 0) ∧
   (∀ k ts, (k, ts) ∈ c.preLines → 0 ≤ preLineVal c s k ts) ∧
-  (∀ x r l ch el, (x, r, l, ch, el) ∈ c.valArrays →
-    s.reg r + el * (s.reg l / ch) < M64 ∧
-    (s.reg r + el * (s.reg l / ch) ≤ s.reg RSP - c.stackAt s ∨ s.reg RSP + c.slot ≤ s.reg r) ∧
-    ∀ x' r' n', (x', r', n') ∈ c.outs → s.reg r + el * (s.reg l / ch) ≤ s.reg r' ∨ s.reg r' + n' ≤ s.reg r) ∧
   (∀ x al, (x, al) ∈ c.aligns → 0 < al → ∀ r, c.regOf x = some r → s.reg r % al = 0) ∧
   (∀ x y L, (x, y, L) ∈ c.disjoint → 0 < L →
     ∀ bx lx by_ ly, c.bufSpan s x = some (bx, lx) → c.bufSpan s y = some (by_, ly) →
       ∀ i < lx, ∀ j < ly, (bx + i) / L ≠ (by_ + j) / L) ∧
   (∀ x off sz b, (x, off, sz, b) ∈ c.regBounds → ∀ r n, (x, r, n) ∈ c.bytesConsts → off + sz ≤ n → load s.mem (s.reg r + off) sz < b)
-
-/-- Entry-value promises for every read-only `valArray` argument: for each `i < len / chunk`,
-the `elem` bytes at `r + elem * i` are the `elem / 4` words of `expr` with `idx := i`.
-Vacuously `True` when `c.valArrays = []`. -/
-def Contract.preVals (c : Contract) (defs : List Def) (s : State) : Prop :=
-  ∀ x r l ch el, (x, r, l, ch, el) ∈ c.valArrays →
-    ∀ idx expr, c.valSpecOf x = some (idx, expr) →
-      ∀ i, i < s.reg l / ch →
-        Value defs ((idx, .int i) :: c.envW s) expr
-          (.list ((List.range (el / 4)).map fun k => Val.word (load s.mem (s.reg r + el * i + 4 * k) 4)))
 
 /-- A byte of the program as it is loaded, which no function writes: a byte of the read-only data of one of
 its object files, or a byte of an instruction of one of its functions. -/
@@ -861,18 +768,17 @@ def Contract.post (c : Contract) (defs : List Def) (s s' : State) : Prop :=
   (∀ a, c.inFrame s a = false → c.inOut s a = false → s'.mem a = s.mem a) ∧
   (∀ e, c.returns = some e → Value defs (c.env s) e (.int (s'.reg c.retReg))) ∧
   (∀ r, s'.reg r < M64) ∧
-  (c.preVals defs s → (∀ e ∈ c.ensures, e.holds c defs s s') ∧ ∀ e ∈ c.ensuresW, e.holds c defs s s') ∧
+  ((∀ e ∈ c.ensures, e.holds c defs s s') ∧ ∀ e ∈ c.ensuresW, e.holds c defs s s') ∧
   (∀ r ∈ c.keepsVec, s'.vec r = s.vec r) ∧
   c.retRange.contains (s'.reg c.retReg) ∧
   (∀ x off sz b, (x, off, sz, b) ∈ c.outBounds →
     ∀ r n, (x, r, n) ∈ c.outs → off + sz ≤ n → load s'.mem (s.reg r + off) sz < b) ∧
   (∀ e ∈ c.postFacts, Asserts defs (c.postEnv s s') e)
 
-/-- Does scalar parameter `x` name the length of a declared region (`a: x bytes` or `valArray`)? -/
+/-- Does scalar parameter `x` name the length of a declared region (`a: x bytes`)? -/
 def Contract.isRegionLen (c : Contract) (x : String) : Bool :=
   c.args.any fun
     | (_, .bytes l) => l == x
-    | (_, .valArray l _ _) => l == x
     | _ => false
 
 /-- The registers of the arguments that hold nothing hidden: each argument's register, but for a number the

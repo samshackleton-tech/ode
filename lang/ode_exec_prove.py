@@ -653,8 +653,7 @@ def parse_callee_contracts_from_ocl(target, alias_ocl_pairs, carol_ocl_bytes):
         def_map, priv_defs = ode_exec.match_spec_fns_to_carol(lib_ocl, carol_text, f"lib{idx}")
         blocks, _ = ode_exec._build_lib_ode2_chunks(lib_ocl, "", alias, {alias: alias}, def_map, priv_defs, idx)
         sp = ode.Spec(carol_defs_txt + "\n\n" + "\n\n".join(blocks))
-        seqs = statement.sequences(sp)
-        clines = statement.contract_lines(sp.contracts[alias], alias, seqs, sp.consts, sp.layouts, is_arm64=arm)
+        clines = statement.contract_lines(sp.contracts[alias], alias, sp.consts, is_arm64=arm)
         kind_args, arg_regs_map, keeps = [], {}, None
         bounds, disjoint, ens, ensw = [], [], [], []
         stack = 0

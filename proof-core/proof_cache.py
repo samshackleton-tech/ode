@@ -130,12 +130,12 @@ def _contract_line(line, defs, params):
     tag = fields[0]
     if tag == 'arg':
         slots = (1, 3)  # name and optional slice length
-    elif tag in ('below', 'mbelow', 'rbelow', 'outbelow', 'atleast', 'align',
-                 'ensures', 'ensuresw', 'fndecreases', 'valspec'):
+    elif tag in ('below', 'rbelow', 'outbelow', 'atleast', 'align',
+                 'ensures', 'ensuresw', 'fndecreases'):
         slots = (1,)
-    elif tag in ('lanes', 'disjoint'):
+    elif tag == 'disjoint':
         slots = (1, 2)
-    elif tag in ('needsif', 'stackbits', 'stacklin'):
+    elif tag in ('stackbits', 'stacklin'):
         slots = (2,)
     elif tag in ('hidden', 'resultdep'):
         slots = range(1, len(fields))
@@ -147,12 +147,8 @@ def _contract_line(line, defs, params):
         if i < len(fields):
             fields[i] = params.get(fields[i], fields[i])
     if sep:
-        env = params
-        if tag == 'valspec':
-            env = {**params, fields[2]: '@index'}
-            fields[2] = '@index'
         for expr in parse_forms(sep + expressions):
-            fields.append(_CALL.sub(lambda m: '(call ' + defs.get(m[1], m[1]), _term(expr, env, 0)))
+            fields.append(_CALL.sub(lambda m: '(call ' + defs.get(m[1], m[1]), _term(expr, params, 0)))
     return ' '.join(fields)
 
 

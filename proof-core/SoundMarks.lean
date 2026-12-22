@@ -1695,8 +1695,7 @@ theorem inoutsIn_mem : ∀ (args : List (String × Kind)) (regs : List Nat) (x :
   | (_, .bytes _) :: args, _ :: regs, x, r, n, h
   | (_, .bytesConst _) :: args, _ :: regs, x, r, n, h
   | (_, .fixed _) :: args, _ :: regs, x, r, n, h
-  | (_, .out _) :: args, _ :: regs, x, r, n, h
-  | (_, .valArray _ _ _) :: args, _ :: regs, x, r, n, h => by
+  | (_, .out _) :: args, _ :: regs, x, r, n, h => by
     simp only [inoutsIn] at h; exact List.mem_cons_of_mem _ (inoutsIn_mem args regs x r n h)
 
 theorem callerMutAt_spec_marks {ctx : Ctx} {s : Sym} {r n : Nat} {k : MutKey} {mv : SVal} {bc : Bool}

@@ -221,37 +221,7 @@ pub fn sym_load_words(
             return Err("word load outside stack frame".to_string());
         }
     }
-    // 4. Read-only value arrays
-    for (k_va, &(_, r_idx, l_idx, ch, el)) in ctx.val_arrays_list.iter().enumerate() {
-        let d = r_sub(addr, &r_var(r_idx));
-        if d.v.is_empty() && !d.c.is_negative() {
-            if let Some(c) = d.c.to_usize() {
-                if (c % 4) == 0 {
-                    let ei = c / el;
-                    if ch > 0
-                        && el > 0
-                        && (el % 4) == 0
-                        && width
-                            .checked_mul(4)
-                            .and_then(|w| c.checked_add(w))
-                            .zip(ei.checked_add(1).and_then(|k| el.checked_mul(k)))
-                            .is_some_and(|(e, lim)| e <= lim)
-                    {
-                        entail(
-                            &st.facts,
-                            &r_sub(&r_var(l_idx), &r_const_u64(((ei + 1) * ch) as u64)),
-                            stream,
-                        )?;
-                        let j = ctx.fixeds_list.len() + ctx.inouts_list.len() + ctx.regions_list.len() + k_va;
-                        return Ok((0..width)
-                            .map(|m| st.tab.intern(WordNode::Input(j, c / 4 + m)))
-                            .collect());
-                    }
-                    return Err("word load outside value-array entry".to_string());
-                }
-            }
-        }
-    }
+    // 4. Read-only regions
     for (k_reg, &(br, lr)) in ctx.regions_list.iter().enumerate() {
         if addr.coeff_is_one(br) {
             let off = r_sub(addr, &r_var(br));
@@ -1039,44 +1009,6 @@ pub fn sym_spill_store(
     Ok(())
 }
 
-fn find_lane(ctx: &FnCtx<'_>, addr: &Row, st: &SymState) -> Option<(usize, usize, usize, usize)> {
-    for (&(fj, p), &v) in &st.known_load {
-        if let Some(&(_, _, l_idx)) = ctx.tables_by_j.get(&fj) {
-            if addr.coeff_is_one(v) {
-                return Some((v, fj, p, l_idx));
-            }
-        }
-    }
-    None
-}
-
-fn sym_load_block(
-    st: &mut SymState,
-    v: usize,
-    j: usize,
-    p: usize,
-    l_idx: usize,
-    addr: &Row,
-    stream: &mut ProofStream<'_>,
-) -> Result<Vec<usize>, String> {
-    if (p % 8) != 0 {
-        return Err("block load through address not aligned in lane table".to_string());
-    }
-    let off = r_sub(addr, &r_var(v));
-    entail(&st.facts, &off, stream)?;
-    entail(
-        &st.facts,
-        &r_sub(&r_sub(&r_scale_i64(64, &r_var(l_idx)), &r_const_i64(64)), &off),
-        stream,
-    )?;
-    let base_v = st.nvars;
-    st.nvars += 16;
-    let vs: Vec<usize> = (base_v..base_v + 16).collect();
-    let ids: Vec<usize> = vs.iter().map(|&vi| st.tab.w_atom(&r_var(vi))).collect();
-    st.known_block.insert(0, (j, p, off, vs));
-    Ok(ids)
-}
-
 fn sym_mem512(
     ctx: &FnCtx<'_>,
     bind: &HashMap<String, BindVal>,
@@ -1087,9 +1019,6 @@ fn sym_mem512(
 ) -> Result<Vec<usize>, String> {
     if op == "mem512" {
         let a = sym_word_addr(ctx, bind, st, args)?;
-        if let Some((v, fj, p, l_idx)) = find_lane(ctx, &a, st) {
-            return sym_load_block(st, v, fj, p, l_idx, &a, stream);
-        }
         let fo = r_sub(&a, &ctx.entry_regs[ctx.sp_reg]);
         if let Some(saved) = st.spill.get(&fo).cloned() {
             for g in frame_span_goals(ctx, st, &a, 64) {
@@ -2436,30 +2365,13 @@ pub fn eval_table_expr(
                                 st.known_load_of.insert(v, (fj, c));
                                 st.facts.push(vr.clone());
                                 st.facts.push(r_sub(&r_const_u64(M64_U64), &vr));
-                                for (m_nm, m_off, m_bnd) in &ctx.fn_decl.mbounds {
-                                    if m_nm == fnm && *m_off == c as i64 {
-                                        st.facts.push(r_sub(&r_const(m_bnd - Int::one()), &vr));
-                                    }
-                                }
                                 return Ok((TableVal::Row(vr), fmk));
                             }
                         }
                     }
                     return Err("a read of a fixed run that is not 4 or 8 bytes within it".to_string());
                 }
-                // 6. Read-only value arrays
-                if matches!(msz, 4 | 8) {
-                    for &(_, r_idx, _, _, _) in &ctx.val_arrays_list {
-                        let d = r_sub(&addr, &r_var(r_idx));
-                        if d.v.is_empty() && !d.c.is_negative() && rem_floor_pos(&d.c, &Int::from(4)).is_zero() {
-                            return Ok((
-                                TableVal::Row(sym_load_word_scalar(ctx, st, &addr, msz, stream)?),
-                                true,
-                            ));
-                        }
-                    }
-                }
-                // 7. Dynamic 1/2/4/8-byte load from a byte-output call's local stack buffer (`frameRuns`)
+                // 6. Dynamic 1/2/4/8-byte load from a byte-output call's local stack buffer (`frameRuns`)
                 if matches!(msz, 1 | 2 | 4 | 8) && !st.frame_runs.is_empty() {
                     return sym_load_frame_run(ctx, st, &addr, msz, stream);
                 }

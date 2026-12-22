@@ -565,15 +565,6 @@ extern "C" fn caller(x: u64) -> u64
                 False,
             ),
             (
-                "x86 unknown contract conditional feature needsif quantum (REFUSE)",
-                X86_TAB,
-                "fn f\narg x number\nreturns (num 7)\nneedsif quantum x 1\nstack 0\n"
-                "i 0 7 .mov 64 (.reg .rax) (.imm 0x7)\n"
-                "i 7 8 .ret\n",
-                "for f\n",
-                False,
-            ),
-            (
                 "arm64 sha256su0 with needs=sha2 and contract needs sha2 (SHOWN)",
                 ARM_TAB,
                 "fn f\nmachine arm64\narg a fixed 16\nreturns (num 7)\nneeds sha2\nstack 0\n"
@@ -723,7 +714,7 @@ extern "C" fn caller(out dst: [4]u32, a: [4]u32, b: [4]u32)
         hint = ode_tool._diagnostic_hint(
             "instruction needs `avx2` of the processor, which this function's contract does not cover",
             "x86_64",
-            contract={"needs": [("avx", None)]},
+            contract={"needs": ["avx"]},
             row=None,
         )
         self.assertIn("write `needs(avx2)`", hint)

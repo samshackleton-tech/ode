@@ -27,28 +27,14 @@ ORDERS = {
     'hex_chunk': 'gqokojo2wr4uvm4kgmpqotuv4gm57xbsvtqjx2taqsy7lwk7saoa',
     'contract_spelling': 'o6q62zfujxdom2yfnt2zg57rfayv6c3vp6lyapkxmjjig4ve4h7q',
     'cancel_pair': 'aynl6az2hmfwmiogtasmtavkwgrad67v2nq6y5hqjpxowtw25vta',
-    'blake3_block': {
-        'x86_64': 'gmea4ewtuecss5n6wg4ma6n7k7afftljzj5jd4megepzhwxkq53a',
-        'arm64': 'uupg6t5g2mm3elt5v4no4dnxnk6fs3kkowr7i2ul7tv5bswo376a',
-    },
 }
-
-
-def build():
-    """Use the hash library's mathematical compression theorem, not its code."""
-    checks = ROOT/'blake3-accord'/'checks'
-    for src in (checks/'AccordBlake.lean', checks/'Schedule.lean',
-                checks/'AccordCompression.lean', HERE/'BlockOrder.lean'):
-        target = CORE/'.lake/build/lib/lean'/src.with_suffix('.olean').name
-        subprocess.run(['lake','env','lean','-R',src.parent,'-o',target,src],cwd=CORE,check=True)
 
 
 def decode(task, snapshot, arch, folder):
     """Audit both readers, then decode that very snapshot for the theorem."""
     obj = folder/'received.o'
     obj.write_bytes(snapshot)
-    order_id = ORDERS[task]
-    cid = order_id[arch] if isinstance(order_id,dict) else order_id
+    cid = ORDERS[task]
     result = ode_audit.audit_binary(str(obj), expect_contract=cid, verifier='both')
     if (result['verdict']!='shown' or result['target']!=arch.replace('_','-') or
             not all(result['verifiers'][v]['ok'] for v in ('odeverify','verify2'))):
@@ -141,7 +127,6 @@ def main():
     parser.add_argument('objects',nargs='+',type=parse,metavar='ORDER=FILE')
     parser.add_argument('--controls',action='store_true',help='run negative controls on the starting objects')
     args = parser.parse_args()
-    build()
     with TemporaryDirectory() as d:
         receipts, stops = receive(args.arch,args.objects,Path(d),test=args.controls)
         for task,digest in receipts:

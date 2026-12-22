@@ -614,18 +614,18 @@ extern "C" fn f(out dst: [16]u32, src: [48]u32)
             with self.subTest(bad_ocl=want):
                 sp = statement.ode.Spec(ode_canon.bind_symbol(bad_ocl, "f"))
                 with self.assertRaises(SystemExit) as cm:
-                    statement.contract_lines(sp.contracts["f"], "f", {}, sp.consts, sp.layouts, is_arm64=False)
+                    statement.contract_lines(sp.contracts["f"], "f", sp.consts, is_arm64=False)
                 self.assertIn(want, str(cm.exception))
         sp_mut_priv = statement.ode.Spec(ode_canon.bind_symbol(
             'contract (mut a0: [8]u8) {\n    ensures a0 == old(a0) with [0: 1]\n    stack(0)\n}\n', "f"
         ))
-        lines_priv = statement.contract_lines(sp_mut_priv.contracts["f"], "f", {}, sp_mut_priv.consts, sp_mut_priv.layouts, is_arm64=False)
+        lines_priv = statement.contract_lines(sp_mut_priv.contracts["f"], "f", sp_mut_priv.consts, is_arm64=False)
         self.assertIn("arg a0 inout 8", lines_priv)
         self.assertIn("hidden a0", lines_priv)
         sp_mut_tr = statement.ode.Spec(ode_canon.bind_symbol(
             'contract (mut a0: [8]vartime u8) {\n    ensures a0 == old(a0) with [0: 1]\n    stack(0)\n}\n', "f"
         ))
-        lines_tr = statement.contract_lines(sp_mut_tr.contracts["f"], "f", {}, sp_mut_tr.consts, sp_mut_tr.layouts, is_arm64=False)
+        lines_tr = statement.contract_lines(sp_mut_tr.contracts["f"], "f", sp_mut_tr.consts, is_arm64=False)
         self.assertIn("arg a0 inout 8", lines_tr)
         self.assertNotIn("hidden a0", lines_tr)
 

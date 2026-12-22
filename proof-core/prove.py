@@ -32,7 +32,7 @@ import klin, kprove, varith
 def _parse_expr(text):
     return ode.Parser(text).expr()
 sys.path.insert(0, HERE)
-from statement import sexp, sexp_assert, statement, ordered, sequences, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records, encode_proof_lines
+from statement import sexp, sexp_assert, statement, ordered, kinds_of, by_kind, table_for, proof_body, records, record_text, write_records, encode_proof_lines
 import built, ode, proof_cache, session
 
 CACHE_STATS = {"hits": 0, "misses": 0}
@@ -77,38 +77,18 @@ def locate_failure(statement_path, proof_path, msg, symbol=None):
     return int(at[1]) if at else None, symbol or (inside[1] if inside else None), msg
 
 
-def lane_line(var, regs, use, after, seqs, kinds, counted, name):
-    """`lane I: zmmA .. zmmB = SEQUENCE(things) after K`, a line of a place, as the verifier reads it: in each
-    lane I (0 to 15) the words of the vector registers, in their order, are the value of the counted sequence
-    after K of its steps. That value is the use of the definition SEQUENCE.STATE the sequence is written as
-    (statement.machine_lines), with K for its place. `kinds`: what the names of the function's contract stand
-    for (statement.kinds_of); `counted`: {a counted sequence's name: the name of its state}."""
-    rs = []
-    for part in regs.split(","):
-        m = re.fullmatch(r"\s*zmm(\d+)(?:\s*\.\.\s*zmm(\d+))?\s*", part)
-        if not m: raise SystemExit(f"prove: a place's lanes are of vector registers zmmA, or zmmA .. zmmB: {part.strip()!r}")
-        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
-        if not a <= b < 32: raise SystemExit(f"prove: no such vector registers: {part.strip()!r}")
-        rs += range(a, b + 1)
-    e, k = _parse_expr(use), _parse_expr(after)
-    if e[0] != "call" or e[1] not in counted: raise SystemExit(f"prove: a place's lanes are said by a sequence with a count: {use!r}")
-    if var in kinds: raise SystemExit(f"prove: a place's lanes count by a name the contract gives: {var}")
-    full = ("call", f"{e[1]}.{counted[e[1]]}", [by_kind(a, kinds, name) for a in e[2]] + [by_kind(k, kinds, name)])
-    return f"lane {var} " + " ".join(f"zmm{r}" for r in rs) + " = " + sexp(full, seqs)
-
-
 def of_kinds(e, line, kinds, name):
     """A place's fact with each name of the contract that stands for something other than a register's number
     replaced by what it stands for (statement.by_kind), where the fact has such a name."""
     return by_kind(e, kinds, name) if any(re.search(rf"\b{re.escape(k)}\b", line) for k in kinds) else e
 
 
-def cell_line(off, var, word, seqs, kinds, name):
+def cell_line(off, var, word, kinds, name):
     """`cell [rsp + N]: word I = E`, a line of a place, as the verifier reads it: of the sixty-four bytes that
     lie N bytes above the stack pointer (a cell of the frame that a vector was stored to), word I (0 to 15) is
     the word E of the specification, in which I is the word's number."""
     if var in kinds: raise SystemExit(f"prove: a place's cell counts its words by a name the contract gives: {var}")
-    return f"cell {int(off)} {var} " + sexp(by_kind(_parse_expr(word), kinds, name), seqs)
+    return f"cell {int(off)} {var} " + sexp(by_kind(_parse_expr(word), kinds, name))
 
 
 def _sites(text):
@@ -147,17 +127,17 @@ def _vreg_num(r):
     return -1
 
 
-def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote=(), hidden=(), drop_mut_quiet={}):
+def places(places_text, keep={}, kinds={}, name="", marked={}, regs=None, marked_result={}, marked_frame={}, marked_frame_result={}, drop_frame={}, loose_frame={}, drop_vec={}, drop_wrote=(), hidden=(), drop_mut_quiet={}):
     """The places as the verifier reads them; `keep`: for a place (by where it is), the registers it might keep
-    (a place not in it: all it does not name); `seqs`: the specification's sequences (statement.sequences);
-    `kinds`, `counted`, `name`: for a line of lanes (lane_line). A join keeps every stack slot it names but
+    (a place not in it: all it does not name); `kinds`: what the names of the function's contract stand for
+    (statement.kinds_of); `name`: the function's (for messages). A join keeps every stack slot it names but
     those in `loose_frame` (by where the join is), as it keeps every register but those `keep` leaves out."""
     reg_list = REGISTERS if regs is None else regs
     out = []
     for kind, at, body in _sites(places_text):
         if kind == "wrap":  # Used during search, not a proof declaration.
             continue
-        clauses, named, also, lanes, slots, kept, kept_vec = [], [], [], [], [], [], []
+        clauses, named, also, memory, slots, kept, kept_vec = [], [], [], [], [], [], []
         measure = None
         for line in body:
             m = re.fullmatch(r"keep ((?:\w+ ?)+)", line)
@@ -177,10 +157,10 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
                 slots.append(int(m[2]))
                 continue
             if line.startswith("fact "):
-                clauses.append("fact " + sexp_assert(of_kinds(_parse_expr(line[5:]), line, kinds, name), seqs))
+                clauses.append("fact " + sexp_assert(of_kinds(_parse_expr(line[5:]), line, kinds, name)))
                 continue
             if line.startswith("decreases "):
-                measure = sexp(_parse_expr(line[10:]), seqs)
+                measure = sexp(_parse_expr(line[10:]))
                 continue
             m = re.fullmatch(r"wrote (\w+)\[(.+) \.\.\] = (.+)", line)
             word = "wrote"
@@ -188,23 +168,21 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
                 m = re.fullmatch(r"wrote (\w+)\[\.\. (.+)\] = (.+)", line)
                 word = "wrote_pre"
             if m:
-                if any(l.startswith(("wrote ", "wrote_pre ")) for l in lanes):
+                if any(l.startswith(("wrote ", "wrote_pre ")) for l in memory):
                     raise SystemExit(f"prove: a place at {at} can state one output range")
-                value, bound = sexp(_parse_expr(m[3]), seqs), sexp(_parse_expr(m[2]), seqs)
-                lanes.append(f"{word} {m[1]} (index {value} {bound})")
+                value, bound = sexp(_parse_expr(m[3])), sexp(_parse_expr(m[2]))
+                memory.append(f"{word} {m[1]} (index {value} {bound})")
                 continue
             m = re.fullmatch(r"mut (\w+) = (.+)", line)
             if m:
                 run_nm, rhs = m[1], m[2]
-                if any(l.startswith(f"mut {run_nm} ") for l in lanes):
+                if any(l.startswith(f"mut {run_nm} ") for l in memory):
                     raise SystemExit(f"prove: a place at {at} gives mutable run {run_nm} twice")
                 q_suf = "" if (run_nm in hidden or run_nm in drop_mut_quiet.get(at, ())) else " quiet"
-                lanes.append(f"mut {run_nm} {sexp(_parse_expr(rhs), seqs)}{q_suf}")
+                memory.append(f"mut {run_nm} {sexp(_parse_expr(rhs))}{q_suf}")
                 continue
-            m = re.fullmatch(r"lane (\w+): (.+?) = (.+) after (.+)", line)
-            if m: lanes.append(lane_line(*m.groups(), seqs, kinds, counted, name)); continue
             m = re.fullmatch(r"cell \[rsp \+ (\d+)\]: word (\w+) = (.+)", line)
-            if m: lanes.append(cell_line(*m.groups(), seqs, kinds, name)); continue
+            if m: memory.append(cell_line(*m.groups(), kinds, name)); continue
             raise SystemExit(f"prove: cannot read a field of the {kind} at {at}: {line}")
 
         if kind == "check":
@@ -214,8 +192,8 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
         # function is not such an edge. Check the initial facts separately;
         # the place still governs any subsequent jump to this address.
         if at == 0:
-            if lanes:
-                raise SystemExit("prove: a place at entry cannot assert a written range, lanes or frame cells")
+            if memory:
+                raise SystemExit("prove: a place at entry cannot assert a written range or frame cells")
             if measure is not None or any(c.startswith("fact ") for c in clauses):
                 out.extend(["check 0", *clauses])
                 if measure is not None:
@@ -237,7 +215,7 @@ def places(places_text, keep={}, seqs={}, kinds={}, counted={}, name="", marked=
         if marked_frame.get(at): out.append("marked_frame " + " ".join(map(str, marked_frame[at])))
         if marked_frame_result.get(at): out.append("marked_frame_result " + " ".join(map(str, marked_frame_result[at])))
         if measure is not None: out.append("decreases " + measure)
-        out.extend(lanes)
+        out.extend(memory)
     return out
 
 
@@ -2795,7 +2773,7 @@ class ProofFailure(SystemExit):
         self.also = list(also)
 
 
-def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, seqs, counted, reg_list, *,
+def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, later, efforts, spec, reg_list, *,
                         max_asks_cap=None, max_work_cap=None, max_solver_cap=None, max_facts_cap=None, history=None):
     """Find the proof of one function `symbol`; return `(done_lines, queries, n_lines)` or raise `SystemExit`."""
     p, early = None, False
@@ -2864,8 +2842,8 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
             tot_solver_work = 0
             seed_proof = []
             while True:
-                kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-                cur_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
+                kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else {}
+                cur_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                 head = list(done_prefix) + [f"for {symbol}"] + cur_place_lines
                 # Revising a loop or join does not buy one more query. Keep
                 # the proposed places for diagnostic replay, not the refusal
@@ -2958,7 +2936,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                     tot_solver_work += p.solver_work
                     p.close()
                     if prev_place_lines is not None:
-                        next_place_lines = places(places_text, keep, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
+                        next_place_lines = places(places_text, keep, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                         if next_place_lines == prev_place_lines:
                             # Fallback converged back to the exact preseeded places: no register was
                             # saved and restored across the loop, so re-running cannot change the result.
@@ -3075,7 +3053,7 @@ def _prove_one_function(symbol, places_text, statement_out, out, done_prefix, la
                         # Fallback in case a loop saved and restored a register across the loop body.
                         # If clearing `keep` already renders the exact same places (all excluded regs
                         # were already named in `place`), skip launching a duplicate Prover session.
-                        fallback_place_lines = places(places_text, {}, seqs, kinds, counted, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
+                        fallback_place_lines = places(places_text, {}, kinds, symbol, marked, regs=reg_list, marked_result=marked_result, marked_frame=marked_frame, marked_frame_result=marked_frame_result, drop_frame=drop_frame, loose_frame=loose_frame, drop_vec=drop_vec, drop_wrote=drop_wrote, hidden=hidden_runs, drop_mut_quiet=drop_mut_quiet)
                         if fallback_place_lines != cur_place_lines:
                             prev_place_lines = cur_place_lines
                             prev_fail = (fin_last, fin_proof, list(p.lines), p.fast_fail, p.hard_refusal, set(p.fast_limit_reasons))
@@ -3124,9 +3102,9 @@ _FORK_CTX = None
 
 def _fork_prove_worker(item):
     """Top-level worker for forked child processes in `discover()`.
-    Inherits read-only `statement_out`, `efforts`, `spec`, `seqs`, `counted`, `reg_list` copy-on-write."""
+    Inherits read-only `statement_out`, `efforts`, `spec`, `reg_list` copy-on-write."""
     symbol, places_text, tmp_out, history_mode = item
-    statement_out, efforts, spec, seqs, counted, reg_list = _FORK_CTX
+    statement_out, efforts, spec, reg_list = _FORK_CTX
     if history_mode == "counts":
         hist = SearchCounts.Attempts()
     elif history_mode == "events":
@@ -3136,7 +3114,7 @@ def _fork_prove_worker(item):
     try:
         sec, fn_runs, fn_len = _prove_one_function(
             symbol, places_text, statement_out, tmp_out, [], (), efforts,
-            spec, seqs, counted, reg_list, history=hist,
+            spec, reg_list, history=hist,
         )
         return ("ok", sec, fn_runs, fn_len, list(hist) if hist is not None else None)
     except SystemExit as stop:
@@ -3167,8 +3145,6 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
     places_of = {symbol: text for _, symbol, text in targets}
     efforts = [True, False]
     spec = ode.Spec(spec_text)
-    seqs = sequences(spec)
-    counted = {name: m["state"] for name, m in ode.Parser(spec_text).file()[2].items()}
     if stmt_lines is None:
         stmt_lines = statement(spec_text, functions, headers=headers)
     write_records(statement_out, stmt_lines)
@@ -3206,8 +3182,8 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             return None
         # A proof of the contract can omit a fact the author asked to show.
         # Compare the declarations as well as verifying the derivation.
-        kinds = kinds_of(spec.contracts[symbol], symbol, spec.layouts) if symbol in spec.contracts else {}
-        required = places(places_of[symbol], seqs=seqs, kinds=kinds, counted=counted, name=symbol, regs=reg_list)
+        kinds = kinds_of(spec.contracts[symbol], symbol) if symbol in spec.contracts else {}
+        required = places(places_of[symbol], kinds=kinds, name=symbol, regs=reg_list)
         if proof_cache.annotations(lines) != proof_cache.annotations(required):
             return None
         return lines
@@ -3259,7 +3235,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
                         record(sym_k, 'cache')
                         return None
                 _prove_one_function(
-                    sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, seqs, counted, reg_list,
+                    sym_k, places_of[sym_k], statement_out, tmp_pf, [], (), [True], spec, reg_list,
                     max_asks_cap=extra_asks,
                     max_work_cap=extra_work,
                     max_solver_cap=extra_solver,
@@ -3309,7 +3285,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             prev_done_len = len(done)
             try:
                 done, fn_runs, fn_len = _prove_one_function(
-                    symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, seqs, counted, reg_list,
+                    symbol, places_of[symbol], statement_out, out, done, later, efforts, spec, reg_list,
                     history=record(symbol, 'search'),
                 )
                 numbers[symbol] = (fn_runs, fn_len)
@@ -3377,7 +3353,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
         global _FORK_CTX
         if use_fork:
             import multiprocessing
-            _FORK_CTX = (statement_out, efforts, spec, seqs, counted, reg_list)
+            _FORK_CTX = (statement_out, efforts, spec, reg_list)
             pool_cm = ProcessPoolExecutor(max_workers=n_workers, mp_context=multiprocessing.get_context("fork"))
         else:
             pool_cm = ThreadPoolExecutor(max_workers=n_workers)
@@ -3395,7 +3371,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
                             try:
                                 sec, fn_runs, fn_len = _prove_one_function(
                                     sym, pl, statement_out, tp, [], (), efforts,
-                                    spec, seqs, counted, reg_list, history=h,
+                                    spec, reg_list, history=h,
                                 )
                                 return ("ok", sec, fn_runs, fn_len, list(h) if h is not None else None)
                             except SystemExit as stop:
@@ -3432,7 +3408,7 @@ def discover(spec_text, targets, statement_out, out, *, collect_all=False, stmt_
             try:
                 sec, fn_runs, fn_len = _prove_one_function(
                     symbol, places_of[symbol], statement_out, tmp_paths[at], [], (), efforts,
-                    spec, seqs, counted, reg_list, history=hist,
+                    spec, reg_list, history=hist,
                 )
                 outcomes[at] = ("ok", sec, fn_runs, fn_len, None)
             except SystemExit as stop:

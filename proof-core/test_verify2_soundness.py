@@ -585,20 +585,6 @@ stack 8
             for rc, msg in _run_both(X86_TAB, call.replace('(.imm 1)', f'(.imm {mode})'), proof_txt):
                 self.assertEqual(rc, mode, msg)
 
-    def test_feature_condition_uses_integer_neighbors(self):
-        # The argument can equal the upper limit of a signed machine word.
-        # A larger neighbor must stay larger when checking the call.
-        for k in (2**63 - 1, 2**63, 2**64 - 1):
-            need = f'needsif avx x {k}\n'
-            job = ('fn f\ni 0 1 .ret\narg x number\nstack 0\n'+need+
-                   'fn g\ni 0 5 .call f\ni 5 6 .ret\narg x number\nstack 8\n')
-            for decl in ('', need):
-                with self.subTest(k=k, caller=decl):
-                    for rc, msg in _run_both(X86_TAB, job+decl, 'for f\nfor g\n'):
-                        self.assertEqual(rc, 0 if decl else 1, msg[:200])
-                        if not decl:
-                            self.assertIn('feature', msg)
-
     def test_16_calling_conv_validation_rsp_dup_retreg_keepsvec(self):
         """C7/#5/#20: Malformed `argregs rsp`, duplicate `argregs`, `retreg` in `keeps`, bad `keepsvec` MUST refuse."""
         cases = [
@@ -1018,7 +1004,7 @@ stack 0
                 for idx, sym in enumerate(fns):
                     later = [f"for {other}" for other in fns[idx + 1 :]]
                     done_lines, _, _ = prove._prove_one_function(
-                        sym, "", sp, pp, done, later, [True, False], prove.ode.Spec(""), {}, {}, prove.REGISTERS
+                        sym, "", sp, pp, done, later, [True, False], prove.ode.Spec(""), prove.REGISTERS
                     )
                     done = done_lines
                 proof_txt = "\n".join(done) + "\n"
@@ -1182,7 +1168,7 @@ stack 0
             with open(sp, "w", encoding="utf-8") as f:
                 f.write(arm_stmt)
             done_lines, _, _ = prove._prove_one_function(
-                "f", "", sp, pp, [], [], [True, False], prove.ode.Spec(""), {}, {}, prove.REGISTERS_ARM
+                "f", "", sp, pp, [], [], [True, False], prove.ode.Spec(""), prove.REGISTERS_ARM
             )
             arm_proof = "\n".join(done_lines) + "\n"
         (lrc, lmsg), (rrc, rmsg) = _run_both(ARM_TAB, arm_stmt, arm_proof)

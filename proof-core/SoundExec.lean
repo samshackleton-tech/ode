@@ -3257,7 +3257,6 @@ theorem envIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : K
   | out _ => rfl
   | fixed _ => rfl
   | inout _ => exact lookup_ne_cons hne
-  | valArray _ _ _ => rfl
 
 theorem envWIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : Kind} {r : Nat}
     {args : List (String × Kind)} {regs : List Nat} (hne : x ≠ y) :
@@ -3272,7 +3271,6 @@ theorem envWIn_cons_lookup_ne {c : Contract} {s_in : State} {x y : String} {k : 
   | out _ => rfl
   | fixed _ => exact lookup_ne_cons hne
   | inout _ => exact lookup_ne_cons hne
-  | valArray _ _ _ => rfl
 
 theorem bufSpanIn_cons_ne {c : Contract} {reg : Nat → Nat} {x y : String} {k : Kind} {r : Nat}
     {args : List (String × Kind)} {regs : List Nat} (hne : x ≠ y) :
@@ -3920,7 +3918,6 @@ theorem checkCallArgs_sound {spec : ExecSpec} {defs : List Def} {input : List By
             have hk'' : (y, k') ∈ rest := (List.mem_cons.mp hkm).resolve_left (fun h => hyx (Prod.mk.inj h).1)
             exact hBds y b r' hbm hrg ⟨k', hk'', hkn⟩
       | inout _ => simp only [checkCallArgs] at hok; exact (evErr_ok hok).elim
-      | valArray _ _ _ => simp only [checkCallArgs] at hok; exact (evErr_ok hok).elim
 
 theorem execVec512_data {perm : Perm} {bind : Bind} {s s' : State} {place v : Expr}
     (h : execVec512 perm bind s place v = some s') : s'.data = s.data := by
@@ -4211,10 +4208,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
   simp only [hclT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hstep
   unfold callClausesOk at hclT
   simp only [Bool.and_eq_true] at hclT
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hlanes0⟩, hvalArr0⟩, hmbounds0⟩, hregBds0⟩, hpreLines0⟩, hatLeast0⟩, _hpostFacts0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
-  have hlanes : c.lanes = [] := List.isEmpty_iff.mp hlanes0
-  have hvalArr : c.valArrays = [] := List.isEmpty_iff.mp hvalArr0
-  have hmbounds : c.mbounds = [] := List.isEmpty_iff.mp hmbounds0
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hregBds0, hpreLines0⟩, hatLeast0⟩, _hpostFacts0⟩, hstackBits⟩, hinouts0⟩, hdist⟩, hboundsNum⟩, hresDisj⟩ := hclT
   have hregBds : c.regBounds = [] := List.isEmpty_iff.mp hregBds0
   have hpreLines : c.preLines = [] := List.isEmpty_iff.mp hpreLines0
   have hatLeast : c.atLeast = [] := List.isEmpty_iff.mp hatLeast0
@@ -4308,15 +4302,6 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
     simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
   have hinSlotSub : ∀ a, s_in.reg RSP ≤ a ∧ a < s_in.reg RSP + c.slot → inExecFrame spec.stack s0 a = true := fun a ha => by
     simp only [inExecFrame, Bool.and_eq_true, decide_eq_true_eq]; omega
-  have hnoTables : c.tables = [] := by
-    unfold Contract.tables
-    have hnone : ∀ j, c.tableAt j = none := fun j => by
-      unfold Contract.tableAt; cases c.fixeds[j]? with | none => rfl | some t => simp [hlanes]
-    induction List.range c.fixeds.length with
-    | nil => rfl
-    | cons j js ih => simp [List.filterMap, hnone j, ih]
-  have hnoLane : ∀ a, c.inLane s_in a = false := fun a => by simp [Contract.inLane, hnoTables]
-  have hnoValArr : ∀ a, c.inValArray s_in a = false := fun a => by simp [Contract.inValArray, hvalArr]
   have hpiNext : p.base + i.next < M64 := by
     unfold Program.fetch at hfetch
     by_cases hlt : s.rip < p.base
@@ -4347,7 +4332,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
   have hpreIn : c.pre q s_in := by
     unfold Contract.pre
     refine ⟨afterCall_rip p q i s, afterCall_small H.small, by omega, by omega, hqfits,
-      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro r l hm; obtain ⟨o, lr, _, hsr, hlr, hlo, h0, hhi⟩ := hReg r l hm
       exact ⟨by omega, Or.inr (by omega)⟩
     · intro x r n hm; rw [hcOutsEq] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
@@ -4369,17 +4354,11 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
       simp only [Bool.and_eq_true, beq_iff_eq] at hyB
       obtain ⟨rfl, hky⟩ := hyB
       exact hBds y b r hbm hrg ⟨ky, hyMem, by cases ky <;> simp at hky ⊢⟩
-    · intro _ _ _ h; rw [hmbounds] at h; cases h
-    · intro j _ _ _ _ h; unfold Contract.tableAt at h
-      cases hfj : c.fixeds[j]? with
-      | none => simp [hfj] at h
-      | some t => simp [hfj, hlanes] at h
     · intro _ _ h; rw [hatLeast] at h; cases h
     · cases ha : c.arm64
       · simp only [ha, Bool.false_eq_true, ↓reduceIte, hspIn, Contract.slot]; omega
       · simp only [ha, ↓reduceIte, hspIn, Contract.slot]; omega
     · intro _ _ h; rw [hpreLines] at h; cases h
-    · intro _ _ _ _ _ h; rw [hvalArr] at h; cases h
     · exact checkCallAligns_sound H hsp16 hargRegOk halT
     · intro x y L hdm _ bx lx by_ ly hbx hby j1 hj1 j2 hj2
       obtain ⟨rfl, ox, lrx, oy, lry, hlx, hly, hsep⟩ := checkDeclaredDisjoint_sound H.facts hdisj x y L hdm
@@ -4398,7 +4377,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
       · simp [ha, hnone] at hlinkC
     exact ⟨by omega, allowed_execWrite (pieces := pieces) (by omega) (by omega)⟩
   · intro a ha
-    simp only [Contract.perm, hnoLane, hnoValArr, Bool.or_false, Bool.or_eq_true] at ha
+    simp only [Contract.perm, Bool.or_eq_true] at ha
     simp only [execPerm, Bool.or_eq_true]
     rcases ha with (((((hf | hs) | hrg) | hfx))) | hpc
     · exact Or.inl (hinFrameSub a hf)
@@ -4443,8 +4422,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
       have hout : a < s.reg RSP - c.slot ∨ s.reg RSP ≤ a := by
         simp only [inExecFrame, Bool.and_eq_false_iff, decide_eq_false_iff_not] at ha; omega
       rw [afterCall_mem_outside hlinkC (by omega) hout, H.outFrame a ha]
-    have hpreVals : c.preVals defs s_in := fun _ _ _ _ _ h => by rw [hvalArr] at h; cases h
-    have hens := hpost.2.2.2.2.2.2.1 hpreVals
+    have hens := hpost.2.2.2.2.2.2.1
     have hnewSpanOk : ∃ ex', newSpans = .specBytes outOff outSz ex' :: dropOverlappingConst sym.spOff outOff (outOff + outSz) sym.spans ∧
         (sexprBounded sym.nvars [] ex' = true ∧ noSymBinders ex' = true) ∧
         SpanHolds defs input s0 (backFrom c.keeps s s') ρ sym.nvars (.specBytes outOff outSz ex') := by
@@ -4473,7 +4451,7 @@ theorem stepCall_sound {world : List Program} {pieces : List Piece} {features : 
                   apply substSimple_sound (fun x ex0 hlk v hvEnv => ?_) hsub hval
                   obtain ⟨v0, hlkW, hv⟩ := hAcc.subWOk x ex0 (lookup_mem hlk)
                   have hveq : v0 = v := by
-                    unfold Contract.envW at hvEnv; simp only [Contract.lanesEnv, hnoTables, List.map_nil, List.nil_append] at hvEnv
+                    unfold Contract.envW at hvEnv
                     rw [hlkW] at hvEnv; injection hvEnv
                   exact hveq ▸ hv
                 refine ⟨ex', hns, substSimple_bounded hAcc.subWBounded hsub, by omega, by omega, l, hval', hlen, fun j hj => ?_⟩

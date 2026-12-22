@@ -65,4 +65,4 @@ We rebuilt the three references and the recovered X25519 implementation for each
 
 For an example of why we show both measures, in the recovered AArch64 X25519 the most requests went to `product` (2,134), while the largest arithmetic charge went to `carry` (13,142,300). A single ranking would obscure one of them.
 
-[Regression tests](test_search_view.py) cover the cache, recovery after a quick stop, secondary diagnostics, a concrete counterexample before search, and charges after the final reply. No proof rule, search strategy, machine instruction or contract was added to obtain these results.
+[Regression tests](../../lang/test_search_view.py) cover the cache, recovery after a quick stop, secondary diagnostics, a concrete counterexample before search, and charges after the final reply. No proof rule, search strategy, machine instruction or contract was added to obtain these results.

@@ -25,7 +25,6 @@ deriving instance DecidableEq for Ode.Kind
 deriving instance DecidableEq for Ode.Ensure
 deriving instance DecidableEq for Ode.EnsureW
 deriving instance DecidableEq for Ode.StackBits
-deriving instance DecidableEq for Ode.ValArraySpec
 deriving instance DecidableEq for Ode.Contract
 deriving instance DecidableEq for Ode.ExecSpec
 
@@ -75,10 +74,7 @@ theorem word_observed {tabText : String} {arm : Bool} {ds : List Def} {initial f
     (hw : wordIn arm initial < 4294967296)
     (post : (wordOrder arm).post ds initial final) :
     WordSoundOut tabText arm initial final := by
-  have hpre : (wordOrder arm).preVals ds initial := by
-    intro x r l ch el hm
-    cases arm <;> simp [wordOrder, Contract.valArrays, valArraysIn, Contract.argRegs, argRegsX86, argRegsArm] at hm
-  have hens := (post.2.2.2.2.2.2.1 hpre).1 _ (List.Mem.head _)
+  have hens := post.2.2.2.2.2.2.1.1 _ (List.Mem.head _)
   rcases hens with ⟨r, n, a, b, l, hout, hlo, hhi, hval, ha0, hlen, _, hmem⟩
   have hr : r = (if arm then 0 else 7) ∧ n = 32 := by
     cases arm <;> simp [wordOrder, Contract.outs, outsIn, Contract.argRegs, argRegsX86, argRegsArm] at hout <;>

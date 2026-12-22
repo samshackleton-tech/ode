@@ -167,15 +167,11 @@ def table_for(path):
 class Scope:
     """Where an expression stands. `consts`: the specification's constants; `given`: the names given a meaning
     there (a definition's own, its `let`s, the name a list is made over), or None where that is not said (then
-    no name is taken for a constant). `local`: inside a definition, its sequences {name: the things the
-    definition it is lifted to is used with before the place}; `own`: the definition's name; `before`: inside
-    a sequence's second equation, (the sequence's name, the name of the place before)."""
-    def __init__(self, consts=(), given=None, local=None, own=None, before=None):
-        self.consts, self.given, self.local, self.own, self.before = consts, given, local or {}, own, before
+    no name is taken for a constant)."""
+    def __init__(self, consts=(), given=None):
+        self.consts, self.given = consts, given
     def with_name(self, x):
-        if self.local and any(x in things for things in self.local.values()):
-            raise SystemExit(f"statement: {self.own}: the name {x} is given twice in a definition with sequences: the verifier in Lean does not read that yet")
-        return Scope(self.consts, None if self.given is None else self.given | {x}, self.local, self.own, self.before)
+        return Scope(self.consts, None if self.given is None else self.given | {x})
 
 
 def parse_forms(text):
@@ -196,17 +192,14 @@ def parse_forms(text):
     return stack[0]
 
 
-def sexp(e, seqs={}, scope=None):
-    """An expression as Reader.lean reads one. `seqs`: the specification's sequences, each with how many things
-    it is of; NAME(x)[k], the sequence's value at place k, is written as the use NAME(x, k) of the
-    definition the sequence is (sequence_def). A constant is written as the use of the definition it is, of
+def sexp(e, scope=None):
+    """An expression as Reader.lean reads one. A constant is written as the use of the definition it is, of
     nothing."""
     scope = scope or Scope()
-    go = lambda x: sexp(x, seqs, scope)
+    go = lambda x: sexp(x, scope)
     kind = e[0]
     if kind == "num": return f"(num {e[1]})"
     if kind == "name":
-        if e[1] in scope.local: raise SystemExit(f"statement: {scope.own}: the sequence {e[1]} is used other than at a place of it")
         if scope.given is not None and e[1] not in scope.given and e[1] in scope.consts: return f"(call {e[1]})"
         return f"(name {e[1]})"
     if kind == "bin":
@@ -215,105 +208,61 @@ def sexp(e, seqs={}, scope=None):
         return f"(bin {e[1]} {go(e[2])} {go(e[3])})"
     if kind == "list": return "(" + " ".join(["list"] + [go(a) for a in e[1]]) + ")"
     if kind == "ifx": return f"(ifx {go(e[1])} {go(e[2])} {go(e[3])})"
-    if kind == "index":
-        if e[1][0] == "name" and e[1][1] in scope.local:
-            # a definition's own sequence at a place: the use of the definition it is lifted to; inside its
-            # second equation, the value at the place before is had once, by a `let` (lifted)
-            if scope.before == (e[1][1], e[2][1] if e[2][0] == "name" else None): return f"(name {e[1][1]})"
-            return "(call " + " ".join([f"{scope.own}.{e[1][1]}"] + [f"(name {x})" for x in scope.local[e[1][1]]] + [go(e[2])]) + ")"
-        if e[1][0] == "call" and e[1][1] in seqs and len(e[1][2]) == seqs[e[1][1]]:
-            return "(call " + " ".join([e[1][1]] + [go(a) for a in e[1][2]] + [go(e[2])]) + ")"
-        return f"(index {go(e[1])} {go(e[2])})"
-    if kind == "call":
-        if e[1] in seqs and len(e[2]) != seqs[e[1]] + 1:
-            raise SystemExit(f"statement: the sequence {e[1]} is used other than at one place of it: the verifier in Lean does not read that yet")
-        return "(call " + " ".join([e[1]] + [go(a) for a in e[2]]) + ")"
+    if kind == "index": return f"(index {go(e[1])} {go(e[2])})"
+    if kind == "call": return "(call " + " ".join([e[1]] + [go(a) for a in e[2]]) + ")"
     if kind == "let":
         _, var, val_e, body_e = e
         inner = scope.with_name(var)
-        return f"(let {var} {go(val_e)} {sexp(body_e, seqs, inner)})"
+        return f"(let {var} {go(val_e)} {sexp(body_e, inner)})"
     if kind == "each":
         inner = scope.with_name(e[2])
-        return f"(each {sexp(e[1], seqs, inner)} {e[2]} {go(e[3])} {go(e[4])})"
+        return f"(each {sexp(e[1], inner)} {e[2]} {go(e[3])} {go(e[4])})"
     if kind == "slice": return f"(slice {go(e[1])} {go(e[2])} {go(e[3])})"
     if kind == "with": return "(" + " ".join(["with", go(e[1])] + [go(x) for pair in e[2] for x in pair]) + ")"
     if kind == "record":
         if len({name for name, _ in e[1]}) != len(e[1]): raise SystemExit("statement: a record with a name twice")
         return "(" + " ".join(["record"] + [f"({name} {go(x)})" for name, x in e[1]]) + ")"
     if kind == "field": return f"(field {go(e[1])} {e[2]})"
-    if kind == "the":
-        _, which, var, among, cond = e
-        inner = scope.with_name(var)
-        if among[0] == "range": return f"(thenumber {which} {var} {go(among[1])} {go(among[2])} {sexp(cond, seqs, inner)})"
-        return f"(thepower {which} {var} {sexp(cond, seqs, inner)})"
     raise SystemExit(f"statement: an expression of a kind the verifier in Lean does not read yet: {e!r}")
 
 
-def sexp_assert(e, seqs={}, scope=None):
+def sexp_assert(e, scope=None):
     """Assertion S-expression preserving `(bin && ...)` / `(bin || ...)` for `Core.lean:establish`
     and `supposeList`, while lowering atomic comparisons via `sexp`."""
     if isinstance(e, tuple) and len(e) == 4 and e[0] == "bin" and e[1] in ("&&", "||"):
-        return f"(bin {e[1]} {sexp_assert(e[2], seqs, scope)} {sexp_assert(e[3], seqs, scope)})"
-    return sexp(e, seqs, scope)
+        return f"(bin {e[1]} {sexp_assert(e[2], scope)} {sexp_assert(e[3], scope)})"
+    return sexp(e, scope)
 
 
-def fresh(name, taken):
-    while name in taken: name += "_"
-    return name
-
-
-def definition_lines(name, params, body, seqs, consts):
+def definition_lines(name, params, body, consts):
     """An Ode 2.0 `spec fn` as a `def` line: its `let`s one inside the next, then its value."""
-    kinds = [s[0] for s in body]
-    if "fails" in kinds: raise SystemExit(f"statement: the definition {name} has `fails`, which the verifier in Lean does not read yet")
     lets = [s[1] for s in body if s[0] == "set"]
     if len(set(params)) != len(params) or len(set(params + lets)) != len(params + lets):
         raise SystemExit(f"statement: the definition {name} gives a name twice")
-    scope = Scope(consts, frozenset(params), {}, name)
+    scope = Scope(consts, frozenset(params))
     text, closing = "", 0
     for s in body:
         if s[0] == "set":
-            text += f"(let {s[1]} {sexp(s[2], seqs, scope)} "; closing += 1
-            scope = Scope(consts, scope.given | {s[1]}, {}, name)
-        elif s[0] == "expr":
-            text += sexp(s[1], seqs, scope) + ")" * closing
+            text += f"(let {s[1]} {sexp(s[2], scope)} "; closing += 1
+            scope = scope.with_name(s[1])
+        else:
+            text += sexp(s[1], scope) + ")" * closing
     return [" ".join(["def", name] + params + ["=", text])]
 
 
 def definitions(spec_text):
     """The Ode 2.0 `.acc` constants and `spec fn`s as the `def` lines Reader.lean reads."""
-    consts, fns, _ = ode.Parser(spec_text).file()
+    consts, fns = ode.Parser(spec_text).file()
     out = []
     for name, e in consts.items():
-        out.append(f"def {name} = " + sexp(e, {}, Scope(consts, frozenset())))
+        out.append(f"def {name} = " + sexp(e, Scope(consts, frozenset())))
     for name, (params, body) in fns.items():
-        out += definition_lines(name, params, body, {}, consts)
+        out += definition_lines(name, params, body, consts)
     return out
 
 
-def sequences(spec):
-    return {}
-
-
 WORDS = lambda x: ("call", "words", [x])
-KINDS = {"counter": (None, lambda x: ("call", "counter", [x]))}
-BOUNDS = {}
-
-
-def no_value(arg, why="is of the kind `any`"):
-    def refuse(x): raise SystemExit(f"statement: the argument {arg} {why}: an expression cannot speak of it")
-    return refuse
-
-
-def with_number(e, var, k, name):
-    """The expression with the number k for the name var. (The forms `by_kind` reads.)"""
-    if e[0] == "name": return ("num", k) if e[1] == var else e
-    if e[0] == "num": return e
-    if e[0] == "bin": return ("bin", e[1], with_number(e[2], var, k, name), with_number(e[3], var, k, name))
-    if e[0] == "call": return ("call", e[1], [with_number(a, var, k, name) for a in e[2]])
-    if e[0] == "list": return ("list", [with_number(a, var, k, name) for a in e[1]])
-    if e[0] == "index": return ("index", with_number(e[1], var, k, name), with_number(e[2], var, k, name))
-    raise SystemExit(f"statement: the contract of {name}: an `ensures` of each of some values with an expression of this form is not read yet: {e!r}")
+COUNTER = lambda x: ("call", "counter", [x])
 
 
 def by_kind(e, kinds, name):
@@ -353,13 +302,14 @@ def by_kind(e, kinds, name):
                      f"an expression of this form is not read yet: {e!r}")
 
 
-def kinds_of(c, name, layouts={}):
+def kinds_of(c, name):
     """Arguments whose names stand for word runs (`N u32`) or word-pair counters (`counter`)."""
-    kinds = {arg: KINDS[kind][1] for arg, kind in c["args"] if kind in KINDS}
+    kinds = {}
     for arg, kind in c["args"]:
-        m_u32 = re.fullmatch(r"(\d+) u32", kind)
-        if m_u32:
-            if int(m_u32.group(1)) < 1:
+        m = re.fullmatch(r"(\d+) u32", kind)
+        if kind == "counter": kinds[arg] = COUNTER
+        elif m:
+            if int(m[1]) < 1:
                 raise SystemExit(f"statement: the contract of {name} has `{arg}: {kind}`, which holds no words")
             kinds[arg] = WORDS
     names = [arg for arg, _ in c["args"]]
@@ -517,39 +467,22 @@ def _calling_lines(cc, name, arg_names, ret_expr, result_name, is_arm64):
     return out
 
 
-def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
+def contract_lines(c, name, consts=(), is_arm64=False):
     """A contract as the lines Reader.lean reads."""
     out = []
-    laid = {}
-    sizes = {arg: KINDS[kind][0] for arg, kind in c["args"] if kind in KINDS}
     kinds = kinds_of(c, name)
     names = [arg for arg, _ in c["args"]]
-    tables = {}
-    values = {}
     u32_runs = {arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ u32", kind)}
-    packed = {}
-    if tables and dict(c["args"]).get("n") != "number": raise SystemExit(f"statement: the contract of {name} has a table of inputs and no number n of their blocks")
-    sizes.update({arg: 8 * count for arg, count in tables.items()})
-    sizes.update({arg: 32 * count for arg, count in values.items()})
-    sizes.update({arg: 4 * count for arg, count in u32_runs.items()})
-    sizes.update({arg: None for arg in packed})
-    sizes.update({arg: int(kind.split()[0]) for arg, kind in c["args"] if re.fullmatch(r"\d+ bytes", kind)})
     said = sorted({kind for arg, kind in c["args"] if arg in kinds})     # (for messages)
     # `returns r`, r no name of the specification's (LANGUAGE.md): the number returned is called r in `ensures` lines.
     r = c["returns"]
     result = c.get("result_name") or (r[1] if r is not None and r[0] == "name" and r[1] not in names and r[1] not in consts else None)
-    # A run an `ensures` or `writes` speaks of is written. In the account in Lean the function may write it
+    # A run an `ensures` speaks of is written. In the account in Lean the function may write it
     # and never reads it (unless `inout`), and nothing is said of what the run held before.
     # (An array of words may be promised in parts, which make up all of it: it counts once, at its first part.)
-    leaf_written = [leaf["name"] for leaf in c["leaves"] if leaf["part"] is None or leaf["part"][0] == ("num", 0)]
-    if len(set(leaf_written)) != len(leaf_written): raise SystemExit(f"statement: the contract of {name} has two `ensures` of one run: the verifier in Lean does not read that yet")
+    written = [leaf["name"] for leaf in c["leaves"] if leaf["part"] is None or leaf["part"][0] == ("num", 0)]
+    if len(set(written)) != len(written): raise SystemExit(f"statement: the contract of {name} has two `ensures` of one run: the verifier in Lean does not read that yet")
     arg_kind_map = dict(c["args"])
-    for sp in c["spoils"]:
-        if sp not in arg_kind_map or arg_kind_map[sp] in ("number", "any") or sp in packed or (
-            arg_kind_map[sp] in KINDS and KINDS[arg_kind_map[sp]][0] is None
-        ):
-            raise SystemExit(f"statement: the contract of {name} has `writes {sp}`, which is not a writable buffer parameter")
-    written = list(dict.fromkeys(leaf_written + list(c["spoils"])))
     # The postcondition says what is written, not who may read the old bytes.
     modes = c["ref_modes"]
     for arg, mode in modes.items():
@@ -559,21 +492,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             )
     # The word equations view a u64 as a counter. Its entry value is
     # still a number in one register, including in linear bounds.
-    num_args = {arg for arg, kind in c['args'] if kind == 'number' or (arg in sizes and sizes[arg] is None)}
-    given_map = {}
-    for g in c["given"]:
-        gn, gi, geach = g["name"], g["index"], g["each"]
-        if gn in given_map:
-            raise SystemExit(f"statement: the contract of {name} has two `requires {gn}[i] == ...` clauses")
-        if dict(c["args"]).get(gn) != "cvs" or gn in written:
-            raise SystemExit(f"statement: the contract of {name} has `requires {gn}[i] == ...` on an argument that is not a read-only `cvs`")
-        if not (geach[0] == ("num", 0) and geach[1][0] == "bin" and geach[1][1] == "/"
-                and geach[1][2][0] == "name" and geach[1][2][1] in num_args
-                and geach[1][3][0] == "num" and geach[1][3][1] > 0):
-            raise SystemExit(f"statement: the contract of {name} has a `requires {gn}[i] == ...` range the verifier in Lean does not read yet")
-        if gi in names or gi in kinds:
-            raise SystemExit(f"statement: the contract of {name}: `requires {gn}[{gi}] == ...` reuses an argument name")
-        given_map[gn] = (geach[1][2][1], geach[1][3][1], g)
+    num_args = {arg for arg, kind in c['args'] if kind in ('number', 'counter')}
     inout_args = set()
     for arg, kind in c["args"]:
         m = re.fullmatch(r"(\w+) bytes", kind)
@@ -604,35 +523,10 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             else:
                 access = "fixed"
             out.append(f"arg {arg} {access} {4 * u32_runs[arg]}")
-        elif arg in tables and arg not in written: out += [f"arg {arg} fixed {8 * tables[arg]}", f"lanes {arg} n"]
-        elif arg in values and arg in written: out.append(f"arg {arg} out {32 * values[arg]}")
-        elif kind == "cvs" and arg not in written:
-            if arg not in given_map:
-                raise SystemExit(f"statement: the contract of {name} has `cvs` argument {arg} without `requires {arg}[i] == ...`")
-            len_arg, ch, _ = given_map[arg]
-            out.append(f"arg {arg} valarray {len_arg} {ch} 32")
-        # a run of words: read and written where an `ensures` speaks of it, only read where none does
-        elif kind in KINDS and KINDS[kind][0] is not None:
-            if arg in written: inout_args.add(arg)
-            out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {KINDS[kind][0]}")
-        # a record in memory: read and written where an `ensures` speaks of it, only read where none does
-        elif arg in laid:
-            if arg in written: inout_args.add(arg)
-            out.append(f"arg {arg} {'inout' if arg in written else 'fixed'} {laid[arg][0]}")
-        elif kind == "any" and arg not in written: out.append(f"arg {arg} number")
         else: raise SystemExit(f"statement: {name}: an argument of a kind the verifier in Lean does not read yet: {arg}: {kind}")
-    for arg, kind in c["args"]:
-        if kind in BOUNDS: out.append(f"below {arg} {BOUNDS[kind]}")
-        # (what a layout asks of the numbers in a record is asked at entry of a record that is only read; of
-        # one that is written it is part of what `ensures` says: `record_words`)
-        if arg in laid and arg not in written: out += laid[arg][2]
-    for what, more in c["needs"]:
+    for what in c["needs"]:
         if not re.fullmatch(r"[a-z0-9]+", what): raise SystemExit(f"statement: the contract of {name} has a `needs` line the verifier in Lean does not read yet")
-        if more is None: out.append(f"needs {what}")
-        # `needs avx512 if plat == 5`: on the condition that an argument in a register is a number
-        elif (more[0] == "bin" and more[1] == "==" and more[2][0] == "name" and more[2][1] in num_args
-              and more[3][0] == "num" and 0 <= more[3][1] < 2 ** 64): out.append(f"needsif {what} {more[2][1]} {more[3][1]}")
-        else: raise SystemExit(f"statement: the contract of {name} has a `needs` line with a condition the verifier in Lean does not read yet")
+        out.append(f"needs {what}")
     def _fmt_req_expr(ex):
         if not isinstance(ex, tuple) or not ex:
             return str(ex)
@@ -711,8 +605,6 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
                 f"statement: the contract of {name} has a `requires` the verifier in Lean does not read yet: "
                 f"`requires {_fmt_req_expr(e)}` ({_req_why(e)})"
             )
-    for key in ("calls", "conditions"):
-        if c[key]: raise SystemExit(f"statement: the contract of {name} has `{key}`, which the verifier in Lean does not read yet")
     if c["decreases"]:
         if c["decreases"][0] == "name" and c["decreases"][1] in num_args:
             out.append(f"fndecreases {c['decreases'][1]}")
@@ -762,13 +654,12 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # for a run that a `hidden` line names; and the register of a number given is not marked, but for a number
     # that a `hidden` line names. So a run that is only read, and a number, that `trace depends on` does not
     # name is `hidden`.
-    # (An address is never hidden: the function reads or writes there, so it shows. The addresses a table holds
-    # are numbers given and read as addresses: a table is never hidden. Of a run that is written nothing is
-    # asked: what is read of it is taken as marked.)
+    # (An address is never hidden: the function reads or writes there, so it shows. Of a run that is written
+    # nothing is asked: what is read of it is taken as marked.)
     out_only = set(written) - inout_args
     for arg in c["trace"]:
         if arg not in names: raise SystemExit(f"statement: the contract of {name}: `trace depends on {arg}`, and {arg} is no argument")
-    out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in out_only and arg not in tables]
+    out += [f"hidden {arg}" for arg in addresses if arg not in c["trace"] and arg not in out_only]
     out += [f"hidden {arg}" for arg in names if arg in num_args and arg not in c["trace"]]
     if [arg for arg in out_only if arg in c["trace"] and arg not in kinds]: raise SystemExit(f"statement: the contract of {name}: the trace depends on a run it writes: the verifier in Lean does not read that yet")
     def _free_names(e, bound=frozenset()):
@@ -782,9 +673,6 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         if tag == "each":
             # ("each", body, var, lo, hi)
             return _free_names(e[3], bound) | _free_names(e[4], bound) | _free_names(e[1], bound | {e[2]})
-        if tag == "the":
-            # ("the", which, var, among, cond)
-            return _free_names(e[3], bound) | _free_names(e[4], bound | {e[2]})
         if tag == "with":
             res = _free_names(e[1], bound)
             for k_e, v_e in e[2]:
@@ -803,10 +691,8 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     # A name in an expression of the contract that is no argument's and is a constant of the specification is
     # that constant (as in a definition).
     scope = Scope(consts, frozenset(names) | frozenset(kinds))
-    for g in c["given"]:
-        out.append(f"valspec {g['name']} {g['index']} " + sexp(by_kind(g["expr"], kinds, name), seqs, scope.with_name(g["index"])))
     for te in c.get("trace_exprs", []):
-        out.append("traceexpr " + sexp(te, seqs, scope))
+        out.append("traceexpr " + sexp(te, scope))
     if c.get("result_dep") is not None:
         if result is None:
             raise SystemExit(f"statement: the contract of {name} has `result depends on`, which applies only to `returns NAME` with no expression")
@@ -814,11 +700,11 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             if arg not in names:
                 raise SystemExit(f"statement: the contract of {name}: `result depends on {arg}`, and {arg} is no argument")
         res_allow = set(c["trace"]) | set(c["result_dep"])
-        res_hidden = [arg for arg in addresses if arg not in res_allow and arg not in out_only and arg not in tables]
+        res_hidden = [arg for arg in addresses if arg not in res_allow and arg not in out_only]
         res_hidden += [arg for arg in names if arg in num_args and arg not in res_allow]
         out.append("resultdep" + (" " + " ".join(res_hidden) if res_hidden else ""))
     if result is not None: out.append(f"result {result}")
-    elif r is not None: out.append("returns " + sexp(r, seqs, scope))
+    elif r is not None: out.append("returns " + sexp(r, scope))
     if c.get("ret_below") is not None: out.append(f"retbelow {c['ret_below']}")
     if c.get("ret_from"): out.append(f"retfrom {c['ret_from']}")
     for ob_run, ob_off, ob_sz, ob_bd in c.get("out_bounds", ()):
@@ -829,30 +715,8 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
     if result is not None:
         pf_scope = pf_scope.with_name(result)
     for pf in c.get("post_facts", ()):
-        out.append("postfact " + sexp_assert(pf, seqs, pf_scope))
+        out.append("postfact " + sexp_assert(pf, pf_scope))
     for leaf in c["leaves"]:
-        if leaf["name"] in values and leaf["index"] is not None and leaf["cond"] is None and leaf["part"] is None:
-            # `ensures NAME[i] = E for i in 0..N`, NAME being N chaining values: for each k from 0 to N - 1, the
-            # 32 bytes of the value of number k (from byte 32 * k of the run on) are those of the words of E
-            # with k for i. One line a value: `ensuresw NAME FIRST COUNT …`, a part of the run.
-            count, var = values[leaf["name"]], leaf["index"]
-            if leaf["each"] != (("num", 0), ("num", count)) or var in names or var in kinds:
-                raise SystemExit(f"statement: the contract of {name} has an `ensures` of each of some values that is not of all of them, or counts by a name given before")
-            for k in range(count):
-                e = by_kind(with_number(leaf["expr"], var, k, name), kinds, name)
-                out.append(f"ensuresw {leaf['name']} {32 * k} 32 " + sexp(("call", "bytes_of", [e]), seqs, scope))
-            continue
-        if leaf["index"] is not None or leaf["each"] is not None or leaf["cond"] is not None:
-            raise SystemExit(f"statement: the contract of {name} has an `ensures` of a form the verifier in Lean does not read yet")
-        if leaf["name"] in laid:
-            # a whole record: its bytes are those of its fields' words, one field after another
-            if leaf["part"] is not None: raise SystemExit(f"statement: the contract of {name} has an `ensures` of a part of a record, which the verifier in Lean does not read yet")
-            # (the record said is had once, by a `let`: each field's words are then of that one value)
-            kind = dict(c["args"])[leaf["name"]]
-            whole = fresh("record", {arg for arg, _ in c["args"]})
-            out.append(f"ensuresw {leaf['name']} (call bytes_of (let {whole} " + sexp(by_kind(leaf["expr"], kinds, name), seqs, scope) + " " +
-                       sexp(record_words(kind, layouts[kind], ("name", whole), name), seqs, scope.with_name(whole)) + "))")
-            continue
         if leaf["name"] in kinds:
             # a whole run of words: its bytes are those of the words said, the lowest byte of each first
             # (of a part of it: the bytes it begins at and how many it has come first)
@@ -860,7 +724,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             if leaf["part"] is not None:
                 lo, hi = (bound[1] for bound in leaf["part"])
                 part = f"{4 * lo} {4 * (hi - lo)} "
-            out.append(f"ensuresw {leaf['name']} {part}" + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), seqs, scope))
+            out.append(f"ensuresw {leaf['name']} {part}" + sexp(("call", "bytes_of", [by_kind(leaf["expr"], kinds, name)]), scope))
             continue
         arg_kind = arg_kind_map.get(leaf["name"])
         if (leaf['part'] is None and leaf['expr'][:2] == ('call', 'bytes_of')
@@ -868,7 +732,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
             # Explicit serialization of a word result uses the same word
             # rule as [N]u32, without changing a byte buffer's alignment.
             expr = by_kind(leaf['expr'], kinds, name) if kinds else leaf['expr']
-            out.append(f"ensuresw {leaf['name']} " + sexp(expr, seqs, scope))
+            out.append(f"ensuresw {leaf['name']} " + sexp(expr, scope))
             continue
         if kinds: raise SystemExit(f"statement: the contract of {name} has an `ensures` of bytes beside arguments of the kinds {', '.join(said)}: not read yet")
         if arg_kind is None:
@@ -887,7 +751,7 @@ def contract_lines(c, name, seqs={}, consts=(), layouts={}, is_arm64=False):
         else:
             count = int(m_fixed.group(1))
             lo, hi = leaf["part"] if leaf["part"] is not None else (("num", 0), ("num", count))
-        out.append(f"ensures {leaf['name']} {sexp(lo, seqs, scope)} {sexp(hi, seqs, scope)} {sexp(leaf['expr'], seqs, scope)}")
+        out.append(f"ensures {leaf['name']} {sexp(lo, scope)} {sexp(hi, scope)} {sexp(leaf['expr'], scope)}")
     if isinstance(c["stack"], int):
         out.append(f"stack {c['stack']}")
     elif isinstance(c["stack"], tuple) and c["stack"][0] == "grows":
@@ -976,12 +840,7 @@ def statement(spec_text, functions, *, headers=(), target=None):
     contract, a function after those it calls; then the definitions."""
     out = []
     spec = ode.Spec(spec_text)
-    seqs = sequences(spec)
     if len({arm64(obj) for obj, _ in functions}) > 1: raise SystemExit("statement: functions for x86-64 and for AArch64 in one statement")
-    # Nothing of the specification is left out without a word: what the account in Lean has no meaning for is refused.
-    # (A layout says nothing by itself: it is read where an argument of a function to be shown is of its kind.)
-    for what, there in (("a lemma", spec.lemmas), ("a kind", spec.kinds)):
-        if there: raise SystemExit(f"statement: the specification has {what} ({', '.join(map(str, list(there)[:3]))}), which the verifier in Lean does not read yet")
     # A function may read the read-only data of the program's object files. The statement gives each file's
     # bytes once, before the functions, with the boundary they lie on; what is shown holds wherever the
     # program is loaded (those bytes in memory, each file's at the address its instructions take).
@@ -999,7 +858,7 @@ def statement(spec_text, functions, *, headers=(), target=None):
         arm = arm64(functions[0][0]) if functions else target == 'arm64'
         if arm:
             out.append('machine arm64')
-        out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=arm)
+        out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=arm)
     for obj, symbol in ordered(functions, headers=headers):
         out.append(f"fn {symbol}")
         if arm64(obj):
@@ -1008,7 +867,7 @@ def statement(spec_text, functions, *, headers=(), target=None):
             for a, b, text, need in arm64_obj.read_with_needs(obj, symbol):
                 out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
             if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
-            out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=True)
+            out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=True)
             continue
         rows, rodata = kdecode.read_with_needs(obj, symbol, 0, 0)
         # A function that takes an address in its file's data says which file's it is (before its instructions).
@@ -1016,7 +875,7 @@ def statement(spec_text, functions, *, headers=(), target=None):
         for a, b, text, need in rows:
             out.append(f"i {a} {b} needs={need} {text}" if need else f"i {a} {b} {text}")
         if symbol not in spec.contracts: raise SystemExit(f"statement: no contract of {symbol} in the specification")
-        out += contract_lines(spec.contracts[symbol], symbol, seqs, spec.consts, spec.layouts, is_arm64=False)
+        out += contract_lines(spec.contracts[symbol], symbol, spec.consts, is_arm64=False)
     out += definitions(spec_text)
     return [one_line(l) for l in out]
 

@@ -4513,10 +4513,6 @@ theorem symEnvIn_bounded (c : Contract) {N : Nat} : ∀ (args : List (String × 
     rcases m with rfl | m
     · trivial
     · exact symEnvIn_bounded c args regs k (w + 1) (fun r' m' => hr r' (List.mem_cons_of_mem _ m')) nv m
-  | (n, .valArray _ _ _) :: args, r :: regs, k, w, hr => by
-    intro nv m
-    simp only [symEnvIn] at m
-    exact symEnvIn_bounded c args regs k w (fun r' m' => hr r' (List.mem_cons_of_mem _ m')) nv m
   | (n, .bytesConst _) :: args, r :: regs, k, w, hr => by
     intro nv m
     simp only [symEnvIn, List.mem_cons] at m
@@ -4557,8 +4553,6 @@ theorem symEnvIn_valid (ctx : Ctx) (s0 : State) (ρ : Nat → Int) :
       simp [SVal.valid, ← h0]
     · exact symEnvIn_valid ctx s0 ρ args regs k (w + 1) (fun j => by
         have h := hw (j + 1); simp only [outsIn, List.getElem?_cons_succ] at h; rw [h]; congr 1; omega) nv m
-  | (_, .valArray _ _ _) :: args, _ :: regs, k, w, hw =>
-    symEnvIn_valid ctx s0 ρ args regs k w (fun j => by simpa [outsIn] using hw j)
   | (_, .bytesConst _) :: args, _ :: regs, k, w, hw => fun nv m => by
     rcases List.mem_cons.mp m with rfl | m
     · trivial
@@ -4607,12 +4601,6 @@ theorem semEnv_symEnvIn (ctx : Ctx) (s0 : State) (ρ : Nat → Int) {N : Nat} (h
     simp only [outsIn, List.getElem?_cons_zero, Nat.add_zero] at h0
     simp only [symEnvIn, envIn, semEnv, List.map_cons, semv, ← h0] at ih ⊢
     rw [ih]
-  | (n, .valArray _ _ _) :: args, r :: regs, k, w, hr, hj, hw => by
-    have ih := semEnv_symEnvIn ctx s0 ρ hρ args regs k w (fun r' m' => hr r' (List.mem_cons_of_mem _ m'))
-      (by intro j; have := hj j; simpa only [regionsIn] using this)
-      (by intro j; have := hw j; simpa only [outsIn] using this)
-    simp only [symEnvIn, envIn]
-    exact ih
   | (n, .bytesConst cnt) :: args, r :: regs, k, w, hr, hj, hw => by
     have ih := semEnv_symEnvIn ctx s0 ρ hρ args regs (k + 1) w (fun r' m' => hr r' (List.mem_cons_of_mem _ m'))
       (by intro j

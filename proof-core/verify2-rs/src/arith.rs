@@ -135,7 +135,8 @@ pub fn r_var(idx: usize) -> Row {
     Row { c: Int::zero(), v: vec![(idx, Int::one())] }
 }
 
-/// Build a canonical sparse `Row` from a dense coefficient list (e.g. `.proof` `r` rows).
+/// Build a canonical sparse `Row` from a dense coefficient list.
+#[cfg(test)]
 pub fn r_new(c: Int, dense: Vec<Int>) -> Row {
     let v = dense
         .into_iter()

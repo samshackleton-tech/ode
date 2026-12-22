@@ -18,7 +18,7 @@ use crate::expr::{
     assume_facts_many, cells_shown, check_ensure_bytes_w, check_ensure_mut, check_ensuresw,
     check_fact, each_of_strided, entail, entail_eq, eval_sexpr, eval_sexpr_assume, eval_sexpr_num,
     eval_slist, expand_eq, filled_bytes, has_seq_held, is_each_def, lanes_shown, linpre_row,
-    mut_shown, quot_rem, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells,
+    mut_shown, range_shown, refute_dead, resolve_each_call, suppose_lanes_cells,
     suppose_mut, suppose_range, sym_reveal_reg, wrote_at, wrote_at_with, DEEP,
 };
 use crate::parser::{
@@ -99,9 +99,8 @@ fn check_place_clauses(ctx: &FnCtx<'_>, pl: &Place, st: &SymState, kind: &str) -
     let issue = if !pl.keep.contains(ctx.sp_reg) {
         "keep must include the stack pointer"
     } else if pl.names.iter().any(|(_, rn)| !st.regs.contains_key(rn))
-        || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o))
-        || (!pl.cells.is_empty() && !ctx.val_arrays_list.is_empty()) {
-        "invalid name, slot or cell clause"
+        || pl.frame_vars.iter().any(|(_, o)| !st.stack_mem.contains_key(o)) {
+        "invalid name or slot clause"
     } else { return Ok(()); };
     Err(format!("at {kind} {} {issue}", pl.pc))
 }
@@ -1287,7 +1286,7 @@ fn explore(
         let Some((row, bind)) = ctx.table.find(&ins_toks) else {
             return Err(format!("no table row matches `{row_text}`"));
         };
-        check_instr_need(ctx, &st, need_opt.as_deref())?;
+        check_instr_need(ctx, need_opt.as_deref())?;
 
         let mut next_pc = nxt;
         for stmt in &row.effect {
@@ -1648,9 +1647,6 @@ fn explore(
                         if (c.machine == "arm64") != ctx.is_arm {
                             return Err(format!("tail callee `{tval_str}` targets a different machine"));
                         }
-                        if !c.lanes.is_empty() {
-                            return Err(format!("tail callee `{tval_str}` with lane table not allowed"));
-                        }
                         if !c.post_facts.is_empty() || !ctx.fn_decl.post_facts.is_empty() {
                             return Err(format!("tail call with `postfact` not supported"));
                         }
@@ -1939,7 +1935,6 @@ fn verify_fn_pass(
     let mut fixeds_list: Vec<(String, usize, usize)> = Vec::new();
     let mut inouts_list: Vec<(String, usize, usize)> = Vec::new();
     let mut regions_list: Vec<(usize, RegionLen)> = Vec::new();
-    let mut val_arrays_list: Vec<(String, usize, usize, usize, usize)> = Vec::new();
 
     for (idx, a) in fn_decl.args.iter().enumerate() {
         let areg = &arg_regs[idx];
@@ -1982,13 +1977,6 @@ fn verify_fn_pass(
                 fixeds_list.push((a.name.clone(), ridx, cnt));
                 buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
             }
-            ArgKind::ValArray { len_name, chunk, elem } => {
-                let Some(&lidx) = arg_reg_idx_by_name.get(len_name) else {
-                    return Err(format!("array `{}` names no such length `{len_name}`", a.name));
-                };
-                val_arrays_list.push((a.name.clone(), ridx, lidx, *chunk as usize, *elem as usize));
-                buf_clean.insert(a.name.clone(), !hidden.contains(&a.name));
-            }
             ArgKind::Number => {
                 env.insert(a.name.clone(), SpecVal::Row(regs[areg].clone()));
             }
@@ -2002,19 +1990,6 @@ fn verify_fn_pass(
     word_runs.extend_from_slice(&inouts_list);
     for &(r, _) in &regions_list {
         word_runs.push((String::new(), r, 0));
-    }
-    for (nm, r, _, _, _) in &val_arrays_list {
-        word_runs.push((nm.clone(), *r, 0));
-    }
-
-    let lanes_map: HashMap<&str, &str> = fn_decl.lanes.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let mut tables_by_j: HashMap<usize, (String, usize, usize)> = HashMap::new();
-    for (j_f, (fnm, _, fcnt)) in fixeds_list.iter().enumerate() {
-        if let Some(&l_nm) = lanes_map.get(fnm.as_str()) {
-            if let Some(&l_idx) = arg_reg_idx_by_name.get(l_nm) {
-                tables_by_j.insert(j_f, (fnm.clone(), fcnt / 8, l_idx));
-            }
-        }
     }
 
     let mut callee_saved_vec: Vec<usize> = callee_keeps_vec_set(is_arm, fn_decl).into_iter().collect();
@@ -2039,9 +2014,6 @@ fn verify_fn_pass(
             ArgKind::Out(cnt_s) | ArgKind::Fixed(cnt_s) | ArgKind::Inout(cnt_s) => {
                 let cnt = parse_int(cnt_s)?;
                 facts.push(r_sub(&r_const(m64_plus_1.clone()), &r_add(&regs[reg], &r_const(cnt))));
-            }
-            ArgKind::ValArray { len_name, .. } if !matches!(env.get(len_name), Some(SpecVal::Row(_))) => {
-                return Err(format!("array `{}` length `{len_name}` is not a number argument", a.name));
             }
             _ => {}
         }
@@ -2115,7 +2087,6 @@ fn verify_fn_pass(
         known_load: HashMap::new(),
         known_load_of: HashMap::new(),
         known_div_rem: HashMap::new(),
-        known_block: Vec::new(),
         known_held: KnownMap::new(),
         known_held_b: KnownMap::new(),
         known_use: KnownMap::new(),
@@ -2150,9 +2121,7 @@ fn verify_fn_pass(
         fixeds_list,
         inouts_list,
         regions_list,
-        val_arrays_list,
         word_runs,
-        tables_by_j,
         arg_reg_idx_by_name,
         align_vars,
         hidden,
@@ -2176,20 +2145,6 @@ fn verify_fn_pass(
     }
     for (k, terms) in &fn_decl.linpre {
         state.facts.push(linpre_row(k, terms, |nm| ctx.entry_arg(nm))?);
-    }
-    for &(_, vr, vl, vch, vel) in &ctx.val_arrays_list {
-        let (q_va, _) = quot_rem(&r_var(vl), &Int::from(vch), &mut state, true);
-        state.facts.push(r_sub(
-            &r_const_u64(M64_U64),
-            &r_add(&r_var(vr), &r_scale_i64(vel as i64, &q_va)),
-        ));
-    }
-    let slot_sz = if is_arm { 0 } else { 8 };
-    let max_64_sub_64 = pow2(64) - Int::from(64);
-    for &(_, cnt8, l_idx) in ctx.tables_by_j.values() {
-        if cnt8 > 0 && fn_decl.stack + slot_sz > 0 {
-            state.facts.push(r_sub(&r_const(max_64_sub_64.clone()), &r_scale_i64(64, &r_var(l_idx))));
-        }
     }
 
     let mut stream = ProofStream::new(&proof.items);
@@ -2232,7 +2187,7 @@ pub(crate) fn verify_after(
         if proven.contains_key(&fn_decl.name) {
             return Err(format!("two functions are named `{}`", fn_decl.name));
         }
-        for w in fn_decl.needs.iter().chain(fn_decl.needsif.iter().map(|(w, _, _)| w)) {
+        for w in &fn_decl.needs {
             if !table.has_feature(w) {
                 return Err(format!("unknown processor feature `{w}` (in `{}`)", fn_decl.name));
             }
@@ -2644,9 +2599,7 @@ i 8 12 .ret
             fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
-            val_arrays_list: Vec::new(),
             word_runs: Vec::new(),
-            tables_by_j: HashMap::new(),
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),
             hidden: HashSet::new(),
@@ -2777,9 +2730,7 @@ i 8 12 .ret
             fixeds_list: Vec::new(),
             inouts_list: Vec::new(),
             regions_list: Vec::new(),
-            val_arrays_list: Vec::new(),
             word_runs: Vec::new(),
-            tables_by_j: HashMap::new(),
             arg_reg_idx_by_name: HashMap::new(),
             align_vars: HashMap::new(),
             hidden: HashSet::new(),
