@@ -7381,7 +7381,12 @@ def keyToSVal (ctx : Ctx) (s : Sym) : Key → Option SVal
   | .wbytes ids =>
     match s.frameRuns.find? (fun fr => fr.byteLen == 4 * ids.length && frameRunIds s fr.off (fr.byteLen / 4) 0 == some ids) with
     | some fr => some (.seq fr.len fr.f fr.args fr.elemBytes)
-    | none => none
+    | none =>
+      match s.muts.find? (fun (mk, _) => match mk with
+          | .frame cw n => n == 4 * ids.length && frameRunIds s cw (n / 4) 0 == some ids
+          | .out _ => false) with
+      | some (_, mv, _) => some mv
+      | none => none
   | _ => none
 
 def frameArgOf (ctx : Ctx) (x : String) (env : List (String × SVal)) : SExpr → Option (Option SVal)

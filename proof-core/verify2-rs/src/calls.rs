@@ -877,7 +877,18 @@ fn key_to_spec_val(ctx: &FnCtx<'_>, st: &SymState, k: &FlatKey) -> Option<SpecVa
                 fr.byte_len() == 4 * ids.len()
                     && frame_run_ids(st, fr.off, fr.byte_len() / 4).as_deref() == Some(ids.as_slice())
             })
-            .map(|fr| SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes)),
+            .map(|fr| SpecVal::Seq(fr.len, fr.f.clone(), fr.args.clone(), fr.elem_bytes))
+            .or_else(|| {
+                st.muts.iter().find_map(|(mk, (mv, _))| match mk {
+                    MutKey::Frame(cw, n)
+                        if *n == 4 * ids.len()
+                            && frame_run_ids(st, *cw, *n / 4).as_deref() == Some(ids.as_slice()) =>
+                    {
+                        Some(mv.clone())
+                    }
+                    _ => None,
+                })
+            }),
         _ => None,
     }
 }

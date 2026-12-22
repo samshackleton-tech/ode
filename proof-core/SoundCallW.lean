@@ -4125,7 +4125,45 @@ private theorem keyToSVal_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s :
   | wbytes ids =>
     simp only [keyToSVal] at h
     cases hfrf : s.frameRuns.find? (fun fr => fr.byteLen == 4 * ids.length && frameRunIds s fr.off (fr.byteLen / 4) 0 == some ids) with
-    | none => simp only [hfrf] at h; cases h
+    | none =>
+      simp only [hfrf] at h
+      split at h
+      · next _ mk mv bc hmf =>
+        simp only [Option.some.injEq] at h; subst h
+        have hmem := List.mem_of_find?_eq_some hmf
+        have hpred := List.find?_some hmf
+        cases mk with
+        | out _ => simp at hpred
+        | frame cw n =>
+          simp only [Bool.and_eq_true, beq_iff_eq] at hpred
+          obtain ⟨hn_eq, hfri⟩ := hpred
+          obtain ⟨base, n', bs, hloc, _, hvalid, hsem, hblen, hmem_bs⟩ := H.muts (.frame cw n) mv bc hmem
+          obtain ⟨hn'_eq, _, hcw_lo, hcw_hi, hbase_eq⟩ := hloc
+          rw [hn'_eq] at hblen hcw_hi
+          refine ⟨wf.muts (.frame cw n) mv bc hmem, hvalid, ?_⟩
+          obtain ⟨hids_len, hwords⟩ := frameRunIds_sound H wf hst cw (n / 4) 0 hfri
+          have hwb := wordBytes_range st.mem (ids.map (den (inpOf ctx s0) ρ s.terms)) ((s0.reg RSP : Int) + cw).toNat
+            (fun j hj bb hbb => by
+              have hj' : j < ids.length := by simpa using hj
+              obtain ⟨_, _, _, hld⟩ := hwords j (by omega)
+              obtain ⟨hlo0, _, _, _⟩ := hwords 0 (by omega)
+              have haddr : ((s0.reg RSP : Int) + (cw + 4 * ((0 + j : Nat) : Int))).toNat =
+                  ((s0.reg RSP : Int) + cw).toNat + 4 * j := by omega
+              rw [haddr] at hld
+              rw [getD_of_lt _ _ hj, List.getElem_map, ← getD_of_lt _ _ hj', ← hld]
+              exact (load4_byteAt st.mem _ bb hbb (fun _ _ => Fin.isLt _)).symm)
+          rw [List.length_map, ← hn_eq] at hwb
+          simp only [hsem, Val.bytes, Key.val, ← hwb]
+          congr 1
+          apply List.ext_getElem
+          · simp [hblen]
+          · intro k hk1 hk2
+            simp only [List.getElem_map, List.getElem_range]
+            have hkb : k < bs.length := by simpa using hk1
+            have := hmem_bs k hkb
+            rw [hbase_eq] at this
+            exact congrArg (fun x : Nat => Val.int x) this.symm
+      · simp at h
     | some fr =>
       simp only [hfrf, Option.some.injEq] at h; subst h
       have hmem := List.mem_of_find?_eq_some hfrf

@@ -189,5 +189,64 @@ extern "C" fn caller_const(out d: [2]u32, buf: []vartime u8, a: [2]u32)
                         self.assertNotEqual(v, "shown", ("slice", arch, idx, cidx, v))
 
 
+    def test_06_chained_bytes_of_local_frame_to_byte_callee(self):
+        """Chaining two byte-output callees through local stack frames resolves `Key.wbytes` via `s.muts`."""
+        tmpl = """spec fn f1(x: [8]u8) -> [8]u8 {{
+    [u8(x[0] ^ 3), x[1], x[2], x[3], x[4], x[5], x[6], x[7]]
+}}
+spec fn f2(x: [8]u8) -> [8]u8 {{
+    [x[0], u8(x[1] ^ 5), x[2], x[3], x[4], x[5], x[6], x[7]]
+}}
+spec fn put0(d: [8]u8, x: [8]u8) -> [8]u8 {{
+    d with [0: x[0], 1: x[1]]
+}}
+fn step1(out d: [8]u8, x: [8]u8)
+    ensures d == f1(x)
+    stack(0)
+{{
+    d[0] := x[0] ^ 3
+    unroll i in 1..8 {{ d[i] := x[i] }}
+}}
+fn step2(out d: [8]u8, x: [8]u8)
+    ensures d == f2(x)
+    stack(0)
+{{
+    d[0] := x[0]
+    d[1] := x[1] ^ 5
+    unroll i in 2..8 {{ d[i] := x[i] }}
+}}
+fn byte_leaf(mut d: [8]u8, x: [8]u8)
+    ensures d == put0(old(d), x)
+    stack(0)
+{{
+    d[0] := x[0]
+    d[1] := x[1]
+}}
+extern "C" fn caller(mut d: [8]u8, x: [8]u8)
+    ensures d == put0(old(d), {want})
+    stack(64)
+{{
+    var tmp1: [8]u8
+    var tmp2: [8]u8
+    step1(out tmp1, x)
+    step2(out tmp2, tmp1)
+    byte_leaf(mut d, tmp2)
+}}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as d:
+                for want, expect in (("f2(f1(x))", "shown"), ("f1(f1(x))", "not shown")):
+                    p = Path(d) / f"chain_{expect.replace(' ', '_')}.ode"
+                    p.write_text(tmpl.format(want=want))
+                    v = ode_tool.run_check(
+                        str(p), fn_names=["step1", "step2", "byte_leaf", "caller"],
+                        target=arch, verifier="both",
+                    )["verdict"]
+                    if expect == "shown":
+                        self.assertEqual(v, "shown", (arch, want, v))
+                    else:
+                        self.assertNotEqual(v, "shown", (arch, want, v))
+
+
 if __name__ == "__main__":
     unittest.main()
