@@ -1,0 +1,193 @@
+// Pure-Ode AArch64 table-driven `.text` verifier (`needs=none`, O(1) stack).
+//
+// Composes `arm64_tab_parse.ode` (1-pass streaming `arm64.tab` parser) and
+// `arm64_tab_decode.ode` (table-driven 32-bit instruction decoder) to validate
+// an entire AArch64 `.text` section directly against raw `arm64/arm64.tab` text.
+
+use ps = "arm64_tab_parse_spec.ode"
+use ds = "arm64_tab_decode_spec.ode"
+use ts = "arm64_tab_text_spec.ode"
+use tp = "arm64_tab_parse.ode"
+use td = "arm64_tab_decode.ode"
+
+fn get_u32_sl_fn(b: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
+    requires off + 4 <= b.len
+    ensures result == ts.get_u32_sl(b, off)
+    stack(64)
+    calling { preserves_all }
+{
+    let b0 = u64(b[off])
+    let b1 = u64(b[off + 1])
+    let b2 = u64(b[off + 2])
+    let b3 = u64(b[off + 3])
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn put_u64_out_fn(mut r: [16]vartime u8, off: vartime u64 in 0..9, v: vartime u64)
+    ensures r == ts.put_u64_out(old(r), off, v)
+    stack(64)
+    calling { preserves_all }
+{
+    r[off] := u8(v & 255)
+    r[off + 1] := u8((v >> 8) & 255)
+    r[off + 2] := u8((v >> 16) & 255)
+    r[off + 3] := u8((v >> 24) & 255)
+    r[off + 4] := u8((v >> 32) & 255)
+    r[off + 5] := u8((v >> 40) & 255)
+    r[off + 6] := u8((v >> 48) & 255)
+    r[off + 7] := u8((v >> 56) & 255)
+}
+
+fn init_dbuf_fn(out dbuf: [96]vartime u8)
+    ensures dbuf == ts.zero96()
+    stack(32)
+{
+    for i in 0..96
+        invariant dbuf[0..i] == ts.zero96()[0..i]
+    {
+        dbuf[i] := 0
+    }
+}
+
+fn init_tab_fn(out tab: [8192]vartime u8)
+    ensures tab == ts.zero8192()
+    stack(32)
+{
+    for i in 0..8192
+        invariant tab[0..i] == ts.zero8192()[0..i]
+    {
+        tab[i] := 0
+    }
+}
+
+fn get_u64_out_fn(r: [16]vartime u8, off: vartime u64 in 0..9) -> vartime u64
+    ensures result == ts.get_u64_out(r, off)
+    stack(96)
+    calling { preserves_all }
+{
+    let b0 = u64(r[off])
+    let b1 = u64(r[off + 1])
+    let b2 = u64(r[off + 2])
+    let b3 = u64(r[off + 3])
+    let b4 = u64(r[off + 4])
+    let b5 = u64(r[off + 5])
+    let b6 = u64(r[off + 6])
+    let b7 = u64(r[off + 7])
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+        + b4 * 4294967296 + b5 * 1099511627776
+        + b6 * 281474976710656 + b7 * 72057594037927936
+}
+
+fn make_out_fn(mut r: [16]vartime u8, status: vartime u64, count: vartime u64)
+    ensures r == ts.make_out(old(r), status, count)
+    stack(128)
+{
+    put_u64_out_fn(mut r, 0, status)
+    put_u64_out_fn(mut r, 8, count)
+}
+
+fn matched_way_fn(
+    tab: [8192]vartime u8,
+    nways: vartime u64 in 0..=127,
+    insn: vartime u32,
+) -> vartime u64
+    ensures result == ts.matched_way(tab, nways, u64(insn))
+    stack(21248)
+{
+    var dbuf: [96]vartime u8 align(16)
+    init_dbuf_fn(out dbuf)
+    td.arm64_decode_word(mut dbuf, tab, nways, insn)
+    return td.get_u64_res_fn(dbuf, 11)
+}
+
+fn step_insn_fn(
+    mut out_r: [16]vartime u8,
+    tab: [8192]vartime u8,
+    nways: vartime u64 in 0..=127,
+    code: []vartime u8,
+    i: vartime u64,
+)
+    requires i * 4 + 4 <= code.len
+    requires disjoint(out_r, tab, 1)
+    requires disjoint(out_r, code, 1)
+    ensures out_r == ts.step_insn(tab, nways, code, old(out_r), i)
+    stack(21504)
+{
+    let st = get_u64_out_fn(out_r, 0)
+    if st != 0 { return }
+    let insn = get_u32_sl_fn(code, i * 4)
+    let matched = matched_way_fn(tab, nways, u32(insn))
+    if matched >= nways {
+        make_out_fn(mut out_r, 3, i)
+        return
+    }
+    make_out_fn(mut out_r, 0, i + 1)
+}
+
+fn decode_prefix_fn(
+    mut out_r: [16]vartime u8,
+    tab: [8192]vartime u8,
+    frame(x86_64) nways: vartime u64 in 0..=127,
+    code: []vartime u8,
+    ninsns: vartime u64,
+)
+    requires ninsns * 4 <= code.len
+    requires disjoint(out_r, tab, 1)
+    requires disjoint(out_r, code, 1)
+    ensures out_r == ts.decode_prefix(tab, nways, code, old(out_r), ninsns)
+    stack(22016)
+{
+    for i in 0..ninsns
+        invariant out_r == ts.decode_prefix(tab, nways, code, old(out_r), i)
+        decreases ninsns - i
+    {
+        step_insn_fn(mut out_r, tab, nways, code, i)
+    }
+}
+
+fn tab_nways_fn(tab: [8192]vartime u8) -> vartime u64 in 0..256
+    ensures result == ts.tab_nways(tab)
+    stack(32)
+{
+    let n: vartime u64 = tab[8129]
+    return n
+}
+
+fn check_text_parsed_fn(
+    mut out_r: [16]vartime u8,
+    tab: [8192]vartime u8,
+    code: []vartime u8,
+)
+    requires disjoint(out_r, tab, 1)
+    requires disjoint(out_r, code, 1)
+    ensures out_r == ts.check_text_parsed(old(out_r), tab, code)
+    stack(22528)
+{
+    let nways = tab_nways_fn(tab)
+    if nways > 127 {
+        make_out_fn(mut out_r, 1, 0)
+        return
+    }
+    if (code.len & 3) != 0 {
+        make_out_fn(mut out_r, 2, 0)
+        return
+    }
+    make_out_fn(mut out_r, 0, 0)
+    decode_prefix_fn(mut out_r, tab, nways, code, code.len >> 2)
+}
+
+extern "C" fn arm64_tab_check_text(
+    mut out_r: [16]vartime u8,
+    tab_src: []vartime u8,
+    code: []vartime u8,
+)
+    requires disjoint(out_r, tab_src, 1)
+    requires disjoint(out_r, code, 1)
+    ensures out_r == ts.check_text_parsed(old(out_r), ps.parse_all(ts.zero8192(), tab_src), code)
+    stack(32768)
+{
+    var tab: [8192]vartime u8 align(16)
+    init_tab_fn(out tab)
+    tp.arm64_tab_parse(mut tab, tab_src)
+    check_text_parsed_fn(mut out_r, tab, code)
+}
