@@ -5671,6 +5671,12 @@ def byteNum (ctx : Ctx) (s : Sym) : WVal → WVal
     | none => .pbyte r off
   | w => w
 
+/-- The unknown the state has for the byte at `r + off`, where it has one. -/
+def byteNumAt (ctx : Ctx) (s : Sym) (r : Nat) (off : Row) : Option WVal :=
+  match s.bytes.find? fun (_, j, o) => sameRow s.facts o off && (ctx.contract.regions[j]?.map Prod.fst) == some r with
+  | some (v, _, _) => some (.num (Lin.var v))
+  | none => none
+
 /-- The value of an expression on words (as `evalSpec` of the account has it on numbers), where it is
 followed: `none` where it is not. A use of a definition whose value the state knows (a called function's
 contract has said it) has that value; any other use is worked out by the definition. -/
@@ -5693,11 +5699,29 @@ def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) →
       match weval ctx look s fuel env a, weval ctx look s fuel env i with
       | some (.list l), some (.int k) => if 0 ≤ k then l[k.toNat]? else none
       | some (.run r n), some (.int k) => if 0 ≤ k ∧ k.toNat < n then some (.pbyte r k.toNat) else none
+      | some (.run r n), some (.num k) =>
+        if plain s.facts k && plain s.facts (Lin.sub (Lin.const ((n : Int) - 1)) k) then
+          byteNumAt ctx s r k
+        else none
       | some (.part r off n), some (.int k) => if 0 ≤ k ∧ k.toNat < n then some (.pbyte r (off + k.toNat)) else none
+      | some (.part r off n), some (.num k) =>
+        if plain s.facts k && plain s.facts (Lin.sub (Lin.const ((n : Int) - 1)) k) then
+          byteNumAt ctx s r (Lin.add (Lin.const off) k)
+        else none
+      | some (.region r l), some (.int k) =>
+        if 0 ≤ k ∧ plain s.facts (Lin.sub (Lin.var l) (Lin.const (k + 1))) = true then some (.pbyte r k.toNat) else none
+      | some (.region r l), some (.num k) =>
+        if plain s.facts k && plain s.facts (Lin.sub (Lin.var l) (Lin.add k (Lin.const 1))) then
+          byteNumAt ctx s r k
+        else none
       | some (.span r off slen), some (.int k) =>
         match Lin.isConst off with
         | some c => if 0 ≤ c ∧ 0 ≤ k ∧ plain s.facts (Lin.sub slen (Lin.const (k + 1))) = true then some (.pbyte r (c.toNat + k.toNat)) else none
         | none => none
+      | some (.span r off slen), some (.num k) =>
+        if plain s.facts k && plain s.facts (Lin.sub slen (Lin.add k (Lin.const 1))) then
+          byteNumAt ctx s r (Lin.add off k)
+        else none
       | _, _ => none
     | .call f args =>
       match wevalList (weval ctx look s fuel env) args with

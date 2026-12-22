@@ -1738,6 +1738,26 @@ theorem byteNum_sound (H : Holds ctx s0 ρ s st) {T : List Node} {w : WVal} {a :
     next => exact h
   next => exact h
 
+theorem byteNumAt_sound (H : Holds ctx s0 ρ s st) {T : List Node} {r : Nat} {off : Row} {w : WVal}
+    (ho : 0 ≤ ev ρ off) (h : byteNumAt ctx s r off = some w) :
+    WDen ctx s0 ρ T w (.int (s0.mem (s0.reg r + (ev ρ off).toNat))) := by
+  unfold byteNumAt at h
+  split at h
+  next v j o hf =>
+    simp only [Option.some.injEq] at h; subst h
+    have hm := List.mem_of_find?_eq_some hf
+    have hp := List.find?_some hf
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    obtain ⟨base, len, hr, _, _, hv⟩ := H.bytes v j o hm
+    rw [hr] at hp
+    have hb : base = r := by simpa using hp.2
+    have heo := sameRow_sound H.facts hp.1
+    rw [heo, hb] at hv
+    have key := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := T) (Lin.var v)
+    rw [ev_var, hv] at key
+    exact key
+  next => simp at h
+
 theorem byteNums_sound (H : Holds ctx s0 ρ s st) {T : List Node} : ∀ {vs : List WVal} {as : List Val},
     WDen ctx s0 ρ T (.list vs) (.list as) → WDen ctx s0 ρ T (.list (vs.map (byteNum ctx s))) (.list as)
   | [], _, h => by cases h; exact WDen.nil
@@ -2427,6 +2447,21 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
               refine ⟨Val.int (s0.mem (s0.reg r + k.toNat)), ?_, WDen.pbyte r k.toNat (hb k.toNat hk.2)⟩
               simp only [evalSpec, ea, ei]; rw [if_pos hk.1, List.getElem?_map, List.getElem?_range hk.2]; rfl
             next => simp at h
+        | num k =>
+          cases di
+          cases da with
+          | run _ _ hb =>
+            simp only at h
+            split at h
+            next hk =>
+              simp only [Bool.and_eq_true] at hk
+              have hk0 := plain_sound hk.1 ρ H.facts
+              have hkn := plain_sound hk.2 ρ H.facts
+              simp only [Row.holds, ev_sub, ev_const] at hk0 hkn
+              have hlt : (ev ρ k).toNat < n := by omega
+              refine ⟨Val.int (s0.mem (s0.reg r + (ev ρ k).toNat)), ?_, byteNumAt_sound H hk0 h⟩
+              simp only [evalSpec, ea, ei]; rw [if_pos hk0, List.getElem?_map, List.getElem?_range hlt]; rfl
+            next => simp at h
         | _ => simp at h
       | part r off n =>
         cases iv with
@@ -2442,6 +2477,57 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
               refine ⟨Val.int (s0.mem (s0.reg r + off + k.toNat)), ?_, ?_⟩
               · simp only [evalSpec, ea, ei]; rw [if_pos hk.1, List.getElem?_map, List.getElem?_range hk.2]; rfl
               · rw [← e]; exact WDen.pbyte r (off + k.toNat) (by rw [e]; exact hb k.toNat hk.2)
+            next => simp at h
+        | num k =>
+          cases di
+          cases da with
+          | part _ _ _ hb =>
+            simp only at h
+            split at h
+            next hk =>
+              simp only [Bool.and_eq_true] at hk
+              have hk0 := plain_sound hk.1 ρ H.facts
+              have hkn := plain_sound hk.2 ρ H.facts
+              simp only [Row.holds, ev_sub, ev_const] at hk0 hkn
+              have hlt : (ev ρ k).toNat < n := by omega
+              have hadd : 0 ≤ ev ρ (Lin.add (Lin.const off) k) := by rw [ev_add, ev_const]; omega
+              have e : s0.reg r + (ev ρ (Lin.add (Lin.const off) k)).toNat = s0.reg r + off + (ev ρ k).toNat := by
+                rw [ev_add, ev_const]; omega
+              refine ⟨Val.int (s0.mem (s0.reg r + off + (ev ρ k).toNat)), ?_, ?_⟩
+              · simp only [evalSpec, ea, ei]; rw [if_pos hk0, List.getElem?_map, List.getElem?_range hlt]; rfl
+              · rw [← e]; exact byteNumAt_sound H hadd h
+            next => simp at h
+        | _ => simp at h
+      | region r l =>
+        cases iv with
+        | int k =>
+          cases di
+          cases da with
+          | region _ _ hl hb =>
+            simp only at h
+            split at h
+            next hk =>
+              simp only [Option.some.injEq] at h; subst h
+              have hkl := plain_sound hk.2 ρ H.facts
+              simp only [Row.holds, ev_sub, ev_var, ev_const, hl] at hkl
+              have hlt : k.toNat < s0.reg l := by omega
+              refine ⟨Val.int (s0.mem (s0.reg r + k.toNat)), ?_, WDen.pbyte r k.toNat (hb k.toNat hlt)⟩
+              simp only [evalSpec, ea, ei]; rw [if_pos hk.1, List.getElem?_map, List.getElem?_range hlt]; rfl
+            next => simp at h
+        | num k =>
+          cases di
+          cases da with
+          | region _ _ hl hb =>
+            simp only at h
+            split at h
+            next hk =>
+              simp only [Bool.and_eq_true] at hk
+              have hk0 := plain_sound hk.1 ρ H.facts
+              have hkl := plain_sound hk.2 ρ H.facts
+              simp only [Row.holds, ev_sub, ev_add, ev_var, ev_const, hl] at hk0 hkl
+              have hlt : (ev ρ k).toNat < s0.reg l := by omega
+              refine ⟨Val.int (s0.mem (s0.reg r + (ev ρ k).toNat)), ?_, byteNumAt_sound H hk0 h⟩
+              simp only [evalSpec, ea, ei]; rw [if_pos hk0, List.getElem?_map, List.getElem?_range hlt]; rfl
             next => simp at h
         | _ => simp at h
       | span r off slen =>
@@ -2468,6 +2554,25 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
                 · simp only [evalSpec, ea, ei]; rw [if_pos hk.2.1, List.getElem?_map, List.getElem?_range hlt]; rfl
                 · rw [← e]; exact WDen.pbyte r (c.toNat + k.toNat) (s0.mem _).isLt
               next => simp at h
+        | num k =>
+          cases di
+          cases da with
+          | span _ _ _ ho hn =>
+            simp only at h
+            split at h
+            next hk =>
+              simp only [Bool.and_eq_true] at hk
+              have hk0 := plain_sound hk.1 ρ H.facts
+              have hkl := plain_sound hk.2 ρ H.facts
+              simp only [Row.holds, ev_sub, ev_add, ev_const] at hk0 hkl
+              have hlt : (ev ρ k).toNat < (ev ρ slen).toNat := by omega
+              have hadd : 0 ≤ ev ρ (Lin.add off k) := by rw [ev_add]; omega
+              have e : s0.reg r + (ev ρ (Lin.add off k)).toNat = s0.reg r + (ev ρ off).toNat + (ev ρ k).toNat := by
+                rw [ev_add]; omega
+              refine ⟨Val.int (s0.mem (s0.reg r + (ev ρ off).toNat + (ev ρ k).toNat)), ?_, ?_⟩
+              · simp only [evalSpec, ea, ei]; rw [if_pos hk0, List.getElem?_map, List.getElem?_range hlt]; rfl
+              · rw [← e]; exact byteNumAt_sound H hadd h
+            next => simp at h
         | _ => simp at h
       | _ => cases iv <;> simp at h
     | call f args =>

@@ -122,5 +122,72 @@ extern "C" fn caller(out d: [2]u32, buf: [4]u8, a: [2]u32)
                         self.assertNotEqual(v, "shown", (arch, want, v))
 
 
+    def test_05_dynamic_byte_index_in_word_mode(self):
+        """Dynamic byte indexing `buf[i]` on fixed arrays and slices works in word-mode specs."""
+        arr_tmpl = """spec fn mix(b: u8, a: [2]u32) -> [2]u32 {{
+    [a[0] +% u32(b), a[1] ^ u32(b)]
+}}
+fn leaf(out d: [2]u32, b: u8, a: [2]u32)
+    ensures d == mix(b, a)
+    stack(0)
+{{
+    d[0] := a[0] +% u32(b)
+    d[1] := a[1] ^ u32(b)
+}}
+extern "C" fn caller(out d: [2]u32, buf: [8]vartime u8, i: vartime u64 in 0..7, a: [2]u32)
+    ensures d == mix(buf[{idx}], a)
+    stack(32)
+{{
+    let b: u8 = buf[i]
+    leaf(out d, b, a)
+}}
+"""
+        slice_tmpl = """spec fn mix(b: u8, a: [2]u32) -> [2]u32 {{
+    [a[0] +% u32(b), a[1] ^ u32(b)]
+}}
+fn leaf(out d: [2]u32, b: u8, a: [2]u32)
+    ensures d == mix(b, a)
+    stack(0)
+{{
+    d[0] := a[0] +% u32(b)
+    d[1] := a[1] ^ u32(b)
+}}
+extern "C" fn caller_dyn(out d: [2]u32, buf: []vartime u8, i: vartime u64, a: [2]u32)
+    requires i + 1 < buf.len
+    ensures d == mix(buf[{idx}], a)
+    stack(32)
+{{
+    let b: u8 = buf[i]
+    leaf(out d, b, a)
+}}
+extern "C" fn caller_const(out d: [2]u32, buf: []vartime u8, a: [2]u32)
+    requires buf.len >= 4
+    ensures d == mix(buf[{cidx}], a)
+    stack(32)
+{{
+    let b: u8 = buf[2]
+    leaf(out d, b, a)
+}}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as d:
+                for idx, expect in (("i", "shown"), ("i + 1", "not shown")):
+                    p = Path(d) / f"arr_{expect.replace(' ', '_')}.ode"
+                    p.write_text(arr_tmpl.format(idx=idx))
+                    v = ode_tool.run_check(str(p), fn_names=["leaf", "caller"], target=arch, verifier="both")["verdict"]
+                    if expect == "shown":
+                        self.assertEqual(v, "shown", ("arr", arch, idx, v))
+                    else:
+                        self.assertNotEqual(v, "shown", ("arr", arch, idx, v))
+                for idx, cidx, expect in (("i", 2, "shown"), ("i + 1", 2, "not shown"), ("i", 3, "not shown")):
+                    p = Path(d) / f"sl_{idx.replace(' ', '')}_{cidx}.ode"
+                    p.write_text(slice_tmpl.format(idx=idx, cidx=cidx))
+                    v = ode_tool.run_check(str(p), fn_names=["leaf", "caller_dyn", "caller_const"], target=arch, verifier="both")["verdict"]
+                    if expect == "shown":
+                        self.assertEqual(v, "shown", ("slice", arch, idx, cidx, v))
+                    else:
+                        self.assertNotEqual(v, "shown", ("slice", arch, idx, cidx, v))
+
+
 if __name__ == "__main__":
     unittest.main()

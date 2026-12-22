@@ -2385,6 +2385,16 @@ pub fn byte_num(ctx: &FnCtx<'_>, st: &SymState, w: WVal) -> WVal {
     w
 }
 
+/// The unknown the state has for the byte at `r + off`, where it has one.
+pub fn byte_num_at(ctx: &FnCtx<'_>, st: &SymState, r: usize, off: &Row) -> Option<WVal> {
+    for ((name, o), v) in &st.byte_cache {
+        if ctx.arg_reg_idx_by_name.get(name) == Some(&r) && r_same_row(&st.facts, o, off) {
+            return Some(WVal::Num(v.clone()));
+        }
+    }
+    None
+}
+
 pub fn weval(
     ctx: &FnCtx<'_>,
     tab: &WordTab,
@@ -2526,9 +2536,44 @@ pub fn weval(
                     let ku = k.to_usize()?;
                     if ku < *n { Some(WVal::PByte(*r, ku)) } else { None }
                 }
+                (WVal::Run(r, n), WVal::Num(k)) => {
+                    if st.facts.plain(k)
+                        && st.facts.plain(&r_sub(&r_const_i64((*n as i64) - 1), k))
+                    {
+                        byte_num_at(ctx, st, *r, k)
+                    } else {
+                        None
+                    }
+                }
                 (WVal::Part(r, off, n), WVal::Int(k)) => {
                     let ku = k.to_usize()?;
                     if ku < *n { Some(WVal::PByte(*r, off + ku)) } else { None }
+                }
+                (WVal::Part(r, off, n), WVal::Num(k)) => {
+                    if st.facts.plain(k)
+                        && st.facts.plain(&r_sub(&r_const_i64((*n as i64) - 1), k))
+                    {
+                        byte_num_at(ctx, st, *r, &r_add(&r_const_u64(*off as u64), k))
+                    } else {
+                        None
+                    }
+                }
+                (WVal::Region(r, l), WVal::Int(k)) => {
+                    let ku = k.to_usize()?;
+                    if st.facts.plain(&r_sub(&l.row(), &r_const_u64((ku + 1) as u64))) {
+                        Some(WVal::PByte(*r, ku))
+                    } else {
+                        None
+                    }
+                }
+                (WVal::Region(r, l), WVal::Num(k)) => {
+                    if st.facts.plain(k)
+                        && st.facts.plain(&r_sub(&l.row(), &r_add(k, &r_const_u64(1))))
+                    {
+                        byte_num_at(ctx, st, *r, k)
+                    } else {
+                        None
+                    }
                 }
                 (WVal::Span(r, off_r, slen_r), WVal::Int(k)) => {
                     if off_r.v.is_empty() && !off_r.c.is_negative() && !k.is_negative() {
@@ -2539,6 +2584,15 @@ pub fn weval(
                         }
                     }
                     None
+                }
+                (WVal::Span(r, off_r, slen_r), WVal::Num(k)) => {
+                    if st.facts.plain(k)
+                        && st.facts.plain(&r_sub(slen_r, &r_add(k, &r_const_u64(1))))
+                    {
+                        byte_num_at(ctx, st, *r, &r_add(off_r, k))
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             }
