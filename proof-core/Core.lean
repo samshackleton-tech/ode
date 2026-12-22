@@ -2196,11 +2196,6 @@ def symOrKnown (s : Sym) (x y : Row) : V (EV × Sym) :=
                facts := ranged s.nvars ++ [Lin.sub v x, Lin.sub v y, Lin.sub (Lin.add x y) v] ++
                         bitWidthBound s.facts x y s.nvars ++ s.facts })
 
-/-- The least of 8, 16 and 32 for which the facts say at once that the number lies from 0 to below 2 to that
-power. -/
-def smallBits (facts : List Row) (x : Row) : Option Nat :=
-  [8, 16, 32].find? fun (j : Nat) => plain facts x && plain facts (Lin.sub (Lin.const (2 ^ j - 1)) x)
-
 /-- Detect disjoint bit-fields for `x | y`: `y` has an upper bound `0 ≤ u < 2^j` (`1 ≤ j ≤ 63`)
 while `x` is a multiple of `2^j`, so `x | y = x + y` holds identically without overflow.
 When `u = 0` (`y` is provably `0`), require `x` to have a non-constant shifted term (`!x.coeff.isEmpty`)
@@ -5233,22 +5228,6 @@ def quotOf (s : Sym) (x : Row) (m : Int) : Option Row :=
   | some q => some (Lin.var q)
   | none => if within s.facts (Lin.rest x m) m then some (Lin.const (x.constant / m)) else none
 
-/-- The bits of a number seen at once to lie below 2^j (j: 8, 16 or 32) and of a number `k` of the table that
-is 2^j or more, put together, where that is known without a new unknown (as `symOrSmall` makes it): `k`'s
-bits from bit j on, added to the first number (where `k` has no lower bit) or to the unknown the state
-knows as the first number's bits and `k`'s lower bits put together. -/
-def orSmall (s : Sym) (x : Row) (k : Int) : Option Row :=
-  match smallBits s.facts x with
-  | some j =>
-    if (2 : Int) ^ j ≤ k then
-      if k % 2 ^ j = 0 then some (Lin.add x (Lin.const k))
-      else
-        match knownOr x (Lin.const (k % 2 ^ j)) s.known with
-        | some v => some (Lin.add (Lin.var v) (Lin.const (k - k % 2 ^ j)))
-        | none => none
-    else none
-  | none => none
-
 /-- The quotient by 2^32, where it is known without a new unknown (as the halves of a register are found). -/
 def highOf (s : Sym) (r : Row) : Option Row :=
   if Lin.high r == Lin.const 0 && (Lin.isConst r).isNone then (divided s r W32i).map Lin.var
@@ -5313,7 +5292,7 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
             ((disjointOr s.facts s.known r (Lin.const m)).isSome ||
              (disjointOr s.facts s.known (Lin.const m) r).isSome) then
           some (.num (Lin.add r (Lin.const m)))
-        else (orSmall s r m).map .num
+        else none
   else if op == "&" then
     if m = 0 ∧ knownNonneg s r = true then some (.num (Lin.const 0))
     else match knownAnd r (Lin.const m) s.known with

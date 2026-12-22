@@ -2329,22 +2329,6 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
                     return Some(WVal::Num(r_add(r, &cm)));
                 }
             }
-            for jbits in [8u32, 16, 32] {
-                let powj = pow2(jbits);
-                if *m >= powj
-                    && st.facts.plain(r)
-                    && st.facts.plain(&r_sub(&r_const(&powj - Int::one()), r))
-                {
-                    let rem = rem_floor_pos(m, &powj);
-                    if rem.is_zero() {
-                        return Some(WVal::Num(r_add(r, &r_const(m.clone()))));
-                    }
-                    if let Some(kv2) = w_known_or(st, r, &r_const(rem.clone())) {
-                        return Some(WVal::Num(r_add(&kv2, &r_const(m - rem))));
-                    }
-                    break;
-                }
-            }
             None
         }
         "&" => {

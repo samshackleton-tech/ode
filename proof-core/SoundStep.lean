@@ -2959,20 +2959,6 @@ theorem or_small {x k j : Nat} (hx : x < 2 ^ j) : x ||| k = 2 ^ j * (k / 2 ^ j) 
   rw [Nat.or_div_two_pow, Nat.or_mod_two_pow, Nat.div_eq_of_lt hx, Nat.mod_eq_of_lt hx, Nat.zero_or] at h
   exact h
 
-/-- What `smallBits` finds: the number lies from 0 to below 2^j, and j is at most 32. -/
-theorem smallBits_sound {facts : List Row} {x : Row} {j : Nat} (h : smallBits facts x = some j) (ρ : Nat → Int)
-    (hf : ∀ f ∈ facts, f.holds ρ) : 0 ≤ ev ρ x ∧ ev ρ x < (2 : Int) ^ j ∧ j ≤ 32 := by
-  unfold smallBits at h
-  have hp := List.find?_some h
-  have hm := List.mem_of_find?_eq_some h
-  simp only [Bool.and_eq_true] at hp
-  have g1 := plain_sound hp.1 ρ hf
-  have g2 := plain_sound hp.2 ρ hf
-  simp only [ev_sub, ev_const] at g2
-  refine ⟨g1, by omega, ?_⟩
-  simp only [List.mem_cons, List.mem_nil_iff, or_false] at hm
-  rcases hm with rfl | rfl | rfl <;> decide
-
 /-- The remainder by 2^j of a number that is no less than zero, as a number of the machine. -/
 theorem emod_two_pow_toNat {k : Int} (k0 : 0 ≤ k) (j : Nat) : k % (2 : Int) ^ j = ((k.toNat % 2 ^ j : Nat) : Int) := by
   rw [Int.natCast_emod, Int.toNat_of_nonneg k0]; simp

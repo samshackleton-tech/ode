@@ -367,46 +367,6 @@ theorem quotOf_sound (H : Holds ctx s0 ρ s st) {x r : Row} {m : Int} (pos : 0 <
       rw [ev_const]; exact (rest_sound H pos hw).2
     next => cases h
 
-/-- What `orSmall` gives is the two numbers' bits put together. -/
-theorem orSmall_sound (H : Holds ctx s0 ρ s st) {x r : Row} {k : Int} (h : orSmall s x k = some r) :
-    0 ≤ ev ρ x ∧ 0 ≤ k ∧ ev ρ r = (((ev ρ x).toNat ||| k.toNat : Nat) : Int) := by
-  unfold orSmall at h
-  cases hj : smallBits s.facts x with
-  | none => simp [hj] at h
-  | some j =>
-    simp only [hj] at h
-    obtain ⟨x0, xlt, _⟩ := smallBits_sound hj ρ H.facts
-    split at h
-    next kge =>
-      have ppos : (0 : Int) < 2 ^ j := Int.pow_pos (by decide)
-      have k0 : 0 ≤ k := by omega
-      have ex := Int.toNat_of_nonneg x0
-      have ek := Int.toNat_of_nonneg k0
-      have small : (ev ρ x).toNat < 2 ^ j := Int.ofNat_lt.mp (by rw [ex]; simpa using xlt)
-      have split' := or_small (k := k.toNat) small
-      have kmod := emod_two_pow_toNat k0 j
-      have whole := Nat.div_add_mod k.toNat (2 ^ j)
-      refine ⟨x0, k0, ?_⟩
-      split at h
-      next h0 =>
-        injection h with h; subst h
-        have m0 : k.toNat % 2 ^ j = 0 := by rw [kmod] at h0; exact Int.natCast_eq_zero.mp h0
-        have e : (ev ρ x).toNat ||| k.toNat = (ev ρ x).toNat + k.toNat := by rw [split', m0, Nat.or_zero]; omega
-        rw [ev_add, ev_const, e]; omega
-      next h0 =>
-        cases hk : knownOr x (Lin.const (k % 2 ^ j)) s.known with
-        | none => simp [hk] at h
-        | some v =>
-          simp only [hk, Option.some.injEq] at h; subst h
-          have hv : ρ v = (((ev ρ x).toNat ||| (k.toNat % 2 ^ j) : Nat) : Int) := by
-            rcases knownOr_mem hk with mm | mm
-            · obtain ⟨_, _, g3⟩ := H.known _ mm
-              rw [g3, ev_const, kmod, Int.toNat_natCast]
-            · obtain ⟨_, _, g3⟩ := H.known _ mm
-              rw [g3, ev_const, kmod, Int.toNat_natCast, Nat.or_comm]
-          rw [ev_add, ev_const, ev_var, hv, split', kmod]; omega
-    next => cases h
-
 theorem highRow_sound (H : Holds ctx s0 ρ s st) {x : Row} (h : isWord32Row s (Lin.word x) = true) :
     ev ρ (Lin.high x) = ev ρ x / W32i := by
   have ⟨h0, h1⟩ := isWord32Row_sound H h
@@ -883,14 +843,7 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
           have hev : (((ev ρ r).toNat ||| m.toNat : Nat) : Int) = ev ρ (Lin.add r (Lin.const m)) := by
             rw [hor, ev_add, ev_const]; omega
           rw [hev]; exact WDen.num (Lin.add r (Lin.const m))
-        next =>
-          cases ho : orSmall s r m with
-          | none => simp [ho] at h
-          | some r' =>
-            simp only [ho, Option.map_some, Option.some.injEq] at h; subst h
-            obtain ⟨r0, m0, e⟩ := orSmall_sound H ho
-            refine ⟨.int (((ev ρ r).toNat ||| m.toNat : Nat) : Int), by simp [binop, r0, m0], ?_⟩
-            rw [← e]; exact WDen.num r'
+        next => cases h
       | some v =>
         simp only [hk, Option.some.injEq] at h; subst h
         have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
