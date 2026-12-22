@@ -5720,14 +5720,15 @@ def weval (ctx : Ctx) (look : Tab) (s : Sym) : Nat → List (String × WVal) →
           | some d => if d.params.length == vs.length then weval ctx look s fuel (d.params.zip vs) d.body else none
           | none => none
         else
-          match (flatKeys look vs).bind fun keys => heldIds s.facts f keys s.known with
+          let ks := flatKeys look (vs.map (byteNum ctx s))
+          match ks.bind fun keys => heldIds s.facts f keys s.known with
           | some ids => some (.list (ids.map fun i => WVal.word (.one i)))
           | none =>
-            match (flatKeys look vs).bind fun keys => heldBytes s.facts f keys s.known with
+            match ks.bind fun keys => heldBytes s.facts f keys s.known with
             | some ids => some (.wbytes ids)
             | none =>
               -- a use that has a number of its own is followed by that number
-              match (flatKeys look vs).bind fun keys => usedAs s.facts f keys s.known with
+              match ks.bind fun keys => usedAs s.facts f keys s.known with
               | some h => some (.use h)
               | none =>
                 match findDef ctx.defs f with
@@ -7250,7 +7251,7 @@ def callPromise (ctx : Ctx) (s : Sym) (T : Tab) (env : List (String × WVal)) (l
     .error "a called function's `ensures` that is not what a definition gives: not here yet"
   else match wevalList (weval ctx T { s with tab := T } WFUEL env) args, findDef ctx.defs g with
   | some vs, some d =>
-    match flatKeys T vs with
+    match flatKeys T (vs.map (byteNum ctx s)) with
     | some keys =>
       if !(keys.all (Key.ok s.nvars T.size)) then .error "what a called function's contract says of its arguments is not followed"
       else if d.params.length == keys.length then .ok ⟨lo, n, g, keys⟩

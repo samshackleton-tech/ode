@@ -12,7 +12,7 @@ use crate::arith::{
 };
 use crate::expr::{
     assume_facts_many, each_of_strided, entail, eval_place_mut, eval_sexpr_assume, eval_slist,
-    flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row,
+    byte_num, flat_keys, held_values, is_word32_row, is_wown, key_ok, linpre_row,
     parse_rec_body, rec_bound_facts, returns_record, run_at, sym_know,
     w_high_of, weval,
 };
@@ -1048,7 +1048,10 @@ fn call_promise<'a>(
         .iter()
         .map(|a| weval(ctx, &st.tab, st, wenv, a, 1000))
         .collect::<Option<Vec<_>>>()
-        .and_then(|vs| flat_keys(&st.tab, &vs))
+        .and_then(|vs| {
+            let bvs: Vec<WVal> = vs.iter().map(|v| byte_num(ctx, st, v.clone())).collect();
+            flat_keys(&st.tab, &bvs)
+        })
         .filter(|ks| ks.iter().all(|k| key_ok(k, st.nvars, st.tab.arr.len())))
         .ok_or("what a called function's contract says of its arguments is not followed")?;
     if keys.len() != def.params.len() {

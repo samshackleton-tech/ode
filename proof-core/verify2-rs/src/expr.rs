@@ -2373,7 +2373,7 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
 }
 
 /// A byte of a run as a number: the unknown the state has for it, where it has one.
-fn byte_num(ctx: &FnCtx<'_>, st: &SymState, w: WVal) -> WVal {
+pub fn byte_num(ctx: &FnCtx<'_>, st: &SymState, w: WVal) -> WVal {
     if let WVal::PByte(r, off) = &w {
         let at = r_const_u64(*off as u64);
         for (name, _) in ctx.arg_reg_idx_by_name.iter().filter(|(_, i)| *i == r) {
@@ -2663,7 +2663,8 @@ pub fn weval(
                 };
             }
             if st.known_held.has_fn(fn_nm) || st.known_held_b.has_fn(fn_nm) || st.known_use.has_fn(fn_nm) {
-                if let Some(ks) = flat_keys(tab, &vs) {
+                let bvs: Vec<WVal> = vs.iter().map(|v| byte_num(ctx, st, v.clone())).collect();
+                if let Some(ks) = flat_keys(tab, &bvs) {
                     if let Some(ids0) = st.known_held.find(&st.facts, fn_nm, &ks, same_keys) {
                         return Some(WVal::List(
                             ids0.iter().map(|&i| WVal::Word(WordSum::one(i))).collect(),

@@ -90,5 +90,37 @@ class TestWords(unittest.TestCase):
             self.assertIn(want, verdict((text, "x86_64")))
 
 
+    def test_04_byte_projection_passed_to_word_callee(self):
+        """A byte read from a byte array (`buf[1]`) matches `flatKey` when passed to a callee promising words."""
+        tmpl = """spec fn mix(b: u8, a: [2]u32) -> [2]u32 {{
+    [a[0] +% u32(b), a[1] ^ u32(b)]
+}}
+fn leaf(out d: [2]u32, b: u8, a: [2]u32)
+    ensures d == mix(b, a)
+    stack(0)
+{{
+    d[0] := a[0] +% u32(b)
+    d[1] := a[1] ^ u32(b)
+}}
+extern "C" fn caller(out d: [2]u32, buf: [4]u8, a: [2]u32)
+    ensures d == mix(buf[{want}], a)
+    stack(32)
+{{
+    let b: u8 = buf[1]
+    leaf(out d, b, a)
+}}
+"""
+        for arch in ("x86_64", "arm64"):
+            with tempfile.TemporaryDirectory() as d:
+                for want, expect in ((1, "shown"), (2, "not shown")):
+                    p = Path(d) / f"pb_{want}.ode"
+                    p.write_text(tmpl.format(want=want))
+                    v = ode_tool.run_check(str(p), fn_names=["leaf", "caller"], target=arch, verifier="both")["verdict"]
+                    if expect == "shown":
+                        self.assertEqual(v, "shown", (arch, want, v))
+                    else:
+                        self.assertNotEqual(v, "shown", (arch, want, v))
+
+
 if __name__ == "__main__":
     unittest.main()

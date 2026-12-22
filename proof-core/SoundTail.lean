@@ -753,7 +753,7 @@ theorem tailCall'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               (fun a v hh => evalSpec_mono ctx.defs (WFUEL + B) hh _ (Nat.le_max_right _ _)) args eas
             rw [a1] at a2; injection a2
           subst same
-          have ekeys : as2 = keys.map (Key.val ctx s0 ρ s1.terms) := flatKeys_den wf0 das hfk
+          have ekeys : as2 = keys.map (Key.val ctx s0 ρ s1.terms) := flatKeys_den wf0 (byteNums_sound H0 das) hfk
           exact ⟨d, hfd, hdl, f2, by rw [← ekeys, if_pos rfl, ← hlb]; exact hev2⟩
         have hrg_h : ∀ r0, rg = some r0 → bounded s1.nvars r0.lo ∧ (∀ v ∈ r0.args, v.bounded s1.nvars) ∧ RangeHolds ctx s0 ρ r0 s2p.mem := by
           intro r0 hr0

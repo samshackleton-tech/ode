@@ -2048,7 +2048,7 @@ theorem callPromise_spec {ctx : Ctx} {s : Sym} {T : Tab} {env : List (String × 
     (h : callPromise ctx s T env lo n g args = .ok p) :
     own.contains g = false ∧ g ≠ "len" ∧ ∃ vs d keys, p = ⟨lo, n, g, keys⟩ ∧
       wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs ∧ findDef ctx.defs g = some d ∧
-      flatKeys T vs = some keys ∧ (∀ k ∈ keys, k.wf s.nvars T.list.length) ∧ d.params.length = keys.length := by
+      flatKeys T (vs.map (byteNum ctx s)) = some keys ∧ (∀ k ∈ keys, k.wf s.nvars T.list.length) ∧ d.params.length = keys.length := by
   unfold callPromise at h
   split at h
   next => cases h
@@ -2308,7 +2308,7 @@ theorem postW_plain {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c 
     (henv : EnvDen ctx s0 ρ T.list env (c.envW s1))
     (hown : own.contains g = false) (hglen : g ≠ "len")
     (hwl : wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs)
-    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T vs = some keys)
+    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T (vs.map (byteNum ctx s)) = some keys)
     (hll : l.length = n) (hn4 : n % 4 = 0)
     (hval : Value ctx.defs (c.envW s1) (.call "bytes_of" (.cons (.call g args) .nil)) (.bytes l)) :
     ∃ nums : List Nat, nums.length = n / 4 ∧ (∀ v ∈ nums, v < W32) ∧
@@ -2317,7 +2317,7 @@ theorem postW_plain {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c 
   obtain ⟨B, hB⟩ := held_bound HT
   obtain ⟨as, eas, das⟩ := wevalList_sound (ev' := evalSpec ctx.defs (WFUEL + B) (c.envW s1))
     (fun e' v' hv' => weval_sound HT wfT hB WFUEL env _ e' v' hv' henv) args vs hwl
-  have ekeys : as = keys.map (Key.val ctx s0 ρ T.list) := flatKeys_den wfT das hfk
+  have ekeys : as = keys.map (Key.val ctx s0 ρ T.list) := flatKeys_den wfT (byteNums_sound HT das) hfk
   obtain ⟨f2, as2, d2, nums, ha2, hd2, hlen2, hev2, hlt, hlb⟩ := bytes_of_call hown hglen hval
   rw [hfd] at hd2; injection hd2 with hd2; subst hd2
   obtain ⟨hl4, _⟩ := wordBytes_get nums l hlb
@@ -2377,7 +2377,7 @@ theorem postW_rec {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : 
     (henv : EnvDen ctx s0 ρ T.list env (c.envW s1))
     (hown : own.contains g = false) (hglen : g ≠ "len")
     (hwl : wevalList (weval ctx T { s with tab := T } WFUEL env) args = some vs)
-    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T vs = some keys)
+    (hfd : findDef ctx.defs g = some d) (hfk : flatKeys T (vs.map (byteNum ctx s)) = some keys)
     (hdl : d.params.length = keys.length) (hll : l.length = n) (hn4 : n % 4 = 0)
     (hval : Value ctx.defs (c.envW s1) (.call "bytes_of" (.cons (.letx x (.call g args) body) .nil)) (.bytes l))
     (hpb : parseRecBody x body = some rfs)
@@ -2405,7 +2405,7 @@ theorem postW_rec {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym} {c : 
   obtain ⟨B, hB⟩ := held_bound HT
   obtain ⟨as, eas, das⟩ := wevalList_sound (ev' := evalSpec ctx.defs (WFUEL + B) (c.envW s1))
     (fun e' v' hv' => weval_sound HT wfT hB WFUEL env _ e' v' hv' henv) args vs hwl
-  have ekeys : as = keys.map (Key.val ctx s0 ρ T.list) := flatKeys_den wfT das hfk
+  have ekeys : as = keys.map (Key.val ctx s0 ρ T.list) := flatKeys_den wfT (byteNums_sound HT das) hfk
   have same : as2 = as := by
     have a1 := evalList_mono (ev' := evalSpec ctx.defs (max f2 (WFUEL + B)) (c.envW s1))
       (fun a v hh => evalSpec_mono ctx.defs f2 hh _ (Nat.le_max_left _ _)) args ha2
@@ -3932,7 +3932,7 @@ theorem callB_spec {ctx : Ctx} {s : Sym} {sp : Int} {c : Contract} {plan : CallB
       calleeB ctx c s outFrame c.args c.argRegs = some env ∧
       e.value = .call g args ∧ own.contains g = false ∧ g ≠ "len" ∧
       wevalList (weval ctx s.tab s WFUEL env) args = some vs ∧
-      findDef ctx.defs g = some d ∧ flatKeys s.tab vs = some keys ∧
+      findDef ctx.defs g = some d ∧ flatKeys s.tab (vs.map (byteNum ctx s)) = some keys ∧
       (∀ k ∈ keys, k.wf s.nvars s.terms.length) ∧ d.params.length = keys.length ∧
       ((∃ p rg ids, outFrame = none ∧ plan = .out p rg ∧ callRunWrite ctx s r n = some (p.w, p.first, ids) ∧ p.words = n / 4 ∧
           p.promises = [⟨0, n / 4, g, keys⟩] ∧ rg = outRangeOf ctx s p.w p.first n g keys c.outBounds run) ∨
@@ -5020,7 +5020,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               rw [a1] at a2
               injection a2
             subst same
-            have ekeys : as2 = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf das hfk
+            have ekeys : as2 = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H das) hfk
             exact ⟨d, hfd, hdl, f2, by rw [← ekeys, if_pos rfl, ← hlb]; exact hev2⟩
           have hrg_h : ∀ r0, rg = some r0 → bounded s.nvars r0.lo ∧ (∀ v ∈ r0.args, v.bounded s.nvars) ∧ RangeHolds ctx s0 ρ r0 s2.mem := by
             intro r0 hr0
@@ -5279,7 +5279,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
               rw [a1] at a2
               injection a2
             subst same
-            have ekeys : as2 = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf das hfk
+            have ekeys : as2 = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H das) hfk
             exact ⟨d, hfd, hdl, f2, by rw [← ekeys]; exact hev2⟩
           have hheld : ∃ d', findDef ctx.defs g = some d' ∧ d'.params.length = keys.length ∧
               Value ctx.defs (d'.params.zip (keys.map (Key.val ctx s0 ρ s.terms))) d'.body

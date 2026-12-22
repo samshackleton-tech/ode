@@ -2562,7 +2562,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
                   simp only [evalSpec, el]; rw [if_neg hlen, if_neg hown]; simp only [hd]; rw [if_pos hp']; exact er
                 next => simp at h
             next =>
-            cases hh : ((flatKeys look vs).bind fun keys => heldIds s.facts f keys s.known) with
+            cases hh : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => heldIds s.facts f keys s.known) with
             | some ids =>
               -- a use the state holds the words of (of the same things, by the facts): the definition gives
               -- them within `B` steps
@@ -2570,7 +2570,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
               obtain ⟨keys, hk, hi⟩ := Option.bind_eq_some_iff.mp hh
               obtain ⟨keys', hm, same⟩ := heldIds_mem hi
               obtain ⟨d, hd, hlen', hev⟩ := hB _ hm
-              have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf dl hk
+              have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H dl) hk
               have ekeys : keys'.map (Key.val ctx s0 ρ s.terms) = keys.map (Key.val ctx s0 ρ s.terms) := sameKeys_sound H.facts same
               have hp' : (d.params.length == as.length) = true := by rw [eas, ← ekeys, List.length_map]; simpa using hlen'
               refine ⟨.list (ids.map fun i => Val.word (den (inpOf ctx s0) ρ s.terms i)), ?_, WDen.wordsOf wf ids⟩
@@ -2578,14 +2578,14 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
               exact evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
             | none =>
               simp only [hh] at h
-              cases hh2 : ((flatKeys look vs).bind fun keys => heldBytes s.facts f keys s.known) with
+              cases hh2 : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => heldBytes s.facts f keys s.known) with
               | some ids =>
                 -- a use the state holds the bytes of: the definition gives them within `B` steps
                 simp only [hh2, Option.some.injEq] at h; subst h
                 obtain ⟨keys, hk, hi⟩ := Option.bind_eq_some_iff.mp hh2
                 obtain ⟨keys', hm, same⟩ := heldBytes_mem hi
                 obtain ⟨d, hd, hlen', hev⟩ := hB _ hm
-                have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf dl hk
+                have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H dl) hk
                 have ekeys : keys'.map (Key.val ctx s0 ρ s.terms) = keys.map (Key.val ctx s0 ρ s.terms) := sameKeys_sound H.facts same
                 have hp' : (d.params.length == as.length) = true := by rw [eas, ← ekeys, List.length_map]; simpa using hlen'
                 refine ⟨.list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ s.terms i)), ?_, WDen.wbytes ids⟩
@@ -2593,7 +2593,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
                 exact evalSpec_mono ctx.defs B hev (fuel + B) (Nat.le_add_left _ _)
               | none =>
               simp only [hh2] at h
-              cases hh3 : ((flatKeys look vs).bind fun keys => usedAs s.facts f keys s.known) with
+              cases hh3 : ((flatKeys look (vs.map (byteNum ctx s))).bind fun keys => usedAs s.facts f keys s.known) with
               | some u =>
                 -- a use the state has given a number: the definition gives, within `B` steps, what the unknown
                 -- of that number stands for
@@ -2601,7 +2601,7 @@ theorem weval_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
                 obtain ⟨keys, hk, hi⟩ := Option.bind_eq_some_iff.mp hh3
                 obtain ⟨keys', hm, same⟩ := usedAs_mem hi
                 obtain ⟨d, hd, hlen', hev⟩ := hB _ hm
-                have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf dl hk
+                have eas : as = keys.map (Key.val ctx s0 ρ s.terms) := flatKeys_den wf (byteNums_sound H dl) hk
                 have ekeys : keys'.map (Key.val ctx s0 ρ s.terms) = keys.map (Key.val ctx s0 ρ s.terms) := sameKeys_sound H.facts same
                 have hp' : (d.params.length == as.length) = true := by rw [eas, ← ekeys, List.length_map]; simpa using hlen'
                 refine ⟨Val.decode (ρ u).toNat, ?_, WDen.use u⟩
