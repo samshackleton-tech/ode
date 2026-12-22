@@ -29,7 +29,7 @@ def isIdentStart (c : Char) : Bool := c.isAlpha || c == '_'
 def isIdentCont (c : Char) : Bool := c.isAlphanum || c == '_'
 
 def lexLoop : Nat → Bool → List Char → List Tok → Except String (List Tok)
-  | 0, _, _, _ => .error "exec-ocl: input exceeded lexer fuel"
+  | 0, _, _, _ => .error "exec-accord: input exceeded lexer fuel"
   | _ + 1, _, [], acc => .ok acc.reverse
   | fuel + 1, atBol, c :: cs, acc =>
     if c == '\n' then
@@ -49,13 +49,13 @@ def lexLoop : Nat → Bool → List Char → List Tok → Except String (List To
         let rest := (cs.drop 1).dropWhile (fun ch => (hexDigit ch).isSome)
         match readDigits 16 hexChars 0 with
         | some n => lexLoop fuel false rest (.num n :: acc)
-        | none => .error "exec-ocl: malformed hex literal"
+        | none => .error "exec-accord: malformed hex literal"
       else
         let digs := cs.takeWhile Char.isDigit
         let rest := cs.dropWhile Char.isDigit
         match readDigits 10 (c :: digs) 0 with
         | some n => lexLoop fuel false rest (.num n :: acc)
-        | none => .error "exec-ocl: malformed decimal literal"
+        | none => .error "exec-accord: malformed decimal literal"
     else
       match c :: cs with
       | '>' :: '>' :: '>' :: rest => lexLoop fuel false rest (.sym ">>>" :: acc)
@@ -80,7 +80,7 @@ def lexLoop : Nat → Bool → List Char → List Tok → Except String (List To
         if "(){}[],:;.=+-*/%^&|!~<>".toList.contains ch then
           lexLoop fuel false rest (.sym (String.singleton ch) :: acc)
         else
-          .error s!"exec-ocl: unexpected character `{ch}`"
+          .error s!"exec-accord: unexpected character `{ch}`"
       | [] => .ok acc.reverse
 
 def tokenize (text : String) : Except String (List Tok) :=
@@ -137,32 +137,32 @@ structure OExecDecl where
 abbrev P (α : Type) := List Tok → Except String (α × List Tok)
 
 def expectSym (s : String) : P Unit
-  | .sym t :: rest => if t == s then .ok ((), rest) else .error s!"exec-ocl: expected `{s}`, got `{t}`"
-  | t :: _ => .error s!"exec-ocl: expected `{s}`, got `{repr t}`"
-  | [] => .error s!"exec-ocl: expected `{s}`, got end of file"
+  | .sym t :: rest => if t == s then .ok ((), rest) else .error s!"exec-accord: expected `{s}`, got `{t}`"
+  | t :: _ => .error s!"exec-accord: expected `{s}`, got `{repr t}`"
+  | [] => .error s!"exec-accord: expected `{s}`, got end of file"
 
 def expectKw (s : String) : P Unit
-  | .ident t :: rest => if t == s then .ok ((), rest) else .error s!"exec-ocl: expected `{s}`, got `{t}`"
-  | t :: _ => .error s!"exec-ocl: expected `{s}`, got `{repr t}`"
-  | [] => .error s!"exec-ocl: expected `{s}`, got end of file"
+  | .ident t :: rest => if t == s then .ok ((), rest) else .error s!"exec-accord: expected `{s}`, got `{t}`"
+  | t :: _ => .error s!"exec-accord: expected `{s}`, got `{repr t}`"
+  | [] => .error s!"exec-accord: expected `{s}`, got end of file"
 
 def parseIdent : P String
   | .ident s :: rest => .ok (s, rest)
-  | t :: _ => .error s!"exec-ocl: expected identifier, got `{repr t}`"
-  | [] => .error "exec-ocl: expected identifier, got end of file"
+  | t :: _ => .error s!"exec-accord: expected identifier, got `{repr t}`"
+  | [] => .error "exec-accord: expected identifier, got end of file"
 
 def parseNat : P Nat
   | .num n :: rest | .const n _ :: rest => .ok (n, rest)
-  | t :: _ => .error s!"exec-ocl: expected number, got `{repr t}`"
-  | [] => .error "exec-ocl: expected number, got end of file"
+  | t :: _ => .error s!"exec-accord: expected number, got `{repr t}`"
+  | [] => .error "exec-accord: expected number, got end of file"
 
 def parseType : Nat → P OType
-  | 0, _ => .error "exec-ocl: type exceeded parser fuel"
+  | 0, _ => .error "exec-accord: type exceeded parser fuel"
   | fuel + 1, toks =>
     match toks with
-    | .ident "vartime" :: _ => .error "exec-ocl: `vartime` is not allowed inside mode-neutral `spec fn`"
-    | .ident "trace" :: _ => .error "exec-ocl: legacy `trace` syntax is not accepted; use `vartime`"
-    | .sym "&" :: _ => .error "exec-ocl: legacy `&` syntax is not accepted in mode syntax"
+    | .ident "vartime" :: _ => .error "exec-accord: `vartime` is not allowed inside mode-neutral `spec fn`"
+    | .ident "trace" :: _ => .error "exec-accord: legacy `trace` syntax is not accepted; use `vartime`"
+    | .sym "&" :: _ => .error "exec-accord: legacy `&` syntax is not accepted in mode syntax"
     | .sym "[" :: .sym "]" :: rest | .lbrackNl :: .sym "]" :: rest => do
       let (elem, rest) ← parseType fuel rest
       .ok (.slice elem, rest)
@@ -172,7 +172,7 @@ def parseType : Nat → P OType
       let (elem, rest) ← parseType fuel rest
       .ok (.array elem n, rest)
     | .ident nm :: rest => .ok (.prim nm, rest)
-    | _ => .error "exec-ocl: expected type"
+    | _ => .error "exec-accord: expected type"
 
 def opPrec (op : String) : Option Nat :=
   match op with
@@ -190,14 +190,14 @@ def opPrec (op : String) : Option Nat :=
 mutual
   def parseExpr (fuel : Nat) (minPrec : Nat) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: expression exceeded parser fuel"
+    | 0 => .error "exec-accord: expression exceeded parser fuel"
     | fuel + 1 => do
       let (lhs, rest) ← parseUnary fuel toks
       parseBinRest fuel minPrec lhs rest
 
   def parseBinRest (fuel : Nat) (minPrec : Nat) (lhs : OExpr) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: expression exceeded parser fuel"
+    | 0 => .error "exec-accord: expression exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .sym op :: rest =>
@@ -212,7 +212,7 @@ mutual
 
   def parseUnary (fuel : Nat) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: expression exceeded parser fuel"
+    | 0 => .error "exec-accord: expression exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .sym "!" :: rest => do let (e, r) ← parseUnary fuel rest; .ok (.un "!" e, r)
@@ -224,7 +224,7 @@ mutual
 
   def parsePostfix (fuel : Nat) (e : OExpr) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: expression exceeded parser fuel"
+    | 0 => .error "exec-accord: expression exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .sym "." :: .ident fld :: .sym "(" :: rest => do          -- (`a.u64(8)`: the number that so many bytes are)
@@ -239,7 +239,7 @@ mutual
           let ((), rest) ← expectSym "]" rest
           parsePostfix fuel (.slice e first hi) rest
         | .sym "]" :: rest => parsePostfix fuel (.index e first) rest
-        | _ => .error "exec-ocl: expected `]` or `..` in index/slice"
+        | _ => .error "exec-accord: expected `]` or `..` in index/slice"
       | .ident "with" :: .sym "[" :: rest => do
         let (puts, rest) ← parseWithItems fuel rest
         parsePostfix fuel (.withx e puts) rest
@@ -247,7 +247,7 @@ mutual
 
   def parseWithItems (fuel : Nat) (toks : List Tok) : Except String (List OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: `with` exceeded parser fuel"
+    | 0 => .error "exec-accord: `with` exceeded parser fuel"
     | fuel + 1 => do
       let (idx, rest) ← parseExpr fuel 0 toks
       let ((), rest) ← expectSym ":" rest
@@ -258,11 +258,11 @@ mutual
       | .sym "," :: rest => do
         let (more, rest') ← parseWithItems fuel rest
         .ok (idx :: val :: more, rest')
-      | _ => .error "exec-ocl: expected `,` or `]` in `with`"
+      | _ => .error "exec-accord: expected `,` or `]` in `with`"
 
   def parseArgs (fuel : Nat) (toks : List Tok) : Except String (List OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: args exceeded parser fuel"
+    | 0 => .error "exec-accord: args exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .sym ")" :: rest => .ok ([], rest)
@@ -273,11 +273,11 @@ mutual
           let (more, rest') ← parseArgs fuel rest
           .ok (a :: more, rest')
         | .sym ")" :: rest => .ok ([a], rest)
-        | _ => .error "exec-ocl: expected `,` or `)` in argument list"
+        | _ => .error "exec-accord: expected `,` or `)` in argument list"
 
   def parseListItems (fuel : Nat) (first : OExpr) (toks : List Tok) : Except String (List OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: list exceeded parser fuel"
+    | 0 => .error "exec-accord: list exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .sym "]" :: rest => .ok ([first], rest)
@@ -286,11 +286,11 @@ mutual
         let (nxt, rest) ← parseExpr fuel 0 rest
         let (more, rest') ← parseListItems fuel nxt rest
         .ok (first :: more, rest')
-      | _ => .error "exec-ocl: expected `,` or `]` in list literal"
+      | _ => .error "exec-accord: expected `,` or `]` in list literal"
 
   def parseAtom (fuel : Nat) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: atom exceeded parser fuel"
+    | 0 => .error "exec-accord: atom exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .num n :: rest => .ok (.num n, rest)
@@ -331,12 +331,12 @@ mutual
         | _ => do
           let (es, rest) ← parseListItems fuel first rest
           .ok (.list es, rest)
-      | t :: _ => .error s!"exec-ocl: unexpected token `{repr t}` in expression"
-      | [] => .error "exec-ocl: unexpected end of file in expression"
+      | t :: _ => .error s!"exec-accord: unexpected token `{repr t}` in expression"
+      | [] => .error "exec-accord: unexpected end of file in expression"
 
   def parseBlockBody (fuel : Nat) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: block exceeded parser fuel"
+    | 0 => .error "exec-accord: block exceeded parser fuel"
     | fuel + 1 =>
       match toks with
       | .ident "let" :: rest => do
@@ -356,7 +356,7 @@ mutual
 
   def parseBlock (fuel : Nat) (toks : List Tok) : Except String (OExpr × List Tok) :=
     match fuel with
-    | 0 => .error "exec-ocl: block exceeded parser fuel"
+    | 0 => .error "exec-accord: block exceeded parser fuel"
     | fuel + 1 => do
       let ((), rest) ← expectSym "{" toks
       let (e, rest) ← parseBlockBody fuel rest
@@ -375,9 +375,9 @@ def parseRange (fuel : Nat) (toks : List Tok) : Except String ((Option OExpr × 
   let (among, rest) ← match rest with
     | .sym ".." :: rest => pure (false, rest)
     | .sym "..=" :: rest => pure (true, rest)
-    | _ => throw "exec-ocl: expected `..` or `..=` in a range"
+    | _ => throw "exec-accord: expected `..` or `..=` in a range"
   let (hi, rest) ← bound rest
-  if among && hi.isNone then throw "exec-ocl: `..=` without a last number"
+  if among && hi.isNone then throw "exec-accord: `..=` without a last number"
   return ((lo, hi, among), rest)
 
 /-- A range after a type of a definition: what it is used with, or gives, lies there. That changes no value: the
@@ -387,7 +387,7 @@ def skipRange (fuel : Nat) : P Unit
   | rest => .ok ((), rest)
 
 def parseParams : Nat → P (List (String × OType))
-  | 0, _ => .error "exec-ocl: params exceeded fuel"
+  | 0, _ => .error "exec-accord: params exceeded fuel"
   | fuel + 1, toks =>
     match toks with
     | .sym ")" :: rest => .ok ([], rest)
@@ -401,10 +401,10 @@ def parseParams : Nat → P (List (String × OType))
         let (more, rest') ← parseParams fuel rest
         .ok ((nm, ty) :: more, rest')
       | .sym ")" :: rest => .ok ([(nm, ty)], rest)
-      | _ => .error "exec-ocl: expected `,` or `)` in parameter list"
+      | _ => .error "exec-accord: expected `,` or `)` in parameter list"
 
 def skipSpecClauses : Nat → P Unit
-  | 0, _ => .error "exec-ocl: spec clauses exceeded fuel"
+  | 0, _ => .error "exec-accord: spec clauses exceeded fuel"
   | fuel + 1, toks =>
     match toks with
     | .ident "requires" :: rest => do
@@ -430,7 +430,7 @@ def parseSpecFn (fuel : Nat) (toks : List Tok) : Except String (OSpecFn × List 
   .ok (⟨name, params, retTy, body⟩, rest)
 
 def parseIdList : Nat → P (List String)
-  | 0, _ => .error "exec-ocl: ident list exceeded fuel"
+  | 0, _ => .error "exec-accord: ident list exceeded fuel"
   | fuel + 1, toks =>
     match toks with
     | .sym ")" :: rest => .ok ([], rest)
@@ -441,42 +441,42 @@ def parseIdList : Nat → P (List String)
         let (more, rest') ← parseIdList fuel rest
         .ok (w :: more, rest')
       | .sym ")" :: rest => .ok ([w], rest)
-      | _ => .error "exec-ocl: expected `,` or `)` in needs list"
+      | _ => .error "exec-accord: expected `,` or `)` in needs list"
 
 def parseExecClauses : Nat → Option Nat → Option OExpr → Option Nat → List String → P OExecDecl
-  | 0, _, _, _, _, _ => .error "exec-ocl: executable clauses exceeded fuel"
+  | 0, _, _, _, _, _ => .error "exec-accord: executable clauses exceeded fuel"
   | fuel + 1, maxIn, outE, stk, needs, toks =>
     match toks with
     | .sym "}" :: rest =>
       match outE, stk with
       | some oe, some s =>
-        if s % 16 != 0 then .error "exec-ocl: executable `stack(...)` must be a multiple of 16"
+        if s % 16 != 0 then .error "exec-accord: executable `stack(...)` must be a multiple of 16"
         else .ok (⟨maxIn, oe, s, needs⟩, rest)
-      | none, _ => .error "exec-ocl: `executable` block missing `ensures stdout == ...`"
-      | _, none => .error "exec-ocl: `executable` block missing `stack(...)`"
+      | none, _ => .error "exec-accord: `executable` block missing `ensures stdout == ...`"
+      | _, none => .error "exec-accord: `executable` block missing `stack(...)`"
     | .ident "requires" :: .ident "stdin" :: .sym "." :: .ident "len" :: .sym "<=" :: rest => do
       let (n, rest) ← parseNat rest
-      if maxIn.isSome then .error "exec-ocl: duplicate `requires stdin.len` clause"
+      if maxIn.isSome then .error "exec-accord: duplicate `requires stdin.len` clause"
       else parseExecClauses fuel (some n) outE stk needs rest
     | .ident "requires" :: .ident "stdin" :: .sym "." :: .ident "len" :: .sym "<" :: rest => do
       let (n, rest) ← parseNat rest
-      if n == 0 then .error "exec-ocl: `stdin.len < 0` is unsatisfiable"
-      else if maxIn.isSome then .error "exec-ocl: duplicate `requires stdin.len` clause"
+      if n == 0 then .error "exec-accord: `stdin.len < 0` is unsatisfiable"
+      else if maxIn.isSome then .error "exec-accord: duplicate `requires stdin.len` clause"
       else parseExecClauses fuel (some (n - 1)) outE stk needs rest
     | .ident "ensures" :: .ident "stdout" :: .sym "==" :: rest => do
       let (e, rest) ← parseExpr fuel 0 rest
-      if outE.isSome then .error "exec-ocl: duplicate `ensures stdout == ...` clause"
+      if outE.isSome then .error "exec-accord: duplicate `ensures stdout == ...` clause"
       else parseExecClauses fuel maxIn (some e) stk needs rest
     | .ident "stack" :: .sym "(" :: rest => do
       let (n, rest) ← parseNat rest
       let ((), rest) ← expectSym ")" rest
-      if stk.isSome then .error "exec-ocl: duplicate `stack(...)` clause"
+      if stk.isSome then .error "exec-accord: duplicate `stack(...)` clause"
       else parseExecClauses fuel maxIn outE (some n) needs rest
     | .ident "needs" :: .sym "(" :: rest => do
       let (ws, rest) ← parseIdList fuel rest
       parseExecClauses fuel maxIn outE stk (needs ++ ws) rest
-    | t :: _ => .error s!"exec-ocl: unexpected token `{repr t}` in `executable` block"
-    | [] => .error "exec-ocl: unterminated `executable` block"
+    | t :: _ => .error s!"exec-accord: unexpected token `{repr t}` in `executable` block"
+    | [] => .error "exec-accord: unterminated `executable` block"
 
 def constOf : OExpr → Option Nat
   | .num n | .const n _ => some n
@@ -496,17 +496,17 @@ def constOf : OExpr → Option Nat
 /-- The constants and definitions with which a contract begins. From its line on, a constant's name is read as the
 number and the type it stands for; so nothing else can have that name. -/
 def parseDefs : Nat → List Tok → List OSpecFn → Except String (List OSpecFn × List Tok)
-  | 0, _, _ => .error "exec-ocl: file exceeded parser fuel"
+  | 0, _, _ => .error "exec-accord: file exceeded parser fuel"
   | fuel + 1, toks, fns =>
     match toks with
     | .ident "spec" :: _ => do
       let (sf, rest) ← parseSpecFn fuel toks
       if own.contains sf.name || ["len", "old", "bits", "select", "rotl", "rotr", "u8", "u16", "u32", "u64"].contains sf.name then
-        throw s!"exec-ocl: `{sf.name}` has a meaning already"
+        throw s!"exec-accord: `{sf.name}` has a meaning already"
       parseDefs fuel rest (sf :: fns)
     | .ident "const" :: .ident name :: .sym ":" :: .ident ty :: .sym "=" :: rest => do
       let (e, rest) ← parseExpr fuel 0 rest
-      let some n := constOf e | throw s!"exec-ocl: the constant `{name}` is no number"
+      let some n := constOf e | throw s!"exec-accord: the constant `{name}` is no number"
       parseDefs fuel (rest.map fun t => if t == .ident name then .const n ty else t) fns
     | _ => .ok (fns.reverse, toks)
 
@@ -516,10 +516,10 @@ def parseFile (toks : List Tok) : Except String (List OSpecFn × OExecDecl) := d
   match rest with
   | .ident "executable" :: .sym "{" :: rest =>
     let (ex, rest) ← parseExecClauses fuel none none none [] rest
-    if !rest.isEmpty then throw "exec-ocl: text after the `executable` block"
+    if !rest.isEmpty then throw "exec-accord: text after the `executable` block"
     return (fns, ex)
-  | t :: _ => throw s!"exec-ocl: unexpected top-level token `{repr t}`"
-  | [] => throw "exec-ocl: missing `executable { ... }` block"
+  | t :: _ => throw s!"exec-accord: unexpected top-level token `{repr t}`"
+  | [] => throw "exec-accord: missing `executable { ... }` block"
 
 /-! ## Lowering Surface AST to `Ode.Def` and `Ode.ExecSpec` -/
 
@@ -789,7 +789,7 @@ def oneForm (want have_ : Form) (x : SExpr) : Except String SExpr :=
     | .word => .ok (call1 "word" number)
     | .counter => .ok (call1 "counter" number)
     | .number => .ok number
-    | _ => .error "exec-ocl: an array is needed here, not a number"
+    | _ => .error "exec-accord: an array is needed here, not a number"
 
 /-- The items of a list written out, each in another form. -/
 def itemsTo (want have_ : Form) : SExpr → Except String SExpr
@@ -809,10 +809,10 @@ def toForm (want : Form) (g : Got) : Except String Got := do
     let bytesOfNumbers : Except String SExpr := match e with
       | .int 8 => .ok x
       | .int w => .ok (leBytes (w / 8) x)
-      | _ => .error "exec-ocl: how wide are the elements of this array? Say it: `u32(...)`"
-    let apart : Except String Got := .error "exec-ocl: the elements of an array are needed one by one here, where the contract has them only together"
+      | _ => .error "exec-accord: how wide are the elements of this array? Say it: `u32(...)`"
+    let apart : Except String Got := .error "exec-accord: the elements of an array are needed one by one here, where the contract has them only together"
     match want, have_ with
-    | .lists _, _ | _, .lists _ => .error "exec-ocl: arrays of arrays of two kinds meet here"
+    | .lists _, _ | _, .lists _ => .error "exec-accord: arrays of arrays of two kinds meet here"
     | .bytes, .words => return (call1 "bytes_of" x, t, want)
     | .bytes, .numbers => return (← bytesOfNumbers, t, want)
     | .bytes, .counters =>
@@ -829,7 +829,7 @@ def toForm (want : Form) (g : Got) : Except String Got := do
     | .numbers, _ => match ← itemwise with | some y => return (y, t, want) | none => if e == .int 8 then return (x, t, want) else apart
     | .words, .bytes => return (call1 "words" x, t, want)
     | .words, _ => match ← itemwise with | some y => return (y, t, want) | none => return (call1 "words" (leBytes 4 x), t, want)
-    | _, _ => .error "exec-ocl: a number is needed here, not an array"
+    | _, _ => .error "exec-accord: a number is needed here, not an array"
   | _ => return (← oneForm want have_ x, t, want)
 
 /-- A name that no name in scope has. -/
@@ -866,9 +866,9 @@ def heldAs (g : Got) (t : Ty) (form : Form) : Except String SExpr := do
     if te == .int 8 && wide && (have_ != .numbers || (un.isSome && tn.isSome && un != tn)) then return (← toForm .bytes g).1
     let g' ← if te != .int 8 && ue == .int 8 && (un.isNone || un != tn) then pure (x, t, Form.bytes)
       else if have_ == .numbers || ue == te || ue == .lit || ue == .nat then pure (x, t, have_)
-      else .error "exec-ocl: an array of elements of another width is needed here"
+      else .error "exec-accord: an array of elements of another width is needed here"
     return (← toForm form g').1
-  | _, _ => .error "exec-ocl: an array is needed here"
+  | _, _ => .error "exec-accord: an array is needed here"
 
 /-- Values of one type, all brought into one form; and that form. -/
 def alike (gs : List Got) (t : Ty) (words : Bool) : Except String (List SExpr × Form) := do
@@ -919,7 +919,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
   | .const n _ => .ok (.num n, t, .number)
   | .ident s => match sc.lookup s with
     | some (u, f, _) => .ok (.name s, u, f)
-    | none => .error s!"exec-ocl: unknown name `{s}`"
+    | none => .error s!"exec-accord: unknown name `{s}`"
   | .un op e => do
     if op == "-" then return (.bin "-" (.num 0) (← lowerNumber ds sc e), t, .number)
     else if op == "~" then
@@ -929,7 +929,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
       | .int 32 => return (.bin "^" (if g.2.2 == .word then call1 "word" (ones 32) else ones 32) g.1, t, g.2.2)
       | .int w => return (.bin "^" (ones w) (← toForm .number g).1, t, .number)
       | _ => return (.bin "^" (ones 64) (← toForm .number g).1, t, .number)
-    else .error s!"exec-ocl: unsupported unary op `{op}`"
+    else .error s!"exec-accord: unsupported unary op `{op}`"
   | .bin op a b => do
     if isTest op then
       let la ← lowerNumber ds sc a
@@ -1024,7 +1024,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     let lb ← lower ds sc on b
     match ← alike [la, lb] t (la.2.2 == .word || lb.2.2 == .word) with
     | ([x, y], f) => return (.ifx lc x y, t, f)
-    | _ => .error "exec-ocl: `if` needs two sides"
+    | _ => .error "exec-accord: `if` needs two sides"
   | .comp body v lo hi => do
     let most := (mostOf ds sc hi).map (· - 1)
     let (x, u, f) ← lower ds ((v, (.nat, .number, most)) :: sc) on body
@@ -1050,7 +1050,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     if f == "old" then
       match args with
       | [a] => return ← lower ds sc words a
-      | _ => .error "exec-ocl: `old` expects 1 argument"
+      | _ => .error "exec-accord: `old` expects 1 argument"
     else if f == "u8" || f == "u16" || f == "u32" || f == "u64" then
       match args with
       | [a] =>
@@ -1069,7 +1069,7 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
         let w := match t with | .int w => w | _ => 64
         let fits := match mostOf ds sc a with | some k => k < 2 ^ 64 | none => false
         return (if f == "u64" && fits then x else .bin "%" x (.num (2 ^ w : Nat)), t, .number)
-      | _ => .error s!"exec-ocl: `{f}` expects 1 argument"
+      | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else if f == "select" then
       match args with
       | [c, a, b] =>
@@ -1078,8 +1078,8 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
         let lb ← lower ds sc on b
         match ← alike [la, lb] t (la.2.2 == .word || lb.2.2 == .word) with
         | ([x, y], f) => return (.ifx lc x y, t, f)
-        | _ => .error "exec-ocl: `select` expects 3 arguments"
-      | _ => .error "exec-ocl: `select` expects 3 arguments"
+        | _ => .error "exec-accord: `select` expects 3 arguments"
+      | _ => .error "exec-accord: `select` expects 3 arguments"
     else if f == "lo" || f == "hi" || f == "counter" || f == "words" then
       match args with
       | [a] =>
@@ -1088,11 +1088,11 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
         if f != "counter" then return (call1 f (← toForm .counter g).1, t, .word)
         let x ← if g.2.2 == .counter then pure g else toForm .number g
         return (call1 f x.1, t, .counter)
-      | _ => .error s!"exec-ocl: `{f}` expects 1 argument"
+      | _ => .error s!"exec-accord: `{f}` expects 1 argument"
     else if f == "bytes_of" then
       match args with
       | [a] => return (call1 f (← toForm .words (← lower ds sc true a)).1, t, .numbers)
-      | _ => .error "exec-ocl: `bytes_of` expects 1 argument"
+      | _ => .error "exec-accord: `bytes_of` expects 1 argument"
     else if f == "le_bytes" then
       match args with
       | [w, xs] =>
@@ -1101,10 +1101,10 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
         | some n => if g.2.2 != .numbers && g.2.1.elem == .int (8 * n) then return ((← toForm .bytes g).1, t, .numbers)
         | none => pure ()
         return (.call f (.cons (← lowerNumber ds sc w) (.cons (← toForm .numbers g).1 .nil)), t, .numbers)
-      | _ => .error "exec-ocl: `le_bytes` expects 2 arguments"
+      | _ => .error "exec-accord: `le_bytes` expects 2 arguments"
     else match ds.types.lookup f with
       | some (ps, rt) =>
-        if ps.length != args.length then .error s!"exec-ocl: `{f}` expects {ps.length} arguments"
+        if ps.length != args.length then .error s!"exec-accord: `{f}` expects {ps.length} arguments"
         else
           let xs ← lowerArgs ds sc args ps
           let form := if ds.onWords.contains f && rt.elem == .int 32 then (if rt.isArr then Form.words else .word) else rt.given
@@ -1192,7 +1192,7 @@ def parseExecOclText (arm64 : Bool) (text : String) : Except String (List Def ×
 /-- Parse raw UTF-8 canonical `.acc` bytes directly into `(List Def × ExecSpec)`. -/
 def parseExecOcl (arm64 : Bool) (bytes : ByteArray) : Except String (List Def × ExecSpec) :=
   match String.fromUTF8? bytes with
-  | none => .error "exec-ocl: contract bytes are not valid UTF-8"
+  | none => .error "exec-accord: contract bytes are not valid UTF-8"
   | some text => parseExecOclText arm64 text
 
 end ExecRead
