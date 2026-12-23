@@ -194,10 +194,7 @@ def RecFieldsHolds : List RecField → List Nat → List (String × Val) → Pro
 the table (`t` of them). -/
 def Known.wf (n t : Nat) : Known → Prop
   | .load v _ _ => v < n
-  | .or v x y => v < n ∧ bounded n x ∧ bounded n y
-  | .and v x y => v < n ∧ bounded n x ∧ bounded n y
-  | .xor v x y => v < n ∧ bounded n x ∧ bounded n y
-  | .mul64 v x y => v < n ∧ bounded n x ∧ bounded n y
+  | .bin _ v x y => v < n ∧ bounded n x ∧ bounded n y
   | .held _ _ keys ids => (∀ k ∈ keys, k.wf n t) ∧ ∀ i ∈ ids, i < t
   | .div x _ q => bounded n x ∧ q + 1 < n
   | .use _ keys h => (∀ k ∈ keys, k.wf n t) ∧ h < n
@@ -338,12 +335,15 @@ noncomputable def Key.val (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List 
   | .use h => Val.decode (ρ h).toNat      -- (the unknown of the use's number stands for what the use gives: SoundCode.lean)
 
 /-- What is known of a number that is no row is so. -/
+@[simp] abbrev KnownBinOp.eval : KnownBinOp → Nat → Nat → Nat
+  | .or, a, b => a ||| b
+  | .and, a, b => a &&& b
+  | .xor, a, b => a ^^^ b
+  | .mul64, a, b => (a * b) % M64
+
 def Known.holds (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : Known → Prop
   | .load v j c => ∃ x r n, ctx.contract.fixeds[j]? = some (x, r, n) ∧ c + 8 ≤ n ∧ ρ v = (Ode.load s0.mem (s0.reg r + c) 8 : Nat)
-  | .or v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat ||| (ev ρ y).toNat : Nat) : Int)
-  | .and v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat &&& (ev ρ y).toNat : Nat) : Int)
-  | .xor v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = (((ev ρ x).toNat ^^^ (ev ρ y).toNat : Nat) : Int)
-  | .mul64 v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((((ev ρ x).toNat * (ev ρ y).toNat) % M64 : Nat) : Int)
+  | .bin op v x y => 0 ≤ ev ρ x ∧ 0 ≤ ev ρ y ∧ ρ v = ((op.eval (ev ρ x).toNat (ev ρ y).toNat : Nat) : Int)
   | .held bytes f keys ids => ∃ d, findDef ctx.defs f = some d ∧ d.params.length = keys.length ∧
       Value ctx.defs (d.params.zip (keys.map (Key.val ctx s0 ρ T))) d.body
         (if bytes then .list (wordBytes (ids.map fun i => den (inpOf ctx s0) ρ T i))
@@ -989,22 +989,7 @@ theorem Known.holds_mono {ctx : Ctx} {s0 : State} {ρ ρ' : Nat → Int} {T T' :
   | load v j c =>
     obtain ⟨x, r, m, h1, h2, h3⟩ := h
     exact ⟨x, r, m, h1, h2, by rw [← a v wk]; exact h3⟩
-  | or v x y =>
-    obtain ⟨h1, h2, h3⟩ := h
-    simp only [Known.holds]
-    rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
-    exact ⟨h1, h2, h3⟩
-  | and v x y =>
-    obtain ⟨h1, h2, h3⟩ := h
-    simp only [Known.holds]
-    rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
-    exact ⟨h1, h2, h3⟩
-  | xor v x y =>
-    obtain ⟨h1, h2, h3⟩ := h
-    simp only [Known.holds]
-    rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
-    exact ⟨h1, h2, h3⟩
-  | mul64 v x y =>
+  | bin _ v x y =>
     obtain ⟨h1, h2, h3⟩ := h
     simp only [Known.holds]
     rw [← ev_agree wk.2.1 a, ← ev_agree wk.2.2 a, ← a v wk.1]
@@ -1062,10 +1047,7 @@ theorem Key.wf_mono {n n' t t' : Nat} {k : Key} (hn : n ≤ n') (ht : t ≤ t') 
 theorem Known.wf_mono {n n' t t' : Nat} {k : Known} (hn : n ≤ n') (ht : t ≤ t') (wk : k.wf n t) : k.wf n' t' := by
   cases k with
   | load v j c => exact Nat.lt_of_lt_of_le wk hn
-  | or v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
-  | and v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
-  | xor v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
-  | mul64 v x y => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
+  | bin _ _ _ _ => exact ⟨Nat.lt_of_lt_of_le wk.1 hn, bounded_mono hn wk.2.1, bounded_mono hn wk.2.2⟩
   | held _ _ keys ids => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), fun i hi => Nat.lt_of_lt_of_le (wk.2 i hi) ht⟩
   | div x m q => exact ⟨bounded_mono hn wk.1, Nat.lt_of_lt_of_le wk.2 hn⟩
   | use f keys h => exact ⟨fun k hk => Key.wf_mono hn ht (wk.1 k hk), Nat.lt_of_lt_of_le wk.2 hn⟩

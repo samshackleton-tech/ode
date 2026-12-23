@@ -190,7 +190,7 @@ theorem heldVal_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l :
       next =>
         obtain ⟨k', m, same⟩ := heldVal_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | bin _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [heldVal] at h
       obtain ⟨k', m, same⟩ := heldVal_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -211,13 +211,13 @@ theorem Known.within_mono {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List 
   cases k with
   | held _ _ _ _ => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
   | use f keys u => obtain ⟨d, hd, hlen, hev⟩ := h; exact ⟨d, hd, hlen, evalSpec_mono _ B hev _ hb⟩
-  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => trivial
+  | load _ _ _ | bin _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => trivial
 
 theorem Known.within_of_holds {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node} {k : Known} (h : k.holds ctx s0 ρ T) : ∃ B, k.within ctx s0 ρ T B := by
   cases k with
   | held _ _ _ _ => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
   | use f keys u => obtain ⟨d, hd, hlen, fuel, hev⟩ := h; exact ⟨fuel, d, hd, hlen, hev⟩
-  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => exact ⟨0, trivial⟩
+  | load _ _ _ | bin _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => exact ⟨0, trivial⟩
 
 /-- Every use of a definition that the state holds the words of, or the bytes of, or has given a number: the
 definition gives that within `B` steps. -/
@@ -253,7 +253,7 @@ theorem usedAs_mem {facts : List Row} {f : String} {keys : List Key} : ∀ {l : 
       next =>
         obtain ⟨k', m, same⟩ := usedAs_mem h
         exact ⟨k', List.mem_cons_of_mem _ m, same⟩
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | bin _ _ _ _ | held _ _ _ _ | div _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [usedAs] at h
       obtain ⟨k', m, same⟩ := usedAs_mem h
       exact ⟨k', List.mem_cons_of_mem _ m, same⟩
@@ -795,7 +795,7 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
       have r0 := knownNonneg_sound H hn
       exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
     next =>
-      cases hk : knownOr r (Lin.const m) s.known with
+      cases hk : knownBin .or r (Lin.const m) s.known with
       | none =>
         simp only [hk] at h
         split at h
@@ -820,7 +820,7 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
       | some v =>
         simp only [hk, Option.some.injEq] at h; subst h
         have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
-          rcases knownOr_mem hk with mm | mm
+          rcases knownBin_mem hk with mm | mm
           · exact H.known _ mm
           · obtain ⟨g1, g2, g3⟩ := H.known _ mm
             exact ⟨g2, g1, by rw [g3, Nat.or_comm]⟩
@@ -839,11 +839,11 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
         have r0 := knownNonneg_sound H hn
         exact ⟨.int 0, by simp [binop, r0], by simpa [ev_const] using WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const 0)⟩
       next =>
-        cases hk : knownAnd r (Lin.const m) s.known with
+        cases hk : knownBin .and r (Lin.const m) s.known with
         | some v =>
           simp only [hk, Option.some.injEq] at h; subst h
           have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat &&& (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
-            rcases knownAnd_mem hk with mm | mm
+            rcases knownBin_mem hk with mm | mm
             · exact H.known _ mm
             · obtain ⟨g1, g2, g3⟩ := H.known _ mm
               exact ⟨g2, g1, by rw [g3, Nat.and_comm]⟩
@@ -897,11 +897,11 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
           have r0 := knownNonneg_sound H hn
           exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
         next =>
-          cases hk : knownXorEq s.facts r (Lin.const m) s.known with
+          cases hk : knownBinEq .xor s.facts r (Lin.const m) s.known with
           | none => simp [hk] at h
           | some v =>
             simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
-            obtain ⟨xa, ya, mm, heq⟩ := knownXorEq_mem hk
+            obtain ⟨xa, ya, mm, heq⟩ := knownBinEq_mem hk
             obtain ⟨g1, g2, g3⟩ := H.known _ mm
             have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ^^^ (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
               rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
@@ -1181,12 +1181,12 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
           subst heq
           exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
         next =>
-          cases hk : knownOr r y2 s.known with
+          cases hk : knownBin .or r y2 s.known with
           | none => simp [hk] at h
           | some v =>
             simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
             have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat ||| (ev ρ y2).toNat : Nat) : Int) := by
-              rcases knownOr_mem hk with m | m
+              rcases knownBin_mem hk with m | m
               · exact H.known _ m
               · obtain ⟨g1, g2, g3⟩ := H.known _ m
                 exact ⟨g2, g1, by rw [g3, Nat.or_comm]⟩
@@ -1208,12 +1208,12 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
             subst heq
             exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
           next =>
-            cases hk : knownAnd r y2 s.known with
+            cases hk : knownBin .and r y2 s.known with
             | none => simp [hk] at h
             | some v =>
               simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
               have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat &&& (ev ρ y2).toNat : Nat) : Int) := by
-                rcases knownAnd_mem hk with m | m
+                rcases knownBin_mem hk with m | m
                 · exact H.known _ m
                 · obtain ⟨g1, g2, g3⟩ := H.known _ m
                   exact ⟨g2, g1, by rw [g3, Nat.and_comm]⟩
@@ -1235,11 +1235,11 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
               subst heq
               exact ⟨.int 0, by simp [binop, r0], by simpa [ev_const] using WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const 0)⟩
             next =>
-              cases hk : knownXorEq s.facts r y2 s.known with
+              cases hk : knownBinEq .xor s.facts r y2 s.known with
               | none => simp [hk] at h
               | some v =>
                 simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
-                obtain ⟨xa, ya, mm, heq⟩ := knownXorEq_mem hk
+                obtain ⟨xa, ya, mm, heq⟩ := knownBinEq_mem hk
                 obtain ⟨g1, g2, g3⟩ := H.known _ mm
                 have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat ^^^ (ev ρ y2).toNat : Nat) : Int) := by
                   rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
@@ -2287,7 +2287,7 @@ theorem knownRec_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s : Sym} {st
         obtain ⟨fs0, hdec, hrf⟩ := hkh _ (List.mem_cons_self ..)
         rw [hdec, recMatches_sound H wf hm hd hrf]
       next => exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | bin _ _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [knownRec] at hk
       exact knownRec_sound H wf (fun k' m => hkh k' (List.mem_cons_of_mem _ m)) hk hd
 

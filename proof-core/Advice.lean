@@ -334,12 +334,12 @@ private def goalVarsOf (msg : String) : List Nat := Id.run do
 private def rowVars (r : Row) : List Nat :=
   r.coeff.zipIdx.filterMap fun (c, i) => if i ≥ 16 && c != 0 then some i else none
 
+private def KnownBinOp.tag : KnownBinOp → String
+  | .or => "or" | .and => "and" | .xor => "xor" | .mul64 => "mul64"
+
 private def originOfVar (ctx : Ctx) (s : Sym) (v : Nat) : Option (String × List Nat) :=
   let fromKnown := s.known.findSome? fun
-    | .xor v' x y => if v' == v then some (s!"vo {v} xor {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
-    | .mul64 v' x y => if v' == v then some (s!"vo {v} mul64 {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
-    | .and v' x y => if v' == v then some (s!"vo {v} and {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
-    | .or v' x y => if v' == v then some (s!"vo {v} or {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
+    | .bin op v' x y => if v' == v then some (s!"vo {v} {op.tag} {showRowSparse x} | {showRowSparse y}\n", rowVars x ++ rowVars y) else none
     | .div x m q =>
       if q == v then some (s!"vo {v} div {m} | {showRowSparse x}\n", rowVars x)
       else if q + 1 == v then some (s!"vo {v} mod {m} | {showRowSparse x}\n", rowVars x)

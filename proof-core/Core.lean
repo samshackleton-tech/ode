@@ -616,13 +616,15 @@ def RecField.nwords : RecField → Nat
   | .bytes _ n => n / 4
   | .u64 _ _ => 2
 
+/-- Commutative binary operation recorded in `Known.bin` on non-negative values. -/
+inductive KnownBinOp where
+  | or | and | xor | mul64
+  deriving DecidableEq, Repr, Inhabited
+
 /-- What is known beyond the facts. -/
 inductive Known where
   | load (v j c : Nat)            -- the unknown `v` is the eight bytes at place `c` of the run `j` (of a fixed count, given to read) as they were at entry: one number, the lowest byte first
-  | or (v : Nat) (x y : Row)      -- the unknown `v` is `x | y`: the bits of both
-  | and (v : Nat) (x y : Row)     -- the unknown `v` is `x & y` on non-negative values
-  | xor (v : Nat) (x y : Row)     -- the unknown `v` is `x ^ y` on non-negative values
-  | mul64 (v : Nat) (x y : Row)   -- the unknown `v` is `(x * y) % 2^64` on non-negative values
+  | bin (op : KnownBinOp) (v : Nat) (x y : Row) -- the unknown `v` is `op(x, y)` on non-negative values (`|`, `&`, `^`, or `(x * y) % 2^64`)
   | held (bytes : Bool) (f : String) (keys : List Key) (ids : List Nat)    -- the definition `f`, used with these things, is the list of words (`bytes = false`) or their little-endian bytes (`bytes = true`) of these terms
   | div (x : Row) (m : Int) (q : Nat)   -- the unknown `q` is `x` divided by `m` (a number above zero) rounded down, and the unknown after it is the remainder
   | use (f : String) (keys : List Key) (h : Nat)    -- the definition `f`, used with these things, gives something; `h` is that use's own number (an unknown's number, which no row speaks of)
@@ -1810,7 +1812,7 @@ def powerBelow33 (m : Int) : Option Nat := (List.range 33).find? fun k => decide
 
 /-- The product of two words as a word, where this fact says that the unknown `v` is their product. -/
 def productOf (s : Sym) (v : Nat) : Known → Option (Nat × Tab)
-  | .mul64 w x y =>
+  | .bin .mul64 w x y =>
     if w = v && isWordRow s x && isWordRow s y then
       let (a, t) := wAtomK s.known x s.tab
       let (b, t) := wAtomK s.known y t
@@ -1829,9 +1831,9 @@ def madeOf (s : Sym) (v : Nat) (k : Known) : Option (Nat × Tab) :=
       some (f a b t)
     else none
   match k with
-  | .xor w x y => if w = v then two x y wXor else none
-  | .and w x y => if w = v then two x y wAnd else none
-  | .or w x y => if w = v then two x y wOr else none
+  | .bin .xor w x y => if w = v then two x y wXor else none
+  | .bin .and w x y => if w = v then two x y wAnd else none
+  | .bin .or w x y => if w = v then two x y wOr else none
   | .rotr w x n =>
     if w = v && decide (n ≤ 32) then
       let (a, t) := wAtomK s.known x s.tab
@@ -1900,30 +1902,23 @@ def symQuot (s : Sym) (x : Row) (m : Int) : Row × Sym :=
     | some (q, _) => (q, s)
     | none => ((symDivide s x m).1, (symDivide s x m).2.2)
 
-/-- The unknown the state knows as the two numbers' bits put together (in either order). -/
-def knownOr (x y : Row) : List Known → Option Nat
+/-- The unknown the state knows as `op(x, y)` (in either order, syntactically). -/
+def knownBin (op : KnownBinOp) (x y : Row) : List Known → Option Nat
   | [] => none
-  | .or v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownOr x y more
-  | _ :: more => knownOr x y more
-
-/-- The unknown the state knows as the bitwise AND of two non-negative values (in either order). -/
-def knownAnd (x y : Row) : List Known → Option Nat
-  | [] => none
-  | .and v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownAnd x y more
-  | _ :: more => knownAnd x y more
+  | .bin op' v x' y' :: more => if op' = op ∧ ((x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x)) then some v else knownBin op x y more
+  | _ :: more => knownBin op x y more
 
 /-- Two rows are plainly equal in `facts` (syntactically identical, or both `a - b ≥ 0` and `b - a ≥ 0` plain). -/
 def plainEq (facts : List Row) (a b : Row) : Bool :=
   Lin.same a b || (plain facts (Lin.sub a b) && plain facts (Lin.sub b a))
 
-/-- The unknown the state knows as the bitwise XOR of two non-negative values (in either order,
-modulo plain equalities in `facts`). -/
-def knownXorEq (facts : List Row) (x y : Row) : List Known → Option Nat
+/-- The unknown the state knows as `op(x, y)` (in either order, modulo plain equalities in `facts`). -/
+def knownBinEq (op : KnownBinOp) (facts : List Row) (x y : Row) : List Known → Option Nat
   | [] => none
-  | .xor v x' y' :: more =>
-    if (plainEq facts x' x && plainEq facts y' y) || (plainEq facts x' y && plainEq facts y' x) then some v
-    else knownXorEq facts x y more
-  | _ :: more => knownXorEq facts x y more
+  | .bin op' v x' y' :: more =>
+    if op' == op && ((plainEq facts x' x && plainEq facts y' y) || (plainEq facts x' y && plainEq facts y' x)) then some v
+    else knownBinEq op facts x y more
+  | _ :: more => knownBinEq op facts x y more
 
 /-- The tightest upper bound available to `rowBoundedBy`, read once rather than once per width. -/
 def bitCeiling (facts : List Row) (r : Row) : Option Int :=
@@ -1970,7 +1965,7 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
     match xorConstFold s.facts x y with
     | some r => (r, s)
     | none =>
-      match knownXorEq s.facts x y s.known with
+      match knownBinEq .xor s.facts x y s.known with
       | some v => (Lin.var v, s)
       | none =>
         let v := s.nvars
@@ -1978,16 +1973,9 @@ def symXorKnown (s : Sym) (x y : Row) : Row × Sym :=
         (rv,
           { s with
             nvars := v + 1,
-            known := .xor v x y :: s.known,
+            known := .bin .xor v x y :: s.known,
             facts := ranged v ++ [Lin.sub (Lin.add x y) rv, Lin.sub (Lin.add rv x) y,
               Lin.sub (Lin.add rv y) x] ++ bitWidthBound s.facts x y v ++ s.facts })
-
-def knownMul64Eq (facts : List Row) (x y : Row) : List Known → Option Nat
-  | [] => none
-  | .mul64 v x' y' :: more =>
-    if (plainEq facts x' x && plainEq facts y' y) || (plainEq facts x' y && plainEq facts y' x) then some v
-    else knownMul64Eq facts x y more
-  | _ :: more => knownMul64Eq facts x y more
 
 /-- A known multiplier scales a row. Take its low 64 bits, just as for
 addition. Only a product of two variables needs a separate term. -/
@@ -1997,11 +1985,11 @@ def symMul64Known (s : Sym) (x y : Row) : Row × Sym :=
   | some a, none => symLow s (Lin.scale a y) M64
   | none, some b => symLow s (Lin.scale b x) M64
   | none, none =>
-    match knownMul64Eq s.facts x y s.known with
+    match knownBinEq .mul64 s.facts x y s.known with
     | some v => (Lin.var v, s)
     | none =>
       let v := s.nvars
-      (Lin.var v, { s with nvars := v + 1, known := .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
+      (Lin.var v, { s with nvars := v + 1, known := .bin .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
 
 /-- Symbolic 64-bit wrapping multiply (`mul64(x, y)`). -/
 def symMul64 (s : Sym) (x y : Row) : V (EV × Sym) := do
@@ -2014,7 +2002,7 @@ def symAndBitKnown (s : Sym) (x y : Row) : Row × Sym :=
   else if Lin.isConst x = some 1 then (y, s)
   else if Lin.isConst y = some 0 || Lin.isConst x = some 0 then (Lin.const 0, s)
   else
-    match knownAnd x y s.known with
+    match knownBin .and x y s.known with
     | some v => (Lin.var v, s)
     | none =>
       let v := s.nvars
@@ -2022,17 +2010,17 @@ def symAndBitKnown (s : Sym) (x y : Row) : Row × Sym :=
       (rv,
         { s with
           nvars := v + 1,
-          known := .and v x y :: s.known,
+          known := .bin .and v x y :: s.known,
           facts := ranged v ++ [Lin.sub (Lin.const 1) rv, Lin.sub x rv, Lin.sub y rv,
                                 Lin.sub (Lin.add rv (Lin.const 1)) (Lin.add x y)] ++ s.facts })
 
-/-- Pure non-splitting bitwise OR of two 0/1 rows, caching via `Known.or`. -/
+/-- Pure non-splitting bitwise OR of two 0/1 rows, caching via `Known.bin .or`. -/
 def symOrBitKnown (s : Sym) (x y : Row) : Row × Sym :=
   if Lin.isConst y = some 0 then (x, s)
   else if Lin.isConst x = some 0 then (y, s)
   else if Lin.isConst y = some 1 || Lin.isConst x = some 1 then (Lin.const 1, s)
   else
-    match knownOr x y s.known with
+    match knownBin .or x y s.known with
     | some v => (Lin.var v, s)
     | none =>
       let v := s.nvars
@@ -2040,18 +2028,18 @@ def symOrBitKnown (s : Sym) (x y : Row) : Row × Sym :=
       (rv,
         { s with
           nvars := v + 1,
-          known := .or v x y :: s.known,
+          known := .bin .or v x y :: s.known,
           facts := ranged v ++ [Lin.sub rv x, Lin.sub rv y,
                                 Lin.sub (Lin.const 1) rv, Lin.sub (Lin.add x y) rv] ++ s.facts })
 
 /-- A bitwise OR is at least each operand and at most their sum. -/
 def symOrKnown (s : Sym) (x y : Row) : V (EV × Sym) :=
-  match knownOr x y s.known with
+  match knownBin .or x y s.known with
   | some v => pure (.lin (Lin.var v), s)
   | none =>
     let v := Lin.var s.nvars
     pure (.lin v,
-      { s with nvars := s.nvars + 1, known := .or s.nvars x y :: s.known,
+      { s with nvars := s.nvars + 1, known := .bin .or s.nvars x y :: s.known,
                facts := ranged s.nvars ++ [Lin.sub v x, Lin.sub v y, Lin.sub (Lin.add x y) v] ++
                         bitWidthBound s.facts x y s.nvars ++ s.facts })
 
@@ -2151,7 +2139,7 @@ below its upper edge. Higher bytes cannot set the bit under test. -/
 def unionFacts (s : Sym) (x v : Row) (m : Int) : List Row :=
   if m == 0 then [] else
   match s.known.findSome? fun
-    | .or q a b => if x = Lin.var q then some (a,b) else none
+    | .bin .or q a b => if x = Lin.var q then some (a,b) else none
     | _ => none
   with
   | none => []
@@ -2227,7 +2215,7 @@ def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) :=
   else if Lin.same x y then
     pure (.lin x, s)
   else
-    match knownAnd x y s.known with
+    match knownBin .and x y s.known with
     | some v => pure (.lin (Lin.var v), s)
     | none =>
       let v := s.nvars
@@ -2235,7 +2223,7 @@ def symAndVar (s : Sym) (x y : Row) : V (EV × Sym) :=
       pure (.lin rv,
         { s with
           nvars := v + 1,
-          known := .and v x y :: s.known,
+          known := .bin .and v x y :: s.known,
           facts := ranged v ++ [Lin.sub x rv, Lin.sub y rv] ++ bitWidthBound s.facts x y v ++ s.facts })
 
 /-- Where the contract promises words, a word cut by a mask with gaps (as `x & 0xff00ff00`) stays one unknown, so that
@@ -5144,7 +5132,7 @@ def wnum (s : Sym) (op : String) (x y : Row) : Option WVal :=
 def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
   if op == "|" then
     if m = 0 ∧ knownNonneg s r = true then some (.num r)
-    else match knownOr r (Lin.const m) s.known with
+    else match knownBin .or r (Lin.const m) s.known with
       | some v => some (.num (Lin.var v))
       | none =>
         if 0 ≤ m ∧ knownNonneg s r = true ∧
@@ -5154,7 +5142,7 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
         else none
   else if op == "&" then
     if m = 0 ∧ knownNonneg s r = true then some (.num (Lin.const 0))
-    else match knownAnd r (Lin.const m) s.known with
+    else match knownBin .and r (Lin.const m) s.known with
       | some v => some (.num (Lin.var v))
       | none =>
         match maskSpan m with
@@ -5162,7 +5150,7 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
         | _ => none
   else if op == "^" then
     if m = 0 ∧ knownNonneg s r = true then some (.num r)
-    else (knownXorEq s.facts r (Lin.const m) s.known).map fun v => .num (Lin.var v)
+    else (knownBinEq .xor s.facts r (Lin.const m) s.known).map fun v => .num (Lin.var v)
   else none
 
 /-- A defined word may have no term in the code. Keep its position, but
@@ -5220,13 +5208,13 @@ def wbin (look : Tab) (s : Sym) (op : String) : WVal → WVal → Option WVal
   | .num x, .num y =>
     if op == "|" then
       if Lin.same x y && knownNonneg s x then some (.num x)
-      else (knownOr x y s.known).map fun v => .num (Lin.var v)
+      else (knownBin .or x y s.known).map fun v => .num (Lin.var v)
     else if op == "&" then
       if Lin.same x y && knownNonneg s x then some (.num x)
-      else (knownAnd x y s.known).map fun v => .num (Lin.var v)
+      else (knownBin .and x y s.known).map fun v => .num (Lin.var v)
     else if op == "^" then
       if Lin.same x y && knownNonneg s x then some (.num (Lin.const 0))
-      else (knownXorEq s.facts x y s.known).map fun v => .num (Lin.var v)
+      else (knownBinEq .xor s.facts x y s.known).map fun v => .num (Lin.var v)
     else wnum s op x y
   | .counter r, .int n =>
     -- a number of the text added to a counter (it wraps at 2^64, as the account has it)

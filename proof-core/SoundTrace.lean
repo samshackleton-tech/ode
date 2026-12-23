@@ -3339,7 +3339,7 @@ theorem symLoad_lin {ctx : Ctx} {s s1 : Sym} {addr : Row} {sz : Nat} {val : EV} 
 theorem symOrKnown_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
     (h : symOrKnown s x y items = .ok ((val, s1), rest)) : (∃ r, val = .lin r) ∧ s1.zf = s.zf ∧ s1.cf = s.cf := by
   unfold symOrKnown at h
-  cases hk : knownOr x y s.known with
+  cases hk : knownBin .or x y s.known with
   | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
   | none => simp only [hk] at h; have := V.pure_ok h; injection this with h _; injection h with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
 
@@ -3428,7 +3428,7 @@ theorem symAndVar_lin {s s1 : Sym} {x y : Row} {val : EV} {items rest : Items}
   · split at h
     · have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2
       exact ⟨⟨_, rfl⟩, rfl, rfl⟩
-    · cases hk : knownAnd x y s.known with
+    · cases hk : knownBin .and x y s.known with
       | some _ => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
       | none => simp only [hk] at h; have := V.pure_ok h; injection this with hp _; injection hp with h1 h2; subst h1 h2; exact ⟨⟨_, rfl⟩, rfl, rfl⟩
 

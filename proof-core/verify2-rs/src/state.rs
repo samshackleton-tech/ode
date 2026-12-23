@@ -192,6 +192,12 @@ pub enum Made {
     Mul(Row, Row),
 }
 
+#[derive(Clone, Debug)]
+pub enum KnownCall {
+    Held { bytes: bool, ids: Vec<usize> },
+    Use(usize),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SymState {
     pub nvars: usize,
@@ -231,8 +237,7 @@ pub struct SymState {
     pub var_to_term: HashMap<usize, usize>,
     pub known_load: HashMap<(usize, usize), usize>,
     pub known_div_rem: HashMap<usize, Row>,
-    pub known_held: KnownMap<FlatKey, (bool, Vec<usize>)>,
-    pub known_use: KnownMap<FlatKey, usize>,
+    pub known_calls: KnownMap<FlatKey, KnownCall>,
     pub known_record: Vec<(usize, Vec<RecField>, Vec<usize>)>,
     pub stack_at: Option<(Row, Vec<i64>, Vec<Row>)>,
 }

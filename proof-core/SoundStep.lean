@@ -865,10 +865,7 @@ theorem knownLoad_mem {j c : Nat} : ∀ {l : List Known} {v : Nat}, knownLoad j 
         subst h e1 e2
         exact List.mem_cons_self ..
       next => exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | or _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | and _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | xor _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
-    | mul64 _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
+    | bin _ _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | held _ _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | div _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
     | use _ _ _ => simp only [knownLoad] at h; exact List.mem_cons_of_mem _ (knownLoad_mem h)
@@ -2167,10 +2164,7 @@ theorem divided_known {s : Sym} {x : Row} {m : Int} {q : Nat} (hd : divided s x 
       exact hk
     next => cases e
   | load _ _ _ => cases e
-  | or _ _ _ => cases e
-  | and _ _ _ => cases e
-  | xor _ _ _ => cases e
-  | mul64 _ _ _ => cases e
+  | bin _ _ _ _ => cases e
   | held _ _ _ _ => cases e
   | use _ _ _ => cases e
   | record _ _ _ => cases e
@@ -2361,7 +2355,7 @@ theorem inWord32_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Nod
       rcases h with ⟨h1, h2⟩ | h
       · exact hk (.word32 lo hi) (List.mem_cons_self ..) v h1 h2
       · exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
-    | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | mul64 _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | rotr _ _ _ | termVal _ _ =>
+    | load _ _ _ | bin _ _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | rotr _ _ _ | termVal _ _ =>
       simp only [inWord32] at h
       exact inWord32_sound (fun k' m => hk k' (List.mem_cons_of_mem _ m)) h
 
@@ -2793,31 +2787,25 @@ theorem symQuot_sound {ctx : Ctx} {s0 : State} {s : Sym} {x : Row} {m : Int} {ρ
       obtain ⟨ρ', c, hq, _, bq, _⟩ := symDivide_sound (ctx := ctx) (s0 := s0) H wf hx pos x0
       exact ⟨ρ', c, hq, bq⟩
 
-theorem knownOr_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownOr x y l = some v → Known.or v x y ∈ l ∨ Known.or v y x ∈ l
-  | [], _, h => by simp [knownOr] at h
+theorem knownBin_mem {op : KnownBinOp} {x y : Row} :
+    ∀ {l : List Known} {v : Nat}, knownBin op x y l = some v → Known.bin op v x y ∈ l ∨ Known.bin op v y x ∈ l
+  | [], _, h => by simp [knownBin] at h
   | k :: more, v, h => by
     cases k with
-    | or v' x' y' =>
-      simp only [knownOr] at h
+    | bin op' v' x' y' =>
+      simp only [knownBin] at h
       split at h
       next e =>
         injection h with h
         subst h
-        rcases e with ⟨e1, e2⟩ | ⟨e1, e2⟩
+        obtain ⟨hop, hxy⟩ := e
+        subst hop
+        rcases hxy with ⟨e1, e2⟩ | ⟨e1, e2⟩
         · subst e1 e2; exact Or.inl (List.mem_cons_self ..)
         · subst e1 e2; exact Or.inr (List.mem_cons_self ..)
-      next => exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | load _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | and _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | xor _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | mul64 _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | held _ _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | div _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | use _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | record _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | word32 _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | rotr _ _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
-    | termVal _ _ => simp only [knownOr] at h; exact (knownOr_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
+      next => exact (knownBin_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
+    | load _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ =>
+      simp only [knownBin] at h; exact (knownBin_mem h).imp (List.mem_cons_of_mem _) (List.mem_cons_of_mem _)
 
 /-- A bit set in both inputs appears once in each term on the left. -/
 private theorem or_and_sum (a b : Nat) : (a ||| b) + (a &&& b) = a + b := by
@@ -2864,14 +2852,14 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
   obtain ⟨hy1, hy2, hy3⟩ := hy
   have lt : xa ||| xb < M64 := by unfold M64 at *; exact Nat.or_lt_two_pow hx1 hy1
   unfold symOrKnown at h
-  cases hk : knownOr x y s.known with
+  cases hk : knownBin .or x y s.known with
   | some v0 =>
     simp only [hk] at h
     have := V.pure_ok h
     injection this with hp _
     injection hp with h1 h2
     subst h1 h2
-    rcases knownOr_mem hk with m | m
+    rcases knownBin_mem hk with m | m
     · obtain ⟨_, _, g⟩ := H.known _ m
       refine ⟨ρ, Carried.here H wf, lt, lt, ?_, bounded_var (wf.known _ m).1⟩
       rw [ev_var, g, ← hx2, ← hy2]; simp
@@ -2896,7 +2884,7 @@ theorem symOrKnown_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : 
     have l2 : xb ≤ xa ||| xb := Nat.right_le_or
     have sum := or_and_sum xa xb
     have lt2 : xa ||| xb < 2 ^ 64 := by have := lt; unfold M64 at this; exact this
-    refine ⟨_, Carried.fresh H wf ((xa ||| xb : Nat) : Int) _ (.or s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx, by'⟩ ?_ ?_, lt, lt, by rw [ev_var, new], bv⟩
+    refine ⟨_, Carried.fresh H wf ((xa ||| xb : Nat) : Int) _ (.bin .or s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx, by'⟩ ?_ ?_, lt, lt, by rw [ev_var, new], bv⟩
     · intro f m
       rcases List.mem_append.mp m with m | m
       · rcases List.mem_append.mp m with m | m
@@ -3322,15 +3310,18 @@ private theorem unionFacts_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {s 
   generalize hp : List.findSome? _ _ = pair at hf
   rcases pair with _ | ⟨a,b⟩
   · cases hf
-  have src : ∃ q, Known.or q a b ∈ s.known ∧ x = Lin.var q := by
+  have src : ∃ q, Known.bin .or q a b ∈ s.known ∧ x = Lin.var q := by
     obtain ⟨l, k, r, lk, pick, _⟩ := List.findSome?_eq_some_iff.mp hp
     have mem : k ∈ s.known := by rw [lk]; simp
     cases k with
-    | or q y z =>
-      dsimp only at pick
-      split at pick
-      next h => injection pick with eq; cases eq; exact ⟨q, mem, h⟩
-      next => cases pick
+    | bin op q y z =>
+      cases op with
+      | or =>
+        dsimp only at pick
+        split at pick
+        next h => injection pick with eq; cases eq; exact ⟨q, mem, h⟩
+        next => cases pick
+      | and | xor | mul64 => cases pick
     | _ => cases pick
   obtain ⟨q, mem, rfl⟩ := src
   obtain ⟨ha,hb,hq⟩ := H.known _ mem
@@ -3525,28 +3516,6 @@ theorem symAndConst_sound {ctx : Ctx} {s0 : State} {oc : Option Contract} {s s' 
     rw [← hxb, Int.toNat_natCast] at fields
     exact symAndFields_sound halign harm fields H wf xa hx
 
-theorem knownAnd_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownAnd x y l = some v → Known.and v x y ∈ l ∨ Known.and v y x ∈ l
-  | [], _, h => by simp [knownAnd] at h
-  | .and v' x' y' :: more, v, h => by
-    simp only [knownAnd] at h
-    split at h
-    next eq =>
-      injection h with hv; subst hv
-      rcases eq with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-      · exact Or.inl (List.mem_cons_self ..)
-      · exact Or.inr (List.mem_cons_self ..)
-    next =>
-      rcases knownAnd_mem h with m | m
-      · exact Or.inl (List.mem_cons_of_mem _ m)
-      · exact Or.inr (List.mem_cons_of_mem _ m)
-  | .load .. :: _, _, h | .or .. :: _, _, h | .xor .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h
-  | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
-  | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
-    simp only [knownAnd] at h
-    rcases knownAnd_mem h with m | m
-    · exact Or.inl (List.mem_cons_of_mem _ m)
-    · exact Or.inr (List.mem_cons_of_mem _ m)
-
 theorem symAndBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (hx0 : 0 ≤ ev ρ x) (hx1 : ev ρ x ≤ 1) (bx : bounded s.nvars x)
@@ -3585,10 +3554,10 @@ theorem symAndBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ 
         · have ey : ev ρ y = 0 := ev_isConst hyc; simp [ey]
         · have ex : ev ρ x = 0 := ev_isConst hxc; simp [ex]
       · simp only [c0, Bool.false_eq_true, ite_false]
-        cases hk : knownAnd x y s.known with
+        cases hk : knownBin .and x y s.known with
         | some v0 =>
           simp only [hk]
-          rcases knownAnd_mem hk with m | m
+          rcases knownBin_mem hk with m | m
           · obtain ⟨_, _, g⟩ := H.known _ m
             exact ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, by rw [ev_var, g]⟩
           · obtain ⟨_, _, g⟩ := H.known _ m
@@ -3604,7 +3573,7 @@ theorem symAndBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ 
           have ey : ev (extend ρ s.nvars val) y = ev ρ y := (ev_agree by' ag).symm
           have bx' := bounded_mono le bx
           have by'' := bounded_mono le by'
-          refine ⟨extend ρ s.nvars val, Carried.fresh H wf val _ (.and s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx', by''⟩ ?_ ?_, bv, by rw [ev_var, new]⟩
+          refine ⟨extend ρ s.nvars val, Carried.fresh H wf val _ (.bin .and s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx', by''⟩ ?_ ?_, bv, by rw [ev_var, new]⟩
           · intro f m
             rcases List.mem_append.mp m with m | m
             · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
@@ -3671,10 +3640,10 @@ theorem symOrBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ :
         · have ex : ev ρ x = 1 := ev_isConst hxc
           rcases Nat.le_one_iff_eq_zero_or_eq_one.mp xb1 with h2 | h2 <;> simp [ex, h2]
       · simp only [c1, Bool.false_eq_true, ite_false]
-        cases hk : knownOr x y s.known with
+        cases hk : knownBin .or x y s.known with
         | some v0 =>
           simp only [hk]
-          rcases knownOr_mem hk with m | m
+          rcases knownBin_mem hk with m | m
           · obtain ⟨_, _, g⟩ := H.known _ m
             exact ⟨ρ, Carried.here H wf, bounded_var (wf.known _ m).1, by rw [ev_var, g]⟩
           · obtain ⟨_, _, g⟩ := H.known _ m
@@ -3690,7 +3659,7 @@ theorem symOrBitKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ :
           have ey : ev (extend ρ s.nvars val) y = ev ρ y := (ev_agree by' ag).symm
           have bx' := bounded_mono le bx
           have by'' := bounded_mono le by'
-          refine ⟨extend ρ s.nvars val, Carried.fresh H wf val _ (.or s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx', by''⟩ ?_ ?_, bv, by rw [ev_var, new]⟩
+          refine ⟨extend ρ s.nvars val, Carried.fresh H wf val _ (.bin .or s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx', by''⟩ ?_ ?_, bv, by rw [ev_var, new]⟩
           · intro f m
             rcases List.mem_append.mp m with m | m
             · simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
@@ -3728,27 +3697,27 @@ theorem plainEq_sound {facts : List Row} {a b : Row} (h : plainEq facts a b = tr
     simp only [ev_sub] at g1 g2
     omega
 
-theorem knownXorEq_mem {facts : List Row} {x y : Row} :
-    ∀ {l : List Known} {v : Nat}, knownXorEq facts x y l = some v →
-      ∃ x' y', Known.xor v x' y' ∈ l ∧
+theorem knownBinEq_mem {op : KnownBinOp} {facts : List Row} {x y : Row} :
+    ∀ {l : List Known} {v : Nat}, knownBinEq op facts x y l = some v →
+      ∃ x' y', Known.bin op v x' y' ∈ l ∧
         ((plainEq facts x' x = true ∧ plainEq facts y' y = true) ∨
          (plainEq facts x' y = true ∧ plainEq facts y' x = true))
-  | [], _, h => by simp [knownXorEq] at h
-  | .xor v' x' y' :: more, v, h => by
-    simp only [knownXorEq] at h
+  | [], _, h => by simp [knownBinEq] at h
+  | .bin op' v' x' y' :: more, v, h => by
+    simp only [knownBinEq] at h
     split at h
     next eq =>
       simp only [Option.some.injEq] at h; subst h
-      simp only [Bool.or_eq_true, Bool.and_eq_true] at eq
-      exact ⟨x', y', List.mem_cons_self .., eq⟩
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at eq
+      obtain ⟨rfl, hxy⟩ := eq
+      exact ⟨x', y', List.mem_cons_self .., hxy⟩
     next =>
-      obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
+      obtain ⟨xa, ya, hm, heq⟩ := knownBinEq_mem h
       exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
-  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h
-  | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
-  | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
-    simp only [knownXorEq] at h
-    obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
+  | .load .. :: _, _, h | .held .. :: _, _, h | .div .. :: _, _, h | .use .. :: _, _, h
+  | .record .. :: _, _, h | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
+    simp only [knownBinEq] at h
+    obtain ⟨xa, ya, hm, heq⟩ := knownBinEq_mem h
     exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
 
 private theorem varIdx_ev_eq : ∀ (cs : List Int) (k v : Nat) (ρ : Nat → Int),
@@ -3860,9 +3829,9 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
           rw [ev_const, Nat.mod_eq_of_lt hlt]
         | none =>
           simp only [hcf]
-          cases hk : knownXorEq s.facts x y s.known with
+          cases hk : knownBinEq .xor s.facts x y s.known with
           | some v =>
-            obtain ⟨x', y', m, heq⟩ := knownXorEq_mem hk
+            obtain ⟨x', y', m, heq⟩ := knownBinEq_mem hk
             obtain ⟨_, _, g⟩ := H.known _ m
             refine ⟨ρ, Carried.here H wf, hlt, hlt, ?_, bounded_var (wf.known _ m).1⟩
             show ((xa ^^^ xb : Nat) : Int) = ev ρ (Lin.var v)
@@ -3886,7 +3855,7 @@ theorem symXorKnown_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : N
             have hle_add : z ≤ xa + xb := nat_xor_le_add xa xb
             have hxz : xa ≤ z + xb := by simpa [z, Nat.xor_assoc] using nat_xor_le_add z xb
             have hyz : xb ≤ z + xa := by simpa [show z = xb ^^^ xa from Nat.xor_comm _ _, Nat.xor_assoc] using nat_xor_le_add z xa
-            refine ⟨_, Carried.fresh H wf (z : Int) _ (.xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
+            refine ⟨_, Carried.fresh H wf (z : Int) _ (.bin .xor s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, hlt, ?_, bv⟩
             · intro f m
               rcases List.mem_append.mp m with m | m
               · rcases List.mem_append.mp m with m | m
@@ -3928,46 +3897,23 @@ theorem symXor_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : EV}
   obtain ⟨ν,c',v'⟩ := withOverlap_sound h c xa xb _ hx hy res (by omega)
   exact ⟨ν,c',lt,v'⟩
 
-theorem knownMul64Eq_mem {facts : List Row} {x y : Row} :
-    ∀ {l : List Known} {v : Nat}, knownMul64Eq facts x y l = some v →
-      ∃ x' y', Known.mul64 v x' y' ∈ l ∧
-        ((plainEq facts x' x = true ∧ plainEq facts y' y = true) ∨
-         (plainEq facts x' y = true ∧ plainEq facts y' x = true))
-  | [], _, h => by simp [knownMul64Eq] at h
-  | .mul64 v' x' y' :: more, v, h => by
-    simp only [knownMul64Eq] at h
-    split at h
-    next eq =>
-      simp only [Option.some.injEq] at h; subst h
-      simp only [Bool.or_eq_true, Bool.and_eq_true] at eq
-      exact ⟨x', y', List.mem_cons_self .., eq⟩
-    next =>
-      obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h
-      exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
-  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .xor .. :: _, _, h
-  | .held .. :: _, _, h | .div .. :: _, _, h
-  | .use .. :: _, _, h | .record .. :: _, _, h | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
-    simp only [knownMul64Eq] at h
-    obtain ⟨xa, ya, hm, heq⟩ := knownMul64Eq_mem h
-    exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
-
 private theorem symMul64Cache_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Row} {ρ : Nat → Int} {st : State}
     (H : Holds ctx s0 ρ s st) (wf : WF ctx s)
     (xa xb : Nat) (hx : EV.sem ρ s.nvars xa (.lin x)) (hy : EV.sem ρ s.nvars xb (.lin y)) :
-    let res := match knownMul64Eq s.facts x y s.known with
+    let res := match knownBinEq .mul64 s.facts x y s.known with
       | some v => (Lin.var v, s)
       | none =>
         let v := s.nvars
-        (Lin.var v, { s with nvars := v + 1, known := .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
+        (Lin.var v, { s with nvars := v + 1, known := .bin .mul64 v x y :: s.known, facts := ranged v ++ s.facts })
     ∃ ρ', Carried ctx s0 ρ s ρ' res.2 st ∧
       EV.sem ρ' res.2.nvars ((xa * xb) % M64) (.lin res.1) := by
   obtain ⟨hx1, hx2, hx3⟩ := hx
   obtain ⟨hy1, hy2, hy3⟩ := hy
   have hlt : (xa * xb) % M64 < M64 := Nat.mod_lt _ (by decide)
   dsimp only
-  cases hkm : knownMul64Eq s.facts x y s.known with
+  cases hkm : knownBinEq .mul64 s.facts x y s.known with
   | some v =>
-    obtain ⟨x', y', hmem, heq⟩ := knownMul64Eq_mem hkm
+    obtain ⟨x', y', hmem, heq⟩ := knownBinEq_mem hkm
     have hv := H.known _ hmem
     have hw := wf.known _ hmem
     refine ⟨ρ, Carried.here H wf, hlt, ?_, bounded_var hw.1⟩
@@ -3993,7 +3939,7 @@ private theorem symMul64Cache_sound {ctx : Ctx} {s0 : State} {s : Sym} {x y : Ro
     have by1 := bounded_mono le hy3
     have ex : ev (extend ρ s.nvars (z : Int)) x = xa := by rw [← ev_agree hx3 ag]; exact hx2.symm
     have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
-    refine ⟨_, Carried.fresh H wf (z : Int) _ (.mul64 s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, ?_, bv⟩
+    refine ⟨_, Carried.fresh H wf (z : Int) _ (.bin .mul64 s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, ?_, bv⟩
     · intro f m
       simp only [ranged, List.mem_cons, List.mem_nil_iff, or_false] at m
       rcases m with rfl | rfl
@@ -4078,11 +4024,11 @@ theorem symAndVar_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : E
       refine ⟨ρ, Carried.here H wf, hlt, ?_, hx3⟩
       rw [Nat.and_self]; exact hx2
     · simp only [hsm, ite_false] at h
-      cases hk : knownAnd x y s.known with
+      cases hk : knownBin .and x y s.known with
       | some v0 =>
         simp only [hk] at h
         have := V.pure_ok h; injection this with hp _; injection hp with hv hs; subst hv hs
-        rcases knownAnd_mem hk with m | m
+        rcases knownBin_mem hk with m | m
         · obtain ⟨_, _, g⟩ := H.known _ m
           refine ⟨ρ, Carried.here H wf, hlt, ?_, bounded_var (wf.known _ m).1⟩
           rw [ev_var, g, ← hx2, ← hy2]; simp
@@ -4103,7 +4049,7 @@ theorem symAndVar_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} {v : E
         have ey : ev (extend ρ s.nvars (z : Int)) y = xb := by rw [← ev_agree hy3 ag]; exact hy2.symm
         have hle1 : z ≤ xa := Nat.and_le_left
         have hle2 : z ≤ xb := Nat.and_le_right
-        refine ⟨_, Carried.fresh H wf (z : Int) _ (.and s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, by rw [ev_var, new], bv⟩
+        refine ⟨_, Carried.fresh H wf (z : Int) _ (.bin .and s.nvars x y) ?_ ⟨Nat.lt_succ_self _, bx1, by1⟩ ?_ ?_, hlt, by rw [ev_var, new], bv⟩
         · intro f m
           rcases List.mem_append.mp m with m | m
           · rcases List.mem_append.mp m with m | m
@@ -6883,7 +6829,7 @@ private theorem withOverlap_muts {w : Int} {before : Nat} {x y : Row} {v v' : EV
 
 theorem symOrKnown_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     (h : symOrKnown s x y items = .ok ((v, s'), rest)) : s'.muts = s.muts := by
-  unfold symOrKnown at h; cases hko : knownOr x y s.known <;> simp only [hko] at h <;>
+  unfold symOrKnown at h; cases hko : knownBin .or x y s.known <;> simp only [hko] at h <;>
     (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl)
 
 theorem symOr_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
@@ -6918,7 +6864,7 @@ theorem symXor_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
 theorem symMul64Known_muts (s : Sym) (x y : Row) : (symMul64Known s x y).2.muts = s.muts := by
   unfold symMul64Known
   cases constOf s.facts x <;> cases constOf s.facts y
-  · cases knownMul64Eq s.facts x y s.known <;> rfl
+  · cases knownBinEq .mul64 s.facts x y s.known <;> rfl
   · exact symLow_muts s _ _
   · exact symLow_muts s _ _
   · rfl
@@ -6940,7 +6886,7 @@ theorem symAndVar_muts {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}
     exact symAndBitKnown_muts s x y
   · split at h
     · have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl
-    · cases hka : knownAnd x y s.known <;> simp only [hka] at h <;>
+    · cases hka : knownBin .and x y s.known <;> simp only [hka] at h <;>
         (have := V.pure_ok h; injection this with hp _; injection hp with _ hs; subst hs; rfl)
 
 theorem symAnd_muts {oc : Option Contract} {s s' : Sym} {x y : Row} {v : EV} {items rest : Items}

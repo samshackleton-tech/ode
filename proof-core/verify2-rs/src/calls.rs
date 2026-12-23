@@ -19,7 +19,7 @@ use crate::expr::{
 use crate::parser::{ArgKind, FnDecl, ProofStream, ResultRange, SExpr};
 use crate::state::{
     fn_trace_clean, mut_all_clean, set_mut_put_clean, sexpr_all_clean, sexpr_has_or,
-    sexpr_names_ok, FlatKey, FnCtx, FrameRun, MutKey, RangeState, RecField, SpecVal, SymState,
+    sexpr_names_ok, FlatKey, FnCtx, FrameRun, KnownCall, MutKey, RangeState, RecField, SpecVal, SymState,
     WVal, ARM_ARGS, ARM_CALLEE_SAVED, ARM_REGS, X86_ARGS, X86_CALLEE_SAVED, X86_REGS,
 };
 use crate::step::{find_in_runs, is_aligned};
@@ -1136,12 +1136,16 @@ fn after_call(
         st.facts.extend_rows(rec_bound_facts(base_v, &rec_fields));
         let u = base_v + m_words;
         for p in promises.into_iter().rev() {
-            st.known_use.add(p.g, p.keys, u);
+            st.known_calls.add(p.g, p.keys, KnownCall::Use(u));
         }
         st.known_record.insert(0, (u, rec_fields, ids));
     } else {
         for p in promises.into_iter().rev() {
-            st.known_held.add(p.g, p.keys, (is_bytes, ids[p.lo..p.lo + p.n].to_vec()));
+            st.known_calls.add(
+                p.g,
+                p.keys,
+                KnownCall::Held { bytes: is_bytes, ids: ids[p.lo..p.lo + p.n].to_vec() },
+            );
         }
     }
 }

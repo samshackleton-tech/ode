@@ -107,22 +107,25 @@ theorem productOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} 
   have hw := wf.known _ hk
   unfold productOf at h
   cases k with
-  | mul64 w x y =>
-    dsimp only at h
-    split at h
-    next c =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at c
-      obtain ⟨⟨e, cx⟩, cy⟩ := c
-      subst e
-      obtain ⟨x0, x1⟩ := isWordRow_sound H cx
-      obtain ⟨y0, y1⟩ := isWordRow_sound H cy
-      injection h with h; have h1 := congrArg Prod.fst h; have h2 := congrArg Prod.snd h; dsimp only at h1 h2; subst h1; subst h2
-      refine ⟨_, ?_, two_step (g := fun a b => a * b % W32) H wf hw.2.1 hw.2.2 (fun ok ha hb => wMul_step ok ha hb) (word_toNat x0 x1) (word_toNat y0 y1)⟩
-      rw [hh.2.2]
-      have hW : (W32i : Int) = ((W32 : Nat) : Int) := by decide
-      rw [hW, ← Int.natCast_emod, Nat.mod_mod_of_dvd _ (by decide : W32 ∣ M64)]
-    next => cases h
-  | load _ _ _ | or _ _ _ | and _ _ _ | xor _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => cases h
+  | bin op w x y =>
+    cases op with
+    | mul64 =>
+      dsimp only at h
+      split at h
+      next c =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at c
+        obtain ⟨⟨e, cx⟩, cy⟩ := c
+        subst e
+        obtain ⟨x0, x1⟩ := isWordRow_sound H cx
+        obtain ⟨y0, y1⟩ := isWordRow_sound H cy
+        injection h with h; have h1 := congrArg Prod.fst h; have h2 := congrArg Prod.snd h; dsimp only at h1 h2; subst h1; subst h2
+        refine ⟨_, ?_, two_step (g := fun a b => a * b % W32) H wf hw.2.1 hw.2.2 (fun ok ha hb => wMul_step ok ha hb) (word_toNat x0 x1) (word_toNat y0 y1)⟩
+        rw [hh.2.2]
+        have hW : (W32i : Int) = ((W32 : Nat) : Int) := by decide
+        rw [hW, ← Int.natCast_emod, Nat.mod_mod_of_dvd _ (by decide : W32 ∣ M64)]
+      next => cases h
+    | or | and | xor => cases h
+  | load _ _ _ | held _ _ _ _ | div _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | rotr _ _ _ | termVal _ _ => cases h
 
 /-- The term is the word that the unknown is. -/
 theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k : Known} {t : Tab}
@@ -132,24 +135,27 @@ theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k 
   have hw := wf.known _ hk
   unfold madeOf at h
   cases k with
-  | xor w x y | and w x y | or w x y =>
-    dsimp only at h
-    split at h
-    next e =>
-      subst e
+  | bin op w x y =>
+    cases op with
+    | mul64 => cases h
+    | xor | and | or =>
+      dsimp only at h
       split at h
-      next c =>
-        simp only [Bool.and_eq_true] at c
-        obtain ⟨x0, x1⟩ := isWordRow_sound H c.1
-        obtain ⟨y0, y1⟩ := isWordRow_sound H c.2
-        injection h with h; have h1 := congrArg Prod.fst h; have h2 := congrArg Prod.snd h; dsimp only at h1 h2; subst h1; subst h2
-        refine ⟨hw.1, _, hh.2.2, two_step H wf hw.2.1 hw.2.2 ?_ (word_toNat x0 x1) (word_toNat y0 y1)⟩
-        first
-          | exact fun ok ha hb => wXor_step ok ha hb
-          | exact fun ok ha hb => wAnd_step ok ha hb
-          | exact fun ok ha hb => wOr_step (inpOf_lt ctx s0) ok ha hb
+      next e =>
+        subst e
+        split at h
+        next c =>
+          simp only [Bool.and_eq_true] at c
+          obtain ⟨x0, x1⟩ := isWordRow_sound H c.1
+          obtain ⟨y0, y1⟩ := isWordRow_sound H c.2
+          injection h with h; have h1 := congrArg Prod.fst h; have h2 := congrArg Prod.snd h; dsimp only at h1 h2; subst h1; subst h2
+          refine ⟨hw.1, _, hh.2.2, two_step H wf hw.2.1 hw.2.2 ?_ (word_toNat x0 x1) (word_toNat y0 y1)⟩
+          first
+            | exact fun ok ha hb => wXor_step ok ha hb
+            | exact fun ok ha hb => wAnd_step ok ha hb
+            | exact fun ok ha hb => wOr_step (inpOf_lt ctx s0) ok ha hb
+        next => cases h
       next => cases h
-    next => cases h
   | div x m q =>
     dsimp only at h
     split at h
@@ -231,7 +237,7 @@ theorem madeOf_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {v id : Nat} {k 
       rw [s1.den] at s2
       exact ⟨hw.1, _, hh, s1.ext.trans s2.ext, s2.ok, s2.lt, s2.den⟩
     next => cases h
-  | load _ _ _ | mul64 _ _ _ | held _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => cases h
+  | load _ _ _ | held _ _ _ _ | use _ _ _ | record _ _ _ | word32 _ _ | termVal _ _ => cases h
 
 /-- Everything but what is known of unknowns and terms is as it was. -/
 theorem noteWord_same (s : Sym) (r : Row) :
