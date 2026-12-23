@@ -1,0 +1,175 @@
+// Pure-Ode x86-64 symbolic verifier bridge (`needs=none`, O(1) stack).
+//
+// `2 >> 1` twin of `arm64_sym_bridge.ode`: composes `x86_tab_parse` (raw
+// `core/x86.tab` parser), `x86_tab_decode` (table-driven x86-64 instruction
+// decoder), and `sym_exec` (4 KiB symbolic state with constant-time
+// noninterference gates) into one verified `extern "C"` entry point
+// `x86_sym_check_code`.
+
+use xp = "x86_tab_parse_spec.ode"
+use sx = "sym_exec_spec.ode"
+use bs = "x86_sym_bridge_spec.ode"
+use tp = "x86_tab_parse.ode"
+use td = "x86_tab_decode.ode"
+use se = "sym_exec.ode"
+
+fn init_tab_fn(out tab: [8192]vartime u8)
+    ensures tab == bs.zero8192()
+    stack(32)
+{
+    for i in 0..8192
+        invariant tab[0..i] == bs.zero8192()[0..i]
+    {
+        tab[i] := 0
+    }
+}
+
+fn get_u32_le_fn(code: []vartime u8, off: vartime u64) -> vartime u64 in 0..4294967296
+    requires off + 4 <= code.len
+    ensures result == bs.get_u32_le(code, off)
+    stack(32)
+{
+    let b0: vartime u64 = code[off]
+    let b1: vartime u64 = code[off + 1]
+    let b2: vartime u64 = code[off + 2]
+    let b3: vartime u64 = code[off + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn exec_x86_insn_fn(
+    mut st: [4096]vartime u8,
+    row_id: vartime u64 in 0..256,
+    code: []vartime u8,
+    pos: vartime u64,
+    n: vartime u64 in 0..16,
+)
+    requires pos <= code.len, code.len <= 1769472
+    ensures st == bs.exec_x86_insn(old(st), row_id, code, pos, n)
+    stack(1536)
+{
+    if row_id == 61 { se.exec_cmd_fn(mut st, 18, 0, 0, 0); return }
+    if row_id == 70 { return }
+    if row_id >= 64 && row_id <= 69 { se.exec_cmd_fn(mut st, 11, row_id - 63, 0, 0); return }
+    if n < 3 || n > code.len - pos { se.set_err_fn(mut st, 5); return }
+    let rex: vartime u64 = code[pos]
+    if rex < 64 || rex > 79 { se.set_err_fn(mut st, 5); return }
+    let rex_r: vartime u64 = (rex >> 2) & 1
+    let rex_b: vartime u64 = rex & 1
+    if row_id >= 27 && row_id <= 32 {
+        if n < 4 { se.set_err_fn(mut st, 5); return }
+        let m: vartime u64 = code[pos + 3]
+        let d: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
+        let s: vartime u64 = (m & 7) + (rex_b << 3)
+        se.exec_cmd_fn(mut st, 9, d, s, row_id - 26)
+        return
+    }
+    let m: vartime u64 = code[pos + 2]
+    let reg: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
+    let rm: vartime u64 = (m & 7) + (rex_b << 3)
+    if row_id == 0 { se.exec_cmd_fn(mut st, 4, rm, reg, 0); return }
+    if row_id == 3 { se.exec_cmd_fn(mut st, 5, rm, reg, 0); return }
+    if row_id == 7 { se.exec_cmd_fn(mut st, 7, rm, reg, 0); return }
+    if row_id == 10 { se.exec_cmd_fn(mut st, 8, rm, reg, 0); return }
+    if row_id == 13 || row_id == 14 { se.exec_cmd_fn(mut st, 6, rm, reg, 0); return }
+    if row_id == 19 { se.exec_cmd_fn(mut st, 10, rm, reg, 0); return }
+    if row_id == 23 { se.exec_cmd_fn(mut st, 3, rm, reg, 0); return }
+    if row_id == 24 && n == 7 {
+        let imm = get_u32_le_fn(code, pos + 3)
+        se.exec_cmd_fn(mut st, 1, rm, imm, 1)
+        return
+    }
+    se.set_err_fn(mut st, 5)
+}
+
+fn step_x86_fn(mut st: [4096]vartime u8, tab: [8192]vartime u8, code: []vartime u8)
+    requires disjoint(st, tab, 1), code.len <= 1769472
+    ensures st == bs.step_x86(old(st), tab, code)
+    stack(2560)
+{
+    let er = se.get_u32(st, 0)
+    if er != 0 { return }
+    frame(x86_64) let pos = se.get_u32(st, 4088)
+    if pos >= code.len { return }
+    let r = td.x86_decode_from_tab(tab, code, pos, 0)
+    frame(x86_64) let n: vartime u64 = r & 255
+    let w: vartime u64 = r >> 8
+    if n == 0 || n > 15 || n > code.len - pos || w >= 255 {
+        se.set_err_fn(mut st, 5)
+        return
+    }
+    let row_id: vartime u64 = tab[w * 32]
+    exec_x86_insn_fn(mut st, row_id, code, pos, n)
+    se.put_u32(mut st, 4088, pos + n)
+}
+
+fn run_x86_steps_fn(
+    mut st: [4096]vartime u8, tab: [8192]vartime u8, code: []vartime u8, steps: vartime u64,
+)
+    requires disjoint(st, tab, 1), code.len <= 1769472
+    ensures st == bs.run_x86_steps(old(st), tab, code, steps)
+    stack(3072)
+{
+    for k in 0..steps
+        invariant st == bs.run_x86_steps(old(st), tab, code, k)
+    {
+        step_x86_fn(mut st, tab, code)
+    }
+}
+
+fn seed_inputs_fn(mut st: [4096]vartime u8, clean_mask: vartime u64)
+    ensures st == bs.seed_inputs(old(st), clean_mask)
+    stack(1536)
+{
+    se.exec_cmd_fn(mut st, 2, 0, 1, clean_mask & 1)
+    se.exec_cmd_fn(mut st, 2, 1, 2, (clean_mask >> 1) & 1)
+    se.exec_cmd_fn(mut st, 2, 2, 3, (clean_mask >> 2) & 1)
+    se.exec_cmd_fn(mut st, 2, 3, 4, (clean_mask >> 3) & 1)
+}
+
+fn run_with_tab_fn(
+    mut st: [4096]vartime u8, tab: [8192]vartime u8, code: []vartime u8, clean_mask: vartime u64,
+)
+    requires disjoint(st, tab, 1)
+    ensures st == bs.run_with_tab(old(st), tab, code, clean_mask)
+    stack(4096)
+{
+    let er: vartime u64 = tab[8160]
+    let nw: vartime u64 = tab[8162]
+    if code.len > 1769472 || er != 0 || nw == 0 {
+        se.set_err_fn(mut st, 5)
+        return
+    }
+    seed_inputs_fn(mut st, clean_mask)
+    se.put_u32(mut st, 4088, 0)
+    run_x86_steps_fn(mut st, tab, code, code.len)
+}
+
+extern "C" fn x86_sym_check_code(
+    mut dst: [32]vartime u8,
+    tab_src: []vartime u8,
+    code: []vartime u8,
+    clean_mask: vartime u64,
+)
+    requires disjoint(dst, tab_src, 1)
+    requires disjoint(dst, code, 1)
+    ensures dst == sx.write_summary_n(
+        old(dst),
+        bs.run_with_tab(
+            sx.init_state(sx.zero_arena()),
+            xp.parse_all(bs.zero8192(), tab_src),
+            code,
+            clean_mask,
+        ),
+        32,
+    )
+    stack(38912)
+{
+    var tab: [8192]vartime u8 align(16)
+    init_tab_fn(out tab)
+    tp.x86_tab_parse(mut tab, tab_src)
+    var st: [4096]vartime u8 align(16)
+    se.init_arena(out st)
+    se.init_state_fn(mut st)
+    run_with_tab_fn(mut st, tab, code, clean_mask)
+    se.write_summary_fn(mut dst, st)
+}

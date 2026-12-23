@@ -1,0 +1,100 @@
+// Specification for `x86_sym_bridge.ode` (`2 >> 1` twin of `arm64_sym_bridge_spec.ode`):
+// bridges `x86_tab_parse` + `x86_tab_decode` directly into `sym_exec` to symbolically
+// execute raw x86-64 machine code against raw `core/x86.tab` text with constant-time
+// trace noninterference.
+
+use xp = "x86_tab_parse_spec.ode"
+use xd = "x86_tab_decode_spec.ode"
+use sx = "sym_exec_spec.ode"
+
+spec fn zero8192() -> [8192]u8 { [0 for k in 0..8192] }
+
+spec fn get_u32_le(code: []u8, off: nat) -> u64 {
+    u64(code[off])
+    + u64(code[off + 1]) * 256
+    + u64(code[off + 2]) * 65536
+    + u64(code[off + 3]) * 16777216
+}
+
+// Execute one decoded x86-64 instruction (`row_id`, `len`, bytes at `code[pos..]`) on `sym_exec`.
+spec fn exec_x86_insn(st: [4096]u8, row_id: nat, code: []u8, pos: nat, n: nat) -> [4096]u8 {
+    if row_id == 61 {
+        // ret
+        sx.exec_cmd(st, 18, 0, 0, 0)
+    } else if row_id == 70 {
+        // nop
+        st
+    } else if row_id >= 64 && row_id <= 69 {
+        // je..jbe (refuses err=4 if flags are kept out of the trace)
+        sx.exec_cmd(st, 11, row_id - 63, 0, 0)
+    } else if n >= 3 && pos + n <= code.len && code[pos] >= 64 && code[pos] <= 79 {
+        let rex = u64(code[pos])
+        let rex_r = (rex / 4) % 2
+        let rex_b = rex % 2
+        if row_id >= 27 && row_id <= 32 {
+            // cmov*64_rr: REX.W 0F 4x /r ; reg=D rm=S (n == 4)
+            if n < 4 { sx.set_err(st, 5) }
+            else {
+                let m = u64(code[pos + 3])
+                let d = ((m / 8) % 8) + rex_r * 8
+                let s = (m % 8) + rex_b * 8
+                sx.exec_cmd(st, 9, d, s, row_id - 26)
+            }
+        } else {
+            let m = u64(code[pos + 2])
+            let reg = ((m / 8) % 8) + rex_r * 8
+            let rm = (m % 8) + rex_b * 8
+            if row_id == 0 { sx.exec_cmd(st, 4, rm, reg, 0) }            // add64_rr
+            else if row_id == 3 { sx.exec_cmd(st, 5, rm, reg, 0) }       // sub64_rr
+            else if row_id == 7 { sx.exec_cmd(st, 7, rm, reg, 0) }       // and64_rr
+            else if row_id == 10 { sx.exec_cmd(st, 8, rm, reg, 0) }      // or64_rr
+            else if row_id == 13 || row_id == 14 { sx.exec_cmd(st, 6, rm, reg, 0) } // xor64
+            else if row_id == 19 { sx.exec_cmd(st, 10, rm, reg, 0) }     // cmp64_rr
+            else if row_id == 23 { sx.exec_cmd(st, 3, rm, reg, 0) }      // mov64_rr
+            else if row_id == 24 && n == 7 {                             // mov64_ri (REX.W C7 /0 sd)
+                sx.exec_cmd(st, 1, rm, get_u32_le(code, pos + 3), 1)
+            } else { sx.set_err(st, 5) }
+        }
+    } else {
+        sx.set_err(st, 5)
+    }
+}
+
+spec fn step_x86(st: [4096]u8, tab: [8192]u8, code: []u8) -> [4096]u8 {
+    let pos = sx.get_u32(st, 4088)
+    if sx.get_u32(st, 0) != 0 || pos >= code.len { st }
+    else {
+        let r = xd.decode_one(tab, code, pos, 0)
+        let n = r % 256
+        let w = r / 256
+        if n == 0 || n > 15 || pos + n > code.len || w >= 255 { sx.set_err(st, 5) }
+        else {
+            let row_id = u64(tab[w * 32])
+            let st1 = exec_x86_insn(st, row_id, code, pos, n)
+            sx.put_u32(st1, 4088, pos + n)
+        }
+    }
+}
+
+spec fn run_x86_steps(st: [4096]u8, tab: [8192]u8, code: []u8, steps: nat) -> [4096]u8
+    decreases steps
+{
+    if steps == 0 { st }
+    else { step_x86(run_x86_steps(st, tab, code, steps - 1), tab, code) }
+}
+
+// Seed x86-64 registers 0..3 (rax, rcx, rdx, rbx) with cleanliness bits from `clean_mask`.
+spec fn seed_inputs(st: [4096]u8, clean_mask: u64) -> [4096]u8 {
+    let s0 = sx.exec_cmd(st, 2, 0, 1, clean_mask % 2)
+    let s1 = sx.exec_cmd(s0, 2, 1, 2, (clean_mask / 2) % 2)
+    let s2 = sx.exec_cmd(s1, 2, 2, 3, (clean_mask / 4) % 2)
+    sx.exec_cmd(s2, 2, 3, 4, (clean_mask / 8) % 2)
+}
+
+spec fn run_with_tab(st: [4096]u8, tab: [8192]u8, code: []u8, clean_mask: u64) -> [4096]u8 {
+    if code.len > 1769472 || tab[8160] != 0 || tab[8162] == 0 { sx.set_err(st, 5) }
+    else {
+        let s0 = sx.put_u32(seed_inputs(st, clean_mask), 4088, 0)
+        run_x86_steps(s0, tab, code, code.len)
+    }
+}

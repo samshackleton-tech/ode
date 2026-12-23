@@ -1,0 +1,31 @@
+// Pure-Ode x86-64 symbolic execution + 254-bit Farkas proof-stream verifier spec
+// (`2 >> 1` twin of `arm64_proof_run_spec.ode`).
+//
+// Composes four verified pure-Ode verifier cores:
+//   1. `x86_tab_parse` (`xp`)     — parse raw `core/x86.tab`
+//   2. `x86_tab_decode`           — table-driven x86-64 decoder
+//   3. `x86_sym_bridge` (`bs`) + `sym_exec` (`sx`) — symbolic execution + noninterference
+//   4. `row` (`rs`)               — 254-bit sparse linear-arithmetic Farkas proof verifier
+
+use xp = "x86_tab_parse_spec.ode"
+use sx = "sym_exec_spec.ode"
+use bs = "x86_sym_bridge_spec.ode"
+use rs = "row_spec.ode"
+
+spec fn state_err(st: [4096]u8) -> u64 {
+    u64(st[0])
+}
+
+spec fn proof_run_verdict(tab_src: []u8, code: []u8, proof: []u8) -> u64 {
+    let e = state_err(
+        bs.run_with_tab(
+            sx.init_state(sx.zero_arena()),
+            xp.parse_all(bs.zero8192(), tab_src),
+            code,
+            0,
+        )
+    )
+    if e != 0 { e }
+    else if rs.check_row_stream_spec(proof) == 0 { 6 }
+    else { 0 }
+}
