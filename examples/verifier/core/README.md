@@ -16,6 +16,7 @@ verifying machine code and Accord proof bundles, and its dual-ISA test suite.
 | `row.ode` | `check_row_stream` | 254-bit sparse linear rows and Report-269 Farkas `q` refutation in a 128 KiB binary arena | `test_row.py` |
 | `acc_lex.ode`, `acc_parse.ode` | `parse_acc_check` | Iterative canonical Accord `.acc` lexer and parser in a 512 KiB AST arena | `test_acc_parse.py` |
 | `acc_cid_gate.ode` | `check_acc_cid` | BLAKE3-256 + RFC 4648 base-32 contract-ID binding of `.accord` against Carol's `want` | `test_acc_cid_gate.py` |
+| `acc_eval_bridge.ode` | `eval_exec_acc` | Iterative Accord `.acc` AST walker into `seval_core`'s 8 KiB DAG (constant folding, algebraic identities, `if/else`, `with [k: v, ...]`, `get(put)`) | `test_acc_eval_bridge.py` |
 | `sp_parse.ode`, `bundle_gate.ode` | `verify_bundle_check` | `.accord.proof` bundle header and S-expression parser | `test_sp_parse.py`, `test_bundle_gate.py` |
 | `proof_row_gate.ode` | `verify_proof_section` | Raw `.accord.proof` verifier combining `bundle_gate` and live 254-bit Farkas `q` rows from `row` | `test_proof_row_gate.py` |
 | `seval_core.ode`, `sval_intern.ode`, `sym_join.ode`, `sym_exec.ode` | `exec_stream` | Specification evaluator, value interning, 16-GPR loop-join widening, and symbolic machine state with constant-time noninterference | `test_seval_core.py`, `test_m3_cores.py`, `test_sym_exec.py` |
@@ -37,19 +38,23 @@ modules and their shared role.
 | Symbolic + 254-bit Farkas runner | `arm64_proof_run.ode` | `x86_proof_run.ode` | `test_arm64_proof_run.py`, `test_x86_proof_run.py` |
 | Machine-code CFG + branch + loop verifier | `arm64_cfg_verify.ode` | `x86_cfg_verify.ode` | `test_arm64_cfg_verify.py`, `test_x86_cfg_verify.py` |
 
-## Four-layer ELF64 `.o` gates and standalone zero-libc executables
+## Multi-layer ELF64 `.o` verifiers and standalone zero-libc executables
 
-The object gates compose four layers on a compiled ELF64 `ET_REL` object:
+The object gates and symbolic ELF64 verifiers compose up to five verified layers on a
+compiled ELF64 `ET_REL` object:
 (1) `elf_gate` (`e_machine`, section table, exported `accord_<want>`, zero external
 symbols, zero extra executable sections), (2) cryptographic BLAKE3-256 binding
-(`acc_cid_gate`) plus `.accord` syntax (`acc_parse`), (3) `.accord.proof` bundle and
-live 254-bit Farkas `q` proof verification (`proof_row_gate`), and (4) full `.text`
-instruction decoding. Each standalone `ET_EXEC` wrapper builds via Bob-first
-`ode_exec_prove.filter_runner` and Carol zero-prover `ode_link.link` with zero libc,
-zero Python, zero Rust, and zero Lean at runtime.
+(`acc_cid_gate`) plus `.accord` syntax and AST evaluation (`acc_parse`, `acc_eval_bridge`),
+(3) `.accord.proof` bundle and live 254-bit Farkas `q` proof verification (`proof_row_gate`),
+(4) full `.text` instruction decoding from raw `core/x86.tab` / `arm64/arm64.tab`, and
+(5) deterministic symbolic CFG, Farkas dead-branch, loop-decrease, trace noninterference,
+and return-value postcondition verification (`carol_fn_verify`, `elf_carol_verify`).
+Each standalone `ET_EXEC` wrapper builds via Bob-first `ode_exec_prove.filter_runner`
+and Carol zero-prover `ode_link.link` with zero libc, zero Python, zero Rust, and zero
+Lean at runtime.
 
-Each row lists a composed gate or standalone executable wrapper, its target ISA, and
-its test suite.
+Each row lists a composed gate, end-to-end symbolic verifier, or standalone executable
+wrapper, its target input, and its test suite.
 
 | Module | Entry point | Target ELF `.o` / input | Tests |
 |---|---|---|---|
@@ -57,7 +62,12 @@ its test suite.
 | `x86_tab_obj_gate.ode` | `x86_tab_obj_gate_check` | x86-64 `.o` + raw `core/x86.tab` | `test_x86_tab_obj_gate.py` |
 | `x86_obj_gate.ode` | `x86_obj_gate_check` | x86-64 `.o` (`x86_text_gate` policy `0..9`) | `test_x86_obj_gate.py` |
 | `obj_gate_both.ode` | `obj_gate_check` | Combined dual-ISA x86-64 & AArch64 `.o` | `test_obj_gate_both.py` |
+| `carol_fn_verify.ode` | `carol_fn_verify_check` | Carol raw `.acc` + raw `.tab` + x86-64 / AArch64 machine code + proof bundle | `test_carol_fn_verify.py` |
+| `elf_carol_verify.ode` | `elf_carol_verify_check` | 5-layer dual-ISA ELF64 `.o` symbolic verifier (`EM_X86_64` & `EM_AARCH64`) | `test_elf_carol_verify.py` |
 | `proof_row_exec.ode` | `proof_row_filter` | Standalone `./ode-proof-gate` (`ET_EXEC`, raw `.accord.proof` on stdin) | `test_proof_row_exec.py` |
 | `x86_obj_exec.ode` | `x86_obj_filter` | Standalone `./ode-x86-gate` (`ET_EXEC`, `want \|\| x86-64 .o` on stdin) | `test_x86_obj_exec.py` |
 | `arm64_obj_exec.ode` | `arm64_obj_filter` | Standalone `./ode-arm64-gate` (`ET_EXEC`, `want \|\| tab_len \|\| arm64.tab \|\| arm64 .o`) | `test_arm64_obj_exec.py` |
 | `obj_both_exec.ode` | `obj_both_filter` | Standalone `./ode-obj-gate` (`ET_EXEC`, dual-ISA x86-64 & AArch64 `.o`) | `test_obj_both_exec.py` |
+| `cfg_both_exec.ode` | `cfg_both_filter` | Standalone `./ode-cfg-verify` (`ET_EXEC`, raw `.tab` + x86-64 / AArch64 CFG + Farkas) | `test_cfg_both_exec.py` |
+| `carol_fn_exec.ode` | `carol_fn_filter` | Standalone `./ode-verify-carol` (`ET_EXEC`, Carol `.acc` + raw `.tab` + x86-64 / AArch64 code) | `test_carol_fn_exec.py` |
+| `elf_carol_exec.ode` | `elf_carol_filter` | Standalone `./ode-elf-verify` (`ET_EXEC`, 5-layer dual-ISA ELF64 `.o` symbolic verifier) | `test_elf_carol_exec.py` |
