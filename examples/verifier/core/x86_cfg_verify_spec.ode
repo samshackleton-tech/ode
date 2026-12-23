@@ -1,0 +1,216 @@
+// Pure-Ode x86-64 machine-code CFG verifier spec (`2 >> 1` twin of
+// `arm64_cfg_verify_spec.ode`, `needs=none`):
+// decodes REAL variable-length x86-64 machine code (including `je..jbe` `rel8`
+// conditional branches, `jmp` `rel8` backward loops, `cmp64_rr`, `cmov*64_rr`,
+// ALU, `mov64_ri`, `ret`, `nop`) directly from raw `core/x86.tab`
+// (`x86_tab_parse` + `x86_tab_decode`), maps instruction byte offsets to CFG
+// indices (rejecting any mid-instruction jump!), and verifies ALL reachable
+// paths via `cfg_verify` (live/dead 254-bit Farkas refutations, `PLACE_JOIN`
+// widening, strict measure decrease, and constant-time trace noninterference).
+//
+// `offs` arena (`[512]u8`, 256 x u16 LE):
+//   - `0..480`:   `offs[i]` (byte offset of instruction `i`, `i in 0..240`)
+//   - `500..502`: `n_insns` (`0..240`)
+//   - `502..504`: `cur_pos` (byte cursor during pass 1)
+//   - `504`:      `err` (`0`=ok, `1`=decode error / overflow)
+
+use xp = "x86_tab_parse_spec.ode"
+use xd = "x86_tab_decode_spec.ode"
+use cv = "cfg_verify_spec.ode"
+
+spec fn zero512() -> [512]u8 { [0 for k in 0..512] }
+spec fn zero4096() -> [4096]u8 { [0 for k in 0..4096] }
+spec fn zero8192() -> [8192]u8 { [0 for k in 0..8192] }
+
+spec fn rd_u32(b: []u8, o: nat) -> u64 {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn get_u16_o(o: [512]u8, off: nat) -> nat {
+    u64(o[off]) + u64(o[off + 1]) * 256
+}
+
+spec fn put_u16_o(o: [512]u8, off: nat, v: nat) -> [512]u8 {
+    o with [off: v % 256, off + 1: (v / 256) % 256]
+}
+
+spec fn put_u32_4k(p: [4096]u8, o: nat, v: nat) -> [4096]u8 {
+    p with [
+        o: v % 256,
+        o + 1: (v / 256) % 256,
+        o + 2: (v / 65536) % 256,
+        o + 3: (v / 16777216) % 256,
+    ]
+}
+
+spec fn emit_op(p: [4096]u8, slot: nat, op: nat, a: nat, b: nat, c: nat) -> [4096]u8 {
+    let o = slot * 16
+    let p1 = put_u32_4k(p, o, op)
+    let p2 = put_u32_4k(p1, o + 4, a)
+    let p3 = put_u32_4k(p2, o + 8, b)
+    put_u32_4k(p3, o + 12, c)
+}
+
+// Pass 1: step one instruction byte offset into `offs[512]`.
+spec fn scan_step(o: [512]u8, tab: [8192]u8, code: []u8) -> [512]u8 {
+    let pos = get_u16_o(o, 502)
+    let ni = get_u16_o(o, 500)
+    if o[504] != 0 || pos >= code.len { o }
+    else if ni >= 240 { o with [504: 1] }
+    else {
+        let r = xd.decode_one(tab, code, pos, 0)
+        let n = r % 256
+        if n == 0 || pos + n > code.len { o with [504: 1] }
+        else {
+            let o1 = put_u16_o(o, ni * 2, pos)
+            let o2 = put_u16_o(o1, 500, ni + 1)
+            put_u16_o(o2, 502, pos + n)
+        }
+    }
+}
+
+spec fn scan_steps(o: [512]u8, tab: [8192]u8, code: []u8, steps: nat) -> [512]u8
+    decreases steps
+{
+    if steps == 0 { o }
+    else { scan_step(scan_steps(o, tab, code, steps - 1), tab, code) }
+}
+
+// Lookup instruction index `j in 0..n_insns` whose start byte offset equals `want_off`
+// (returns `n_insns` if no instruction starts at `want_off`, rejecting mid-instruction jumps).
+spec fn find_pc_k(o: [512]u8, n_insns: nat, want_off: nat, k: nat) -> nat
+    decreases k
+{
+    if k == 0 { n_insns }
+    else {
+        let prev = find_pc_k(o, n_insns, want_off, k - 1)
+        if prev < n_insns { prev }
+        else if get_u16_o(o, (k - 1) * 2) == want_off { k - 1 }
+        else { n_insns }
+    }
+}
+
+// Compute signed `rel8` branch target byte offset from `pos + 2` and signed byte `sb`.
+// Returns `65535` if out of range `0..code_len`.
+spec fn rel8_target_off(pos: nat, sb: nat, code_len: nat) -> nat {
+    let base = pos + 2
+    if sb < 128 {
+        if base + sb < code_len { base + sb } else { 65535 }
+    } else {
+        let neg = 256 - sb
+        if base >= neg && base - neg < code_len { base - neg } else { 65535 }
+    }
+}
+
+// Lower instruction `i` (`meta`: bits 0..8 = n_insns, bits 8..24 = loop_pc, bits 24..32 = dec_reg).
+spec fn lower_one(
+    p: [4096]u8, tab: [8192]u8, o: [512]u8, code: []u8, i: nat, meta: u64,
+) -> [4096]u8 {
+    let n_insns = meta % 256
+    let loop_pc = (meta / 256) % 65536
+    let dec_reg = (meta / 16777216) % 256
+    if n_insns > 240 || i >= n_insns { p }
+    else {
+        let slot = 4 + i
+        let pos = get_u16_o(o, i * 2)
+        if pos >= code.len { emit_op(p, slot, 99, 0, 0, 0) }
+        else {
+            let r = xd.decode_one(tab, code, pos, 0)
+            let n = r % 256
+            let w = r / 256
+            if n == 0 || pos + n > code.len || w >= 255 { emit_op(p, slot, 99, 0, 0, 0) }
+            else {
+                let row_id = u64(tab[w * 32])
+                if row_id == 61 {
+                    emit_op(p, slot, 18, 0, 0, 0)
+                } else if row_id == 70 {
+                    if i == loop_pc { emit_op(p, slot, 21, 0, dec_reg, slot + 1) }
+                    else { emit_op(p, slot, 3, 15, 15, 0) }
+                } else if row_id == 63 && n == 2 {
+                    let toff = rel8_target_off(pos, u64(code[pos + 1]), code.len)
+                    let tgt = if toff < code.len { find_pc_k(o, n_insns, toff, n_insns) } else { n_insns }
+                    if tgt >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
+                    else { emit_op(p, slot, 22, 4 + tgt, 0, 0) }
+                } else if row_id >= 64 && row_id <= 69 && n == 2 {
+                    let toff = rel8_target_off(pos, u64(code[pos + 1]), code.len)
+                    let tgt = if toff < code.len { find_pc_k(o, n_insns, toff, n_insns) } else { n_insns }
+                    if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
+                    else { emit_op(p, slot, 20, row_id - 63, 4 + tgt, 4 + i + 1) }
+                } else if n >= 3 && code[pos] >= 64 && code[pos] <= 79 {
+                    let rex = u64(code[pos])
+                    let rex_r = (rex / 4) % 2
+                    let rex_b = rex % 2
+                    if row_id >= 27 && row_id <= 32 && n >= 4 {
+                        let m = u64(code[pos + 3])
+                        let d = ((m / 8) % 8) + rex_r * 8
+                        let s = (m % 8) + rex_b * 8
+                        emit_op(p, slot, 9, d, s, row_id - 26)
+                    } else {
+                        let m = u64(code[pos + 2])
+                        let reg = ((m / 8) % 8) + rex_r * 8
+                        let rm = (m % 8) + rex_b * 8
+                        if row_id == 0 { emit_op(p, slot, 4, rm, reg, 0) }
+                        else if row_id == 3 { emit_op(p, slot, 5, rm, reg, 0) }
+                        else if row_id == 7 { emit_op(p, slot, 7, rm, reg, 0) }
+                        else if row_id == 10 { emit_op(p, slot, 8, rm, reg, 0) }
+                        else if row_id == 13 || row_id == 14 { emit_op(p, slot, 6, rm, reg, 0) }
+                        else if row_id == 19 { emit_op(p, slot, 10, rm, reg, 0) }
+                        else if row_id == 23 { emit_op(p, slot, 3, rm, reg, 0) }
+                        else if row_id == 24 && n == 7 { emit_op(p, slot, 1, rm, rd_u32(code, pos + 3), 1) }
+                        else { emit_op(p, slot, 99, 0, 0, 0) }
+                    }
+                } else {
+                    emit_op(p, slot, 99, 0, 0, 0)
+                }
+            }
+        }
+    }
+}
+
+spec fn lower_prefix(p: [4096]u8, tab: [8192]u8, o: [512]u8, code: []u8, meta: u64, k: nat) -> [4096]u8
+    decreases k
+{
+    if k == 0 { p }
+    else { lower_one(lower_prefix(p, tab, o, code, meta, k - 1), tab, o, code, k - 1, meta) }
+}
+
+spec fn seed_prog(p: [4096]u8, clean_mask: u64) -> [4096]u8 {
+    let p0 = emit_op(p, 0, 2, 0, 1, clean_mask % 2)
+    let p1 = emit_op(p0, 1, 2, 1, 2, (clean_mask / 2) % 2)
+    let p2 = emit_op(p1, 2, 2, 2, 3, (clean_mask / 4) % 2)
+    emit_op(p2, 3, 2, 3, 4, (clean_mask / 8) % 2)
+}
+
+spec fn verify_x86_cfg_spec(tab_src: []u8, code: []u8, proof_buf: []u8) -> u64 {
+    if code.len == 0 || code.len > 1024 || proof_buf.len < 16 || proof_buf.len > 1048576 { 9 }
+    else {
+        let tab = xp.parse_all(zero8192(), tab_src)
+        if tab[8160] != 0 || tab[8162] == 0 { 5 }
+        else {
+            let o = scan_steps(zero512(), tab, code, code.len)
+            let n_insns = get_u16_o(o, 500)
+            if o[504] != 0 || n_insns == 0 || n_insns > 240 || get_u16_o(o, 502) != code.len { 5 }
+            else {
+                let cm = rd_u32(proof_buf, 0)
+                let lpc = rd_u32(proof_buf, 4) % 65536
+                let dreg = rd_u32(proof_buf, 8) % 256
+                let nops = rd_u32(proof_buf, 12)
+                if nops > 4096 || 16 + nops > proof_buf.len { 9 }
+                else {
+                    let meta = n_insns + lpc * 256 + dreg * 16777216
+                    let p0 = seed_prog(zero4096(), cm)
+                    let p1 = lower_prefix(p0, tab, o, code, meta, n_insns)
+                    let total = 4 + n_insns
+                    if nops == 0 {
+                        if proof_buf.len == 16 { cv.verify_cfg_buf_spec(p1, total, proof_buf[0..0], proof_buf[0..0]) }
+                        else { cv.verify_cfg_buf_spec(p1, total, proof_buf[0..0], proof_buf[16..proof_buf.len]) }
+                    } else if 16 + nops == proof_buf.len {
+                        cv.verify_cfg_buf_spec(p1, total, proof_buf[16..16 + nops], proof_buf[0..0])
+                    } else {
+                        cv.verify_cfg_buf_spec(p1, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len])
+                    }
+                }
+            }
+        }
+    }
+}

@@ -35,6 +35,7 @@ modules and their shared role.
 | Full `.text` self-decoder | `arm64_tab_text.ode` | `x86_tab_text.ode` | `test_arm64_tab_text.py`, `test_x86_tab_text.py` |
 | Table-to-`sym_exec` symbolic bridge | `arm64_sym_bridge.ode` | `x86_sym_bridge.ode` | `test_arm64_sym_bridge.py`, `test_x86_sym_bridge.py` |
 | Symbolic + 254-bit Farkas runner | `arm64_proof_run.ode` | `x86_proof_run.ode` | `test_arm64_proof_run.py`, `test_x86_proof_run.py` |
+| Machine-code CFG + branch + loop verifier | `arm64_cfg_verify.ode` | `x86_cfg_verify.ode` | `test_arm64_cfg_verify.py`, `test_x86_cfg_verify.py` |
 
 ## Four-layer ELF64 `.o` gates and standalone zero-libc executables
 
