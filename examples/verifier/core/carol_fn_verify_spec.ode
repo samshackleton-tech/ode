@@ -1,0 +1,194 @@
+// Pure-Ode end-to-end Carol `.acc` -> raw `.tab` -> real machine-code CFG verifier spec
+// (`needs=none`, `2 >> 1`: BOTH x86-64 and AArch64!).
+//
+// Composes ALL pure-Ode verifier building blocks without duplicating decoders:
+//   1. `acc_eval_bridge` (`acc_lex` + `acc_parse` + `seval_core`): parses Carol's
+//      raw `.acc` text and evaluates `ensures stdout == E` (with `env` bindings)
+//      into a concrete expected return value `want_val`.
+//   2. `x86_cfg_verify` (raw `core/x86.tab`, `arch == 62`) or `arm64_cfg_verify`
+//      (raw `arm64/arm64.tab`, `arch == 183`): parses the raw ISA table and lowers
+//      Alice's real machine code into a CFG program arena `[4096]u8`.
+//   3. `cfg_verify` (`sym_exec` + `row`): runs full CFG worklist, live/dead
+//      254-bit Farkas refutations, `PLACE_JOIN` widening, strict well-founded
+//      measure decrease, constant-time noninterference, AND checks on EVERY `ret`
+//      that `reg[0]` (`rax` on x86-64, `x0` on AArch64) is concrete, trace-clean,
+//      and mathematically equal to `want_val` (refusing with `11` on mismatch!).
+//
+// `bundle: []u8` wire layout:
+//   - `0..4`:   `arch: u32` (`62` = x86-64, `183` = AArch64)
+//   - `4..8`:   `env_len: u32` (<= 512)
+//   - `8..12`:  `code_len: u32`
+//   - `12..16`: `proof_len: u32` (>= 16)
+//   - `16 ..`:  `env || code || proof_buf`
+
+use ab = "acc_eval_bridge_spec.ode"
+use ac = "arm64_cfg_verify_spec.ode"
+use xc = "x86_cfg_verify_spec.ode"
+use ps = "arm64_tab_parse_spec.ode"
+use xp = "x86_tab_parse_spec.ode"
+use cv = "cfg_verify_spec.ode"
+
+spec fn zero32() -> [32]u8 { [0 for k in 0..32] }
+
+spec fn rd_u32_sl(b: []u8, o: nat) -> nat {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn rd_u32_32(b: [32]u8, o: nat) -> nat {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+// Single CFG step with postcondition equality check (`want_val`) at every `ret` (`op == 18`).
+spec fn cfg_step_eq(
+    a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8, want_val: nat,
+) -> [32768]u8 {
+    if cv.get_u32(a, 29000) != 0 { a }
+    else if cv.get_u32(a, 29008) == 0 {
+        if cv.get_u32(a, 29012) == 0 { a }
+        else { cv.pop_wl(a) }
+    } else {
+        let pc = cv.get_u32(a, 29004)
+        if pc >= n_insns || n_insns > 256 { cv.set_cfg_err(a, 9) }
+        else {
+            let off = pc * 16
+            let op = cv.rd_u32_4k(prog, off)
+            let x = cv.rd_u32_4k(prog, off + 4)
+            let y = cv.rd_u32_4k(prog, off + 8)
+            let z = cv.rd_u32_4k(prog, off + 12)
+            if op == 18 {
+                // Enforce `reg[0]` is concrete, trace-clean, AND equals Carol's `want_val`!
+                let a1 = cv.run_sym_op(a, 18, 0, 1, 1)
+                if cv.get_u32(a1, 29000) != 0 { a1 }
+                else if cv.get_u32(a1, 68) != want_val { cv.set_cfg_err(a1, 11) }
+                else {
+                    let pd = cv.get_u32(a1, 29024)
+                    cv.put_u32(cv.put_u32(a1, 29024, pd + 1), 29008, 0)
+                }
+            } else if op == 20 {
+                cv.step_branch(a, x, y, z, n_insns, proof_ops)
+            } else if op == 21 {
+                cv.step_place(a, x, y, z, n_insns)
+            } else if op == 22 {
+                if x >= n_insns { cv.set_cfg_err(a, 9) }
+                else { cv.put_u32(a, 29004, x) }
+            } else {
+                let a1 = cv.run_sym_op(a, op, x, y, z)
+                if cv.get_u32(a1, 29000) != 0 { a1 }
+                else { cv.put_u32(a1, 29004, pc + 1) }
+            }
+        }
+    }
+}
+
+spec fn cfg_steps_eq(
+    a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8, want_val: nat, steps: nat,
+) -> [32768]u8
+    decreases steps
+{
+    if steps == 0 { a }
+    else { cfg_step_eq(cfg_steps_eq(a, prog, n_insns, proof_ops, want_val, steps - 1), prog, n_insns, proof_ops, want_val) }
+}
+
+spec fn verify_cfg_buf_eq(
+    prog: [4096]u8, n_insns: nat, proof_ops: []u8, farkas: []u8, want_val: nat,
+) -> u64 {
+    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 { 9 }
+    else {
+        let a_end = cfg_steps_eq(cv.cfg_init(cv.zero32k()), prog, n_insns, proof_ops, want_val, 256)
+        cv.cfg_final_verdict(a_end, proof_ops, farkas)
+    }
+}
+
+spec fn dispatch_buf_eq(
+    prog: [4096]u8, total: nat, proof_buf: []u8, nops: nat, want_val: nat,
+) -> u64 {
+    if proof_buf.len < 16 || nops > 4096 || 16 + nops > proof_buf.len { 9 }
+    else if nops == 0 {
+        if proof_buf.len == 16 { verify_cfg_buf_eq(prog, total, proof_buf[0..0], proof_buf[0..0], want_val) }
+        else { verify_cfg_buf_eq(prog, total, proof_buf[0..0], proof_buf[16..proof_buf.len], want_val) }
+    } else if 16 + nops == proof_buf.len {
+        verify_cfg_buf_eq(prog, total, proof_buf[16..16 + nops], proof_buf[0..0], want_val)
+    } else {
+        verify_cfg_buf_eq(prog, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len], want_val)
+    }
+}
+
+spec fn run_arm64_eq(tab_src: []u8, code: []u8, proof_buf: []u8, want_val: nat) -> u64 {
+    if code.len == 0 || code.len % 4 != 0 || code.len > 960 || proof_buf.len < 16 || proof_buf.len > 1048576 { 9 }
+    else {
+        let tab = ps.parse_all(ac.zero8192(), tab_src)
+        let nways = u64(tab[8129])
+        if tab[8128] != 0 || nways == 0 || nways > 127 { 5 }
+        else {
+            let cm = rd_u32_sl(proof_buf, 0)
+            let lpc = rd_u32_sl(proof_buf, 4) % 65536
+            let dreg = rd_u32_sl(proof_buf, 8) % 256
+            let nops = rd_u32_sl(proof_buf, 12)
+            if nops > 4096 || 16 + nops > proof_buf.len { 9 }
+            else {
+                let n_insns = code.len / 4
+                let meta = nways + n_insns * 256 + lpc * 65536 + dreg * 4294967296
+                let p0 = ac.seed_prog(ac.zero4096(), cm)
+                let p1 = ac.lower_prefix(p0, tab, code, meta, n_insns)
+                dispatch_buf_eq(p1, 4 + n_insns, proof_buf, nops, want_val)
+            }
+        }
+    }
+}
+
+spec fn run_x86_eq(tab_src: []u8, code: []u8, proof_buf: []u8, want_val: nat) -> u64 {
+    if code.len == 0 || code.len > 1024 || proof_buf.len < 16 || proof_buf.len > 1048576 { 9 }
+    else {
+        let tab = xp.parse_all(xc.zero8192(), tab_src)
+        if tab[8160] != 0 || tab[8162] == 0 { 5 }
+        else {
+            let o = xc.scan_steps(xc.zero512(), tab, code, code.len)
+            let n_insns = xc.get_u16_o(o, 500)
+            if o[504] != 0 || n_insns == 0 || n_insns > 240 || xc.get_u16_o(o, 502) != code.len { 5 }
+            else {
+                let cm = rd_u32_sl(proof_buf, 0)
+                let lpc = rd_u32_sl(proof_buf, 4) % 65536
+                let dreg = rd_u32_sl(proof_buf, 8) % 256
+                let nops = rd_u32_sl(proof_buf, 12)
+                if nops > 4096 || 16 + nops > proof_buf.len { 9 }
+                else {
+                    let meta = n_insns + lpc * 256 + dreg * 16777216
+                    let p0 = xc.seed_prog(xc.zero4096(), cm)
+                    let p1 = xc.lower_prefix(p0, tab, o, code, meta, n_insns)
+                    dispatch_buf_eq(p1, 4 + n_insns, proof_buf, nops, want_val)
+                }
+            }
+        }
+    }
+}
+
+spec fn sum_to_want(sum: [32]u8) -> u64 {
+    if rd_u32_32(sum, 0) != 1 || rd_u32_32(sum, 24) != 0 { 4294967296 }
+    else { rd_u32_32(sum, 28) }
+}
+
+spec fn eval_want_val(carol_acc: []u8, env: []u8) -> u64 {
+    sum_to_want(ab.eval_exec_acc_spec(zero32(), carol_acc, env))
+}
+
+spec fn verify_carol_fn_spec(carol_acc: []u8, tab_src: []u8, bundle: []u8) -> u64 {
+    if bundle.len < 32 || bundle.len > 1048576 { 9 }
+    else {
+        let arch = rd_u32_sl(bundle, 0)
+        let elen = rd_u32_sl(bundle, 4)
+        let clen = rd_u32_sl(bundle, 8)
+        let plen = rd_u32_sl(bundle, 12)
+        if elen > 512 || clen == 0 || plen < 16 { 9 }
+        else if elen > bundle.len - 16 || clen > bundle.len - 16 - elen || plen > bundle.len - 16 - elen - clen { 9 }
+        else {
+            let coff = 16 + elen
+            let poff = coff + clen
+            let wv = if elen == 0 { eval_want_val(carol_acc, bundle[0..0]) }
+                     else { eval_want_val(carol_acc, bundle[16..coff]) }
+            if wv >= 4294967296 { 12 }
+            else if arch == 62 { run_x86_eq(tab_src, bundle[coff..poff], bundle[poff..poff + plen], wv) }
+            else if arch == 183 { run_arm64_eq(tab_src, bundle[coff..poff], bundle[poff..poff + plen], wv) }
+            else { 9 }
+        }
+    }
+}
