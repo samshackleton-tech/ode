@@ -17,7 +17,7 @@ if str(ROOT / "lang") not in sys.path:
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "cgjlquhfznpdpjoksgpcanpsmg2v2m5k67x2ufjtrqcc3t7wymdq"
+EXPECTED_CID = "yabsxn3l2ksbjim5x3d2ownrthiupikwsy7wwvl4pi4xnmnkzspq"
 
 
 def _pack(src: Path, fn_name: str, arch: str, out_obj: Path) -> dict:
@@ -46,31 +46,43 @@ def _sec_range(obj_path: Path, sec_name: str):
 
 
 class TestX86ObjGate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._td = tempfile.TemporaryDirectory(prefix="ode_x86_og_")
+        tdp = Path(cls._td.name)
+        cls.objs = {}
+        cls.res = {}
+        for arch in ("x86_64", "arm64"):
+            p = tdp / f"xog_{arch}.o"
+            cls.objs[arch] = p
+            cls.res[arch] = _pack(HERE / "x86_obj_gate.ode", "x86_obj_gate_check", arch, p)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._td.cleanup()
+
     def test_01_cold_dual_isa_pack_and_audit(self):
-        with tempfile.TemporaryDirectory(prefix="ode_x86_og_") as td:
-            cids = {}
-            for arch in ("x86_64", "arm64"):
-                res = _pack(HERE / "x86_obj_gate.ode", "x86_obj_gate_check", arch, Path(td) / f"xog_{arch}.o")
-                self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
-                self.assertEqual(res["contract_b32"], EXPECTED_CID, res)
-                self.assertEqual(res["obligations"]["needs"], [], res)
-                cov = res["coverage"]
-                self.assertEqual(cov["code_bytes"], cov["text_bytes"], cov)
-                self.assertEqual(cov["undef_symbols"], 0, cov)
-                self.assertEqual(cov["hooks"], 0, cov)
-                cids[arch] = res["contract_b32"]
-            self.assertEqual(cids["x86_64"], cids["arm64"])
+        cids = {}
+        for arch in ("x86_64", "arm64"):
+            res = self.res[arch]
+            self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+            self.assertEqual(res["contract_b32"], EXPECTED_CID, res)
+            self.assertEqual(res["obligations"]["needs"], [], res)
+            cov = res["coverage"]
+            self.assertEqual(cov["code_bytes"], cov["text_bytes"], cov)
+            self.assertEqual(cov["undef_symbols"], 0, cov)
+            self.assertEqual(cov["hooks"], 0, cov)
+            cids[arch] = res["contract_b32"]
+        self.assertEqual(cids["x86_64"], cids["arm64"])
 
     @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64", "native x86-64 Linux only")
     def test_02_native_x86_objects_and_all_4_layer_negatives(self):
         with tempfile.TemporaryDirectory(prefix="ode_x86_ognat_") as td:
             tdp = Path(td)
-            x86_obj, x86_so = tdp / "xog_x86.o", tdp / "xog_x86.so"
-            a64_obj = tdp / "xog_a64.o"
+            x86_obj, x86_so = self.objs["x86_64"], tdp / "xog_x86.so"
+            a64_obj = self.objs["arm64"]
             dec_x86 = tdp / "dec_x86.o"
             txt_x86 = tdp / "txt_x86.o"
-            self.assertEqual(_pack(HERE / "x86_obj_gate.ode", "x86_obj_gate_check", "x86_64", x86_obj)["verdict"], "shown")
-            self.assertEqual(_pack(HERE / "x86_obj_gate.ode", "x86_obj_gate_check", "arm64", a64_obj)["verdict"], "shown")
             r_dec = _pack(HERE / "arm64_tab_decode.ode", "arm64_decode_word", "x86_64", dec_x86)
             self.assertEqual(r_dec["verdict"], "shown")
             r_txt = _pack(HERE / "arm64_tab_text.ode", "arm64_tab_check_text", "x86_64", txt_x86)
@@ -112,10 +124,19 @@ class TestX86ObjGate(unittest.TestCase):
             self.assertEqual(run(bytes(bad_acc), r_dec["contract_b32"], 0), 2)
 
             # 6. Layer 3 negative: corrupted .accord.proof bundle header -> 3
-            p_off, _p_sz = _sec_range(dec_x86, ".accord.proof")
+            p_off, p_sz = _sec_range(dec_x86, ".accord.proof")
             bad_prf = bytearray(dec_bytes)
             bad_prf[p_off:p_off + 4] = b"XXXX"
             self.assertEqual(run(bytes(bad_prf), r_dec["contract_b32"], 0), 3)
+
+            # 6b. Layer 3 semantic negative: valid bundle & S-expr syntax, but tampered `q ` Farkas multiplier -> 3
+            prf_txt = dec_bytes[p_off:p_off + p_sz].decode("utf-8")
+            q_pos = prf_txt.index("\nq ") + 1
+            bar_pos = prf_txt.index(" | ", q_pos) + 3
+            bad_q = bytearray(dec_bytes)
+            orig_ch = bad_q[p_off + bar_pos]
+            bad_q[p_off + bar_pos] = ord("9") if orig_ch != ord("9") else ord("8")
+            self.assertEqual(run(bytes(bad_q), r_dec["contract_b32"], 0), 3)
 
             # 7. Layer 4 negative: illegal x86-64 instruction (`ud2` = 0F 0B) in .text -> 4
             t_off, _t_sz = _sec_range(dec_x86, ".text")

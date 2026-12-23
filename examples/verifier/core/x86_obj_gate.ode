@@ -10,20 +10,9 @@ use es = "../../gate/elf_spec.ode"
 use eg = "../../gate/elf_gate.ode"
 use lx = "acc_lex.ode"
 use ap = "acc_parse.ode"
-use bg = "bundle_gate.ode"
+use pg = "proof_row_gate.ode"
 use xt = "../../decode/x86_text_gate.ode"
 use os = "x86_obj_gate_spec.ode"
-
-fn zero32_fn(out dst: [32]vartime u8)
-    ensures dst == os.zero32()
-    stack(32)
-{
-    for i in 0..32
-        invariant dst[0..i] == os.zero32()[0..i]
-    {
-        dst[i] := 0
-    }
-}
 
 fn sec_hdr_off_fn(elf: []vartime u8, frame(x86_64) kind: vartime usize) -> vartime u64 in 0..1769473
     requires elf.len >= 64, elf.len <= 1769472
@@ -54,18 +43,6 @@ fn acc_ok_fn(acc: []vartime u8) -> vartime u64 in 0..256
     lx.ast_zero(out st)
     ap.parse_acc_into_arena(mut st, acc)
     return ap.acc_summary_byte_fn(st, 0)
-}
-
-fn bundle_ok_fn(prf: []vartime u8) -> vartime u64 in 0..256
-    requires prf.len <= 1048576
-    ensures result == os.bundle_ok(prf)
-    stack(2048)
-{
-    var sum: [32]vartime u8 align(16)
-    zero32_fn(out sum)
-    bg.verify_bundle_check(mut sum, prf)
-    let v: vartime u64 = sum[0]
-    return v
 }
 
 extern "C" fn x86_obj_gate_check(
@@ -103,7 +80,7 @@ extern "C" fn x86_obj_gate_check(
     }
     let aok = acc_ok_fn(elf[a_off..a_off + a_sz])
     if aok == 0 { return 2 }
-    let bok = bundle_ok_fn(elf[p_off..p_off + p_sz])
+    let bok = pg.verify_proof_section(elf[p_off..p_off + p_sz])
     if bok == 0 { return 3 }
     let tok = xt.check_all_insns(elf, t_off, t_off + t_sz, allow, 0)
     if tok == 0 { return 4 }
