@@ -902,8 +902,6 @@ or any register, recording the jump's own fetch in the trace. -/
 def afterTail (q : Program) (s : State) : State :=
   { s with rip := q.base, trace := s.trace ++ [(s.rip, 0)] }
 
-theorem afterTail_rip (q : Program) (s : State) : (afterTail q s).rip = q.base := rfl
-
 theorem afterTail_data (q : Program) (s : State) : (afterTail q s).data = s.data := rfl
 
 /-- The function of that name among the functions there are. -/

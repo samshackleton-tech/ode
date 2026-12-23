@@ -1362,26 +1362,4 @@ theorem execQ_data {perm : Perm} {p : Program} {i : Instr} {u : Nat → Nat} {s 
     (h : execQ perm p i u s = some o) : o.data = s.data :=
   execAllQ_data i.effect 0 (s := { s with rip := p.base + i.next, trace := s.trace ++ [(s.rip, 0)] }) h
 
-/-- **The data stays where it is.** A function that runs from `s` to states of which `Q` holds runs to
-states of which `Q` holds and that have the files' data where `s` has it. -/
-theorem runs_data {world : List Program} {perm : Perm} {p : Program} {Q : State → Prop} {s : State}
-    (h : Runs world perm p Q s) : Runs world perm p (fun s' => Q s' ∧ s'.data = s.data) s := by
-  induction h with
-  | step perm p Q s i hf hn _ hr ih =>
-    refine Runs.step perm p _ s i hf hn (fun u s' e => ?_) (fun u s' e => ⟨hr u s' e, execQ_data e⟩)
-    have hd : s'.data = s.data := execQ_data e
-    have := ih u s' e
-    rw [hd] at this
-    exact this
-  | call perm p Q s i name q inner R hf hc hw hstack hir hiw _ hk _ ihq ihp =>
-    rw [afterCall_data] at ihq
-    refine Runs.call perm p _ s i name q inner (fun s' => R s' ∧ s'.data = s.data) hf hc hw hstack hir hiw ihq
-      (fun s' hs' => hk s' hs'.1) (fun s' hs' => ?_)
-    have := ihp s' hs'.1
-    have hd : (backFrom (keptAt i) s s').data = s.data := hs'.2
-    rw [hd] at this
-    exact this
-  | tail perm p Q s i name q inner hf ht hw hir hiw _ ihq =>
-    exact Runs.tail perm p _ s i name q inner hf ht hw hir hiw ihq
-
 end Ode

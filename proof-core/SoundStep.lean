@@ -93,19 +93,6 @@ theorem indexOf_lt (name : String) : ∀ (l : List String) (k r : Nat), indexOf 
     · have := indexOf_lt name ns (k + 1) r h
       simp only [List.length_cons]; omega
 
-/-- A register's number, by its name on either machine, is below thirty-two. -/
-theorem regIndex_lt {name : String} {r : Nat} (h : regIndex name = some r) : r < 32 := by
-  unfold regIndex at h
-  split at h
-  next r' e =>
-    injection h with h; subst h
-    have := indexOf_lt name regNames 0 r' e
-    simp [regNames] at this
-    omega
-  next =>
-    have := indexOf_lt name regNamesArm 0 r h
-    simpa [regNamesArm] using this
-
 /-- The register the verifier reads a name as: the register the machine reads it as, and one the function's
 machine has. -/
 theorem Ctx.regOf_some {ctx : Ctx} {bind : Bind} {n : String} {r : Nat} (h : ctx.regOf bind n = some r) :

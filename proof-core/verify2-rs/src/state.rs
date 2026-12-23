@@ -188,6 +188,7 @@ pub enum Made {
     Shr(Row, u32),
     Low(Row, u32),
     Rotr(Row, u32),
+    Mul64(Row, Row),
     Mul(Row, Row),
 }
 
@@ -213,7 +214,6 @@ pub struct SymState {
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
     /// What an unknown was made of by an operation on bits.
     pub made: HashMap<usize, Made>,
-    pub mul64_parts: HashMap<usize, (Row, Row)>,
     pub stack_mem: HashMap<i64, (Row, bool)>,
     pub gen_slot_marks: HashMap<i64, bool>,
     // Word / SIMD verification state
@@ -228,7 +228,6 @@ pub struct SymState {
     pub frame_runs_clean: Vec<(i64, usize, usize)>,
     pub spill: HashMap<Row, Vec<usize>>,
     pub word32_vars: HashSet<usize>,
-    pub term_val_to_var: HashMap<usize, usize>,
     pub var_to_term: HashMap<usize, usize>,
     pub known_load: HashMap<(usize, usize), usize>,
     pub known_div_rem: HashMap<usize, Row>,

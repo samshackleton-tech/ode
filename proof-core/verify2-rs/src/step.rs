@@ -70,13 +70,12 @@ pub fn val_of_term(st: &mut SymState, tid: usize) -> Row {
             return r;
         }
     }
-    if let Some(&v) = st.term_val_to_var.get(&tid) {
+    if let Some(v) = st.var_to_term.iter().filter_map(|(&v, &t)| (t == tid).then_some(v)).max() {
         return r_var(v);
     }
     let v = st.nvars;
     st.nvars += 1;
     st.word32_vars.insert(v);
-    st.term_val_to_var.insert(tid, v);
     st.var_to_term.insert(v, tid);
     r_var(v)
 }
@@ -96,7 +95,7 @@ pub fn note_word(st: &mut SymState, r: &Row) {
     let Some(mut made) = st.made.get(&v).cloned() else { return };
     if let Made::Low(x, 32) = &made {
         // (the low half of a product of two words is their product as words)
-        if let Some((a, b)) = r_var_idx(x).and_then(|w| st.mul64_parts.get(&w)) {
+        if let Some(Made::Mul64(a, b)) = r_var_idx(x).and_then(|w| st.made.get(&w)) {
             if is_word_row(st, a) && is_word_row(st, b) {
                 made = Made::Mul(a.clone(), b.clone());
             }
@@ -130,6 +129,7 @@ pub fn note_word(st: &mut SymState, r: &Row) {
             let b = term(y);
             st.tab.w_mul(a, b)
         }
+        Made::Mul64(_, _) => unreachable!(),
         Made::And(_, y) => {
             let b = term(y);
             st.tab.w_and(a, b)
@@ -140,7 +140,6 @@ pub fn note_word(st: &mut SymState, r: &Row) {
         }
     };
     st.word32_vars.insert(v);
-    st.term_val_to_var.insert(id, v);
     st.var_to_term.insert(v, id);
 }
 
@@ -1550,18 +1549,19 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
 }
 
 fn known_mul64_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    let mut best: Option<usize> = None;
-    for (&idx, (a, b)) in &st.mul64_parts {
-        if (plain_eq(st, a, x) && plain_eq(st, b, y))
-            || (plain_eq(st, a, y) && plain_eq(st, b, x))
-        {
-            best = Some(match best {
-                Some(prev) => prev.max(idx),
-                None => idx,
-            });
-        }
-    }
-    best.map(r_var)
+    st.made
+        .iter()
+        .filter_map(|(&idx, m)| match m {
+            Made::Mul64(a, b)
+                if (plain_eq(st, a, x) && plain_eq(st, b, y))
+                    || (plain_eq(st, a, y) && plain_eq(st, b, x)) =>
+            {
+                Some(idx)
+            }
+            _ => None,
+        })
+        .max()
+        .map(r_var)
 }
 
 pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
@@ -1576,7 +1576,7 @@ pub fn sym_mul64_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     }
     let idx = st.nvars;
     let v = st.fresh_var_u64();
-    st.mul64_parts.insert(idx, (x.clone(), y.clone()));
+    st.made.insert(idx, Made::Mul64(x.clone(), y.clone()));
     v
 }
 
