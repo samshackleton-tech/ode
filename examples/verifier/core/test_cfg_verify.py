@@ -21,7 +21,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "ragtyrndt62at42cd5p7y5bffh2y32r6z2pduqgyyr3t4z2dmoia"
+EXPECTED_CID = "re5f7h5dakuz4lqn26sa7mdzfx46glxy64oofvifh6k6cgatjvga"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -207,11 +207,9 @@ class TestCfgVerify(unittest.TestCase):
             ])
             self.assertEqual(run(unlinked_call, b""), 5)
 
-            # 7. Gap #2: Symbolic `ADD_WRAP(r0, r1)` emits exact 3-term SSA equality `kind = 7` (`v100 == x1 + x2`)
-            #    plus propagated upper bound (`v100 <= 148`) when no-wrap is proved from branch bounds!
-            #    Program: assume `x1 < 100` (pc 0..3), assume `x2 < 50` (pc 4..5), `r0 += r1` -> `v100 == x1 + x2`,
-            #    `CMP_RI(r0, 200)`, `BRANCH ge` (DEAD: `v100 >= 200` refuted by `x1 <= 99` (row 0) + `x2 <= 49` (row 1)
-            #    + `x1 + x2 - v100 >= 0` (row 3) + `v100 - 200 >= 0` (row 5) -> `q 0 1 3 5`)!
+            # 7. Gap #3: Symbolic 2-address `ADD_WRAP(r0, r1)` (`op=4`) and 3-address `ADD_RR3(r2, r0, r1)` (`op=27`)
+            #    preserve exact 2-variable inline affine cells `x1 + x2` when no-wrap is proved (`99 + 49 < 2^32`).
+            #    `CMP_RI(r, 200)` + `BRANCH ge` (DEAD) emits row 2 (`-200 + x1 + x2 >= 0`), refuted directly by `q 0 1 2`!
             add_ssa = _prog([
                 (2, 0, 1, 1),      # pc 0: r0 = sym#1 (clean)
                 (2, 1, 2, 1),      # pc 1: r1 = sym#2 (clean)
@@ -219,25 +217,28 @@ class TestCfgVerify(unittest.TestCase):
                 (20, 3, 4, 9),     # pc 3: BRANCH lt (r0 < 100 -> pc 4 live; r0 >= 100 -> pc 9 live)
                 (24, 1, 50, 0),    # pc 4: CMP_RI r1, 50
                 (20, 3, 6, 9),     # pc 5: BRANCH lt (r1 < 50 -> pc 6 live; r1 >= 50 -> pc 9 live)
-                (4, 0, 1, 0),      # pc 6: ADD_WRAP r0, r1 -> v100 == sym#1 + sym#2 (no wrap: 99+49 < 2^32!)
+                (4, 0, 1, 0),      # pc 6: ADD_WRAP r0, r1 -> r0 == sym#1 + sym#2 (no wrap: 99+49 < 2^32!)
                 (24, 0, 200, 0),   # pc 7: CMP_RI r0, 200
-                (20, 6, 11, 9),    # pc 8: BRANCH ge -> tgt=11 DEAD (`q 0 1 3 5`), fall=9 live!
+                (20, 6, 11, 9),    # pc 8: BRANCH ge -> tgt=11 DEAD (`q 0 1 2`), fall=9 live!
                 (1, 0, 42, 1),     # pc 9: r0 = 42
                 (18, 0, 1, 1),     # pc 10: RET_CHECK r0
                 (18, 1, 1, 1),     # pc 11: dead branch (would fail clean-const if reached!)
             ])
-            # Branch order (LIFO worklist):
-            #   pc 3: (t=1 pc4, f=1 pc9) -> pops pc9 (returns 42), then pops pc4!
-            #   pc 5: (t=1 pc6, f=1 pc9) -> pops pc9 (returns 42), then pops pc6!
-            #   pc 8: (t=0 DEAD, f=1 pc9) -> `q 0 1 3 5\n` refutes `v100 >= 200`!
-            self.assertEqual(run(add_ssa, bytes([1, 1, 1, 1, 0, 1]), b"q 0 1 3 5\n"), 0)
-            # Negative: `CMP_RI r0, 100` makes `v100 >= 100` REACHABLE (99 + 49 = 148 >= 100) -> REFUSED (10)!
+            self.assertEqual(run(add_ssa, bytes([1, 1, 1, 1, 0, 1]), b"q 0 1 2\n"), 0)
+            # 7b. 3-address `ADD_RR3(r2, r0, r1)` (`op=27`) matches AArch64 `add x8, x0, x1`:
+            add_rr3 = _prog([
+                (2, 0, 1, 1), (2, 1, 2, 1), (24, 0, 100, 0), (20, 3, 4, 9),
+                (24, 1, 50, 0), (20, 3, 6, 9), (27, 2, 0, 1), (24, 2, 200, 0),
+                (20, 6, 11, 9), (1, 0, 42, 1), (18, 0, 1, 1), (18, 1, 1, 1),
+            ])
+            self.assertEqual(run(add_rr3, bytes([1, 1, 1, 1, 0, 1]), b"q 0 1 2\n"), 0)
+            # Negative: `CMP_RI r0, 100` makes `x1 + x2 >= 100` REACHABLE (99 + 49 = 148 >= 100) -> REFUSED (10)!
             add_ssa_bad = _prog([
                 (2, 0, 1, 1), (2, 1, 2, 1), (24, 0, 100, 0), (20, 3, 4, 9),
                 (24, 1, 50, 0), (20, 3, 6, 9), (4, 0, 1, 0), (24, 0, 100, 0),
                 (20, 6, 11, 9), (1, 0, 42, 1), (18, 0, 1, 1), (18, 1, 1, 1),
             ])
-            self.assertEqual(run(add_ssa_bad, bytes([1, 1, 1, 1, 0, 1]), b"q 0 1 3 5\n"), 10)
+            self.assertEqual(run(add_ssa_bad, bytes([1, 1, 1, 1, 0, 1]), b"q 0 1 2\n"), 10)
 
             # 8. Gap #2: `ADD_RI` (`op=25`) + `SUB_RI` (`op=26`) inline offset folding (`r2 = x1 + 5; r2 = r2 - 2` -> `x1 + 3`):
             #    under `x1 < 100` (row 0: 99 - x1 >= 0), `r2 >= 200` folds to `x1 >= 197` (row 1: x1 - 197 >= 0) -> `q 0 1`!

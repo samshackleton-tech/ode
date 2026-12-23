@@ -133,10 +133,10 @@ spec fn pop_wl(a: [32768]u8) -> [32768]u8 {
     }
 }
 
-// Append one linear path constraint `(kind, flags)` to `a[1024..2048]` if `kind != 2` and room remains.
+// Append one linear path constraint `(kind, flags)` to `a[1024..2048]` if `kind != 2`, 1-var flag, and room remains.
 spec fn append_pfact(a: [32768]u8, kind: nat) -> [32768]u8 {
     let nf = get_u32(a, 1020)
-    if kind == 2 || kind < 1 || kind > 6 || nf >= 32 { a }
+    if kind == 2 || kind < 1 || kind > 6 || nf >= 32 || get_u32(a, 44) != 0 { a }
     else {
         let o = 1024 + nf * 32
         let a1 = put_u32(a, o, kind)
@@ -252,6 +252,15 @@ spec fn put_gpr_cell(a: [32768]u8, r: nat, tag: nat, val: nat, clean: nat) -> [3
 spec fn put_gpr_off(a: [32768]u8, r: nat, sign: nat, mag: nat) -> [32768]u8 {
     let o = 856 + r * 8
     put_u32(put_u32(a, o, sign), o + 4, mag)
+}
+
+spec fn put_gpr_a2(a: [32768]u8, r: nat, has2: nat, col2: nat, sgn2: nat) -> [32768]u8 {
+    let o = 2048 + r * 16
+    put_u32(put_u32(put_u32(a, o, has2), o + 4, col2), o + 8, sgn2)
+}
+
+spec fn clear_gpr_aff(a: [32768]u8, r: nat) -> [32768]u8 {
+    put_gpr_a2(put_gpr_off(a, r, 0, 0), r, 0, 0, 0)
 }
 
 // `meta = kind + ta * 16 + tb * 256` (`kind in {7, 8}`, `ta, tb in {0, 1}`).
@@ -375,8 +384,8 @@ spec fn step_call(a: [32768]u8, mode: nat, ret_val: nat, pc: nat) -> [32768]u8 {
         let a2 = put_gpr_cell(a1, 1, 1, nid + 1, 0)
         let a3 = put_gpr_cell(a2, 2, 1, nid + 2, 0)
         let a4 = put_gpr_cell(a3, 3, 1, nid + 3, 0)
-        let a5 = put_gpr_off(put_gpr_off(put_gpr_off(put_gpr_off(a4, 0, 0, 0), 1, 0, 0), 2, 0, 0), 3, 0, 0)
-        let a6 = put_u32(put_u32(a5, 4, nid + 4), 20, 0)
+        let a5 = clear_gpr_aff(clear_gpr_aff(clear_gpr_aff(clear_gpr_aff(a4, 0), 1), 2), 3)
+        let a6 = put_u32(put_u32(put_u32(a5, 4, nid + 4), 20, 0), 44, 0)
         put_u32(a6, 29004, pc + 1)
     }
 }
@@ -390,34 +399,42 @@ spec fn step_cmp_ri(a: [32768]u8, ra: nat, imm: nat, pc: nat) -> [32768]u8 {
         let rc = get_u32(a, o + 8)
         let os = get_u32(a, 856 + ra * 8)
         let om = get_u32(a, 856 + ra * 8 + 4)
+        let h2 = get_u32(a, 2048 + ra * 16)
+        let c2 = get_u32(a, 2048 + ra * 16 + 4)
+        let s2 = get_u32(a, 2048 + ra * 16 + 8)
         let im = imm % 4294967296
-        if rt == 1 && om != 0 {
+        if rt == 1 && h2 != 0 && om == 0 {
+            let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 1), 28, rv)
+            let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, im), 40, rc)
+            let a3 = put_u32(put_u32(put_u32(a2, 44, 1), 48, c2), 52, s2)
+            put_u32(a3, 29004, pc + 1)
+        } else if rt == 1 && om != 0 && h2 == 0 {
             if os == 0 {
                 if im >= om {
                     let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 1), 28, rv)
-                    let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, im - om), 40, rc)
+                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, im - om), 40, rc), 44, 0)
                     put_u32(a2, 29004, pc + 1)
                 } else {
-                    // `x_rv >= 0` and `om > im` imply `x_rv + om > im` unconditionally.
                     let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 0), 28, 1)
-                    let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, 0), 40, rc)
+                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, 0), 40, rc), 44, 0)
                     put_u32(a2, 29004, pc + 1)
                 }
             } else {
                 if im + om < 4294967296 {
                     let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 1), 28, rv)
-                    let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, im + om), 40, rc)
+                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, im + om), 40, rc), 44, 0)
                     put_u32(a2, 29004, pc + 1)
                 } else {
-                    // `x_rv < 2^32` and `im + om >= 2^32` imply `x_rv - om < im` unconditionally.
                     let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, 0), 28, 0)
-                    let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, 1), 40, rc)
+                    let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, 1), 40, rc), 44, 0)
                     put_u32(a2, 29004, pc + 1)
                 }
             }
+        } else if rt == 1 && h2 != 0 {
+            put_u32(put_u32(put_u32(a, 20, 0), 44, 0), 29004, pc + 1)
         } else {
             let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, rt), 28, rv)
-            let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, im), 40, rc)
+            let a2 = put_u32(put_u32(put_u32(put_u32(a1, 32, 0), 36, im), 40, rc), 44, 0)
             put_u32(a2, 29004, pc + 1)
         }
     }
@@ -443,34 +460,34 @@ spec fn step_add_sub_ri(
             let nv = if is_sub == 0 { (vs + im) % 4294967296 }
                      else if vs >= im { vs - im }
                      else { (vs + 4294967296) - im }
-            let a1 = put_gpr_off(put_gpr_cell(a, dst, 0, nv, cs), dst, 0, 0)
+            let a1 = clear_gpr_aff(put_gpr_cell(a, dst, 0, nv, cs), dst)
             put_u32(a1, 29004, pc + 1)
         } else {
             let ss = get_u32(a, 856 + src * 8)
             let sm = get_u32(a, 856 + src * 8 + 4)
+            let sh2 = get_u32(a, 2048 + src * 16)
             let bnds = scan_var_bounds(a, vs)
             let lo0 = bnds % 4294967296
             let hi0 = bnds / 4294967296
-            let ok0 = if ss == 0 { lo0 <= hi0 && hi0 + sm < 4294967296 }
-                      else { lo0 <= hi0 && lo0 >= sm }
-            if ok0 {
+            let ok0 = if sh2 == 0 && lo0 <= hi0 && ((ss == 0 && hi0 + sm < 4294967296) || (ss != 0 && lo0 >= sm)) { 1 } else { 0 }
+            if ok0 != 0 {
                 let lo = if ss == 0 { lo0 + sm } else { lo0 - sm }
                 let hi = if ss == 0 { hi0 + sm } else { hi0 - sm }
                 if is_sub == 0 && hi + im < 4294967296 {
                     let ns = if ss == 0 { 0 } else if im >= sm { 0 } else { 1 }
                     let nm = if ss == 0 { sm + im } else if im >= sm { im - sm } else { sm - im }
-                    let a1 = put_gpr_off(put_gpr_cell(a, dst, 1, vs, cs), dst, ns, nm)
+                    let a1 = put_gpr_a2(put_gpr_off(put_gpr_cell(a, dst, 1, vs, cs), dst, ns, nm), dst, 0, 0, 0)
                     put_u32(a1, 29004, pc + 1)
                 } else if is_sub == 1 && lo >= im {
                     let ns = if ss == 1 { 1 } else if sm >= im { 0 } else { 1 }
                     let nm = if ss == 1 { sm + im } else if sm >= im { sm - im } else { im - sm }
-                    let a1 = put_gpr_off(put_gpr_cell(a, dst, 1, vs, cs), dst, ns, nm)
+                    let a1 = put_gpr_a2(put_gpr_off(put_gpr_cell(a, dst, 1, vs, cs), dst, ns, nm), dst, 0, 0, 0)
                     put_u32(a1, 29004, pc + 1)
                 } else {
                     let nid = get_u32(a, 4)
                     if nid >= 4294967295 { set_cfg_err(a, 6) }
                     else {
-                        let a1 = put_gpr_off(put_gpr_cell(a, dst, 1, nid, cs), dst, 0, 0)
+                        let a1 = clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, cs), dst)
                         put_u32(put_u32(a1, 4, nid + 1), 29004, pc + 1)
                     }
                 }
@@ -478,7 +495,7 @@ spec fn step_add_sub_ri(
                 let nid = get_u32(a, 4)
                 if nid >= 4294967295 { set_cfg_err(a, 6) }
                 else {
-                    let a1 = put_gpr_off(put_gpr_cell(a, dst, 1, nid, cs), dst, 0, 0)
+                    let a1 = clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, cs), dst)
                     put_u32(put_u32(a1, 4, nid + 1), 29004, pc + 1)
                 }
             }
@@ -486,72 +503,95 @@ spec fn step_add_sub_ri(
     }
 }
 
-// Execute `ADD_WRAP` (`is_sub == 0`) or `SUB_WRAP` (`is_sub == 1`): `dst := (dst ± src) mod 2^32`.
-// Records exact 3-term affine SSA equality (`kind = 7/8`) + propagated bounds when no wrap is proved.
-spec fn step_add_sub_rr(a: [32768]u8, is_sub: nat, dst: nat, src: nat, pc: nat) -> [32768]u8 {
-    if dst >= 16 || src >= 16 { set_cfg_err(a, 1) }
-    else if is_sub == 1 && dst == src {
-        put_u32(put_gpr_off(put_gpr_cell(a, dst, 0, 0, 1), dst, 0, 0), 29004, pc + 1)
-    } else {
-        let doff = 64 + dst * 12
-        let soff = 64 + src * 12
-        let td = get_u32(a, doff)
-        let vd = get_u32(a, doff + 4)
-        let cd = get_u32(a, doff + 8)
-        let ts = get_u32(a, soff)
-        let vs = get_u32(a, soff + 4)
-        let cs = get_u32(a, soff + 8)
-        let mc = if cd != 0 && cs != 0 { 1 } else { 0 }
-        if td == 0 && ts == 0 {
-            let nv = if is_sub == 0 { (vd + vs) % 4294967296 }
-                     else if vd >= vs { vd - vs }
-                     else { (vd + 4294967296) - vs }
-            put_u32(put_gpr_off(put_gpr_cell(a, dst, 0, nv, mc), dst, 0, 0), 29004, pc + 1)
-        } else if td == 1 && ts == 0 {
-            let a1 = step_add_sub_ri(a, is_sub + dst * 256 + dst * 65536, vs, pc)
-            if get_u32(a1, 29000) != 0 { a1 } else { put_u32(a1, doff + 8, mc) }
-        } else if is_sub == 0 && td == 0 && ts == 1 {
-            let a1 = step_add_sub_ri(a, dst * 256 + src * 65536, vd, pc)
-            if get_u32(a1, 29000) != 0 { a1 } else { put_u32(a1, doff + 8, mc) }
+// Symbolic `r1, r2` tail of 2/3-address `ADD`/`SUB` (`opd = is_sub + dst * 256 + r1 * 65536`).
+// Preserves exact 2-variable affine cell `x_{v1} ± x_{v2}` (`a2[dst]`) whenever sound
+// bounds prove no wrap (`hi1 + hi2 < 2^32` for add, `lo1 >= hi2` for sub).
+spec fn step_add_sub_rr_sym(a: [32768]u8, opd: nat, r2: nat, mc: nat, pc: nat) -> [32768]u8 {
+    let is_sub = opd % 2
+    let dst = (opd / 256) % 256
+    let r1 = (opd / 65536) % 256
+    if dst >= 16 || r1 >= 16 || r2 >= 16 { set_cfg_err(a, 1) }
+    else {
+        let t1 = get_u32(a, 64 + r1 * 12)
+        let v1 = get_u32(a, 64 + r1 * 12 + 4)
+        let t2 = get_u32(a, 64 + r2 * 12)
+        let v2 = get_u32(a, 64 + r2 * 12 + 4)
+        let m1 = get_u32(a, 856 + r1 * 8 + 4)
+        let m2 = get_u32(a, 856 + r2 * 8 + 4)
+        let h1 = get_u32(a, 2048 + r1 * 16)
+        let h2 = get_u32(a, 2048 + r2 * 16)
+        if t1 == 1 && t2 == 1 && m1 == 0 && m2 == 0 && h1 == 0 && h2 == 0 && v1 < 65536 && v2 < 65536 {
+            let ba = scan_var_bounds(a, v1)
+            let bb = scan_var_bounds(a, v2)
+            let loA = ba % 4294967296
+            let hiA = ba / 4294967296
+            let loB = bb % 4294967296
+            let hiB = bb / 4294967296
+            let ok = if loA <= hiA && loB <= hiB && ((is_sub == 0 && hiA + hiB < 4294967296) || (is_sub == 1 && loA >= hiB)) { 1 } else { 0 }
+            if ok != 0 {
+                let a1 = put_gpr_a2(put_gpr_off(put_gpr_cell(a, dst, 1, v1, mc), dst, 0, 0), dst, 1, v2, is_sub)
+                put_u32(a1, 29004, pc + 1)
+            } else {
+                let nid = get_u32(a, 4)
+                if nid >= 4294967295 { set_cfg_err(a, 6) }
+                else {
+                    let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, mc), dst), 4, nid + 1)
+                    put_u32(a1, 29004, pc + 1)
+                }
+            }
         } else {
             let nid = get_u32(a, 4)
             if nid >= 4294967295 { set_cfg_err(a, 6) }
             else {
-                let a1 = put_u32(put_gpr_off(put_gpr_cell(a, dst, 1, nid, mc), dst, 0, 0), 4, nid + 1)
-                let md = get_u32(a, 856 + dst * 8 + 4)
-                let ms = get_u32(a, 856 + src * 8 + 4)
-                if td == 1 && ts == 1 && md == 0 && ms == 0 {
-                    let ba = scan_var_bounds(a, vd)
-                    let bb = scan_var_bounds(a, vs)
-                    let loA = ba % 4294967296
-                    let hiA = ba / 4294967296
-                    let loB = bb % 4294967296
-                    let hiB = bb / 4294967296
-                    if is_sub == 0 && loA <= hiA && loB <= hiB && hiA + hiB < 4294967296 {
-                        let a2 = push_aff_pfact(a1, 7 + 16 + 256, nid, vd, vs)
-                        let a3 = push_bnd_pfact(a2, 4, nid, hiA + hiB)
-                        let a4 = if loA + loB > 0 { push_bnd_pfact(a3, 6, nid, loA + loB) } else { a3 }
-                        put_u32(a4, 29004, pc + 1)
-                    } else if is_sub == 1 && loA <= hiA && loB <= hiB && loA >= hiB {
-                        let a2 = push_aff_pfact(a1, 8 + 16 + 256, nid, vd, vs)
-                        let a3 = push_bnd_pfact(a2, 4, nid, hiA - loB)
-                        let a4 = if loA > hiB { push_bnd_pfact(a3, 6, nid, loA - hiB) } else { a3 }
-                        put_u32(a4, 29004, pc + 1)
-                    } else {
-                        put_u32(a1, 29004, pc + 1)
-                    }
-                } else {
-                    put_u32(a1, 29004, pc + 1)
-                }
+                let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 1, nid, mc), dst), 4, nid + 1)
+                put_u32(a1, 29004, pc + 1)
             }
         }
     }
 }
 
+// Execute 2- or 3-address `ADD`/`SUB` (`dst := (r1 ± r2) mod 2^32`).
+// `opd = is_sub + dst * 256 + r1 * 65536`.
+spec fn step_add_sub_rr3(a: [32768]u8, opd: nat, r2: nat, pc: nat) -> [32768]u8 {
+    let is_sub = opd % 2
+    let dst = (opd / 256) % 256
+    let r1 = (opd / 65536) % 256
+    if dst >= 16 || r1 >= 16 || r2 >= 16 { set_cfg_err(a, 1) }
+    else if is_sub == 1 && r1 == r2 {
+        put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 0, 0, 1), dst), 29004, pc + 1)
+    } else {
+        let doff = 64 + dst * 12
+        let o1 = 64 + r1 * 12
+        let o2 = 64 + r2 * 12
+        let t1 = get_u32(a, o1)
+        let v1 = get_u32(a, o1 + 4)
+        let c1 = get_u32(a, o1 + 8)
+        let t2 = get_u32(a, o2)
+        let v2 = get_u32(a, o2 + 4)
+        let c2 = get_u32(a, o2 + 8)
+        let mc = if c1 != 0 && c2 != 0 { 1 } else { 0 }
+        if t1 == 0 && t2 == 0 {
+            let nv = if is_sub == 0 { (v1 + v2) % 4294967296 }
+                     else if v1 >= v2 { v1 - v2 }
+                     else { (v1 + 4294967296) - v2 }
+            put_u32(clear_gpr_aff(put_gpr_cell(a, dst, 0, nv, mc), dst), 29004, pc + 1)
+        } else if t1 == 1 && t2 == 0 {
+            let a1 = step_add_sub_ri(a, is_sub + dst * 256 + r1 * 65536, v2, pc)
+            if get_u32(a1, 29000) != 0 { a1 } else { put_u32(a1, doff + 8, mc) }
+        } else if is_sub == 0 && t1 == 0 && t2 == 1 {
+            let a1 = step_add_sub_ri(a, dst * 256 + r2 * 65536, v1, pc)
+            if get_u32(a1, 29000) != 0 { a1 } else { put_u32(a1, doff + 8, mc) }
+        } else {
+            step_add_sub_rr_sym(a, opd, r2, mc, pc)
+        }
+    }
+}
+
 spec fn clear_dst_off(a: [32768]u8, op: nat, x: nat) -> [32768]u8 {
+    let a1 = if op == 10 { put_u32(a, 44, 0) } else { a }
     if x < 16 && (op == 1 || op == 2 || op == 6 || op == 7 || op == 8 || op == 9 || op == 13 || op == 15) {
-        put_gpr_off(a, x, 0, 0)
-    } else { a }
+        clear_gpr_aff(a1, x)
+    } else { a1 }
 }
 
 spec fn step_cmov_off(a: [32768]u8, x: nat, y: nat, pc: nat) -> [32768]u8 {
@@ -565,7 +605,7 @@ spec fn step_cmov_off(a: [32768]u8, x: nat, y: nat, pc: nat) -> [32768]u8 {
             let cs = get_u32(a, 64 + y * 12 + 8)
             let fc = get_u32(a, 40)
             let mc = if cd != 0 && cs != 0 && fc != 0 { 1 } else { 0 }
-            let a1 = put_u32(put_gpr_off(put_gpr_cell(a, x, 1, nid, mc), x, 0, 0), 4, nid + 1)
+            let a1 = put_u32(clear_gpr_aff(put_gpr_cell(a, x, 1, nid, mc), x), 4, nid + 1)
             put_u32(a1, 29004, pc + 1)
         }
     }
@@ -577,27 +617,42 @@ spec fn step_sym_tail(a: [32768]u8, op: nat, x: nat, y: nat, z: nat, pc: nat) ->
     else { put_u32(clear_dst_off(a1, op, x), 29004, pc + 1) }
 }
 
-// Execute straight-line `sym_exec` micro-op while soundly maintaining `reg_off[0..16]`.
+// Execute straight-line `sym_exec` micro-op while soundly maintaining `reg_off[0..16]` & `a2[0..16]`.
 spec fn step_sym_safe(a: [32768]u8, op: nat, x: nat, y: nat, z: nat, pc: nat) -> [32768]u8 {
-    if op == 4 { step_add_sub_rr(a, 0, x, y, pc) }
-    else if op == 5 { step_add_sub_rr(a, 1, x, y, pc) }
-    else if op == 3 && x < 16 && y < 16 {
+    if op == 4 {
+        if x >= 16 { set_cfg_err(a, 1) }
+        else { step_add_sub_rr3(a, x * 256 + x * 65536, y, pc) }
+    } else if op == 5 {
+        if x >= 16 { set_cfg_err(a, 1) }
+        else { step_add_sub_rr3(a, 1 + x * 256 + x * 65536, y, pc) }
+    } else if op == 27 {
+        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
+        else { step_add_sub_rr3(a, x * 256 + y * 65536, z, pc) }
+    } else if op == 28 {
+        if x >= 16 || y >= 16 { set_cfg_err(a, 1) }
+        else { step_add_sub_rr3(a, 1 + x * 256 + y * 65536, z, pc) }
+    } else if op == 3 && x < 16 && y < 16 {
         let a1 = run_sym_op(a, 3, x, y, z)
         if get_u32(a1, 29000) != 0 { a1 }
         else {
             let ss = get_u32(a, 856 + y * 8)
             let sm = get_u32(a, 856 + y * 8 + 4)
-            put_u32(put_gpr_off(a1, x, ss, sm), 29004, pc + 1)
+            let h2 = get_u32(a, 2048 + y * 16)
+            let c2 = get_u32(a, 2048 + y * 16 + 4)
+            let s2 = get_u32(a, 2048 + y * 16 + 8)
+            put_u32(put_gpr_a2(put_gpr_off(a1, x, ss, sm), x, h2, c2, s2), 29004, pc + 1)
         }
     } else if op == 10 && x < 16 && y < 16 &&
         (get_u32(a, 856 + x * 8) != get_u32(a, 856 + y * 8)
-         || get_u32(a, 856 + x * 8 + 4) != get_u32(a, 856 + y * 8 + 4)) {
-        put_u32(put_u32(a, 20, 0), 29004, pc + 1)
+         || get_u32(a, 856 + x * 8 + 4) != get_u32(a, 856 + y * 8 + 4)
+         || get_u32(a, 2048 + x * 16) != 0 || get_u32(a, 2048 + y * 16) != 0) {
+        put_u32(put_u32(put_u32(a, 20, 0), 44, 0), 29004, pc + 1)
     } else if op == 9 && x < 16 && y < 16 &&
-        (get_u32(a, 856 + x * 8 + 4) != 0 || get_u32(a, 856 + y * 8 + 4) != 0) {
+        (get_u32(a, 856 + x * 8 + 4) != 0 || get_u32(a, 856 + y * 8 + 4) != 0
+         || get_u32(a, 2048 + x * 16) != 0 || get_u32(a, 2048 + y * 16) != 0) {
         step_cmov_off(a, x, y, pc)
-    } else if (op == 12 && x < 16 && get_u32(a, 856 + x * 8 + 4) != 0)
-           || (op == 14 && z < 16 && get_u32(a, 856 + z * 8 + 4) != 0) {
+    } else if (op == 12 && x < 16 && (get_u32(a, 856 + x * 8 + 4) != 0 || get_u32(a, 2048 + x * 16) != 0))
+           || (op == 14 && z < 16 && (get_u32(a, 856 + z * 8 + 4) != 0 || get_u32(a, 2048 + z * 16) != 0)) {
         set_cfg_err(a, 5)
     } else {
         step_sym_tail(a, op, x, y, z, pc)
@@ -733,9 +788,11 @@ spec fn rd_u32_512(b: [512]u8, o: nat) -> nat {
 spec fn check_dead_edge_raw(a: [32768]u8, kind: nat, raw_prf: []u8) -> [32768]u8 {
     if get_u32(a, 29000) != 0 { a }
     else {
-        let nqp = pf.check_dead_cfg_raw_spec(a, kind, raw_prf)
-        if nqp >= 4294967296 { set_cfg_err(a, 10) }
-        else { put_u32(a, 29028, nqp) }
+        let ord = get_u32(a, 29052) + 1
+        let a1 = put_u32(a, 29052, ord)
+        let nqp = pf.check_dead_cfg_raw_spec(a1, kind, raw_prf)
+        if nqp >= 4294967296 { set_cfg_err(a1, 10) }
+        else { put_u32(a1, 29028, nqp) }
     }
 }
 

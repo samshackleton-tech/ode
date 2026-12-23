@@ -192,7 +192,8 @@ fn append_pfact_fn(mut a: [32768]vartime u8, kind: vartime u64)
     stack(256)
 {
     frame(x86_64) let nf = get_u32_fn(a, 1020)
-    if kind == 2 || kind < 1 || kind > 6 || nf >= 32 { return }
+    let f2 = get_u32_fn(a, 44)
+    if kind == 2 || kind < 1 || kind > 6 || nf >= 32 || f2 != 0 { return }
     frame(x86_64) let o: vartime u64 = 1024 + (nf << 5)
     frame(x86_64) let ta = get_u32_fn(a, 24)
     frame(x86_64) let va = get_u32_fn(a, 28)
@@ -338,6 +339,30 @@ fn put_gpr_off_fn(
     frame(x86_64) let o: vartime u64 = 856 + (r << 3)
     put_u32_fn(mut a, o, sign)
     put_u32_fn(mut a, o + 4, mag)
+}
+
+fn put_gpr_a2_fn(
+    mut a: [32768]vartime u8,
+    r: vartime u64 in 0..16,
+    has2: vartime u64,
+    frame(x86_64) col2: vartime u64,
+    frame(x86_64) sgn2: vartime u64,
+)
+    ensures a == cv.put_gpr_a2(old(a), r, has2, col2, sgn2)
+    stack(128)
+{
+    frame(x86_64) let o: vartime u64 = 2048 + (r << 4)
+    put_u32_fn(mut a, o, has2)
+    put_u32_fn(mut a, o + 4, col2)
+    put_u32_fn(mut a, o + 8, sgn2)
+}
+
+fn clear_gpr_aff_fn(mut a: [32768]vartime u8, r: vartime u64 in 0..16)
+    ensures a == cv.clear_gpr_aff(old(a), r)
+    stack(256)
+{
+    put_gpr_off_fn(mut a, r, 0, 0)
+    put_gpr_a2_fn(mut a, r, 0, 0, 0)
 }
 
 fn push_aff_pfact_fn(
@@ -496,7 +521,7 @@ fn step_call_fn(
     frame(x86_64) pc: vartime u64 in 0..256,
 )
     ensures a == cv.step_call(old(a), mode, ret_val, pc)
-    stack(256)
+    stack(384)
 {
     let cl0 = get_u32_fn(a, 72)
     frame(x86_64) let nid = get_u32_fn(a, 4)
@@ -515,12 +540,13 @@ fn step_call_fn(
     put_gpr_cell_fn(mut a, 1, 1, nid + 1, 0)
     put_gpr_cell_fn(mut a, 2, 1, nid + 2, 0)
     put_gpr_cell_fn(mut a, 3, 1, nid + 3, 0)
-    put_gpr_off_fn(mut a, 0, 0, 0)
-    put_gpr_off_fn(mut a, 1, 0, 0)
-    put_gpr_off_fn(mut a, 2, 0, 0)
-    put_gpr_off_fn(mut a, 3, 0, 0)
+    clear_gpr_aff_fn(mut a, 0)
+    clear_gpr_aff_fn(mut a, 1)
+    clear_gpr_aff_fn(mut a, 2)
+    clear_gpr_aff_fn(mut a, 3)
     put_u32_fn(mut a, 4, nid + 4)
     put_u32_fn(mut a, 20, 0)
+    put_u32_fn(mut a, 44, 0)
     put_u32_fn(mut a, 29004, pc + 1)
 }
 
@@ -531,7 +557,7 @@ fn step_cmp_ri_fn(
     frame(x86_64) pc: vartime u64 in 0..257,
 )
     ensures a == cv.step_cmp_ri(old(a), ra, imm, pc)
-    stack(256)
+    stack(384)
 {
     if ra >= 16 { set_cfg_err_fn(mut a, 1); return }
     frame(x86_64) let o: vartime u64 = 64 + ra * 12
@@ -540,8 +566,24 @@ fn step_cmp_ri_fn(
     frame(x86_64) let rc = get_u32_fn(a, o + 8)
     frame(x86_64) let os = get_u32_fn(a, 856 + (ra << 3))
     frame(x86_64) let om = get_u32_fn(a, 860 + (ra << 3))
+    frame(x86_64) let h2 = get_u32_fn(a, 2048 + (ra << 4))
+    frame(x86_64) let c2 = get_u32_fn(a, 2052 + (ra << 4))
+    frame(x86_64) let s2 = get_u32_fn(a, 2056 + (ra << 4))
     frame(x86_64) let im: vartime u64 = imm & 4294967295
-    if rt == 1 && om != 0 {
+    if rt == 1 && h2 != 0 && om == 0 {
+        put_u32_fn(mut a, 20, 1)
+        put_u32_fn(mut a, 24, 1)
+        put_u32_fn(mut a, 28, rv)
+        put_u32_fn(mut a, 32, 0)
+        put_u32_fn(mut a, 36, im)
+        put_u32_fn(mut a, 40, rc)
+        put_u32_fn(mut a, 44, 1)
+        put_u32_fn(mut a, 48, c2)
+        put_u32_fn(mut a, 52, s2)
+        put_u32_fn(mut a, 29004, pc + 1)
+        return
+    }
+    if rt == 1 && om != 0 && h2 == 0 {
         if os == 0 {
             if im >= om {
                 put_u32_fn(mut a, 20, 1)
@@ -550,6 +592,7 @@ fn step_cmp_ri_fn(
                 put_u32_fn(mut a, 32, 0)
                 put_u32_fn(mut a, 36, im - om)
                 put_u32_fn(mut a, 40, rc)
+                put_u32_fn(mut a, 44, 0)
                 put_u32_fn(mut a, 29004, pc + 1)
                 return
             }
@@ -559,6 +602,7 @@ fn step_cmp_ri_fn(
             put_u32_fn(mut a, 32, 0)
             put_u32_fn(mut a, 36, 0)
             put_u32_fn(mut a, 40, rc)
+            put_u32_fn(mut a, 44, 0)
             put_u32_fn(mut a, 29004, pc + 1)
             return
         }
@@ -569,6 +613,7 @@ fn step_cmp_ri_fn(
             put_u32_fn(mut a, 32, 0)
             put_u32_fn(mut a, 36, im + om)
             put_u32_fn(mut a, 40, rc)
+            put_u32_fn(mut a, 44, 0)
             put_u32_fn(mut a, 29004, pc + 1)
             return
         }
@@ -578,6 +623,13 @@ fn step_cmp_ri_fn(
         put_u32_fn(mut a, 32, 0)
         put_u32_fn(mut a, 36, 1)
         put_u32_fn(mut a, 40, rc)
+        put_u32_fn(mut a, 44, 0)
+        put_u32_fn(mut a, 29004, pc + 1)
+        return
+    }
+    if rt == 1 && h2 != 0 {
+        put_u32_fn(mut a, 20, 0)
+        put_u32_fn(mut a, 44, 0)
         put_u32_fn(mut a, 29004, pc + 1)
         return
     }
@@ -587,6 +639,7 @@ fn step_cmp_ri_fn(
     put_u32_fn(mut a, 32, 0)
     put_u32_fn(mut a, 36, im)
     put_u32_fn(mut a, 40, rc)
+    put_u32_fn(mut a, 44, 0)
     put_u32_fn(mut a, 29004, pc + 1)
 }
 
@@ -614,20 +667,23 @@ fn step_add_sub_ri_fn(
         else if vs >= im { nv := vs - im }
         else { nv := (vs + 4294967296) - im }
         put_gpr_cell_fn(mut a, dst, 0, nv, cs)
-        put_gpr_off_fn(mut a, dst, 0, 0)
+        clear_gpr_aff_fn(mut a, dst)
         put_u32_fn(mut a, 29004, pc + 1)
         return
     }
     frame(x86_64) let ss = get_u32_fn(a, 856 + (src << 3))
     frame(x86_64) let sm = get_u32_fn(a, 860 + (src << 3))
+    frame(x86_64) let sh2 = get_u32_fn(a, 2048 + (src << 4))
     let bnds = scan_var_bounds_fn(a, vs)
     frame(x86_64) let lo0: vartime u64 = bnds & 4294967295
     frame(x86_64) let hi0: vartime u64 = bnds >> 32
     var ok0: vartime u64 := 0
-    if ss == 0 {
-        if lo0 <= hi0 && hi0 + sm < 4294967296 { ok0 := 1 }
-    } else {
-        if lo0 <= hi0 && lo0 >= sm { ok0 := 1 }
+    if sh2 == 0 {
+        if ss == 0 {
+            if lo0 <= hi0 && hi0 + sm < 4294967296 { ok0 := 1 }
+        } else {
+            if lo0 <= hi0 && lo0 >= sm { ok0 := 1 }
+        }
     }
     if ok0 != 0 {
         var lo: vartime u64 := 0
@@ -642,6 +698,7 @@ fn step_add_sub_ri_fn(
             else { ns := 1; nm := sm - im }
             put_gpr_cell_fn(mut a, dst, 1, vs, cs)
             put_gpr_off_fn(mut a, dst, ns, nm)
+            put_gpr_a2_fn(mut a, dst, 0, 0, 0)
             put_u32_fn(mut a, 29004, pc + 1)
             return
         }
@@ -653,6 +710,7 @@ fn step_add_sub_ri_fn(
             else { ns := 1; nm := im - sm }
             put_gpr_cell_fn(mut a, dst, 1, vs, cs)
             put_gpr_off_fn(mut a, dst, ns, nm)
+            put_gpr_a2_fn(mut a, dst, 0, 0, 0)
             put_u32_fn(mut a, 29004, pc + 1)
             return
         }
@@ -660,105 +718,128 @@ fn step_add_sub_ri_fn(
     frame(x86_64) let nid = get_u32_fn(a, 4)
     if nid >= 4294967295 { set_cfg_err_fn(mut a, 6); return }
     put_gpr_cell_fn(mut a, dst, 1, nid, cs)
-    put_gpr_off_fn(mut a, dst, 0, 0)
+    clear_gpr_aff_fn(mut a, dst)
     put_u32_fn(mut a, 4, nid + 1)
     put_u32_fn(mut a, 29004, pc + 1)
 }
 
-fn step_add_sub_rr_fn(
+fn step_add_sub_rr_sym_fn(
     mut a: [32768]vartime u8,
-    frame(x86_64) is_sub: vartime u64 in 0..2,
-    frame(x86_64) dst: vartime u64,
-    frame(x86_64) src: vartime u64,
+    frame(x86_64) opd: vartime u64,
+    frame(x86_64) r2: vartime u64,
+    frame(x86_64) mc: vartime u64 in 0..2,
     frame(x86_64) pc: vartime u64 in 0..257,
 )
-    ensures a == cv.step_add_sub_rr(old(a), is_sub, dst, src, pc)
-    stack(1536)
+    ensures a == cv.step_add_sub_rr_sym(old(a), opd, r2, mc, pc)
+    stack(1024)
 {
-    if dst >= 16 || src >= 16 { set_cfg_err_fn(mut a, 1); return }
-    if is_sub == 1 && dst == src {
-        put_gpr_cell_fn(mut a, dst, 0, 0, 1)
-        put_gpr_off_fn(mut a, dst, 0, 0)
-        put_u32_fn(mut a, 29004, pc + 1)
-        return
-    }
-    frame(x86_64) let doff: vartime u64 = 64 + dst * 12
-    frame(x86_64) let soff: vartime u64 = 64 + src * 12
-    frame(x86_64) let td = get_u32_fn(a, doff)
-    frame(x86_64) let vd = get_u32_fn(a, doff + 4)
-    let cd = get_u32_fn(a, doff + 8)
-    frame(x86_64) let ts = get_u32_fn(a, soff)
-    frame(x86_64) let vs = get_u32_fn(a, soff + 4)
-    let cs = get_u32_fn(a, soff + 8)
-    frame(x86_64) var mc: vartime u64 := 0
-    if cd != 0 && cs != 0 { mc := 1 }
-    if td == 0 && ts == 0 {
-        var nv: vartime u64 := 0
-        if is_sub == 0 { nv := (vd + vs) & 4294967295 }
-        else if vd >= vs { nv := vd - vs }
-        else { nv := (vd + 4294967296) - vs }
-        put_gpr_cell_fn(mut a, dst, 0, nv, mc)
-        put_gpr_off_fn(mut a, dst, 0, 0)
-        put_u32_fn(mut a, 29004, pc + 1)
-        return
-    }
-    if td == 1 && ts == 0 {
-        step_add_sub_ri_fn(mut a, is_sub + (dst << 8) + (dst << 16), vs, pc)
-        let er1 = get_u32_fn(a, 29000)
-        if er1 != 0 { return }
-        put_u32_fn(mut a, doff + 8, mc)
-        return
-    }
-    if is_sub == 0 && td == 0 && ts == 1 {
-        step_add_sub_ri_fn(mut a, (dst << 8) + (src << 16), vd, pc)
-        let er1 = get_u32_fn(a, 29000)
-        if er1 != 0 { return }
-        put_u32_fn(mut a, doff + 8, mc)
-        return
-    }
-    frame(x86_64) let nid = get_u32_fn(a, 4)
-    if nid >= 4294967295 { set_cfg_err_fn(mut a, 6); return }
-    frame(x86_64) let md = get_u32_fn(a, 860 + (dst << 3))
-    frame(x86_64) let ms = get_u32_fn(a, 860 + (src << 3))
-    if td == 1 && ts == 1 && md == 0 && ms == 0 {
-        frame(x86_64) let ba = scan_var_bounds_fn(a, vd)
-        frame(x86_64) let bb = scan_var_bounds_fn(a, vs)
-        put_gpr_cell_fn(mut a, dst, 1, nid, mc)
-        put_gpr_off_fn(mut a, dst, 0, 0)
-        put_u32_fn(mut a, 4, nid + 1)
+    frame(x86_64) let is_sub: vartime u64 = opd & 1
+    frame(x86_64) let dst: vartime u64 = (opd >> 8) & 255
+    frame(x86_64) let r1: vartime u64 = (opd >> 16) & 255
+    if dst >= 16 || r1 >= 16 || r2 >= 16 { set_cfg_err_fn(mut a, 1); return }
+    frame(x86_64) let t1 = get_u32_fn(a, 64 + r1 * 12)
+    frame(x86_64) let v1 = get_u32_fn(a, 68 + r1 * 12)
+    frame(x86_64) let t2 = get_u32_fn(a, 64 + r2 * 12)
+    frame(x86_64) let v2 = get_u32_fn(a, 68 + r2 * 12)
+    frame(x86_64) let m1 = get_u32_fn(a, 860 + (r1 << 3))
+    frame(x86_64) let m2 = get_u32_fn(a, 860 + (r2 << 3))
+    frame(x86_64) let h1 = get_u32_fn(a, 2048 + (r1 << 4))
+    frame(x86_64) let h2 = get_u32_fn(a, 2048 + (r2 << 4))
+    if t1 == 1 && t2 == 1 && m1 == 0 && m2 == 0 && h1 == 0 && h2 == 0 && v1 < 65536 && v2 < 65536 {
+        frame(x86_64) let ba = scan_var_bounds_fn(a, v1)
+        frame(x86_64) let bb = scan_var_bounds_fn(a, v2)
         frame(x86_64) let loA: vartime u64 = ba & 4294967295
         frame(x86_64) let hiA: vartime u64 = ba >> 32
         frame(x86_64) let loB: vartime u64 = bb & 4294967295
         frame(x86_64) let hiB: vartime u64 = bb >> 32
-        if is_sub == 0 && loA <= hiA && loB <= hiB && hiA + hiB < 4294967296 {
-            push_aff_pfact_fn(mut a, 7 + 16 + 256, nid, vd, vs)
-            push_bnd_pfact_fn(mut a, 4, nid, hiA + hiB)
-            if loA + loB > 0 { push_bnd_pfact_fn(mut a, 6, nid, loA + loB) }
+        var ok: vartime u64 := 0
+        if loA <= hiA && loB <= hiB {
+            if is_sub == 0 {
+                if hiA + hiB < 4294967296 { ok := 1 }
+            } else {
+                if loA >= hiB { ok := 1 }
+            }
+        }
+        if ok != 0 {
+            put_gpr_cell_fn(mut a, dst, 1, v1, mc)
+            put_gpr_off_fn(mut a, dst, 0, 0)
+            put_gpr_a2_fn(mut a, dst, 1, v2, is_sub)
             put_u32_fn(mut a, 29004, pc + 1)
             return
         }
-        if is_sub == 1 && loA <= hiA && loB <= hiB && loA >= hiB {
-            push_aff_pfact_fn(mut a, 8 + 16 + 256, nid, vd, vs)
-            push_bnd_pfact_fn(mut a, 4, nid, hiA - loB)
-            if loA > hiB { push_bnd_pfact_fn(mut a, 6, nid, loA - hiB) }
-            put_u32_fn(mut a, 29004, pc + 1)
-            return
-        }
-        put_u32_fn(mut a, 29004, pc + 1)
-        return
     }
+    frame(x86_64) let nid = get_u32_fn(a, 4)
+    if nid >= 4294967295 { set_cfg_err_fn(mut a, 6); return }
     put_gpr_cell_fn(mut a, dst, 1, nid, mc)
-    put_gpr_off_fn(mut a, dst, 0, 0)
+    clear_gpr_aff_fn(mut a, dst)
     put_u32_fn(mut a, 4, nid + 1)
     put_u32_fn(mut a, 29004, pc + 1)
 }
 
+fn step_add_sub_rr3_fn(
+    mut a: [32768]vartime u8,
+    frame(x86_64) opd: vartime u64,
+    frame(x86_64) r2: vartime u64,
+    frame(x86_64) pc: vartime u64 in 0..257,
+)
+    ensures a == cv.step_add_sub_rr3(old(a), opd, r2, pc)
+    stack(1536)
+{
+    frame(x86_64) let is_sub: vartime u64 = opd & 1
+    frame(x86_64) let dst: vartime u64 = (opd >> 8) & 255
+    frame(x86_64) let r1: vartime u64 = (opd >> 16) & 255
+    if dst >= 16 || r1 >= 16 || r2 >= 16 { set_cfg_err_fn(mut a, 1); return }
+    if is_sub == 1 && r1 == r2 {
+        put_gpr_cell_fn(mut a, dst, 0, 0, 1)
+        clear_gpr_aff_fn(mut a, dst)
+        put_u32_fn(mut a, 29004, pc + 1)
+        return
+    }
+    frame(x86_64) let doff: vartime u64 = 64 + dst * 12
+    frame(x86_64) let o1: vartime u64 = 64 + r1 * 12
+    frame(x86_64) let o2: vartime u64 = 64 + r2 * 12
+    frame(x86_64) let t1 = get_u32_fn(a, o1)
+    frame(x86_64) let v1 = get_u32_fn(a, o1 + 4)
+    let c1 = get_u32_fn(a, o1 + 8)
+    frame(x86_64) let t2 = get_u32_fn(a, o2)
+    frame(x86_64) let v2 = get_u32_fn(a, o2 + 4)
+    let c2 = get_u32_fn(a, o2 + 8)
+    frame(x86_64) var mc: vartime u64 := 0
+    if c1 != 0 && c2 != 0 { mc := 1 }
+    if t1 == 0 && t2 == 0 {
+        var nv: vartime u64 := 0
+        if is_sub == 0 { nv := (v1 + v2) & 4294967295 }
+        else if v1 >= v2 { nv := v1 - v2 }
+        else { nv := (v1 + 4294967296) - v2 }
+        put_gpr_cell_fn(mut a, dst, 0, nv, mc)
+        clear_gpr_aff_fn(mut a, dst)
+        put_u32_fn(mut a, 29004, pc + 1)
+        return
+    }
+    if t1 == 1 && t2 == 0 {
+        step_add_sub_ri_fn(mut a, is_sub + (dst << 8) + (r1 << 16), v2, pc)
+        let er1 = get_u32_fn(a, 29000)
+        if er1 != 0 { return }
+        put_u32_fn(mut a, doff + 8, mc)
+        return
+    }
+    if is_sub == 0 && t1 == 0 && t2 == 1 {
+        step_add_sub_ri_fn(mut a, (dst << 8) + (r2 << 16), v1, pc)
+        let er1 = get_u32_fn(a, 29000)
+        if er1 != 0 { return }
+        put_u32_fn(mut a, doff + 8, mc)
+        return
+    }
+    step_add_sub_rr_sym_fn(mut a, opd, r2, mc, pc)
+}
+
 fn clear_dst_off_fn(mut a: [32768]vartime u8, op: vartime u64, x: vartime u64)
     ensures a == cv.clear_dst_off(old(a), op, x)
-    stack(256)
+    stack(384)
 {
+    if op == 10 { put_u32_fn(mut a, 44, 0) }
     if x < 16 && (op == 1 || op == 2 || op == 6 || op == 7 || op == 8 || op == 9 || op == 13 || op == 15) {
-        put_gpr_off_fn(mut a, x, 0, 0)
+        clear_gpr_aff_fn(mut a, x)
     }
 }
 
@@ -769,7 +850,7 @@ fn step_cmov_off_fn(
     frame(x86_64) pc: vartime u64 in 0..257,
 )
     ensures a == cv.step_cmov_off(old(a), x, y, pc)
-    stack(256)
+    stack(384)
 {
     if x >= 16 || y >= 16 { set_cfg_err_fn(mut a, 1); return }
     let fv = get_u32_fn(a, 20)
@@ -782,7 +863,7 @@ fn step_cmov_off_fn(
     var mc: vartime u64 := 0
     if cd != 0 && cs != 0 && fc != 0 { mc := 1 }
     put_gpr_cell_fn(mut a, x, 1, nid, mc)
-    put_gpr_off_fn(mut a, x, 0, 0)
+    clear_gpr_aff_fn(mut a, x)
     put_u32_fn(mut a, 4, nid + 1)
     put_u32_fn(mut a, 29004, pc + 1)
 }
@@ -816,15 +897,37 @@ fn step_sym_safe_fn(
     ensures a == cv.step_sym_safe(old(a), op, x, y, z, pc)
     stack(8192)
 {
-    if op == 4 { step_add_sub_rr_fn(mut a, 0, x, y, pc); return }
-    if op == 5 { step_add_sub_rr_fn(mut a, 1, x, y, pc); return }
+    if op == 4 {
+        if x >= 16 { set_cfg_err_fn(mut a, 1); return }
+        step_add_sub_rr3_fn(mut a, (x << 8) + (x << 16), y, pc)
+        return
+    }
+    if op == 5 {
+        if x >= 16 { set_cfg_err_fn(mut a, 1); return }
+        step_add_sub_rr3_fn(mut a, 1 + (x << 8) + (x << 16), y, pc)
+        return
+    }
+    if op == 27 {
+        if x >= 16 || y >= 16 { set_cfg_err_fn(mut a, 1); return }
+        step_add_sub_rr3_fn(mut a, (x << 8) + (y << 16), z, pc)
+        return
+    }
+    if op == 28 {
+        if x >= 16 || y >= 16 { set_cfg_err_fn(mut a, 1); return }
+        step_add_sub_rr3_fn(mut a, 1 + (x << 8) + (y << 16), z, pc)
+        return
+    }
     if op == 3 && x < 16 && y < 16 {
         frame(x86_64) let ss = get_u32_fn(a, 856 + (y << 3))
         frame(x86_64) let sm = get_u32_fn(a, 860 + (y << 3))
+        frame(x86_64) let h2 = get_u32_fn(a, 2048 + (y << 4))
+        frame(x86_64) let c2 = get_u32_fn(a, 2052 + (y << 4))
+        frame(x86_64) let s2 = get_u32_fn(a, 2056 + (y << 4))
         run_sym_op_fn(mut a, 3, x, y, z)
         let er1 = get_u32_fn(a, 29000)
         if er1 != 0 { return }
         put_gpr_off_fn(mut a, x, ss, sm)
+        put_gpr_a2_fn(mut a, x, h2, c2, s2)
         put_u32_fn(mut a, 29004, pc + 1)
         return
     }
@@ -833,8 +936,11 @@ fn step_sym_safe_fn(
         let sy = get_u32_fn(a, 856 + (y << 3))
         let mx = get_u32_fn(a, 860 + (x << 3))
         let my = get_u32_fn(a, 860 + (y << 3))
-        if sx != sy || mx != my {
+        let hx = get_u32_fn(a, 2048 + (x << 4))
+        let hy = get_u32_fn(a, 2048 + (y << 4))
+        if sx != sy || mx != my || hx != 0 || hy != 0 {
             put_u32_fn(mut a, 20, 0)
+            put_u32_fn(mut a, 44, 0)
             put_u32_fn(mut a, 29004, pc + 1)
             return
         }
@@ -842,18 +948,22 @@ fn step_sym_safe_fn(
     if op == 9 && x < 16 && y < 16 {
         let mx = get_u32_fn(a, 860 + (x << 3))
         let my = get_u32_fn(a, 860 + (y << 3))
-        if mx != 0 || my != 0 {
+        let hx = get_u32_fn(a, 2048 + (x << 4))
+        let hy = get_u32_fn(a, 2048 + (y << 4))
+        if mx != 0 || my != 0 || hx != 0 || hy != 0 {
             step_cmov_off_fn(mut a, x, y, pc)
             return
         }
     }
     if op == 12 && x < 16 {
         let mx = get_u32_fn(a, 860 + (x << 3))
-        if mx != 0 { set_cfg_err_fn(mut a, 5); return }
+        let hx = get_u32_fn(a, 2048 + (x << 4))
+        if mx != 0 || hx != 0 { set_cfg_err_fn(mut a, 5); return }
     }
     if op == 14 && z < 16 {
         let mz = get_u32_fn(a, 860 + (z << 3))
-        if mz != 0 { set_cfg_err_fn(mut a, 5); return }
+        let hz = get_u32_fn(a, 2048 + (z << 4))
+        if mz != 0 || hz != 0 { set_cfg_err_fn(mut a, 5); return }
     }
     step_sym_tail_fn(mut a, op, x, y, z, pc)
 }
@@ -1079,6 +1189,8 @@ fn check_dead_edge_raw_fn(mut a: [32768]vartime u8, kind: vartime u64, raw_prf: 
 {
     let er0 = get_u32_fn(a, 29000)
     if er0 != 0 { return }
+    let ord0 = get_u32_fn(a, 29052)
+    put_u32_fn(mut a, 29052, ord0 + 1)
     let nqp = pfi.check_dead_cfg_raw(a, kind, raw_prf)
     if nqp >= 4294967296 { set_cfg_err_fn(mut a, 10); return }
     put_u32_fn(mut a, 29028, nqp)

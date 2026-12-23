@@ -369,22 +369,65 @@ spec fn push_facts_cfg_n(s: [131072]u8, a: [32768]u8, n: nat) -> [131072]u8
     else { push_fact_cfg_k(push_facts_cfg_n(s, a, n - 1), a, n - 1) }
 }
 
+// Push 2-variable affine comparison `x_{va} ± x_{col2} <dk> vb` (`meta = dk + sgn2 * 16`,
+// `sgn2 == 0` -> `+ x_{col2}`, `sgn2 == 1` -> `- x_{col2}`).
+spec fn push_cmp2_rows(
+    s: [131072]u8, meta: nat, va: nat, col2: nat, vb: nat
+) -> [131072]u8 {
+    let dk = meta % 16
+    let sgn2 = (meta / 16) % 16
+    if rs.arena_err(s) != 0 || va >= 65536 || col2 >= 65536 || sgn2 > 1 { s with [8: 1] }
+    else {
+        let p_pos = col2 * 8 + (if sgn2 == 0 { 5 } else { 3 })
+        let p_neg = col2 * 8 + (if sgn2 == 0 { 3 } else { 5 })
+        if dk == 1 {
+            let s1 = push_lin3_row(s, 0, vb, va * 8 + 5, p_pos, 524292)
+            if rs.arena_err(s1) != 0 { s1 }
+            else { push_lin3_row(s1, vb, 0, va * 8 + 3, p_neg, 524292) }
+        } else if dk == 3 {
+            push_lin3_row(s, vb, 1, va * 8 + 3, p_neg, 524292)
+        } else if dk == 4 {
+            push_lin3_row(s, vb, 0, va * 8 + 3, p_neg, 524292)
+        } else if dk == 5 {
+            push_lin3_row(s, 0, vb + 1, va * 8 + 5, p_pos, 524292)
+        } else if dk == 6 {
+            push_lin3_row(s, 0, vb, va * 8 + 5, p_pos, 524292)
+        } else if dk == 2 {
+            s
+        } else {
+            s with [8: 1]
+        }
+    }
+}
+
+spec fn push_flag_rows(s: [131072]u8, a: [32768]u8, dk: nat) -> [131072]u8 {
+    let dta = rd_u32_32k(a, 24)
+    let dva = rd_u32_32k(a, 28)
+    let dtb = rd_u32_32k(a, 32)
+    let dvb = rd_u32_32k(a, 36)
+    let has2 = rd_u32_32k(a, 44)
+    if has2 != 0 {
+        let col2 = rd_u32_32k(a, 48)
+        let sgn2 = rd_u32_32k(a, 52)
+        if dta != 1 || dtb != 0 || dk >= 16 || sgn2 > 1 { s with [8: 1] }
+        else { push_cmp2_rows(s, dk + sgn2 * 16, dva, col2, dvb) }
+    } else {
+        push_cmp_rows(s, dk, dta, dva, dtb, dvb)
+    }
+}
+
 // Direct zero-copy dead-branch check reading SSA path facts (`a[1024..2048]`),
-// `nf = a[1020]`, `q_pos = a[29028]`, and live flags `a[24..40]` directly from
+// `nf = a[1020]`, `q_pos = a[29028]`, and live flags `a[24..56]` directly from
 // `cfg_verify`'s `[32768]u8` arena. Returns `next_q_pos <= q_proof.len` or `4294967296`.
 spec fn check_dead_cfg_spec(a: [32768]u8, dk: nat, q_proof: []u8) -> u64 {
     let nf = rd_u32_32k(a, 1020)
     let q_pos = rd_u32_32k(a, 29028)
     if nf > 32 || dk < 1 || dk > 6 || q_proof.len > 65536 || q_pos >= q_proof.len { 4294967296 }
     else {
-        let dta = rd_u32_32k(a, 24)
-        let dva = rd_u32_32k(a, 28)
-        let dtb = rd_u32_32k(a, 32)
-        let dvb = rd_u32_32k(a, 36)
         let s0 = push_facts_cfg_n(rs.zero_arena(), a, nf)
         if rs.arena_err(s0) != 0 { 4294967296 }
         else if dk != 2 {
-            let s1 = push_cmp_rows(s0, dk, dta, dva, dtb, dvb)
+            let s1 = push_flag_rows(s0, a, dk)
             let cend1 = a256.line_cend(q_proof, q_pos)
             let next1 = a256.line_next(q_proof, q_pos)
             let s2 = seal_and_check_q(s1, q_proof, q_pos, cend1)
@@ -392,14 +435,14 @@ spec fn check_dead_cfg_spec(a: [32768]u8, dk: nat, q_proof: []u8) -> u64 {
         } else {
             let base_nr = rs.arena_nrows(s0)
             let base_nt = rs.arena_nterms(s0)
-            let s1a = push_cmp_rows(s0, 3, dta, dva, dtb, dvb)
+            let s1a = push_flag_rows(s0, a, 3)
             let cend1 = a256.line_cend(q_proof, q_pos)
             let next1 = a256.line_next(q_proof, q_pos)
             let s2a = seal_and_check_q(s1a, q_proof, q_pos, cend1)
             if rs.arena_err(s2a) != 0 || next1 >= q_proof.len { 4294967296 }
             else {
                 let s0b = rs.arena_restore(s2a, base_nr, base_nt)
-                let s1b = push_cmp_rows(s0b, 5, dta, dva, dtb, dvb)
+                let s1b = push_flag_rows(s0b, a, 5)
                 let cend2 = a256.line_cend(q_proof, next1)
                 let next2 = a256.line_next(q_proof, next1)
                 let s2b = seal_and_check_q(s1b, q_proof, next1, cend2)
@@ -539,6 +582,25 @@ spec fn dq_check_q(s: [131072]u8, prf: []u8, p: nat, ce: nat, np: nat) -> [13107
     }
 }
 
+// Overwrite row descriptor `r_idx` with the vacuous tautology `0 >= 0` (`M62, 0, 0, 0, ts=0, tl=0`),
+// neutralizing any out-of-pool `d` row while preserving `Core.lean`'s persistent `d`-row indices.
+spec fn zero_row_desc(s: [131072]u8, r_idx: nat) -> [131072]u8 {
+    if r_idx >= 1024 { s with [8: 1] }
+    else {
+        let o = 128 + r_idx * 40
+        let s1 = rs.put_s254(s, o, 4611686018427387904, 0, 0, 0)
+        rs.put_u32(rs.put_u32(s1, o + 32, 0), o + 36, 0)
+    }
+}
+
+spec fn is_t_dead(prf: []u8, q: nat, ce: nat) -> u64 {
+    if q + 6 <= ce && ce <= prf.len
+        && prf[q] == 116 && prf[q + 1] == 32 && prf[q + 2] == 100
+        && prf[q + 3] == 101 && prf[q + 4] == 97 && prf[q + 5] == 100
+        && (q + 6 == ce || prf[q + 6] == 32) { 1 }
+    else { 0 }
+}
+
 spec fn dq_step(s: [131072]u8, prf: []u8) -> [131072]u8 {
     if rs.arena_err(s) != 0 || rs.get_u32(s, 127492) != 0 { s }
     else {
@@ -550,16 +612,27 @@ spec fn dq_step(s: [131072]u8, prf: []u8) -> [131072]u8 {
             if ce < p || ce > prf.len || np <= p || np > prf.len { s with [8: 1] }
             else {
                 let q = a256.skip_sp(prf, p, ce)
-                if q >= p && q + 2 <= ce && prf[q] == 100 && prf[q + 1] == 32 {
+                if q >= p && is_t_dead(prf, q, ce) == 1 {
+                    let sd = rs.get_u32(s, 127500)
+                    rs.put_u32(rs.put_u32(s, 127500, sd + 1), 127488, np)
+                } else if q >= p && q + 2 <= ce && prf[q] == 100 && prf[q + 1] == 32 {
                     let nv = rs.get_u32(s, 127496)
                     let r_idx = rs.get_u32(s, 0)
                     let s1 = rs.parse_row_line_spec(s, prf, p, ce, 100)
                     if rs.arena_err(s1) != 0 || rs.get_u32(s1, 0) != r_idx + 1
-                        || r_idx >= 1024 || nv > r_idx || nv > 128
-                        || row_in_pool(s1, r_idx, nv, 0) == 0 { s1 with [8: 1] }
-                    else { rs.put_u32(s1, 127488, np) }
+                        || r_idx >= 1024 || nv > r_idx || nv > 128 { s1 with [8: 1] }
+                    else if row_in_pool(s1, r_idx, nv, 0) == 1 {
+                        rs.put_u32(s1, 127488, np)
+                    } else {
+                        rs.put_u32(zero_row_desc(s1, r_idx), 127488, np)
+                    }
                 } else if q >= p && q + 2 <= ce && prf[q] == 113 && prf[q + 1] == 32 {
-                    dq_check_q(s, prf, p, ce, np)
+                    let sd = rs.get_u32(s, 127500)
+                    let wd = rs.get_u32(s, 127504)
+                    let sq = rs.get_u32(s, 127508)
+                    if sd < wd { rs.put_u32(s, 127488, np) }
+                    else if sq > 0 { rs.put_u32(rs.put_u32(s, 127508, sq - 1), 127488, np) }
+                    else { dq_check_q(s, prf, p, ce, np) }
                 } else { rs.put_u32(s, 127488, np) }
             }
         }
@@ -573,37 +646,41 @@ spec fn dq_steps(s: [131072]u8, prf: []u8, n: nat) -> [131072]u8
     else { dq_step(dq_steps(s, prf, n - 1), prf) }
 }
 
+spec fn init_dq_run(
+    s: [131072]u8, nv: nat, start_p: nat, wd: nat, sq: nat
+) -> [131072]u8 {
+    let s1 = rs.put_u32(rs.put_u32(rs.put_u32(s, 127488, start_p), 127492, 0), 127496, nv)
+    rs.put_u32(rs.put_u32(rs.put_u32(s1, 127500, 0), 127504, wd), 127508, sq)
+}
+
 spec fn check_dead_cfg_raw_spec(a: [32768]u8, dk: nat, prf: []u8) -> u64 {
     let nf = rd_u32_32k(a, 1020)
     let q_pos = rd_u32_32k(a, 29028)
-    if nf > 32 || dk < 1 || dk > 6 || prf.len > 1048576 || q_pos >= prf.len { 4294967296 }
+    let wd = rd_u32_32k(a, 29052)
+    let start_p = if wd != 0 { 0 } else { q_pos }
+    if nf > 32 || dk < 1 || dk > 6 || prf.len > 1048576 || start_p >= prf.len { 4294967296 }
     else {
-        let dta = rd_u32_32k(a, 24)
-        let dva = rd_u32_32k(a, 28)
-        let dtb = rd_u32_32k(a, 32)
-        let dvb = rd_u32_32k(a, 36)
         let s0 = push_facts_cfg_n(rs.zero_arena(), a, nf)
         if rs.arena_err(s0) != 0 { 4294967296 }
         else if dk != 2 {
-            let s1 = push_cmp_rows(s0, dk, dta, dva, dtb, dvb)
+            let s1 = push_flag_rows(s0, a, dk)
             let nv1 = rs.arena_nrows(s1)
-            let s1i = rs.put_u32(rs.put_u32(rs.put_u32(s1, 127488, q_pos), 127492, 0), 127496, nv1)
-            let s2 = dq_steps(s1i, prf, 32)
+            let s2 = dq_steps(init_dq_run(s1, nv1, start_p, wd, 0), prf, 128)
             if rs.arena_err(s2) == 0 && rs.get_u32(s2, 127492) == 1 { rs.get_u32(s2, 127488) }
             else { 4294967296 }
         } else {
-            let s1a = push_cmp_rows(s0, 3, dta, dva, dtb, dvb)
+            let s1a = push_flag_rows(s0, a, 3)
             let nv1 = rs.arena_nrows(s1a)
-            let s1ai = rs.put_u32(rs.put_u32(rs.put_u32(s1a, 127488, q_pos), 127492, 0), 127496, nv1)
-            let s2a = dq_steps(s1ai, prf, 32)
+            let s2a = dq_steps(init_dq_run(s1a, nv1, start_p, wd, 0), prf, 128)
             let nxt1 = rs.get_u32(s2a, 127488)
             if rs.arena_err(s2a) != 0 || rs.get_u32(s2a, 127492) != 1 || nxt1 >= prf.len { 4294967296 }
             else {
                 let s0b = push_facts_cfg_n(rs.zero_arena(), a, nf)
-                let s1b = push_cmp_rows(s0b, 5, dta, dva, dtb, dvb)
+                let s1b = push_flag_rows(s0b, a, 5)
                 let nv2 = rs.arena_nrows(s1b)
-                let s1bi = rs.put_u32(rs.put_u32(rs.put_u32(s1b, 127488, nxt1), 127492, 0), 127496, nv2)
-                let s2b = dq_steps(s1bi, prf, 32)
+                let sp2 = if wd != 0 { 0 } else { nxt1 }
+                let sq2 = if wd != 0 { 1 } else { 0 }
+                let s2b = dq_steps(init_dq_run(s1b, nv2, sp2, wd, sq2), prf, 128)
                 if rs.arena_err(s2b) == 0 && rs.get_u32(s2b, 127492) == 1 { rs.get_u32(s2b, 127488) }
                 else { 4294967296 }
             }

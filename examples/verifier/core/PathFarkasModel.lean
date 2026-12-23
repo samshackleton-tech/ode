@@ -392,4 +392,95 @@ theorem rowsOfAff3_holds {v : Nat → Int} {kind vd ta va tb vb : Nat}
     · apply rowOfLin3_holds; rw [hnegA]; omega
     · apply rowOfLin3_holds; rw [hnegB]; omega
 
+/-- Vacuous row `0 ≥ 0` written by `path_farkas_spec.ode::zero_row_desc` to neutralize
+    out-of-pool `d`-lines in persistent `Core.lean` proof pools while keeping 0-based
+    row indices aligned. -/
+def vacuousRow : Row := ⟨[], 0⟩
+
+theorem vacuousRow_holds (v : Nat → Int) : vacuousRow.holds v := by
+  unfold Row.holds vacuousRow dot
+  dsimp only
+  omega
+
+/-- Soundness of persistent `d`-pool replay with vacuous overwrite
+    (`path_farkas.ode::dq_step` + `zero_row_desc`):
+    if every row in `sub` is either in the verifier's synthesized pool `pool` or
+    neutralized to `vacuousRow` (`0 ≥ 0`), and `Ode.Arithmetic.refutes` succeeds on `sub`,
+    then no integer valuation `v` can satisfy `pool`. -/
+theorem vacuousOverwrite_sound
+    (pool sub : List Row)
+    (hmem : ∀ r ∈ sub, r ∈ pool ∨ r = vacuousRow)
+    (starts : List Row) (steps : List Step)
+    (href : Ode.Arithmetic.refutes sub starts steps = true) :
+    ∀ v : Nat → Int, ¬ (∀ r ∈ pool, r.holds v) := by
+  intro v hpool
+  apply Ode.Arithmetic.refutes_sound sub starts steps href v
+  intro r hr
+  rcases hmem r hr with hp | rfl
+  · exact hpool r hp
+  · exact vacuousRow_holds v
+
+/-- Rows synthesized by `path_farkas_spec.ode::push_cmp2_rows` for a 2-variable affine
+    comparison `(x_va ± x_col2) <dk> vb` (`sgn2 = 0` for `+`, `sgn2 = 1` for `-`). -/
+def rowsOfCmp2 (dk sgn2 va col2 vb : Nat) : List Row :=
+  let kp : Int := if sgn2 = 0 then 1 else -1
+  let kn : Int := if sgn2 = 0 then -1 else 1
+  match dk with
+  | 1 => [rowOfLin3 0 vb va 1 col2 kp 0 0, rowOfLin3 vb 0 va (-1) col2 kn 0 0]
+  | 3 => [rowOfLin3 vb 1 va (-1) col2 kn 0 0]
+  | 4 => [rowOfLin3 vb 0 va (-1) col2 kn 0 0]
+  | 5 => [rowOfLin3 0 (vb + 1) va 1 col2 kp 0 0]
+  | 6 => [rowOfLin3 0 vb va 1 col2 kp 0 0]
+  | 2 => []
+  | _ => []
+
+/-- Soundness of 2-variable affine flag comparison (`path_farkas_spec.ode::push_cmp2_rows`):
+    every synthesized row holds under `v` whenever `cmpHolds dk (v va ± v col2) vb` holds,
+    including when `va = col2`. -/
+theorem rowsOfCmp2_holds {v : Nat → Int} {dk sgn2 va col2 vb : Nat}
+    (hsgn : sgn2 ≤ 1)
+    (hc : cmpHolds dk (if sgn2 = 0 then v va + v col2 else v va - v col2) (vb : Int)) :
+    ∀ r ∈ rowsOfCmp2 dk sgn2 va col2 vb, r.holds v := by
+  intro r hr
+  have h1 : (1 : Int) * v va + (if sgn2 = 0 then (1 : Int) else -1) * v col2 + 0 * v 0 =
+      if sgn2 = 0 then v va + v col2 else v va - v col2 := by
+    cases sgn2 with
+    | zero => simp
+    | succ k =>
+      have hk : k = 0 := by omega
+      subst hk; simp; omega
+  have h2 : (-1 : Int) * v va + (if sgn2 = 0 then (-1 : Int) else 1) * v col2 + 0 * v 0 =
+      -(if sgn2 = 0 then v va + v col2 else v va - v col2) := by
+    cases sgn2 with
+    | zero => simp; omega
+    | succ k =>
+      have hk : k = 0 := by omega
+      subst hk; simp; omega
+  match dk with
+  | 1 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp2, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl
+    · apply rowOfLin3_holds; omega
+    · apply rowOfLin3_holds; omega
+  | 2 => simp [rowsOfCmp2] at hr
+  | 3 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp2, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; apply rowOfLin3_holds; omega
+  | 4 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp2, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; apply rowOfLin3_holds; omega
+  | 5 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp2, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; apply rowOfLin3_holds; omega
+  | 6 =>
+    simp only [cmpHolds] at hc
+    simp only [rowsOfCmp2, List.mem_cons, List.not_mem_nil, or_false] at hr
+    subst hr; apply rowOfLin3_holds; omega
+  | 0 => exact False.elim hc
+  | n + 7 => exact False.elim hc
+
 end PathFarkasModel

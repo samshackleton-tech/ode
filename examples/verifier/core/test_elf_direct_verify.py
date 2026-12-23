@@ -29,7 +29,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_elf_carol_verify as ecv_t  # noqa: E402
 
-EXPECTED_CID = "f2slztfomjgl4gi3ipafw2z54nbf7pf3444wrrw24vcv5kfidria"
+EXPECTED_CID = "dsuc5haoye676k5twdj5goyfzrmuzgp7heo3qkqwr2njqflz2ufa"
 
 REAL_BRANCH_ODE = """spec fn want() -> u64 { 42 }
 
@@ -54,6 +54,21 @@ extern "C" fn branch_arith_demo(x: vartime u64 in 0..100) -> vartime u64 in 0..4
 }
 """
 
+REAL_BRANCH_ADD2_ODE = """spec fn want() -> u64 { 42 }
+
+extern "C" fn branch_add2_demo(
+    x: vartime u64 in 0..100,
+    y: vartime u64 in 0..50,
+) -> vartime u64 in 0..4294967296
+    ensures result == want()
+    stack(0)
+{
+    let z: vartime u64 = x + y
+    if z >= 200 { return 99 }
+    return 42
+}
+"""
+
 
 def _pack_real_branch(td: Path, arch: str) -> tuple[bytes, str, int]:
     src = td / f"real_branch_{arch}.ode"
@@ -72,6 +87,18 @@ def _pack_real_branch_arith(td: Path, arch: str) -> tuple[bytes, str, int]:
     obj = td / f"real_branch_arith_{arch}.o"
     src.write_text(REAL_BRANCH_ARITH_ODE)
     res = ode_audit.pack_verified(str(src), str(obj), fn_name="branch_arith_demo", target=arch, verifier="both")
+    assert res["verdict"] == "shown", res
+    raw = obj.read_bytes()
+    elf = ode_audit.parse_elf64(raw)
+    t_off = elf["by_name"][".text"][0]["offset"]
+    return raw, res["contract_b32"], t_off
+
+
+def _pack_real_branch_add2(td: Path, arch: str) -> tuple[bytes, str, int]:
+    src = td / f"real_branch_add2_{arch}.ode"
+    obj = td / f"real_branch_add2_{arch}.o"
+    src.write_text(REAL_BRANCH_ADD2_ODE)
+    res = ode_audit.pack_verified(str(src), str(obj), fn_name="branch_add2_demo", target=arch, verifier="both")
     assert res["verdict"] == "shown", res
     raw = obj.read_bytes()
     elf = ode_audit.parse_elf64(raw)
@@ -197,6 +224,24 @@ class TestElfDirectVerify(unittest.TestCase):
         bad_ba_arm = bytearray(ba_arm)
         bad_ba_arm[ba_arm_toff + 2] ^= 0x02
         self.assertEqual(run(bytes(bad_ba_arm), arm_tab, ba_arm_cid), 10)
+
+        # 2e. Gap #3: GENUINE `ode_audit.pack_verified`-compiled 2-PARAM `add` + BRANCHING `.o`
+        #     (`let z = x + y; if z >= 200 { return 99 } return 42`) with persistent `d`-pool
+        #     wrap-check neutralization + 2-var affine `d -200 <c1>:1 <c2>:1` on BOTH ISAs!
+        b2_x86, b2_x86_cid, b2_x86_toff = _pack_real_branch_add2(self.tdp, "x86_64")
+        self.assertEqual(run(b2_x86, x86_tab, b2_x86_cid), 0)
+        # Tamper `cmp r9, 200` -> `cmp r9, 100` (reachable since 99+49 = 148 >= 100): REFUSED (10)!
+        bad_b2_x86 = bytearray(b2_x86)
+        self.assertEqual(bad_b2_x86[b2_x86_toff + 9], 200)
+        bad_b2_x86[b2_x86_toff + 9] = 100
+        self.assertEqual(run(bytes(bad_b2_x86), x86_tab, b2_x86_cid), 10)
+
+        b2_arm, b2_arm_cid, b2_arm_toff = _pack_real_branch_add2(self.tdp, "arm64")
+        self.assertEqual(run(b2_arm, arm_tab, b2_arm_cid), 0)
+        # Tamper `cmp x8, #200` -> `#72` (flip bit 17 = -128): REFUSED (10)!
+        bad_b2_arm = bytearray(b2_arm)
+        bad_b2_arm[b2_arm_toff + 6] ^= 0x02
+        self.assertEqual(run(bytes(bad_b2_arm), arm_tab, b2_arm_cid), 10)
 
         # 3. Synthetic branching AArch64 `.o` with `Core.lean` order (`t live` fall-through, `t dead` taken):
         #    mov x0, #5; mov x1, #5; cmp x0, x1; b_ne +12 (DEAD: 5 != 5); mov x0, #42; ret; mov x0, #99; ret
