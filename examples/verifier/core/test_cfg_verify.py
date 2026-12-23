@@ -1,0 +1,152 @@
+"""Dual-ISA verification and native execution tests for `cfg_verify.ode`:
+pure-Ode deterministic CFG + loop-join + well-founded decrease + dead-branch
+254-bit Farkas refutation + constant-time noninterference verifier (`needs=[]`)."""
+import ctypes
+import os
+import platform
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent.parent
+for d in ("lang", "examples/verifier/core"):
+    p = str(ROOT / d)
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import ode_audit  # noqa: E402
+import test_row  # noqa: E402
+
+EXPECTED_CID = "r7hd7cnz7gfxizldxsld2zdv5ykxsg5ewyukd5zrlupbocujxctq"
+
+
+def _pack(arch: str, out_obj: Path) -> dict:
+    old = os.environ.get("ODE_PROOF_CACHE")
+    os.environ["ODE_PROOF_CACHE"] = "0"
+    try:
+        return ode_audit.pack_verified(
+            str(HERE / "cfg_verify.ode"), str(out_obj),
+            fn_name="cfg_verify_check", target=arch, verifier="both",
+        )
+    finally:
+        if old is None:
+            os.environ.pop("ODE_PROOF_CACHE", None)
+        else:
+            os.environ["ODE_PROOF_CACHE"] = old
+
+
+def _prog(insns) -> bytes:
+    return b"".join(struct.pack("<4I", op, a, b, c) for op, a, b, c in insns)
+
+
+class TestCfgVerify(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._td = tempfile.TemporaryDirectory(prefix="ode_cfgv_")
+        tdp = Path(cls._td.name)
+        cls.objs = {}
+        cls.res = {}
+        for arch in ("x86_64", "arm64"):
+            p = tdp / f"cfgv_{arch}.o"
+            cls.objs[arch] = p
+            cls.res[arch] = _pack(arch, p)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._td.cleanup()
+
+    def test_01_cold_dual_isa_pack_and_audit(self):
+        cids = {}
+        for arch in ("x86_64", "arm64"):
+            res = self.res[arch]
+            self.assertEqual(res["verdict"], "shown", f"{arch}: {res}")
+            self.assertEqual(res["contract_b32"], EXPECTED_CID, res)
+            self.assertEqual(res["obligations"]["needs"], [], res)
+            cov = res["coverage"]
+            self.assertEqual(cov["code_bytes"], cov["text_bytes"], cov)
+            self.assertEqual(cov["undef_symbols"], 0, cov)
+            self.assertEqual(cov["hooks"], 0, cov)
+            cids[arch] = res["contract_b32"]
+        self.assertEqual(cids["x86_64"], cids["arm64"])
+
+    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64", "native x86-64 Linux only")
+    def test_02_native_cfg_branches_loops_farkas_and_noninterference(self):
+        with tempfile.TemporaryDirectory(prefix="ode_cfgvnat_") as td:
+            so = Path(td) / "cfgv.so"
+            lk = subprocess.run(
+                ["gcc", "-shared", "-Wl,-z,noexecstack", str(self.objs["x86_64"]), "-o", str(so)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(lk.returncode, 0, lk.stderr)
+
+            # Extract a REAL live Report-269 Farkas refutation stream from `cfgv_x86.o` itself!
+            elf = ode_audit.parse_elf64(self.objs["x86_64"].read_bytes())
+            prf_txt = elf["by_name"][".accord.proof"][0]["body"].decode("utf-8")
+            good_farkas, n_grp = test_row._pack_stream_batches(test_row._extract_proof_groups(prf_txt)[:1])[0]
+            self.assertGreater(n_grp, 0)
+
+            fn = getattr(ctypes.CDLL(str(so)), f"accord_{EXPECTED_CID}")
+            fn.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint64,
+                ctypes.c_void_p, ctypes.c_uint64,
+                ctypes.c_void_p, ctypes.c_uint64,
+            ]
+            fn.restype = ctypes.c_uint64
+
+            def run(prog: bytes, pops: bytes, farkas: bytes = b"") -> int:
+                pb = (ctypes.c_ubyte * max(1, len(prog))).from_buffer_copy(prog or b"\x00")
+                ob = (ctypes.c_ubyte * max(1, len(pops))).from_buffer_copy(pops or b"\x00")
+                fb = (ctypes.c_ubyte * max(1, len(farkas))).from_buffer_copy(farkas or b"\x00")
+                return int(fn(pb, len(prog), ob, len(pops), fb, len(farkas)))
+
+            # 1. Diamond branch (clean inputs), both edges live (1, 1), both return clean concrete -> 0 (shown)!
+            diamond = _prog([
+                (1, 0, 5, 1),      # pc 0: r0 = 5 (clean)
+                (1, 1, 5, 1),      # pc 1: r1 = 5 (clean)
+                (10, 0, 1, 0),     # pc 2: CMP r0, r1
+                (20, 1, 4, 5),     # pc 3: BRANCH eq -> tgt=4, fall=5
+                (18, 0, 1, 1),     # pc 4: RET_CHECK r0 clean & const
+                (18, 1, 1, 1),     # pc 5: RET_CHECK r1 clean & const
+            ])
+            self.assertEqual(run(diamond, bytes([1, 1])), 0)
+
+            # 2. Dead branch (taken=1 live, fall=0 dead) backed by verified 254-bit Farkas stream -> 0!
+            #    Same dead branch WITHOUT valid Farkas refutation -> 10 (refused)!
+            self.assertEqual(run(diamond, bytes([1, 0]), good_farkas), 0)
+            self.assertEqual(run(diamond, bytes([1, 0]), b""), 10)
+
+            # 3. Trace leak: branch on kept-out-of-trace symbolic input r0 -> 4 (err=4 trace_leak)!
+            leak_branch = _prog([
+                (2, 0, 1, 0),      # pc 0: r0 = sym#1 (kept out of trace!)
+                (1, 1, 5, 1),      # pc 1: r1 = 5 (clean)
+                (10, 0, 1, 0),     # pc 2: CMP r0, r1 (flags kept out of trace!)
+                (20, 1, 4, 4),     # pc 3: BRANCH -> REFUSED err=4!
+                (18, 1, 1, 1),     # pc 4: RET_CHECK
+            ])
+            self.assertEqual(run(leak_branch, bytes([1, 1])), 4)
+
+            # 4. Well-founded loop with PLACE_JOIN widening: measure r2 drops 10 -> 9 -> 0 (shown)!
+            good_loop = _prog([
+                (1, 2, 10, 1),     # pc 0: r2 = 10 (measure, clean)
+                (1, 3, 1, 1),      # pc 1: r3 = 1
+                (21, 0, 2, 3),     # pc 2: PLACE_JOIN(pid=0, dec_reg=r2, next=3)
+                (5, 2, 3, 0),      # pc 3: SUB r2, r3 (r2 = 9 < 10!)
+                (22, 2, 0, 0),     # pc 4: JMP back to place pc=2
+            ])
+            self.assertEqual(run(good_loop, b""), 0)
+
+            # 5. Non-decreasing loop back-edge (measure r2 stays 10) -> 7 (err=7 refused)!
+            bad_loop = _prog([
+                (1, 2, 10, 1),     # pc 0: r2 = 10
+                (21, 0, 2, 2),     # pc 1: PLACE_JOIN(pid=0, dec_reg=r2, next=2)
+                (22, 1, 0, 0),     # pc 2: JMP back without decreasing r2 -> REFUSED err=7!
+            ])
+            self.assertEqual(run(bad_loop, b""), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
