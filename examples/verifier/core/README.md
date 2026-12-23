@@ -16,7 +16,7 @@ verifying machine code and Accord proof bundles, and its dual-ISA test suite.
 | `row.ode` | `check_row_stream` | 254-bit sparse linear rows and Report-269 Farkas `q` refutation in a 128 KiB binary arena | `test_row.py` |
 | `acc_lex.ode`, `acc_parse.ode` | `parse_acc_check` | Iterative canonical Accord `.acc` lexer and parser in a 512 KiB AST arena | `test_acc_parse.py` |
 | `acc_cid_gate.ode` | `check_acc_cid` | BLAKE3-256 + RFC 4648 base-32 contract-ID binding of `.accord` against Carol's `want` | `test_acc_cid_gate.py` |
-| `acc_eval_bridge.ode` | `eval_exec_acc` | Iterative Accord `.acc` AST walker into `seval_core`'s 8 KiB DAG (constant folding, algebraic identities, `if/else`, `with [k: v, ...]`, `get(put)`) | `test_acc_eval_bridge.py` |
+| `acc_eval_bridge.ode` | `eval_exec_acc`, `eval_any_acc` | Iterative Accord `.acc` AST walker into `seval_core`'s 8 KiB DAG for both `executable` and compiled `contract` `.o` files (constant folding, algebraic identities, `if/else`, `with [k: v, ...]`, `get(put)`) | `test_acc_eval_bridge.py` |
 | `sp_parse.ode`, `bundle_gate.ode` | `verify_bundle_check` | `.accord.proof` bundle header and S-expression parser | `test_sp_parse.py`, `test_bundle_gate.py` |
 | `proof_row_gate.ode` | `verify_proof_section` | Raw `.accord.proof` verifier combining `bundle_gate` and live 254-bit Farkas `q` rows from `row` | `test_proof_row_gate.py` |
 | `seval_core.ode`, `sval_intern.ode`, `sym_join.ode`, `sym_exec.ode` | `exec_stream` | Specification evaluator, value interning, 16-GPR loop-join widening, and symbolic machine state with constant-time noninterference | `test_seval_core.py`, `test_m3_cores.py`, `test_sym_exec.py` |

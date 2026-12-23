@@ -19,7 +19,7 @@ if str(ROOT / "lang") not in sys.path:
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "z5wt77egu2l756j7gn7vbygx3i3mzigjgal2ipww2wbtzrgllbia"
+EXPECTED_CID = "3eejt2rkd6e4s4bnanwubuwgsudkj3yxtp74zgizuuh4ipkzknka"
 
 
 def _pack(src: Path, fn_name: str, arch: str, out_obj: Path) -> dict:
@@ -112,7 +112,11 @@ class TestProofRowGate(unittest.TestCase):
             tampered = ("\n".join(lines) + "\n").encode("utf-8")
             self.assertEqual(run(tampered), 0)
 
-            # 5. Negative: empty buffer -> 0
+            # 5. Single-function `.accord.proof` (`for <sym>\nt open 0\n`) -> 1; bogus op -> 0
+            self.assertEqual(run(b"for accord_aaaa\nt open 0\n"), 1)
+            self.assertEqual(run(b"for accord_aaaa\nbogus 1\n"), 0)
+
+            # 6. Negative: empty buffer -> 0
             self.assertEqual(run(b""), 0)
 
 

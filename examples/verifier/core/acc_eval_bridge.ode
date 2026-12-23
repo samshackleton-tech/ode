@@ -530,3 +530,57 @@ extern "C" fn eval_exec_acc(mut dst: [32]vartime u8, src: []vartime u8, env: []v
     pp.parse_acc_into_arena(mut ast, src)
     eval_parsed_ast_fn(mut dst, ast, src, env)
 }
+
+fn pick_acc_root_fn(ast: [524288]vartime u8) -> vartime u64 in 0..4294967296
+    ensures result == ab.pick_acc_root(ast)
+    stack(128)
+{
+    let he: vartime u64 = ast[10]
+    let ho: vartime u64 = ast[49]
+    if he == 1 && ho == 1 { return lx.ast_get_u32(ast, 24) }
+    let nd = lx.ast_get_u32(ast, 12)
+    if nd >= 1 {
+        let fn_nid = lx.ast_get_u32(ast, 52)
+        let nn = lx.ast_get_u32(ast, 4)
+        if fn_nid >= nn || fn_nid >= 16384 { return 16384 }
+        let no: vartime u64 = 131136 + (fn_nid << 4)
+        let tag: vartime u64 = ast[no]
+        if tag == 17 { return lx.ast_get_u32(ast, no + 8) }
+        return 16384
+    }
+    return 16384
+}
+
+fn eval_any_parsed_ast_fn(
+    mut dst: [32]vartime u8, frame(x86_64) ast: [524288]vartime u8,
+    src: []vartime u8, env: []vartime u8,
+)
+    requires disjoint(dst, ast, 1), disjoint(dst, src, 1), disjoint(dst, env, 1)
+    ensures dst == ab.eval_any_parsed_ast(old(dst), ast, src, env)
+    stack(24576)
+{
+    var a: [10240]vartime u8 align(16)
+    zero10k_fn(out a)
+    put_u32_fn(mut a, 8, 256)
+    let er: vartime u64 = ast[8]
+    let root = pick_acc_root_fn(ast)
+    if er != 0 || root >= 16384 || src.len > 131072 || env.len > 512 {
+        set_ev_err_fn(mut a, 1)
+        write_bridge_sum_fn(mut dst, a)
+        return
+    }
+    push_fr_fn(mut a, 0, root)
+    eval_loop_fn(mut a, ast, src, env)
+    write_bridge_sum_fn(mut dst, a)
+}
+
+extern "C" fn eval_any_acc(mut dst: [32]vartime u8, src: []vartime u8, env: []vartime u8)
+    requires disjoint(dst, src, 1), disjoint(dst, env, 1)
+    ensures dst == ab.eval_any_acc_spec(old(dst), src, env)
+    stack(560000)
+{
+    var ast: [524288]vartime u8 align(16)
+    lx.ast_zero(out ast)
+    pp.parse_acc_into_arena(mut ast, src)
+    eval_any_parsed_ast_fn(mut dst, ast, src, env)
+}

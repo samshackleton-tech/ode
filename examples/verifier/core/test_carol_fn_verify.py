@@ -32,7 +32,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "tkinfv6jfwosgwyspuilcg5m6cydwvmidzptkgfht6qvprkqgcca"
+EXPECTED_CID = "g4mvzowbec57dkepifbirgbpxbb5pww5epdreo3sjsmyrqsk3kpa"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:

@@ -18,8 +18,15 @@ use rs = "row_spec.ode"
 spec fn zero32() -> [32]u8 { [0 for k in 0..32] }
 
 spec fn bundle_ok(prf: []u8) -> u64 {
-    let sum = bg.verify_bundle(zero32(), prf)
-    u64(sum[0])
+    if bg.match_hdr(prf, 0) == 1 {
+        let sum = bg.verify_bundle(zero32(), prf)
+        u64(sum[0])
+    } else if prf.len >= 4 && prf[0] == 102 && prf[1] == 111 && prf[2] == 114 && prf[3] == 32 {
+        let sum = bg.verify_proof_tail(zero32(), prf, 0, 1)
+        u64(sum[0])
+    } else {
+        0
+    }
 }
 
 spec fn prf_line_spec(st: [131072]u8, txt: []u8, pos: nat, cend: nat, next_pos: nat) -> [131072]u8 {

@@ -25,7 +25,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "rfx7f7kjwn55lq3d2tvugkmlfxmvs4lutqsmzujhp2sht2soe7xq"
+EXPECTED_CID = "tffnpvmpfnac3umuc4wbukm7gblwyolfxq4iy27dfgxdyrivafqq"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:

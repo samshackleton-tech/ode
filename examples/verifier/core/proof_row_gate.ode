@@ -27,9 +27,24 @@ fn bundle_ok_fn(prf: []vartime u8) -> vartime u64 in 0..256
 {
     var sum: [32]vartime u8 align(16)
     zero32_fn(out sum)
-    bg.verify_bundle_check(mut sum, prf)
-    let v: vartime u64 = sum[0]
-    return v
+    let is_hdr = bg.match_hdr_fn(prf)
+    if is_hdr == 1 {
+        bg.verify_bundle_check(mut sum, prf)
+        let v: vartime u64 = sum[0]
+        return v
+    }
+    if prf.len >= 4 {
+        let c0: vartime u64 = prf[0]
+        let c1: vartime u64 = prf[1]
+        let c2: vartime u64 = prf[2]
+        let c3: vartime u64 = prf[3]
+        if c0 == 102 && c1 == 111 && c2 == 114 && c3 == 32 {
+            bg.verify_proof_tail_fn(mut sum, prf, 0, 1)
+            let v: vartime u64 = sum[0]
+            return v
+        }
+    }
+    return 0
 }
 
 fn prf_line_fn(

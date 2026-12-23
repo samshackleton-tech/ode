@@ -252,7 +252,7 @@ fn eval_want_val_fn(carol_acc: []vartime u8, env: []vartime u8) -> vartime u64 i
 {
     var sum: [32]vartime u8 align(16)
     zero32_fn(out sum)
-    br.eval_exec_acc(mut sum, carol_acc, env)
+    br.eval_any_acc(mut sum, carol_acc, env)
     return sum_to_want_fn(sum)
 }
 

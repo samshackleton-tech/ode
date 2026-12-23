@@ -18,7 +18,7 @@ if str(ROOT / "lang") not in sys.path:
 import ode_audit  # noqa: E402
 import ode_tool  # noqa: E402
 
-EXPECTED_CID = "exqaj7zn4rltbjmuhxdazgfzr7ldxlzbzhpyyhh2mfy5aogvp5ta"
+EXPECTED_CID = "msauyb2skbizyqlh34rjvigv36lcjw4zl4rcf7sjv6626pzfsj7a"
 
 
 def _pack(src: Path, fn_name: str, arch: str, out_obj: Path) -> dict:
@@ -114,9 +114,21 @@ class TestArm64ObjGate(unittest.TestCase):
             # 2. Real AArch64 arm64_tab_text.o (44 fns, 9.4 KiB .text) passes all 4 layers (verdict == 0)
             self.assertEqual(run(txt_a64.read_bytes(), r_txt["contract_b32"]), 0)
 
-            # 3. Oversized .o (arm64_obj_gate's own 277-fn .accord.proof > 1 MiB cap) fails closed with 1
+            # 3. Oversized .o (arm64_obj_gate's own .accord exceeds 16,384-token AST arena,
+            #    or .accord.proof > 1 MiB cap) fails closed cleanly; explicit > 1 MiB proof -> 1
             self_bytes = a64_obj.read_bytes()
-            self.assertEqual(run(self_bytes, EXPECTED_CID), 1)
+            self.assertIn(run(self_bytes, EXPECTED_CID), (1, 2))
+            p_off0, p_sz0 = _sec_range(dec_a64, ".accord.proof")
+            elf_dec = ode_audit.parse_elf64(dec_bytes)
+            big_secs = []
+            for s in elf_dec["sections"]:
+                sc = dict(s)
+                if sc["name"] == ".accord.proof":
+                    sc["body"] = sc["body"] + b" " * (1048577 - len(sc["body"]))
+                    sc["size"] = len(sc["body"])
+                big_secs.append(sc)
+            big_elf = ode_audit._rebuild_elf64(183, elf_dec["e_shstrndx"], big_secs)
+            self.assertEqual(run(big_elf, r_dec["contract_b32"]), 1)
 
             # 4. Layer 1 negative: wrong contract ID -> 1
             wrong_cid = ("a" if EXPECTED_CID[0] != "a" else "b") + EXPECTED_CID[1:]

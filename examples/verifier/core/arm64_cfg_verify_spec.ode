@@ -51,6 +51,34 @@ spec fn branch_target(i: nat, imm: u64, n_insns: nat) -> nat {
     else { byte_tgt / 4 }
 }
 
+spec fn arm64_alu_op(w: nat) -> nat {
+    if w == 5 || w == 10 { 4 }
+    else if w == 6 || w == 11 { 5 }
+    else if w == 18 { 8 }
+    else if w == 19 { 7 }
+    else if w == 20 { 6 }
+    else { 0 }
+}
+
+spec fn lower_ctrl(p: [4096]u8, w: nat, i: nat, imm: u64, n_insns: nat) -> [4096]u8 {
+    let slot = 4 + i
+    if w == 43 {
+        let tgt = branch_target(i, imm, n_insns)
+        if tgt >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
+        else { emit_op(p, slot, 22, 4 + tgt, 0, 0) }
+    } else if w >= 44 && w <= 49 {
+        let tgt = branch_target(i, imm, n_insns)
+        if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
+        else { emit_op(p, slot, 20, w - 43, 4 + tgt, 4 + i + 1) }
+    } else if w == 51 {
+        emit_op(p, slot, 18, 0, 0, 0)
+    } else if w == 53 {
+        emit_op(p, slot, 3, 15, 15, 0)
+    } else {
+        emit_op(p, slot, 99, 0, 0, 0)
+    }
+}
+
 spec fn lower_decoded(
     p: [4096]u8, dbuf: [96]u8, i: nat, meta: u64,
 ) -> [4096]u8 {
@@ -67,35 +95,20 @@ spec fn lower_decoded(
         } else if i == loop_pc && w == 53 {
             // `nop` at `loop_pc` becomes `PLACE_JOIN(pid=0, dec_reg, next = slot + 1)`
             emit_op(p, slot, 21, 0, dec_reg, slot + 1)
+        } else if w >= 43 {
+            lower_ctrl(p, w, i, ds.get_u64_res(dbuf, 7), n_insns)
         } else {
             let d = ds.get_u64_res(dbuf, 0)
             let s = ds.get_u64_res(dbuf, 1)
             let pr = ds.get_u64_res(dbuf, 2)
             let imm = ds.get_u64_res(dbuf, 7)
+            let aop = arm64_alu_op(w)
             if w == 0 || w == 1 { emit_op(p, slot, 3, d, s, 0) }
             else if w == 2 || w == 3 { emit_op(p, slot, 1, d, imm % 4294967296, 1) }
-            else if (w == 5 || w == 10) && d == s { emit_op(p, slot, 4, d, pr, 0) }
-            else if (w == 6 || w == 11) && d == s { emit_op(p, slot, 5, d, pr, 0) }
-            else if w == 18 && d == s { emit_op(p, slot, 8, d, pr, 0) }
-            else if w == 19 && d == s { emit_op(p, slot, 7, d, pr, 0) }
-            else if w == 20 && d == s { emit_op(p, slot, 6, d, pr, 0) }
+            else if aop != 0 && d == s { emit_op(p, slot, aop, d, pr, 0) }
             else if w == 35 { emit_op(p, slot, 10, s, pr, 0) }
             else if w >= 37 && w <= 42 { emit_op(p, slot, 9, d, s, w - 36) }
-            else if w == 43 {
-                let tgt = branch_target(i, imm, n_insns)
-                if tgt >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
-                else { emit_op(p, slot, 22, 4 + tgt, 0, 0) }
-            } else if w >= 44 && w <= 49 {
-                let tgt = branch_target(i, imm, n_insns)
-                if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
-                else { emit_op(p, slot, 20, w - 43, 4 + tgt, 4 + i + 1) }
-            } else if w == 51 {
-                emit_op(p, slot, 18, 0, 0, 0)
-            } else if w == 53 {
-                emit_op(p, slot, 3, 15, 15, 0)
-            } else {
-                emit_op(p, slot, 99, 0, 0, 0)
-            }
+            else { emit_op(p, slot, 99, 0, 0, 0) }
         }
     }
 }

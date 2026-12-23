@@ -102,6 +102,43 @@ spec fn rel8_target_off(pos: nat, sb: nat, code_len: nat) -> nat {
     }
 }
 
+spec fn x86_rr_op(row_id: nat) -> nat {
+    if row_id == 0 { 4 }
+    else if row_id == 3 { 5 }
+    else if row_id == 7 { 7 }
+    else if row_id == 10 { 8 }
+    else if row_id == 13 || row_id == 14 { 6 }
+    else if row_id == 19 { 10 }
+    else if row_id == 23 { 3 }
+    else { 0 }
+}
+
+spec fn lower_rex(p: [4096]u8, code: []u8, pos: nat, n: nat, packed: u64) -> [4096]u8 {
+    let row_id = packed % 256
+    let slot = (packed / 256) % 256
+    if n < 3 || pos > code.len || n > code.len - pos || code[pos] < 64 || code[pos] > 79 {
+        emit_op(p, slot, 99, 0, 0, 0)
+    } else {
+        let rex = u64(code[pos])
+        let rex_r = (rex / 4) % 2
+        let rex_b = rex % 2
+        if row_id >= 27 && row_id <= 32 && n >= 4 {
+            let m = u64(code[pos + 3])
+            let d = ((m / 8) % 8) + rex_r * 8
+            let s = (m % 8) + rex_b * 8
+            emit_op(p, slot, 9, d, s, row_id - 26)
+        } else {
+            let m = u64(code[pos + 2])
+            let reg = ((m / 8) % 8) + rex_r * 8
+            let rm = (m % 8) + rex_b * 8
+            let rop = x86_rr_op(row_id)
+            if rop != 0 { emit_op(p, slot, rop, rm, reg, 0) }
+            else if row_id == 24 && n == 7 { emit_op(p, slot, 1, rm, rd_u32(code, pos + 3), 1) }
+            else { emit_op(p, slot, 99, 0, 0, 0) }
+        }
+    }
+}
+
 // Lower instruction `i` (`meta`: bits 0..8 = n_insns, bits 8..24 = loop_pc, bits 24..32 = dec_reg).
 spec fn lower_one(
     p: [4096]u8, tab: [8192]u8, o: [512]u8, code: []u8, i: nat, meta: u64,
@@ -136,31 +173,8 @@ spec fn lower_one(
                     let tgt = if toff < code.len { find_pc_k(o, n_insns, toff, n_insns) } else { n_insns }
                     if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
                     else { emit_op(p, slot, 20, row_id - 63, 4 + tgt, 4 + i + 1) }
-                } else if n >= 3 && code[pos] >= 64 && code[pos] <= 79 {
-                    let rex = u64(code[pos])
-                    let rex_r = (rex / 4) % 2
-                    let rex_b = rex % 2
-                    if row_id >= 27 && row_id <= 32 && n >= 4 {
-                        let m = u64(code[pos + 3])
-                        let d = ((m / 8) % 8) + rex_r * 8
-                        let s = (m % 8) + rex_b * 8
-                        emit_op(p, slot, 9, d, s, row_id - 26)
-                    } else {
-                        let m = u64(code[pos + 2])
-                        let reg = ((m / 8) % 8) + rex_r * 8
-                        let rm = (m % 8) + rex_b * 8
-                        if row_id == 0 { emit_op(p, slot, 4, rm, reg, 0) }
-                        else if row_id == 3 { emit_op(p, slot, 5, rm, reg, 0) }
-                        else if row_id == 7 { emit_op(p, slot, 7, rm, reg, 0) }
-                        else if row_id == 10 { emit_op(p, slot, 8, rm, reg, 0) }
-                        else if row_id == 13 || row_id == 14 { emit_op(p, slot, 6, rm, reg, 0) }
-                        else if row_id == 19 { emit_op(p, slot, 10, rm, reg, 0) }
-                        else if row_id == 23 { emit_op(p, slot, 3, rm, reg, 0) }
-                        else if row_id == 24 && n == 7 { emit_op(p, slot, 1, rm, rd_u32(code, pos + 3), 1) }
-                        else { emit_op(p, slot, 99, 0, 0, 0) }
-                    }
                 } else {
-                    emit_op(p, slot, 99, 0, 0, 0)
+                    lower_rex(p, code, pos, n, row_id + slot * 256)
                 }
             }
         }

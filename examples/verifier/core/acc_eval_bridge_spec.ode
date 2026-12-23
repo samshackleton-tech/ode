@@ -361,3 +361,32 @@ spec fn eval_parsed_ast(dst: [32]u8, ast: [524288]u8, src: []u8, env: []u8) -> [
 spec fn eval_exec_acc_spec(dst: [32]u8, src: []u8, env: []u8) -> [32]u8 {
     eval_parsed_ast(dst, ap.parse_acc_arena_from(ls.zero_ast(), src), src, env)
 }
+
+spec fn pick_acc_root(ast: [524288]u8) -> nat {
+    if ast[10] == 1 && ast[49] == 1 { ls.get_u32(ast, 24) }
+    else if ap.ast_ndefs(ast) >= 1 {
+        let fn_nid = ls.get_u32(ast, 52)
+        if fn_nid >= ls.ast_nnodes(ast) || fn_nid >= 16384 { 16384 }
+        else {
+            let no = ap.node_off(fn_nid)
+            if u64(ast[no]) == 17 { ls.get_u32(ast, no + 8) }
+            else { 16384 }
+        }
+    } else { 16384 }
+}
+
+spec fn eval_any_parsed_ast(dst: [32]u8, ast: [524288]u8, src: []u8, env: []u8) -> [32]u8 {
+    let a0 = put_u32(zero10k(), 8, 256)
+    let root = pick_acc_root(ast)
+    if ls.ast_err(ast) != 0 || root >= 16384 || src.len > 131072 || env.len > 512 {
+        write_bridge_sum(dst, set_ev_err(a0, 1), 32)
+    } else {
+        let a1 = push_fr(a0, 0, root)
+        let a2 = eval_steps(a1, ast, src, env, 256)
+        write_bridge_sum(dst, a2, 32)
+    }
+}
+
+spec fn eval_any_acc_spec(dst: [32]u8, src: []u8, env: []u8) -> [32]u8 {
+    eval_any_parsed_ast(dst, ap.parse_acc_arena_from(ls.zero_ast(), src), src, env)
+}

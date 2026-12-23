@@ -170,6 +170,62 @@ fn rel8_target_off_fn(pos: vartime u64 in 0..1025, sb: vartime u64 in 0..256, co
     return 65535
 }
 
+fn x86_rr_op_fn(row_id: vartime u64) -> vartime u64 in 0..16
+    ensures result == xc.x86_rr_op(row_id)
+    stack(0)
+{
+    if row_id == 0 { return 4 }
+    if row_id == 3 { return 5 }
+    if row_id == 7 { return 7 }
+    if row_id == 10 { return 8 }
+    if row_id == 13 || row_id == 14 { return 6 }
+    if row_id == 19 { return 10 }
+    if row_id == 23 { return 3 }
+    return 0
+}
+
+fn lower_rex_fn(
+    mut p: [4096]vartime u8, code: []vartime u8,
+    frame(x86_64) pos: vartime u64, frame(x86_64) n: vartime u64,
+    frame(x86_64) packed: vartime u64,
+)
+    requires code.len <= 1024
+    ensures p == xc.lower_rex(old(p), code, pos, n, packed)
+    stack(384)
+{
+    frame(x86_64) let row_id: vartime u64 = packed & 255
+    frame(x86_64) let slot: vartime u64 = (packed >> 8) & 255
+    if n < 3 || pos > code.len || n > code.len - pos {
+        emit_op_fn(mut p, slot, 99, 0, 0, 0)
+        return
+    }
+    let rex: vartime u64 = code[pos]
+    if rex < 64 || rex > 79 {
+        emit_op_fn(mut p, slot, 99, 0, 0, 0)
+        return
+    }
+    let rex_r: vartime u64 = (rex >> 2) & 1
+    let rex_b: vartime u64 = rex & 1
+    if row_id >= 27 && row_id <= 32 && n >= 4 {
+        let m: vartime u64 = code[pos + 3]
+        let d: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
+        let s: vartime u64 = (m & 7) + (rex_b << 3)
+        emit_op_fn(mut p, slot, 9, d, s, row_id - 26)
+        return
+    }
+    let m: vartime u64 = code[pos + 2]
+    let reg: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
+    let rm: vartime u64 = (m & 7) + (rex_b << 3)
+    let rop = x86_rr_op_fn(row_id)
+    if rop != 0 { emit_op_fn(mut p, slot, rop, rm, reg, 0); return }
+    if row_id == 24 && n == 7 {
+        let imm = rd_u32_fn(code, pos + 3)
+        emit_op_fn(mut p, slot, 1, rm, imm, 1)
+        return
+    }
+    emit_op_fn(mut p, slot, 99, 0, 0, 0)
+}
+
 fn lower_one_fn(
     mut p: [4096]vartime u8,
     frame(x86_64) tab: [8192]vartime u8,
@@ -216,36 +272,7 @@ fn lower_one_fn(
         emit_op_fn(mut p, slot, 20, row_id - 63, 4 + tgt, 4 + i + 1)
         return
     }
-    if n >= 3 {
-        let rex: vartime u64 = code[pos]
-        if rex >= 64 && rex <= 79 {
-            let rex_r: vartime u64 = (rex >> 2) & 1
-            let rex_b: vartime u64 = rex & 1
-            if row_id >= 27 && row_id <= 32 && n >= 4 {
-                let m: vartime u64 = code[pos + 3]
-                let d: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
-                let s: vartime u64 = (m & 7) + (rex_b << 3)
-                emit_op_fn(mut p, slot, 9, d, s, row_id - 26)
-                return
-            }
-            let m: vartime u64 = code[pos + 2]
-            let reg: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
-            let rm: vartime u64 = (m & 7) + (rex_b << 3)
-            if row_id == 0 { emit_op_fn(mut p, slot, 4, rm, reg, 0); return }
-            if row_id == 3 { emit_op_fn(mut p, slot, 5, rm, reg, 0); return }
-            if row_id == 7 { emit_op_fn(mut p, slot, 7, rm, reg, 0); return }
-            if row_id == 10 { emit_op_fn(mut p, slot, 8, rm, reg, 0); return }
-            if row_id == 13 || row_id == 14 { emit_op_fn(mut p, slot, 6, rm, reg, 0); return }
-            if row_id == 19 { emit_op_fn(mut p, slot, 10, rm, reg, 0); return }
-            if row_id == 23 { emit_op_fn(mut p, slot, 3, rm, reg, 0); return }
-            if row_id == 24 && n == 7 {
-                let imm = rd_u32_fn(code, pos + 3)
-                emit_op_fn(mut p, slot, 1, rm, imm, 1)
-                return
-            }
-        }
-    }
-    emit_op_fn(mut p, slot, 99, 0, 0, 0)
+    lower_rex_fn(mut p, code, pos, n, row_id + (slot << 8))
 }
 
 fn lower_prefix_fn(

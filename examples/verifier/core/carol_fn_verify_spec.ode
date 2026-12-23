@@ -168,7 +168,7 @@ spec fn sum_to_want(sum: [32]u8) -> u64 {
 }
 
 spec fn eval_want_val(carol_acc: []u8, env: []u8) -> u64 {
-    sum_to_want(ab.eval_exec_acc_spec(zero32(), carol_acc, env))
+    sum_to_want(ab.eval_any_acc_spec(zero32(), carol_acc, env))
 }
 
 spec fn verify_carol_fn_spec(carol_acc: []u8, tab_src: []u8, bundle: []u8) -> u64 {

@@ -98,6 +98,43 @@ fn branch_target_fn(i: vartime u64 in 0..241, imm: vartime u64, n_insns: vartime
     return byte_tgt >> 2
 }
 
+fn arm64_alu_op_fn(w: vartime u64) -> vartime u64 in 0..16
+    ensures result == ac.arm64_alu_op(w)
+    stack(0)
+{
+    if w == 5 || w == 10 { return 4 }
+    if w == 6 || w == 11 { return 5 }
+    if w == 18 { return 8 }
+    if w == 19 { return 7 }
+    if w == 20 { return 6 }
+    return 0
+}
+
+fn lower_ctrl_fn(
+    mut p: [4096]vartime u8, w: vartime u64, i: vartime u64 in 0..240,
+    imm: vartime u64, n_insns: vartime u64 in 0..241,
+)
+    ensures p == ac.lower_ctrl(old(p), w, i, imm, n_insns)
+    stack(256)
+{
+    let slot: vartime u64 = 4 + i
+    if w == 43 {
+        let tgt = branch_target_fn(i, imm, n_insns)
+        if tgt >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
+        emit_op_fn(mut p, slot, 22, 4 + tgt, 0, 0)
+        return
+    }
+    if w >= 44 && w <= 49 {
+        let tgt = branch_target_fn(i, imm, n_insns)
+        if tgt >= n_insns || i + 1 >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
+        emit_op_fn(mut p, slot, 20, w - 43, 4 + tgt, 4 + i + 1)
+        return
+    }
+    if w == 51 { emit_op_fn(mut p, slot, 18, 0, 0, 0); return }
+    if w == 53 { emit_op_fn(mut p, slot, 3, 15, 15, 0); return }
+    emit_op_fn(mut p, slot, 99, 0, 0, 0)
+}
+
 fn lower_decoded_fn(
     mut p: [4096]vartime u8, dbuf: [96]vartime u8,
     frame(x86_64) i: vartime u64 in 0..240, frame(x86_64) meta: vartime u64,
@@ -115,33 +152,21 @@ fn lower_decoded_fn(
     let w = td.get_u64_res_fn(dbuf, 11)
     if w >= nways { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
     if i == loop_pc && w == 53 { emit_op_fn(mut p, slot, 21, 0, dec_reg, slot + 1); return }
+    if w >= 43 {
+        let imm = td.get_u64_res_fn(dbuf, 7)
+        lower_ctrl_fn(mut p, w, i, imm, n_insns)
+        return
+    }
     let d = td.get_u64_res_fn(dbuf, 0)
     let s = td.get_u64_res_fn(dbuf, 1)
     let pr = td.get_u64_res_fn(dbuf, 2)
     let imm = td.get_u64_res_fn(dbuf, 7)
+    let aop = arm64_alu_op_fn(w)
     if w == 0 || w == 1 { emit_op_fn(mut p, slot, 3, d, s, 0); return }
     if w == 2 || w == 3 { emit_op_fn(mut p, slot, 1, d, imm & 4294967295, 1); return }
-    if (w == 5 || w == 10) && d == s { emit_op_fn(mut p, slot, 4, d, pr, 0); return }
-    if (w == 6 || w == 11) && d == s { emit_op_fn(mut p, slot, 5, d, pr, 0); return }
-    if w == 18 && d == s { emit_op_fn(mut p, slot, 8, d, pr, 0); return }
-    if w == 19 && d == s { emit_op_fn(mut p, slot, 7, d, pr, 0); return }
-    if w == 20 && d == s { emit_op_fn(mut p, slot, 6, d, pr, 0); return }
+    if aop != 0 && d == s { emit_op_fn(mut p, slot, aop, d, pr, 0); return }
     if w == 35 { emit_op_fn(mut p, slot, 10, s, pr, 0); return }
     if w >= 37 && w <= 42 { emit_op_fn(mut p, slot, 9, d, s, w - 36); return }
-    if w == 43 {
-        let tgt = branch_target_fn(i, imm, n_insns)
-        if tgt >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
-        emit_op_fn(mut p, slot, 22, 4 + tgt, 0, 0)
-        return
-    }
-    if w >= 44 && w <= 49 {
-        let tgt = branch_target_fn(i, imm, n_insns)
-        if tgt >= n_insns || i + 1 >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
-        emit_op_fn(mut p, slot, 20, w - 43, 4 + tgt, 4 + i + 1)
-        return
-    }
-    if w == 51 { emit_op_fn(mut p, slot, 18, 0, 0, 0); return }
-    if w == 53 { emit_op_fn(mut p, slot, 3, 15, 15, 0); return }
     emit_op_fn(mut p, slot, 99, 0, 0, 0)
 }
 

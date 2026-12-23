@@ -172,6 +172,19 @@ class TestElfCarolExec(unittest.TestCase):
         self.assertEqual(run(_wire(a64_tab, elf_a64_ok, req_w)), b"1\n")
         self.assertEqual(run(_wire(a64_tab, elf_a64_bad, req_w)), b"0\n")
 
+        # GENUINE `ode_audit.pack_verified`-compiled ELF64 `.o` files (BOTH x86-64 & AArch64!)
+        # verified directly by standalone zero-libc `./ode-elf-verify` (`"1\n"` -> `"0\n"` on 1-byte `.text` flip)!
+        for arch, tab_b, imm_delta in (
+            ("x86_64", x86_tab, (3, -1)),
+            ("arm64", a64_tab, (0, -0x20)),
+        ):
+            raw_o, cid_o, t_off = ecv_t._pack_real_demo(self.tdp, arch)
+            req_o = ecv_t._req(cid_o, b"", ecv_t._pbuf(0, 999, 0, b""))
+            self.assertEqual(run(_wire(tab_b, raw_o, req_o)), b"1\n", f"real {arch} .o failed")
+            mut_o = bytearray(raw_o)
+            mut_o[t_off + imm_delta[0]] = (mut_o[t_off + imm_delta[0]] + imm_delta[1]) & 0xFF
+            self.assertEqual(run(_wire(tab_b, bytes(mut_o), req_o)), b"0\n", f"real {arch} flip not refused")
+
 
 if __name__ == "__main__":
     unittest.main()

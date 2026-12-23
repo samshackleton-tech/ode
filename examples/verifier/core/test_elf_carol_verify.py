@@ -33,7 +33,31 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "6tkxbiw5zfgp4ekrsnf4755oafhmbmo6rcrwfclis5dfzw5juhkq"
+EXPECTED_CID = "r3mdzeg73kblllvzqn3jysjg2mnrlglqrrdomvt6yolbzk2abz6a"
+
+REAL_DEMO_ODE = """spec fn want() -> u64 { (10 + 32) + (50 - 8) }
+
+extern "C" fn calc() -> vartime u64 in 0..4294967296
+    ensures result == want()
+    stack(0)
+{
+    let a: vartime u64 = 40
+    let b: vartime u64 = 44
+    return a + b
+}
+"""
+
+
+def _pack_real_demo(td: Path, arch: str) -> tuple[bytes, str, int]:
+    src = td / f"real_demo_{arch}.ode"
+    obj = td / f"real_demo_{arch}.o"
+    src.write_text(REAL_DEMO_ODE)
+    res = ode_audit.pack_verified(str(src), str(obj), fn_name="calc", target=arch, verifier="both")
+    assert res["verdict"] == "shown", res
+    raw = obj.read_bytes()
+    elf = ode_audit.parse_elf64(raw)
+    t_off = elf["by_name"][".text"][0]["offset"]
+    return raw, res["contract_b32"], t_off
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -204,6 +228,19 @@ class TestElfCarolVerify(unittest.TestCase):
             self.assertEqual(run(elf_a64_ok, a64_tab, _req(cid_w, env_buf, _pbuf(0, 999, 0, b""))), 0)
             # Layer 5 postcondition mismatch (`83 != 84`, while ELF/BLAKE3/proof are 100% intact!) -> 11!
             self.assertEqual(run(elf_a64_bad, a64_tab, _req(cid_w, env_buf, _pbuf(0, 999, 0, b""))), 11)
+
+            # 3. GENUINE `ode_audit.pack_verified`-compiled ELF64 `.o` files (BOTH x86-64 & AArch64!)
+            #    Zero hand-crafted ELF headers: raw compiler output checked end-to-end across all 5 layers!
+            for arch, tab_b, imm_delta in (
+                ("x86_64", x86_tab, (3, -1)),   # `48 c7 c0 54 00 00 00` -> `53` (`mov rax, 83`)
+                ("arm64", a64_tab, (0, -0x20)), # `80 0a 80 d2` -> `60 0a 80 d2` (`movz x0, #83`)
+            ):
+                raw_o, cid_o, t_off = _pack_real_demo(Path(td), arch)
+                req_o = _req(cid_o, b"", _pbuf(0, 999, 0, b""))
+                self.assertEqual(run(raw_o, tab_b, req_o), 0, f"real compiled {arch} .o failed")
+                mut_o = bytearray(raw_o)
+                mut_o[t_off + imm_delta[0]] = (mut_o[t_off + imm_delta[0]] + imm_delta[1]) & 0xFF
+                self.assertEqual(run(bytes(mut_o), tab_b, req_o), 11, f"real {arch} .text flip not refused")
 
 
 if __name__ == "__main__":

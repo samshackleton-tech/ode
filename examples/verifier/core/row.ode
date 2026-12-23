@@ -519,13 +519,60 @@ fn row_in_range(st: [131072]vartime u8, rid: vartime u64, lo: vartime u64, hi: v
 
 // --- Part 4: Sorted-merge `floor((a * r1 + b * r2) / d)` ---
 
-fn emit_lin_term_at(
+inline fn emit_lin_finish(
+    mut st: [131072]vartime u8,
+    col: vartime u64, res: U256,
+    ni1: vartime u64, ni2: vartime u64
+)
+{
+    let is_err = a.check_zero_256(res.w3, res.w2, res.w1, res.w0)
+    if is_err == 1 {
+        st[8] := 1
+    } else {
+        let is_zv = is_zero_val_254(res.w3, res.w2, res.w1, res.w0)
+        if is_zv == 1 {
+            set_cursors(mut st, ni1, ni2, 0, 0)
+        } else {
+            push_term(mut st, col, res.w3, res.w2, res.w1, res.w0)
+            let er1: vartime u8 = st[8]
+            set_cursors(mut st, ni1, ni2, 0, er1)
+        }
+    }
+}
+
+fn emit_lin_x(
     mut st: [131072]vartime u8,
     frame(x86_64) col: vartime u64,
-    x_off: vartime u64, y_off: vartime u64,
+    x_off: vartime u64,
     frame(x86_64) ni1: vartime u64, frame(x86_64) ni2: vartime u64
 )
-    ensures st == rs.emit_lin_term_at_spec(old(st), col, x_off, y_off, ni1, ni2)
+    requires x_off > 0, x_off + 32 <= 131072
+    ensures st == rs.emit_lin_term_at_spec(old(st), col, x_off, 0, ni1, ni2)
+    stack(2688)
+{
+    frame var av: U256
+    frame var bv: U256
+    frame var dv: U256
+    frame var xv: U256
+    frame var yv: U256
+    load_s254(out av, st, 32)
+    load_s254(out bv, st, 64)
+    load_s254(out dv, st, 96)
+    load_s254(out xv, st, x_off)
+    yv.w3 := M62; yv.w2 := 0; yv.w1 := 0; yv.w0 := 0
+    frame var res: U256
+    lin2_div_s254(out res, av, xv, bv, yv, dv, 0)
+    emit_lin_finish(mut st, col, res, ni1, ni2)
+}
+
+fn emit_lin_y(
+    mut st: [131072]vartime u8,
+    frame(x86_64) col: vartime u64,
+    y_off: vartime u64,
+    frame(x86_64) ni1: vartime u64, frame(x86_64) ni2: vartime u64
+)
+    requires y_off > 0, y_off + 32 <= 131072
+    ensures st == rs.emit_lin_term_at_spec(old(st), col, 0, y_off, ni1, ni2)
     stack(2688)
 {
     frame var av: U256
@@ -537,32 +584,35 @@ fn emit_lin_term_at(
     load_s254(out bv, st, 64)
     load_s254(out dv, st, 96)
     xv.w3 := M62; xv.w2 := 0; xv.w1 := 0; xv.w0 := 0
-    yv.w3 := M62; yv.w2 := 0; yv.w1 := 0; yv.w0 := 0
-    if x_off > 0 {
-        if x_off <= 131040 {
-            load_s254(out xv, st, x_off)
-        }
-    }
-    if y_off > 0 {
-        if y_off <= 131040 {
-            load_s254(out yv, st, y_off)
-        }
-    }
+    load_s254(out yv, st, y_off)
     frame var res: U256
     lin2_div_s254(out res, av, xv, bv, yv, dv, 0)
-    let is_err = a.check_zero_256(res.w3, res.w2, res.w1, res.w0)
-    if is_err == 1 {
-        st[8] := 1
-        return
-    }
-    let is_zv = is_zero_val_254(res.w3, res.w2, res.w1, res.w0)
-    if is_zv == 1 {
-        set_cursors(mut st, ni1, ni2, 0, 0)
-        return
-    }
-    push_term(mut st, col, res.w3, res.w2, res.w1, res.w0)
-    let er1: vartime u8 = st[8]
-    set_cursors(mut st, ni1, ni2, 0, er1)
+    emit_lin_finish(mut st, col, res, ni1, ni2)
+}
+
+fn emit_lin_xy(
+    mut st: [131072]vartime u8,
+    frame(x86_64) col: vartime u64,
+    x_off: vartime u64, y_off: vartime u64,
+    frame(x86_64) ni1: vartime u64, frame(x86_64) ni2: vartime u64
+)
+    requires x_off > 0, x_off + 32 <= 131072, y_off > 0, y_off + 32 <= 131072
+    ensures st == rs.emit_lin_term_at_spec(old(st), col, x_off, y_off, ni1, ni2)
+    stack(2688)
+{
+    frame var av: U256
+    frame var bv: U256
+    frame var dv: U256
+    frame var xv: U256
+    frame var yv: U256
+    load_s254(out av, st, 32)
+    load_s254(out bv, st, 64)
+    load_s254(out dv, st, 96)
+    load_s254(out xv, st, x_off)
+    load_s254(out yv, st, y_off)
+    frame var res: U256
+    lin2_div_s254(out res, av, xv, bv, yv, dv, 0)
+    emit_lin_finish(mut st, col, res, ni1, ni2)
 }
 
 fn merge_step_fn(mut st: [131072]vartime u8, frame(x86_64) e1: vartime u64, frame(x86_64) e2: vartime u64)
@@ -604,11 +654,15 @@ fn merge_step_fn(mut st: [131072]vartime u8, frame(x86_64) e1: vartime u64, fram
         take2 := 1
         col := c2
     }
-    var x_off: vartime u64 := 0
-    var y_off: vartime u64 := 0
-    if take1 == 1 { x_off := 41088 + i1 * 36 + 4 }
-    if take2 == 1 { y_off := 41088 + i2 * 36 + 4 }
-    emit_lin_term_at(mut st, col, x_off, y_off, i1 + take1, i2 + take2)
+    if take1 == 1 && take2 == 1 {
+        emit_lin_xy(mut st, col, 41088 + i1 * 36 + 4, 41088 + i2 * 36 + 4, i1 + 1, i2 + 1)
+        return
+    }
+    if take1 == 1 {
+        emit_lin_x(mut st, col, 41088 + i1 * 36 + 4, i1 + 1, i2)
+        return
+    }
+    emit_lin_y(mut st, col, 41088 + i2 * 36 + 4, i1, i2 + 1)
 }
 
 fn merge_loop(mut st: [131072]vartime u8, frame(x86_64) e1: vartime u64, frame(x86_64) e2: vartime u64, total: vartime u64)
