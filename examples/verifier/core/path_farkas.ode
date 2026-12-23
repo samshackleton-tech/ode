@@ -1,0 +1,322 @@
+// Pure-Ode verifier-synthesized 254-bit Farkas dead-branch refutation verifier
+// (`needs=none`, O(1) stack).
+//
+// Populates `row.ode`'s 128 KiB binary arena exclusively from verified path
+// constraints (`facts`) and the dead branch edge (`dead_hdr`), accepting zero
+// author-supplied `d`/`g` rows from Alice, and checks Alice's `q` Farkas certificate(s)
+// via `row.check_q_line`.
+
+use a256 = "../arith256/spec.ode"
+use a = "../arith256/arith256.ode"
+use rs = "row_spec.ode"
+use rw = "row.ode"
+use pf = "path_farkas_spec.ode"
+
+const M62: u64 = 4611686018427387904
+const M62_M1: u64 = 4611686018427387903
+const MAX64: u64 = 18446744073709551615
+
+fn rd_u32_sl_fn(b: []vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= b.len
+    ensures result == pf.rd_u32_sl(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn push_diff_row_fn(
+    mut st: [131072]vartime u8,
+    pos: vartime u64 in 0..8589934592,
+    neg: vartime u64 in 0..8589934592,
+    ts: vartime u64, tl: vartime u64,
+)
+    ensures st == pf.push_diff_row(old(st), pos, neg, ts, tl)
+    stack(512)
+{
+    if pos >= neg {
+        rw.push_row(mut st, M62, 0, 0, pos - neg, ts, tl)
+        return
+    }
+    let m: vartime u64 = neg - pos
+    let w0: vartime u64 = (MAX64 - m) + 1
+    rw.push_row(mut st, M62_M1, MAX64, MAX64, w0, ts, tl)
+}
+
+fn push_ge_row_fn(
+    mut st: [131072]vartime u8,
+    frame(x86_64) ta: vartime u64, frame(x86_64) va: vartime u64 in 0..4294967296,
+    frame(x86_64) tb: vartime u64, frame(x86_64) vb: vartime u64 in 0..4294967296,
+    frame(x86_64) strict: vartime u64 in 0..2,
+)
+    ensures st == pf.push_ge_row(old(st), ta, va, tb, vb, strict)
+    stack(1024)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 || ta > 1 || tb > 1 { st[8] := 1; return }
+    if (ta == 1 && va >= 65536) || (tb == 1 && vb >= 65536) { st[8] := 1; return }
+    frame(x86_64) let ts = rw.get_u32(st, 4)
+    if ta == 0 && tb == 0 {
+        push_diff_row_fn(mut st, va, vb + strict, ts, 0)
+        return
+    }
+    if ta == 1 && tb == 0 {
+        rw.push_term(mut st, va, M62, 0, 0, 1)
+        let er1: vartime u64 = st[8]
+        if er1 != 0 { return }
+        push_diff_row_fn(mut st, 0, vb + strict, ts, 1)
+        return
+    }
+    if ta == 0 && tb == 1 {
+        rw.push_term(mut st, vb, M62_M1, MAX64, MAX64, MAX64)
+        let er1: vartime u64 = st[8]
+        if er1 != 0 { return }
+        push_diff_row_fn(mut st, va, strict, ts, 1)
+        return
+    }
+    if va == vb {
+        push_diff_row_fn(mut st, 0, strict, ts, 0)
+        return
+    }
+    if va < vb {
+        rw.push_term(mut st, va, M62, 0, 0, 1)
+        let er1: vartime u64 = st[8]
+        if er1 != 0 { return }
+        rw.push_term(mut st, vb, M62_M1, MAX64, MAX64, MAX64)
+        let er2: vartime u64 = st[8]
+        if er2 != 0 { return }
+        push_diff_row_fn(mut st, 0, strict, ts, 2)
+        return
+    }
+    rw.push_term(mut st, vb, M62_M1, MAX64, MAX64, MAX64)
+    let er1: vartime u64 = st[8]
+    if er1 != 0 { return }
+    rw.push_term(mut st, va, M62, 0, 0, 1)
+    let er2: vartime u64 = st[8]
+    if er2 != 0 { return }
+    push_diff_row_fn(mut st, 0, strict, ts, 2)
+}
+
+fn push_cmp_rows_fn(
+    mut st: [131072]vartime u8,
+    frame(x86_64) kind: vartime u64,
+    frame(x86_64) ta: vartime u64, frame(x86_64) va: vartime u64 in 0..4294967296,
+    frame(x86_64) tb: vartime u64, frame(x86_64) vb: vartime u64 in 0..4294967296,
+)
+    ensures st == pf.push_cmp_rows(old(st), kind, ta, va, tb, vb)
+    stack(1536)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 { return }
+    if kind == 1 {
+        push_ge_row_fn(mut st, ta, va, tb, vb, 0)
+        let er1: vartime u64 = st[8]
+        if er1 != 0 { return }
+        push_ge_row_fn(mut st, tb, vb, ta, va, 0)
+        return
+    }
+    if kind == 3 { push_ge_row_fn(mut st, tb, vb, ta, va, 1); return }
+    if kind == 4 { push_ge_row_fn(mut st, tb, vb, ta, va, 0); return }
+    if kind == 5 { push_ge_row_fn(mut st, ta, va, tb, vb, 1); return }
+    if kind == 6 { push_ge_row_fn(mut st, ta, va, tb, vb, 0); return }
+    if kind == 2 { return }
+    st[8] := 1
+}
+
+fn push_fact_k_fn(mut st: [131072]vartime u8, facts: []vartime u8, k: vartime u64 in 0..65)
+    requires facts.len <= 2048
+    ensures st == pf.push_fact_k(old(st), facts, k)
+    stack(1792)
+{
+    frame(x86_64) let o: vartime u64 = k << 5
+    if o + 32 > facts.len { st[8] := 1; return }
+    frame(x86_64) let kind = rd_u32_sl_fn(facts, o)
+    frame(x86_64) let ta = rd_u32_sl_fn(facts, o + 4)
+    frame(x86_64) let va = rd_u32_sl_fn(facts, o + 8)
+    frame(x86_64) let tb = rd_u32_sl_fn(facts, o + 12)
+    let vb = rd_u32_sl_fn(facts, o + 16)
+    push_cmp_rows_fn(mut st, kind, ta, va, tb, vb)
+}
+
+fn push_facts_loop_fn(mut st: [131072]vartime u8, facts: []vartime u8, n: vartime u64 in 0..65)
+    requires facts.len <= 2048
+    ensures st == pf.push_facts_n(old(st), facts, n)
+    stack(2048)
+{
+    for k in 0..n
+        invariant st == pf.push_facts_n(old(st), facts, k)
+    {
+        push_fact_k_fn(mut st, facts, k)
+    }
+}
+
+fn seal_and_check_q_fn(
+    mut st: [131072]vartime u8, q_proof: []vartime u8,
+    frame(x86_64) pos: vartime u64, frame(x86_64) cend: vartime u64,
+)
+    requires q_proof.len <= 65536
+    ensures st == pf.seal_and_check_q(old(st), q_proof, pos, cend)
+    stack(5120)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 || pos >= cend || cend > q_proof.len { st[8] := 1; return }
+    frame(x86_64) let nr = rw.get_u32(st, 0)
+    let nt = rw.get_u32(st, 4)
+    rw.put_u32(mut st, 12, nr)
+    rw.put_u16(mut st, 10, nt)
+    rw.put_u32(mut st, 28, 0)
+    rw.check_q_line(mut st, q_proof, pos, cend, nr)
+}
+
+fn rd_u32_1k_fn(b: [1024]vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= 1024
+    ensures result == pf.rd_u32_1k(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn rd_u32_32_fn(b: [32]vartime u8, o: vartime u64) -> vartime u64 in 0..4294967296
+    requires o + 4 <= 32
+    ensures result == pf.rd_u32_32(b, o)
+    stack(32)
+{
+    let b0: vartime u64 = b[o]
+    let b1: vartime u64 = b[o + 1]
+    let b2: vartime u64 = b[o + 2]
+    let b3: vartime u64 = b[o + 3]
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn push_fact_buf_k_fn(mut st: [131072]vartime u8, fb: [1024]vartime u8, k: vartime u64 in 0..33)
+    requires disjoint(st, fb, 1)
+    ensures st == pf.push_fact_buf_k(old(st), fb, k)
+    stack(1792)
+{
+    frame(x86_64) let o: vartime u64 = k << 5
+    if o + 32 > 1024 { st[8] := 1; return }
+    frame(x86_64) let kind = rd_u32_1k_fn(fb, o)
+    frame(x86_64) let ta = rd_u32_1k_fn(fb, o + 4)
+    frame(x86_64) let va = rd_u32_1k_fn(fb, o + 8)
+    frame(x86_64) let tb = rd_u32_1k_fn(fb, o + 12)
+    let vb = rd_u32_1k_fn(fb, o + 16)
+    push_cmp_rows_fn(mut st, kind, ta, va, tb, vb)
+}
+
+fn push_facts_buf_loop_fn(mut st: [131072]vartime u8, fb: [1024]vartime u8, n: vartime u64 in 0..33)
+    requires disjoint(st, fb, 1)
+    ensures st == pf.push_facts_buf_n(old(st), fb, n)
+    stack(2048)
+{
+    for k in 0..n
+        invariant st == pf.push_facts_buf_n(old(st), fb, k)
+    {
+        push_fact_buf_k_fn(mut st, fb, k)
+    }
+}
+
+extern "C" fn check_dead_buf(
+    fb: [1024]vartime u8,
+    frame(x86_64) nf: vartime u64 in 0..33,
+    dead: [32]vartime u8,
+    q_proof: []vartime u8,
+    frame(x86_64) q_pos: vartime u64,
+) -> vartime u64 in 0..4294967297
+    ensures result == pf.check_dead_buf_spec(fb, nf, dead, q_proof, q_pos)
+    stack(144000)
+{
+    if nf > 32 || q_proof.len > 65536 || q_pos >= q_proof.len { return 4294967296 }
+    frame(x86_64) let dk = rd_u32_32_fn(dead, 0)
+    frame(x86_64) let dta = rd_u32_32_fn(dead, 4)
+    frame(x86_64) let dva = rd_u32_32_fn(dead, 8)
+    frame(x86_64) let dtb = rd_u32_32_fn(dead, 12)
+    frame(x86_64) let dvb = rd_u32_32_fn(dead, 16)
+    if dk < 1 || dk > 6 { return 4294967296 }
+    var st: [131072]vartime u8 align(16)
+    rw.row_init(out st)
+    push_facts_buf_loop_fn(mut st, fb, nf)
+    let er0: vartime u64 = st[8]
+    if er0 != 0 { return 4294967296 }
+    if dk != 2 {
+        push_cmp_rows_fn(mut st, dk, dta, dva, dtb, dvb)
+        let cend1 = a.find_cend(q_proof, q_pos)
+        frame(x86_64) let next1 = a.find_next(q_proof, q_pos)
+        seal_and_check_q_fn(mut st, q_proof, q_pos, cend1)
+        let er1: vartime u64 = st[8]
+        if er1 == 0 { return next1 }
+        return 4294967296
+    }
+    frame(x86_64) let base_nr = rw.get_u32(st, 0)
+    frame(x86_64) let base_nt = rw.get_u32(st, 4)
+    push_cmp_rows_fn(mut st, 3, dta, dva, dtb, dvb)
+    let cend1 = a.find_cend(q_proof, q_pos)
+    frame(x86_64) let next1 = a.find_next(q_proof, q_pos)
+    seal_and_check_q_fn(mut st, q_proof, q_pos, cend1)
+    let er1: vartime u64 = st[8]
+    if er1 != 0 || next1 >= q_proof.len { return 4294967296 }
+    rw.row_restore(mut st, base_nr, base_nt)
+    push_cmp_rows_fn(mut st, 5, dta, dva, dtb, dvb)
+    let cend2 = a.find_cend(q_proof, next1)
+    frame(x86_64) let next2 = a.find_next(q_proof, next1)
+    seal_and_check_q_fn(mut st, q_proof, next1, cend2)
+    let er2: vartime u64 = st[8]
+    if er2 == 0 { return next2 }
+    return 4294967296
+}
+
+extern "C" fn check_dead_branch(
+    facts: []vartime u8,
+    dead_hdr: []vartime u8,
+    q_proof: []vartime u8,
+) -> vartime u64 in 0..2
+    ensures result == pf.check_dead_branch_spec(facts, dead_hdr, q_proof)
+    stack(144000)
+{
+    if facts.len > 2048 || (facts.len & 31) != 0 || dead_hdr.len != 32
+        || q_proof.len == 0 || q_proof.len > 65536
+    {
+        return 0
+    }
+    frame(x86_64) let dk = rd_u32_sl_fn(dead_hdr, 0)
+    frame(x86_64) let dta = rd_u32_sl_fn(dead_hdr, 4)
+    frame(x86_64) let dva = rd_u32_sl_fn(dead_hdr, 8)
+    frame(x86_64) let dtb = rd_u32_sl_fn(dead_hdr, 12)
+    frame(x86_64) let dvb = rd_u32_sl_fn(dead_hdr, 16)
+    if dk < 1 || dk > 6 { return 0 }
+    var st: [131072]vartime u8 align(16)
+    rw.row_init(out st)
+    let nf: vartime u64 = facts.len >> 5
+    push_facts_loop_fn(mut st, facts, nf)
+    let er0: vartime u64 = st[8]
+    if er0 != 0 { return 0 }
+    if dk != 2 {
+        push_cmp_rows_fn(mut st, dk, dta, dva, dtb, dvb)
+        let cend1 = a.find_cend(q_proof, 0)
+        seal_and_check_q_fn(mut st, q_proof, 0, cend1)
+        let er1: vartime u64 = st[8]
+        if er1 == 0 { return 1 }
+        return 0
+    }
+    frame(x86_64) let base_nr = rw.get_u32(st, 0)
+    frame(x86_64) let base_nt = rw.get_u32(st, 4)
+    push_cmp_rows_fn(mut st, 3, dta, dva, dtb, dvb)
+    let cend1 = a.find_cend(q_proof, 0)
+    frame(x86_64) let next1 = a.find_next(q_proof, 0)
+    seal_and_check_q_fn(mut st, q_proof, 0, cend1)
+    let er1: vartime u64 = st[8]
+    if er1 != 0 || next1 >= q_proof.len { return 0 }
+    rw.row_restore(mut st, base_nr, base_nt)
+    push_cmp_rows_fn(mut st, 5, dta, dva, dtb, dvb)
+    let cend2 = a.find_cend(q_proof, next1)
+    seal_and_check_q_fn(mut st, q_proof, next1, cend2)
+    let er2: vartime u64 = st[8]
+    if er2 == 0 { return 1 }
+    return 0
+}

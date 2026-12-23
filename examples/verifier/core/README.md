@@ -14,6 +14,7 @@ verifying machine code and Accord proof bundles, and its dual-ISA test suite.
 | Module | Entry point | Role | Tests |
 |---|---|---|---|
 | `row.ode` | `check_row_stream` | 254-bit sparse linear rows and Report-269 Farkas `q` refutation in a 128 KiB binary arena | `test_row.py` |
+| `path_farkas.ode` | `check_dead_branch`, `check_dead_buf` | Verifier-synthesized 254-bit Farkas dead-branch refutation from live SSA path facts (zero author-supplied `d`/`g` rows) | `test_path_farkas.py` |
 | `acc_lex.ode`, `acc_parse.ode` | `parse_acc_check` | Iterative canonical Accord `.acc` lexer and parser in a 512 KiB AST arena | `test_acc_parse.py` |
 | `acc_cid_gate.ode` | `check_acc_cid` | BLAKE3-256 + RFC 4648 base-32 contract-ID binding of `.accord` against Carol's `want` | `test_acc_cid_gate.py` |
 | `acc_eval_bridge.ode` | `eval_exec_acc`, `eval_any_acc` | Iterative Accord `.acc` AST walker into `seval_core`'s 8 KiB DAG for both `executable` and compiled `contract` `.o` files (constant folding, algebraic identities, `if/else`, `with [k: v, ...]`, `get(put)`) | `test_acc_eval_bridge.py` |
