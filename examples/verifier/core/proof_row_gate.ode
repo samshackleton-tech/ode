@@ -1,0 +1,147 @@
+// Pure-Ode raw `.accord.proof` bundle + 254-bit Farkas `q`-row verifier (`needs=none`).
+//
+// Composes `bundle_gate` (`sp_parse`) + `row` (`arith256`) directly over the raw
+// `.accord.proof` section bytes of any compiled ELF64 `.o` file.
+
+use a = "../arith256/arith256.ode"
+use bg = "bundle_gate.ode"
+use rs = "row_spec.ode"
+use rw = "row.ode"
+use pg = "proof_row_gate_spec.ode"
+
+fn zero32_fn(out dst: [32]vartime u8)
+    ensures dst == pg.zero32()
+    stack(32)
+{
+    for i in 0..32
+        invariant dst[0..i] == pg.zero32()[0..i]
+    {
+        dst[i] := 0
+    }
+}
+
+fn bundle_ok_fn(prf: []vartime u8) -> vartime u64 in 0..256
+    requires prf.len <= 1048576
+    ensures result == pg.bundle_ok(prf)
+    stack(2048)
+{
+    var sum: [32]vartime u8 align(16)
+    zero32_fn(out sum)
+    bg.verify_bundle_check(mut sum, prf)
+    let v: vartime u64 = sum[0]
+    return v
+}
+
+fn prf_line_fn(
+    mut st: [131072]vartime u8, txt: []vartime u8,
+    frame(x86_64) pos: vartime u64, frame(x86_64) cend: vartime u64, frame(x86_64) next_pos: vartime u64
+)
+    requires txt.len <= 1048576
+    ensures st == pg.prf_line_spec(old(st), txt, pos, cend, next_pos)
+    stack(5120)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 { st[8] := 1; return }
+    if pos > cend { st[8] := 1; return }
+    if cend > txt.len { st[8] := 1; return }
+    frame(x86_64) let q = a.adv_sp(txt, pos, cend)
+    if q >= cend {
+        rw.put_u32(mut st, 127488, next_pos)
+        return
+    }
+    frame(x86_64) let te = a.adv_tok(txt, q, cend)
+    if te <= q { st[8] := 1; return }
+    if te > cend { st[8] := 1; return }
+    let ch0: vartime u64 = txt[q]
+    if te == q + 3 {
+        if ch0 == 102 {
+            let ch1: vartime u64 = txt[q + 1]
+            let ch2: vartime u64 = txt[q + 2]
+            if ch1 == 111 {
+                if ch2 == 114 {
+                    rw.reset_section(mut st, next_pos)
+                    return
+                }
+            }
+        }
+        rw.put_u32(mut st, 127488, next_pos)
+        return
+    }
+    if te == q + 1 {
+        if ch0 == 100 {
+            rw.parse_row_line(mut st, txt, pos, cend, 100)
+            let er1: vartime u64 = st[8]
+            if er1 != 0 { return }
+            frame(x86_64) let nr1 = rw.get_u32(st, 0)
+            let nt1 = rw.get_u32(st, 4)
+            rw.put_u32(mut st, 12, nr1)
+            rw.put_u16(mut st, 10, nt1)
+            rw.put_u32(mut st, 127488, next_pos)
+            return
+        }
+        if ch0 == 113 {
+            let nr0 = rw.get_u32(st, 0)
+            rw.check_q_line(mut st, txt, pos, cend, nr0)
+            let er1: vartime u64 = st[8]
+            if er1 != 0 { return }
+            let dr = rw.get_u32(st, 12)
+            let dt = rw.get_u16(st, 10)
+            rw.reset_work(mut st, dr, dt)
+            st[9] := 1
+            rw.put_u32(mut st, 127488, next_pos)
+            return
+        }
+    }
+    rw.put_u32(mut st, 127488, next_pos)
+}
+
+fn prf_step_fn(mut st: [131072]vartime u8, txt: []vartime u8)
+    requires txt.len <= 1048576
+    ensures st == pg.prf_step_spec(old(st), txt)
+    stack(5632)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 { return }
+    frame(x86_64) let pos = rw.get_u32(st, 127488)
+    if pos >= txt.len { return }
+    frame(x86_64) let cend = a.find_cend(txt, pos)
+    frame(x86_64) let next_pos = a.find_next(txt, pos)
+    if cend < pos { st[8] := 1; return }
+    if cend > txt.len { st[8] := 1; return }
+    prf_line_fn(mut st, txt, pos, cend, next_pos)
+}
+
+fn prf_loop(mut st: [131072]vartime u8, txt: []vartime u8, steps: vartime u64)
+    requires txt.len <= 1048576
+    ensures st == pg.prf_steps_spec(old(st), txt, steps)
+    stack(6144)
+{
+    for k in 0..steps
+        invariant st == pg.prf_steps_spec(old(st), txt, k)
+    {
+        prf_step_fn(mut st, txt)
+    }
+}
+
+fn prf_rows_ok_fn(st: [131072]vartime u8) -> vartime u64 in 0..2
+    ensures result == pg.prf_rows_ok(st)
+    stack(0)
+{
+    let er: vartime u64 = st[8]
+    if er != 0 { return 0 }
+    return 1
+}
+
+extern "C" fn verify_proof_section(prf: []vartime u8) -> vartime u64 in 0..2
+    ensures result == pg.verify_proof_section_spec(prf)
+    stack(144000)
+{
+    if prf.len == 0 { return 0 }
+    if prf.len > 1048576 { return 0 }
+    let bok = bundle_ok_fn(prf)
+    if bok == 0 { return 0 }
+    var st: [131072]vartime u8 align(16)
+    rw.row_init(out st)
+    prf_loop(mut st, prf, prf.len)
+    return prf_rows_ok_fn(st)
+}
