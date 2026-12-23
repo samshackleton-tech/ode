@@ -315,6 +315,7 @@ fn mut_arg_plain_neq(facts: &FactList, a: &SpecVal, b: &SpecVal) -> bool {
                 || facts.plain(&r_sub(r2, &r_add(r1, &r_const_i64(1))))
         }
         (SpecVal::Buf(b1), SpecVal::Buf(b2)) => b1 != b2,
+        (SpecVal::Bool(b1), SpecVal::Bool(b2)) => b1 != b2,
         (SpecVal::InRun(w1), SpecVal::InRun(w2)) => w1 != w2,
         _ => false,
     }
@@ -652,7 +653,7 @@ fn args_could_match(a: &[SpecVal], b: &[SpecVal]) -> bool {
                 true
             }
         }
-        // Note: booleans are represented as `SpecVal::Row(0/1)`, covered above.
+        (SpecVal::Bool(b1), SpecVal::Bool(b2)) => b1 == b2,
         (SpecVal::Buf(b1), SpecVal::Buf(b2)) => b1 == b2,
         _ => true,
     })
@@ -1071,6 +1072,9 @@ fn eval_arguments(
                     )?)
                 }
             }
+            SpecVal::Bit(_) => {
+                return Err("a bit condition where a value is expected".to_string());
+            }
             other => other,
         });
     }
@@ -1189,6 +1193,13 @@ fn eval_sexpr_mode(
                         _ => unreachable!(),
                     };
                     SpecVal::Row(res)
+                }
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                    let strm = stream.ok_or("comparison evaluation requires proof stream")?;
+                    match eval_cmp_val(bop, &lv, &rv, st, strm)? {
+                        CondVal::Bool(b) => SpecVal::Bool(b),
+                        CondVal::Bit(r) => SpecVal::Bit(r),
+                    }
                 }
                 _ => return Err(format!("unsupported binary spec op `{bop}`")),
             };
@@ -1419,9 +1430,40 @@ fn eval_sexpr_mode(
                 CondVal::Bit(r) => {
                     let (raw_a, a_byte) = eval_sexpr_mode(ctx, &items[2], env, st, Some(strm), false)?;
                     let (raw_b, b_byte) = eval_sexpr_mode(ctx, &items[3], env, st, Some(strm), false)?;
+                    let one = r_const_i64(1);
+                    match (&raw_a, &raw_b) {
+                        (SpecVal::Bit(xa), SpecVal::Bool(false)) => {
+                            return Ok((SpecVal::Bit(and_bit_known(st, &r, xa)), None));
+                        }
+                        (SpecVal::Bool(true), SpecVal::Bit(xb)) => {
+                            return Ok((SpecVal::Bit(or_bit_known(st, &r, xb)), None));
+                        }
+                        (SpecVal::Bool(false), SpecVal::Bit(xb)) => {
+                            return Ok((SpecVal::Bit(and_bit_known(st, &r_sub(&one, &r), xb)), None));
+                        }
+                        (SpecVal::Bit(xa), SpecVal::Bool(true)) => {
+                            return Ok((SpecVal::Bit(or_bit_known(st, &r_sub(&one, &r), xa)), None));
+                        }
+                        (SpecVal::Bool(true), SpecVal::Bool(false)) => {
+                            return Ok((SpecVal::Bit(r), None));
+                        }
+                        (SpecVal::Bool(false), SpecVal::Bool(true)) => {
+                            return Ok((SpecVal::Bit(r_sub(&one, &r)), None));
+                        }
+                        (SpecVal::Bool(true), SpecVal::Bool(true)) => {
+                            return Ok((SpecVal::Bool(true), None));
+                        }
+                        (SpecVal::Bool(false), SpecVal::Bool(false)) => {
+                            return Ok((SpecVal::Bool(false), None));
+                        }
+                        (SpecVal::Bit(xa), SpecVal::Bit(xb)) => {
+                            let lt = is_below(&st.facts, &r, &one, strm)?;
+                            return Ok((SpecVal::Bit(if lt { xb.clone() } else { xa.clone() }), None));
+                        }
+                        _ => {}
+                    }
                     let xa = as_num_with(ctx, raw_a, a_byte, env, st, Some(strm), 64, false)?;
                     let xb = as_num_with(ctx, raw_b, b_byte, env, st, Some(strm), 64, false)?;
-                    let one = r_const_i64(1);
                     let is_const = |row: &Row, k: i64| row.v.is_empty() && row.c == Int::from(k);
                     let out = if xa.v.is_empty() && xb.v.is_empty() {
                         let diff = &xa.c - &xb.c;
@@ -1450,6 +1492,12 @@ fn eval_sexpr_mode(
             let (raw_v, hi) =
                 eval_sexpr_mode(ctx, &items[2], env, st, stream.as_deref_mut(), false)?;
             let bound_v = match raw_v {
+                SpecVal::Bool(_) => {
+                    return Err("a boolean value cannot be bound by `let`".to_string());
+                }
+                SpecVal::Bit(_) => {
+                    return Err("a bit condition where a value is expected".to_string());
+                }
                 SpecVal::Call(ref cf, ref cargs) => {
                     if let Some(found) = find_witnessed_mut_call(st, cf, cargs) {
                         found
@@ -1554,80 +1602,26 @@ fn eval_cond_val_mode(
     stream: &mut ProofStream<'_>,
     hold_ok: bool,
 ) -> Result<CondVal, String> {
-    let items = cond.as_list().ok_or_else(|| format!("unsupported ifx condition {cond:?}"))?;
-    let op = items.first().and_then(|x| x.as_atom()).ok_or("malformed condition")?;
-    if op == "let" {
-        if items.len() != 4 {
-            return Err(format!("malformed let cond {cond:?}"));
-        }
-        let nm = items[1].as_atom().ok_or("malformed let name")?;
-        let (raw_v, hi) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), false)?;
-        let bound_v = match raw_v {
-            SpecVal::Call(_, _) => {
-                SpecVal::Row(as_num_with(ctx, raw_v, hi, env, st, Some(stream), 64, false)?)
-            }
-            other => other,
-        };
-        let mut inner = env.clone();
-        inner.insert(nm.to_string(), bound_v);
-        return eval_cond_val_mode(ctx, &items[3], &inner, st, stream, hold_ok);
+    match eval_sexpr_mode(ctx, cond, env, st, Some(stream), hold_ok)?.0 {
+        SpecVal::Bool(b) => Ok(CondVal::Bool(b)),
+        SpecVal::Bit(r) => Ok(CondVal::Bit(r)),
+        _ => Err("a condition that is not true or false".to_string()),
     }
-    if op == "ifx" {
-        if items.len() != 4 {
-            return Err(format!("malformed ifx cond {cond:?}"));
-        }
-        return match eval_cond_val_mode(ctx, &items[1], env, st, stream, hold_ok)? {
-            CondVal::Bool(c_taken) => eval_cond_val_mode(
-                ctx,
-                if c_taken { &items[2] } else { &items[3] },
-                env,
-                st,
-                stream,
-                hold_ok,
-            ),
-            CondVal::Bit(r) => {
-                let ra = eval_cond_val_mode(ctx, &items[2], env, st, stream, false)?;
-                let rb = eval_cond_val_mode(ctx, &items[3], env, st, stream, false)?;
-                let one = r_const_i64(1);
-                match (ra, rb) {
-                    (CondVal::Bit(xa), CondVal::Bool(false)) => {
-                        Ok(CondVal::Bit(and_bit_known(st, &r, &xa)))
-                    }
-                    (CondVal::Bool(true), CondVal::Bit(xb)) => {
-                        Ok(CondVal::Bit(or_bit_known(st, &r, &xb)))
-                    }
-                    (CondVal::Bool(false), CondVal::Bit(xb)) => {
-                        Ok(CondVal::Bit(and_bit_known(st, &r_sub(&one, &r), &xb)))
-                    }
-                    (CondVal::Bit(xa), CondVal::Bool(true)) => {
-                        Ok(CondVal::Bit(or_bit_known(st, &r_sub(&one, &r), &xa)))
-                    }
-                    (CondVal::Bool(true), CondVal::Bool(false)) => Ok(CondVal::Bit(r)),
-                    (CondVal::Bool(false), CondVal::Bool(true)) => Ok(CondVal::Bit(r_sub(&one, &r))),
-                    (CondVal::Bool(true), CondVal::Bool(true)) => Ok(CondVal::Bool(true)),
-                    (CondVal::Bool(false), CondVal::Bool(false)) => Ok(CondVal::Bool(false)),
-                    (CondVal::Bit(xa), CondVal::Bit(xb)) => {
-                        let lt = is_below(&st.facts, &r, &one, stream)?;
-                        Ok(CondVal::Bit(if lt { xb } else { xa }))
-                    }
-                }
-            }
-        };
-    }
-    if op != "bin" || items.len() != 4 {
-        return Err(format!("unsupported ifx condition {cond:?}"));
-    }
-    let cop = items[1].as_atom().ok_or("malformed cond op")?;
-    let (raw_l, l_byte) = eval_sexpr_mode(ctx, &items[2], env, st, Some(stream), hold_ok)?;
-    let (raw_r, r_byte) = eval_sexpr_mode(ctx, &items[3], env, st, Some(stream), hold_ok)?;
-    let lv = as_num_with(ctx, raw_l, l_byte, env, st, Some(stream), 64, hold_ok)?;
-    let rv = as_num_with(ctx, raw_r, r_byte, env, st, Some(stream), 64, hold_ok)?;
-    let diff = r_sub(&lv, &rv);
-    let rdiff = r_sub(&rv, &lv);
+}
+
+fn eval_cmp_val(
+    cop: &str,
+    lv: &Row,
+    rv: &Row,
+    st: &SymState,
+    stream: &mut ProofStream<'_>,
+) -> Result<CondVal, String> {
+    let diff = r_sub(lv, rv);
+    let rdiff = r_sub(rv, lv);
     if (cop == "==" || cop == "!=") && (st.neq.contains(&r_prim_neq(&diff)) || st.neq.contains(&r_prim_neq(&rdiff))) {
         return Ok(CondVal::Bool(cop == "!="));
     }
-    if let Some(br) = bit_cmp(st, cop, &lv, &rv) {
+    if let Some(br) = bit_cmp(st, cop, lv, rv) {
         return Ok(CondVal::Bit(br));
     }
     if diff.v.is_empty() {
@@ -1669,7 +1663,7 @@ fn eval_cond_val_mode(
         },
         "==" | "!=" => match tag.as_str() {
             "eq" => {
-                entail_eq(&st.facts, &lv, &rv, stream)?;
+                entail_eq(&st.facts, lv, rv, stream)?;
                 Ok(CondVal::Bool(cop == "=="))
             }
             "lt" => {
@@ -3866,6 +3860,7 @@ fn eval_mut_arg(
             let r = as_num_with(ctx, raw, hi, env, st, Some(stream), 64, false)?;
             Ok(SpecVal::Row(r))
         }
+        SpecVal::Bit(_) => Err("a bit condition where a value is expected".to_string()),
         other => Ok(other),
     }
 }

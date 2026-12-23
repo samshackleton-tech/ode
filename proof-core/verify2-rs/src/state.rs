@@ -29,6 +29,8 @@ pub const ARM_CALLEE_SAVED: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SpecVal {
     Row(Row),
+    Bool(bool),
+    Bit(Row),
     Buf(String),
     Slice(String, Row, Row),
     Seq(usize, String, Vec<Option<SpecVal>>, usize),
