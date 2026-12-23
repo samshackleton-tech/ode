@@ -212,6 +212,21 @@ spec fn parse_bracket_prefix(s: [524288]u8, cur: nat, nt: nat) -> [524288]u8 {
     else { s with [8: 1] }
 }
 
+spec fn type_range_end(s: [524288]u8, src: []u8, c1: nat, nt: nat) -> nat {
+    if c1 + 3 < nt && c1 + 3 < 16384
+        && tok_kw(s, src, c1) == 14
+        && ls.tok_kind(s, c1 + 1) == 2
+        && ls.tok_kind(s, c1 + 2) == 3 && ls.tok_sym(s, c1 + 2) == 38
+    {
+        if ls.tok_kind(s, c1 + 3) == 2 { c1 + 4 }
+        else if c1 + 4 < nt && c1 + 4 < 16384
+            && ls.tok_kind(s, c1 + 3) == 3 && ls.tok_sym(s, c1 + 3) == 11
+            && ls.tok_kind(s, c1 + 4) == 2
+        { c1 + 5 }
+        else { c1 }
+    } else { c1 }
+}
+
 spec fn parse_type_step(s: [524288]u8, src: []u8) -> [524288]u8 {
     let er = ls.ast_err(s)
     let cur = ls.ast_cur(s)
@@ -232,13 +247,7 @@ spec fn parse_type_step(s: [524288]u8, src: []u8) -> [524288]u8 {
         } else if sc == 5 && (kd == 3 || kd == 4) {
             parse_bracket_prefix(s, cur, nt)
         } else if kd == 1 {
-            let c1 = cur + 1
-            let c2 = if c1 + 3 < nt && c1 + 3 < 16384
-                && tok_kw(s, src, c1) == 14
-                && ls.tok_kind(s, c1 + 1) == 2
-                && ls.tok_kind(s, c1 + 2) == 3 && ls.tok_sym(s, c1 + 2) == 38
-                && ls.tok_kind(s, c1 + 3) == 2
-            { c1 + 4 } else { c1 }
+            let c2 = type_range_end(s, src, cur + 1, nt)
             let nid = ls.ast_nnodes(s)
             let s1 = push_node_spec(s, 16, 0, cur, 0, 0)
             let s2 = push_val_spec(s1, nid)

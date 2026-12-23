@@ -726,6 +726,32 @@ class DirectLowerer:
                 for fl in sl.fields:
                     out.append(H.Var(f"{inner.name}__{fl.name}", a.line))
             elif (
+                isinstance(inner, SliceExpr)
+                and isinstance(inner.base, IdentExpr)
+                and callee_fn is not None
+                and idx < len(callee_fn.params)
+                and (
+                    isinstance(callee_fn.params[idx].ty.base, SliceType)
+                    or (
+                        isinstance(callee_fn.params[idx].ty.base, RefType)
+                        and callee_fn.params[idx].ty.base.mode in ("in", "ro", "ref")
+                        and isinstance(callee_fn.params[idx].ty.base.inner.base, SliceType)
+                    )
+                )
+            ):
+                # Passing a byte sub-slice `buf[lo..hi]` to a read-only `[]u8` parameter supplies `(buf + lo, hi - lo)`.
+                p_sl = callee_fn.params[idx].ty.base
+                if isinstance(p_sl, RefType):
+                    p_sl = p_sl.inner.base
+                el_b = p_sl.elem.base
+                if isinstance(el_b, IntType) and el_b.name == "u8":
+                    lo_ir = self._lower_expr_ir(inner.lo, ctx)
+                    hi_ir = self._lower_expr_ir(inner.hi, ctx)
+                    out.append(H.BinOp("+", H.Var(inner.base.name, a.line), lo_ir, a.line))
+                    out.append(H.BinOp("-", hi_ir, lo_ir, a.line))
+                    continue
+                out.append(self._lower_expr_ir(a, ctx))
+            elif (
                 callee_fn is not None
                 and idx < len(callee_fn.params)
                 and isinstance(callee_fn.params[idx].ty.base, RefType)

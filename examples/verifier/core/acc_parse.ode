@@ -386,6 +386,37 @@ fn parse_bracket_prefix_fn(mut st: [524288]vartime u8, cur: vartime u64, nt: var
     st[8] := 1
 }
 
+fn type_range_end_fn(st: [524288]vartime u8, src: []vartime u8, c1: vartime u64 in 0..16385, nt: vartime u64 in 0..4294967296) -> vartime u64 in 0..16390
+    requires src.len <= 131072
+    ensures result == ps.type_range_end(st, src, c1, nt)
+    stack(384)
+{
+    if c1 + 3 >= nt { return c1 }
+    if c1 + 3 >= 16384 { return c1 }
+    let kw0 = tok_kw_fn(st, src, c1)
+    if kw0 != 14 { return c1 }
+    let k1 = tok_kind_fn(st, c1 + 1)
+    if k1 != 2 { return c1 }
+    let k2 = tok_kind_fn(st, c1 + 2)
+    if k2 != 3 { return c1 }
+    let s2 = tok_sym_fn(st, c1 + 2)
+    if s2 != 38 { return c1 }
+    let k3 = tok_kind_fn(st, c1 + 3)
+    if k3 == 2 { return c1 + 4 }
+    if k3 == 3 {
+        let s3 = tok_sym_fn(st, c1 + 3)
+        if s3 == 11 {
+            if c1 + 4 < nt {
+                if c1 + 4 < 16384 {
+                    let k4 = tok_kind_fn(st, c1 + 4)
+                    if k4 == 2 { return c1 + 5 }
+                }
+            }
+        }
+    }
+    return c1
+}
+
 fn parse_type_step_fn(mut st: [524288]vartime u8, src: []vartime u8)
     requires src.len <= 131072
     ensures st == ps.parse_type_step(old(st), src)
@@ -440,28 +471,7 @@ fn parse_type_step_fn(mut st: [524288]vartime u8, src: []vartime u8)
         }
     }
     if kd == 1 {
-        let c1: vartime u64 = cur + 1
-        var c2: vartime u64 := c1
-        if c1 + 3 < nt {
-            if c1 + 3 < 16384 {
-                let kw0 = tok_kw_fn(st, src, c1)
-                let k1 = tok_kind_fn(st, (c1 + 1))
-                let k2 = tok_kind_fn(st, (c1 + 2))
-                let s2 = tok_sym_fn(st, (c1 + 2))
-                let k3 = tok_kind_fn(st, (c1 + 3))
-                if kw0 == 14 {
-                    if k1 == 2 {
-                        if k2 == 3 {
-                            if s2 == 38 {
-                                if k3 == 2 {
-                                    c2 := c1 + 4
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let c2 = type_range_end_fn(st, src, cur + 1, nt)
         frame let nid = lx.ast_get_u32(st, 4)
         push_node(mut st, 16, 0, cur, 0, 0)
         push_val(mut st, nid)
