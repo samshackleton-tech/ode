@@ -1,0 +1,33 @@
+// Standalone zero-libc dual-ISA (`2 >> 1`) `ET_EXEC` filter spec for `./ode-verify-carol`:
+// stdin = `acc_len (u32 LE) || tab_len (u32 LE) || raw carol.acc || raw .tab || bundle` (<= 1 MiB),
+// where `bundle = arch (62 or 183) || env_len || code_len || proof_len || env || code || proof_buf`.
+// Parses Carol's raw `.acc`, evaluates her `ensures stdout == E`, parses raw `x86.tab` or `arm64.tab`,
+// decodes Alice's real machine code, verifies all reachable CFG paths + live 254-bit Farkas dead-branch
+// proofs + loop decreases + trace noninterference + exact postcondition equality, and writes `"1\n"`
+// (`[49, 10]`) iff `shown`, else `"0\n"` (`[48, 10]`).
+
+use cfv = "carol_fn_verify_spec.ode"
+
+spec fn rd_u32(b: []u8, o: nat) -> u64 {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn carol_exec_ok(inp: []u8) -> u64 {
+    if inp.len < 44 || inp.len > 1048576 { 0 }
+    else {
+        let alen = rd_u32(inp, 0)
+        let tlen = rd_u32(inp, 4)
+        if alen == 0 || tlen == 0 || alen > inp.len - 8 || tlen > inp.len - 8 - alen { 0 }
+        else {
+            let toff = 8 + alen
+            let boff = toff + tlen
+            if inp.len - boff < 32 { 0 }
+            else if cfv.verify_carol_fn_spec(inp[8..toff], inp[toff..boff], inp[boff..inp.len]) == 0 { 1 }
+            else { 0 }
+        }
+    }
+}
+
+spec fn carol_verdict_bytes(inp: []u8) -> [2]u8 {
+    [if k == 0 { if carol_exec_ok(inp) == 1 { 49 } else { 48 } } else { 10 } for k in 0..2]
+}
