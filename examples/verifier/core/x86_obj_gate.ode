@@ -1,0 +1,111 @@
+// Pure-Ode 4-layer x86-64 ELF64 `.o` gate (`needs=none`).
+//
+// Composes four verified pure-Ode subsystems via `use`:
+//   1. `elf_gate` (`eg`)      — ELF64 ET_REL structure, EM_X86_64 (62), `accord_<want>`
+//   2. `acc_parse` (`ap`)     — Accord contract syntax check on `.accord`
+//   3. `bundle_gate` (`bg`)   — `.accord.proof` bundle & S-expression check
+//   4. `x86_text_gate` (`xt`) — 184-way x86-64 instruction decoder over `.text`
+
+use es = "../../gate/elf_spec.ode"
+use eg = "../../gate/elf_gate.ode"
+use lx = "acc_lex.ode"
+use ap = "acc_parse.ode"
+use bg = "bundle_gate.ode"
+use xt = "../../decode/x86_text_gate.ode"
+use os = "x86_obj_gate_spec.ode"
+
+fn zero32_fn(out dst: [32]vartime u8)
+    ensures dst == os.zero32()
+    stack(32)
+{
+    for i in 0..32
+        invariant dst[0..i] == os.zero32()[0..i]
+    {
+        dst[i] := 0
+    }
+}
+
+fn sec_hdr_off_fn(elf: []vartime u8, frame(x86_64) kind: vartime usize) -> vartime u64 in 0..1769473
+    requires elf.len >= 64, elf.len <= 1769472
+    ensures result == os.sec_hdr_off(elf, kind)
+    stack(1024)
+{
+    frame let shoff = eg.read_u64(elf, 40)
+    frame let shnum = eg.read_u16(elf, 60)
+    let shstr = eg.read_u16(elf, 62)
+    if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf.len
+        || shnum * 64 > elf.len - shoff || shstr == 0 || shstr >= shnum {
+        return 0
+    }
+    let st_h = shoff + shstr * 64
+    frame let st_off = eg.read_u64(elf, st_h + 24)
+    let st_sz = eg.read_u64(elf, st_h + 32)
+    if st_off > elf.len || st_sz == 0 || st_sz > elf.len - st_off { return 0 }
+    let idx = eg.find_kind(elf, shoff, shnum, st_off, st_off + st_sz, kind)
+    if idx == 0 || idx >= shnum { return 0 }
+    return shoff + idx * 64
+}
+
+fn acc_ok_fn(acc: []vartime u8) -> vartime u64 in 0..256
+    ensures result == os.acc_ok(acc)
+    stack(542000)
+{
+    var st: [524288]vartime u8 align(16)
+    lx.ast_zero(out st)
+    ap.parse_acc_into_arena(mut st, acc)
+    return ap.acc_summary_byte_fn(st, 0)
+}
+
+fn bundle_ok_fn(prf: []vartime u8) -> vartime u64 in 0..256
+    requires prf.len <= 1048576
+    ensures result == os.bundle_ok(prf)
+    stack(2048)
+{
+    var sum: [32]vartime u8 align(16)
+    zero32_fn(out sum)
+    bg.verify_bundle_check(mut sum, prf)
+    let v: vartime u64 = sum[0]
+    return v
+}
+
+extern "C" fn x86_obj_gate_check(
+    elf: []vartime u8,
+    want: [52]vartime u8,
+    allow: vartime u64 in 0..10,
+) -> vartime u64 in 0..5
+    requires disjoint(elf, want, 1)
+    ensures result == os.check_x86_obj(elf, want, allow)
+    stack(546000)
+{
+    if elf.len < 64 || elf.len > 1769472 { return 1 }
+    let mach = eg.read_u16(elf, 18)
+    if mach != 62 { return 1 }
+    let ok = eg.check_elf_gate_ok(elf, want)
+    if ok == 0 { return 1 }
+    frame let th = sec_hdr_off_fn(elf, 0)
+    frame let ah = sec_hdr_off_fn(elf, 1)
+    frame let ph = sec_hdr_off_fn(elf, 2)
+    if th == 0 || ah == 0 || ph == 0 || th + 40 > elf.len || ah + 40 > elf.len || ph + 40 > elf.len {
+        return 1
+    }
+    frame let t_off = eg.read_u64(elf, th + 24)
+    frame let t_sz = eg.read_u64(elf, th + 32)
+    frame let a_off = eg.read_u64(elf, ah + 24)
+    frame let a_sz = eg.read_u64(elf, ah + 32)
+    frame let p_off = eg.read_u64(elf, ph + 24)
+    frame let p_sz = eg.read_u64(elf, ph + 32)
+    if t_off > elf.len || t_sz == 0 || t_sz > elf.len - t_off
+        || a_off > elf.len || a_sz == 0 || a_sz > elf.len - a_off
+        || p_off > elf.len || p_sz == 0 || p_sz > elf.len - p_off
+        || p_sz > 1048576
+    {
+        return 1
+    }
+    let aok = acc_ok_fn(elf[a_off..a_off + a_sz])
+    if aok == 0 { return 2 }
+    let bok = bundle_ok_fn(elf[p_off..p_off + p_sz])
+    if bok == 0 { return 3 }
+    let tok = xt.check_all_insns(elf, t_off, t_off + t_sz, allow, 0)
+    if tok == 0 { return 4 }
+    return 0
+}
