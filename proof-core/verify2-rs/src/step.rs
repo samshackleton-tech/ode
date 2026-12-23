@@ -261,7 +261,7 @@ pub fn sym_load_words(
                             ok_nodes = false;
                             break;
                         };
-                        let Some(&(fj, c0)) = st.known_load_of.get(&vi) else {
+                        let Some((fj, c0)) = st.known_load.iter().find_map(|(&(j, c), &v)| (v == vi).then_some((j, c))) else {
                             ok_nodes = false;
                             break;
                         };
@@ -1450,10 +1450,14 @@ pub fn is_bit(st: &SymState, x: &Row) -> bool {
 }
 
 pub fn known_and(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    st.and_cache
-        .get(&(x.clone(), y.clone()))
-        .or_else(|| st.and_cache.get(&(y.clone(), x.clone())))
-        .cloned()
+    st.made
+        .iter()
+        .filter_map(|(&idx, m)| match m {
+            Made::And(a, b) if (a == x && b == y) || (a == y && b == x) => Some(idx),
+            _ => None,
+        })
+        .max()
+        .map(r_var)
 }
 
 fn plain_eq(st: &SymState, a: &Row, b: &Row) -> bool {
@@ -1465,26 +1469,20 @@ fn is_plain_zero(st: &SymState, r: &Row) -> bool {
         || st.facts.const_of(r).map_or(false, |k| k.is_zero())
 }
 
-pub fn known_xor(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    st.xor_cache
-        .get(&(x.clone(), y.clone()))
-        .or_else(|| st.xor_cache.get(&(y.clone(), x.clone())))
-        .cloned()
-}
-
-fn known_xor_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    let mut best: Option<usize> = None;
-    for (&idx, (a, b)) in &st.xor_parts {
-        if (plain_eq(st, a, x) && plain_eq(st, b, y))
-            || (plain_eq(st, a, y) && plain_eq(st, b, x))
-        {
-            best = Some(match best {
-                Some(prev) => prev.max(idx),
-                None => idx,
-            });
-        }
-    }
-    best.map(r_var)
+pub fn known_xor_eq(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
+    st.made
+        .iter()
+        .filter_map(|(&idx, m)| match m {
+            Made::Xor(a, b)
+                if (plain_eq(st, a, x) && plain_eq(st, b, y))
+                    || (plain_eq(st, a, y) && plain_eq(st, b, x)) =>
+            {
+                Some(idx)
+            }
+            _ => None,
+        })
+        .max()
+        .map(r_var)
 }
 
 fn bit_ceiling(facts: &FactList, r: &Row) -> Option<Int> {
@@ -1543,8 +1541,6 @@ fn xor_value(st: &mut SymState, x: &Row, y: &Row) -> Row {
     }
     let idx = st.nvars;
     let v = st.fresh_var_u64();
-    st.xor_cache.insert((x.clone(), y.clone()), v.clone());
-    st.xor_parts.insert(idx, (x.clone(), y.clone()));
     st.made.insert(idx, Made::Xor(x.clone(), y.clone()));
     st.facts.push(r_sub(&r_add(x, y), &v));
     st.facts.push(r_sub(&r_add(&v, x), y));
@@ -1600,7 +1596,6 @@ pub fn and_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     let one = r_const_i64(1);
     st.made.insert(st.nvars, Made::And(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
-    st.and_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&one, &v));
     st.facts.push(r_sub(x, &v));
     st.facts.push(r_sub(y, &v));
@@ -1624,7 +1619,6 @@ fn sym_and_var(
     }
     st.made.insert(st.nvars, Made::And(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
-    st.and_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(x, &v));
     st.facts.push(r_sub(y, &v));
     bit_width_bound(st, x, y, &v);
@@ -1709,9 +1703,9 @@ fn low_ceiling(st: &SymState, x: &Row, modulus: &Int) -> Row {
 
 fn sym_and_field(ctx: Option<&FnCtx<'_>>, st: &mut SymState, x: &Row, k: u32, w: u32) -> Row {
     let field = extract_field(ctx, st, x, k, w);
-    if let Some(((a, b), _)) = st.or_cache.iter().find(|(_, result)| *result == x) {
+    if let Some(Made::Or(a, b)) = r_var_idx(x).and_then(|v| st.made.get(&v)).cloned() {
         let modulus = pow2(k + w);
-        let bound = r_add(&low_ceiling(st, a, &modulus), &low_ceiling(st, b, &modulus));
+        let bound = r_add(&low_ceiling(st, &a, &modulus), &low_ceiling(st, &b, &modulus));
         st.facts.push(r_sub(&bound, &field));
     }
     field
@@ -1785,7 +1779,6 @@ pub fn or_bit_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     let one = r_const_i64(1);
     st.made.insert(st.nvars, Made::Or(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
-    st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));
     st.facts.push(r_sub(&one, &v));
@@ -1799,7 +1792,6 @@ fn or_known(st: &mut SymState, x: &Row, y: &Row) -> Row {
     }
     st.made.insert(st.nvars, Made::Or(x.clone(), y.clone()));
     let v = st.fresh_var_u64();
-    st.or_cache.insert((x.clone(), y.clone()), v.clone());
     st.facts.push(r_sub(&v, x));
     st.facts.push(r_sub(&v, y));
     st.facts.push(r_sub(&r_add(x, y), &v));
@@ -2258,7 +2250,6 @@ pub fn eval_table_expr(
                                 st.nvars += 1;
                                 let vr = r_var(v);
                                 st.known_load.insert((fj, c), v);
-                                st.known_load_of.insert(v, (fj, c));
                                 st.facts.push(vr.clone());
                                 st.facts.push(r_sub(&r_const_u64(M64_U64), &vr));
                                 return Ok((TableVal::Row(vr), fmk));

@@ -717,19 +717,6 @@ def MutKey.loc (ctx : Ctx) (s0 : State) (k : MutKey) (base n : Nat) : Prop :=
     n = n' ∧ 0 < n ∧ -(ctx.contract.stack : Int) ≤ cw ∧ cw + (n : Int) ≤ 0 ∧
     base = ((s0.reg RSP : Int) + cw).toNat
 
-theorem MutKey.loc_det {ctx : Ctx} {s0 : State} {k : MutKey} {b1 n1 b2 n2 : Nat}
-    (h1 : k.loc ctx s0 b1 n1) (h2 : k.loc ctx s0 b2 n2) : b1 = b2 ∧ n1 = n2 := by
-  cases k with
-  | out w =>
-    obtain ⟨_, nm1, r1, ho1, rfl⟩ := h1
-    obtain ⟨_, nm2, r2, ho2, rfl⟩ := h2
-    rw [ho1] at ho2; injection ho2 with h; injection h with _ h; injection h with hr hn
-    exact ⟨by rw [hr], hn⟩
-  | frame cw n' =>
-    obtain ⟨rfl, _, _, _, rfl⟩ := h1
-    obtain ⟨hn, _, _, _, rfl⟩ := h2
-    exact ⟨rfl, hn.symm⟩
-
 theorem dropFrameMutsOverlap_mem {muts : List (MutKey × (SVal × Bool))} {lo : Int} {len : Nat}
     {k : MutKey} {mv : SVal} {bc : Bool}
     (h : (k, (mv, bc)) ∈ dropFrameMutsOverlap muts lo len) :
@@ -1696,10 +1683,6 @@ theorem SVal.mut_bytes {ctx : Ctx} {s0 : State} {ρ : Nat → Int} : ∀ {mv : S
     · simp only [semv, hsem0, Val.bytes]
       congr 1
       rw [List.map_set, Int.toNat_of_nonneg hv0]
-
-theorem mutValLen_eq {ctx : Ctx} : ∀ {mv : SVal} {n1 n2 : Nat},
-    mutValLen ctx mv = some n1 → mutValLen ctx mv = some n2 → n1 = n2 := by
-  intro _ _ _ h1 h2; rw [h1] at h2; exact Option.some.inj h2
 
 /-- Trace-cleanliness semantics of byte `k` in a mutable byte-list `SVal` with base cleanliness `bc` under `ρ`. -/
 def mutValClean (bc : Bool) (ρ : Nat → Int) : SVal → Nat → Bool

@@ -1926,12 +1926,6 @@ def knownXorEq (facts : List Row) (x y : Row) : List Known → Option Nat
     else knownXorEq facts x y more
   | _ :: more => knownXorEq facts x y more
 
-/-- The unknown the state knows as the bitwise XOR of two non-negative values (in either order). -/
-def knownXor (x y : Row) : List Known → Option Nat
-  | [] => none
-  | .xor v x' y' :: more => if (x' = x ∧ y' = y) ∨ (x' = y ∧ y' = x) then some v else knownXor x y more
-  | _ :: more => knownXor x y more
-
 /-- The tightest upper bound available to `rowBoundedBy`, read once rather than once per width. -/
 def bitCeiling (facts : List Row) (r : Row) : Option Int :=
   match Lin.isConst r with
@@ -5169,7 +5163,7 @@ def wbinBitNumInt (s : Sym) (op : String) (r : Row) (m : Int) : Option WVal :=
         | _ => none
   else if op == "^" then
     if m = 0 ∧ knownNonneg s r = true then some (.num r)
-    else (knownXor r (Lin.const m) s.known).map fun v => .num (Lin.var v)
+    else (knownXorEq s.facts r (Lin.const m) s.known).map fun v => .num (Lin.var v)
   else none
 
 /-- A defined word may have no term in the code. Keep its position, but
@@ -5233,7 +5227,7 @@ def wbin (look : Tab) (s : Sym) (op : String) : WVal → WVal → Option WVal
       else (knownAnd x y s.known).map fun v => .num (Lin.var v)
     else if op == "^" then
       if Lin.same x y && knownNonneg s x then some (.num (Lin.const 0))
-      else (knownXor x y s.known).map fun v => .num (Lin.var v)
+      else (knownXorEq s.facts x y s.known).map fun v => .num (Lin.var v)
     else wnum s op x y
   | .counter r, .int n =>
     -- a number of the text added to a counter (it wraps at 2^64, as the account has it)

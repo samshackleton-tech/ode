@@ -17,7 +17,7 @@ use crate::state::{
     mut_all_clean, set_mut_put_clean, sexpr_is_num,
 };
 use crate::step::{
-    and_bit_known, is_bit, known_and, known_xor, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
+    and_bit_known, is_bit, known_and, known_xor_eq, or_bit_known, row_split_mod, sym_and_scalar, sym_mul64_known,
     sym_or_scalar, sym_xor_known,
 };
 use crate::word::{WordNode, WordSum, WordTab};
@@ -2139,10 +2139,14 @@ pub fn w_high_of(st: &SymState, r: &Row) -> Option<Row> {
 }
 
 pub fn w_known_or(st: &SymState, x: &Row, y: &Row) -> Option<Row> {
-    st.or_cache
-        .get(&(x.clone(), y.clone()))
-        .or_else(|| st.or_cache.get(&(y.clone(), x.clone())))
-        .cloned()
+    st.made
+        .iter()
+        .filter_map(|(&idx, m)| match m {
+            Made::Or(a, b) if (a == x && b == y) || (a == y && b == x) => Some(idx),
+            _ => None,
+        })
+        .max()
+        .map(r_var)
 }
 
 fn w_hi_plus(tab: &WordTab, st: &SymState, r: &Row) -> Option<usize> {
@@ -2349,7 +2353,7 @@ fn w_bit_num_int(st: &SymState, op: &str, r: &Row, m: &Int) -> Option<WVal> {
             if m.is_zero() && st.facts.plain(r) {
                 Some(WVal::Num(r.clone()))
             } else {
-                known_xor(st, r, &r_const(m.clone())).map(WVal::Num)
+                known_xor_eq(st, r, &r_const(m.clone())).map(WVal::Num)
             }
         }
         _ => None,
@@ -2471,7 +2475,7 @@ pub fn weval(
                         if xr == yr && st.facts.plain(xr) {
                             Some(WVal::Num(r_const_i64(0)))
                         } else {
-                            known_xor(st, xr, yr).map(WVal::Num)
+                            known_xor_eq(st, xr, yr).map(WVal::Num)
                         }
                     }
                     _ => w_num_op(st, op, xr, yr),

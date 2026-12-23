@@ -1632,57 +1632,6 @@ theorem stackFitsM_sound {ctx : Ctx} {s0 st : State} {ρ : Nat → Int} {s : Sym
   rw [stackAt_afterCall F p q]
   exact stackFitsMAt_sound F.machine H h
 
-theorem fixedPart_of_fixeds {ctx : Ctx} {s : Sym} {r n j b0 c0 : Nat}
-    (hfp : fixedPart ctx s r n = some (j, b0, c0))
-    {x0 : String} {r0 n0 : Nat} (hj : ctx.contract.fixeds[j]? = some (x0, r0, n0)) :
-    ∃ off : Row, findOut (s.reg r) ctx.contract.fixeds 0 = some (.out j off) ∧
-      Lin.isConst off = some (c0 : Int) ∧ c0 + n ≤ n0 ∧ b0 = r0 := by
-  unfold fixedPart at hfp
-  cases hfo : findOut (s.reg r) ctx.contract.fixeds 0 with
-  | none =>
-    simp only [hfo] at hfp
-    cases hfr : findRegion (s.reg r) ctx.contract.regions 0 with
-    | none => simp only [hfr] at hfp; cases hfp
-    | some loc =>
-      cases loc with
-      | out _ _ => simp only [hfr] at hfp; cases hfp
-      | frame _ => simp only [hfr] at hfp; cases hfp
-      | data _ => simp only [hfr] at hfp; cases hfp
-      | region k off =>
-        simp only [hfr] at hfp
-        cases hc : Lin.isConst off with
-        | none => simp only [hc] at hfp; cases hfp
-        | some c1 =>
-          cases hrg : ctx.contract.regions[k]? with
-          | none => simp only [hc, hrg] at hfp; cases hfp
-          | some bl =>
-            simp only [hc, hrg] at hfp
-            split at hfp
-            next =>
-              injection hfp with hfp; injection hfp with ej _
-              have hlt := (List.getElem?_eq_some_iff.mp hj).1
-              omega
-            next => cases hfp
-  | some loc =>
-    obtain ⟨j', off, x'', r'', n'', rfl, _, hj', _⟩ := findOut_spec hfo
-    simp only [hfo] at hfp
-    have hj'' : ctx.contract.fixeds[j']? = some (x'', r'', n'') := by simpa using hj'
-    simp only [hj''] at hfp
-    cases hc : Lin.isConst off with
-    | none => simp only [hc] at hfp; cases hfp
-    | some c1 =>
-      simp only [hc] at hfp
-      split at hfp
-      next hcc =>
-        injection hfp with hfp; injection hfp with ej eb; injection eb with eb ec
-        subst ej eb ec
-        rw [hj] at hj''; injection hj'' with hfx; injection hfx with ex er; injection er with er en
-        subst ex er en
-        have hcc' : 0 ≤ c1 ∧ c1 + (n : Int) ≤ (n0 : Int) := by simpa using hcc
-        refine ⟨off, rfl, ?_, by omega, rfl⟩
-        rw [Int.toNat_of_nonneg hcc'.1]; exact hc
-      next => cases hfp
-
 theorem bytesConstPart_spec {ctx : Ctx} {s : Sym} {r n : Nat} {x0 : String} {r0 c0 : Nat}
     (h : bytesConstPart ctx s r n = some (x0, r0, c0)) :
     ∃ n0 c1, (x0, r0, n0) ∈ ctx.contract.bytesConsts ∧

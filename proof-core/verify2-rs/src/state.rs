@@ -211,10 +211,6 @@ pub struct SymState {
     pub mut_bytes: Vec<(SpecVal, Row, Row)>,
     pub byte_cache: HashMap<(String, Row), Row>,
     pub div_cache: HashMap<(Row, Int), (Row, Row)>,
-    pub or_cache: HashMap<(Row, Row), Row>,
-    pub and_cache: HashMap<(Row, Row), Row>,
-    pub xor_cache: HashMap<(Row, Row), Row>,
-    pub xor_parts: HashMap<usize, (Row, Row)>,
     /// What an unknown was made of by an operation on bits.
     pub made: HashMap<usize, Made>,
     pub mul64_parts: HashMap<usize, (Row, Row)>,
@@ -235,7 +231,6 @@ pub struct SymState {
     pub term_val_to_var: HashMap<usize, usize>,
     pub var_to_term: HashMap<usize, usize>,
     pub known_load: HashMap<(usize, usize), usize>,
-    pub known_load_of: HashMap<usize, (usize, usize)>,
     pub known_div_rem: HashMap<usize, Row>,
     pub known_held: KnownMap<FlatKey, Vec<usize>>,
     pub known_held_b: KnownMap<FlatKey, Vec<usize>>,

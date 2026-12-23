@@ -1843,9 +1843,6 @@ theorem map_word_append {ws : List Nat} {l1 l2 : List Val} (h : l1 ++ l2 = ws.ma
     rw [List.drop_left' rfl, ← List.map_drop] at h2
     exact h2
 
-theorem lookup_of_map_fst_head {fn : String} {v : Val} {frest : List (String × Val)} :
-    ((fn, v) :: frest).lookup fn = some v := by simp [List.lookup]
-
 theorem lookup_of_not_mem_fst {x y : String} {v : Val} {frest : List (String × Val)} (hne : x ≠ y) :
     ((x, v) :: frest).lookup y = frest.lookup y := by
   simp [List.lookup, show (y == x) = false from beq_false_of_ne hne.symm]

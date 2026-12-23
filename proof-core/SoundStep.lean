@@ -106,14 +106,6 @@ theorem regIndex_lt {name : String} {r : Nat} (h : regIndex name = some r) : r <
     have := indexOf_lt name regNamesArm 0 r h
     simpa [regNamesArm] using this
 
-theorem regOf_lt {bind : Bind} {n : String} {r : Nat} (h : regOf bind n = some r) : r < 32 := by
-  unfold regOf at h
-  split at h
-  · cases hb : bind.lookup n with
-    | none => simp [hb] at h
-    | some x => simp [hb] at h; exact regIndex_lt h
-  · exact regIndex_lt h
-
 /-- The register the verifier reads a name as: the register the machine reads it as, and one the function's
 machine has. -/
 theorem Ctx.regOf_some {ctx : Ctx} {bind : Bind} {n : String} {r : Nat} (h : ctx.regOf bind n = some r) :
@@ -3040,17 +3032,6 @@ private theorem orValue_sound {ctx : Ctx} {s0 : State} {s s' : Sym} {x y : Row} 
       next =>
         exact symOrKnown_sound h H wf xa xb hx hy
 
-/-- The 64-bit mask ending in six zero bits rounds an address down to a multiple of 64. -/
-theorem align64_mask {x : Nat} (hx : x < M64) : x &&& (M64 - 64) = 64 * (x / 64) := by
-  have div : (x &&& (M64 - 64)) / 64 = x / 64 := by
-    change (x &&& (M64 - 64)) / 2 ^ 6 = _
-    rw [Nat.and_div_two_pow, show (M64 - 64) / (2 ^ 6) = 2 ^ 58 - 1 by decide]
-    exact Nat.and_two_pow_sub_one_of_lt_two_pow (by unfold M64 at hx; omega)
-  have rem : (x &&& (M64 - 64)) % 64 = 0 := by
-    change (x &&& (M64 - 64)) % (2 ^ 6) = 0
-    rw [Nat.and_mod_two_pow, show (M64 - 64) % (2 ^ 6) = 0 by decide, Nat.and_zero]
-  omega
-
 theorem maskSpan_spec {m : Int} {k w : Nat} (h : maskSpan m = some (k, w)) :
     k < 64 ∧ 1 ≤ w ∧ k + w ≤ 64 ∧ m = (((2 ^ w - 1) * 2 ^ k : Nat) : Int) := by
   unfold maskSpan at h
@@ -3785,28 +3766,6 @@ theorem knownXorEq_mem {facts : List Row} {x y : Row} :
     simp only [knownXorEq] at h
     obtain ⟨xa, ya, hm, heq⟩ := knownXorEq_mem h
     exact ⟨xa, ya, List.mem_cons_of_mem _ hm, heq⟩
-
-theorem knownXor_mem {x y : Row} : ∀ {l : List Known} {v : Nat}, knownXor x y l = some v → Known.xor v x y ∈ l ∨ Known.xor v y x ∈ l
-  | [], _, h => by simp [knownXor] at h
-  | .xor v' x' y' :: more, v, h => by
-    simp only [knownXor] at h
-    split at h
-    next eq =>
-      simp only [Option.some.injEq] at h; subst h
-      rcases eq with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-      · exact Or.inl (List.mem_cons_self ..)
-      · exact Or.inr (List.mem_cons_self ..)
-    next =>
-      rcases knownXor_mem h with m | m
-      · exact Or.inl (List.mem_cons_of_mem _ m)
-      · exact Or.inr (List.mem_cons_of_mem _ m)
-  | .load .. :: _, _, h | .or .. :: _, _, h | .and .. :: _, _, h | .mul64 .. :: _, _, h | .held .. :: _, _, h | .heldB .. :: _, _, h
-  | .div .. :: _, _, h | .use .. :: _, _, h | .record .. :: _, _, h
-  | .word32 .. :: _, _, h | .rotr .. :: _, _, h | .termVal .. :: _, _, h => by
-    simp only [knownXor] at h
-    rcases knownXor_mem h with m | m
-    · exact Or.inl (List.mem_cons_of_mem _ m)
-    · exact Or.inr (List.mem_cons_of_mem _ m)
 
 private theorem varIdx_ev_eq : ∀ (cs : List Int) (k v : Nat) (ρ : Nat → Int),
     varIdx cs k = some v → Arithmetic.dot cs (fun j => ρ (k + j)) = ρ v

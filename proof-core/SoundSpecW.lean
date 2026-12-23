@@ -64,8 +64,6 @@ inductive WDen (ctx : Ctx) (s0 : State) (ρ : Nat → Int) (T : List Node) : WVa
 section
 variable {ctx : Ctx} {s0 : State} {ρ : Nat → Int} {T : List Node}
 
-theorem WDen.int_inv {n : Int} {a : Val} (h : WDen ctx s0 ρ T (.int n) a) : a = .int n := by cases h; rfl
-theorem WDen.bool_inv {b : Bool} {a : Val} (h : WDen ctx s0 ρ T (.bool b) a) : a = .bool b := by cases h; rfl
 theorem WDen.list_inv {l : List WVal} {a : Val} (h : WDen ctx s0 ρ T (.list l) a) : ∃ l', a = .list l' := by
   cases h with
   | nil => exact ⟨_, rfl⟩
@@ -924,14 +922,19 @@ private theorem wbinBitNumInt_sound {ctx : Ctx} {s0 : State} {ρ : Nat → Int} 
           have r0 := knownNonneg_sound H hn
           exact ⟨.int (ev ρ r), by simp [binop, r0, Int.max_eq_left r0], WDen.num r⟩
         next =>
-          cases hk : knownXor r (Lin.const m) s.known with
+          cases hk : knownXorEq s.facts r (Lin.const m) s.known with
           | none => simp [hk] at h
           | some v =>
             simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
+            obtain ⟨xa, ya, mm, heq⟩ := knownXorEq_mem hk
+            obtain ⟨g1, g2, g3⟩ := H.known _ mm
             have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ (Lin.const m) ∧ ρ v = (((ev ρ r).toNat ^^^ (ev ρ (Lin.const m)).toNat : Nat) : Int) := by
-              rcases knownXor_mem hk with mm | mm
-              · exact H.known _ mm
-              · obtain ⟨g1, g2, g3⟩ := H.known _ mm
+              rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
+              · rw [plainEq_sound hx' ρ H.facts] at g1 g3
+                rw [plainEq_sound hy' ρ H.facts] at g2 g3
+                exact ⟨g1, g2, g3⟩
+              · rw [plainEq_sound hx' ρ H.facts] at g1 g3
+                rw [plainEq_sound hy' ρ H.facts] at g2 g3
                 exact ⟨g2, g1, by rw [g3, Nat.xor_comm]⟩
             rw [ev_const] at hv
             refine ⟨.int (((ev ρ r).toNat ^^^ m.toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
@@ -1257,14 +1260,19 @@ theorem wbin_sound (H : Holds ctx s0 ρ s st) (wf : WF ctx s) {op : String} {x y
               subst heq
               exact ⟨.int 0, by simp [binop, r0], by simpa [ev_const] using WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.const 0)⟩
             next =>
-              cases hk : knownXor r y2 s.known with
+              cases hk : knownXorEq s.facts r y2 s.known with
               | none => simp [hk] at h
               | some v =>
                 simp only [hk, Option.map_some, Option.some.injEq] at h; subst h
+                obtain ⟨xa, ya, mm, heq⟩ := knownXorEq_mem hk
+                obtain ⟨g1, g2, g3⟩ := H.known _ mm
                 have hv : 0 ≤ ev ρ r ∧ 0 ≤ ev ρ y2 ∧ ρ v = (((ev ρ r).toNat ^^^ (ev ρ y2).toNat : Nat) : Int) := by
-                  rcases knownXor_mem hk with m | m
-                  · exact H.known _ m
-                  · obtain ⟨g1, g2, g3⟩ := H.known _ m
+                  rcases heq with ⟨hx', hy'⟩ | ⟨hx', hy'⟩
+                  · rw [plainEq_sound hx' ρ H.facts] at g1 g3
+                    rw [plainEq_sound hy' ρ H.facts] at g2 g3
+                    exact ⟨g1, g2, g3⟩
+                  · rw [plainEq_sound hx' ρ H.facts] at g1 g3
+                    rw [plainEq_sound hy' ρ H.facts] at g2 g3
                     exact ⟨g2, g1, by rw [g3, Nat.xor_comm]⟩
                 refine ⟨.int (((ev ρ r).toNat ^^^ (ev ρ y2).toNat : Nat) : Int), by simp [binop, hv.1, hv.2.1], ?_⟩
                 have := WDen.num (ctx := ctx) (s0 := s0) (ρ := ρ) (T := s.terms) (Lin.var v)

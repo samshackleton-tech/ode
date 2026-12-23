@@ -122,31 +122,6 @@ theorem placeW_den {p : Program} (E : Setting ctx p s0) (pl : Place) (H : Holds 
 
 end
 
-/-! ## A use of a definition, turned inside out -/
-
-/-- The value of a use of a definition of the specification is the value of the definition's text, with the
-values of the things it is used with under its names. -/
-theorem Value.call_inv {defs : List Def} {env : List (String × Val)} {f : String} {args : SExpr} {v : Val}
-    (hlen : (f == "len") = false) (hown : own.contains f = false) (h : Value defs env (.call f args) v) :
-    ∃ d as fuel, findDef defs f = some d ∧ evalList (evalSpec defs fuel env) args = some as ∧
-      d.params.length = as.length ∧ evalSpec defs fuel (d.params.zip as) d.body = some v := by
-  obtain ⟨fuel, hf⟩ := h
-  cases fuel with
-  | zero => simp [evalSpec] at hf
-  | succ fuel =>
-    simp only [evalSpec] at hf
-    cases hl : evalList (evalSpec defs fuel env) args with
-    | none => simp [hl] at hf
-    | some as =>
-      simp only [hl, hlen, hown, Bool.false_eq_true, if_false] at hf
-      cases hd : findDef defs f with
-      | none => simp [hd] at hf
-      | some d =>
-        simp only [hd] at hf
-        split at hf
-        next hp => exact ⟨d, as, fuel, rfl, hl, by simpa using hp, hf⟩
-        next => simp at hf
-
 /-! ## Lists by their places -/
 
 theorem lookup_map_mem {α : Type} (a : α → Nat) (b : α → List Nat) {x : Nat} {ids : List Nat} : ∀ {xs : List α},

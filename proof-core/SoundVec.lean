@@ -1689,12 +1689,6 @@ theorem symMemWords_sound {ctx : Ctx} {p : Program} {s0 st : State} {ρ : Nat �
 
 /-! ## The four words a row sets a vector register to -/
 
-theorem isConst_constant {a : Row} {k : Int} (h : Lin.isConst a = some k) : k = a.constant := by
-  unfold Lin.isConst at h
-  split at h
-  next => injection h with h; exact h.symm
-  next => contradiction
-
 theorem vec4_getD {f : Nat → Nat} {k : Nat} (hk : k < 4) : [f 0, f 1, f 2, f 3].getD k 0 = f k := by
   rcases lt4 hk with rfl | rfl | rfl | rfl <;> rfl
 
@@ -2721,11 +2715,6 @@ theorem getD4_1 {α : Type} (a b c d z : α) : [a, b, c, d].getD 1 z = b := rfl
 theorem getD4_2 {α : Type} (a b c d z : α) : [a, b, c, d].getD 2 z = c := rfl
 theorem getD4_3 {α : Type} (a b c d z : α) : [a, b, c, d].getD 3 z = d := rfl
 theorem range4_map {α : Type} (f : Nat → α) : (List.range 4).map f = [f 0, f 1, f 2, f 3] := rfl
-
-theorem wSha256s0_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab} {a r : Nat}
-    (h : wSha256s0 a t = (r, t')) (ok : TableOk nv t.list) (ha : a < t.list.length) :
-    Step inp ρ nv t.list t'.list r (sha256s0 (den inp ρ t.list a)) := by
-  have s := wSha256s0_step (inp := inp) (ρ := ρ) ok ha; rw [h] at s; exact s
 
 theorem wSha256s1_step_eq {inp : Nat → Nat → Nat} {ρ : Nat → Int} {nv : Nat} {t t' : Tab} {a r : Nat}
     (h : wSha256s1 a t = (r, t')) (ok : TableOk nv t.list) (ha : a < t.list.length) :

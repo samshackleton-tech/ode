@@ -5153,15 +5153,6 @@ theorem verifyOne_trace_sound_at (world : List Program) (ctx : Ctx) (p : Program
 
 /-! ## Single-run mark-tracked soundness (`Runs`) for constant-time conditional select (`cmov`/`csel`) -/
 
-theorem retReg_of_resultFollowsTrace {c : Contract} (h : c.resultFollowsTrace = true) : c.retReg = 0 := by
-  unfold Contract.resultFollowsTrace at h
-  have hr : c.result.isSome = true := (Bool.and_eq_true _ _ |>.mp h).1
-  unfold Contract.retReg
-  cases c.customRet with
-  | none => rfl
-  | some r => simp [hr]
-
-
 /-- Reusable post-call `Alike` lemma: if `sta`/`stb` are `Alike` with `RSP` unmarked, and the callee's
 postconditions hold on `s2a`/`s2b` with matching traces (and matching `c.retReg` when `cr = true`), then
 `backFrom c.keeps sta { s2a with marks := postCallMarks c cr ... }` and its counterpart are `Alike`. -/

@@ -64,14 +64,14 @@ def readInt (text : String) : Option Int :=
   | '-' :: cs => (nat cs).map fun n => -(n : Int)
   | cs => (nat cs).map fun n => (n : Int)
 
-/-- What may depend on a secret: a mark (`true`) on each general register, on the two flags, and on each
+/-- What may depend on values kept out of the trace: a mark (`true`) on each general register, on the two flags, and on each
 byte of memory. (A vector register has no mark of its own: it is always taken as marked.) The marks do
 nothing to what an instruction computes. They are moved as values are moved, so that a value that is not
 marked has been computed from values not marked alone.
 
 A general register has a second mark, for its lowest byte (`low`). It is looked at only where the register
 is marked: such a register may still have a lowest byte that is not (`mov al, 7` into a register that holds
-a secret), and what is worked out of that byte alone is then not marked. -/
+a value kept out of the trace), and what is worked out of that byte alone is then not marked. -/
 structure Marks where
   reg : Nat → Bool := fun _ => false
   zf : Bool := false
@@ -94,7 +94,7 @@ structure State where
                            -- mask's sixteen bits, each a lane (0: the bit is not set; a compare writes 0 or 1)
   data : Nat → Nat         -- where the read-only data of each object file of the program lies, by the file's
                            -- number (no instruction changes it)
-  marks : Marks := {}      -- what may depend on a secret
+  marks : Marks := {}      -- what may depend on values kept out of the trace
   trace : List (Nat × Nat) := []    -- what has been observed so far, the oldest first: (an instruction's address, 0); (an address touched, how many bytes)
 
 /-- The bytes a function may read, and may write. -/
@@ -566,7 +566,7 @@ def lowOnly (bind : Bind) (f : String) (args : List Expr) : Option Nat :=
   else none
 
 mutual
-  /-- May what an expression stands for depend on a secret? A number of the instruction: no. A general
+  /-- May what an expression stands for depend on values kept out of the trace? A number of the instruction: no. A general
   register: its mark. The lowest byte of a general register: only if the register is marked and that byte
   is. A vector register, a lane of one, `unknown`: yes. Memory: yes if a byte read is
   marked, or anything its address is made of. Anything else: if anything it is made of may. -/
@@ -660,14 +660,14 @@ def quietStmt (bind : Bind) (s : State) (st : Stmt) : Bool :=
         | _ => true
     | none => true
 
-/-- May the lowest byte of what an expression stands for depend on a secret? Of `setlow8(x, w)`, whose
+/-- May the lowest byte of what an expression stands for depend on values kept out of the trace? Of `setlow8(x, w)`, whose
 lowest byte is `w`'s: as `w` may. Of anything else: as the whole may. -/
 def lowMark (bind : Bind) (s : State) : Expr → Bool
   | .call f [x, w] => if f == "setlow8" then exprMark bind s w else exprMark bind s (.call f [x, w])
   | e => exprMark bind s e
 
 /-- The marks after a statement, `s` being the state before it: what is set is marked if what it is set
-from may depend on a secret. A general register's lowest byte is marked by `lowMark`. A vector register has
+from may depend on values kept out of the trace. A general register's lowest byte is marked by `lowMark`. A vector register has
 no mark; the memory a vector is stored to is marked. -/
 def marksAfter (bind : Bind) (s : State) (st : Stmt) : Marks :=
   match stmtParts st with
