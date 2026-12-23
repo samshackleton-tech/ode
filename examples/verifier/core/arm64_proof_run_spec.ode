@@ -1,0 +1,30 @@
+// Pure-Ode AArch64 symbolic execution + 254-bit Farkas proof-stream verifier spec.
+//
+// Composes four verified pure-Ode verifier cores:
+//   1. `arm64_tab_parse` (`ps`)  — parse raw `arm64/arm64.tab`
+//   2. `arm64_tab_decode`        — table-driven AArch64 word decoder
+//   3. `arm64_sym_bridge` (`bs`) + `sym_exec` (`sx`) — symbolic execution + noninterference
+//   4. `row` (`rs`)              — 254-bit sparse linear-arithmetic Farkas proof verifier
+
+use ps = "arm64_tab_parse_spec.ode"
+use sx = "sym_exec_spec.ode"
+use bs = "arm64_sym_bridge_spec.ode"
+use rs = "row_spec.ode"
+
+spec fn state_err(st: [4096]u8) -> u64 {
+    u64(st[0])
+}
+
+spec fn proof_run_verdict(tab_src: []u8, code: []u8, proof: []u8) -> u64 {
+    let e = state_err(
+        bs.run_with_tab(
+            sx.init_state(sx.zero_arena()),
+            ps.parse_all(bs.zero8192(), tab_src),
+            code,
+            0,
+        )
+    )
+    if e != 0 { e }
+    else if rs.check_row_stream_spec(proof) == 0 { 6 }
+    else { 0 }
+}
