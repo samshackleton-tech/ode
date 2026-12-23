@@ -1,0 +1,79 @@
+// Pure-Ode 4-layer table-driven x86-64 ELF64 `.o` gate spec (`2 >> 1` exact twin
+// of `arm64_obj_gate_spec.ode`, zero `.btab` compiler or hardcoded x86 decoder table).
+//
+// Composes four verified pure-Ode subsystems:
+//   1. `elf_gate` (`es`)       — ELF64 ET_REL, EM_X86_64 (62), `accord_<want>`, 0 external syms
+//   2. `acc_parse` (`ap`)      — Accord contract syntax check on `.accord`
+//   3. `proof_row_gate` (`pgs`)— `.accord.proof` bundle/S-expr + every 254-bit Farkas `q` row
+//   4. `x86_tab_text` (`ts`)   — parse raw `core/x86.tab` & decode every `.text` instruction
+//
+// Verdict codes:
+//   0 = all 4 layers + live 254-bit Farkas proofs pass
+//   1 = ELF64 / symbol / section / e_machine != 62 check failed (`elf_gate`)
+//   2 = `.accord` contract syntax check failed (`acc_parse`)
+//   3 = `.accord.proof` bundle or 254-bit Farkas `q` check failed (`proof_row_gate`)
+//   4 = `.text` table-driven x86-64 decode check failed (`x86_tab_text`)
+
+use es = "../../gate/elf_spec.ode"
+use ls = "acc_lex_spec.ode"
+use ap = "acc_parse_spec.ode"
+use pgs = "proof_row_gate_spec.ode"
+use ts = "x86_tab_text_spec.ode"
+
+spec fn sec_hdr_off(elf: []u8, kind: nat) -> nat {
+    let shoff = es.rd_u64(elf, 40)
+    let shnum = es.rd_u16(elf, 60)
+    let shstr = es.rd_u16(elf, 62)
+    if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf.len
+        || shnum * 64 > elf.len - shoff || shstr == 0 || shstr >= shnum {
+        0
+    } else {
+        let st_h = shoff + shstr * 64
+        let st_off = es.rd_u64(elf, st_h + 24)
+        let st_sz = es.rd_u64(elf, st_h + 32)
+        if st_off > elf.len || st_sz == 0 || st_sz > elf.len - st_off {
+            0
+        } else {
+            let idx = es.find_sec_kind(elf, shoff, shnum, st_off, st_off + st_sz, kind, 1)
+            if idx == 0 || idx >= shnum { 0 } else { shoff + idx * 64 }
+        }
+    }
+}
+
+spec fn acc_ok(acc: []u8) -> u64 {
+    ap.acc_summary_byte(ap.parse_acc_arena_from(ls.zero_ast(), acc), 0)
+}
+
+spec fn check_x86_tab_obj(elf: []u8, want: [52]u8, tab_src: []u8) -> u64 {
+    if elf.len < 64 || elf.len > 1769472 { 1 }
+    else if es.rd_u16(elf, 18) != 62 { 1 }
+    else if es.elf_gate_ok(elf, want) == 0 { 1 }
+    else {
+        let th = sec_hdr_off(elf, 0)
+        let ah = sec_hdr_off(elf, 1)
+        let ph = sec_hdr_off(elf, 2)
+        if th == 0 || ah == 0 || ph == 0 || th + 40 > elf.len || ah + 40 > elf.len || ph + 40 > elf.len { 1 }
+        else {
+            let t_off = es.rd_u64(elf, th + 24)
+            let t_sz = es.rd_u64(elf, th + 32)
+            let a_off = es.rd_u64(elf, ah + 24)
+            let a_sz = es.rd_u64(elf, ah + 32)
+            let p_off = es.rd_u64(elf, ph + 24)
+            let p_sz = es.rd_u64(elf, ph + 32)
+            if t_off > elf.len || t_sz == 0 || t_sz > elf.len - t_off
+                || a_off > elf.len || a_sz == 0 || a_sz > elf.len - a_off
+                || p_off > elf.len || p_sz == 0 || p_sz > elf.len - p_off
+                || p_sz > 1048576 {
+                1
+            } else if acc_ok(elf[a_off..a_off + a_sz]) == 0 {
+                2
+            } else if pgs.verify_proof_section_spec(elf[p_off..p_off + p_sz]) == 0 {
+                3
+            } else if ts.check_text(tab_src, elf[t_off..t_off + t_sz], 0) == 0 {
+                4
+            } else {
+                0
+            }
+        }
+    }
+}
