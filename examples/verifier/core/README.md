@@ -65,6 +65,7 @@ wrapper, its target input, and its test suite.
 | `obj_gate_both.ode` | `obj_gate_check` | Combined dual-ISA x86-64 & AArch64 `.o` | `test_obj_gate_both.py` |
 | `carol_fn_verify.ode` | `carol_fn_verify_check` | Carol raw `.acc` + raw `.tab` + x86-64 / AArch64 machine code + proof bundle | `test_carol_fn_verify.py` |
 | `elf_carol_verify.ode` | `elf_carol_verify_check` | 5-layer dual-ISA ELF64 `.o` symbolic verifier (`EM_X86_64` & `EM_AARCH64`) | `test_elf_carol_verify.py` |
+| `compose_verify.ode` | `compose_verify_check` | Two-object Bob-before-Alice ELF64 `.o` composition & `.rela.text` relocation-link verifier (`EM_X86_64` & `EM_AARCH64`) | `test_compose_verify.py` |
 | `proof_row_exec.ode` | `proof_row_filter` | Standalone `./ode-proof-gate` (`ET_EXEC`, raw `.accord.proof` on stdin) | `test_proof_row_exec.py` |
 | `x86_obj_exec.ode` | `x86_obj_filter` | Standalone `./ode-x86-gate` (`ET_EXEC`, `want \|\| x86-64 .o` on stdin) | `test_x86_obj_exec.py` |
 | `arm64_obj_exec.ode` | `arm64_obj_filter` | Standalone `./ode-arm64-gate` (`ET_EXEC`, `want \|\| tab_len \|\| arm64.tab \|\| arm64 .o`) | `test_arm64_obj_exec.py` |
@@ -72,6 +73,7 @@ wrapper, its target input, and its test suite.
 | `cfg_both_exec.ode` | `cfg_both_filter` | Standalone `./ode-cfg-verify` (`ET_EXEC`, raw `.tab` + x86-64 / AArch64 CFG + Farkas) | `test_cfg_both_exec.py` |
 | `carol_fn_exec.ode` | `carol_fn_filter` | Standalone `./ode-verify-carol` (`ET_EXEC`, Carol `.acc` + raw `.tab` + x86-64 / AArch64 code) | `test_carol_fn_exec.py` |
 | `elf_carol_exec.ode` | `elf_carol_filter` | Standalone `./ode-elf-verify` (`ET_EXEC`, 5-layer dual-ISA ELF64 `.o` symbolic verifier) | `test_elf_carol_exec.py` |
+| `compose_exec.ode` | `compose_filter` | Standalone `./ode-compose-verify` (`ET_EXEC`, two-object Bob-before-Alice ELF64 `.o` composition verifier) | `test_compose_exec.py` |
 
 ## Independent Lean 4 soundness proofs
 

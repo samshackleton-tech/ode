@@ -1,0 +1,355 @@
+// Pure-Ode two-object Bob-before-Alice ELF64 composition verifier spec (`needs=none`,
+// `2 >> 1`: BOTH x86-64 `EM_X86_64` and AArch64 `EM_AARCH64`!).
+//
+// Directly implements `ElfCarolModel.bob_alice_compose_sound`:
+//   1. Independently verifies Alice's standalone ELF64 `.o` (`alice_elf`) against Carol's
+//      chosen 52-char Accord CID `want_alice` via `elf_carol_verify` and extracts Alice's
+//      verified return constant `alice_val` from Alice's `.accord` section.
+//   2. Verifies Bob's caller ELF64 `.o` (`bob_elf`) structure (`e_machine == alice_mach`,
+//      single global export `"accord_" ++ want_bob`, single `SHN_UNDEF` import
+//      `"accord_" ++ want_alice`, zero other external symbols, and every `.rela.text`
+//      entry targeting ONLY `"accord_" ++ want_alice` at an actual `CALL`/`BL` opcode).
+//   3. Verifies Bob's BLAKE3-256 contract-ID binding (`want_bob`), `.accord.proof` bundle
+//      & 254-bit Farkas rows, evaluates Bob's `.accord` AST -> `bob_val`, decodes Bob's
+//      `.text` from raw `.tab`, and symbolically verifies Bob's CFG with Bob's `CALL`/`BL`
+//      bound ONLY to Alice's verified contract `(callee_val = alice_val)` (`op = 23`).
+//
+// `bundle` layout (`>= 188` bytes):
+//   - `0..52`:   `want_bob` (Carol's 52-char CID for Bob)
+//   - `52..104`: `want_alice` (Carol's 52-char CID for Alice)
+//   - `104..108`: `tab_len: u32` (`>= 1`, `<= 262144`)
+//   - `108..112`: `alice_req_len: u32` (`>= 72`, `<= 1048576`)
+//   - `112..116`: `bob_elen: u32` (`<= 512`)
+//   - `116 .. 116 + tab_len`: raw ISA table (`core/x86.tab` or `arm64/arm64.tab`)
+//   - `+ alice_req_len`: Alice's `elf_carol_verify` `req_buf` (starts with `want_alice`)
+//   - `+ bob_elen`: Bob's `.accord` eval env
+//   - `..`: Bob's CFG `proof_buf` (`>= 16` B)
+
+use es = "../../gate/elf_spec.ode"
+use aog = "arm64_obj_gate_spec.ode"
+use acs = "acc_cid_gate_spec.ode"
+use pgs = "proof_row_gate_spec.ode"
+use cfv = "carol_fn_verify_spec.ode"
+use ecv = "elf_carol_verify_spec.ode"
+
+spec fn copy_cid52(b: []u8, base: nat) -> [52]u8 {
+    [b[base + k] for k in 0..52]
+}
+
+spec fn cid52_eq_at(b: []u8, base: nat, want: [52]u8, k: nat) -> u64
+    decreases 52 - k
+{
+    if k >= 52 { 1 }
+    else if base + k >= b.len || b[base + k] != want[k] { 0 }
+    else { cid52_eq_at(b, base, want, k + 1) }
+}
+
+// Validate one symbol `k in 1..nsyms` of Bob's `.symtab`:
+//   - Global defined (`bind=1, shndx!=0`): must be `FUNC` in `.text`, name == `"accord_" ++ want_bob`
+//   - Global undef (`bind=1, shndx==0`):   must have name == `"accord_" ++ want_alice`
+//   - Local (`bind=0`):                    must be defined (`shndx != 0`), bounded if in `.text`
+spec fn bob_sym_ok_one(
+    elf: []u8, want_bob: [52]u8, want_alice: [52]u8,
+    sym_off: nat, str_off: nat, str_end: nat, text_idx: nat, text_sz: nat, k: nat,
+) -> u64 {
+    let e = sym_off + 24 * k
+    let st_name = es.rd_u32(elf, e)
+    let st_info = elf[e + 4]
+    let st_bind = st_info / 16
+    let st_type = st_info % 16
+    let st_shndx = es.rd_u16(elf, e + 6)
+    let st_val = es.rd_u64(elf, e + 8)
+    let st_sz = es.rd_u64(elf, e + 16)
+    if st_name >= str_end - str_off { 0 }
+    else {
+        let np = str_off + st_name
+        let ne = es.cstr_end(elf, np, str_end)
+        if ne < np || ne >= str_end { 0 }
+        else if st_bind == 0 {
+            if st_shndx == 0 { 0 }
+            else if st_shndx == text_idx && (st_val > text_sz || st_sz > text_sz - st_val) { 0 }
+            else { 1 }
+        } else if st_bind == 1 {
+            if st_shndx == 0 {
+                es.is_ode_cid_name(elf, np, ne, want_alice)
+            } else {
+                if st_type != 2 || st_shndx != text_idx || st_sz == 0
+                    || st_val > text_sz || st_sz > text_sz - st_val { 0 }
+                else { es.is_ode_cid_name(elf, np, ne, want_bob) }
+            }
+        } else { 0 }
+    }
+}
+
+spec fn bob_all_syms_ok(
+    elf: []u8, want_bob: [52]u8, want_alice: [52]u8,
+    sym_off: nat, nsyms: nat, str_off: nat, str_end: nat, text_idx: nat, text_sz: nat, k: nat,
+) -> u64
+    decreases nsyms - k
+{
+    if k >= nsyms { 1 }
+    else if bob_sym_ok_one(elf, want_bob, want_alice, sym_off, str_off, str_end, text_idx, text_sz, k) == 0 { 0 }
+    else { bob_all_syms_ok(elf, want_bob, want_alice, sym_off, nsyms, str_off, str_end, text_idx, text_sz, k + 1) }
+}
+
+// Count global defined symbols (`kind=0`) or global `SHN_UNDEF` symbols (`kind=1`).
+spec fn count_bob_globals(elf: []u8, sym_off: nat, nsyms: nat, want_undef: nat, k: nat) -> u64
+    decreases nsyms - k
+{
+    if k >= nsyms { 0 }
+    else {
+        let e = sym_off + 24 * k
+        let bind = elf[e + 4] / 16
+        let shndx = es.rd_u16(elf, e + 6)
+        let hit = if bind == 1 && ((want_undef == 1 && shndx == 0) || (want_undef == 0 && shndx != 0)) { 1 } else { 0 }
+        hit + count_bob_globals(elf, sym_off, nsyms, want_undef, k + 1)
+    }
+}
+
+// Find symbol index `k in 1..nsyms` of the unique global `SHN_UNDEF` symbol (`0` if absent).
+spec fn find_undef_sym(elf: []u8, sym_off: nat, nsyms: nat, k: nat) -> u64
+    decreases nsyms - k
+{
+    if k >= nsyms { 0 }
+    else {
+        let e = sym_off + 24 * k
+        let bind = elf[e + 4] / 16
+        let shndx = es.rd_u16(elf, e + 6)
+        if bind == 1 && shndx == 0 { k }
+        else { find_undef_sym(elf, sym_off, nsyms, k + 1) }
+    }
+}
+
+// Validate one 24-byte `Elf64_Rela` entry on `.text`: must target `alice_sym` ONLY,
+// with a call relocation type and an actual `CALL`/`BL` opcode at `r_off` in `.text`.
+spec fn bob_rela_entry_ok(
+    elf: []u8, mach: nat, rela_off: nat, text_off: nat, text_sz: nat, alice_sym: nat, r: nat,
+) -> u64 {
+    let e = rela_off + 24 * r
+    let r_off = es.rd_u64(elf, e)
+    let r_type = es.rd_u32(elf, e + 8)
+    let r_sym = es.rd_u32(elf, e + 12)
+    if text_sz < 4 || r_off > text_sz - 4 || r_sym != alice_sym { 0 }
+    else if mach == 62 {
+        if (r_type == 4 || r_type == 2) && r_off >= 1 && elf[text_off + r_off - 1] == 232 { 1 }
+        else { 0 }
+    } else if mach == 183 {
+        if r_type == 283 && (r_off % 4) == 0 && (es.rd_u32(elf, text_off + r_off) / 67108864) == 37 { 1 }
+        else { 0 }
+    } else { 0 }
+}
+
+spec fn bob_all_rela_entries_ok(
+    elf: []u8, mach: nat, rela_off: nat, nrel: nat, text_off: nat, text_sz: nat, alice_sym: nat, r: nat,
+) -> u64
+    decreases nrel - r
+{
+    if r >= nrel { 1 }
+    else if bob_rela_entry_ok(elf, mach, rela_off, text_off, text_sz, alice_sym, r) == 0 { 0 }
+    else { bob_all_rela_entries_ok(elf, mach, rela_off, nrel, text_off, text_sz, alice_sym, r + 1) }
+}
+
+// Validate every relocation section of Bob's `.o`: forbid `SHT_REL` on `.text`, and
+// validate every `SHT_RELA` targeting `.text` strictly against `alice_sym`.
+// `rmeta = mach + text_idx * 65536 + sym_idx * 16777216`.
+spec fn bob_rela_sec_ok_one(
+    elf: []u8, rmeta: u64, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat,
+    text_off: nat, text_sz: nat, alice_sym: nat, i: nat,
+) -> u64 {
+    let mach = rmeta % 65536
+    let text_idx = (rmeta / 65536) % 256
+    let sym_idx = (rmeta / 16777216) % 256
+    let h = shoff + 64 * i
+    let sh_type = es.rd_u32(elf, h + 4)
+    let sh_off = es.rd_u64(elf, h + 24)
+    let sh_size = es.rd_u64(elf, h + 32)
+    let sh_link = es.rd_u32(elf, h + 40)
+    let sh_info = es.rd_u32(elf, h + 44)
+    let sh_ent = es.rd_u64(elf, h + 56)
+    let tgt_ro = if sh_info > 0 && sh_info < shnum { es.sec_is_kind(elf, shoff, shstr_off, shstr_end, sh_info, 4) } else { 0 }
+    if sh_type == 9 {
+        if sh_info == text_idx || tgt_ro == 1 { 0 } else { 1 }
+    } else if sh_type == 4 {
+        if tgt_ro == 1 { 0 }
+        else if sh_info == text_idx {
+            if sh_link != sym_idx || sh_ent != 24 || sh_size == 0
+                || sh_off > elf.len || sh_size > elf.len - sh_off { 0 }
+            else {
+                let nrel = sh_size / 24
+                if 24 * nrel != sh_size { 0 }
+                else { bob_all_rela_entries_ok(elf, mach, sh_off, nrel, text_off, text_sz, alice_sym, 0) }
+            }
+        } else { 1 }
+    } else { 1 }
+}
+
+spec fn bob_all_relas_ok(
+    elf: []u8, rmeta: u64, shoff: nat, shnum: nat, shstr_off: nat, shstr_end: nat,
+    text_off: nat, text_sz: nat, alice_sym: nat, i: nat,
+) -> u64
+    decreases shnum - i
+{
+    if i >= shnum { 1 }
+    else if bob_rela_sec_ok_one(elf, rmeta, shoff, shnum, shstr_off, shstr_end, text_off, text_sz, alice_sym, i) == 0 { 0 }
+    else { bob_all_relas_ok(elf, rmeta, shoff, shnum, shstr_off, shstr_end, text_off, text_sz, alice_sym, i + 1) }
+}
+
+// Count `SHT_RELA` sections targeting `.text` (must be exactly 1).
+spec fn count_text_rela(elf: []u8, shoff: nat, shnum: nat, text_idx: nat, i: nat) -> u64
+    decreases shnum - i
+{
+    if i >= shnum { 0 }
+    else {
+        let h = shoff + 64 * i
+        let hit = if es.rd_u32(elf, h + 4) == 4 && es.rd_u32(elf, h + 44) == text_idx { 1 } else { 0 }
+        hit + count_text_rela(elf, shoff, shnum, text_idx, i + 1)
+    }
+}
+
+// Full structural + cryptographic symbol/relocation link gate for Bob's `.o`.
+spec fn bob_elf_link_ok(elf: []u8, want_bob: [52]u8, want_alice: [52]u8, want_mach: nat) -> u64 {
+    if elf.len < 64 || elf.len > 8388608 || es.hdr_ok(elf) == 0 { 0 }
+    else if es.rd_u16(elf, 18) != want_mach { 0 }
+    else {
+        let shoff = es.rd_u64(elf, 40)
+        let shnum = es.rd_u16(elf, 60)
+        let shstr = es.rd_u16(elf, 62)
+        if shnum < 2 || shnum > 64 || shoff < 64 || shoff > elf.len
+            || 64 * shnum > elf.len - shoff || shstr == 0 || shstr >= shnum { 0 }
+        else {
+            let st_hdr = shoff + 64 * shstr
+            let shstr_off = es.rd_u64(elf, st_hdr + 24)
+            let shstr_sz = es.rd_u64(elf, st_hdr + 32)
+            if shstr_off > elf.len || shstr_sz == 0 || shstr_sz > elf.len - shstr_off { 0 }
+            else {
+                let shstr_end = shstr_off + shstr_sz
+                if es.all_secs_ok(elf, shoff, shnum, shstr_off, shstr_end, 1) == 0 { 0 }
+                else if es.count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, 0, 1) != 1 { 0 }
+                else if es.count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, 1, 1) != 1 { 0 }
+                else if es.count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, 2, 1) != 1 { 0 }
+                else if es.count_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, 3, 1) != 1 { 0 }
+                else {
+                    let text_idx = es.find_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, 0, 1)
+                    let sym_idx = es.find_sec_kind(elf, shoff, shnum, shstr_off, shstr_end, 3, 1)
+                    if text_idx >= shnum || sym_idx >= shnum { 0 }
+                    else {
+                        let text_hdr = shoff + 64 * text_idx
+                        let text_off = es.rd_u64(elf, text_hdr + 24)
+                        let text_sz = es.rd_u64(elf, text_hdr + 32)
+                        let sym_hdr = shoff + 64 * sym_idx
+                        let sym_off = es.rd_u64(elf, sym_hdr + 24)
+                        let sym_sz = es.rd_u64(elf, sym_hdr + 32)
+                        let str_idx = es.rd_u32(elf, sym_hdr + 40)
+                        if str_idx == 0 || str_idx >= shnum || sym_sz < 24 || sym_off > elf.len || sym_sz > elf.len - sym_off { 0 }
+                        else if text_off > elf.len || text_sz == 0 || text_sz > elf.len - text_off { 0 }
+                        else {
+                            let nsyms = sym_sz / 24
+                            let str_hdr = shoff + 64 * str_idx
+                            let str_off = es.rd_u64(elf, str_hdr + 24)
+                            let str_sz = es.rd_u64(elf, str_hdr + 32)
+                            if 24 * nsyms != sym_sz || str_sz == 0 || str_off > elf.len || str_sz > elf.len - str_off { 0 }
+                            else if es.sym0_ok(elf, sym_off) == 0 { 0 }
+                            else if count_bob_globals(elf, sym_off, nsyms, 0, 1) != 1 { 0 }
+                            else if count_bob_globals(elf, sym_off, nsyms, 1, 1) != 1 { 0 }
+                            else if bob_all_syms_ok(elf, want_bob, want_alice, sym_off, nsyms, str_off, str_off + str_sz, text_idx, text_sz, 1) == 0 { 0 }
+                            else {
+                                let alice_sym = find_undef_sym(elf, sym_off, nsyms, 1)
+                                if alice_sym == 0 || count_text_rela(elf, shoff, shnum, text_idx, 1) != 1 { 0 }
+                                else {
+                                    let rmeta = want_mach + text_idx * 65536 + sym_idx * 16777216
+                                    bob_all_relas_ok(elf, rmeta, shoff, shnum, shstr_off, shstr_end, text_off, text_sz, alice_sym, 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Extract Alice's verified return constant from `alice_elf`'s `.accord` section.
+spec fn alice_eval_val(alice_elf: []u8, alice_req: []u8) -> u64 {
+    if alice_elf.len < 64 || alice_elf.len > 8388608 || alice_req.len < 72 { 4294967296 }
+    else {
+        let ah = aog.sec_hdr_off(alice_elf, 1)
+        let elen = cfv.rd_u32_sl(alice_req, 52)
+        if ah == 0 || ah + 40 > alice_elf.len || elen > 512 || 56 + elen > alice_req.len { 4294967296 }
+        else {
+            let a_off = es.rd_u64(alice_elf, ah + 24)
+            let a_sz = es.rd_u64(alice_elf, ah + 32)
+            if a_off > alice_elf.len || a_sz == 0 || a_sz > alice_elf.len - a_off { 4294967296 }
+            else if elen == 0 { cfv.eval_want_val(alice_elf[a_off..a_off + a_sz], alice_req[0..0]) }
+            else { cfv.eval_want_val(alice_elf[a_off..a_off + a_sz], alice_req[56..56 + elen]) }
+        }
+    }
+}
+
+// End-to-end two-object Bob-before-Alice composition verification (`0` = shown, nonzero = refused).
+spec fn verify_compose_loaded(
+    bob_elf: []u8, alice_elf: []u8,
+    want_bob: [52]u8, want_alice: [52]u8, bundle: []u8,
+) -> u64 {
+    if bob_elf.len < 64 || bob_elf.len > 8388608 || alice_elf.len < 64 || alice_elf.len > 8388608
+        || bundle.len < 188 || bundle.len > 2097152 { 1 }
+    else {
+        let tab_len = cfv.rd_u32_sl(bundle, 104)
+        let areq_len = cfv.rd_u32_sl(bundle, 108)
+        let belen = cfv.rd_u32_sl(bundle, 112)
+        if tab_len == 0 || tab_len > 262144 || areq_len < 72 || areq_len > 1048576 || belen > 512
+            || 116 + tab_len + areq_len + belen + 16 > bundle.len { 1 }
+        else {
+            let areq_off = 116 + tab_len
+            if cid52_eq_at(bundle, areq_off, want_alice, 0) == 0 { 1 }
+            else {
+                let tab_src = bundle[116..areq_off]
+                let areq = bundle[areq_off..areq_off + areq_len]
+                let a_rc = ecv.verify_elf_carol_spec(alice_elf, tab_src, areq)
+                if a_rc != 0 { a_rc }
+                else {
+                    let mach = es.rd_u16(alice_elf, 18)
+                    let aval = alice_eval_val(alice_elf, areq)
+                    if (mach != 62 && mach != 183) || aval >= 4294967296 { 2 }
+                    else if bob_elf_link_ok(bob_elf, want_bob, want_alice, mach) == 0 { 1 }
+                    else {
+                        let th = aog.sec_hdr_off(bob_elf, 0)
+                        let ah = aog.sec_hdr_off(bob_elf, 1)
+                        let ph = aog.sec_hdr_off(bob_elf, 2)
+                        if th == 0 || ah == 0 || ph == 0
+                            || th + 40 > bob_elf.len || ah + 40 > bob_elf.len || ph + 40 > bob_elf.len { 1 }
+                        else {
+                            let t_off = es.rd_u64(bob_elf, th + 24)
+                            let t_sz = es.rd_u64(bob_elf, th + 32)
+                            let a_off = es.rd_u64(bob_elf, ah + 24)
+                            let a_sz = es.rd_u64(bob_elf, ah + 32)
+                            let p_off = es.rd_u64(bob_elf, ph + 24)
+                            let p_sz = es.rd_u64(bob_elf, ph + 32)
+                            if t_off > bob_elf.len || t_sz == 0 || t_sz > bob_elf.len - t_off
+                                || a_off > bob_elf.len || a_sz == 0 || a_sz > bob_elf.len - a_off
+                                || p_off > bob_elf.len || p_sz == 0 || p_sz > bob_elf.len - p_off || p_sz > 1048576 { 1 }
+                            else if acs.acc_cid_ok(bob_elf, a_off, a_sz, want_bob) == 0 { 2 }
+                            else if pgs.verify_proof_section_spec(bob_elf[p_off..p_off + p_sz]) == 0 { 3 }
+                            else {
+                                let benv_off = areq_off + areq_len
+                                let bprf_off = benv_off + belen
+                                let bval = if belen == 0 { cfv.eval_want_val(bob_elf[a_off..a_off + a_sz], bundle[0..0]) }
+                                           else { cfv.eval_want_val(bob_elf[a_off..a_off + a_sz], bundle[benv_off..bprf_off]) }
+                                if bval >= 4294967296 { 2 }
+                                else {
+                                    let vals = bval + aval * 4294967296
+                                    if mach == 62 { cfv.run_x86_call_eq(tab_src, bob_elf[t_off..t_off + t_sz], bundle[bprf_off..bundle.len], vals) }
+                                    else { cfv.run_arm64_call_eq(tab_src, bob_elf[t_off..t_off + t_sz], bundle[bprf_off..bundle.len], vals) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn verify_compose_spec(bob_elf: []u8, alice_elf: []u8, bundle: []u8) -> u64 {
+    if bundle.len < 188 { 1 }
+    else { verify_compose_loaded(bob_elf, alice_elf, copy_cid52(bundle, 0), copy_cid52(bundle, 52), bundle) }
+}
