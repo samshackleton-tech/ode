@@ -113,6 +113,28 @@ spec fn x86_rr_op(row_id: nat) -> nat {
     else { 0 }
 }
 
+// Map x86 `jcc` row offset `1..6` (`je, jne, jae, jb, ja, jbe`) to `cfg_verify` cond (`1..6`).
+spec fn x86_jcc_cond(idx: nat) -> nat {
+    if idx == 1 { 1 }
+    else if idx == 2 { 2 }
+    else if idx == 3 { 6 }
+    else if idx == 4 { 3 }
+    else if idx == 5 { 5 }
+    else if idx == 6 { 4 }
+    else { 0 }
+}
+
+// Map x86 `cmov*` row offset `1..6` (`cmove, cmovne, cmovb, cmovae, cmova, cmovbe`) to `cfg_verify` cond.
+spec fn x86_cmov_cond(idx: nat) -> nat {
+    if idx == 1 { 1 }
+    else if idx == 2 { 2 }
+    else if idx == 3 { 3 }
+    else if idx == 4 { 6 }
+    else if idx == 5 { 5 }
+    else if idx == 6 { 4 }
+    else { 0 }
+}
+
 spec fn lower_rex(p: [4096]u8, code: []u8, pos: nat, n: nat, packed: u64) -> [4096]u8 {
     let row_id = packed % 256
     let slot = (packed / 256) % 256
@@ -126,14 +148,24 @@ spec fn lower_rex(p: [4096]u8, code: []u8, pos: nat, n: nat, packed: u64) -> [40
             let m = u64(code[pos + 3])
             let d = ((m / 8) % 8) + rex_r * 8
             let s = (m % 8) + rex_b * 8
-            emit_op(p, slot, 9, d, s, row_id - 26)
+            emit_op(p, slot, 9, d, s, x86_cmov_cond(row_id - 26))
         } else {
             let m = u64(code[pos + 2])
             let reg = ((m / 8) % 8) + rex_r * 8
             let rm = (m % 8) + rex_b * 8
             let rop = x86_rr_op(row_id)
             if rop != 0 { emit_op(p, slot, rop, rm, reg, 0) }
-            else if row_id == 24 && n == 7 { emit_op(p, slot, 1, rm, rd_u32(code, pos + 3), 1) }
+            else if row_id == 20 && n == 4 && code[pos + 3] < 128 {
+                emit_op(p, slot, 24, rm, u64(code[pos + 3]), 0)
+            } else if row_id == 20 && n == 7 {
+                let imm = rd_u32(code, pos + 3)
+                if imm < 2147483648 { emit_op(p, slot, 24, rm, imm, 0) }
+                else { emit_op(p, slot, 99, 0, 0, 0) }
+            } else if row_id == 20 && n == 6 {
+                let imm = rd_u32(code, pos + 2)
+                if imm < 2147483648 { emit_op(p, slot, 24, 0, imm, 0) }
+                else { emit_op(p, slot, 99, 0, 0, 0) }
+            } else if row_id == 24 && n == 7 { emit_op(p, slot, 1, rm, rd_u32(code, pos + 3), 1) }
             else { emit_op(p, slot, 99, 0, 0, 0) }
         }
     }
@@ -190,7 +222,7 @@ spec fn lower_one(
                     let toff = rel8_target_off(pos, u64(code[pos + 1]), code.len)
                     let tgt = if toff < code.len { find_pc_k(o, n_insns, toff, n_insns) } else { n_insns }
                     if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
-                    else { emit_op(p, slot, 20, row_id - 63, 4 + tgt, 4 + i + 1) }
+                    else { emit_op(p, slot, 20, x86_jcc_cond(row_id - 63), 4 + tgt, 4 + i + 1) }
                 } else {
                     lower_rex(p, code, pos, n, row_id + slot * 256)
                 }
@@ -211,6 +243,15 @@ spec fn seed_prog(p: [4096]u8, clean_mask: u64) -> [4096]u8 {
     let p1 = emit_op(p0, 1, 2, 1, 2, (clean_mask / 2) % 2)
     let p2 = emit_op(p1, 2, 2, 2, 3, (clean_mask / 4) % 2)
     emit_op(p2, 3, 2, 3, 4, (clean_mask / 8) % 2)
+}
+
+// Seed x86-64 SysV ABI entry registers `rdi(7), rsi(6), rdx(2), rcx(1)` with exact
+// `Core.lean` column IDs `7, 6, 2, 1`.
+spec fn seed_prog_abi(p: [4096]u8, clean_mask: u64) -> [4096]u8 {
+    let p0 = emit_op(p, 0, 2, 7, 7, clean_mask % 2)
+    let p1 = emit_op(p0, 1, 2, 6, 6, (clean_mask / 2) % 2)
+    let p2 = emit_op(p1, 2, 2, 2, 2, (clean_mask / 4) % 2)
+    emit_op(p2, 3, 2, 1, 1, (clean_mask / 8) % 2)
 }
 
 spec fn verify_x86_cfg_spec(tab_src: []u8, code: []u8, proof_buf: []u8) -> u64 {

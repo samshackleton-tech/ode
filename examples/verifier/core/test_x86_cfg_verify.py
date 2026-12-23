@@ -25,7 +25,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "m5c3z57by2yote6uhdlt3zbws2jx7ys5iq3sbu6b6aktcob7q7oq"
+EXPECTED_CID = "25bv5agmebrobshpqriiwpkyxw6q5afwwtpcjx623zv3476c775q"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -185,13 +185,28 @@ class TestX86CfgVerify(unittest.TestCase):
             pop_underflow = bytes([0x58, 0xC3])
             self.assertEqual(run(pop_underflow, _pbuf(0, 999, 0, b"")), 3)
 
-            # 5c. Negative: standalone unlinked `call rel32` -> REFUSED err=5!
+            # 5c. Negative: standalone `call rel32` -> REFUSED err=5!
             unlinked_call = (
                 bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 5)
                 + bytes([0xE8, 0x00, 0x00, 0x00, 0x00])
                 + bytes([0xC3])
             )
             self.assertEqual(run(unlinked_call, _pbuf(0, 999, 0, b"")), 5)
+
+            # 6. Causal condition-code test: `mov rax, 50; cmp rax, 200; jae +8` (`50 >= 200` dead -> `q 0` -> 0;
+            #    `250 >= 200` reachable -> REFUSED err=10!).
+            def _jae_prog(val: int) -> bytes:
+                return (
+                    bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", val)      # mov rax, val
+                    + bytes([0x48, 0x81, 0xF8]) + struct.pack("<I", 200)    # cmp rax, 200
+                    + bytes([0x73, 0x08])                                    # jae +8
+                    + bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 42)
+                    + bytes([0xC3])
+                    + bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 99)
+                    + bytes([0xC3])
+                )
+            self.assertEqual(run(_jae_prog(50), _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\n")), 0)
+            self.assertEqual(run(_jae_prog(250), _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\n")), 10)
 
 
 if __name__ == "__main__":

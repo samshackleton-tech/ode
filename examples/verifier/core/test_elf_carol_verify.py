@@ -33,7 +33,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "zmy4ogyap5c4bsdi4ct26m2u42bppuezst7cixfiowx6so354lsa"
+EXPECTED_CID = "tevlu5jjey6loln7v5ucqbyrocx6nm2h3gaf6ngiovsbiukgtdha"
 
 REAL_DEMO_ODE = """spec fn want() -> u64 { (10 + 32) + (50 - 8) }
 

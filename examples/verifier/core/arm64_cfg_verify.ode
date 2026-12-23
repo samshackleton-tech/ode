@@ -110,6 +110,19 @@ fn arm64_alu_op_fn(w: vartime u64) -> vartime u64 in 0..16
     return 0
 }
 
+fn arm64_cond_fn(idx: vartime u64) -> vartime u64 in 0..7
+    ensures result == ac.arm64_cond(idx)
+    stack(0)
+{
+    if idx == 1 { return 1 }
+    if idx == 2 { return 2 }
+    if idx == 3 { return 6 }
+    if idx == 4 { return 3 }
+    if idx == 5 { return 5 }
+    if idx == 6 { return 4 }
+    return 0
+}
+
 fn lower_ctrl_fn(
     mut p: [4096]vartime u8, w: vartime u64, i: vartime u64 in 0..240,
     imm: vartime u64, n_insns: vartime u64 in 0..241,
@@ -127,7 +140,8 @@ fn lower_ctrl_fn(
     if w >= 44 && w <= 49 {
         let tgt = branch_target_fn(i, imm, n_insns)
         if tgt >= n_insns || i + 1 >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
-        emit_op_fn(mut p, slot, 20, w - 43, 4 + tgt, 4 + i + 1)
+        let cc = arm64_cond_fn(w - 43)
+        emit_op_fn(mut p, slot, 20, cc, 4 + tgt, 4 + i + 1)
         return
     }
     if w == 50 { emit_op_fn(mut p, slot, 23, 2, 0, 0); return }
@@ -171,7 +185,12 @@ fn lower_decoded_fn(
     if w == 24 && (mem_n & 7) == 0 && (mem_n >> 3) < 32 { emit_op_fn(mut p, slot, 15, d, b, mem_n >> 3); return }
     if w == 25 && (mem_n & 7) == 0 && (mem_n >> 3) < 32 { emit_op_fn(mut p, slot, 14, b, mem_n >> 3, s); return }
     if w == 35 { emit_op_fn(mut p, slot, 10, s, pr, 0); return }
-    if w >= 37 && w <= 42 { emit_op_fn(mut p, slot, 9, d, s, w - 36); return }
+    if w == 36 { emit_op_fn(mut p, slot, 24, s, imm & 4294967295, 0); return }
+    if w >= 37 && w <= 42 {
+        let cc = arm64_cond_fn(w - 36)
+        emit_op_fn(mut p, slot, 9, d, s, cc)
+        return
+    }
     emit_op_fn(mut p, slot, 99, 0, 0, 0)
 }
 
@@ -215,6 +234,16 @@ fn seed_prog_fn(mut p: [4096]vartime u8, clean_mask: vartime u64)
     emit_op_fn(mut p, 1, 2, 1, 2, (clean_mask >> 1) & 1)
     emit_op_fn(mut p, 2, 2, 2, 3, (clean_mask >> 2) & 1)
     emit_op_fn(mut p, 3, 2, 3, 4, (clean_mask >> 3) & 1)
+}
+
+fn seed_prog_abi_fn(mut p: [4096]vartime u8, clean_mask: vartime u64)
+    ensures p == ac.seed_prog_abi(old(p), clean_mask)
+    stack(256)
+{
+    emit_op_fn(mut p, 0, 2, 0, 0, clean_mask & 1)
+    emit_op_fn(mut p, 1, 2, 1, 1, (clean_mask >> 1) & 1)
+    emit_op_fn(mut p, 2, 2, 2, 2, (clean_mask >> 2) & 1)
+    emit_op_fn(mut p, 3, 2, 3, 3, (clean_mask >> 3) & 1)
 }
 
 extern "C" fn arm64_cfg_verify_check(

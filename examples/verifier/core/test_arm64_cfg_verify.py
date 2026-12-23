@@ -25,7 +25,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "5wxq5ufltmmofoj4sw76npw32wdk2gcgtwgulwsspdy357jixspq"
+EXPECTED_CID = "ggf7woohmcixn2hjzynblkqwbmchxw6ukmyxmqdv4a6v6jzdd4ta"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -174,13 +174,36 @@ class TestArm64CfgVerify(unittest.TestCase):
             ])
             self.assertEqual(run(mem_leak, _pbuf(0, 999, 0, b"")), 4)
 
-            # 4c. Negative: standalone unlinked `bl #0` with no callee contract bound -> REFUSED err=5!
+            # 4c. Negative: standalone `bl #0` with no callee contract bound -> REFUSED err=5!
             unlinked_bl = asm([
                 ("mov_ri", {"D": "x0", "I": 5}),
                 ("bl", {"I": 0}),
                 ("ret", {}),
             ])
             self.assertEqual(run(unlinked_bl, _pbuf(0, 999, 0, b"")), 5)
+
+            # 5. Causal condition-code test: `cmp x0, #200; b_hs dead` (`50 >= 200` dead -> `q 0` -> 0;
+            #    `250 >= 200` reachable -> REFUSED err=10!).
+            bhs_dead = asm([
+                ("mov_ri", {"D": "x0", "I": 50}),
+                ("cmp_ri", {"S": "x0", "I": 200}),
+                ("b_hs", {"I": 12}),
+                ("mov_ri", {"D": "x0", "I": 42}),
+                ("ret", {}),
+                ("mov_ri", {"D": "x0", "I": 99}),
+                ("ret", {}),
+            ])
+            self.assertEqual(run(bhs_dead, _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\n")), 0)
+            bhs_reach = asm([
+                ("mov_ri", {"D": "x0", "I": 250}),
+                ("cmp_ri", {"S": "x0", "I": 200}),
+                ("b_hs", {"I": 12}),
+                ("mov_ri", {"D": "x0", "I": 42}),
+                ("ret", {}),
+                ("mov_ri", {"D": "x0", "I": 99}),
+                ("ret", {}),
+            ])
+            self.assertEqual(run(bhs_reach, _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\n")), 10)
 
 
 if __name__ == "__main__":

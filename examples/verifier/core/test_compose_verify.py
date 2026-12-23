@@ -33,7 +33,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_elf_carol_verify as ecv_t  # noqa: E402
 
-EXPECTED_CID = "qukopu3e4pfcqxgogjlkqj7tclhc4ip3xty5pcbod54qtdrj2xba"
+EXPECTED_CID = "uv24ptwjqf5ca3uf3bxkulubmfihsphgevgii7ko6fadqbv3q3ja"
 
 REAL_ALICE_ODE = """spec fn alice_want() -> u64 { 3 + 5 }
 

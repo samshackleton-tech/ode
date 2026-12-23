@@ -47,7 +47,8 @@ spec fn verify_elf_direct_spec(elf: []u8, tab_src: []u8, want: [52]u8) -> u64 {
                     let wv = cfv.eval_want_val(elf[a_off..a_off + a_sz], elf[0..0])
                     if wv >= 4294967296 { 2 }
                     else {
-                        let pb = pe.extract_proof_buf_from(pe.zero512(), elf[p_off..p_off + p_sz], 0)
+                        let pb0 = pe.extract_proof_buf_from(pe.zero512(), elf[p_off..p_off + p_sz], 0)
+                        let pb = pe.extract_acc_params(pb0, elf[a_off..a_off + a_sz], mach)
                         if pe.get_u32(pb, 508) != 0 { 3 }
                         else if mach == 62 { cfv.run_x86_direct_eq(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv) }
                         else { cfv.run_arm64_direct_eq(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv) }

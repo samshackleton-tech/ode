@@ -24,6 +24,7 @@ import ode_exec  # noqa: E402
 import ode_exec_prove  # noqa: E402
 import ode_link  # noqa: E402
 import test_elf_carol_verify as ecv_t  # noqa: E402
+import test_elf_direct_verify as edv_t  # noqa: E402
 
 MAX_STDIN = 1048576
 EXEC_STACK = 1656000
@@ -151,6 +152,17 @@ class TestElfDirectExec(unittest.TestCase):
         bad_arm = bytearray(real_arm)
         bad_arm[real_arm_toff + 1] ^= 1
         self.assertEqual(run(_wire(real_arm_cid, arm_tab, bytes(bad_arm))), b"0\n")
+
+        # 2c. REAL unmodified `ode_audit.pack_verified`-compiled BRANCHING `.o` with symbolic
+        #     `x: vartime u64 in 0..100` & native `Core.lean` `d`/`q` Farkas proof (BOTH ISAs!) -> b"1\n"!
+        br_x86, br_x86_cid, br_x86_toff = edv_t._pack_real_branch(self.tdp, "x86_64")
+        self.assertEqual(run(_wire(br_x86_cid, x86_tab, br_x86)), b"1\n")
+        bad_br_x86 = bytearray(br_x86)
+        bad_br_x86[br_x86_toff + 3] = 50
+        self.assertEqual(run(_wire(br_x86_cid, x86_tab, bytes(bad_br_x86))), b"0\n")
+
+        br_arm, br_arm_cid, _ = edv_t._pack_real_branch(self.tdp, "arm64")
+        self.assertEqual(run(_wire(br_arm_cid, arm_tab, br_arm)), b"1\n")
 
         # 3. Wrong Carol `want` CID -> b"0\n"!
         wrong_cid = ("a" if real_x86_cid[0] != "a" else "b") + real_x86_cid[1:]

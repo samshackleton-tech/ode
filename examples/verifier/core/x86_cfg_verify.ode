@@ -184,6 +184,32 @@ fn x86_rr_op_fn(row_id: vartime u64) -> vartime u64 in 0..16
     return 0
 }
 
+fn x86_jcc_cond_fn(idx: vartime u64) -> vartime u64 in 0..7
+    ensures result == xc.x86_jcc_cond(idx)
+    stack(0)
+{
+    if idx == 1 { return 1 }
+    if idx == 2 { return 2 }
+    if idx == 3 { return 6 }
+    if idx == 4 { return 3 }
+    if idx == 5 { return 5 }
+    if idx == 6 { return 4 }
+    return 0
+}
+
+fn x86_cmov_cond_fn(idx: vartime u64) -> vartime u64 in 0..7
+    ensures result == xc.x86_cmov_cond(idx)
+    stack(0)
+{
+    if idx == 1 { return 1 }
+    if idx == 2 { return 2 }
+    if idx == 3 { return 3 }
+    if idx == 4 { return 6 }
+    if idx == 5 { return 5 }
+    if idx == 6 { return 4 }
+    return 0
+}
+
 fn lower_rex_fn(
     mut p: [4096]vartime u8, code: []vartime u8,
     frame(x86_64) pos: vartime u64, frame(x86_64) n: vartime u64,
@@ -210,7 +236,8 @@ fn lower_rex_fn(
         let m: vartime u64 = code[pos + 3]
         let d: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
         let s: vartime u64 = (m & 7) + (rex_b << 3)
-        emit_op_fn(mut p, slot, 9, d, s, row_id - 26)
+        let cc = x86_cmov_cond_fn(row_id - 26)
+        emit_op_fn(mut p, slot, 9, d, s, cc)
         return
     }
     let m: vartime u64 = code[pos + 2]
@@ -218,6 +245,24 @@ fn lower_rex_fn(
     let rm: vartime u64 = (m & 7) + (rex_b << 3)
     let rop = x86_rr_op_fn(row_id)
     if rop != 0 { emit_op_fn(mut p, slot, rop, rm, reg, 0); return }
+    if row_id == 20 && n == 4 {
+        let b3: vartime u64 = code[pos + 3]
+        if b3 < 128 { emit_op_fn(mut p, slot, 24, rm, b3, 0); return }
+        emit_op_fn(mut p, slot, 99, 0, 0, 0)
+        return
+    }
+    if row_id == 20 && n == 7 {
+        let imm = rd_u32_fn(code, pos + 3)
+        if imm < 2147483648 { emit_op_fn(mut p, slot, 24, rm, imm, 0); return }
+        emit_op_fn(mut p, slot, 99, 0, 0, 0)
+        return
+    }
+    if row_id == 20 && n == 6 {
+        let imm = rd_u32_fn(code, pos + 2)
+        if imm < 2147483648 { emit_op_fn(mut p, slot, 24, 0, imm, 0); return }
+        emit_op_fn(mut p, slot, 99, 0, 0, 0)
+        return
+    }
     if row_id == 24 && n == 7 {
         let imm = rd_u32_fn(code, pos + 3)
         emit_op_fn(mut p, slot, 1, rm, imm, 1)
@@ -302,7 +347,8 @@ fn lower_one_fn(
         if toff >= code.len { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
         let tgt = find_pc_fn(o, n_insns, toff)
         if tgt >= n_insns || i + 1 >= n_insns { emit_op_fn(mut p, slot, 99, 0, 0, 0); return }
-        emit_op_fn(mut p, slot, 20, row_id - 63, 4 + tgt, 4 + i + 1)
+        let cc = x86_jcc_cond_fn(row_id - 63)
+        emit_op_fn(mut p, slot, 20, cc, 4 + tgt, 4 + i + 1)
         return
     }
     lower_rex_fn(mut p, code, pos, n, row_id + (slot << 8))
@@ -335,6 +381,16 @@ fn seed_prog_fn(mut p: [4096]vartime u8, clean_mask: vartime u64)
     emit_op_fn(mut p, 1, 2, 1, 2, (clean_mask >> 1) & 1)
     emit_op_fn(mut p, 2, 2, 2, 3, (clean_mask >> 2) & 1)
     emit_op_fn(mut p, 3, 2, 3, 4, (clean_mask >> 3) & 1)
+}
+
+fn seed_prog_abi_fn(mut p: [4096]vartime u8, clean_mask: vartime u64)
+    ensures p == xc.seed_prog_abi(old(p), clean_mask)
+    stack(256)
+{
+    emit_op_fn(mut p, 0, 2, 7, 7, clean_mask & 1)
+    emit_op_fn(mut p, 1, 2, 6, 6, (clean_mask >> 1) & 1)
+    emit_op_fn(mut p, 2, 2, 2, 2, (clean_mask >> 2) & 1)
+    emit_op_fn(mut p, 3, 2, 1, 1, (clean_mask >> 3) & 1)
 }
 
 extern "C" fn x86_cfg_verify_check(

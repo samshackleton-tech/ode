@@ -60,6 +60,18 @@ spec fn arm64_alu_op(w: nat) -> nat {
     else { 0 }
 }
 
+// Map AArch64 table condition index `1..6` (`eq, ne, hs, lo, hi, ls`) to
+// `cfg_verify` condition code (`1=eq, 2=ne, 3=lt, 4=le, 5=gt, 6=ge`).
+spec fn arm64_cond(idx: nat) -> nat {
+    if idx == 1 { 1 }
+    else if idx == 2 { 2 }
+    else if idx == 3 { 6 }
+    else if idx == 4 { 3 }
+    else if idx == 5 { 5 }
+    else if idx == 6 { 4 }
+    else { 0 }
+}
+
 spec fn lower_ctrl(p: [4096]u8, w: nat, i: nat, imm: u64, n_insns: nat) -> [4096]u8 {
     let slot = 4 + i
     if w == 43 {
@@ -69,7 +81,7 @@ spec fn lower_ctrl(p: [4096]u8, w: nat, i: nat, imm: u64, n_insns: nat) -> [4096
     } else if w >= 44 && w <= 49 {
         let tgt = branch_target(i, imm, n_insns)
         if tgt >= n_insns || i + 1 >= n_insns { emit_op(p, slot, 99, 0, 0, 0) }
-        else { emit_op(p, slot, 20, w - 43, 4 + tgt, 4 + i + 1) }
+        else { emit_op(p, slot, 20, arm64_cond(w - 43), 4 + tgt, 4 + i + 1) }
     } else if w == 50 {
         emit_op(p, slot, 23, 2, 0, 0)
     } else if w == 51 {
@@ -113,7 +125,8 @@ spec fn lower_decoded(
             else if w == 24 && mem_n % 8 == 0 && mem_n / 8 < 32 { emit_op(p, slot, 15, d, b, mem_n / 8) }
             else if w == 25 && mem_n % 8 == 0 && mem_n / 8 < 32 { emit_op(p, slot, 14, b, mem_n / 8, s) }
             else if w == 35 { emit_op(p, slot, 10, s, pr, 0) }
-            else if w >= 37 && w <= 42 { emit_op(p, slot, 9, d, s, w - 36) }
+            else if w == 36 { emit_op(p, slot, 24, s, imm % 4294967296, 0) }
+            else if w >= 37 && w <= 42 { emit_op(p, slot, 9, d, s, arm64_cond(w - 36)) }
             else { emit_op(p, slot, 99, 0, 0, 0) }
         }
     }
@@ -146,6 +159,14 @@ spec fn seed_prog(p: [4096]u8, clean_mask: u64) -> [4096]u8 {
     let p1 = emit_op(p0, 1, 2, 1, 2, (clean_mask / 2) % 2)
     let p2 = emit_op(p1, 2, 2, 2, 3, (clean_mask / 4) % 2)
     emit_op(p2, 3, 2, 3, 4, (clean_mask / 8) % 2)
+}
+
+// Seed AArch64 ABI entry registers `x0..x3` with exact `Core.lean` column IDs `0..3`.
+spec fn seed_prog_abi(p: [4096]u8, clean_mask: u64) -> [4096]u8 {
+    let p0 = emit_op(p, 0, 2, 0, 0, clean_mask % 2)
+    let p1 = emit_op(p0, 1, 2, 1, 1, (clean_mask / 2) % 2)
+    let p2 = emit_op(p1, 2, 2, 2, 2, (clean_mask / 4) % 2)
+    emit_op(p2, 3, 2, 3, 3, (clean_mask / 8) % 2)
 }
 
 spec fn verify_arm64_cfg_spec(tab_src: []u8, code: []u8, proof_buf: []u8) -> u64 {

@@ -266,6 +266,16 @@ spec fn step_call(a: [32768]u8, mode: nat, ret_val: nat, pc: nat) -> [32768]u8 {
     }
 }
 
+spec fn step_cmp_ri(a: [32768]u8, ra: nat, imm: nat, pc: nat) -> [32768]u8 {
+    if ra >= 16 { set_cfg_err(a, 1) }
+    else {
+        let o = 64 + ra * 12
+        let a1 = put_u32(put_u32(put_u32(a, 20, 1), 24, get_u32(a, o)), 28, get_u32(a, o + 4))
+        let a2 = put_u32(put_u32(put_u32(a1, 32, 0), 36, imm % 4294967296), 40, get_u32(a, o + 8))
+        put_u32(a2, 29004, pc + 1)
+    }
+}
+
 spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, proof_ops: []u8, q_proof: []u8) -> [32768]u8 {
     if get_u32(a, 29000) != 0 { a }
     else if get_u32(a, 29008) == 0 {
@@ -300,6 +310,8 @@ spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, proof_ops: []u8, q_proof: []u8
                 else { put_u32(a, 29004, x) }
             } else if op == 23 {
                 step_call(a, x, y, pc)
+            } else if op == 24 {
+                step_cmp_ri(a, x, y, pc)
             } else {
                 let a1 = run_sym_op(a, op, x, y, z)
                 if get_u32(a1, 29000) != 0 { a1 }
@@ -422,14 +434,15 @@ spec fn step_branch_raw(
         let nops = rd_u32_512(pb, 12)
         if nops > 256 || tc + 2 > nops || tgt >= n_insns || fall >= n_insns { set_cfg_err(a1, 9) }
         else {
-            let t_tok = u64(pb[16 + tc])
-            let f_tok = u64(pb[17 + tc])
+            // `Core.lean` emits fall-through (`t live`/`t dead`) first, then taken edge second.
+            let f_tok = u64(pb[16 + tc])
+            let t_tok = u64(pb[17 + tc])
             if t_tok > 1 || f_tok > 1 { set_cfg_err(a1, 9) }
             else {
                 let d_add = (if t_tok == 0 { 1 } else { 0 }) + (if f_tok == 0 { 1 } else { 0 })
                 let a2 = put_u32(put_u32(a1, 29016, tc + 2), 29020, get_u32(a1, 29020) + d_add)
-                let a3 = handle_edge_raw(a2, t_tok, cond, tgt, raw_prf)
-                let a4 = handle_edge_raw(a3, f_tok, inv_cond(cond), fall, raw_prf)
+                let a3 = handle_edge_raw(a2, f_tok, inv_cond(cond), fall, raw_prf)
+                let a4 = handle_edge_raw(a3, t_tok, cond, tgt, raw_prf)
                 if get_u32(a4, 29000) != 0 { a4 }
                 else { put_u32(a4, 29008, 0) }
             }
@@ -471,6 +484,8 @@ spec fn cfg_step_raw(
                 else { put_u32(a, 29004, x) }
             } else if op == 23 {
                 step_call(a, x, y, pc)
+            } else if op == 24 {
+                step_cmp_ri(a, x, y, pc)
             } else {
                 let a1 = run_sym_op(a, op, x, y, z)
                 if get_u32(a1, 29000) != 0 { a1 }
@@ -478,6 +493,32 @@ spec fn cfg_step_raw(
             }
         }
     }
+}
+
+spec fn push_init_pfact(a: [32768]u8, kind: nat, sym: nat, bound: nat) -> [32768]u8 {
+    let nf = get_u32(a, 1020)
+    if nf >= 32 { a }
+    else {
+        let o = 1024 + nf * 32
+        let a1 = put_u32(put_u32(put_u32(a, o, kind), o + 4, 1), o + 8, sym)
+        let a2 = put_u32(put_u32(a1, o + 12, 0), o + 16, bound)
+        put_u32(a2, 1020, nf + 1)
+    }
+}
+
+spec fn seed_bnd_one(a: [32768]u8, pb: [512]u8, k: nat) -> [32768]u8 {
+    let o = 276 + k * 16
+    let sym = rd_u32_512(pb, o)
+    let lo = rd_u32_512(pb, o + 4)
+    let hi = rd_u32_512(pb, o + 8)
+    push_init_pfact(push_init_pfact(a, 6, sym, lo), 4, sym, hi)
+}
+
+spec fn seed_bnds_n(a: [32768]u8, pb: [512]u8, n: nat) -> [32768]u8
+    decreases n
+{
+    if n == 0 { a }
+    else { seed_bnd_one(seed_bnds_n(a, pb, n - 1), pb, n - 1) }
 }
 
 spec fn cfg_steps_raw(
@@ -501,9 +542,10 @@ spec fn verify_cfg_direct_eq_spec(
     prog: [4096]u8, n_insns: nat, pb: [512]u8, raw_prf: []u8, want_val: nat,
 ) -> u64 {
     let nops = rd_u32_512(pb, 12)
-    if n_insns == 0 || n_insns > 256 || nops > 256 || raw_prf.len > 1048576 { 9 }
+    let nb = rd_u32_512(pb, 272)
+    if n_insns == 0 || n_insns > 256 || nops > 256 || nb > 4 || raw_prf.len > 1048576 { 9 }
     else {
-        let a0 = put_u32(put_u32(cfg_init_n(zero32k(), n_insns), 29036, want_val), 29040, 1)
+        let a0 = put_u32(put_u32(seed_bnds_n(cfg_init_n(zero32k(), n_insns), pb, nb), 29036, want_val), 29040, 1)
         let a_end = cfg_steps_raw(a0, prog, pb, raw_prf, 256)
         cfg_final_verdict_n(a_end, nops)
     }

@@ -52,6 +52,7 @@ extern "C" fn elf_direct_verify_check(
     var pb: [512]vartime u8 align(16)
     pei.zero512_fn(out pb)
     pei.proof_extract_check(mut pb, elf[p_off..p_off + p_sz], 0)
+    pei.extract_acc_params_fn(mut pb, elf[a_off..a_off + a_sz], mach)
     let per = pei.get_u32_fn(pb, 508)
     if per != 0 { return 3 }
     if mach == 62 { return cfv.run_x86_direct_eq_fn(tab_src, elf[t_off..t_off + t_sz], pb, elf[p_off..p_off + p_sz], wv) }

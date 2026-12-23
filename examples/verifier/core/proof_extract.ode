@@ -196,3 +196,211 @@ extern "C" fn proof_extract_check(
     put_u32_fn(mut b, 508, 0)
     pass1_loop_fn(mut b, prf)
 }
+
+fn arg_reg_for_fn(mach: vartime u64, k: vartime u64) -> vartime u64 in 0..16
+    requires k < 4
+    ensures result == pe.arg_reg_for(mach, k)
+    stack(0)
+{
+    if mach == 62 {
+        if k == 0 { return 7 }
+        if k == 1 { return 6 }
+        if k == 2 { return 2 }
+        return 1
+    }
+    return k
+}
+
+fn find_contract_lp_fn(acc: []vartime u8) -> vartime u64 in 0..1048577
+    requires acc.len <= 1048576
+    ensures result == pe.find_contract_lp(acc, 0)
+    stack(64)
+{
+    frame(x86_64) var pos: vartime usize := 0
+    while pos + 9 <= acc.len
+        invariant pos <= acc.len, pe.find_contract_lp(acc, pos) == pe.find_contract_lp(acc, 0)
+        decreases acc.len - pos
+    {
+        if acc[pos] == 99 && acc[pos + 1] == 111 && acc[pos + 2] == 110 && acc[pos + 3] == 116
+            && acc[pos + 4] == 114 && acc[pos + 5] == 97 && acc[pos + 6] == 99 && acc[pos + 7] == 116
+            && (acc[pos + 8] == 32 || acc[pos + 8] == 40)
+        {
+            let p = skip_ws_fn(acc, pos + 8, acc.len)
+            if p < acc.len && acc[p] == 40 { return p + 1 }
+        }
+        pos := pos + 1
+    }
+    return acc.len
+}
+
+fn find_param_end_fn(acc: []vartime u8, pos: vartime usize) -> vartime u64 in 0..1048577
+    requires acc.len <= 1048576, pos <= acc.len
+    ensures result == pe.find_param_end(acc, pos)
+    stack(0)
+{
+    var p: vartime usize := pos
+    while p < acc.len
+        invariant p >= pos, p <= acc.len, pe.find_param_end(acc, p) == pe.find_param_end(acc, pos)
+        decreases acc.len - p
+    {
+        let c: vartime u64 = acc[p]
+        if c == 44 || c == 41 || c == 10 { return p }
+        p := p + 1
+    }
+    return p
+}
+
+fn has_word_vartime_fn(acc: []vartime u8, pos: vartime usize, end: vartime usize) -> vartime u64 in 0..2
+    requires acc.len <= 1048576, pos <= end, end <= acc.len
+    ensures result == pe.has_word_vartime(acc, pos, end)
+    stack(0)
+{
+    var p: vartime usize := pos
+    while p + 7 <= end
+        invariant p >= pos, p <= end, pe.has_word_vartime(acc, p, end) == pe.has_word_vartime(acc, pos, end)
+        decreases end - p
+    {
+        if acc[p] == 118 && acc[p + 1] == 97 && acc[p + 2] == 114 && acc[p + 3] == 116
+            && acc[p + 4] == 105 && acc[p + 5] == 109 && acc[p + 6] == 101
+        {
+            return 1
+        }
+        p := p + 1
+    }
+    return 0
+}
+
+fn find_in_range_fn(acc: []vartime u8, pos: vartime usize, end: vartime usize) -> vartime u64 in 0..1048577
+    requires acc.len <= 1048576, pos <= end, end <= acc.len
+    ensures result == pe.find_in_range(acc, pos, end)
+    stack(0)
+{
+    var p: vartime usize := pos
+    while p + 4 <= end
+        invariant p >= pos, p <= end, pe.find_in_range(acc, p, end) == pe.find_in_range(acc, pos, end)
+        decreases end - p
+    {
+        if acc[p] == 32 && acc[p + 1] == 105 && acc[p + 2] == 110 && acc[p + 3] == 32 {
+            return p + 4
+        }
+        p := p + 1
+    }
+    return end
+}
+
+fn parse_dec32_fn(acc: []vartime u8, pos: vartime usize, end: vartime usize) -> vartime u64 in 0..4294967298
+    requires acc.len <= 1048576, pos <= end, end <= acc.len
+    ensures result == pe.parse_dec32_acc(acc, pos, end, 0)
+    stack(0)
+{
+    var p: vartime usize := pos
+    var v: vartime u64 := 0
+    while p < end
+        invariant p >= pos, p <= end, v <= 4294967296,
+                  pe.parse_dec32_acc(acc, p, end, v) == pe.parse_dec32_acc(acc, pos, end, 0)
+        decreases end - p
+    {
+        let c: vartime u64 = acc[p]
+        if c < 48 || c > 57 { return v }
+        let nxt: vartime u64 = v * 10 + (c - 48)
+        if nxt > 4294967296 { return 4294967297 }
+        v := nxt
+        p := p + 1
+    }
+    return v
+}
+
+fn find_dotdot_fn(acc: []vartime u8, pos: vartime usize, end: vartime usize) -> vartime u64 in 0..1048577
+    requires acc.len <= 1048576, pos <= end, end <= acc.len
+    ensures result == pe.find_dotdot(acc, pos, end)
+    stack(0)
+{
+    var p: vartime usize := pos
+    while p + 2 <= end
+        invariant p >= pos, p <= end, pe.find_dotdot(acc, p, end) == pe.find_dotdot(acc, pos, end)
+        decreases end - p
+    {
+        if acc[p] == 46 && acc[p + 1] == 46 { return p + 2 }
+        p := p + 1
+    }
+    return end
+}
+
+fn bit_u4_fn(k: vartime u64) -> vartime u64 in 0..16
+    ensures result == pe.bit_u4(k)
+    stack(0)
+{
+    if k == 0 { return 1 }
+    if k == 1 { return 2 }
+    if k == 2 { return 4 }
+    return 8
+}
+
+fn parse_param_step_fn(
+    mut b: [512]vartime u8, acc: []vartime u8,
+    frame(x86_64) mach: vartime u64, frame(x86_64) k: vartime u64 in 0..4,
+)
+    requires acc.len <= 1048576
+    ensures b == pe.parse_param_step(old(b), acc, mach, k)
+    stack(512)
+{
+    frame(x86_64) let pos = get_u32_fn(b, 496)
+    if pos >= acc.len { return }
+    frame(x86_64) let pe_i = find_param_end_fn(acc, pos)
+    if pe_i < pos || pe_i > acc.len { put_u32_fn(mut b, 496, acc.len); return }
+    if pe_i > pos {
+        let hv = has_word_vartime_fn(acc, pos, pe_i)
+        if hv == 1 {
+            let cm = get_u32_fn(b, 0)
+            let bt = bit_u4_fn(k)
+            put_u32_fn(mut b, 0, cm | bt)
+        }
+    }
+    frame(x86_64) let in_p = find_in_range_fn(acc, pos, pe_i)
+    if in_p >= pos && in_p < pe_i {
+        frame(x86_64) let lo = parse_dec32_fn(acc, in_p, pe_i)
+        let dd = find_dotdot_fn(acc, in_p, pe_i)
+        if dd >= in_p && dd < pe_i {
+            frame(x86_64) let hi = parse_dec32_fn(acc, dd, pe_i)
+            frame(x86_64) let nb = get_u32_fn(b, 272)
+            if lo < hi && hi <= 4294967296 && nb < 4 {
+                frame(x86_64) let o: vartime u64 = 276 + (nb << 4)
+                let rg = arg_reg_for_fn(mach, k)
+                put_u32_fn(mut b, o, rg)
+                put_u32_fn(mut b, o + 4, lo)
+                put_u32_fn(mut b, o + 8, hi - 1)
+                put_u32_fn(mut b, 272, nb + 1)
+            }
+        }
+    }
+    var nxt: vartime usize := acc.len
+    if pe_i < acc.len && acc[pe_i] == 44 { nxt := pe_i + 1 }
+    put_u32_fn(mut b, 496, nxt)
+}
+
+fn parse_params_loop_fn(
+    mut b: [512]vartime u8, acc: []vartime u8, frame(x86_64) mach: vartime u64,
+)
+    requires acc.len <= 1048576
+    ensures b == pe.parse_params_n(old(b), acc, mach, 4)
+    stack(640)
+{
+    for k in 0..4
+        invariant b == pe.parse_params_n(old(b), acc, mach, k)
+    {
+        parse_param_step_fn(mut b, acc, mach, k)
+    }
+}
+
+fn extract_acc_params_fn(
+    mut b: [512]vartime u8, acc: []vartime u8, frame(x86_64) mach: vartime u64,
+)
+    ensures b == pe.extract_acc_params(old(b), acc, mach)
+    stack(768)
+{
+    put_u32_fn(mut b, 272, 0)
+    if acc.len > 1048576 { return }
+    let lp = find_contract_lp_fn(acc)
+    put_u32_fn(mut b, 496, lp)
+    parse_params_loop_fn(mut b, acc, mach)
+}

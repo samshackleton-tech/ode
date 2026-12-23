@@ -29,7 +29,30 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_elf_carol_verify as ecv_t  # noqa: E402
 
-EXPECTED_CID = "fqlzicciogvagqyrd2z574ckhvw45pbogn5vyglwixpingse6elq"
+EXPECTED_CID = "fsvkv47rnpxblmixqf4sow6xfkhz5ftp4yi6tz3jazjtgib6ru4q"
+
+REAL_BRANCH_ODE = """spec fn want() -> u64 { 42 }
+
+extern "C" fn branch_demo(x: vartime u64 in 0..100) -> vartime u64 in 0..4294967296
+    ensures result == want()
+    stack(0)
+{
+    if x < 200 { return 42 }
+    return 99
+}
+"""
+
+
+def _pack_real_branch(td: Path, arch: str) -> tuple[bytes, str, int]:
+    src = td / f"real_branch_{arch}.ode"
+    obj = td / f"real_branch_{arch}.o"
+    src.write_text(REAL_BRANCH_ODE)
+    res = ode_audit.pack_verified(str(src), str(obj), fn_name="branch_demo", target=arch, verifier="both")
+    assert res["verdict"] == "shown", res
+    raw = obj.read_bytes()
+    elf = ode_audit.parse_elf64(raw)
+    t_off = elf["by_name"][".text"][0]["offset"]
+    return raw, res["contract_b32"], t_off
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -117,9 +140,24 @@ class TestElfDirectVerify(unittest.TestCase):
         bad_arm[real_arm_toff + 1] ^= 1
         self.assertNotEqual(run(bytes(bad_arm), arm_tab, real_arm_cid), 0)
 
-        # 3. Branching AArch64 `.o` with native `Core.lean` `t dead` + `t live` + `q 0` inside `.accord.proof`!
-        #    mov x0, #5; mov x1, #5; cmp x0, x1; b_ne +8 (DEAD: 5 != 5 refuted by two `q 0` lines!);
-        #    mov x0, #42; ret; mov x0, #99; ret
+        # 2c. GENUINE `ode_audit.pack_verified`-compiled BRANCHING `.o` with symbolic `x: vartime u64 in 0..100`
+        #     and native `Core.lean` `t live` / `t dead` / `d -200 ...` / `d 99 ...` / `q 0 1` on BOTH ISAs!
+        br_real_x86, br_x86_cid, br_x86_toff = _pack_real_branch(self.tdp, "x86_64")
+        self.assertEqual(run(br_real_x86, x86_tab, br_x86_cid), 0)
+        # Tamper `cmp rdi, 200` (0xC8 at t_off + 3) -> `cmp rdi, 50` (0x32): taken branch is now REACHABLE!
+        bad_br_x86 = bytearray(br_real_x86)
+        bad_br_x86[br_x86_toff + 3] = 50
+        self.assertEqual(run(bytes(bad_br_x86), x86_tab, br_x86_cid), 10)
+
+        br_real_arm, br_arm_cid, br_arm_toff = _pack_real_branch(self.tdp, "arm64")
+        self.assertEqual(run(br_real_arm, arm_tab, br_arm_cid), 0)
+        # Tamper `movz x0, #42` -> `#43` in real AArch64 branching `.o`: refused (11)!
+        bad_br_arm = bytearray(br_real_arm)
+        bad_br_arm[br_arm_toff + 8] ^= 0x20
+        self.assertNotEqual(run(bytes(bad_br_arm), arm_tab, br_arm_cid), 0)
+
+        # 3. Synthetic branching AArch64 `.o` with `Core.lean` order (`t live` fall-through, `t dead` taken):
+        #    mov x0, #5; mov x1, #5; cmp x0, x1; b_ne +12 (DEAD: 5 != 5); mov x0, #42; ret; mov x0, #99; ret
         ways = {w.row.name: w for w in arm64_word.ways(tab_mod.read(str(ROOT / "arm64" / "arm64.tab")))}
         br_text = b"".join(
             arm64_word.encode(ways[nm], ops)
@@ -135,20 +173,21 @@ class TestElfDirectVerify(unittest.TestCase):
             ]
         )
         br_acc = b"executable {\n  stack(0)\n  ensures stdout == 42\n}\n"
-        # Native single-function `.accord.proof`: `for accord_...` + `d -1` + `t dead` + `t live` + two `q 0` lines!
-        # (For `!=`, `path_farkas` checks two `q` lines: 5 < 5 -> `-1 >= 0` (`q 0`), and 5 > 5 -> `-1 >= 0` (`q 0`)!)
+        # Native single-function `.accord.proof` (`d -1` matches synthesized `5 < 5` / `5 > 5` row `-1 >= 0`!):
         br_prf = (
             b"for accord_" + b"a" * 52 + b"\n"
-            b"d -1\n"
-            b"t dead\n"
-            b"q 0\n"
-            b"q 0\n"
             b"t live\n"
+            b"t dead\n"
+            b"d -1\n"
+            b"q 0\n"
+            b"d -1\n"
+            b"q 0\n"
         )
         br_elf, br_cid = ecv_t._make_elf_rel(183, br_text, br_acc, br_prf)
         self.assertEqual(run(br_elf, arm_tab, br_cid), 0)
 
-        # 3b. Adversarial: make taken branch REACHABLE (`mov x1, #6` so 5 != 6 is feasible!) -> REFUSED (10)!
+        # 3b. Adversarial: make taken branch REACHABLE (`mov x1, #6` so 5 != 6 is feasible!) EVEN WITH
+        #     SMUGGLED `d -1` + `q 0` in `.accord.proof` -> `row_in_pool` REFUSES IT (err = 10)!
         reach_text = b"".join(
             arm64_word.encode(ways[nm], ops)
             for nm, ops in [

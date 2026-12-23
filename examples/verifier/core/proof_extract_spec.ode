@@ -135,3 +135,122 @@ spec fn extract_proof_buf_from(b: [512]u8, prf: []u8, clean_mask: u64) -> [512]u
         pass1_steps(b0, prf, prf.len)
     }
 }
+
+// --- `.accord` `contract (...)` entry parameter extractor ---
+// Parses up to 4 scalar parameters `a0..a3: [vartime] u64 [in lo..hi]` directly
+// from `.accord` bytes into `b[0..4]` (`clean_mask`) and `b[272..340]`
+// (`n_bnds` at `272`, entries `(sym_col, lo, hi_incl, 0)` at `276 + j * 16`).
+
+spec fn arg_reg_for(mach: nat, k: nat) -> nat {
+    if mach == 62 {
+        if k == 0 { 7 } else if k == 1 { 6 } else if k == 2 { 2 } else { 1 }
+    } else { k }
+}
+
+spec fn find_contract_lp(acc: []u8, pos: nat) -> nat
+    decreases acc.len - pos
+{
+    if pos + 9 > acc.len { acc.len }
+    else if acc[pos] == 99 && acc[pos + 1] == 111 && acc[pos + 2] == 110 && acc[pos + 3] == 116
+        && acc[pos + 4] == 114 && acc[pos + 5] == 97 && acc[pos + 6] == 99 && acc[pos + 7] == 116
+        && (acc[pos + 8] == 32 || acc[pos + 8] == 40)
+    {
+        let p = skip_ws(acc, pos + 8, acc.len)
+        if p < acc.len && acc[p] == 40 { p + 1 } else { find_contract_lp(acc, pos + 1) }
+    } else { find_contract_lp(acc, pos + 1) }
+}
+
+spec fn find_param_end(acc: []u8, pos: nat) -> nat
+    decreases acc.len - pos
+{
+    if pos >= acc.len || acc[pos] == 44 || acc[pos] == 41 || acc[pos] == 10 { pos }
+    else { find_param_end(acc, pos + 1) }
+}
+
+spec fn has_word_vartime(acc: []u8, pos: nat, end: nat) -> u64
+    decreases end - pos
+{
+    if pos + 7 > end || end > acc.len { 0 }
+    else if acc[pos] == 118 && acc[pos + 1] == 97 && acc[pos + 2] == 114 && acc[pos + 3] == 116
+        && acc[pos + 4] == 105 && acc[pos + 5] == 109 && acc[pos + 6] == 101 { 1 }
+    else { has_word_vartime(acc, pos + 1, end) }
+}
+
+spec fn find_in_range(acc: []u8, pos: nat, end: nat) -> nat
+    decreases end - pos
+{
+    if pos + 4 > end || end > acc.len { end }
+    else if acc[pos] == 32 && acc[pos + 1] == 105 && acc[pos + 2] == 110 && acc[pos + 3] == 32 { pos + 4 }
+    else { find_in_range(acc, pos + 1, end) }
+}
+
+spec fn parse_dec32_acc(acc: []u8, pos: nat, end: nat, v: nat) -> u64
+    decreases end - pos
+{
+    if pos >= end || pos >= acc.len { v }
+    else {
+        let c = u64(acc[pos])
+        if c >= 48 && c <= 57 {
+            let nxt = v * 10 + (c - 48)
+            if nxt > 4294967296 { 4294967297 } else { parse_dec32_acc(acc, pos + 1, end, nxt) }
+        } else { v }
+    }
+}
+
+spec fn find_dotdot(acc: []u8, pos: nat, end: nat) -> nat
+    decreases end - pos
+{
+    if pos + 2 > end || end > acc.len { end }
+    else if acc[pos] == 46 && acc[pos + 1] == 46 { pos + 2 }
+    else { find_dotdot(acc, pos + 1, end) }
+}
+
+spec fn bit_u4(k: nat) -> nat {
+    if k == 0 { 1 } else if k == 1 { 2 } else if k == 2 { 4 } else { 8 }
+}
+
+spec fn parse_param_step(b: [512]u8, acc: []u8, mach: nat, k: nat) -> [512]u8 {
+    let pos = get_u32(b, 496)
+    if pos >= acc.len { b }
+    else {
+        let pe = find_param_end(acc, pos)
+        if pe < pos || pe > acc.len { put_u32(b, 496, acc.len) }
+        else {
+            let b1 = if pe > pos && has_word_vartime(acc, pos, pe) == 1 {
+                put_u32(b, 0, get_u32(b, 0) | bit_u4(k))
+            } else { b }
+            let in_p = find_in_range(acc, pos, pe)
+            let b2 = if in_p >= pos && in_p < pe {
+                let lo = parse_dec32_acc(acc, in_p, pe, 0)
+                let dd = find_dotdot(acc, in_p, pe)
+                if dd >= in_p && dd < pe {
+                    let hi = parse_dec32_acc(acc, dd, pe, 0)
+                    let nb = get_u32(b1, 272)
+                    if lo < hi && hi <= 4294967296 && nb < 4 {
+                        let o = 276 + nb * 16
+                        let ba = put_u32(put_u32(put_u32(b1, o, arg_reg_for(mach, k)), o + 4, lo), o + 8, hi - 1)
+                        put_u32(ba, 272, nb + 1)
+                    } else { b1 }
+                } else { b1 }
+            } else { b1 }
+            let nxt = if pe < acc.len && acc[pe] == 44 { pe + 1 } else { acc.len }
+            put_u32(b2, 496, nxt)
+        }
+    }
+}
+
+spec fn parse_params_n(b: [512]u8, acc: []u8, mach: nat, n: nat) -> [512]u8
+    decreases n
+{
+    if n == 0 { b }
+    else { parse_param_step(parse_params_n(b, acc, mach, n - 1), acc, mach, n - 1) }
+}
+
+spec fn extract_acc_params(b: [512]u8, acc: []u8, mach: nat) -> [512]u8 {
+    let b0 = put_u32(b, 272, 0)
+    if acc.len > 1048576 { b0 }
+    else {
+        let lp = find_contract_lp(acc, 0)
+        parse_params_n(put_u32(b0, 496, lp), acc, mach, 4)
+    }
+}

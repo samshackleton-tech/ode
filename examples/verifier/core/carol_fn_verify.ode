@@ -317,7 +317,7 @@ fn run_arm64_direct_eq_fn(
     frame(x86_64) let meta: vartime u64 = nways + (n_insns << 8) + (lpc << 16) + (dreg << 32)
     var prog: [4096]vartime u8 align(16)
     af.init_4096_fn(out prog)
-    af.seed_prog_fn(mut prog, cm)
+    af.seed_prog_abi_fn(mut prog, cm)
     af.lower_prefix_fn(mut prog, tab, code, meta, n_insns)
     return cf.cfg_verify_direct_eq(prog, 4 + n_insns, pb, raw_prf, want_val)
 }
@@ -356,7 +356,7 @@ fn run_x86_direct_eq_fn(
     frame(x86_64) let meta: vartime u64 = n_insns + (lpc << 8) + (dreg << 24)
     var prog: [4096]vartime u8 align(16)
     xf.init_4096_fn(out prog)
-    xf.seed_prog_fn(mut prog, cm)
+    xf.seed_prog_abi_fn(mut prog, cm)
     xf.lower_prefix_fn(mut prog, tab, o, code, meta, n_insns)
     return cf.cfg_verify_direct_eq(prog, 4 + n_insns, pb, raw_prf, want_val)
 }
