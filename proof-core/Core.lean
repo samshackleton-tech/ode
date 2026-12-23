@@ -7320,23 +7320,38 @@ def callB (ctx : Ctx) (s : Sym) (sp : Int) (c : Contract) : Except String CallBP
       | _, _ => .error "a called function's `ensures` of a part of the run it writes: not here yet"
     | _, _ => .error "a called function that writes for its caller, but not one run: not here yet"
 
-/-- Initialize a local stack mutable byte arena at `[cw, cw + n)` via a single write-only
-byte-ensuring `out [N]u8` callee (`frameOutCalleeOf c = some (_, ro, n, e)`), supporting any
-positive length `n > 0` and any `evalMut`-supported postcondition expression. -/
-def symCallFrameInit (ctx : Ctx) (s : Sym) (c : Contract) (cw : Int) (n : Nat) (e : Ensure) : V Sym :=
+/-- A call of a single byte-mode mutable (`mut [N]u8`) or write-only stack arena (`out [N]u8`)
+helper targeting either an external caller `mutRun` (`.out w`) or a local stack mutable byte arena
+(`.frame cw n`) at exact offset `0` and exact length `n`. Evaluates `c.returns` via `assumeCallRet` in
+pre-call `calleeEnv`, evaluates `e.value` lazily via `evalMut` (witnessed by `c.post`), invalidates
+overlapping frame facts on `.frame cw n`, and updates `muts[tgt]` with post-call cleanliness `cleanPost`. -/
+def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (tgt : MutKey) (cleanPost : Bool) : V Sym :=
   match s.sp with
   | none => refuse "at a call the stack pointer is not known"
   | some sp =>
+    let disjointOk := match tgt with
+      | .out _ => true
+      | .frame cw fn => fn == n && frameReadDisjoint c s cw n
+    if !disjointOk then
+      refuse "a called function's read-only frame argument overlaps its mutable byte arena"
+    else
     match calleeEnv ctx c s c.args c.argRegs with
     | none => refuse "a called function is given a run of bytes that is not one this function was given, whole"
     | some env => do
       callBoundsOk s c
-      let t0 := (s.afterCall c sp).killFrameOverlap cw n
+      let t0 := match tgt with
+        | .out w =>
+          { s.afterCall c sp with
+            wrote := s.wrote.filter (·.1 != w),
+            wroteW := s.wroteW.filter (·.1 != w),
+            intact := s.intact.filter (· != w),
+            range := s.range.bind fun rg => if rg.w == w then none else some rg,
+            muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) }
+        | .frame cw fn => (s.afterCall c sp).killFrameOverlap cw fn
       let t ← assumeCallRet ctx c s t0
       let (mvPost, s1) ← evalMut ctx n (.place true) MUT_FUEL env t e.value
-      let cleanPost := (callCleanFrameOut ctx s c).isSome
       let mvPost' := setMutPutClean cleanPost mvPost
-      pure { s1 with muts := setMut s1.muts (.frame cw n) mvPost' cleanPost }
+      pure { s1 with muts := setMut s1.muts tgt mvPost' cleanPost }
 
 /-- Is `e` a call to a strided `le_bytes(eb, ...)` (`eb != 1`, e.g. `u16`/`u32`/`u64` struct/word)
 definition rather than a `[N]u8` byte-arena definition? -/
@@ -7362,7 +7377,7 @@ def symCallB' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
           | some cw =>
             if decide (-(ctx.contract.stack : Int) ≤ cw) && decide (sp ≤ cw) && decide (cw + (n : Int) ≤ 0) &&
                frameReadDisjoint c s cw n && !isStridedLeBytes ctx e.value then
-              symCallFrameInit ctx s c cw n e
+              symCallMut ctx s c n e (.frame cw n) (callCleanFrameOut ctx s c).isSome
             else refuse what
           | none => refuse what
         | none => refuse what
@@ -7555,41 +7570,6 @@ def symCall' (ctx : Ctx) (s : Sym) (c : Contract) : V Sym :=
   else if c.outs.any (fun x => (frameAt s x.2.1).isSome) then symCallF ctx s c
   else symCallW ctx s c
 
-/-- A call of a single byte-mode `mut [N]u8` helper (`mutCalleeOf c = some (run, ro, n, e)`)
-passed either an external caller `mutRun` (`.out w`) or an initialized local stack mutable byte arena
-(`.frame cw n`) at exact offset `0` and exact length `n`. Evaluates `c.returns` via `assumeCallRet` in
-pre-call `calleeEnv` (binding `run := mvCur`), evaluates `e.value` lazily via `evalMut` (witnessed
-by `c.post`), invalidates any overlapping frame facts on `.frame cw n`, and updates `muts[tgt]` with
-post-call cleanliness `cleanPost`. -/
-def symCallMut (ctx : Ctx) (s : Sym) (c : Contract) (n : Nat) (e : Ensure) (tgt : MutKey) : V Sym :=
-  match s.sp with
-  | none => refuse "at a call the stack pointer is not known"
-  | some sp =>
-    let disjointOk := match tgt with
-      | .out _ => true
-      | .frame cw fn => fn == n && frameReadDisjoint c s cw n
-    if !disjointOk then
-      refuse "a called function's read-only frame argument overlaps its mutable byte arena"
-    else
-    match calleeEnv ctx c s c.args c.argRegs with
-    | none => refuse "a called function is given a run of bytes that is not one this function was given, whole"
-    | some env => do
-      callBoundsOk s c
-      let t0 := match tgt with
-        | .out w =>
-          { s.afterCall c sp with
-            wrote := s.wrote.filter (·.1 != w),
-            wroteW := s.wroteW.filter (·.1 != w),
-            intact := s.intact.filter (· != w),
-            range := s.range.bind fun rg => if rg.w == w then none else some rg,
-            muts := (pruneFrameMutsBelow s.muts sp).filter (·.1 != .out w) }
-        | .frame cw fn => (s.afterCall c sp).killFrameOverlap cw fn
-      let t ← assumeCallRet ctx c s t0
-      let (mvPost, s1) ← evalMut ctx n (.place true) MUT_FUEL env t e.value
-      let cleanPost := (callCleanMutOut ctx s c).isSome
-      let mvPost' := setMutPutClean cleanPost mvPost
-      pure { s1 with muts := setMut s1.muts tgt mvPost' cleanPost }
-
 /-- A call (after `symKnow`): `callPreOk`, `symCallMut` or `symCall'`, and `callDisjointOk`. -/
 def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
   match mutCalleeOf c with
@@ -7597,7 +7577,7 @@ def symCall (ctx : Ctx) (s : Sym) (name : String) (c : Contract) : V Sym := do
     match callerMutAt ctx s ro n with
     | some (tgt, _, _) =>
       callPreOk ctx s name c
-      let s' ← symCallMut ctx s c n e tgt
+      let s' ← symCallMut ctx s c n e tgt (callCleanMutOut ctx s c).isSome
       callDisjointOk ctx s c
       pure s'
     | none =>

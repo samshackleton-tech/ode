@@ -4753,7 +4753,7 @@ theorem symCallB'_sound {ctx : Ctx} {p : Program} {s0 : State} (E : Setting ctx 
             split at h
             next hcond =>
               simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-              exact symCallFrameInit_sound E hfo hfa hsp hcond.1.1.1.1 hcond.1.1.1.2 hcond.1.1.2 hcond.1.2 h H wf q hq i F hret hex
+              exact symCallFrameInit_sound E hfo hfa hsp hcond.1.1.1.1 hcond.1.1.1.2 hcond.1.1.2 h H wf q hq i F hret hex
             next => exact (refuse_ok h).elim
       | ok plan =>
         simp only [hplan] at h

@@ -2004,15 +2004,14 @@ pub fn do_sym_call(
     let st_ref = &mut st;
     let body_res: Result<(), String> = (|st: &mut SymState| -> Result<(), String> {
 
-    // Case 0: `symCallMut` (single byte-mode `&mut [u8; N]` helper on `.out w` or `.frame cw n`)
-    if let Some((tgt, ro, n_o, eval_e)) = mut_call_plan {
-        if let MutKey::Frame(cw, fn_n) = tgt {
-            if fn_n != n_o || !frame_read_disjoint(ctx, st, c, &c_arg_regs, cw, n_o) {
-                return Err("a called function's read-only frame argument overlaps its mutable byte arena".to_string());
-            }
-        }
+    let run_sym_call_mut = |st: &mut SymState,
+                            tgt: MutKey,
+                            n_o: usize,
+                            eval_e: &SExpr,
+                            clean_post: bool,
+                            stream: &mut ProofStream<'_>|
+     -> Result<(), String> {
         let cenv = scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?;
-        let clean_post = ro != ctx.sp_reg && fn_trace_clean(c, eval_e);
         entail_below(c, &cenv_num, st, stream)?;
         st.prune_below_sp(sp_c);
         match tgt {
@@ -2038,7 +2037,18 @@ pub fn do_sym_call(
         let mv_post = eval_mut(ctx, n_o, MutMode::Place(true), 200, &cenv, st, eval_e, stream)?;
         let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
         st.muts.insert(tgt, (mv_post_c, clean_post));
-        return Ok(());
+        Ok(())
+    };
+
+    // Case 0: `symCallMut` (single byte-mode `mut [N]u8` helper on `.out w` or `.frame cw n`)
+    if let Some((tgt, ro, n_o, eval_e)) = mut_call_plan {
+        if let MutKey::Frame(cw, fn_n) = tgt {
+            if fn_n != n_o || !frame_read_disjoint(ctx, st, c, &c_arg_regs, cw, n_o) {
+                return Err("a called function's read-only frame argument overlaps its mutable byte arena".to_string());
+            }
+        }
+        let clean_post = ro != ctx.sp_reg && fn_trace_clean(c, eval_e);
+        return run_sym_call_mut(st, tgt, n_o, eval_e, clean_post, stream);
     }
 
     // A scalar call may also assign an explicit list to a caller output.
@@ -2140,7 +2150,7 @@ pub fn do_sym_call(
         })();
         match call_b_plan {
             Err(what) => {
-                // Fallback: `symCallFrameInit` (general positive-length `&out [u8; N]` stack arena init)
+                // Fallback: `symCallMut` on `.frame cw n` (general positive-length `out [N]u8` stack arena init)
                 if let Some((_, ro, n_o, eval_e)) = frame_out_callee_of(c, &cruns) {
                     if let Some(cw) = frame_at_reg(ctx, st, ro) {
                         if -(ctx.fn_decl.stack as i128) <= (cw as i128)
@@ -2149,20 +2159,7 @@ pub fn do_sym_call(
                             && frame_read_disjoint(ctx, st, c, &c_arg_regs, cw, n_o)
                             && !is_strided_le_bytes(ctx, eval_e)
                         {
-                            let cenv = scalar_env(ctx, st, c, &c_arg_regs, &cruns, sp_c)?;
-                            entail_below(c, &cenv_num, st, stream)?;
-                            st.prune_below_sp(sp_c);
-                            st.invalidate_frame_range(cw, n_o as i64);
-                            st.spill.clear();
-                            let base_v = st.nvars;
-                            st.nvars += ctx.reg_names.len();
-                            clobber_regs(ctx, c, &c_keeps, st, base_v, false);
-                            assume_result(ctx, c, &cenv, st, clean_ret, stream)?;
-                            let mv_post = eval_mut(ctx, n_o, MutMode::Place(true), 200, &cenv, st, eval_e, stream)?;
-                            let clean_post = clean_out.is_some();
-                            let mv_post_c = set_mut_put_clean(clean_post, &mv_post);
-                            st.muts.insert(MutKey::Frame(cw, n_o), (mv_post_c, clean_post));
-                            return Ok(());
+                            return run_sym_call_mut(st, MutKey::Frame(cw, n_o), n_o, eval_e, clean_out.is_some(), stream);
                         }
                     }
                 }
