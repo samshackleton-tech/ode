@@ -3989,6 +3989,36 @@ extern "C" vartime fn ok_rec(r: AllVt) -> u64
                     for vn in ("odeverify", "verify2"):
                         self.assertFalse(vr[vn]["ok"], (tag, vn, vr))
 
+    def test_43_bool_lit_mixed_with_prop_in_spec_choice(self):
+        src = """
+spec fn step_ok(a: [16]u8, sh2: nat, ss: nat, lo0: nat, hi0: nat) -> [16]u8 {
+    let ok0 = if sh2 != 0 { false }
+              else if ss == 0 { lo0 <= hi0 && hi0 < 100 }
+              else { lo0 <= hi0 && lo0 >= 5 }
+    if ok0 && true { a with [0: 1] } else { a }
+}
+
+extern "C" fn apply_ok(
+    mut a: [16]vartime u8,
+    sh2: vartime u64,
+    ss: vartime u64,
+    lo0: vartime u64,
+    hi0: vartime u64,
+)
+    ensures a == step_ok(old(a), sh2, ss, lo0, hi0)
+    stack(0)
+{
+    if sh2 == 0 {
+        if ss == 0 {
+            if lo0 <= hi0 && hi0 < 100 { a[0] := 1 }
+        } else {
+            if lo0 <= hi0 && lo0 >= 5 { a[0] := 1 }
+        }
+    }
+}
+"""
+        _pack_both(src, "apply_ok", check_same_id=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -241,7 +241,7 @@ class Terms(Types):
         on_words = words and self.on_words(t)
         if isinstance(e, UnaryExpr):
             if e.op == "!":
-                return ("not", self.number(e.expr, env)), BOOL, "number"
+                return ("not", self._as_prop(self.number(e.expr, env))), BOOL, "number"
             if e.op == "-":
                 return ("bin", "-", ("num", 0), self.number(e.expr, env)), t, "number"
             if e.op == "~":
@@ -276,7 +276,7 @@ class Terms(Types):
         if isinstance(e, CallExpr):
             return self.call(e, env, t, words)
         if isinstance(e, IfExpr):
-            return self.choice(self.number(e.cond, env), self.term(e.then_blk, env, on_words), self.term(e.else_blk, env, on_words), t)
+            return self.choice(self._as_prop(self.number(e.cond, env)), self.term(e.then_blk, env, on_words), self.term(e.else_blk, env, on_words), t)
         if isinstance(e, CompExpr):
             most = self.most(e.hi, env)
             inner = {**env, e.var: (NAT, "number", None, None if most is None else max(most - 1, 0))}
@@ -316,14 +316,40 @@ class Terms(Types):
         """The form of an array whose elements have this form."""
         return {"number": "numbers", "word": "words", "counter": "counters", None: "numbers"}.get(form) or ("lists", form)
 
+    _PROP_BIN_OPS = frozenset(("==", "!=", "<", "<=", ">", ">=", "&&", "||"))
+
+    @classmethod
+    def _is_prop(cls, x):
+        if not isinstance(x, tuple) or not x:
+            return False
+        if x[0] == "not":
+            return True
+        if x[0] == "bin" and len(x) >= 2 and x[1] in cls._PROP_BIN_OPS:
+            return True
+        if x[0] == "ifx" and len(x) == 4:
+            return cls._is_prop(x[2]) or cls._is_prop(x[3])
+        if x[0] == "let" and len(x) == 4:
+            return cls._is_prop(x[3])
+        return False
+
+    @staticmethod
+    def _as_prop(x):
+        if isinstance(x, tuple) and len(x) == 2 and x[0] == "num":
+            return ("bin", "==", ("num", 0), ("num", 0 if x[1] else 1))
+        return x
+
     def choice(self, c, a, b, t):
         """`if`: both sides in one form."""
         (a, b), form = self.alike([a, b], t, "word" in (a[2], b[2]))
+        if t == BOOL and (self._is_prop(a) or self._is_prop(b)):
+            a, b = self._as_prop(a), self._as_prop(b)
         return ("ifx", c, a, b), t, form
 
     def operation(self, e, env, t, on_words):
         op = e.op
-        if op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+        if op in ("&&", "||"):
+            return ("bin", op, self._as_prop(self.number(e.lhs, env)), self._as_prop(self.number(e.rhs, env))), BOOL, "number"
+        if op in ("==", "!=", "<", "<=", ">", ">="):
             return ("bin", op, self.number(e.lhs, env), self.number(e.rhs, env)), BOOL, "number"
         if op in ("+%", "-%", "&", "|", "^"):
             l, r = self.term(e.lhs, env, on_words), self.term(e.rhs, env, on_words)

@@ -909,6 +909,16 @@ def withBytes (sc : Scope) (x : SExpr) (w : Nat) (puts : List (SExpr × SExpr)) 
 
 /-! ### Expressions -/
 
+def isPropSExpr : SExpr → Bool
+  | .bin op _ _ => op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+  | .ifx _ a b => isPropSExpr a || isPropSExpr b
+  | .letx _ _ body => isPropSExpr body
+  | _ => false
+
+def asPropSExpr : SExpr → SExpr
+  | .num k => .bin "==" (.num 0) (.num (if k == 0 then 1 else 0))
+  | e => e
+
 mutual
 def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String Got :=
   let t := typeOf ds sc expr
@@ -921,7 +931,10 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     | some (u, f, _) => .ok (.name s, u, f)
     | none => .error s!"exec-accord: unknown name `{s}`"
   | .un op e => do
-    if op == "-" then return (.bin "-" (.num 0) (← lowerNumber ds sc e), t, .number)
+    if op == "!" then
+      let c := asPropSExpr (← lowerNumber ds sc e)
+      return (.ifx c (.bin "==" (.num 0) (.num 1)) (.bin "==" (.num 0) (.num 0)), .bool, .number)
+    else if op == "-" then return (.bin "-" (.num 0) (← lowerNumber ds sc e), t, .number)
     else if op == "~" then
       let g ← lower ds sc on e
       let ones := fun (w : Nat) => SExpr.num ((2 ^ w : Nat) - 1)
@@ -934,8 +947,8 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
     if isTest op then
       let la ← lowerNumber ds sc a
       let lb ← lowerNumber ds sc b
-      if op == "&&" then return (.ifx la lb (.bin "==" (.num 0) (.num 1)), .bool, .number)
-      else if op == "||" then return (.ifx la (.bin "==" (.num 0) (.num 0)) lb, .bool, .number)
+      if op == "&&" then return (.ifx (asPropSExpr la) (asPropSExpr lb) (.bin "==" (.num 0) (.num 1)), .bool, .number)
+      else if op == "||" then return (.ifx (asPropSExpr la) (.bin "==" (.num 0) (.num 0)) (asPropSExpr lb), .bool, .number)
       else return (.bin op la lb, .bool, .number)
     else if op == "+%" || op == "-%" || op == "&" || op == "|" || op == "^" then
       let l ← lower ds sc on a
@@ -1019,11 +1032,13 @@ def lower (ds : Defs) (sc : Scope) (words : Bool) (expr : OExpr) : Except String
       return (if w == 8 then .slice x l h else .slice x (at_ l) (at_ h), t, form)
     | _, _ => return (.slice x l h, t, form)
   | .ifx c a b => do
-    let lc ← lowerNumber ds sc c
+    let lc := asPropSExpr (← lowerNumber ds sc c)
     let la ← lower ds sc on a
     let lb ← lower ds sc on b
     match ← alike [la, lb] t (la.2.2 == .word || lb.2.2 == .word) with
-    | ([x, y], f) => return (.ifx lc x y, t, f)
+    | ([x, y], f) =>
+      let (x, y) := if t == .bool && (isPropSExpr x || isPropSExpr y) then (asPropSExpr x, asPropSExpr y) else (x, y)
+      return (.ifx lc x y, t, f)
     | _ => .error "exec-accord: `if` needs two sides"
   | .comp body v lo hi => do
     let most := (mostOf ds sc hi).map (· - 1)

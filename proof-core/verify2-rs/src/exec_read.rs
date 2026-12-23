@@ -1193,11 +1193,36 @@ impl Defs {
         es.iter().map(|e| self.lower(sc, words, e)).collect()
     }
 
+    fn is_prop_sexpr(e: &SExpr) -> bool {
+        let Some(items) = e.as_list() else { return false };
+        match items.first().and_then(|x| x.as_atom()) {
+            Some("bin") if items.len() == 4 => {
+                matches!(items[1].as_atom(), Some("==" | "!=" | "<" | "<=" | ">" | ">="))
+            }
+            Some("ifx") if items.len() == 4 => Self::is_prop_sexpr(&items[2]) || Self::is_prop_sexpr(&items[3]),
+            Some("let") if items.len() == 4 => Self::is_prop_sexpr(&items[3]),
+            _ => false,
+        }
+    }
+
+    fn as_prop_sexpr(e: SExpr) -> SExpr {
+        if let Some(k) = number_of(&e) {
+            return s_bin("==", s_num(0), s_num(if k == BigUint::from(0u32) { 1 } else { 0 }));
+        }
+        e
+    }
+
     fn choice(&self, sc: &Scope, on: bool, c: &Ast, a: &Ast, b: &Ast, t: Ty) -> Result<Got, String> {
-        let lc = self.number(sc, c)?;
+        let lc = Self::as_prop_sexpr(self.number(sc, c)?);
         let sides = vec![self.lower(sc, on, a)?, self.lower(sc, on, b)?];
         let words = sides.iter().any(|g| g.form == Form::Word);
         let (mut xs, form) = alike(sides, &t, words)?;
+        if t == Ty::Bool && xs.len() == 2 && (Self::is_prop_sexpr(&xs[0]) || Self::is_prop_sexpr(&xs[1])) {
+            let b_e = Self::as_prop_sexpr(xs.pop().unwrap());
+            let a_e = Self::as_prop_sexpr(xs.pop().unwrap());
+            xs.push(a_e);
+            xs.push(b_e);
+        }
         xs.insert(0, lc);
         Ok(got(tagged("ifx", xs), t, form))
     }
@@ -1214,6 +1239,11 @@ impl Defs {
             Ast::Var(x) => {
                 let (u, form, _) = sc.get(x).ok_or_else(|| format!("exec-read: unknown name `{x}`"))?;
                 Ok(got(s_name(x), u.clone(), form.clone()))
+            }
+            Ast::Un(op, a) if op == "!" => {
+                let c = Self::as_prop_sexpr(self.number(sc, a)?);
+                let x = slist(vec![atom("ifx"), c, s_bin("==", s_num(0), s_num(1)), s_bin("==", s_num(0), s_num(0))]);
+                Ok(got(x, Ty::Bool, Form::Number))
             }
             Ast::Un(op, a) if op == "-" => Ok(got(s_bin("-", s_num(0), self.number(sc, a)?), t, Form::Number)),
             Ast::Un(op, a) if op == "~" => {
@@ -1306,8 +1336,8 @@ impl Defs {
         if is_test(op) {
             let (l, r) = (self.number(sc, a)?, self.number(sc, b)?);
             let x = match op {
-                "&&" => slist(vec![atom("ifx"), l, r, s_bin("==", s_num(0), s_num(1))]),
-                "||" => slist(vec![atom("ifx"), l, s_bin("==", s_num(0), s_num(0)), r]),
+                "&&" => slist(vec![atom("ifx"), Self::as_prop_sexpr(l), Self::as_prop_sexpr(r), s_bin("==", s_num(0), s_num(1))]),
+                "||" => slist(vec![atom("ifx"), Self::as_prop_sexpr(l), s_bin("==", s_num(0), s_num(0)), Self::as_prop_sexpr(r)]),
                 _ => s_bin(op, l, r),
             };
             return Ok(got(x, Ty::Bool, Form::Number));
