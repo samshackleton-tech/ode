@@ -1,25 +1,17 @@
 // Pure-Ode end-to-end Carol `.acc` -> raw `.tab` -> real machine-code CFG verifier spec
 // (`needs=none`, `2 >> 1`: BOTH x86-64 and AArch64!).
 //
-// Composes ALL pure-Ode verifier building blocks without duplicating decoders:
+// Composes ALL pure-Ode verifier building blocks without duplicating decoders or CFG loops:
 //   1. `acc_eval_bridge` (`acc_lex` + `acc_parse` + `seval_core`): parses Carol's
-//      raw `.acc` text and evaluates `ensures stdout == E` (with `env` bindings)
+//      raw `.acc` text (`executable` or compiled `contract` `.o`) and evaluates
 //      into a concrete expected return value `want_val`.
 //   2. `x86_cfg_verify` (raw `core/x86.tab`, `arch == 62`) or `arm64_cfg_verify`
 //      (raw `arm64/arm64.tab`, `arch == 183`): parses the raw ISA table and lowers
 //      Alice's real machine code into a CFG program arena `[4096]u8`.
-//   3. `cfg_verify` (`sym_exec` + `row`): runs full CFG worklist, live/dead
-//      254-bit Farkas refutations, `PLACE_JOIN` widening, strict well-founded
-//      measure decrease, constant-time noninterference, AND checks on EVERY `ret`
-//      that `reg[0]` (`rax` on x86-64, `x0` on AArch64) is concrete, trace-clean,
-//      and mathematically equal to `want_val` (refusing with `11` on mismatch!).
-//
-// `bundle: []u8` wire layout:
-//   - `0..4`:   `arch: u32` (`62` = x86-64, `183` = AArch64)
-//   - `4..8`:   `env_len: u32` (<= 512)
-//   - `8..12`:  `code_len: u32`
-//   - `12..16`: `proof_len: u32` (>= 16)
-//   - `16 ..`:  `env || code || proof_buf`
+//   3. `cfg_verify.verify_cfg_buf_eq_spec` (`sym_exec` + `path_farkas` + `row`):
+//      runs full CFG worklist, verifier-synthesized live/dead 254-bit Farkas
+//      refutations, `PLACE_JOIN` widening, strict well-founded measure decrease,
+//      constant-time noninterference, AND exact return-value equality (`rax`/`x0 == want_val`).
 
 use ab = "acc_eval_bridge_spec.ode"
 use ac = "arm64_cfg_verify_spec.ode"
@@ -38,78 +30,17 @@ spec fn rd_u32_32(b: [32]u8, o: nat) -> nat {
     u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
 }
 
-// Single CFG step with postcondition equality check (`want_val`) at every `ret` (`op == 18`).
-spec fn cfg_step_eq(
-    a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8, want_val: nat,
-) -> [32768]u8 {
-    if cv.get_u32(a, 29000) != 0 { a }
-    else if cv.get_u32(a, 29008) == 0 {
-        if cv.get_u32(a, 29012) == 0 { a }
-        else { cv.pop_wl(a) }
-    } else {
-        let pc = cv.get_u32(a, 29004)
-        if pc >= n_insns || n_insns > 256 { cv.set_cfg_err(a, 9) }
-        else {
-            let off = pc * 16
-            let op = cv.rd_u32_4k(prog, off)
-            let x = cv.rd_u32_4k(prog, off + 4)
-            let y = cv.rd_u32_4k(prog, off + 8)
-            let z = cv.rd_u32_4k(prog, off + 12)
-            if op == 18 {
-                // Enforce `reg[0]` is concrete, trace-clean, AND equals Carol's `want_val`!
-                let a1 = cv.run_sym_op(a, 18, 0, 1, 1)
-                if cv.get_u32(a1, 29000) != 0 { a1 }
-                else if cv.get_u32(a1, 68) != want_val { cv.set_cfg_err(a1, 11) }
-                else {
-                    let pd = cv.get_u32(a1, 29024)
-                    cv.put_u32(cv.put_u32(a1, 29024, pd + 1), 29008, 0)
-                }
-            } else if op == 20 {
-                cv.step_branch(a, x, y, z, n_insns, proof_ops)
-            } else if op == 21 {
-                cv.step_place(a, x, y, z, n_insns)
-            } else if op == 22 {
-                if x >= n_insns { cv.set_cfg_err(a, 9) }
-                else { cv.put_u32(a, 29004, x) }
-            } else {
-                let a1 = cv.run_sym_op(a, op, x, y, z)
-                if cv.get_u32(a1, 29000) != 0 { a1 }
-                else { cv.put_u32(a1, 29004, pc + 1) }
-            }
-        }
-    }
-}
-
-spec fn cfg_steps_eq(
-    a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8, want_val: nat, steps: nat,
-) -> [32768]u8
-    decreases steps
-{
-    if steps == 0 { a }
-    else { cfg_step_eq(cfg_steps_eq(a, prog, n_insns, proof_ops, want_val, steps - 1), prog, n_insns, proof_ops, want_val) }
-}
-
-spec fn verify_cfg_buf_eq(
-    prog: [4096]u8, n_insns: nat, proof_ops: []u8, farkas: []u8, want_val: nat,
-) -> u64 {
-    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 { 9 }
-    else {
-        let a_end = cfg_steps_eq(cv.cfg_init(cv.zero32k()), prog, n_insns, proof_ops, want_val, 256)
-        cv.cfg_final_verdict(a_end, proof_ops, farkas)
-    }
-}
-
 spec fn dispatch_buf_eq(
     prog: [4096]u8, total: nat, proof_buf: []u8, nops: nat, want_val: nat,
 ) -> u64 {
     if proof_buf.len < 16 || nops > 4096 || 16 + nops > proof_buf.len { 9 }
     else if nops == 0 {
-        if proof_buf.len == 16 { verify_cfg_buf_eq(prog, total, proof_buf[0..0], proof_buf[0..0], want_val) }
-        else { verify_cfg_buf_eq(prog, total, proof_buf[0..0], proof_buf[16..proof_buf.len], want_val) }
+        if proof_buf.len == 16 { cv.verify_cfg_buf_eq_spec(prog, total, proof_buf[0..0], proof_buf[0..0], want_val) }
+        else { cv.verify_cfg_buf_eq_spec(prog, total, proof_buf[0..0], proof_buf[16..proof_buf.len], want_val) }
     } else if 16 + nops == proof_buf.len {
-        verify_cfg_buf_eq(prog, total, proof_buf[16..16 + nops], proof_buf[0..0], want_val)
+        cv.verify_cfg_buf_eq_spec(prog, total, proof_buf[16..16 + nops], proof_buf[0..0], want_val)
     } else {
-        verify_cfg_buf_eq(prog, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len], want_val)
+        cv.verify_cfg_buf_eq_spec(prog, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len], want_val)
     }
 }
 

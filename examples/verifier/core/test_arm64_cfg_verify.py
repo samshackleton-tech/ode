@@ -25,7 +25,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "mphzdxugkabyciek7cm3qq7ykptsl5zyjqlbml4i7s6fuf3nbqoa"
+EXPECTED_CID = "atyns4niznxcqnvcgqu2p2pxisv5ewou3vh5sapedgrwp5ul6d6a"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -123,9 +123,19 @@ class TestArm64CfgVerify(unittest.TestCase):
             ])
             # Clean x0, x1 (clean_mask = 0b11), both edges live -> 0 (shown)!
             self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 1]))), 0)
-            # Dead branch backed by live 254-bit Farkas proof -> 0; without Farkas -> 10!
-            self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), good_farkas)), 0)
-            self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), b"")), 10)
+            # Adversarial negative: reachable branch (`x0 != x1`) paired with foreign Farkas proof -> 10 (refused)!
+            self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), good_farkas)), 10)
+            # Sound Farkas dead branch (`cmp x0, x0; b_ne +12`: taken `x0 != x0` refuted by `q 0\nq 0\n`) -> 0!
+            self_dead = asm([
+                ("cmp_rr", {"S": "x0", "P": "x0"}),
+                ("b_ne", {"I": 12}),
+                ("mov_ri", {"D": "x0", "I": 1}),
+                ("ret", {}),
+                ("mov_ri", {"D": "x0", "I": 2}),
+                ("ret", {}),
+            ])
+            self.assertEqual(run(self_dead, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n")), 0)
+            self.assertEqual(run(self_dead, _pbuf(0b1, 999, 0, bytes([0, 1]), b"")), 10)
             # Trace leak: x0 kept out of trace (clean_mask = 0) -> 4 (err=4 trace_leak)!
             self.assertEqual(run(diamond, _pbuf(0, 999, 0, bytes([1, 1]))), 4)
 

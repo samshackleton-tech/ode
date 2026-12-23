@@ -155,13 +155,15 @@ class TestCarolFnExec(unittest.TestCase):
         carol_84 = "executable {\n  stack(4096)\n  ensures stdout == (10 + 32) + (50 - 8)\n}\n"
         carol_126 = "executable {\n  stack(4096)\n  ensures stdout == (10 + 32) + 84\n}\n"
         x86_code = (
-            bytes([0x48, 0x39, 0xC8, 0x74, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)
+            bytes([0x48, 0x39, 0xC0, 0x75, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)
             + bytes([0xC3, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 99) + bytes([0xC3])
         )
-        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), b"1\n")
-        self.assertEqual(run(_wire(carol_126, x86_tab, 62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), b"0\n")
-        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([0, 1]), b""))), b"0\n")
-        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_code, _pbuf(0, 999, 0, bytes([0, 1]), good_farkas))), b"0\n")
+        x86_reach = bytes([0x48, 0x39, 0xC8, 0x74, 0x08]) + x86_code[5:]
+        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), b"1\n")
+        self.assertEqual(run(_wire(carol_126, x86_tab, 62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), b"0\n")
+        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([0, 1]), b""))), b"0\n")
+        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_reach, _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), b"0\n")
+        self.assertEqual(run(_wire(carol_84, x86_tab, 62, b"", x86_code, _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), b"0\n")
 
         # AArch64: Carol `.acc` `(buf with [2: 77, 5: 84])[5]` + real AArch64 ALU -> `"1\n"` vs off-by-one -> `"0\n"`
         def asm_a64(seq):

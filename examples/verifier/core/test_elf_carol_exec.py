@@ -146,17 +146,20 @@ class TestElfCarolExec(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             return p.stdout
 
-        # x86-64 ELF64 `.o` -> `"1\n"` vs proof corruption / trace leak -> `"0\n"`
+        # x86-64 ELF64 `.o` -> `"1\n"` vs trace leak / foreign Farkas on reachable branch -> `"0\n"`
         acc_84 = b"executable {\n  stack(4096)\n  ensures stdout == (10 + 32) + (50 - 8)\n}\n"
         x86_text = (
-            bytes([0x48, 0x39, 0xC8, 0x74, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)
+            bytes([0x48, 0x39, 0xC0, 0x75, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)
             + bytes([0xC3, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 99) + bytes([0xC3])
         )
         elf_x86, cid_84 = ecv_t._make_elf_rel(62, x86_text, acc_84, real_prf)
-        req_ok = ecv_t._req(cid_84, b"", ecv_t._pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))
-        req_leak = ecv_t._req(cid_84, b"", ecv_t._pbuf(0, 999, 0, bytes([0, 1]), good_farkas))
+        elf_reach, _ = ecv_t._make_elf_rel(62, bytes([0x48, 0x39, 0xC8, 0x74, 0x08]) + x86_text[5:], acc_84, real_prf)
+        req_ok = ecv_t._req(cid_84, b"", ecv_t._pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))
+        req_leak = ecv_t._req(cid_84, b"", ecv_t._pbuf(0, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))
+        req_fake = ecv_t._req(cid_84, b"", ecv_t._pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))
         self.assertEqual(run(_wire(x86_tab, elf_x86, req_ok)), b"1\n")
         self.assertEqual(run(_wire(x86_tab, elf_x86, req_leak)), b"0\n")
+        self.assertEqual(run(_wire(x86_tab, elf_reach, req_fake)), b"0\n")
 
         # AArch64 ELF64 `.o` -> `"1\n"` vs off-by-one return-value mismatch -> `"0\n"`
         def asm_a64(seq):

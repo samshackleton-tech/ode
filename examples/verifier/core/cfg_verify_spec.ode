@@ -2,42 +2,38 @@
 // (`cfg_verify`: mirrors `Core.lean`'s `onward` / `live` / `dead` / `place` /
 // `decreases` / constant-time noninterference loop in pure Ode, `needs=none`).
 //
+// Sound Farkas dead-branch binding (`path_farkas`):
+//   Every worklist path records its own immutable SSA linear branch constraints
+//   in `a[1024..2048]` (`n_pfacts` at `1020..1024`, up to 32 x 32-byte records
+//   `[kind, ta, va, tb, vb, 0, 0, 0]`, copied automatically by `push_wl`/`pop_wl`).
+//   Whenever a proof marks a branch edge `dead` (`0`), `path_farkas.check_dead_buf`
+//   populates `row`'s 128 KiB 254-bit arena EXCLUSIVELY from those live path
+//   constraints plus the dead branch edge (accepting zero author-supplied `d`/`g`
+//   rows) and verifies the next `q` line(s) from `farkas` at `q_pos` (`29028..29032`),
+//   refusing (`err=10`) any reachable branch or foreign proof.
+//
 // State layout inside a 32 KiB (`[32768]u8`) arena:
 //   - Active `sym_exec` 4 KiB state: `0..4096`
+//       * `0..856`:    `sym_exec` header, 16 GPRs, 32 stack slots, snapshot
+//       * `1020..1024`: `n_pfacts` (`0..32` recorded path facts on current path)
+//       * `1024..2048`: `pfacts[0..32]` (`32 B` LE `[kind, ta, va, tb, vb, 0, 0, 0]`)
 //   - Saved CFG worklist slots (up to 6 pending `(pc, sym_state)` entries):
 //       * `sym_state[k]` (`k in 0..6`): `4096 + k * 4096` (`4096..28672`)
 //       * `wl_pc[k]` (`k in 0..6`):     `28672 + k * 4` (`u32`)
 //   - Loop place table (up to 16 places `pid in 0..16`, 8 B each at `28800 + pid * 8`):
-//       * `+0`: `seen` (`0` = unvisited, `1` = active loop head)
-//       * `+4`: `prev_dec` (`u32` well-founded measure recorded at loop entry)
+//       * `+0`: `seen`, `+4`: `prev_dec`
 //   - CFG control header (`29000..29064`):
-//       * `29000..29004`: `err` (`0`=ok, `1..6`=`sym_exec` err incl. `4`=trace_leak,
-//                                `7`=non-decreasing loop, `8`=fuel/worklist ovf,
-//                                `9`=bad proof token / bad CFG pc)
-//       * `29004..29008`: `pc` (`u32` current instruction index)
-//       * `29008..29012`: `has_active` (`0` = pop next from worklist, `1` = running `pc`)
-//       * `29012..29016`: `wl_top` (`0..6` pending worklist depth)
-//       * `29016..29020`: `tok_cur` (`u32` cursor into `proof_ops: []u8`)
-//       * `29020..29024`: `dead_seen` (`u32` count of `dead` branch edges used)
-//       * `29024..29028`: `paths_done` (`u32` count of paths closed by RET_CHECK / JOIN)
-//
-// Program instructions (`prog: []u8`, 16-byte LE `[op, a, b, c]`):
-//   - `1..10`, `12..15`: `sym_exec` ALU / move / memory / flag ops -> advance `pc + 1`
-//   - `18`: `RET_CHECK(reg=a, req_clean=b, chk_const=c)` -> verify postcondition, finish path
-//   - `20`: `BRANCH(cond_kind=a, tgt_pc=b, fall_pc=c)`:
-//       1. Check constant-time branch cleanliness (`sym_exec` op 11 -> `err=4` on leak)
-//       2. Pop 2 proof tokens `(t_tok, f_tok)` from `proof_ops` (`0`=dead, `1`=live)
-//       3. Every `dead` edge increments `dead_seen` (backed by verified `row` Farkas proofs)
-//       4. Every `live` edge is scheduled on the CFG worklist (never dropped)
-//   - `21`: `PLACE_JOIN(place_id=a, dec_reg=b, next_pc=c)`:
-//       - First visit: snapshot state (`op 16`), require `reg[b]` concrete & clean, record
-//         `prev_dec = reg[b].val`, continue at `next_pc`
-//       - Back-edge visit: require `reg[b]` concrete & clean AND `cur_dec < prev_dec`
-//         (else `err=7`), run `JOIN` (`op 17`), finish path
-//   - `22`: `JMP(tgt_pc=a)` -> jump unconditionally to `tgt_pc`
+//       * `29000`: `err` (`0`=ok, `1..6`=`sym_exec` err incl. `4`=trace_leak,
+//                         `7`=non-decreasing loop, `8`=fuel/worklist ovf,
+//                         `9`=bad proof token / bad pc, `10`=Farkas dead-branch fail,
+//                         `11`=postcondition mismatch)
+//       * `29004`: `pc`, `29008`: `has_active`, `29012`: `wl_top`
+//       * `29016`: `tok_cur`, `29020`: `dead_seen`, `29024`: `paths_done`
+//       * `29028`: `q_pos` (byte cursor into `farkas` `q` lines)
+//       * `29032`: `n_insns`, `29036`: `want_val` (used by `carol_fn_verify`)
 
 use sx = "sym_exec_spec.ode"
-use rs = "row_spec.ode"
+use pf = "path_farkas_spec.ode"
 
 spec fn zero32k() -> [32768]u8 { [0 for k in 0..32768] }
 
@@ -55,6 +51,10 @@ spec fn put_u32(a: [32768]u8, o: nat, v: nat) -> [32768]u8 {
 }
 
 spec fn rd_u32_sl(b: []u8, o: nat) -> nat {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn rd_u32_4k(b: [4096]u8, o: nat) -> nat {
     u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
 }
 
@@ -84,6 +84,16 @@ spec fn store_sym_n(a: [32768]u8, st: [4096]u8, n: nat) -> [32768]u8
 
 spec fn set_cfg_err(a: [32768]u8, code: nat) -> [32768]u8 {
     put_u32(a, 29000, code)
+}
+
+spec fn inv_cond(c: nat) -> nat {
+    if c == 1 { 2 }
+    else if c == 2 { 1 }
+    else if c == 3 { 6 }
+    else if c == 4 { 5 }
+    else if c == 5 { 4 }
+    else if c == 6 { 3 }
+    else { 0 }
 }
 
 spec fn run_sym_op(a: [32768]u8, op: nat, x: nat, y: nat, z: nat) -> [32768]u8 {
@@ -118,12 +128,52 @@ spec fn pop_wl(a: [32768]u8) -> [32768]u8 {
     }
 }
 
-spec fn push_if(a: [32768]u8, take: nat, pc: nat) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 || take == 0 { a }
-    else { push_wl(a, pc) }
+// Append one linear path constraint `(kind, flags)` to `a[1024..2048]` if `kind != 2` and room remains.
+spec fn append_pfact(a: [32768]u8, kind: nat) -> [32768]u8 {
+    let nf = get_u32(a, 1020)
+    if kind == 2 || kind < 1 || kind > 6 || nf >= 32 { a }
+    else {
+        let o = 1024 + nf * 32
+        let a1 = put_u32(a, o, kind)
+        let a2 = put_u32(a1, o + 4, get_u32(a, 24))
+        let a3 = put_u32(a2, o + 8, get_u32(a, 28))
+        let a4 = put_u32(a3, o + 12, get_u32(a, 32))
+        let a5 = put_u32(a4, o + 16, get_u32(a, 36))
+        put_u32(a5, 1020, nf + 1)
+    }
 }
 
-spec fn step_branch(a: [32768]u8, cond: nat, tgt: nat, fall: nat, n_insns: nat, proof_ops: []u8) -> [32768]u8 {
+// Verify a single dead branch edge `(kind, flags)` against ONLY the active path's
+// recorded SSA linear facts `a[1024..2048]` via `path_farkas.check_dead_cfg`.
+spec fn check_dead_edge(a: [32768]u8, kind: nat, q_proof: []u8) -> [32768]u8 {
+    if get_u32(a, 29000) != 0 { a }
+    else {
+        let nqp = pf.check_dead_cfg_spec(a, kind, q_proof)
+        if nqp >= 4294967296 { set_cfg_err(a, 10) }
+        else { put_u32(a, 29028, nqp) }
+    }
+}
+
+// Handle one branch edge (`tok == 0`: Farkas-prove dead; `tok == 1`: record fact & push live pc).
+spec fn handle_edge(a: [32768]u8, tok: nat, kind: nat, pc: nat, q_proof: []u8) -> [32768]u8 {
+    if get_u32(a, 29000) != 0 { a }
+    else if tok == 0 {
+        check_dead_edge(a, kind, q_proof)
+    } else {
+        let nf0 = get_u32(a, 1020)
+        let a1 = append_pfact(a, kind)
+        let a2 = push_wl(a1, pc)
+        if get_u32(a2, 29000) != 0 { a2 }
+        else { put_u32(a2, 1020, nf0) }
+    }
+}
+
+// `edge = cond + tgt * 256 + fall * 65536` (`n_insns` read from `a[29032]`).
+spec fn step_branch(a: [32768]u8, edge: u64, proof_ops: []u8, q_proof: []u8) -> [32768]u8 {
+    let cond = edge % 256
+    let tgt = (edge / 256) % 256
+    let fall = (edge / 65536) % 256
+    let n_insns = get_u32(a, 29032)
     let a1 = run_sym_op(a, 11, cond, 0, 0)
     if get_u32(a1, 29000) != 0 { a1 }
     else {
@@ -137,8 +187,8 @@ spec fn step_branch(a: [32768]u8, cond: nat, tgt: nat, fall: nat, n_insns: nat, 
                 let d0 = get_u32(a1, 29020)
                 let d_add = (if t_tok == 0 { 1 } else { 0 }) + (if f_tok == 0 { 1 } else { 0 })
                 let a2 = put_u32(put_u32(a1, 29016, tc + 2), 29020, d0 + d_add)
-                let a3 = push_if(a2, t_tok, tgt)
-                let a4 = push_if(a3, f_tok, fall)
+                let a3 = handle_edge(a2, t_tok, cond, tgt, q_proof)
+                let a4 = handle_edge(a3, f_tok, inv_cond(cond), fall, q_proof)
                 if get_u32(a4, 29000) != 0 { a4 }
                 else { put_u32(a4, 29008, 0) }
             }
@@ -180,76 +230,13 @@ spec fn step_place(a: [32768]u8, pid: nat, dec_reg: nat, next_pc: nat, n_insns: 
     }
 }
 
-spec fn cfg_step(a: [32768]u8, prog: []u8, proof_ops: []u8) -> [32768]u8 {
+spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, proof_ops: []u8, q_proof: []u8) -> [32768]u8 {
     if get_u32(a, 29000) != 0 { a }
     else if get_u32(a, 29008) == 0 {
         if get_u32(a, 29012) == 0 { a }
         else { pop_wl(a) }
     } else {
-        let n_insns = prog.len / 16
-        let pc = get_u32(a, 29004)
-        if pc >= n_insns { set_cfg_err(a, 9) }
-        else {
-            let off = pc * 16
-            let op = rd_u32_sl(prog, off)
-            let x = rd_u32_sl(prog, off + 4)
-            let y = rd_u32_sl(prog, off + 8)
-            let z = rd_u32_sl(prog, off + 12)
-            if op == 18 {
-                let a1 = run_sym_op(a, 18, x, y, z)
-                if get_u32(a1, 29000) != 0 { a1 }
-                else {
-                    let pd = get_u32(a1, 29024)
-                    put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
-                }
-            } else if op == 20 {
-                step_branch(a, x, y, z, n_insns, proof_ops)
-            } else if op == 21 {
-                step_place(a, x, y, z, n_insns)
-            } else if op == 22 {
-                if x >= n_insns { set_cfg_err(a, 9) }
-                else { put_u32(a, 29004, x) }
-            } else {
-                let a1 = run_sym_op(a, op, x, y, z)
-                if get_u32(a1, 29000) != 0 { a1 }
-                else { put_u32(a1, 29004, pc + 1) }
-            }
-        }
-    }
-}
-
-spec fn cfg_steps(a: [32768]u8, prog: []u8, proof_ops: []u8, steps: nat) -> [32768]u8
-    decreases steps
-{
-    if steps == 0 { a }
-    else { cfg_step(cfg_steps(a, prog, proof_ops, steps - 1), prog, proof_ops) }
-}
-
-spec fn cfg_init(a: [32768]u8) -> [32768]u8 {
-    let st0 = sx.init_state(sx.zero_arena())
-    let a1 = store_sym_n(a, st0, 4096)
-    put_u32(a1, 29008, 1)
-}
-
-spec fn cfg_final_verdict(a: [32768]u8, proof_ops: []u8, farkas: []u8) -> u64 {
-    let er = get_u32(a, 29000)
-    if er != 0 { er }
-    else if get_u32(a, 29008) != 0 || get_u32(a, 29012) != 0 { 8 }
-    else if get_u32(a, 29016) != proof_ops.len || get_u32(a, 29024) == 0 { 9 }
-    else if get_u32(a, 29020) > 0 && rs.check_row_stream_spec(farkas) == 0 { 10 }
-    else { 0 }
-}
-
-spec fn rd_u32_4k(b: [4096]u8, o: nat) -> nat {
-    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
-}
-
-spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8) -> [32768]u8 {
-    if get_u32(a, 29000) != 0 { a }
-    else if get_u32(a, 29008) == 0 {
-        if get_u32(a, 29012) == 0 { a }
-        else { pop_wl(a) }
-    } else {
+        let n_insns = get_u32(a, 29032)
         let pc = get_u32(a, 29004)
         if pc >= n_insns || n_insns > 256 { set_cfg_err(a, 9) }
         else {
@@ -259,14 +246,17 @@ spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8)
             let y = rd_u32_4k(prog, off + 8)
             let z = rd_u32_4k(prog, off + 12)
             if op == 18 {
-                let a1 = run_sym_op(a, 18, x, y, z)
+                let cw = get_u32(a, 29040)
+                let a1 = if cw != 0 { run_sym_op(a, 18, 0, 1, 1) } else { run_sym_op(a, 18, x, y, z) }
                 if get_u32(a1, 29000) != 0 { a1 }
+                else if cw != 0 && get_u32(a1, 68) != get_u32(a1, 29036) { set_cfg_err(a1, 11) }
                 else {
                     let pd = get_u32(a1, 29024)
                     put_u32(put_u32(a1, 29024, pd + 1), 29008, 0)
                 }
             } else if op == 20 {
-                step_branch(a, x, y, z, n_insns, proof_ops)
+                if x >= 256 || y >= 256 || z >= 256 { set_cfg_err(a, 9) }
+                else { step_branch(a, x + y * 256 + z * 65536, proof_ops, q_proof) }
             } else if op == 21 {
                 step_place(a, x, y, z, n_insns)
             } else if op == 22 {
@@ -281,25 +271,60 @@ spec fn cfg_step_4k(a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8)
     }
 }
 
-spec fn cfg_steps_4k(a: [32768]u8, prog: [4096]u8, n_insns: nat, proof_ops: []u8, steps: nat) -> [32768]u8
+spec fn cfg_steps_4k(a: [32768]u8, prog: [4096]u8, proof_ops: []u8, q_proof: []u8, steps: nat) -> [32768]u8
     decreases steps
 {
     if steps == 0 { a }
-    else { cfg_step_4k(cfg_steps_4k(a, prog, n_insns, proof_ops, steps - 1), prog, n_insns, proof_ops) }
+    else { cfg_step_4k(cfg_steps_4k(a, prog, proof_ops, q_proof, steps - 1), prog, proof_ops, q_proof) }
 }
 
-spec fn verify_cfg_buf_spec(prog: [4096]u8, n_insns: nat, proof_ops: []u8, farkas: []u8) -> u64 {
-    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 { 9 }
+spec fn cfg_init_n(a: [32768]u8, n_insns: nat) -> [32768]u8 {
+    let st0 = sx.init_state(sx.zero_arena())
+    let a1 = store_sym_n(a, st0, 4096)
+    let a2 = put_u32(a1, 29008, 1)
+    put_u32(a2, 29032, n_insns)
+}
+
+spec fn cfg_final_verdict(a: [32768]u8, proof_ops: []u8) -> u64 {
+    let er = get_u32(a, 29000)
+    if er != 0 { er }
+    else if get_u32(a, 29008) != 0 || get_u32(a, 29012) != 0 { 8 }
+    else if get_u32(a, 29016) != proof_ops.len || get_u32(a, 29024) == 0 { 9 }
+    else { 0 }
+}
+
+spec fn zero4k() -> [4096]u8 { [0 for k in 0..4096] }
+
+spec fn copy_prog_n(p: [4096]u8, prog: []u8, n: nat) -> [4096]u8
+    decreases n
+{
+    if n == 0 { p }
+    else { copy_prog_n(p, prog, n - 1) with [n - 1: prog[n - 1]] }
+}
+
+spec fn verify_cfg_buf_spec(prog: [4096]u8, n_insns: nat, proof_ops: []u8, q_proof: []u8) -> u64 {
+    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
     else {
-        let a_end = cfg_steps_4k(cfg_init(zero32k()), prog, n_insns, proof_ops, 256)
-        cfg_final_verdict(a_end, proof_ops, farkas)
+        let a_end = cfg_steps_4k(cfg_init_n(zero32k(), n_insns), prog, proof_ops, q_proof, 256)
+        cfg_final_verdict(a_end, proof_ops)
     }
 }
 
-spec fn verify_cfg_spec(prog: []u8, proof_ops: []u8, farkas: []u8) -> u64 {
-    if prog.len == 0 || prog.len % 16 != 0 || prog.len > 65536 || proof_ops.len > 4096 { 9 }
+spec fn verify_cfg_buf_eq_spec(
+    prog: [4096]u8, n_insns: nat, proof_ops: []u8, q_proof: []u8, want_val: nat,
+) -> u64 {
+    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
     else {
-        let a_end = cfg_steps(cfg_init(zero32k()), prog, proof_ops, 256)
-        cfg_final_verdict(a_end, proof_ops, farkas)
+        let a0 = put_u32(put_u32(cfg_init_n(zero32k(), n_insns), 29036, want_val), 29040, 1)
+        let a_end = cfg_steps_4k(a0, prog, proof_ops, q_proof, 256)
+        cfg_final_verdict(a_end, proof_ops)
+    }
+}
+
+spec fn verify_cfg_spec(prog: []u8, proof_ops: []u8, q_proof: []u8) -> u64 {
+    if prog.len == 0 || prog.len % 16 != 0 || prog.len > 4096 || proof_ops.len > 4096 || q_proof.len > 65536 { 9 }
+    else {
+        let p = copy_prog_n(zero4k(), prog, prog.len)
+        verify_cfg_buf_spec(p, prog.len / 16, proof_ops, q_proof)
     }
 }

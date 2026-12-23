@@ -33,7 +33,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "r3mdzeg73kblllvzqn3jysjg2mnrlglqrrdomvt6yolbzk2abz6a"
+EXPECTED_CID = "ntrfxv4aj2rvmitsomyoexrin2eyt4644x6hzfh7m6luhedpfdyq"
 
 REAL_DEMO_ODE = """spec fn want() -> u64 { (10 + 32) + (50 - 8) }
 
@@ -189,15 +189,19 @@ class TestElfCarolVerify(unittest.TestCase):
                 rb = (ctypes.c_ubyte * len(req_b)).from_buffer_copy(req_b)
                 return int(fn(eb, len(elf_b), tb, len(tab_b), rb, len(req_b)))
 
-            # 1. Real x86-64 ELF64 `.o`: Carol's `.accord` `(10 + 32) + (50 - 8) == 84` + Farkas dead branch
+            # 1. Real x86-64 ELF64 `.o`: Carol's `.accord` `(10 + 32) + (50 - 8) == 84` + sound Farkas dead branch (`cmp rax, rax; jne`)
             acc_84 = b"executable {\n  stack(4096)\n  ensures stdout == (10 + 32) + (50 - 8)\n}\n"
             x86_text = (
-                bytes([0x48, 0x39, 0xC8, 0x74, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)
+                bytes([0x48, 0x39, 0xC0, 0x75, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)
                 + bytes([0xC3, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 99) + bytes([0xC3])
             )
             elf_x86, cid_84 = _make_elf_rel(62, x86_text, acc_84, real_prf)
-            ok_req = _req(cid_84, b"", _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))
+            ok_req = _req(cid_84, b"", _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))
             self.assertEqual(run(elf_x86, x86_tab, ok_req), 0)
+
+            # Adversarial Layer 5 negative: reachable `cmp rax, rcx; je` paired with foreign Farkas proof -> 10!
+            elf_reach, _ = _make_elf_rel(62, bytes([0x48, 0x39, 0xC8, 0x74, 0x08]) + x86_text[5:], acc_84, real_prf)
+            self.assertEqual(run(elf_reach, x86_tab, _req(cid_84, b"", _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), 10)
 
             # Layer 1 negative: bad `e_machine` -> 1
             bad_mach = bytearray(elf_x86)
@@ -206,7 +210,7 @@ class TestElfCarolVerify(unittest.TestCase):
 
             # Layer 2 negative: flip 1 char of Carol's `want` (BLAKE3 mismatch) -> 1 (sym) / 2 (cid)
             bad_want = ("a" if cid_84[0] != "a" else "b") + cid_84[1:]
-            self.assertIn(run(elf_x86, x86_tab, _req(bad_want, b"", _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), (1, 2))
+            self.assertIn(run(elf_x86, x86_tab, _req(bad_want, b"", _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), (1, 2))
 
             # Layer 3 negative: corrupt `.accord.proof` -> 3
             bad_prf = bytearray(real_prf)
@@ -215,8 +219,8 @@ class TestElfCarolVerify(unittest.TestCase):
             self.assertEqual(run(elf_bad_prf, x86_tab, ok_req), 3)
 
             # Layer 4/5 negatives: trace leak -> 4; missing Farkas -> 10
-            self.assertEqual(run(elf_x86, x86_tab, _req(cid_84, b"", _pbuf(0, 999, 0, bytes([0, 1]), good_farkas))), 4)
-            self.assertEqual(run(elf_x86, x86_tab, _req(cid_84, b"", _pbuf(0b11, 999, 0, bytes([0, 1]), b""))), 10)
+            self.assertEqual(run(elf_x86, x86_tab, _req(cid_84, b"", _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), 4)
+            self.assertEqual(run(elf_x86, x86_tab, _req(cid_84, b"", _pbuf(0b1, 999, 0, bytes([0, 1]), b""))), 10)
 
             # 2. Real AArch64 ELF64 `.o`: Carol's `.accord` `(buf with [2: 77, 5: 84])[5]`
             acc_with = b"executable {\n  stack(4096)\n  ensures stdout == (buf with [2: 77, 5: 84])[5]\n}\n"

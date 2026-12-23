@@ -21,7 +21,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "r7hd7cnz7gfxizldxsld2zdv5ykxsg5ewyukd5zrlupbocujxctq"
+EXPECTED_CID = "xzerxjp3ejtwm23hxhhjolptupccfhi5qqn7quqx5hf6ocffkr5a"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -114,10 +114,34 @@ class TestCfgVerify(unittest.TestCase):
             ])
             self.assertEqual(run(diamond, bytes([1, 1])), 0)
 
-            # 2. Dead branch (taken=1 live, fall=0 dead) backed by verified 254-bit Farkas stream -> 0!
-            #    Same dead branch WITHOUT valid Farkas refutation -> 10 (refused)!
-            self.assertEqual(run(diamond, bytes([1, 0]), good_farkas), 0)
+            # 2. Sound Farkas dead branch (`5 != 5` fall-through refuted by `q 0\nq 0\n`) -> 0!
+            #    Without valid Farkas refutation -> 10 (refused)!
+            self.assertEqual(run(diamond, bytes([1, 0]), b"q 0\nq 0\n"), 0)
             self.assertEqual(run(diamond, bytes([1, 0]), b""), 10)
+
+            # 2b. Multi-branch relational contradiction (`sym#1 < sym#2` on fall-through of `r0 < r1` -> `r0 >= r1`):
+            #     second `BRANCH lt` taken edge (`r0 < r1`) is refuted against recorded path fact via `q 0 1\n`!
+            rel_dead = _prog([
+                (2, 0, 1, 1),      # pc 0: r0 = sym#1 (clean)
+                (2, 1, 2, 1),      # pc 1: r1 = sym#2 (clean)
+                (10, 0, 1, 0),     # pc 2: CMP r0, r1
+                (20, 3, 6, 4),     # pc 3: BRANCH lt -> tgt=6 (live), fall=4 (live, records r0 >= r1)
+                (20, 3, 7, 6),     # pc 4: BRANCH lt -> tgt=7 (DEAD: r0 >= r1 && r0 < r1 -> `q 0 1`), fall=6
+                (1, 0, 0, 1),      # pc 5: unused
+                (1, 0, 42, 1),     # pc 6: r0 = 42
+                (18, 0, 1, 1),     # pc 7: RET_CHECK r0 clean & const (dead branch if reached at pc 7 would fail!)
+            ])
+            self.assertEqual(run(rel_dead, bytes([1, 1, 0, 1]), b"q 0 1\n"), 0)
+            # Adversarial negative: reachable branch (`sym#1 == sym#2`) paired with foreign valid Farkas proof -> 10!
+            reach_branch = _prog([
+                (2, 0, 1, 1),
+                (2, 1, 2, 1),
+                (10, 0, 1, 0),
+                (20, 1, 4, 4),
+                (1, 0, 1, 1),
+                (18, 0, 1, 1),
+            ])
+            self.assertEqual(run(reach_branch, bytes([1, 0]), good_farkas), 10)
 
             # 3. Trace leak: branch on kept-out-of-trace symbolic input r0 -> 4 (err=4 trace_leak)!
             leak_branch = _prog([

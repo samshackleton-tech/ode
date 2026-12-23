@@ -143,13 +143,18 @@ class TestCfgBothExec(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             return p.stdout
 
-        # Real x86-64 diamond + Farkas dead branch + trace leak refusal
+        # Real x86-64 sound Farkas dead branch (`cmp rax, rax; jne +8`) + reachable foreign-Farkas refusal + trace leak
+        x86_self_dead = (
+            bytes([0x48, 0x39, 0xC0, 0x75, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 1)
+            + bytes([0xC3, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 2) + bytes([0xC3])
+        )
         x86_diamond = (
             bytes([0x48, 0x39, 0xC8, 0x74, 0x08, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 1)
             + bytes([0xC3, 0x48, 0xC7, 0xC0]) + struct.pack("<I", 2) + bytes([0xC3])
         )
-        self.assertEqual(run(_wire(62, x86_tab, x86_diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), good_farkas))), b"1\n")
-        self.assertEqual(run(_wire(62, x86_tab, x86_diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), b""))), b"0\n")
+        self.assertEqual(run(_wire(62, x86_tab, x86_self_dead, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), b"1\n")
+        self.assertEqual(run(_wire(62, x86_tab, x86_self_dead, _pbuf(0b1, 999, 0, bytes([0, 1]), b""))), b"0\n")
+        self.assertEqual(run(_wire(62, x86_tab, x86_diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), good_farkas))), b"0\n")
         self.assertEqual(run(_wire(62, x86_tab, x86_diamond, _pbuf(0, 999, 0, bytes([1, 1])))), b"0\n")
 
         # Real AArch64 decreasing loop + non-decreasing loop refusal

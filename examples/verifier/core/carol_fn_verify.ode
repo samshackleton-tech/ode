@@ -1,13 +1,9 @@
 // Pure-Ode end-to-end Carol `.acc` -> raw `.tab` -> real machine-code CFG verifier
 // (`needs=none`, O(1) stack, `2 >> 1`: BOTH x86-64 and AArch64!).
 //
-// Composes `acc_eval_bridge` (`acc_lex` + `acc_parse` + `seval_core`),
-// `x86_cfg_verify` (raw `core/x86.tab`), `arm64_cfg_verify` (raw `arm64/arm64.tab`),
-// and `cfg_verify` (`sym_exec` + `row`): parses Carol's raw `.acc` text, evaluates
-// her `ensures stdout == E` postcondition, parses the raw ISA table, decodes Alice's
-// real machine code, and checks EVERY reachable path against 254-bit Farkas dead-branch
-// proofs, loop-join widening, strict well-founded decrease, constant-time noninterference,
-// AND exact return-value equality (`rax`/`x0 == want_val`) against Carol's `.acc` contract!
+// Composes `acc_eval_bridge`, `x86_cfg_verify`, `arm64_cfg_verify`, and
+// `cfg_verify.cfg_verify_buf_eq` (`sym_exec` + `path_farkas` + `row`) without
+// duplicating any CFG stepping loop.
 
 use ab = "acc_eval_bridge_spec.ode"
 use ac = "arm64_cfg_verify_spec.ode"
@@ -56,93 +52,6 @@ fn rd_u32_32_fn(b: [32]vartime u8, o: vartime u64) -> vartime u64 in 0..42949672
     return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 }
 
-fn cfg_step_eq_fn(
-    mut a: [32768]vartime u8,
-    frame(x86_64) prog: [4096]vartime u8,
-    frame(x86_64) n_insns: vartime u64 in 0..257,
-    proof_ops: []vartime u8,
-    frame(x86_64) want_val: vartime u64 in 0..4294967296,
-)
-    requires disjoint(a, prog, 1), proof_ops.len <= 4096
-    ensures a == cfv.cfg_step_eq(old(a), prog, n_insns, proof_ops, want_val)
-    stack(8192)
-{
-    let er = cf.get_u32_fn(a, 29000)
-    if er != 0 { return }
-    let act = cf.get_u32_fn(a, 29008)
-    if act == 0 {
-        let top = cf.get_u32_fn(a, 29012)
-        if top == 0 { return }
-        cf.pop_wl_fn(mut a)
-        return
-    }
-    frame(x86_64) let pc = cf.get_u32_fn(a, 29004)
-    if pc >= n_insns || n_insns > 256 { cf.set_cfg_err_fn(mut a, 9); return }
-    frame(x86_64) let off: vartime u64 = pc << 4
-    frame(x86_64) let op = cf.rd_u32_4k_fn(prog, off)
-    frame(x86_64) let x = cf.rd_u32_4k_fn(prog, off + 4)
-    frame(x86_64) let y = cf.rd_u32_4k_fn(prog, off + 8)
-    let z = cf.rd_u32_4k_fn(prog, off + 12)
-    if op == 18 {
-        cf.run_sym_op_fn(mut a, 18, 0, 1, 1)
-        let er1 = cf.get_u32_fn(a, 29000)
-        if er1 != 0 { return }
-        let rv = cf.get_u32_fn(a, 68)
-        if rv != want_val { cf.set_cfg_err_fn(mut a, 11); return }
-        let pd = cf.get_u32_fn(a, 29024)
-        cf.put_u32_fn(mut a, 29024, pd + 1)
-        cf.put_u32_fn(mut a, 29008, 0)
-        return
-    }
-    if op == 20 { cf.step_branch_fn(mut a, x, y, z, n_insns, proof_ops); return }
-    if op == 21 { cf.step_place_fn(mut a, x, y, z, n_insns); return }
-    if op == 22 {
-        if x >= n_insns { cf.set_cfg_err_fn(mut a, 9); return }
-        cf.put_u32_fn(mut a, 29004, x)
-        return
-    }
-    cf.run_sym_op_fn(mut a, op, x, y, z)
-    let er2 = cf.get_u32_fn(a, 29000)
-    if er2 != 0 { return }
-    cf.put_u32_fn(mut a, 29004, pc + 1)
-}
-
-fn cfg_loop_eq_fn(
-    mut a: [32768]vartime u8,
-    frame(x86_64) prog: [4096]vartime u8,
-    frame(x86_64) n_insns: vartime u64 in 0..257,
-    proof_ops: []vartime u8,
-    frame(x86_64) want_val: vartime u64 in 0..4294967296,
-)
-    requires disjoint(a, prog, 1), proof_ops.len <= 4096
-    ensures a == cfv.cfg_steps_eq(old(a), prog, n_insns, proof_ops, want_val, 256)
-    stack(9216)
-{
-    for k in 0..256
-        invariant a == cfv.cfg_steps_eq(old(a), prog, n_insns, proof_ops, want_val, k)
-    {
-        cfg_step_eq_fn(mut a, prog, n_insns, proof_ops, want_val)
-    }
-}
-
-fn verify_cfg_buf_eq_fn(
-    prog: [4096]vartime u8,
-    frame(x86_64) n_insns: vartime u64 in 0..257,
-    proof_ops: []vartime u8,
-    farkas: []vartime u8,
-    frame(x86_64) want_val: vartime u64 in 0..4294967296,
-) -> vartime u64 in 0..4294967296
-    ensures result == cfv.verify_cfg_buf_eq(prog, n_insns, proof_ops, farkas, want_val)
-    stack(184000)
-{
-    if n_insns == 0 || n_insns > 256 || proof_ops.len > 4096 { return 9 }
-    var a: [32768]vartime u8 align(16)
-    cf.zero32k_fn(out a)
-    cf.cfg_init_fn(mut a)
-    cfg_loop_eq_fn(mut a, prog, n_insns, proof_ops, want_val)
-    return cf.cfg_final_verdict_fn(a, proof_ops, farkas)
-}
-
 fn dispatch_buf_eq_fn(
     prog: [4096]vartime u8,
     total: vartime u64 in 0..257,
@@ -151,19 +60,19 @@ fn dispatch_buf_eq_fn(
     want_val: vartime u64 in 0..4294967296,
 ) -> vartime u64 in 0..4294967296
     ensures result == cfv.dispatch_buf_eq(prog, total, proof_buf, nops, want_val)
-    stack(188000)
+    stack(192000)
 {
     if proof_buf.len < 16 || nops > 4096 || nops > proof_buf.len - 16 { return 9 }
     if nops == 0 {
         if proof_buf.len == 16 {
-            return verify_cfg_buf_eq_fn(prog, total, proof_buf[0..0], proof_buf[0..0], want_val)
+            return cf.cfg_verify_buf_eq(prog, total, proof_buf[0..0], proof_buf[0..0], want_val)
         }
-        return verify_cfg_buf_eq_fn(prog, total, proof_buf[0..0], proof_buf[16..proof_buf.len], want_val)
+        return cf.cfg_verify_buf_eq(prog, total, proof_buf[0..0], proof_buf[16..proof_buf.len], want_val)
     }
     if 16 + nops == proof_buf.len {
-        return verify_cfg_buf_eq_fn(prog, total, proof_buf[16..16 + nops], proof_buf[0..0], want_val)
+        return cf.cfg_verify_buf_eq(prog, total, proof_buf[16..16 + nops], proof_buf[0..0], want_val)
     }
-    return verify_cfg_buf_eq_fn(prog, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len], want_val)
+    return cf.cfg_verify_buf_eq(prog, total, proof_buf[16..16 + nops], proof_buf[16 + nops..proof_buf.len], want_val)
 }
 
 fn run_arm64_eq_fn(
@@ -171,7 +80,7 @@ fn run_arm64_eq_fn(
     frame(x86_64) want_val: vartime u64 in 0..4294967296,
 ) -> vartime u64 in 0..4294967296
     ensures result == cfv.run_arm64_eq(tab_src, code, proof_buf, want_val)
-    stack(224000)
+    stack(228000)
 {
     if code.len == 0 || (code.len & 3) != 0 || code.len > 960 || proof_buf.len < 16 || proof_buf.len > 1048576 {
         return 9
@@ -203,7 +112,7 @@ fn run_x86_eq_fn(
     frame(x86_64) want_val: vartime u64 in 0..4294967296,
 ) -> vartime u64 in 0..4294967296
     ensures result == cfv.run_x86_eq(tab_src, code, proof_buf, want_val)
-    stack(224000)
+    stack(228000)
 {
     if code.len == 0 || code.len > 1024 || proof_buf.len < 16 || proof_buf.len > 1048576 {
         return 9

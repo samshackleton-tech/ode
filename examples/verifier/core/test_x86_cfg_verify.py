@@ -25,7 +25,7 @@ for d in ("lang", "examples/verifier/core"):
 import ode_audit  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "tffnpvmpfnac3umuc4wbukm7gblwyolfxq4iy27dfgxdyrivafqq"
+EXPECTED_CID = "naaskhi6dqpxdeuabvyuko7iyzex27jfymsjqi2hyggvyjr6m7aq"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -124,9 +124,19 @@ class TestX86CfgVerify(unittest.TestCase):
             )
             # Clean rax, rcx (clean_mask = 0b11), both edges live -> 0 (shown)!
             self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 1]))), 0)
-            # Dead branch backed by live 254-bit Farkas proof -> 0; without Farkas -> 10!
-            self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), good_farkas)), 0)
-            self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), b"")), 10)
+            # Adversarial negative: reachable branch (`rax != rcx`) paired with foreign Farkas proof -> 10 (refused)!
+            self.assertEqual(run(diamond, _pbuf(0b11, 999, 0, bytes([1, 0]), good_farkas)), 10)
+            # Sound Farkas dead branch (`cmp rax, rax; jne +8`: taken `rax != rax` refuted by `q 0\nq 0\n`) -> 0!
+            self_dead = (
+                bytes([0x48, 0x39, 0xC0])
+                + bytes([0x75, 0x08])
+                + bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 1)
+                + bytes([0xC3])
+                + bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 2)
+                + bytes([0xC3])
+            )
+            self.assertEqual(run(self_dead, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n")), 0)
+            self.assertEqual(run(self_dead, _pbuf(0b1, 999, 0, bytes([0, 1]), b"")), 10)
             # Trace leak: rax kept out of trace (clean_mask = 0) -> 4 (err=4 trace_leak)!
             self.assertEqual(run(diamond, _pbuf(0, 999, 0, bytes([1, 1]))), 4)
 

@@ -216,6 +216,72 @@ spec fn check_dead_buf_spec(
     }
 }
 
+spec fn rd_u32_32k(b: [32768]u8, o: nat) -> nat {
+    u64(b[o]) + u64(b[o + 1]) * 256 + u64(b[o + 2]) * 65536 + u64(b[o + 3]) * 16777216
+}
+
+spec fn push_fact_cfg_k(s: [131072]u8, a: [32768]u8, k: nat) -> [131072]u8 {
+    let o = 1024 + k * 32
+    if o + 32 > 32768 { s with [8: 1] }
+    else {
+        push_cmp_rows(
+            s,
+            rd_u32_32k(a, o),
+            rd_u32_32k(a, o + 4),
+            rd_u32_32k(a, o + 8),
+            rd_u32_32k(a, o + 12),
+            rd_u32_32k(a, o + 16),
+        )
+    }
+}
+
+spec fn push_facts_cfg_n(s: [131072]u8, a: [32768]u8, n: nat) -> [131072]u8
+    decreases n
+{
+    if n == 0 { s }
+    else { push_fact_cfg_k(push_facts_cfg_n(s, a, n - 1), a, n - 1) }
+}
+
+// Direct zero-copy dead-branch check reading SSA path facts (`a[1024..2048]`),
+// `nf = a[1020]`, `q_pos = a[29028]`, and live flags `a[24..40]` directly from
+// `cfg_verify`'s `[32768]u8` arena. Returns `next_q_pos <= q_proof.len` or `4294967296`.
+spec fn check_dead_cfg_spec(a: [32768]u8, dk: nat, q_proof: []u8) -> u64 {
+    let nf = rd_u32_32k(a, 1020)
+    let q_pos = rd_u32_32k(a, 29028)
+    if nf > 32 || dk < 1 || dk > 6 || q_proof.len > 65536 || q_pos >= q_proof.len { 4294967296 }
+    else {
+        let dta = rd_u32_32k(a, 24)
+        let dva = rd_u32_32k(a, 28)
+        let dtb = rd_u32_32k(a, 32)
+        let dvb = rd_u32_32k(a, 36)
+        let s0 = push_facts_cfg_n(rs.zero_arena(), a, nf)
+        if rs.arena_err(s0) != 0 { 4294967296 }
+        else if dk != 2 {
+            let s1 = push_cmp_rows(s0, dk, dta, dva, dtb, dvb)
+            let cend1 = a256.line_cend(q_proof, q_pos)
+            let next1 = a256.line_next(q_proof, q_pos)
+            let s2 = seal_and_check_q(s1, q_proof, q_pos, cend1)
+            if rs.arena_err(s2) == 0 { next1 } else { 4294967296 }
+        } else {
+            let base_nr = rs.arena_nrows(s0)
+            let base_nt = rs.arena_nterms(s0)
+            let s1a = push_cmp_rows(s0, 3, dta, dva, dtb, dvb)
+            let cend1 = a256.line_cend(q_proof, q_pos)
+            let next1 = a256.line_next(q_proof, q_pos)
+            let s2a = seal_and_check_q(s1a, q_proof, q_pos, cend1)
+            if rs.arena_err(s2a) != 0 || next1 >= q_proof.len { 4294967296 }
+            else {
+                let s0b = rs.arena_restore(s2a, base_nr, base_nt)
+                let s1b = push_cmp_rows(s0b, 5, dta, dva, dtb, dvb)
+                let cend2 = a256.line_cend(q_proof, next1)
+                let next2 = a256.line_next(q_proof, next1)
+                let s2b = seal_and_check_q(s1b, q_proof, next1, cend2)
+                if rs.arena_err(s2b) == 0 { next2 } else { 4294967296 }
+            }
+        }
+    }
+}
+
 spec fn check_dead_branch_spec(facts: []u8, dead_hdr: []u8, q_proof: []u8) -> u64 {
     if facts.len > 2048 || facts.len % 32 != 0 || dead_hdr.len != 32
         || q_proof.len == 0 || q_proof.len > 65536

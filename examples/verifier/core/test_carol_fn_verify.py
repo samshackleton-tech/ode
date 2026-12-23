@@ -32,7 +32,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_row  # noqa: E402
 
-EXPECTED_CID = "g4mvzowbec57dkepifbirgbpxbb5pww5epdreo3sjsmyrqsk3kpa"
+EXPECTED_CID = "swlp447bafs3sbeqaukuwyw2cvmpztcejdm7xff37n7vfi7gqrxq"
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -133,25 +133,28 @@ class TestCarolFnVerify(unittest.TestCase):
             # 1. Real x86-64 machine code against Carol's `.acc`: `(10 + 32) + (50 - 8) == 84`
             carol_84 = "executable {\n  stack(4096)\n  ensures stdout == (10 + 32) + (50 - 8)\n}\n"
             carol_126 = "executable {\n  stack(4096)\n  ensures stdout == (10 + 32) + 84\n}\n"
-            # Fall-through returns 84; taken `je` branch returns 99 (dead -> proved by Farkas)
+            # Fall-through returns 84; taken `jne` (`rax != rax`) is genuinely unreachable (refuted by `q 0\nq 0\n`)
             x86_code = (
-                bytes([0x48, 0x39, 0xC8])                               # cmp rax, rcx
-                + bytes([0x74, 0x08])                                   # je +8 -> 13
+                bytes([0x48, 0x39, 0xC0])                               # cmp rax, rax
+                + bytes([0x75, 0x08])                                   # jne +8 -> 13 (dead!)
                 + bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 84)     # mov rax, 84
                 + bytes([0xC3])                                         # ret
                 + bytes([0x48, 0xC7, 0xC0]) + struct.pack("<I", 99)     # mov rax, 99
                 + bytes([0xC3])                                         # ret
             )
-            # Dead taken branch (`t=0`, `f=1`) backed by live 254-bit Farkas proof -> 0 (shown!)
-            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), 0)
+            # Dead taken branch (`t=0`, `f=1`) refuted from live SSA path facts -> 0 (shown!)
+            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), 0)
             # Without Farkas proof -> 10!
-            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([0, 1]), b""))), 10)
+            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([0, 1]), b""))), 10)
+            # Adversarial: reachable `cmp rax, rcx; je` paired with foreign Farkas proof -> 10!
+            x86_reach = bytes([0x48, 0x39, 0xC8, 0x74, 0x08]) + x86_code[5:]
+            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_reach, _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), 10)
             # Both branches live -> taken branch returns 99 != 84 -> 11 (postcondition mismatch)!
-            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([1, 1])))), 11)
+            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([1, 1])))), 11)
             # Carol demands 126 instead of 84 on the exact same machine code -> 11!
-            self.assertEqual(run(carol_126, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b11, 999, 0, bytes([0, 1]), good_farkas))), 11)
-            # Trace leak (`rax` not clean at `cmp`/`je`) -> 4!
-            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0, 999, 0, bytes([0, 1]), good_farkas))), 4)
+            self.assertEqual(run(carol_126, x86_tab, _bundle(62, b"", x86_code, _pbuf(0b1, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), 11)
+            # Trace leak (`rax` not clean at `cmp`/`jne`) -> 4!
+            self.assertEqual(run(carol_84, x86_tab, _bundle(62, b"", x86_code, _pbuf(0, 999, 0, bytes([0, 1]), b"q 0\nq 0\n"))), 4)
 
             # 2. Real AArch64 machine code against Carol's `.acc` with `with [2: 77, 5: 84][5]`
             carol_with = "executable {\n  stack(4096)\n  ensures stdout == (buf with [2: 77, 5: 84])[5]\n}\n"
