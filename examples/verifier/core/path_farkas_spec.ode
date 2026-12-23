@@ -108,18 +108,137 @@ spec fn push_cmp_rows(
     }
 }
 
+// Push one small-coefficient sparse term `(col, bk)` where `bk in {1..7} \ {4}`
+// encodes signed coefficient `bk - 4` (`-3..+3`, excluding 0).
+spec fn push_small_term(s: [131072]u8, col: nat, bk: nat) -> [131072]u8 {
+    if rs.arena_err(s) != 0 || col >= 65536 || bk == 4 || bk == 0 || bk > 7 { s with [8: 1] }
+    else if bk > 4 {
+        rs.push_term_arena(s, col, 4611686018427387904, 0, 0, bk - 4)
+    } else {
+        let m = 4 - bk
+        rs.push_term_arena(
+            s, col, 4611686018427387903, 18446744073709551615,
+            18446744073709551615, (18446744073709551615 - m) + 1
+        )
+    }
+}
+
+// Normalize a packed term `p = col * 8 + bk` (`bk == 4` -> absent sentinel `524292`).
+spec fn norm_pterm(p: nat) -> nat {
+    if p >= 524288 || p % 8 == 4 { 524292 } else { p }
+}
+
+// Merge two normalized packed terms if they share the same active column (`< 65536`).
+// Returns updated first term (`524292` if coefficients cancel to 0); second becomes
+// `524292` iff merged.
+spec fn merge_p0(a: nat, b: nat) -> nat {
+    if a < 524288 && b < 524288 && a / 8 == b / 8 {
+        let s = (a % 8) + (b % 8)
+        if s >= 4 && s <= 11 {
+            let nk = s - 4
+            if nk == 4 { 524292 } else { (a / 8) * 8 + nk }
+        } else { a }
+    } else { a }
+}
+
+spec fn merge_p1(a: nat, b: nat) -> nat {
+    if a < 524288 && b < 524288 && a / 8 == b / 8 { 524292 } else { b }
+}
+
+// Push one sorted linear row `(pos - neg) + sum_i (k_i - 4) * x_{c_i} >= 0`
+// with up to 3 input terms packed as `p_i = col_i * 8 + bk_i` (`bk_i in 3..=5`, `4 = absent`).
+spec fn push_lin3_row(
+    s: [131072]u8, pos: nat, neg: nat, p0: nat, p1: nat, p2: nat
+) -> [131072]u8 {
+    if rs.arena_err(s) != 0 { s }
+    else {
+        let n0 = norm_pterm(p0)
+        let n1 = norm_pterm(p1)
+        let n2 = norm_pterm(p2)
+        let m0 = merge_p0(n0, n1)
+        let m1 = merge_p1(n0, n1)
+        let r0 = merge_p0(m0, n2)
+        let m2 = merge_p1(m0, n2)
+        let r1 = merge_p0(m1, m2)
+        let r2 = merge_p1(m1, m2)
+        // 3-comparison sorting network orders strictly by column (absent `524292` last).
+        let a0 = if r0 <= r1 { r0 } else { r1 }
+        let a1 = if r0 <= r1 { r1 } else { r0 }
+        let b1 = if a1 <= r2 { a1 } else { r2 }
+        let s2 = if a1 <= r2 { r2 } else { a1 }
+        let s0 = if a0 <= b1 { a0 } else { b1 }
+        let s1 = if a0 <= b1 { b1 } else { a0 }
+        let ts = rs.arena_nterms(s)
+        let st1 = if s0 < 524288 { push_small_term(s, s0 / 8, s0 % 8) } else { s }
+        let st2 = if rs.arena_err(st1) != 0 { st1 }
+                  else if s1 < 524288 { push_small_term(st1, s1 / 8, s1 % 8) } else { st1 }
+        let st3 = if rs.arena_err(st2) != 0 { st2 }
+                  else if s2 < 524288 { push_small_term(st2, s2 / 8, s2 % 8) } else { st2 }
+        if rs.arena_err(st3) != 0 { st3 }
+        else {
+            let tl = (if s0 < 524288 { 1 } else { 0 })
+                   + (if s1 < 524288 { 1 } else { 0 })
+                   + (if s2 < 524288 { 1 } else { 0 })
+            push_diff_row(st3, pos, neg, ts, tl)
+        }
+    }
+}
+
+// Push both inequality directions for a 3-term affine SSA equality:
+//   - `kind == 7`: `x_{vd} == A + B`  (`x_{vd} - A - B >= 0` and `A + B - x_{vd} >= 0`)
+//   - `kind == 8`: `x_{vd} == A - B`  (`x_{vd} + B - A >= 0` and `A - B - x_{vd} >= 0`)
+// `meta = kind + ta * 16 + tb * 256`.
+spec fn push_aff3_rows(
+    s: [131072]u8, meta: nat, vd: nat, va: nat, vb: nat
+) -> [131072]u8 {
+    let kind = meta % 16
+    let ta = (meta / 16) % 16
+    let tb = (meta / 256) % 16
+    if rs.arena_err(s) != 0 || (kind != 7 && kind != 8) || ta > 1 || tb > 1 { s with [8: 1] }
+    else if vd >= 65536 || (ta == 1 && va >= 65536) || (tb == 1 && vb >= 65536) { s with [8: 1] }
+    else {
+        let ca = if ta == 0 { va } else { 0 }
+        let cb = if tb == 0 { vb } else { 0 }
+        if kind == 7 {
+            let pa1 = if ta == 1 { va * 8 + 3 } else { 524292 }
+            let pb1 = if tb == 1 { vb * 8 + 3 } else { 524292 }
+            let s1 = push_lin3_row(s, 0, ca + cb, vd * 8 + 5, pa1, pb1)
+            if rs.arena_err(s1) != 0 { s1 }
+            else {
+                let pa2 = if ta == 1 { va * 8 + 5 } else { 524292 }
+                let pb2 = if tb == 1 { vb * 8 + 5 } else { 524292 }
+                push_lin3_row(s1, ca + cb, 0, vd * 8 + 3, pa2, pb2)
+            }
+        } else {
+            let pa1 = if ta == 1 { va * 8 + 3 } else { 524292 }
+            let pb1 = if tb == 1 { vb * 8 + 5 } else { 524292 }
+            let s1 = push_lin3_row(s, cb, ca, vd * 8 + 5, pa1, pb1)
+            if rs.arena_err(s1) != 0 { s1 }
+            else {
+                let pa2 = if ta == 1 { va * 8 + 5 } else { 524292 }
+                let pb2 = if tb == 1 { vb * 8 + 3 } else { 524292 }
+                push_lin3_row(s1, ca, cb, vd * 8 + 3, pa2, pb2)
+            }
+        }
+    }
+}
+
 spec fn push_fact_k(s: [131072]u8, facts: []u8, k: nat) -> [131072]u8 {
     let o = k * 32
     if o + 32 > facts.len { s with [8: 1] }
     else {
-        push_cmp_rows(
-            s,
-            rd_u32_sl(facts, o),
-            rd_u32_sl(facts, o + 4),
-            rd_u32_sl(facts, o + 8),
-            rd_u32_sl(facts, o + 12),
-            rd_u32_sl(facts, o + 16),
-        )
+        let kind = rd_u32_sl(facts, o)
+        let u1 = rd_u32_sl(facts, o + 4)
+        let u2 = rd_u32_sl(facts, o + 8)
+        let u3 = rd_u32_sl(facts, o + 12)
+        let u4 = rd_u32_sl(facts, o + 16)
+        if kind == 7 || kind == 8 {
+            let u5 = rd_u32_sl(facts, o + 20)
+            if u2 > 1 || u4 > 1 { s with [8: 1] }
+            else { push_aff3_rows(s, kind + u2 * 16 + u4 * 256, u1, u3, u5) }
+        } else {
+            push_cmp_rows(s, kind, u1, u2, u3, u4)
+        }
     }
 }
 
@@ -154,14 +273,18 @@ spec fn push_fact_buf_k(s: [131072]u8, fb: [1024]u8, k: nat) -> [131072]u8 {
     let o = k * 32
     if o + 32 > 1024 { s with [8: 1] }
     else {
-        push_cmp_rows(
-            s,
-            rd_u32_1k(fb, o),
-            rd_u32_1k(fb, o + 4),
-            rd_u32_1k(fb, o + 8),
-            rd_u32_1k(fb, o + 12),
-            rd_u32_1k(fb, o + 16),
-        )
+        let kind = rd_u32_1k(fb, o)
+        let u1 = rd_u32_1k(fb, o + 4)
+        let u2 = rd_u32_1k(fb, o + 8)
+        let u3 = rd_u32_1k(fb, o + 12)
+        let u4 = rd_u32_1k(fb, o + 16)
+        if kind == 7 || kind == 8 {
+            let u5 = rd_u32_1k(fb, o + 20)
+            if u2 > 1 || u4 > 1 { s with [8: 1] }
+            else { push_aff3_rows(s, kind + u2 * 16 + u4 * 256, u1, u3, u5) }
+        } else {
+            push_cmp_rows(s, kind, u1, u2, u3, u4)
+        }
     }
 }
 
@@ -224,14 +347,18 @@ spec fn push_fact_cfg_k(s: [131072]u8, a: [32768]u8, k: nat) -> [131072]u8 {
     let o = 1024 + k * 32
     if o + 32 > 32768 { s with [8: 1] }
     else {
-        push_cmp_rows(
-            s,
-            rd_u32_32k(a, o),
-            rd_u32_32k(a, o + 4),
-            rd_u32_32k(a, o + 8),
-            rd_u32_32k(a, o + 12),
-            rd_u32_32k(a, o + 16),
-        )
+        let kind = rd_u32_32k(a, o)
+        let u1 = rd_u32_32k(a, o + 4)
+        let u2 = rd_u32_32k(a, o + 8)
+        let u3 = rd_u32_32k(a, o + 12)
+        let u4 = rd_u32_32k(a, o + 16)
+        if kind == 7 || kind == 8 {
+            let u5 = rd_u32_32k(a, o + 20)
+            if u2 > 1 || u4 > 1 { s with [8: 1] }
+            else { push_aff3_rows(s, kind + u2 * 16 + u4 * 256, u1, u3, u5) }
+        } else {
+            push_cmp_rows(s, kind, u1, u2, u3, u4)
+        }
     }
 }
 

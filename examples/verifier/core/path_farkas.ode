@@ -126,6 +126,154 @@ fn push_cmp_rows_fn(
     st[8] := 1
 }
 
+fn push_small_term_fn(
+    mut st: [131072]vartime u8,
+    col: vartime u64,
+    bk: vartime u64,
+)
+    ensures st == pf.push_small_term(old(st), col, bk)
+    stack(512)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 || col >= 65536 || bk == 4 || bk == 0 || bk > 7 { st[8] := 1; return }
+    if bk > 4 {
+        rw.push_term(mut st, col, M62, 0, 0, bk - 4)
+        return
+    }
+    let m: vartime u64 = 4 - bk
+    let w0: vartime u64 = (MAX64 - m) + 1
+    rw.push_term(mut st, col, M62_M1, MAX64, MAX64, w0)
+}
+
+fn norm_pterm_fn(p: vartime u64) -> vartime u64 in 0..524293
+    ensures result == pf.norm_pterm(p)
+    stack(0)
+{
+    if p >= 524288 || (p & 7) == 4 { return 524292 }
+    return p
+}
+
+fn merge_p0_fn(a: vartime u64 in 0..524293, b: vartime u64 in 0..524293) -> vartime u64 in 0..524293
+    ensures result == pf.merge_p0(a, b)
+    stack(0)
+{
+    if a < 524288 && b < 524288 && (a >> 3) == (b >> 3) {
+        let ka: vartime u64 = a & 7
+        let kb: vartime u64 = b & 7
+        if ka + kb >= 4 {
+            let nk: vartime u64 = (ka + kb) - 4
+            if nk == 4 { return 524292 }
+            if nk <= 7 { return ((a >> 3) << 3) + nk }
+        }
+    }
+    return a
+}
+
+fn merge_p1_fn(a: vartime u64 in 0..524293, b: vartime u64 in 0..524293) -> vartime u64 in 0..524293
+    ensures result == pf.merge_p1(a, b)
+    stack(0)
+{
+    if a < 524288 && b < 524288 && (a >> 3) == (b >> 3) { return 524292 }
+    return b
+}
+
+fn push_lin3_row_fn(
+    mut st: [131072]vartime u8,
+    frame(x86_64) pos: vartime u64 in 0..8589934592,
+    frame(x86_64) neg: vartime u64 in 0..8589934592,
+    frame(x86_64) p0: vartime u64 in 0..524293,
+    frame(x86_64) p1: vartime u64 in 0..524293,
+    frame(x86_64) p2: vartime u64 in 0..524293,
+)
+    ensures st == pf.push_lin3_row(old(st), pos, neg, p0, p1, p2)
+    stack(1024)
+{
+    let er0: vartime u64 = st[8]
+    if er0 != 0 { return }
+    frame(x86_64) let n0 = norm_pterm_fn(p0)
+    frame(x86_64) let n1 = norm_pterm_fn(p1)
+    frame(x86_64) let n2 = norm_pterm_fn(p2)
+    frame(x86_64) let m0 = merge_p0_fn(n0, n1)
+    frame(x86_64) let m1 = merge_p1_fn(n0, n1)
+    frame(x86_64) let r0 = merge_p0_fn(m0, n2)
+    frame(x86_64) let m2 = merge_p1_fn(m0, n2)
+    frame(x86_64) let r1 = merge_p0_fn(m1, m2)
+    frame(x86_64) let r2 = merge_p1_fn(m1, m2)
+    var a0: vartime u64 := r0
+    var a1: vartime u64 := r1
+    if r0 > r1 { a0 := r1; a1 := r0 }
+    var b1: vartime u64 := a1
+    frame(x86_64) var s2: vartime u64 := r2
+    if a1 > r2 { b1 := r2; s2 := a1 }
+    frame(x86_64) var s0: vartime u64 := a0
+    frame(x86_64) var s1: vartime u64 := b1
+    if a0 > b1 { s0 := b1; s1 := a0 }
+    frame(x86_64) let ts = rw.get_u32(st, 4)
+    if s0 < 524288 { push_small_term_fn(mut st, s0 >> 3, s0 & 7) }
+    let er1: vartime u64 = st[8]
+    if er1 != 0 { return }
+    if s1 < 524288 { push_small_term_fn(mut st, s1 >> 3, s1 & 7) }
+    let er2: vartime u64 = st[8]
+    if er2 != 0 { return }
+    if s2 < 524288 { push_small_term_fn(mut st, s2 >> 3, s2 & 7) }
+    let er3: vartime u64 = st[8]
+    if er3 != 0 { return }
+    var tl: vartime u64 := 0
+    if s0 < 524288 { tl := tl + 1 }
+    if s1 < 524288 { tl := tl + 1 }
+    if s2 < 524288 { tl := tl + 1 }
+    push_diff_row_fn(mut st, pos, neg, ts, tl)
+}
+
+fn push_aff3_rows_fn(
+    mut st: [131072]vartime u8,
+    frame(x86_64) meta: vartime u64,
+    frame(x86_64) vd: vartime u64 in 0..4294967296,
+    frame(x86_64) va: vartime u64 in 0..4294967296,
+    frame(x86_64) vb: vartime u64 in 0..4294967296,
+)
+    ensures st == pf.push_aff3_rows(old(st), meta, vd, va, vb)
+    stack(1536)
+{
+    let kind: vartime u64 = meta & 15
+    frame(x86_64) let ta: vartime u64 = (meta >> 4) & 15
+    frame(x86_64) let tb: vartime u64 = (meta >> 8) & 15
+    let er0: vartime u64 = st[8]
+    if er0 != 0 || (kind != 7 && kind != 8) || ta > 1 || tb > 1 { st[8] := 1; return }
+    if vd >= 65536 || (ta == 1 && va >= 65536) || (tb == 1 && vb >= 65536) { st[8] := 1; return }
+    frame(x86_64) var ca: vartime u64 := 0
+    if ta == 0 { ca := va }
+    frame(x86_64) var cb: vartime u64 := 0
+    if tb == 0 { cb := vb }
+    if kind == 7 {
+        var pa1: vartime u64 := 524292
+        if ta == 1 { pa1 := (va << 3) + 3 }
+        var pb1: vartime u64 := 524292
+        if tb == 1 { pb1 := (vb << 3) + 3 }
+        push_lin3_row_fn(mut st, 0, ca + cb, (vd << 3) + 5, pa1, pb1)
+        let er1: vartime u64 = st[8]
+        if er1 != 0 { return }
+        var pa2: vartime u64 := 524292
+        if ta == 1 { pa2 := (va << 3) + 5 }
+        var pb2: vartime u64 := 524292
+        if tb == 1 { pb2 := (vb << 3) + 5 }
+        push_lin3_row_fn(mut st, ca + cb, 0, (vd << 3) + 3, pa2, pb2)
+        return
+    }
+    var pa1: vartime u64 := 524292
+    if ta == 1 { pa1 := (va << 3) + 3 }
+    var pb1: vartime u64 := 524292
+    if tb == 1 { pb1 := (vb << 3) + 5 }
+    push_lin3_row_fn(mut st, cb, ca, (vd << 3) + 5, pa1, pb1)
+    let er1: vartime u64 = st[8]
+    if er1 != 0 { return }
+    var pa2: vartime u64 := 524292
+    if ta == 1 { pa2 := (va << 3) + 5 }
+    var pb2: vartime u64 := 524292
+    if tb == 1 { pb2 := (vb << 3) + 3 }
+    push_lin3_row_fn(mut st, ca, cb, (vd << 3) + 3, pa2, pb2)
+}
+
 fn push_fact_k_fn(mut st: [131072]vartime u8, facts: []vartime u8, k: vartime u64 in 0..65)
     requires facts.len <= 2048
     ensures st == pf.push_fact_k(old(st), facts, k)
@@ -134,11 +282,17 @@ fn push_fact_k_fn(mut st: [131072]vartime u8, facts: []vartime u8, k: vartime u6
     frame(x86_64) let o: vartime u64 = k << 5
     if o + 32 > facts.len { st[8] := 1; return }
     frame(x86_64) let kind = rd_u32_sl_fn(facts, o)
-    frame(x86_64) let ta = rd_u32_sl_fn(facts, o + 4)
-    frame(x86_64) let va = rd_u32_sl_fn(facts, o + 8)
-    frame(x86_64) let tb = rd_u32_sl_fn(facts, o + 12)
-    let vb = rd_u32_sl_fn(facts, o + 16)
-    push_cmp_rows_fn(mut st, kind, ta, va, tb, vb)
+    frame(x86_64) let u1 = rd_u32_sl_fn(facts, o + 4)
+    frame(x86_64) let u2 = rd_u32_sl_fn(facts, o + 8)
+    frame(x86_64) let u3 = rd_u32_sl_fn(facts, o + 12)
+    frame(x86_64) let u4 = rd_u32_sl_fn(facts, o + 16)
+    if kind == 7 || kind == 8 {
+        let u5 = rd_u32_sl_fn(facts, o + 20)
+        if u2 > 1 || u4 > 1 { st[8] := 1; return }
+        push_aff3_rows_fn(mut st, kind + (u2 << 4) + (u4 << 8), u1, u3, u5)
+        return
+    }
+    push_cmp_rows_fn(mut st, kind, u1, u2, u3, u4)
 }
 
 fn push_facts_loop_fn(mut st: [131072]vartime u8, facts: []vartime u8, n: vartime u64 in 0..65)
@@ -203,11 +357,17 @@ fn push_fact_buf_k_fn(mut st: [131072]vartime u8, fb: [1024]vartime u8, k: varti
     frame(x86_64) let o: vartime u64 = k << 5
     if o + 32 > 1024 { st[8] := 1; return }
     frame(x86_64) let kind = rd_u32_1k_fn(fb, o)
-    frame(x86_64) let ta = rd_u32_1k_fn(fb, o + 4)
-    frame(x86_64) let va = rd_u32_1k_fn(fb, o + 8)
-    frame(x86_64) let tb = rd_u32_1k_fn(fb, o + 12)
-    let vb = rd_u32_1k_fn(fb, o + 16)
-    push_cmp_rows_fn(mut st, kind, ta, va, tb, vb)
+    frame(x86_64) let u1 = rd_u32_1k_fn(fb, o + 4)
+    frame(x86_64) let u2 = rd_u32_1k_fn(fb, o + 8)
+    frame(x86_64) let u3 = rd_u32_1k_fn(fb, o + 12)
+    frame(x86_64) let u4 = rd_u32_1k_fn(fb, o + 16)
+    if kind == 7 || kind == 8 {
+        let u5 = rd_u32_1k_fn(fb, o + 20)
+        if u2 > 1 || u4 > 1 { st[8] := 1; return }
+        push_aff3_rows_fn(mut st, kind + (u2 << 4) + (u4 << 8), u1, u3, u5)
+        return
+    }
+    push_cmp_rows_fn(mut st, kind, u1, u2, u3, u4)
 }
 
 fn push_facts_buf_loop_fn(mut st: [131072]vartime u8, fb: [1024]vartime u8, n: vartime u64 in 0..33)
@@ -291,11 +451,17 @@ fn push_fact_cfg_k_fn(mut st: [131072]vartime u8, cfg: [32768]vartime u8, k: var
     frame(x86_64) let o: vartime u64 = 1024 + (k << 5)
     if o + 32 > 32768 { st[8] := 1; return }
     frame(x86_64) let kind = rd_u32_32k_fn(cfg, o)
-    frame(x86_64) let ta = rd_u32_32k_fn(cfg, o + 4)
-    frame(x86_64) let va = rd_u32_32k_fn(cfg, o + 8)
-    frame(x86_64) let tb = rd_u32_32k_fn(cfg, o + 12)
-    let vb = rd_u32_32k_fn(cfg, o + 16)
-    push_cmp_rows_fn(mut st, kind, ta, va, tb, vb)
+    frame(x86_64) let u1 = rd_u32_32k_fn(cfg, o + 4)
+    frame(x86_64) let u2 = rd_u32_32k_fn(cfg, o + 8)
+    frame(x86_64) let u3 = rd_u32_32k_fn(cfg, o + 12)
+    frame(x86_64) let u4 = rd_u32_32k_fn(cfg, o + 16)
+    if kind == 7 || kind == 8 {
+        let u5 = rd_u32_32k_fn(cfg, o + 20)
+        if u2 > 1 || u4 > 1 { st[8] := 1; return }
+        push_aff3_rows_fn(mut st, kind + (u2 << 4) + (u4 << 8), u1, u3, u5)
+        return
+    }
+    push_cmp_rows_fn(mut st, kind, u1, u2, u3, u4)
 }
 
 fn push_facts_cfg_loop_fn(mut st: [131072]vartime u8, cfg: [32768]vartime u8, n: vartime u64 in 0..33)

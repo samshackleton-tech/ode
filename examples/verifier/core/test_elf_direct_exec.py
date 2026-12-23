@@ -164,6 +164,21 @@ class TestElfDirectExec(unittest.TestCase):
         br_arm, br_arm_cid, _ = edv_t._pack_real_branch(self.tdp, "arm64")
         self.assertEqual(run(_wire(br_arm_cid, arm_tab, br_arm)), b"1\n")
 
+        # 2d. Gap #2: REAL `ode_audit.pack_verified`-compiled ARITHMETIC + BRANCHING `.o`
+        #     (`let y = x + 5; if y >= 200 { return 99 } return 42`) on BOTH ISAs -> b"1\n",
+        #     tampered `add +5 -> +120` -> b"0\n"!
+        ba_x86, ba_x86_cid, ba_x86_toff = edv_t._pack_real_branch_arith(self.tdp, "x86_64")
+        self.assertEqual(run(_wire(ba_x86_cid, x86_tab, ba_x86)), b"1\n")
+        bad_ba_x86 = bytearray(ba_x86)
+        bad_ba_x86[ba_x86_toff + 6] = 120
+        self.assertEqual(run(_wire(ba_x86_cid, x86_tab, bytes(bad_ba_x86))), b"0\n")
+
+        ba_arm, ba_arm_cid, ba_arm_toff = edv_t._pack_real_branch_arith(self.tdp, "arm64")
+        self.assertEqual(run(_wire(ba_arm_cid, arm_tab, ba_arm)), b"1\n")
+        bad_ba_arm = bytearray(ba_arm)
+        bad_ba_arm[ba_arm_toff + 2] ^= 0x02
+        self.assertEqual(run(_wire(ba_arm_cid, arm_tab, bytes(bad_ba_arm))), b"0\n")
+
         # 3. Wrong Carol `want` CID -> b"0\n"!
         wrong_cid = ("a" if real_x86_cid[0] != "a" else "b") + real_x86_cid[1:]
         self.assertEqual(run(_wire(wrong_cid, x86_tab, real_x86)), b"0\n")

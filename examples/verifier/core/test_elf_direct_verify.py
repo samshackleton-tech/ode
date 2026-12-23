@@ -29,7 +29,7 @@ import table as tab_mod  # noqa: E402
 import word as arm64_word  # noqa: E402
 import test_elf_carol_verify as ecv_t  # noqa: E402
 
-EXPECTED_CID = "fsvkv47rnpxblmixqf4sow6xfkhz5ftp4yi6tz3jazjtgib6ru4q"
+EXPECTED_CID = "f2slztfomjgl4gi3ipafw2z54nbf7pf3444wrrw24vcv5kfidria"
 
 REAL_BRANCH_ODE = """spec fn want() -> u64 { 42 }
 
@@ -42,12 +42,36 @@ extern "C" fn branch_demo(x: vartime u64 in 0..100) -> vartime u64 in 0..4294967
 }
 """
 
+REAL_BRANCH_ARITH_ODE = """spec fn want() -> u64 { 42 }
+
+extern "C" fn branch_arith_demo(x: vartime u64 in 0..100) -> vartime u64 in 0..4294967296
+    ensures result == want()
+    stack(0)
+{
+    let y: vartime u64 = x + 5
+    if y >= 200 { return 99 }
+    return 42
+}
+"""
+
 
 def _pack_real_branch(td: Path, arch: str) -> tuple[bytes, str, int]:
     src = td / f"real_branch_{arch}.ode"
     obj = td / f"real_branch_{arch}.o"
     src.write_text(REAL_BRANCH_ODE)
     res = ode_audit.pack_verified(str(src), str(obj), fn_name="branch_demo", target=arch, verifier="both")
+    assert res["verdict"] == "shown", res
+    raw = obj.read_bytes()
+    elf = ode_audit.parse_elf64(raw)
+    t_off = elf["by_name"][".text"][0]["offset"]
+    return raw, res["contract_b32"], t_off
+
+
+def _pack_real_branch_arith(td: Path, arch: str) -> tuple[bytes, str, int]:
+    src = td / f"real_branch_arith_{arch}.ode"
+    obj = td / f"real_branch_arith_{arch}.o"
+    src.write_text(REAL_BRANCH_ARITH_ODE)
+    res = ode_audit.pack_verified(str(src), str(obj), fn_name="branch_arith_demo", target=arch, verifier="both")
     assert res["verdict"] == "shown", res
     raw = obj.read_bytes()
     elf = ode_audit.parse_elf64(raw)
@@ -155,6 +179,24 @@ class TestElfDirectVerify(unittest.TestCase):
         bad_br_arm = bytearray(br_real_arm)
         bad_br_arm[br_arm_toff + 8] ^= 0x20
         self.assertNotEqual(run(bytes(bad_br_arm), arm_tab, br_arm_cid), 0)
+
+        # 2d. Gap #2: GENUINE `ode_audit.pack_verified`-compiled ARITHMETIC + BRANCHING `.o`
+        #     (`let y = x + 5; if y >= 200 { return 99 } return 42`) with `jb`/`b.lo` (odd cond!)
+        #     and `d -195 <col>:1` on BOTH x86-64 AND AArch64!
+        ba_x86, ba_x86_cid, ba_x86_toff = _pack_real_branch_arith(self.tdp, "x86_64")
+        self.assertEqual(run(ba_x86, x86_tab, ba_x86_cid), 0)
+        # Tamper `add r9, 5` -> `add r9, 120` (makes `y >= 200` reachable for x in 80..99): REFUSED (10)!
+        bad_ba_x86 = bytearray(ba_x86)
+        self.assertEqual(bad_ba_x86[ba_x86_toff + 6], 5)
+        bad_ba_x86[ba_x86_toff + 6] = 120
+        self.assertEqual(run(bytes(bad_ba_x86), x86_tab, ba_x86_cid), 10)
+
+        ba_arm, ba_arm_cid, ba_arm_toff = _pack_real_branch_arith(self.tdp, "arm64")
+        self.assertEqual(run(ba_arm, arm_tab, ba_arm_cid), 0)
+        # Tamper `add x8, x0, #5` -> `#133` (flip bit 17 = +128): REFUSED (10)!
+        bad_ba_arm = bytearray(ba_arm)
+        bad_ba_arm[ba_arm_toff + 2] ^= 0x02
+        self.assertEqual(run(bytes(bad_ba_arm), arm_tab, ba_arm_cid), 10)
 
         # 3. Synthetic branching AArch64 `.o` with `Core.lean` order (`t live` fall-through, `t dead` taken):
         #    mov x0, #5; mov x1, #5; cmp x0, x1; b_ne +12 (DEAD: 5 != 5); mov x0, #42; ret; mov x0, #99; ret

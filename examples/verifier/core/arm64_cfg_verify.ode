@@ -181,6 +181,8 @@ fn lower_decoded_fn(
     let aop = arm64_alu_op_fn(w)
     if w == 0 || w == 1 { emit_op_fn(mut p, slot, 3, d, s, 0); return }
     if w == 2 || w == 3 { emit_op_fn(mut p, slot, 1, d, imm & 4294967295, 1); return }
+    if w == 8 || w == 13 { emit_op_fn(mut p, slot, 25, d, s, imm & 4294967295); return }
+    if w == 9 || w == 14 { emit_op_fn(mut p, slot, 26, d, s, imm & 4294967295); return }
     if aop != 0 && d == s { emit_op_fn(mut p, slot, aop, d, pr, 0); return }
     if w == 24 && (mem_n & 7) == 0 && (mem_n >> 3) < 32 { emit_op_fn(mut p, slot, 15, d, b, mem_n >> 3); return }
     if w == 25 && (mem_n & 7) == 0 && (mem_n >> 3) < 32 { emit_op_fn(mut p, slot, 14, b, mem_n >> 3, s); return }

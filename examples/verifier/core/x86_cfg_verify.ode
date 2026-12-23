@@ -210,6 +210,27 @@ fn x86_cmov_cond_fn(idx: vartime u64) -> vartime u64 in 0..7
     return 0
 }
 
+fn x86_ri_op_fn(row_id: vartime u64) -> vartime u64 in 0..32
+    ensures result == xc.x86_ri_op(row_id)
+    stack(0)
+{
+    if row_id == 20 { return 24 }
+    if row_id == 1 { return 25 }
+    if row_id == 4 { return 26 }
+    return 0
+}
+
+fn emit_ri_fn(
+    mut p: [4096]vartime u8, slot: vartime u64 in 0..256,
+    op: vartime u64, r: vartime u64, imm: vartime u64,
+)
+    ensures p == xc.emit_ri(old(p), slot, op, r, imm)
+    stack(256)
+{
+    if op == 24 { emit_op_fn(mut p, slot, 24, r, imm, 0); return }
+    emit_op_fn(mut p, slot, op, r, r, imm)
+}
+
 fn lower_rex_fn(
     mut p: [4096]vartime u8, code: []vartime u8,
     frame(x86_64) pos: vartime u64, frame(x86_64) n: vartime u64,
@@ -217,7 +238,7 @@ fn lower_rex_fn(
 )
     requires code.len <= 1024
     ensures p == xc.lower_rex(old(p), code, pos, n, packed)
-    stack(384)
+    stack(512)
 {
     frame(x86_64) let row_id: vartime u64 = packed & 255
     frame(x86_64) let slot: vartime u64 = (packed >> 8) & 255
@@ -242,24 +263,25 @@ fn lower_rex_fn(
     }
     let m: vartime u64 = code[pos + 2]
     let reg: vartime u64 = ((m >> 3) & 7) + (rex_r << 3)
-    let rm: vartime u64 = (m & 7) + (rex_b << 3)
+    frame(x86_64) let rm: vartime u64 = (m & 7) + (rex_b << 3)
     let rop = x86_rr_op_fn(row_id)
     if rop != 0 { emit_op_fn(mut p, slot, rop, rm, reg, 0); return }
-    if row_id == 20 && n == 4 {
+    frame(x86_64) let riop = x86_ri_op_fn(row_id)
+    if riop != 0 && n == 4 {
         let b3: vartime u64 = code[pos + 3]
-        if b3 < 128 { emit_op_fn(mut p, slot, 24, rm, b3, 0); return }
+        if b3 < 128 { emit_ri_fn(mut p, slot, riop, rm, b3); return }
         emit_op_fn(mut p, slot, 99, 0, 0, 0)
         return
     }
-    if row_id == 20 && n == 7 {
+    if riop != 0 && n == 7 {
         let imm = rd_u32_fn(code, pos + 3)
-        if imm < 2147483648 { emit_op_fn(mut p, slot, 24, rm, imm, 0); return }
+        if imm < 2147483648 { emit_ri_fn(mut p, slot, riop, rm, imm); return }
         emit_op_fn(mut p, slot, 99, 0, 0, 0)
         return
     }
-    if row_id == 20 && n == 6 {
+    if riop != 0 && n == 6 {
         let imm = rd_u32_fn(code, pos + 2)
-        if imm < 2147483648 { emit_op_fn(mut p, slot, 24, 0, imm, 0); return }
+        if imm < 2147483648 { emit_ri_fn(mut p, slot, riop, 0, imm); return }
         emit_op_fn(mut p, slot, 99, 0, 0, 0)
         return
     }

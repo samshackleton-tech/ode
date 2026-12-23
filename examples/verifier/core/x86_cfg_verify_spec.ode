@@ -135,6 +135,18 @@ spec fn x86_cmov_cond(idx: nat) -> nat {
     else { 0 }
 }
 
+spec fn x86_ri_op(row_id: nat) -> nat {
+    if row_id == 20 { 24 }
+    else if row_id == 1 { 25 }
+    else if row_id == 4 { 26 }
+    else { 0 }
+}
+
+spec fn emit_ri(p: [4096]u8, slot: nat, op: nat, r: nat, imm: nat) -> [4096]u8 {
+    if op == 24 { emit_op(p, slot, 24, r, imm, 0) }
+    else { emit_op(p, slot, op, r, r, imm) }
+}
+
 spec fn lower_rex(p: [4096]u8, code: []u8, pos: nat, n: nat, packed: u64) -> [4096]u8 {
     let row_id = packed % 256
     let slot = (packed / 256) % 256
@@ -154,16 +166,17 @@ spec fn lower_rex(p: [4096]u8, code: []u8, pos: nat, n: nat, packed: u64) -> [40
             let reg = ((m / 8) % 8) + rex_r * 8
             let rm = (m % 8) + rex_b * 8
             let rop = x86_rr_op(row_id)
+            let riop = x86_ri_op(row_id)
             if rop != 0 { emit_op(p, slot, rop, rm, reg, 0) }
-            else if row_id == 20 && n == 4 && code[pos + 3] < 128 {
-                emit_op(p, slot, 24, rm, u64(code[pos + 3]), 0)
-            } else if row_id == 20 && n == 7 {
+            else if riop != 0 && n == 4 && code[pos + 3] < 128 {
+                emit_ri(p, slot, riop, rm, u64(code[pos + 3]))
+            } else if riop != 0 && n == 7 {
                 let imm = rd_u32(code, pos + 3)
-                if imm < 2147483648 { emit_op(p, slot, 24, rm, imm, 0) }
+                if imm < 2147483648 { emit_ri(p, slot, riop, rm, imm) }
                 else { emit_op(p, slot, 99, 0, 0, 0) }
-            } else if row_id == 20 && n == 6 {
+            } else if riop != 0 && n == 6 {
                 let imm = rd_u32(code, pos + 2)
-                if imm < 2147483648 { emit_op(p, slot, 24, 0, imm, 0) }
+                if imm < 2147483648 { emit_ri(p, slot, riop, 0, imm) }
                 else { emit_op(p, slot, 99, 0, 0, 0) }
             } else if row_id == 24 && n == 7 { emit_op(p, slot, 1, rm, rd_u32(code, pos + 3), 1) }
             else { emit_op(p, slot, 99, 0, 0, 0) }

@@ -837,4 +837,158 @@ theorem loop_terminates_of_decrease
   intro s
   exact go (meas s) s rfl
 
+/-- Single bound-tightening step mirroring `cfg_verify_spec.ode::scan_bnd_step`
+    for variable `vid` over a recorded `CmpFact`. -/
+def scanBndStep (vid : Nat) (f : CmpFact) (cur : Nat × Nat) : Nat × Nat :=
+  let (lo, hi) := cur
+  if f.ta = 1 ∧ f.va = vid ∧ f.tb = 0 then
+    match f.kind with
+    | 1 => (max lo f.vb, min hi f.vb)
+    | 3 => if f.vb = 0 then (1, 0) else (lo, min hi (f.vb - 1))
+    | 4 => (lo, min hi f.vb)
+    | 5 => if f.vb ≥ M32 - 1 then (1, 0) else (max lo (f.vb + 1), hi)
+    | 6 => (max lo f.vb, hi)
+    | _ => (lo, hi)
+  else if f.ta = 0 ∧ f.tb = 1 ∧ f.vb = vid then
+    match f.kind with
+    | 1 => (max lo f.va, min hi f.va)
+    | 3 => if f.va ≥ M32 - 1 then (1, 0) else (max lo (f.va + 1), hi)
+    | 4 => (max lo f.va, hi)
+    | 5 => if f.va = 0 then (1, 0) else (lo, min hi (f.va - 1))
+    | 6 => (lo, min hi f.va)
+    | _ => (lo, hi)
+  else (lo, hi)
+
+/-- Sound interval `[lo, hi]` inferred from `pfacts` for `vid`
+    (mirroring `cfg_verify_spec.ode::scan_var_bounds`). -/
+def scanVarBounds (vid : Nat) (pfacts : List CmpFact) : Nat × Nat :=
+  pfacts.foldl (fun cur f => scanBndStep vid f cur) (0, M32 - 1)
+
+private theorem scanBndStep_sound {v : Nat → Int} {vid : Nat} {f : CmpFact} {lo hi : Nat}
+    (hrng : 0 ≤ v vid ∧ v vid < (M32 : Int))
+    (hcur : (lo : Int) ≤ v vid ∧ v vid ≤ (hi : Int))
+    (hf : f.holds v) :
+    let (lo', hi') := scanBndStep vid f (lo, hi)
+    (lo' : Int) ≤ v vid ∧ v vid ≤ (hi' : Int) := by
+  have hM : (M32 : Int) = 4294967296 := rfl
+  unfold scanBndStep
+  by_cases h1 : f.ta = 1 ∧ f.va = vid ∧ f.tb = 0
+  · simp only [h1, and_self, ↓reduceIte]
+    have hf' : cmpHolds f.kind (v vid) (f.vb : Int) := by
+      unfold CmpFact.holds at hf
+      simp only [valOf, h1.1, h1.2.1, h1.2.2, show (1 : Nat) ≠ 0 by decide, ↓reduceIte] at hf
+      exact hf
+    cases hk : f.kind with
+    | zero => exact hcur
+    | succ k =>
+      cases k with
+      | zero => simp [hk, cmpHolds] at hf' ⊢; omega
+      | succ k =>
+        cases k with
+        | zero => exact hcur
+        | succ k =>
+          cases k with
+          | zero =>
+            simp [hk, cmpHolds] at hf' ⊢
+            split <;> omega
+          | succ k =>
+            cases k with
+            | zero => simp [hk, cmpHolds] at hf' ⊢; omega
+            | succ k =>
+              cases k with
+              | zero =>
+                simp [hk, cmpHolds] at hf' ⊢
+                split <;> (unfold M32 at *; omega)
+              | succ k =>
+                cases k with
+                | zero => simp [hk, cmpHolds] at hf' ⊢; omega
+                | succ _ => exact hcur
+  · simp only [h1, ↓reduceIte]
+    by_cases h2 : f.ta = 0 ∧ f.tb = 1 ∧ f.vb = vid
+    · simp only [h2, and_self, ↓reduceIte]
+      have hf' : cmpHolds f.kind (f.va : Int) (v vid) := by
+        unfold CmpFact.holds at hf
+        simp only [valOf, h2.1, h2.2.1, h2.2.2, show (1 : Nat) ≠ 0 by decide, ↓reduceIte] at hf
+        exact hf
+      cases hk : f.kind with
+      | zero => exact hcur
+      | succ k =>
+        cases k with
+        | zero => simp [hk, cmpHolds] at hf' ⊢; omega
+        | succ k =>
+          cases k with
+          | zero => exact hcur
+          | succ k =>
+            cases k with
+            | zero =>
+              simp [hk, cmpHolds] at hf' ⊢
+              split <;> (unfold M32 at *; omega)
+            | succ k =>
+              cases k with
+              | zero => simp [hk, cmpHolds] at hf' ⊢; omega
+              | succ k =>
+                cases k with
+                | zero =>
+                  simp [hk, cmpHolds] at hf' ⊢
+                  split <;> omega
+                | succ k =>
+                  cases k with
+                  | zero => simp [hk, cmpHolds] at hf' ⊢; omega
+                  | succ _ => exact hcur
+    · simp only [h2, ↓reduceIte]; exact hcur
+
+/-- Key Theorem 7: Soundness of `scanVarBounds`: whenever all recorded `pfacts` hold
+    under `v` and `0 ≤ v vid < 2^32`, the scanned interval `[lo, hi]` genuinely brackets `v vid`,
+    justifying non-wrapping `ADD`/`SUB` equality emission (`hiA + hiB < 2^32` / `loA ≥ hiB`). -/
+theorem scanVarBounds_sound {v : Nat → Int} {vid : Nat} {pfacts : List CmpFact}
+    (hrng : 0 ≤ v vid ∧ v vid < (M32 : Int))
+    (hfacts : ∀ f ∈ pfacts, f.holds v) :
+    let (lo, hi) := scanVarBounds vid pfacts
+    (lo : Int) ≤ v vid ∧ v vid ≤ (hi : Int) := by
+  unfold scanVarBounds
+  have go : ∀ (fs : List CmpFact) (cur : Nat × Nat),
+      ((cur.1 : Int) ≤ v vid ∧ v vid ≤ (cur.2 : Int)) →
+      (∀ f ∈ fs, f.holds v) →
+      let r := fs.foldl (fun c f => scanBndStep vid f c) cur
+      (r.1 : Int) ≤ v vid ∧ v vid ≤ (r.2 : Int) := by
+    intro fs
+    induction fs with
+    | nil => intro cur hcur _; exact hcur
+    | cons f rest ih =>
+      intro cur hcur hf
+      exact ih (scanBndStep vid f cur)
+        (scanBndStep_sound hrng hcur (hf f (List.mem_cons_self ..)))
+        (fun g hg => hf g (List.mem_cons_of_mem _ hg))
+  exact go pfacts (0, M32 - 1) ⟨hrng.1, by unfold M32 at *; omega⟩ hfacts
+
+/-- Key Theorem 8: Soundness of `cfg_verify_spec.ode::step_cmp_ri` inline offset folding:
+    for all 6 comparison kinds `1..6`, all `x < 2^32`, `im < 2^32`, and non-wrapping offsets `om`,
+    folding `(x + om) cmp im` and `(x - om) cmp im` preserves `condEval kind` identically. -/
+theorem cmpRiOffset_sound {kind x om im : Nat} (hk : 1 ≤ kind ∧ kind ≤ 6)
+    (hx : x < M32) :
+    (condEval kind (x + om) im =
+      if im ≥ om then condEval kind x (im - om) else condEval kind 1 0) ∧
+    (x ≥ om → condEval kind (x - om) im =
+      if im + om < M32 then condEval kind x (im + om) else condEval kind 0 1) := by
+  constructor
+  · by_cases hge : im ≥ om
+    · simp only [hge, ↓reduceIte]
+      match kind with
+      | 1 | 2 | 3 | 4 | 5 | 6 => simp [condEval]; try omega
+      | 0 | _ + 7 => omega
+    · simp only [hge, ↓reduceIte]
+      match kind with
+      | 1 | 2 | 3 | 4 | 5 | 6 => simp [condEval]; try omega
+      | 0 | _ + 7 => omega
+  · intro hxge
+    by_cases hlt : im + om < M32
+    · simp only [hlt, ↓reduceIte]
+      match kind with
+      | 1 | 2 | 3 | 4 | 5 | 6 => simp [condEval]; try omega
+      | 0 | _ + 7 => omega
+    · simp only [hlt, ↓reduceIte]
+      match kind with
+      | 1 | 2 | 3 | 4 | 5 | 6 => simp [condEval]; try omega
+      | 0 | _ + 7 => omega
+
 end CfgModel

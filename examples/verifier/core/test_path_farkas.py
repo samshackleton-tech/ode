@@ -27,11 +27,15 @@ for d in ("lang", "arm64", "core"):
 
 import ode_audit  # noqa: E402
 
-EXPECTED_CID = "bogdywrngdyg76mvgzvjnsxfcjx3v3bdcaausrugjra42uv6prqq"
+EXPECTED_CID = "ak3jaeogyivc2x4qaa4s4fdcirugjxytnpsmq63axb3onshz36vq"
 
 
 def _cmp(kind: int, ta: int, va: int, tb: int, vb: int) -> bytes:
     return struct.pack("<8I", kind, ta, va, tb, vb, 0, 0, 0)
+
+
+def _aff3(kind: int, vd: int, ta: int, va: int, tb: int, vb: int) -> bytes:
+    return struct.pack("<8I", kind, vd, ta, va, tb, vb, 0, 0)
 
 
 def _pack(arch: str, out_obj: Path) -> dict:
@@ -134,6 +138,24 @@ class TestPathFarkas(unittest.TestCase):
             self.assertEqual(run(b"", _cmp(1, 0, 10, 0, 10), b"d -1\nq 0\n"), 0)
             self.assertEqual(run(b"", _cmp(1, 0, 10, 0, 10), b"g -1\nq 0\n"), 0)
             self.assertEqual(run(b"", _cmp(1, 0, 10, 0, 20), b"q 99\n"), 0)
+
+            # 7. Gap #2: 3-term affine SSA equalities (`kind = 7` add, `kind = 8` sub):
+            #    (a) `x1 <= 99` (row 0), `x2 <= 49` (row 1), `x3 == x1 + x2` (row 2: x3-x1-x2>=0, row 3: x1+x2-x3>=0),
+            #        dead `x3 >= 200` (row 4: x3-200>=0) -> `q 0 1 3 4` (`99 + 49 - 200 = -52 < 0`)!
+            f_add = _cmp(4, 1, 1, 0, 99) + _cmp(4, 1, 2, 0, 49) + _aff3(7, 3, 1, 1, 1, 2)
+            self.assertEqual(run(f_add, _cmp(6, 1, 3, 0, 200), b"q 0 1 3 4\n"), 1)
+            #        Reachable `x3 >= 100` (99 + 49 = 148 >= 100!) MUST be refused!
+            self.assertEqual(run(f_add, _cmp(6, 1, 3, 0, 100), b"q 0 1 3 4\n"), 0)
+            #    (b) Duplicate-column merge `x3 == x1 + x1` with `x1 <= 50` (row 0), dead `x3 >= 101` (row 3):
+            #        row 2 is `2*x1 - x3 >= 0` -> `q 0 0 2 3` (`2*(50-x1) + (2*x1-x3) + (x3-101) = -1 < 0`)!
+            f_dbl = _cmp(4, 1, 1, 0, 50) + _aff3(7, 3, 1, 1, 1, 1)
+            self.assertEqual(run(f_dbl, _cmp(6, 1, 3, 0, 101), b"q 0 0 2 3\n"), 1)
+            #    (c) Subtraction `x3 == x1 - x2` with `x1 >= 100` (row 0), `x2 <= 40` (row 1),
+            #        dead `x3 < 60` (row 4: 59 - x3 >= 0); row 2 is `x3 + x2 - x1 >= 0` -> `q 0 1 2 4` (`-1 < 0`)!
+            f_sub = _cmp(6, 1, 1, 0, 100) + _cmp(4, 1, 2, 0, 40) + _aff3(8, 3, 1, 1, 1, 2)
+            self.assertEqual(run(f_sub, _cmp(3, 1, 3, 0, 60), b"q 0 1 2 4\n"), 1)
+            #    (d) Exact self-cancellation `x3 == x1 - x1` (row 1: `-x3 >= 0`), dead `x3 >= 1` (row 2: `x3 - 1 >= 0`):
+            self.assertEqual(run(_aff3(8, 3, 1, 1, 1, 1), _cmp(6, 1, 3, 0, 1), b"q 1 2\n"), 1)
 
 
 if __name__ == "__main__":

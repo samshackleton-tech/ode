@@ -321,4 +321,75 @@ theorem verifiedDSubset_sound
   · exact hbase r hf
   · exact rowsOfCmp_holds dead.hta dead.htb hdead r hd
 
+/-- Linear row with up to 3 sparse `(col, coeff)` terms and constant `pos - neg`
+    (abstracting `path_farkas_spec.ode::push_lin3_row`). -/
+def rowOfLin3 (pos neg : Int) (c0 : Nat) (k0 : Int) (c1 : Nat) (k1 : Int) (c2 : Nat) (k2 : Int) : Row :=
+  ⟨Ode.Arithmetic.sum (unitCoeff c0 k0) (Ode.Arithmetic.sum (unitCoeff c1 k1) (unitCoeff c2 k2)), pos - neg⟩
+
+theorem rowOfLin3_holds {v : Nat → Int} {pos neg : Int}
+    {c0 c1 c2 : Nat} {k0 k1 k2 : Int}
+    (h : k0 * v c0 + k1 * v c1 + k2 * v c2 + (pos - neg) ≥ 0) :
+    (rowOfLin3 pos neg c0 k0 c1 k1 c2 k2).holds v := by
+  unfold Row.holds rowOfLin3
+  dsimp only
+  rw [dot_sum, dot_sum, dot_unitCoeff, dot_unitCoeff, dot_unitCoeff]
+  omega
+
+/-- Both inequality rows synthesized by `push_aff3_rows` (`kind = 7`: `x_vd == A + B`;
+    `kind = 8`: `x_vd == A - B`). -/
+def rowsOfAff3 (kind vd ta va tb vb : Nat) : List Row :=
+  let ca : Int := if ta = 0 then (va : Int) else 0
+  let cb : Int := if tb = 0 then (vb : Int) else 0
+  let ka1 : Int := if ta = 1 then -1 else 0
+  let ka2 : Int := if ta = 1 then 1 else 0
+  if kind = 7 then
+    let kb1 : Int := if tb = 1 then -1 else 0
+    let kb2 : Int := if tb = 1 then 1 else 0
+    [rowOfLin3 0 (ca + cb) vd 1 va ka1 vb kb1,
+     rowOfLin3 (ca + cb) 0 vd (-1) va ka2 vb kb2]
+  else if kind = 8 then
+    let kb1 : Int := if tb = 1 then 1 else 0
+    let kb2 : Int := if tb = 1 then -1 else 0
+    [rowOfLin3 cb ca vd 1 va ka1 vb kb1,
+     rowOfLin3 ca cb vd (-1) va ka2 vb kb2]
+  else []
+
+/-- Soundness of 3-term affine SSA equalities (`path_farkas_spec.ode::push_aff3_rows`):
+    every row synthesized for `kind = 7` (`x_vd == A + B`) or `kind = 8` (`x_vd == A - B`)
+    holds under `v` whenever `v vd` equals `valOf v ta va ± valOf v tb vb`, including when
+    columns coincide (`va = vb`, `vd = va`, or `vd = vb`). -/
+theorem rowsOfAff3_holds {v : Nat → Int} {kind vd ta va tb vb : Nat}
+    (hta : ta ≤ 1) (htb : tb ≤ 1)
+    (heq : (kind = 7 ∧ v vd = valOf v ta va + valOf v tb vb) ∨
+           (kind = 8 ∧ v vd = valOf v ta va - valOf v tb vb)) :
+    ∀ r ∈ rowsOfAff3 kind vd ta va tb vb, r.holds v := by
+  intro r hr
+  have hvalA : (if ta = 0 then (va : Int) else 0) + (if ta = 1 then 1 else 0) * v va = valOf v ta va := by
+    unfold valOf
+    cases ta with
+    | zero => simp
+    | succ k =>
+      have hk : k = 0 := by omega
+      subst hk; simp
+  have hvalB : (if tb = 0 then (vb : Int) else 0) + (if tb = 1 then 1 else 0) * v vb = valOf v tb vb := by
+    unfold valOf
+    cases tb with
+    | zero => simp
+    | succ k =>
+      have hk : k = 0 := by omega
+      subst hk; simp
+  have hnegA : (if ta = 1 then (-1 : Int) else 0) * v va = -((if ta = 1 then (1 : Int) else 0) * v va) := by
+    split <;> simp
+  have hnegB : (if tb = 1 then (-1 : Int) else 0) * v vb = -((if tb = 1 then (1 : Int) else 0) * v vb) := by
+    split <;> simp
+  rcases heq with ⟨rfl, h7⟩ | ⟨rfl, h8⟩
+  · simp only [rowsOfAff3, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl
+    · apply rowOfLin3_holds; rw [hnegA, hnegB]; omega
+    · apply rowOfLin3_holds; omega
+  · simp only [rowsOfAff3, show (8 : Nat) ≠ 7 by decide, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl
+    · apply rowOfLin3_holds; rw [hnegA]; omega
+    · apply rowOfLin3_holds; rw [hnegB]; omega
+
 end PathFarkasModel
